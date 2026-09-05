@@ -6169,3 +6169,103 @@ backend and mark it UNVERIFIED so a device pass closes it.
 *Add a new ADR when a decision is hard to reverse, affects multiple modules, or
 trades off something a future maintainer would question. Keep the register
 current as interim seams are paid down.*
+
+## ADR-0083 — lanelab: a lane-atomic road generator, quarantined by link, judged against the lattice
+
+**Status:** Provisional (owner sign-off needed on two points, marked ⚠ below) · **Date:** 2026-09-04
+
+**Context.** The road mesher of record is the swept lattice: `buildRoadNetLattice`
+sweeps each chain through a `RoadProfile` and fills each junction with one
+full-ring patch (`docs/junction-weld-decision.md`). It got there by retiring
+three earlier families, each for a recorded reason: the per-edge pad + trim
+(pads self-overlap at T/mixed width), the SDF roadbed (no lane
+parameterisation, so it could never texture lanes), and the polygon-union
+`weldSolid` (`road-mesher-research.md:24`: it flattened 3-D authoring to 2-D and
+*reconstructed* height per vertex by a nearest-spine winner-take-all field,
+which produced 164 % grade steps on junction diagonals; its ear-clipped decks
+were "too skew to interpolate clean UV"). ADR-0056's in-house join engine
+(`road_offset.h`) survives only for the curb band. A clean-room
+`proto/roadlab/` (Aug 11–17) explored "a road is a parametric field over arc
+length" with lane-level routing, gores and OpenDRIVE round-trips; it shared no
+type with the engine and was removed; `knowledge-retention-plan.md:18` records
+that it bypassed the junction decision. Separately, the lane model already
+exists: `RoadSpec` is an ordered band list with direction per lane, and
+`LaneSchedule` carries freeway aux spans.
+
+Outside the repo, a Python prototype (`~/Claude/roads/roadgen`, 4 scenes, 47
+invariant tests) took the owner's framing — **the lane is the atom**: every lane
+a constant-width ribbon, born by sweeping out of a neighbour and dying by
+converging into one; adjacency derived from proximity; ramps anchored on the
+host's *outer lane* with generated auxiliary/deceleration lanes; junction
+connectors generated lane-end to lane-start; medians and islands read off the
+union as gaps and holes — and measured the result: one welded surface per
+connected pavement, zero cracks and zero non-manifold edges on all scenes,
+zero terrain above any deck, a ring freeway 79 % on piers and on the ground
+over its hills with eight diamond ramps within grade, in 31 s. Two of the
+recorded failures of the union family have specific answers in it:
+
+- *Heights.* Not reconstructed. Every lane knows its spine; a deck vertex takes
+  the height of its **owning** lane's spine by projection (continuous, never
+  nearest-station), and where a lower-ranked lane meets a higher-ranked one at
+  the same level its deck **blends to the nearest partner's blended deck** over
+  20 m, recursively through the rank chain, so every seam agrees exactly. The
+  nearest-spine winner-take-all step that produced the 164 % grades does not
+  exist in it. Grade separation is a per-triangle height-cluster decision
+  (`same_level_dz`), not a 2-D planarisation, so an overpass stays an overpass.
+- *Triangulation.* One constrained Delaunay over every lane outline, densified
+  to 4 m (ear clipping fans 100–500 m slivers down a strip that sag 0.6 m under a
+  crest curve). Each lane's own (station, offset) is available per vertex, so
+  the `RoadMarkings` `mu`/`mv` contract can be met without an SDF.
+
+**Decision.** Build **lanelab** as an *experiment with a gate*, not a replacement:
+
+1. **Placement and quarantine.** `src/engine/procgen/lanelab/` (it is a solver,
+   so engine substrate per ADR-0060), built as its **own static library
+   `lanelab`** that links `engine_core`. `engine_core`, `citysim`, the viewer,
+   the editor and `run_tests` never link it. Its only hosts are
+   `lanelab_tool` (headless: graph JSON → meshes, plan SVG, stats) and
+   `lanelab_tests` (ctest). Nothing under `src/engine/procgen/city/` changes.
+2. **Engine types, not a fork.** It consumes `Vec2`/`Poly2`, the
+   `HeightField` functor, `RenderMesh` through `MeshBuilder::emitTriUV` (the
+   winding rule), and expresses lane layout as **`RoadSpec` bands** (Travel /
+   Median / Shoulder / Sidewalk with per-band direction) so the lane model is
+   the engine's, not a fourth one. Ramp anchors, pockets and connectors are
+   lanelab-only additions carried beside the graph until they earn a home.
+   Terrain conform in the lab is a heightfield pass; the integration path is
+   emitting `TerrainFlatten` regions like `roadNetConformRegions`.
+3. **⚠ Two geometry dependencies as pinned submodules** (ADR-0074 form):
+   **Clipper2** `Clipper2_1.5.4` (Boost licence; robust integer booleans and
+   offsets) and **CDT** `1.4.5` (MPL-2.0, header-only; constrained Delaunay
+   with intersecting-constraint resolution). `road-geometry-plan.md:139` ruled
+   Clipper2 out and `unified-road-plan.md:124` said the fallback decision "comes
+   back to the user"; this is that decision being asked. Both are reached only
+   through `lanelab/geom2d.cpp`; if the answer is no, that one file is rewritten
+   over `road_offset.h` plus a Lawson-flip pass and nothing else moves.
+4. **⚠ A parallel implementation exists while the experiment runs.** AGENTS.md
+   makes this an ADR-level decision; this is the ADR. It is acceptable only
+   with the gate below and the retirement clause.
+
+**Graduation gate** (all headless, on the shared corpus `assets/lanelab/*.json`
+plus the road graph of one shipped level): the street-lattice ratchet — V/T <
+0.7, slivers < 5 %, no fan > 24, zero degenerate triangles; zero cracks and
+non-manifold edges; zero terrain above any deck; every ramp anchored on a host
+lane within 5 cm and within class grade; per-vertex lane `mu`/`mv`; and a
+side-by-side in `editor_app` against `buildRoadNetLattice` on the same graph,
+judged by the owner. Passing it opens a second ADR on integration (a
+`generate.kind`, nav from lane polylines, `TerrainFlatten` export, Lua).
+
+**Alternatives considered.** (a) Extend `junctionPatch` per
+`junction-weld-decision.md` — remains the plan of record; lanelab must beat it
+on the ratchet or be deleted. (b) Hand-roll the booleans and CDT — rejected for
+a lab: robustness is the whole cost, and the in-house union already had to be
+demoted to the curb band. (c) Resurrect `proto/roadlab` — rejected: no shared
+types, and its junction approach is the one the decision doc rejected.
+
+**Consequences / tech debt.** Two submodules; a second mesher behind a link
+boundary; lab conform is grid nudging, not the ADR-0082 diffusion field;
+markings in the lab are geometry strips (the engine paints them); Linux/clang
+first. Deleting lanelab is `git rm` of one directory, one CMake block and two
+submodules.
+
+**Revisit trigger:** the graduation gate result; or an independent decision to
+adopt Clipper2 for `road_offset.h`, which would make dependency point 3 moot.

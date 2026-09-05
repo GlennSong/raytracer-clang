@@ -20,6 +20,11 @@
 #include "procgen/city/building_records.h"   // CityBuildings runtime records (ADR-0080)
 #include "procgen/city/road_net.h"
 #include "procgen/city/road_semantics.h"   // editor-authored roads (shape:"road")
+#ifdef RT_ENABLE_LANELAB
+#include "procgen/lanelab/lanelab.h"     // lane-atomic road lab (ADR-0083, opt-in hook)
+#include "procgen/lanelab/deck_mesh.h"
+#include "procgen/lanelab/road_twin.h"   // the RoadEntity twin the lot pass walks
+#endif
 #include "procgen/city/corridor_bake.h"
 #include "procgen/city/corridor_plan.h"   // S3b: bake solved corridors into the net
 #include "procgen/city/block_grade.h" // grade blocks to their streets (ADR-0075 P2)
@@ -418,6 +423,90 @@ static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
     }
 }
 
+#ifdef RT_ENABLE_LANELAB
+// Lane-atomic road lab (ADR-0083, behind RT_ENABLE_LANELAB): shape:"lanelab" builds
+// the lab's graph AT LOAD and spawns one entity per material mesh, each with a static
+// MeshCollider from the SAME triangles (Playable Scenes rule) — the player drives the
+// decks, ramps, piers and the conformed terrain it sees. Paint strips are visual only
+// (a 2 mm lip reads as a step under a wheel). The authored block round-trips as a
+// DOCUMENT entity like the corridor: {"lanelab": {"graph": "<path>"}} or the inline
+// graph spec itself (recognised by its "edges").
+// The lab's conformed terrain, published for the lot pass and the building pads when
+// the level has no terrain of its own (a lab level: the lanelab grid IS the ground).
+static HeightField g_lanelabGround;
+
+static void loadLaneLabEntity(const json& ent, World& world, AssetManager& assets,
+                              int index) {
+    using namespace engine::lanelab;
+    const json block = ent.contains("lanelab") ? ent["lanelab"] : json::object();
+    spawnDocumentEntity(ent, "lanelab", block.dump(), world);
+    const std::string path = block.value("graph", std::string());
+    RoadLabGraph graph;
+    try {
+        graph = block.contains("edges") ? RoadLabGraph::fromJson(block, ".")
+                                        : RoadLabGraph::load(path);
+    } catch (const std::exception& ex) {
+        std::fprintf(stderr, "lanelab: %s: %s\n", path.c_str(), ex.what());
+        return;
+    }
+    std::unique_ptr<Result> result = build(std::move(graph));
+    std::fprintf(stderr, "%s", summary(*result).c_str());
+    {   // the RoadEntity twin (its own entity, no SourceSpec: the document entity above is what saves)
+        engine::RoadEntity twin = roadTwin(*result);
+        {   // degree census + RT_LANELAB_TWIN_SVG=<path>: the twin as lines and junction dots
+            std::vector<int> deg(twin.graph.nodes.size(), 0);
+            for (const engine::RoadEdge& e : twin.graph.edges) { ++deg[static_cast<size_t>(e.a)]; ++deg[static_cast<size_t>(e.b)]; }
+            int d1 = 0, d3 = 0, d4 = 0; for (int d : deg) { d1 += d == 1; d3 += d == 3; d4 += d >= 4; }
+            std::fprintf(stderr, "lanelab: road twin %zu nodes, %zu edges, %zu freeway plans; degree-1 %d, T %d, X %d\n",
+                         twin.graph.nodes.size(), twin.graph.edges.size(), twin.plan.freewayPlans.size(), d1, d3, d4);
+            if (const char* twinSvg = std::getenv("RT_LANELAB_TWIN_SVG")) {
+                double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+                for (const engine::RoadNode& n : twin.graph.nodes) { x0 = std::min(x0, n.pos.x); y0 = std::min(y0, n.pos.y); x1 = std::max(x1, n.pos.x); y1 = std::max(y1, n.pos.y); }
+                std::ofstream f(twinSvg);
+                f << "<svg xmlns='http://www.w3.org/2000/svg' viewBox='" << x0 - 20 << " " << y0 - 20 << " " << (x1 - x0) + 40 << " " << (y1 - y0) + 40 << "'>\n";
+                f << "<rect x='" << x0 - 20 << "' y='" << y0 - 20 << "' width='" << (x1 - x0) + 40 << "' height='" << (y1 - y0) + 40 << "' fill='#f4f4ee'/>\n";
+                for (const engine::RoadEdge& e : twin.graph.edges) {
+                    const char* col = e.klass == engine::RoadClass::Freeway ? "#c33" : e.klass == engine::RoadClass::Ramp ? "#e80" : "#335";
+                    f << "<line x1='" << twin.graph.nodes[static_cast<size_t>(e.a)].pos.x << "' y1='" << twin.graph.nodes[static_cast<size_t>(e.a)].pos.y << "' x2='" << twin.graph.nodes[static_cast<size_t>(e.b)].pos.x << "' y2='" << twin.graph.nodes[static_cast<size_t>(e.b)].pos.y << "' stroke='" << col << "' stroke-width='1.2'/>\n";
+                }
+                for (size_t i = 0; i < deg.size(); ++i) if (deg[i] != 2) f << "<circle cx='" << twin.graph.nodes[i].pos.x << "' cy='" << twin.graph.nodes[i].pos.y << "' r='" << (deg[i] == 1 ? 2.0 : 3.5) << "' fill='" << (deg[i] == 1 ? "#c00" : deg[i] == 3 ? "#0a0" : "#00c") << "'/>\n";
+                f << "</svg>\n";
+            }
+        }
+        Entity te = world.create();
+        createEntityCommon(te, ent, world);
+        world.add<engine::RoadEntity>(te, std::move(twin));
+    }
+    if (result->hasTerrain) {
+        auto grid = std::make_shared<HeightGrid>(result->terrain);
+        g_lanelabGround = [grid](double x, double z) { return grid->sample(x, z); };
+    }
+    int collidable = 0;
+    for (const NamedMesh& nm : buildMeshes(*result)) {
+        if (nm.mesh.vertices.empty()) continue;
+        Entity e = world.create();
+        createEntityCommon(e, ent, world);
+        const bool paint = nm.name.rfind("paint", 0) == 0;
+        Renderable r;
+        r.renderLayer = engine::LayerRoads;
+        r.material.albedo = nm.color;
+        r.material.roughness = paint ? 0.7f : 0.93f;
+        r.mesh = assets.acquireMesh(nm.mesh,
+                                    "lanelab:" + std::to_string(index) + ":" + nm.name);
+        world.add<Renderable>(e, r);
+        if (paint) continue;
+        MeshCollider mc;
+        mc.vertices.reserve(nm.mesh.vertices.size());
+        for (const Vertex& v : nm.mesh.vertices) mc.vertices.push_back(v.position);
+        mc.indices = nm.mesh.indices;
+        mc.friction = nm.name == "terrain" ? 0.7 : 0.85;
+        world.add<MeshCollider>(e, mc);
+        ++collidable;
+    }
+    std::fprintf(stderr, "lanelab: %d collidable meshes\n", collidable);
+}
+#endif
+
 // A hero parametric tree (shape: "tree"): a real, collidable object you can
 // bounce off or shoot at, distinct from the instanced vegetation scatter. The
 // bark is one mesh (procedural bark texture, opaque) with a static triangle
@@ -805,6 +894,13 @@ static void loadEntities(const json& entities, const json& root, World& world,
             loadRoadEntity(ent, world, assets, roadIndex++, drape, pre);
             continue;
         }
+#ifdef RT_ENABLE_LANELAB
+        // Lane-atomic road lab (ADR-0083): opt-in, drivable, apart from the road mesher.
+        if (ent.value("shape", std::string()) == "lanelab") {
+            loadLaneLabEntity(ent, world, assets, roadIndex++);
+            continue;
+        }
+#endif
         // Lua recipe (ADR-0042): run the script and spawn its composable model —
         // the same shape:"script" the offline tracer renders, now in the viewer.
         // An on-terrain recipe was pre-run (for terrain grading) and is spawned
@@ -3516,6 +3612,11 @@ bool LevelLoader::load(const std::string& path,
                      entityGround ? &entityGround : nullptr,
                      roadCache.empty() ? nullptr : &roadCache,
                      levelGround ? &levelGround : nullptr);
+#ifdef RT_ENABLE_LANELAB
+        // A lab level has no terrain entity: the lanelab grid is the ground the lots grade
+        // on and the building pads sample (published by loadLaneLabEntity).
+        if (!entityGround && g_lanelabGround) entityGround = g_lanelabGround;
+#endif
     // (2e: the corridor document entity carries no mesh — the freeway IS the
     // road entity's mesh, built from the baked graph by the one mesher.)
 
@@ -3673,6 +3774,31 @@ bool LevelLoader::load(const std::string& path,
                                      entityGround, freewayROWp, nullptr,
                                      lotMeshCell,
                                      haveSpawn2 ? &spawnXZ2 : nullptr);
+            }
+            // RT_LOT_PLAN_SVG=<path>: the parceller's plan as a plain SVG (block
+            // interiors, every lot, every built plan) for levels without a city
+            // map — the lanelab lab levels — so "why is this block empty" is a
+            // picture, not a log line.
+            if (const char* planSvg = std::getenv("RT_LOT_PLAN_SVG")) {
+                double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;
+                auto grow = [&](const engine::Poly2& poly) { for (const engine::Vec2& q : poly) { x0 = std::min(x0, q.x); y0 = std::min(y0, q.y); x1 = std::max(x1, q.x); y1 = std::max(y1, q.y); } };
+                for (const auto& b : grown.plan.blocks) grow(b);
+                for (const auto& l : grown.plan.lots) grow(l);
+                if (x1 > x0 && y1 > y0) {
+                    std::ofstream f(planSvg);
+                    f << "<svg xmlns='http://www.w3.org/2000/svg' viewBox='" << x0 - 20 << " " << y0 - 20 << " " << (x1 - x0) + 40 << " " << (y1 - y0) + 40 << "'>\n";
+                    f << "<rect x='" << x0 - 20 << "' y='" << y0 - 20 << "' width='" << (x1 - x0) + 40 << "' height='" << (y1 - y0) + 40 << "' fill='#eef0e6'/>\n";
+                    auto poly = [&](const engine::Poly2& pl, const char* fill, const char* stroke, double w) {
+                        f << "<polygon fill='" << fill << "' stroke='" << stroke << "' stroke-width='" << w << "' points='";
+                        for (const engine::Vec2& q : pl) f << q.x << "," << q.y << " ";
+                        f << "'/>\n";
+                    };
+                    for (const auto& b : grown.plan.blocks) poly(b, "#cfd8c0", "#44557a", 0.8);
+                    for (const auto& l : grown.plan.lots) poly(l, "none", "#c0392b", 0.4);
+                    for (const auto& lb : grown.lots) poly(lb.plan, lb.type == "park" ? "#7fb069" : "#333333", "none", 0);
+                    f << "</svg>\n";
+                    LOG_INFO << "[citylots] plan svg -> " << planSvg << " (" << grown.plan.blocks.size() << " blocks, " << grown.plan.lots.size() << " lots)";
+                }
             }
             engine::LotPlanDebug& plan = grown.plan;   // debug overlay (below)
             // The buildings' geometry, merged by shape-grammar PartId across the
