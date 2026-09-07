@@ -42,6 +42,23 @@ void DeckHeight::setFootprints(const std::vector<std::vector<Ring>>& outers, con
     }
 }
 
+int DeckHeight::nearestLane(const std::vector<int>& roads, const Vec2& p, double radius) const {
+    std::vector<char> want(g_.edges.size(), 0); for (int e : roads) if (e >= 0 && e < static_cast<int>(want.size())) want[static_cast<size_t>(e)] = 1;
+    int best = -1; double bd = radius;
+    for (size_t li = 0; li < L_.lanes.size(); ++li) {
+        const Lane& l = L_.lanes[li]; if (l.isConnector() || l.parent < 0 || !want[static_cast<size_t>(l.parent)]) continue;
+        const double d = distanceToLane(static_cast<int>(li), p, radius); if (d < bd) { bd = d; best = static_cast<int>(li); }
+    }
+    return best;
+}
+
+double DeckHeight::layerHeight(const std::vector<int>& roads, const Vec2& p) const {
+    const int li = nearestLane(roads, p); if (li >= 0) return deck(li, p);
+    int best = roads.empty() ? -1 : roads[0]; double bd = 1e300;
+    for (int e : roads) { const EdgeSpec& E = g_.edges[static_cast<size_t>(e)]; const double d = project(E.xy, E.s, p).distance; if (d < bd) { bd = d; best = e; } }
+    return best >= 0 ? ownRoad(best, p) : 0.0;
+}
+
 double DeckHeight::distanceToLane(int lane, const Vec2& p, double radius) const {
     const Lane& l = L_.lanes[static_cast<size_t>(lane)];
     if (boundaries_.empty() || boundaries_[static_cast<size_t>(lane)].outers.empty()) {
@@ -73,7 +90,19 @@ double DeckHeight::blendTo(double z, const std::vector<int>& partners, const Vec
     for (int q : partners) { double d = distanceToLane(q, p, Lb); if (d < bd) { bd = d; best = q; } }
     if (best < 0 || !(bd < Lb)) return z;
     double w = bd / Lb; w = w * w * (3 - 2 * w);
-    return (1 - w) * deck(best, p) + w * z;
+    // A partner pulls only where the two are at the same level. Partnership is per ROAD pair (a ramp and
+    // the street it lands on), but the blend radius is 2D, so a ramp 20 m from that street and 4 m above
+    // it was dragged down to it — a 3.8 m dip in the deck with the pier, placed from the profile, standing
+    // 2.8 m proud of the surface (Glenn's cube at the end of the on-ramp). Fade the pull to nothing between
+    // same_level_dz and bridge_h of vertical separation.
+    // At the seam itself the two surfaces must meet exactly whatever their profiles say (a slip lane two
+    // metres off its cross street on a hill still lands on it), so the fade only applies away from the
+    // partner: full pull within kSeam of it, the level fade beyond.
+    const double zp = deck(best, p), gap = std::fabs(zp - z), lo = g_.rules.sameLevelDz, hi = std::max(lo + 0.5, g_.rules.bridgeH);
+    double f = gap <= lo ? 1.0 : gap >= hi ? 0.0 : 1.0 - (gap - lo) / (hi - lo); f = f * f * (3 - 2 * f);
+    constexpr double kSeam = 3.0; const double nearSeam = bd >= kSeam ? 0.0 : 1.0 - bd / kSeam;
+    const double pull = (1 - w) * std::max(f, nearSeam);
+    return pull * zp + (1 - pull) * z;
 }
 
 double DeckHeight::deck(int lane, const Vec2& p) const { return blendTo(own(lane, p), partners_[static_cast<size_t>(lane)], p); }

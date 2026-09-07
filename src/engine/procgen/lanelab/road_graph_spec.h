@@ -58,6 +58,8 @@ struct RoadClassSpec {
 struct Rules {
     double step = 1.0, sameLevelDz = 1.0, blendLen = 20.0, closing = 0.0, bridgeH = 4.0, pierSpacing = 24.0;
     double slope = 0.5, conformW = 14.0, skirt = 1.6, skirtDrop = 0.15, endpointTol = 0.5;
+    double underClearance = 5.0, structureDepth = 1.6;   // free height under a deck's structure over any road it crosses, and the girder depth below the slab
+    double rampLevelDz = 1.5;                  // a ramp within this of a street it crosses is at grade with it (the street meets it); above, it is structure (the ramp clears it)
 };
 
 struct TerrainSpec {
@@ -85,7 +87,7 @@ struct EdgeSpec {
     RampAnchor from, to;
     bool hasZMin = false; double zMin = 0;
     double lotsFrom = -1, lotsTo = -1;   // station range where the city may build lots along this edge (-1: all of it); the rest is right-of-way
-    std::vector<std::array<double, 3>> floorPts;   // (x, y, z): the profile must clear z there, approached at design grade
+    std::vector<std::array<double, 4>> floorPts;   // (x, y, z, half-span): the profile must clear z within half-span of that station, approached at design grade beyond
     LaneLayout lanes;
     std::vector<PocketSpec> pockets;
     // resolved geometry and profile

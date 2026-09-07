@@ -32,6 +32,13 @@ public:
     double deckRoad(int edge, const Vec2& p) const;
     // Distance from p to the lane's footprint: 0 inside, else the distance to its boundary.
     double distanceToLane(int lane, const Vec2& p, double radius) const;
+    // The lane of one of `roads` whose footprint is nearest p (within radius), or -1.
+    int nearestLane(const std::vector<int>& roads, const Vec2& p, double radius = 60.0) const;
+    // A layer (sidewalk, shoulder, median) follows the PAVEMENT it borders: the nearest lane's deck. The
+    // old rule — the nearest road SPINE's profile — gave a corner sidewalk beside a wide arterial the
+    // height of the narrow climbing local next to it, a metre proud, kerb faces showing (Glenn's raised
+    // slab in the 4-way). Falls back to the nearest spine when no lane is within reach.
+    double layerHeight(const std::vector<int>& roads, const Vec2& p) const;
 
 private:
     const RoadLabGraph& g_;

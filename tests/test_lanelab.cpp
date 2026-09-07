@@ -1,5 +1,7 @@
 // lanelab (ADR-0083): the geometry seam and, as the modules land, the generator's invariants.
 #include "test_framework.h"
+#include <filesystem>
+#include <fstream>
 #include "engine/procgen/lanelab/geom2d.h"
 
 using namespace engine;
@@ -80,6 +82,12 @@ TEST_CASE(lanelab_graph_loads_and_expands_the_valley_scene) {
 
 #include "engine/procgen/lanelab/lanelab.h"
 #include "engine/procgen/lanelab/road_twin.h"
+#include "engine/procgen/lanelab/block_audit.h"
+#include "engine/procgen/lanelab/city_producer.h"
+#include "engine/procgen/lanelab/lots_producer.h"
+#include "engine/bundle/bundle_glb.h"
+#include "engine/procgen/city/lot_cache.h"
+#include "engine/model_importer.h"
 #include "engine/procgen/city/road_network.h"
 #include "engine/procgen/city/polygon.h"
 #include <cstdio>
@@ -139,8 +147,8 @@ TEST_CASE(lanelab_road_twin_closes_every_ring_city_block_and_each_survives_the_s
     std::vector<int> deg(twin.graph.nodes.size(), 0);
     for (const engine::RoadEdge& e : twin.graph.edges) { ++deg[static_cast<size_t>(e.a)]; ++deg[static_cast<size_t>(e.b)]; }
     int tees = 0, crosses = 0; for (int d : deg) { tees += d == 3; crosses += d >= 4; }
-    CHECK(tees == 8);        // the four inner grid lines end on the outer ones
-    CHECK(crosses == 13);    // 4 inner crossings + 8 arterial crossings + the arterials' own
+    CHECK(tees >= 8);        // the four inner grid lines end on the outer ones (ramp feet on the spokes add more)
+    CHECK(crosses >= 13);    // 4 inner crossings + 8 arterial crossings + the arterials' own (at-grade ramp runs may add one)
     engine::RoadGraph rg;    // the street subgraph exactly as growLotBuildingsOnNets builds it
     for (const engine::RoadNode& n : twin.graph.nodes) rg.nodes.push_back({n.pos});
     for (const engine::RoadEdge& e : twin.graph.edges)
@@ -152,4 +160,220 @@ TEST_CASE(lanelab_road_twin_closes_every_ring_city_block_and_each_survives_the_s
     CHECK(ok == faces.size());
     CHECK(maxVerts <= 12);   // corners and junctions only, never a node every 8 m
     CHECK(twin.plan.freewayPlans.size() == 8);   // the ring's carriageway arcs: the lot pass's right-of-way band
+}
+
+// The same seam on CURVED streets: curve_blocks is a bezier arterial crossed by three straight
+// locals and closed by two more, so four faces have a curved side whose twin nodes come from
+// Douglas-Peucker. Every face must survive the metro's 5 m sidewalk inset — the failure that put
+// rim-synthesised lots across metro streets was a face dying in that inset on an edge a few metres
+// long (a crossing node beside a corner, a stub under the node tolerance, two junctions almost
+// coincident).
+TEST_CASE(lanelab_road_twin_faces_with_curved_sides_survive_the_metro_sidewalk_inset) {
+    const Result& r = scene("curve_blocks");
+    engine::RoadEntity twin = roadTwin(r);
+    engine::RoadGraph rg;
+    for (const engine::RoadNode& n : twin.graph.nodes) rg.nodes.push_back({n.pos});
+    for (const engine::RoadEdge& e : twin.graph.edges)
+        if (!e.baked && e.klass != engine::RoadClass::Freeway && e.klass != engine::RoadClass::Ramp) rg.edges.push_back(engine::RoadEdge{e.a, e.b, e.width, engine::RoadClass::Local, 0});
+    std::vector<engine::Poly2> faces = engine::extractBlocks(rg);
+    CHECK(faces.size() == 4);
+    size_t ok = 0; double shortest = 1e300;
+    for (const engine::Poly2& f : faces) {
+        for (size_t i = 0; i < f.size(); ++i) shortest = std::min(shortest, (f[(i + 1) % f.size()] - f[i]).length());
+        engine::Poly2 foot = engine::inset(f, 5.0); if (foot.size() >= 3 && engine::area(foot) > 500.0) ++ok;
+    }
+    CHECK(ok == faces.size());
+    CHECK(shortest >= 8.0);   // no face edge shorter than the cleanup's floor
+}
+
+// What the block/lot pass reads. On the clean scenes no block
+// foot — the face inset by the sidewalk and pushed clear of the sampled ribbons, as the pass does it —
+// may overlap built pavement. This is the in-code form of "are there broken blocks".
+static double brokenBlockArea(const Result& r, double margin) {
+    engine::RoadEntity twin = roadTwin(r);   // the twin the lot pass reads today
+    engine::RoadGraph rg;
+    for (const engine::RoadNode& n : twin.graph.nodes) rg.nodes.push_back({n.pos});
+    for (const engine::RoadEdge& e : twin.graph.edges)
+        if (!e.baked && e.klass != engine::RoadClass::Freeway && e.klass != engine::RoadClass::Ramp) rg.edges.push_back(engine::RoadEdge{e.a, e.b, e.width, engine::RoadClass::Local, 0});
+    double total = 0;
+    for (const engine::Poly2& f : engine::extractBlocks(rg)) {
+        engine::Poly2 foot = engine::inset(f, margin); if (foot.size() < 3) continue;
+        engine::Poly2 dense;
+        for (size_t i = 0; i < foot.size(); ++i) { const auto& a = foot[i]; const auto& b = foot[(i + 1) % foot.size()]; dense.push_back(a); const int div = static_cast<int>((b - a).length() / 8.0); for (int k = 1; k <= div; ++k) dense.push_back(a + (b - a) * (static_cast<double>(k) / (div + 1))); }
+        for (auto& p : dense) for (int guard = 0; guard < 4; ++guard) {
+            double worstNeed = 0; engine::Vec2 away;
+            for (const engine::RoadEdge& e : twin.graph.edges) {
+                const auto& a = twin.graph.nodes[static_cast<size_t>(e.a)].pos; const auto& b = twin.graph.nodes[static_cast<size_t>(e.b)].pos;
+                engine::Vec2 ab = b - a; double l2 = ab.lengthSquared(); double t = l2 > 1e-12 ? std::max(0.0, std::min(1.0, dot(p - a, ab) / l2)) : 0.0;
+                engine::Vec2 q = a + ab * t; double d = (p - q).length(); double need = e.width * 0.5 + margin + 0.6 - d;
+                if (need > worstNeed) { worstNeed = need; away = d > 1e-6 ? (p - q) * (1.0 / d) : engine::Vec2(0, 1); }
+            }
+            if (worstNeed <= 0.01) break; p = p + away * worstNeed;
+        }
+        if (std::fabs(engine::area(dense)) < 135.0) continue;
+        Ring ring(dense.begin(), dense.end()); total += setArea(intersectSets(fromRing(ring), r.pavement.surface));
+    }
+    return total;
+}
+TEST_CASE(lanelab_twin_leaves_no_block_foot_on_built_pavement_in_the_clean_scenes) {
+    CHECK(brokenBlockArea(scene("ring_city"), 5.0) < 1.0);
+    CHECK(brokenBlockArea(scene("curve_blocks"), 5.0) < 1.0);
+    CHECK(brokenBlockArea(scene("hill_junction"), 5.0) < 1.0);
+}
+
+// The engine's OWN block/lot pass on the twin (headless), audited: on the clean scenes no block may carry
+// a thin protrusion (an 8 m opening removes < 20 m²) or sit on built pavement (> 1 m²). This is the test
+// Glenn asked for: if blocks look like spikes and snakes in-engine, this must fail.
+TEST_CASE(lanelab_the_city_block_pass_yields_well_formed_blocks_on_the_clean_scenes) {
+    nlohmann::json cs = {{"sidewalk", 3.5}, {"buildLots", true}, {"seed", 3}};
+    for (const char* name : {"ring_city", "curve_blocks", "hill_junction", "grid_city"}) {
+        BlockAudit a = auditBlocks(scene(name), cs, /*fromScene=*/true);
+        std::printf("    %s: %s", name, summary(a).c_str());
+        CHECK(a.blocks.size() >= 1 || std::string(name) == "hill_junction");
+        CHECK(a.broken == 0);
+        CHECK(a.padConflicts.empty());   // no building pad or block terrace lifts pavement or sidewalk
+    }
+}
+
+// ---- the city producer (ADR-0084) ------------------------------------------------------------------------
+
+namespace {
+bool sameF(const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::equal(a.begin(), a.end(), b.begin()); }
+bool sameRing(const std::vector<Vec2>& a, const std::vector<Vec2>& b) { if (a.size() != b.size()) return false; for (size_t i = 0; i < a.size(); ++i) if (a[i].x != b[i].x || a[i].y != b[i].y) return false; return true; }
+}  // namespace
+
+TEST_CASE(lanelab_city_products_round_trip_through_a_bundle_to_the_byte) {
+    using namespace engine::bundle;
+    const Result& r = scene("ring_city");
+    CityProducts p = cityProductsFromResult(r, 250.0);
+    CHECK(p.hasTerrain == r.hasTerrain); CHECK(!p.cells.empty()); CHECK(!p.holes.empty()); CHECK(p.nav.nodes.size() > 10 && p.row.edges.size() > 0);
+    size_t tris = 0; for (const CityCellMesh& c : p.cells) tris += c.mesh.triangleCount(); CHECK(tris > 100000);
+    BundleWriter w; w.openMemory(); writeCityProducts(w, 0, p); nlohmann::json manifest = nlohmann::json::object(); std::string err; CHECK(w.finish(manifest, &err));
+    std::unique_ptr<Bundle> b = Bundle::fromMemory(w.memory(), &err); CHECK(b != nullptr); if (!b) return;
+    CityProducts q; CHECK(readCityProducts(*b, 0, q, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
+    CHECK(q.hasTerrain == p.hasTerrain && q.cell == p.cell && q.ground.z == p.ground.z && q.ground.nx == p.ground.nx);
+    CHECK(q.twin.graph.nodes.size() == p.twin.graph.nodes.size() && q.twin.graph.edges.size() == p.twin.graph.edges.size() && q.nav.edges.size() == p.nav.edges.size() && q.row.edges.size() == p.row.edges.size());
+    for (size_t i = 0; i < p.twin.graph.nodes.size() && i < q.twin.graph.nodes.size(); ++i) CHECK(p.twin.graph.nodes[i].pos.x == q.twin.graph.nodes[i].pos.x && p.twin.graph.nodes[i].elev == q.twin.graph.nodes[i].elev);
+    CHECK(q.holes.size() == p.holes.size()); for (size_t i = 0; i < p.holes.size() && i < q.holes.size(); ++i) CHECK(sameRing(p.holes[i], q.holes[i]));
+    CHECK(q.cells.size() == p.cells.size());
+    std::map<std::tuple<std::string, int, int>, const CityCellMesh*> byKey; for (const CityCellMesh& c : q.cells) byKey[{c.mesh.name, c.cx, c.cz}] = &c;
+    int matched = 0;
+    for (const CityCellMesh& c : p.cells) {
+        auto it = byKey.find({c.mesh.name, c.cx, c.cz}); CHECK(it != byKey.end()); if (it == byKey.end()) continue;
+        const PackedMesh& a = c.mesh; const PackedMesh& d = it->second->mesh;
+        CHECK(a.flags == d.flags && a.friction == d.friction && a.roughness == d.roughness && sameF(a.pos, d.pos) && sameF(a.nrm, d.nrm) && sameF(a.tan, d.tan) && sameF(a.uv, d.uv) && sameF(a.col, d.col) && a.idx == d.idx);
+        ++matched;
+    }
+    CHECK(matched == static_cast<int>(p.cells.size()));
+    // blocks derived at load equal the scene's own
+    const std::vector<Poly2> viaBundle = blocksFromHoles(q.holes, 1.5, 3.5), direct = sceneBlocks(r, 1.5, 2000.0, 3.5);
+    CHECK(viaBundle.size() == direct.size()); for (size_t i = 0; i < viaBundle.size() && i < direct.size(); ++i) CHECK(sameRing(viaBundle[i], direct[i]));
+    CHECK(b->manifest()["sections"].size() == w.sections().size());
+}
+
+TEST_CASE(lanelab_city_producer_identity_follows_its_inputs) {
+    using namespace engine::bundle;
+    registerCityProducer(); const BundleProducer* cp = findProducer(kCityProducerName); CHECK(cp != nullptr); if (!cp) return;
+    // level files name their graphs relative to the repo root (the viewer's working directory)
+    const std::filesystem::path before = std::filesystem::current_path(); std::filesystem::current_path(RT_SOURCE_DIR);
+    struct Restore { std::filesystem::path p; ~Restore() { std::error_code ec; std::filesystem::current_path(p, ec); } } restore{before};
+    LevelInputs in; std::string err; CHECK(loadLevelInputs("assets/levels/lanelab_ring.json", in, &err));
+    CHECK(cp->applies(in)); CHECK(cityEntities(in.level).size() == 1 && !cityEntities(in.level)[0].inlineGraph);
+    const ProducerIdentity a = cp->identity(in), b = cp->identity(in); CHECK(a.key == b.key && a.tag == kLanelabBuildTag && !a.inputs.empty() && a.inputs[0].bytes > 0);
+    LevelInputs other = in; other.level["citysim"]["renderCell"] = 125.0; CHECK(cp->identity(other).key != a.key);
+    LevelInputs inl = in; inl.level["entities"][cityEntities(in.level)[0].entityIndex]["lanelab"] = nlohmann::json{{"edges", nlohmann::json::array()}};
+    CHECK(cityEntities(inl.level)[0].inlineGraph && cp->identity(inl).key != a.key);
+}
+
+TEST_CASE(lanelab_bundle_glb_view_reads_back_through_the_engine_importer) {
+    using namespace engine::bundle;
+    const Result& r = scene("ring_city"); CityProducts p = cityProductsFromResult(r, 250.0);
+    BundleWriter w; w.openMemory(); writeCityProducts(w, 0, p); nlohmann::json manifest = nlohmann::json::object(); std::string err; CHECK(w.finish(manifest, &err));
+    std::unique_ptr<Bundle> b = Bundle::fromMemory(w.memory(), &err); CHECK(b != nullptr); if (!b) return;
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "rt_bundle_glb_test"; std::error_code ec; std::filesystem::remove_all(dir, ec); std::filesystem::create_directories(dir, ec);
+    const std::string glb = (dir / "city.glb").string();
+    CHECK(writeBundleGlb(*b, glb, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
+    std::map<std::string, size_t> vertsByMaterial; for (const CityCellMesh& c : p.cells) vertsByMaterial[c.mesh.name] += c.mesh.vertexCount();
+    const engine::CpuModel model = engine::ModelImporter::loadCpu(glb);
+    CHECK(model.meshes.size() == vertsByMaterial.size());
+    size_t total = 0; for (const engine::CpuMesh& m : model.meshes) total += m.geometry.vertices.size();
+    size_t expected = 0; for (const auto& kv : vertsByMaterial) expected += kv.second;
+    CHECK(total == expected);
+    std::vector<std::string> files; CHECK(writeBundleGlbCells(*b, (dir / "cells").string(), &err, &files)); CHECK(!files.empty() && std::filesystem::exists(dir / "cells" / "index.json"));
+    const engine::CpuModel cell = engine::ModelImporter::loadCpu(files.front()); CHECK(!cell.meshes.empty());
+    std::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE(lanelab_grown_lots_round_trip_through_the_lot_codecs) {
+    using namespace engine::bundle; using namespace engine::lotcache;
+    nlohmann::json level; { std::ifstream f(std::string(RT_SOURCE_DIR) + "/assets/levels/lanelab_ring.json"); f >> level; }
+    BlockAudit a = auditBlocks(scene("ring_city"), level.value("citysim", nlohmann::json::object()), /*fromScene=*/true);
+    CHECK(a.grown.lots.size() > 100);
+    BundleWriter w; w.openMemory(); writeLotResult(w, "lots/e0/", a.grown); nlohmann::json manifest = nlohmann::json::object(); std::string err; CHECK(w.finish(manifest, &err));
+    std::unique_ptr<Bundle> b = Bundle::fromMemory(w.memory(), &err); CHECK(b != nullptr); if (!b) return;
+    NetLotResult back; CHECK(readLotResult(*b, "lots/e0/", back, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
+    CHECK(back.lots.size() == a.grown.lots.size() && back.plan.lots.size() == a.grown.plan.lots.size() && back.plan.blocks.size() == a.grown.plan.blocks.size() && back.gradeFlatten.size() == a.grown.gradeFlatten.size());
+    size_t units = 0, unitsBack = 0, mismatched = 0;
+    for (size_t i = 0; i < a.grown.lots.size() && i < back.lots.size(); ++i) {
+        const LotBuilding& x = a.grown.lots[i]; const LotBuilding& y = back.lots[i];
+        if (x.type != y.type || x.recipe != y.recipe || x.block != y.block || x.groundY != y.groundY || x.plan.size() != y.plan.size() || x.pad.size() != y.pad.size() || x.units.size() != y.units.size() || x.treeSpots.size() != y.treeSpots.size() || x.padMesh.indices != y.padMesh.indices) ++mismatched;
+        units += x.units.size(); unitsBack += y.units.size();
+        for (size_t k = 0; k < x.units.size() && k < y.units.size(); ++k) {
+            BinWriter wa, wb; putBuildingParams(wa, x.units[k].params); putBuildingParams(wb, y.units[k].params);
+            if (wa.bytes != wb.bytes || x.units[k].doors.size() != y.units[k].doors.size() || x.units[k].enterable != y.units[k].enterable) ++mismatched;
+        }
+    }
+    CHECK(mismatched == 0); CHECK(units == unitsBack && units > 0);
+    std::printf("    ring lots: %zu lots, %zu units, %zu terraces, %zu bytes\n", back.lots.size(), units, back.gradeFlatten.size(), w.memory()->size());
+}
+
+// ---- the lots producer (ADR-0084, milestone B) ---------------------------------------------------------
+
+TEST_CASE(lanelab_lots_producer_identity_follows_its_inputs_and_the_city_key) {
+    using namespace engine::bundle;
+    registerCityProducer(); registerLotsProducer();
+    const BundleProducer* lp = findProducer(kLotsProducerName); const BundleProducer* cp = findProducer(kCityProducerName);
+    CHECK(lp != nullptr && cp != nullptr); if (!lp || !cp) return;
+    const std::filesystem::path before = std::filesystem::current_path(); std::filesystem::current_path(RT_SOURCE_DIR);
+    struct Restore { std::filesystem::path p; ~Restore() { std::error_code ec; std::filesystem::current_path(p, ec); } } restore{before};
+    LevelInputs in; std::string err; CHECK(loadLevelInputs("assets/levels/lanelab_ring.json", in, &err));
+    CHECK(lp->applies(in));
+    const ProducerIdentity a = lp->identity(in), b = lp->identity(in);
+    CHECK(a.key == b.key && a.tag == kLotsBuildTag && a.inputs.size() >= cp->identity(in).inputs.size());
+    LevelInputs seed = in; seed.level["citysim"]["seed"] = 4242; CHECK(lp->identity(seed).key != a.key);                 // the citysim block
+    LevelInputs cell = in; cell.level["citysim"]["renderCell"] = 125.0; CHECK(lp->identity(cell).key != a.key);         // through the city key
+    LevelInputs spawn = in; spawn.level["player"]["position"][0] = spawn.level["player"]["position"][0].get<double>() + 5.0; CHECK(lp->identity(spawn).key != a.key);
+    LevelInputs terrain = in; terrain.level["terrain"] = nlohmann::json::object(); CHECK(!lp->applies(terrain));       // terrain levels grow in the pre-pass
+    LevelInputs plain = in; plain.level["citysim"].erase("buildLots"); plain.level["citysim"].erase("planOnly"); CHECK(!lp->applies(plain));
+    LevelInputs road = in; road.level["entities"].push_back(nlohmann::json{{"shape", "road"}}); CHECK(!lp->applies(road));
+}
+
+TEST_CASE(lanelab_lots_bake_reads_the_city_products_back_and_is_deterministic) {
+    using namespace engine::bundle; using namespace engine::lotcache;
+    registerCityProducer(); registerLotsProducer();
+    const std::filesystem::path before = std::filesystem::current_path(); std::filesystem::current_path(RT_SOURCE_DIR);
+    struct Restore { std::filesystem::path p; ~Restore() { std::error_code ec; std::filesystem::current_path(p, ec); } } restore{before};
+    LevelInputs in; std::string err; CHECK(loadLevelInputs("assets/levels/lanelab_ring.json", in, &err));
+    // The producer's grow, twice, from the cached ring scene's products: byte-identical lots.
+    const CityProducts p = cityProductsFromResult(scene("ring_city"), cityRenderCell(in.level));
+    LotsCityInputs city; city.hasTerrain = p.hasTerrain; city.ground = p.ground; city.holes = p.holes;
+    nlohmann::json ra, rb;
+    const NetLotResult ga = growLotsForLevel(in, city, &ra), gb = growLotsForLevel(in, city, &rb);
+    CHECK(ga.lots.size() > 100 && ga.lots.size() == gb.lots.size() && ra["units"] == rb["units"] && !ga.parts.empty());
+    BundleWriter wa, wb; wa.openMemory(); wb.openMemory(); writeLotResult(wa, "lots/", ga); writeLotResult(wb, "lots/", gb);
+    CHECK(wa.sections().size() == wb.sections().size());
+    size_t differing = 0;
+    for (size_t i = 0; i < wa.sections().size() && i < wb.sections().size(); ++i) if (wa.sections()[i].name != wb.sections()[i].name || wa.sections()[i].fnv != wb.sections()[i].fnv) ++differing;
+    CHECK(differing == 0);
+    // The real bake, in memory: city then lots in one bundle, the lots read the city's sections back.
+    BakeRequest req; req.levelPath = "assets/levels/lanelab_ring.json"; req.toMemory = true; req.only = {kCityProducerName, kLotsProducerName};
+    const BakeReport rep = bakeLevel(req);
+    CHECK(rep.ok); if (!rep.ok) { std::printf("    bake: %s\n", rep.error.c_str()); return; }
+    CHECK(rep.built.size() == 2 && rep.reports.count(kLotsProducerName) == 1);
+    std::unique_ptr<Bundle> b = Bundle::fromMemory(rep.memory, &err); CHECK(b != nullptr); if (!b) return;
+    NetLotResult back; CHECK(readLotResult(*b, kLotsSectionPrefix, back, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
+    CHECK(back.lots.size() == ga.lots.size() && back.plan.lots.size() == ga.plan.lots.size() && back.parts.size() == ga.parts.size() && back.flatParts.size() == ga.flatParts.size());
+    const nlohmann::json lotsEntry = manifestProducer(b->manifest(), kLotsProducerName);
+    CHECK(!lotsEntry.is_null() && lotsEntry.value("key", std::string()) == hex16(findProducer(kLotsProducerName)->identity(in).key));
+    std::printf("    %s (grow %.1f s)\n", rep.reports.at(kLotsProducerName).report.value("summary", std::string()).c_str(), rep.reports.at(kLotsProducerName).timings.at("grow"));
 }

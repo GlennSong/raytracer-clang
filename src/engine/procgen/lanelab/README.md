@@ -89,3 +89,301 @@ survives the sidewalk inset (the failure that once emptied every grid block: a n
 straight edge collapses the miter inset); `RT_LOT_PLAN_SVG=<path>` writes the parceller's blocks,
 lots and built plans; `RT_LANELAB_TWIN_SVG=<path>` writes the twin graph with junction dots.
 
+## After the first drive (2026-09-04)
+
+Glenn drove metro v2's freeway in the engine: ramps on and off work as expected. His list, and where
+each stands:
+
+1. **Junction boxes — done.** Lane paint stops inside any face a crossing street shares at the same
+   level (`deck_mesh.cpp`: `inBox`, then the merged per-street spans so a divided cross road is one
+   junction). Every street approach gets a zebra crosswalk (0.5 m stripes on a 1 m pitch across the
+   paved width, 1–4 m before the box) and a stop bar where the crossing road's rank is at least its own.
+2. **Lots clear of ramps — done, verifying.** The twin's freeway and ramp edges feed the lot pass as
+   the routed right-of-way (per-class keep, under-deck re-zoning), and their edge WIDTH carries the
+   earthwork (paved + 2 × conform_w), which the building-clearance check reads. Declaring ramps as
+   freeway class was tried and rejected: it re-zoned every block inside the frontage roads.
+3. **Clearance — done.** Importer clearance 6.5 → 8 m over crossing streets (about 6.8 m under the
+   girder); the climb limit went to 18 m so the higher freeway keeps its four diamonds.
+4. **Parapets and undercarriage — done.** A 0.9 m parapet on the OUTER edge of the shoulder beside every
+   deck boundary edge owned by a freeway or ramp lane that runs along the lane and stands more than
+   1.5 m above ground (the first cut stood it inside the lane: a ramp had 2.3 m between walls and cars stuck); a 1.4 × 1.6 m
+   box girder under every elevated freeway/ramp lane. Concrete, so collidable.
+5. Ramps are long but work; no change asked.
+
+Still open from the same drive: the metro's east-frontage faces that parcel no lots; the lab levels'
+low sun; 3 min of build at level load for the metro.
+
+## Blocks that vanished (2026-09-05)
+
+Glenn: the lot outlines in the lane-lab metro followed the OLD metro road graph, not the new one, and
+lots crossed streets. He was right about the mechanism being in the code, not the data. `lanelab_tool
+twin <graph> --margin 5 [--at x y]` reproduces it headless: the lot pass's first step insets each block
+face by the sidewalk with a miter offset that REJECTS the whole face when any edge is shorter than the
+offset can turn around. Every dead face counts as open ground for the rim synthesiser, which lays its
+rectangles along the face's boundary streets and straight across the streets inside — those rectangles
+were the "old" outlines. Metro at the 5 m margin: 30 of 88 faces dead. The twin manufactured the
+short edges: a vertex every couple of metres on curved streets (0.25 m simplification), a crossing node
+inserted beside a corner, a street end overshooting its T by less than the node tolerance, two junctions
+almost coincident. The twin now simplifies at 1.5 m (widths padded by the same), drops corners within
+6 m of a junction, removes dead-end stubs under 8 m and contracts junction pairs under 8 m: 3 of 88
+faces dead, all with genuine 6.5–7 m edges. The chords are also pinned straight for the engine's
+sampler (a node with no tangent and two neighbours gets a Catmull-Rom tangent and bows). Gate:
+`lanelab_road_twin_faces_of_a_curved_junction_survive_the_metro_sidewalk_inset`. Measurement tool:
+`tools/lanelab_overlap.py` (blocks/lots/buildings against road ribbons, from a city map or a plan dump).
+Ramps: the lot pass excludes ramp class as block frontage, so an at-grade ramp foot left its face whole
+and lots were parcelled across the ramp lane. The twin now splits every ramp at the 1.5 m mark and emits
+the at-grade runs as street edges (face boundaries), the elevated runs as ramps (right-of-way). Metro
+lots on streets: 131 → 40; buildings on streets: 0 throughout. `tools/lanelab_lots_over_roads.py` draws
+the parceller's blocks, lots and buildings over the lab's pavement plan (with zooms) — the picture that
+made this obvious.
+Two follow-ups on the ramp split: an at-grade ramp run beyond its host street's `lots_range` (the outer
+feet, past the freeway) is baked like the street there, else the rim synthesiser lines it with lots in
+open country; and a "gore ribbon" down the wedge between ramp and street was tried and gated off
+(`kGoreRibbons`): its chunk endpoints merged into street nodes and the short-edge cleanup contracted
+real junctions (metro lost 49 of 143 blocks). The ~38 lots still in ramp-foot gores need the wedge as a
+face of its own. The lab levels now also publish a `LevelRoadGraph` from the twin when the level has
+none, so `citymap <path> all`, street furniture and the citysim nav work on lane-lab streets.
+
+## Broken blocks, validated in code (2026-09-05)
+
+`lanelab_tool twin <graph> --margin <sidewalk>` now reports BROKEN BLOCKS: every block foot — the face
+inset by the margin and pushed clear of the sampled ribbons exactly as `pushPolyClearOfRoads` does —
+that overlaps the BUILT paved surface (every lane, freeways and ramps included), with the roads it
+crosses. Ring city 0 of 16, curve_blocks 0 of 4; metro 66 of 100 (6,222 m²): every foot over 300 m² has
+a RAMP inside it, the rest are junction fillets under 100 m². Gate:
+`lanelab_twin_leaves_no_block_foot_on_built_pavement_in_the_clean_scenes`.
+
+The structural fix — a LOT TWIN with every deck run relabelled as a street so it bounds faces, while the
+class-faithful twin feeds the unified graph and the right-of-way — is written (`roadTwin(..., forLots)`,
+`--lot-twin`) but PARKED (`kLotTwin` in the loader): on the metro it produced two merged faces of 163k
+and 54k m² spanning dozens of streets. Suspect: ramps' gore ends dangle beside the carriageway
+centreline instead of meeting it, so the carriageway boundary is never closed there. Until it is fixed,
+lots still parcel across the elevated ramp runs inside blocks.
+
+Maps: with a lab level running, `citymap <path.svg> all` over the control channel (or
+`tools/lanelab_shots.py LEVEL OUT --cmd "citymap <abs path> all"`) writes the engine's layered map;
+`tools/lanelab_svg2png.py map.svg map.png 2400 --layers=roads,curbs,blocks,lots` rasterises the block
+plan alone (layer styles inherited from the `<g>` groups, legend dropped). Spurs: `lanelab_tool twin`
+counts dead-end spurs per face; line ends now snap onto curved roads out to the simplification
+tolerance and leftover dead ends are bridged to the nearest street within 20 m (metro: 44 → 20 dead
+ends, 8 spurs on 6 faces remain).
+
+## One representation (2026-09-05)
+
+Glenn: two representations will cause problems; there should be one source of truth, and the prototype
+should commit to the new one. Adopted. The lane lab's PAVEMENT is the source of truth for the city:
+
+- **City blocks are the holes in the paved surface** (`block_audit.h` `sceneBlocks`: lanes + shoulders
+  unioned, holes ≥ 2000 m², simplified at 1.5 m so kerb-return fillets do not reverse under the pass's
+  inset). No graph, no face walk. The loader hands them to the engine's `growLotBuildings(blocks, …)`
+  entry point with NO clearance graph — the blocks are exact to the kerb, so nothing can land on the road.
+- **The twin is a derived graph, not a RoadEntity.** `roadTwin` still produces the class-faithful road
+  graph, but only to publish the level's `LevelRoadGraph` for the citysim nav, street furniture and the
+  map writer, the way `deck_mesh` derives triangles for rendering. Nothing extracts blocks from it.
+- **The audit runs the real pass headless.** `lanelab_tool blocks <graph> [--citysim level.json] --out dir`
+  builds the scene, runs `growLotBuildings` on its holes, writes `blocks.svg` (pavement, blocks tinted
+  red where broken, lots, built plans) and prints every broken block with its spike area, area on
+  pavement, convexity and the roads under it. Gate: `lanelab_the_city_block_pass_yields_well_formed_blocks_
+  on_the_clean_scenes` (grid, ring, curve, hill) — the first version of this gate failed on three of them
+  while the older twin tests passed, which is what a real gate is for. `--graph-blocks` keeps the old
+  face-extraction path for comparison only.
+
+## Walls (2026-09-06)
+
+Glenn hit "a very thin vertical edge in the middle of a freeway lane", then "actual bits of walls", walls
+across exit gores, and gaps and missing end caps between wall pieces. One cause and one missing tool:
+
+- A weld crack is an edge used by one triangle, so it was a deck *boundary* to the parapet rule and to the
+  slab's side faces: a 0.9 m wall or a height step down the middle of a lane. `deck_mesh.cpp` now tells a
+  deck edge from an internal seam by testing a point just beyond the edge for SAME-LEVEL pavement (a
+  street under the viaduct is pavement in plan but not this deck). Seams get no wall and no side face; the
+  build prints their count and first positions (`lanelab: parapets on N deck edges; M internal seams …`).
+  The same test opens the exit gores: the freeway's outer edge beside the departing ramp is a seam.
+- `sweepWall(mesh, pts, z, offOuter, offInner, height, color, closed)`: the one wall builder — eligible
+  boundary edges are chained into runs, corners mitred (clamped 2x), open runs capped, per-point offsets so
+  a run can pass from a freeway shoulder to a ramp shoulder. Any future wall (retaining, kerb, barrier)
+  goes through it.
+
+## From the second drive (2026-09-06)
+
+Glenn's list and where each stands:
+
+1. **Holes in the carriageway with the wall running past** — fixed. Invariant added first: every lane's
+   footprint must be covered by deck triangles (`every lane's footprint is covered …`, flags lanes under
+   60 %); it named three metro lanes (c16.f0, c135.f0, c150.b0) at 6 % coverage. Cause: the cover pass
+   in `buildSurfaces` pre-filtered CDT centroids against `bounds(footprints[li][0])`, the bounding box of
+   the footprint's *first* polygon only. A lane whose closing pieces left a detached 3 m² sliver as
+   polygon 0 was tested against the sliver's box, so its whole 390 m² strip failed the box test, never
+   reached `contains`, and every triangle there had an empty cover list and was dropped. The parapet
+   pass keyed on the lane's footprint edge, not on the triangles, so the wall ran on past the hole.
+   `bounds(const PolySet&)` now spans every polygon; the same `[0]` box was in three places in
+   `deck_mesh.cpp` (seam test, girders, parapet eligibility) and is gone there too. Metro: PASS, no lane
+   below threshold; +609 triangles; nothing else in the invariant report moved.
+2. **Ramps are long; they should land on the nearest suitable road and dovetail into it** — design work,
+   not started: an interchange planner picking the nearest collector-or-better within the ramp's climb,
+   ending as an added lane with a turn pocket. The lane machinery exists; the planner does not.
+3. **Freeway too low for its undercarriage** — measured now, not assumed. New invariant `grade-separated
+   pairs clear their structure`: for every lane pair that is separated everywhere it overlaps, the smallest
+   deck-to-deck gap must be ≥ `under_clearance` (5 m) + slab + `structure_depth` (1.6 m girders); the
+   detail names the pair, gap, both heights and the point. It found four things the old pass missed:
+   - the pass tested the centreline crossing point only, and a floor tent peaks at its station and falls at
+     design grade, so the deck over the far kerb of a 20 m road sat 0.5 m low. Floor points now carry a
+     **half-span** (`floorPts` is x, y, z, half-span) over which the hold is flat, covering the lower road's
+     paved band plus the upper road's own width along the upper road. Holding three separate points did
+     not work: the max of two cones 14 m apart sags 0.17 m between them.
+   - the segment test missed a road whose END lies on the other's interior (the ring's freeway arcs meet at a
+     node straight over the arterial; the arc that starts there was found, the one ending a hair short of the
+     line was not, so one side of every such node stayed low). Ends within the two roads' paved half-widths
+     now count; a shared node still does not.
+   - **ramps crossing streets below bridge height were nobody's**: `crossingConsistency` excluded ramps, the
+     clearance pass skipped anything under `bridge_h`, so exit ramps sat a metre over local streets (that
+     was the undercarriage collision). Ramps now take part in crossing consistency as the side that never
+     moves: the street rises or dips to meet a ramp it crosses at grade, exactly as streets already met
+     each other. The line between "at grade" and "structure" for a ramp is `ramp_level_dz` (1.5 m, the
+     same height the twin uses to call a ramp run a street), not `bridge_h`: with the 4 m line the two
+     rules fought — a frontage road was hauled 3 m up to meet an on-ramp, the ramp was then lifted to
+     clear it, the road fell back, twelve times over — and each action now moves away from the line.
+   - lifted decks must re-agree at their nodes: the consistency loop runs again after each lift round, and
+     the node check names its worst node.
+   A ramp's floor tent is capped by its class's maximum grade from either anchor, so a hold the ramp cannot
+   afford is met as far as the grade allows and the invariant names the remainder — no cliff (the first
+   version produced 580 % grades). Ring: 0 of 96 pairs short. Metro: 14 of 126 short (was 50), and every
+   one is a ramp that cannot afford the lift between its anchors (fr_a|d1_in_off, fr_b|d3_in_on,
+   c65|d0_in_off, fr_b|d3_in_off — the ramp planner's job) or the ramp-landing dovetail where the ramp
+   deck still sits ~1 m over its landing street (c6|d0_in_on — the d0 step). Side effects of the round on
+   metro: weld cracks 79 → 34, terrain-above-deck samples 2115 → 1105, node mismatch 0.4 cm; one local
+   street (c11) now climbs 15 % to meet an at-grade ramp — the planner would land the ramp on it instead.
+4. **Piers in the road** — a pier's footprint is tested against every other road's pavement, slides up to
+   half a bay along the span, or the bay goes without. Piers in the median for dual carriageways: next.
+5. **Medians in skinny openings** — a hole in the asphalt that a 4 m opening removes entirely (and under
+   2000 m²) is a kerbed grass island via the median layer; anything with a body is land, a block.
+6. **Squared-off land that became no block** — the parceller's miter inset rejected whole holes over one
+   short kerb edge (ring: its two largest, 61k and 57k m²). The lab now insets holes with Clipper and hands
+   the parceller a zero margin. Ring 24 of 24 holes → blocks; metro 105 of 105 (1739 lots, 0 on pavement).
+   `lanelab_tool blocks` reports any hole that yields no block, with the reason.
+
+
+## The raised slab in the 4-way (2026-09-07)
+
+Glenn stood at metro (−534, 160) below the c67/c70/c199/c196 junction and saw a slab standing a metre
+proud inside the intersection, concrete sides showing, ground visible beneath. The lane decks there were
+clean — `--probe` showed all four roads meeting at 21.53 m and every lane's deck agreeing — and the
+new step detector found no deck step within 60 m. It was the **sidewalk layer**: `layerMeshes` gave each
+layer vertex the height of the nearest road **spine**'s profile. At a corner between a wide arterial and a
+narrow local climbing at 4 %, a vertex beside the arterial's kerb is nearer the local's spine, so it took
+the local's height from 20 m up the hill. Layers now follow the pavement they border: the nearest
+**lane**'s deck (`DeckHeight::layerHeight`, shared by the mesher and the check).
+
+Validation, so this class of malformed geometry is caught in code rather than found by driving:
+
+- `driving surface has no steps (> kerb, < bridge_h)` — `surfaceSteps()` walks every deck boundary
+  edge and every sidewalk/shoulder/median ring, samples 0.35 m outside, and flags an edge standing more
+  than kerb height above or below the pavement there (under bridge height, so viaducts are not steps).
+  Fails on pavement steps; lips over bare ground are reported as information only, because an
+  abutment's transition cell (ground graded to the deck one node, natural the next, where the deck
+  passes bridge height) looks identical to an ungraded embankment edge. Metro after the layer rule: 3 step
+  edges citywide (shoulder slivers 0.3–0.5 m low at ramp gores), none within 60 m of Glenn's spot; the
+  five lab scenes: 0. `lanelab_tool build … --probe x y r`
+  prints the roads' profiles, every lane's own and deck height, deck ownership, separated pairs and the
+  steps within r of a point — the first thing to run when something looks wrong at a place.
+- `pads:` in the block audit (`lanelab_tool blocks`, exit 2; the block-pass test) — building pads and
+  block terraces are TerrainFlattens with priority over roads. Road-graph levels keep them off the
+  carriageway with roadClear; a lanelab level had no road graph there, so pads (plan + 2.2 m apron,
+  5 m feather) and terraces lifted pavement and sidewalk wholesale (metro: 393 flattens over 60 700 m²;
+  ring: 19 over 4 960 m²). The loader now builds a lanelab level's pads with `clipPadsToBlocks` and its
+  terraces with `lanelabTerraces`: footprints inset by the feather (2 m) and clipped to the block inset by
+  the same, so plane plus ramp end at the block line. `padsOnPavement` checks exactly those flattens
+  against conform's own grid nodes marked pavement or sidewalk, for the raw pads (the bug's size) and the
+  built ones (must be 0). One derivation for loader and audit: `lotPadFlatten` in city_lots.
+
+## The block at the end of the on-ramp, and the fast mesher (2026-09-07)
+
+**The block** was a pier of on-ramp d0_in_on: a 2.6 m concrete column from 6.8 m to 11.7 m, topped from the
+ramp's centreline PROFILE (12.66 m there) while the deck actually built at that point was 8.90 m — the
+lane's partner blend had pulled it 3.8 m down toward local street c6, whose lanes were within the 20 m
+blend radius. So the column stood 2.8 m proud of the surface. Found with `--probe` (own 12.66, deck 8.90,
+pier z1 11.66 at one point) after the map, the lot listing and a fresh-GLB scan had ruled out buildings,
+pads, places and layer triangles. Two fixes and two invariants:
+
+- piers (and the structure test that places them) use `deckRoad`, the height the road actually gets, never
+  the raw profile — `piers stay under their decks` (241 metro piers, all under the slab);
+- the partner blend fades to nothing between `same_level_dz` and `bridge_h` of vertical separation, but
+  keeps full pull within 3 m of the seam (a slip lane two metres off its cross street on the hill must still
+  land on it exactly: the first version without the seam rule opened a crack there) — `decks follow their
+  profiles` flags any lane pulled more than 2.5 m from its own profile.
+
+That second invariant now names the real defect underneath: the importer routed d0_in_on (from c8 to the
+freeway) straight down c6's corridor for ~60 m at 1–4 m above it, so their footprints overlap; the blend
+had been welding the ramp onto the street (a hidden 3.8 m dip), and without it the ramp's edge stands a
+level above c6's lanes (`driving surface` lists ~40 step edges there; metro cracks 34 → 25 otherwise). That
+is the ramp planner's job — a ramp must not share a street's corridor unless it becomes that street.
+
+**The mesher.** `buildSurfaces` was 89 % of a metro level start (168–183 s of 190). It is now parallel over
+all hardware threads (Glenn signed off: "make buildSurfaces fast"): a coarse grid over lane bounding boxes
+replaces the per-triangle scan of every lane, the cover pass runs in contiguous chunks whose results are
+concatenated in chunk order (byte-identical output: same 514 461 triangles, same deck), and the deck heights
+of every distinct (vertex, owner) pair are computed in parallel before the sequential weld, which assigns
+ids in first-use order as before. Metro: `cdt 0.5 s, cover 12.7 s, heights 0.3 s (24 threads), weld 0.2 s,
+decks 0.9 s` — surfaces 168 → 14.7 s, the lanelab build 190 → 36 s. `LANELAB_THREADS` overrides the count.
+Next on that clock: profiles 13.5 s (twelve agreement rounds each re-finding every crossing) and the cover
+pass's `H.own` projection onto long polylines; a build cache would take the rest to seconds.
+
+
+## The level bundle: build once, load from disk (2026-09-07, ADR-0084)
+
+A lanelab level no longer rebuilds its city on every start. `engine::bundle` (`src/engine/bundle/`) is a
+general one-file cache — `cache/levels/<key>/level.bundle` + `manifest.json` — of named, 64-byte-aligned,
+memory-mapped sections; the lab is its first **producer** (`city_producer.{h,cpp}`): per lanelab entity it
+writes `city/e<n>/cell/<cx>_<cz>/mesh/<material>` (float32 packed meshes split by the level's render cell),
+`city/e<n>/ground`, `roads/{twin,nav,row}`, `blocks/holes` (un-inset; the sidewalk inset happens at load),
+`cells`, `report`. The loader (`loadLaneLabEntity`) obtains the level's bundle once — from disk when the key
+matches, else baked now — and **always instantiates from bundle sections**, so a cold level and a cached one
+are the same geometry to the byte.
+
+- `rt_bake assets/levels/lanelab_ring.json [--out <root>] [--glb] [--glb-split cell] [--force] [--threads N] [--check]`
+  bakes from the command line (run from the repo root); `rt_bake --inspect <dir>` prints a bundle's identity,
+  producers, inputs and largest sections. The editor's **Bake level cache** button runs the same bake on a
+  worker thread with a status-bar progress bar and the Console raised, then reloads.
+- Key = graph JSON bytes + terrain grid file bytes + `citysim.renderCell` + `sizeof(Real)` + format +
+  `kLanelabBuildTag` (`city_producer.cpp`). **Bump the tag whenever the lab's output changes.**
+- `RT_NOCACHE=1` builds in memory and never touches disk; `RT_BUNDLE_WRITE=0` reads but does not write;
+  `RT_BUNDLE_REQUIRE=1` refuses to build; `RT_BUNDLE_DIR` moves the root. The `bundle?` control verb reports
+  the last hit/miss.
+- Blender: `--glb` writes `city.glb` (one object per material, tangents and vertex colours kept),
+  `--glb-split cell` writes `cells/<cx>_<cz>.glb` + `index.json` (one tile per 250 m cell; multi-select in
+  File → Import → glTF 2.0). Scene extras carry the manifest, the road twin as JSON and the pavement holes.
+- The invariant sweep is not part of a bake (it costs minutes on metro): `rt_bake --check` or
+  `lanelab_tool build` when you want it.
+- Baking metro showed where the rest of a level start went: `buildMeshes` was 143 s because three point
+  queries in `deck_mesh.cpp` (the seam test behind the parapets and slab sides, the junction-box test, the
+  paint classifier) scanned all 746 lanes per query and recomputed a footprint's bounding box from its
+  vertices on every call. They now use `laneBoxes()` once and the `LaneGrid` the cover pass already had
+  (`pavement.h`), candidates in ascending lane order so the answers are unchanged — ring bundle sections
+  byte-identical before and after, the ring bake 9.5 → 5.0 s; metro's mesh stage 143 → 110 s. What is left
+  of that 110 s is `H.deck` — the partner blend — evaluated per candidate in the seam test, the junction
+  boxes and the paint classifier; per-lane and parallelisable, and the next thing to take off a cold bake
+  (a cold metro bake is 154 s: build 42, meshes 110, pack + write 2). A warm metro load reads its city
+  products in 0.36 s and instantiates them in 0.16 s.
+
+### The lot pass as the second producer (2026-09-07, milestone B)
+
+- `lots` (`lots_producer.{h,cpp}`) grows the last lanelab entity's blocks — the pavement holes inset by the
+  level's sidewalk, on the lab's conformed grid — with the loader's own parameters (`engine/lot_grow_setup.*`
+  is the one place they are derived now; `growCityLots` calls it too) and writes the `NetLotResult` under
+  `lots/` (`procgen/city/lot_cache.*`: lots, plan, terraces, `parts/<PartId>`, `flat/<PartId>`).
+- It reads the city's sections **out of the bundle being written** (`BundleWriter::readBack`): built this
+  run or copied forward, the same bytes. No producer-to-producer side channel.
+- Key: city key + `citysim` + the spawn (the enterable building) + `style_book.lua`/`archetype_book.lua`
+  bytes + `kLotsBuildTag` (bump it when the grow's output changes). Applies to lab levels only (no `terrain`
+  block, no shape:"road" entities).
+- Loader: registers both producers before the first obtain; the lots come out of the city's bundle when its
+  manifest carries the current lots key, else `obtainForLevel(inputs, "lots")`, else an in-place grow.
+- Numbers: a warm metro level loads in 3.1 s end to end, ring in 0.6 s (`level_tests` prints per-level times).
+  Ring lots 24 blocks → 385 lots, 382 buildings, 1.6 M part triangles, grown in 1.3 s, read back in
+  0.11 s; metro 105 blocks → 1739 lots, 1741 buildings, 5.9 M part triangles, grown in 4.8 s, read in 0.96 s.
+  Bundles: ring 256 MB, metro 1.04 GB — the packed part meshes are the bulk (metro `lots/` ≈ 730 MB, one
+  wall part alone 83 MB on ring), because the grammar's parts are unwelded triangle soup. Welding or a
+  per-cell part split is the obvious size lever; the read is mmap'd, so size costs disk, not load time.
+- Tests: `lanelab_lots_producer_identity_follows_its_inputs_and_the_city_key`,
+  `lanelab_lots_bake_reads_the_city_products_back_and_is_deterministic` (two grows byte-identical; an in-memory
+  bake of city + lots reads back; the manifest key matches the identity).

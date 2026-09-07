@@ -43,6 +43,7 @@ bool contains(const Polygon2& p, const Vec2& q);   // holes excluded; boundary c
 bool contains(const PolySet& s, const Vec2& q);
 struct Box2 { double minX = 0, minY = 0, maxX = 0, maxY = 0; };
 Box2 bounds(const Polygon2& p);
+Box2 bounds(const PolySet& ps);              // over EVERY polygon of the set (a footprint may carry a detached sliver first)
 PolySet fromRing(const Ring& r);            // a single-ring polygon set (ring may be CW; normalised)
 
 // --- constrained Delaunay ----------------------------------------------------------------

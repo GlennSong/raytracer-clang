@@ -61,6 +61,13 @@ add_library(engine_core STATIC
     src/engine/states/debug_overlay_state.cpp
     src/engine/states/editor_state.cpp
     src/engine/mesh_builder.cpp
+    src/engine/bundle/bundle.cpp
+    src/engine/bundle/bake.cpp
+    src/engine/bundle/codecs.cpp
+    src/engine/glb_export.cpp
+    src/engine/bundle/bundle_glb.cpp
+    src/engine/procgen/city/lot_cache.cpp
+    src/engine/lot_grow_setup.cpp
     src/engine/editable_curve.cpp
     src/engine/curve_edit.cpp
     src/engine/animation_path.cpp
@@ -177,6 +184,18 @@ add_library(engine_core STATIC
     # the core is what lets a plain engine app carry none of the city's code.
 )
 target_include_directories(engine_core SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/third_party)
+# Build identity (ADR-0084): `git describe` at configure time into a generated header, so logs, the
+# `info` control verb and bundle manifests can say which engine built what. Content keys, not this
+# string, decide whether a bundle is current — a stale describe after commits is only cosmetic.
+execute_process(COMMAND git describe --always --dirty --tags
+                WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE RT_GIT_DESCRIBE OUTPUT_STRIP_TRAILING_WHITESPACE
+                ERROR_QUIET RESULT_VARIABLE RT_GIT_DESCRIBE_RC)
+if(NOT RT_GIT_DESCRIBE_RC EQUAL 0 OR RT_GIT_DESCRIBE STREQUAL "")
+    set(RT_GIT_DESCRIBE "unknown")
+endif()
+configure_file(${CMAKE_SOURCE_DIR}/src/engine/build_info.h.in ${CMAKE_BINARY_DIR}/generated/engine/build_info.h @ONLY)
+target_include_directories(engine_core PUBLIC ${CMAKE_BINARY_DIR}/generated)
 target_compile_options(engine_core PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(engine_core PUBLIC Threads::Threads)
 
@@ -388,6 +407,9 @@ if(RT_BUILD_LANELAB)
             src/engine/procgen/lanelab/lanelab_export.cpp
             src/engine/procgen/lanelab/level_import.cpp
             src/engine/procgen/lanelab/road_twin.cpp
+            src/engine/procgen/lanelab/block_audit.cpp
+            src/engine/procgen/lanelab/city_producer.cpp
+            src/engine/procgen/lanelab/lots_producer.cpp
         )
         target_include_directories(lanelab PUBLIC src)
         target_compile_options(lanelab PRIVATE -Wall -Wextra -Wpedantic)
@@ -414,6 +436,16 @@ if(RT_BUILD_LANELAB)
             target_link_libraries(engine_core PRIVATE lanelab)
             target_compile_definitions(engine_core PUBLIC RT_ENABLE_LANELAB=1)
         endif()
+
+# rt_bake (ADR-0084): prebuild a level's bundle from the command line — the same bakeLevel() the editor's
+# "Bake level cache" button calls. Producers register from the libraries linked in: the procedural city
+# from lanelab when RT_ENABLE_LANELAB is on.
+add_executable(rt_bake tools/rt_bake.cpp)
+target_link_libraries(rt_bake PRIVATE engine_core Threads::Threads)
+target_include_directories(rt_bake PRIVATE src)
+if(RT_ENABLE_LANELAB AND TARGET lanelab)
+    target_link_libraries(rt_bake PRIVATE lanelab)
+endif()
     else()
         message(WARNING "lanelab: Clipper2/CDT submodules missing — skipping lanelab targets")
     endif()
@@ -537,6 +569,8 @@ target_link_libraries(raytracer PRIVATE engine_core)
 # ============================================================
 add_executable(run_tests
     tests/main.cpp
+    tests/test_bundle.cpp
+    tests/test_lot_cache.cpp
     tests/test_math.cpp
     tests/test_slot_map.cpp
     tests/test_sparse_set.cpp
@@ -681,6 +715,7 @@ add_executable(run_tests
 )
 target_compile_options(run_tests PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(run_tests PRIVATE citysim engine_core)
+target_include_directories(run_tests PRIVATE src tests)   # engine headers include each other from the src root
 # The GPU erosion test chdirs here to reach shaders/metal/erosion.metal (the
 # kernels are compiled from disk, CWD-relative, like the renderer's shaders).
 target_compile_definitions(run_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -1235,10 +1270,14 @@ if(Qt6_FOUND)
         src/editor_app/editor_main.cpp
         src/editor_app/property_inspector.cpp
         src/editor_app/city_planner_panel.cpp
+        src/editor_app/bake_dialog.cpp
         src/game/arena_state.cpp
     )
     target_compile_options(editor_app PRIVATE -Wall -Wextra -Wpedantic)
     target_link_libraries(editor_app PRIVATE citysim engine_core Qt6::Widgets Threads::Threads)
+    if(RT_ENABLE_LANELAB AND TARGET lanelab)
+        target_link_libraries(editor_app PRIVATE lanelab)   # the city producer registers for "Bake level cache" (ADR-0084)
+    endif()
 
     if(RT_ENABLE_PHYSICS)
         target_sources(editor_app PRIVATE ${RT_PHYSICS_HOST_SOURCES})
@@ -1312,8 +1351,10 @@ if(Qt6_FOUND)
     add_executable(editor_qt_tests
         tests/test_property_inspector_qt.cpp
         tests/test_city_planner_qt.cpp
+        tests/test_bake_dialog_qt.cpp
         src/editor_app/property_inspector.cpp
         src/editor_app/city_planner_panel.cpp
+        src/editor_app/bake_dialog.cpp
         src/renderer/null_renderer.cpp   # satisfies Renderer::create; never renders
     )
     target_compile_options(editor_qt_tests PRIVATE -Wall -Wextra)

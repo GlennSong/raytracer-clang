@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 
 namespace engine {
 namespace lanelab {
@@ -44,9 +46,17 @@ void throughProfile(EdgeSpec& e, const HeightField& terrain, const RoadClassSpec
     if (e.hasZMin) for (double& v : z) v = std::max(v, e.zMin);
     for (const auto& fp : e.floorPts) {                       // a tent at design grade: clears fp.z at its station, grade-consistent by construction
         double sc = project(e.xy, e.s, Vec2(fp[0], fp[1])).station;
-        for (size_t i = 0; i < z.size(); ++i) z[i] = std::max(z[i], fp[2] - gd * std::fabs(e.s[i] - sc));
+        for (size_t i = 0; i < z.size(); ++i) z[i] = std::max(z[i], fp[2] - gd * std::max(0.0, std::fabs(e.s[i] - sc) - fp[3]));
     }
     e.z = gradeLimit(z, e.s, gd);
+}
+
+void applyFloors(EdgeSpec& e, const RoadClassSpec& c) {
+    if (e.floorPts.empty() || e.z.size() != e.s.size()) return; const double gd = kDesignGrade * c.gMax;
+    for (const auto& fp : e.floorPts) {
+        const double sc = project(e.xy, e.s, Vec2(fp[0], fp[1])).station;
+        for (size_t i = 0; i < e.z.size(); ++i) e.z[i] = std::max(e.z[i], fp[2] - gd * std::max(0.0, std::fabs(e.s[i] - sc) - fp[3]));
+    }
 }
 
 std::vector<double> profileAlong(const std::vector<Vec2>& xy, const HeightField& terrain, double window, double gMax) {
@@ -87,7 +97,7 @@ double nodeConsistency(RoadLabGraph& g, double tol, double maxDz) {
     return worst;
 }
 
-double nodeMismatch(const RoadLabGraph& g, double tol, double maxDz) {
+double nodeMismatch(const RoadLabGraph& g, double tol, double maxDz, NodeMismatchWhere* where) {
     std::vector<const EdgeSpec*> thr; for (const EdgeSpec& e : g.edges) if (!e.isRamp() && e.z.size() > 1) thr.push_back(&e);
     double worst = 0;
     for (const EdgeSpec* e : thr) for (int k = 0; k < 2; ++k) {
@@ -95,25 +105,34 @@ double nodeMismatch(const RoadLabGraph& g, double tol, double maxDz) {
         for (const EdgeSpec* h : thr) {
             if (h == e) continue; Projection pr = project(h->xy, h->s, p); if (pr.distance > tol) continue;
             double dz = std::fabs(interp(h->s, h->z, pr.station) - own); bool atEnd = std::min(distance(h->xy.front(), p), distance(h->xy.back(), p)) <= tol;
-            if (!atEnd && dz >= maxDz) continue; worst = std::max(worst, dz);
+            if (!atEnd && dz >= maxDz) continue;
+            if (dz > worst) { worst = dz; if (where) { where->at = p; where->a = e->id; where->b = h->id; where->atEnd = atEnd; } }
         }
     }
     return worst;
 }
 
-double crossingConsistency(RoadLabGraph& g, double maxDz, double radius) {
-    std::vector<EdgeSpec*> thr; for (EdgeSpec& e : g.edges) if (!e.isRamp() && e.z.size() > 1 && e.laneCount() > 0) thr.push_back(&e);
+double crossingConsistency(RoadLabGraph& g, double maxDz, double rampMaxDz, double radius) {
+    // Ramps take part as the side that never moves: a ramp crossing a street below bridge height is a level
+    // crossing the STREET rises or dips to meet (Glenn's exit ramps sat a metre over local streets; the
+    // ramp is pinned to its anchors, so only the street can give). Two ramps, or a ramp and its own host, do not pair.
+    std::vector<EdgeSpec*> thr; for (EdgeSpec& e : g.edges) if (e.z.size() > 1 && e.laneCount() > 0) thr.push_back(&e);
     double worst = 0;
     for (size_t i = 0; i < thr.size(); ++i) for (size_t j = i + 1; j < thr.size(); ++j) {
         EdgeSpec& a = *thr[i]; EdgeSpec& b = *thr[j];
+        if (a.isRamp() && b.isRamp()) continue;
+        if (a.isRamp() && (a.from.edge == b.id || a.to.edge == b.id)) continue;
+        if (b.isRamp() && (b.from.edge == a.id || b.to.edge == a.id)) continue;
         for (const Vec2& p : crossings(a.xy, b.xy)) {
             double nearEnd = std::min({distance(a.xy.front(), p), distance(a.xy.back(), p), distance(b.xy.front(), p), distance(b.xy.back(), p)});
             if (nearEnd < 1.0) continue;                                                     // a node, handled elsewhere
-            bool aWins = std::make_pair(g.cls(a).rank, -g.index.at(a.id)) >= std::make_pair(g.cls(b).rank, -g.index.at(b.id));
+            bool aWins = a.isRamp() ? true : b.isRamp() ? false : std::make_pair(g.cls(a).rank, -g.index.at(a.id)) >= std::make_pair(g.cls(b).rank, -g.index.at(b.id));
             EdgeSpec& hi = aWins ? a : b; EdgeSpec& lo = aWins ? b : a;
             double dz = projectZ(hi, p) - projectZ(lo, p);
-            if (std::fabs(dz) >= maxDz) continue;                                            // grade separation
+            if (std::fabs(dz) >= ((a.isRamp() || b.isRamp()) ? rampMaxDz : maxDz)) continue;   // grade separation (a ramp on its embankment is structure, not a street to meet)
             worst = std::max(worst, std::fabs(dz)); if (std::fabs(dz) < 1e-4) continue;
+            static const bool trace = std::getenv("LANELAB_TRACE_CLEARANCE") != nullptr;
+            if (trace && (a.isRamp() || b.isRamp() || g.cls(lo).rank >= 3)) std::fprintf(stderr, "crossing-level: %s moves %.2f to meet %s at (%.0f, %.0f)\n", lo.id.c_str(), dz, hi.id.c_str(), p.x, p.y);
             double R = std::max(radius, 1.5 * std::fabs(dz) / ((1 - kDesignGrade) * g.cls(lo).gMax / 4));   // four passes share the design headroom
             double sx = project(lo.xy, lo.s, p).station;
             for (size_t k = 0; k < lo.z.size(); ++k) { double u = std::clamp(1 - std::fabs(lo.s[k] - sx) / R, 0.0, 1.0); lo.z[k] += dz * u * u * (3 - 2 * u); }
@@ -147,6 +166,21 @@ void rampProfile(RoadLabGraph& g, EdgeSpec& e, const HeightField& terrain) {
         double w = smoothstep((e.s[i] - s0) / std::max(s1 - s0, 1e-6));
         double holdA = e.s[i] <= s0 ? zA[i] : za, holdB = e.s[i] >= s1 ? zB[i] : zb;
         e.z[i] = (1 - w) * holdA + w * holdB;
+    }
+    // floor tents on a ramp: lift under a design-grade cone, but never inside the held runs at the anchors,
+    // and never above what the class's maximum grade can reach from either anchor — a hold the ramp cannot
+    // afford is met as far as the grade allows and left for the clearance invariant to name, not a cliff.
+    if (!e.floorPts.empty()) {
+        const double gd = kDesignGrade * g.cls(e).gMax, gm = g.cls(e).gMax;
+        for (const auto& fp : e.floorPts) {
+            const double sc = project(e.xy, e.s, Vec2(fp[0], fp[1])).station;
+            for (size_t i = 0; i < n; ++i) {
+                if (e.s[i] <= s0 || e.s[i] >= s1) continue;
+                const double tent = fp[2] - gd * std::max(0.0, std::fabs(e.s[i] - sc) - fp[3]);
+                const double cap = std::min(za + gm * (e.s[i] - s0), zb + gm * (s1 - e.s[i]));
+                e.z[i] = std::max(e.z[i], std::min(tent, cap));
+            }
+        }
     }
     const RoadClassSpec& c = g.cls(e); e.ramp.valid = true; e.ramp.departS = s0; e.ramp.touchS = s1; e.ramp.length = e.s.back();
     e.ramp.climb = zb - za; e.ramp.freeLen = s1 - s0; e.ramp.requiredLen = std::fabs(e.ramp.climb) / c.gMax * 1.5; e.ramp.ok = e.ramp.freeLen + 1e-6 >= e.ramp.requiredLen;

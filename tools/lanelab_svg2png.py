@@ -8,16 +8,33 @@ import matplotlib.pyplot as plt
 from matplotlib.path import Path
 from matplotlib.patches import PathPatch, Circle
 
-src, dst = sys.argv[1], sys.argv[2]; width = int(sys.argv[3]) if len(sys.argv) > 3 else 2400
+args = [a for a in sys.argv[1:] if not a.startswith("--layers=")]; keep = [a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--layers=")]
+src, dst = args[0], args[1]; width = int(args[2]) if len(args) > 2 else 2400
 svg = open(src).read()
+# the city map's legend is a click-to-toggle panel meant for a browser; in a raster it hides a quadrant
+svg = re.sub(r"<g id='layer-legend'.*?</g>", "", svg, flags=re.S)
+if keep:   # a city map: keep only the named layers (roads,curbs,sidewalks,blocks,lots,buildings,...)
+    svg = re.sub(r"<g id='layer-([a-z]+)'.*?</g>", lambda m: m.group(0) if m.group(1) in keep[0] else "", svg, flags=re.S)
 m = re.search(r"viewBox='([\d.\-]+) ([\d.\-]+) ([\d.\-]+) ([\d.\-]+)'", svg); vx, vy, vw, vh = map(float, m.groups())
 dpi = 100; fig = plt.figure(figsize=(width / dpi, width * vh / vw / dpi), dpi=dpi); ax = fig.add_axes([0, 0, 1, 1])
 ax.set_xlim(vx, vx + vw); ax.set_ylim(vy + vh, vy); ax.set_axis_off()
 def attr(tag, name, default=None):
     mm = re.search(name + r"='([^']*)'", tag); return mm.group(1) if mm else default
 n = 0
+# group styles: the city map sets fill/stroke on <g id='layer-…'> and its polygons inherit them
+def group_style_at(pos):
+    style = {}
+    for g in re.finditer(r"<g\b([^>]*)>|</g>", svg[:pos]):
+        if g.group(0) == "</g>": style = {}; continue
+        style = {k: v for k, v in re.findall(r"([a-z\-]+)='([^']*)'", g.group(1)) if k in ("fill", "stroke", "stroke-width", "fill-opacity", "stroke-opacity")}
+    return style
+def attr(t, name, default=None):
+    mm = re.search(name + r"='([^']*)'", t)
+    if mm: return mm.group(1)
+    return _gs.get(name, default)
+_gs = {}
 for tag in re.finditer(r"<(rect|path|circle|text|polygon|polyline|line)\b[^>]*?(?:/>|>.*?</\1>)", svg, re.S):
-    kind, t = tag.group(1), tag.group(0)
+    kind, t = tag.group(1), tag.group(0); _gs = group_style_at(tag.start())
     if kind == "rect":
         w, h = attr(t, "width", "100%"), attr(t, "height", "100%")
         if w.endswith("%") or float(w) >= 0.9 * vw: ax.add_patch(plt.Rectangle((vx, vy), vw, vh, color=attr(t, "fill", "#888"), zorder=0))
@@ -33,7 +50,7 @@ for tag in re.finditer(r"<(rect|path|circle|text|polygon|polyline|line)\b[^>]*?(
         pts = [(nums[i], nums[i + 1]) for i in range(0, len(nums) - 1, 2)]
         if len(pts) >= 2:
             fill = attr(t, "fill", "none"); stroke = attr(t, "stroke", "none"); sw = float(attr(t, "stroke-width", "0.5"))
-            if kind == "polygon": ax.add_patch(plt.Polygon(pts, closed=True, facecolor=(fill if fill != "none" else "none"), edgecolor=(stroke if stroke != "none" else "none"), lw=sw * width / vw * 0.8, zorder=2))
+            if kind == "polygon": ax.add_patch(plt.Polygon(pts, closed=True, facecolor=(fill if fill != "none" else "none"), edgecolor=(stroke if stroke != "none" else "none"), lw=sw * width / vw * 0.8, alpha=float(attr(t, "fill-opacity", "1")) if fill != "none" else 1.0, zorder=2))
             else: ax.plot([p[0] for p in pts], [p[1] for p in pts], color=(stroke if stroke != "none" else "#000"), lw=sw * width / vw * 0.8, zorder=2)
             n += 1
         continue

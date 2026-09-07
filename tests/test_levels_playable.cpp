@@ -429,6 +429,7 @@ const std::vector<LevelFacts>& allLevels() {
             v.push_back(inspect(name));
             total += v.back().loadSeconds;
         }
+        for (const LevelFacts& f : v) std::printf("    [levels] %s: %.1fs\n", f.name.c_str(), f.loadSeconds);
         std::printf("    [levels] loaded %zu levels in %.1fs\n", v.size(), total);
         return v;
     }();

@@ -21,10 +21,12 @@ std::vector<double> profileAlong(const std::vector<Vec2>& xy, const HeightField&
 // height (unless they differ by >= maxDz: that is a viaduct, not a node). Linear end-to-end
 // correction. Returns the largest mismatch found before correction.
 double nodeConsistency(RoadLabGraph& g, double tol, double maxDz);
-double nodeMismatch(const RoadLabGraph& g, double tol, double maxDz);
+struct NodeMismatchWhere { Vec2 at; std::string a, b; bool atEnd = true; };
+double nodeMismatch(const RoadLabGraph& g, double tol, double maxDz, NodeMismatchWhere* where = nullptr);
 // Through roads crossing at grade: the higher-ranked road is authoritative, the other takes a
 // smooth bump sized so it never spends more than the design headroom. Returns the worst mismatch.
-double crossingConsistency(RoadLabGraph& g, double maxDz, double radius = 100.0);
+double crossingConsistency(RoadLabGraph& g, double maxDz, double rampMaxDz, double radius = 100.0);   // rampMaxDz: a street meets a ramp only this close; higher is structure
+void applyFloors(EdgeSpec& e, const RoadClassSpec& c);   // re-impose a through road's floor holds after other passes moved it
 void rampProfile(RoadLabGraph& g, EdgeSpec& e, const HeightField& terrain);
 double projectZ(const EdgeSpec& e, const Vec2& p);
 double maxGrade(const EdgeSpec& e);

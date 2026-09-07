@@ -12,6 +12,7 @@
 #include "engine/procgen/lanelab/deck_height.h"
 #include "engine/procgen/lanelab/geom2d.h"
 #include <array>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -32,7 +33,7 @@ struct Surface {
     std::vector<CrackSample> crackSamples;   // the worst few, for diagnosis
 };
 
-struct PairStats { double sameLevelArea = 0, separatedArea = 0, dz = 0; };
+struct PairStats { double sameLevelArea = 0, separatedArea = 0, dz = 0; double minDz = 1e9; Vec2 minAt; };   // minDz: smallest deck-to-deck gap over the SEPARATED triangles
 
 struct Pavement {
     std::vector<PolySet> footprints;        // per lane, after closing pieces were merged in
@@ -48,11 +49,27 @@ struct Pavement {
 // Footprints + closing + layers (needs the lanes' own heights for the same-level test).
 void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& H, Pavement& out);
 // The arrangement, levels, partners and welded surfaces. Sets H's partners as a side effect.
-void buildSurfaces(const RoadLabGraph& g, const LaneSet& L, DeckHeight& H, Pavement& out);
+// `threads` 0 = default; `progress` (0..1 of this pass, on the calling thread; false = stop) drives a build's bar.
+void buildSurfaces(const RoadLabGraph& g, const LaneSet& L, DeckHeight& H, Pavement& out, unsigned threads = 0, const std::function<bool(double)>* progress = nullptr);
 
 // Triangulate one polygon (with holes) of a layer; z from the nearest contributing road.
 struct FlatMesh { std::vector<DeckVertex> verts; std::vector<std::array<int, 3>> tris; std::vector<std::pair<int, int>> boundary; };
-std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads);
+// `spanning`: centroids of layer triangles that bridged two LEVELS (an elevated ramp's shoulder and the
+// ground street's, one 2D polygon) and were dropped — a layer is a 2D ring set and cannot hold two levels;
+// the drop leaves a gap under the upper deck's edge instead of a wall-sided block (Glenn's ramp cube).
+std::vector<FlatMesh> layerMeshes(const RoadLabGraph& g, const DeckHeight& H, const PolySet& layer, const std::vector<int>& roads, std::vector<Vec2>* spanning = nullptr);
+// Lane bounding boxes binned on a coarse grid: a point tests only the lanes whose box covers its cell, in
+// ascending lane order (so "first lane found" answers match a full scan). Shared by the cover pass, the
+// mesher's seam/junction/paint queries and the surface-step audit.
+struct LaneGrid {
+    double x0 = 0, y0 = 0, cell = 16; int nx = 1, ny = 1; std::vector<std::vector<int>> cells;
+    LaneGrid(const std::vector<Box2>& boxes, const std::vector<PolySet>& footprints);
+    const std::vector<int>& at(const Vec2& p) const;
+};
+std::vector<Box2> laneBoxes(const std::vector<PolySet>& footprints);   // bounds() of every footprint, once
+
+// The roads a layer may borrow heights from: those with the layer's ring (sidewalk/shoulder/median > 0), or every paved road.
+std::vector<int> layerRoads(const RoadLabGraph& g, bool anyRoad);
 
 }  // namespace lanelab
 }  // namespace engine

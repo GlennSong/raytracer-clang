@@ -20,9 +20,9 @@ struct ImportOptions {
     double landingLen = 230;          // how far a landing street continues outside the loop
     double goreOffset = 120;          // loop distance from a landing to its gores
     double footInside = 230, footOutside = 170;   // ramp feet along the landing street, from the crossing
-    int freewayLanes = 3; double freewayLaneW = 3.6, medianGap = 6.0, clearance = 6.5;
+    int freewayLanes = 3; double freewayLaneW = 3.6, medianGap = 6.0, clearance = 8.0;
     double freewayGMax = 0.06, freewayWindow = 200;   // this shelf has real relief: steeper and shorter than a flatland freeway
-    double maxRampClimb = 16.0;                        // a diamond's ramps can climb this much over their free length
+    double maxRampClimb = 18.0;   // the diamond grows to its climb; 18 m is ~340 m of ramp at the class grade                        // a diamond's ramps can climb this much over their free length
     double freewayRadius = 220.0;      // design radius of the freeway alignment: the ring is redrawn with no curve tighter than this
     bool frontage = true; double frontageSetback = 14.0;   // a collector ring inside the freeway that trimmed streets end on
     bool turnPockets = true;                          // arterials get a centre gap and left-turn pockets at arterial crossings

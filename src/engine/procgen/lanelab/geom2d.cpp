@@ -137,6 +137,16 @@ Box2 bounds(const Polygon2& p) {
     }
     return b;
 }
+Box2 bounds(const PolySet& ps) {
+    Box2 b; bool first = true;
+    for (const Polygon2& p : ps) {
+        if (p.outer.empty()) continue; Box2 q = bounds(p);
+        if (first) { b = q; first = false; continue; }
+        b.minX = std::min(b.minX, q.minX); b.maxX = std::max(b.maxX, q.maxX);
+        b.minY = std::min(b.minY, q.minY); b.maxY = std::max(b.maxY, q.maxY);
+    }
+    return b;
+}
 
 PolySet fromRing(const Ring& r) { return unionRings({r}); }
 

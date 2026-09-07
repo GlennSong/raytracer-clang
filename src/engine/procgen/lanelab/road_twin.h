@@ -16,7 +16,13 @@
 namespace engine {
 namespace lanelab {
 
-RoadEntity roadTwin(const Result& r, double nodeSpacing = 60.0);
+// `forLots`: the twin the BLOCK/LOT pass should read. The pass excludes freeway and ramp class from
+// block faces (right: no frontage on a freeway), so a face with a ramp or a carriageway inside it is
+// parcelled straight across the pavement (metro: 66 of 100 block feet on built pavement, every one over
+// 300 m² across a ramp). In this mode every deck run is emitted as a street-class edge — a face
+// boundary — and planarised with the streets; its earthwork width still keeps buildings off. The
+// class-faithful twin (default) is what the unified road graph, the nav and the map read.
+RoadEntity roadTwin(const Result& r, double nodeSpacing = 60.0, bool forLots = false);
 
 }  // namespace lanelab
 }  // namespace engine
