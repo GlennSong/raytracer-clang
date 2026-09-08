@@ -94,9 +94,9 @@ public:
         rep.timings["grow"] = secondsSince(tg);
         if (!report(0.95, "write", std::to_string(r.lots.size()) + " buildings")) return fail("cancelled");
         const auto tw = std::chrono::steady_clock::now();
-        lotcache::writeLotResult(out, kLotsSectionPrefix, r);
+        lotcache::writeLotResult(out, kLotsSectionPrefix, r, cityRenderCell(in.level));   // parts per render cell: the loader never chunks at load
         rep.timings["write"] = secondsSince(tw);
-        rep.report = counts; rep.seconds = secondsSince(t0);
+        counts["cell"] = cityRenderCell(in.level); rep.report = counts; rep.seconds = secondsSince(t0);
         LOG_INFO << "[lots] " << counts.value("summary", std::string()) << " in " << rep.seconds << " s";
         return rep;
     }

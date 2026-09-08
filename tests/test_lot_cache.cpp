@@ -101,3 +101,31 @@ TEST_CASE(lot_cache_round_trips_a_lot_result_with_every_part_of_it_populated) {
     }
     CHECK(b->json("lots/e0/meta").value("units", 0) == 2 && b->json("lots/e0/meta").value("built", 0) == 1);
 }
+
+TEST_CASE(lot_cache_stores_parts_per_render_cell_and_reassembles_them) {
+    using namespace engine::bundle; using namespace engine::lotcache;
+    NetLotResult res; res.parts.resize(2);
+    // one part spanning two 100 m cells: a box in cell (0,0) and a smaller one in cell (1,1)
+    RenderMesh a = MeshBuilder::box(Vec3(4, 9, 4)); for (Vertex& v : a.vertices) v.position = v.position + Vec3(50, 0, 50);
+    RenderMesh b2 = MeshBuilder::box(Vec3(2, 3, 2)); for (Vertex& v : b2.vertices) v.position = v.position + Vec3(150, 0, 150);
+    res.parts[1] = a; const uint32_t base = static_cast<uint32_t>(a.vertices.size());
+    res.parts[1].vertices.insert(res.parts[1].vertices.end(), b2.vertices.begin(), b2.vertices.end()); for (uint32_t i : b2.indices) res.parts[1].indices.push_back(base + i);
+    res.parts[1].materialIndex = 5;
+    res.flatParts.resize(1); res.flatParts[0] = a; res.flatParts[0].materialIndex = 3;
+    BundleWriter w; w.openMemory(); writeLotResult(w, "lots/", res, 100.0); nlohmann::json manifest = nlohmann::json::object(); std::string err; CHECK(w.finish(manifest, &err));
+    std::unique_ptr<Bundle> b = Bundle::fromMemory(w.memory(), &err); CHECK(b != nullptr); if (!b) return;
+    CHECK(lotCellSize(*b, "lots/") == 100.0);
+    std::vector<LotCellPart> cps; CHECK(listLotCellParts(*b, "lots/", cps, &err));
+    CHECK(cps.size() == 3);   // part 1 in (0,0) and (1,1); flat 0 in (0,0)
+    int flats = 0; size_t tris = 0;
+    for (const LotCellPart& cp : cps) { RenderMesh m; CHECK(readLotPart(*b, cp.section, m)); CHECK(m.materialIndex == (cp.flat ? 3 : 5)); if (cp.flat) ++flats; else tris += m.indices.size() / 3; }
+    CHECK(flats == 1 && tris == res.parts[1].indices.size() / 3);
+    NetLotResult back; CHECK(readLotResult(*b, "lots/", back, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
+    CHECK(back.parts.size() == 2 && back.parts[0].vertices.empty() && back.parts[1].indices.size() == res.parts[1].indices.size() && back.parts[1].vertices.size() == res.parts[1].vertices.size() && back.parts[1].materialIndex == 5);
+    CHECK(back.flatParts.size() == 1 && back.flatParts[0].indices.size() == a.indices.size() && back.flatParts[0].materialIndex == 3);
+    NetLotResult noParts; CHECK(readLotResult(*b, "lots/", noParts, &err, false)); CHECK(noParts.parts.size() == 2 && noParts.parts[1].vertices.empty() && noParts.lots.empty());
+    // whole layout (cell 0) still lists no cell parts
+    BundleWriter w0; w0.openMemory(); writeLotResult(w0, "lots/", res); nlohmann::json m0 = nlohmann::json::object(); CHECK(w0.finish(m0, &err));
+    std::unique_ptr<Bundle> b0 = Bundle::fromMemory(w0.memory(), &err); CHECK(b0 != nullptr); if (!b0) return;
+    std::vector<LotCellPart> none; CHECK(lotCellSize(*b0, "lots/") == 0.0 && listLotCellParts(*b0, "lots/", none, &err) && none.empty());
+}

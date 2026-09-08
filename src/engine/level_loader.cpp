@@ -4,6 +4,7 @@
 #include "level_params.h"   // shared level-JSON -> params readers (both loaders)
 #include "script_assets.h"
 #include "lot_grow_setup.h"   // the lot pass's parameters from a level: one derivation for loader and bake
+#include "procgen/city/lot_cache.h"   // lots read back from a level bundle (ADR-0084 B)
 #ifdef RT_ENABLE_SCRIPTING
 #include "scripting/script_modules.h"
 #endif
@@ -28,7 +29,6 @@
 #include "procgen/lanelab/block_audit.h"  // sceneBlocks: city blocks straight from the pavement
 #include "procgen/lanelab/city_producer.h" // the city as a bundle producer (ADR-0084)
 #include "procgen/lanelab/lots_producer.h" // the lot pass as the second producer (milestone B)
-#include "procgen/city/lot_cache.h"
 #include "bundle/bake.h"
 #endif
 #include "procgen/city/corridor_bake.h"
@@ -1879,6 +1879,10 @@ struct GrownLots {
     std::vector<RenderMesh> flatParts;   // the LOD1 twin (city-render-perf R2)
     std::vector<engine::TerrainFlatten> gradeFlatten;   // in-pass block grades
     bool grown = false;
+    // Lots read from a bundle whose parts are stored per render cell (ADR-0084 B): parts/flatParts stay
+    // empty and the spawner instantiates these sections one chunk at a time. `bundle` keeps the mapping alive.
+    std::shared_ptr<engine::bundle::Bundle> bundle;
+    std::vector<engine::lotcache::LotCellPart> cellParts;
 };
 
 // The authored player spawn (world XZ): engine::authoredSpawnXZ in lot_grow_setup.h — read from the RAW
@@ -1918,20 +1922,29 @@ static GrownLots growCityLots(
             lotsProducer && lotsProducer->applies(g_lanelab.inputs)) {
             std::string err, status;
             const std::string want = engine::bundle::hex16(lotsProducer->identity(g_lanelab.inputs).key);
+            // Per-cell parts stay in the bundle (no whole-part materialisation): the spawner reads each cell's
+            // section when it makes the Renderable. A whole-part layout is read as before.
+            auto readLots = [&](const std::shared_ptr<engine::bundle::Bundle>& b) {
+                r = engine::NetLotResult(); g.cellParts.clear(); g.bundle.reset();
+                const bool perCell = engine::lotcache::lotCellSize(*b, engine::lanelab::kLotsSectionPrefix) > 0.0;
+                if (!engine::lotcache::readLotResult(*b, engine::lanelab::kLotsSectionPrefix, r, &err, /*withParts=*/!perCell)) return false;
+                if (perCell && !engine::lotcache::listLotCellParts(*b, engine::lanelab::kLotsSectionPrefix, g.cellParts, &err)) return false;
+                g.bundle = b; return true;
+            };
             if (g_lanelab.bundle && engine::bundle::manifestProducer(g_lanelab.bundle->manifest(), engine::lanelab::kLotsProducerName).value("key", std::string()) == want) {
-                fromBundle = engine::lotcache::readLotResult(*g_lanelab.bundle, engine::lanelab::kLotsSectionPrefix, r, &err);
+                fromBundle = readLots(g_lanelab.bundle);
                 status = "from the city's bundle";
             }
             if (!fromBundle) {
                 engine::bundle::Obtained o = engine::bundle::obtainForLevel(g_lanelab.inputs, engine::lanelab::kLotsProducerName);
                 status = o.status;
-                if (o.bundle) fromBundle = engine::lotcache::readLotResult(*o.bundle, engine::lanelab::kLotsSectionPrefix, r, &err);
+                if (o.bundle) fromBundle = readLots(o.bundle);
             }
-            if (fromBundle) LOG_INFO << "[lanelab] lots " << status << ": " << r.lots.size() << " buildings, " << r.plan.lots.size() << " lots, " << r.parts.size() << " parts, read in " << since(tl) << " s";
+            if (fromBundle) LOG_INFO << "[lanelab] lots " << status << ": " << r.lots.size() << " buildings, " << r.plan.lots.size() << " lots, " << (g.cellParts.empty() ? std::to_string(r.parts.size()) + " whole parts" : std::to_string(g.cellParts.size()) + " cell parts") << ", read in " << since(tl) << " s";
             else LOG_WARN << "[lanelab] lots bundle unusable (" << (err.empty() ? status : err) << "); growing in place";
         }
         if (!fromBundle) {
-            r = engine::NetLotResult();
+            r = engine::NetLotResult(); g.cellParts.clear(); g.bundle.reset();
             r.lots = engine::growLotBuildings(g_lanelab.blocks, s.lp, &r.plan, s.planOnly ? nullptr : &r.parts, nullptr, 0.0,
                                               (s.wantFlat && !s.planOnly) ? &r.flatParts : nullptr, &r.gradeFlatten);
             LOG_INFO << "[lanelab] lots on " << g_lanelab.blocks.size() << " scene blocks: " << r.lots.size() << " buildings, " << r.plan.lots.size() << " lots, grown in " << since(tl) << " s";
@@ -2211,6 +2224,7 @@ bool LevelLoader::load(const std::string& path,
                        AssetManager& assets, bool editorMode) {
     RT_PROFILE_ZONE_NAMED("levelLoad");
     g_loadedScriptFiles.clear();
+    const auto tLoad0 = std::chrono::steady_clock::now();
     g_groundProbeReport = {};
     g_pokeReport = {};
 #ifdef RT_ENABLE_LANELAB
@@ -3738,6 +3752,13 @@ bool LevelLoader::load(const std::string& path,
                                      lotMeshCell,
                                      haveSpawn2 ? &spawnXZ2 : nullptr);
             }
+            // Stage timings for the tail after the grow (what a bundle does not yet cover), one log line.
+            const auto tLots0 = std::chrono::steady_clock::now(); auto tLotsPrev = tLots0; std::string lotStages;
+            auto lotStage = [&](const char* name) {
+                const auto now = std::chrono::steady_clock::now(); char buf[64];
+                std::snprintf(buf, sizeof buf, "%s%s %.2f s", lotStages.empty() ? "" : ", ", name, std::chrono::duration<double>(now - tLotsPrev).count());
+                lotStages += buf; tLotsPrev = now;
+            };
             // RT_LOT_PLAN_SVG=<path>: the parceller's plan as a plain SVG (block
             // interiors, every lot, every built plan) for levels without a city
             // map — the lanelab lab levels — so "why is this block empty" is a
@@ -4057,6 +4078,7 @@ bool LevelLoader::load(const std::string& path,
                 buildingsMc.friction = 0.85;
                 world.add<engine::MeshCollider>(ce, std::move(buildingsMc));
             }
+            lotStage("buildings+trees+collider");
             if (!cityB.records.empty()) {
                 cityB.buildIndex();
                 std::size_t doorCount = 0, enterableCount = 0;
@@ -4116,84 +4138,100 @@ bool LevelLoader::load(const std::string& path,
                 // facadeDistance, and the mass boxes take over past that.
                 // Absent (0), everything behaves exactly as before.
                 const double facadeDistance = cs.value("facadeDistance", 0.0);
+                const bool haveFlat = !grown.flatParts.empty() ||
+                    std::any_of(grown.cellParts.begin(), grown.cellParts.end(), [](const engine::lotcache::LotCellPart& c) { return c.flat; });
                 const bool threeTier =
-                    facadeDistance > detailDistance && detailDistance > 0 &&
-                    !grown.flatParts.empty();
-                // One spawner for both tiers, so material binding and chunking
-                // cannot diverge between LOD0 and LOD1.
-                auto spawnPartChunks = [&](std::vector<RenderMesh>& partsVec,
-                                           double minDist, double drawDist,
-                                           bool scaleSmallParts) {
+                    facadeDistance > detailDistance && detailDistance > 0 && haveFlat;
+                // Per part: the material, its surface textures (one bake per surface class) and the
+                // draw-distance scale — derived once and applied to every chunk of the part, whichever
+                // tier and wherever the chunk came from (grown here or read per cell from the bundle).
+                struct PartProto { Renderable proto; Surface surf = Surface::None; bool reUV = false; double ddScale = 1.0; bool ready = false; };
+                std::map<std::size_t, PartProto> protos;
+                auto protoFor = [&](std::size_t pi, bool scaleSmallParts) -> PartProto& {
+                    PartProto& pp = protos[pi * 2 + (scaleSmallParts ? 1 : 0)];
+                    if (pp.ready) return pp;
+                    pp.proto.renderLayer = engine::LayerBuildings;   // debug layer toggle
+                    pp.proto.material = materialFor(static_cast<PartId>(pi), Vec3(0.80, 0.78, 0.75));
+                    pp.surf = pp.proto.material.surface();
+                    if (pp.surf != Surface::None) {
+                        // FanTop/VentGrille/RoofShingle bake their own UVs in the grammar (centred disc /
+                        // plate-fitted / slope-fitted) — a world-planar re-UV would break them. InteriorFloor
+                        // is exempt BY PART, not by surface: it authors plank-direction UVs (u along the
+                        // room's long axis) but shares WoodSiding with the water tanks, whose world-planar
+                        // re-UV must stay.
+                        pp.reUV = !surfaceBakesOwnUVs(pp.surf) &&
+                                  static_cast<PartId>(pi) != PartId::InteriorFloor &&
+                                  static_cast<PartId>(pi) != PartId::InteriorFloorTile &&
+                                  static_cast<PartId>(pi) != PartId::InteriorFloorMarble &&
+                                  static_cast<PartId>(pi) != PartId::InteriorFloorCarpet;
+                        bindSurfaceMaps(pp.proto.material, bakeSurfaceTextures(renderer, pp.surf, lotTex));
+                    }
+                    // MID TIER: small dressing (HVAC, tanks, trim, doors, hedges) is subpixel long before
+                    // the shell swaps to its proxy — cull those parts earlier so the far half of the detail
+                    // ring draws bare shells. Superseded in three-tier mode, where EVERY part swaps to LOD1
+                    // together at detailDistance (a clean lockstep swap beats a ring of buildings missing
+                    // their trim).
+                    if (scaleSmallParts) {
+                        switch (static_cast<PartId>(pi)) {
+                            case PartId::Vent: case PartId::Utility: case PartId::Fan:
+                            case PartId::Wood: case PartId::Detail: case PartId::Trim:
+                            case PartId::Door: case PartId::Foliage: case PartId::Path:
+                                pp.ddScale = 0.55; break;
+                            default: break;
+                        }
+                    }
+                    pp.ready = true; return pp;
+                };
+                // One chunk (a render cell's share of a part) → one Renderable. World-planar UVs are a
+                // per-vertex function of position and normal, so a chunk gets the UVs the whole part would.
+                auto spawnChunk = [&](std::size_t pi, RenderMesh& chunk, double minDist, double drawDist, bool scaleSmallParts) {
+                    if (chunk.vertices.empty()) return;
+                    PartProto& pp = protoFor(pi, scaleSmallParts);
+                    if (pp.reUV) applyWorldPlanarUVs(chunk, 1.0 / surfaceWorldTileSize(pp.surf));
+                    Renderable r = pp.proto;
+                    if (drawDist > 0) r.drawDistance = drawDist * pp.ddScale;
+                    r.minDistance = minDist;
+                    r.drawClass = engine::DrawClass::Structure;
+                    r.mesh = assets.acquireMesh(chunk, "");   // world-space, unkeyed
+                    Entity e = world.create();
+                    Transform t;   // identity — the mesh sits in world space
+                    world.add<Transform>(e, t);
+                    world.add<PrevTransform>(e, PrevTransform{t});
+                    world.add<Renderable>(e, r);
+                    // The lit-window part (WS3): warm interior glow, raised after dusk by the day/night
+                    // NightGlow pass — dark at noon by construction (emission starts 0; the material
+                    // equals Glass by day).
+                    if (static_cast<PartId>(pi) == PartId::GlassLit)
+                        world.add<engine::NightGlow>(e, engine::NightGlow{Vec3(1.0, 0.72, 0.38) * 1.3});
+                };
+                // Whole parts (grown here, or a whole-part bundle): split per render cell now. One spawner
+                // for both tiers, so material binding and chunking cannot diverge between LOD0 and LOD1.
+                auto spawnPartChunks = [&](std::vector<RenderMesh>& partsVec, double minDist, double drawDist, bool scaleSmallParts) {
                     for (std::size_t pi = 0; pi < partsVec.size(); ++pi) {
                         RenderMesh& pm = partsVec[pi];
                         if (pm.vertices.empty()) continue;
-                        Renderable proto;
-                        proto.renderLayer = engine::LayerBuildings;   // debug layer toggle
-                        proto.material = materialFor(static_cast<PartId>(pi),
-                                                     Vec3(0.80, 0.78, 0.75));
-                        const Surface surf = proto.material.surface();
-                        if (surf != Surface::None) {
-                            // FanTop/VentGrille/RoofShingle bake their own UVs in
-                            // the grammar (centred disc / plate-fitted / slope-
-                            // fitted) — a world-planar re-UV would break them.
-                            // InteriorFloor is exempt BY PART, not by surface:
-                            // it authors plank-direction UVs (u along the
-                            // room's long axis) but shares WoodSiding with the
-                            // water tanks, whose world-planar re-UV must stay.
-                            if (!surfaceBakesOwnUVs(surf) &&
-                                static_cast<PartId>(pi) != PartId::InteriorFloor &&
-                                static_cast<PartId>(pi) != PartId::InteriorFloorTile &&
-                                static_cast<PartId>(pi) != PartId::InteriorFloorMarble &&
-                                static_cast<PartId>(pi) != PartId::InteriorFloorCarpet)
-                                applyWorldPlanarUVs(pm, 1.0 / surfaceWorldTileSize(surf));
-                            bindSurfaceMaps(proto.material,
-                                            bakeSurfaceTextures(renderer, surf, lotTex));
-                        }
-                        // MID TIER: small dressing (HVAC, tanks, trim, doors,
-                        // hedges) is subpixel long before the shell swaps to its
-                        // proxy — cull those parts earlier so the far half of the
-                        // detail ring draws bare shells. Superseded in three-tier
-                        // mode, where EVERY part swaps to LOD1 together at
-                        // detailDistance (a clean lockstep swap beats a ring of
-                        // buildings missing their trim).
-                        double ddScale = 1.0;
-                        if (scaleSmallParts) {
-                            switch (static_cast<PartId>(pi)) {
-                                case PartId::Vent: case PartId::Utility: case PartId::Fan:
-                                case PartId::Wood: case PartId::Detail: case PartId::Trim:
-                                case PartId::Door: case PartId::Foliage: case PartId::Path:
-                                    ddScale = 0.55; break;
-                                default: break;
-                            }
-                        }
-                        for (RenderMesh& chunk : chunkMeshByCell(pm, renderCell)) {
-                            if (chunk.vertices.empty()) continue;
-                            Renderable r = proto;
-                            if (drawDist > 0) r.drawDistance = drawDist * ddScale;
-                            r.minDistance = minDist;
-                            r.drawClass = engine::DrawClass::Structure;
-                            r.mesh = assets.acquireMesh(chunk, "");   // world-space, unkeyed
-                            Entity e = world.create();
-                            Transform t;   // identity — the mesh sits in world space
-                            world.add<Transform>(e, t);
-                            world.add<PrevTransform>(e, PrevTransform{t});
-                            world.add<Renderable>(e, r);
-                            // The lit-window part (WS3): warm interior glow,
-                            // raised after dusk by the day/night NightGlow pass
-                            // — dark at noon by construction (emission starts
-                            // 0; the material equals Glass by day).
-                            if (static_cast<PartId>(pi) == PartId::GlassLit)
-                                world.add<engine::NightGlow>(
-                                    e, engine::NightGlow{
-                                           Vec3(1.0, 0.72, 0.38) * 1.3});
-                        }
+                        for (RenderMesh& chunk : chunkMeshByCell(pm, renderCell)) spawnChunk(pi, chunk, minDist, drawDist, scaleSmallParts);
                     }
                 };
-                spawnPartChunks(lotParts, 0.0, detailDistance, !threeTier);
-                if (threeTier)
-                    spawnPartChunks(grown.flatParts, detailDistance,
-                                    facadeDistance, false);
+                if (!grown.cellParts.empty() && grown.bundle) {
+                    // Parts already split per render cell in the bundle (ADR-0084 B): one section → one
+                    // Renderable, unpacked one chunk at a time; nothing is chunked at load.
+                    std::size_t spawned = 0;
+                    for (const engine::lotcache::LotCellPart& cp : grown.cellParts) {
+                        if (cp.flat && !threeTier) continue;   // the LOD1 tier is drawn only in three-tier mode
+                        RenderMesh chunk;
+                        if (!engine::lotcache::readLotPart(*grown.bundle, cp.section, chunk)) { LOG_WARN << "[lots] " << cp.section << ": unreadable, skipped"; continue; }
+                        if (cp.flat) spawnChunk(static_cast<std::size_t>(cp.part), chunk, detailDistance, facadeDistance, false);
+                        else spawnChunk(static_cast<std::size_t>(cp.part), chunk, 0.0, detailDistance, !threeTier);
+                        ++spawned;
+                    }
+                    LOG_INFO << "[lots] " << spawned << " cell parts instantiated from the bundle";
+                } else {
+                    spawnPartChunks(lotParts, 0.0, detailDistance, !threeTier);
+                    if (threeTier) spawnPartChunks(grown.flatParts, detailDistance, facadeDistance, false);
+                }
             }
+            lotStage("part chunks");
             // HLOD PROXIES (P1.2): one mass-box mesh per render cell, baked
             // from the lots' oriented boxes in their own colours — a distant
             // chunk becomes a handful of boxes, visually the same silhouette
@@ -4248,6 +4286,7 @@ bool LevelLoader::load(const std::string& path,
                     world.add<Renderable>(e, r);
                 }
             }
+            lotStage("hlod proxies");
             // Publish the plan (blocks + lots + collider prisms) for the
             // citysim debug overlay.
             if (!plan.blocks.empty() || !colliderPrisms.empty()) {
@@ -4257,6 +4296,8 @@ bool LevelLoader::load(const std::string& path,
                 dbg.prisms = std::move(colliderPrisms);
                 world.add<engine::CityPlanDebug>(world.create(), std::move(dbg));
             }
+            lotStage("plan debug");
+            LOG_INFO << "[lots] load tail: " << lotStages << " (" << std::chrono::duration<double>(std::chrono::steady_clock::now() - tLots0).count() << " s after the grow)";
         }
         world.add<CitySimConfig>(world.create(), cfg);
     }
@@ -4787,7 +4828,7 @@ bool LevelLoader::load(const std::string& path,
     }
 
     LOG_INFO << "Loaded level: " << path << " (v" << version << ", "
-             << world.entityCount() << " entities)";
+             << world.entityCount() << " entities) in " << std::chrono::duration<double>(std::chrono::steady_clock::now() - tLoad0).count() << " s";
     return true;
 }
 

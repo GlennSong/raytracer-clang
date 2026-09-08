@@ -1,5 +1,8 @@
 #include "engine/procgen/city/lot_cache.h"
 
+#include "engine/mesh_builder.h"
+#include <set>
+
 #include "engine/bundle/codecs.h"
 
 namespace engine {
@@ -157,17 +160,58 @@ bool getPart(BinReader& r, RenderMesh& m) {
 }
 }  // namespace
 
-void writeLotResult(bundle::BundleWriter& w, const std::string& prefix, const NetLotResult& res) {
+std::string cellPrefix(const std::string& prefix, int cx, int cz) { return prefix + "cell/" + std::to_string(cx) + "_" + std::to_string(cz) + "/"; }
+
+void writeLotResult(bundle::BundleWriter& w, const std::string& prefix, const NetLotResult& res, double cell) {
     size_t built = 0, units = 0; for (const LotBuilding& lb : res.lots) { built += lb.plan.size() >= 3; units += lb.units.size(); }
-    w.addJson(prefix + "meta", nlohmann::json{{"format", kLotsFormatVersion}, {"lots", res.lots.size()}, {"built", built}, {"units", units}, {"parts", res.parts.size()}, {"flatParts", res.flatParts.size()}, {"grades", res.gradeFlatten.size()}, {"planBlocks", res.plan.blocks.size()}, {"planLots", res.plan.lots.size()}});
     { BinWriter b; putLots(b, res.lots); w.add(prefix + "lots", b.bytes); }
     { BinWriter b; putLotPlan(b, res.plan); w.add(prefix + "plan", b.bytes); }
     { BinWriter b; putFlattens(b, res.gradeFlatten); w.add(prefix + "grade", b.bytes); }
-    for (size_t i = 0; i < res.parts.size(); ++i) { if (res.parts[i].vertices.empty()) continue; BinWriter b; putPart(b, res.parts[i]); w.add(prefix + "parts/" + std::to_string(i), b.bytes); }
-    for (size_t i = 0; i < res.flatParts.size(); ++i) { if (res.flatParts[i].vertices.empty()) continue; BinWriter b; putPart(b, res.flatParts[i]); w.add(prefix + "flat/" + std::to_string(i), b.bytes); }
+    std::set<std::pair<int, int>> cells;
+    if (cell <= 0.0) {
+        for (size_t i = 0; i < res.parts.size(); ++i) { if (res.parts[i].vertices.empty()) continue; BinWriter b; putPart(b, res.parts[i]); w.add(prefix + "parts/" + std::to_string(i), b.bytes); }
+        for (size_t i = 0; i < res.flatParts.size(); ++i) { if (res.flatParts[i].vertices.empty()) continue; BinWriter b; putPart(b, res.flatParts[i]); w.add(prefix + "flat/" + std::to_string(i), b.bytes); }
+    } else {
+        // Per render cell: a bundle cell IS a render cell, so a chunk is what the loader would have made at load.
+        auto writeParts = [&](const std::vector<RenderMesh>& parts, const char* kind) {
+            for (size_t i = 0; i < parts.size(); ++i) {
+                if (parts[i].vertices.empty()) continue;
+                for (MeshBuilder::CellChunk& c : MeshBuilder::chunkByCell(parts[i], cell)) {
+                    if (c.mesh.vertices.empty()) continue;
+                    c.mesh.materialIndex = parts[i].materialIndex; cells.insert({c.cx, c.cz});
+                    BinWriter b; putPart(b, c.mesh); w.add(cellPrefix(prefix, c.cx, c.cz) + kind + "/" + std::to_string(i), b.bytes);
+                }
+            }
+        };
+        writeParts(res.parts, "parts"); writeParts(res.flatParts, "flat");
+    }
+    nlohmann::json cellList = nlohmann::json::array(); for (const auto& c : cells) cellList.push_back({c.first, c.second});
+    // meta last: the cell list is known only after the parts are split (readers find sections by name, not order).
+    w.addJson(prefix + "meta", nlohmann::json{{"format", kLotsFormatVersion}, {"lots", res.lots.size()}, {"built", built}, {"units", units}, {"parts", res.parts.size()}, {"flatParts", res.flatParts.size()}, {"grades", res.gradeFlatten.size()}, {"planBlocks", res.plan.blocks.size()}, {"planLots", res.plan.lots.size()}, {"cell", cell > 0.0 ? cell : 0.0}, {"cells", cellList}});
 }
 
-bool readLotResult(const bundle::Bundle& b, const std::string& prefix, NetLotResult& res, std::string* err) {
+double lotCellSize(const bundle::Bundle& b, const std::string& prefix) { const nlohmann::json meta = b.json(prefix + "meta"); return meta.is_null() ? 0.0 : meta.value("cell", 0.0); }
+
+bool listLotCellParts(const bundle::Bundle& b, const std::string& prefix, std::vector<LotCellPart>& out, std::string* err) {
+    out.clear();
+    const nlohmann::json meta = b.json(prefix + "meta"); if (meta.is_null()) { if (err) *err = prefix + "meta: missing"; return false; }
+    if (meta.value("cell", 0.0) <= 0.0) return true;
+    const size_t nParts = meta.value("parts", size_t(0)), nFlat = meta.value("flatParts", size_t(0));
+    for (const nlohmann::json& c : meta.value("cells", nlohmann::json::array())) {
+        if (!c.is_array() || c.size() < 2) continue;
+        const int cx = c[0].get<int>(), cz = c[1].get<int>(); const std::string cp = cellPrefix(prefix, cx, cz);
+        for (size_t i = 0; i < nParts; ++i) { const std::string sec = cp + "parts/" + std::to_string(i); if (b.has(sec)) out.push_back({cx, cz, static_cast<int>(i), false, sec}); }
+        for (size_t i = 0; i < nFlat; ++i) { const std::string sec = cp + "flat/" + std::to_string(i); if (b.has(sec)) out.push_back({cx, cz, static_cast<int>(i), true, sec}); }
+    }
+    return true;
+}
+
+bool readLotPart(const bundle::Bundle& b, const std::string& section, RenderMesh& m) {
+    const bundle::Bundle::View v = b.section(section); if (v.empty()) return false;
+    BinReader r(v.data, v.size); return getPart(r, m);
+}
+
+bool readLotResult(const bundle::Bundle& b, const std::string& prefix, NetLotResult& res, std::string* err, bool withParts) {
     auto fail = [&](const std::string& why) { if (err) *err = prefix + why; return false; };
     const nlohmann::json meta = b.json(prefix + "meta"); if (meta.is_null()) return fail("meta: missing");
     if (meta.value("format", 0) != kLotsFormatVersion) return fail("meta: lots format " + std::to_string(meta.value("format", 0)));
@@ -176,8 +220,22 @@ bool readLotResult(const bundle::Bundle& b, const std::string& prefix, NetLotRes
     v = b.section(prefix + "plan"); if (v.empty()) return fail("plan: missing"); { BinReader r(v.data, v.size); if (!getLotPlan(r, res.plan)) return fail("plan: unreadable"); }
     v = b.section(prefix + "grade"); if (v.empty()) return fail("grade: missing"); { BinReader r(v.data, v.size); if (!getFlattens(r, res.gradeFlatten)) return fail("grade: unreadable"); }
     res.parts.assign(meta.value("parts", size_t(0)), RenderMesh()); res.flatParts.assign(meta.value("flatParts", size_t(0)), RenderMesh());
-    for (size_t i = 0; i < res.parts.size(); ++i) { v = b.section(prefix + "parts/" + std::to_string(i)); if (v.empty()) continue; BinReader r(v.data, v.size); if (!getPart(r, res.parts[i])) return fail("parts/" + std::to_string(i) + ": unreadable"); }
-    for (size_t i = 0; i < res.flatParts.size(); ++i) { v = b.section(prefix + "flat/" + std::to_string(i)); if (v.empty()) continue; BinReader r(v.data, v.size); if (!getPart(r, res.flatParts[i])) return fail("flat/" + std::to_string(i) + ": unreadable"); }
+    if (!withParts) return true;
+    if (meta.value("cell", 0.0) <= 0.0) {
+        for (size_t i = 0; i < res.parts.size(); ++i) { v = b.section(prefix + "parts/" + std::to_string(i)); if (v.empty()) continue; BinReader r(v.data, v.size); if (!getPart(r, res.parts[i])) return fail("parts/" + std::to_string(i) + ": unreadable"); }
+        for (size_t i = 0; i < res.flatParts.size(); ++i) { v = b.section(prefix + "flat/" + std::to_string(i)); if (v.empty()) continue; BinReader r(v.data, v.size); if (!getPart(r, res.flatParts[i])) return fail("flat/" + std::to_string(i) + ": unreadable"); }
+        return true;
+    }
+    std::vector<LotCellPart> cps; if (!listLotCellParts(b, prefix, cps, err)) return false;
+    for (const LotCellPart& cp : cps) {   // reassemble: chunks appended in cell order (vertex order differs from the grown part; triangles do not)
+        RenderMesh chunk; if (!readLotPart(b, cp.section, chunk)) return fail(cp.section.substr(prefix.size()) + ": unreadable");
+        std::vector<RenderMesh>& vec = cp.flat ? res.flatParts : res.parts;
+        if (cp.part < 0 || static_cast<size_t>(cp.part) >= vec.size()) return fail(cp.section.substr(prefix.size()) + ": part index out of range");
+        RenderMesh& dst = vec[static_cast<size_t>(cp.part)]; const uint32_t base = static_cast<uint32_t>(dst.vertices.size());
+        dst.materialIndex = chunk.materialIndex;
+        dst.vertices.insert(dst.vertices.end(), chunk.vertices.begin(), chunk.vertices.end());
+        dst.indices.reserve(dst.indices.size() + chunk.indices.size()); for (uint32_t i : chunk.indices) dst.indices.push_back(base + i);
+    }
     return true;
 }
 

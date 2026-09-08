@@ -228,7 +228,7 @@ a knob and it rebuilds.
   to `cache/terrain/<hash>.bin` (hash = terrain params block + seed +
   erosion params). Load = mmap + bilinear sampler as today. Invalidation is
   automatic via hash; `--nocache` to force.
-- **P4.2 City bake — DONE for lanelab levels (ADR-0084, 2026-09-07): `engine::bundle`, shape (b) meshes per render cell + the data products; the lot pass landed as the second producer `lots` on 2026-09-07 (read 0.96 s vs a 4.8 s grow on metro; a warm metro load is 3.1 s end to end, under the 15 s gate).** Original note: Two candidate shapes: (a) cache the
+- **P4.2 City bake — DONE for lanelab levels (ADR-0084, 2026-09-07): `engine::bundle`, shape (b) meshes per render cell + the data products; the lot pass landed as the second producer `lots` on 2026-09-07 (read 0.96 s vs a 4.8 s grow on metro; a warm metro load is 1.2 s end to end with the parts stored per render cell, under the 15 s gate).** Original note: Two candidate shapes: (a) cache the
   RoadGraph + lots as data (fast, keeps meshes rebuildable), or (b) cache
   final meshes per chunk (fastest load, feeds §1 streaming). Leaning (a) then
   (b) as the streaming format. Must round-trip the editor's regenerate: an

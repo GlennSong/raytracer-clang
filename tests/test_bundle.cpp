@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <thread>
 #include <fstream>
 
 using namespace engine;
@@ -187,4 +188,38 @@ TEST_CASE(bake_level_builds_once_reports_up_to_date_and_copies_unchanged_produce
     Obtained m = obtainForLevel(in2, "tA"); unsetenv("RT_BUNDLE_REQUIRE"); CHECK(!m.bundle && m.status.find("RT_BUNDLE_REQUIRE") != std::string::npos);
     setBundleRoot("");
     std::error_code ec; fs::remove_all(root, ec);
+}
+
+TEST_CASE(prune_keeps_the_newest_bundle_per_level_and_whatever_the_caller_resolved_as_current) {
+    registerProducer(std::make_unique<FieldProducer>("tA", "a", &g_producedA));
+    registerProducer(std::make_unique<FieldProducer>("tB", "b", &g_producedB));
+    const std::string root = tempDir("prune"); const std::string level = root + "/level.json"; const std::string out = root + "/out";
+    BakeRequest req; req.levelPath = level; req.outRoot = out; req.only = {"tA", "tB"};
+    { std::ofstream f(level); f << R"({"version":1,"a":{"x":1},"b":{"y":2},"entities":[]})"; }
+    const BakeReport r1 = bakeLevel(req, nullptr); CHECK(r1.ok);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));   // "created" has second resolution
+    { std::ofstream f(level); f << R"({"version":1,"a":{"x":2},"b":{"y":2},"entities":[]})"; }
+    const BakeReport r2 = bakeLevel(req, nullptr); CHECK(r2.ok && r2.dir != r1.dir);
+    std::error_code ec;
+    fs::create_directories(out + "/deadbeefdeadbeef", ec);                                // an aborted write: no manifest
+    fs::create_directories(out + "/0123456789abcdef.tmp-42", ec);                         // a bake in flight: never touched
+    { std::ofstream f(r1.dir + "/city.glb"); f << "glb"; }                                // an export beside the old bundle
+    LevelInputs in; std::string err; CHECK(loadLevelInputs(level, in, &err));
+    CHECK(fs::equivalent(bundleDirForLevel(in, out), r2.dir));
+    auto entry = [](const PruneReport& rep, const std::string& dir) -> const PruneEntry* { for (const PruneEntry& e : rep.entries) if (fs::equivalent(e.dir, dir)) return &e; return nullptr; };
+    // dry run: the older bundle and the manifest-less directory are stale, the newest keeps, the tmp dir is not listed
+    const PruneReport dry = pruneBundles(out, {}, false);
+    CHECK(dry.entries.size() == 3 && dry.removed == 0 && dry.staleBytes > 0);
+    const PruneEntry* e1 = entry(dry, r1.dir); const PruneEntry* e2 = entry(dry, r2.dir); const PruneEntry* ed = entry(dry, out + "/deadbeefdeadbeef");
+    CHECK(e1 && e1->stale && !e1->current && e1->extras == std::vector<std::string>{"city.glb"} && e1->level == fs::absolute(level).lexically_normal().string());
+    CHECK(e2 && !e2->stale && e2->extras.empty()); CHECK(ed && ed->stale && ed->level == "(no manifest)");
+    CHECK(fs::exists(r1.dir + "/" + kBundleFile) && fs::exists(out + "/deadbeefdeadbeef"));
+    // a directory the caller resolved as current is kept even when it is not the newest
+    const PruneReport kept = pruneBundles(out, {r1.dir}, false);
+    const PruneEntry* k1 = entry(kept, r1.dir); CHECK(k1 && !k1->stale && k1->current);
+    size_t stale = 0; for (const PruneEntry& e : kept.entries) stale += e.stale; CHECK(stale == 1);
+    // apply
+    const PruneReport done = pruneBundles(out, {}, true);
+    CHECK(done.removed == 2 && !fs::exists(r1.dir) && !fs::exists(out + "/deadbeefdeadbeef") && fs::exists(r2.dir + "/" + kBundleFile) && fs::exists(out + "/0123456789abcdef.tmp-42"));
+    fs::remove_all(root, ec);
 }

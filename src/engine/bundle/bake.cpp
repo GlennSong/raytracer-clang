@@ -222,6 +222,46 @@ Obtained obtainForLevel(const LevelInputs& in, const std::string& producer, cons
     setLastBundleStatus(o.status); return o;
 }
 
+std::string bundleDirForLevel(const LevelInputs& in, const std::string& root) {
+    const std::vector<Applicable> aps = applicableProducers(in, {});
+    if (aps.empty()) return std::string();
+    return bundleDirFor(root.empty() ? bundleRoot() : root, keyOf(aps));
+}
+
+PruneReport pruneBundles(const std::string& root, const std::vector<std::string>& keep, bool apply) {
+    PruneReport rep; std::error_code ec;
+    auto norm = [](const std::string& p) { std::error_code e; fs::path a = fs::absolute(p, e); return a.lexically_normal().string(); };
+    std::vector<std::string> keepNorm; for (const std::string& k : keep) keepNorm.push_back(norm(k));
+    for (const fs::directory_entry& e : fs::directory_iterator(root, ec)) {
+        if (!e.is_directory()) continue;
+        const std::string name = e.path().filename().string();
+        if (name.find(".tmp-") != std::string::npos) continue;   // a bake in flight (or its leftovers): not ours to judge
+        PruneEntry pe; pe.dir = e.path().string();
+        for (const fs::directory_entry& f : fs::recursive_directory_iterator(pe.dir, ec)) if (f.is_regular_file(ec)) pe.bytes += f.file_size(ec);
+        for (const fs::directory_entry& f : fs::directory_iterator(pe.dir, ec)) { const std::string fn = f.path().filename().string(); if (fn != kBundleFile && fn != kManifestFile) pe.extras.push_back(fn + (f.is_directory(ec) ? "/" : "")); }
+        std::sort(pe.extras.begin(), pe.extras.end());
+        const nlohmann::json m = readManifest(pe.dir);
+        if (m.is_null() || !fs::exists(pe.dir + "/" + kBundleFile)) { pe.level = "(no manifest)"; pe.stale = true; rep.entries.push_back(pe); continue; }
+        pe.level = m.value("level", nlohmann::json::object()).value("path", std::string()); if (!pe.level.empty()) pe.level = norm(pe.level);
+        pe.created = m.value("created", std::string()); pe.key = m.value("key", std::string());
+        rep.entries.push_back(pe);
+    }
+    std::map<std::string, size_t> newest;   // level path -> entry index (ISO-8601 "created" sorts as text)
+    for (size_t i = 0; i < rep.entries.size(); ++i) { const PruneEntry& pe = rep.entries[i]; if (pe.stale) continue; auto it = newest.find(pe.level); if (it == newest.end() || pe.created > rep.entries[it->second].created) newest[pe.level] = i; }
+    for (size_t i = 0; i < rep.entries.size(); ++i) {
+        PruneEntry& pe = rep.entries[i]; if (pe.stale) continue;
+        pe.current = std::find(keepNorm.begin(), keepNorm.end(), norm(pe.dir)) != keepNorm.end();
+        pe.stale = !pe.current && newest[pe.level] != i;
+    }
+    std::sort(rep.entries.begin(), rep.entries.end(), [](const PruneEntry& a, const PruneEntry& b) { return a.level != b.level ? a.level < b.level : a.created > b.created; });
+    for (const PruneEntry& pe : rep.entries) {
+        if (!pe.stale) continue;
+        rep.staleBytes += pe.bytes;
+        if (apply) { fs::remove_all(pe.dir, ec); if (!ec) ++rep.removed; else LOG_WARN << "[bundle] prune: cannot remove " << pe.dir << ": " << ec.message(); }
+    }
+    return rep;
+}
+
 std::string lastBundleStatus() { std::lock_guard<std::mutex> l(statusMutex()); return statusLine(); }
 void setLastBundleStatus(const std::string& s) { std::lock_guard<std::mutex> l(statusMutex()); statusLine() = s; }
 

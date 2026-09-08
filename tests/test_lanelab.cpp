@@ -373,7 +373,15 @@ TEST_CASE(lanelab_lots_bake_reads_the_city_products_back_and_is_deterministic) {
     std::unique_ptr<Bundle> b = Bundle::fromMemory(rep.memory, &err); CHECK(b != nullptr); if (!b) return;
     NetLotResult back; CHECK(readLotResult(*b, kLotsSectionPrefix, back, &err)); if (!err.empty()) std::printf("    %s\n", err.c_str());
     CHECK(back.lots.size() == ga.lots.size() && back.plan.lots.size() == ga.plan.lots.size() && back.parts.size() == ga.parts.size() && back.flatParts.size() == ga.flatParts.size());
+    // parts are stored per render cell: the cell chunks carry exactly the grown triangles, and reassemble to whole parts
+    CHECK(lotCellSize(*b, kLotsSectionPrefix) == cityRenderCell(in.level));
+    std::vector<LotCellPart> cps; CHECK(listLotCellParts(*b, kLotsSectionPrefix, cps, &err)); CHECK(cps.size() > 25);
+    size_t cellTris = 0, wholeTris = 0, backTris = 0;
+    for (const LotCellPart& cp : cps) { RenderMesh m; CHECK(readLotPart(*b, cp.section, m)); cellTris += m.indices.size() / 3; }
+    for (const RenderMesh& m : ga.parts) wholeTris += m.indices.size() / 3; for (const RenderMesh& m : ga.flatParts) wholeTris += m.indices.size() / 3;
+    for (const RenderMesh& m : back.parts) backTris += m.indices.size() / 3; for (const RenderMesh& m : back.flatParts) backTris += m.indices.size() / 3;
+    CHECK(cellTris == wholeTris && backTris == wholeTris);
     const nlohmann::json lotsEntry = manifestProducer(b->manifest(), kLotsProducerName);
     CHECK(!lotsEntry.is_null() && lotsEntry.value("key", std::string()) == hex16(findProducer(kLotsProducerName)->identity(in).key));
-    std::printf("    %s (grow %.1f s)\n", rep.reports.at(kLotsProducerName).report.value("summary", std::string()).c_str(), rep.reports.at(kLotsProducerName).timings.at("grow"));
+    std::printf("    %s; %zu cell parts (grow %.1f s, write %.1f s)\n", rep.reports.at(kLotsProducerName).report.value("summary", std::string()).c_str(), cps.size(), rep.reports.at(kLotsProducerName).timings.at("grow"), rep.reports.at(kLotsProducerName).timings.at("write"));
 }

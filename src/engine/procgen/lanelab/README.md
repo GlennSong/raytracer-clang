@@ -378,12 +378,19 @@ are the same geometry to the byte.
   block, no shape:"road" entities).
 - Loader: registers both producers before the first obtain; the lots come out of the city's bundle when its
   manifest carries the current lots key, else `obtainForLevel(inputs, "lots")`, else an in-place grow.
-- Numbers: a warm metro level loads in 3.1 s end to end, ring in 0.6 s (`level_tests` prints per-level times).
+- Parts are stored **per render cell** (`lots/cell/<cx>_<cz>/parts/<i>`, lots format 2): the loader
+  instantiates one section per Renderable and never chunks or materialises whole parts at load.
+  `RT_LEVELS=lanelab_metro ./build-viewer/level_tests` times one level; the loader logs `[lots] load tail`.
+- Numbers: a warm metro level loads in 1.2 s end to end (roads 0.4 s, 1433 cell parts 0.58 s), ring in 0.4 s.
+  Before per-cell parts it was 3.4 s: lots read 1.07 s + 1.62 s of chunking at load.
   Ring lots 24 blocks → 385 lots, 382 buildings, 1.6 M part triangles, grown in 1.3 s, read back in
   0.11 s; metro 105 blocks → 1739 lots, 1741 buildings, 5.9 M part triangles, grown in 4.8 s, read in 0.96 s.
   Bundles: ring 256 MB, metro 1.04 GB — the packed part meshes are the bulk (metro `lots/` ≈ 730 MB, one
   wall part alone 83 MB on ring), because the grammar's parts are unwelded triangle soup. Welding or a
   per-cell part split is the obvious size lever; the read is mmap'd, so size costs disk, not load time.
+- `rt_bake --prune [--yes] [--out <root>] [level.json ...]` lists the bundles under the root and marks stale every
+  one that is not the newest for its level path (and not the current bundle of a listed level); `--yes`
+  deletes them. A directory without a manifest is stale; `*.tmp-<pid>` directories are never touched.
 - Tests: `lanelab_lots_producer_identity_follows_its_inputs_and_the_city_key`,
   `lanelab_lots_bake_reads_the_city_products_back_and_is_deterministic` (two grows byte-identical; an in-memory
   bake of city + lots reads back; the manifest key matches the identity).

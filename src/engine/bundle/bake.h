@@ -103,6 +103,21 @@ Obtained obtainForLevel(const LevelInputs& in, const std::string& producer, cons
 std::string lastBundleStatus();
 void setLastBundleStatus(const std::string& s);
 
+// The directory a level's bundle lives in today: <root>/<combined key of every registered producer that
+// applies>. Empty when no producer applies. `root` empty = bundleRoot().
+std::string bundleDirForLevel(const LevelInputs& in, const std::string& root = std::string());
+
+// Housekeeping: every bundle under `root` that is not the newest for its level path (manifest "level.path",
+// by "created") and not in `keep` (directories the caller resolved as current, e.g. bundleDirForLevel) is
+// stale; a directory without a manifest is stale too (an aborted write). In-flight `*.tmp-<pid>` directories
+// are never touched. `apply` deletes the stale ones; otherwise the report is a dry run.
+// `level` is the manifest's level path made absolute (a test bakes with an absolute path, rt_bake with a
+// repo-relative one; both are the same level). `extras` names what the directory holds besides the bundle
+// itself — GLB exports — which a prune deletes along with it.
+struct PruneEntry { std::string dir, level, created, key; uint64_t bytes = 0; bool stale = false, current = false; std::vector<std::string> extras; };
+struct PruneReport { std::vector<PruneEntry> entries; uint64_t staleBytes = 0; size_t removed = 0; };
+PruneReport pruneBundles(const std::string& root, const std::vector<std::string>& keep, bool apply);
+
 }  // namespace bundle
 }  // namespace engine
 

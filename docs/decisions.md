@@ -6342,7 +6342,11 @@ first customer), growing into the level streaming loader.
    samplers the bake cannot reproduce. The loader registers both producers before its first obtain (the
    bundle directory is named by every producer that applies), reads the lots straight out of the city's
    bundle when its manifest carries the current lots key (one obtain per load, also under `RT_NOCACHE`),
-   obtains `lots` otherwise, and grows in place only when neither yields a readable result.
+   obtains `lots` otherwise, and grows in place only when neither yields a readable result. **Parts are
+   stored per render cell** (`lots/cell/<cx>_<cz>/parts/<PartId>`, `.../flat/<PartId>`; lots format 2): a
+   bundle cell is a render cell, so the split the loader used to do at load (1.6 s of per-triangle map
+   lookups on metro) happens once in the bake, and the loader unpacks one cell's part at a time into its
+   Renderable — no whole-part materialisation (metro's parts are 1.7 GB as doubles).
 
 **Alternatives.** GLB as the container (can carry it all via TANGENT/COLOR_0/extras/bufferViews, but
 tinygltf parses and copies the whole buffer per load, float32 only, 4 GB per file, no mmap or partial read —
@@ -6351,14 +6355,15 @@ graph); doubles on disk (655 MB); compression (no library, ADR-0074 forbids new 
 (no partial reads; the TOC gives `ls` back through `rt_bake --inspect`).
 
 **Consequences.** Tag discipline: a change to a producer's output bumps its tag, or stale bundles read as
-current. `cache/levels` grows by ~320 MB per metro city section per graph/tag change (`rm -rf`; a `--prune`
-is a cheap follow-up). Positions are quantised to float32 (≤ 0.5 mm at 4 km). Roads become ~8 × cells
+current. `cache/levels` grows by ~320 MB per metro city section per graph/tag change (1 GB with the lots);
+`rt_bake --prune [--yes]` removes every bundle that is not the newest for its level path. Positions are quantised to float32 (≤ 0.5 mm at 4 km). Roads become ~8 × cells
 Renderables and Jolt bodies (metro ~1000) instead of 8 — the granularity the building chunks already use.
 The document/recipe entity is untouched: bundles replace only runtime companions (AGENTS.md).
 
 **Revisit trigger.** The residency system (metropolis plan §1/§7) consuming cells from `Bundle` directly.
-Milestone B landed 2026-09-07: a warm metro level opens in 3.1 s end to end (`level_tests` per-level timing;
-the gate was 15 s), ring in 0.6 s; metro's lots read from the bundle in 0.96 s where the grow took 4.8 s (the
+Milestone B landed 2026-09-07: a warm metro level opens in 1.2 s end to end (`level_tests` per-level timing;
+the gate was 15 s), ring in 0.4 s; metro's 1433 cell parts instantiate in 0.58 s where the grow took 4.8 s
+and the load-time chunking another 1.6 s (the
 bundle grew from 306 MB to 1.04 GB — the packed part meshes, 5.9 M triangles, are the bulk; the lots section
 is cheap to read because it is mmap'd and unpacked per part). What is left of a warm metro load is
 everything after the grow — part chunking, HLOD, colliders, trees — which is the next producer or the

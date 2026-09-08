@@ -2,6 +2,7 @@
 //
 //   rt_bake <level.json> [--out <root>] [--producer a,b] [--glb] [--glb-split cell] [--force] [--threads N] [--require]
 //   rt_bake --inspect <bundle-dir>
+//   rt_bake --prune [--yes] [--out <root>] [level.json ...]
 //
 // Runs every registered producer that applies to the level (the procedural city, then its lots), copying unchanged
 // producers' sections forward from earlier bundles, and writes <root>/<key>/level.bundle + manifest.json.
@@ -33,6 +34,8 @@ int usage() {
     std::fprintf(stderr,
         "usage: rt_bake <level.json> [--out <root>] [--producer a,b] [--glb] [--glb-split cell] [--force] [--threads N] [--require]\n"
         "       rt_bake --inspect <bundle-dir>\n"
+        "       rt_bake --prune [--yes] [--out <root>] [level.json ...]   list stale bundles under the root; --yes deletes them\n"
+        "                    (stale = not the newest for its level path, and not the current bundle of a listed level)\n"
         "  --out        bundle root (default: $RT_BUNDLE_DIR or cache/levels)\n"
         "  --producer   only these producers (default: every one that applies)\n"
         "  --glb        also write city.glb (one object per material) into the bundle dir\n"
@@ -79,11 +82,30 @@ int inspect(const std::string& dir) {
 
 int main(int argc, char** argv) {
     if (argc < 2) return usage();
-    if (std::strcmp(argv[1], "--inspect") == 0) { if (argc < 3) return usage(); return inspect(argv[2]); }
 #ifdef RT_ENABLE_LANELAB
     engine::lanelab::registerCityProducer();
     engine::lanelab::registerLotsProducer();
 #endif
+    if (std::strcmp(argv[1], "--inspect") == 0) { if (argc < 3) return usage(); return inspect(argv[2]); }
+    if (std::strcmp(argv[1], "--prune") == 0) {
+        bool yes = false; std::string outRoot; std::vector<std::string> levels;
+        for (int i = 2; i < argc; ++i) { const std::string a = argv[i]; if (a == "--yes") yes = true; else if (a == "--out" && i + 1 < argc) outRoot = argv[++i]; else if (!a.empty() && a[0] == '-') return usage(); else levels.push_back(a); }
+        const std::string root = outRoot.empty() ? bundleRoot() : outRoot;
+        std::vector<std::string> keep;
+        for (const std::string& lv : levels) {   // a listed level's CURRENT bundle is kept even when an older one is newer by clock
+            LevelInputs in; std::string err; if (!loadLevelInputs(lv, in, &err)) { std::fprintf(stderr, "rt_bake: %s\n", err.c_str()); return 1; }
+            const std::string d = bundleDirForLevel(in, root); if (!d.empty()) keep.push_back(d);
+        }
+        const PruneReport rep = pruneBundles(root, keep, yes);
+        for (const PruneEntry& e : rep.entries) {
+            std::string extras; for (const std::string& x : e.extras) extras += (extras.empty() ? "  + " : ", ") + x;
+            std::printf("%-7s %9s  %s  %s  %s%s\n", e.stale ? "stale" : (e.current ? "current" : "keep"), humanBytes(e.bytes).c_str(), e.dir.c_str(), e.created.empty() ? "-" : e.created.c_str(), e.level.c_str(), extras.c_str());
+        }
+        size_t stale = 0; for (const PruneEntry& e : rep.entries) stale += e.stale;
+        std::printf("%zu bundles under %s, %zu stale (%s)\n", rep.entries.size(), root.c_str(), stale, humanBytes(rep.staleBytes).c_str());
+        if (!yes && stale) std::printf("dry run: pass --yes to delete the stale bundles\n"); else if (yes) std::printf("removed %zu\n", rep.removed);
+        return 0;
+    }
     BakeRequest req; req.levelPath = argv[1]; bool glb = false, split = false, require = false;
     for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];

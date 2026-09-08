@@ -21,7 +21,7 @@
 namespace engine {
 namespace lotcache {
 
-constexpr int kLotsFormatVersion = 1;
+constexpr int kLotsFormatVersion = 2;   // 2: grown parts stored per render cell when written with cell > 0
 
 void putBuildingParams(bundle::BinWriter& w, const BuildingParams& p);
 bool getBuildingParams(bundle::BinReader& r, BuildingParams& p);
@@ -32,9 +32,20 @@ bool getLotPlan(bundle::BinReader& r, LotPlanDebug& plan);
 void putFlattens(bundle::BinWriter& w, const std::vector<TerrainFlatten>& f);
 bool getFlattens(bundle::BinReader& r, std::vector<TerrainFlatten>& f);
 
-// Sections under `prefix` (e.g. "lots/e0/"): meta, lots, plan, grade, parts/<i>, flat/<i>.
-void writeLotResult(bundle::BundleWriter& w, const std::string& prefix, const NetLotResult& r);
-bool readLotResult(const bundle::Bundle& b, const std::string& prefix, NetLotResult& r, std::string* err);
+// Sections under `prefix` (e.g. "lots/"): meta, lots, plan, grade, and the grown parts either whole
+// (`parts/<i>`, `flat/<i>`; cell == 0) or split by render cell (`cell/<cx>_<cz>/parts/<i>`,
+// `cell/<cx>_<cz>/flat/<i>`; cell > 0, MeshBuilder::chunkByCell) so the loader instantiates a cell's parts
+// straight from the sections, one chunk at a time, and never chunks at load. `meta` carries `cell` and `cells`.
+void writeLotResult(bundle::BundleWriter& w, const std::string& prefix, const NetLotResult& r, double cell = 0.0);
+// `withParts` false leaves parts/flatParts empty (sized from meta) — the loader spawns per-cell sections instead.
+// A per-cell layout is reassembled into whole parts when parts are asked for.
+bool readLotResult(const bundle::Bundle& b, const std::string& prefix, NetLotResult& r, std::string* err, bool withParts = true);
+
+struct LotCellPart { int cx = 0, cz = 0, part = 0; bool flat = false; std::string section; };
+double lotCellSize(const bundle::Bundle& b, const std::string& prefix);   // meta.cell; 0 = whole parts (or no meta)
+// The per-cell part sections, cell-major, LOD0 parts before LOD1 within a cell; empty for a whole-part layout.
+bool listLotCellParts(const bundle::Bundle& b, const std::string& prefix, std::vector<LotCellPart>& out, std::string* err);
+bool readLotPart(const bundle::Bundle& b, const std::string& section, RenderMesh& m);
 
 }  // namespace lotcache
 }  // namespace engine
