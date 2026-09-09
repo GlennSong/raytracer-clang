@@ -16,7 +16,12 @@ namespace {
 
 Vec3 world(const Vec2& p, double h) { return Vec3(static_cast<Real>(p.x), static_cast<Real>(h), static_cast<Real>(p.y)); }
 
-const Vec3 kAsphalt(0.045f, 0.045f, 0.05f), kConcrete(0.55f, 0.55f, 0.52f), kSidewalk(0.62f, 0.60f, 0.55f), kShoulder(0.10f, 0.10f, 0.10f),
+// kAsphalt was 0.045: near black, and the Asphalt surface's grain is invisible on it. Real asphalt sits
+// around 0.08-0.12 albedo. kConcrete was a mid grey; a barrier and a pier read as eggshell white, matte.
+// kGuardrail is galvanised steel: light, slightly cool, and barely metallic — a high metallic value with no
+// environment to reflect just renders black, which is what a first pass at 0.65 did.
+const Vec3 kAsphalt(0.085f, 0.085f, 0.090f), kConcrete(0.80f, 0.79f, 0.75f), kSidewalk(0.62f, 0.60f, 0.55f), kShoulder(0.115f, 0.115f, 0.120f),
+           kGuardrail(0.66f, 0.68f, 0.70f),
            kMedian(0.22f, 0.34f, 0.14f), kPaintWhite(0.9f, 0.9f, 0.85f), kPaintYellow(0.95f, 0.75f, 0.15f), kGrass(0.20f, 0.30f, 0.13f);
 
 void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& verts, const std::vector<std::array<int, 3>>& tris,
@@ -150,7 +155,7 @@ void strip(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::vector<dou
 
 std::vector<NamedMesh> buildMeshes(const Result& r) {
     const RoadLabGraph& g = r.graph; const LaneSet& L = r.lanes; const DeckHeight& H = *r.heights;
-    RenderMesh asphalt, concrete, sidewalk, shoulder, median, paintW, paintY, terrain;
+    RenderMesh asphalt, concrete, sidewalk, shoulder, median, paintW, paintY, terrain, guardrail;
     // decks with lane-local UVs
     // A boundary edge is only a deck EDGE if the pavement ends there. A weld crack is also "used by one
     // triangle" and so also a boundary edge — but the asphalt continues on its far side, and a parapet
@@ -197,7 +202,7 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     // off", "an undercarriage"). The runs come from parapetRuns() so a diagnostic sees exactly what is swept;
     // every elevated freeway/ramp lane also gets a box girder hung from the slab.
     for (const ParapetRun& run : parapetRuns(r)) {
-        if (run.kind == BarrierKind::Guardrail) sweepGuardrail(concrete, run.pts, run.z, run.offOuter, run.height, kConcrete);
+        if (run.kind == BarrierKind::Guardrail) sweepGuardrail(guardrail, run.pts, run.z, run.offOuter, run.height, kGuardrail);
         else sweepWall(concrete, run.pts, run.z, run.offOuter, run.offInner, run.height, kConcrete, run.closed,
                        run.capOnPavement[0] ? 8.0 : 0.0, run.capOnPavement[1] ? 8.0 : 0.0);   // 8 m terminal only where a cap would stand on road
     }
@@ -345,7 +350,7 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     }
     std::vector<NamedMesh> out;
     auto add = [&](const char* n, RenderMesh& m, const Vec3& c) { if (!m.indices.empty()) out.push_back({n, std::move(m), c}); };
-    add("asphalt", asphalt, kAsphalt); add("concrete", concrete, kConcrete); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
+    add("asphalt", asphalt, kAsphalt); add("concrete", concrete, kConcrete); add("guardrail", guardrail, kGuardrail); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
     add("paint_white", paintW, kPaintWhite); add("paint_yellow", paintY, kPaintYellow); add("terrain", terrain, kGrass);
     return out;
 }

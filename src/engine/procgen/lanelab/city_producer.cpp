@@ -16,7 +16,7 @@
 namespace engine {
 namespace lanelab {
 
-const char* const kLanelabBuildTag = "2026-09-08.14";
+const char* const kLanelabBuildTag = "2026-09-08.16";
 
 namespace {
 using bundle::BinReader;
@@ -140,7 +140,8 @@ CityProducts cityProductsFromResult(const Result& r, double renderCell, bool wit
         size_t matTris = 0;
         for (MeshBuilder::CellChunk& c : chunks) {
             CityCellMesh cm; cm.cx = c.cx; cm.cz = c.cz;
-            cm.mesh = bundle::packMesh(c.mesh, nm.name, nm.color, flags, paint ? 0.7f : 0.93f, terrain ? 0.7 : 0.85);
+            const bool steel = nm.name == "guardrail";   // galvanised: smoother than concrete, still matte
+            cm.mesh = bundle::packMesh(c.mesh, nm.name, nm.color, flags, paint ? 0.7f : steel ? 0.42f : 0.93f, terrain ? 0.7 : 0.85);
             matTris += cm.mesh.triangleCount(); bytes += cm.mesh.bytes(); p.cells.push_back(std::move(cm));
         }
         triangles += matTris; materials.push_back({{"name", nm.name}, {"triangles", matTris}, {"cells", chunks.size()}, {"collidable", !paint}});

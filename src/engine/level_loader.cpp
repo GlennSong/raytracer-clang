@@ -421,6 +421,18 @@ struct LaneLabPublished {
 };
 static LaneLabPublished g_lanelab;
 
+// Which analytic surface dresses each of the lab's material meshes. Names come from the bundle
+// (city_producer splits a cell's mesh per material), so this is the one place the two vocabularies meet.
+static RenderMaterial::Surface surfaceForLaneLabMaterial(const std::string& name) {
+    using S = RenderMaterial::Surface;
+    if (name == "asphalt" || name == "shoulder") return S::Asphalt;      // carriageway and hard shoulder
+    if (name == "concrete") return S::Concrete;                          // parapets, piers, girders, slab sides
+    if (name == "sidewalk") return S::Pavement;                          // scored concrete flags
+    if (name == "terrain") return S::TerrainGround;                      // the lab's ground: micro-relief over the baked grass colour
+    if (name == "guardrail") return S::CorrugatedMetal;                  // a W-beam is corrugated; the loader keeps it dull
+    return S::None;                                                      // median grass slabs, paint_white, paint_yellow
+}
+
 static void loadLaneLabEntity(const json& ent, World& world, AssetManager& assets,
                               int index) {
     using namespace engine::lanelab;
@@ -481,12 +493,21 @@ static void loadLaneLabEntity(const json& ent, World& world, AssetManager& asset
     const auto t1 = std::chrono::steady_clock::now(); int collidable = 0; size_t tris = 0;
     for (const CityCellMesh& c : p.cells) {
         const engine::bundle::PackedMesh& pm = c.mesh; if (pm.vertexCount() == 0 || pm.idx.empty()) continue;
+        // When the level carries a terrain block the ground is CDLOD's, built from the same conformed grid:
+        // drawing the lab's own flat copy on top of it would z-fight and cost 400k triangles.
+        if (pm.name == "terrain" && g_lanelab.inputs.level.contains("terrain")) continue;
         Entity e = world.create();
         createEntityCommon(e, ent, world);
         Renderable r;
         r.renderLayer = engine::LayerRoads;
         r.material.albedo = Vec3(pm.albedo[0], pm.albedo[1], pm.albedo[2]);
         r.material.roughness = pm.roughness;
+        // The lab's roads were flat colour: it never asked for a surface, so nothing textured them. These are
+        // ANALYTIC surfaces (renderer.h) — grain computed in the shader from the world-planar UV, no maps to
+        // bake and nothing to author, the same ones the engine's own roads and plazas use. Paint strips keep
+        // Surface::None: they are their own flat colour lying on the deck (Glenn, 2026-09-08).
+        r.material.setSurface(surfaceForLaneLabMaterial(pm.name));
+        if (pm.name == "guardrail") r.material.metallic = 0.18f;         // weathered galvanising: a sheen, not a mirror
         { const RenderMesh m = engine::bundle::unpackMesh(pm); r.mesh = assets.acquireMesh(m, "lanelab:" + std::to_string(index) + ":" + pm.name + ":" + std::to_string(c.cx) + "_" + std::to_string(c.cz)); }
         world.add<Renderable>(e, r); tris += pm.triangleCount();
         if (pm.paint() || !pm.collidable()) continue;
@@ -2279,6 +2300,43 @@ bool LevelLoader::load(const std::string& path,
     // sink or poke. terrainHeight reads params.erodedBase, so injecting the same
     // shared_ptr into every params copy is all it takes.
     auto sharedEroded = readErodedBase(root);
+#ifdef RT_ENABLE_LANELAB
+    // THE LANE LAB'S GROUND, RENDERED BY CDLOD (2026-09-08). The lab bakes the source level's terrain to a
+    // 5 m grid and conforms it to the roads, then meshed that grid itself: no LOD, no morphing, no material
+    // blending, and 400k triangles of it. CDLOD builds its nodes from TerrainParams, so it cannot take a
+    // height callback — but `terrainHeight` reads `params.erodedBase` INSTEAD of the analytic relief, and
+    // that is a std::function. Point it at the conformed grid and CDLOD renders the lab's surface with
+    // everything the real terrain path has. The grid only covers the roads plus a margin, so outside it the
+    // sampler falls back to the level's own terrain and blends across a band, or the edge value would smear
+    // over the whole world.
+    if (root.contains("terrain") && !engine::lanelab::cityEntities(root).empty()) {
+        engine::lanelab::registerCityProducer(); engine::lanelab::registerLotsProducer();
+        engine::bundle::Obtained o = engine::bundle::obtainForLevel(g_lanelab.inputs, engine::lanelab::kCityProducerName);
+        engine::lanelab::CityProducts cp; std::string cperr;
+        if (o.bundle && engine::lanelab::readCityProducts(*o.bundle, 0, cp, &cperr) && cp.hasTerrain) {
+            g_lanelab.bundle = o.bundle; g_lanelab.bundleStatus = o.status;   // loadLaneLabEntity reuses it
+            auto grid = std::make_shared<engine::lanelab::HeightGrid>();
+            grid->x0 = cp.ground.x0; grid->y0 = cp.ground.y0; grid->res = cp.ground.res;
+            grid->nx = cp.ground.nx; grid->ny = cp.ground.ny; grid->z = cp.ground.z;
+            auto fbTp = std::make_shared<TerrainParams>(readTerrainParams(root["terrain"]));
+            fbTp->erodedBase = sharedEroded;          // the fallback keeps whatever base the level had; no recursion
+            auto fbNoise = std::make_shared<Noise>(root["terrain"].value("seed", 0u));
+            const double bx1 = grid->x0 + grid->res * (grid->nx - 1), by1 = grid->y0 + grid->res * (grid->ny - 1);
+            sharedEroded = std::make_shared<const std::function<double(double, double)>>(
+                [grid, fbTp, fbNoise, bx1, by1](double x, double z) {
+                    const double band = 60.0;   // blend to the level's own terrain over the last 60 m of the grid
+                    const double inset = std::min(std::min(x - grid->x0, bx1 - x), std::min(z - grid->y0, by1 - z));
+                    if (inset <= 0.0) return terrainHeight(*fbTp, *fbNoise, x, z);
+                    const double lab = grid->sample(x, z);
+                    if (inset >= band) return lab;
+                    const double u = inset / band, w = u * u * (3 - 2 * u);
+                    return terrainHeight(*fbTp, *fbNoise, x, z) * (1 - w) + lab * w;
+                });
+            LOG_INFO << "[lanelab] CDLOD terrain from the lab's conformed grid: " << grid->nx << " x " << grid->ny
+                     << " @ " << grid->res << " m, " << (bx1 - grid->x0) << " x " << (by1 - grid->y0) << " m";
+        } else if (!cperr.empty()) LOG_WARN << "[lanelab] no conformed ground for CDLOD: " << cperr;
+    }
+#endif
 
     // A city draped on the terrain is generated BEFORE the terrain: it grades its
     // roads/blocks off the natural ground, then returns cut/fill footprints the

@@ -492,6 +492,54 @@ Then no clamp is needed for appearance and z-fighting goes with it. The cost to 
 `contains()` per node over the layer PolySets is too slow at 200k nodes, so it wants the lane grid for the
 carriageway and a bounded test for the layers.
 
+## CDLOD renders the lab's ground (2026-09-08, wired, not yet enabled)
+
+The lab bakes the source level's terrain to a 5 m grid, conforms it to the roads, and then meshed that grid
+itself: no LOD, no morphing, no material blending, 399,648 triangles of it, and cut faces faceted by the grid.
+CDLOD builds its nodes from `TerrainParams` + `Noise`, so it cannot take a height callback — but
+`terrainHeight` reads `params.erodedBase` INSTEAD of the analytic relief, and that is a `std::function`.
+`level_loader.cpp` now points it at the conformed grid when a level has BOTH a lanelab entity and a terrain
+block: the city bundle is obtained early (the same one `loadLaneLabEntity` reuses), its `city/e0/ground`
+section becomes the sampler, and outside the grid it falls back to the level's own terrain, blended over the
+last 60 m so the edge value cannot smear across the world. The lab then skips meshing its own ground.
+
+It renders correctly and looks like the real thing — rock and snow materials, morphing, smooth hillsides
+where the 5 m facets used to be. It is NOT enabled: adding the terrain block to `lanelab_metro.json` makes
+`level_census_every_floorplan_conforms_to_the_drawn_ground` fail with 706 burials of 1284 lots, worst 4.28 m.
+That is a real defect, not a harness artefact — the census reads the live `TerrainLodConfig`, so it sees the
+same sampler the lot pass used. The cause is ordering: the lot pass levels a graded PAD under each building
+and the host is supposed to stamp those `gradeFlatten` records into the terrain, but that only happens for
+`preLots` (the terrain pre-pass), and a lanelab level's lots are grown long after the terrain exists. With no
+terrain the mismatch was invisible; with one, every building on a slope sits below the drawn ground. Fixing
+it means growing the lab's lots in the pre-pass, or stamping their grades and rebuilding the terrain after.
+The parked terrain block is metro_v2's with the erosion keys stripped (the grid already carries the eroded
+shape).
+
+**Road surfaces (2026-09-08).** The lab's roads were flat colour because the loader set albedo and
+roughness and never asked for a surface. `surfaceForLaneLabMaterial` in `level_loader.cpp` maps the bundle's
+material names to the engine's ANALYTIC surfaces (renderer.h: grain computed in the shader from the
+world-planar UV, no maps to bake, nothing to author): asphalt and shoulder -> `Asphalt`, concrete ->
+`Concrete`, sidewalk -> `Pavement`, terrain -> `TerrainGround` (micro-relief over the baked grass colour).
+Median grass slabs and the two paint meshes keep `None`. This is a LOAD-time change, not a producer one, so
+no tag bump and no rebake — only the binaries that instantiate need rebuilding.
+
+Colours moved with the surfaces, because grain is invisible on a near-black albedo: `kAsphalt` 0.045 ->
+0.085 (real asphalt is 0.08-0.12), `kShoulder` to match, and `kConcrete` 0.55 -> 0.80 so a barrier or pier
+reads as eggshell white and matte. A GUARDRAIL is now its own material rather than sharing the concrete
+mesh — it could not differ from a wall otherwise — with `kGuardrail` light cool steel, roughness 0.42 from
+the producer, `Surface::CorrugatedMetal` (a W-beam is corrugated) and `metallic` 0.18 in the loader. A first
+pass at 0.65 metallic rendered the rails BLACK: a metal with no environment to reflect has nothing to be.
+
+Lane markings are still geometry (paint_white 70806 tris, paint_yellow 22222, 3.4 % of metro's 2.7 M). The
+engine already has `Surface::RoadMarkings`, analytic, used by its own roads via `net.look.markings`: it paints
+the double yellow, the white edges, dashed dividers and zebra bars from a road-local UV (carriageway lat
+normalised to [-1,1] as mu-2, mv = arc length, metres past a junction mouth near one). Moving the lab onto it
+needs the deck UV rewritten in that convention — today it is lateral METRES from the owning LANE, and the
+shader wants it normalised across the parent ROAD — and it needs the shader to learn about one-way
+carriageways, or every ramp gets a yellow centreline down the middle. Discrete symbols (turn arrows, stop
+bars, legends) are not a function of lateral position and belong in decals or small quads the lab places from
+its own turn-pocket and junction-box knowledge, not in that shader.
+
 **Barriers are built like sidewalks (2026-09-08, Glenn: "it's like sidewalks but they're walls").** A
 sidewalk is a ribbon offset from the road, unioned and clipped by Clipper, which is why it never fragments
 and never twists. Barriers were assembled from the deck's boundary TRIANGLE EDGES chained by vertex index:
