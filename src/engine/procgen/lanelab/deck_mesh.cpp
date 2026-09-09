@@ -43,9 +43,28 @@ void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& vert
 // run can pass from a freeway edge (2.5 m shoulder) onto a ramp edge (1 m) without a step. Outer face,
 // inner face, top and caps; the bottom sits on the slab. Every wall in the lab should come through here
 // (Glenn: "missing end caps and there are cracks between the walls").
+// `taperStart` / `taperEnd`: that end ramps down to nothing over this many metres instead of stopping in a
+// full-height vertical face. A parapet stops where its deck drops under the 1.5 m rule, which lands
+// mid-carriageway on a descending viaduct; a blunt 0.9 m block there is a wall a car drives into ("the
+// freeway walls end up blocking the car", Glenn, 2026-09-07). A real barrier ends that way, sloped down.
+// PER END, not per run: tapering every open end made continuous walls read as a row of wedges ("the walls
+// now randomly taper instead of being consistently straight", 2026-09-08). Only an end that would otherwise
+// leave a face standing on drivable pavement is tapered; a run that ends at its deck's own end stays square.
 void sweepWall(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::vector<double>& z, const std::vector<double>& offOuter,
-               const std::vector<double>& offInner, double height, const Vec3& color, bool closed) {
+               const std::vector<double>& offInner, double height, const Vec3& color, bool closed, double taperStart = 0.0, double taperEnd = 0.0) {
     const size_t n = pts.size(); if (n < 2) return;
+    std::vector<double> hv(n, height);
+    if (!closed && (taperStart > 0.0 || taperEnd > 0.0)) {
+        std::vector<double> st(n, 0.0); for (size_t i = 1; i < n; ++i) st[i] = st[i - 1] + (pts[i] - pts[i - 1]).length();
+        const double S = st.back(), cap = S * 0.4;   // a short run tapers over its own length, never more than 40 % each end
+        const double t0 = std::min(taperStart, cap), t1 = std::min(taperEnd, cap);
+        for (size_t i = 0; i < n; ++i) {
+            double f = 1.0;
+            if (t0 > 1e-6) f = std::min(f, st[i] / t0);
+            if (t1 > 1e-6) f = std::min(f, (S - st[i]) / t1);
+            hv[i] = height * std::min(1.0, f);
+        }
+    }
     auto unit = [](Vec2 v) { const double l = v.length(); return l > 1e-9 ? v / l : Vec2(1, 0); };
     std::vector<Vec2> nrm(n);
     for (size_t i = 0; i < n; ++i) {
@@ -59,14 +78,61 @@ void sweepWall(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::vector
     for (size_t i = 0; i < segs; ++i) {
         const size_t j = (i + 1) % n; const Vec2 out = unit(Vec2((pts[j] - pts[i]).y, -(pts[j] - pts[i]).x));
         const Vec3 nOut(static_cast<Real>(out.x), 0, static_cast<Real>(out.y));
-        MeshBuilder::emitQuad(mesh, P(i, offOuter[i], 0), P(j, offOuter[j], 0), P(j, offOuter[j], height), P(i, offOuter[i], height), nOut, color);
-        MeshBuilder::emitQuad(mesh, P(j, offInner[j], 0), P(i, offInner[i], 0), P(i, offInner[i], height), P(j, offInner[j], height), nOut * -1.0f, color);
-        MeshBuilder::emitQuad(mesh, P(i, offOuter[i], height), P(i, offInner[i], height), P(j, offInner[j], height), P(j, offOuter[j], height), Vec3(0, 1, 0), color);
+        if (hv[i] < 1e-4 && hv[j] < 1e-4) continue;
+        MeshBuilder::emitQuad(mesh, P(i, offOuter[i], 0), P(j, offOuter[j], 0), P(j, offOuter[j], hv[j]), P(i, offOuter[i], hv[i]), nOut, color);
+        MeshBuilder::emitQuad(mesh, P(j, offInner[j], 0), P(i, offInner[i], 0), P(i, offInner[i], hv[i]), P(j, offInner[j], hv[j]), nOut * -1.0f, color);
+        MeshBuilder::emitQuad(mesh, P(i, offOuter[i], hv[i]), P(i, offInner[i], hv[i]), P(j, offInner[j], hv[j]), P(j, offOuter[j], hv[j]), Vec3(0, 1, 0), color);
     }
-    if (!closed) {
+    if (!closed && (hv.front() > 1e-4 || hv.back() > 1e-4)) {
         const Vec2 t0 = unit(pts[1] - pts[0]), t1 = unit(pts[n - 1] - pts[n - 2]);
-        MeshBuilder::emitQuad(mesh, P(0, offInner[0], 0), P(0, offOuter[0], 0), P(0, offOuter[0], height), P(0, offInner[0], height), Vec3(static_cast<Real>(-t0.x), 0, static_cast<Real>(-t0.y)), color);
-        MeshBuilder::emitQuad(mesh, P(n - 1, offOuter[n - 1], 0), P(n - 1, offInner[n - 1], 0), P(n - 1, offInner[n - 1], height), P(n - 1, offOuter[n - 1], height), Vec3(static_cast<Real>(t1.x), 0, static_cast<Real>(t1.y)), color);
+        if (hv.front() > 1e-4) MeshBuilder::emitQuad(mesh, P(0, offInner[0], 0), P(0, offOuter[0], 0), P(0, offOuter[0], hv.front()), P(0, offInner[0], hv.front()), Vec3(static_cast<Real>(-t0.x), 0, static_cast<Real>(-t0.y)), color);
+        if (hv.back() > 1e-4) MeshBuilder::emitQuad(mesh, P(n - 1, offOuter[n - 1], 0), P(n - 1, offInner[n - 1], 0), P(n - 1, offInner[n - 1], hv.back()), P(n - 1, offOuter[n - 1], hv.back()), Vec3(static_cast<Real>(t1.x), 0, static_cast<Real>(t1.y)), color);
+    }
+}
+
+// A steel guardrail: a beam swept along the run and a post every `postGap` metres down to the deck. Used
+// where a freeway or ramp sits AT GRADE and there is nothing to fall off — a solid parapet there reads as a
+// wall through a field, and 13 km of it on metro would (Glenn, 2026-09-08).
+// The mitred offset of a polyline, the same construction sweepWall uses: at each joint the normal is the
+// bisector scaled by 1/cos, so an offset line keeps pace with a curve instead of stepping in and out. Using
+// the raw per-segment normal made the guardrail zigzag round the ring ("I was hoping those walls would
+// follow the curve of the road and not go crazy", Glenn, 2026-09-08).
+std::vector<Vec2> miterOffset(const std::vector<Vec2>& pts, const std::vector<double>& off) {
+    const size_t n = pts.size(); std::vector<Vec2> out(n);
+    auto unit = [](Vec2 v) { const double l = v.length(); return l > 1e-9 ? v / l : Vec2(1, 0); };
+    for (size_t i = 0; i < n; ++i) {
+        const Vec2 dPrev = unit(i > 0 ? pts[i] - pts[i - 1] : pts[1] - pts[0]);
+        const Vec2 dNext = unit(i + 1 < n ? pts[i + 1] - pts[i] : pts[n - 1] - pts[n - 2]);
+        const Vec2 nPrev(dPrev.y, -dPrev.x), nNext(dNext.y, -dNext.x); Vec2 m = nPrev + nNext; const double ml = m.length();
+        Vec2 nrm = nNext;
+        if (ml >= 1e-6) { m = m / ml; const double c = dot(m, nNext); nrm = m * (c > 0.5 ? 1.0 / c : 2.0); }
+        out[i] = pts[i] + nrm * off[i];
+    }
+    return out;
+}
+
+// A steel guardrail: a beam swept along the run and a post every `postGap` metres down to the deck. Used
+// where a freeway or ramp sits AT GRADE and there is nothing to fall off — a solid parapet there reads as a
+// wall through a field, and 13 km of it on metro would (Glenn, 2026-09-08). The beam is swept from the run's
+// own points so sweepWall does the mitring; only the posts need the offset line.
+void sweepGuardrail(RenderMesh& mesh, const std::vector<Vec2>& pts, const std::vector<double>& z, const std::vector<double>& off,
+                    double height, const Vec3& color, double postGap = 4.0) {
+    const size_t n = pts.size(); if (n < 2) return;
+    const double beamTop = height, beamBot = std::max(0.25, height - 0.32), halfT = 0.05;
+    std::vector<double> oo(n), oi(n), zb(n);
+    for (size_t i = 0; i < n; ++i) { oo[i] = off[i] + halfT; oi[i] = off[i] - halfT; zb[i] = z[i] + beamBot; }
+    sweepWall(mesh, pts, zb, oo, oi, beamTop - beamBot, color, false);       // the beam, mitred by sweepWall
+    const std::vector<Vec2> line = miterOffset(pts, off);                    // posts stand on the same line
+    double acc = 0;
+    for (size_t i = 0; i + 1 < n; ++i) {
+        const double seg = (line[i + 1] - line[i]).length(); if (seg < 1e-9) continue;
+        for (double t = std::fmod(postGap - acc, postGap); t < seg; t += postGap) {
+            const double u = t / seg; const Vec2 p = line[i] + (line[i + 1] - line[i]) * u;
+            const double zt = z[i] + (z[i + 1] - z[i]) * u;
+            RenderMesh post = MeshBuilder::box(Vec3(0.11f, static_cast<float>(beamTop), 0.11f));
+            MeshBuilder::appendTransformed(mesh, post, Mat4::translate(static_cast<Real>(p.x), static_cast<Real>(zt + beamTop / 2), static_cast<Real>(p.y)));
+        }
+        acc = std::fmod(acc + seg, postGap);
     }
 }
 
@@ -128,55 +194,18 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     };
     layer(r.pavement.sidewalk, sidewalk, kSidewalk, 0.12, 0.42, false); layer(r.pavement.shoulder, shoulder, kShoulder, 0.0, 0.3, false); layer(r.pavement.median, median, kMedian, 0.10, 0.40, true);
     // Parapets and girders on elevated decks (Glenn: "the elevated ones need walls so you don't drive
-    // off", "an undercarriage"). A deck boundary edge owned by a freeway or ramp lane, running along
-    // the lane (not a deck end), more than 1.5 m above the ground gets a 0.9 m parapet set 0.25 m in
-    // from the edge; every elevated freeway/ramp lane gets a box girder hung from the slab. Both are
-    // concrete, so both collide.
+    // off", "an undercarriage"). The runs come from parapetRuns() so a diagnostic sees exactly what is swept;
+    // every elevated freeway/ramp lane also gets a box girder hung from the slab.
+    for (const ParapetRun& run : parapetRuns(r)) {
+        if (run.kind == BarrierKind::Guardrail) sweepGuardrail(concrete, run.pts, run.z, run.offOuter, run.height, kConcrete);
+        else sweepWall(concrete, run.pts, run.z, run.offOuter, run.offInner, run.height, kConcrete, run.closed,
+                       run.capOnPavement[0] ? 8.0 : 0.0, run.capOnPavement[1] ? 8.0 : 0.0);   // 8 m terminal only where a cap would stand on road
+    }
     auto groundAt = [&](const Vec2& p) { return r.hasTerrain ? r.terrain.sample(p.x, p.y) : 0.0; };
     auto isDeckLane = [&](int li) {
         if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
         if (l.isConnector() || l.parent < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; return e.isRamp() || e.cls == "freeway";
     };
-    auto keyOf = [](int a, int b) { return (static_cast<long long>(a) << 32) ^ static_cast<long long>(static_cast<unsigned>(b)); };
-    int parapets = 0, seamsSkipped = 0; std::vector<Vec2> seamAt;
-    for (const Surface& s : r.pavement.decks) {
-        std::unordered_map<long long, int> edgeTri;
-        for (size_t ti = 0; ti < s.tris.size(); ++ti) { const auto& t = s.tris[ti]; edgeTri[keyOf(t[0], t[1])] = static_cast<int>(ti); edgeTri[keyOf(t[1], t[2])] = static_cast<int>(ti); edgeTri[keyOf(t[2], t[0])] = static_cast<int>(ti); }
-        // eligible edges: deck lane, along the lane, elevated, not a seam — then chained into runs and swept
-        struct Eligible { int a, b; double offOuter, offInner; };
-        std::vector<Eligible> el; std::unordered_map<int, int> nextOf; std::unordered_map<int, int> incoming;
-        for (const auto& e : s.boundary) {
-            auto it = edgeTri.find(keyOf(e.first, e.second)); if (it == edgeTri.end()) continue;
-            const int li = s.triOwner[static_cast<size_t>(it->second)]; if (!isDeckLane(li)) continue;
-            const DeckVertex& a = s.verts[static_cast<size_t>(e.first)]; const DeckVertex& b = s.verts[static_cast<size_t>(e.second)];
-            Vec2 d = b.xy - a.xy; const double len = d.length(); if (len < 1e-6) continue; d = d / len;
-            const Lane& l = L.lanes[static_cast<size_t>(li)]; Vec2 t = tangentAtStation(l.xy, l.s, project(l.xy, l.s, a.xy).station);
-            if (std::fabs(dot(d, t)) < 0.5) continue;                                                  // a deck end, not an edge
-            if (a.z - groundAt(a.xy) < 1.5 && b.z - groundAt(b.xy) < 1.5) continue;                   // at grade: no parapet
-            if (internalSeam(a.xy, b.xy, 0.5 * (a.z + b.z))) { ++seamsSkipped; if (seamAt.size() < 8) seamAt.push_back((a.xy + b.xy) * 0.5); continue; }   // a crack, not the deck's edge
-            const double sh = r.graph.cls(r.graph.edges[static_cast<size_t>(l.parent)]).shoulder, w = 0.4;
-            const double outerOff = sh >= w + 0.2 ? sh - 0.05 : w + 0.1;
-            nextOf[e.first] = static_cast<int>(el.size()); ++incoming[e.second];
-            el.push_back({e.first, e.second, outerOff, outerOff - w}); ++parapets;
-        }
-        std::vector<char> used(el.size(), 0);
-        auto sweepFrom = [&](int startEdge, bool closed) {
-            std::vector<Vec2> pts; std::vector<double> z, oo, oi; int ei = startEdge;
-            while (ei >= 0 && !used[static_cast<size_t>(ei)]) {
-                used[static_cast<size_t>(ei)] = 1; const Eligible& g = el[static_cast<size_t>(ei)]; const DeckVertex& a = s.verts[static_cast<size_t>(g.a)];
-                pts.push_back(a.xy); z.push_back(a.z); oo.push_back(g.offOuter); oi.push_back(g.offInner);
-                auto nx = nextOf.find(g.b); const int last = ei; ei = nx == nextOf.end() ? -1 : nx->second;
-                if (ei < 0 || used[static_cast<size_t>(ei)]) { if (!closed) { const DeckVertex& b = s.verts[static_cast<size_t>(el[static_cast<size_t>(last)].b)]; pts.push_back(b.xy); z.push_back(b.z); oo.push_back(el[static_cast<size_t>(last)].offOuter); oi.push_back(el[static_cast<size_t>(last)].offInner); } }
-            }
-            sweepWall(concrete, pts, z, oo, oi, 0.9, kConcrete, closed);
-        };
-        for (size_t i = 0; i < el.size(); ++i) if (!used[i] && incoming[el[i].a] == 0) sweepFrom(static_cast<int>(i), false);   // open runs start where nothing arrives
-        for (size_t i = 0; i < el.size(); ++i) if (!used[i]) sweepFrom(static_cast<int>(i), true);                            // what is left is closed loops
-    }
-    {
-        std::string where; for (const Vec2& q : seamAt) { char buf[48]; std::snprintf(buf, sizeof buf, " (%.0f, %.0f)", q.x, q.y); where += buf; }
-        std::fprintf(stderr, "lanelab: parapets on %d deck edges; %d internal seams (weld cracks) left unwalled%s%s\n", parapets, seamsSkipped, seamsSkipped ? " e.g." : "", where.c_str());
-    }
     for (size_t li = 0; li < L.lanes.size(); ++li) {
         if (!isDeckLane(static_cast<int>(li))) continue; const Lane& l = L.lanes[li]; if (l.s.size() < 2 || l.s.back() < 8) continue;
         const double slabThick = r.graph.cls(r.graph.edges[static_cast<size_t>(l.parent)]).thick, gw = 0.7, gd = 1.6;
@@ -318,6 +347,162 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     auto add = [&](const char* n, RenderMesh& m, const Vec3& c) { if (!m.indices.empty()) out.push_back({n, std::move(m), c}); };
     add("asphalt", asphalt, kAsphalt); add("concrete", concrete, kConcrete); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
     add("paint_white", paintW, kPaintWhite); add("paint_yellow", paintY, kPaintYellow); add("terrain", terrain, kGrass);
+    return out;
+}
+
+const char* edgeRoleName(EdgeRole role) {
+    switch (role) {
+        case EdgeRole::Seam: return "seam";
+        case EdgeRole::Median: return "median";
+        case EdgeRole::VsStreet: return "vs street";
+        case EdgeRole::Elevated: return "elevated";
+        case EdgeRole::AtGrade: return "at grade";
+        default: return "?";
+    }
+}
+
+// The class table decides what an edge carries; these are the defaults when the graph JSON says nothing.
+// A median is walled whether the road is elevated or not — opposing traffic is on the far side, and half
+// the metro median was bare because it happened to sit at grade. A city-facing edge gets a noise wall. An
+// at-grade outward edge gets a guardrail, not a concrete wall through a field.
+BarrierSpec barrierFor(const RoadClassSpec& c, EdgeRole role) {
+    const BarrierSpec& authored = c.edges[static_cast<size_t>(role)];
+    if (authored.set) return authored;   // authored, even when it says none
+    if (c.name != "freeway" && c.name != "ramp") return {};   // streets are the lot pass's business
+    switch (role) {   // kind, height, offset outboard of the outline, body thickness
+        case EdgeRole::Median:   return {BarrierKind::Wall, 1.05, 0.0, 0.4};
+        case EdgeRole::VsStreet: return {BarrierKind::Wall, 2.50, 0.0, 0.4};
+        case EdgeRole::Elevated: return {BarrierKind::Wall, 0.90, 0.0, 0.4};
+        case EdgeRole::AtGrade:  return {BarrierKind::Guardrail, 0.75, 0.0, 0.1};
+        default:                 return {};
+    }
+}
+
+std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
+    const LaneSet& L = r.lanes;
+    std::vector<ParapetRun> out;
+    const std::vector<Box2> laneBox = laneBoxes(r.pavement.footprints); const LaneGrid laneGrid(laneBox, r.pavement.footprints);
+    auto isDeckLane = [&](int li) {
+        if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
+        if (l.isConnector() || l.parent < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; return e.isRamp() || e.cls == "freeway";
+    };
+    auto pavedLaneAt = [&](const Vec2& q, double z, bool deckOnly) {
+        for (int ojI : laneGrid.at(q)) {
+            const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
+            if (deckOnly && !isDeckLane(ojI)) continue;
+            if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !contains(r.pavement.footprints[oj], q)) continue;
+            if (std::fabs(r.heights->deck(ojI, q) - z) < 1.0) return ojI;
+        }
+        return -1;
+    };
+    // which deck lane's footprint covers q, height irrelevant: used to find the road the outline belongs to
+    auto deckLaneAt = [&](const Vec2& q) {
+        for (int ojI : laneGrid.at(q)) {
+            const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
+            if (!isDeckLane(ojI)) continue;
+            if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !contains(r.pavement.footprints[oj], q)) continue;
+            return ojI;
+        }
+        return -1;
+    };
+    auto groundAt = [&](const Vec2& p) { return r.hasTerrain ? r.terrain.sample(p.x, p.y) : 0.0; };
+
+    // THE BARRIER LINE IS THE ROAD'S OWN OUTLINE (2026-09-08, Glenn: "it's like sidewalks but they're walls").
+    // A sidewalk is a ribbon offset from the road, unioned and clipped by Clipper, which is why it never
+    // fragments and never twists. A barrier was assembled instead from the deck's boundary TRIANGLE EDGES,
+    // chained by vertex index: any edge that failed a test ended the chain (775 runs over 25 km), and a sharp
+    // joint had to be mitred by hand. Offsetting the freeway and ramp pavement gives the same line as one
+    // polygon, already mitred and closed, and its boundary rings are the ordered curves a sweep wants.
+    PolySet deckPaved;
+    for (size_t li = 0; li < L.lanes.size(); ++li) if (isDeckLane(static_cast<int>(li)) && !r.pavement.footprints[li].empty()) deckPaved = unionSets(deckPaved, r.pavement.footprints[li]);
+    if (deckPaved.empty()) return out;
+    const double standOff = 0.05;                    // the barrier hugs the pavement edge; its body lies outside it
+    const PolySet band = offsetSet(deckPaved, standOff);
+    std::vector<Ring> rings;
+    for (const Polygon2& pg : band) { if (pg.outer.size() >= 8) rings.push_back(pg.outer); for (const Ring& h : pg.holes) if (h.size() >= 8) rings.push_back(h); }
+
+    int walled = 0; double bandM = 0;
+    for (const Ring& ring : rings) {
+        std::vector<Vec2> pts = resample(ring, 1.0); if (pts.size() < 8) continue;
+        const size_t n = pts.size();
+        // Per point: which deck lane owns it, its height, what the edge faces, and so what to build.
+        std::vector<int> lane(n, -1); std::vector<double> z(n, 0.0); std::vector<EdgeRole> role(n, EdgeRole::Seam); std::vector<BarrierSpec> spec(n);
+        for (size_t i = 0; i < n; ++i) {
+            const Vec2 t = normalize(pts[(i + 1) % n] - pts[(i + n - 1) % n]); const Vec2 nrm(t.y, -t.x);
+            // the pavement is on one side; "beyond" is the other
+            int inLane = deckLaneAt(pts[i] - nrm * 0.6), outLane = -1; double sign = -1.0;
+            if (inLane < 0) { inLane = deckLaneAt(pts[i] + nrm * 0.6); sign = +1.0; }
+            if (inLane < 0) continue;                                   // no deck lane either side: not our line
+            lane[i] = inLane; z[i] = r.heights->deck(inLane, pts[i]);
+            const Vec2 outward = nrm * -sign;
+            // what lies beyond, walking out
+            double nd = 1e300; int nb = -1;
+            for (const double d : {1.0, 2.5, 5.0, 8.0, 12.0, 18.0, 25.0, 32.0}) {
+                const int hit = pavedLaneAt(pts[i] + outward * d, z[i], false);
+                if (hit >= 0 && hit != inLane) { nb = hit; nd = d; break; }
+            }
+            outLane = nb;
+            const EdgeSpec& me = r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(inLane)].parent)];
+            const EdgeSpec* ne = outLane >= 0 && L.lanes[static_cast<size_t>(outLane)].parent >= 0 ? &r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(outLane)].parent)] : nullptr;
+            const double hAbove = z[i] - groundAt(pts[i]);
+            // A MOUTH IS NOT AN EDGE. The outline is the boundary of the freeway and ramp pavement alone, so it
+            // wraps around the END of a ramp where it meets a street — and a barrier laid there seals the exit
+            // ("no way to get off the exit ramp!", Glenn, 2026-09-08). Wherever the outline stands on, or right
+            // beside, pavement that is not ours, the road carries on and nothing is built.
+            const bool onOtherPavement = [&] {
+                for (const Vec2& q : {pts[i], pts[i] + nrm * 0.6, pts[i] - nrm * 0.6}) {
+                    const int hit = pavedLaneAt(q, z[i], false);
+                    if (hit >= 0 && !isDeckLane(hit)) return true;
+                }
+                return false;
+            }();
+            if (onOtherPavement) role[i] = EdgeRole::Seam;
+            else if (ne && nd <= 1.2) role[i] = EdgeRole::Seam;          // pavement right there: the outline runs through a junction
+            else if (ne && ne->cls == "freeway" && me.cls == "freeway" && ne != &me && nd <= 14.0) role[i] = EdgeRole::Median;
+            else if (ne && ne->cls != "freeway" && !ne->isRamp() && nd <= 32.0) role[i] = EdgeRole::VsStreet;
+            else role[i] = hAbove >= 1.5 ? EdgeRole::Elevated : EdgeRole::AtGrade;
+            spec[i] = barrierFor(r.graph.cls(me), role[i]);
+        }
+        // census over the ring
+        for (size_t i = 0; i < n; ++i) {
+            const double seg = distance(pts[i], pts[(i + 1) % n]); bandM += seg;
+            if (lane[i] < 0) continue;
+            if (census) { census->metres[static_cast<size_t>(role[i])] += seg; if (spec[i].kind != BarrierKind::None) census->built[static_cast<size_t>(role[i])] += seg; }
+        }
+        // split the ring into arcs of one spec and emit a run for each
+        auto same = [&](size_t i, size_t j) {
+            return lane[i] >= 0 && lane[j] >= 0 && spec[i].kind == spec[j].kind && std::fabs(spec[i].h - spec[j].h) < 1e-6
+                   && std::fabs(spec[i].offset - spec[j].offset) < 1e-6 && spec[i].kind != BarrierKind::None;
+        };
+        size_t start = 0; bool allSame = true;
+        for (size_t i = 1; i < n; ++i) if (!same(0, i)) { allSame = false; start = i; break; }
+        if (allSame && spec[0].kind != BarrierKind::None && lane[0] >= 0) {   // a whole closed ring of one barrier
+            ParapetRun run; run.closed = true; run.lane = lane[0]; run.role = role[0]; run.kind = spec[0].kind; run.height = spec[0].h;
+            for (size_t i = 0; i < n; ++i) { run.pts.push_back(pts[i]); run.z.push_back(z[i]); run.offOuter.push_back(spec[i].offset + spec[i].thick); run.offInner.push_back(spec[i].offset); }
+            out.push_back(std::move(run)); ++walled; continue;
+        }
+        // Only a TERMINAL tapers: an arc that stops because the road wants no barrier there (a junction mouth,
+        // a seam) ends beside drivable ground and needs a ramp down. An arc that stops because the next
+        // stretch is a different barrier is continuous and stays square, or every transition grows a wedge.
+        auto wantsNothing = [&](size_t k) { return lane[k] < 0 || spec[k].kind == BarrierKind::None; };
+        size_t i = start; ParapetRun run; bool open = false;
+        for (size_t k = 0; k <= n; ++k, i = (i + 1) % n) {
+            const bool build = k < n && lane[i] >= 0 && spec[i].kind != BarrierKind::None;
+            const bool cont = open && build && same(i, (i + n - 1) % n);
+            if (open && !cont) {
+                if (run.pts.size() >= 2) { run.capOnPavement[1] = wantsNothing(i); out.push_back(std::move(run)); ++walled; }
+                run = ParapetRun(); open = false;
+            }
+            if (!build || k == n) continue;
+            if (!open) {
+                run = ParapetRun(); run.closed = false; run.lane = lane[i]; run.role = role[i]; run.kind = spec[i].kind; run.height = spec[i].h;
+                run.capOnPavement[0] = wantsNothing((i + n - 1) % n); open = true;
+            }
+            run.pts.push_back(pts[i]); run.z.push_back(z[i]); run.offOuter.push_back(spec[i].offset + spec[i].thick); run.offInner.push_back(spec[i].offset);
+        }
+        if (open && run.pts.size() >= 2) { run.capOnPavement[1] = wantsNothing(i); out.push_back(std::move(run)); ++walled; }
+    }
+    std::fprintf(stderr, "lanelab: barrier line %.0f m of road outline, %d runs swept\n", bandM, walled);
     return out;
 }
 

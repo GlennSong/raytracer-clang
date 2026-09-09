@@ -47,12 +47,26 @@ struct RampAnchor {
 
 struct ConnectorSpec { std::string from, to; double toS = 0; };
 
+// What a class builds at a deck edge, by what that edge faces (EdgeRole in deck_mesh.h). Authored per class
+// in the graph JSON: "edges": { "median": {"kind": "wall", "h": 1.05}, "at_grade": {"kind": "guardrail"} }.
+// kind: "none" | "wall" (solid slab, the parapet) | "guardrail" (beam on posts). Only freeway and ramp
+// classes are consulted; a street's edges belong to the lot pass (Glenn, 2026-09-08).
+enum class BarrierKind { None = 0, Wall, Guardrail };
+// `set` distinguishes "the graph authored none here" from "the graph said nothing": without it a class
+// could never switch a default OFF.
+// `offset` is how far OUTBOARD of the road's own outline the barrier stands, `thick` its body. Offset 0 hugs
+// the pavement edge, which is the only place the lab can guarantee ground under it; push it out only where
+// the class's shoulder is really paved.
+struct BarrierSpec { BarrierKind kind = BarrierKind::None; double h = 0.9, offset = 0.0, thick = 0.4; bool set = false; };
+
 struct RoadClassSpec {
     std::string name;
     LaneLayout lanes;
     double shoulder = 0, sidewalk = 0, median = 0;   // rings outside the lanes (median: divider axes)
     int rank = 1;
     double gMax = 0.09, window = 40, thick = 0.5;
+    // indexed by EdgeRole: seam, median, vs street, elevated, at grade
+    std::array<BarrierSpec, 5> edges{};
 };
 
 struct Rules {

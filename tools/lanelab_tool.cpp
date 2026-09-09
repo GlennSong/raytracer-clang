@@ -1,5 +1,6 @@
 // lanelab_tool — the headless host for the lanelab road generator (ADR-0083).
 //   lanelab_tool build <graph.json> [--out <dir>]     build, print the summary and invariants, write <name>.glb/.svg/stats.json
+//                      [--probe x y r] [--quick] [--holes] [--walls]   heights and steps around a point; --quick skips the invariant sweep and the exports; --holes lists unpaved holes; --walls lists parapets that end on drivable road
 #include "engine/procgen/lanelab/lanelab.h"
 #include "engine/procgen/lanelab/road_twin.h"
 #include "engine/procgen/lanelab/block_audit.h"
@@ -27,12 +28,16 @@ using namespace engine::lanelab;
 int main(int argc, char** argv) {
     if (argc < 3 || (std::strcmp(argv[1], "build") != 0 && std::strcmp(argv[1], "from-level") != 0 && std::strcmp(argv[1], "twin") != 0 && std::strcmp(argv[1], "blocks") != 0)) {
         std::fprintf(stderr, "usage: lanelab_tool build <graph.json> [--out <dir>]\n"
-                             "       lanelab_tool from-level <level.json> --out <dir> [--diamonds N] [--no-freeway]   (writes <dir>/<name>_lanelab.json + terrain grid)\n");
+                             "       lanelab_tool from-level <level.json> --out <dir> [--diamonds N] [--no-freeway]   (writes <dir>/<name>_lanelab.json + terrain grid)\n"
+                             "                    [--ramp-width M] [--ramp-shoulder M]   ramp carriageway (default 4.5 m lane, 2.5 m shoulder)\n");
         return 2;
     }
     std::string out; for (int i = 3; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--out") == 0) out = argv[i + 1];
     std::string debugLane; for (int i = 3; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--debug-lane") == 0) debugLane = argv[i + 1];
     bool probe = false; double probeX = 0, probeY = 0, probeR = 30; for (int i = 3; i + 3 < argc; ++i) if (std::strcmp(argv[i], "--probe") == 0) { probe = true; probeX = std::atof(argv[i + 1]); probeY = std::atof(argv[i + 2]); probeR = std::atof(argv[i + 3]); }
+    bool quick = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--quick") == 0) quick = true;
+    bool holes = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--holes") == 0) holes = true;
+    bool walls = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--walls") == 0) walls = true;
     if (std::strcmp(argv[1], "blocks") == 0) {
         // blocks <graph.json> [--citysim level.json] [--out dir]: the engine's block/lot pass on the twin, audited and drawn
         using namespace engine::lanelab;
@@ -209,7 +214,9 @@ int main(int argc, char** argv) {
     }
     if (std::strcmp(argv[1], "from-level") == 0) {
         if (out.empty()) { std::fprintf(stderr, "from-level needs --out <dir>\n"); return 2; }
-        ImportOptions o; for (int i = 3; i < argc; ++i) { if (std::strcmp(argv[i], "--no-freeway") == 0) o.freewayLoop = false; if (std::strcmp(argv[i], "--diamonds") == 0 && i + 1 < argc) o.diamonds = std::atoi(argv[++i]); }
+        ImportOptions o; for (int i = 3; i < argc; ++i) { if (std::strcmp(argv[i], "--no-freeway") == 0) o.freewayLoop = false; if (std::strcmp(argv[i], "--diamonds") == 0 && i + 1 < argc) o.diamonds = std::atoi(argv[++i]);
+            if (std::strcmp(argv[i], "--ramp-width") == 0 && i + 1 < argc) o.rampLaneW = std::atof(argv[++i]);
+            if (std::strcmp(argv[i], "--ramp-shoulder") == 0 && i + 1 < argc) o.rampShoulder = std::atof(argv[++i]); }
         mkdir(out.c_str(), 0755); ImportReport rep;
         try {
             nlohmann::json graph = graphFromLevel(argv[2], out, o, rep); std::string path = out + "/" + graph["name"].get<std::string>() + ".json";
@@ -222,7 +229,176 @@ int main(int argc, char** argv) {
     Result& r = *rp;
     std::printf("%s", summary(r).c_str());
     bool ok = true;
-    for (const Check& c : invariants(r)) { std::printf("%s  %s: %s\n", c.ok ? "PASS" : "FAIL", c.name.c_str(), c.detail.c_str()); ok = ok && c.ok; }
+    if (!quick) for (const Check& c : invariants(r)) { std::printf("%s  %s: %s\n", c.ok ? "PASS" : "FAIL", c.name.c_str(), c.detail.c_str()); ok = ok && c.ok; }
+    if (walls) {   // parapet runs whose END CAP stands on drivable pavement: a wall a car runs into
+        using namespace engine::lanelab;
+        ParapetCensus census;
+        const std::vector<ParapetRun> runs = parapetRuns(r, &census);
+        struct Bad { engine::Vec2 at; double len; std::string lane; };
+        std::vector<Bad> bad; double total = 0;
+        for (const ParapetRun& run : runs) {
+            double len = 0; for (size_t i = 0; i + 1 < run.pts.size(); ++i) len += distance(run.pts[i], run.pts[i + 1]);
+            total += len;
+            const std::string lane = run.lane >= 0 ? r.lanes.lanes[static_cast<size_t>(run.lane)].id : std::string("?");
+            if (run.capOnPavement[0]) bad.push_back({run.pts.front(), len, lane});
+            if (run.capOnPavement[1]) bad.push_back({run.pts.back(), len, lane});
+        }
+        // Which side of a boundary edge does the wall go on? sweepWall offsets along (d.y, -d.x). Sample each
+        // run's midpoints and ask what is paved at the wall's own position: a wall standing on a travel lane is
+        // in the road, one standing off the lanes is on the shoulder where it belongs.
+        const std::vector<Box2> laneBox = laneBoxes(r.pavement.footprints); const LaneGrid laneGrid(laneBox, r.pavement.footprints);
+        auto pavedAt = [&](const engine::Vec2& q, double z) {
+            for (int ojI : laneGrid.at(q)) {
+                const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
+                if (q.x < bb.minX || q.x > bb.maxX || q.y < bb.minY || q.y > bb.maxY || !contains(r.pavement.footprints[oj], q)) continue;
+                if (std::fabs(r.heights->deck(ojI, q) - z) < 1.0) return true;
+            }
+            return false;
+        };
+        // What does the wall stand on, and what lies between it and the lane it protects? A barrier belongs at the
+        // outer edge of its carriageway's shoulder; one standing on bare ground with a gap of nothing behind it
+        // belongs to no carriageway at all.
+        int onLane = 0, onShoulder = 0, onMedian = 0, onNothing = 0, onDeckEdge = 0; std::vector<engine::Vec2> nowhereAt;
+        int gapPaved = 0, gapBare = 0;
+        for (const ParapetRun& run : runs) {
+            for (size_t i = 0; i + 1 < run.pts.size(); ++i) {
+                engine::Vec2 d = run.pts[i + 1] - run.pts[i]; const double l = d.length(); if (l < 1e-6) continue; d = d / l;
+                const engine::Vec2 nrm(d.y, -d.x), mid = (run.pts[i] + run.pts[i + 1]) * 0.5;
+                const engine::Vec2 wall = mid + nrm * ((run.offOuter[i] + run.offInner[i]) * 0.5);
+                if (run.offOuter[i] < 0.2) ++onDeckEdge;                       // set inside the deck edge: a bridge parapet
+                else if (pavedAt(wall, run.z[i])) ++onLane;
+                else if (contains(r.pavement.shoulder, wall)) ++onShoulder;
+                else if (contains(r.pavement.median, wall)) ++onMedian;
+                else { ++onNothing; if (nowhereAt.size() < 6) nowhereAt.push_back(wall); }
+                const engine::Vec2 gap = mid + nrm * (run.offInner[i] * 0.5);   // halfway between the deck edge and the wall
+                if (pavedAt(gap, run.z[i]) || contains(r.pavement.shoulder, gap) || contains(r.pavement.median, gap)) ++gapPaved; else ++gapBare;
+            }
+        }
+        std::printf("--walls: the wall stands on: deck edge %d, shoulder %d, median %d, LANE %d, BARE GROUND %d\n", onDeckEdge, onShoulder, onMedian, onLane, onNothing);
+        std::printf("         between the deck edge and the wall: paved %d, bare %d\n", gapPaved, gapBare);
+        for (const engine::Vec2& q : nowhereAt) std::printf("    on bare ground at (%7.1f, %7.1f)\n", q.x, q.y);
+        if (probe && r.hasTerrain) {   // conformed ground standing OVER a deck near the probe: the green wedges
+            const engine::Vec2 P(probeX, probeY); const HeightGrid& G = r.terrain;
+            int over = 0; double worst = 0; engine::Vec2 worstAt; std::string worstLane;
+            const int i0 = std::max(0, static_cast<int>((P.x - probeR - G.x0) / G.res)), i1 = std::min(G.nx - 1, static_cast<int>((P.x + probeR - G.x0) / G.res) + 1);
+            const int j0 = std::max(0, static_cast<int>((P.y - probeR - G.y0) / G.res)), j1 = std::min(G.ny - 1, static_cast<int>((P.y + probeR - G.y0) / G.res) + 1);
+            for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) {
+                const engine::Vec2 q(G.x0 + i * G.res, G.y0 + j * G.res); if (distance(q, P) > probeR) continue;
+                const double zg = G.at(i, j);
+                for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
+                    const Lane& l = r.lanes.lanes[li]; if (l.xy.size() < 2) continue;
+                    if (project(l.xy, l.s, q).distance > l.w / 2 + 1.0) continue;
+                    const double excess = zg - r.heights->deck(static_cast<int>(li), q);
+                    if (excess > 0.01) { ++over; if (excess > worst) { worst = excess; worstAt = q; worstLane = l.id; } }
+                }
+            }
+            std::printf("         ground over a deck near the probe: %d grid nodes, worst %.2f m at (%.1f, %.1f) over %s\n",
+                        over, worst, worstAt.x, worstAt.y, worstLane.c_str());
+        }
+        {   // PAINT rails: lane paint is swept along l.left / l.right. A jump in those polylines draws a
+            // strip straight across the carriageway, which reads as a pale slab lying on the road.
+            int jumps = 0; double worst = 0; std::vector<engine::Vec2> jumpAt;
+            for (const Lane& l : r.lanes.lanes) {
+                for (const std::vector<engine::Vec2>* E : {&l.left, &l.right}) {
+                    for (size_t i = 0; i + 1 < E->size(); ++i) {
+                        const double d = distance((*E)[i], (*E)[i + 1]);
+                        if (d < 5.0) continue;
+                        ++jumps; if (d > worst) worst = d;
+                        if (jumpAt.size() < 8) jumpAt.push_back((*E)[i]);
+                    }
+                }
+            }
+            std::printf("         paint rails: %d jumps over 5 m in lane edge polylines, worst %.1f m\n", jumps, worst);
+            for (const engine::Vec2& q : jumpAt) std::printf("           jump at (%7.1f, %7.1f)\n", q.x, q.y);
+        }
+        if (probe) {   // the OTHER layers near the probe point: median slabs and shoulder slivers show as
+            // green tops with concrete sides, and read as slabs lying across the road
+            const engine::Vec2 P(probeX, probeY);
+            auto listLayer = [&](const PolySet& ps, const char* what) {
+                int shown = 0;
+                for (const Polygon2& pg : ps) {
+                    if (pg.outer.size() < 3) continue;
+                    engine::Vec2 c; for (const engine::Vec2& q : pg.outer) c += q; c = c / static_cast<double>(pg.outer.size());
+                    if (distance(c, P) > probeR || shown++ >= 10) continue;
+                    double x0 = 1e300, x1 = -1e300, y0 = 1e300, y1 = -1e300;
+                    for (const engine::Vec2& q : pg.outer) { x0 = std::min(x0, q.x); x1 = std::max(x1, q.x); y0 = std::min(y0, q.y); y1 = std::max(y1, q.y); }
+                    std::printf("           %-9s %7.0f m2 at (%7.1f,%7.1f)  %3zu pts  bbox %.0f x %.0f m\n",
+                                what, std::fabs(ringArea(pg.outer)), c.x, c.y, pg.outer.size(), x1 - x0, y1 - y0);
+                }
+            };
+            std::printf("         layers within %.0f m of (%.1f, %.1f):\n", probeR, probeX, probeY);
+            listLayer(r.pavement.median, "median"); listLayer(r.pavement.shoulder, "shoulder");
+        }
+        if (probe) {   // every run near the probe point, with its geometry: what is actually standing there
+            const engine::Vec2 P(probeX, probeY);
+            std::printf("         runs within %.0f m of (%.1f, %.1f):\n", probeR, probeX, probeY);
+            int shownRuns = 0;
+            for (const ParapetRun& run : runs) {
+                double dmin = 1e300; for (const engine::Vec2& q : run.pts) dmin = std::min(dmin, distance(q, P));
+                if (dmin > probeR || shownRuns++ >= 14) continue;
+                double len = 0; for (size_t i = 0; i + 1 < run.pts.size(); ++i) len += distance(run.pts[i], run.pts[i + 1]);
+                const std::string lane = run.lane >= 0 ? r.lanes.lanes[static_cast<size_t>(run.lane)].id : std::string("?");
+                // how far the run wanders sideways from its own lane: a run crossing the road shows up here
+                double maxLat = 0;
+                if (run.lane >= 0) { const Lane& l = r.lanes.lanes[static_cast<size_t>(run.lane)];
+                    for (const engine::Vec2& q : run.pts) maxLat = std::max(maxLat, project(l.xy, l.s, q).distance); }
+                std::printf("           %-14s %-9s h %.2f  %5.0f m  %3zu pts  (%.0f,%.0f)->(%.0f,%.0f)  max %.1f m off its lane\n",
+                            lane.c_str(), run.kind == BarrierKind::Guardrail ? "guardrail" : "wall", run.height, len, run.pts.size(),
+                            run.pts.front().x, run.pts.front().y, run.pts.back().x, run.pts.back().y, maxLat);
+            }
+        }
+        std::sort(bad.begin(), bad.end(), [](const Bad& a, const Bad& b) { return a.len > b.len; });
+        std::printf("--walls: %zu parapet runs, %.0f m total; %zu ends stand on same-level pavement\n", runs.size(), total, bad.size());
+        {   // folds: a run whose direction reverses draws a bowtie across the road
+            int folded = 0; double foldedM = 0; std::vector<engine::Vec2> foldAt;
+            for (const ParapetRun& run : runs) {
+                bool fold = false; double len = 0;
+                for (size_t i = 0; i + 2 < run.pts.size(); ++i) {
+                    const engine::Vec2 d0 = run.pts[i + 1] - run.pts[i], d1 = run.pts[i + 2] - run.pts[i + 1];
+                    const double l0 = d0.length(), l1 = d1.length(); len += l0;
+                    if (l0 < 1e-9 || l1 < 1e-9) continue;
+                    if (dot(d0 / l0, d1 / l1) < -0.2) { if (!fold && foldAt.size() < 8) foldAt.push_back(run.pts[i + 1]); fold = true; }
+                }
+                if (fold) { ++folded; foldedM += len; }
+            }
+            std::printf("         %d runs fold back on themselves (%.0f m)\n", folded, foldedM);
+            for (const engine::Vec2& q : foldAt) std::printf("           fold at (%7.1f, %7.1f)\n", q.x, q.y);
+        }
+        {   // what every freeway/ramp deck edge FACES, and how much of it carries a barrier today
+            double allM = 0, allB = 0;
+            for (size_t i = 0; i < static_cast<size_t>(EdgeRole::Count_); ++i) { allM += census.metres[i]; allB += census.built[i]; }
+            std::printf("         edge roles (freeway + ramp only), metres of edge and how much is walled today:\n");
+            for (size_t i = 0; i < static_cast<size_t>(EdgeRole::Count_); ++i) {
+                const double m = census.metres[i], b = census.built[i];
+                if (m < 0.5) continue;
+                std::printf("           %-10s %8.0f m  walled %7.0f m (%3.0f %%)\n", edgeRoleName(static_cast<EdgeRole>(i)), m, b, m > 0 ? 100.0 * b / m : 0.0);
+            }
+            std::printf("           %-10s %8.0f m  walled %7.0f m (%3.0f %%)\n", "all", allM, allB, allM > 0 ? 100.0 * allB / allM : 0.0);
+        }
+        for (size_t i = 0; i < bad.size() && i < 20; ++i) std::printf("  cap at (%7.1f, %7.1f)  run %5.0f m  lane %s\n", bad[i].at.x, bad[i].at.y, bad[i].len, bad[i].lane.c_str());
+    }
+    if (holes) {   // every hole in the PAVED surface, by what it lies next to: a gore wedge inside the road corridor reads as a missing segment
+        using namespace engine::lanelab;
+        struct H { double area, opened; engine::Vec2 c; std::string near; double d; };
+        std::vector<H> hs;
+        for (const Polygon2& sp : r.pavement.surface) for (const Ring& h : sp.holes) {
+            const double a = std::fabs(ringArea(h)); if (a < 1.0 || a >= 2000.0) continue;   // >= 2000 m2 is a city block
+            engine::Vec2 c; for (const engine::Vec2& q : h) c += q; c = c / static_cast<double>(h.size());
+            // what actually covers the ground here: the median layer carries the kerbed grass slabs (islands and gores)
+            H e; e.area = a; e.opened = contains(r.pavement.median, c) ? 0.0 : 1.0; e.c = c; e.d = 1e300;
+            for (const EdgeSpec& ed : r.graph.edges) { if (ed.xy.size() < 2) continue; const double d = project(ed.xy, ed.s, c).distance; if (d < e.d) { e.d = d; e.near = ed.id + " (" + ed.cls + ")"; } }
+            hs.push_back(std::move(e));
+        }
+        std::sort(hs.begin(), hs.end(), [](const H& a, const H& b) { return a.area > b.area; });
+        int kerbed = 0, bare = 0; double bareArea = 0;
+        for (const H& e : hs) { if (e.opened > 1.0) { ++bare; bareArea += e.area; } else ++kerbed; }
+        std::printf("--holes: %zu holes under 2000 m2 in the paved surface: %d covered by a kerbed slab, %d UNCOVERED (%.0f m2 of bare ground inside the pavement)\n", hs.size(), kerbed, bare, bareArea);
+        int shown = 0;
+        for (const H& e : hs) {
+            if (shown++ >= 25) continue;
+            std::printf("  %7.0f m2 at (%7.1f, %7.1f)  %5.1f m from %-22s %s\n", e.area, e.c.x, e.c.y, e.d, e.near.c_str(), e.opened > 1.0 ? "UNCOVERED" : "kerbed slab");
+        }
+    }
     if (probe) {   // heights around a point: every road's profile, every lane's deck height, and the deck triangles by owning road
         using namespace engine::lanelab;
         const engine::Vec2 P(probeX, probeY); std::printf("--probe (%.1f, %.1f) r %.0f\n", probeX, probeY, probeR);
@@ -266,7 +442,7 @@ int main(int argc, char** argv) {
             std::printf("  separated pair %s|%s: same-level %.0f m2, separated %.0f m2, dz max %.2f, min gap %.2f at (%.0f, %.0f)\n", a.id.c_str(), b.id.c_str(), kv.second.sameLevelArea, kv.second.separatedArea, kv.second.dz, kv.second.minDz, kv.second.minAt.x, kv.second.minAt.y);
         }
     }
-    if (!out.empty()) {
+    if (!out.empty() && !quick) {
         mkdir(out.c_str(), 0755); std::string base = out + "/" + r.graph.name; std::string err;
         std::vector<NamedMesh> meshes = buildMeshes(r); size_t tris = 0; for (const NamedMesh& m : meshes) tris += m.mesh.indices.size() / 3;
     if (!debugLane.empty()) {   // the lane's footprint (raw rings), its spine and every deck triangle within its bbox, by owner

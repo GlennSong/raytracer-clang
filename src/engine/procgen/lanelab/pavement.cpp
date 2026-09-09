@@ -135,9 +135,20 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
     // shoulder and sidewalk layers below. Anything an opening leaves standing is land: a block.
     {
         std::vector<Ring> isl;
+        // A hole with a BODY is normally land — a small city block — and is left alone. Inside a freeway or ramp
+        // corridor there is no land: the wedge between a ramp curving away and the road it left is a GORE, and
+        // leaving it as a hole showed bare ground in the middle of the pavement ("missing segments on the
+        // freeway", Glenn, 2026-09-07: 3 wedges of ~1700 m² beside the band ramps). A gore is kerbed grass at
+        // deck height, like any island.
+        auto inRoadCorridor = [&](const Ring& h) {
+            Vec2 c; for (const Vec2& q : h) c += q; c = c / static_cast<double>(h.size());
+            const EdgeSpec* best = nullptr; double bd = 1e300;
+            for (const EdgeSpec& e : g.edges) { if (e.xy.size() < 2) continue; const double d = project(e.xy, e.s, c).distance; if (d < bd) { bd = d; best = &e; } }
+            return best && (best->isRamp() || g.cls(*best).rank >= 3);
+        };
         for (const Polygon2& sp : out.surface) for (const Ring& h : sp.holes) {
             const double a = std::fabs(ringArea(h)); if (a < 2.0 || a > 2000.0) continue;
-            if (setArea(offsetSet(fromRing(h), -4.0)) > 1.0) continue;   // has a body: a small block, not an island
+            if (setArea(offsetSet(fromRing(h), -4.0)) > 1.0 && !inRoadCorridor(h)) continue;   // has a body and is not in a road corridor: a small block, not an island
             isl.push_back(h);
         }
         if (!isl.empty()) out.median = unionSets(out.median, unionRings(isl));

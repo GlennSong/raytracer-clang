@@ -31,8 +31,19 @@ std::vector<size_t> dpKeep(const Ring& pts, double tol) {
 }  // namespace
 
 std::vector<Ring> pavementHoles(const Result& r, double minArea) {
+    // The buildable space is what the pavement's holes enclose MINUS any pavement inside them. A hole is not a
+    // block when other paved polygons sit inside it: a ground-level freeway ring whose frontage road never
+    // touches it has one hole — the whole city — and taking it as a block parcelled lots over every street
+    // (the slip-ramp metro, 2026-09-07). Hole-shaped pieces (an annulus: the band between the ring and the
+    // frontage road) are verge, not blocks, and are dropped; the inner polygon's own holes are the blocks.
     std::vector<Ring> holes; const PolySet paved = unionSets(r.pavement.surface, r.pavement.shoulder);
-    for (const Polygon2& p : paved) for (const Ring& h : p.holes) if (std::fabs(ringArea(h)) >= minArea) holes.push_back(h);
+    PolySet enclosed;
+    for (const Polygon2& p : paved) for (const Ring& h : p.holes) if (std::fabs(ringArea(h)) >= minArea) for (const Polygon2& q : fromRing(h)) enclosed.push_back(q);
+    if (enclosed.empty()) return holes;
+    for (const Polygon2& piece : differenceSets(unionSets(enclosed, PolySet{}), paved)) {
+        if (!piece.holes.empty() || std::fabs(ringArea(piece.outer)) < minArea) continue;
+        holes.push_back(piece.outer);
+    }
     return holes;
 }
 
@@ -40,7 +51,9 @@ std::vector<Poly2> blocksFromHoles(const std::vector<Ring>& holes, double simpli
     std::vector<Poly2> blocks; std::vector<Ring> rings;
     for (const Ring& h : holes) {
         if (insetBy <= 0) { rings.push_back(h); continue; }
-        for (const Polygon2& q : offsetSet(fromRing(h), -insetBy)) if (std::fabs(ringArea(q.outer)) >= 135.0) rings.push_back(q.outer);   // a hole may split when inset
+        // A hole may split when inset. A piece that vanishes under a further 3 m inset is a strip under 2*(inset+3) m
+        // wide — the verge between a freeway and its frontage road, a median — not a block (2026-09-07).
+        for (const Polygon2& q : offsetSet(fromRing(h), -insetBy)) if (std::fabs(ringArea(q.outer)) >= 135.0 && !offsetSet(PolySet{q}, -3.0).empty()) rings.push_back(q.outer);
     }
     for (const Ring& h : rings) {
         Ring closed = h; closed.push_back(h.front());   // DP wants an open run: split the loop at its first point

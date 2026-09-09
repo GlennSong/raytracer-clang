@@ -394,3 +394,210 @@ are the same geometry to the byte.
 - Tests: `lanelab_lots_producer_identity_follows_its_inputs_and_the_city_key`,
   `lanelab_lots_bake_reads_the_city_products_back_and_is_deterministic` (two grows byte-identical; an in-memory
   bake of city + lots reads back; the manifest key matches the identity).
+
+## The chunk taken out of a bend (2026-09-07, importer)
+
+Glenn stood at a metro street corner where two local streets met at 64° with crosswalks, stop bars and a
+junction box whose outer edge was cut flat — "what should be a bend in the road has a chunk taken out of
+it". The lab was right about what it was given: two edges ending at one point with nothing else there.
+The source city (`LANELAB_IMPORT_PROBE=x,y` prints the source graph and spine ends around a point) had a
+4-way crossing there, on the city's ORIGINAL perimeter. The importer redraws the perimeter as the freeway
+alignment at the 220 m design radius, which fills concave notches of the outline; every perimeter chain
+was then discarded, including the two that ran through this notch hundreds of metres from where the
+freeway ended up. Two fixes in `level_import.cpp`:
+
+- **Perimeter chains inside the band are streets.** The clipping loop no longer exempts loop chains: a
+  perimeter chain with a run inside the frontage band keeps it (ended as a T on the frontage road like any
+  other street); one the freeway actually replaces has no inside run and goes. Metro: 6 kept.
+- **Two arms of one class at a dead point are one street that bends.** Wherever exactly two chain ends met
+  (the third arm consumed by the redraw, a dropped stub, a landing), same-class arms are joined into one
+  chain and the joint rounded (quadratic fillet, tangent length R·tan(turn/2), R 12/20/30 m for
+  local/collector/arterial, never more than 45 % of the shorter leg). A class change stays a two-arm point
+  and is reported as such (`N two-arm dead points: c…/c… at x,y (deg between the arms)`). Metro: 9 joined,
+  0 left. Landings are never joined (their ids carry the ramps).
+
+The regenerated `assets/lanelab/metro_v2/metropolis_sky_lanelab.json`: 189 → 186 edges, 746 → 742 lanes,
+110 → 115 pavement holes, deck cracks 25 → 2, non-manifold 36 → 0. The corner is a 4-way crossing again
+(four twin arms, one junction node). Open on the lab side: a degree-2 node should still not get
+crosswalks — `inBox` calls any overlap with a tangent difference over ~45° a junction — so an authored
+graph with a sharp two-edge bend would show the old picture; the importer no longer produces one.
+
+## Band ramps: a diamond's ramps end on the first road they meet (2026-09-07 night)
+
+Glenn, after the ramp over c6: the on-ramps should not cut through several city blocks; they should descend
+to the city road level and intersect with the first road they meet. (A first prototype removed the landings
+altogether and put slip-ramp terminals on the frontage road; that dropped the whole ring to ground level
+and, worse, exposed a hole bug — a ground-level freeway ring whose frontage road never touches it has one
+pavement hole, the whole city, and the parceller filled it with lots. Both fixed below; the diamonds stayed.)
+
+The diamond keeps its landing street, underpass and elevated freeway. Only the four ramps changed
+(`level_import.cpp`, the diamond emission):
+
+- **Where a ramp ends.** Inside the ring the first road is the frontage collector: the inner off-ramp ends as
+  a T on it 70 m before the landing junction (the first of 70…250 m that is 45 m clear of any street T), the
+  inner on-ramp starts as a T 70 m after it. Outside, the first road is the landing street itself: both outer
+  ramps meet it at ONE point 45 m beyond the freeway's edge, from opposite sides — a four-way ramp terminal
+  (two Ts 40 m apart read as a stutter). Nothing is dovetailed onto a street any more; the lab takes a ramp
+  with one anchor and a free end (it always did).
+- **Where a ramp runs.** In the band beside its carriageway, following the loop's curvature — a polyline, not
+  a bezier: a chord between points 600 m apart on the ring cut 100 m through the blocks and the carriageway.
+  The spine eases from the gore lane's radial to the band centre (6.7 m off the carriageway's edge) over 80 m,
+  runs parallel, and ends on a cubic into the T whose arrival direction depends on the road met: INWARD for
+  the frontage road (tangential — met squarely by turning), ALONG THE LOOP for the landing street (radial —
+  met squarely by continuing, shifted sideways; the quarter circle I tried first hooked the ramp away from
+  the freeway and jogged back). The frontage setback is 20 m now (was 14) so a lane fits in the band.
+- **How long.** As long as its climb needs: the lab's design grade for ramps (g_max / 1.5) when that lands a
+  ramp under 600 m, else 7.5 % — a ramp beside a freeway climbing away at 4.8 % never catches it at 5.3 %.
+  The gore height depends on where the gore lands, so the run is a fixed point (iterated to 0.5 m; a diamond is
+  skipped when the freeway outruns its ramps). Two diamonds' band runs never overlap (10 m apart; their gore
+  runs may meet — that is a weave lane), and gores stay clear of the arc joints by their taper runs.
+- Metro: 3 diamonds (loop stations 395, 1666, 4443; 2377 skipped — its ramps would run into d0's), 12 ramps
+  of 150–677 m at 1.0–7.4 %, every free length OK, deck cracks 3 (0.0 m), non-manifold 0. Blocks: 100 of 100
+  holes, 0 m² on pavement, 4 strip holes dropped. Bake 151 s → `cache/levels/a143461d265af466`.
+
+Pavement-hole fixes that came out of the prototype (`block_audit.cpp`; `kLanelabBuildTag` and `kLotsBuildTag`
+→ 2026-09-07.2): `pavementHoles` takes the buildable space as the union of the pavement's holes MINUS any
+pavement inside them and drops hole-shaped pieces (an annulus is verge); `blocksFromHoles` drops any inset
+piece that vanishes under a further 3 m inset (a strip under 2·(sidewalk+3) m wide — a band, a median).
+
+**Gores (2026-09-07, "missing segments on the freeway").** The wedge between a ramp curving away and the road
+it left is a hole in the paved surface. `buildSurfaces` turned a hole under 2000 m² into a kerbed grass island
+only when it was THIN (a 4 m opening erases it); a hole with a body was assumed to be a small city block and
+left alone — which showed bare ground in the middle of the pavement. Metro had three, ~1700 m² each, all at
+the new band ramps. A hole with a body is still land, EXCEPT inside a freeway or ramp corridor (nearest edge
+is a ramp or rank >= 3), where there is no land: it is a gore, and gets the kerb + grass slab at deck height.
+`lanelab_tool build <graph> --quick --holes` lists every hole under 2000 m², what covers it, and the edge it
+lies against: metro is 25 holes, 25 covered, 0 bare. `kLanelabBuildTag` -> 2026-09-07.3.
+
+**Where a barrier lands (2026-09-07, "those walls don't seem to belong to any of the carriageways").** The
+offset assumed the class's shoulder was really beside the deck. Often it is not: a crossing road eats it, a
+gore ends it, a viaduct edge never had one. The wall then stood on bare ground beside the deck (456 sampled
+segments on metro) or across a travel lane (148). The placement now probes the barrier's OWN position instead
+of a point 0.35 m out: same-level travel lane there means the edge is an internal boundary inside a road
+corridor and gets no wall at all; nothing solid there pulls the barrier in against the deck edge (offset 0.05,
+the classic bridge parapet); otherwise it stays at the shoulder's outer edge. Metro after: deck edge 456,
+shoulder 7835, median 460, lane 0, bare ground 0. `--walls` prints exactly that census.
+
+**Why grass spikes through the carriageway (2026-09-08, diagnosed, not yet fixed).** The lab meshes its
+terrain as a COMPLETE grid — `buildMeshes` walks every node of `r.terrain` and calls `gridIndices` over the
+whole thing — so there is terrain under every square metre of pavement. Anywhere a conformed node ends up
+above the slab that covers it, its triangle pokes through the road. That is why clamping keeps reducing the
+count without ever removing the artefact: `conformGrid` now clamps under lane decks (reaching past the
+shoulder) and under road envelopes, and the "no terrain above any deck" invariant is down from 1743 samples
+/ 2.79 m to 387 / 0.52 m, yet wedges remain. They are above the SHOULDER and MEDIAN slabs, which that
+invariant never samples — it walks lanes.
+The durable fix is to stop drawing terrain where pavement covers it: skip a grid quad whose four corners are
+all inside surface ∪ shoulder ∪ sidewalk ∪ median, keeping partially covered cells so the joint still meets.
+Then no clamp is needed for appearance and z-fighting goes with it. The cost to watch is the coverage test:
+`contains()` per node over the layer PolySets is too slow at 200k nodes, so it wants the lane grid for the
+carriageway and a bounded test for the layers.
+
+**Barriers are built like sidewalks (2026-09-08, Glenn: "it's like sidewalks but they're walls").** A
+sidewalk is a ribbon offset from the road, unioned and clipped by Clipper, which is why it never fragments
+and never twists. Barriers were assembled from the deck's boundary TRIANGLE EDGES chained by vertex index:
+any failed test ended a chain (775 runs over 25 km) and every sharp joint had to be mitred by hand. Now
+`parapetRuns` offsets the union of freeway and ramp footprints (`offsetSet`, which is Clipper's inflate with
+round joins — the Minkowski sum with a disc, the same primitive as `closing`), takes the resulting polygon's
+boundary rings as ordered curves, resamples them at 1 m and walks them. Per point: the owning deck lane from
+the lane grid, its deck height, the `EdgeRole`, and so the `BarrierSpec`. The ring is split into arcs of one
+spec and each is swept with the profile it asks for. Metro: 319 runs instead of 775, no folds, 98 % of
+26.5 km of outline carried.
+Two rules the outline needs that an edge walk did not. A MOUTH is not an edge: the outline wraps around the
+end of a ramp where it meets a street, and a barrier there seals the exit, so a point standing on or beside
+pavement that is not ours builds nothing. And a taper is only for a TERMINAL — an arc that stops because the
+next stretch wants no barrier — not for a change of barrier kind, or every transition grows a wedge.
+`BarrierSpec` now carries `offset` and `thick` beside `kind` and `h`, all authored per class per role, so how
+far out a fence stands is class data rather than a constant: `"edges": { "vs_street": {"kind": "wall",
+"h": 2.5, "offset": 2.45} }`. Offset 0 hugs the pavement edge, which is the only place the lab can guarantee
+ground under it — pushing it to the class shoulder aimed at a surface `layerMeshes` drops in gores, which is
+why rails stood in the grass.
+
+**The edge grammar, on (2026-09-08).** `RoadClassSpec::edges` maps an `EdgeRole` to a `BarrierSpec`
+({kind: none|wall|guardrail, h}), authored per class in the graph JSON under `"edges"`, e.g.
+`"freeway": { "edges": { "at_grade": {"kind": "guardrail", "h": 0.75} } }`. `set` on the spec distinguishes
+an authored "none" from silence, so a class can switch a default off. Defaults for freeway and ramp only:
+median a 1.05 m wall whether elevated or not, city-facing a 2.5 m wall, elevated the 0.9 m parapet, at grade
+a guardrail. `sweepGuardrail` sweeps a beam (through `sweepWall`, so the mitring is shared) and drops a post
+every 4 m; `miterOffset` gives the post line the same bisector-scaled normal, because offsetting each point
+by its own segment normal made the rail zigzag round the ring. A run breaks where the barrier kind changes,
+and such an end is NOT tapered — only an end that would leave a face on pavement is. Metro edge coverage went
+33 % -> 98 %, tapered ends 223 -> 57, still lane 0 / bare ground 0.
+
+**Edge roles: the first half of an edge grammar (2026-09-08).** One geometric rule built one product — a
+0.9 m parapet wherever a freeway or ramp deck stood 1.5 m clear of the ground — so streets got nothing (right,
+they are the lot pass's business) and an at-grade freeway beside a frontage road also got nothing (wrong).
+`EdgeRole` (deck_mesh.h) names what a freeway/ramp deck edge FACES, from data the mesher already had: `Seam`
+(same-level pavement 0.35 m out: not an edge of the structure), `Median` (freeway on BOTH sides across the
+median; a ramp beside the carriageway it left is a gore, not a median), `VsStreet` (an arterial, collector,
+local or alley within 32 m), `Elevated`, `AtGrade`. `parapetRuns(r, &census)` fills a `ParapetCensus` of
+metres per role and how much of each carries a barrier today, printed by `lanelab_tool build … --walls`:
+
+| role | metro | walled | ring | walled |
+|---|---|---|---|---|
+| median | 5861 m | 52 % | 4398 m | 82 % |
+| vs street | 1397 m | 0 % | 286 m | 0 % |
+| elevated | 5903 m | 97 % | 4584 m | 98 % |
+| at grade | 12997 m | 0 % | 1842 m | 0 % |
+| all | 26280 m | 33 % | 11217 m | 72 % |
+
+So the rule works exactly where it applies (elevated, ~98 %) and the two thirds of freeway edge it does not
+reach are the interesting ones: 13 km of at-grade edge with nothing, half the median unwalled because it is
+at grade, and 1.4 km facing the city. Next: an `edges` map on the class spec ({role -> kind, height}) with
+defaults reproducing today's output, then guardrail and noise-wall sweeps to turn the new roles on.
+
+**Barrier runs, not fragments (2026-09-08, "the walls now randomly taper instead of being consistently
+straight").** Tapering EVERY open end turned a continuous barrier into a row of wedges, because eligibility
+flips off for a few edges at a time — a seam, an edge whose deck dips under 1.5 m, a fan of triangles at a
+gore — and each break started a new run with a terminal at both sides of it. Two changes: `parapetRuns` now
+rejoins an end to a start within 6 m that carries on in the same direction (dot >= 0.7), refusing any join
+whose gap would put a barrier on drivable road; and the taper is applied PER END, only where `capOnPavement`
+says a face would otherwise stand on pavement, over 8 m rather than 12. Metro: 195 runs with 234 tapered ends
+-> 124 runs with 150, still lane 0 / bare ground 0.
+
+**Barrier ends (2026-09-07, "the freeway walls end up blocking the car").** A parapet goes on a deck boundary
+edge that is elevated 1.5 m or more; where a viaduct descends, that test stops being true mid-carriageway and
+the run ended in a full-height 0.9 m vertical face standing on the shoulder — a block to drive into, not a
+deck edge. `sweepWall` now takes a `taper` (12 m for parapets): an OPEN run ramps its height to nothing over
+the last 12 m at each end (or 40 % of a short run), and the end caps are dropped once the height reaches zero,
+so a barrier ends the way a real one does. Closed loops are untouched. The two walls a driver sees between the
+carriageways are NOT meant to meet: each belongs to its own deck edge across the median, and they end at
+different stations because each carriageway crosses 1.5 m somewhere else.
+`parapetRuns()` (deck_mesh.h) is now the single source of the runs the mesher sweeps, and
+`lanelab_tool build <graph> --quick --walls` prints them with the ends that stand on same-level pavement:
+metro has 171 runs, 8717 m, 217 such ends. `kLanelabBuildTag` -> 2026-09-07.4.
+
+**Ramp carriageway (2026-09-08).** A ramp was a freeway LANE: `freewayLaneW` (3.6 m) with a 1.0 m shoulder,
+which drives narrow — one lane, a barrier either side and no room to correct. It is its own road now:
+`ImportOptions::rampLaneW` 4.5 m and `rampShoulder` 2.5 m (the mainline's), also on the CLI as
+`--ramp-width` / `--ramp-shoulder`. The wider shoulder moves the parapet out by the same amount. Nothing else
+in the ramp pipeline cares: the anchor taper is computed from the HOST's lane width, and metro rebuilds with
+the same 12 ramps, lengths, grades and free lengths, cracks 2 / non-manifold 0. A two-lane ramp (`fwd: 2`)
+also builds and puts both lanes outboard of the host's outer lane, but the lab has no 2-to-1 taper at the
+merge, so it would merge two lanes at once — left alone.
+
+## Earthworks that daylight (2026-09-08, "deformed terrain interfering with the road")
+
+Driving the metro off-ramp on a hillside, the ground stood in sharp cones at the kerb and half-buried the
+car. Reading the conformed grid out of the bundle beside the natural one showed why. `conformGrid` gives each
+node to its NEAREST road within `conformW` + half width (~17 m) and grades it; every node beyond that keeps
+its natural height. On a cross slope with two carriageways 5 m apart in level, that left bands cut to 46 m
+and 41 m with untouched 49-53 m cells standing between them. Two passes were added at the end of the conform:
+
+- **Daylight the cut.** A real earthwork runs its batter until it meets the ground. The batter cone is
+  propagated outward from every conformed node by two 8-neighbour chamfer sweeps, and the natural surface is
+  clamped under it: no node may stand higher than the nearest conformed node plus `slope` x distance.
+  Self-limiting — far from any road the cone passes over the terrain and nothing changes. CUT ONLY: the same
+  cone downward would raise the ground under a viaduct into an embankment, and a road on piers is not one.
+- **No terrain above a deck.** Ownership by nearest road is what puts ground from the higher road over the
+  lower road's kerb. Every node within a lane's half width + 2.5 m is now clamped under that lane's deck,
+  lanes on structure excepted (as in the ownership rule). The lab's own invariant scores it: 1743 samples
+  above a deck by up to 2.79 m before, 633 by up to 0.60 m after.
+
+`kLanelabBuildTag` -> 2026-09-08.2. Note the terrain a lanelab level renders is NOT the CDLOD terrain: the
+importer bakes the level's terrain function (erosion included) to a flat grid at `terrainRes` (5 m) beside the
+graph, and the lab conforms and meshes that. metro_v2's CDLOD leaf is ~2.7 m, so the lab's ground is coarser
+and has no LOD or material blending.
+
+Open after this: two-way frontage roads mean ramp terminals are Ts, not merges (one-way frontage roads, the
+Texas pattern, would allow slip merges); the 170 unwalled internal seams the parapet pass reports (104
+before) want a look; the block audit lists 6 thin "broken" blocks along the moved frontage road.

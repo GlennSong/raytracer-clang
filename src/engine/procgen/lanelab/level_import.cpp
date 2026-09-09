@@ -14,6 +14,7 @@
 #include <cmath>
 #include <fstream>
 #include <memory>
+#include <cstdio>
 #include <sstream>
 
 namespace engine {
@@ -113,7 +114,8 @@ std::vector<std::pair<int, bool>> ringChains(const std::vector<std::pair<int, bo
 
 }  // namespace
 
-nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& outDir, const ImportOptions& o, ImportReport& rep) {
+nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& outDir, const ImportOptions& oIn, ImportReport& rep) {
+    const ImportOptions& o = oIn;
     std::ifstream in(levelPath); if (!in) throw std::runtime_error("cannot open " + levelPath);
     nlohmann::json level = nlohmann::json::parse(in);
     std::string name = level.value("name", std::string("level")); for (char& ch : name) if (ch == ' ' || ch == '/') ch = '_';
@@ -135,6 +137,19 @@ nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& o
     applyGenerateRecipe(net, gen, ground);
     RoadGraph g = navRoadGraph(net, ground);
     std::vector<UnionSpine> spines = roadNetWeldSpines(g);
+    if (const char* probe = std::getenv("LANELAB_IMPORT_PROBE")) {   // LANELAB_IMPORT_PROBE=x,y: the source graph around a point (nodes, arms, chain ends)
+        double px = 0, py = 0; if (std::sscanf(probe, "%lf,%lf", &px, &py) == 2) {
+            std::ostringstream ps; ps.setf(std::ios::fixed); ps.precision(1);
+            for (size_t ni = 0; ni < g.nodes.size(); ++ni) {
+                const Vec2 q = g.nodes[ni].pos; if (distance(q, Vec2(px, py)) > 12.0) continue;
+                ps << "node " << ni << " at " << q.x << "," << q.y << ":";
+                for (size_t ei = 0; ei < g.edges.size(); ++ei) { const RoadEdge& e = g.edges[ei]; if (e.a != static_cast<int>(ni) && e.b != static_cast<int>(ni)) continue; const Vec2 o = g.nodes[static_cast<size_t>(e.a == static_cast<int>(ni) ? e.b : e.a)].pos; ps << " edge " << ei << " class " << static_cast<int>(e.klass) << " w " << e.width << " layer " << e.layer << " to " << o.x << "," << o.y << " (" << distance(q, o) << " m)"; }
+                ps << "; ";
+            }
+            for (size_t si = 0; si < spines.size(); ++si) { const UnionSpine& sp = spines[si]; if (sp.points.size() < 2) continue; for (int end = 0; end < 2; ++end) { const Vec2 q = end ? sp.points.back() : sp.points.front(); if (distance(q, Vec2(px, py)) <= 12.0) ps << "spine " << si << (end ? " ends" : " starts") << " at " << q.x << "," << q.y << " class " << static_cast<int>(sp.klass) << " n " << sp.points.size() << "; "; } }
+            rep.notes += "PROBE " + ps.str();
+        }
+    }
     std::vector<Chain> chains;
     for (const UnionSpine& sp : spines) { if (sp.points.size() < 2) continue; Chain c; c.xy = sp.points; c.s = stations(c.xy); c.klass = sp.klass; c.hw = sp.halfWidth; chains.push_back(std::move(c)); }
     rep.chains = static_cast<int>(chains.size());
@@ -148,7 +163,7 @@ nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& o
         {"collector", {{"w", 3.25}, {"fwd", 1}, {"back", 1}, {"shoulder", 2.5}, {"sidewalk", sidewalk}, {"rank", 1}, {"g_max", 0.10}, {"window", 80}, {"thick", 0.5}}},
         {"local",     {{"w", 3.5}, {"fwd", 1}, {"back", 1}, {"shoulder", 2.5}, {"sidewalk", sidewalk}, {"rank", 1}, {"g_max", 0.12}, {"window", 40}, {"thick", 0.5}}},
         {"alley",     {{"w", 3.5}, {"fwd", 1}, {"back", 0}, {"sidewalk", 0.0}, {"rank", 0}, {"g_max", 0.12}, {"window", 40}, {"thick", 0.4}}},
-        {"ramp",      {{"w", o.freewayLaneW}, {"fwd", 1}, {"back", 0}, {"shoulder", 1.0}, {"rank", 0}, {"g_max", 0.08}, {"window", 40}, {"thick", 1.0}}}};
+        {"ramp",      {{"w", o.rampLaneW}, {"fwd", 1}, {"back", 0}, {"shoulder", o.rampShoulder}, {"rank", 0}, {"g_max", 0.08}, {"window", 40}, {"thick", 1.0}}}};
     out["rules"] = {{"closing", 3.0}, {"bridge_h", 4.0}, {"pier_spacing", 24.0}, {"conform_w", 14.0}, {"same_level_dz", 1.0}};
     nlohmann::json edges = nlohmann::json::array();
     // --- perimeter loop -> freeway ---
@@ -262,6 +277,7 @@ nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& o
             bool clash = false; for (int a : t.absorbed) if (std::find(chosen.begin(), chosen.end(), a) != chosen.end() || chains[static_cast<size_t>(a)].xy.empty()) clash = true;
             if (clash) { rep.notes += "landing at loop station " + std::to_string(static_cast<int>(t.loopStation)) + " skipped (shares a street with another landing); "; continue; }
             chosen.push_back(t.chain); chosenS.push_back(t.loopStation); fitted[t.chain] = fit;
+            { std::ostringstream as; as << "landing c" << t.chain << " at loop station " << static_cast<int>(t.loopStation) << " absorbed"; for (int a : t.absorbed) as << " c" << a; as << " (line " << static_cast<int>(t.sCut) << " m to the crossing); "; rep.notes += as.str(); }
             for (int a : t.absorbed) chains[static_cast<size_t>(a)].xy.clear();   // part of the landing edge now
         }
         for (const Touch& t : touches) {
@@ -282,16 +298,99 @@ nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& o
             Vec2 towards = pointAt(loopClosed, loopClosedS, pr.station); Vec2 dir = normalize(towards - last); Vec2 p = last + dir * std::max(0.0, pr.distance - dFront);
             if (atEnd) poly.push_back(p); else poly.insert(poly.begin(), p);
         };
+        // Perimeter chains are not exempt: the ring is redrawn at the design radius, so a concave notch of the
+        // old perimeter ends up deep inside the freeway — its streets stay streets (a 4-way crossing on the old
+        // perimeter kept only its two interior arms before, meeting at a point in the void: "a chunk taken out
+        // of a bend", 2026-09-07). A perimeter chain the freeway actually replaces has no run inside the band.
+        int ringKept = 0;
         for (size_t i = 0; i < chains.size(); ++i) {
-            if (isLoop[i] || chains[i].xy.size() < 2) continue;
+            if (chains[i].xy.size() < 2) continue;
             bool landing = false; for (const Landing& ld : landings) if (ld.chain == static_cast<int>(i)) landing = true; if (landing) continue;
             std::vector<Vec2>& xy = chains[i].xy; size_t bs = 0, bl = 0, cs = 0, cl = 0;
             for (size_t k = 0; k <= xy.size(); ++k) { if (k < xy.size() && inside(xy[k])) { if (!cl) cs = k; ++cl; } else { if (cl > bl) { bl = cl; bs = cs; } cl = 0; } }
-            if (bl == xy.size()) continue;
+            auto keepRing = [&](double len) { if (!isLoop[i]) return; isLoop[i] = false; ++ringKept; std::ostringstream rs; rs.setf(std::ios::fixed); rs.precision(0); rs << "perimeter chain c" << i << " kept as a street (" << len << " m inside the band); "; rep.notes += rs.str(); };
+            if (bl == xy.size()) { keepRing(stations(xy).back()); continue; }
             std::vector<Vec2> kept; if (bl >= 2) kept.assign(xy.begin() + static_cast<long>(bs), xy.begin() + static_cast<long>(bs + bl));
-            if (kept.size() < 2 || stations(kept).back() < 30) { xy.clear(); ++rep.dropped; continue; }
+            if (isLoop[i] && (kept.size() < 2 || stations(kept).back() < 30)) { xy.clear(); continue; }   // the ring proper: the freeway replaces it
+            if (kept.size() < 2 || stations(kept).back() < 30) {
+                { std::ostringstream ds; ds.setf(std::ios::fixed); ds.precision(0); ds << "dropped chain " << i << " (" << (kept.size() < 2 ? 0.0 : stations(kept).back()) << " m";
+                  if (!xy.empty()) ds << " of " << stations(xy).back() << " m, " << xy.front().x << "," << xy.front().y << " to " << xy.back().x << "," << xy.back().y; ds << "); "; rep.notes += ds.str(); }
+                xy.clear(); ++rep.dropped; continue;
+            }
             if (bs + bl < xy.size()) toFrontage(kept, true); if (bs > 0) toFrontage(kept, false);
-            xy = kept; ++rep.trimmed;
+            const bool wasRing = isLoop[i]; keepRing(stations(kept).back());
+            xy = kept; if (!wasRing) ++rep.trimmed;
+        }
+        if (ringKept) rep.notes += std::to_string(ringKept) + " perimeter chains kept as streets inside the redraw's notches; ";
+        {   // Two arms of one class meeting at a dead point are ONE street that bends there: the arm that made the
+            // point a junction was consumed (the ring redraw, a dropped stub, a landing). Joined into one chain
+            // with the joint rounded at the class's radius, so the lab builds a bend, not a junction box with no
+            // third road. A class change is left alone and reported below.
+            auto radiusFor = [](RoadClass k) { return k == RoadClass::Arterial ? 30.0 : k == RoadClass::Collector ? 20.0 : 12.0; };
+            // Round the joint at index j: trim R*tan(turn/2) of polyline either side (never more than 45 % of the
+            // shorter leg) and bridge with a quadratic curve controlled from the joint — smooth, radius ~R.
+            auto fillet = [&](std::vector<Vec2>& xy, size_t j, double R) {
+                if (j == 0 || j + 1 >= xy.size()) return 0.0;
+                std::vector<double> s = stations(xy);
+                const Vec2 d1 = normalize(xy[j] - xy[j - 1]), d2 = normalize(xy[j + 1] - xy[j]);
+                const double theta = std::acos(std::max(-1.0, std::min(1.0, dot(d1, d2))));   // 0 = straight through
+                if (theta < 10.0 * M_PI / 180.0) return 0.0;
+                double t = R * std::tan(std::min(theta, 150.0 * M_PI / 180.0) / 2); const double maxT = 0.45 * std::min(s[j], s.back() - s[j]);
+                if (t > maxT) { t = maxT; R = t / std::tan(std::min(theta, 150.0 * M_PI / 180.0) / 2); }
+                if (t < 1.0) return 0.0;
+                const double s0 = s[j] - t, s1 = s[j] + t; const Vec2 p0 = pointAt(xy, s, s0), p1 = pointAt(xy, s, s1);
+                // control point: where the legs' tangents meet (the joint itself when the legs are straight)
+                const Vec2 t0 = tangentAtStation(xy, s, s0), t1 = tangentAtStation(xy, s, s1); Vec2 c = xy[j];
+                { const double den = t0.x * t1.y - t0.y * t1.x; if (std::fabs(den) > 1e-6) { const Vec2 w = p1 - p0; const double u = (w.x * t1.y - w.y * t1.x) / den; if (u > 0 && u < 3 * t) c = p0 + t0 * u; } }
+                const int n = std::max(8, static_cast<int>(std::ceil(R * theta)));   // ~1 m per sample
+                std::vector<Vec2> out; for (size_t i = 0; i < xy.size(); ++i) if (s[i] < s0 - 0.5) out.push_back(xy[i]);   // no slivers beside the curve
+                for (int k = 0; k <= n; ++k) { const double u = static_cast<double>(k) / n; out.push_back(p0 * ((1 - u) * (1 - u)) + c * (2 * u * (1 - u)) + p1 * (u * u)); }
+                for (size_t i = 0; i < xy.size(); ++i) if (s[i] > s1 + 0.5) out.push_back(xy[i]);
+                xy = out; return R;
+            };
+            int joined = 0; std::ostringstream js; js.setf(std::ios::fixed); js.precision(0);
+            for (bool again = true; again;) {
+                again = false;
+                struct End { Vec2 p; int chain; bool atEnd; }; std::vector<End> ends;
+                for (size_t i = 0; i < chains.size(); ++i) {
+                    if (isLoop[i] || chains[i].xy.size() < 2) continue;
+                    bool landing = false; for (const Landing& ld : landings) if (ld.chain == static_cast<int>(i)) landing = true; if (landing) continue;   // landings carry ramps by id: never joined
+                    ends.push_back({chains[i].xy.front(), static_cast<int>(i), false}); ends.push_back({chains[i].xy.back(), static_cast<int>(i), true});
+                }
+                std::vector<char> seen(ends.size(), 0);
+                for (size_t a = 0; a < ends.size() && !again; ++a) {
+                    if (seen[a]) continue; std::vector<size_t> grp{a}; seen[a] = 1;
+                    for (size_t b = a + 1; b < ends.size(); ++b) if (!seen[b] && distance(ends[a].p, ends[b].p) < 1.5) { grp.push_back(b); seen[b] = 1; }
+                    if (grp.size() != 2) continue;
+                    const End e0 = ends[grp[0]], e1 = ends[grp[1]]; if (e0.chain == e1.chain) continue;
+                    Chain& A = chains[static_cast<size_t>(e0.chain)]; Chain& B = chains[static_cast<size_t>(e1.chain)]; if (A.klass != B.klass) continue;
+                    std::vector<Vec2> ax = A.xy; if (!e0.atEnd) std::reverse(ax.begin(), ax.end());   // ends at the joint
+                    std::vector<Vec2> bx = B.xy; if (e1.atEnd) std::reverse(bx.begin(), bx.end());    // starts at the joint
+                    const double turn = std::acos(std::max(-1.0, std::min(1.0, dot(normalize(ax.back() - ax[ax.size() - 2]), normalize(bx[1] - bx[0]))))) * 180.0 / M_PI;
+                    std::vector<Vec2> xy(ax.begin(), ax.end()); xy.insert(xy.end(), bx.begin() + 1, bx.end());
+                    const double R = fillet(xy, ax.size() - 1, radiusFor(A.klass));
+                    ++joined; if (joined <= 12) js << " c" << e0.chain << "+c" << e1.chain << " at " << e0.p.x << "," << e0.p.y << " (" << turn << " deg turn" << (R > 0 ? ", R " + std::to_string(static_cast<int>(R)) + " m" : "") << ")";
+                    A.xy = xy; A.s = stations(xy); B.xy.clear(); again = true;
+                }
+            }
+            if (joined) rep.notes += std::to_string(joined) + " two-arm dead points joined into bends:" + js.str() + "; ";
+        }
+        {   // Two-arm dead points: exactly two chain ends meet and nothing passes through — the lab would build a
+            // junction box with no third road ("a chunk taken out of a bend"). Reported, never silently fixed.
+            struct End { Vec2 p; int chain; bool atEnd; };
+            std::vector<End> ends;
+            for (size_t i = 0; i < chains.size(); ++i) { if (isLoop[i] || chains[i].xy.size() < 2) continue; ends.push_back({chains[i].xy.front(), static_cast<int>(i), false}); ends.push_back({chains[i].xy.back(), static_cast<int>(i), true}); }
+            std::vector<char> seen(ends.size(), 0); int twoArm = 0; std::ostringstream ts; ts.setf(std::ios::fixed); ts.precision(0);
+            for (size_t a = 0; a < ends.size(); ++a) {
+                if (seen[a]) continue; std::vector<size_t> grp{a}; seen[a] = 1;
+                for (size_t b = a + 1; b < ends.size(); ++b) if (!seen[b] && distance(ends[a].p, ends[b].p) < 1.5) { grp.push_back(b); seen[b] = 1; }
+                if (grp.size() != 2) continue;
+                const End& e0 = ends[grp[0]]; const End& e1 = ends[grp[1]]; if (e0.chain == e1.chain) continue;
+                auto away = [&](const End& e) { const std::vector<Vec2>& xy = chains[static_cast<size_t>(e.chain)].xy; return e.atEnd ? tangentAt(xy, xy.size() - 1) * -1.0 : tangentAt(xy, 0); };
+                const double turn = std::acos(std::max(-1.0, std::min(1.0, dot(away(e0), away(e1))))) * 180.0 / M_PI;   // 180 = straight through, 0 = hairpin
+                ++twoArm; if (twoArm <= 12) ts << " c" << e0.chain << "/c" << e1.chain << " at " << e0.p.x << "," << e0.p.y << " (" << turn << " deg between the arms)";
+            }
+            if (twoArm) rep.notes += std::to_string(twoArm) + " two-arm dead points:" + ts.str() + "; ";
         }
         rep.landings = static_cast<int>(landings.size());
         // carriageways: inner clockwise (centre on the right), outer counter-clockwise; split at the two largest gaps between landings
@@ -379,42 +478,142 @@ nlohmann::json graphFromLevel(const std::string& levelPath, const std::string& o
         auto nearestArc = [&](const Vec2& p, bool inner) { std::string best; double bd = 1e300; for (const auto& a : arcs) { if ((a.first.rfind("in_", 0) == 0) != inner) continue; double d = project(a.second, stations(a.second), p).distance; if (d < bd) { bd = d; best = a.first; } } return best; };
         auto loopPoint = [&](double st) { double L = loopClosedS.back(); st = std::fmod(std::fmod(st, L) + L, L); return pointAt(loopClosed, loopClosedS, st); };
         int di = 0;
+        // Ramps live in the band beside the freeway and end on the first road they meet (Glenn, 2026-09-07: "they
+        // should descend to the city road level and intersect with the first road"): inside, the frontage road — a
+        // T 70 m before or after the landing junction; outside, the landing street itself, 35 and 75 m beyond the
+        // freeway's edge. Each ramp is as long as its climb needs (8 % with the design margin, plus the approach),
+        // no longer, so none crosses a block. The old feet — dovetail merges 170–230 m along the landing street,
+        // reached by 300–600 m diagonals — put an on-ramp down the centreline of local street c6 for 75 m.
+        const double L = loopClosedS.back();
+        const double dCarriage = o.medianGap / 2 + o.freewayLanes * o.freewayLaneW / 2, edgeReach = dCarriage + o.freewayLanes * o.freewayLaneW / 2 + 2.5, dFront = edgeReach + o.frontageSetback;
+        auto wrap = [&](double st) { return std::fmod(std::fmod(st, L) + L, L); };
+        auto inward = [&](double st) { return perp(tangentAtStation(loopClosed, loopClosedS, wrap(st))); };   // offsetLoop(+d) is inward: toward the centre and the frontage road
+        auto frontPoint = [&](double st) { return loopPoint(st) + inward(st) * dFront; };
+        std::vector<double> loopZ; if (ground) { HeightField hf = ground; loopZ = profileAlong(loopClosed, hf, o.freewayWindow, o.freewayGMax); }
+        auto zAt = [&](double st) { return loopZ.empty() ? 0.0 : interp(loopClosedS, loopZ, wrap(st)) + o.clearance; };   // the deck over a landing street: ground profile + clearance
+        auto gAt = [&](const Vec2& p) { return ground ? ground(p.x, p.y) : 0.0; };
+        auto ringDist = [&](double a, double b) { double d = std::fabs(wrap(a) - wrap(b)); return std::min(d, L - d); };
+        std::vector<double> tStations;   // street Ts on the frontage road, as loop stations
+        if (o.frontage) { std::vector<Vec2> fr = offsetLoop(loop, dFront); std::vector<Vec2> frClosed = fr; frClosed.push_back(fr.front()); std::vector<double> frS = stations(frClosed);
+            for (size_t i = 0; i < chains.size(); ++i) { if (isLoop[i] || chains[i].xy.size() < 2) continue; for (const Vec2& q : {chains[i].xy.front(), chains[i].xy.back()}) if (project(frClosed, frS, q).distance < 3.0) tStations.push_back(project(loopClosed, loopClosedS, q).station); } }
+        auto clearOfTs = [&](double st, double need) { for (double m : tStations) if (ringDist(st, m) < need) return false; return true; };
+        auto clearOfEnds = [&](const std::string& arcId, const Vec2& gore, double need) {
+            for (const auto& a : arcs) if (a.first == arcId) { std::vector<double> as = stations(a.second); double st = project(a.second, as, gore).station; return st > need && as.back() - st > need; }
+            return false;
+        };
+        const double dec = 80, tapOff = 72, aux = 110, tapOn = 90, appr = 60, tOut = 45.0;   // the outer terminal: one four-way on the landing street, 45 m past the freeway's edge
+        const double bandClimbMax = 32.0;   // a band ramp beside a high viaduct is simply long (32 m ~ 600 m); the old 18 m cap sized diamond feet
+        // the frontage terminal: the first offset from the landing junction (70 … 250 m) that keeps 45 m from every street T
+        auto terminalOffset = [&](double S, double sign) { for (double t : {70.0, 100.0, 130.0, 160.0, 190.0, 220.0, 250.0}) if (!o.frontage || clearOfTs(S + sign * t, 45.0)) return t; return -1.0; };
+        // band occupancy: two diamonds' band runs never overlap (inner and outer kept apart, 10 m between); intervals in loop stations
+        std::vector<std::pair<double, double>> usedInner, usedOuter;
+        auto overlaps = [&](const std::vector<std::pair<double, double>>& used, double a, double b) {
+            auto norm = [&](double x, double y) { std::vector<std::pair<double, double>> v; x = wrap(x); y = wrap(y); if (x <= y) v.push_back({x, y}); else { v.push_back({x, L}); v.push_back({0, y}); } return v; };
+            for (const auto& iv : norm(a, b)) for (const auto& u : used) for (const auto& uv : norm(u.first, u.second)) if (iv.first < uv.second + 10.0 && uv.first < iv.second + 10.0) return true;
+            return false;
+        };
+        // A band ramp is planned at the lab's design grade for ramps (g_max / 1.5, the free-length rule). Beside a
+        // freeway that climbs away from it at 5-6 % that never converges — at 5.3 % a ramp cannot catch a 4.8 % freeway —
+        // so it falls back to the class grade less a little (7.5 %); the lab's free-length line then reports it short
+        // against the 1.5 margin, which is the honest thing to say about a ramp beside a steep freeway.
+        const double designGrade = 0.08 / 1.5, steepGrade = 0.075;
+        // the ramp's run from its T (at loop station sT, ground point tp) to its gore, `sign` stations away: the gore height
+        // depends on where the gore lands, so iterate to a fixed point; false when the freeway outruns the ramp at both grades
+        auto fitAt = [&](double grade, double sT, const Vec2& tp, double sign, double& climb, double& run) {
+            auto runFor = [&](double c) { return std::max(150.0, std::fabs(c) / grade * 1.05 + appr); };   // 5 % over: the deck rides a little above the ground-profile estimate
+            run = 200;
+            for (int it = 0; it < 80; ++it) { climb = zAt(sT + sign * run) - gAt(tp); const double next = runFor(climb); if (std::fabs(next - run) < 0.5) { run = next; return run <= 900.0; } run = next; if (run > 900.0) return false; }
+            return run <= 900.0;
+        };
+        // the design grade wins when it lands a ramp of ordinary length; a fixed point 700 m away beside a climbing freeway
+        // is not a design, it is the steep case
+        auto fitRamp = [&](double sT, const Vec2& tp, double sign, double& climb, double& run) {
+            double c1 = 0, r1 = 0; const bool ok1 = fitAt(designGrade, sT, tp, sign, c1, r1) && r1 <= 600.0 && std::fabs(c1) <= bandClimbMax;
+            if (ok1) { climb = c1; run = r1; return true; }
+            return fitAt(steepGrade, sT, tp, sign, climb, run);
+        };
+        // A band ramp's spine: from the gore (the lab supplies the departure point itself) it eases from the gore lane's
+        // radial rG out to the band's radial rBand over 80 m and follows the loop's curvature; the last `approach` metres
+        // are a cubic from the band into the T point, arriving along `endDir` — INWARD for a T on the frontage road (a
+        // tangential road, met squarely), ALONG THE LOOP for a T on the landing street (a radial road, met squarely by
+        // simply continuing, shifted sideways). A bezier chord between points 600 m apart on a 220 m ring cut 100 m
+        // inside the band; a quarter circle at a radial street hooked the ramp away from the freeway and jogged back.
+        // `sign` is the direction of travel in loop stations; radials are positive inward. Reversed for an on-ramp.
+        auto bandPath = [&](double sGore, double sT, double sign, double rG, double rBand, const Vec2& tPoint, const Vec2& endDir, double approach, bool toGore) {
+            std::vector<Vec2> pts; const double Lrun = std::fabs(sT - sGore);
+            auto at = [&](double st, double r) { return loopPoint(st) + inward(st) * r; };
+            for (double d = 0; d < Lrun - approach; d += 5.0) { const double u = std::min(1.0, d / 80.0), w = u * u * (3 - 2 * u); pts.push_back(at(sGore + sign * d, rG + (rBand - rG) * w)); }
+            const double sA = sT - sign * approach; const Vec2 A = at(sA, rBand), tA = tangentAtStation(loopClosed, loopClosedS, wrap(sA)) * sign;
+            const double k = distance(tPoint, A);   // Hermite tangents scaled to the chord: a gentle S or a square turn, no overshoot
+            for (int i = 1; i <= 14; ++i) {
+                const double u = static_cast<double>(i) / 14, h00 = 2 * u * u * u - 3 * u * u + 1, h10 = u * u * u - 2 * u * u + u, h01 = -2 * u * u * u + 3 * u * u, h11 = u * u * u - u * u;
+                pts.push_back(A * h00 + tA * (h10 * k) + tPoint * h01 + endDir * (h11 * k));
+            }
+            if (!toGore) std::reverse(pts.begin(), pts.end());   // an on-ramp reads T → band → gore
+            return pts;
+        };
         for (const Landing& ld : landings) {
             std::string sid = "c" + std::to_string(ld.chain); const Chain& c = chains[static_cast<size_t>(ld.chain)]; std::vector<double> ss = stations(ld.xy);
             double sQ = project(ld.xy, ss, loopPoint(ld.loopStation)).station;
             double lw = c.klass == RoadClass::Arterial || c.klass == RoadClass::Collector ? 3.25 : 3.5; int per = std::max(1, std::min(3, static_cast<int>(std::lround(c.hw / lw))));
             double outerLane = (per - 0.5) * lw;                 // |offset| of the outermost lane of each direction (no median)
             double inFoot = std::max(20.0, sQ - ld.footIn), outFoot = std::min(ss.back() - 20.0, sQ + ld.footOut);
-            // a gore needs room: the ramp must not already be within reach of its landing street when it departs.
-            // Push the gores outward from the crossing until every gore point is >= 60 m from the street, else skip the diamond.
-            double gOff = ld.gore; bool roomy = false;
-            for (; gOff <= ld.gore + 160; gOff += 40) {
-                bool ok = true;
-                for (double sgn : {-1.0, 1.0}) { Vec2 gp = loopPoint(ld.loopStation + sgn * gOff); if (project(ld.xy, ss, gp).distance < 60.0) ok = false; }
-                if (ok) { roomy = true; break; }
-            }
-            if (!roomy) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(ld.loopStation)) + " skipped (no room for its gores beside the landing street); "; continue; }
-            // inner (clockwise) carriageway: upstream of the crossing is at a LARGER loop station
-            Vec2 gInBefore = loopPoint(ld.loopStation + gOff), gInAfter = loopPoint(ld.loopStation - gOff);
-            Vec2 gOutBefore = loopPoint(ld.loopStation - gOff), gOutAfter = loopPoint(ld.loopStation + gOff);
-            auto clearOfEnds = [&](const std::string& arcId, const Vec2& gore, double need) {
-                for (const auto& a : arcs) if (a.first == arcId) { std::vector<double> as = stations(a.second); double st = project(a.second, as, gore).station; return st > need && as.back() - st > need; }
-                return false;
-            };
-            bool ok = clearOfEnds(nearestArc(gInBefore, true), gInBefore, 80 + 72 + 20) && clearOfEnds(nearestArc(gInAfter, true), gInAfter, 110 + 90 + 20)
-                   && clearOfEnds(nearestArc(gOutBefore, false), gOutBefore, 80 + 72 + 20) && clearOfEnds(nearestArc(gOutAfter, false), gOutAfter, 110 + 90 + 20);
-            if (!ok) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(ld.loopStation)) + " skipped (too close to an arc joint); "; continue; }
+            (void)inFoot; (void)outFoot; (void)outerLane;
+            const double S = ld.loopStation;
+            // inner carriageway (clockwise = decreasing station; the frontage road on its right): off-ramp from a gore upstream
+            // to a T on the frontage road at S + tOff; on-ramp from a T at S - tOn to a merge downstream
+            const double tOffIn = terminalOffset(S, +1.0), tOnIn = terminalOffset(S, -1.0);
+            if (tOffIn < 0 || tOnIn < 0) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(S)) + " skipped (no frontage terminal 45 m clear of a street T within 250 m); "; continue; }
+            const Vec2 tInOff = frontPoint(S + tOffIn), tInOn = frontPoint(S - tOnIn);
+            double cInOff = 0, LInOff = 0, cInOn = 0, LInOn = 0; bool fits = fitRamp(S + tOffIn, tInOff, +1.0, cInOff, LInOff); fits = fitRamp(S - tOnIn, tInOn, -1.0, cInOn, LInOn) && fits;
+            // outer carriageway (counter-clockwise = increasing station; right side outward): off-ramp from a gore upstream and
+            // on-ramp to a merge downstream, meeting the landing street at ONE point 45 m outside the freeway's edge — a four-way
+            // ramp terminal, the ramps on opposite sides of the street
+            if (ss.back() < sQ + edgeReach + tOut + 40.0) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(S)) + " skipped (landing street too short outside for its ramp terminals); "; continue; }
+            const Vec2 tOutOff = pointAt(ld.xy, ss, sQ + edgeReach + tOut), tOutOn = tOutOff;
+            double cOutOff = 0, LOutOff = 0, cOutOn = 0, LOutOn = 0; fits = fitRamp(S, tOutOff, -1.0, cOutOff, LOutOff) && fits; fits = fitRamp(S, tOutOn, +1.0, cOutOn, LOutOn) && fits;
+            if (!fits) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(S)) + " skipped (the freeway climbs away faster than a band ramp can follow, or a ramp would pass 900 m); "; continue; }
+            const double worstClimb = std::max({cInOff, cInOn, cOutOff, cOutOn});
+            if (worstClimb > bandClimbMax) { std::ostringstream cs; cs << "diamond at loop station " << static_cast<int>(S) << " skipped (a band ramp would climb " << static_cast<int>(worstClimb) << " m); "; rep.notes += cs.str(); continue; }
+            // the stretches of band each ramp occupies: T to gore. Gore runs (the decel and aux lanes on the carriageway) may
+            // meet or overlap between neighbouring diamonds — an on-ramp's aux lane running into the next off-ramp's decel lane
+            // is a weave lane, which is how close interchanges are built
+            const std::pair<double, double> bInOff{S + tOffIn, S + tOffIn + LInOff}, bInOn{S - tOnIn - LInOn, S - tOnIn}, bOutOff{S - LOutOff, S}, bOutOn{S, S + LOutOn};
+            if (overlaps(usedInner, bInOff.first, bInOff.second) || overlaps(usedInner, bInOn.first, bInOn.second) || overlaps(usedOuter, bOutOff.first, bOutOff.second) || overlaps(usedOuter, bOutOn.first, bOutOn.second)) {
+                rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(S)) + " skipped (its band ramps would run into another diamond's); "; continue; }
+            const Vec2 gInOff = loopPoint(S + tOffIn + LInOff), gInOn = loopPoint(S - tOnIn - LInOn), gOutOff = loopPoint(S - LOutOff), gOutOn = loopPoint(S + LOutOn);
+            const std::string aInOff = nearestArc(gInOff, true), aInOn = nearestArc(gInOn, true), aOutOff = nearestArc(gOutOff, false), aOutOn = nearestArc(gOutOn, false);
+            bool ok = clearOfEnds(aInOff, gInOff, dec + tapOff + 20) && clearOfEnds(aInOn, gInOn, aux + tapOn + 20) && clearOfEnds(aOutOff, gOutOff, dec + tapOff + 20) && clearOfEnds(aOutOn, gOutOn, aux + tapOn + 20);
+            if (!ok) { rep.notes += "diamond at loop station " + std::to_string(static_cast<int>(S)) + " skipped (a gore too close to an arc joint); "; continue; }
+            // approach controls: the inner Ts are met moving inward off the band, the outer Ts moving along the loop (the landing street is radial there)
+            const Vec2 along = tangentAtStation(loopClosed, loopClosedS, wrap(S));   // increasing station = the outer carriageway's direction of travel
+            const Vec2 cpInOff = tInOff - inward(S + tOffIn) * 14.0, cpInOn = tInOn - inward(S - tOnIn) * 14.0, cpOutOff = tOutOff - along * 14.0, cpOutOn = tOutOn + along * 14.0;
+            usedInner.push_back(bInOff); usedInner.push_back(bInOn); usedOuter.push_back(bOutOff); usedOuter.push_back(bOutOn);
             std::string pre = "d" + std::to_string(di++);
-            nlohmann::json inOff, inOn, outOff, outOn;
-            inOff["id"] = pre + "_in_off"; inOff["class"] = "ramp"; inOff["from"] = {{"edge", nearestArc(gInBefore, true)}, {"at", {gInBefore.x, gInBefore.y}}, {"side", "right"}, {"decel", 80}, {"taper", 72}, {"approach", 60}}; inOff["to"] = sid;
-            inOff["path"] = {{"type", "bezier"}, {"points", {{0, 0}, {0, 0}, {{"edge", sid}, {"s", inFoot}, {"normal", outerLane}, {"along", 45}}, {{"edge", sid}, {"s", inFoot}, {"normal", outerLane}}}}};
-            inOn["id"] = pre + "_in_on"; inOn["class"] = "ramp"; inOn["from"] = sid; inOn["to"] = {{"edge", nearestArc(gInAfter, true)}, {"at", {gInAfter.x, gInAfter.y}}, {"side", "right"}, {"aux", 110}, {"taper", 90}, {"approach", 60}};
-            inOn["path"] = {{"type", "bezier"}, {"points", {{{"edge", sid}, {"s", inFoot}, {"normal", -outerLane}}, {{"edge", sid}, {"s", inFoot}, {"normal", -outerLane}, {"along", 45}}, {0, 0}, {0, 0}}}};
-            outOff["id"] = pre + "_out_off"; outOff["class"] = "ramp"; outOff["from"] = {{"edge", nearestArc(gOutBefore, false)}, {"at", {gOutBefore.x, gOutBefore.y}}, {"side", "right"}, {"decel", 80}, {"taper", 72}, {"approach", 60}}; outOff["to"] = sid;
-            outOff["path"] = {{"type", "bezier"}, {"points", {{0, 0}, {0, 0}, {{"edge", sid}, {"s", outFoot}, {"normal", outerLane}, {"along", 45}}, {{"edge", sid}, {"s", outFoot}, {"normal", outerLane}}}}};
-            outOn["id"] = pre + "_out_on"; outOn["class"] = "ramp"; outOn["from"] = sid; outOn["to"] = {{"edge", nearestArc(gOutAfter, false)}, {"at", {gOutAfter.x, gOutAfter.y}}, {"side", "right"}, {"aux", 110}, {"taper", 90}, {"approach", 60}};
-            outOn["path"] = {{"type", "bezier"}, {"points", {{{"edge", sid}, {"s", outFoot}, {"normal", -outerLane}}, {{"edge", sid}, {"s", outFoot}, {"normal", -outerLane}, {"along", 45}}, {0, 0}, {0, 0}}}};
-            for (auto& r : {inOff, inOn, outOff, outOn}) edges.push_back(r); rep.ramps += 4;
+            (void)cpInOff; (void)cpInOn; (void)cpOutOff; (void)cpOutOn;
+            const double rGin = dCarriage + 2.0 * o.freewayLaneW, rBandIn = edgeReach + 6.7;            // inner: radials inward; the ramp lane after the taper, then the band centre
+            const double rGout = -(dCarriage + 2.0 * o.freewayLaneW), rBandOut = -(edgeReach + 6.7);    // outer: mirrored
+            auto offRamp = [&](const std::string& id, const std::string& arc, const Vec2& gore, const std::vector<Vec2>& spine) {
+                nlohmann::json e; e["id"] = id; e["class"] = "ramp";
+                e["from"] = {{"edge", arc}, {"at", {gore.x, gore.y}}, {"side", "right"}, {"decel", dec}, {"taper", tapOff}, {"approach", appr}};
+                e["path"] = {{"type", "polyline"}, {"points", pointList(spine)}}; return e;
+            };
+            auto onRamp = [&](const std::string& id, const std::string& arc, const Vec2& gore, const std::vector<Vec2>& spine) {
+                nlohmann::json e; e["id"] = id; e["class"] = "ramp";
+                e["to"] = {{"edge", arc}, {"at", {gore.x, gore.y}}, {"side", "right"}, {"aux", aux}, {"taper", tapOn}, {"approach", appr}};
+                e["path"] = {{"type", "polyline"}, {"points", pointList(spine)}}; return e;
+            };
+            const double inApproach = std::max(30.0, (dFront - rBandIn) * 1.6), outApproach = 70.0;   // a square turn needs ~1.6x its radial offset; a sideways shift, 70 m
+            const Vec2 alongS = tangentAtStation(loopClosed, loopClosedS, wrap(S));
+            edges.push_back(offRamp(pre + "_in_off", aInOff, gInOff, bandPath(S + tOffIn + LInOff, S + tOffIn, -1.0, rGin, rBandIn, tInOff, inward(S + tOffIn), inApproach, true)));
+            edges.push_back(onRamp(pre + "_in_on", aInOn, gInOn, bandPath(S - tOnIn - LInOn, S - tOnIn, +1.0, rGin, rBandIn, tInOn, inward(S - tOnIn), inApproach, false)));
+            edges.push_back(offRamp(pre + "_out_off", aOutOff, gOutOff, bandPath(S - LOutOff, S, +1.0, rGout, rBandOut, tOutOff, alongS, outApproach, true)));
+            edges.push_back(onRamp(pre + "_out_on", aOutOn, gOutOn, bandPath(S + LOutOn, S, -1.0, rGout, rBandOut, tOutOn, alongS * -1.0, outApproach, false)));
+            rep.ramps += 4;
+            { std::ostringstream ns; ns.setf(std::ios::fixed); ns.precision(0);
+              ns << pre << " at loop station " << S << " on " << sid << ": band ramps in_off " << LInOff << " m (climb " << cInOff << ") to the frontage T at " << tInOff.x << "," << tInOff.y
+                 << ", in_on " << LInOn << " m (climb " << cInOn << ") from the frontage T at " << tInOn.x << "," << tInOn.y << ", out_off " << LOutOff << " m (climb " << cOutOff << ") to the street T at " << tOutOff.x << "," << tOutOff.y << ", out_on " << LOutOn << " m (climb " << cOutOn << "); ";
+              rep.notes += ns.str(); }
         }
     }
     out["edges"] = edges;

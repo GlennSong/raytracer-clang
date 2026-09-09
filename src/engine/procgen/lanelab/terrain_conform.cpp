@@ -52,6 +52,89 @@ void conformGrid(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& H, H
             grid.z[n] = r > t0 ? std::max(t0, tgt) : std::min(t0, tgt);
         }
     }
+    // DAYLIGHT THE CUT (2026-09-08). The loop above only touches nodes an owner reached (conformW + half
+    // width, ~17 m). Where a road is cut into a hillside the cells beyond that keep their natural height, so
+    // between two cut bands — two carriageways at different levels, a ramp beside its host — the untouched
+    // cells stand as spikes right at the kerb ("a lot of deformed terrain interfering with the road", Glenn,
+    // 2026-09-08: natural 52 m peaks left between bands cut to 46 and 41). A real earthwork runs its batter
+    // out until it meets the ground: the daylight line. Propagate the batter cone outward from every
+    // conformed node and clamp the natural surface under it — a node may not stand higher than the nearest
+    // conformed node plus slope x distance. Self-limiting: far from any road the cone passes over the terrain
+    // and nothing changes. CUT ONLY: the same cone downward would raise the ground under a viaduct into an
+    // embankment, and a structure on piers is not an embankment.
+    {
+        const double step = R.slope * grid.res, diag = step * std::sqrt(2.0);
+        const double kInf = std::numeric_limits<double>::infinity();
+        std::vector<double> ceil(N, kInf);
+        for (size_t n = 0; n < N; ++n) if (owner[n] >= 0) ceil[n] = grid.z[n];
+        const int nx = grid.nx, ny = grid.ny;
+        auto pull = [&](int i, int j, int di, int dj, double d) {
+            const size_t a = static_cast<size_t>(j) * nx + i, b = static_cast<size_t>(j + dj) * nx + (i + di);
+            if (ceil[b] + d < ceil[a]) ceil[a] = ceil[b] + d;
+        };
+        for (int sweep = 0; sweep < 2; ++sweep) {   // two chamfer sweeps: forward then backward, 8-neighbour
+            for (int j = 0; j < ny; ++j) for (int i = 0; i < nx; ++i) {
+                if (i > 0) pull(i, j, -1, 0, step);
+                if (j > 0) pull(i, j, 0, -1, step);
+                if (i > 0 && j > 0) pull(i, j, -1, -1, diag);
+                if (i + 1 < nx && j > 0) pull(i, j, +1, -1, diag);
+            }
+            for (int j = ny - 1; j >= 0; --j) for (int i = nx - 1; i >= 0; --i) {
+                if (i + 1 < nx) pull(i, j, +1, 0, step);
+                if (j + 1 < ny) pull(i, j, 0, +1, step);
+                if (i + 1 < nx && j + 1 < ny) pull(i, j, +1, +1, diag);
+                if (i > 0 && j + 1 < ny) pull(i, j, -1, +1, diag);
+            }
+        }
+        for (size_t n = 0; n < N; ++n) if (owner[n] < 0 && ceil[n] < kInf) grid.z[n] = std::min(grid.z[n], ceil[n]);
+    }
+    // NO TERRAIN ABOVE A DECK (2026-09-08). A node belongs to its NEAREST road, so where two roads run close
+    // at different levels — the two carriageways of a ring on a cross slope, a ramp beside its host — nodes
+    // owned by the higher one stand above the lower one's deck, at its very kerb. That is the ground a driver
+    // hits coming off a ramp, and the wedges of grass that push up through the carriageway.
+    // The reach is the ROAD's envelope (half width + shoulder), not a lane's: clamping per lane left the
+    // median between two carriageways unclamped — it sits ~4.8 m from the nearest lane centreline, past a
+    // lane's own reach — so a ridge of natural ground stood between them and cut the deck (Glenn, 2026-09-08).
+    // A road carried on structure is exempt, as in the ownership rule: the ground under a viaduct is not its
+    // business.
+    for (size_t ei = 0; ei < g.edges.size(); ++ei) {
+        const EdgeSpec& e = g.edges[ei]; if (e.laneCount() == 0 || e.xy.size() < 2) continue;
+        const RoadClassSpec& c = g.cls(e);
+        const double reach = g.hw(e) + c.shoulder + 1.0;
+        double bx0 = 1e300, bx1 = -1e300, by0 = 1e300, by1 = -1e300;
+        for (const Vec2& q : e.xy) { bx0 = std::min(bx0, q.x); bx1 = std::max(bx1, q.x); by0 = std::min(by0, q.y); by1 = std::max(by1, q.y); }
+        const int i0 = std::max(0, static_cast<int>((bx0 - reach - grid.x0) / grid.res)), i1 = std::min(grid.nx - 1, static_cast<int>((bx1 + reach - grid.x0) / grid.res) + 1);
+        const int j0 = std::max(0, static_cast<int>((by0 - reach - grid.y0) / grid.res)), j1 = std::min(grid.ny - 1, static_cast<int>((by1 + reach - grid.y0) / grid.res) + 1);
+        SegmentGrid sg(e.xy, 8.0);
+        for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) {
+            const size_t n = static_cast<size_t>(j) * grid.nx + i; const Vec2 p(grid.x0 + i * grid.res, grid.y0 + j * grid.res);
+            if (!(sg.distanceWithin(p, reach) < reach)) continue;
+            const double deck = H.deckRoad(static_cast<int>(ei), p);
+            if (deck - T0[n] > R.bridgeH) continue;   // on structure: leave the ground under it alone
+            grid.z[n] = std::min(grid.z[n], deck - 0.05);
+        }
+    }
+    // and again per LANE, with the lane's own blended deck (a lane pulled by its partner sits below its
+    // road's profile, so the envelope pass above can leave ground standing over it).
+    for (size_t li = 0; li < nl; ++li) {
+        const Lane& l = L.lanes[li]; if (l.xy.size() < 2) continue;
+        // Reach past the lane far enough to cover its SHOULDER: the shoulder slab sits at the lane's own
+        // (blended) deck, and terrain out there was only ever clamped to the road's profile, which on a pulled
+        // lane sits higher — so grass spiked up through the hard shoulder (Glenn, 2026-09-08).
+        const double sh = l.parent >= 0 ? g.cls(g.edges[static_cast<size_t>(l.parent)]).shoulder : 0.0;
+        const double reach = l.w / 2 + std::max(2.5, sh + 1.0);
+        double bx0 = 1e300, bx1 = -1e300, by0 = 1e300, by1 = -1e300;
+        for (const Vec2& q : l.xy) { bx0 = std::min(bx0, q.x); bx1 = std::max(bx1, q.x); by0 = std::min(by0, q.y); by1 = std::max(by1, q.y); }
+        const int i0 = std::max(0, static_cast<int>((bx0 - reach - grid.x0) / grid.res)), i1 = std::min(grid.nx - 1, static_cast<int>((bx1 + reach - grid.x0) / grid.res) + 1);
+        const int j0 = std::max(0, static_cast<int>((by0 - reach - grid.y0) / grid.res)), j1 = std::min(grid.ny - 1, static_cast<int>((by1 + reach - grid.y0) / grid.res) + 1);
+        for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) {
+            const size_t n = static_cast<size_t>(j) * grid.nx + i; const Vec2 p(grid.x0 + i * grid.res, grid.y0 + j * grid.res);
+            if (!(H.distanceToLane(static_cast<int>(li), p, reach) < reach)) continue;
+            const double deck = H.deck(static_cast<int>(li), p);
+            if (deck - T0[n] > R.bridgeH) continue;
+            grid.z[n] = std::min(grid.z[n], deck - 0.05);
+        }
+    }
     stats.nodeOwner.assign(N, "-"); stats.nodeDist.assign(N, -1);
     for (size_t n = 0; n < N; ++n) if (owner[n] >= 0) { const Owner& o = owners[static_cast<size_t>(owner[n])]; stats.nodeOwner[n] = o.lane ? L.lanes[static_cast<size_t>(o.index)].id : g.edges[static_cast<size_t>(o.index)].id + "(envelope)"; stats.nodeDist[n] = odist[n]; }
     stats.cutM3 = stats.fillM3 = 0; double cell = grid.cellArea();

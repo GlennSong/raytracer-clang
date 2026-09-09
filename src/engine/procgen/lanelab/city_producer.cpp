@@ -16,7 +16,7 @@
 namespace engine {
 namespace lanelab {
 
-const char* const kLanelabBuildTag = "2026-09-07.1";
+const char* const kLanelabBuildTag = "2026-09-08.14";
 
 namespace {
 using bundle::BinReader;
