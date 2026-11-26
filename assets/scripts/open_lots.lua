@@ -25,6 +25,16 @@ return {
     sun_lounger  = { prefab = { "sun_lounger", "sun_lounger_2", "sun_lounger_3" }, back = 0.975 },
     beach_towel  = { prefab = { "beach_towel", "beach_towel_2", "beach_towel_3", "beach_towel_4" }, back = 0.875 },
   },
+  -- A COMMUNITY GARDEN: raised beds in columns up the lot, a shed in a back corner, a water butt beside it and two
+  -- compost bins in the other. `beds` are taken in turn by a roll for each bed; a bed's length runs up the lot.
+  garden = {
+    bed = { length = 2.4, width = 1.2 },
+    beds = { "raised_bed_cabbage", "raised_bed_lettuce", "raised_bed_carrot", "raised_bed_tomato", "raised_bed_cabbage",
+             "raised_bed_lettuce", "raised_bed_tomato", "raised_bed_bare" },
+    shed = "tool_shed",
+    water = "water_butt",
+    compost = "compost_bin",
+  },
   playground = {
     -- the pieces a playground chooses from; it stands as many as its rectangle takes, in a shuffled order
     equipment = {

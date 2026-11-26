@@ -25302,12 +25302,18 @@ The first load grows the tree models: 271 s once. The frame was about 75 fps, th
 
 The average is no worse. The p95 reads about half a millisecond higher, inside what one run moves by but worth watching. The island stands 15,504 outdoor copies in 463 ground tiles, as 10,193 draw groups and 103,126 transforms.
 
+**Part 3, community gardens (same day):**
+- **A garden's raised beds, shed, water butt and compost bins are prefabs** (`open_lots.lua` `garden`: the bed prefabs a bed is rolled from, a bed's size, and the three others). The lot pass lays the same columns of beds up the lot with the shed's corner kept clear; the sculpted beds, crops, shed and bins are deleted. A shed's door opens and a compost bin's lid lifts.
+- **A bed is one size now** (2.4 by 1.2 m, the model's), where the sculpt made 3 m beds on a deep lot and 2 m on a shallow one.
+- **The allotment models have a far shape** (`allotment.lua`): a bed, a shed and a compost bin were gone past 45 m, which would have left a garden bare gravel from the street.
+- Not measured on the island by itself, and **not seen in the game**: another session's viewer held the graphics card.
+
 **Lots tag:** `2026-11-25.3`, with Glenn's OK given directly on 2026-11-25. Every level re-bakes its lots once.
 
 **Seen in the game** (river_town, from a playground's gate): sandpit, seesaw, climbing frame, slide and swings standing on the rubber inside the fence.
 
 **What is left:**
-- **Gardens, park fountains, the quad and the sports field** are still sculpted. Parts 3 on.
+- **Park fountains, the quad, the paseo's planters and string lights, and the sports field's goals** are still sculpted.
 - **On a slope a piece stands at the ground height under its own middle**, upright, so a wide piece (the sandpit) is part buried on one side. The old sculpted pieces followed the slope instead. A playground lot wants a level pad.
 - **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a bench, a café terrace and a beach look with the prefabs.
 - **Too many draw groups:** 10,193 for the island's outdoor copies (a prefab is several parts at two levels, in every tile it stands in). It measures no worse, but fewer, larger groups for the far level is owed.

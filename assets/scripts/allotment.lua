@@ -190,5 +190,18 @@ else   -- scarecrow
   c.turned("fabric", V(0, 1.76, 0), { { 0, 0.12 }, { 0.12, 0.1 }, { 0.14, 0 }, { 0.26, 0 } }, STRAW * 0.9, nil, 10)
   m:shape("post", { box = { 0.5, 1.9, 0.25 }, pos = { 0, 0.95, 0 } })
 end
+-- FAR OFF (from 45 m): the pieces a garden is read by from the street, each as a box or two. Without these a
+-- garden's beds and its shed were gone at 45 m and the lot was bare gravel.
+if a.kind == "raised_bed" then
+  kit.far_box(m, m, "wood", { a.length, 0.3, 1.2 }, { 0, 0.15, 0 }, wood, far)
+  if a.crop == "bare" then kit.far_box(m, m, "soil", { a.length - 0.08, 0.02, 1.12 }, { 0, 0.31, 0 }, SOIL, far)
+  elseif a.crop == "tomato" then kit.far_box(m, m, "leaf", { a.length - 0.3, 0.9, 0.4 }, { 0, 0.75, 0 }, LEAF, far)
+  else kit.far_box(m, m, "leaf", { a.length - 0.2, 0.14, 1.0 }, { 0, 0.37, 0 }, a.crop == "carrot" and LEAF * 1.2 or PALE, far) end
+elseif a.kind == "tool_shed" then
+  kit.far_box(m, m, "wood", { 2.0, 1.9, 1.5 }, { 0, 0.95, 0 }, wood, far)
+  kit.far_box(m, m, "wood", { 2.1, 0.5, 1.7 }, { 0, 2.15, 0 }, wood * 0.6, far)
+elseif a.kind == "compost_bin" then
+  kit.far_box(m, m, "wood", { 1.0, 0.9, 1.0 }, { 0, 0.45, 0 }, wood, far)
+end
 kit.put(m, m, c)
 return m

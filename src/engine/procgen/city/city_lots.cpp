@@ -1714,19 +1714,18 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
     openWalkOut(g, m, poly, f, gx, 0.8, gravel);
     BuildingMesh kit;
     openFence(g, kit, f, gx, 1.4, 1);
-    auto box = [&](Real x, Real y, Real h, Real sx, Real sy, Real sh, PartId part, const Vec3& col) {
-        emitBox(kit, Scope::inFrame(f, x, y, h, Vec3(sx, sh, sy)), part, col);
-    };
+    // WHAT STANDS IN IT is prefabs from open_lots.lua (#315, ADR-0524): the beds, the shed, the water butt, the
+    // compost bins. The loader stands them; a shed's door opens and a compost bin's lid lifts.
+    const OpenLotBook& book = openLotBook();
+    if (book.gardenBeds.empty()) return false;
     // the shed's corner is kept clear of beds
     const bool shedLeft = rng.next() < 0.5;
     const Real shx = shedLeft ? f.x0 + 0.8 : f.x1 - 0.8 - 2.6, shy = f.y1 - 0.8 - 2.0;
-    // THE BEDS: columns of 1.2 m beds along v, 0.9 m paths between them; the middle column left as the main path
-    const Real bedW = 1.2, bedL = D >= 12.0 ? 3.0 : 2.0, path = 0.9;
+    // THE BEDS: columns of beds along v, 0.9 m paths between them; the middle column left as the main path
+    const Real bedW = book.gardenBedWidth, bedL = book.gardenBedLength, path = 0.9;
     const int cols = static_cast<int>((W - 1.0) / (bedW + path));
     const int rows = static_cast<int>((D - 2.6) / (bedL + path));
     const Real bx0 = gx - cols * (bedW + path) * 0.5 + path * 0.5;
-    const Vec3 crops[6] = {{0.20, 0.42, 0.16}, {0.30, 0.50, 0.18}, {0.16, 0.34, 0.20},
-                           {0.70, 0.28, 0.32}, {0.82, 0.64, 0.18}, {0.36, 0.46, 0.14}};
     int beds = 0;
     for (int i = 0; i < cols; ++i) {
         const Real x = bx0 + i * (bedW + path);
@@ -1734,57 +1733,22 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
         for (int j = 0; j < rows; ++j) {
             const Real y = f.y0 + 1.8 + j * (bedL + path);
             if (x + bedW > shx - 0.6 && x < shx + 2.6 + 0.6 && y + bedL > shy - 0.6) continue;   // the shed's corner
-            box(x, y, 0, bedW, bedL, 0.35, PartId::Wood, timber);
-            box(x + 0.06, y + 0.06, 0.33, bedW - 0.12, bedL - 0.12, 0.03, PartId::Detail, soil);   // (a bed's top is no ground)
-            const int crop = static_cast<int>(rng.next() * 7.99);
-            if (crop == 7) { ++beds; continue; }   // a bed lying fallow
-            if (crop == 6) {   // BEAN CANES: wigwams of thin poles, leafy at the foot
-                for (int k = 0; k < 2; ++k) {
-                    const Real cy = y + bedL * (0.28 + 0.44 * k), cx = x + bedW * 0.5;
-                    for (int p2 = 0; p2 < 4; ++p2) {
-                        const Real a2 = 1.5707963 * p2 + 0.4;
-                        const Vec3 A = f.P(cx + std::cos(a2) * 0.45, cy + std::sin(a2) * 0.45, 0.36), B = f.P(cx, cy, 2.0);
-                        Vec3 d = B - A; const Real L = d.length(); d = d / L;
-                        const Vec3 s = normalize(cross(d, up)), n = cross(s, d);
-                        emitBox(kit, Scope{A - s * 0.015 - n * 0.015, {d, n, s}, Vec3(L, 0.03, 0.03)}, PartId::Wood, Vec3(0.55, 0.45, 0.30));
-                    }
-                    emitSoftBox(kit, Scope::inFrame(f, cx - 0.4, cy - 0.4, 0.36, Vec3(0.8, 0.9, 0.8)), PartId::Foliage, crops[1], 0u);
-                }
-            } else {   // ROWS of a crop across the bed (flowers and squash in fewer, fuller clumps)
-                const int n = crop >= 3 && crop <= 4 ? 3 : 5;
-                const Real hgt = crop == 5 ? 0.55 : crop >= 3 ? 0.45 : rng.in(0.22, 0.38);
-                for (int k = 0; k < n; ++k) {
-                    const Real cy = y + 0.15 + (bedL - 0.3) * (k + 0.5) / n;
-                    emitSoftBox(kit, Scope::inFrame(f, x + 0.12, cy - 0.18, 0.36, Vec3(bedW - 0.24, hgt, 0.36)),
-                                PartId::Foliage, crops[crop], 0u);
-                }
-            }
+            const std::string& bed = book.gardenBeds[static_cast<std::size_t>(rng.next() * book.gardenBeds.size()) % book.gardenBeds.size()];
+            // (a bed model's length is its x: facing along the street puts it up the lot)
+            g.furniture.push_back(outdoorPrefab(bed, f.W(x + bedW * 0.5, y + bedL * 0.5), f.u, 0, 0.03, true));
             ++beds;
         }
     }
     if (beds < 3) return false;
-    // THE SHED: a timber box under a pent roof, a door on its gate side
-    box(shx, shy, 0, 2.6, 2.0, 2.1, PartId::Wood, Vec3(0.30, 0.38, 0.30));
-    {
-        RenderMesh roof;
-        MeshBuilder::emitQuad(roof, f.P(shx - 0.15, shy - 0.2, 2.35), f.P(shx + 2.75, shy - 0.2, 2.35), f.P(shx + 2.75, shy + 2.2, 2.05),
-                              f.P(shx - 0.15, shy + 2.2, 2.05), up, Vec3(0.20, 0.20, 0.21));
-        MeshBuilder::emitQuad(roof, f.P(shx - 0.15, shy + 2.2, 2.0), f.P(shx + 2.75, shy + 2.2, 2.0), f.P(shx + 2.75, shy - 0.2, 2.3),
-                              f.P(shx - 0.15, shy - 0.2, 2.3), up * -1.0, Vec3(0.20, 0.20, 0.21));
-        MeshBuilder::append((*outParts)[drapedSlot(PartId::Roof)], roof);
-        box(shx, shy - 0.05, 2.1, 2.6, 0.05, 0.25, PartId::Wood, Vec3(0.30, 0.38, 0.30));   // the gable over the door
-        box(shx + 0.9, shy - 0.06, 0, 0.85, 0.04, 1.85, PartId::Door, Vec3(0.24, 0.18, 0.12));
-    }
-    {   // the water butt (a green drum) and two compost bins (slatted boxes)
-        const Real wx = shedLeft ? shx + 3.1 : shx - 0.8, wy = shy + 1.0;
-        MeshBuilder::append((*outParts)[drapedSlot(PartId::Metal)],
-                            latheMesh(f.P(wx, wy, 0), {{0.32, 0.0}, {0.34, 0.9}, {0.30, 0.95}, {0.0, 0.95}}, 12, Vec3(0.12, 0.28, 0.14)));
+    // THE SHED in its back corner, its door toward the gate; the water butt beside it; two compost bins in the other
+    // back corner
+    if (!book.gardenShed.empty()) g.furniture.push_back(outdoorPrefab(book.gardenShed, f.W(shx + 1.3, shy + 1.0), f.v * -1.0, 0, 0.03, true));
+    if (!book.gardenWater.empty()) g.furniture.push_back(outdoorPrefab(book.gardenWater, f.W(shedLeft ? shx + 3.1 : shx - 0.5, shy + 1.0), f.v * -1.0, 0, 0.03, true));
+    if (!book.gardenCompost.empty())
         for (int k = 0; k < 2; ++k) {
-            const Real cx = shedLeft ? f.x1 - 1.0 - 1.1 * (k + 1) : f.x0 + 1.0 + 1.1 * k, cy = f.y1 - 1.1;
-            for (int s = 0; s < 4; ++s) box(cx, cy, 0.05 + s * 0.24, 1.0, 1.0, 0.16, PartId::Wood, timber * 0.8);
-            box(cx + 0.05, cy + 0.05, 0.86, 0.9, 0.9, 0.03, PartId::Detail, Vec3(0.20, 0.15, 0.08));
+            const Real cx = shedLeft ? f.x1 - 1.0 - 1.2 * (k + 1) : f.x0 + 1.0 + 1.2 * k;
+            g.furniture.push_back(outdoorPrefab(book.gardenCompost, f.W(cx + 0.5, f.y1 - 1.1 + 0.5), f.v * -1.0, 0, 0.03, true));
         }
-    }
     {   // the bench by the gate, looking up the main path
         const Vec2 at = f.W(gx + 1.6, f.y0 + 0.9);
         g.furniture.push_back(outdoorPiece(Piece::Bench, posHash(at), at, f.v, 0.03, true));
@@ -1800,7 +1764,8 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
     g.padMesh = std::move(m);
     g.color = Vec3(1, 1, 1);
     if (std::getenv("RT_OPENLOT_DEBUG"))
-        std::printf("[openlot] garden %.0f x %.0f at %.0f %.0f: %d beds\n", W, D, f.origin.x, f.origin.y, beds);
+        std::printf("[openlot] garden %.0f x %.0f at %.0f %.0f: %d beds; its gate at %.1f %.1f, looking in along %.2f %.2f\n", W, D,
+                    f.origin.x, f.origin.y, beds, f.W(gx, f.y0).x, f.W(gx, f.y0).y, f.v.x, f.v.y);
     return true;
 }
 

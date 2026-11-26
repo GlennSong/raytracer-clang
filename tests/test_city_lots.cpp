@@ -1552,6 +1552,25 @@ TEST_CASE(lots_that_do_not_build_get_a_use) {
     std::printf("    [open lots] playgrounds stand %d prefabs\n", equipment);
     CHECK(equipment > 0 && strays == 0 && unknown == 0 && stacked == 0);
     CHECK(benches > 0);   // a bench is the park_bench prefab now, not the kit's
+    // A GARDEN'S BEDS, SHED, WATER BUTT AND COMPOST BINS are prefabs too: at least three beds, one shed, all inside
+    {
+        const OpenLotBook& book = openLotBook();
+        const std::set<std::string> bedNames(book.gardenBeds.begin(), book.gardenBeds.end());
+        CHECK(bedNames.size() >= 4 && !book.gardenShed.empty());
+        int gardens = 0, bedsOut = 0;
+        for (const LotBuilding& lb : res) {
+            if (lb.recipe != "community_garden" || lb.sealed.empty()) continue;
+            ++gardens;
+            int beds = 0, sheds = 0;
+            for (const OutdoorPiece& op : lb.furniture) {
+                beds += bedNames.count(op.prefab) > 0;
+                sheds += op.prefab == book.gardenShed;
+                if (!op.prefab.empty()) bedsOut += !pointInPolygon(lb.sealed.front(), op.at);
+            }
+            CHECK(beds >= 3 && sheds == 1);
+        }
+        CHECK(gardens > 0 && bedsOut == 0);
+    }
     for (const LotBuilding& lb : res) {
         if (lb.type == "green") { ++greens; continue; }
         if (lb.recipe != "playground" && lb.recipe != "community_garden" && lb.recipe != "pocket_park") continue;

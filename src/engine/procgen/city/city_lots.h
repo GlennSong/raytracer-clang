@@ -75,6 +75,11 @@ struct OpenLotFurniture {
 struct OpenLotBook {
     std::vector<OpenLotPiece> playground;
     std::map<std::string, OpenLotFurniture> furniture;   // by the kit piece's name (furniturePieceName)
+    // a community garden's: the bed prefabs a bed is rolled from and a bed's size, the shed, the water butt, the
+    // compost bin
+    std::vector<std::string> gardenBeds;
+    Real gardenBedLength = 2.4, gardenBedWidth = 1.2;
+    std::string gardenShed, gardenWater, gardenCompost;
 };
 const OpenLotBook& openLotBook();          // open_lots.lua's once read (a scripting build), else empty
 void setOpenLotBook(const OpenLotBook& book);
