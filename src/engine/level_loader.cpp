@@ -6714,6 +6714,9 @@ bool LevelLoader::load(const std::string& path,
                 // THE PREFABS a lot places (OutdoorPiece::prefab; #315, ADR-0524): each a copy in the batches of the
                 // 256 m ground tile it stands on (prefab_batch.h). A tile's copies are solid only while the player is
                 // near it (PrefabBatches::bodiesWithin), so a city's thousands cost no bodies far away.
+                // (RT_PREFAB_TILE=<metres>: the A/B for the tile's size. Smaller tiles are more draw groups, which the
+                // renderer walks every pass; larger ones are bigger bodies near the player.)
+                const double prefabTile = std::getenv("RT_PREFAB_TILE") ? std::max(64.0, std::atof(std::getenv("RT_PREFAB_TILE"))) : 256.0;
                 std::map<std::pair<long, long>, Entity> prefabTiles;
                 std::map<std::string, std::pair<bool, engine::Prefab>> prefabLines;
                 const std::shared_ptr<ModelDresser> outdoorDresser = std::make_shared<ModelDresser>(renderer, assets);
@@ -6736,7 +6739,7 @@ bool LevelLoader::load(const std::string& path,
                             line = prefabLines.emplace(op.prefab, std::move(found)).first;
                         }
                         if (!line->second.first) return;
-                        const std::pair<long, long> tile{static_cast<long>(std::floor(op.at.x / 256.0)), static_cast<long>(std::floor(op.at.y / 256.0))};
+                        const std::pair<long, long> tile{static_cast<long>(std::floor(op.at.x / prefabTile)), static_cast<long>(std::floor(op.at.y / prefabTile))};
                         std::map<std::pair<long, long>, Entity>::iterator holder = prefabTiles.find(tile);
                         if (holder == prefabTiles.end()) {
                             const Entity e = world.create();
