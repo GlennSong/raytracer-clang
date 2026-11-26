@@ -25313,6 +25313,15 @@ The average is no worse. The p95 reads about half a millisecond higher, inside w
 - **A fountain is one of two sizes now** (3.2 m and 5.5 m across), where the sculpt scaled its basin to the round.
 - Tests pass. **Not seen in the game and not measured.**
 
+**Measured again with parts 3 and 4** (the same way, old and new in turn):
+
+| | frame avg (ms) | p95 (ms) | drawing (ms) | fixed step (ms) | GPU buffers |
+|---|---|---|---|---|---|
+| before | 25.66, 25.35, 25.26 | 33.41, 32.79, 32.88 | 6.71, 6.69, 6.67 | 16.48, 16.21, 16.15 | 3,523 MB |
+| parts 1 to 4 | 25.93, 25.97, 25.31 | 32.83, 33.15, 33.86 | 6.81, 6.81, 6.62 | 16.70, 16.74, 16.30 | 3,487 MB |
+
+**About 0.3 ms slower on average (1%), and the new run is the slower one in each of the three pairs**, so this is a small real cost, not noise. Memory is 36 MB lower. The gardens doubled the count: the island now stands 31,826 outdoor copies (about 16,000 of them garden beds) as 20,990 draw groups and 184,924 transforms. The first thing to try is fewer groups: the renderer walks every group several times a frame whether or not it is near.
+
 **Lots tag:** `2026-11-25.3`, with Glenn's OK given directly on 2026-11-25. Every level re-bakes its lots once.
 
 **Seen in the game** (river_town, from a playground's gate): sandpit, seesaw, climbing frame, slide and swings standing on the rubber inside the fence.
