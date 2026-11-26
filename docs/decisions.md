@@ -25306,7 +25306,7 @@ The average is no worse. The p95 reads about half a millisecond higher, inside w
 - **A garden's raised beds, shed, water butt and compost bins are prefabs** (`open_lots.lua` `garden`: the bed prefabs a bed is rolled from, a bed's size, and the three others). The lot pass lays the same columns of beds up the lot with the shed's corner kept clear; the sculpted beds, crops, shed and bins are deleted. A shed's door opens and a compost bin's lid lifts.
 - **A bed is one size now** (2.4 by 1.2 m, the model's), where the sculpt made 3 m beds on a deep lot and 2 m on a shallow one.
 - **The allotment models have a far shape** (`allotment.lua`): a bed, a shed and a compost bin were gone past 45 m, which would have left a garden bare gravel from the street.
-- Not measured on the island by itself, and **not seen in the game**: another session's viewer held the graphics card.
+- Not measured on the island by itself. **Seen in the game** (river_town, from a garden's gate): the shed, the water butt on its blocks and a raised bed standing on the gravel inside the fence; beside another garden's gate the game offers "park bench: lie down" with a second use to switch to, so a bench copy's uses reach the player.
 
 **Lots tag:** `2026-11-25.3`, with Glenn's OK given directly on 2026-11-25. Every level re-bakes its lots once.
 
@@ -25315,7 +25315,8 @@ The average is no worse. The p95 reads about half a millisecond higher, inside w
 **What is left:**
 - **Park fountains, the quad, the paseo's planters and string lights, and the sports field's goals** are still sculpted.
 - **On a slope a piece stands at the ground height under its own middle**, upright, so a wide piece (the sandpit) is part buried on one side. The old sculpted pieces followed the slope instead. A playground lot wants a level pad.
-- **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a bench, a café terrace and a beach look with the prefabs.
+- **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a café terrace and a beach look with the prefabs.
+- **Two viewers on the one 10 GB card crash the second** (a segfault in the driver under ImGui's texture update, its log ending "near scene: budget 0 MB"). It looked like a fault of this step until the other viewer was closed.
 - **Too many draw groups:** 10,193 for the island's outdoor copies (a prefab is several parts at two levels, in every tile it stands in). It measures no worse, but fewer, larger groups for the far level is owed.
 - **A beach umbrella has no body**: the kit's box for it is its whole canopy down to the sand.
 - **A build without scripting stands no outdoor furniture**, as it stands no kerb props: the names come from `open_lots.lua`.
