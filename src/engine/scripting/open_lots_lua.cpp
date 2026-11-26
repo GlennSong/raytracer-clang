@@ -44,6 +44,21 @@ bool loadOpenLotsSource(const std::string& code, OpenLotBook& out, std::string* 
         }
     }
     lua_pop(L, 1);
+    lua_getfield(L, root, "fountains");
+    if (lua_istable(L, -1)) {
+        const int n = static_cast<int>(lua_rawlen(L, -1));
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                const std::string prefab = strField(L, lua_gettop(L), "prefab");
+                const Real radius = numField(L, lua_gettop(L), "radius", 0.0);
+                if (prefab.empty() || radius <= 0) return fail("fountains[" + std::to_string(i) + "] needs a prefab and its radius");
+                book.fountains.emplace_back(prefab, radius);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "garden");
     if (lua_istable(L, -1)) {
         const int g = lua_gettop(L);

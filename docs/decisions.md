@@ -25308,12 +25308,17 @@ The average is no worse. The p95 reads about half a millisecond higher, inside w
 - **The allotment models have a far shape** (`allotment.lua`): a bed, a shed and a compost bin were gone past 45 m, which would have left a garden bare gravel from the street.
 - Not measured on the island by itself. **Seen in the game** (river_town, from a garden's gate): the shed, the water butt on its blocks and a raised bed standing on the gravel inside the fence; beside another garden's gate the game offers "park bench: lie down" with a second use to switch to, so a bench copy's uses reach the player.
 
+**Part 4, park and plaza fountains (same day):**
+- **The fountain at the middle of a park's round, and of a roomy plaza, is a prefab.** `open_lots.lua` `fountains` lists them with their radius; `fountainFor(room)` takes the largest that fits. The lathe-turned basin and its water disc are deleted from both places.
+- **A fountain is one of two sizes now** (3.2 m and 5.5 m across), where the sculpt scaled its basin to the round.
+- Tests pass. **Not seen in the game and not measured.**
+
 **Lots tag:** `2026-11-25.3`, with Glenn's OK given directly on 2026-11-25. Every level re-bakes its lots once.
 
 **Seen in the game** (river_town, from a playground's gate): sandpit, seesaw, climbing frame, slide and swings standing on the rubber inside the fence.
 
 **What is left:**
-- **Park fountains, the quad, the paseo's planters and string lights, and the sports field's goals** are still sculpted.
+- **Still sculpted:** the quad's and the paseo's rounds with their fountains (their stone rims are seats the city uses, placed by the rim's radius, so they go together with the round), the paseo's planters and string lights, a plaza's lamps and planters, and the sports field's goals.
 - **On a slope a piece stands at the ground height under its own middle**, upright, so a wide piece (the sandpit) is part buried on one side. The old sculpted pieces followed the slope instead. A playground lot wants a level pad.
 - **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a café terrace and a beach look with the prefabs.
 - **Two viewers on the one 10 GB card crash the second** (a segfault in the driver under ImGui's texture update, its log ending "near scene: budget 0 MB"). It looked like a fault of this step until the other viewer was closed.

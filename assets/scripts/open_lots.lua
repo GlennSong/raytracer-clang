@@ -25,6 +25,12 @@ return {
     sun_lounger  = { prefab = { "sun_lounger", "sun_lounger_2", "sun_lounger_3" }, back = 0.975 },
     beach_towel  = { prefab = { "beach_towel", "beach_towel_2", "beach_towel_3", "beach_towel_4" }, back = 0.875 },
   },
+  -- THE FOUNTAIN at the middle of a park's round or a plaza: the largest of these that the round has room for
+  -- (`radius` is the prefab's own, metres).
+  fountains = {
+    { prefab = "fountain", radius = 1.6 },
+    { prefab = "fountain_plaza", radius = 2.75 },
+  },
   -- A COMMUNITY GARDEN: raised beds in columns up the lot, a shed in a back corner, a water butt beside it and two
   -- compost bins in the other. `beds` are taken in turn by a roll for each bed; a bed's length runs up the lot.
   garden = {

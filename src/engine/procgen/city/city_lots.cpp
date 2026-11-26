@@ -80,6 +80,15 @@ const OpenLotBook& openLotBook() {
     return openLotBookStore();
 }
 
+std::string fountainFor(Real room, Real* radius) {
+    std::string best;
+    Real bestR = 0;
+    for (const std::pair<std::string, Real>& f : openLotBook().fountains)
+        if (f.second <= room && f.second > bestR) { best = f.first; bestR = f.second; }
+    if (radius != nullptr) *radius = bestR;
+    return best;
+}
+
 OutdoorPiece outdoorPiece(Piece pc, uint32_t h, const Vec2& at, const Vec2& face, Real y, bool draped) {
     {   // the prefab open_lots.lua names for this piece (#315, ADR-0524): the same place, facing the same way
         const std::map<std::string, OpenLotFurniture>& named = openLotBook().furniture;
@@ -296,24 +305,17 @@ void sculptPark(LotBuilding& g, const Poly2& poly, Real h,
 
     if (outParts) {
         BuildingMesh kit;
-        const Real fy = gy(c) + py;
         const Vec3 stone(0.72, 0.70, 0.66);
         const Vec3 up(0, 1, 0);
         if (r0 > 2.5) {
-            // The stone FOUNTAIN: basin ring + column + bowl (one lathe), a
-            // still water disc (glass) inside the basin.
-            std::vector<Vec2> basin = {
-                {r0 * 0.42, 0.0},  {r0 * 0.44, 0.42}, {r0 * 0.36, 0.50},
-                {r0 * 0.34, 0.14}, {0.14, 0.14},      {0.11, 1.05},
-                {0.30, 1.18},      {0.24, 1.32},      {0.0, 1.40}};
-            MeshBuilder::append(
-                (*outParts)[static_cast<std::size_t>(PartId::Trim)],
-                latheMesh(Vec3(c.x, fy, c.y), basin, 14, stone));
-            std::vector<Vec2> water = {{r0 * 0.33, 0.36}, {0.0, 0.36}};
-            MeshBuilder::append(
-                (*outParts)[static_cast<std::size_t>(PartId::Glass)],
-                latheMesh(Vec3(c.x, fy, c.y), water, 14, Vec3(0.036, 0.092, 0.136)));
-            claim(c, r0 * 0.5);
+            // The FOUNTAIN: a prefab from open_lots.lua (#315, ADR-0524), the largest the round takes (the basin
+            // sculpted here was r0 * 0.44 across its half; a little more is allowed so a small park still has one)
+            Real fr = 0;
+            const std::string fountain = fountainFor(r0 * 0.66, &fr);
+            if (!fountain.empty()) {
+                g.furniture.push_back(outdoorPrefab(fountain, c, Vec2(0, 1), 0, py, true));
+                claim(c, std::max(r0 * Real(0.5), fr + Real(0.3)));
+            }
         }
         // BENCHES around the plaza, facing the centre.
         const Vec3 wood(0.45, 0.34, 0.22);
@@ -2890,21 +2892,16 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
     };
     const Vec3 stone(0.72, 0.70, 0.66);
 
-    // The FOUNTAIN: centrepiece of a roomy plaza.
+    // The FOUNTAIN: centrepiece of a roomy plaza, a prefab from open_lots.lua (#315, ADR-0524).
     Real r0 = 0;
     if (A > 380 && onDeck(c)) {
         r0 = std::min(Real(4.5), std::max(Real(2.2), std::sqrt(A) * 0.11));
-        std::vector<Vec2> basin = {
-            {r0 * 0.42, 0.0},  {r0 * 0.44, 0.42}, {r0 * 0.36, 0.50},
-            {r0 * 0.34, 0.14}, {0.14, 0.14},      {0.11, 1.05},
-            {0.30, 1.18},      {0.24, 1.32},      {0.0, 1.40}};
-        MeshBuilder::append((*outParts)[static_cast<std::size_t>(PartId::Trim)],
-                            latheMesh(Vec3(c.x, slabY, c.y), basin, 16, stone));
-        std::vector<Vec2> water = {{r0 * 0.33, 0.36}, {0.0, 0.36}};
-        MeshBuilder::append((*outParts)[static_cast<std::size_t>(PartId::Glass)],
-                            latheMesh(Vec3(c.x, slabY, c.y), water, 16,
-                                      Vec3(0.036, 0.092, 0.136)));
-        claim(c, r0 * 0.5 + 0.4);
+        Real fr = 0;
+        const std::string fountain = fountainFor(r0 * 0.66, &fr);
+        if (!fountain.empty()) {
+            b.furniture.push_back(outdoorPrefab(fountain, c, Vec2(0, 1), 0, slabY, false));
+            claim(c, std::max(r0 * Real(0.5), fr) + 0.4);
+        } else r0 = 0;
     }
 
     // Plaza LAMPS: the street-kit lamp, standing on the deck.
