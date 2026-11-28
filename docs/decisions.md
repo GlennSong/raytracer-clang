@@ -25699,7 +25699,7 @@ None stood for want of a way (`no_way` is its own state: 4 on river_town).
 **Measured:**
 - river_town, 30 min: standing outside 167 → 9 (the 9 at a street corner's walk point: `walk_round_block`'s look about, left as it is); park visits seated 80, out of sight 616; walking 288 → 313 (the walk from the door to a seat).
 - island, 4 min: standing outside 720 → 71 (all at walk points). The step 11.4 → 11.2 ms, the brain 6.1 → 6.2 ms a tick; arrivals 7,813 → 7,599, plans 54,444 → 54,417 (a seat is farther than the marker, so fewer have arrived by minute 4).
-- The viewer (island_8_nature, RT_DUMP_STATS, 15 minutes after load in Saltwood): **no fewer walker entities.** 1,392 (255 within 140 m, 1,025 to 300 m, 112 to 440 m; the most at any minute about 1,400), against ADR-0538's run, 876 at 15 minutes and 1,456 at the most. The fixed step was 12.4–12.7 ms × 3.1–3.2 a frame, against 12.8–13.7 ms × 3.5–3.8. The standing park visitors were not the bulk of Saltwood's near walkers, as the plan guessed. How many walk and how many stand is ADR-0525's new `walkers?` breakdown. The frame rate can't be compared: this run was held at 19.8 fps by the presentation everywhere, even in the mountains, where ADR-0538's run made 61–63 fps. Only 30–40% of the GPU was in use, and the main thread waited on the swap (`drmSyncobjTimelineWait`, 29% of its samples). Later runs use RT_VSYNC=0.
+- The viewer (island_8_nature, RT_DUMP_STATS, 15 minutes after load in Saltwood): **no fewer walker entities.** 1,392 (255 within 140 m, 1,025 to 300 m, 112 to 440 m; the most at any minute about 1,400), against ADR-0538's run, 876 at 15 minutes and 1,456 at the most. The fixed step was 12.4–12.7 ms × 3.1–3.2 a frame, against 12.8–13.7 ms × 3.5–3.8. The standing park visitors were not the bulk of Saltwood's near walkers, as the plan guessed. How many walk and how many stand is ADR-0526's new `walkers?` breakdown. The frame rate can't be compared: this run was held at 19.8 fps by the presentation everywhere, even in the mountains, where ADR-0538's run made 61–63 fps. Only 30–40% of the GPU was in use, and the main thread waited on the swap (`drmSyncobjTimelineWait`, 29% of its samples). Later runs use RT_VSYNC=0.
 
 **Re-pinned** (`test_river_town_crowd.cpp`, old → new):
 - the crowd case: the most on the road 131 → 128; trips by car 166 → 165, parked 156 → 153, arrivals 2,947 → 2,926; set out 3,289 → 3,296, arrived 2,923 → 2,900, at work 1,764 → 1,762, no way 32 → 36, plans with no way 156 → 170; bus calls 178 → 165; the one resident's bus ride gone (waits, boardings, got off 1 → 0; residents' waits and rides 1 → 0); hash 0xb9992bc45228fc52 → 0x831b01d985c4d317.
@@ -25732,3 +25732,32 @@ The box sync costs a third less. That is half a millisecond of a 13 ms step, sma
 - the most near 15 → 18 at minute 12; into physics 30 → 33, back to lanes 15 the same; hash 0x3b90333213fb213b → 0xb5c2c1e0507be8dc; contacts 0.
 - Fewer hits of every kind: on parked cars 40 → 19, on driven cars' boxes 52 → 20 (#349), on walkers 223 → 94, on other things 4,255 → 2,416. Those checks still fail (#336), and car 9 still stands off its lane 700 s.
 - `near_tier_boxes_follow_their_cars_every_fixed_step` passes: a moving car's box still follows it every fixed step.
+
+## ADR-0526 — Walkers with no capsule are posed when the sim ticks, and slid along between ticks (2026-11-28)
+
+**Words:** a *walker entity* is a person drawn and moved in the viewer (`CityWalkerSystem`, ADR-0538). Within `bodyRadius_` (140 m) and the body budget it has a physics *capsule*; past that it is *posed from its plan*, or *resting* on a seat. The city sim *ticks* at the level's rate (`localHz`, 30 Hz on the island), banking the engine's 60 Hz steps between ticks (`CitySim::step`). Nobody's plan moves between two ticks.
+
+**Why:** the walker system worked out every walker entity in full on every 60 Hz step: who is a walker and who gets a capsule (a sort of every walker by distance), the floor under each moving one, its walk-cycle mesh and its speed watchdog. Half of those steps had nothing new to work from. In Saltwood 15 minutes after load there are 1,000–1,400 walker entities, about 250 of them with a capsule, and the walker system was about 5.3 ms of each fixed step.
+
+**What happens** (`city_walkers.cpp`; Glenn's yes, 2026-11-28: the capsules stay at 60 Hz):
+- **Who is a walker, and who has a capsule** (`spawnWalkers`) is worked out only on a step where the sim ticked (`CitySim::tickedLastStep`, new). Nobody went indoors, came out or moved between ticks.
+- **A walker with no capsule** is posed in full only on a tick step: its floor, its walk-cycle mesh (the stride advanced by the seconds since its last full step) and its watchdog. On the steps between (`lightStep`), it is slid along the tick it is in (`CityRenderSystem::drawnAgentPos`, as before), at its last height, in its last pose. A resting one stays as it is. So it still moves smoothly at 60 Hz.
+- **A walker with a capsule** is stepped in full every 60 Hz step, as before: the player meets capsules at the engine's rate.
+- With no cadence (a level with `localHz` 0), everything runs every step. `RT_WALKERS_EVERY_STEP=1` is the A/B switch: every walker in full every step, as before.
+- `walkers?` now also says how many walker entities are walking, on a spot or in a group, or standing.
+
+**Measured** (the viewer, island_8_nature, RT_DUMP_STATS, RT_VSYNC=0, the player at (-4057.9, -439.6) in Saltwood, 15 minutes after load. Same binary both times, with ADR-0525's boxes and the catch-up cap at 8; before is `RT_WALKERS_EVERY_STEP=1`):
+
+| | before | after |
+|---|---|---|
+| the walker system (`CityWalkerSystem`) | 4.9–5.0 ms a fixed step | 3.8–4.0 ms |
+| its share of the main thread's samples (80 a run) | 40% (27.5% in the run with the boxes alone) | 20%; most of what is left is the capsules' Jolt moves (`moveCharacter` 8.8%) |
+| the whole fixed step | 13.6–13.7 ms × 3.8 a frame | 12.9–13.0 ms × 3.0–3.1 |
+| frame rate | 15.9–16.0 fps | 19.4–20.1 fps |
+| walker entities | 1,389 (227 within 140 m) | 1,438 (265) |
+
+The sim's own share swings from run to run (`CityRenderSystem`, the city's tick, 6.0 → 7.8 ms across the four runs of this sitting on the same crowd), which hides part of the saving in the whole step.
+
+The new breakdown in `walkers?` says what the near walkers are doing: of 1,438 in Saltwood, 1,434 are walking, 1 is on a spot and 3 are standing. So the standing park visitors (ADR-0539) were not what filled downtown. The walkers there are walking.
+
+**Tests:** headless levels don't run the walker system, so no level pin moves. The physics near_tier cases pass as before with the switch on and off (`near_tier_walkers_are_a_near_lod` counts walker entities by distance).

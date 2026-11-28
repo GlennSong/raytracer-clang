@@ -74,6 +74,28 @@ void CityWalkerSystem::watchDrawn(Walker& w, Vec2 p, int path, Real dt, const Ci
     w.drawnPath = path;
 }
 
+bool CityWalkerSystem::lightStep(Walker& w, World& world, Transform& t, Real dt,
+                                 std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses) {
+    if (!w.drawnValid || (w.drawnPath != 0 && w.drawnPath != 1)) return false;
+    w.sinceWhole += dt;
+    PrevTransform* pt = world.get<PrevTransform>(w.entity);
+    if (pt) pt->value = t;
+    if (w.drawnPath == 0) return true;   // (resting: where it sits or lies, as it was)
+    Vec2 hd;
+    Vec2 dp = city_.drawnAgentPos(w.agentId, &hd);
+    {   // (a body just given up eases to its plan as on a whole step)
+        const Real L = w.handoff.length(), ease = 3.0 * dt;
+        w.handoff = L > ease ? w.handoff * ((L - ease) / L) : Vec2(0, 0);
+        dp = dp + w.handoff;
+    }
+    t.position = Vec3(dp.x, t.position.y, dp.y);
+    const Agent& g = city_.sim().agents()[static_cast<std::size_t>(w.agentId)];
+    if (g.speed > 0.05) w.facing = hd;
+    t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
+    widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, g.pos, -1});
+    return true;
+}
+
 Real CityWalkerSystem::floorOf(Walker& w, Vec2 p) {
     constexpr uint64_t kFloorReposeSteps = 60;   // (a second at 60 Hz)
     if (w.floorValid && w.floorAt.x == p.x && w.floorAt.y == p.y &&
@@ -304,6 +326,10 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
     Real dt = ctx.clock.fixedStep();
     clockSec_ += dt;
     ++steps_;
+    // (whether the sim ticked this step: between its ticks the walkers with no capsule are slid along, ADR-0526)
+    // (RT_WALKERS_EVERY_STEP=1: every walker posed whole every step, as before -- the A/B switch)
+    static const bool everyStep = std::getenv("RT_WALKERS_EVERY_STEP") != nullptr;
+    const bool simTicked = everyStep || sim.tickPeriod() <= 0.0 || sim.tickedLastStep();
 
     // Vehicle poses + speeds once for all walkers (the knockdown trigger): the
     // REAL vehicles (player's / promoted), plus the ambient planner cars — with
@@ -407,6 +433,12 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         if (!t) continue;
         if (w.agentId < 0 || w.agentId >= static_cast<int>(sim.agents().size())) continue;
         const Agent& g = sim.agents()[w.agentId];
+        // BETWEEN THE SIM'S TICKS (ADR-0526): one with no capsule is slid along its plan; with one, a whole step (the
+        // player meets capsules within bodyRadius_ at the engine's 60 Hz)
+        if (!simTicked && (!cc || cc->characterId == engine::INVALID_CHARACTER) && lightStep(w, world, *t, dt, widgetPoses))
+            continue;
+        const Real wholeDt = w.sinceWhole + dt;   // (the seconds this whole step poses: its walk cycle and its watchdog)
+        w.sinceWhole = 0;
 
         // SITTING (the furniture library, M5): the walker is drawn seated on its bench or chair -- hip on the seat,
         // facing out -- and its capsule parks inside the seat, out of everyone's way, until it gets up.
@@ -458,7 +490,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             w.facing = rp.face;
             if (PrevTransform* pt = world.get<PrevTransform>(w.entity)) pt->value = *t;
             w.haveLast = false;
-            watchDrawn(w, Vec2(t->position.x, t->position.z), 0, dt, sim);
+            watchDrawn(w, Vec2(t->position.x, t->position.z), 0, wholeDt, sim);
             continue;
         }
 
@@ -496,10 +528,10 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             if (g.speed > 0.05) w.facing = hd;
             t->orientation = Quat::fromAxisAngle(
                 Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
-            const int pose = walkPoseIndex(w.stride, g.speed, dt);
+            const int pose = walkPoseIndex(w.stride, g.speed, wholeDt);
             if (Renderable* r = world.get<Renderable>(w.entity))
                 r->mesh = poseMesh(ctx.assets, w.outfit, pose, sim.bodyScale(w.agentId));
-            watchDrawn(w, Vec2(t->position.x, t->position.z), 1, dt, sim);
+            watchDrawn(w, Vec2(t->position.x, t->position.z), 1, wholeDt, sim);
             // ...and where it is DRAWN is where it is: the spectate camera follows it there (a walker past the body
             // radius was a pose nobody reported, so a followed person walking away from the player lost the camera)
             widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, g.pos, -1});
@@ -801,7 +833,11 @@ void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
 }
 
 void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
-    spawnWalkers(ctx);
+    // WHO IS A WALKER, AND WHO HAS A CAPSULE, is worked out when the sim has ticked (ADR-0526): between its ticks nobody
+    // went indoors, came out or moved (the island ticks at 30 Hz, so this ran twice for every once it could change)
+    const CitySim& sm0 = city_.sim();
+    static const bool everyStep = std::getenv("RT_WALKERS_EVERY_STEP") != nullptr;   // (the A/B switch)
+    if (everyStep || sm0.tickPeriod() <= 0.0 || sm0.tickedLastStep() || steps_ == 0) spawnWalkers(ctx);
     driveWalkers(ctx);
     // `who? <id>`: one agent's whole state, answered every step while asked (poll `who?`); its drawn body too
     {
@@ -896,10 +932,19 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
                 const Real d = (sm.agents()[static_cast<std::size_t>(w.agentId)].pos - sm.tierCenter()).length();
                 ++byRing[d <= bodyRadius_ ? 0 : d <= sm.pedPromoteRadius ? 1 : d <= sm.pedDemoteRadius ? 2 : 3];
             }
-        char b[600];
-        std::snprintf(b, sizeof b, "walkers %zu (%d within %.0f m, %d to %.0f m, %d to %.0f m, %d beyond) max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
+        // (by what they are doing: walking, on a spot or in a group, or standing -- ADR-0526)
+        int walking = 0, onSpot = 0, standing = 0;
+        for (const Walker& w : walkers_) {
+            if (w.agentId < 0 || w.agentId >= static_cast<int>(sm.agents().size())) continue;
+            const Agent& a = sm.agents()[static_cast<std::size_t>(w.agentId)];
+            if (a.moving) ++walking;
+            else if (sm.usingSpot(w.agentId) || a.session >= 0) ++onSpot;
+            else ++standing;
+        }
+        char b[800];
+        std::snprintf(b, sizeof b, "walkers %zu (%d within %.0f m, %d to %.0f m, %d to %.0f m, %d beyond; %d walking, %d on a spot or in a group, %d standing) max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
                       walkers_.size(), byRing[0], bodyRadius_, byRing[1], sm.pedPromoteRadius, byRing[2], sm.pedDemoteRadius,
-                      byRing[3], tel_.maxSpeed, tel_.maxAgent, tel_.maxAt.x, tel_.maxAt.y, tel_.reversals,
+                      byRing[3], walking, onSpot, standing, tel_.maxSpeed, tel_.maxAgent, tel_.maxAt.x, tel_.maxAt.y, tel_.reversals,
                       tel_.steps, tel_.revAt.x, tel_.revAt.y, seated, seatAt.x, seatAt.y, city_.indoorDrawn(), sm.studentCount(),
                       onWalks, studentsOnWalks, joggers, jogBooked, games, playing, gathering, signedUp);
         answers_.set("walkers?", b);

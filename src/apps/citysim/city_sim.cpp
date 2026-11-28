@@ -2550,7 +2550,9 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
     if (!rail_.trains().empty()) rail_.step(dt);
     tickAccum_ += dt;
     sinceTick_ += dt;
+    tickedLastStep_ = false;
     if (tickPeriodSeconds_ > 0.0 && tickAccum_ + 1e-9 < tickPeriodSeconds_) return;
+    tickedLastStep_ = true;
     const Real simDt = tickAccum_;
     tickAccum_ = 0.0;
     sinceTick_ = 0.0;

@@ -118,7 +118,15 @@ private:
         engine::Vec2 floorAt{0, 0};
         engine::Real floorY = 0;
         bool floorValid = false;
+        // ON THE SIM'S TICK (ADR-0526): the seconds since its last whole step, for a walker with no capsule that is
+        // posed only when the sim ticks (between ticks it is slid along its plan: lightStep)
+        engine::Real sinceWhole = 0;
     };
+    // BETWEEN THE SIM'S TICKS (ADR-0526): a walker with no capsule, posed from its plan or resting, has nothing new to
+    // be posed from -- the sim moves it only when it ticks (30 Hz on the island). It is slid along the tick it is in
+    // (CityRenderSystem::drawnAgentPos), at the height and in the pose of its last whole step; false: it needs a whole step.
+    bool lightStep(Walker& w, engine::World& world, engine::Transform& t, engine::Real dt,
+                   std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses);
     // THE FLOOR UNDER A WALKER at `p` (CityRenderSystem::floorAt): asked again only when it has moved, and once every
     // kFloorReposeSteps while it stands (staggered by its agent), so ground that streams in under it is found (ADR-0538)
     engine::Real floorOf(Walker& w, engine::Vec2 p);

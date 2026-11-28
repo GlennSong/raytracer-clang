@@ -541,6 +541,8 @@ public:
     // Sim seconds banked since the last tick — what a renderer extrapolates
     // poses by so traffic stays smooth at rates below the frame rate.
     Real secondsSinceTick() const { return sinceTick_; }
+    // Whether the last step() ticked (its cadence came due): the walker entities' plans moved only then (ADR-0526)
+    bool tickedLastStep() const { return tickedLastStep_; }
     // The sim's time of day. Two runs can only be compared at the SAME sim
     // hour: the workload (who is commuting, who is parked, and therefore who
     // sits in the player's bubble) swings enormously across the day, and a
@@ -1325,6 +1327,7 @@ private:
     Real tickPeriodSeconds_ = 0.0;
     Real tickAccum_ = 0.0;
     Real sinceTick_ = 0.0;
+    bool tickedLastStep_ = false;
     engine::Vec2 tierCenter_;
     std::vector<int> active_;   // the people walking this tick, ascending (stepTick)
     std::vector<int> street_;   // the people out on the street this tick (walking, or standing outside): ADR-0499
