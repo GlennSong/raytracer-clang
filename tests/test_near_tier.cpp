@@ -1232,7 +1232,7 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // 11, 0xa9d0a7f101cf1cd2 -> 0xaede09446c72904f; contacts 0 (the hit checks above still fail, #336).
     // (ADR-0539, a park visit goes into the park, a seat or out of sight: 10 at minute 7 -> 15 at minute 12, in 29 -> 30,
     // out 19 -> 15, 0xec0bc88842764973 -> 0x3b90333213fb213b; contacts 0; the hit checks above still fail, #336, now with
-    // the driven cars' boxes among them, 52, and car 9 off its lane 700 s)
+    // the driven cars' boxes among them, 0 -> 52, #349; car 9 off its lane 686 -> 700 s, failing before too)
     CHECK(mostNear == 15);
     CHECK(mostNearAt == 12);
     CHECK(c.intoPhysics == 30u);
