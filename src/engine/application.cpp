@@ -114,6 +114,8 @@ bool Application::initialize(const Config& config,
     audioEngine.initialize(audioEnv && std::string(audioEnv) == "null" ? AudioBackendMode::Null : config.audio);
 
     clock.setFixedStep(settingsStore.getDouble("fixedTimestep", kDefaultFixedStep));
+    clock.setCatchUpSteps(static_cast<int>(settingsStore.getDouble("fixedStepCatchUp", kDefaultCatchUpSteps)));
+    if (const char* c = std::getenv("RT_CATCH_UP")) clock.setCatchUpSteps(std::atoi(c));   // (a run's own, unsaved)
 
     // Frame-ledger capture without a UI (ADR-0077): RT_FRAME_STATS=<path.csv>
     // records every frame from boot; RT_FRAME_STATS_LOG=<seconds> prints a
@@ -429,7 +431,9 @@ void Application::runFrame() {
 
     int steps = clock.advance(frameDelta);
     interpolation = clock.interpolationAlpha();
-    if (clock.droppedBacklog())
+    // A STALL (a frame past the clock's 0.25 s clamp: a debugger, a window drag, a load) is warned of; a slow frame the
+    // catch-up cap held back is not -- it is counted (droppedBacklogCount) and its time dilation is in the [stats] line
+    if (clock.droppedBacklog() && frameDelta > 0.25)
         LOG_WARN << "SimClock dropped backlog (stall #" << clock.droppedBacklogCount()
                  << "): fixed steps capped at " << steps
                  << " this frame — motion will visibly jump";
@@ -458,9 +462,16 @@ void Application::runFrame() {
                       std::chrono::steady_clock::now() - t0).count();
             stepSum += steps;
             if (++frames % 120 == 0) {
+                // (time dilation: simulated over real seconds in the window, under 1 when the catch-up cap held
+                // the sim back; the frames it did so in)
+                static unsigned long long dropsBefore = 0;
+                const unsigned long long drops = clock.droppedBacklogCount();
                 LOG_INFO << "[stats] fixedUpdate " << (ms / frames)
                          << " ms/frame over " << (static_cast<double>(stepSum) / frames)
-                         << " steps/frame (" << (ms / stepSum) << " ms/step)";
+                         << " steps/frame (" << (ms / stepSum) << " ms/step); time dilation "
+                         << clock.takeDilation() << " (" << (drops - dropsBefore) << " of " << frames
+                         << " frames held at the catch-up cap of " << clock.stepCap() << ")";
+                dropsBefore = drops;
                 frames = 0; ms = 0.0; stepSum = 0;
             }
         }

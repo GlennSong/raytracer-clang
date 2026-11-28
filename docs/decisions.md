@@ -25761,3 +25761,30 @@ The sim's own share swings from run to run (`CityRenderSystem`, the city's tick,
 The new breakdown in `walkers?` says what the near walkers are doing: of 1,438 in Saltwood, 1,434 are walking, 1 is on a spot and 3 are standing. So the standing park visitors (ADR-0539) were not what filled downtown. The walkers there are walking.
 
 **Tests:** headless levels don't run the walker system, so no level pin moves. The physics near_tier cases pass as before with the switch on and off (`near_tier_walkers_are_a_near_lod` counts walker entities by distance).
+
+## ADR-0527 — A slow frame runs at most three fixed steps and lets simulated time fall behind: the catch-up cap (2026-11-28)
+
+**Words:** the engine runs its simulation in *fixed steps* of 1/60 s (`SimClock`). Each frame it runs as many as the real time since the last frame asks for. A frame that took 50 ms asks for three; if those three take 40 ms, the next frame is slow too and asks for three again. That is the *catch-up spiral*: the steps make the frame slow, and the slow frame asks for more steps. *Time dilation* is simulated seconds over real seconds: 1 when the sim keeps up.
+
+**Why:** Saltwood 15 minutes after load ran about 13 ms of fixed step 3.3–3.8 times a frame (16–18 fps). The clock's only limit was 8 steps a frame. Past that it dropped the backlog and warned "motion will visibly jump".
+
+**What happens** (`clock.h/.cpp`, `application.cpp`; Glenn's yes, 2026-11-28):
+- **The catch-up cap:** a frame runs at most `fixedStepCatchUp` steps (a setting, default `kDefaultCatchUpSteps` 3). Sped up (`sim speed`), the cap is that times the speed, rounded up, never past the old hard cap of 8, so `sim speed 16` still runs 8.
+- A frame that hits the cap with whole steps still owed drops them. Simulated time falls behind real time, and the part of a step left over stays as the frame's interpolation.
+- Each drop is counted in `droppedBacklogCount`. The warning is kept for a real stall (a frame over 0.25 s), not printed every slow frame.
+- **Time dilation in `[stats]`:** the fixedUpdate line now ends "time dilation D (N of 120 frames held at the catch-up cap of C)".
+- `RT_CATCH_UP=<n>` sets the cap for one run without saving it (the A/B switch). The setting itself is read, never written back.
+- New unit case `clock_catch_up_cap_lets_a_slow_frame_fall_behind`.
+
+**Measured** (the viewer, island_8_nature, RT_DUMP_STATS, RT_VSYNC=0, the player at (-4057.9, -439.6) in Saltwood, with ADR-0525 and ADR-0526; before is `RT_CATCH_UP=8`, the old limit):
+
+| | cap 8 (before) | cap 3 (after) |
+|---|---|---|
+| 15 min: frame rate | 19.4–20.1 fps | 20.2–20.6 fps |
+| 15 min: steps a frame | 3.0–3.1 | 2.87–2.94 |
+| 15 min: time dilation | 1.00 | 0.98–0.99 (5 of 120 frames held at the cap) |
+| 8–14 min (the busiest) | 15–18 fps, 3.3–4.0 steps a frame | 19.1–20.3 fps, 2.85–2.92 steps; dilation 0.92–0.97 (12–31 of 120 frames held) |
+
+The cap does what it was for: the frame no longer slides to 15 fps as the steps pile up, and the sim runs up to 8% slow instead. It is not a speed-up: at 15 minutes the frame needed about three steps anyway, so the cap rarely held it. The three "dropped backlog" warnings in the run were stalls over 0.25 s while loading.
+
+**The cost:** under load, the sky clock, the day and everyone's movement run slower than real time, by the dilation shown.
