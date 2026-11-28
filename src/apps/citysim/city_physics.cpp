@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace citysim {
 
@@ -63,11 +64,25 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
             nb.id = pw.addBox(he, p, rot, BodyMotion::Kinematic,
                               /*restitution*/ 0.0, /*friction*/ 0.6);
             nb.stamp = stamp;
+            nb.at = p;
+            nb.rot = rot;
+            nb.still = true;   // (spawned at rest at its pose)
             proxies.emplace(key, nb);
             return;
         }
-        it->second.stamp = stamp;
-        pw.moveKinematic(it->second.id, p, rot, dt);
+        ProxyBody& b = it->second;
+        b.stamp = stamp;
+        // NOT MOVED SINCE IT WAS LAST PUT (ADR-0525): once it has been moved onto its pose (its speed then nothing), it
+        // is left there -- the city's parked cars and its standing people were moved to where they were, every step
+        const bool same = b.at.x == p.x && b.at.y == p.y && b.at.z == p.z && b.rot.x == rot.x && b.rot.y == rot.y &&
+                          b.rot.z == rot.z && b.rot.w == rot.w;
+        // (RT_BOXES_EVERY_STEP=1: every box moved every step, as before -- the A/B switch)
+        static const bool everyStep = std::getenv("RT_BOXES_EVERY_STEP") != nullptr;
+        if (same && b.still && !everyStep) return;
+        pw.moveKinematic(b.id, p, rot, dt);
+        b.still = same;
+        b.at = p;
+        b.rot = rot;
     };
     // THE CAR ENTITIES (ADR-0454): each box at where its car's body is THIS step (city_car.h CityCarPose), set every
     // fixed step whether the drawing baked or not.

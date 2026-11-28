@@ -25708,3 +25708,27 @@ None stood for want of a way (`no_way` is its own state: 4 on river_town).
 - **Failing, new with this change:** `near_tier_in_the_crowd_follows_the_player`'s driven-box check (no near car touches a driven car's box): 0 → 52 hits. Car 9, the case's long-standing off-lane car, runs into the box of a car nobody drives (key -350) at the kerb of s151 (#349). The case's other hit checks and its off-lane check were failing before (#336). Car 9 now stands off its lane 700 s, against 686 s before.
 
 **Not yet:** two of the spec's choices are not built: a park's lawn groups for a visit with no seat, and a short stroll on the park's own paths before going out of sight. Most visits (616 of 696 on river_town) find no free seat within 150 m and go out of sight at once. A park with more benches, its lawn groups, or a stroll would keep more of them in view (#348).
+
+## ADR-0525 — A city box whose pose has not changed is not moved again (2026-11-28)
+
+**Words:** a *city box* is the kinematic physics box the viewer keeps on each of the city's drawn cars (and, where the city owns its walkers, on each walker), so the player and the physics gun collide with them (`CityPhysicsSystem::syncKinematic`, ADR-0449/0454). *Kinematic* means physics moves it only where it is told; Jolt's `MoveKinematic` gives it the speed to reach that pose in one step.
+
+**Why:** every city box was moved to its pose every fixed step (60 Hz), whether it had moved or not. Downtown on the island most of them are parked cars. In Saltwood 15 minutes after load, `syncKinematic` was 13.8% of the viewer's main thread, more than the walker system's 10%. The fixed step was about 13 ms, run 3.5 times a frame (ADR-0539's profile).
+
+**What happens** (`city_physics.cpp` `syncKinematic`): each box keeps the pose it was last put at. A box whose pose is unchanged is moved onto it once more (Jolt leaves it with no speed), and from then on it is left alone until its pose changes. A newly spawned box starts at rest. `RT_BOXES_EVERY_STEP=1` moves every box every step, as before (the A/B switch).
+
+**Measured** (the viewer, island_8_nature, RT_DUMP_STATS, RT_VSYNC=0, the player at (-4057.9, -439.6) in Saltwood, 15 minutes after load; before is the same binary with `RT_BOXES_EVERY_STEP=1`; the other A/B switches off and the catch-up cap at 8, as before):
+
+| | before | after |
+|---|---|---|
+| the city boxes (`CityPhysicsSystem`) | 1.55 ms a fixed step | 1.05 ms |
+| the whole fixed step | 13.2–13.5 ms × 3.3–3.6 a frame | 13.6–13.7 ms × 3.8 |
+| frame rate | 16.6–18.4 fps | 15.9–16.0 fps |
+| walker entities | 1,429 (255 within 140 m) | 1,389 (227) |
+
+The box sync costs a third less. That is half a millisecond of a 13 ms step, smaller than the run-to-run swing of the sim's own share (`CityRenderSystem`: 5.9–6.4 ms before, 7.1–7.3 ms after, on a different crowd). What remains is walking the car entities and their poses, not moving the boxes.
+
+**Re-pinned** (`test_near_tier.cpp`, `near_tier_in_the_crowd_follows_the_player`, old → new):
+- the most near 15 → 18 at minute 12; into physics 30 → 33, back to lanes 15 the same; hash 0x3b90333213fb213b → 0xb5c2c1e0507be8dc; contacts 0.
+- Fewer hits of every kind: on parked cars 40 → 19, on driven cars' boxes 52 → 20 (#349), on walkers 223 → 94, on other things 4,255 → 2,416. Those checks still fail (#336), and car 9 still stands off its lane 700 s.
+- `near_tier_boxes_follow_their_cars_every_fixed_step` passes: a moving car's box still follows it every fixed step.

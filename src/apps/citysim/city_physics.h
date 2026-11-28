@@ -73,6 +73,11 @@ private:
         engine::PhysicsBodyId id{};
         engine::Vec3 he{};     // collider half extent (a van's box is bigger than a sedan's)
         uint32_t stamp = 0;    // last sync pass that saw this body
+        // WHERE IT WAS LAST PUT (ADR-0525): a box whose pose has not changed since is not moved again -- once at rest
+        // there (moved to where it is: no speed left), it stays, as a parked car's and a waiting walker's do
+        engine::Vec3 at{};
+        engine::Quat rot{};
+        bool still = false;
     };
     // Keep `proxies` matched to this step's bodies as an incremental DIFF: add a box for a new one (spawned at its
     // pose — never swept in), remove boxes whose body went, move the rest. `withCarEntities`: the car entities' boxes
