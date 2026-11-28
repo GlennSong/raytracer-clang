@@ -1034,11 +1034,22 @@ public:
         float yOffset = 0.0f;
         float maxDistance = 2000.0f;
         float minDistance = 0.0f;   // stand-ins are for distance: none nearer than this
+        bool castsShadow = false;   // drawn into the shadow cascades too (the near walkers', ADR-0528)
     };
     struct CrowdAgent {   // 32 bytes, as crowd.comp reads it
         uint32_t routeOff = 0, routeLen = 0;
         float dist0 = 0, t0 = 0, speed = 0, side = 0;
         uint32_t kind = 0, live = 0;
+    };
+    // A POSED WALKER (ADR-0528): a near person with no capsule, slid by crowd.comp along the sim's tick from where it
+    // was as the tick began to where it is (its heights and headings both ends), drawn as `kind` (one pose of one
+    // outfit) at `scale`. 48 bytes, as crowd.comp reads it.
+    struct CrowdPosed {
+        float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+        float yawFrom = 0, yawTo = 0;   // atan2(heading.x, heading.y), as the CPU poses
+        float scale = 1;
+        uint32_t kind = 0;
+        float pad[2] = {0, 0};
     };
     virtual bool supportsGpuCrowd() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
@@ -1054,6 +1065,10 @@ public:
     virtual void setCrowdAgents(const std::vector<CrowdAgent>& /*agents*/, const std::vector<uint32_t>& /*dirty*/,
                                 bool /*all*/) {}
     virtual void setCrowdClock(float /*simSeconds*/) {}
+    // The posed walkers (ADR-0528), all of them each time they change; and how far through the sim's tick the frame is
+    // drawn (0..1, the slide's fraction: tick_slide.h)
+    virtual void setCrowdPosed(const std::vector<CrowdPosed>& /*posed*/) {}
+    virtual void setCrowdPosedClock(float /*tickFraction*/) {}
     virtual uint32_t crowdTravellers() const { return 0; }   // live records last uploaded (telemetry)
     virtual uint32_t crowdDrawn() const { return 0; }        // instances the GPU emitted, a frame or two ago
 

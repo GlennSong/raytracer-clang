@@ -386,6 +386,7 @@ struct DrawItem {
     // a GPU crowd kind: its instances are crowd.comp's (crowdInst) and its count an indirect command (crowdCmds)
     bool crowd = false;
     uint32_t crowdCmd = 0;
+    bool crowdShadow = false;   // ...and its kind casts a shadow (the near walkers', ADR-0528)
 };
 
 // The sphere round a mesh's bounds under a transform (its largest axis scale), into an item's world bounds.
@@ -1189,6 +1190,10 @@ struct VulkanRenderer::Impl {
         VkDeviceSize cap = 0;
     };
     CrowdBuf crowdLinks, crowdRoutes, crowdAgents, crowdKindBuf, crowdCmds, crowdInst;
+    CrowdBuf crowdPosed;                                          // the posed walkers (ADR-0528)
+    uint32_t crowdPosedCount = 0;
+    float crowdPosedFrac = 0;
+    std::vector<uint32_t> crowdFarCount, crowdPosedKindCount;    // each kind's records: far, posed
     std::array<CrowdBuf, MAX_FRAMES_IN_FLIGHT> crowdReadback;   // this slot's indirect commands, copied back
     std::array<uint32_t, MAX_FRAMES_IN_FLIGHT> crowdReadKinds{};
     uint32_t crowdDrawnLast = 0;                                 // instances the compute emitted (a frame or two ago)
@@ -1202,6 +1207,9 @@ struct VulkanRenderer::Impl {
     VkPipelineLayout crowdPipeLayout = VK_NULL_HANDLE;
     VkPipeline crowdPipe = VK_NULL_HANDLE;
     bool crowdFailed = false, crowdSetDirty = true;
+    // EACH KIND'S RUN: as many rows as it has live records, far and posed (an upper bound on what survives the cull);
+    // written to the kinds buffer, the instance buffer grown to hold them all
+    void layoutCrowdRuns();
     // grow (doubling) a crowd buffer; host: mapped for the CPU to write. True if it was (re)made -- its contents gone,
     // the descriptor set to rewrite. A buffer an in-flight frame may read is retired after a device idle (rare: growth).
     bool crowdGrow(CrowdBuf& b, VkDeviceSize need, VkBufferUsageFlags usage, bool host) {
@@ -7123,7 +7131,7 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
             for (const DrawItem& item : drawQueue) {
                 GpuMesh* m = meshes.get(item.mesh);
                 if (!m || m->indexCount == 0) continue;
-                if (item.crowd) continue;   // far travellers: beyond the cascades' reach
+                if (item.crowd && !item.crowdShadow) continue;   // far travellers: beyond the cascades' reach
                 if (item.worldRadius >= 0 && !shadowCullOff) {
                     bool out = false;
                     for (int pi = 0; pi < 4 && !out; ++pi)
@@ -7163,11 +7171,14 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
                 }
                 vkCmdPushConstants(cmd, layout, cut ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT) : VK_SHADER_STAGE_VERTEX_BIT,
                                    0, sizeof(ShadowPush), &push);
-                const VkBuffer vbs[2] = {m->vertexBuffer, instanceBuffers[currentFrame]};
+                const VkBuffer vbs[2] = {m->vertexBuffer, item.crowd ? crowdInst.buf : instanceBuffers[currentFrame]};
                 const VkDeviceSize offs[2] = {0, 0};
                 vkCmdBindVertexBuffers(cmd, 0, 2, vbs, offs);
                 vkCmdBindIndexBuffer(cmd, m->indexBuffer, 0, VK_INDEX_TYPE_UINT32);
-                vkCmdDrawIndexed(cmd, m->indexCount, item.instanceCount, 0, 0, item.firstInstance);
+                if (item.crowd)   // (the near walkers: their count crowd.comp's, ADR-0528)
+                    vkCmdDrawIndexedIndirect(cmd, crowdCmds.buf, VkDeviceSize(item.crowdCmd) * 20u, 1, 20);
+                else
+                    vkCmdDrawIndexed(cmd, m->indexCount, item.instanceCount, 0, 0, item.firstInstance);
             }
         }
         vkCmdEndRenderPass(cmd);
@@ -9997,8 +10008,8 @@ bool VulkanRenderer::Impl::ensureCrowdPipeline() {
     if (crowdPipe) return true;
     if (crowdFailed) return false;
     crowdFailed = true;
-    VkDescriptorSetLayoutBinding b[6]{};
-    for (int k = 0; k < 6; ++k) {
+    VkDescriptorSetLayoutBinding b[7]{};
+    for (int k = 0; k < 7; ++k) {
         b[k].binding = static_cast<uint32_t>(k);
         b[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[k].descriptorCount = 1;
@@ -10006,10 +10017,10 @@ bool VulkanRenderer::Impl::ensureCrowdPipeline() {
     }
     VkDescriptorSetLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = 6;
+    li.bindingCount = 7;
     li.pBindings = b;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &crowdSetLayout) != VK_SUCCESS) return false;
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 6};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pi.maxSets = 1;
@@ -10050,14 +10061,19 @@ bool VulkanRenderer::Impl::ensureCrowdPipeline() {
 
 void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
     static const bool off = std::getenv("RT_NO_GPU_CROWD") != nullptr;
-    if (off || crowdAgentCount == 0 || crowdKinds.empty() || crowdLive == 0) return;
-    if (!crowdLinks.buf || !crowdRoutes.buf || !crowdAgents.buf || !crowdKindBuf.buf || !crowdCmds.buf || !crowdInst.buf) return;
+    if (off || (crowdAgentCount == 0 && crowdPosedCount == 0) || crowdKinds.empty() || crowdLive == 0) return;
+    // (posed walkers with no far traveller yet: the far buffers made empty, so the set binds)
+    if (!crowdLinks.buf) crowdGrow(crowdLinks, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    if (!crowdRoutes.buf) crowdGrow(crowdRoutes, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    if (!crowdAgents.buf) crowdGrow(crowdAgents, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    if (!crowdLinks.buf || !crowdRoutes.buf || !crowdAgents.buf || !crowdKindBuf.buf || !crowdCmds.buf || !crowdInst.buf ||
+        !crowdPosed.buf) return;
     if (!ensureCrowdPipeline()) return;
     if (crowdSetDirty) {
-        CrowdBuf* bufs[6] = {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst};
-        VkDescriptorBufferInfo info[6];
-        VkWriteDescriptorSet w[6]{};
-        for (int k = 0; k < 6; ++k) {
+        CrowdBuf* bufs[7] = {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst, &crowdPosed};
+        VkDescriptorBufferInfo info[7];
+        VkWriteDescriptorSet w[7]{};
+        for (int k = 0; k < 7; ++k) {
             info[k] = {bufs[k]->buf, 0, VK_WHOLE_SIZE};
             w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[k].dstSet = crowdSet;
@@ -10067,7 +10083,7 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
             w[k].pBufferInfo = &info[k];
         }
         vkDeviceWaitIdle(device);   // (the set may be in use by a frame in flight: rare, when a buffer grew)
-        vkUpdateDescriptorSets(device, 6, w, 0, nullptr);
+        vkUpdateDescriptorSets(device, 7, w, 0, nullptr);
         crowdSetDirty = false;
     }
     // this frame's indirect commands: every kind's count back to 0, its run's first row and its mesh's index count
@@ -10109,10 +10125,12 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
     push.counts[0] = crowdAgentCount;
     static const bool debugBig = std::getenv("RT_CROWD_DEBUG") != nullptr;
     push.counts[1] = debugBig ? 1u : 0u;
+    push.counts[2] = crowdPosedCount;   // (the posed walkers, after the far records: ADR-0528)
+    std::memcpy(&push.counts[3], &crowdPosedFrac, sizeof(float));
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, crowdPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, crowdPipeLayout, 0, 1, &crowdSet, 0, nullptr);
     vkCmdPushConstants(cmd, crowdPipeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
-    vkCmdDispatch(cmd, (crowdAgentCount + 63) / 64, 1, 1);
+    vkCmdDispatch(cmd, (crowdAgentCount + crowdPosedCount + 63) / 64, 1, 1);
     VkMemoryBarrier toDraw{};
     toDraw.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     toDraw.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -10136,7 +10154,7 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
 }
 
 void VulkanRenderer::Impl::destroyCrowd() {
-    for (CrowdBuf* b : {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst})
+    for (CrowdBuf* b : {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst, &crowdPosed})
         if (b->buf) { vmaDestroyBuffer(allocator, b->buf, b->alloc); *b = CrowdBuf{}; }
     for (CrowdBuf& b : crowdReadback)
         if (b.buf) { vmaDestroyBuffer(allocator, b.buf, b.alloc); b = CrowdBuf{}; }
@@ -10159,6 +10177,8 @@ void VulkanRenderer::setCrowdKinds(const std::vector<CrowdKind>& kinds) {
                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false);   // (SRC: its counts are copied back for the telemetry)
     impl->crowdGrow(impl->crowdKindBuf, kinds.size() * 16 + 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    impl->crowdGrow(impl->crowdPosed, sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);   // (bound even when empty)
+    impl->layoutCrowdRuns();   // (kinds added: the runs laid again over the counts kept)
 }
 
 void VulkanRenderer::setCrowdLinks(const std::vector<float>& sixPerLink) {
@@ -10182,26 +10202,51 @@ void VulkanRenderer::setCrowdAgents(const std::vector<CrowdAgent>& agents, const
             if (i < agents.size()) impl->crowdWrite(impl->crowdAgents, VkDeviceSize(i) * sizeof(CrowdAgent), &agents[i], sizeof(CrowdAgent));
     }
     impl->crowdAgentCount = static_cast<uint32_t>(agents.size());
-    // each kind's run: as many rows as it has live travellers (an upper bound on what survives the cull)
     const std::size_t nk = impl->crowdKinds.size();
-    impl->crowdKindCount.assign(nk, 0);
-    uint32_t live = 0;
+    impl->crowdFarCount.assign(nk, 0);
     for (const CrowdAgent& a : agents)
-        if (a.live && a.kind < nk) { ++impl->crowdKindCount[a.kind]; ++live; }
-    impl->crowdLive = live;
-    impl->crowdKindBase.assign(nk, 0);
+        if (a.live && a.kind < nk) ++impl->crowdFarCount[a.kind];
+    impl->layoutCrowdRuns();
+}
+
+void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed) {
+    static_assert(sizeof(CrowdPosed) == 48, "crowd.comp reads 48-byte posed walkers");
+    impl->crowdGrow(impl->crowdPosed, std::max<std::size_t>(posed.size(), 1) * sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    if (!posed.empty()) impl->crowdWrite(impl->crowdPosed, 0, posed.data(), posed.size() * sizeof(CrowdPosed));
+    impl->crowdPosedCount = static_cast<uint32_t>(posed.size());
+    const std::size_t nk = impl->crowdKinds.size();
+    impl->crowdPosedKindCount.assign(nk, 0);
+    for (const CrowdPosed& a : posed)
+        if (a.kind < nk) ++impl->crowdPosedKindCount[a.kind];
+    impl->layoutCrowdRuns();
+}
+
+void VulkanRenderer::setCrowdPosedClock(float tickFraction) { impl->crowdPosedFrac = tickFraction; }
+
+void VulkanRenderer::Impl::layoutCrowdRuns() {
+    const std::size_t nk = crowdKinds.size();
+    crowdFarCount.resize(nk, 0);
+    crowdPosedKindCount.resize(nk, 0);
+    crowdKindCount.assign(nk, 0);
+    uint32_t live = 0;
+    for (std::size_t k = 0; k < nk; ++k) {
+        crowdKindCount[k] = crowdFarCount[k] + crowdPosedKindCount[k];
+        live += crowdKindCount[k];
+    }
+    crowdLive = live;
+    crowdKindBase.assign(nk, 0);
     uint32_t run = 0;
     std::vector<float> kinds(nk * 4, 0.0f);
     for (std::size_t k = 0; k < nk; ++k) {
-        impl->crowdKindBase[k] = run;
-        run += impl->crowdKindCount[k];
-        std::memcpy(&kinds[k * 4], &impl->crowdKindBase[k], sizeof(uint32_t));
-        kinds[k * 4 + 1] = impl->crowdKinds[k].yOffset;
-        kinds[k * 4 + 2] = impl->crowdKinds[k].maxDistance;
-        kinds[k * 4 + 3] = impl->crowdKinds[k].minDistance;
+        crowdKindBase[k] = run;
+        run += crowdKindCount[k];
+        std::memcpy(&kinds[k * 4], &crowdKindBase[k], sizeof(uint32_t));
+        kinds[k * 4 + 1] = crowdKinds[k].yOffset;
+        kinds[k * 4 + 2] = crowdKinds[k].maxDistance;
+        kinds[k * 4 + 3] = crowdKinds[k].minDistance;
     }
-    impl->crowdWrite(impl->crowdKindBuf, 0, kinds.data(), kinds.size() * sizeof(float));
-    impl->crowdGrow(impl->crowdInst, VkDeviceSize(std::max<uint32_t>(run, 1)) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
+    if (nk > 0) crowdWrite(crowdKindBuf, 0, kinds.data(), kinds.size() * sizeof(float));
+    crowdGrow(crowdInst, VkDeviceSize(std::max<uint32_t>(run, 1)) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
 }
 
 void VulkanRenderer::setCrowdClock(float simSeconds) { impl->crowdNow = simSeconds; }
@@ -10289,6 +10334,7 @@ void VulkanRenderer::endFrame() {
             DrawItem& it = impl->drawQueue.back();
             it.crowd = true;
             it.crowdCmd = static_cast<uint32_t>(k);
+            it.crowdShadow = impl->crowdKinds[k].castsShadow;
             it.worldRadius = -1.0f;
         }
     // Mirror the live tonemap/grade/bloom knobs (Renderer base members).

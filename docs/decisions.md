@@ -25788,3 +25788,63 @@ The new breakdown in `walkers?` says what the near walkers are doing: of 1,438 i
 The cap does what it was for: the frame no longer slides to 15 fps as the steps pile up, and the sim runs up to 8% slow instead. It is not a speed-up: at 15 minutes the frame needed about three steps anyway, so the cap rarely held it. The three "dropped backlog" warnings in the run were stalls over 0.25 s while loading.
 
 **The cost:** under load, the sky clock, the day and everyone's movement run slower than real time, by the dilation shown.
+
+## ADR-0528 — Near walkers with no capsule are posed and drawn by the GPU crowd (2026-11-28)
+
+**Words:**
+- A *walker entity* is a person drawn in the viewer as an entity of the engine's world (`CityWalkerSystem`): a Transform, a Renderable whose mesh is one of the baked walk poses, and, within `bodyRadius_` (140 m) and the body budget, a physics *capsule*.
+- The *GPU crowd* is `crowd.comp` (ADR-0495). It is a compute shader that places far walkers from records the CPU writes, appends each to the *instance run* of its *kind* (a mesh and material), and draws each kind with one indirect draw.
+- A *tick* is the city sim's step (30 Hz on the island). Nobody moves between ticks; the drawing *slides* them along the tick they are in.
+
+**Why:** in Saltwood 15 minutes after load there are about 1,440 walker entities, all within the brain's near ring. About 250 have capsules; the other ~1,190 are walking, are only drawn, and nothing reads them back (ADR-0526's count). Each still cost the walker system a pose every tick and a slide between ticks, and the render system a Renderable to gather each frame. Glenn's order (2026-11-28, plan item 2) puts them on the GPU.
+
+**What happens:**
+- **A posed walker** is a near person out on the street with no capsule, not resting, not on a board, not in the player's hands. It has no entity. On each tick the walker system writes it one 48-byte record (`Renderer::CrowdPosed`):
+  - where it was as the tick began and where it is, with heights from its cached floor (`floorOf`), scaled about its feet by its height;
+  - its heading's yaw at both ends;
+  - its walk pose as a kind: `walkPoseIndex`, the entities' own rule, one kind per outfit × pose × head size, made as first needed from the meshes `poseMesh` bakes. Saltwood used 192.
+- **The shader:** `crowd.comp` reads the posed records after the far ones in the same dispatch (binding 6; `counts.z` is how many, `counts.w` the tick fraction). It slides each by the frame's fraction of the tick, culls it by distance and view, and appends it to its kind's run.
+  - The fraction is the entities' own: `drawnAgentPos` at the last fixed step, blended by the frame's interpolation.
+  - The slide is ONE rule: `tick_slide.h` (`tickSlideFraction`, `tickSlideSnaps`, `tickSlidePos`, `tickSlideYaw`). `drawnAgentPos` now uses it, and the shader's `posed()` is a copy of it with a comment pointing back. No third copy.
+- **Each kind's run** is sized to its far and posed records (`layoutCrowdRuns`). The near kinds cast shadows: `CrowdKind::castsShadow`, drawn indirect in the shadow cascades too.
+- **Becoming an entity again:** a posed walker gets an entity when it needs one (`makeEntity`, at the point and in the facing it was drawn): a capsule from the body budget, a seat or the grass, a board, the player's hands. A walker entity that loses its capsule becomes posed again at its next tick (`dropEntity`).
+- **What still finds a posed walker:**
+  - `who? <id>` says "posed by the GPU crowd".
+  - The spectate camera and the debug rings take its pose (`ExternalAgentPose`, written every step).
+  - Name labels and the looked-at line read the agent, as before.
+  - `knock` throws the walker nearest the player. A posed one is given a capsule at the next tick and thrown once it has it (2 s at most).
+- `walkers?` now counts the posed walkers and the kinds, and names the nearest posed one (where to look for one).
+- **The 300–440 m band** is in the brain's near ring, so it is posed records like the rest. Far people stay on their routes (ADR-0495).
+- **A/B switch:** `RT_WALKERS_AS_ENTITIES=1` makes every near walker an entity, as before. Without the GPU crowd (another renderer, `RT_NO_GPU_CROWD`) they are entities too.
+
+**What it doesn't do:**
+- **Reflections:** the GPU crowd's instances are not in the ray-query instance list, so people 140–440 m off are missing from ray-traced reflections (#350).
+- **Shadows off screen:** the cull is the camera's, so a posed walker off screen casts no shadow into it.
+- **Scale (a fix on the way):** a posed walker is drawn at its height (`bodyScale`). A walker entity with no capsule kept the scale it was made with (1) unless it had once had a capsule or sat, so a child beyond the body radius had been drawn at an adult's height.
+
+**Measured** (the viewer, island_8_nature, RT_DUMP_STATS, RT_VSYNC=0, RT_CATCH_UP=8, the player at (-4057.9, -439.6) in Saltwood, 15 minutes after load at sim hour 7.954; same binary, before is `RT_WALKERS_AS_ENTITIES=1`):
+
+| | entities (before) | posed (after) |
+|---|---|---|
+| walker entities / posed walkers | 1,441 / 0 | 291 / 1,146 (198 kinds) |
+| the walker system (`CityWalkerSystem`) | 3.88–3.96 ms a fixed step | 2.90–2.95 ms |
+| the whole fixed step | 12.9 ms × 3.2 a frame | 12.2 ms × 2.65 |
+| frame rate at 15 min | 18.8–19.6 fps | 22.7–23.4 fps |
+| the busiest minutes (9–11) | 15.2–16.3 fps | 17.7–18.9 fps |
+
+- **The first posed run saved only 0.1 ms.** It asked each posed walker's floor every tick, and that was a third of the walker system's samples. A posed walker's floor is now asked again only once it has walked `kPosedFloorStep` (1 m) from where it was last asked. At 140 m or more, a 10% ramp's error under that is 10 cm.
+- What is left of the walker system is mostly the capsules' Jolt moves (`moveCharacter`, 11% of the main thread's samples).
+- The render system's gather of the ~1,150 Renderables was small: its share of the samples is about the same either way (12–17%).
+
+**Tests:**
+- New physics case `near_tier_posed_walkers_are_the_gpu_crowds` (river_town, the walker system stepped as the viewer steps it, the records forced on, since a headless host has no GPU crowd):
+  - 222 posed walkers, one record each, all within the near ring and out on the street;
+  - every record begins where `drawnAgentPos` has the walker as its tick begins, and ends where the sim has it;
+  - halfway through the next tick, `tickSlidePos` over each record is `drawnAgentPos` (222 of 222);
+  - `who?` names a posed walker as posed;
+  - `knock` with capsules held to within a metre of the player gives the nearest posed walker (12.8 m away) a capsule and throws it.
+- In the viewer:
+  - posed walkers seen on Saltwood's sidewalks walking in their poses, at their heights, with shadows;
+  - `who?` on the nearest posed one;
+  - `knock`.
+- Headless levels are untouched: no walker system.

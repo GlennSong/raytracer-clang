@@ -538,6 +538,23 @@ private:
     // outweighs the live. Each frame re-reads only the agents the sim says changed (CitySim::takeCrowdChanges).
     void feedGpuCrowd(engine::FrameContext& ctx);
     bool crowdInit_ = false, gpuCrowd_ = false;
+    std::vector<engine::Renderer::CrowdKind> farCrowdKinds_;   // the far kinds (0: the box person), the near ones after
+    uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0;
+public:
+    // THE POSED WALKERS (ADR-0528): the walker system's near people with no capsule, drawn by the GPU crowd. Their kinds
+    // (one pose of one outfit, each) come after the far ones, so a posed walker's `kind` is nearKindBase() plus its
+    // own; each list's version is bumped when it changes, and the frame's feed sends what changed.
+    struct NearCrowd {
+        std::vector<engine::Renderer::CrowdKind> kinds;
+        uint32_t kindsVersion = 0;
+        std::vector<engine::Renderer::CrowdPosed> posed;
+        uint32_t posedVersion = 0;
+    };
+    NearCrowd& nearCrowd() { return nearCrowd_; }
+    uint32_t nearKindBase() const { return static_cast<uint32_t>(farCrowdKinds_.size()); }
+    bool gpuCrowdOn() const { return gpuCrowd_; }
+private:
+    NearCrowd nearCrowd_;
     std::vector<engine::Renderer::CrowdAgent> crowdRec_;
     std::vector<int> crowdSlot_, crowdOwner_, crowdFree_, crowdChanges_;
     std::vector<uint32_t> crowdArena_, crowdDirtySlots_;

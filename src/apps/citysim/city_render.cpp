@@ -1,4 +1,5 @@
 #include "city_render.h"
+#include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
 #include "../../engine/lights/light_kinds.h"   // lightKindId: traffic's lamps as lights (ADR-0362)
 
@@ -137,17 +138,14 @@ Vec2 CityRenderSystem::drawnAgentPos(int i, Vec2* heading) const {
     if (heading) *heading = a.heading;
     const Real period = sim_.tickPeriod();
     if (period <= 0.0 || a.released) return a.pos;
-    const Vec2 d = a.pos - a.tickFromPos;
-    if (d.x * d.x + d.y * d.y >= 8.0 * 8.0) return a.pos;   // a placement snaps, never slides
-    const Real t = std::clamp(sim_.secondsSinceTick() / period, Real(0), Real(1));
+    if (tickSlideSnaps(a.tickFromPos, a.pos)) return a.pos;   // a placement snaps, never slides
+    // THE SLIDE (tick_slide.h: the one rule; crowd.comp's posed walkers are a copy of it, ADR-0528)
+    const Real t = tickSlideFraction(sim_.secondsSinceTick(), period);
     if (heading) {
-        Real dy = std::atan2(a.heading.x, a.heading.y) - std::atan2(a.tickFromHeading.x, a.tickFromHeading.y);
-        while (dy > engine::PI) dy -= 2 * engine::PI;
-        while (dy < -engine::PI) dy += 2 * engine::PI;
-        const Real yw = std::atan2(a.tickFromHeading.x, a.tickFromHeading.y) + dy * t;
+        const Real yw = tickSlideYaw(std::atan2(a.tickFromHeading.x, a.tickFromHeading.y), std::atan2(a.heading.x, a.heading.y), t);
         *heading = Vec2(std::sin(yw), std::cos(yw));
     }
-    return a.tickFromPos + d * t;
+    return tickSlidePos(a.tickFromPos, a.pos, t);
 }
 
 Real CityRenderSystem::groundAt(Real x, Real z) const { return sim_.poses().ground.groundAt(x, z); }
@@ -2932,6 +2930,7 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         if (!pg) return;
         kinds.push_back({pg->mesh, pg->material, 0.9f, static_cast<float>(farPedDistance), 60.0f});
         ctx.renderer.setCrowdKinds(kinds);
+        farCrowdKinds_ = kinds;
         // every walk's segments, each way, with their heights (the walks' own: a bridge's sidewalk is up on the bridge)
         const engine::RoadModel* model = sim_.roads();
         if (!model || !model->built) return;   // (no walks: the CPU band draws the far travellers)
@@ -3084,6 +3083,25 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
     if (relaid || crowdArena_.size() / 2 > arenaBefore) ctx.renderer.setCrowdRoutes(crowdArena_, relaid ? 0 : arenaBefore);
     if (relaid || all || !crowdDirtySlots_.empty()) ctx.renderer.setCrowdAgents(crowdRec_, crowdDirtySlots_, relaid || all);
     ctx.renderer.setCrowdClock(static_cast<float>(sim_.seconds()));
+    // THE POSED WALKERS (ADR-0528): their kinds after the far ones, when they grew; their records when a tick wrote them;
+    // and how far through the tick this frame is drawn -- the walker entities' own (drawnAgentPos at the last fixed step,
+    // blended toward it by the frame's interpolation), so a walker looks the same as a record and as an entity
+    if (nearCrowd_.kindsVersion != nearKindsSent_) {
+        std::vector<engine::Renderer::CrowdKind> all = farCrowdKinds_;
+        all.insert(all.end(), nearCrowd_.kinds.begin(), nearCrowd_.kinds.end());
+        ctx.renderer.setCrowdKinds(all);
+        nearKindsSent_ = nearCrowd_.kindsVersion;
+        nearPosedSent_ = nearCrowd_.posedVersion - 1;   // (the runs laid again: the records sent again too)
+    }
+    if (nearCrowd_.posedVersion != nearPosedSent_) {
+        ctx.renderer.setCrowdPosed(nearCrowd_.posed);
+        nearPosedSent_ = nearCrowd_.posedVersion;
+    }
+    {
+        const Real period = sim_.tickPeriod();
+        const Real behind = (1.0 - std::clamp(ctx.interpolation, 0.0, 1.0)) * ctx.clock.fixedStep();
+        ctx.renderer.setCrowdPosedClock(static_cast<float>(tickSlideFraction(sim_.secondsSinceTick() - behind, period)));
+    }
     crowdDrawnSeen_ = static_cast<int>(ctx.renderer.crowdDrawn());
 }
 

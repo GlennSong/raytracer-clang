@@ -49,10 +49,26 @@ public:
     }
     void fixedUpdate(engine::FrameContext& ctx) override;
     void onStop(engine::FrameContext& ctx) override;
+    // THE POSED WALKERS (ADR-0528): a near person with no capsule is drawn by the GPU crowd from a record written each
+    // sim tick, with no entity, where the renderer has the GPU crowd (RT_WALKERS_AS_ENTITIES=1: an entity each, as
+    // before). `force`: records whatever the renderer (a headless test's count). The agents posed now, in no order, and
+    // their records, in the same order.
+    void forcePosedRecords(bool force) { forcePosed_ = force; }
+    // How near the player a walker gets a capsule (140 m; a test's knock on a posed walker sets it nearer)
+    void setBodyRadius(engine::Real metres) { bodyRadius_ = metres; }
+    const std::vector<int>& posedAgents() const { return posedAgents_; }
+    const std::vector<engine::Renderer::CrowdPosed>& posedRecords() const { return city_.nearCrowd().posed; }
 
 private:
     engine::EventBus::Subscription onKnock_;
     bool knockPending_ = false;
+    // (`knock` on a walker with no capsule: it is given one at the next tick, then thrown; given up after kKnockWait)
+    int knockAgent_ = -1;
+    engine::Real knockWaited_ = 0;
+    bool forcePosed_ = false, posedOn_ = false;
+    std::vector<int> posedAgents_;
+    std::unordered_map<int, uint32_t> nearKindOf_;   // a pose mesh's key (poseMesh) -> its near kind
+    uint32_t nearKind(engine::AssetManager& assets, int outfit, int pose, engine::Real bodyScale);
     engine::ControlAnswers answers_;   // walkers? knock? flicker? activities? speeders?
     std::string whoQuery_, whoResult_ = "none";   // `who? <id>`: asked once, answered every step
     engine::ControlCommands::Binding answerWho_;
@@ -121,12 +137,25 @@ private:
         // ON THE SIM'S TICK (ADR-0526): the seconds since its last whole step, for a walker with no capsule that is
         // posed only when the sim ticks (between ticks it is slid along its plan: lightStep)
         engine::Real sinceWhole = 0;
+        // A POSED WALKER (ADR-0528): no entity; drawn by the GPU crowd from its record. Its record's height at the
+        // tick's end, the start of the next one's slide.
+        bool posed = false;
+        engine::Real posedY = 0;
+        bool posedYValid = false;
     };
     // BETWEEN THE SIM'S TICKS (ADR-0526): a walker with no capsule, posed from its plan or resting, has nothing new to
     // be posed from -- the sim moves it only when it ticks (30 Hz on the island). It is slid along the tick it is in
     // (CityRenderSystem::drawnAgentPos), at the height and in the pose of its last whole step; false: it needs a whole step.
     bool lightStep(Walker& w, engine::World& world, engine::Transform& t, engine::Real dt,
                    std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses);
+    // THE ENTITY OF A WALKER, made when it needs one (a capsule, a seat, a board, the player's hands), dropped when it
+    // is a posed record again (ADR-0528)
+    void makeEntity(Walker& w, engine::World& world, engine::AssetManager& assets);
+    void dropEntity(Walker& w, engine::World& world);
+    // ONE POSED WALKER'S RECORD for this tick: where it was as the tick began and where it is, both ends' heights and
+    // headings, its pose (walkPoseIndex, the entities' rule) as one of the near kinds
+    void writePosed(Walker& w, engine::AssetManager& assets, engine::Real wholeDt, engine::Real dt,
+                    std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses);
     // THE FLOOR UNDER A WALKER at `p` (CityRenderSystem::floorAt): asked again only when it has moved, and once every
     // kFloorReposeSteps while it stands (staggered by its agent), so ground that streams in under it is found (ADR-0538)
     engine::Real floorOf(Walker& w, engine::Vec2 p);

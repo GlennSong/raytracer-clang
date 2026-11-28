@@ -22,6 +22,8 @@
 #include "../src/apps/citysim/city_physics.h"
 #include "../src/apps/citysim/city_render.h"
 #include "../src/apps/citysim/city_walkers.h"
+#include "../src/apps/citysim/tick_slide.h"
+#include "../src/engine/control/city_requests.h"
 #include "../src/engine/asset_manager.h"
 #include "../src/engine/components.h"
 #include "../src/engine/control/control_commands.h"
@@ -1302,6 +1304,94 @@ TEST_CASE(near_tier_walkers_are_a_near_lod) {
     CHECK(atEdge < inTown);
     FrameContext f = rig.ctx();
     walkers.onStop(f);
+}
+
+// THE POSED WALKERS (ADR-0528): on river_town, with CityWalkerSystem stepped as the viewer steps it and the posed records
+// asked for (the viewer has them where the renderer has the GPU crowd), a near person with no capsule is a record, not an
+// entity: every record's agent out on the street within the near ring, records and agents one to one. A record starts
+// where the entities' own slide has the walker as its tick begins (CityRenderSystem::drawnAgentPos) and ends where the
+// sim has it, and between ticks the slide over it (tick_slide.h, the rule crowd.comp copies) is drawnAgentPos. `who?`
+// knows a posed walker; `knock` gives the nearest posed one a capsule and throws it.
+TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
+    Rig rig("river_town", false);
+    CHECK(rig.ok);
+    if (!rig.ok) return;
+    citysim::CityWalkerSystem walkers(rig.city, rig.physics);
+    walkers.forcePosedRecords(true);
+    // (the verbs the engine lists, which the walker system answers: application_commands.cpp)
+    for (const char* v : {"who?", "knock?", "walkers?"})
+        rig.commands.add(v, v, "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
+    FrameContext c = rig.ctx();
+    walkers.onStart(c);
+    const Entity player = standInPlayer(rig, kRiverTownBusy);
+    const citysim::CitySim& sim = rig.city.sim();
+    rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+    const auto step = [&]() {
+        rig.frame();
+        FrameContext f = rig.ctx();
+        walkers.fixedUpdate(f);
+    };
+    for (int t = 0; t < static_cast<int>(90.0 / kStep); ++t) step();
+    while (!sim.tickedLastStep()) step();   // (just after a tick: the records are this tick's)
+    const std::vector<int>& ids = walkers.posedAgents();
+    const std::vector<engine::Renderer::CrowdPosed>& recs = walkers.posedRecords();
+    const int entities = static_cast<int>(walkers.walkerAgents().size()) - static_cast<int>(ids.size());   // (the walkers with one)
+    CHECK(ids.size() == recs.size());
+    CHECK(!ids.empty());
+    int startsOnSlide = 0, endsAtSim = 0, out = 0;
+    for (std::size_t k = 0; k < ids.size() && k < recs.size(); ++k) {
+        const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(ids[k])];
+        out += (!sim.pedVisible(ids[k]) || (a.pos - kRiverTownBusy).length() > sim.pedDemoteRadius) ? 1 : 0;
+        const Vec2 drawn = rig.city.drawnAgentPos(ids[k]);
+        startsOnSlide += (Vec2(recs[k].from[0], recs[k].from[2]) - drawn).length() < 1e-3 ? 1 : 0;
+        endsAtSim += (Vec2(recs[k].to[0], recs[k].to[2]) - a.pos).length() < 1e-3 ? 1 : 0;
+    }
+    std::printf("    [posed] %zu posed walkers (records %zu, %zu kinds) and %d walker entities; %d begin on the entities' slide, %d end "
+                "where the sim has them, %d out of the near ring or off the street\n",
+                ids.size(), recs.size(), rig.city.nearCrowd().kinds.size(), entities, startsOnSlide, endsAtSim, out);
+    CHECK(out == 0);
+    // (a body just given up eases from where its capsule was: those few are off by its handoff)
+    CHECK(startsOnSlide * 10 >= static_cast<int>(ids.size()) * 9);
+    CHECK(endsAtSim * 10 >= static_cast<int>(ids.size()) * 9);
+    // between ticks: the slide over a record is drawnAgentPos
+    const std::vector<int> idsAtTick = ids;
+    const std::vector<engine::Renderer::CrowdPosed> recsAtTick = recs;
+    step();
+    CHECK(!sim.tickedLastStep());
+    const Real frac = citysim::tickSlideFraction(sim.secondsSinceTick(), sim.tickPeriod());
+    CHECK(frac > 0.0 && frac < 1.0);
+    int slidAlike = 0, slid = 0;
+    for (std::size_t k = 0; k < idsAtTick.size(); ++k) {
+        const Vec2 from(recsAtTick[k].from[0], recsAtTick[k].from[2]), to(recsAtTick[k].to[0], recsAtTick[k].to[2]);
+        if ((from - rig.city.drawnAgentPos(idsAtTick[k])).length() > 5.0) continue;   // (a handoff's)
+        ++slid;
+        const Vec2 onRecord = citysim::tickSlidePos(from, to, frac);
+        // (drawnAgentPos at this step: the agent's own tick ends, which a record without a handoff is)
+        slidAlike += (onRecord - rig.city.drawnAgentPos(idsAtTick[k])).length() < 0.05 ? 1 : 0;
+    }
+    std::printf("    [posed] between ticks (%.2f of the tick): %d of %d records slide where the entities' rule draws them\n", frac, slidAlike,
+                slid);
+    CHECK(slid > 0 && slidAlike * 10 >= slid * 9);
+    // who? knows a posed walker: the sim's description, and how it is drawn
+    const int asked = walkers.posedAgents().empty() ? idsAtTick.front() : walkers.posedAgents().front();
+    rig.commands.run(engine::parseControlCommand("who? " + std::to_string(asked)));
+    step();
+    const std::string who = rig.commands.run(engine::parseControlCommand("who?"));
+    std::printf("    [posed] who? %d: %s\n", asked, who.substr(0, 160).c_str());
+    CHECK(who.find("posed by the GPU crowd") != std::string::npos);
+    // knock: the walker nearest the player is thrown -- a posed one is given a capsule first (within 2 s). (Capsules
+    // only within a metre of the player, so the nearest is a posed one.)
+    walkers.setBodyRadius(1.0);
+    for (int t = 0; t < static_cast<int>(1.0 / kStep); ++t) step();
+    int capsules = 0;
+    rig.world.each<engine::CharacterController>([&](Entity, engine::CharacterController&) { ++capsules; });
+    std::printf("    [posed] with capsules only within a metre: %d capsules, %zu posed\n", capsules, walkers.posedAgents().size());
+    const std::string before = rig.commands.run(engine::parseControlCommand("knock?"));
+    rig.events.publish(engine::KnockRequest{});
+    for (int t = 0; t < static_cast<int>(2.5 / kStep); ++t) step();
+    const std::string after = rig.commands.run(engine::parseControlCommand("knock?"));
+    std::printf("    [posed] knock? before: %s | after: %s\n", before.substr(0, 40).c_str(), after.substr(0, 40).c_str());
+    CHECK(std::atoi(after.c_str() + (after.rfind("ok ", 0) == 0 ? 3 : 0)) > std::atoi(before.c_str() + (before.rfind("ok ", 0) == 0 ? 3 : 0)));
 }
 
 TEST_CASE(near_tier_boxes_follow_their_cars_every_fixed_step) {
