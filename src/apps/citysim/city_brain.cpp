@@ -60,6 +60,10 @@ constexpr uint32_t kSpotsByNumber = 8;
 constexpr uint32_t kTestCar = brain::kMaxHandle;
 // WHO HAS A CAR when it is nobody the brain owns: the player, or a walker a director took over (an OUTSIDER).
 constexpr AgentId kOutsider = brain::kNoAgent - 1;
+// A PARK VISIT'S SEAT (ADR-0539): a free seat of the park no farther than this from its door, one of the nearest few
+// (so a park's visitors do not all take one bench)
+constexpr Real kParkSeatReach = 150.0;
+constexpr int kParkSeatsWeighed = 4;
 // m: a car put part-way along its route this near the space its drive began from was put back at the start (ADR-0518)
 constexpr Real kAtStartWithin = 2.0;
 constexpr Real kMillis = 1000.0;
@@ -1791,6 +1795,26 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
             marker = markerForPlace(sim.venues_[static_cast<std::size_t>(v)].place);
             p.dayVenue = v;
         }
+        // A PARK VISIT GOES INTO THE PARK (ADR-0539): a visit to a park with no seat or group of its own takes one of
+        // the park's free seats (the picker's own: CitySim::pickSpot, the seats tagged `park`), as a bench pick does;
+        // with none free, the visit is spent out of sight there, as at a place indoors. (They stood on the sidewalk at
+        // the park's marker for the whole visit: 161 of river_town's 167 standing outside at 30 minutes.)
+        if (outdoors && a.tripSeat < 0 && a.session < 0 && v >= 0 && v < static_cast<int>(sim.venues_.size()) &&
+            sim.venues_[static_cast<std::size_t>(v)].type == PlaceType::Park) {
+            ActivityQuery q;
+            q.kinds = spotKindBit(SpotKind::Sit);   // (a park's lawns are its groups' areas: no Lie spot is tagged `park`)
+            q.tags = spot_tag::kPark;
+            q.maxDist = kParkSeatReach;
+            q.nearest = kParkSeatsWeighed;
+            const int spot = sim.pickSpot(a, sim.venues_[static_cast<std::size_t>(v)].door, q);
+            if (spot >= 0) {
+                a.tripSeat = spot;
+                ++counts.parkSeated;
+            } else {
+                outdoors = false;
+                ++counts.parkOutOfSight;
+            }
+        }
         if (marker < 0) marker = markerForNode(picked);
     } else if (s.target == GoalTarget::Home) {
         marker = p.homeMarker;
@@ -2408,6 +2432,27 @@ int CityBrain::farCount() const {
     int n = 0;
     for (const Impl::Person& p : impl_->people) n += p.level == brain::Detail::Far ? 1 : 0;
     return n;
+}
+
+std::map<std::string, std::pair<int, int>> CityBrain::standingWhy() const {
+    std::map<std::string, std::pair<int, int>> out;
+    const Impl& im = *impl_;
+    if (!im.machine) return out;
+    const int standing = im.table.state("standing");
+    for (AgentId who = 0; who < im.people.size(); ++who) {
+        if (static_cast<int>(im.machine->agent(who).state) != standing) continue;
+        const Impl::Person& p = im.people[who];
+        const Agent& a = im.agentOf(who);
+        const int v = p.dayVenue;
+        std::string why = v >= 0 && v < static_cast<int>(im.sim.venues_.size())
+                              ? std::string("at a ") + placeTypeName(im.sim.venues_[static_cast<std::size_t>(v)].type)
+                              : std::string("no place (a walk point)");
+        const GoalTable& t = im.sim.tableFor(a);
+        why += a.goal >= 0 && a.goal < t.stateCount() ? ", day state " + t.state(a.goal).name : std::string();
+        std::pair<int, int>& c = out[why];
+        (p.level == brain::Detail::Far ? c.second : c.first) += 1;
+    }
+    return out;
 }
 
 bool CityBrain::residentFar(int who) const {

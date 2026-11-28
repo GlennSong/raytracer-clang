@@ -25678,3 +25678,32 @@ Glenn, watching the "before" viewer: about 25 fps at load, falling to about 5 fp
 **Not yet:** Saltwood itself is at 16–18 fps 15 minutes in. Its streets hold about 1,000–1,450 people out within the near ring; each beyond the 140 m body radius is still a posed entity, and the fixed step (13 ms) runs about 3.5 times a frame. A nearer ring for walker entities (the 300–440 m band to the GPU crowd) is Glenn's call.
 
 **Checked:** river_town's pins unchanged (no headless case steps the walker system; the grades case fails as before, #337). `near_tier_in_the_crowd_follows_the_player`'s counts and hash unchanged (its hit checks fail as before, #336). brain_lab 13 of 13; the unit suite 1,575 of 1,575.
+
+## ADR-0539 — A park visit goes into the park: to one of its seats, or out of sight there (2026-11-28)
+
+**Words:** a *park visit* is a day's outing to a place with no building to go into (`PlaceType::Park`; the activity catalog's `park_visit`, `across_town` and the like, perform `outside`). Since ADR-0512 the brain gives such a visit the intent `be_outside_at`, whose arrival state is `standing` (brain.lua: "standing outside"). A park's *marker* is where the brain sends people for it: a point on the sidewalk beside the park. The park's *seats* are the benches the furniture placed in or by it (`CitySim::seats_` of kind Sit, tagged `park` when within 60 m of a park's door), which the picker already hands out (`CitySim::pickSpot`, ADR-0512). Its lawns are its groups' areas (a picnic, a game of catch), not spots: no Lie spot is tagged `park`.
+
+**Why:** every park visit ended standing at the park's marker, on the sidewalk, for the whole visit. They were the most of the people standing outside, and downtown about half the walker entities near the player (Saltwood, 15 minutes after load: 876–1,240 walker entities, the viewer at 16–17 fps).
+
+Counted (new: `CityBrain::standingWhy`, printed by the river_town crowd case and the island case), the people in `standing` by where their day went:
+
+| | at a park | at a walk point (a street corner) | other |
+|---|---|---|---|
+| river_town, 30 min (all near) | 161 | 6 | 0 |
+| island, 4 min (far) | 641 | 79 | 0 |
+
+None stood for want of a way (`no_way` is its own state: 4 on river_town).
+
+**What happens** (`city_brain.cpp` `setOut`): a park visit with no seat or group of its own (the day did not pick one) asks the picker for a free seat of the park's (`pickSpot`, kind Sit, tag `park`, within `kParkSeatReach` 150 m of the park's door, one of the nearest `kParkSeatsWeighed` 4). With one, the visit is a spot's use, as a bench pick is (`use_spot`: they walk to it and sit there for the visit, ADR-0512). With none free, the visit is spent out of sight at the park (`be_at`, arriving `indoors`, not drawn), as at a place with a building. No new state: brain.lua's `using_spot` and `indoors`, and the existing picker. Counted: `CityBrainCounts::parkSeated`, `parkOutOfSight`.
+
+**Measured:**
+- river_town, 30 min: standing outside 167 → 9 (the 9 at a street corner's walk point: `walk_round_block`'s look about, left as it is); park visits seated 80, out of sight 616; walking 288 → 313 (the walk from the door to a seat).
+- island, 4 min: standing outside 720 → 71 (all at walk points). The step 11.4 → 11.2 ms, the brain 6.1 → 6.2 ms a tick; arrivals 7,813 → 7,599, plans 54,444 → 54,417 (a seat is farther than the marker, so fewer have arrived by minute 4).
+- The viewer (island_8_nature, RT_DUMP_STATS, 15 minutes after load in Saltwood): **no fewer walker entities.** 1,392 (255 within 140 m, 1,025 to 300 m, 112 to 440 m; the most at any minute about 1,400), against ADR-0538's run, 876 at 15 minutes and 1,456 at the most. The fixed step was 12.4–12.7 ms × 3.1–3.2 a frame, against 12.8–13.7 ms × 3.5–3.8. The standing park visitors were not the bulk of Saltwood's near walkers, as the plan guessed. How many walk and how many stand is ADR-0525's new `walkers?` breakdown. The frame rate can't be compared: this run was held at 19.8 fps by the presentation everywhere, even in the mountains, where ADR-0538's run made 61–63 fps. Only 30–40% of the GPU was in use, and the main thread waited on the swap (`drmSyncobjTimelineWait`, 29% of its samples). Later runs use RT_VSYNC=0.
+
+**Re-pinned** (`test_river_town_crowd.cpp`, old → new):
+- the crowd case: the most on the road 131 → 128; trips by car 166 → 165, parked 156 → 153, arrivals 2,947 → 2,926; set out 3,289 → 3,296, arrived 2,923 → 2,900, at work 1,764 → 1,762, no way 32 → 36, plans with no way 156 → 170; bus calls 178 → 165; the one resident's bus ride gone (waits, boardings, got off 1 → 0; residents' waits and rides 1 → 0); hash 0xb9992bc45228fc52 → 0x831b01d985c4d317.
+- the far case: the most far 3,079 → 3,078; lowered 3,442 → 3,307, raised 879 → 711, far visits 3,089 → 3,130; set out 2,699 → 2,693, arrived 2,260 → 2,242, at work 1,549 → 1,548; far drives 183 → 179, stood in their space 39 → 47; lowered at the wheel 83 → 76; raised mid-drive 144 → 131, waited for room 1 → 0; hash 0xb54199b8eacdfecb → 0xe42073a976819fcd.
+- **Failing, left on purpose:** the crowd case's bus check (no bus stands in the road over 180 s). Bus 5 stands 710.7 s giving way to car 385, which waits for room behind car 698, which has stood 1,459 s waiting to change lanes with nowhere to go. Car 698 stood as long before this change (1,294 s), with no bus behind it. It is the driving's, #344 and #328, and the same jam ADR-0514 met (bus 6 behind car 385).
+
+**Not yet:** two of the spec's choices are not built: a park's lawn groups for a visit with no seat, and a short stroll on the park's own paths before going out of sight. Most visits (616 of 696 on river_town) find no free seat within 150 m and go out of sight at once. A park with more benches, its lawn groups, or a stroll would keep more of them in view (#348).

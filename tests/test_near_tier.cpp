@@ -1230,15 +1230,18 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // And again when a far person's drive moves their car and a car leg ahead no longer keeps a driver near (ADR-0516:
     // fewer of the town's cars on the road round the player): 15 at minute 12 -> 10 at minute 7, in 27 -> 21, out 12 ->
     // 11, 0xa9d0a7f101cf1cd2 -> 0xaede09446c72904f; contacts 0 (the hit checks above still fail, #336).
-    CHECK(mostNear == 10);
-    CHECK(mostNearAt == 7);
-    CHECK(c.intoPhysics == 29u);
-    CHECK(c.intoLane == 19u);
+    // (ADR-0539, a park visit goes into the park, a seat or out of sight: 10 at minute 7 -> 15 at minute 12, in 29 -> 30,
+    // out 19 -> 15, 0xec0bc88842764973 -> 0x3b90333213fb213b; contacts 0; the hit checks above still fail, #336, now with
+    // the driven cars' boxes among them, 52, and car 9 off its lane 700 s)
+    CHECK(mostNear == 15);
+    CHECK(mostNearAt == 12);
+    CHECK(c.intoPhysics == 30u);
+    CHECK(c.intoLane == 15u);
     CHECK(c.mostOverCap == 0);
     // (ADR-0517, drivers lowered like anyone: the same counts, 0xaede09446c72904f -> 0x12420e766d0aab9e)
     // (ADR-0518, a far driver raised mid-drive drives on near: more cars round the player, into physics 21 -> 29, back
     // 11 -> 19, 0x12420e766d0aab9e -> 0xec0bc88842764973; the most near 10 at minute 7 the same, contacts 0)
-    CHECK(hash == 0xec0bc88842764973ull);
+    CHECK(hash == 0x3b90333213fb213bull);
 }
 
 // THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at

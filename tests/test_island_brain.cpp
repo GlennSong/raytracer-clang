@@ -112,6 +112,13 @@ TEST_CASE(level_island_brain_runs_every_household) {
                     c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift, b.cost().ms / std::max<uint64_t>(1, b.cost().ticks),
                     b.cost().worstMs, stepMs / (static_cast<double>(minute) * ticksPerMinute), stepWorst, residentMbIsland());
     }
+    {
+        // WHY THE PEOPLE STANDING OUTSIDE STAND (ADR-0539): by where their day went, near and far
+        for (const std::pair<const std::string, std::pair<int, int>>& w : b.standingWhy())
+            std::printf("    [%s] standing outside: %d near, %d far: %s\n", "island", w.second.first, w.second.second, w.first.c_str());
+        std::printf("    [island] park visits with no seat or group of their own: %u given a seat in the park, %u out of sight there\n",
+                    b.counts().parkSeated, b.counts().parkOutOfSight);
+    }
     const citysim::CityBrainCounts& c = b.counts();
     std::printf("    [island] the brain's cost: %s\n", b.cost().describe().c_str());
     std::printf("    [island] the machine's last error: %s\n", b.machine()->lastError());

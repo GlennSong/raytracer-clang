@@ -218,7 +218,9 @@ struct CityBrainCounts {
     uint32_t loweredDriving = 0, loweredOnRoad = 0;
     // ADR-0518: a far driver raised mid-drive: their car put part-way along its route, or no room there (they stay far)
     uint32_t raisedOnRoute = 0, raiseWaited = 0;
-    uint32_t raisedAtStart = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
+    uint32_t raisedAtStart = 0;
+    // ADR-0539: park visits with no seat or group of their own: given a seat in the park, or spent out of sight there
+    uint32_t parkSeated = 0, parkOutOfSight = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
 };
 
 // WHAT ITS TICKS COST on the wall clock (reporting only; nothing reads it back): how many, their sum and the worst.
@@ -339,6 +341,9 @@ public:
     int farCount() const;
     // Whether resident `who` is far now (the clock runs their day; ADR-0493).
     bool residentFar(int who) const;
+    // WHY THE PEOPLE STANDING OUTSIDE STAND THERE (ADR-0539): the brain's people in `standing`, by the place their day
+    // went to (its kind, or "no place" for a walk point) and their day's state, near and far apart
+    std::map<std::string, std::pair<int, int>> standingWhy() const;
     // Who is inside each place now, by place (ADR-0508): the brain's own answer, one scan of its people.
     void insidePlaces(std::unordered_map<PlaceId, PlaceInside>& out) const;
     // Who is far, and why each near person is near (`brain? attention`).
