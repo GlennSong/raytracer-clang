@@ -3757,10 +3757,15 @@ TEST_CASE(road_model_33_the_shipped_levels_walks_in_the_lane_level) {
         // were two streets alongside one another, and s10 and s169 are gone. The 4 islands between them went with them.
         // 2 are new: the inner corner of j146, where s170 runs on as s168 at a 63-degree bend. Its arm 0's kerb end lies
         // 5.7 m from the nearest drawn sidewalk.)
+        // (ADR-0568, one level at a stated junction: river_town's two pieces 1 -> 0 and kerb end out 16 -> 17, the same
+        // corner, j90 0-1: the scrap of s228's sidewalk inside s227's carriageway it stood on is cut away, so its kerb end
+        // now lies in the paved junction. Five more corners lost their walk the same way (corner walks 562 -> 557: j28 1-2,
+        // j29 3-0, j72 0-1, j90 4-5, j120 1-2), where a sidewalk drawn over the crossing road's asphalt at a hill junction
+        // is now cut; each has a crosswalk people use, so none is a lone end: #358.)
         const bool lab = std::string(level) == "traffic_lab";
         const std::map<std::string, uint32_t> pinned =
             lab ? std::map<std::string, uint32_t>{{"kerb end out", 4}}
-                : std::map<std::string, uint32_t>{{"kerb end out", 16}, {"two pieces", 1}, {"carry-on", 8}};
+                : std::map<std::string, uint32_t>{{"kerb end out", 17}, {"carry-on", 8}};
         CHECK(cause == pinned);
         CHECK(kinds.count("turn_round") && kinds.at("turn_round") == (lab ? 16u : 31u));
         CHECK(sidewalks - inLargest == (lab ? 0u : 6u));
@@ -4766,7 +4771,10 @@ TEST_CASE(road_model_41_the_shipped_kinks_are_mitred) {
         // close to j120 for its angle). (Was also j0 6-0 and j14 5-0, whose kerb ends S2 put 37-48 m out, the walk between
         // them round a block face; since ADR-0477 states j14 and j0 each as two junctions, those kerbs are each street's
         // own sidewalk between two junctions, and no corner joins them: 3 -> 1.)
-        {"river_town", {"j90 0-1"}}};
+        // Since ADR-0568 none: the scrap of s228's sidewalk inside s227's carriageway at j90 is cut away, the two roads
+        // being one level at their stated junction (their own height profiles part by more than the level test there):
+        // {"j90 0-1"} -> {}.
+        {"river_town", {}}};
     for (const char* level : {"traffic_lab", "river_town"}) {
         const std::string path = std::string(RT_SOURCE_DIR) + "/assets/lanelab/planned/" + level + "_lanelab.json";
         const std::unique_ptr<Result> r =
@@ -4789,7 +4797,17 @@ TEST_CASE(road_model_41_the_shipped_kinks_are_mitred) {
             }
         }
         const Pavement unstated = redrawn(*r, false);
-        const Real sidewalkAdded = setArea(r->pavement.sidewalk) - setArea(unstated.sidewalk);
+        // the sidewalk the mitres add, measured inside the sidewalk mitre pieces only: since ADR-0568 the stated junctions
+        // also cut a sidewalk away where it lay over a crossing road's asphalt at a hill junction (river_town's whole
+        // sidewalk 1,523 m2 less than with nothing stated, its sidewalk over asphalt 6,772 -> 4,828 m2), which the mitres'
+        // gain is not
+        std::vector<Ring> sidewalkMitreRings;
+        for (const BandKink& k : kinks)
+            for (const Ring& piece : mitrePieces(g, k, g.sidewalkOuterHalfWidth(g.edges[static_cast<std::size_t>(k.edgeA)]),
+                                                 g.sidewalkOuterHalfWidth(g.edges[static_cast<std::size_t>(k.edgeB)])))
+                if (piece.size() >= 3u) sidewalkMitreRings.push_back(piece);
+        const PolySet sidewalkMitres = unionRings(sidewalkMitreRings);
+        const Real sidewalkAdded = setArea(intersectSets(r->pavement.sidewalk, sidewalkMitres)) - setArea(intersectSets(unstated.sidewalk, sidewalkMitres));
         const Real asphaltAdded = setArea(r->pavement.surface) - setArea(unstated.surface);
         const Real overlap = setArea(intersectSets(r->pavement.sidewalk, r->pavement.surface));
         const Real overlapBefore = setArea(intersectSets(unstated.sidewalk, unstated.surface));
@@ -4806,6 +4824,14 @@ TEST_CASE(road_model_41_the_shipped_kinks_are_mitred) {
         CHECK(sidewalkAdded > 0 && asphaltAdded > 0);
         CHECK(overlap <= overlapBefore + 1.0);
         CHECK(twoPieces == knownTwoPieces.at(level));
+        // THE KERB RETURNS AT HILL JUNCTIONS (ADR-0568): river_town's j5 corner between s42 and s5 (their own height profiles
+        // 2.13 m apart there) and j4's between s323 and s325 (1.77 m) are rounded, each piece's middle paved; with nothing
+        // stated (no junctions) they are not, the roads' own heights being more than the level test apart
+        if (std::string(level) == "river_town")
+            for (const Vec2& corner : {Vec2(-223.73, 333.48), Vec2(-414.16, 297.93)}) {
+                CHECK(contains(r->pavement.surface, corner));
+                CHECK(!contains(unstated.surface, corner));
+            }
     }
 }
 

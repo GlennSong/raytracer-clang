@@ -1,4 +1,5 @@
 #include "engine/procgen/city/roads/lanes/pavement.h"
+#include "engine/procgen/city/roads/lanes/deck_mesh.h"   // junctionAreas: the stated junctions' areas, for the kerb returns' one level
 #include "engine/procgen/city/roads/lanes/lanes.h"
 #include "engine/procgen/city/roads/lanes/polyline_ops.h"
 #include "engine/procgen/city/polyline.h"   // lineCross
@@ -262,6 +263,35 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
         if (cA.shoulder > 0 && cB.shoulder > 0) keep(shoulderMitres, mitrePieces(g, k, g.carriagewayHalfWidth(A), g.carriagewayHalfWidth(B)));
         if (cA.sidewalk > 0 && cB.sidewalk > 0) keep(sidewalkMitres, mitrePieces(g, k, g.sidewalkOuterHalfWidth(A), g.sidewalkOuterHalfWidth(B)));
     }
+    // ONE LEVEL AT A STATED JUNCTION (ADR-0568): two roads the road file states as arms (or inside stretches) of one junction
+    // meet there at grade -- the planner says so, and the builder does not ask their own height profiles, which on a hill
+    // part by more than sameLevelDz a few metres from the junction's point (river_town j5: s42 and s5 2.1 m apart at the
+    // corner, their drawn decks 0.87 m), leaving the corner without its kerb return and the return, once rounded, under the
+    // other road's sidewalk. A place is the junction's when it lies along each of the two roads within the junction's area
+    // there (junctionAreas: its arms' box edges and mouths, its stretches inside), or within the corner rounding's own reach
+    // past it (2 r: a kerb return of radius r runs on from where the kerbs cross by at most r tan(turn/2), r for a square
+    // corner). One road is one level with itself. Read by the corner rounding (the closing, below) and the sidewalk and
+    // shoulder cut (cutAtLevel). Other pairs (a gore, a carry-on, roads with no junction between them) still compare their
+    // own heights (the rest of that rule: #357).
+    std::vector<std::vector<std::pair<int, JunctionSpan>>> spansOn(g.edges.size());   // per road: (junction, its area along it)
+    {
+        const std::vector<JunctionArea> areas = junctionAreas(g);
+        for (std::size_t j = 0; j < areas.size(); ++j)
+            for (const JunctionSpan& sp : areas[j].spans)
+                if (sp.edge >= 0 && static_cast<std::size_t>(sp.edge) < spansOn.size()) spansOn[static_cast<std::size_t>(sp.edge)].emplace_back(static_cast<int>(j), sp);
+    }
+    const double junctionReach = 2 * g.rules.closing;
+    auto oneLevelAtJunction = [&](int ra, int rb, const Vec2& p) {
+        if (ra < 0 || rb < 0) return false;
+        if (ra == rb) return true;
+        const double sa = H.onRoad(ra, p).station, sb = H.onRoad(rb, p).station;
+        for (const std::pair<int, JunctionSpan>& pa : spansOn[static_cast<size_t>(ra)]) {
+            if (sa < pa.second.s0 - junctionReach || sa > pa.second.s1 + junctionReach) continue;
+            for (const std::pair<int, JunctionSpan>& pb : spansOn[static_cast<size_t>(rb)])
+                if (pb.first == pa.first && sb >= pb.second.s0 - junctionReach && sb <= pb.second.s1 + junctionReach) return true;
+        }
+        return false;
+    };
     std::vector<PolySet> inner, shoulders, sidewalks, medians;
     for (const EdgeSpec& e : g.edges) {
         const RoadClassSpec& c = g.cls(e); if (c.median > 0 && e.laneCount() == 0) medians.push_back(fromRing(spineRing(e.xy, c.median)));
@@ -296,7 +326,8 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
                 if (touching.size() < 2) return;
                 Vec2 c = centroidOf(piece.outer); bool keep = false; PolySet nearSet = offsetSet(pieceSet, 1.0);
                 for (size_t i = 0; i < touching.size() && !keep; ++i) for (size_t j = i + 1; j < touching.size() && !keep; ++j) {
-                    int a = touching[i], b = touching[j]; if (std::fabs(H.own(a, c) - H.own(b, c)) >= g.rules.sameLevelDz) continue;
+                    int a = touching[i], b = touching[j];
+                    if (!oneLevelAtJunction(L.lanes[static_cast<size_t>(a)].road(), L.lanes[static_cast<size_t>(b)].road(), c) && std::fabs(H.own(a, c) - H.own(b, c)) >= g.rules.sameLevelDz) continue;
                     PolySet x = intersectSets(out.footprints[static_cast<size_t>(a)], out.footprints[static_cast<size_t>(b)]);
                     if (!x.empty() && setArea(intersectSets(nearSet, x)) > 1e-6) keep = true;
                 }
@@ -402,19 +433,20 @@ void buildFootprints(const RoadLabGraph& g, const LaneSet& L, const DeckHeight& 
     auto cutAtLevel = [&](const PolySet& band, int owner, bool byShoulders) {
         const Box2 bb = bounds(band);
         std::vector<PolySet> cuts;
-        auto consider = [&](const PolySet& X, const std::function<double(const Vec2&)>& heightAt) {
+        // `road`: the cutter's road (-1: a median), one level with the band's own where a stated junction says so
+        auto consider = [&](const PolySet& X, int road, const std::function<double(const Vec2&)>& heightAt) {
             for (const Polygon2& piece : intersectSets(band, X)) {
                 if (piece.outer.size() < 3) continue;
                 const Vec2 q = inside(piece);
-                if (std::fabs(heightAt(q) - H.ownRoad(owner, q)) < g.rules.sameLevelDz) cuts.push_back(PolySet{piece});
+                if (oneLevelAtJunction(road, owner, q) || std::fabs(heightAt(q) - H.ownRoad(owner, q)) < g.rules.sameLevelDz) cuts.push_back(PolySet{piece});
             }
         };
         for (const std::vector<Cutter>* set : {&laneCuts, &hullCuts})
-            for (const Cutter& c : *set) if (overlaps(c.box, bb)) consider(c.set, [&](const Vec2& q) { return heightOf(c, q); });
+            for (const Cutter& c : *set) if (overlaps(c.box, bb)) consider(c.set, c.edge, [&](const Vec2& q) { return heightOf(c, q); });
         if (byShoulders)
-            for (const Cutter& c : shoulderCuts) if (overlaps(c.box, bb)) consider(c.set, [&](const Vec2& q) { return heightOf(c, q); });
+            for (const Cutter& c : shoulderCuts) if (overlaps(c.box, bb)) consider(c.set, c.edge, [&](const Vec2& q) { return heightOf(c, q); });
         for (const Polygon2& m : out.median)
-            if (overlaps(bounds(m), bb)) consider(PolySet{m}, medianHeight);
+            if (overlaps(bounds(m), bb)) consider(PolySet{m}, -1, medianHeight);
         return cuts.empty() ? band : differenceSets(band, unionAll(cuts));
     };
     static const bool layersFlat = std::getenv("RT_LAYERS_FLAT") != nullptr;   // A/B: the old plan-only cut

@@ -26257,3 +26257,49 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
 - Not run: the island's level cases (the 35 GB bake, with the road model rebuilt on load). Its driving hash (0xd1221ef708c4c311 at ADR-0564, unpinned in the tests) will move: cars now find routes over the freeway.
 
 **Left** (filed): kerb returns refused at hill junctions (ADR-0568, next); the connector height blend (#354); long connectors across spread junctions (#355); the turns at acute meetings no 5 m car can make, road-file intent (#356).
+
+## ADR-0568 — Kerb returns take "one level" from the stated junction, not from the roads' own heights (2026-11-29)
+
+**Words:**
+- A *kerb return* is the rounded corner of the pavement where two roads' kerbs meet. The build makes them by *closing* the lane footprints (grow them by the road file's `closing` radius r, 3 m on river_town and the island, then shrink them back), which fills each concave corner with a quarter-round piece (a *fillet*).
+- A road's *own height* is its planned height profile at a point (`DeckHeight::own`), before the junction's decks are blended together into the *drawn deck*.
+- *sameLevelDz* is the rules' 1 m: two surfaces closer than that are one level.
+
+**What was wrong (#352, cause A):** a fillet was kept only if the two lanes it joins had own heights within sameLevelDz at the piece. At a junction on a hill, two arms' own profiles part by more than that a few metres from the junction's point, though the drawn decks there agree. So the corner was left square. Examples on river_town:
+- j5, s42/s5: own heights 10.82 vs 12.95 m at the corner, drawn decks 0.87 m apart;
+- j4, s323/s325: 1.77 m apart.
+
+A car turning from kerb lane to kerb lane round a square corner cuts it. The corner check then closed the turn to every vehicle: at j5 the car's side is 0.013 m off lane 142's footprint. The same test decided where a road's sidewalk is cut by another road's asphalt (`cutAtLevel`). So at those junctions the sidewalk slab was drawn over the crossing road's carriageway.
+
+**What happens:**
+- Two roads the road file states as arms (or inside stretches) of one junction are one level there. The builder reads the statement and does not compare heights (Glenn's rule: the planner states, the builder checks, never infers).
+- **What counts as "there":** along each of the two roads, within the junction's area (`junctionAreas`: its arms' box edges and mouths, its stretches inside), or within 2 r of it. 2 r is the rounding's own reach: a kerb return of radius r runs on from where the kerbs cross by r tan(turn/2), which is r for a square corner. A lane is one level with its own road.
+- **Where it is used:** one function, `oneLevelAtJunction` in `pavement.cpp` buildFootprints, read by both the corner rounding (the closing) and the sidewalk and shoulder cut.
+- **Not changed:** pairs with no junction between them (a gore, a carry-on, roads that only kink) still compare own heights, and so does the surface pass's grouping of lanes into levels. That rest is #357.
+
+**Measured:**
+
+| | before | after |
+|---|---|---|
+| river_town car corner faults | 145 (115 off the road, 30 too tight) | 129 (99, 30): 18 fixed, 2 new |
+| river_town largest part a car can get round | 87.6% | 88.1% |
+| river_town sidewalk over asphalt (road_model_41) | 6,772 m2 | 4,828 m2 |
+| river_town kerb returns kept because the junction is stated | - | 80 pieces, 289 m2 |
+| island car corner faults | 146 | 145 (j342 p1_s83.f2 -> p1_s238.b1 fixed) |
+| island largest part | 97.7% | 97.7% |
+
+- **The island barely moves.** Its corner faults are spread thin (87 junctions, 1-3 each) and are mostly not hill-junction corners. Its 78 "leaves the paved road" faults left are the connector-height and spread-junction kinds (#354, #355), and its 67 tight ones are the acute corners (#356).
+- **The 2 new river_town faults** are at j8 (far turn s50.b0 -> s48.f0) and j120 (straight s228.f1 -> s346.f1), steep junctions whose decks span several metres (j120: -8.4 to -1.2 m at the fault's point). The new return changes which lane owns that pavement and so the heights there. Same territory as #354; not explained in detail.
+
+**Re-pins:**
+- `road_model_41_the_shipped_kinks_are_mitred`:
+  - river_town's corners with the sidewalk in two pieces {"j90 0-1"} -> {}: the scrap of s228's sidewalk inside s227's carriageway is cut away.
+  - "the mitres add sidewalk" is now measured inside the mitre pieces only. With nothing stated, no junction cuts the sidewalk, so the whole-sidewalk difference went negative (-1,523 m2), which is not the mitres' doing.
+  - New check: the j5 and j4 corners are paved, and are not with nothing stated. That check fails on the old rule.
+- `road_model_33_the_shipped_levels_walks_in_the_lane_level`:
+  - river_town's lone ends kerb end out 16 -> 17 and two pieces 1 -> 0: the same corner, j90 0-1, whose kerb end now lies in the paved junction.
+  - Five more corners lost their corner walk (562 -> 557: j28 1-2, j29 3-0, j72 0-1, j90 4-5, j120 1-2). Each still has a crosswalk people use, and the sidewalks cut off stay 6. Filed as #358.
+
+**Checks:** lanes_tests 157/158 (`road_model_26` fails its 6 checks without this change too), driving_tests 202/202, and run_tests filtered on pavement, deck, kerb, sidewalk and tolerance_literals all pass.
+
+**Not done: the bake tag.** The footprints change, so `kLanesBuildTag` must be bumped for the levels' road bakes and road models to pick this up. That tag is in the lots key (the lots producer mixes in the city's key), so the bump re-bakes the lots of every lanes level, the island's included. It waits on Glenn's OK. Until then a level loaded from its cache keeps the old pavement, and the level cases cannot see this change.
