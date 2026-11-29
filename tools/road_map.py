@@ -73,18 +73,30 @@ def main():
     ap.add_argument("--out")
     ap.add_argument("--name", default="")
     ap.add_argument("--tolerance", type=float, default=0.4, help="metres a simplified lane may stray from its line")
+    ap.add_argument("--geometry", help="an earlier road_map.json to take the lanes and junctions from, when DIR has no "
+                                       "lane_graph.svg (the lanes and junctions must be the same: only turns changed)")
     a = ap.parse_args()
     D = a.dir
     out = a.out or os.path.join(D, "road_map")
     os.makedirs(out, exist_ok=True)
 
-    svg = open(os.path.join(D, "lane_graph.svg")).read()
-    t = re.search(r"drawn at \(x - (-?[\d.]+), (-?[\d.]+) - y\)", svg)
-    ox, oy = float(t.group(1)), float(t.group(2))
+    prior = None
+    if os.path.exists(os.path.join(D, "lane_graph.svg")):
+        svg = open(os.path.join(D, "lane_graph.svg")).read()
+        t = re.search(r"drawn at \(x - (-?[\d.]+), (-?[\d.]+) - y\)", svg)
+        ox, oy = float(t.group(1)), float(t.group(2))
+        # LANES, in lane id order
+        lanes = [pointsOf(m) for m in re.findall(r"<polyline[^>]*points='([^']*)'", group(svg, "lanes"))]
+    elif a.geometry:
+        prior = json.load(open(a.geometry))
+        ox, oy = prior["origin"]
+        lanes = [None] * prior["laneCount"]
+        for lst in prior["lanes"].values():
+            for lane in lst:
+                lanes[lane[0]] = [(lane[k] / 10, lane[k + 1] / 10) for k in range(1, len(lane), 2)]
+    else:
+        sys.exit("no lane_graph.svg in %s (pass --geometry an earlier road_map.json)" % D)
     toSvg = lambda x, y: (x - ox, oy - y)
-
-    # LANES, in lane id order
-    lanes = [pointsOf(m) for m in re.findall(r"<polyline[^>]*points='([^']*)'", group(svg, "lanes"))]
 
     # REACH: the reason each lane outside the largest part is outside it
     cats = {}           # category key -> label
@@ -106,15 +118,15 @@ def main():
 
     lanesByCat = {}
     for i, pts in enumerate(lanes):
-        s = rdp(pts, a.tolerance)
+        s = pts if prior else rdp(pts, a.tolerance)
         flat = []
         for x, y in s:
             flat += [round(x * 10), round(y * 10)]
         lanesByCat.setdefault(catOf[i], []).append([i] + flat)
 
     # JUNCTIONS
-    junctions = []
-    jg = group(svg, "junctions")
+    junctions = list(prior["junctions"]) if prior else []
+    jg = "" if prior else group(svg, "junctions")
     for poly, tx, ty, label in re.findall(
             r"<polygon points='([^']*)'/>\s*<text x='([\d.-]+)' y='([\d.-]+)'[^>]*>J(\d+)</text>", jg):
         pts = pointsOf(poly)
