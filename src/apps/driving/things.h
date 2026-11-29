@@ -123,9 +123,14 @@ OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engi
 // from a path's box than it could be from the path and still matter is not measured against the path.
 class ThingGrid {
 public:
-    static constexpr Real kCell = 32.0;   // m
+    // m: a cell (8 m cells, nearer the reach a thing is looked for across a line, were slower: twice the grid's making
+    // and more cells looked up a path, for no fewer things beside it -- the people on the pavement, ADR-0564)
+    static constexpr Real kCell = 32.0;
     void build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads);
-    bool near(engine::Vec2 centre, Real radius, std::vector<uint32_t>& out) const;
+    // THE THINGS NEAR A PATH'S LINE (ADR-0564): every thing in a cell that some segment of path `path`'s centre line
+    // reaches within `reach` (each segment's box, widened by `reach`), ascending, each once. False where those are more
+    // cells than there are things (the caller looks at them all).
+    bool nearPath(engine::PathId path, Real reach, std::vector<uint32_t>& out) const;
     Real widest() const { return widest_; }   // the most any thing reaches either side of its middle (m)
     // Is `p` farther than `reach` from every point of path `path`'s centre line (measured to the line's box)? False when
     // it may be within reach, or the path has no box.
@@ -140,6 +145,10 @@ private:
     std::vector<PathBox> pathBoxes_;
     static uint64_t key(int64_t x, int64_t z) { return (static_cast<uint64_t>(x) << 32) ^ static_cast<uint64_t>(z & 0xffffffff); }
     std::unordered_map<uint64_t, std::vector<uint32_t>> cells_;
+    // (the one cell walk: the cells of the box [x0, x1] x [z0, z1], their keys appended)
+    static void boxCells(int64_t x0, int64_t x1, int64_t z0, int64_t z1, std::vector<uint64_t>& keys);
+    // ...and the things in `keys`' cells (each key once), ascending
+    void thingsIn(std::vector<uint64_t>& keys, std::vector<uint32_t>& out) const;
     std::size_t count_ = 0;
     Real widest_ = 0;
 };

@@ -29,43 +29,48 @@ void AnnouncementBoard::begin(uint64_t tick, std::size_t crossingCount) {
     entries_.clear();
     tick_ = tick;
     crossingCount_ = crossingCount;
-    firstOf_.assign(crossingCount + 1, 0);
+    sealed_ = false;
 }
 
 void AnnouncementBoard::seal() {
-    // Count each crossing point's, turn the counts into where each begins, then file them there.
-    firstOf_.assign(crossingCount_ + 1, 0);
-    std::size_t kept = 0;
+    // Each crossing point's together, in the order they were added (stable: as the counting sort put them), then each
+    // crossing point's run in board order.
+    filed_.clear();
     for (const Announcement& a : entries_)
-        if (a.crossing.valid() && a.crossing.index < crossingCount_) {
-            ++firstOf_[a.crossing.index + 1];
-            ++kept;
-        }
-    for (std::size_t c = 0; c < crossingCount_; ++c) firstOf_[c + 1] += firstOf_[c];
-    filed_.resize(kept);
-    for (const Announcement& a : entries_) {
-        if (!a.crossing.valid() || a.crossing.index >= crossingCount_) continue;
-        // firstOf_[c] is used as the next free place for crossing c while filing, then set back below.
-        filed_[firstOf_[a.crossing.index]++] = a;
+        if (a.crossing.valid() && a.crossing.index < crossingCount_) filed_.push_back(a);
+    std::stable_sort(filed_.begin(), filed_.end(),
+                     [](const Announcement& a, const Announcement& b) { return a.crossing.index < b.crossing.index; });
+    for (std::size_t i = 0; i < filed_.size();) {
+        std::size_t e = i + 1;
+        while (e < filed_.size() && filed_[e].crossing.index == filed_[i].crossing.index) ++e;
+        if (e - i > 1) std::sort(filed_.begin() + static_cast<std::ptrdiff_t>(i), filed_.begin() + static_cast<std::ptrdiff_t>(e), boardOrder);
+        i = e;
     }
-    // Each crossing point's run is now [firstOf_[c - 1], firstOf_[c]): shift the index back one, and order each run.
-    for (std::size_t c = crossingCount_; c > 0; --c) firstOf_[c] = firstOf_[c - 1];
-    firstOf_[0] = 0;
-    for (std::size_t c = 0; c < crossingCount_; ++c)
-        if (firstOf_[c + 1] - firstOf_[c] > 1)
-            std::sort(filed_.begin() + firstOf_[c], filed_.begin() + firstOf_[c + 1], boardOrder);
     entries_.swap(filed_);
+    sealed_ = true;
     most_ = std::max(most_, entries_.size());
 }
 
 AnnouncementRange AnnouncementBoard::onCrossings(uint32_t first, uint32_t end) const {
     AnnouncementRange r;
     r.first = r.last = entries_.data();
-    if (first >= end || first >= crossingCount_ || firstOf_.size() != crossingCount_ + 1) return r;
-    const std::size_t hi = std::min<std::size_t>(end, crossingCount_);
-    r.first = entries_.data() + firstOf_[first];
-    r.last = entries_.data() + firstOf_[hi];
+    if (!sealed_ || first >= end || first >= crossingCount_) return r;
+    const uint32_t hi = static_cast<uint32_t>(std::min<std::size_t>(end, crossingCount_));
+    const auto below = [](const Announcement& a, uint32_t c) { return a.crossing.index < c; };
+    r.first = entries_.data() + (std::lower_bound(entries_.begin(), entries_.end(), first, below) - entries_.begin());
+    r.last = entries_.data() + (std::lower_bound(entries_.begin(), entries_.end(), hi, below) - entries_.begin());
     return r;
+}
+
+void AnnouncementBoard::crowded(std::vector<uint32_t>& out) const {
+    out.clear();
+    if (!sealed_) return;
+    for (std::size_t i = 0; i < entries_.size();) {
+        std::size_t e = i + 1;
+        while (e < entries_.size() && entries_[e].crossing.index == entries_[i].crossing.index) ++e;
+        if (e - i > 1) out.push_back(entries_[i].crossing.index);
+        i = e;
+    }
 }
 
 AnnouncementRange AnnouncementBoard::on(engine::CrossingId c) const {

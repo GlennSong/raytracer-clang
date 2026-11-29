@@ -98,9 +98,10 @@ struct AnnouncementRange {
     std::size_t size() const { return static_cast<std::size_t>(last - first); }
 };
 
-// THE BOARD, rewritten every tick: an INDEXED FLAT ARRAY. Announcements are filed by crossing point (a counting sort over
-// the graph's crossing ids, which are dense), each crossing point's few in order of arrival, then who, then path; an
-// index of where each crossing point's announcements begin makes finding them one lookup.
+// THE BOARD, rewritten every tick: a FLAT ARRAY filed by crossing point, each crossing point's few in order of arrival,
+// then who, then path; a crossing point's are found by a binary search. (It was a counting sort over every crossing id
+// of the graph, and an index of them all: on the island, 164,933 crossing points walked five times a tick to file a few
+// hundred announcements, 0.22 ms with no car on the road. Filed by sorting the announcements, ADR-0564: the same order.)
 class AnnouncementBoard {
 public:
     // Wipes it for tick `tick`, on a graph of `crossingCount` crossing points, keeping its memory.
@@ -115,6 +116,8 @@ public:
     // Those on every crossing point with an id from `first` up to (not including) `end`: a junction's own crossing
     // points have ids next to each other (Junction::crossings).
     AnnouncementRange onCrossings(uint32_t first, uint32_t end) const;
+    // THE CROSSING POINTS TWO OR MORE ANNOUNCED ON, ascending: where cars may meet (ConflictResolver::study).
+    void crowded(std::vector<uint32_t>& out) const;
     // The announcement by `who` on `c` from path `onPath`, or null.
     const Announcement* find(engine::CrossingId c, uint64_t who, engine::PathId onPath) const;
 
@@ -127,8 +130,8 @@ public:
 private:
     std::vector<Announcement> entries_;
     std::vector<Announcement> filed_;       // working memory for filing
-    std::vector<uint32_t> firstOf_;         // per crossing id, and one more: where its announcements begin
     std::size_t crossingCount_ = 0;
+    bool sealed_ = false;                   // filed: it may be read
     uint64_t tick_ = 0;
     std::size_t most_ = 0;
 };

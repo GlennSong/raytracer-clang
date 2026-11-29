@@ -189,6 +189,7 @@ private:
     };
 
     std::vector<Met> met_;
+    std::vector<uint32_t> crowded_;   // (study: the crossing points two or more announced on)
     std::vector<SettledConflict> settled_;
     std::vector<uint32_t> byPair_;   // settled_ by pair of cars, then group (order() reads it after the study)
     ConflictCounts counts_;

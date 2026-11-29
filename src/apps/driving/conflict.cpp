@@ -199,8 +199,12 @@ void ConflictResolver::study(const engine::LaneGraph& roads, const RightOfWay& r
     counts_ = ConflictCounts();
     noJunction_ = static_cast<uint32_t>(roads.junctions.size());
 
-    // 1. Every pair of cars met on one crossing point, from different paths, where somebody must give way.
-    for (uint32_t c = 0; c < roads.crossings.size(); ++c) {
+    // 1. Every pair of cars met on one crossing point, from different paths, where somebody must give way. (The crossing
+    // points two or more announced on, in order: walking every crossing point of the island to find them was 0.36 ms a
+    // tick with no car on the road, ADR-0564.)
+    board.crowded(crowded_);
+    for (const uint32_t c : crowded_) {
+        if (c >= roads.crossings.size()) continue;
         const engine::CrossingId cid(c);
         const AnnouncementRange on = board.on(cid);
         if (on.size() < 2) continue;

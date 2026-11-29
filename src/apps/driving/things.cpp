@@ -213,6 +213,8 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
 // A HAIR OF SLACK in ThingGrid::beyond (ADR-0534): a point the centre line itself would measure exactly at the reach is
 // never passed over by the box's test (relative, and absolute for a reach of 0)
 constexpr Real kBeyondSlack = 1e-9;
+// m: the slack over the reach a thing is looked for near a path's line by (ADR-0564)
+constexpr Real kNearPathSlack = 1.0;
 
 bool ThingGrid::beyond(engine::PathId path, engine::Vec2 p, Real reach) const {
     if (path.index >= pathBoxes_.size()) return false;
@@ -224,19 +226,35 @@ bool ThingGrid::beyond(engine::PathId path, engine::Vec2 p, Real reach) const {
     return dx * dx + dy * dy > r * r;
 }
 
-bool ThingGrid::near(engine::Vec2 centre, Real radius, std::vector<uint32_t>& out) const {
-    const int64_t x0 = static_cast<int64_t>(std::floor((centre.x - radius) / kCell));
-    const int64_t x1 = static_cast<int64_t>(std::floor((centre.x + radius) / kCell));
-    const int64_t z0 = static_cast<int64_t>(std::floor((centre.y - radius) / kCell));
-    const int64_t z1 = static_cast<int64_t>(std::floor((centre.y + radius) / kCell));
-    if (static_cast<double>(x1 - x0 + 1) * static_cast<double>(z1 - z0 + 1) > static_cast<double>(count_)) return false;
-    out.clear();
+void ThingGrid::boxCells(int64_t x0, int64_t x1, int64_t z0, int64_t z1, std::vector<uint64_t>& keys) {
     for (int64_t x = x0; x <= x1; ++x)
-        for (int64_t z = z0; z <= z1; ++z) {
-            const std::unordered_map<uint64_t, std::vector<uint32_t>>::const_iterator c = cells_.find(key(x, z));
-            if (c != cells_.end()) out.insert(out.end(), c->second.begin(), c->second.end());
-        }
+        for (int64_t z = z0; z <= z1; ++z) keys.push_back(key(x, z));
+}
+
+void ThingGrid::thingsIn(std::vector<uint64_t>& keys, std::vector<uint32_t>& out) const {
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    out.clear();
+    for (const uint64_t k : keys) {
+        const std::unordered_map<uint64_t, std::vector<uint32_t>>::const_iterator c = cells_.find(k);
+        if (c != cells_.end()) out.insert(out.end(), c->second.begin(), c->second.end());
+    }
     std::sort(out.begin(), out.end());
+}
+
+bool ThingGrid::nearPath(engine::PathId path, Real reach, std::vector<uint32_t>& out) const {
+    if (!roads_ || path.index >= roads_->paths.size()) return false;
+    const engine::Path& P = roads_->paths[path.index];
+    std::vector<uint64_t> keys;
+    for (uint32_t k = P.curve.first; k + 1 < P.curve.end(); ++k) {
+        const engine::Vec2 a = roads_->points[k], b = roads_->points[k + 1];
+        boxCells(static_cast<int64_t>(std::floor((std::min(a.x, b.x) - reach) / kCell)),
+                 static_cast<int64_t>(std::floor((std::max(a.x, b.x) + reach) / kCell)),
+                 static_cast<int64_t>(std::floor((std::min(a.y, b.y) - reach) / kCell)),
+                 static_cast<int64_t>(std::floor((std::max(a.y, b.y) + reach) / kCell)), keys);
+        if (keys.size() > count_) return false;
+    }
+    thingsIn(keys, out);
     return true;
 }
 
@@ -257,9 +275,10 @@ ThingAhead findThingAhead(const engine::LaneGraph& roads, engine::PathId path, R
             continue;
         }
         const engine::Vec2 first = roads.points[P.curve.first];
-        // (every point of the path lies within its length of its start: a thing farther from it than that and its reach
-        // across is beside no part of the path, so only the things near its start need be looked at, ADR-0534)
-        const bool someOnly = grid && grid->near(first, P.length + myHalfWidth + clearance + grid->widest(), nearby);
+        // (only the things near the path's line can be in its way: no farther from it than my reach across and the
+        // coming widening, nearestOn's test below; a metre of slack over the cells' edges. A disc round the path's start
+        // as wide as the path is long, ADR-0534, held every one of them too, and twice as many more: ADR-0564)
+        const bool someOnly = grid && grid->nearPath(pid, myHalfWidth + clearance + grid->widest() + kComingWiden + kNearPathSlack, nearby);
         const std::size_t looked = someOnly ? nearby.size() : things.size();
         for (std::size_t n = 0; n < looked; ++n) {
             const RoadThing& th = things[someOnly ? nearby[n] : n];

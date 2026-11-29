@@ -26169,3 +26169,53 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
 - river_town (one part of the walks; every car already in the main part): its counts and hashes are unchanged, and its repeatable case gives the same hashes as at ADR-0561. brain_lab 13/13. near_tier as before: the same hash, and the same failures (#336, #349).
 - **The 1-against-N cases still match.** The island's, 1 minute: the same at 1, 8 and 24 threads, now state 0xd1221ef708c4c311 and drawn 0x44a4de3740469f0b (were 0x2d69c58a52366b8a and 0x77c73495d5b2fa8a, ADR-0561: the island has 16,470 cars). The brain is 10.40 ms a tick at 1 thread, 6.19 at 8 and 24.
 - **Nothing re-pinned:** no pinned case runs a level with more than one big part of the road.
+
+## ADR-0564 — The driving's tick: the board filed from its announcements, the things looked for along a path's line (2026-11-29)
+
+**Words:**
+- *The board*: each tick, every driven car announces the crossing points ahead that it will reach, and when (`AnnouncementBoard`). The give-way judgements and the conflict resolver read it.
+- *Crossing point*: a place where two paths of the lane level cross or join. The island has 164,933 of them.
+- *Things*: what a driver may find in its way that is not a driven car, mostly people on or beside the road near the player, and cars left standing (`RoadThing`, ADR-0451). `findThingAhead` looks for the nearest along the way ahead; `ThingGrid` keeps them by 32 m cell (ADR-0534).
+
+**Why:** Weyby's midday driving cost 3.24 ms a tick against Saltwood's 1.42 (ADR-0563). Measured at the same moment (headless, the island from 11:45, the player held in each town), it is not Weyby's own:
+- with no car on the road, 0.64 ms a tick went to announcing, in both towns: work over every crossing point of the island;
+- with about 120 cars on the road, `findThingAhead` was 60% of the tick: 600–770 things looked at a call.
+
+**What happens:**
+- **The board is filed by sorting its own announcements** (`AnnouncementBoard::seal`). They are put together by crossing point in the order they came (a stable sort), then each crossing point's few in board order, exactly as the counting sort and the per-crossing sort left them. A crossing point's are found by a binary search (`onCrossings`).
+  - **Measured first** (timed on their own, no car on the road): the board's begin 0.04 ms and its seal 0.18 ms a tick, walking every crossing point five times; the resolver's study 0.36 ms, asking each of them whether two announced there. Who is behind whom, 0.06 ms, is a walk over the paths and was left.
+  - **The resolver's study** reads only the crossing points two or more announced on (`AnnouncementBoard::crowded`, ascending, the order the loop over every crossing point took).
+- **The things are looked for near the path's line** (`ThingGrid::nearPath`): the cells that each segment of the path's line reaches within the driver's reach across (its half width, the clearance, the widest thing's half width, the coming widening and a metre's slack), not a disc round the path's start as wide as the path is long.
+  - Every thing the look could accept lies within that reach of the line, so it is in those cells. It is taken in the same ascending order, so the same thing is found.
+  - The one cell walk is `ThingGrid::boxCells`; there was no "cells along a segment" query to extend (ADR-0513's walkway segments are filed by cell, and `AgentGrid::queryKept` is a box round a point).
+  - **Tried and left:** 8 m cells, nearer the reach. Looked up a path they held no fewer things beside it (the people on the pavement), and the grid took twice as long to make: the driving was 0.3 ms a tick dearer.
+
+**What this deletes:**
+- `AnnouncementBoard::firstOf_`, the index over every crossing point, and its counting sort.
+- `ThingGrid::near`, the disc query (its one caller now asks `nearPath`).
+
+**Measured** (the island, headless, from 11:45, each run beside its counterpart; ms a tick, the driving's model):
+
+| | before | after |
+|---|---|---|
+| **Weyby, 116 cars on the road (4 min)** | 3.83 | 3.10 |
+| ...announcing | 0.83 | 0.31 |
+| ...`findThingAhead` (things looked at a call) | 2.23 (608) | 2.02 (306) |
+| **Weyby, 145 cars (6 min)** | 4.89 | 4.07 |
+| **Saltwood, 133 cars (4 min)** | 2.67 | 2.04 |
+| ...announcing | 0.83 | 0.30 |
+| ...`findThingAhead` (things looked at a call) | 1.17 (400) | 1.07 (163) |
+| **Saltwood, 172 cars (6 min)** | 4.41 | 3.74 |
+| **No car on the road (1 min): Weyby, Saltwood** | 0.88, 0.81 | 0.30, 0.25 |
+
+- **Announcing:** saved 0.52 ms a tick, the same in both towns.
+- **The things:** saved 0.1–0.3 ms. Half the things looked at, but the ones beside the line (about 90–110 a call in Weyby, 45–60 in Saltwood: the people on the pavement) are all measured against it as before, and that is most of the cost. A cheaper way to measure them is the next thing, not this.
+- The same calls, cars and counts in every pair of runs (50,621 `findThingAhead` calls at 4 minutes in Weyby either way).
+
+**Checks:**
+- **Bit-identical, nothing re-pinned:**
+  - the island's 1-against-N case at 1, 8 and 24 threads: state 0xd1221ef708c4c311, drawn 0x44a4de3740469f0b, as at ADR-0563;
+  - river_town's: 0x54cb43e1033ae97f and 0xd95d05072fe300f9, as at ADR-0561;
+  - near_tier_in_the_crowd's driving hash 0x07f8162b0cce574f and every count;
+  - brain_lab 13/13.
+- The unit suite passes, 1,578 cases. The failing checks are the ones failing before (#344, the drivable grades, no_way_past, #336 and #349).
