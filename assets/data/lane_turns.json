@@ -47,11 +47,11 @@
     "source": "[~] CVC 21460 (a solid line is not crossed) with MUTCD 3B.04 para 30 (solid lane lines on junction approaches discourage lane changing); which kinds hold is a guess: a pocket or slip lane is still being moved into there"
   },
   "turns": [
-    {"turn": "straight", "when": "straight_on", "kinds": ["through"], "lanes": "every", "into": "same_slot",
+    {"turn": "straight", "when": "straight_on", "kinds": ["through", "ramp"], "lanes": "every", "into": "same_slot",
      "source": "[~] each lane carries on in its own lane: CVC 21658 (a) (drive within a single lane) read across the junction; the slot rule is a convention"},
-    {"turn": "near_turn", "when": "straight_on", "kinds": ["through", "turn", "slip"], "lanes": {"from": "kerb", "count": 1}, "into": "same_side",
+    {"turn": "near_turn", "when": "straight_on", "kinds": ["through", "turn", "slip", "ramp"], "lanes": {"from": "kerb", "count": 1}, "into": "same_side",
      "source": "CVC 22100 (a): the turn toward the kerb is made from the lane nearest the kerb, into the lane nearest the kerb (read for driving on the left)"},
-    {"turn": "far_turn", "when": "straight_on", "kinds": ["through", "turn"], "lanes": {"from": "centre", "count": 1}, "into": "same_side",
+    {"turn": "far_turn", "when": "straight_on", "kinds": ["through", "turn", "ramp"], "lanes": {"from": "centre", "count": 1}, "into": "same_side",
      "source": "CVC 22100 (b): the turn across the oncoming traffic is made from the lane nearest the centre line, into the lane nearest it (read for driving on the left)"},
     {"turn": "near_turn", "when": "no_straight_on", "kinds": ["through", "turn", "slip"], "lanes": {"from": "kerb", "share": "more"}, "into": "same_side",
      "source": "[~] where an arm cannot go straight on, its lanes share the two turns, the kerb side the near turn: CVC 22100 with two turn lanes (MUTCD 3B.20 lane-use arrows for multiple turn lanes); the split is a guess"},

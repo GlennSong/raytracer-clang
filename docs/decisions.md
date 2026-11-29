@@ -26219,3 +26219,41 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
   - near_tier_in_the_crowd's driving hash 0x07f8162b0cce574f and every count;
   - brain_lab 13/13.
 - The unit suite passes, 1,578 cases. The failing checks are the ones failing before (#344, the drivable grades, no_way_past, #336 and #349).
+
+## ADR-0565 — An off-ramp's lane takes its turns at its terminal: the freeway joins the towns (2026-11-29)
+
+**Words:**
+- A *terminal* is the junction where a ramp meets the cross street (here every diamond's four: off-ramp, on-ramp, the cross street both ways).
+- A *part* is a set of lane paths a car can drive round, each reachable from every other; the *largest part* is the biggest.
+- A *corner fault* is a turn the road file states whose corner fits no vehicle (too tight a bend, or the body leaves the paved road).
+- The *turn table* is `assets/data/lane_turns.json`: which arriving lanes, by kind and slot, take which kind of turn (ADR-0426).
+
+**What was wrong (#352):** half the island's lane paths (50.2%) were outside the largest part, and none of the 144 freeway lane paths were in it. The cause was not a corner. All 16 off-ramps arrive at their terminal and take no turn, because no row of the turn table names the `ramp` kind (`model_problems.txt`: "arriving lane d0_0_0_a_off.f0 (kind ramp, slot 0) takes no turn: no row of lane_turns.json gives a ramp lane a turn here"; the off-ramp lanes' "next: nothing"). The on-ramps were fed from the terminals, so a car could get on the freeway and never off. Each carriageway became a one-way part of under 100 paths, and every lane that led only onto the freeway (7,665 lanes counted as "leads into a junction whose turns fit no vehicle") dropped out with it.
+
+**What happens:** the three rows for an arm with a way straight on (straight, near_turn, far_turn) list `ramp` among their kinds. Every terminal states the off-ramp's through partner as the on-ramp across, so an off-ramp's one lane takes all three: across to the on-ramp, and either way along the cross street. A data edit (kinds are data); no C++ changed. No ramp lane took a turn anywhere before, so only junctions that reported "takes no turn" change.
+
+**Measured** (`lanes_tool lanegraph assets/lanelab/planned/island_8_nature_lanelab.json`, before at cb01c14e, after this change):
+
+| | before | after |
+|---|---|---|
+| largest part a car can get round | 50.2% of lane paths | 97.7% |
+| car, with lane changes / without | 33.8% / 24.6% | 96.9% / 70.1% |
+| freeway lane paths in the car's largest part, without lane changes | 0 of 144 | 36 of 144 (all 144 with lane changes) |
+| stated turns / connectors | 17,024 / 16,873 | 17,072 / 16,921 (48 = 16 terminals x 3) |
+| lanes outside: "leads into a junction with turns that fit no vehicle" | 7,665 | 60 |
+| car corner faults | 146 | 146 (none at the terminals) |
+| long-vehicle corner faults | 4,242 | 4,274 (32 at the terminals: their bends are 6-10 m, the tool's long vehicle turns in 10 m) |
+| "takes no turn" (road model's problems) | 16 | 0 |
+
+**Which towns share a part** (lane paths without connectors, counted by the nearest town hub; with lane changes):
+- before: Saltwood + Weyby + Coldwell + Deerhaven (8,229); Brookcliff + Dunwyn Harbor + Heathholm (3,689); Carrcombe Harbor + Ivycombe + Marlwick (2,954); Port Penwood (877); each freeway carriageway on its own (72, 72);
+- after: all eleven towns, the freeway, its ramps and the links between towns are one part (16,037 of 16,321). Left out are small pieces of a few paths each (the largest the 56 Ivycombe lanes behind corner faults, outside it without lane changes).
+
+**Checks:**
+- `road_model_14_the_turn_table_by_hand`: its "a lane no row covers is said" case used a ramp lane; it now uses an `aux` lane, which no row names. A new case checks that an off-ramp lane at a diamond terminal takes three turns and is not reported. With the old table that case fails (2 checks), so it can fail.
+- The road model's cache key already holds the turn table's hash (road_model_cache.h), so every level's saved road model is rebuilt on its next load. No tag bump. The lots key does not read the turn table, so there is no re-bake.
+- traffic_lab's pinned run ends at its pin, 0xeded05b162a7469c (its known failing report check as before); traffic_lab has no ramp ending at a junction, and neither has river_town.
+- driving_tests 202/202. lanes_tests 157/158: `road_model_26_kerb_spaces_are_handed_to_the_agent_brain_as_places` fails the same 6 checks with the old turn table, so it is not this change.
+- Not run: the island's level cases (the 35 GB bake, with the road model rebuilt on load). Its driving hash (0xd1221ef708c4c311 at ADR-0564, unpinned in the tests) will move: cars now find routes over the freeway.
+
+**Left** (filed): kerb returns refused at hill junctions (ADR-0568, next); the connector height blend (#354); long connectors across spread junctions (#355); the turns at acute meetings no 5 m car can make, road-file intent (#356).

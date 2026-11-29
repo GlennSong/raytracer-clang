@@ -1551,18 +1551,32 @@ TEST_CASE(road_model_14_the_turn_table_by_hand) {
         for (const std::tuple<uint32_t, uint32_t, Turn>& t : atSignal) CHECK(std::get<2>(t) == S);
         CHECK(atStop.count(std::make_tuple(200u, 150u, F)) == 1u);
     }
-    // AN ARRIVING LANE NO ROW COVERS IS SAID, never dropped quietly: a ramp's lane (the table names no `ramp` kind) arriving
-    // at a junction, and an arm with nowhere to go
+    // AN ARRIVING LANE NO ROW COVERS IS SAID, never dropped quietly: an aux lane (the table names no `aux` kind) arriving
+    // at a junction, and an arm with nowhere to go. (Until ADR-0565 this was a ramp's lane; the table now gives an off-ramp's
+    // lane arriving at its terminal the three turns of an arm with a way straight on: the diamond's off-ramp across to the
+    // on-ramp, and either way along the cross street -- below.)
     {
         std::vector<TurnArm> arms = handJunction({0, 90, 180, 270}, {1, 1, 1, 1});
-        arms[3].arriving.front().kind = "ramp";
-        arms[3].arriving.front().name = "offramp.f0";
+        arms[3].arriving.front().kind = "aux";
+        arms[3].arriving.front().name = "auxlane.f0";
         std::vector<std::string> notes;
         const std::vector<StatedTurn> ts = turnsAtJunction(arms, {{0, 2}, {1, 3}}, "stop", rules, &notes, true);
         for (const StatedTurn& t : ts) CHECK(t.from != 300u);
         bool said = false;
-        for (const std::string& n : notes) said = said || (n.find("offramp.f0") != std::string::npos && n.find("takes no turn") != std::string::npos);
+        for (const std::string& n : notes) said = said || (n.find("auxlane.f0") != std::string::npos && n.find("takes no turn") != std::string::npos);
         CHECK(said);
+        // an off-ramp's one lane at a diamond terminal (its through partner the on-ramp across): straight on, near and far
+        std::vector<TurnArm> ramp = handJunction({0, 90, 180, 270}, {1, 1, 1, 1});
+        ramp[3].arriving.front().kind = "ramp";
+        ramp[3].arriving.front().name = "offramp.f0";
+        notes.clear();
+        TurnSet fromRamp;
+        for (const StatedTurn& t : turnsAtJunction(ramp, {{0, 2}, {1, 3}}, "unmarked", rules, &notes, true))
+            if (t.fromArm == 3) fromRamp.insert(std::make_tuple(t.from, t.to, t.turn));
+        CHECK(fromRamp.size() == 3u);
+        bool rampSaid = false;
+        for (const std::string& n : notes) rampSaid = rampSaid || n.find("offramp.f0") != std::string::npos;
+        CHECK(!rampSaid);
         // two arms, the east one with no lane leaving by it: the west arm's lane has nowhere to go (said); the east's goes on
         std::vector<TurnArm> deadEnd = handJunction({0, 180}, {1, 1});
         deadEnd[0].leaving.clear();
