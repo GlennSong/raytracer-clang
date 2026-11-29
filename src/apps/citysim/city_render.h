@@ -741,6 +741,7 @@ private:
     std::vector<SignalHead> signalHeads_;
     const engine::RoadModel* headsModel_ = nullptr;
     std::vector<engine::JunctionId> headJunctions_;
+    std::vector<driving::HeadShows> headShows_;   // each head's lamps this bake (decided on the pool, ADR-0561)
     // (the terrain, the road lift, the decks the level's road meshes rode and the sidewalk band are the sim's ground,
     // city_poses.h CityGround: heightAt_, roadLift_, decks_, sidewalk_ above. groundAt answers from the decks
     // wherever a road passes, so every placed car/paint/lens stands on the drawn asphalt rather than on the terrain

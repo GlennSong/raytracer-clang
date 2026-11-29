@@ -199,14 +199,14 @@ TEST_CASE(level_island_parallel_is_repeatable) {
             lc.city.step(lc.world, kStep);
             ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
         }
-        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world);
+        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world), drawn = crowdtest::drawnHash(lc.world);
         std::printf("    [repeat] %2d thread(s): %d min, plans %llu (refused in apply %llu), the brain %.3f ms a tick, planning "
-                    "%.3f, the whole step %.3f ms; state hash %016llx\n",
+                    "%.3f, the whole step %.3f ms; state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
                     static_cast<unsigned long long>(bp->machine()->counts().planRefused),
                     bp->cost().ms / std::max<uint64_t>(1, bp->cost().ticks), bp->cost().planMs / std::max<uint64_t>(1, bp->cost().ticks),
-                    ms / (minutes * ticksPerMinute), static_cast<unsigned long long>(hash));
-        return hash;
+                    ms / (minutes * ticksPerMinute), static_cast<unsigned long long>(hash), static_cast<unsigned long long>(drawn));
+        return hash ^ (drawn * 0x9E3779B97F4A7C15ull);   // (the state and what is drawn: ADR-0561's poses and bake)
     };
     const uint64_t one = runOnce(1);
     const uint64_t capped = runOnce(engine::sim_phase::kDefaultSimThreads);

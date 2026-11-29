@@ -1,6 +1,7 @@
 #include "city_poses.h"
 
 #include "city_sim.h"
+#include "../../sim_phase.h"
 
 #include <algorithm>
 #include <cmath>
@@ -176,16 +177,49 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     lastDt_ = dt;
     ++steps_;
     const std::vector<Vec3> he = halfExtents(sim);
-    std::vector<Entity> cars;
-    world.each<CityCarBody>([&](Entity e, CityCarBody&) { cars.push_back(e); });
-    for (const Entity e : cars) poseCar(world, e, sim, he, dt);
+    poseCars_.clear();
+    world.each<CityCarBody>([&](Entity e, CityCarBody&) { poseCars_.push_back(e); });
+    // EACH CAR'S FIT MEMORY, made before the phase: in the decide a car's memory is its own slot, but growing the map is
+    // no decide's to do (one made for a car then given no pose goes below, with the others not posed this step). Two
+    // entities with one number (never seen) would share one: the second is posed after the phase, on this thread.
+    const std::size_t n = poseCars_.size();
+    poseMemories_.assign(n, nullptr);
+    poseCalls_.assign(n, CarPoseCall{});
+    constexpr uint64_t kClaimed = uint64_t(1) << 62;   // (a memory handed to a car this step, before its decide)
+    std::vector<std::size_t> shared;
+    uint32_t most = 0;
+    for (const Entity e : poseCars_) most = std::max(most, world.get<CityCarBody>(e)->id);
+    if (n > 0) memoryOf(most);   // (the list grown once, before any memory is handed out)
+    for (std::size_t i = 0; i < n; ++i) {
+        const CityCarBody* body = world.get<CityCarBody>(poseCars_[i]);
+        FitMemory& m = carMemory_[body->id];
+        if (m.step == steps_ + kClaimed) { shared.push_back(i); continue; }
+        m.step = steps_ + kClaimed;
+        m.live = true;
+        poseMemories_[i] = &m;
+    }
+    engine::sim_phase::decide(static_cast<int>(n), [&](int i) {
+        const std::size_t k = static_cast<std::size_t>(i);
+        if (poseMemories_[k]) poseCalls_[k] = decideCarPose(world, poseCars_[k], sim, he, dt, poseMemories_[k]);
+    });
+    for (const std::size_t i : shared)
+        poseCalls_[i] = decideCarPose(world, poseCars_[i], sim, he, dt, &carMemory_[world.get<CityCarBody>(poseCars_[i])->id]);
+    for (std::size_t i = 0; i < n; ++i) applyCarPose(world, poseCars_[i], poseCalls_[i]);
     // (the memories of cars not posed this step go: see carMemory_)
-    for (std::unordered_map<uint32_t, FitMemory>::iterator it = carMemory_.begin(); it != carMemory_.end();)
-        it = it->second.step != steps_ ? carMemory_.erase(it) : std::next(it);
+    for (FitMemory& m : carMemory_)
+        if (m.live && m.step != steps_) m = FitMemory{};
 }
 
 void CityPoses::poseCarNow(World& world, Entity car, const CitySim& sim) {
-    poseCar(world, car, sim, halfExtents(sim), lastDt_);
+    const CityCarBody* body = world.get<CityCarBody>(car);
+    applyCarPose(world, car, decideCarPose(world, car, sim, halfExtents(sim), lastDt_, body ? &memoryOf(body->id) : nullptr));
+}
+
+void CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
+    if (call.what == CarPoseCall::Do::TakeOff)
+        world.remove<CityCarPose>(e);
+    else if (call.what == CarPoseCall::Do::Put)
+        world.add<CityCarPose>(e, call.pose);
 }
 
 namespace {
@@ -194,17 +228,20 @@ constexpr uint64_t kParkedReposeSteps = 60;
 bool samePlace(const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 }  // namespace
 
-void CityPoses::poseCar(World& world, Entity e, const CitySim& sim, const std::vector<Vec3>& he, Real dt) {
+CityPoses::CarPoseCall CityPoses::decideCarPose(World& world, Entity e, const CitySim& sim, const std::vector<Vec3>& he,
+                                                Real dt, FitMemory* mem) const {
+    CarPoseCall call;
     const CityCarBody* body = world.get<CityCarBody>(e);
     const CityCarLink* link = world.get<CityCarLink>(e);
     const engine::Transform* t = world.get<engine::Transform>(e);
     const engine::PrevTransform* prev = world.get<engine::PrevTransform>(e);
-    if (!body || !link || !t || !prev || link->away || world.has<engine::Vehicle>(e) || carNowhere(world, e)) {
-        world.remove<CityCarPose>(e);
-        return;
+    if (!mem || !body || !link || !t || !prev || link->away || world.has<engine::Vehicle>(e) || carNowhere(world, e)) {
+        call.what = CarPoseCall::Do::TakeOff;   // (its memory, not posed this step, goes with the others not posed)
+        return call;
     }
-    FitMemory& memory = carMemory_[body->id];
+    FitMemory& memory = *mem;
     memory.step = steps_;
+    memory.live = true;
     const CityCarOnLane* lane = world.get<CityCarOnLane>(e);
     const int variant = models.variantOf(body->slot, body->type);
     // A CAR STANDING OFF THE ROAD keeps its pose while it stands where it was posed (ADR-0519: the island's 6,700 parked
@@ -219,10 +256,9 @@ void CityPoses::poseCar(World& world, Entity e, const CitySim& sim, const std::v
     if (standing && parked.valid && parked.variant == variant && samePlace(parked.at, now.position) && parked.qx == now.orientation.x &&
         parked.qy == now.orientation.y && parked.qz == now.orientation.z && parked.qw == now.orientation.w &&
         (steps_ + body->id) % kParkedReposeSteps != 0 && world.has<CityCarPose>(e))
-        return;
-    CityCarPose pose;
-    pose.body = carEntityPose(sim, lane, now, prev->value, variant, he, &memory, dt, &pose.road);
-    world.add<CityCarPose>(e, pose);
+        return call;   // (Keep)
+    call.what = CarPoseCall::Do::Put;
+    call.pose.body = carEntityPose(sim, lane, now, prev->value, variant, he, &memory, dt, &call.pose.road);
     parked.valid = standing;
     parked.at = now.position;
     parked.qx = now.orientation.x;
@@ -231,6 +267,7 @@ void CityPoses::poseCar(World& world, Entity e, const CitySim& sim, const std::v
     parked.qw = now.orientation.w;
     parked.variant = variant;
     parked.step = steps_;
+    return call;
 }
 
 // ---- The walkers -----------------------------------------------------------------------------------------------------

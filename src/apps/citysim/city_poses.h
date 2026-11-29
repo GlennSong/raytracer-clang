@@ -75,6 +75,7 @@ struct FitMemory {
     struct Pose { Real x = 0, z = 0, hx = 0, hz = 0; int slot = -1; bool valid = false; Mat4 m; } pose;
     Vec3 smoothUp{0, 0, 0};
     uint64_t step = 0;   // the step it was last posed at (a car entity's: kept only while it is posed)
+    bool live = false;   // (a car entity's: in use, since it was first handed out; a new one is as new)
     // A CAR STANDING OFF THE ROAD (ADR-0519): the pose it was given, and the place, turn and body it was given it for,
     // and the step; while none of them changes it keeps it (asked of the ground again once every kParkedReposeSteps)
     struct Parked { Vec3 at; Real qx = 0, qy = 0, qz = 0, qw = 0; int variant = -1; uint64_t step = 0; bool valid = false; } parked;
@@ -114,7 +115,9 @@ public:
                        const engine::Transform& prev, int variant, const std::vector<Vec3>& he, FitMemory* memory,
                        Real dt, Real* roadRef) const;
 
-    // EVERY CAR ENTITY'S CityCarPose, once a fixed step after the sim's step (`dt`: the step).
+    // EVERY CAR ENTITY'S CityCarPose, once a fixed step after the sim's step (`dt`: the step). A phase on the job pool
+    // (ADR-0561, sim_phase.h): each car's pose decided on its own -- its own fit memory, read-only everything else --
+    // then put on or taken off the cars in the order the world lists them.
     void stepCarPoses(engine::World& world, const CitySim& sim, Real dt);
     // ...one car's, by the one rule (none while it is away, a Jolt car or nowhere): for a car made between steps.
     void poseCarNow(engine::World& world, engine::Entity car, const CitySim& sim);
@@ -132,10 +135,30 @@ public:
     static Real rideDeck(Ride r);
 
 private:
-    void poseCar(engine::World& world, engine::Entity e, const CitySim& sim, const std::vector<Vec3>& he, Real dt);
-    // EACH CAR ENTITY'S FIT MEMORY, by its number, kept while the car is posed: a car that loses its pose (a Jolt car,
-    // the player's, nowhere, gone) loses its memory with it and starts afresh when it is posed again
-    std::unordered_map<uint32_t, FitMemory> carMemory_;
+    // ONE CAR'S POSE THIS STEP, as decided (ADR-0561): taken off (away, a Jolt car, nowhere), kept as it stands (a car
+    // standing where it was posed), or this one put on
+    struct CarPoseCall {
+        enum class Do : uint8_t { TakeOff, Keep, Put };
+        Do what = Do::Keep;
+        CityCarPose pose;
+    };
+    // ...decided: reads the world and the sim, writes only `memory` (the car's own; null: none made, the car has no body)
+    CarPoseCall decideCarPose(engine::World& world, engine::Entity e, const CitySim& sim, const std::vector<Vec3>& he,
+                              Real dt, FitMemory* memory) const;
+    // ...carried out, on one thread: the pose put on the car, or taken off
+    static void applyCarPose(engine::World& world, engine::Entity e, const CarPoseCall& call);
+    // the step's cars, their memories (made before the phase: the map is no decide's to grow) and their calls
+    std::vector<engine::Entity> poseCars_;
+    std::vector<FitMemory*> poseMemories_;
+    std::vector<CarPoseCall> poseCalls_;
+    // EACH CAR ENTITY'S FIT MEMORY, by its number (the driving's car ids, from 0), kept while the car is posed: a car
+    // that loses its pose (a Jolt car, the player's, nowhere, gone) loses its memory with it and starts afresh when it is
+    // posed again. A list, not a map: 6,700 lookups a step were a third of the poses' time on the one thread (ADR-0561).
+    std::vector<FitMemory> carMemory_;
+    FitMemory& memoryOf(uint32_t car) {
+        if (car >= carMemory_.size()) carMemory_.resize(car + 1);
+        return carMemory_[car];
+    }
     // A WALKER STANDING STILL (ADR-0532), by agent index: their standing pose and what it was worked out from (place,
     // heading, deck, elevation, height, board, size, whether it is blended across the tick). While none of it changes the
     // pose is theirs again, the ground under them asked once every kStillReposeSteps (each on their own step).

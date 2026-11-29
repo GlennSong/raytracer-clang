@@ -26003,3 +26003,65 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
 - **Why they moved:** every kerb space's handle is now given at build, so the planner sees spaces in another order where two are equally near. And the tick's plans are taken up together, so a person no longer sees a space held by someone planned a moment earlier in the same tick.
 
 **Not here:** the other threads the engine starts (the map tool, the weather and cloud `std::async`) belong on the one pool (#351).
+
+## ADR-0561 — The car poses and the signal heads in the drawing's bake run on the job pool (2026-11-28)
+
+**Words:**
+- *Car pose*: where a car entity's body is drawn this step, on its four wheels on the road deck, or level where it is parked (`CityCarPose`, `CityPoses::stepCarPoses`). Worked out for every one of the island's 6,700 car entities every fixed step.
+- *The drawing's bake*: the step that fills the instance lists the renderer draws from (`CityRenderSystem::syncGroups`), on the frame's last fixed step.
+- *Signal head*: one traffic light's lamp box; its face, and its arrow lens, are read off the driving's clock each bake (3,019 on the island).
+- *Decide / apply*, *the guard*, *repeatable*: as in ADR-0560.
+
+**Why:** step 2 of ~/.claude/plans/parallel-sim.md. In Saltwood the car poses were 1.1 ms of every fixed step, and the bake's signal heads and bounds 0.8 ms of every frame. Neither writes anything another car or head reads.
+
+**What happens:**
+- **The car poses, a phase.** `stepCarPoses` lists the car entities, then:
+  - **before the phase**, each car's fit memory is found or made (`carMemory_`, by the car's number): a decide may write its own memory, but growing the map is no decide's to do;
+  - **decide**, in parallel: `decideCarPose`, the old `poseCar` with its writes taken out. It answers *take the pose off* (away, a Jolt car, nowhere), *keep it* (standing where it was posed), or *put this one on*, and writes only the car's own memory;
+  - **apply**, in the world's order: `applyCarPose` adds or removes `CityCarPose`.
+  - `poseCarNow` (a car made between steps) is the same two calls.
+  - Two entities with one number would share a memory: the second is posed after the phase, on the calling thread. None has been seen.
+  - **The memories are a list by car number, not a map** (`carMemory_`). The cars are the driving's, numbered from 0. With the decide on the pool, the one-thread part was most of what was left: 6,700 map lookups a step, and a pass erasing the memories not posed. A memory not posed this step is now reset in place.
+- **The signal heads, a phase.** Each head's lamps are read off the driving's clock on its own (`signalHeadShows`, read-only), its face written into its own post instance. Then the arrows' lenses are pushed in head order, as before.
+- **A decide's caller runs nothing but its own chunks** (`sim_phase::decide`). The chunks are claimed one at a time by the caller and the pool's workers; the caller then waits for the chunks in flight and nothing else.
+  - Before, it waited with `JobSystem::wait`, which helps with whatever is first in the pool's queue. During play that can be a grass tile or a terrain node, several milliseconds the step would wait on.
+  - With every worker busy, the caller now runs every chunk itself.
+  - A worker that starts once every chunk is claimed finds nothing to do and touches nothing of the caller's (the chunks' state is shared and kept alive by it).
+
+**Not moved, and why:**
+- **The rest of the bake:**
+  - the cars into their groups (0.32 ms) pushes each car into its model's list in the world's order;
+  - the see-into vehicles (0.13 ms) share the bus drivers' group across models;
+  - the car lamps (0.27 ms) keep a draw cache by car.
+
+  Each would need its lists split and merged for a few tenths of a millisecond. They can follow when the bake is the next thing in the way.
+- **The bounds** (`refreshBounds`, a pass over each group's instances) are microseconds.
+
+**What this deletes:**
+- `CityPoses::poseCar`, which worked out a car's pose and put it on the car in one go; and each car's memory made in the middle of the pass.
+- The memories' map (`std::unordered_map<uint32_t, FitMemory>`) and its erasing pass.
+- The bake's one-at-a-time signal head loop.
+- `sim_phase::decide`'s use of `JobSystem::wait`.
+
+**Checks:**
+- The two repeatable cases (ADR-0560) now also hash **what is drawn**: every car entity's pose, bit for bit, and every instance group's instances (`crowdtest::drawnHash`). Both give the same state hash and the same drawn hash at 1, 8 and 24 threads:
+  - river_town, 3 minutes: state 0x54cb43e1033ae97f (as at ADR-0560), drawn 0xd95d05072fe300f9;
+  - the island, 1 minute: state 0x2d69c58a52366b8a (as at ADR-0560), drawn 0x77c73495d5b2fa8a.
+- **Nothing re-pinned.** The state hashes are ADR-0560's. near_tier_in_the_crowd, whose physics boxes stand on the car poses, gives the same counts and the same hash (0x07f8162b0cce574f). The unit suite passes, 1,578 cases.
+
+**Measured:**
+- **Island, headless, 1 minute** (with the map): the whole step 14.12 ms at 1 thread, 12.52 at 8, 12.59 at 24 (ADR-0560: 14.18, 13.19, 13.26).
+- **The viewer** (Saltwood from 15 minutes, RT_VSYNC=0, `sim threads N` switched every 95 s: 1, 4, 8, 24, then 1 and 8 again; ms a fixed step for the car poses, ms a bake for the signal heads):
+
+  | threads | car poses | signal heads and bounds | frame |
+  |---|---|---|---|
+  | 1 | 1.26 | 0.78 | 45.9 |
+  | 4 | 0.82 | 0.29 | 38.3 |
+  | 8 | 0.76 | 0.21 | 33.6 |
+  | 24 | 0.76 | 0.20 | 28.1 |
+  | 1 | 1.30 | 0.78 | 29.4 |
+  | 8 | 0.78 | 0.22 | 25.0 |
+
+  - The car poses stopped at about 0.76 ms however many threads: the rest was the one-thread part. That run had the map; the list came after it, and is measured with step 3 (ADR-0562).
+  - The frames fall through the run as the evening thins, as in ADR-0560. Only the last pair, a minute and a half apart, compares like with like: 29.4 → 25.0 ms at 1 → 8 threads, for steps 1 and 2 together.
+  - The whole process: 102–105% of one core at 1 thread, 114–121% at 4 to 24.

@@ -904,11 +904,12 @@ TEST_CASE(level_river_town_parallel_is_repeatable) {
             sim.setTierCenter(player);
             lc.city.step(lc.world, kStep);
         }
-        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world);
-        std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx\n", threads, minutes,
-                    static_cast<unsigned long long>(bp->machine()->counts().plans),
-                    static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash));
-        return hash;
+        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world), drawn = crowdtest::drawnHash(lc.world);
+        std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
+                    threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
+                    static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),
+                    static_cast<unsigned long long>(drawn));
+        return hash ^ (drawn * 0x9E3779B97F4A7C15ull);   // (the state and what is drawn: ADR-0561's poses and bake)
     };
     // (RT_REPEAT_THREADS=1,1,8: other thread counts, each against the first)
     std::vector<int> counts = {1, engine::sim_phase::kDefaultSimThreads, 24};

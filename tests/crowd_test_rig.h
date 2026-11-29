@@ -15,6 +15,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -67,6 +68,32 @@ inline uint64_t crowdHash(const citysim::CityBrain& b, const citysim::CitySim& s
         mix(static_cast<uint32_t>(static_cast<int32_t>(std::lround(t->position.x * 100))));
         mix(static_cast<uint32_t>(static_cast<int32_t>(std::lround(t->position.z * 100))));
     }
+    return h;
+}
+
+// One number over what is drawn, bit for bit: every car entity's pose (CityCarPose, or none), and every instance group's
+// instances, in the world's order -- the car poses and the drawing's bake (ADR-0561).
+inline uint64_t drawnHash(engine::World& world) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&](uint64_t v) { h = (h ^ engine::hashPair(static_cast<uint32_t>(v), static_cast<uint32_t>(v >> 32))) * 1099511628211ull; };
+    const auto mixMat = [&](const engine::Mat4& m) {
+        for (int r = 0; r < 4; ++r)
+            for (int c = 0; c < 4; ++c) {
+                uint64_t bits = 0;
+                std::memcpy(&bits, &m.m[r][c], sizeof(m.m[r][c]) < sizeof(bits) ? sizeof(m.m[r][c]) : sizeof(bits));
+                mix(bits);
+            }
+    };
+    world.each<citysim::CityCarBody>([&](engine::Entity e, citysim::CityCarBody& body) {
+        mix(body.id);
+        const citysim::CityCarPose* pose = world.get<citysim::CityCarPose>(e);
+        mix(pose ? 1 : 0);
+        if (pose) mixMat(pose->body);
+    });
+    world.each<engine::InstanceGroup>([&](engine::Entity, engine::InstanceGroup& g) {
+        mix(g.transforms.size());
+        for (const engine::Mat4& m : g.transforms) mixMat(m);
+    });
     return h;
 }
 

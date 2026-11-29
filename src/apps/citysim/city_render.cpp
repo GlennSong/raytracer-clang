@@ -1,6 +1,6 @@
 #include "city_render.h"
-#include "tick_slide.h"
-#include "../../sim_phase.h"   // the sim's thread cap (ADR-0560)   // the slide along the sim's tick (drawnAgentPos)
+#include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
+#include "../../sim_phase.h"   // the sim's thread cap (ADR-0560), the bake's phases (ADR-0561)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
 #include "../../engine/lights/light_kinds.h"   // lightKindId: traffic's lamps as lights (ADR-0362)
 
@@ -2341,14 +2341,23 @@ void CityRenderSystem::syncGroups(World& world) {
     // other clock. The pole assembly (signalPostGroup_) is static and left untouched.
     sec(1);
     tieSignalHeads(world);
-    if (InstanceGroup* pg = signalPostGroup_.valid() ? world.get<InstanceGroup>(signalPostGroup_) : nullptr)
-        for (std::size_t k = 0; k < signalHeads_.size() && k < pg->transforms.size(); ++k) {
-            const driving::HeadShows h = signalHeadShows(k);
-            pg->transforms[k].m[3][0] = static_cast<Real>(headFaceNumber(h.face));
+    if (InstanceGroup* pg = signalPostGroup_.valid() ? world.get<InstanceGroup>(signalPostGroup_) : nullptr) {
+        // A PHASE ON THE JOB POOL (ADR-0561, sim_phase.h): each head's lamps read off the driving's clock on its own,
+        // its face into its own post instance; then the arrows' lenses, in head order (the island: 3,019 heads)
+        const std::size_t heads = std::min(signalHeads_.size(), pg->transforms.size());
+        headShows_.resize(heads);
+        engine::sim_phase::decide(static_cast<int>(heads), [&](int i) {
+            const std::size_t k = static_cast<std::size_t>(i);
+            headShows_[k] = signalHeadShows(k);
+            pg->transforms[k].m[3][0] = static_cast<Real>(headFaceNumber(headShows_[k].face));
+        });
+        for (std::size_t k = 0; k < heads; ++k) {
+            const driving::HeadShows& h = headShows_[k];
             if (h.arrow == driving::Lamp::Dark) continue;
             InstanceGroup* lens = sig[static_cast<int>(h.arrow == driving::Lamp::GreenArrow ? LensColour::Green : LensColour::Amber)];
             if (lens) lens->transforms.push_back(signalHeads_[k].arrowLens[h.arrowFor == driving::Movement::NearTurn ? 1 : 0]);
         }
+    }
 
     // (THE MID-RANGE BAND of the old far tier's stand-ins went with the tiers, ADR-0499: a far person on a walk is drawn by
     // the GPU crowd, ADR-0495)

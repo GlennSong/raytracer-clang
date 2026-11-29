@@ -24,6 +24,9 @@
 #include <atomic>
 #include <cstdint>
 #include <exception>
+#include <functional>
+#include <memory>
+#include <thread>
 #include <vector>
 
 namespace engine {
@@ -63,10 +66,38 @@ struct DecidingScope {
     ~DecidingScope();
     bool was;
 };
+// ONE DECIDE'S CHUNKS, claimed one at a time by whoever comes: the caller and the pool's workers. Shared, so a worker
+// that starts late, every chunk already claimed, finds nothing to do and touches nothing of the caller's.
+struct DecideRun {
+    std::atomic<int> next{0};       // the next chunk to claim
+    std::atomic<int> finished{0};   // chunks done
+    int n = 0, t = 0;
+    std::function<void(int)> item;  // f(i): called only for a claimed chunk, so only while the caller waits
+    std::vector<std::exception_ptr> failed;
+    void work() {
+        for (int c = next.fetch_add(1); c < t; c = next.fetch_add(1)) {
+            {
+                DecidingScope scope;
+                try {
+                    const int from = static_cast<int>(static_cast<int64_t>(n) * c / t);
+                    const int to = static_cast<int>(static_cast<int64_t>(n) * (c + 1) / t);
+                    for (int i = from; i < to; ++i) item(i);
+                } catch (...) {
+                    failed[static_cast<std::size_t>(c)] = std::current_exception();
+                }
+            }
+            finished.fetch_add(1, std::memory_order_release);
+        }
+    }
+};
 }  // namespace detail
 
 // DECIDE: f(i) for every i in [0, n), each exactly once, on at most threads() threads, with the guard on. Returns when
 // all are done. f must write only item i's own slot (and its Requests).
+//
+// The caller claims chunks too, and while it waits it runs nothing else: never the pool's other work (a grass tile, a
+// terrain node), which JobSystem::wait would help with, and which would hold up the step. With every worker busy the
+// caller runs all the chunks itself.
 template <class F>
 void decide(int n, F&& f) {
     if (n <= 0) return;
@@ -77,22 +108,15 @@ void decide(int n, F&& f) {
         return;
     }
     JobSystem& jobs = sharedJobs();
-    std::atomic<int> done{0};
-    std::vector<std::exception_ptr> failed(static_cast<std::size_t>(t));
-    const auto chunk = [&f, &failed, n, t](int c) {
-        detail::DecidingScope scope;
-        try {
-            const int from = static_cast<int>(static_cast<int64_t>(n) * c / t);
-            const int to = static_cast<int>(static_cast<int64_t>(n) * (c + 1) / t);
-            for (int i = from; i < to; ++i) f(i);
-        } catch (...) {
-            failed[static_cast<std::size_t>(c)] = std::current_exception();
-        }
-    };
-    for (int c = 1; c < t; ++c) jobs.run([&chunk, c] { chunk(c); }, &done);
-    chunk(0);
-    jobs.wait(&done);
-    for (const std::exception_ptr& e : failed)
+    const std::shared_ptr<detail::DecideRun> run = std::make_shared<detail::DecideRun>();
+    run->n = n;
+    run->t = t;
+    run->item = [&f](int i) { f(i); };
+    run->failed.resize(static_cast<std::size_t>(t));
+    for (int c = 1; c < t; ++c) jobs.run([run] { run->work(); });
+    run->work();
+    while (run->finished.load(std::memory_order_acquire) < t) std::this_thread::yield();   // (chunks in flight)
+    for (const std::exception_ptr& e : run->failed)
         if (e) std::rethrow_exception(e);
 }
 
