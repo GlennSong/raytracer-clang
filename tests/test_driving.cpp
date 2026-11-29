@@ -242,6 +242,8 @@ const std::vector<std::string> kLibraryAllowed = {
     "engine/procgen/city/roads/vehicle_size.h", // the body a road is checked against per tag, and how it is derived (ADR-0435)
     "engine/procgen/city/roads/route.h",        // the one route-finder over the lane level, which it routes cars by (ADR-0467)
     "rt_math.h", "hash.h", "handle.h", "slot_map.h", "proc_rng.h",
+    "sim_phase.h",   // the drivers decide on the job pool, in a fixed order (ADR-0566; engine_core's, as is the pool)
+    "job_system.h",  // ... the pool, which sim_phase.h brings
 };
 // ... and the scripting folder's, besides: the Lua VM it reads rule sets with, and the placement policy's plain form.
 const std::vector<std::string> kScriptingAllowed = {

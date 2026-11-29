@@ -2,6 +2,7 @@
 
 #include "apps/driving/act.h"
 #include "apps/driving/measure.h"
+#include "sim_phase.h"   // the drivers decide on the job pool (ADR-0566)
 #include "engine/bundle/bundle.h"   // Fnv: the repo's 64-bit hash folded field by field
 
 #include <algorithm>
@@ -712,42 +713,27 @@ void Driving::announce() {
 // PLAN: each driven car whose turn it is (or that has not decided yet on this trip) notices its facts along its way
 // ahead and decides by the rules. Every decision reads the cars as they stood at the start of the tick (and this tick's
 // board); the answers are applied only once all are made.
-void Driving::plan() {
-    findTripsOfRecords();
-    if (junctionsOn_) announce();
-    const uint32_t every = settings_.decideEveryTicks(step_);   // the decide interval in ticks of this tick's length
-    planned_.clear();
-    if (thingsOn_) crosswalkPeople_.fill(things_, model_ ? model_->crosswalks.size() : 0);   // (ADR-0452)
-    // WHAT DRIVERS SEE IN THEIR WAY (things.h): the host's things, and every car nobody here drives standing on a lane --
-    // a wreck, a car left in the road -- as things.h always named them (sitting 7). A driver follows one to a stop as a
-    // car ahead, and as a thing honks, goes round it where there is room, or after waiting finds another way past (a car
-    // left parked just past a junction stood the queue behind it for good: #326). Numbered apart from the host's things.
-    seenThings_.clear();
-    if (thingsOn_) {
-        seenThings_ = things_;
-        for (const Car& c : cars_) {
-            if (c.driven || carried_.count(c.id) || !c.path.valid() || c.path.index >= roads_->paths.size() ||
-                c.vehicleClass >= vehicleClasses_.size() || roads_->paths[c.path.index].kind != engine::PathKind::Lane)
-                continue;
-            const CarPose pose = carPose(*roads_, vehicleClasses_, ruleSet_, c);
-            RoadThing th;
-            th.id = kCarThingBit | c.id.index;
-            th.at = engine::Vec2((pose.front.x + pose.rear.x) * Real(0.5), (pose.front.z + pose.rear.z) * Real(0.5));
-            th.halfAcross = vehicleClasses_.at(c.vehicleClass).width * Real(0.5);
-            seenThings_.push_back(th);
-        }
-        seenThingGrid_.build(seenThings_, *roads_);
-    }
-    for (std::size_t i = 0; i < cars_.size(); ++i) {
-        const Car& c = cars_[i];
-        const Trip* t = trips_.get(tripOfRecord_[i]);
-        if (!c.driven || !t || c.vehicleClass >= vehicleClasses_.size()) continue;
-        if (c.held.decided && tickCount_ % every != c.id.index % every &&
-            !std::binary_search(decideNext_.begin(), decideNext_.end(), c.id))
-            continue;
-        const VehicleClass& cls = vehicleClasses_.at(c.vehicleClass);
+namespace {
+// A DRIVER'S WORKING MEMORY for its facts and its decision (ADR-0566): each thread's own
+struct DecideScratch {
+    std::vector<NoticedFact> noticed;
+    NoticeScratch notice;
+    Decision decision;
+};
+}  // namespace
 
-        Planned p;
+// ONE DRIVER'S DECISION (ADR-0566): its way and junction plans, its verdict at them, what is in its way, its lane, and
+// what its rules decide, into its own slot. Run on the job pool beside the others: reads only, writes `ds` (and the two
+// map entries of its own made for it before the phase).
+void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
+    // (each thread's own working memory for the facts and the decision: was one, reused driver by driver)
+    thread_local DecideScratch sc;
+    const uint32_t every = settings_.decideEveryTicks(step_);
+    const Car& c = cars_[i];
+    const Trip* t = trips_.get(tripOfRecord_[i]);
+    const VehicleClass& cls = vehicleClasses_.at(c.vehicleClass);
+
+        Planned& p = ds.p;
         p.record = i;
         p.trip = tripOfRecord_[i];
         PathPoint front;
@@ -803,8 +789,7 @@ void Driving::plan() {
         }
         if (reach < lookAhead && p.way.paths.size() >= kMaxFollowedPaths) {
             // Cut short by the cap on paths followed, not by how far the driver looks: counted, never silent.
-            ++capCounts_.lookAheadsCut;
-            capCounts_.lastLookAheadCut = c.id;
+            ++ds.lookAheadsCut;
         }
         // ... and whether it must give way at them, judged from this tick's board.
         if (junctionsOn_) {
@@ -851,7 +836,7 @@ void Driving::plan() {
                 things.thing = findThingAhead(*roads_, c.path, c.along, after, lookAhead, cls.width * Real(0.5), c.offset,
                                               passClearance_, seenThings_, c.speed, &seenThingGrid_);
             }
-            ThingWatch& w = watch_[c.id];
+            ThingWatch& w = *ds.watch;   // (its own: made before the phase)
             if (!things.thing.found || things.thing.id != w.id) {
                 w.id = things.thing.found ? things.thing.id : 0;
                 w.still = false;
@@ -860,11 +845,11 @@ void Driving::plan() {
                 w.askedAnotherWayTick = 0;
             }
             if (things.thing.found) {
-                ++thingCounts_.seen;
+                ++ds.things.seen;
                 const bool inJunction = (things.thing.path.valid() && things.thing.path.index < roads_->paths.size() &&
                                          roads_->paths[things.thing.path.index].kind == engine::PathKind::Connector) ||
                                         roads_->paths[c.path.index].kind == engine::PathKind::Connector;
-                if (inJunction && c.speed < kStandingBelow) ++thingCounts_.atJunctions;
+                if (inJunction && c.speed < kStandingBelow) ++ds.things.atJunctions;
                 if (things.thing.moves < kThingStillBelow) {
                     if (!w.still) w.stillSince = tickCount_;
                     w.still = true;
@@ -891,15 +876,15 @@ void Driving::plan() {
                 things.crosswalk = findCrosswalkAhead(*model_, c.path, c.along, after, lookAhead, c.speed, crosswalkDecel_,
                                                       crosswalkPeople_);
                 things.crosswalkStandOff = crosswalkStandOff_;
-                uint32_t& was = crosswalkOf_[c.id];
+                uint32_t& was = *ds.crosswalkWas;   // (its own: made before the phase)
                 if (things.crosswalk.found && things.crosswalk.crosswalk != was) {
                     const engine::ModelCrosswalk* cw = model_->crosswalk(things.crosswalk.crosswalk);
-                    if (cw) ++thingCounts_.crosswalkGiveWays[static_cast<std::size_t>(cw->control)];
+                    if (cw) ++ds.things.crosswalkGiveWays[static_cast<std::size_t>(cw->control)];
                 }
                 was = things.crosswalk.found ? things.crosswalk.crosswalk : engine::kNoIndex;
                 // (standing for someone who is only waiting at the kerb: both hesitate, until the person sees it stand)
                 if (things.crosswalk.found && !things.crosswalk.someoneOn && c.speed < kStandingBelow)
-                    ++thingCounts_.crosswalkStandOffs;
+                    ++ds.things.crosswalkStandOffs;
             }
             things.standOff = thingStandOff_;
             things.myLength = cls.length;
@@ -926,7 +911,7 @@ void Driving::plan() {
             lane.need = lanesToCross(t->route, c.path, p.legReached);
             lane.last = lastChance(t->route, c.path, c.along, p.legReached);
             if (lane.need.onRoute && lane.need.lanes > 0) {
-                ++laneChangeCounts_.wanted;
+                ++ds.lanes.wanted;
                 // (the move needs room: where it must begin at the latest; a lane with no way on is waited in, there)
                 // (room for every move still needed: the one after this one begins where this one ends)
                 lane.changeBy = lane.last.metres - static_cast<Real>(std::max<uint32_t>(lane.need.inLeg, 1)) *
@@ -947,12 +932,12 @@ void Driving::plan() {
             // it has a last chance -- so a driver there may let it in.
             if (lane.need.onRoute && lane.need.lanes > 0 && lane.gap.target.valid() && !lane.gap.safe &&
                 (lane.mustWait || lane.last.needed))
-                indicating_[c.id] = Indicating{lane.gap.target, lane.gap.targetAlong - c.along,
-                                               lane.need.toward == Across::TowardKerb, false};
+                ds.indicate = DecideSlot::Write::Set, ds.indicating = Indicating{lane.gap.target, lane.gap.targetAlong - c.along,
+                                                                                 lane.need.toward == Across::TowardKerb, false};
             else if (const Indicating merge = mergeWait(c); merge.into.valid())
-                indicating_[c.id] = merge;
+                ds.indicate = DecideSlot::Write::Set, ds.indicating = merge;
             else
-                indicating_.erase(c.id);
+                ds.indicate = DecideSlot::Write::Erase;
             // A CAR WANTING INTO MINE, ahead of my front: the one I let in already while it still indicates (zipper),
             // else the nearest within the distance I would leave it (its body and my following gap at my speed)
             const Real reach = cls.length + std::max(c.speed, Real(5)) * static_cast<Real>(personalValue(gapKept_, gapKeptHash_, t->person)) * 2;
@@ -978,68 +963,151 @@ void Driving::plan() {
         }
         // What it decides now it holds until its next turn to decide (#281: a bend's speed allows for that).
         view.decideInterval = static_cast<Real>(every) * step_;
-        noticeFacts(view, facts_, wanted_, noticed_, noticeScratch_);
-        const NoticedFact& arrived = noticed_[arrivedSlot_];
+        noticeFacts(view, facts_, wanted_, sc.noticed, sc.notice);
+        const NoticedFact& arrived = sc.noticed[arrivedSlot_];
         if (arrived.present && arrived.yes) {
             p.arrived = true;
-            planned_.push_back(std::move(p));
-            continue;
+            ds.used = true;
+            return;
         }
-        decide(rules_, noticed_, ruleSet_, t->person, decision_);
+        decide(rules_, sc.noticed, ruleSet_, t->person, sc.decision);
         p.held.decided = true;
         if (p.laneSeen) {
             p.lane = lane;
-            if (laneKind_ < decision_.intentions.size()) p.changeLane = decision_.intentions[laneKind_].given;
-            if (letInKind_ < decision_.intentions.size()) p.letIn = decision_.intentions[letInKind_].given;
+            if (laneKind_ < sc.decision.intentions.size()) p.changeLane = sc.decision.intentions[laneKind_].given;
+            if (letInKind_ < sc.decision.intentions.size()) p.letIn = sc.decision.intentions[letInKind_].given;
             if (p.letIn && lane.wantingIn.valid()) {
-                CarId& letting = lettingIn_[c.id];
-                if (letting != lane.wantingIn) ++laneChangeCounts_.letIn;
-                letting = lane.wantingIn;
+                const std::map<CarId, CarId>::const_iterator letting = lettingIn_.find(c.id);
+                if (letting == lettingIn_.end() || letting->second != lane.wantingIn) ++ds.lanes.letIn;
+                ds.letIn = DecideSlot::Write::Set;
+                ds.lettingIn = lane.wantingIn;
             } else
-                lettingIn_.erase(c.id);
-            if (gapKind_ < decision_.intentions.size()) p.dropBack = decision_.intentions[gapKind_].given;
+                ds.letIn = DecideSlot::Write::Erase;
+            if (gapKind_ < sc.decision.intentions.size()) p.dropBack = sc.decision.intentions[gapKind_].given;
             if (p.dropBack && lane.gap.blocker.valid() && lane.gap.target.valid()) {
                 const std::map<CarId, DropBack>::const_iterator was = droppingBack_.find(c.id);
-                if (was == droppingBack_.end() || was->second.behind != lane.gap.blocker) ++laneChangeCounts_.droppedBack;
-                droppingBack_[c.id] = DropBack{lane.gap.blocker, lane.gap.target, lane.gap.targetAlong - c.along};
+                if (was == droppingBack_.end() || was->second.behind != lane.gap.blocker) ++ds.lanes.droppedBack;
+                ds.dropBack = DecideSlot::Write::Set;
+                ds.droppingBack = DropBack{lane.gap.blocker, lane.gap.target, lane.gap.targetAlong - c.along};
             }
             else
-                droppingBack_.erase(c.id);
+                ds.dropBack = DecideSlot::Write::Erase;
         }
         if (thingsOn_ && p.thing.found) {
-            for (const ActionAnswer& a : decision_.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
-            if (passKind_ < decision_.intentions.size()) p.pass = decision_.intentions[passKind_].given;
-            if (wayKind_ < decision_.intentions.size()) p.anotherWay = decision_.intentions[wayKind_].given;
+            for (const ActionAnswer& a : sc.decision.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
+            if (passKind_ < sc.decision.intentions.size()) p.pass = sc.decision.intentions[passKind_].given;
+            if (wayKind_ < sc.decision.intentions.size()) p.anotherWay = sc.decision.intentions[wayKind_].given;
         }
-        if (decision_.stop.given) {
+        if (sc.decision.stop.given) {
             p.held.hasStop = true;
-            p.held.stopAt = c.odometer + decision_.stop.distance;
-            p.held.stopRule = decision_.stop.why.rule;
+            p.held.stopAt = c.odometer + sc.decision.stop.distance;
+            p.held.stopRule = sc.decision.stop.why.rule;
             // What the stop waits for: the place fact that gave it says (a give-way line waits for the car given way to).
-            const RuleIndex r = decision_.stop.why.rule;
+            const RuleIndex r = sc.decision.stop.why.rule;
             const FactSlot slot = r < rules_.program.rules.size() ? rules_.program.rules[r].stopAt : kNoFact;
             if (slot < facts_.size()) {
                 p.held.stopFor = facts_.at(slot).stopFor;
                 // Giving way to a body already on the crossing point: a matter of space (issue #284; wait_graph.h).
-                if (p.held.stopFor == StopFor::GivingWay && noticed_[slot].forABody) p.held.stopFor = StopFor::ForABody;
+                if (p.held.stopFor == StopFor::GivingWay && sc.noticed[slot].forABody) p.held.stopFor = StopFor::ForABody;
                 if (givesWay(p.held.stopFor) || p.held.stopFor == StopFor::NoRoom)
-                    p.held.stopCar = noticed_[slot].aboutCar;
+                    p.held.stopCar = sc.noticed[slot].aboutCar;
             }
         }
         // The top speed to aim for: the rules' when it is below what the car can do, else the class's own.
         p.held.topSpeed = cls.topSpeed;
         p.held.topSpeedRule = kNoRule;
-        if (decision_.topSpeed.given && decision_.topSpeed.speed < cls.topSpeed) {
-            p.held.topSpeed = std::max(Real(0), decision_.topSpeed.speed);
-            p.held.topSpeedRule = decision_.topSpeed.why.rule;
+        if (sc.decision.topSpeed.given && sc.decision.topSpeed.speed < cls.topSpeed) {
+            p.held.topSpeed = std::max(Real(0), sc.decision.topSpeed.speed);
+            p.held.topSpeedRule = sc.decision.topSpeed.why.rule;
         }
         if (settings_.trace) {
-            // The reasons behind what it will hold, copied out before the next driver's decision reuses decision_.
-            if (p.held.hasStop) p.stopWhy = keepReason(decision_, decision_.stop.why);
-            if (p.held.topSpeedRule != kNoRule) p.topSpeedWhy = keepReason(decision_, decision_.topSpeed.why);
+            // The reasons behind what it will hold, copied out before the next driver's decision reuses sc.decision.
+            if (p.held.hasStop) p.stopWhy = keepReason(sc.decision, sc.decision.stop.why);
+            if (p.held.topSpeedRule != kNoRule) p.topSpeedWhy = keepReason(sc.decision, sc.decision.topSpeed.why);
         }
-        planned_.push_back(std::move(p));
+        ds.used = true;
+}
+
+// ...CARRIED OUT, in car order: the slots' plans to planned_, their counts summed, and the maps other drivers read written.
+void Driving::applyDecisions() {
+    engine::sim_phase::guard("Driving::applyDecisions");
+    planned_.clear();
+    for (std::size_t k = 0; k < decideSlots_.size(); ++k) {
+        DecideSlot& ds = decideSlots_[k];
+        if (!ds.used) continue;
+        const CarId id = cars_[ds.p.record].id;
+        if (ds.lookAheadsCut) {
+            capCounts_.lookAheadsCut += ds.lookAheadsCut;
+            capCounts_.lastLookAheadCut = id;
+        }
+        thingCounts_.seen += ds.things.seen;
+        thingCounts_.atJunctions += ds.things.atJunctions;
+        for (std::size_t c = 0; c < thingCounts_.crosswalkGiveWays.size(); ++c) thingCounts_.crosswalkGiveWays[c] += ds.things.crosswalkGiveWays[c];
+        thingCounts_.crosswalkStandOffs += ds.things.crosswalkStandOffs;
+        laneChangeCounts_.wanted += ds.lanes.wanted;
+        laneChangeCounts_.letIn += ds.lanes.letIn;
+        laneChangeCounts_.droppedBack += ds.lanes.droppedBack;
+        if (ds.indicate == DecideSlot::Write::Set) indicating_[id] = ds.indicating;
+        else if (ds.indicate == DecideSlot::Write::Erase) indicating_.erase(id);
+        if (ds.letIn == DecideSlot::Write::Set) lettingIn_[id] = ds.lettingIn;
+        else if (ds.letIn == DecideSlot::Write::Erase) lettingIn_.erase(id);
+        if (ds.dropBack == DecideSlot::Write::Set) droppingBack_[id] = ds.droppingBack;
+        else if (ds.dropBack == DecideSlot::Write::Erase) droppingBack_.erase(id);
+        planned_.push_back(std::move(ds.p));
     }
+}
+
+void Driving::plan() {
+    findTripsOfRecords();
+    if (junctionsOn_) announce();
+    const uint32_t every = settings_.decideEveryTicks(step_);   // the decide interval in ticks of this tick's length
+    planned_.clear();
+    if (thingsOn_) crosswalkPeople_.fill(things_, model_ ? model_->crosswalks.size() : 0);   // (ADR-0452)
+    // WHAT DRIVERS SEE IN THEIR WAY (things.h): the host's things, and every car nobody here drives standing on a lane --
+    // a wreck, a car left in the road -- as things.h always named them (sitting 7). A driver follows one to a stop as a
+    // car ahead, and as a thing honks, goes round it where there is room, or after waiting finds another way past (a car
+    // left parked just past a junction stood the queue behind it for good: #326). Numbered apart from the host's things.
+    seenThings_.clear();
+    if (thingsOn_) {
+        seenThings_ = things_;
+        for (const Car& c : cars_) {
+            if (c.driven || carried_.count(c.id) || !c.path.valid() || c.path.index >= roads_->paths.size() ||
+                c.vehicleClass >= vehicleClasses_.size() || roads_->paths[c.path.index].kind != engine::PathKind::Lane)
+                continue;
+            const CarPose pose = carPose(*roads_, vehicleClasses_, ruleSet_, c);
+            RoadThing th;
+            th.id = kCarThingBit | c.id.index;
+            th.at = engine::Vec2((pose.front.x + pose.rear.x) * Real(0.5), (pose.front.z + pose.rear.z) * Real(0.5));
+            th.halfAcross = vehicleClasses_.at(c.vehicleClass).width * Real(0.5);
+            seenThings_.push_back(th);
+        }
+        seenThingGrid_.build(seenThings_, *roads_);
+    }
+    // THE DRIVERS DUE TO DECIDE, each on its own on the job pool (ADR-0566, sim_phase.h): what it reads -- the cars, their
+    // lists, the trips' routes and plans, the board, the resolver, the things -- is not written while they decide; what
+    // it would write is its own slot, and what other drivers read (who is indicating, letting in, dropping back) is
+    // carried out after them all, in car order (applyDecisions). So each driver reads the others' indicators as they
+    // stood when the tick's decisions began.
+    dueToDecide_.clear();
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        const Car& c = cars_[i];
+        const Trip* t = trips_.get(tripOfRecord_[i]);
+        if (!c.driven || !t || c.vehicleClass >= vehicleClasses_.size()) continue;
+        if (c.held.decided && tickCount_ % every != c.id.index % every &&
+            !std::binary_search(decideNext_.begin(), decideNext_.end(), c.id))
+            continue;
+        dueToDecide_.push_back(i);
+    }
+    decideSlots_.assign(dueToDecide_.size(), DecideSlot{});
+    for (std::size_t k = 0; k < dueToDecide_.size() && thingsOn_; ++k) {   // (the maps' entries made before the phase)
+        const CarId id = cars_[dueToDecide_[k]].id;
+        decideSlots_[k].watch = &watch_[id];
+        decideSlots_[k].crosswalkWas = &crosswalkOf_[id];
+    }
+    engine::sim_phase::decide(static_cast<int>(dueToDecide_.size()), [this](int k) {
+        decideCar(dueToDecide_[static_cast<std::size_t>(k)], decideSlots_[static_cast<std::size_t>(k)]);
+    });
+    applyDecisions();
 
     decideNext_.clear();
     for (Planned& p : planned_) {

@@ -850,9 +850,28 @@ private:
     std::vector<Car> carsNext_;           // the second copy of the cars the move step writes
     std::vector<TripId> tripOfRecord_;    // findTripsOfRecords
     std::vector<Planned> planned_;
-    std::vector<NoticedFact> noticed_;
-    NoticeScratch noticeScratch_;
-    Decision decision_;
+    // THE TICK'S DECISIONS ON THE JOB POOL (ADR-0566): the records due to decide, and each one's slot -- its plan, its
+    // counts, its own map entries (made before the phase) and what it would write to the maps other drivers read,
+    // carried out after them all in car order (applyDecisions). (The facts' and the decision's working memory is each
+    // thread's own, driving.cpp DecideScratch: was one, here, reused driver by driver.)
+    struct DecideSlot {
+        enum class Write : uint8_t { None, Set, Erase };
+        Planned p;
+        bool used = false;
+        ThingWatch* watch = nullptr;       // watch_[its id]
+        uint32_t* crosswalkWas = nullptr;  // crosswalkOf_[its id]
+        uint64_t lookAheadsCut = 0;
+        ThingCounts things;
+        LaneChangeCounts lanes;
+        Write indicate = Write::None, letIn = Write::None, dropBack = Write::None;
+        Indicating indicating;
+        CarId lettingIn;
+        DropBack droppingBack;
+    };
+    std::vector<std::size_t> dueToDecide_;
+    std::vector<DecideSlot> decideSlots_;
+    void decideCar(std::size_t record, DecideSlot& ds) const;
+    void applyDecisions();
     std::vector<engine::PathId> pathsAfter_;
     std::vector<LineWork> lines_;         // the announcing step's, per record
     std::vector<uint32_t> lineOrder_;     // ... the records with a line, nearest the line first

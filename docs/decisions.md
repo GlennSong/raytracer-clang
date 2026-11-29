@@ -26303,3 +26303,56 @@ A car turning from kerb lane to kerb lane round a square corner cuts it. The cor
 **Checks:** lanes_tests 157/158 (`road_model_26` fails its 6 checks without this change too), driving_tests 202/202, and run_tests filtered on pavement, deck, kerb, sidewalk and tolerance_literals all pass.
 
 **Not done: the bake tag.** The footprints change, so `kLanesBuildTag` must be bumped for the levels' road bakes and road models to pick this up. That tag is in the lots key (the lots producer mixes in the city's key), so the bump re-bakes the lots of every lanes level, the island's included. It waits on Glenn's OK. Until then a level loaded from its cache keeps the old pavement, and the level cases cannot see this change.
+
+## ADR-0566 — The driving's per-car decisions run on the job pool (2026-11-29)
+
+**Words:**
+- *The per-car loop*: the part of `Driving::plan` that goes over the driven cars due to decide this tick. Each one works out its way ahead and junction plans, its give-way verdict, what is in its way (`findThingAhead`, `findCrosswalkAhead`) and its lane change, then notices its facts and decides. The result is one `Planned` per car.
+- *Decide / apply, request, the guard*: as in ADR-0560.
+
+**Why:** step 7 of ~/.claude/plans/parallel-sim.md. After ADR-0564 the loop was most of a busy tick: about 2.2 ms of Weyby's 3.1 with 116 cars on the road. Nearly all of that is `findThingAhead`, measuring the people on the pavement against each driver's line.
+
+**What happens:**
+- **The due cars** are listed first, in record order, by the same test as before (`dueToDecide_`). Each gets a slot (`DecideSlot`).
+- **Before the phase**, each due car's own entries in `watch_` (the thing it watches) and `crosswalkOf_` (the crosswalk it last gave way at) are made, and the slot points to them. Only the map's structure is shared; a car writes only its own entry.
+- **Decide, in parallel** (`Driving::decideCar`, const): the old loop body, with every shared write moved into the slot:
+  - the plan itself;
+  - the counts (look-aheads cut, things seen, at junctions, crosswalk give-ways and stand-offs, lane changes wanted, cars let in, drops back);
+  - what it would write to the three maps other drivers read: who is **indicating**, who is **letting in** whom, who is **dropping back**.
+- The facts' and the decision's working memory is each thread's own (`DecideScratch`). There was one, reused driver by driver: `noticed_`, `noticeScratch_` and `decision_` are deleted.
+- **Apply, in car order** (`Driving::applyDecisions`): the counts summed, the three maps written, the plans put in `planned_`. Everything after the loop is unchanged.
+- **The one read that changed:** a driver reads `indicating_` and `lettingIn_` as they stood when the tick's decisions began. Before, a driver decided later in the loop saw a neighbour's indicator set earlier in the same loop.
+  - In every case run here the results are bit-identical anyway. Two neighbours rarely decide in the same tick: decisions are spread over ticks by car number. So nothing is re-pinned.
+  - When it does happen, the reaction comes one decision later.
+- The driving library now includes `sim_phase.h` (and the pool's `job_system.h`). Both are engine_core's, and are added to its include allow-list (test_driving.cpp).
+
+**What this deletes:**
+- The serial per-car loop.
+- `Driving::noticed_`, `noticeScratch_` and `decision_`.
+
+**Measured:**
+- The island on 00241032 (#352's freeway, ADR-0565), headless, from 11:45 with the player held in the town; each before beside its after. Ms a tick, the driving's model:
+
+  | | before | after |
+  |---|---|---|
+  | Weyby, 57 cars on the road (3 min) | 1.94 | 1.19 |
+  | Weyby, 116 cars (4 min) | 3.12 | 1.77 |
+  | Weyby, 147–149 cars (5–6 min) | 3.99–4.35 | 2.14–2.27 |
+  | Saltwood, 133 cars (4 min) | 2.01 | 1.38 |
+  | Saltwood, 167–171 cars (5–6 min) | 3.12–3.71 | 1.96–2.18 |
+
+- **The same cars, counts and hashes in every pair.** Near the player in both towns, 0 cars were on roads between towns: the freeway's trips from a far town are driven far (by the clock), 250–440 cars at a time.
+- **The freeway's own cost:** Weyby at 116 cars was 3.10 ms at ADR-0564 and is 3.12 on 00241032 before this step, so the freeway added nothing near the player.
+- The step falls less than the driving does (Weyby 23.3 → 22.5 ms at 4 minutes), because the rest of the step is unchanged.
+
+**Checks:**
+- **Bit-identical to the same tree without this step:**
+  - river_town's crowd case (state hash 0x8429db675a879476) and its far case (0xdf93e9879938af6a);
+  - the river_town 1-vs-N case (0xfc3e657353b9db97, drawn 0x5d8106b325003f71);
+  - the island's (0xdca020796d0dce2d, drawn 0x43533df0a33ebd69);
+  - near_tier_in_the_crowd's driving hash (0x48ecaf37ec2bf0f9).
+- The repeatable cases are the same at 1, 8 and 24 threads.
+- The unit suite passes, 1,578 cases; the driving suite 202/202; brain_lab 13/13.
+- **Pins that fail before this step and after alike** (they came with the road changes, ADR-0565 and ADR-0568, and are not re-pinned here):
+  - river_town's crowd and far cases: 851 → 867 household cars, and their counts and hashes;
+  - near_tier_in_the_crowd: 10 failing checks, against 5 at ADR-0564.
