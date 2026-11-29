@@ -212,7 +212,12 @@ constexpr double kLongestStand = 100.0;
 // merge is never given way to, whatever its arrival (a ramp car and a freeway car each waited for the other for good,
 // 222 cars queued behind them by 30 minutes): 0x4f08df2944d83a94 -> 0xeded05b162a7469c. At 5 minutes arrived 185 ->
 // 177, standing 102 -> 100; at 30 minutes 49 -> 213 moving, no loops, no touches. The same failures (queues, Jumps #320).
-constexpr uint64_t kFiveMinuteStateHash = 0xeded05b162a7469cull;
+// RE-PINNED for ADR-0566 (the drivers decide on the job pool: each reads who is indicating and who is letting whom in as
+// they stood when the tick's decisions began, not as a driver decided earlier in the same tick left them -- the one
+// change its design named, seen here and not on the other levels, the lab's merges): 0xeded05b162a7469c ->
+// 0xd3d95530dfdcea09. At 5 minutes arrived 177 -> 178, moving 200 -> 193, standing 100 -> 107, mean speed 6.06 ->
+// 5.94 m/s; give-ways 160 -> 149. The same failures (queues 2.86 -> 2.87 s a car, Jumps 176 -> 178, #320).
+constexpr uint64_t kFiveMinuteStateHash = 0xd3d95530dfdcea09ull;
 // THE SOAK'S LIMITS (thirty minutes, issues #265 and #284):
 // - THE LONGEST STAND: two of the lab's longest light cycles (kSoakStandCycles times RightOfWayCounts::longestCycle,
 //   92.8 s at six-approach junction 21 since #284: 185.6 s). The arithmetic: a car that arrives just as its turn's

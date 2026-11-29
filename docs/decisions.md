@@ -26323,6 +26323,7 @@ A car turning from kerb lane to kerb lane round a square corner cuts it. The cor
 - **Apply, in car order** (`Driving::applyDecisions`): the counts summed, the three maps written, the plans put in `planned_`. Everything after the loop is unchanged.
 - **The one read that changed:** a driver reads `indicating_` and `lettingIn_` as they stood when the tick's decisions began. Before, a driver decided later in the loop saw a neighbour's indicator set earlier in the same loop.
   - In every case run here the results are bit-identical anyway. Two neighbours rarely decide in the same tick: decisions are spread over ticks by car number. So nothing is re-pinned.
+  - **Correction (found after the commit, by the level suite):** traffic_lab is not bit-identical. Its merges put indicating neighbours deciding in the same tick. Its 5-minute state hash moved 0xeded05b162a7469c → 0xd3d95530dfdcea09: arrived 177 → 178, moving 200 → 193, standing 100 → 107, give-ways 160 → 149. Its measurements fail as before (queues, Jumps, #320). Re-pinned in `test_traffic_lab_v2.cpp` with this reason. river_town, the island and near_tier are identical, as stated.
   - When it does happen, the reaction comes one decision later.
 - The driving library now includes `sim_phase.h` (and the pool's `job_system.h`). Both are engine_core's, and are added to its include allow-list (test_driving.cpp).
 
