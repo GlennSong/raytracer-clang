@@ -55,7 +55,7 @@ public:
     void releaseCar(CarRef car, AgentId who) override;
     void leaveCar(CarRef car, AgentId who) override;
     void parkCar(CarRef car, AgentId who, PlaceRef space) override;
-    bool spaceNear(PlaceRef door, CarRef car, PlaceRef& out) const override;
+    bool spaceNear(PlaceRef door, CarRef car, AgentId who, PlaceRef& out) const override;
     bool takeSpace(PlaceRef space, CarRef car) override;
     // THE NEXT SPACE (ADR-0441), only when a test asks for it (`offersNextSpace`): the nearest space to the door that
     // no car stands in, other than `taken`. Off, as the world's default: none, and a taken space is "cannot park".

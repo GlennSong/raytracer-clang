@@ -1238,15 +1238,18 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // (ADR-0525, a city box not moved again while its pose stands: 15 -> 18 at minute 12, in 30 -> 33, out 15 the same,
     // 0x3b90333213fb213b -> 0xb5c2c1e0507be8dc; contacts 0; fewer hits of every kind -- parked 40 -> 19, driven boxes 52
     // -> 20 (#349), walkers 223 -> 94, other things 4255 -> 2416 -- the checks above still failing, #336)
-    CHECK(mostNear == 18);
-    CHECK(mostNearAt == 12);
-    CHECK(c.intoPhysics == 33u);
-    CHECK(c.intoLane == 15u);
+    // (ADR-0560, the tick's plans made at once, every kerb space's handle given at build: 18 at minute 12 -> 14 at
+    // minute 7, in 33 -> 35, out 15 -> 21, 0xb5c2c1e0507be8dc -> 0x07f8162b0cce574f; contacts 0; hits parked 19 -> 11,
+    // driven boxes 20 -> 3, walkers 94 -> 51 -- the checks above still failing, #336, #349)
+    CHECK(mostNear == 14);
+    CHECK(mostNearAt == 7);
+    CHECK(c.intoPhysics == 35u);
+    CHECK(c.intoLane == 21u);
     CHECK(c.mostOverCap == 0);
     // (ADR-0517, drivers lowered like anyone: the same counts, 0xaede09446c72904f -> 0x12420e766d0aab9e)
     // (ADR-0518, a far driver raised mid-drive drives on near: more cars round the player, into physics 21 -> 29, back
     // 11 -> 19, 0x12420e766d0aab9e -> 0xec0bc88842764973; the most near 10 at minute 7 the same, contacts 0)
-    CHECK(hash == 0xb5c2c1e0507be8dcull);
+    CHECK(hash == 0x07f8162b0cce574full);
 }
 
 // THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at

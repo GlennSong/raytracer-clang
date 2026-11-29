@@ -52,6 +52,7 @@ add_library(engine_core STATIC
     src/curve.cpp
     src/log.cpp
     src/job_system.cpp
+    src/sim_phase.cpp
     src/renderer/settings.cpp
     src/renderer/light_clusters.cpp
     src/renderer/probe_grid.cpp
@@ -972,6 +973,7 @@ add_executable(run_tests
     tests/test_undo.cpp
     tests/test_hierarchy.cpp
     tests/test_job_system.cpp
+    tests/test_sim_phase.cpp
     tests/test_frustum.cpp
     tests/test_day_night.cpp
     tests/test_sky_chart.cpp

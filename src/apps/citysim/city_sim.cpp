@@ -1,4 +1,5 @@
 #include "city_sim.h"
+#include "../../sim_phase.h"   // the guard on shared mutators (ADR-0560)
 #include "city_car.h"
 #include "../../log.h"     // the new driving's cars are entities (startDrivingV2)
 #include "../../hash.h"   // lowbias32
@@ -540,7 +541,10 @@ void CitySim::walkPoses(int agentIndex, Real step, const std::function<void(cons
     }
 }
 
-uint32_t CitySim::rnd() { return rng_.bits(); }
+uint32_t CitySim::rnd() {
+    engine::sim_phase::guard("CitySim::rnd");   // (a decide draws from sim_phase::draw, never the shared generator)
+    return rng_.bits();
+}
 Real CitySim::rndUnit() { return rng_.next(); }
 
 // A draw from THIS AGENT'S OWN stream. Trip decisions (which lane to take, where
@@ -2653,6 +2657,7 @@ void CitySim::tagSpots() {
 }
 
 int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
+    engine::sim_phase::guard("CitySim::pickSpot");   // (a seat claimed)
     std::vector<std::pair<Real, int>> c;
     std::vector<int> near;
     withinReach(seatIndex_, seatsVersion_, static_cast<int>(seats_.size()),
@@ -3405,6 +3410,7 @@ Vec2 CitySim::loopPoint(int loop, Real s, Vec2* tangent) const {
 }
 
 void CitySim::releaseSeat(Agent& a) {
+    engine::sim_phase::guard("CitySim::releaseSeat");
     if (a.session >= 0) leaveSession(a);
     if (a.tripSeat >= 0 && a.tripSeat < static_cast<int>(seats_.size()) &&
         seats_[static_cast<std::size_t>(a.tripSeat)].occupant == indexOf(a))

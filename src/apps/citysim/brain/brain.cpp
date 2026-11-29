@@ -1,6 +1,7 @@
 #include "brain.h"
 
 #include <chrono>
+#include <cstdlib>
 
 #include "../../../engine/bundle/bundle.h"
 
@@ -88,6 +89,7 @@ void Machine::setIntent(AgentId who, IntentKind kind, PlaceRef target) {
 }
 
 void Machine::post(AgentId who, EventId kind, uint32_t payload) {
+    engine::sim_phase::guard("Machine::post");
     BrainEvent e;
     e.agent = who;
     e.kind = kind;
@@ -288,13 +290,7 @@ void Machine::replan(AgentId who, bool ruleOutThisWay, bool leave, BrainTime at,
         has.id = a.car;
         a.car = world_.carOffered(who, has, from).id;
     }
-    PlanAsk ask;
-    ask.agent = who;
-    ask.from = from;
-    ask.to.id = a.intentTarget;
-    ask.traits = a.traits;
-    ask.ruledOut = a.ruledOut;
-    ask.car.id = a.car;
+    const PlanAsk ask = askFor(who, from, CarRef{a.car});
     a.originX = toCentimetres(from.x);
     a.originZ = toCentimetres(from.y);
     a.legCount = 0;
@@ -303,18 +299,103 @@ void Machine::replan(AgentId who, bool ruleOutThisWay, bool leave, BrainTime at,
     // the space the dropped plan held for its car is let go before the new plan is priced, so it can be chosen again
     world_.dropHold(who);
     PlanLegs legs;
-    if (!planner_.plan(ask, legs) || legs.count > kMaxLegs) {
+    PlanNote note;
+    note.ok = planner_.plan(ask, legs, note);
+    planner_.noted(ask, note);
+    takeUpPlan(who, note.ok, legs, at, depth);
+}
+
+PlanAsk Machine::askFor(AgentId who, Vec2 from, CarRef car) const {
+    const AgentBrain& a = agents_[who];
+    PlanAsk ask;
+    ask.agent = who;
+    ask.from = from;
+    ask.to.id = a.intentTarget;
+    ask.traits = a.traits;
+    ask.ruledOut = a.ruledOut;
+    ask.car = car;
+    return ask;
+}
+
+// A plan made (or not) becomes the person's: none, they have no way there; else its legs, the first begun.
+void Machine::takeUpPlan(AgentId who, bool ok, const PlanLegs& legs, BrainTime at, int depth) {
+    if (!ok || legs.count > kMaxLegs) {
         ++counts_.noPlans;
         enterState(who, table_.noPlan, at, depth);
         return;
     }
     ++counts_.plans;
     takePlan(who, legs);
-    if (a.legCount == 0) arrive(who, at, depth);
+    if (agents_[who].legCount == 0) arrive(who, at, depth);
     else beginLeg(who, at, depth);
 }
 
+// THE TICK'S PLANS AT ONCE (ADR-0560). DECIDE, in parallel (engine::sim_phase): each person's plan, from where they are
+// and the car they would take, priced against the live world (read-only meanwhile). APPLY, by agent id: their state
+// left and the plan taken up exactly as replan does one alone -- unless a space their plan would leave its car in was
+// held, earlier in this apply, by somebody else: then (lower id wins) they plan again at their next turn, first in the
+// queue.
+void Machine::runPlanBatch() {
+    if (batch_.empty()) return;
+    std::vector<PlanTurn>& b = batch_;
+    // (in agent order: the order apply goes in, and the one rule for who wins a space)
+    std::sort(b.begin(), b.end(), [](const PlanTurn& x, const PlanTurn& y) { return x.who < y.who; });
+    engine::sim_phase::decide(static_cast<int>(b.size()), [this, &b](int i) {
+        PlanTurn& t = b[static_cast<std::size_t>(i)];
+        const AgentBrain& a = agents_[t.who];
+        t.from = whereIs(t.who, t.at);
+        CarRef has;
+        has.id = a.car;
+        t.ask = askFor(t.who, t.from, world_.carOffered(t.who, has, t.from));
+        if (t.afresh) t.ask.ruledOut = 0;
+        t.note.ok = planner_.plan(t.ask, t.legs, t.note);
+        // (the spaces its car would be left in: held when it is taken up -- a request, carried out in apply)
+        if (t.note.ok)
+            for (int l = 0; l < t.legs.count && l < kMaxLegs; ++l)
+                if (legHandleOf(t.legs.use[l]) != kNoHandle)
+                    t.requests.push_back(engine::sim_phase::Request{kHoldSpace, t.legs.end[l], 0});
+    });
+    batching_ = false;
+    for (PlanTurn& t : b) {
+        inBatch_[t.who] = 0;
+        AgentBrain& a = agents_[t.who];
+        BrainCounts::PlanCost& k = counts_.planWhy[t.why];
+        ++k.n;
+        k.ms += t.note.ms;
+        k.worstMs = std::max(k.worstMs, t.note.ms);
+        bool refused = false;
+        for (const engine::sim_phase::Request& r : t.requests) {
+            PlaceRef space;
+            space.id = static_cast<uint32_t>(r.key);
+            refused = refused || (r.kind == kHoldSpace && !world_.mayHold(space, t.who));
+        }
+        if (refused) {
+            ++counts_.planRefused;
+            PlanEntry e;
+            e.who = t.who;
+            e.kind = t.kind;
+            e.payload = t.payload;
+            e.since = world_.now();
+            enqueuePlan(e, true);
+            continue;
+        }
+        if (t.afresh) a.ruledOut = 0;
+        leaveState(t.who, ExitWhy::Abandoned, t.at);
+        a.car = t.ask.car.id;
+        a.originX = toCentimetres(t.from.x);
+        a.originZ = toCentimetres(t.from.y);
+        a.legCount = 0;
+        a.legNow = 0;
+        a.heldState = kNoId;
+        world_.dropHold(t.who);
+        planner_.noted(t.ask, t.note);
+        takeUpPlan(t.who, t.note.ok, t.legs, t.at, 0);
+    }
+    b.clear();
+}
+
 void Machine::takePlan(AgentId who, const PlanLegs& legs) {
+    engine::sim_phase::guard("Machine::takePlan");
     AgentBrain& a = agents_[who];
     for (int i = 0; i < kMaxLegs; ++i) {
         a.legEnd[i] = i < legs.count ? legs.end[i] : 0;
@@ -361,7 +442,10 @@ void Machine::redirect(AgentId who, BrainTime at, int depth) {
         ask.atTheWheel = true;
         // (the space the old plan holds is let go before the new one is priced, so it can be chosen again)
         world_.dropHold(who);
-        planned = planner_.plan(ask, legs) && legs.count > 0 && legs.count <= kMaxLegs && legs.use[0] == use;
+        PlanNote note;
+        note.ok = planner_.plan(ask, legs, note);
+        planner_.noted(ask, note);
+        planned = note.ok && legs.count > 0 && legs.count <= kMaxLegs && legs.use[0] == use;
     }
     if (!planned) {
         ++counts_.redirectsLeft;
@@ -436,6 +520,18 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
     }
     if (kind >= table_.events.size()) {
         fail(who, "was sent an event the table does not have", row.name.c_str());
+        return;
+    }
+    // SOMEONE WHOSE PLAN WAITS IN THIS TICK'S BATCH (ADR-0560): any later event of theirs this tick -- from the drain, or
+    // a second entry of theirs served from the queue -- is answered right after the batch is taken up, in order, against
+    // the state their plan leaves them in (as it would have been, the plan made on the spot)
+    if (depth == 0 && batching_ && who < inBatch_.size() && inBatch_[who]) {
+        ++counts_.planDeferredEvents;
+        BrainEvent e;
+        e.agent = who;
+        e.kind = kind;
+        e.payload = payload;
+        afterBatch_.push_back(e);
         return;
     }
     // THE PLANNING QUEUE (ADR-0529): an answer that plans, once the tick's budget is spent, waits its turn; so does
@@ -522,6 +618,11 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
             else arrive(who, at, depth);
             return;
         case Verb::Replan:
+            if (batchable(who, depth)) {   // (with the tick's other plans, at once: ADR-0560)
+                planTimer.why = -1;
+                batchPlan(who, kind, payload, at, why, false);
+                return;
+            }
             replan(who, false, true, at, depth);
             return;
         case Verb::ReplanWithout:
@@ -533,6 +634,11 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
             replan(who, true, true, at, depth);
             return;
         case Verb::ReplanAfresh:
+            if (batchable(who, depth)) {
+                planTimer.why = -1;
+                batchPlan(who, kind, payload, at, why, true);
+                return;
+            }
             a.ruledOut = 0;
             replan(who, false, true, at, depth);
             return;
@@ -632,14 +738,17 @@ void Machine::queueHostPlan(AgentId who) {
     enqueuePlan(e);
 }
 
-void Machine::enqueuePlan(const PlanEntry& e) {
+void Machine::enqueuePlan(const PlanEntry& e, bool first) {
+    engine::sim_phase::guard("Machine::enqueuePlan");
     if (plansWaiting_.size() < agents_.size()) plansWaiting_.resize(agents_.size(), 0);
     ++plansWaiting_[e.who];
     // (near by the host's ring, not by how they are stepped: at load everyone is stepped near until the attention has
     // gone round, and the whole island's morning was a near queue)
     const bool nearNow = world_.nearPlayer(e.who, static_cast<Detail>(agents_[e.who].detail) != Detail::Far);
-    (nearNow ? nearPlans_ : farPlans_).push_back(e);
-    (nearNow ? nearPlans_ : farPlans_).back().nearAsked = nearNow;
+    std::deque<PlanEntry>& q = nearNow ? nearPlans_ : farPlans_;
+    if (first) q.push_front(e);   // (refused in apply: first again at its next turn, ADR-0560)
+    else q.push_back(e);
+    (first ? q.front() : q.back()).nearAsked = nearNow;
     ++counts_.planQueued;
     counts_.planQueueMost = std::max<uint64_t>(counts_.planQueueMost, planQueueLength());
 }
@@ -676,10 +785,34 @@ void Machine::servePlans() {
     }
 }
 
+// Whether this answer's plan joins the tick's batch: an event answered at once (depth 0), while the events are being
+// answered, for someone at a place (on the way, a plan is answered at once: their state needs it now)
+bool Machine::batchable(AgentId who, int depth) const {
+    // (RT_PLANS_ONE_BY_ONE=1: each plan made on the spot, as before -- the A/B switch that told the batch's own effect
+    // on a run from that of anything else)
+    static const bool oneByOne = std::getenv("RT_PLANS_ONE_BY_ONE") != nullptr;
+    if (oneByOne) return false;
+    return batching_ && depth == 0 && table_.states[agents_[who].state].group == "at_place";
+}
+
+void Machine::batchPlan(AgentId who, EventId kind, uint32_t payload, BrainTime at, int why, bool afresh) {
+    if (inBatch_.size() < agents_.size()) inBatch_.resize(agents_.size(), 0);
+    inBatch_[who] = 1;
+    PlanTurn t;
+    t.who = who;
+    t.kind = kind;
+    t.payload = payload;
+    t.at = at;
+    t.why = why < 0 ? BrainCounts::kSetOut : why;
+    t.afresh = afresh;
+    batch_.push_back(std::move(t));
+}
+
 const std::vector<AgentId>& Machine::answerEvents() {
     const BrainTime now = world_.now();
     answered_.clear();
     planSpentMs_ = 0;
+    batching_ = true;
     servePlans();
     draining_.swap(incoming_);
     std::sort(draining_.begin(), draining_.end(), [](const BrainEvent& x, const BrainEvent& y) {
@@ -691,6 +824,15 @@ const std::vector<AgentId>& Machine::answerEvents() {
         answered_.push_back(e.agent);
     }
     draining_.clear();
+    runPlanBatch();
+    batching_ = false;
+    // (the events kept back for someone whose plan was in the batch, now answered, in the order they came)
+    std::vector<BrainEvent> after;
+    after.swap(afterBatch_);
+    for (const BrainEvent& e : after) {
+        answer(e.agent, e.kind, e.payload, now, 0);
+        answered_.push_back(e.agent);
+    }
     std::sort(answered_.begin(), answered_.end());   // (lowest first, each once: the queue's served among them)
     answered_.erase(std::unique(answered_.begin(), answered_.end()), answered_.end());
     return answered_;

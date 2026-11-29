@@ -33,7 +33,8 @@ uint32_t TripPlaces::partOf(engine::PathId path) const {
     return path.valid() && path.index < partOfPath.size() ? partOfPath[path.index] : kNoTripPart;
 }
 
-TripPlaces findTripPlaces(const engine::LaneGraph& roads, const RouteClass& cls, Real margin, std::size_t smallestPart) {
+TripPlaces findTripPlaces(const engine::LaneGraph& roads, const RouteClass& cls, Real margin, std::size_t smallestPart,
+                          const engine::ReachableParts* given) {
     TripPlaces out;
     out.margin = margin;
     const std::size_t n = roads.paths.size();
@@ -43,7 +44,7 @@ TripPlaces findTripPlaces(const engine::LaneGraph& roads, const RouteClass& cls,
     rules.laneChangeLeast = cls.laneChangeLeast;   // (a part the router could not leave by a lane change is no part)
     rules.open.assign(n, 0);
     for (std::size_t p = 0; p < n; ++p) rules.open[p] = mayUse(roads, cls, engine::PathId(static_cast<uint32_t>(p))) ? 1 : 0;
-    const engine::ReachableParts parts = engine::reachableParts(roads, rules);
+    const engine::ReachableParts parts = given ? *given : engine::reachableParts(roads, rules);
 
     // Each part's usable lanes, in path id order (parts are numbered by their lowest path, so walking the paths in
     // order meets the parts in order too).

@@ -22,6 +22,7 @@
 #include "../../driving/driving.h"
 #include "../../../engine/procgen/city/roads/road_model.h"
 
+#include <unordered_map>
 #include <string>
 #include <vector>
 
@@ -47,8 +48,11 @@ public:
     RoadPlaces(const engine::RoadModel& model, uint32_t tag);
 
     bool owns(PlaceRef place) const;
-    // The handle for a space: the same handle every time for the same space.
-    PlaceRef placeOf(const engine::KerbSpace& space);
+    // The handle for a space: the same handle every time for the same space. Every kerb space of the model is given its
+    // handle when this is made, street by street in the model's order (ADR-0560: plans priced at once on several
+    // threads ask it; handed out as first asked, a handle followed the threads' order). Invalid for a space the model
+    // does not have.
+    PlaceRef placeOf(const engine::KerbSpace& space) const;
     bool spaceOf(PlaceRef place, engine::KerbSpace& out) const;
     // Where a car in the space stands (RoadModel::kerbSpacePose).
     bool positionOf(PlaceRef place, Vec2& out) const;
@@ -56,12 +60,14 @@ public:
     bool kerbLane(PlaceRef place, driving::PathPoint& out) const override;
     // The kerb spaces near a door, nearest first by walking distance (RoadModel::frontageAt, then kerbSpacesNear), no
     // farther than `reach` metres on foot and at most `most`. The caller picks the first that is free.
-    std::vector<PlaceRef> spacesNear(Vec2 door, Real reach, std::size_t most);
+    std::vector<PlaceRef> spacesNear(Vec2 door, Real reach, std::size_t most) const;
 
 private:
     const engine::RoadModel& model_;
     uint32_t tag_;
     std::vector<engine::KerbSpace> spaces_;
+    std::unordered_map<uint64_t, uint32_t> indexOf_;   // (street, side, index) -> its place in spaces_
+    static uint64_t keyOf(const engine::KerbSpace& s);
 };
 
 class DrivingSkill : public DriveSkill {

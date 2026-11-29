@@ -161,6 +161,7 @@ void Driving::closeTurnsForRoom() {
                                           routeClasses_[i].closed)
                     : ClosedChains();
     }
+    refreshClassParts();   // (the moves the classes may make have changed)
 }
 
 RouteClass Driving::routeClass(uint32_t vehicleClass) const {
@@ -179,22 +180,32 @@ RouteClass Driving::routeClass(uint32_t vehicleClass, bool exactLane) const {
     cls.anyLaneAtEnd = !exactLane;
     if (cls.anyLaneAtEnd && roads_) {
         if (classParts_.size() <= vehicleClass) return cls;   // (no class set: any lane of the stretch)
-        ClassParts& parts = classParts_[vehicleClass];
-        if (!parts.made || parts.laneChanges != cls.laneChanges || parts.laneChangeLeast != cls.laneChangeLeast) {
-            engine::ReachRules rules;
-            rules.laneChanges = cls.laneChanges;
-            rules.laneChangeLeast = cls.laneChangeLeast;
-            rules.open.assign(roads_->paths.size(), 0);
-            for (std::size_t p = 0; p < roads_->paths.size(); ++p)
-                rules.open[p] = mayUse(*roads_, cls, engine::PathId(static_cast<uint32_t>(p))) ? 1 : 0;
-            parts.partOf = engine::reachableParts(*roads_, rules).partOf;
-            parts.made = true;
-            parts.laneChanges = cls.laneChanges;
-            parts.laneChangeLeast = cls.laneChangeLeast;
-        }
-        cls.partOf = &parts.partOf;
+        const ClassParts& parts = classParts_[vehicleClass];
+        // (made up front by refreshClassParts: whatever changes the moves makes them again)
+        if (parts.made && parts.laneChanges == cls.laneChanges && parts.laneChangeLeast == cls.laneChangeLeast)
+            cls.partOf = &parts.parts.partOf;
     }
     return cls;
+}
+
+void Driving::refreshClassParts() {
+    if (!roads_) return;
+    // (in place: a route keeps a pointer to its class's parts, so the table is resized only when the classes are set)
+    if (classParts_.size() != vehicleClasses_.size()) classParts_.resize(vehicleClasses_.size());
+    for (std::size_t i = 0; i < vehicleClasses_.size() && i < routeClasses_.size(); ++i) {
+        const RouteClass cls = routeClass(static_cast<uint32_t>(i));
+        engine::ReachRules rules;
+        rules.laneChanges = cls.laneChanges;
+        rules.laneChangeLeast = cls.laneChangeLeast;
+        rules.open.assign(roads_->paths.size(), 0);
+        for (std::size_t p = 0; p < roads_->paths.size(); ++p)
+            rules.open[p] = mayUse(*roads_, cls, engine::PathId(static_cast<uint32_t>(p))) ? 1 : 0;
+        ClassParts& parts = classParts_[i];
+        parts.parts = engine::reachableParts(*roads_, rules);
+        parts.made = true;
+        parts.laneChanges = cls.laneChanges;
+        parts.laneChangeLeast = cls.laneChangeLeast;
+    }
 }
 
 RoomRoadReport Driving::roomRoadReport() const {
@@ -1450,13 +1461,14 @@ void Driving::setVehicleClasses(VehicleClasses classes) {
     vehicleClasses_ = std::move(classes);
     routeClasses_.clear();
     routeNotes_.clear();
-    classParts_.assign(vehicleClasses_.size(), ClassParts());   // (sized once: routes keep a pointer to their class's)
+    classParts_.clear();
     if (roads_) {
         for (const VehicleClass& c : vehicleClasses_.all())
             routeClasses_.push_back(bindRouteClass(*roads_, c, &routeNotes_));
         rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);
         closeTurnsForRoom();
     }
+    refreshClassParts();   // (routes keep a pointer to their class's parts: made again only when the moves change)
 }
 
 Route Driving::routeFor(const Car& c, const PathPoint& to, bool exactLane) const {

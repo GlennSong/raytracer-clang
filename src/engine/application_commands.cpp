@@ -8,6 +8,7 @@
 #include "procgen/city/city_svg.h"     // the layered city map
 #include "procgen/city/building_records.h"   // `lot?`: what is actually here
 #include "application.h"
+#include "../sim_phase.h"   // sim threads (ADR-0560)
 #include "event_types.h"
 #include "systems/camera_system.h"   // CameraPoseRequest, CameraDetachRequest
 #include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest
@@ -288,10 +289,17 @@ void Application::registerCameraVerbs() {
 
 // Time, sky and weather
 void Application::registerSkyVerbs() {
-    commandTable.add("sim", "sim pause|resume|step|speed <x>",
-                     "Pause, resume or single-step the sim clock, or set its speed.",
+    commandTable.add("sim", "sim pause|resume|step|speed <x>|threads <n>",
+                     "Pause, resume or single-step the sim clock, set its speed, or cap the threads the sim's phases use "
+                     "for this session (sim.threads; RT_SIM_THREADS wins when set).",
                      [this](const ControlCommand& cmd) -> std::string {
-        if (cmd.args.empty()) return "err usage: sim pause|resume|step|speed <x>";
+        if (cmd.args.empty()) return "err usage: sim pause|resume|step|speed <x>|threads <n>";
+        if (cmd.args[0] == "threads") {
+            double n;
+            if (cmd.args.size() < 2 || !num(cmd.args[1], n) || n < 1.0) return "err usage: sim threads <n, 1 or more>";
+            sim_phase::setThreads(static_cast<int>(n));
+            return "ok the sim's phases on " + std::to_string(sim_phase::threads()) + " thread(s)";
+        }
         const std::string& what = cmd.args[0];
         if (what == "pause") { clock.setPaused(true); return "ok paused"; }
         if (what == "resume") { clock.setPaused(false); return "ok resumed"; }

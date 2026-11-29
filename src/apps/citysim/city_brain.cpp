@@ -1,4 +1,5 @@
 #include "city_brain.h"
+#include "../../sim_phase.h"   // the guard on shared mutators, the tick's plans at once (ADR-0560)
 
 #include "brain_people.h"   // placeMarkerSpec: a place's marker (ADR-0491)
 #include "places.h"
@@ -370,6 +371,7 @@ struct CityBrain::Impl {
         return shared % static_cast<uint32_t>(kMostResidents);
     }
     void takeSpot(int index, AgentId who) {
+        engine::sim_phase::guard("takeSpot");
         if (index < 0 || index >= static_cast<int>(markers.size()) || spotOf.count({index, who}) > 0) return;
         const uint32_t spot = spotFor(index, who);
         if (spotsTaken.size() < markers.size()) spotsTaken.resize(markers.size());
@@ -475,23 +477,32 @@ struct CityBrain::Impl {
         driving::TripPlaces places;
         uint32_t main = driving::kNoTripPart;
     };
-    mutable std::map<uint32_t, ClassParts> partsOfClass;
-    bool drivable(PlaceRef space, uint32_t cls) const {
-        if (!drivableSpacesOnly) return true;
-        std::map<uint32_t, ClassParts>::iterator it = partsOfClass.find(cls);
-        if (it == partsOfClass.end()) {
+    // (worked out for every class when the brain starts, from the road model: plans are priced at once on several
+    // threads (ADR-0560), and a decide writes nothing shared, a cache included)
+    std::vector<ClassParts> partsOfClass;
+    void workOutDrivableParts() {
+        partsOfClass.clear();
+        if (!drivableSpacesOnly || !d || !d->roads()) return;
+        for (std::size_t cls = 0; cls < d->vehicleClasses().size(); ++cls) {
             ClassParts cp;
-            cp.places = driving::findTripPlaces(*d->roads(), d->routeClass(cls), kKerbLaneEndMargin, kSmallestTripPart);
+            // (the driving's own parts of the class: the one table, Driving::classParts)
+            cp.places = driving::findTripPlaces(*d->roads(), d->routeClass(static_cast<uint32_t>(cls)), kKerbLaneEndMargin,
+                                                kSmallestTripPart, d->classParts(static_cast<uint32_t>(cls)));
             Real most = 0;
             for (uint32_t p = 0; p < cp.places.parts.size(); ++p)
                 if (cp.places.parts[p].total > most) {
                     most = cp.places.parts[p].total;
                     cp.main = p;
                 }
-            it = partsOfClass.emplace(cls, std::move(cp)).first;
+            partsOfClass.push_back(std::move(cp));
         }
+    }
+    bool drivable(PlaceRef space, uint32_t cls) const {
+        if (!drivableSpacesOnly) return true;
+        if (cls >= partsOfClass.size()) return false;   // (a class the driving does not have)
+        const ClassParts& parts = partsOfClass[cls];
         driving::PathPoint lane;
-        return spaces->kerbLane(space, lane) && it->second.places.partOf(lane.path) == it->second.main;
+        return spaces->kerbLane(space, lane) && parts.places.partOf(lane.path) == parts.main;
     }
     // THE LEVEL ASKS FOR IT (citysim.drivableSpacesOnly; brain_crowd does): without it every kerb space is offered, as
     // brain_lab was built and tested (one of its spaces, by `far`, is outside the largest part).
@@ -645,15 +656,20 @@ struct CityBrain::Impl::NotingPlanner : brain::Planner {
         : im(i), inner(net, ways, world) {}
     Impl& im;
     brain::TripPlanner inner;
-    bool plan(const brain::PlanAsk& ask, brain::PlanLegs& out) override {
+    bool plan(const brain::PlanAsk& ask, brain::PlanLegs& out, brain::PlanNote& note) const override {
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-        const bool ok = inner.plan(ask, out);
-        const double planMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        im.cost.planMs += planMs;
-        im.cost.worstPlanMs = std::max(im.cost.worstPlanMs, planMs);
-        ++im.cost.plans;
-        if (ask.agent < im.people.size()) im.people[ask.agent].reason = ok ? inner.lastReason() : inner.lastError();
+        const bool ok = inner.plan(ask, out, note);
+        note.ok = ok;
+        note.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         return ok;
+    }
+    // (the plan's cost and its reason, kept: one plan at a time, in order)
+    void noted(const brain::PlanAsk& ask, const brain::PlanNote& note) override {
+        im.cost.planMs += note.ms;
+        im.cost.worstPlanMs = std::max(im.cost.worstPlanMs, note.ms);
+        ++im.cost.plans;
+        if (ask.agent < im.people.size()) im.people[ask.agent].reason = note.ok ? note.reason : note.error;
+        inner.noted(ask, note);
     }
 };
 
@@ -729,6 +745,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         return c.valid() && (im.keptOf(c).heldBy == brain::kNoAgent || im.keptOf(c).heldBy == who);
     }
     bool claimCar(CarRef ref, AgentId who) override {
+        engine::sim_phase::guard("claimCar");
         const Car c = im.car(ref);
         if (!c.valid()) return false;
         CityCarKept& k = im.keptOf(c);
@@ -737,6 +754,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         return true;
     }
     void releaseCar(CarRef ref, AgentId who) override {
+        engine::sim_phase::guard("releaseCar");
         const Car c = im.car(ref);
         if (!c.valid() || im.keptOf(c).heldBy != who) return;
         im.getOut(who, c);
@@ -747,6 +765,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.tellHousehold(c, who);
     }
     void leaveCar(CarRef ref, AgentId who) override {
+        engine::sim_phase::guard("leaveCar");
         const Car c = im.car(ref);
         if (!c.valid() || im.keptOf(c).heldBy != who) return;
         // on the road it stays where it is, placed and undriven, and stands at a place of its own
@@ -776,6 +795,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.sendAway(c);
     }
     void parkCar(CarRef ref, AgentId who, PlaceRef space) override {
+        engine::sim_phase::guard("parkCar");
         const Car c = im.car(ref);
         if (!c.valid()) return;
         im.keptOf(c).standing = space;
@@ -785,15 +805,16 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.held.erase(who);
         im.tellHousehold(c, who);
     }
-    bool spaceNear(PlaceRef door, CarRef ref, PlaceRef& out) const override {
+    bool spaceNear(PlaceRef door, CarRef ref, AgentId who, PlaceRef& out) const override {
         for (const PlaceRef space : im.spacesFor(door, im.classOf(ref)))
-            if (im.spaceFree(space, ref, brain::kNoAgent)) {
+            if (im.spaceFree(space, ref, who)) {
                 out = space;
                 return true;
             }
         return false;
     }
     bool takeSpace(PlaceRef space, CarRef ref) override {
+        engine::sim_phase::guard("takeSpace");
         const Car c = im.car(ref);
         if (!c.valid() || !im.isSpace(space) || !im.spaceFree(space, ref, im.keptOf(c).heldBy)) return false;
         im.leaveEverySpace(c);
@@ -802,9 +823,19 @@ struct CityBrain::Impl::LabWorld : brain::World {
         return true;
     }
     void holdSpace(PlaceRef space, AgentId who) override {
+        engine::sim_phase::guard("holdSpace");
         if (im.isSpace(space)) im.held[who] = space.id;
     }
-    void dropHold(AgentId who) override { im.held.erase(who); }
+    void dropHold(AgentId who) override {
+        engine::sim_phase::guard("dropHold");
+        im.held.erase(who);
+    }
+    bool mayHold(PlaceRef space, AgentId who) const override {
+        if (!im.isSpace(space)) return true;
+        for (const std::pair<const AgentId, uint32_t>& h : im.held)
+            if (h.second == space.id && h.first != who) return false;
+        return true;
+    }
     // A DAY'S SET-OUT WHOSE TURN HAS COME (ADR-0529): its day read now, its trip begun (its time in a rest is not
     // running: it is on its way out)
     bool nearPlayer(AgentId who, bool) const override {
@@ -2106,6 +2137,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     if (!left.empty())
         LOG_WARN << "[brain] markers left out (no such street, or no sidewalk beside it): " << left;
     im.spaces = std::make_unique<brain::RoadPlaces>(*im.model, kSpaceTag);
+    im.workOutDrivableParts();
     std::string line = std::to_string(im.markers.size()) + " markers";
     if (residents.empty()) {
         if (report) *report = line + ", no resident";

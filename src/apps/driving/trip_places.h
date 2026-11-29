@@ -63,7 +63,10 @@ struct TripPlaces {
 // FINDS THE PLACES for class `cls` on `roads`: the parts of the paths it may use, following only the moves its routes
 // may make, that hold at least `smallestPart` lanes with a usable stretch; each lane's stretch is its length less
 // `margin` at each end (a lane shorter than twice the margin offers none and is left out).
-TripPlaces findTripPlaces(const engine::LaneGraph& roads, const RouteClass& cls, Real margin, std::size_t smallestPart);
+// `parts`: the class's parts already worked out by these rules (Driving::classParts, the one table of them); null:
+// worked out here.
+TripPlaces findTripPlaces(const engine::LaneGraph& roads, const RouteClass& cls, Real margin, std::size_t smallestPart,
+                          const engine::ReachableParts* parts = nullptr);
 
 // A PLACE picked by `unit` in [0, 1) (clamped): anywhere in any part, or (placeInPart) in part `part` only. A place
 // with no length to pick from (an empty part, unknown part) has an invalid path.

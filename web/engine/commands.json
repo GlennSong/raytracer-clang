@@ -488,8 +488,8 @@
  {
   "name": "sim",
   "owner": "engine",
-  "summary": "Pause, resume or single-step the sim clock, or set its speed.",
-  "usage": "sim pause|resume|step|speed <x>"
+  "summary": "Pause, resume or single-step the sim clock, set its speed, or cap the threads the sim's phases use for this session (sim.threads; RT_SIM_THREADS wins when set).",
+  "usage": "sim pause|resume|step|speed <x>|threads <n>"
  },
  {
   "name": "speeders?",

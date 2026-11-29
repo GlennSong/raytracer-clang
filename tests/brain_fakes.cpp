@@ -132,7 +132,7 @@ void FakeWorld::parkCar(CarRef car, AgentId who, PlaceRef space) {
     if (positionOf(space, at)) noteBody(who, at);
 }
 
-bool FakeWorld::spaceNear(PlaceRef door, CarRef car, PlaceRef& out) const {
+bool FakeWorld::spaceNear(PlaceRef door, CarRef car, AgentId, PlaceRef& out) const {
     Vec2 at;
     if (!positionOf(door, at)) return false;
     bool found = false;

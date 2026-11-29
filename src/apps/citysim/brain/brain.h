@@ -28,6 +28,7 @@
 #include "brain_record.h"
 #include "brain_skills.h"
 #include "brain_table.h"
+#include "../../../sim_phase.h"   // the tick's plans at once (ADR-0560)
 
 #include <cstdint>
 #include <string>
@@ -58,6 +59,8 @@ struct BrainCounts {
     uint64_t planQueueMost = 0;
     BrainTime planWaitWorst = 0;
     BrainTime planWaitWorstNear = 0;   // ...of the near people's
+    uint64_t planRefused = 0;          // plans made at once refused in apply: a space held by a lower id (ADR-0560)
+    uint64_t planDeferredEvents = 0;   // events answered after the batch: their person's plan was in it (ADR-0560)
 };
 const char* planWhyName(int why);
 
@@ -199,10 +202,35 @@ private:
     std::vector<uint8_t> planPromised_;    // per person: a set-out's intent, to be answered in its turn (promisePlan)
     double planSpentMs_ = 0;
     bool servingPlan_ = false;
-    void enqueuePlan(const PlanEntry& e);
+    void enqueuePlan(const PlanEntry& e, bool first = false);
     void servePlans();
     // whether an event at depth 0 waits in the queue instead of being answered now
     bool plansLater(AgentId who, EventId kind) const;
+    // THE TICK'S PLANS AT ONCE (ADR-0560): the plans answered while the events are, decided together on the pool
+    // (engine::sim_phase), taken up in agent order
+    struct PlanTurn {
+        AgentId who = kNoAgent;
+        EventId kind = kNoId;
+        uint32_t payload = 0;
+        BrainTime at = 0;
+        int why = 0;
+        bool afresh = false;
+        Vec2 from;
+        PlanAsk ask;
+        PlanLegs legs;
+        PlanNote note;
+        engine::sim_phase::Requests requests;
+    };
+    static constexpr uint32_t kHoldSpace = 1;   // a request: hold the space (key) the plan leaves its car in
+    bool batching_ = false;
+    std::vector<PlanTurn> batch_;
+    std::vector<uint8_t> inBatch_;
+    std::vector<BrainEvent> afterBatch_;   // later events of someone in the batch, answered once it is taken up
+    bool batchable(AgentId who, int depth) const;
+    void batchPlan(AgentId who, EventId kind, uint32_t payload, BrainTime at, int why, bool afresh);
+    void runPlanBatch();
+    PlanAsk askFor(AgentId who, Vec2 from, CarRef car) const;
+    void takeUpPlan(AgentId who, bool ok, const PlanLegs& legs, BrainTime at, int depth);
 };
 
 // A place's plan point in the record's whole centimetres, and back.

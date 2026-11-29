@@ -63,6 +63,9 @@ union StatePayload {
     uint32_t remaining;
 };
 
+// A leg's use word (packLegUse): the handle of the vehicle or line it uses, kNoHandle for none
+inline uint32_t legHandleOf(uint32_t use) { return use >> 8; }
+
 struct AgentBrain {
     // ---- PLAN: up to eight legs, and no route (a route is found when its leg begins and belongs to the skill) -------
     uint32_t legEnd[kMaxLegs];       // where each leg ends (a PlaceRef's id)
@@ -92,7 +95,7 @@ struct AgentBrain {
     uint8_t detail;                  // a Detail
 
     WayId legWay(int leg) const { return static_cast<WayId>(legUse[leg] & 0xFFu); }
-    uint32_t legHandle(int leg) const { return legUse[leg] >> 8; }
+    uint32_t legHandle(int leg) const { return legHandleOf(legUse[leg]); }
     bool travelling() const { return legNow < legCount; }
 };
 

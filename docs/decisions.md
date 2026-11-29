@@ -25919,3 +25919,87 @@ On the island the cap of 8 bound every tick: exactly 14,400 set-outs a minute. A
 The brain's own arrivals on the island at 4 minutes (7,599 before → 6,935) are the queue's lateness at 8 turns a tick. With the old near-by-stepping order it is 6,900. With no budget it is 11,048, but the load's first tick takes 15 s. The rest of the gap: try-again re-plans now take turns from the same 8 a tick, where before they were free.
 
 Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/plans/parallel-sim.md): a `[stats] fixed-step parts` line splits the fixed step into the sim on its tick steps and on the others, and the tick into the crowd, the driving, the brain and the rest. The frame ledger's line (RT_FRAME_STATS_LOG) now also gives render's acquire, encode and submit.
+
+## ADR-0560 — The sim's phases run in parallel in a fixed order: SimPhase, with the tick's trip plans made at once (2026-11-28)
+
+**Words:**
+- *Job pool*: the engine's one set of worker threads (`sharedJobs`; 23 here plus the caller).
+- *Decide / apply*: a phase split in two. *Decide* runs on many threads at once; each item reads the live shared state, which is read-only meanwhile, and writes only its own slot and its *requests*. *Apply* runs on one thread afterwards, item by item in a fixed order, and carries the requests out through their owners' existing mutators.
+- *Repeatable*: the same run gives the same state hash, bit for bit, whatever the number of threads (ADR-0002).
+
+**Why:** Glenn: "let's build a robust means of handling the simulation in parallel while keeping a deterministic order". In Saltwood the game used one core of 24: the main thread was 98.7% busy, every other thread 4% together, and the fixed step was 12.25 ms × 2.5 a frame (24 fps). The plan, the measurements and the order of steps are in ~/.claude/plans/parallel-sim.md. This is its step 1: the one mechanism, its checks, and the first phase moved onto it.
+
+**What happens:**
+- **`src/sim_phase.h`: one mechanism, on the existing pool.**
+  - `decide(n, f)` runs `f(i)` for every item, split into at most `threads()` contiguous chunks on `sharedJobs`, the caller among them. The same items go together whatever the count, so 1 thread runs the very same code inline.
+  - `Request` / `Requests` is the one request list type.
+  - `draw(seed, phase, tick, item, n)` is the counter-based random draw a decide may use: the same 64 bits whatever thread asks.
+- **The guard.** Inside a decide a thread is marked *deciding*. Every shared-state mutator calls `sim_phase::guard(what)` first, which reports and aborts if called inside a decide. Guarded so far:
+  - `CitySim::rnd`, `pickSpot` (a seat claimed), `releaseSeat`;
+  - the brain's `holdSpace`, `dropHold`, `takeSpace`, `claimCar`, `releaseCar`, `leaveCar`, `parkCar`, `takeSpot` (a marker's spot);
+  - the machine's `post`, `takePlan`, `enqueuePlan`.
+
+  There is no copy of the state: the frozen view is the live state, read-only by the guard.
+- **The thread cap during play** (Glenn: "so it doesn't take over the whole machine"). The setting `sim.threads` (default 8), `RT_SIM_THREADS` for one run, and the verb `sim threads N` for the session. It caps how many chunks a decide hands out, not the pool, so loading and baking keep the whole pool. Idle workers sleep on a condition variable, measured at 0.2% of a core each.
+- **The tick's trip plans, made at once.** While the brain answers its events (`Machine::answerEvents`), a plan for someone at a place (Replan, ReplanAfresh: a set-out, a try again) joins the tick's batch instead of being made on the spot. At the end of the answering (`Machine::runPlanBatch`):
+  - **Decide**, in parallel: each person's plan from where they are and the car they would take. This is `whereIs`, `carOffered` and the planner, the same code replan runs. A space their car would be left in becomes a request.
+  - **Apply**, by agent id: their state is left and the plan taken up exactly as replan does (`takeUpPlan`, shared by both). If a space their plan would hold is already held, by a lower id earlier in this apply, the plan is refused: they go first in the planning queue and plan again at their next turn. On river_town 5 of 2,292 plans in 3 minutes were refused.
+  - A person whose plan is in the batch has their later events that tick (from the drain, or a second entry of theirs served from the queue) answered right after the batch is taken up, in order, against the state the plan leaves them in.
+  - The planner reads the person's own held space as theirs (`World::spaceNear(door, car, who, ...)`), since in a batch their old hold is let go only when the new plan is taken up. One plan on the spot gives the same answer, its hold already let go.
+  - `RT_PLANS_ONE_BY_ONE=1` makes each plan on the spot, as before: the A/B switch.
+  - A plan for someone on the way (a leg failed, a new intent while travelling) is still made at once, alone: their state needs it now.
+- **The planner reads only.** `Planner::plan(ask, out, note)` is now const and writes its reason, its error and its road counts into its own `PlanNote`. `Planner::noted` takes them in afterwards, one at a time, in order. `TripPlanner::plan` is the same function as before, its writes moved into the note.
+
+**Four things the checks caught, all fixed here:**
+- **A kerb space's handle followed thread timing.** `RoadPlaces::placeOf` gave each kerb space its handle the first time anyone asked for it, in a linear search. With plans priced on several threads, the handles followed the threads' order: river_town's hash differed at 8 and 24 threads, and from run to run. Every kerb space now gets its handle when the town is built, street by street in the model's order, and `placeOf` is a const lookup by (street, side, index).
+- **A person planned twice in one tick.** As first built, a person with two entries served from the queue in one tick went into the batch twice, and the second taking-up made a zero-length plan: arrivals on the island at 4 minutes went 6,935 → 7,525, and 5 "a walk finished while indoors" warnings appeared. The +9% was this bug, not a better morning. Found by running the same case with `RT_PLANS_ONE_BY_ONE=1`, which gave exactly the old numbers. Fixed by answering a batched person's later events after the batch. Now 6,903, and no warnings.
+- **The brain's cache of the road parts each car class can drive** (`drivable`) was filled the first time a class was asked, during planning. It is now built from the driving's own table when the brain starts (`workOutDrivableParts`), so a decide writes nothing shared, not even a cache.
+- **The driving's own table of those parts** (`Driving::routeClass(class, exactLane)`, `classParts_`) was also filled lazily, inside a const function, the first time a route asked. It is now made up front, whenever the classes, the rules or the settings change (`refreshClassParts`), and kept in place so routes' pointers to it stay good.
+  - It is now **the one table**: `Driving::classParts`. The brain's kerb spaces, the hand-over's trip places and the households' spaces at build all read it through `findTripPlaces(..., parts)`. Three copies that each ran `reachableParts` per class are gone.
+  - The parts' rules are unchanged.
+
+**What this deletes:**
+- `RoadPlaces`' handing out of handles as first asked, and its linear search.
+- The driving's parts filled on first ask, and the two other copies of the parts per class (the brain's own, and the hand-over's and the households' each running `reachableParts` again).
+- The planner's writes to its own members while it plans (`lastReason_`, `lastError_`, the road counts are now written only in `noted`).
+- The one-at-a-time plan for someone at a place during the answering (replan stays for plans on the way).
+
+`CitySim::rng_` is not replaced yet. No planning draws a random number, so the one-sweep replacement comes with the first phase that does (step 2 or 4), and `rnd()` is guarded meanwhile.
+
+**Checks:**
+- **Unit:** `sim_phase_decide_visits_every_item_once_with_the_guard_on` (1, 3, 8 and 24 threads) and `sim_phase_draws_depend_only_on_what_they_are_for`. The unit suite passes, 1,578 cases (web/engine/commands.json rewritten for the `sim threads` verb).
+- **`level_river_town_parallel_is_repeatable`**: the far case's town for 3 minutes, at 1, 8 and 24 threads, has the same hash (0x54cb43e1033ae97f).
+- **`level_island_parallel_is_repeatable`**: the island for 1 minute, at 1, 8 and 24 threads, has the same hash (0x2d69c58a52366b8a).
+- `RT_REPEAT_THREADS=1,8,24` and `RT_REPEAT_MINUTES` set other runs. Every later step must keep both cases passing.
+
+**Measured:**
+- **Island, headless, 1 minute from load** (the morning's whole queue at work): the brain 6.63 ms a tick at 1 thread, 5.20 at 8, 5.15 at 24.
+- **Island at 4 minutes**, against the same build with `RT_PLANS_ONE_BY_ONE=1`:
+  - the brain 6.85 → 6.01 ms a tick;
+  - set out 54,419 → 54,441, arrived 6,925 → 6,893, no way 769 → 787;
+  - the brain's arrivals 6,935 → 6,903;
+  - 6 plans refused in apply; 668 later events answered after the batch.
+  - The kerb spaces' new handles change nothing: with the batch switched off, every count is the old one exactly.
+- **The viewer** (Saltwood from 15 minutes, RT_VSYNC=0, `sim threads N` switched every 90 s: 1, 4, 8, 24, 1):
+  - the brain 3.35, 3.26, 3.18, 3.12, 3.05 ms a tick;
+  - the tick 10.9–11.3, 10.3–10.6, 9.4–9.9, 8.4–8.8, 7.9–8.2 ms;
+  - frames 43–47, 39–42, 37–39, 31–33, 29–31 ms;
+  - CPU 103–105% of one core throughout.
+
+  At 15 minutes the tick plans little (Saltwood's morning is long done), so the thread count moves the brain by 0.3 ms. The tick and the frame fell steadily as the evening crowd thinned: the last run, at 1 thread again, was the fastest. The gain from this step is in the morning's planning. Choosing the cap needs steps 2 and 3, which put every-step work on the pool.
+
+**Re-pinned** (old → new):
+- **river_town crowd:** arrivals 2,926 → 2,925, arrived 2,900 → 2,899, bus calls 166 → 164, hash 0xb3765a334dbe7f25 → 0xfda8de11ad3ca77e.
+- **river_town far:**
+  - lowered 3,315 → 3,311, raised 725 → 719, far visits 3,201 → 3,204;
+  - set out 2,706 → 2,705, arrived 2,244 → 2,245, at work 1,558 → 1,557;
+  - far drives 166 → 162, stood in their space 42 → 41;
+  - lowered at the wheel 68 → 65; raised mid-drive 124 → 120;
+  - hash 0x4ca7375112aa25bc → 0xcf7eb8d12ee956be.
+- **near_tier_in_the_crowd:**
+  - the most near 18 at minute 12 → 14 at minute 7; in 33 → 35, out 15 → 21;
+  - hash 0xb5c2c1e0507be8dc → 0x07f8162b0cce574f;
+  - its hit checks still fail (#336, #349), with fewer hits: parked 19 → 11, driven boxes 20 → 3, walkers 94 → 51.
+- **Why they moved:** every kerb space's handle is now given at build, so the planner sees spaces in another order where two are equally near. And the tick's plans are taken up together, so a person no longer sees a space held by someone planned a moment earlier in the same tick.
+
+**Not here:** the other threads the engine starts (the map tool, the weather and cloud `std::async`) belong on the one pool (#351).

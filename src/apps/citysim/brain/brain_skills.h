@@ -149,8 +149,10 @@ public:
         (void)who;
     }
 
-    // TRIP ENDS. The nearest kerb parking space to a door that `car` could be left in this moment (false: none near).
-    virtual bool spaceNear(PlaceRef door, CarRef car, PlaceRef& out) const = 0;
+    // TRIP ENDS. The nearest kerb parking space to a door that `car`, driven by `who`, could be left in this moment
+    // (false: none near). A space `who` holds is theirs to choose: their old plan's hold is let go when the new plan is
+    // taken up (a plan priced with others at once, ADR-0560, is priced before it is).
+    virtual bool spaceNear(PlaceRef door, CarRef car, AgentId who, PlaceRef& out) const = 0;
     // `car` takes the space. False: another car is in it.
     virtual bool takeSpace(PlaceRef space, CarRef car) = 0;
 
@@ -166,6 +168,9 @@ public:
     // A HOST'S PLAN WHOSE TURN HAS COME (ADR-0529): `who` was queued by Machine::queueHostPlan (a day setting out); the
     // host makes it now.
     virtual void hostPlan(AgentId who) { (void)who; }
+    // Whether `who` may hold `space` now: nobody else holds it (a plan made at once with others is refused in apply
+    // when a lower id took its space first, ADR-0560). The default: yes.
+    virtual bool mayHold(PlaceRef space, AgentId who) const { (void)space; (void)who; return true; }
     // Whether `who` goes in the planning queue's near half: near the player now (the host's own ring). The default:
     // whether the machine steps them near.
     virtual bool nearPlayer(AgentId who, bool steppedNear) const { (void)who; return steppedNear; }
@@ -201,11 +206,35 @@ struct PlanLegs {
     uint16_t seconds[kMaxLegs] = {};
     uint8_t count = 0;
 };
+// WHAT THE PLANS PUT ON THE ROADS, counted over every plan made: the legs by a way on the roads in every option priced
+// (whether or not it was chosen), and in the plans chosen; of each, those with metres on the freeway kind of road
+// (travel.lua road_kinds "freeway"), and those metres.
+struct PlanRoadCounts {
+    uint64_t pricedLegs = 0, pricedOnFreeway = 0;
+    uint64_t chosenLegs = 0, chosenOnFreeway = 0;
+    double pricedFreewayMetres = 0, chosenFreewayMetres = 0;
+    void add(const PlanRoadCounts& o) {
+        pricedLegs += o.pricedLegs; pricedOnFreeway += o.pricedOnFreeway; chosenLegs += o.chosenLegs;
+        chosenOnFreeway += o.chosenOnFreeway; pricedFreewayMetres += o.pricedFreewayMetres; chosenFreewayMetres += o.chosenFreewayMetres;
+    }
+};
+// What one plan says about itself: its one-line reason, why it was refused, what it put on the roads, its wall-clock
+// cost. Written by the plan (its own slot: plans may be made at once on several threads, ADR-0560), taken in by the
+// planner's owner afterwards, in order (Planner::noted).
+struct PlanNote {
+    bool ok = false;   // the plan's answer (set by whoever asked it)
+    std::string reason, error;
+    PlanRoadCounts roads;
+    double ms = 0;
+};
 class Planner {
 public:
     virtual ~Planner() = default;
-    // The cheapest way there that fits in kMaxLegs legs. False: there is no way.
-    virtual bool plan(const PlanAsk& ask, PlanLegs& out) = 0;
+    // The cheapest way there that fits in kMaxLegs legs. False: there is no way. Reads the world only, and writes only
+    // `out` and `note`: plans may be made at once, on several threads (ADR-0560).
+    virtual bool plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const = 0;
+    // A plan's note taken in, one at a time, in a fixed order (the reason kept, the counts added up).
+    virtual void noted(const PlanAsk& ask, const PlanNote& note) { (void)ask; (void)note; }
 };
 
 }  // namespace brain

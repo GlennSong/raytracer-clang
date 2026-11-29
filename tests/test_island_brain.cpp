@@ -15,6 +15,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
 
 #include <algorithm>
@@ -138,6 +139,9 @@ TEST_CASE(level_island_brain_runs_every_household) {
     const citysim::CityBrainCounts& c = b.counts();
     std::printf("    [island] the brain's cost: %s\n", b.cost().describe().c_str());
     std::printf("    [island] the machine's last error: %s\n", b.machine()->lastError());
+    std::printf("    [island] the tick's plans at once (ADR-0560): refused in apply %llu, later events answered after the batch %llu\n",
+                static_cast<unsigned long long>(b.machine()->counts().planRefused),
+                static_cast<unsigned long long>(b.machine()->counts().planDeferredEvents));
     std::printf("    [island] at the end: arrivals %llu, plans %llu, no plans %llu, errors %llu, refused %llu\n",
                 static_cast<unsigned long long>(b.machine()->counts().arrivals),
                 static_cast<unsigned long long>(b.machine()->counts().plans),
@@ -170,4 +174,45 @@ TEST_CASE(level_island_brain_runs_every_household) {
     CHECK(c.dayArrivals > 0u);
     CHECK(c.dayArrivedShut == 0u && c.dayToWorkOffShift == 0u);
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
+}
+
+// THE SIM'S PARALLEL PHASES ARE REPEATABLE ON THE ISLAND (ADR-0560): 1 minute from load in Saltwood -- the morning's
+// whole planning queue at work -- three times over, on 1 thread, the default cap (8) and 24, with the same state hash.
+// (RT_REPEAT_MINUTES sets another length.)
+TEST_CASE(level_island_parallel_is_repeatable) {
+    const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 1;
+    const auto runOnce = [minutes](int threads) -> uint64_t {
+        engine::sim_phase::setThreads(threads);
+        crowdtest::LoadedCrowd lc("island_8_nature.json", [](CitySimConfig& c) { c.brainPeople = -1; });
+        CHECK(lc.ok);
+        if (!lc.ok) return 0;
+        citysim::CitySim& sim = lc.city.simMutable();
+        citysim::CityBrain* bp = sim.brain();
+        CHECK(bp != nullptr);
+        if (!bp) return 0;
+        const engine::Vec2 player(-4057.9, -439.6);
+        const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
+        double ms = 0;
+        for (int t = 0; t < minutes * ticksPerMinute; ++t) {
+            sim.setTierCenter(player);
+            const std::chrono::steady_clock::time_point s0 = std::chrono::steady_clock::now();
+            lc.city.step(lc.world, kStep);
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+        }
+        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world);
+        std::printf("    [repeat] %2d thread(s): %d min, plans %llu (refused in apply %llu), the brain %.3f ms a tick, planning "
+                    "%.3f, the whole step %.3f ms; state hash %016llx\n",
+                    threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
+                    static_cast<unsigned long long>(bp->machine()->counts().planRefused),
+                    bp->cost().ms / std::max<uint64_t>(1, bp->cost().ticks), bp->cost().planMs / std::max<uint64_t>(1, bp->cost().ticks),
+                    ms / (minutes * ticksPerMinute), static_cast<unsigned long long>(hash));
+        return hash;
+    };
+    const uint64_t one = runOnce(1);
+    const uint64_t capped = runOnce(engine::sim_phase::kDefaultSimThreads);
+    const uint64_t all = runOnce(24);
+    engine::sim_phase::setThreads(0);
+    CHECK(one != 0);
+    CHECK(capped == one);
+    CHECK(all == one);
 }

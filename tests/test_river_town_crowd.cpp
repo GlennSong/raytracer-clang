@@ -18,6 +18,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/driving/measure.h"
 #include "../src/apps/driving/wait_graph.h"
@@ -514,6 +515,9 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
     // at plan_estimate_ms 0.3, 8 turns a tick, near people first): trips by car 165 -> 164, parked 153 -> 154; set out
     // 3296 -> 3295, at work 1762 -> 1763, plans with no way 170 -> 166; bus calls 165 -> 166; the bus check still fails
     // (#344: bus 5, 710.7 s, as before)
+    // RE-PINNED when the tick's plans are made at once (ADR-0560: decided together, taken up by agent id; every kerb
+    // space given its handle when the town is built, not as first asked): arrivals 2926 -> 2925, arrived 2900 -> 2899;
+    // bus calls 166 -> 164; the bus check still fails (#344, bus 5, 710.7 s)
     if (minutes == kRiverMinutes) {
         CHECK(b.residentCount() == 5107);
         CHECK(households == 2716);
@@ -526,14 +530,14 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         CHECK(b.counts().parkedReports == 154u);
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
-        CHECK(b.machine()->counts().arrivals == 2926u);
+        CHECK(b.machine()->counts().arrivals == 2925u);
         // THE DAY (ADR-0491): nobody arrives at a place that is shut; every worker reaching their job does so inside their
         // shift; 436 trips begun, 392 arrived, 218 at work. Nowhere to go twice (one person's job has no street beside
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
         CHECK(b.counts().daySetOut == 3295u);
-        CHECK(b.counts().dayArrivals == 2900u);
+        CHECK(b.counts().dayArrivals == 2899u);
         CHECK(b.counts().dayToWork == 1763u);
         CHECK(b.counts().dayNowhere == 4u);
         CHECK(b.counts().dayNoWay == 36u);
@@ -612,13 +616,14 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         // 0x30c0a4fc1d5cd66d -> 0x0225f04032f23112 (ADR-0514: the near player's people set out first): the counts above
         // 0xb9992bc45228fc52 -> 0x831b01d985c4d317 (ADR-0539: a park visit goes into the park): the counts above
         // 0x831b01d985c4d317 -> 0xb3765a334dbe7f25 (ADR-0529: plans wait their turn in one queue): the counts above
-        CHECK(hash == 0xb3765a334dbe7f25ull);
+        // 0xb3765a334dbe7f25 -> 0xfda8de11ad3ca77e (ADR-0560: the tick's plans made at once): the counts above
+        CHECK(hash == 0xfda8de11ad3ca77eull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 13u);
         // (165 -> 147, ADR-0490: bus 6 stood behind car 118, #333; 147 -> 160, ADR-0491: bus 4 stood there instead)
         // (160 -> 182, ADR-0493: nobody stands in junction 62's turn now that the old sim walks nobody, #333)
-        CHECK(sim.drivingHost().counts().busCalls == 166u);   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
+        CHECK(sim.drivingHost().counts().busCalls == 164u);   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
         // ...and no bus stands in the road, away from a stop, for minutes: a red light and a queue are the most it waits
         // (87 s); a bus held by something that never goes was 410 s
         // (FAILING from ADR-0490 to ADR-0491, the sim's own walkers standing in junction 62's turn, #333; passes since
@@ -777,16 +782,20 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // 3079; lowered 3307 -> 3315, raised 711 -> 725, far visits 3130 -> 3201; set out 2693 -> 2706, arrived 2242 -> 2241,
     // at work 1548 -> 1555; far drives 179 -> 166, stood in their space 47 -> 42; lowered at the wheel 76 -> 68; raised
     // mid-drive 131 -> 124, waited a turn for room 0 -> 2; 0xe42073a976819fcd -> 0x4ca7375112aa25bc.)
+    // (ADR-0560, the tick's plans made at once, every kerb space's handle given at build: lowered 3315 -> 3311, raised
+    // 725 -> 719, far visits 3201 -> 3204; set out 2706 -> 2705, arrived 2244 -> 2245, at work 1558 -> 1557; far
+    // drives 166 -> 162, stood in their space 42 -> 41; lowered at the wheel 68 -> 65; raised mid-drive 124 -> 120;
+    // 0x4ca7375112aa25bc -> 0xcf7eb8d12ee956be.)
     if (kFarMinutes == 15) {
         CHECK(mostFar == 3079);
-        CHECK(c.lowered == 3315u && c.raised == 725u && c.farVisits == 3201u);
+        CHECK(c.lowered == 3311u && c.raised == 719u && c.farVisits == 3204u);
         // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 2241 ->
         // 2244, at work 1555 -> 1558)
-        CHECK(c.daySetOut == 2706u && c.dayArrivals == 2244u && c.dayToWork == 1558u);
-        CHECK(c.drivenByClock == 166u && c.farParked == 42u && c.awayLeft == 0u);
-        CHECK(c.loweredDriving == 68u && c.loweredOnRoad == 68u);
-        CHECK(c.raisedOnRoute == 124u && c.raiseWaited == 2u);
-        CHECK(hash == 0x4ca7375112aa25bcull);
+        CHECK(c.daySetOut == 2705u && c.dayArrivals == 2245u && c.dayToWork == 1557u);
+        CHECK(c.drivenByClock == 162u && c.farParked == 41u && c.awayLeft == 0u);
+        CHECK(c.loweredDriving == 65u && c.loweredOnRoad == 65u);
+        CHECK(c.raisedOnRoute == 120u && c.raiseWaited == 2u);
+        CHECK(hash == 0xcf7eb8d12ee956beull);
     }
 }
 
@@ -872,4 +881,47 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
     // 1961, at work 1373 -> 1376)
     CHECK(c.daySetOut == 2487u && c.dayArrivals == 1961u && c.dayToWork == 1376u);
     CHECK(b.machine()->counts().arrivals == 1973u);
+}
+
+// THE SIM'S PARALLEL PHASES ARE REPEATABLE (ADR-0560): the far case's town (the player by junction 62, people near and
+// far), 3 minutes from load, run three times over -- its phases on 1 thread, on the default cap (8) and on 24 -- with
+// the same state hash every time. Any parallel phase that writes shared state outside its apply, or lets thread timing
+// pick an order, shows here. (RT_REPEAT_MINUTES sets another length.)
+TEST_CASE(level_river_town_parallel_is_repeatable) {
+    const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 3;
+    const auto runOnce = [minutes](int threads) -> uint64_t {
+        engine::sim_phase::setThreads(threads);
+        crowdtest::LoadedCrowd lc("river_town.json");
+        CHECK(lc.ok);
+        if (!lc.ok) return 0;
+        citysim::CitySim& sim = lc.city.simMutable();
+        citysim::CityBrain* bp = sim.brain();
+        CHECK(bp != nullptr);
+        if (!bp) return 0;
+        const engine::Vec2 player(-50, 750);
+        const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
+        for (int t = 0; t < minutes * ticksPerMinute; ++t) {
+            sim.setTierCenter(player);
+            lc.city.step(lc.world, kStep);
+        }
+        const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world);
+        std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx\n", threads, minutes,
+                    static_cast<unsigned long long>(bp->machine()->counts().plans),
+                    static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash));
+        return hash;
+    };
+    // (RT_REPEAT_THREADS=1,1,8: other thread counts, each against the first)
+    std::vector<int> counts = {1, engine::sim_phase::kDefaultSimThreads, 24};
+    if (const char* e = std::getenv("RT_REPEAT_THREADS")) {
+        counts.clear();
+        for (const char* c = e; *c;) {
+            counts.push_back(std::atoi(c));
+            while (*c && *c != ',') ++c;
+            if (*c == ',') ++c;
+        }
+    }
+    const uint64_t one = runOnce(counts.front());
+    CHECK(one != 0);
+    for (std::size_t k = 1; k < counts.size(); ++k) CHECK(runOnce(counts[k]) == one);
+    engine::sim_phase::setThreads(0);
 }

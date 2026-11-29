@@ -5,13 +5,17 @@ namespace brain {
 
 static_assert(kMaxLegs == kMaxPlanLegs, "the brain's record and the trip planner hold the same number of legs");
 
-bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out) {
-    lastReason_.clear();
-    lastError_.clear();
+void TripPlanner::noted(const PlanAsk&, const PlanNote& note) {
+    lastReason_ = note.reason;
+    lastError_ = note.error;
+    roadCounts_.add(note.roads);
+}
+
+bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const {
     TripRequest req;
     req.from = ask.from;
     if (!world_.positionOf(ask.to, req.to)) {
-        lastError_ = "the world does not know place " + std::to_string(ask.to.id);
+        note.error = "the world does not know place " + std::to_string(ask.to.id);
         return false;
     }
     req.traits = ask.traits;
@@ -26,9 +30,9 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out) {
     if (ask.atTheWheel) carPoint = ask.from;
     const bool carKnown = ask.car.valid() && ask.car.id <= kMaxHandle &&
                           (ask.atTheWheel || (world_.carStanding(ask.car, carAt) && world_.positionOf(carAt, carPoint)));
-    const bool haveCar = carKnown && world_.spaceNear(ask.to, ask.car, leaveAt) && world_.positionOf(leaveAt, leavePoint);
+    const bool haveCar = carKnown && world_.spaceNear(ask.to, ask.car, ask.agent, leaveAt) && world_.positionOf(leaveAt, leavePoint);
     if (ask.atTheWheel && !haveCar) {
-        lastError_ = "at the wheel, and there is no free kerb space near place " + std::to_string(ask.to.id);
+        note.error = "at the wheel, and there is no free kerb space near place " + std::to_string(ask.to.id);
         return false;
     }
     if (haveCar) {
@@ -41,28 +45,28 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out) {
             }
     }
     const TripPlan trip = planTrip(nav_, travel_, req);
-    lastReason_ = trip.reason;
+    note.reason = trip.reason;
     for (std::size_t o = 0; o < trip.options.size(); ++o) {
         if (!trip.options[o].possible) continue;
         const bool chosen = static_cast<int>(o) == trip.chosen;
         for (const TripLeg& leg : trip.options[o].legs) {
             if (leg.mode < 0 || !travel_.modes[static_cast<std::size_t>(leg.mode)].roads) continue;
             const Real onFreeway = kindMetres(travel_, leg, "freeway");
-            ++roadCounts_.pricedLegs;
-            roadCounts_.pricedOnFreeway += onFreeway > 0 ? 1 : 0;
-            roadCounts_.pricedFreewayMetres += onFreeway;
+            ++note.roads.pricedLegs;
+            note.roads.pricedOnFreeway += onFreeway > 0 ? 1 : 0;
+            note.roads.pricedFreewayMetres += onFreeway;
             if (!chosen) continue;
-            ++roadCounts_.chosenLegs;
-            roadCounts_.chosenOnFreeway += onFreeway > 0 ? 1 : 0;
-            roadCounts_.chosenFreewayMetres += onFreeway;
+            ++note.roads.chosenLegs;
+            note.roads.chosenOnFreeway += onFreeway > 0 ? 1 : 0;
+            note.roads.chosenFreewayMetres += onFreeway;
         }
     }
     if (!trip.valid()) {
-        lastError_ = "no way there (" + trip.reason + ")";
+        note.error = "no way there (" + trip.reason + ")";
         return false;
     }
     FixedLegs fixed;
-    if (!fixedLegs(travel_, *trip.choice(), fixed, &lastError_)) return false;
+    if (!fixedLegs(travel_, *trip.choice(), fixed, &note.error)) return false;
     PlanLegs legs;
     for (int i = 0; i < fixed.count; ++i) {
         const FixedLeg& leg = fixed.legs[i];
@@ -72,7 +76,7 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out) {
         if (leg.end == LegEnd::Vehicle) end = carAt;
         else if (leg.end == LegEnd::VehicleLeft) end = leaveAt;
         else if (leg.end == LegEnd::Stop && !world_.stopPlace(leg.line, leg.stop, end)) {
-            lastError_ = "the plan names stop " + std::to_string(leg.stop) + " of transit line " + std::to_string(leg.line) +
+            note.error = "the plan names stop " + std::to_string(leg.stop) + " of transit line " + std::to_string(leg.line) +
                          ", which the world does not know";
             return false;
         }

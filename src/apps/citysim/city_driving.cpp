@@ -182,7 +182,7 @@ const driving::TripPlaces& DrivingHost::placesFor(const driving::Driving& d, uin
         const Real margin = d.roomStep() ? std::max(kPlaceMargin, driving::roomNeeded(d.vehicleClasses().at(cls),
                                                                                        d.roomNumbers().standstillGap))
                                          : kPlaceMargin;
-        placesOfClass_[cls] = driving::findTripPlaces(*d.roads(), rc, margin, kSmallestTripPart);
+        placesOfClass_[cls] = driving::findTripPlaces(*d.roads(), rc, margin, kSmallestTripPart, d.classParts(cls));
         placesFound_[cls] = 1;
     }
     return placesOfClass_[cls];

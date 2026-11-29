@@ -332,7 +332,14 @@ public:
     uint64_t planHash() const;
 
     // HOW THE TICK RUNS (how often drivers decide). Takes effect from the next tick.
-    void setSettings(const DrivingSettings& settings) { settings_ = settings; }
+    void setSettings(const DrivingSettings& settings) {
+        settings_ = settings;
+        refreshClassParts();
+    }
+    // The parts class `vehicleClass` can go round, by its own moves (made up front: null for a class it does not have)
+    const engine::ReachableParts* classParts(uint32_t vehicleClass) const {
+        return vehicleClass < classParts_.size() && classParts_[vehicleClass].made ? &classParts_[vehicleClass].parts : nullptr;
+    }
     const DrivingSettings& settings() const { return settings_; }
 
     // THE KINDS OF VEHICLE on the road (vehicle_class.h, #248), copied in by the host from its vehicle data. A car is
@@ -691,16 +698,19 @@ private:
     const engine::LaneGraph* roads_ = nullptr;   // the model's lane level (&model_->laneLevel), or null
     VehicleClasses vehicleClasses_;
     RouteBounds routeBounds_;                 // studyRoads(*model_), measured once
-    // THE PARTS EACH CLASS CAN GO ROUND (lane_graph.h reachableParts, by the class's own moves), worked out when first
-    // asked and again when the moves change (lane changes on or off): a trip ending in any lane of its destination's
-    // stretch ends only in one of the destination lane's part (RouteClass::partOf).
+    // THE PARTS EACH CLASS CAN GO ROUND (lane_graph.h reachableParts, by the class's own moves), worked out up front:
+    // when the classes, the rules or the settings change (refreshClassParts), never when first asked -- routes and plans
+    // are priced at once on several threads (ADR-0560). A trip ending in any lane of its destination's stretch ends only
+    // in one of the destination lane's part (RouteClass::partOf). The one table: the brain's kerb spaces read it too
+    // (classParts).
     struct ClassParts {
         bool made = false;
         bool laneChanges = false;
         Real laneChangeLeast = 0;
-        std::vector<uint32_t> partOf;
+        engine::ReachableParts parts;
     };
-    mutable std::vector<ClassParts> classParts_;
+    std::vector<ClassParts> classParts_;
+    void refreshClassParts();
     std::vector<RouteClass> routeClasses_;    // each vehicle class bound to the road, by class index
     std::vector<std::string> routeNotes_;
     std::vector<Car> cars_;     // every placed car, in car-id order

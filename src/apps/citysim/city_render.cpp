@@ -1,5 +1,6 @@
 #include "city_render.h"
-#include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
+#include "tick_slide.h"
+#include "../../sim_phase.h"   // the sim's thread cap (ADR-0560)   // the slide along the sim's tick (drawnAgentPos)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
 #include "../../engine/lights/light_kinds.h"   // lightKindId: traffic's lamps as lights (ADR-0362)
 
@@ -1592,7 +1593,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         std::vector<uint32_t> classMain;
         for (uint32_t cls = 0; driven && cls < sim_.drivingV2()->vehicleClasses().size(); ++cls) {
             const driving::Driving& d2 = *sim_.drivingV2();
-            classParts.push_back(driving::findTripPlaces(*d2.roads(), d2.routeClass(cls), kKerbLaneEndMargin, kSmallestTripPart));
+            classParts.push_back(driving::findTripPlaces(*d2.roads(), d2.routeClass(cls), kKerbLaneEndMargin, kSmallestTripPart,
+                                                         d2.classParts(cls)));
             uint32_t main = driving::kNoTripPart;
             Real most = 0;
             for (uint32_t p = 0; p < classParts.back().parts.size(); ++p)
@@ -2912,6 +2914,9 @@ void CityRenderSystem::step(World& world, Real dt) {
 }
 
 void CityRenderSystem::onStart(engine::FrameContext& ctx) {
+    // THE THREADS THE SIM'S PHASES MAY USE during play (ADR-0560; Glenn: "so it doesn't take over the whole machine"):
+    // the setting `sim.threads`, or RT_SIM_THREADS for one run
+    engine::sim_phase::setThreads(static_cast<int>(ctx.settings.getDouble("sim.threads", engine::sim_phase::kDefaultSimThreads)));
     ctx.actions.bindButton("agent_widgets", engine::KeyCode::J);   // toggle debug widgets
     // Semicolon, not L: L is the car's headlight toggle (VehicleSystem), and
     // switching lights used to flash the whole block/lot plan on with it.

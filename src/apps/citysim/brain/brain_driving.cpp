@@ -16,25 +16,28 @@ const char* const kDrivingEventNames[driving::kEventKindCount] = {
 constexpr uint32_t kIndexMask = (1u << RoadPlaces::kIndexBits) - 1;
 }  // namespace
 
-RoadPlaces::RoadPlaces(const engine::RoadModel& model, uint32_t tag) : model_(model), tag_(tag & ~kIndexMask) {}
+RoadPlaces::RoadPlaces(const engine::RoadModel& model, uint32_t tag) : model_(model), tag_(tag & ~kIndexMask) {
+    for (std::size_t s = 0; s < model.streets.size(); ++s)
+        for (const engine::KerbSpace& space : model.kerbSpacesOf(engine::ModelStreetId(static_cast<uint32_t>(s)))) {
+            if (spaces_.size() >= kIndexMask || indexOf_.count(keyOf(space))) continue;
+            indexOf_.emplace(keyOf(space), static_cast<uint32_t>(spaces_.size()));
+            spaces_.push_back(space);
+        }
+}
+
+uint64_t RoadPlaces::keyOf(const engine::KerbSpace& s) {
+    return (static_cast<uint64_t>(s.street.index) << 33) ^ (static_cast<uint64_t>(s.dir > 0 ? 1 : 0) << 32) ^ s.index;
+}
 
 bool RoadPlaces::owns(PlaceRef place) const {
     return place.valid() && (place.id & ~kIndexMask) == tag_ && (place.id & kIndexMask) < spaces_.size();
 }
 
-PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) {
+PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) const {
     PlaceRef out;
     if (!space.valid()) return out;
-    for (std::size_t i = 0; i < spaces_.size(); ++i) {
-        const engine::KerbSpace& s = spaces_[i];
-        if (s.street == space.street && s.dir == space.dir && s.index == space.index) {
-            out.id = tag_ | static_cast<uint32_t>(i);
-            return out;
-        }
-    }
-    if (spaces_.size() >= kIndexMask) return out;
-    spaces_.push_back(space);
-    out.id = tag_ | static_cast<uint32_t>(spaces_.size() - 1);
+    const std::unordered_map<uint64_t, uint32_t>::const_iterator it = indexOf_.find(keyOf(space));
+    if (it != indexOf_.end()) out.id = tag_ | it->second;
     return out;
 }
 
@@ -62,7 +65,7 @@ bool RoadPlaces::kerbLane(PlaceRef place, driving::PathPoint& out) const {
     return true;
 }
 
-std::vector<PlaceRef> RoadPlaces::spacesNear(Vec2 door, Real reach, std::size_t most) {
+std::vector<PlaceRef> RoadPlaces::spacesNear(Vec2 door, Real reach, std::size_t most) const {
     std::vector<PlaceRef> out;
     const engine::RoadFrontage frontage = model_.frontageAt(door);
     if (!frontage.street.valid()) return out;
