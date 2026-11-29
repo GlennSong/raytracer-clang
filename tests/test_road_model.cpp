@@ -2604,7 +2604,10 @@ TEST_CASE(road_model_26_kerb_spaces_are_handed_to_the_agent_brain_as_places) {
     for (std::size_t i = 0; i < 5; ++i) {
         KerbSpace space;
         CHECK(places.owns(near[i]) && places.spaceOf(near[i], space) && m.kerbSpaceName(space) == names[i]);
-        CHECK(near[i].id == (kTag | static_cast<uint32_t>(i)));   // numbered as they are handed out, under the tag
+        // under the tag, each its own number (ADR-0560: every space numbered when the places are made, street by street
+        // in the model's order -- was numbered as handed out, 0 to 4 here, which followed the order plans asked)
+        CHECK((near[i].id & kTag) == kTag && places.placeOf(space) == near[i]);
+        for (std::size_t k = 0; k < i; ++k) CHECK(near[k].id != near[i].id);
     }
     // where a car in the nearest stands: the parking band's middle, 4.75 m from the centre line, at station 47.9
     Vec2 at;
@@ -2624,7 +2627,7 @@ TEST_CASE(road_model_26_kerb_spaces_are_handed_to_the_agent_brain_as_places) {
     citysim::brain::PlaceRef foreign;
     foreign.id = 3;
     CHECK(!places.owns(foreign) && !places.positionOf(foreign, at) && !places.kerbLane(foreign, lane));
-    foreign.id = kTag | 99u;
+    foreign.id = kTag | 0x0FFFFFFFu;   // (past every space's number: was kTag | 99, when only the five asked for were numbered)
     CHECK(!places.owns(foreign));
 }
 
