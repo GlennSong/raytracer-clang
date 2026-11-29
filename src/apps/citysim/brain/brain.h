@@ -116,6 +116,11 @@ public:
     // A SET-OUT AND ITS PLAN ARE ONE TURN: the host has set `who` out in their turn (a new intent posted); that intent
     // is answered when it comes, whatever is left of the budget, so nobody stands set out and waiting to plan
     void promisePlan(AgentId who);
+    // Whether `who`'s newest intent is not answered yet: waiting their turn in the queue, or set out in their turn and
+    // their intent not yet answered (a day must not take them for arrived meanwhile)
+    bool intentPending(AgentId who) const {
+        return (who < plansWaiting_.size() && plansWaiting_[who] > 0) || (who < planPromised_.size() && planPromised_[who]);
+    }
     std::size_t planQueueLength() const { return nearPlans_.size() + farPlans_.size(); }
     // the oldest entry's wait so far (sim ms), 0 with none
     BrainTime planQueueOldest() const;

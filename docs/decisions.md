@@ -25913,3 +25913,9 @@ On the island the cap of 8 bound every tick: exactly 14,400 set-outs a minute. A
   - hash 0xe42073a976819fcd → 0x4ca7375112aa25bc.
 - **The no-driving case:** set out 2,494 → 2,487, at work 1,374 → 1,373, arrivals 1,970 → 1,973.
 - **Unchanged:** brain_lab (13/13) and the unit suite pass. Their tables name no budget, so they plan at once, as before.
+
+**ADR-0529, follow-up (2026-11-28): a day takes someone for arrived once the machine has answered their intent.** As first committed, a day counted someone arrived only if their state had been entered after their intent began. That keeps out a person still waiting their turn, but it also kept out an intent answered with no leg at the very instant it was set (a set-out served in its turn is answered in the same tick). That day never saw them arrive, and stood still. On the island at 4 minutes, day arrivals went 6,878 (before ADR-0529) → 5,906. Now the day asks the machine (`Machine::intentPending`: waiting in the queue, or set out in their turn and not yet answered): arrived 6,925, at work 4,933 (4,947 before). Re-pinned old → new: the far case arrived 2,241 → 2,244, at work 1,555 → 1,558; the no-driving case arrived 1,958 → 1,961, at work 1,373 → 1,376. The crowd case's pins hold.
+
+The brain's own arrivals on the island at 4 minutes (7,599 before → 6,935) are the queue's lateness at 8 turns a tick. With the old near-by-stepping order it is 6,900. With no budget it is 11,048, but the load's first tick takes 15 s. The rest of the gap: try-again re-plans now take turns from the same 8 a tick, where before they were free.
+
+Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/plans/parallel-sim.md): a `[stats] fixed-step parts` line splits the fixed step into the sim on its tick steps and on the others, and the tick into the crowd, the driving, the brain and the rest. The frame ledger's line (RT_FRAME_STATS_LOG) now also gives render's acquire, encode and submit.

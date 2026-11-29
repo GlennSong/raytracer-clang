@@ -1720,9 +1720,10 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
         }
         // (their place at the marker is asked only once they stand arrived somewhere: asked of everyone on their way it
         // was a search of the spots given out, 1,400 a tick on the island, ADR-0535)
-        // (...and in that state since the intent began: one still waiting their turn to plan is in the state they set out
-        // from, ADR-0529)
-        if (!b.travelling() && b.state == table.intents[b.intentKind].arrive && b.stateEntered > b.intentBegan &&
+        // (...and their intent answered: one still waiting their turn to plan is in the state they set out from, ADR-0529.
+        // Asked of the machine: by the times instead -- entered since the intent began -- an intent answered with no leg
+        // at the instant it was set was never taken for arrived, and that day stood still)
+        if (!b.travelling() && b.state == table.intents[b.intentKind].arrive && !machine->intentPending(who) &&
             b.intentTarget == markerPlace(p.dayMarker, who).id) {
             ++counts.dayArrivals;
             if (p.dayVenue >= 0 && p.dayVenue < static_cast<int>(sim.venues_.size()) &&

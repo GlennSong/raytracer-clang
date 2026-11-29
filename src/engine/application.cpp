@@ -552,9 +552,10 @@ void Application::runFrame() {
             statsLogTimer = 0.0;
             FrameStats::Summary s = frameStats.summarize();
             LOG_INFO("frame %.2fms avg / %.2f p95 / %.2f max (%.0f fps) | "
-                     "update %.2f fixed %.2f render %.2f wait %.2f",
+                     "update %.2f fixed %.2f render %.2f (acquire %.2f encode %.2f submit %.2f) wait %.2f gpu %.2f other %.2f",
                      s.avgTotalMs, s.p95TotalMs, s.maxTotalMs, s.avgFps,
-                     s.avgUpdateMs, s.avgFixedMs, s.avgRenderMs, s.avgWaitMs);
+                     s.avgUpdateMs, s.avgFixedMs, s.avgRenderMs, s.avgAcquireMs, s.avgEncodeMs, s.avgSubmitMs, s.avgWaitMs,
+                     s.avgGpuMs, s.avgOtherMs);
         }
     }
     RT_PROFILE_FRAME();

@@ -2830,10 +2830,37 @@ void CityRenderSystem::step(World& world, Real dt) {
     static double simMs = 0.0, syncMs = 0.0;
     static int calls = 0;
     const CitySim::PhaseTimes ph0 = sim_.phaseTimes();
+    // THE FIXED STEP'S BILL, BY PART (the 30 fps breakdown): the sim on the steps it ticked and on the others, the
+    // car poses, and inside the ticks the crowd's tick, the driving and the brain
+    static double tickSimMs = 0, otherSimMs = 0, posesMs = 0, crowdMs = 0, drivingMs = 0, brainMs = 0;
+    static int tickSteps = 0, otherSteps = 0;
+    const double crowd0 = sim_.phaseTimes().total;
+    const double driving0 = sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs;
+    const double brain0 = sim_.brain() ? sim_.brain()->cost().ms : 0.0;
     auto t0 = std::chrono::steady_clock::now();
     sim_.step(dt, params_.hoursPerSecond);
+    auto tSim = std::chrono::steady_clock::now();
     sim_.poses().stepCarPoses(world, sim_, dt);
     auto t1 = std::chrono::steady_clock::now();
+    {
+        const double ms = std::chrono::duration<double, std::milli>(tSim - t0).count();
+        (sim_.tickedLastStep() ? tickSimMs : otherSimMs) += ms;
+        (sim_.tickedLastStep() ? tickSteps : otherSteps) += 1;
+        posesMs += std::chrono::duration<double, std::milli>(t1 - tSim).count();
+        crowdMs += (sim_.phaseTimes().total - crowd0) / 1000.0;
+        drivingMs += sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs - driving0;
+        brainMs += (sim_.brain() ? sim_.brain()->cost().ms : 0.0) - brain0;
+        if (tickSteps + otherSteps >= 600) {
+            const double n = tickSteps + otherSteps, tn = std::max(1, tickSteps);
+            LOG_INFO << "[stats] fixed-step parts (ms a step, over " << n << " steps): the sim on its " << tickSteps << " ticks "
+                     << tickSimMs / tn << " (the crowd's tick " << crowdMs / tn << ", the driving " << drivingMs / tn
+                     << ", the brain " << brainMs / tn << ", the rest " << (tickSimMs - crowdMs - drivingMs - brainMs) / tn
+                     << "), on its " << otherSteps << " other steps " << otherSimMs / std::max(1, otherSteps)
+                     << "; car poses " << posesMs / n;
+            tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = 0;
+            tickSteps = otherSteps = 0;
+        }
+    }
     if (bakeThisStep_) syncGroups(world);
     auto t2 = std::chrono::steady_clock::now();
     simMs += std::chrono::duration<double, std::milli>(t1 - t0).count();

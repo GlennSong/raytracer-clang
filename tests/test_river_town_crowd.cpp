@@ -780,7 +780,9 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     if (kFarMinutes == 15) {
         CHECK(mostFar == 3079);
         CHECK(c.lowered == 3315u && c.raised == 725u && c.farVisits == 3201u);
-        CHECK(c.daySetOut == 2706u && c.dayArrivals == 2241u && c.dayToWork == 1555u);
+        // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 2241 ->
+        // 2244, at work 1555 -> 1558)
+        CHECK(c.daySetOut == 2706u && c.dayArrivals == 2244u && c.dayToWork == 1558u);
         CHECK(c.drivenByClock == 166u && c.farParked == 42u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 68u && c.loweredOnRoad == 68u);
         CHECK(c.raisedOnRoute == 124u && c.raiseWaited == 2u);
@@ -866,6 +868,8 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
     // (ADR-0514, the near player's people set out first: set out 2506 -> 2494, arrived 1981 -> 1958, at work 1373 ->
     // 1374, arrivals 1993 -> 1970)
     // (ADR-0529, the plans' queue: set out 2494 -> 2487, at work 1374 -> 1373, arrivals 1970 -> 1973)
-    CHECK(c.daySetOut == 2487u && c.dayArrivals == 1958u && c.dayToWork == 1373u);
+    // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 1958 ->
+    // 1961, at work 1373 -> 1376)
+    CHECK(c.daySetOut == 2487u && c.dayArrivals == 1961u && c.dayToWork == 1376u);
     CHECK(b.machine()->counts().arrivals == 1973u);
 }
