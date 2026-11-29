@@ -1,5 +1,6 @@
 #include "../../log.h"
 #include "city_walkers.h"
+#include "../../sim_phase.h"   // the capsules moved on the job pool (ADR-0562)
 #include "tick_slide.h"   // the slide along the sim's tick (the posed walkers, ADR-0528)
 #include "city_car.h"   // carsNear: the city's cars, the households' among them (ADR-0445)
 #include <cstdio>
@@ -540,6 +541,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         if (boards[k]) boards[k]->transforms.clear();
     }
 
+    moves_.clear();
     for (Walker& w : walkers_) {
         // A POSED WALKER (ADR-0528): its record written on a tick; between ticks only its pose for the widgets. It gets an
         // entity when it needs one: on a seat or the grass, on a board, in the player's hands (or the GPU crowd off).
@@ -799,10 +801,45 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
                 desired = Vec3();
             }
         }
-        const Vec2 before(pos.x, pos.z);
-        pw.moveCharacter(cc->characterId, desired, dt);   // zero intent still settles
-        pos = pw.characterPosition(cc->characterId);
-        posXZ = Vec2(pos.x, pos.z);
+        // (the move itself waits for the phase below, with everyone else's: this walker's place among the widgets is kept)
+        CapsuleMove m;
+        m.walker = static_cast<std::size_t>(&w - walkers_.data());
+        m.character = cc->characterId;
+        m.desired = desired;
+        m.from = pos;
+        m.down = down;
+        m.widget = widgetPoses.size();
+        moves_.push_back(m);
+        widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, posXZ, w.facing, g.pos, -1});
+    }
+
+    // THE CAPSULES MOVED, a phase on the job pool (ADR-0562, sim_phase.h). Each walker's capsule slides through the
+    // world on its own: a capsule meets only the fixed world and the bodies that move (no character meets another), and
+    // nothing adds, removes or moves a body meanwhile. One with a dynamic body near it (a ragdoll's block, a crate, the
+    // player's car) would push it -- an impulse added from two threads in either order -- so it is moved after the phase,
+    // in walker order, as before.
+    engine::sim_phase::decide(static_cast<int>(moves_.size()), [&](int i) {
+        CapsuleMove& m = moves_[static_cast<std::size_t>(i)];
+        const Vec3 v = pw.characterVelocity(m.character);
+        const Real reach = 1.0 + (v.length() + m.desired.length()) * dt;   // (its step up and down, and its slide)
+        m.after = pw.dynamicBodyNear(m.from, Vec3(kCapsuleRadius + reach, kCapsuleHalf + kCapsuleRadius + reach, kCapsuleRadius + reach));
+        if (!m.after) pw.moveCharacter(m.character, m.desired, dt);   // zero intent still settles
+    });
+    for (const CapsuleMove& m : moves_)
+        if (m.after) {
+            pw.moveCharacter(m.character, m.desired, dt);
+            ++movedAfter_;
+        }
+    // ...and what each walker makes of where it got to, in walker order
+    for (const CapsuleMove& m : moves_) {
+        Walker& w = walkers_[m.walker];
+        CharacterController* cc = world.get<CharacterController>(w.entity);
+        Transform* t = world.get<Transform>(w.entity);
+        const Agent& g = sim.agents()[static_cast<std::size_t>(w.agentId)];
+        const bool down = m.down;
+        const Vec2 before(m.from.x, m.from.z);
+        Vec3 pos = pw.characterPosition(cc->characterId);
+        Vec2 posXZ(pos.x, pos.z);
         // JITTER TELEMETRY (`walkers?`; Glenn, 2026-10-02: "npcs jittering about at superspeed"): the body's real
         // speed this step, and whether it reversed against the last one -- a twitching body flips every step.
         {
@@ -918,8 +955,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         // whatever its planner ghost believes.
         int stateOverride = (down || w.backoff > 0)
                                 ? static_cast<int>(Agent::State::Waiting) : -1;
-        widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{
-            w.agentId, posXZ, w.facing, g.pos, stateOverride});
+        widgetPoses[m.widget] = CityRenderSystem::ExternalAgentPose{w.agentId, posXZ, w.facing, g.pos, stateOverride};
     }
     city_.setExternalPedPoses(std::move(widgetPoses));
     if (simTicked && (posedOn_ || hadPosed)) ++nearCrowd.posedVersion;   // (this tick's records, for the frame's feed)
@@ -1107,12 +1143,12 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
             else if (sm.usingSpot(w.agentId) || a.session >= 0) ++onSpot;
             else ++standing;
         }
-        char b[800];
-        std::snprintf(b, sizeof b, "walkers %zu (%d within %.0f m, %d to %.0f m, %d to %.0f m, %d beyond; %d walking, %d on a spot or in a group, %d standing; %d posed by the GPU crowd, %zu kinds, the nearest agent %d at %.1f %.1f) max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
+        char b[900];
+        std::snprintf(b, sizeof b, "walkers %zu (%d within %.0f m, %d to %.0f m, %d to %.0f m, %d beyond; %d walking, %d on a spot or in a group, %d standing; %d posed by the GPU crowd, %zu kinds, the nearest agent %d at %.1f %.1f) max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | capsules moved after the phase, a dynamic body near %llu | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
                       walkers_.size(), byRing[0], bodyRadius_, byRing[1], sm.pedPromoteRadius, byRing[2], sm.pedDemoteRadius,
                       byRing[3], walking, onSpot, standing, posedNow, city_.nearCrowd().kinds.size(), posedNearest, posedNearestAt.x,
                       posedNearestAt.y, tel_.maxSpeed, tel_.maxAgent, tel_.maxAt.x, tel_.maxAt.y, tel_.reversals,
-                      tel_.steps, tel_.revAt.x, tel_.revAt.y, seated, seatAt.x, seatAt.y, city_.indoorDrawn(), sm.studentCount(),
+                      tel_.steps, tel_.revAt.x, tel_.revAt.y, static_cast<unsigned long long>(movedAfter_), seated, seatAt.x, seatAt.y, city_.indoorDrawn(), sm.studentCount(),
                       onWalks, studentsOnWalks, joggers, jogBooked, games, playing, gathering, signedUp);
         answers_.set("walkers?", b);
         {   // the flicker watch: the count, the latest few (newest last); old departures forgotten

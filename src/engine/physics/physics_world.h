@@ -160,6 +160,13 @@ public:
     // standing, which is what keeps a crouched player under a ledge crouched.
     bool setCharacterHeight(CharacterId id, Real halfHeight, Real radius);
     Vec3 characterPosition(CharacterId id) const;
+    // IS ANY DYNAMIC BODY (a crate, a ragdoll's block, a car on its wheels) within the box `halfExtent` about `centre`,
+    // among what a character can touch? A character with none near can be moved on any thread, alongside others: it
+    // pushes nothing (ADR-0562).
+    bool dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) const;
+    // MOVING CHARACTERS AT ONCE (ADR-0562): moveCharacter may be called for different characters on different threads
+    // while nothing adds, removes or moves a body. Inside a decide (sim_phase.h) a character pushes no body (an impulse's
+    // order would follow the threads): one with a dynamic body near is moved after the phase.
 
     // Cast a ray against every body (static + dynamic). Returns true on hit
     // and fills hitPoint. Powers point-and-teleport (device: "click somewhere

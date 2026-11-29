@@ -23,6 +23,7 @@
 #include "../src/apps/citysim/city_render.h"
 #include "../src/apps/citysim/city_walkers.h"
 #include "../src/apps/citysim/tick_slide.h"
+#include "../src/sim_phase.h"
 #include "../src/engine/control/city_requests.h"
 #include "../src/engine/asset_manager.h"
 #include "../src/engine/components.h"
@@ -41,6 +42,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <string>
@@ -1307,6 +1309,62 @@ TEST_CASE(near_tier_walkers_are_a_near_lod) {
     CHECK(atEdge < inTown);
     FrameContext f = rig.ctx();
     walkers.onStop(f);
+}
+
+// THE WALKERS' CAPSULES MOVED ON THE JOB POOL (ADR-0562): river_town's busiest street for a minute, CityWalkerSystem
+// stepped as the viewer steps it, at 1, 8 and 24 threads (RT_REPEAT_THREADS for others) -- every walker's capsule where
+// it ended, bit for bit, and the driving's state, the same each time.
+TEST_CASE(near_tier_walkers_are_repeatable) {
+    const int seconds = std::getenv("RT_REPEAT_SECONDS") ? std::atoi(std::getenv("RT_REPEAT_SECONDS")) : 60;
+    const auto runOnce = [seconds](int threads) -> uint64_t {
+        engine::sim_phase::setThreads(threads);
+        Rig rig("river_town", false);
+        CHECK(rig.ok);
+        if (!rig.ok) return 0;
+        citysim::CityWalkerSystem walkers(rig.city, rig.physics);
+        FrameContext c = rig.ctx();
+        walkers.onStart(c);
+        const Entity player = standInPlayer(rig, kRiverTownBusy);
+        rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+        for (int t = 0; t < static_cast<int>(seconds / kStep); ++t) {
+            rig.frame();
+            FrameContext f = rig.ctx();
+            walkers.fixedUpdate(f);
+        }
+        uint64_t h = rig.d().stateHash();
+        const auto mix = [&h](double v) {
+            uint64_t bits = 0;
+            std::memcpy(&bits, &v, sizeof(v) < sizeof(bits) ? sizeof(v) : sizeof(bits));
+            h = (h ^ bits) * 1099511628211ull;
+        };
+        int capsules = 0;
+        const PhysicsWorld& pw = rig.physics.physicsWorld();
+        rig.world.each<Transform, CharacterController>([&](Entity, Transform& t, CharacterController& cc) {
+            if (cc.characterId == INVALID_CHARACTER) return;
+            ++capsules;
+            const Vec3 p = pw.characterPosition(cc.characterId);
+            mix(p.x); mix(p.y); mix(p.z);
+            mix(t.position.x); mix(t.position.y); mix(t.position.z);
+        });
+        std::printf("    [repeat] %d thread(s): %d s, %d capsules, %zu walkers; the hash %016llx\n", threads, seconds, capsules,
+                    walkers.walkerAgents().size(), static_cast<unsigned long long>(h));
+        CHECK(capsules > 0);
+        FrameContext f = rig.ctx();
+        walkers.onStop(f);
+        return h;
+    };
+    std::vector<int> counts = {1, engine::sim_phase::kDefaultSimThreads, 24};
+    if (const char* e = std::getenv("RT_REPEAT_THREADS")) {
+        counts.clear();
+        for (const char* c = e; *c;) {
+            counts.push_back(std::atoi(c));
+            while (*c && *c != ',') ++c;
+            if (*c == ',') ++c;
+        }
+    }
+    const uint64_t one = runOnce(counts.front());
+    for (std::size_t k = 1; k < counts.size(); ++k) CHECK(runOnce(counts[k]) == one);
+    engine::sim_phase::setThreads(0);
 }
 
 // THE POSED WALKERS (ADR-0528): on river_town, with CityWalkerSystem stepped as the viewer steps it and the posed records

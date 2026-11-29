@@ -26065,3 +26065,57 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
   - The car poses stopped at about 0.76 ms however many threads: the rest was the one-thread part. That run had the map; the list came after it, and is measured with step 3 (ADR-0562).
   - The frames fall through the run as the evening thins, as in ADR-0560. Only the last pair, a minute and a half apart, compares like with like: 29.4 → 25.0 ms at 1 → 8 threads, for steps 1 and 2 together.
   - The whole process: 102–105% of one core at 1 thread, 114–121% at 4 to 24.
+
+## ADR-0562 — The walkers' capsules move on the job pool (2026-11-28)
+
+**Words:**
+- *Capsule*: a near walker's physical body, a Jolt character (`CharacterVirtual`). It slides through the world each fixed step by collide-and-slide (`PhysicsWorld::moveCharacter`). Saltwood has about 270 of them near the player.
+- *Dynamic body*: a body Jolt simulates and that can be pushed: a ragdoll's block, a crate, the player's car. Parked and lane cars are kinematic boxes (moved by us, never pushed); roads and buildings are static.
+- *Decide / apply*, *the guard*, *repeatable*: as in ADR-0560.
+
+**Why:** step 3 of ~/.claude/plans/parallel-sim.md. The walkers were 3.0 ms of every fixed step in Saltwood, the biggest single cost on the main thread after the sim's tick, and their capsule moves are independent: no capsule meets another (no character-against-character collision is set up), and nothing adds, removes or moves a body while they move.
+
+**What happens:**
+- **The walker loop in three parts** (`CityWalkerSystem::driveWalkers`):
+  - **in walker order, as before:** everything up to the move: the posed walkers, entities made and dropped, sitting, the knock-downs, the dodge, the walk toward the plan and the separation from the others. Each walker with a capsule leaves a *move* (`CapsuleMove`: the way it wants to go, where it was, whether it is down) and keeps its place among the debug widgets' poses;
+  - **decide, in parallel:** each move. A walker with a dynamic body within reach (`PhysicsWorld::dynamicBodyNear`: its capsule plus a metre and its slide) is marked to move afterwards; the rest are moved (`moveCharacter`);
+  - **after the phase, in walker order:** the marked ones are moved, then each walker takes up where it got to: the jitter telemetry, its facing, its walk cycle, its pose, the board under it, the tether and its give-up, its widget.
+- **Why the dynamic bodies wait:** a capsule that touches a dynamic body pushes it (Jolt adds an impulse to it), and reads its velocity. Two capsules doing that from two threads would add up in either order. A walker near one is moved on the calling thread, in walker order, exactly as before. `walkers?` counts them ("capsules moved after the phase").
+- **The line held:** inside a decide a character pushes no body (`DecideContacts`, a Jolt character contact listener on every character, refuses the impulse only while the thread is deciding). With the check above it is never needed.
+- **Each thread's own scratch memory:** a character's move used the physics world's one temporary allocator, a single stack that two threads would tear. Every character move now uses its thread's own (`characterScratch`, 1 MB, falling back to the heap). The player's moves use it too; the allocator changes nothing in what a move does.
+
+**What can differ from before:** the order of a walker's move against another walker's earlier work. Only one piece of that work reaches a capsule: a knock-down makes a ragdoll's blocks, and a walker earlier in the list now moves after they exist (before, before). Nothing else a walker does before its move touches the world a capsule meets.
+
+**What this deletes:**
+- The capsule move in the middle of each walker's turn, and the walker loop's one pass doing everything for each walker in turn.
+- The characters' use of the physics world's shared temporary allocator.
+
+**Checks:**
+- **`near_tier_walkers_are_repeatable`** (new; physics): river_town's busiest street for 60 s with CityWalkerSystem stepped as the viewer steps it, 152 capsules: every capsule's place bit for bit and the driving's state give the same hash at 1, 8 and 24 threads (0x8d76529b4b10ac20). The walker code before this change gives the same hash.
+- The near tier's walker cases count the same walkers, posed records, dodges and throws as before.
+- **The whole physics suite**, before this change and after it, side by side: 160 of 162 cases pass in both, every count printed the same (only times differ), the player's movement lab among them. The two that fail are the ones failing before (near_tier no_way_past, and the crowd case's hit checks, #336, #349).
+- The unit suite passes, 1,578 cases; the two level repeatable cases are unchanged (the level cases step no walkers).
+
+**Measured:**
+- **The viewer** (Saltwood, RT_VSYNC=0; `sim threads N` alternated 8, 1, 8, 4, 24, 8 in 50 s blocks, each next to its neighbour, from 8 minutes of play, the busy window, and again from 15 minutes):
+
+  | | threads | fps | frame ms | walkers ms | car poses ms | signal heads ms |
+  |---|---|---|---|---|---|---|
+  | busy | 8 | 28.6 | 36.0 | 1.94 | 0.58 | 0.22 |
+  | busy | 1 | 19.5 | 50.9 | 3.36 | 1.19 | 0.78 |
+  | busy | 8 | 30.9 | 32.7 | 1.86 | 0.57 | 0.22 |
+  | busy | 4 | 30.4 | 33.0 | 2.10 | 0.63 | 0.29 |
+  | busy | 24 | 32.1 | 31.2 | 1.87 | 0.52 | 0.21 |
+  | busy | 8 | 32.9 | 30.4 | 1.82 | 0.55 | 0.22 |
+  | 15 min | 8 | 36.2 | 28.0 | 1.67 | 0.55 | 0.22 |
+  | 15 min | 1 | 28.4 | 35.9 | 2.67 | 1.07 | 0.78 |
+  | 15 min | 8 | 40.5 | 25.0 | 1.22 | 0.54 | 0.22 |
+  | 15 min | 4 | 40.8 | 24.7 | 1.21 | 0.61 | 0.29 |
+  | 15 min | 24 | 42.0 | 23.9 | 1.04 | 0.52 | 0.21 |
+  | 15 min | 8 | 42.5 | 23.6 | 0.92 | 0.54 | 0.22 |
+
+  - **Steps 1 to 3 together, 1 thread against 8 beside it:** 19.5 → 30–31 fps in the busy window, 28 → 36–40 fps at 15 minutes. The frame gains more than the parts add up to: a shorter frame needs fewer fixed steps to catch up.
+  - **The walkers** 3.4 → 1.9 ms a step (busy). What is left is the loop's work before and after the moves, on one thread.
+  - **The car poses with the list** (ADR-0561): 1.19 → 0.55 ms at 8 threads, against 0.76 with the map.
+  - **The cap:** 4, 8 and 24 are within a frame-time millisecond of each other, inside the drift between neighbouring blocks; 24 was ahead of the 8 before it each time and behind the 8 after it. **The default stays 8**: the same frames as 24, leaving most of the machine free.
+  - **Capsules moved after the phase** for a dynamic body near: 7,089 in the whole 22-minute session, a few a second against about 16,000 capsule moves a second.

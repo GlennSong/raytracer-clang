@@ -3,6 +3,7 @@
 #include "jolt_job_adapter.h"
 #include "../../job_system.h"
 #include "../clock.h"   // kDefaultFixedStep
+#include "../../sim_phase.h"   // a character moved inside a decide (ADR-0562)
 
 #include <Jolt/Jolt.h>
 
@@ -308,10 +309,31 @@ private:
     std::atomic<std::size_t> ignoredCount{0};
 };
 
+// A CHARACTER MOVED INSIDE A DECIDE (ADR-0562, sim_phase.h) pushes no body: an impulse added to one body from two
+// threads lands in either order, and a run would follow the threads. The decide's caller moves a character that has a
+// dynamic body near it after the phase instead (dynamicBodyNear), so this only holds the line.
+struct DecideContacts final : JPH::CharacterContactListener {
+    static void hold(JPH::CharacterContactSettings& s) {
+        if (engine::sim_phase::deciding()) s.mCanReceiveImpulses = false;
+    }
+    void OnContactAdded(const JPH::CharacterVirtual*, const JPH::BodyID&, const JPH::SubShapeID&, JPH::RVec3Arg, JPH::Vec3Arg,
+                        JPH::CharacterContactSettings& s) override { hold(s); }
+    void OnContactPersisted(const JPH::CharacterVirtual*, const JPH::BodyID&, const JPH::SubShapeID&, JPH::RVec3Arg, JPH::Vec3Arg,
+                            JPH::CharacterContactSettings& s) override { hold(s); }
+};
+
+// A character's move works in its own thread's scratch memory: the world's is one LIFO stack, which two threads
+// moving characters at once would tear (ADR-0562).
+JPH::TempAllocator& characterScratch() {
+    thread_local JPH::TempAllocatorImplWithMallocFallback scratch(1024 * 1024);
+    return scratch;
+}
+
 struct PhysicsWorld::Impl {
     // Declared before physicsSystem so they outlive it (members destruct in
     // reverse order — physicsSystem references these interfaces).
     JPH::TempAllocatorImpl tempAllocator{10 * 1024 * 1024};
+    DecideContacts decideContacts;
     // Either a JoltJobAdapter over our pool, or a JobSystemSingleThreaded; chosen
     // in initialize() once we know whether a pool was supplied.
     std::unique_ptr<JPH::JobSystem> jobSystem;
@@ -643,6 +665,7 @@ CharacterId PhysicsWorld::addCharacter(Real halfHeight, Real radius,
     ch.controller = new JPH::CharacterVirtual(settings, toJoltR(position),
                                               JPH::Quat::sIdentity(),
                                               &impl->physicsSystem);
+    ch.controller->SetListener(&impl->decideContacts);
     impl->characters.push_back(std::move(ch));
     return static_cast<CharacterId>(impl->characters.size() - 1);
 }
@@ -709,7 +732,7 @@ void PhysicsWorld::moveCharacter(CharacterId id, const Vec3& velocity, Real dt) 
                        impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(
                            Layers::MOVING),
                        impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING),
-                       {}, {}, impl->tempAllocator);
+                       {}, {}, characterScratch());
 }
 
 void PhysicsWorld::moveCharacterFree(CharacterId id, const Vec3& velocity, Real dt) {
@@ -725,7 +748,7 @@ void PhysicsWorld::moveCharacterFree(CharacterId id, const Vec3& velocity, Real 
     ch->ExtendedUpdate(static_cast<float>(dt), JPH::Vec3::sZero(), settings,
                        impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
                        impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING),
-                       {}, {}, impl->tempAllocator);
+                       {}, {}, characterScratch());
 }
 
 bool PhysicsWorld::jumpCharacter(CharacterId id, Real speed) {
@@ -814,6 +837,17 @@ bool PhysicsWorld::setCharacterHeight(CharacterId id, Real halfHeight,
     rec.halfHeight = newHalf;
     rec.radius = newRadius;
     return true;
+}
+
+bool PhysicsWorld::dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) const {
+    if (!impl) return false;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+    impl->physicsSystem.GetBroadPhaseQuery().CollideAABox(JPH::AABox(toJolt(centre - halfExtent), toJolt(centre + halfExtent)), hits,
+                                                          impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+                                                          impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING));
+    for (const JPH::BodyID& id : hits.mHits)
+        if (impl->bodies().GetMotionType(id) == JPH::EMotionType::Dynamic) return true;
+    return false;
 }
 
 Vec3 PhysicsWorld::characterPosition(CharacterId id) const {

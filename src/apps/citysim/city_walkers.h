@@ -204,6 +204,18 @@ private:
     CityRenderSystem& city_;
     engine::PhysicsSystem& physics_;
     std::vector<Walker> walkers_;
+    // A WALKER'S CAPSULE MOVE THIS STEP (ADR-0562): worked out in walker order, carried out on the job pool, then taken
+    // up in walker order again
+    struct CapsuleMove {
+        std::size_t walker = 0;                  // its index in walkers_
+        engine::CharacterId character = engine::INVALID_CHARACTER;
+        engine::Vec3 desired, from;              // the way it wants to go; where it was
+        bool down = false;                       // knocked down: no intent
+        bool after = false;                      // a dynamic body near: moved after the phase, on this thread
+        std::size_t widget = 0;                  // its place among the debug widgets' poses
+    };
+    std::vector<CapsuleMove> moves_;
+    uint64_t movedAfter_ = 0;                    // capsules moved after the phase, for a dynamic body near (walkers?)
     // Shared pose meshes, acquired lazily per (outfit, pose): the walk cycle is
     // a handful of pre-built limb-swing poses the walkers hop between by phase.
     // (`bodyScale`: how tall the walker is against an adult -- a child's mesh has its head bigger, as a child's is, before
