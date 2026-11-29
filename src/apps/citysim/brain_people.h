@@ -53,18 +53,21 @@ struct BrainPeople {
     std::vector<int> agents;   // resident r is the sim's agent agents[r]
     int cars = 0;
     int workers = 0;           // residents with a job away from home
-    // left out
-    int homesCutOff = 0;       // households taken whose home's door joins walks outside the largest part of them: another
-                               // town of an island (its own walks), or a sliver cut off (its people's trips find no way)
+    // THE PARTS OF THE WALKS the households' homes join (ADR-0563): households by the part their home's door joins, most
+    // first (an island's towns are a part each, by design; a part of a few households is a sliver cut off), and the
+    // households whose home joins no walk
+    std::vector<std::pair<int, int>> householdsByWalkPart;   // (part, households)
+    int homesOffTheWalks = 0;
     // left out
     int homesUnusable = 0;     // households whose home has no street and sidewalk beside its door
     int carsNoSpace = 0;       // cars with no free kerb space near home
     std::string describe() const;
+    std::string walkPartsText() const;   // (householdsByWalkPart, in a few words)
 };
 
-// WHERE A PERSON CAN WALK FROM (the caller's answer): whether people can walk to and from a point beside a street
-// (`stand`, the middle of its sidewalk; `f` its frontage) and the rest of the town.
-using BrainPlaceUsable = std::function<bool(engine::Vec2 stand, const engine::RoadFrontage& f)>;
+// WHERE A PERSON CAN WALK FROM (the caller's answer): the part of the walks a point beside a street joins (`stand`,
+// the middle of its sidewalk; `f` its frontage), -1 for none: what its people can walk to.
+using BrainPlaceWalkPart = std::function<int(engine::Vec2 stand, const engine::RoadFrontage& f)>;
 // THE KERB SPACES A HOUSEHOLD'S CARS CAN START IN at a home whose frontage is `f`, nearest first on foot (the brain's
 // own list, city_brain.h kerbSpacesOffered). A household's cars hold as many of them as they are, unheld by an earlier
 // household, so the brain, putting each car in the first free space of its list in the same order, always finds one.
@@ -82,7 +85,7 @@ PlaceId placeOfMarkerName(const std::string& name);
 // MAKE THE BRAIN'S PEOPLE from `sim`'s households (its plan and agents, after assignPlaces) in `places`, on `model`,
 // at most `most` people, seeded by `seed`. False, with the reason in `why`, when people.lua has no `people.brain`.
 bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const engine::RoadModel& model, int most,
-                               const BrainPlaceUsable& usable, const BrainCarSpaces& spaces, uint32_t seed,
+                               const BrainPlaceWalkPart& walkPart, const BrainCarSpaces& spaces, uint32_t seed,
                                BrainPeople& out, std::string* why);
 
 }  // namespace citysim

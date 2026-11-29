@@ -193,12 +193,12 @@ void CitySim::setRoads(std::shared_ptr<const engine::RoadModel> roads, std::stri
 
 // ---- THE WALK ROUTE (#306 piece 6, W3): where a walker on its route is, and how a route begins --------------------
 
-bool CitySim::walkJoin(Vec2 p, engine::WalkPoint& out, bool* cutOff) const {
+bool CitySim::walkJoin(Vec2 p, engine::WalkPoint& out, uint32_t* part) const {
     if (!roads_ || !roads_->built || walker_.open.empty()) return false;
     const engine::WalkJoin j = roads_->walkJoinNear(p, walker_.open, &walkParts_);   // the one fallback, by position
     if (!j.valid()) return false;
     out = j.at;
-    if (cutOff) *cutOff = j.cutOff;
+    if (part) *part = j.part;
     return true;
 }
 

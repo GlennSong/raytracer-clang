@@ -57,6 +57,8 @@ constexpr std::size_t kMostResidents = kMarkerSpotMask + 1;   // the spots one m
 static_assert(kMostResidents == kMarkerSpots, "city_brain.h kMarkerSpots is the spots a marker has");
 // The first this many residents stand on the spot of their own number at every marker (Impl::takeSpot).
 constexpr uint32_t kSpotsByNumber = 8;
+// A kerb space in any part of the road a class drives (CityBrain::Impl::spacesFor), not only the car's own.
+constexpr uint32_t kAnyTripPart = driving::kNoTripPart - 1;
 // The car a test puts in a space (occupyForTest): no car of the households.
 constexpr uint32_t kTestCar = brain::kMaxHandle;
 // WHO HAS A CAR when it is nobody the brain owns: the player, or a walker a director took over (an OUTSIDER).
@@ -470,39 +472,45 @@ struct CityBrain::Impl {
         return true;
     }
     // A KERB SPACE A CAR OF CLASS `cls` CAN DRIVE AWAY FROM AND BACK TO (ADR-0446): the kerb lane beside it lies in
-    // the largest part of the road the class can drive (driving/trip_places.h: every lane of a part reaches every
-    // other). A space beside a road that just ends at the lab's open edge, or one the class's routes cannot get out
-    // of, is one a car parked in is stuck in, or a trip from it has no route and the car is left standing in the lane.
-    struct ClassParts {
-        driving::TripPlaces places;
-        uint32_t main = driving::kNoTripPart;
-    };
-    // (worked out for every class when the brain starts, from the road model: plans are priced at once on several
-    // threads (ADR-0560), and a decide writes nothing shared, a cache included)
-    std::vector<ClassParts> partsOfClass;
+    // a part of the road the class can drive (driving/trip_places.h: every lane of a part reaches every other) of at
+    // least kSmallestTripPart lanes. A space beside a road that just ends at the lab's open edge, or one the class's
+    // routes cannot get out of, is one a car parked in is stuck in, or a trip from it has no route and the car is left
+    // standing in the lane.
+    // EVERY SUCH PART, not the largest alone (ADR-0563): a town whose roads are a part of their own (the island's
+    // Weyby, cut off from the rest by turns no car fits, #352) has its households' cars too, and a car is parked and
+    // driven within the part it is in (partOfCar): a trip to another part is no trip by car.
+    // (worked out for every class when the brain starts, from the driving's own parts, Driving::classParts: plans are
+    // priced at once on several threads (ADR-0560), and a decide writes nothing shared, a cache included)
+    std::vector<driving::TripPlaces> placesOfClass;
     void workOutDrivableParts() {
-        partsOfClass.clear();
+        placesOfClass.clear();
         if (!drivableSpacesOnly || !d || !d->roads()) return;
-        for (std::size_t cls = 0; cls < d->vehicleClasses().size(); ++cls) {
-            ClassParts cp;
-            // (the driving's own parts of the class: the one table, Driving::classParts)
-            cp.places = driving::findTripPlaces(*d->roads(), d->routeClass(static_cast<uint32_t>(cls)), kKerbLaneEndMargin,
-                                                kSmallestTripPart, d->classParts(static_cast<uint32_t>(cls)));
-            Real most = 0;
-            for (uint32_t p = 0; p < cp.places.parts.size(); ++p)
-                if (cp.places.parts[p].total > most) {
-                    most = cp.places.parts[p].total;
-                    cp.main = p;
-                }
-            partsOfClass.push_back(std::move(cp));
-        }
+        for (std::size_t cls = 0; cls < d->vehicleClasses().size(); ++cls)
+            placesOfClass.push_back(driving::findTripPlaces(*d->roads(), d->routeClass(static_cast<uint32_t>(cls)),
+                                                            kKerbLaneEndMargin, kSmallestTripPart,
+                                                            d->classParts(static_cast<uint32_t>(cls))));
     }
-    bool drivable(PlaceRef space, uint32_t cls) const {
+    // `part`: the part of the class's road the space's kerb lane must be in (kAnyTripPart: any of them)
+    bool drivable(PlaceRef space, uint32_t cls, uint32_t part) const {
         if (!drivableSpacesOnly) return true;
-        if (cls >= partsOfClass.size()) return false;   // (a class the driving does not have)
-        const ClassParts& parts = partsOfClass[cls];
+        if (cls >= placesOfClass.size()) return false;   // (a class the driving does not have)
         driving::PathPoint lane;
-        return spaces->kerbLane(space, lane) && parts.places.partOf(lane.path) == parts.main;
+        if (!spaces->kerbLane(space, lane)) return false;
+        const uint32_t in = placesOfClass[cls].partOf(lane.path);
+        return in != driving::kNoTripPart && (part == kAnyTripPart || in == part);
+    }
+    // THE PART OF THE ROAD A CAR IS IN, for its class (ADR-0563): that of the lane it is on, else of the kerb lane beside
+    // the space it stands in; kAnyTripPart where neither is known (an outsider has it, or every space is offered)
+    uint32_t partOfCar(CarRef ref) const {
+        const Car c = car(ref);
+        if (!c.valid() || !drivableSpacesOnly) return kAnyTripPart;
+        const uint32_t cls = classOf(ref);
+        if (cls >= placesOfClass.size()) return kAnyTripPart;
+        if (const driving::Car* on = d->car(idOf(c))) return placesOfClass[cls].partOf(on->path);
+        driving::PathPoint lane;
+        const PlaceRef standing = keptOf(c).standing;
+        if (standing.valid() && spaces->kerbLane(standing, lane)) return placesOfClass[cls].partOf(lane.path);
+        return kAnyTripPart;
     }
     // THE LEVEL ASKS FOR IT (citysim.drivableSpacesOnly; brain_crowd does): without it every kerb space is offered, as
     // brain_lab was built and tested (one of its spaces, by `far`, is outside the largest part).
@@ -512,8 +520,9 @@ struct CityBrain::Impl {
         const Car c = car(ref);
         return c.valid() ? bodyOf(c).vehicleClass : 0u;
     }
-    // The kerb spaces near a place a car of class `cls` can drive from and to, nearest first on foot.
-    std::vector<PlaceRef> spacesFor(PlaceRef door, uint32_t cls) const {
+    // The kerb spaces near a place a car of class `cls` can drive from and to, nearest first on foot: in road part
+    // `part` (a car's own, partOfCar; kAnyTripPart: any).
+    std::vector<PlaceRef> spacesFor(PlaceRef door, uint32_t cls, uint32_t part) const {
         std::vector<PlaceRef> out;
         engine::RoadFrontage frontage;
         Vec2 at;
@@ -522,7 +531,7 @@ struct CityBrain::Impl {
         if (!frontage.street.valid()) return out;
         for (const engine::KerbSpace& space : kerbSpacesOffered(*model, frontage, [&](const engine::KerbSpace& s) {
                  const PlaceRef place = spaces->placeOf(s);
-                 return place.valid() && drivable(place, cls);
+                 return place.valid() && drivable(place, cls, part);
              }))
             out.push_back(spaces->placeOf(space));
         return out;
@@ -806,7 +815,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.tellHousehold(c, who);
     }
     bool spaceNear(PlaceRef door, CarRef ref, AgentId who, PlaceRef& out) const override {
-        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref)))
+        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref), im.partOfCar(ref)))
             if (im.spaceFree(space, ref, who)) {
                 out = space;
                 return true;
@@ -848,7 +857,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.tickRoleDay(who, 0);
     }
     bool nextSpace(PlaceRef door, CarRef ref, AgentId who, PlaceRef taken, PlaceRef& out) const override {
-        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref)))
+        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref), im.partOfCar(ref)))
             if (space != taken && im.spaceFree(space, ref, who)) {
                 out = space;
                 ++im.counts.nextSpaces;
@@ -2249,7 +2258,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             const uint32_t drivenAs = cls >= 0 && cls < static_cast<int>(im.d->vehicleClasses().size()) ? static_cast<uint32_t>(cls) : 0u;
             // ...standing in the free kerb space nearest the marker on foot that it can drive from
             PlaceRef chosen;
-            for (const PlaceRef space : im.spacesFor(im.markerPlace(marker, 0), drivenAs)) {
+            for (const PlaceRef space : im.spacesFor(im.markerPlace(marker, 0), drivenAs, kAnyTripPart)) {
                 if (im.occupant.count(space.id) > 0) continue;
                 if (!cs.space.empty() && im.placeName(space) != "space " + cs.space) continue;
                 chosen = space;

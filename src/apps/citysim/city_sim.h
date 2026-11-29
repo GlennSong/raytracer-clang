@@ -691,10 +691,10 @@ public:
         return a.moving && a.route.found && a.leg >= 0 && a.leg < static_cast<int>(a.route.steps.size());
     }
     // WHERE A POINT JOINS THE WALKS for a walker (RoadModel::walkJoinNear over the walker's open walks): false when the
-    // sim holds no road model, or the point joins none. `cutOff`, when asked: the walk joined is outside the largest
-    // part of the walks a walker can get round (reachableWalks), so a walk from there reaches only its own part. The
-    // brain's people live only where this joins the largest part (city_render.cpp, brainPeopleFromHouseholds' usable).
-    bool walkJoin(engine::Vec2 p, engine::WalkPoint& out, bool* cutOff = nullptr) const;
+    // sim holds no road model, or the point joins none. `part`, when asked: the part of the walks a walker can get round
+    // (reachableWalks) that the walk joined is in: a walk from there reaches only its own part (an island's towns are a
+    // part each). The brain's people are counted by it (brainPeopleFromHouseholds, ADR-0563).
+    bool walkJoin(engine::Vec2 p, engine::WalkPoint& out, uint32_t* part = nullptr) const;
 
 
     // NO DAY SCHEDULE (citysim.schedule = false; the trip lab, ADR-0415): everyone is seeded at home -- a car owner's

@@ -26119,3 +26119,53 @@ Also measured with this (RT_DUMP_STATS only, for the parallel plan, ~/.claude/pl
   - **The car poses with the list** (ADR-0561): 1.19 → 0.55 ms at 8 threads, against 0.76 with the map.
   - **The cap:** 4, 8 and 24 are within a frame-time millisecond of each other, inside the drift between neighbouring blocks; 24 was ahead of the 8 before it each time and behind the 8 after it. **The default stays 8**: the same frames as 24, leaving most of the machine free.
   - **Capsules moved after the phase** for a dynamic body near: 7,089 in the whole 22-minute session, a few a second against about 16,000 capsule moves a second.
+
+## ADR-0563 — Every town's cars: a car is parked and driven within its own part of the road (2026-11-29)
+
+**Words:**
+- *A part of the road* (for a vehicle class): a set of lanes a car of that class can all drive between, there and back (`ReachableParts`, the driving's one table, `Driving::classParts`). A lane that leads only into a trap is in a part of its own.
+- *A part of the walks*: the same for people on foot (`reachableWalks`). An island's towns are a part each, on purpose: there are no footways between towns.
+- *Kerb space*: a parking space along a kerb, beside a kerb lane. A household's car stands in one at home.
+
+**Why:** Glenn drove from Saltwood to Weyby: "most of it was devoid of agents". Measured headless:
+- **Walking was not the cause.** Weyby's people walk as much as Saltwood's: 9% of residents walking at 08:00 against Saltwood's 7%, and 14% against 13% at 12:00. With the player there, about 1,600 people were out within 300 m, as in Saltwood. Not one walk was refused.
+  - The log's "39,415 households in a home off the town's largest walks" was everyone outside Saltwood. Each town is its own part of the walks, and nothing but that count read the flag.
+- **Cars were the cause.** A household's car was given a kerb space only beside a lane in the *largest* part of the road (`classMain` in the households' build; `drivable()` against `parts.main` in the brain). On the island that part holds Saltwood, Coldwell and Deerhaven. Weyby's 4,913 lanes are a part of their own, as are Brookcliff with Dunwyn Harbor and Heathholm, Carrcombe Harbor with Ivycombe and Marlwick, and Port Penwood. So:
+  - 33,323 households' cars found no space;
+  - Weyby had 0 cars, and so no traffic and no parked household cars.
+  - Why the towns' roads are separate parts (turns that fit no vehicle, cascading) is road-builder work (#352), not this.
+
+**What happens:**
+- **Every part counts.** A kerb space is offered for a car of a class when its kerb lane is in a part of that class's road of at least `kSmallestTripPart` lanes, any such part (`CityBrain::Impl::drivable(space, class, part)`, and the households' `everyClass` at build: every class has a part there).
+- **A car stays in its own part.** Where a trip will leave the car (`World::spaceNear`, `nextSpace`), the brain looks only at spaces in the part the car is in (`partOfCar`: the part of the lane it is on, else of the kerb lane beside the space it stands in). A trip to another part has no space to leave the car in, so the planner prices it on foot or by train. No route is asked across parts.
+- **The parts are the driving's own** (`Driving::classParts`, through `findTripPlaces`); no copy is made.
+- **The walk parts are counted, not flagged.** `CitySim::walkJoin` answers the part a point joins, rather than "cut off". The households' log line counts the households in each part of the walks, most first: on the island, "20 parts of the walks, households in each: 17,453, 15,585, 4,668, ...", one part a town, and a few slivers.
+
+**What this deletes:**
+- The largest part as the only one with cars: `ClassParts::main` and its search in the brain, and `classMain` in the households' build.
+- `BrainPeople::homesCutOff` and the walk join's `cutOff` out of `CitySim::walkJoin` (the road model's `WalkJoin::cutOff` stays, for the walk tests).
+
+**Measured** (the island, headless):
+- **Household cars by town**, before → after:
+
+  | Saltwood | Weyby | Coldwell | Brookcliff | Carrcombe H. | Dunwyn H. | Port Penwood | Ivycombe | Marlwick | Heathholm | Deerhaven | all |
+  |---|---|---|---|---|---|---|---|---|---|---|---|
+  | 4,702 → 4,702 | 0 → 3,234 | 1,574 → 1,574 | 0 → 1,725 | 0 → 1,721 | 0 → 1,473 | 0 → 720 | 0 → 436 | 0 → 313 | 0 → 142 | 430 → 430 | 6,706 → 16,470 |
+
+  Cars with no kerb space: 33,323 → 23,559 (homes with no free space near enough).
+- **Cars on Weyby's roads with the player in Weyby:** 0 before. After: 84 at 07:49 (the load's burst), 9 at 08:00; 116 at 11:49, 27 at 12:00. Far drives elsewhere: every town now has some.
+- **The step**, before → after, side by side:
+  - player in Saltwood, 4 minutes from 10:30: 13.70 → 16.08 ms; the driving 1.44 → 1.42 ms a tick; the brain 5.86 → 6.59;
+  - player in Weyby, 15 minutes from 07:45: 11.69 → 14.24 ms; the driving 0.97 → 1.78 ms a tick;
+  - player in Weyby, 15 minutes from 11:45: 19.61 → 22.69 ms; the driving 1.14 → 3.24 ms a tick.
+  - **Where the rest goes** (player in Saltwood): 10,000 more car entities posed every step and baked. A headless case bakes every step; the viewer bakes once a frame.
+    - The bake's cars into their groups 0.33 → 0.76 ms, the see-into glass 0.12 → 0.27 ms, the car lamps 0.15 → 0.34 ms.
+    - The brain 5.75 → 6.80 ms a tick: more people have a car, and a car leg is priced beside the walk. In the first minute from load the island's planning is 2.76 → 6.36 ms a tick at 1 thread.
+    - Memory 8,589 → 9,068 MB.
+- **The freeway joins no towns.** The 414 lane paths lying between towns (the freeway, its ramps and the links) are all in parts of fewer than 100 paths. The towns that share a part are joined by roads that start inside one of them. This agrees with the lane report: 0 of the 144 freeway lane paths are in the largest part.
+
+**Checks:**
+- The unit suite passes, 1,578 cases.
+- river_town (one part of the walks; every car already in the main part): its counts and hashes are unchanged, and its repeatable case gives the same hashes as at ADR-0561. brain_lab 13/13. near_tier as before: the same hash, and the same failures (#336, #349).
+- **The 1-against-N cases still match.** The island's, 1 minute: the same at 1, 8 and 24 threads, now state 0xd1221ef708c4c311 and drawn 0x44a4de3740469f0b (were 0x2d69c58a52366b8a and 0x77c73495d5b2fa8a, ADR-0561: the island has 16,470 cars). The brain is 10.40 ms a tick at 1 thread, 6.19 at 8 and 24.
+- **Nothing re-pinned:** no pinned case runs a level with more than one big part of the road.

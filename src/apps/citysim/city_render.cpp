@@ -1578,38 +1578,30 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // (ADR-0494: on a level with no driving too, where they walk and ride and nobody has a car)
     const bool driven = sim_.drivingV2() && sim_.drivingV2()->model() && sim_.drivingHost().active();
     if (params_.brainPeople != 0 && sim_.roads() && sim_.roads()->built) {
-        // WHERE PEOPLE CAN WALK TO AND FROM: a place whose stand joins the walks (CitySim::walkJoin, the very join a
-        // walk from or to it starts and ends by: the brain sends its people to their places' stands) in the largest
-        // part of them a walker can get round. (A place on a walk cut off from the rest, a sidewalk ending short of its
-        // junction or a sliver between two roads, is one its people could walk nowhere from.) Was the street map's
-        // walking network, which walked nobody after #306 piece 6 W3 (ADR-0480).
+        // WHERE PEOPLE CAN WALK TO AND FROM: the part of the walks a walker can get round that a place's stand joins
+        // (CitySim::walkJoin, the very join a walk from or to it starts and ends by: the brain sends its people to their
+        // places' stands). Their trips on foot stay within it (an island's towns are a part each, joined by train);
+        // the households are counted by it (ADR-0563). Was the street map's walking network, which walked nobody after
+        // #306 piece 6 W3 (ADR-0480).
         // ...and, for a home, where the households' cars can be parked: the kerb spaces the brain offers (the one list,
-        // kerbSpacesOffered), kept to those beside lanes in the largest part of the road every vehicle class drives
-        // (driving/trip_places.h; the brain, with the level's drivableSpacesOnly, keeps those of the car's own class,
-        // so these are among them); as many of them free as its household has cars, which the home then holds, each car
+        // kerbSpacesOffered), kept to those beside lanes in a part of the road every vehicle class drives, any such
+        // part of kSmallestTripPart lanes or more, not the largest alone (ADR-0563: a town cut off from the rest by road
+        // still has its cars, driven within it; driving/trip_places.h; the brain, with the level's drivableSpacesOnly,
+        // keeps those of the car's own class, so these are among them); as many of them free as its household has cars, which the home then holds, each car
         // naming its space (ADR-0493: there is no least number of spaces a home must have; a household has the cars it
         // can park)
         std::vector<driving::TripPlaces> classParts;
-        std::vector<uint32_t> classMain;
         for (uint32_t cls = 0; driven && cls < sim_.drivingV2()->vehicleClasses().size(); ++cls) {
             const driving::Driving& d2 = *sim_.drivingV2();
             classParts.push_back(driving::findTripPlaces(*d2.roads(), d2.routeClass(cls), kKerbLaneEndMargin, kSmallestTripPart,
                                                          d2.classParts(cls)));
-            uint32_t main = driving::kNoTripPart;
-            Real most = 0;
-            for (uint32_t p = 0; p < classParts.back().parts.size(); ++p)
-                if (classParts.back().parts[p].total > most) {
-                    most = classParts.back().parts[p].total;
-                    main = p;
-                }
-            classMain.push_back(main);
         }
         const engine::RoadModel& model = driven ? *sim_.drivingV2()->model() : *sim_.roads();
         const auto everyClass = [&](const engine::KerbSpace& space) {
             const engine::KerbLanePlace lane = model.kerbLaneBeside(space);
             bool every = lane.valid();
             for (std::size_t cls = 0; cls < classParts.size() && every; ++cls)
-                every = classParts[cls].partOf(lane.path) == classMain[cls];
+                every = classParts[cls].partOf(lane.path) != driving::kNoTripPart;
             return every;
         };
         // (no driving: no space finder, so no household has a car)
@@ -1617,8 +1609,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         if (driven) carSpaces = [&](const engine::RoadFrontage& f) { return kerbSpacesOffered(model, f, everyClass); };
         const auto onFoot = [&](Vec2 p, const engine::RoadFrontage&) {
             engine::WalkPoint joined;
-            bool cutOff = true;
-            return sim_.walkJoin(p, joined, &cutOff) && !cutOff;
+            uint32_t part = 0;
+            return sim_.walkJoin(p, joined, &part) ? static_cast<int>(part) : -1;
         };
         {
             BrainPeople made;
