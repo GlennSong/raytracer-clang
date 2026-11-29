@@ -79,6 +79,12 @@ struct BrainSpec {
     // The event a person is sent when something they plan with has changed (ADR-0443: their household's car became
     // free or was moved, they were given a board). Empty: none is sent.
     std::string changedEvent;
+    // THE PLANNING BUDGET (ADR-0529): the wall-clock milliseconds of planning a tick may spend before people wanting
+    // to plan wait their turn (brain.lua `plan_budget_ms`). 0: no budget, everyone plans at once.
+    double planBudgetMs = 0;
+    // ...and what one turn costs it (`plan_estimate_ms`): a set-out with its plan, or another plan. An estimate, not the
+    // wall clock, so a tick plans the same whatever the machine (the island's measured average: 0.3 ms)
+    double planEstimateMs = 0.3;
     std::vector<StateSpec> states;
     std::vector<EventSpec> events;
     std::vector<IntentSpec> intents;
@@ -190,6 +196,8 @@ struct BrainTable {
     StateId start = kNoId, noPlan = kNoId;
     EventId intentEvent = kNoId;
     EventId changedEvent = kNoId;   // kNoId: the data names none
+    double planBudgetMs = 0;        // BrainSpec::planBudgetMs
+    double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
 
     int state(const std::string& name) const;     // -1: none
     int event(const std::string& name) const;

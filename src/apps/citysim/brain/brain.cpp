@@ -1,5 +1,7 @@
 #include "brain.h"
 
+#include <chrono>
+
 #include "../../../engine/bundle/bundle.h"
 
 #include <algorithm>
@@ -419,6 +421,12 @@ void Machine::resume(AgentId who, BrainTime at, int depth) {
     if (raised != kNoId) answer(who, raised, 0, at, depth + 1);
 }
 
+const char* planWhyName(int why) {
+    static const char* const kNames[BrainCounts::kPlanWhyCount] = {"setting out", "a new intent on the way", "trying again",
+                                                                   "after a leg failed", "redirected"};
+    return why >= 0 && why < BrainCounts::kPlanWhyCount ? kNames[why] : "?";
+}
+
 void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, int depth) {
     AgentBrain& a = agents_[who];
     const StateRow& row = table_.states[a.state];
@@ -428,6 +436,22 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
     }
     if (kind >= table_.events.size()) {
         fail(who, "was sent an event the table does not have", row.name.c_str());
+        return;
+    }
+    // THE PLANNING QUEUE (ADR-0529): an answer that plans, once the tick's budget is spent, waits its turn; so does
+    // anything after it for the same person
+    bool promised = false;
+    if (depth == 0 && kind == table_.intentEvent && who < planPromised_.size() && planPromised_[who] &&
+        !(who < plansWaiting_.size() && plansWaiting_[who] > 0)) {
+        planPromised_[who] = 0;   // (a set-out's intent, answered in its turn: promisePlan)
+        promised = true;
+    } else if (depth == 0 && !servingPlan_ && plansLater(who, kind)) {
+        PlanEntry e;
+        e.who = who;
+        e.kind = kind;
+        e.payload = payload;
+        e.since = world_.now();   // (its wait from now: a clock event's `at` is when it was due, maybe long before)
+        enqueuePlan(e);
         return;
     }
     ++counts_.events;
@@ -440,6 +464,27 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
         row.fns.onEvent(ctx, a, e);
     }
     const Answer ans = table_.on[a.state][kind];
+    // (where the plans come from, and how long each answer takes: ADR-0529's count)
+    int why = -1;
+    if (ans.verb == Verb::Replan) why = row.group == "at_place" ? BrainCounts::kSetOut : BrainCounts::kNewIntentOnTheWay;
+    else if (ans.verb == Verb::ReplanAfresh) why = BrainCounts::kTryAgain;
+    else if (ans.verb == Verb::ReplanWithout) why = BrainCounts::kAfterFailedLeg;
+    else if (ans.verb == Verb::Redirect) why = BrainCounts::kRedirect;
+    struct PlanTimer {
+        BrainCounts& c;
+        int why;
+        std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        ~PlanTimer() {
+            if (why < 0) return;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            BrainCounts::PlanCost& k = c.planWhy[why];
+            ++k.n;
+            k.ms += ms;
+            k.worstMs = std::max(k.worstMs, ms);
+        }
+    } planTimer{counts_, depth == 0 ? why : -1};
+    // (a plan answered at once is spent from the tick's budget at the data's estimate: ADR-0529)
+    if (depth == 0 && why >= 0 && !servingPlan_ && !promised) planSpentMs_ += table_.planEstimateMs;
     switch (ans.verb) {
         case Verb::Refuse:
             ++counts_.refused;
@@ -509,9 +554,11 @@ void Machine::runClock(AgentId who, bool nearNow) {
         const StateRow& row = table_.states[a.state];
         const bool byClock = row.ends == Ends::Clock || (row.ends == Ends::Skill && !nearNow);
         if (!byClock || a.stateDue == kNever || a.stateDue > now) return;
+        if (who < plansWaiting_.size() && plansWaiting_[who] > 0) return;   // (waiting their turn to plan: ADR-0529)
         const StateId stateBefore = a.state;
         const BrainTime dueBefore = a.stateDue, enteredBefore = a.stateEntered;
         answer(who, row.clock, 0, a.stateDue, 0);
+        if (who < plansWaiting_.size() && plansWaiting_[who] > 0) return;   // (its clock event queued to plan)
         if (a.state == stateBefore && a.stateDue == dueBefore && a.stateEntered == enteredBefore) {
             // the table did nothing with the state's own clock event: stop the clock so it is not raised for ever
             fail(who, "did not answer its own clock event", table_.states[stateBefore].name.c_str());
@@ -553,19 +600,99 @@ void Machine::step(AgentId who, Detail level) {
     runClock(who, nearNow);
 }
 
+void Machine::promisePlan(AgentId who) {
+    if (planPromised_.size() < agents_.size()) planPromised_.resize(agents_.size(), 0);
+    planPromised_[who] = 1;
+    // (the set-out and its plan spent now from this tick's budget, at the data's estimate: the plan itself is answered
+    // next tick without asking the budget again. A served turn was spent as it was served.)
+    if (!servingPlan_) planSpentMs_ += table_.planEstimateMs;
+}
+
+bool Machine::plansLater(AgentId who, EventId kind) const {
+    if (who < plansWaiting_.size() && plansWaiting_[who] > 0) return true;   // (behind their own entry)
+    if (who < planPromised_.size() && planPromised_[who] && kind == table_.intentEvent) return false;   // (its turn came)
+    if (table_.planBudgetMs <= 0 || planSpentMs_ < table_.planBudgetMs) return false;
+    const AgentBrain& a = agents_[who];
+    if (table_.states[a.state].group != "at_place") return false;   // (on the way: answered at once, as a failed leg is)
+    const Verb v = table_.on[a.state][kind].verb;
+    return v == Verb::Replan || v == Verb::ReplanAfresh || v == Verb::Redirect;
+}
+
+bool Machine::planTurn(AgentId who) const {
+    if (servingPlan_) return true;   // (the entry being served has its turn)
+    if (who < plansWaiting_.size() && plansWaiting_[who] > 0) return false;
+    return table_.planBudgetMs <= 0 || planSpentMs_ < table_.planBudgetMs;
+}
+
+void Machine::queueHostPlan(AgentId who) {
+    PlanEntry e;
+    e.who = who;
+    e.host = true;
+    e.since = world_.now();
+    enqueuePlan(e);
+}
+
+void Machine::enqueuePlan(const PlanEntry& e) {
+    if (plansWaiting_.size() < agents_.size()) plansWaiting_.resize(agents_.size(), 0);
+    ++plansWaiting_[e.who];
+    // (near by the host's ring, not by how they are stepped: at load everyone is stepped near until the attention has
+    // gone round, and the whole island's morning was a near queue)
+    const bool nearNow = world_.nearPlayer(e.who, static_cast<Detail>(agents_[e.who].detail) != Detail::Far);
+    (nearNow ? nearPlans_ : farPlans_).push_back(e);
+    (nearNow ? nearPlans_ : farPlans_).back().nearAsked = nearNow;
+    ++counts_.planQueued;
+    counts_.planQueueMost = std::max<uint64_t>(counts_.planQueueMost, planQueueLength());
+}
+
+BrainTime Machine::planQueueOldest() const {
+    const BrainTime now = world_.now();
+    BrainTime oldest = 0;
+    if (!nearPlans_.empty()) oldest = std::max(oldest, now - nearPlans_.front().since);
+    if (!farPlans_.empty()) oldest = std::max(oldest, now - farPlans_.front().since);
+    return oldest;
+}
+
+// THE QUEUE'S TURN: near people first, then far in the order they asked, until the tick's budget is spent (at least
+// one entry a tick)
+void Machine::servePlans() {
+    const BrainTime now = world_.now();
+    int served = 0;
+    while (!nearPlans_.empty() || !farPlans_.empty()) {
+        if (served > 0 && table_.planBudgetMs > 0 && planSpentMs_ >= table_.planBudgetMs) break;
+        std::deque<PlanEntry>& q = !nearPlans_.empty() ? nearPlans_ : farPlans_;
+        const PlanEntry e = q.front();
+        q.pop_front();
+        --plansWaiting_[e.who];
+        ++counts_.planServed;
+        counts_.planWaitWorst = std::max(counts_.planWaitWorst, now - e.since);
+        if (e.nearAsked) counts_.planWaitWorstNear = std::max(counts_.planWaitWorstNear, now - e.since);
+        servingPlan_ = true;
+        if (e.host) world_.hostPlan(e.who);
+        else answer(e.who, e.kind, e.payload, now, 0);
+        servingPlan_ = false;
+        planSpentMs_ += table_.planEstimateMs;
+        answered_.push_back(e.who);
+        ++served;
+    }
+}
+
 const std::vector<AgentId>& Machine::answerEvents() {
     const BrainTime now = world_.now();
+    answered_.clear();
+    planSpentMs_ = 0;
+    servePlans();
     draining_.swap(incoming_);
     std::sort(draining_.begin(), draining_.end(), [](const BrainEvent& x, const BrainEvent& y) {
         return x.agent != y.agent ? x.agent < y.agent : x.order < y.order;
     });
-    answered_.clear();
     for (const BrainEvent& e : draining_) {
         if (e.agent >= agents_.size()) continue;
         answer(e.agent, e.kind, e.payload, now, 0);
-        if (answered_.empty() || answered_.back() != e.agent) answered_.push_back(e.agent);
+        answered_.push_back(e.agent);
     }
     draining_.clear();
+    std::sort(answered_.begin(), answered_.end());   // (lowest first, each once: the queue's served among them)
+    answered_.erase(std::unique(answered_.begin(), answered_.end()), answered_.end());
     return answered_;
 }
 

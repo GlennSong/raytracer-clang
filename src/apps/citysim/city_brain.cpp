@@ -66,14 +66,11 @@ constexpr Real kParkSeatReach = 150.0;
 constexpr int kParkSeatsWeighed = 4;
 // m: a car put part-way along its route this near the space its drive began from was put back at the start (ADR-0518)
 constexpr Real kAtStartWithin = 2.0;
+
 constexpr Real kMillis = 1000.0;
 // A ROLE'S DAY WITH NOWHERE TO GO, OR NO WAY THERE, tries again after this many hours of the sim's clock (ADR-0491):
 // the person stays in the state the table falls back to (home, work) for a quarter of an hour, not a tick.
 constexpr double kDayRetryHours = 0.25;
-// ...and no more than this many trips are begun in one tick (each is planned on the next): when a clock window opens
-// for hundreds at once (river_town's start, 288 people: a 129 ms tick), the rest set out over the next ticks, as the
-// sim's own day spends its departures (CitySim::kDeparturesPerStep).
-constexpr int kDaySetOutsPerTick = 8;
 // HOW MUCH ATTENTION A PERSON GETS (ADR-0493; one-brain plan, step 4): near the player (the sim's tier centre) they are
 // NEAR -- skills move their body every tick; farther they are FAR -- no skill, their state ends by the brain's clock
 // and they are visited only when it is due or an event comes. Raised inside the level's pedPromoteRadius, lowered
@@ -208,7 +205,7 @@ struct CityBrain::Impl {
         // THE ATTENTION THEY GET (ADR-0493): the level they are stepped at, and when a far person is next due
         brain::Detail level = brain::Detail::Near;
         bool unseen = false;   // in a state they are out of sight in (showBody)
-        bool waitingToSetOut = false;   // in setOutQueue
+        bool waitingToSetOut = false;   // in the machine's planning queue (ADR-0529)
         uint64_t setOutTick = 0;        // the brain tick their day last began a trip (not read again that tick)
         BrainTime farWalkSince = brain::kNever;   // the walk whose route the crowd draws them along (farWalkDrawn)
         // the places (marker indices) they have found no way to, with every way they had to try ruled out (tickChoice)
@@ -576,11 +573,7 @@ struct CityBrain::Impl {
     std::vector<BrainTime> dueOf;
     std::vector<double> dayGateOf;
     std::vector<AgentId> changedNow;
-    std::deque<AgentId> setOutQueue;
-    // ...and those of them near the player, served first (ADR-0514): the streets round the player fill in seconds at
-    // load, not after the whole island's morning has gone out
-    std::deque<AgentId> nearSetOutQueue;
-    uint64_t tickNumber = 0;   // people whose day has a trip to begin, waiting for a turn (first come first served)
+    uint64_t tickNumber = 0;
     brain::Detail detailWanted(AgentId who) const;
     void placeFarBody(AgentId who, bool justLowered = false);
     void farWalkDrawn(AgentId who);
@@ -588,7 +581,6 @@ struct CityBrain::Impl {
     Vec2 farWalkPoint(const Agent& a) const;
     void showBody(AgentId who);
     uint32_t detailTurn = 0;
-    int daySetOutsThisTick = 0;
     void setOut(AgentId who, const GoalState& s);
     bool fireDay(AgentId who, GoalEvent e);
     void tickChoice(AgentId who);
@@ -813,6 +805,17 @@ struct CityBrain::Impl::LabWorld : brain::World {
         if (im.isSpace(space)) im.held[who] = space.id;
     }
     void dropHold(AgentId who) override { im.held.erase(who); }
+    // A DAY'S SET-OUT WHOSE TURN HAS COME (ADR-0529): its day read now, its trip begun (its time in a rest is not
+    // running: it is on its way out)
+    bool nearPlayer(AgentId who, bool) const override {
+        return who < im.people.size() && im.sim.hasTierCenter() && im.detailWanted(who) == brain::Detail::Near;
+    }
+    void hostPlan(AgentId who) override {
+        if (who >= im.people.size()) return;
+        im.people[who].waitingToSetOut = false;
+        im.dayGateOf[who] = 0;
+        im.tickRoleDay(who, 0);
+    }
     bool nextSpace(PlaceRef door, CarRef ref, AgentId who, PlaceRef taken, PlaceRef& out) const override {
         for (const PlaceRef space : im.spacesFor(door, im.classOf(ref)))
             if (space != taken && im.spaceFree(space, ref, who)) {
@@ -1468,8 +1471,11 @@ void CityBrain::Impl::farWalkDrawn(AgentId who) {
     Vec2 end;
     engine::WalkPoint from, to;
     engine::roads::WalkRoute r;
-    if (machine->legEnd(b, end) && sim.walkJoin(a.pos, from) && sim.walkJoin(end, to))
+    if (machine->legEnd(b, end) && sim.walkJoin(a.pos, from) && sim.walkJoin(end, to)) {
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         r = engine::roads::findWalkRoute(*sim.roads(), sim.walker_, from, to);
+        cost.farWalkRoutes.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    }
     const Real left = b.stateDue == brain::kNever || b.stateDue <= now() ? Real(0) : static_cast<Real>(b.stateDue - now()) / kMillis;
     if (!r.found || r.steps.empty() || !(r.metres > 0) || !(left > 0)) {
         if (a.farWalk) sim.crowdChanged(p.agent);
@@ -1610,7 +1616,12 @@ void CityBrain::Impl::tickMachine() {
         if (level == brain::Detail::Near) {
             // A FAR DRIVER RAISED MID-DRIVE (ADR-0518): their car is put as far along its route as the clock has it first;
             // with no room there, they stay far, and are tried again at their next turn
-            if (drivingAway(who) && !placeAwayCar(who)) {
+            const std::chrono::steady_clock::time_point tRaise = std::chrono::steady_clock::now();
+            const bool away = drivingAway(who);
+            const bool awayNotPlaced = away && !placeAwayCar(who);
+            if (away)
+                cost.raisedCars.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tRaise).count());
+            if (awayNotPlaced) {
                 ++counts.raiseWaited;
                 continue;
             }
@@ -1685,28 +1696,34 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
             }
         } gate{*this, who};
         if (p.dayMarker < 0) {
-            // (no more than kDaySetOutsPerTick a tick: the rest wait their turn, first come first served, their day not
-            // read meanwhile -- the island's 115k all due out at once were each read every tick, 5 ms of it)
-            if (daySetOutsThisTick >= kDaySetOutsPerTick) {
+            // THE PLANNING BUDGET (ADR-0529): a day sets out in its turn -- the tick's planning budget not yet spent and
+            // nobody waiting ahead of them -- or waits in the machine's one planning queue (near people first, then far
+            // in the order they asked), their day not read meanwhile (the island's 115k all due out at once were each
+            // read every tick, 5 ms of it); its choice of place is spent from the budget too. (Before: no more than 8
+            // set-outs a tick, which the island met every tick.)
+            if (!machine->planTurn(who)) {
                 if (!p.waitingToSetOut) {
                     p.waitingToSetOut = true;
-                    (p.level == brain::Detail::Far ? setOutQueue : nearSetOutQueue).push_back(who);
+                    machine->queueHostPlan(who);
                 }
                 dayGateOf[who] = std::numeric_limits<double>::infinity();
                 return;
             }
-            ++daySetOutsThisTick;
             p.waitingToSetOut = false;
             const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
             setOut(who, s);
             const double setOutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             cost.setOutMs += setOutMs;
             cost.worstSetOutMs = std::max(cost.worstSetOutMs, setOutMs);
+            if (p.dayMarker >= 0) machine->promisePlan(who);   // (its plan in the same turn)
             return;
         }
         // (their place at the marker is asked only once they stand arrived somewhere: asked of everyone on their way it
         // was a search of the spots given out, 1,400 a tick on the island, ADR-0535)
-        if (!b.travelling() && b.state == table.intents[b.intentKind].arrive && b.intentTarget == markerPlace(p.dayMarker, who).id) {
+        // (...and in that state since the intent began: one still waiting their turn to plan is in the state they set out
+        // from, ADR-0529)
+        if (!b.travelling() && b.state == table.intents[b.intentKind].arrive && b.stateEntered > b.intentBegan &&
+            b.intentTarget == markerPlace(p.dayMarker, who).id) {
             ++counts.dayArrivals;
             if (p.dayVenue >= 0 && p.dayVenue < static_cast<int>(sim.venues_.size()) &&
                 !sim.venues_[static_cast<std::size_t>(p.dayVenue)].openAt(sim.clockHours_))
@@ -2344,24 +2361,14 @@ void CityBrain::tick(Real dt) {
     im.tickWalks(dt);
     im.cost.walksMs += msSince(part);
     part = Clock::now();
+    ++im.tickNumber;   // (before the machine: a day set out by the planning queue's turn is not read again this tick)
     im.tickMachine();
     im.cost.machineMs += msSince(part);
     im.tickCars();
     im.followCars();   // (...and the cars sliding between a space and the lane)
     const Real dtHours = dt * im.sim.hoursPerSecond();
-    im.daySetOutsThisTick = 0;
-    ++im.tickNumber;
     part = Clock::now();
     const double total = im.sim.clockTotalHours_;
-    // THE TRIPS WAITING THEIR TURN go first, as many as a tick begins: the near player's, then the rest
-    while ((!im.nearSetOutQueue.empty() || !im.setOutQueue.empty()) && im.daySetOutsThisTick < kDaySetOutsPerTick) {
-        std::deque<AgentId>& q = !im.nearSetOutQueue.empty() ? im.nearSetOutQueue : im.setOutQueue;
-        const AgentId who = q.front();
-        q.pop_front();
-        im.people[who].waitingToSetOut = false;
-        im.dayGateOf[who] = 0;
-        im.tickRoleDay(who, 0);   // (its time in a rest is not running: it is on its way out)
-    }
     for (AgentId who = 0; who < im.people.size(); ++who) {
         // (not to be read before its gate: asleep in a rest, or far on their way, ADR-0496 -- the island's 100k. Asked
         // first, of the compact gates: asking each person's record first read 113,000 records a tick, ADR-0535)
@@ -2373,11 +2380,21 @@ void CityBrain::tick(Real dt) {
         im.tickRoleDay(who, dtHours);
     }
     im.cost.daysMs += msSince(part);
+    {   // (the planning queue, for the cost line: ADR-0529)
+        const brain::BrainCounts& mc = im.machine->counts();
+        im.cost.planQueueNow = im.machine->planQueueLength();
+        im.cost.planQueueMost = mc.planQueueMost;
+        im.cost.planServed = mc.planServed;
+        im.cost.planWaitWorstS = static_cast<double>(std::max(mc.planWaitWorst, im.machine->planQueueOldest())) / kMillis;
+        im.cost.planWaitWorstNearS = static_cast<double>(mc.planWaitWorstNear) / kMillis;
+    }
     im.shareOutTrace();
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     ++im.cost.ticks;
     im.cost.ms += ms;
+    if (ms > im.cost.worstMs) im.cost.worstTick = im.tickNumber;   // (which tick: the first ones are the load's)
     im.cost.worstMs = std::max(im.cost.worstMs, ms);
+    if (im.tickNumber > kSettledTicks) im.cost.worstSettledMs = std::max(im.cost.worstSettledMs, ms);
 }
 
 const std::vector<BrainMarker>& CityBrain::markers() const { return impl_->markers; }
@@ -2403,12 +2420,15 @@ std::string CityBrain::attentionText() const {
 
 std::string CityBrainCost::describe() const {
     const double n = static_cast<double>(std::max<uint64_t>(1, ticks));
-    return fmt("%.3f ms a tick", ms / n) + " (worst " + fmt("%.3f", worstMs) + "): walks " + fmt("%.3f", walksMs / n) +
+    return fmt("%.3f ms a tick", ms / n) + " (worst " + fmt("%.3f", worstMs) + " at tick " + std::to_string(worstTick) +
+           "; past the first " + std::to_string(kSettledTicks) + " ticks " + fmt("%.3f", worstSettledMs) + "): walks " + fmt("%.3f", walksMs / n) +
            ", machine " + fmt("%.3f", machineMs / n) + " (planning " + fmt("%.3f", planMs / n) + ", " +
            fmt("%.0f plans", static_cast<double>(plans)) + ", the worst " + fmt("%.1f ms", worstPlanMs) + "), days " + fmt("%.3f", daysMs / n) + " (setting out " +
            fmt("%.3f", setOutMs / n) + "; " + fmt("%.0f", static_cast<double>(dayReads) / n) + " days read a tick, " +
            fmt("%.0f", static_cast<double>(goToReads) / n) + " on their way, " + fmt("%.0f", static_cast<double>(restReads) / n) +
-           " rests read; the worst setting out " + fmt("%.1f ms", worstSetOutMs) + "), the rest " + fmt("%.3f", (ms - walksMs - machineMs - daysMs) / n);
+           " rests read; the worst setting out " + fmt("%.1f ms", worstSetOutMs) + "), the rest " + fmt("%.3f", (ms - walksMs - machineMs - daysMs) / n) +
+           "; waiting to plan " + fmt("%.0f", static_cast<double>(planQueueNow)) + " (at most " + fmt("%.0f", static_cast<double>(planQueueMost)) +
+           ", the longest wait " + fmt("%.1f s", planWaitWorstS) + ", a near person's " + fmt("%.1f s", planWaitWorstNearS) + ", " + fmt("%.1f", static_cast<double>(planServed) / n) + " served a tick)";
 }
 
 void CityBrain::insidePlaces(std::unordered_map<PlaceId, PlaceInside>& out) const {

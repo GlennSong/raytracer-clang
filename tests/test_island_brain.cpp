@@ -111,8 +111,24 @@ TEST_CASE(level_island_brain_runs_every_household) {
                     minute, sim.clockHours(), b.attentionText().c_str(), c.daySetOut, c.dayArrivals, c.dayNowhere, c.dayNoWay,
                     c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift, b.cost().ms / std::max<uint64_t>(1, b.cost().ticks),
                     b.cost().worstMs, stepMs / (static_cast<double>(minute) * ticksPerMinute), stepWorst, residentMbIsland());
+        // THE PLANNING QUEUE (ADR-0529): waiting now, the most, the longest wait, served
+        std::printf("    [island] %2d min: waiting to plan %llu (at most %llu), the longest wait %.1f s, served %llu\n", minute,
+                    static_cast<unsigned long long>(b.cost().planQueueNow), static_cast<unsigned long long>(b.cost().planQueueMost),
+                    b.cost().planWaitWorstS, static_cast<unsigned long long>(b.cost().planServed));
     }
     {
+        {   // WHERE THE PLANS COME FROM (ADR-0529's count): each kind's number, its time in all and its dearest
+            const citysim::brain::BrainCounts& mc = b.machine()->counts();
+            std::string line;
+            for (int k = 0; k < citysim::brain::BrainCounts::kPlanWhyCount; ++k)
+                line += std::string(k ? "; " : "") + citysim::brain::planWhyName(k) + " " + std::to_string(mc.planWhy[k].n) + " (" +
+                        std::to_string(mc.planWhy[k].ms).substr(0, 7) + " ms, worst " + std::to_string(mc.planWhy[k].worstMs).substr(0, 5) + ")";
+            const citysim::CityBrainCost& bc = b.cost();
+            std::printf("    [island] plans by why: %s | far walks' routes %llu (%.1f ms, worst %.2f); raised drivers' cars %llu (%.1f ms, worst %.2f); planner calls %llu (%.1f ms); %llu ticks\n",
+                        line.c_str(), static_cast<unsigned long long>(bc.farWalkRoutes.n), bc.farWalkRoutes.ms, bc.farWalkRoutes.worstMs,
+                        static_cast<unsigned long long>(bc.raisedCars.n), bc.raisedCars.ms, bc.raisedCars.worstMs,
+                        static_cast<unsigned long long>(bc.plans), bc.planMs, static_cast<unsigned long long>(bc.ticks));
+        }
         // WHY THE PEOPLE STANDING OUTSIDE STAND (ADR-0539): by where their day went, near and far
         for (const std::pair<const std::string, std::pair<int, int>>& w : b.standingWhy())
             std::printf("    [%s] standing outside: %d near, %d far: %s\n", "island", w.second.first, w.second.second, w.first.c_str());

@@ -163,6 +163,12 @@ public:
     }
     // `who` holds no space any more (their plan was dropped, or they have parked).
     virtual void dropHold(AgentId who) { (void)who; }
+    // A HOST'S PLAN WHOSE TURN HAS COME (ADR-0529): `who` was queued by Machine::queueHostPlan (a day setting out); the
+    // host makes it now.
+    virtual void hostPlan(AgentId who) { (void)who; }
+    // Whether `who` goes in the planning queue's near half: near the player now (the host's own ring). The default:
+    // whether the machine steps them near.
+    virtual bool nearPlayer(AgentId who, bool steppedNear) const { (void)who; return steppedNear; }
     // THE SPACE TO TRY NEXT: `car` stands in the lane beside `taken`, which another car is in. The next nearest space
     // to `door` that is free for `who` this moment. False (the default): none, and the drive ends in "cannot park".
     virtual bool nextSpace(PlaceRef door, CarRef car, AgentId who, PlaceRef taken, PlaceRef& out) const {

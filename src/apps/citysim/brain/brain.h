@@ -31,6 +31,7 @@
 
 #include <cstdint>
 #include <string>
+#include <deque>
 #include <vector>
 
 namespace citysim {
@@ -47,7 +48,18 @@ struct BrainCounts {
     uint64_t events = 0;         // events answered
     uint64_t redirects = 0;      // legs under way sent somewhere else (the verb `redirect`)
     uint64_t redirectsLeft = 0;  // ...asked for and not made (no plan in the vehicle): the old trip carries on
+    // WHERE THE PLANS COME FROM (ADR-0529's count): each event answered by planning again, by why, its whole answer
+    // timed (the planner, and the first leg's skill begun in it)
+    enum PlanWhy : uint8_t { kSetOut, kNewIntentOnTheWay, kTryAgain, kAfterFailedLeg, kRedirect, kPlanWhyCount };
+    struct PlanCost { uint64_t n = 0; double ms = 0, worstMs = 0; };
+    PlanCost planWhy[kPlanWhyCount];
+    // THE PLANNING QUEUE (ADR-0529): entries queued and served, the most waiting at once, the longest wait (sim ms)
+    uint64_t planQueued = 0, planServed = 0;
+    uint64_t planQueueMost = 0;
+    BrainTime planWaitWorst = 0;
+    BrainTime planWaitWorstNear = 0;   // ...of the near people's
 };
+const char* planWhyName(int why);
 
 // One state entered: who, which, and at what time. What a trace is a list of.
 struct Transition {
@@ -92,6 +104,21 @@ public:
 
     // Answer the posted events, then step everybody, at the world's time.
     void tick();
+    // THE PLANNING BUDGET (ADR-0529; the table's planBudgetMs). Each tick, the queue of people waiting to plan is
+    // served first (near people first, then far in the order they asked) until the budget is spent, at least one; then
+    // the posted events. An event whose answer plans (Replan, ReplanAfresh, Redirect) for a person at a place, once the
+    // budget is spent, waits its turn in the queue; so does any later event of someone with an entry waiting. A HOST's
+    // plan (a day setting out) asks planTurn first: false, it queues it (queueHostPlan) and is called back with
+    // World::hostPlan when its turn comes. Each turn is spent at the data's estimate (BrainTable::planEstimateMs), never
+    // the wall clock: what a tick plans is the same however fast the machine is (the runs are reproducible, ADR-0002).
+    bool planTurn(AgentId who) const;
+    void queueHostPlan(AgentId who);
+    // A SET-OUT AND ITS PLAN ARE ONE TURN: the host has set `who` out in their turn (a new intent posted); that intent
+    // is answered when it comes, whatever is left of the budget, so nobody stands set out and waiting to plan
+    void promisePlan(AgentId who);
+    std::size_t planQueueLength() const { return nearPlans_.size() + farPlans_.size(); }
+    // the oldest entry's wait so far (sim ms), 0 with none
+    BrainTime planQueueOldest() const;
     // A HOST WITH ITS OWN ATTENTION (a clock queue): answer the posted events only; the host then steps whom it will.
     // Returns everyone an event was answered for, lowest first, each once (their next attention may have moved).
     const std::vector<AgentId>& answerEvents();
@@ -153,6 +180,24 @@ private:
     BrainCounts counts_;
     char lastError_[160] = {0};
     std::vector<Transition>* trace_ = nullptr;
+    // THE PLANNING QUEUE (ADR-0529)
+    struct PlanEntry {
+        AgentId who = kNoAgent;
+        EventId kind = kNoId;
+        uint32_t payload = 0;
+        bool host = false;
+        bool nearAsked = false;   // near when it was queued
+        BrainTime since = 0;
+    };
+    std::deque<PlanEntry> nearPlans_, farPlans_;
+    std::vector<uint16_t> plansWaiting_;   // per person: entries in the queue
+    std::vector<uint8_t> planPromised_;    // per person: a set-out's intent, to be answered in its turn (promisePlan)
+    double planSpentMs_ = 0;
+    bool servingPlan_ = false;
+    void enqueuePlan(const PlanEntry& e);
+    void servePlans();
+    // whether an event at depth 0 waits in the queue instead of being answered now
+    bool plansLater(AgentId who, EventId kind) const;
 };
 
 // A place's plan point in the record's whole centimetres, and back.

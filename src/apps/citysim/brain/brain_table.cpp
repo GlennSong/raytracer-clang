@@ -219,6 +219,10 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
         if (changed < 0) return refuse("changed_event", "names `" + spec.changedEvent + "`, which is not an event");
         t.changedEvent = static_cast<EventId>(changed);
     }
+    if (spec.planBudgetMs < 0) return refuse("plan_budget_ms", "is below 0");
+    t.planBudgetMs = spec.planBudgetMs;
+    if (!(spec.planEstimateMs > 0)) return refuse("plan_estimate_ms", "is not above 0");
+    t.planEstimateMs = spec.planEstimateMs;
     if (spec.intents.empty()) return refuse("intents", "is empty");
     for (const IntentSpec& i : spec.intents) {
         if (i.name.empty()) return refuse("intents", "has a row with no name");

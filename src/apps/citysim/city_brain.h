@@ -224,6 +224,8 @@ struct CityBrainCounts {
 };
 
 // WHAT ITS TICKS COST on the wall clock (reporting only; nothing reads it back): how many, their sum and the worst.
+// (the brain's first ticks take everyone up at load: the worst past them is its running worst, ADR-0529)
+constexpr uint64_t kSettledTicks = 60;
 struct CityBrainCost {
     uint64_t ticks = 0;
     double ms = 0, worstMs = 0;
@@ -237,6 +239,16 @@ struct CityBrainCost {
     // ...and how many people's days were read (past their gate), of them on their way to a place, and rests read for
     // their next event (CitySim::restEvents), in all
     uint64_t dayReads = 0, goToReads = 0, restReads = 0;
+    // ...and the routes the brain finds outside the machine's plans (ADR-0529's count): a far walk's route for the GPU
+    // crowd, and a car put part-way along its route when its driver is raised mid-drive
+    struct Timed { uint64_t n = 0; double ms = 0, worstMs = 0; void add(double t) { ++n; ms += t; worstMs = worstMs > t ? worstMs : t; } };
+    Timed farWalkRoutes, raisedCars;
+    uint64_t worstTick = 0;       // the tick the worst was (ADR-0529)
+    double worstSettledMs = 0;    // ...and the worst past the first kSettledTicks (the load's first ticks left out)
+    // THE PLANNING QUEUE (ADR-0529; brain.lua plan_budget_ms): waiting now, the most at once, the longest anyone waited
+    // (sim s), and how many were served from it
+    uint64_t planQueueNow = 0, planQueueMost = 0, planServed = 0;
+    double planWaitWorstS = 0, planWaitWorstNearS = 0;
     std::string describe() const;
 };
 

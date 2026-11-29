@@ -66,6 +66,14 @@ brain = {
   -- sent to a person when something they plan with has changed: their household's car became free or was moved, they
   -- were given or lost a board (ADR-0443)
   changed_event = "things_changed",
+  -- THE PLANNING BUDGET (ADR-0529; Glenn: "queue up agents wanting to plan and then only do a max set of plans per
+  -- tick ... It's fine if an agent is a bit late"): milliseconds of planning a tick, after which everyone else wanting
+  -- to plan (a day setting out, a try again) waits their turn -- near people first, then far in the order they asked.
+  -- Each turn is counted at plan_estimate_ms (the island's measured average for a set-out with its plan), not timed on
+  -- the wall clock, so a run plans the same on any machine: 2.4 / 0.3 = 8 turns a tick, the island's pace before.
+  -- 0 or left out: no budget.
+  plan_budget_ms = 2.4,
+  plan_estimate_ms = 0.3,
 
   intents = {
     { name = "be_at", arrive = "indoors" },

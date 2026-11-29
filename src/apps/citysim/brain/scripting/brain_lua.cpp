@@ -27,7 +27,20 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "intents", "events", "states"});
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "plan_budget_ms", "plan_estimate_ms", "intents",
+                                "events", "states"});
+        {
+            const int estimate = pushField(bt, "plan_estimate_ms");
+            if (lua_type(L, estimate) == LUA_TNUMBER) spec.planEstimateMs = lua_tonumber(L, estimate);
+            else if (!lua_isnil(L, estimate)) fail("brain.plan_estimate_ms", "is " + describe(estimate) + ", expected a number of milliseconds");
+            lua_pop(L, 1);
+        }
+        {
+            const int budget = pushField(bt, "plan_budget_ms");
+            if (lua_type(L, budget) == LUA_TNUMBER) spec.planBudgetMs = lua_tonumber(L, budget);
+            else if (!lua_isnil(L, budget)) fail("brain.plan_budget_ms", "is " + describe(budget) + ", expected a number of milliseconds");
+            lua_pop(L, 1);
+        }
         spec.start = text(bt, "brain", "start", "");
         spec.noPlan = text(bt, "brain", "no_plan", "");
         spec.intentEvent = text(bt, "brain", "intent_event", "");

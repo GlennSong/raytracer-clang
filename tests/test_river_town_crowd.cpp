@@ -222,6 +222,18 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
                     sim.drivingHost().cost().modelWorstMs, stepMsSum / (minute * ticksPerMinute), stepWorst, residentMb());
     }
     {
+        {   // WHERE THE PLANS COME FROM (ADR-0529's count): each kind's number, its time in all and its dearest
+            const citysim::brain::BrainCounts& mc = b.machine()->counts();
+            std::string line;
+            for (int k = 0; k < citysim::brain::BrainCounts::kPlanWhyCount; ++k)
+                line += std::string(k ? "; " : "") + citysim::brain::planWhyName(k) + " " + std::to_string(mc.planWhy[k].n) + " (" +
+                        std::to_string(mc.planWhy[k].ms).substr(0, 7) + " ms, worst " + std::to_string(mc.planWhy[k].worstMs).substr(0, 5) + ")";
+            const citysim::CityBrainCost& bc = b.cost();
+            std::printf("    [river] plans by why: %s | far walks' routes %llu (%.1f ms, worst %.2f); raised drivers' cars %llu (%.1f ms, worst %.2f); planner calls %llu (%.1f ms); %llu ticks\n",
+                        line.c_str(), static_cast<unsigned long long>(bc.farWalkRoutes.n), bc.farWalkRoutes.ms, bc.farWalkRoutes.worstMs,
+                        static_cast<unsigned long long>(bc.raisedCars.n), bc.raisedCars.ms, bc.raisedCars.worstMs,
+                        static_cast<unsigned long long>(bc.plans), bc.planMs, static_cast<unsigned long long>(bc.ticks));
+        }
         // WHY THE PEOPLE STANDING OUTSIDE STAND (ADR-0539): by where their day went, near and far
         for (const std::pair<const std::string, std::pair<int, int>>& w : b.standingWhy())
             std::printf("    [%s] standing outside: %d near, %d far: %s\n", "river", w.second.first, w.second.second, w.first.c_str());
@@ -498,6 +510,10 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
     // (riders' waits, boardings, got off 1 -> 0; the residents' waits and rides 1 -> 0), and the bus check FAILS again:
     // bus 5 stands 710.7 s giving way to car 385, which waits for room behind car 698, stood 1,459 s waiting to change
     // lanes with no room to (#344, #328: the driving's; car 698 stood as long before this change, with no bus behind it)
+    // RE-PINNED when every plan waits its turn in one queue with a budget a tick (ADR-0529: brain.lua plan_budget_ms 2.4
+    // at plan_estimate_ms 0.3, 8 turns a tick, near people first): trips by car 165 -> 164, parked 153 -> 154; set out
+    // 3296 -> 3295, at work 1762 -> 1763, plans with no way 170 -> 166; bus calls 165 -> 166; the bus check still fails
+    // (#344: bus 5, 710.7 s, as before)
     if (minutes == kRiverMinutes) {
         CHECK(b.residentCount() == 5107);
         CHECK(households == 2716);
@@ -506,8 +522,8 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         CHECK(homeMarkers == 280u);
         CHECK(mostOnRoad == 128);
         CHECK(mostOnRoadAt == 6);
-        CHECK(b.counts().tripsBegun == 165u);
-        CHECK(b.counts().parkedReports == 153u);
+        CHECK(b.counts().tripsBegun == 164u);
+        CHECK(b.counts().parkedReports == 154u);
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
         CHECK(b.machine()->counts().arrivals == 2926u);
@@ -516,12 +532,12 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 3296u);
+        CHECK(b.counts().daySetOut == 3295u);
         CHECK(b.counts().dayArrivals == 2900u);
-        CHECK(b.counts().dayToWork == 1762u);
+        CHECK(b.counts().dayToWork == 1763u);
         CHECK(b.counts().dayNowhere == 4u);
         CHECK(b.counts().dayNoWay == 36u);
-        CHECK(b.machine()->counts().noPlans == 170u);
+        CHECK(b.machine()->counts().noPlans == 166u);
         // (failing with lane changes on, 2 spells, #327; none since ADR-0490's people)
         CHECK(sim.drivingHost().measurements().rows().touches.spells == 0u);
         // 0x9757add914fdb773 -> 0x4b8f868f3d5e05e0 (ADR-0458): 27 paths' crossings of 5 crosswalks on sloping junctions
@@ -595,13 +611,14 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         // 0x04c8e169c079ad4e -> 0x30c0a4fc1d5cd66d (ADR-0524: the open lots' prefabs): the counts above
         // 0x30c0a4fc1d5cd66d -> 0x0225f04032f23112 (ADR-0514: the near player's people set out first): the counts above
         // 0xb9992bc45228fc52 -> 0x831b01d985c4d317 (ADR-0539: a park visit goes into the park): the counts above
-        CHECK(hash == 0x831b01d985c4d317ull);
+        // 0x831b01d985c4d317 -> 0xb3765a334dbe7f25 (ADR-0529: plans wait their turn in one queue): the counts above
+        CHECK(hash == 0xb3765a334dbe7f25ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 13u);
         // (165 -> 147, ADR-0490: bus 6 stood behind car 118, #333; 147 -> 160, ADR-0491: bus 4 stood there instead)
         // (160 -> 182, ADR-0493: nobody stands in junction 62's turn now that the old sim walks nobody, #333)
-        CHECK(sim.drivingHost().counts().busCalls == 165u);   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
+        CHECK(sim.drivingHost().counts().busCalls == 166u);   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
         // ...and no bus stands in the road, away from a stop, for minutes: a red light and a queue are the most it waits
         // (87 s); a bus held by something that never goes was 410 s
         // (FAILING from ADR-0490 to ADR-0491, the sim's own walkers standing in junction 62's turn, #333; passes since
@@ -700,6 +717,18 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     CHECK(c.farParked > 0u);
     CHECK(c.raisedAtStart == 0u);   // (ADR-0518: a driver raised mid-drive has the car put along its route, never at the start)
     std::printf("    [far] the most cars away at once %d\n", mostAway);
+    {   // WHERE THE PLANS COME FROM (ADR-0529's count)
+        const citysim::brain::BrainCounts& mc = b.machine()->counts();
+        std::string line;
+        for (int k = 0; k < citysim::brain::BrainCounts::kPlanWhyCount; ++k)
+            line += std::string(k ? "; " : "") + citysim::brain::planWhyName(k) + " " + std::to_string(mc.planWhy[k].n) + " (" +
+                    std::to_string(mc.planWhy[k].ms).substr(0, 7) + " ms, worst " + std::to_string(mc.planWhy[k].worstMs).substr(0, 5) + ")";
+        const citysim::CityBrainCost& bc = b.cost();
+        std::printf("    [far] plans by why: %s | far walks' routes %llu (%.1f ms, worst %.2f); raised drivers' cars %llu (%.1f ms, worst %.2f); planner calls %llu (%.1f ms); %llu ticks\n",
+                    line.c_str(), static_cast<unsigned long long>(bc.farWalkRoutes.n), bc.farWalkRoutes.ms, bc.farWalkRoutes.worstMs,
+                    static_cast<unsigned long long>(bc.raisedCars.n), bc.raisedCars.ms, bc.raisedCars.worstMs,
+                    static_cast<unsigned long long>(bc.plans), bc.planMs, static_cast<unsigned long long>(bc.ticks));
+    }
     // PINNED from the run of 2026-11-24 (ADR-0493; the whole town, 5115 people): about half far at any minute (the most
     // 2724; the player stands in the town's busiest, densest part: 1453 to 1836 within the 300 m ring, 736 to 809
     // between the rings, 39 to 135 near for a car); 3062 times lowered, 558 raised, 2906 far visits; 2823 set out, 2296
@@ -744,14 +773,18 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // visits 3089 -> 3130; set out 2699 -> 2693, arrived 2260 -> 2242, at work 1549 -> 1548; far drives 183 -> 179, stood
     // in their space 39 -> 47; lowered at the wheel 83 -> 76 (all on the road); raised mid-drive 144 -> 131, waited a turn
     // for room 1 -> 0; 0xb54199b8eacdfecb -> 0xe42073a976819fcd.)
+    // (ADR-0529, every plan waits its turn in one queue with a budget a tick, near people first: the most far 3078 ->
+    // 3079; lowered 3307 -> 3315, raised 711 -> 725, far visits 3130 -> 3201; set out 2693 -> 2706, arrived 2242 -> 2241,
+    // at work 1548 -> 1555; far drives 179 -> 166, stood in their space 47 -> 42; lowered at the wheel 76 -> 68; raised
+    // mid-drive 131 -> 124, waited a turn for room 0 -> 2; 0xe42073a976819fcd -> 0x4ca7375112aa25bc.)
     if (kFarMinutes == 15) {
-        CHECK(mostFar == 3078);
-        CHECK(c.lowered == 3307u && c.raised == 711u && c.farVisits == 3130u);
-        CHECK(c.daySetOut == 2693u && c.dayArrivals == 2242u && c.dayToWork == 1548u);
-        CHECK(c.drivenByClock == 179u && c.farParked == 47u && c.awayLeft == 0u);
-        CHECK(c.loweredDriving == 76u && c.loweredOnRoad == 76u);
-        CHECK(c.raisedOnRoute == 131u && c.raiseWaited == 0u);
-        CHECK(hash == 0xe42073a976819fcdull);
+        CHECK(mostFar == 3079);
+        CHECK(c.lowered == 3315u && c.raised == 725u && c.farVisits == 3201u);
+        CHECK(c.daySetOut == 2706u && c.dayArrivals == 2241u && c.dayToWork == 1555u);
+        CHECK(c.drivenByClock == 166u && c.farParked == 42u && c.awayLeft == 0u);
+        CHECK(c.loweredDriving == 68u && c.loweredOnRoad == 68u);
+        CHECK(c.raisedOnRoute == 124u && c.raiseWaited == 2u);
+        CHECK(hash == 0x4ca7375112aa25bcull);
     }
 }
 
@@ -832,6 +865,7 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
     // 2051 -> 1993)
     // (ADR-0514, the near player's people set out first: set out 2506 -> 2494, arrived 1981 -> 1958, at work 1373 ->
     // 1374, arrivals 1993 -> 1970)
-    CHECK(c.daySetOut == 2494u && c.dayArrivals == 1958u && c.dayToWork == 1374u);
-    CHECK(b.machine()->counts().arrivals == 1970u);
+    // (ADR-0529, the plans' queue: set out 2494 -> 2487, at work 1374 -> 1373, arrivals 1970 -> 1973)
+    CHECK(c.daySetOut == 2487u && c.dayArrivals == 1958u && c.dayToWork == 1373u);
+    CHECK(b.machine()->counts().arrivals == 1973u);
 }

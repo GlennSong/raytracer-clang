@@ -25848,3 +25848,68 @@ The cap does what it was for: the frame no longer slides to 15 fps as the steps 
   - `who?` on the nearest posed one;
   - `knock`.
 - Headless levels are untouched: no walker system.
+
+## ADR-0529 — Everyone wanting to plan waits their turn in one queue, with a budget a tick (2026-11-28)
+
+**Words:**
+- To *plan* is the brain finding a person a way to where they now want to be: the trip planner, and the first leg's skill begun in the same answer (`Machine::replan`).
+- A *set-out* is a day's choice of where to go next (`CityBrain::Impl::setOut`: the place, then the new intent). Its plan follows.
+- The *budget* is how much planning one brain tick may do before the rest wait, in milliseconds (`plan_budget_ms`). Each turn is counted at an *estimate* (`plan_estimate_ms`), not timed. Both live in brain.lua: data, tunable without a rebuild.
+
+**Why:** Glenn: "queue up agents wanting to plan and then only do a max set of plans per tick ... It's fine if an agent is a bit late -- that's just like real life". Before this, the only limit was a count: at most 8 day set-outs a tick (`kDaySetOutsPerTick`), kept in two queues of their own. Their plans, and every other plan, ran whenever they came.
+
+Counted (new: `BrainCounts::planWhy`, each kind's whole answer timed; the island case and both river_town cases print it), almost every plan is a set-out:
+
+| | island, 4 min | river_town far case, 15 min | river_town crowd case, 30 min |
+|---|---|---|---|
+| setting out | 55,100 (14.9 s, the worst 6.2 ms) | 2,709 (0.50 s) | 3,332 (0.66 s) |
+| trying again (no_way, things changed) | 0 | 56 | 124 |
+| after a leg failed | 0 | 0 | 1 |
+| a new intent on the way, or redirected | 1 | 0 | 0 |
+| far walks' routes for the GPU crowd | 50,366 (2.1 s) | 1,881 | 0 |
+| raised drivers' cars put on their route | 171 (108 ms) | 131 | 0 |
+
+On the island the cap of 8 bound every tick: exactly 14,400 set-outs a minute. A set-out with its plan averaged 0.3 ms (setting out 0.05, its plan 0.27).
+
+**What happens:**
+- **One queue** (`Machine`'s planning queue) holds everyone waiting to plan. An entry is a day's set-out (the host's: `Machine::queueHostPlan`, called back with `World::hostPlan` in its turn), or an event whose answer plans for someone at a place (Replan, ReplanAfresh, Redirect).
+- **Each tick the queue goes first**, near people before far people (each in the order they asked), until the tick's budget is spent, always at least one. Then the tick's other events are answered.
+  - "Near" is the host's ring, near the player now (`World::nearPlayer`), not how the brain steps them. At load everyone is stepped near until the attention has gone round; judged that way, the island's whole morning queued as near, and a person beside the player waited 188 s.
+- **Waiting your turn:** once the budget is spent, anyone else wanting to plan joins the back. Someone with an entry waiting has their later events queued behind it, so nothing is answered against a state it doesn't expect. Meanwhile they stay in the state they're in (indoors, standing, no way) and are a bit late.
+- **A set-out and its plan are one turn** (`Machine::promisePlan`): the new intent of someone set out in their turn is answered when it comes, whatever is left of the budget, so nobody stands set out and waiting to plan.
+- **Counted, not timed:** each turn spends `plan_estimate_ms` (0.3, the measured average) from `plan_budget_ms` (2.4), so a tick serves 8 turns, the island's pace before.
+  - A first version spent the wall clock. That made the runs depend on the machine's speed: the same far case gave two different results on two runs with other tests alongside (the repo's runs are reproducible, ADR-0002).
+- **Not queued:**
+  - a plan for someone on the way (a leg that failed, a new intent while travelling), which their state needs answered now;
+  - a raised driver's car put on its route;
+  - far walks' routes.
+- **Day arrival:** a day counts someone arrived only once they have entered their state since their intent began. Someone still waiting their turn is still in the state they set out from, which, setting out from indoors, is also their intent's arrival state.
+- **Replaced:** `kDaySetOutsPerTick` and the two set-out queues (`setOutQueue`, `nearSetOutQueue`).
+- **The cost line** gains: waiting to plan now, the most at once, the longest wait and a near person's longest wait (sim seconds), and how many were served a tick. The worst tick now also names its tick, and gives the worst past the first 60 (the load's).
+
+**The budget's value: 2.4 at 0.3 each (8 a tick), not the 2.0 asked for.** 2.0 was meant to match the island's pace before (about 2.1 ms of planning a tick), but a turn is a set-out with its plan, 0.3 ms, and 8 of them is 2.4. Timed on the wall clock, a 2.0 ms budget served 4.7 a tick: 33,841 set out in 4 minutes against 54,377, with 20,746 still waiting.
+
+**Measured** (the island case, 4 minutes):
+- **The pace:** 8 turns a tick (14,384 a minute). Set out 54,419 (54,377 before), plans 55,221 (55,143), arrivals 6,935 (7,599).
+- **The queue:** at most 52,499: the island's whole morning asking at load. 38,729 → 25,043 → 11,339 → 0 at minutes 1–4. The longest wait, a far person's, was 219 s. A near person's longest was 10.6 s: the 3,200 near people all asking at load, served first at 8 a tick. Past the load a near person is served within the tick.
+- **The brain:** 5.91 ms a tick (worst 22.8 ms at tick 1; 15.9 ms past the first 60 ticks) before, against 6.0–6.6 ms (worst 24–25 ms at tick 1; 16.7–18.4 ms past the first 60) after, over four runs, three of them beside other tests.
+- **The worst tick is not bounded by this.** It was never the planning: the dearest plan is 6–6.5 ms either way, and the worst ticks past the load are elsewhere in the tick.
+- **Nobody arrives at work outside their shift:** `dayToWorkOffShift` holds at 0 (the island, and every river_town case).
+
+**Re-pinned** (`test_river_town_crowd.cpp`, old → new):
+- **The crowd case:**
+  - trips by car 165 → 164, parked 153 → 154;
+  - set out 3,296 → 3,295, at work 1,762 → 1,763, plans with no way 170 → 166;
+  - bus calls 165 → 166;
+  - hash 0x831b01d985c4d317 → 0xb3765a334dbe7f25.
+  - The bus check still fails as before: bus 5, 710.7 s (#344).
+- **The far case:**
+  - the most far 3,078 → 3,079;
+  - lowered 3,307 → 3,315, raised 711 → 725, far visits 3,130 → 3,201;
+  - set out 2,693 → 2,706, arrived 2,242 → 2,241, at work 1,548 → 1,555;
+  - far drives 179 → 166, stood in their space 47 → 42;
+  - lowered at the wheel 76 → 68;
+  - raised mid-drive 131 → 124, waited a turn for room 0 → 2;
+  - hash 0xe42073a976819fcd → 0x4ca7375112aa25bc.
+- **The no-driving case:** set out 2,494 → 2,487, at work 1,374 → 1,373, arrivals 1,970 → 1,973.
+- **Unchanged:** brain_lab (13/13) and the unit suite pass. Their tables name no budget, so they plan at once, as before.
