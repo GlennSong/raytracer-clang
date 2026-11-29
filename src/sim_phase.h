@@ -32,7 +32,7 @@
 namespace engine {
 namespace sim_phase {
 
-constexpr int kDefaultSimThreads = 8;
+constexpr int kDefaultSimThreads = 4;   // (Glenn, 2026-11-29: 4 measures within noise of 8 and 24 on Saltwood, and leaves the machine)
 
 // The cap: RT_SIM_THREADS when set, else what setThreads was given (the `sim.threads` setting), else the default.
 // 0 or below is taken as the default.
