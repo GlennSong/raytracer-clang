@@ -26448,6 +26448,46 @@ Nearly all those cars stand. Each one still paid, every step:
   - **fps** 18.6–21.5 → 21.2–25.1 (24.9–34.8 at f3217911).
   - **Still owed:** about 1 ms a step. It is the bake's parked cars (0.32 → 0.93 ms a bake) and the car poses (0.58 → 1.09 ms), both walked over every car.
 
+**Then, a standing car is not looked at at all (a third commit under this ADR):**
+- **Words.** The *kept prefix* is the first instances of a car model's group, kept from bake to bake. A *touched* car is one the brain names as changed.
+- **The poses** (`CityPoses::stepCarPoses`) look only at the cars that can have changed. A standing car is passed over, its pose and fit memory kept:
+  - **Always looked at:** a car on a lane (the driving moves it) and a Jolt car (physics does).
+  - **Until it settles:** a car whose pose was put on or taken off at its last look, until a look keeps it as it stands.
+  - **Named by the brain:** a car the brain changed (`CityBrain::takeTouchedCars`). It names them in `writeCarPose` (which `standAt` calls), when a driver gets in or out, when the car goes away or comes back, and whenever its kept phase is set.
+  - **All of them:** when the car, keeping or roaming pools' members are not the last pass's (a car made or gone, kept or let go), or the brain's list ran over (65,536 names, a sim nobody takes it from).
+  - **One setter.** The kept phase is set in one place (`setPhase`, which names the car): the 16 places that wrote `phase` now call it. A grep for any other write of a car's kept phase finds 0.
+- **The bake** (`syncCarEntities`):
+  - **The kept prefix.** Each model's body group, and its mid, glass and cabin groups, begins with the standing cars: posed, off a lane, nobody at the wheel. They are baked once, in the car pool's order, and kept.
+  - **The rest, every bake:** the lane cars in the lanes' order, then the few off a lane that somebody is at the wheel of.
+  - **Baked anew** (today's whole cost) when a car the poses looked at is in the prefix and changed (its pose's version, a lane, a driver), or wants to be in it. Also when every car was looked at.
+  - **Interpolation.** `InstanceGroup::beginStepKeeping(keep)` keeps the prefix in this step's poses and in last step's alike. It copies in full only on the bake after a prefix is made, so the renderer's interpolation sees the same instances as before. `copyMidBodies` copies only the rest after the prefix.
+  - **Only the rest is gone over** for the near swap, the riders and the lamps. Nobody sits in a standing car.
+  - **Bounds.** A group's bounds are the sphere round the prefix's (kept) and the rest's. That is a little looser than one sphere round every instance, and the same as it for a group with no prefix.
+- **Re-pinned:**
+  - **The drawn hashes.** The instances are in a new order (the standing cars first), so the drawn hashes of the 1-vs-N cases move. None is pinned to a number, and each is the same at 1, 4 and 24 threads:
+    - river_town 0x5d8106b325003f71 → 0xc5af09f4f20d7b3d;
+    - the island 0x43533df0a33ebd69 → 0xe706d52b0b3125a1.
+  - **Nothing else moves.** The state hashes hold (0xfc3e657353b9db97, 0xdca020796d0dce2d), as do the walker capsules (0x88007bdbb74922d9), near_tier_in_the_crowd's driving (0x48ecaf37ec2bf0f9) and river_town's crowd, far and no-driving pins.
+- **Proved complete by a test's check** (`CityPoses::setCheckSleepers`, `CityRenderSystem::setCheckKeptCars`, test hooks only). In each pass, every car not looked at is decided as well, on a copy of its memory; one that would have been posed again or taken off is a miss. Each bake that keeps the prefix, the prefix a bake anew would make is made beside it and compared instance by instance. Both counts must be 0:
+  - **river_town's 1-vs-N case**, 3 minutes: 0 and 0. It ran 1 pass over every car and 10,799 over the cars named (20.5 cars a pass); 10,727 bakes kept the prefix and 74 baked it anew.
+  - **The island's**, 1 minute: 0 and 0. 3,599 passes over the cars named (9.2 cars a pass); 3,581 bakes kept the prefix and 20 baked it anew.
+  - **near_tier_in_the_crowd**, near cars going in and out of physics: 0 and 0.
+  - **The car pool's order.** The first build baked the prefix in the order of whichever of the car, link and pose pools was smallest. In near_tier that order changed as near cars lost and gained their pose, and the check caught it (447 prefixes unlike). The prefix now follows the car pool.
+- **Suites:** the unit suite 1,578, driving 202, brain_lab 13/13.
+- **Measured** (the viewer at the Saltwood start spot, as above, 15 minutes; minutes 6–12):
+
+  | | before (the second part) | this | f3217911 (before the cars) |
+  |---|---|---|---|
+  | the car poses, ms a step | 1.09 | 0.08 | 0.58 |
+  | the bake's parked cars, ms a bake | 0.93 | 0.03 | 0.33 |
+  | see-into, ms a bake | 0.30 | 0.03 | 0.13 |
+  | car lamps, ms a bake | 0.40 | 0.04 | 0.26 |
+  | group sync, ms a step | 1.69 | 0.39 | 0.95 |
+  | the whole step, ms | 11.4–12.2 | 8.4–9.6 | 10.3–12.3 |
+  | fps | 21.2–25.1 | 31.5–36.9 | 24.9–34.8 |
+
+  The owed millisecond is back, and more: the island with every household's car now steps faster than it did before the cars. No reload in the run.
+
 ## ADR-0567 — The crowd's tick runs its per-walker parts on the job pool; the overlap passes stay in walker order (2026-11-29)
 
 **Words:**

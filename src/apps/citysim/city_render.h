@@ -303,6 +303,12 @@ public:
     // Cars are split across several instance groups, one per body/colour variant
     // (an InstanceGroup shares one mesh, so variety needs multiple groups).
     const std::vector<engine::Entity>& carGroups() const { return carGroups_; }
+    // A TEST'S CHECK of the standing cars' kept prefix (ADR-0569): each bake that keeps it, the prefix a bake anew would
+    // make is made beside it and compared, instance by instance; one that differs is counted (keptMismatches).
+    void setCheckKeptCars(bool on) { checkKept_ = on; }
+    uint64_t keptMismatches() const { return keptMismatches_; }
+    uint64_t keptBakes() const { return keptBakes_; }     // (bakes that kept the prefix, and that baked it anew)
+    uint64_t anewBakes() const { return anewBakes_; }
     int taxiVariant() const { return taxiVariant_; }   // the slot the cabs draw as (-1: the fleet has none)
     engine::Entity carGroup() const { return carGroups_.empty() ? engine::Entity{} : carGroups_[0]; }
     engine::Entity pedGroup() const { return pedGroup_; }
@@ -509,6 +515,26 @@ private:
     void copyMidBodies(engine::World& world);
     std::vector<std::vector<int>> carAgentIds_;           // parallel to bakes
     std::vector<std::pair<uint32_t, uint32_t>> onLaneInstances_;   // (model, instance) of each car on a lane this bake
+    // THE STANDING CARS' KEPT PREFIX (ADR-0569): each model's body, mid and glass groups begin with the cars standing off
+    // a lane with nobody at the wheel, baked once and kept from bake to bake; the rest (the cars on a lane, and the few
+    // off one somebody is at the wheel of) are baked every bake after them. The prefix is baked anew, in the world's
+    // order, when any car in it or wanting to be in it changes (its pose's version, a lane, a driver; made or gone).
+    struct KeptCars {
+        bool valid = false;
+        bool rebuilt = false;                 // (this bake baked the prefix anew)
+        int bakesSince = 0;                   // bakes since the prefix was last baked anew
+        std::vector<std::size_t> standing;    // per model: the prefix's length in its body (and mid) group
+        std::vector<std::size_t> clear, opaque, cabin;   // ...and in its glass and cabin groups
+        std::vector<Vec3> centre;             // per model: the prefix's bounding sphere
+        std::vector<Real> radius;             // (-1: no prefix)
+        std::vector<uint32_t> bakedVersion;   // by car number: the pose version its kept instance has (0: not kept)
+        std::vector<engine::Entity> offLane;  // posed off a lane, somebody at the wheel: baked every bake
+    };
+    KeptCars kept_;
+    bool checkKept_ = false;
+    uint64_t keptMismatches_ = 0, keptBakes_ = 0, anewBakes_ = 0;
+    // (a car stands in the prefix: posed, of a drawn model, off a lane, nobody at its wheel; `v` its model)
+    bool keptStanding(const CityCarBody& body, const CityCarLink& link, bool onLane, int& v) const;
     // Set per fixed step: bake the render poses only on the frame's LAST step
     // (see fixedUpdate). True by default so a direct step() call still bakes.
     bool bakeThisStep_ = true;

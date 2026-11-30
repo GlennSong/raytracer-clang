@@ -287,7 +287,27 @@ struct InstanceGroup {
         prevIds.swap(ids);
         transforms.clear();
         ids.clear();
+        keptSame = 0;
     }
+    // ...all but the first `keep` instances, which stand as they did last step (the city's standing cars, ADR-0569):
+    // they are kept in this step's poses and in last step's alike, and only the rest are emptied for the bake. Copied
+    // in full only while last step's first `keep` are not yet this step's (the step after they were baked anew).
+    void beginStepKeeping(std::size_t keep) {
+        if (keep > transforms.size() || keep > ids.size()) keep = 0;
+        if (keptSame < keep) {
+            prevTransforms = transforms;
+            prevIds = ids;
+        } else {
+            prevTransforms.resize(keep);
+            prevIds.resize(keep);
+            prevTransforms.insert(prevTransforms.end(), transforms.begin() + static_cast<std::ptrdiff_t>(keep), transforms.end());
+            prevIds.insert(prevIds.end(), ids.begin() + static_cast<std::ptrdiff_t>(keep), ids.end());
+        }
+        transforms.resize(keep);
+        ids.resize(keep);
+        keptSame = keep;
+    }
+    std::size_t keptSame = 0;   // (how many first instances last step's poses share with this step's)
     void push(const Mat4& m, uint64_t id) {
         transforms.push_back(m);
         ids.push_back(id);

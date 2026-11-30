@@ -89,7 +89,12 @@ public:
     // A NEW CITY: the fit memories go (their cars are the old city's).
     void reset() {
         carMemory_.clear();
-        lastPoseIds_.clear();
+        bodyMembers_.clear();
+        keptMembers_.clear();
+        roamsMembers_.clear();
+        awake_.clear();
+        looked_.clear();
+        lookedAll_ = true;
         standingWalkers_.clear();
     }
 
@@ -122,6 +127,16 @@ public:
     void stepCarPoses(engine::World& world, const CitySim& sim, Real dt);
     // ...one car's, by the one rule (none while it is away, a Jolt car or nowhere): for a car made between steps.
     void poseCarNow(engine::World& world, engine::Entity car, const CitySim& sim);
+    // THE CARS LOOKED AT since this was last asked (ADR-0569: the drawing's bake keeps every other car as it baked it).
+    // False: every car was looked at (a car made or gone, or the brain's list ran over), so the bake looks at them all.
+    bool takeLookedCars(std::vector<engine::Entity>& out);
+    // A TEST'S CHECK that no standing car is missed: every car not looked at is decided as well, on a copy of its memory,
+    // and one that would have been posed again or taken off is counted (sleepersMissed). Costs a whole pass a step.
+    void setCheckSleepers(bool on) { checkSleepers_ = on; }
+    uint64_t sleepersMissed() const { return sleepersMissed_; }
+    // ...and how the passes went: those over every car, those over the cars named, and the cars looked at in all
+    struct LookCounts { uint64_t every = 0, named = 0, cars = 0; };
+    const LookCounts& lookCounts() const { return lookCounts_; }
 
     // A WALKER'S BODY this step: half `height` up over the ground or their deck at their place (blended across the
     // sim's tick), turned the way they go.
@@ -161,12 +176,22 @@ private:
     CarPoseCall decideCarPose(const CarPools& pools, engine::Entity e, const CitySim& sim, const std::vector<Vec3>& he,
                               Real dt, FitMemory* memory) const;
     // ...carried out, on one thread: the pose put on the car, or taken off
-    static void applyCarPose(engine::World& world, engine::Entity e, const CarPoseCall& call);
+    // (true: its pose changed -- put on, or taken off one it had)
+    static bool applyCarPose(engine::World& world, engine::Entity e, const CarPoseCall& call);
     // the step's cars, their memories (made before the phase: the map is no decide's to grow) and their calls
     std::vector<engine::Entity> poseCars_;
     std::vector<FitMemory*> poseMemories_;
     std::vector<CarPoseCall> poseCalls_;
-    std::vector<uint32_t> poseIds_, lastPoseIds_;   // the cars' numbers this pass and the last (ADR-0569)
+    // WHO IS LOOKED AT (ADR-0569): the car, keeping and roaming pools' members at the last pass (a change: every car),
+    // the cars whose pose changed at their last look, each car's step it was last named at (by entity index), and the
+    // cars looked at since the bake last asked (all of them, lookedAll_)
+    std::vector<uint32_t> bodyMembers_, keptMembers_, roamsMembers_;
+    std::vector<engine::Entity> awake_, looked_;
+    std::vector<uint64_t> namedAt_;
+    bool lookedAll_ = true;
+    bool checkSleepers_ = false;
+    uint64_t sleepersMissed_ = 0;
+    LookCounts lookCounts_;
     // EACH CAR ENTITY'S FIT MEMORY, by its number (the driving's car ids, from 0), kept while the car is posed: a car
     // that loses its pose (a Jolt car, the player's, nowhere, gone) loses its memory with it and starts afresh when it is
     // posed again. A list, not a map: 6,700 lookups a step were a third of the poses' time on the one thread (ADR-0561).

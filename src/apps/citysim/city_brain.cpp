@@ -570,6 +570,25 @@ struct CityBrain::Impl {
     // is), or, failing that, a step to its side clear of the lanes.
     Vec2 outOf(Car c) const;
     void writeCarPose(Car c, Vec2 pos, Vec2 heading);
+    // THE CARS THE BRAIN CHANGED off the road (ADR-0569): a standing car is not looked at by the poses or the bake until
+    // something changes it, so whatever the brain changes about one -- where it stands, who is at its wheel, whether it
+    // is away -- names it here; CityPoses drains the list each step (touchedCars). Its kept phase is set here only.
+    void touchCar(Car c) {
+        // (nobody taking the list -- a sim with no poses -- would grow it without end: past this many it is dropped,
+        // and whoever takes it next is told to look at every car)
+        if (touched.size() >= kTouchedMost) {
+            touched.clear();
+            touchedOverflow = true;
+        }
+        touched.push_back(c);
+    }
+    static constexpr std::size_t kTouchedMost = 1u << 16;
+    bool touchedOverflow = false;
+    void setPhase(Car c, CarPhase p) {
+        keptOf(c).phase = p;
+        touchCar(c);
+    }
+    std::vector<Car> touched;
     void standAt(Car c, Vec2 pos, Vec2 heading);
     void haltWalker(AgentId who);
     void tickWalks(Real dt);
@@ -770,7 +789,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         CityCarKept& k = im.keptOf(c);
         k.heldBy = brain::kNoAgent;
         k.tripWanted = false;
-        if (k.phase == CarPhase::WaitingForRoom) k.phase = CarPhase::Standing;
+        if (k.phase == CarPhase::WaitingForRoom) im.setPhase(c, CarPhase::Standing);
         im.tellHousehold(c, who);
     }
     void leaveCar(CarRef ref, AgentId who) override {
@@ -789,7 +808,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         CityCarKept& k = im.keptOf(c);
         k.heldBy = brain::kNoAgent;
         k.tripWanted = false;
-        k.phase = CarPhase::Standing;
+        im.setPhase(c, CarPhase::Standing);
         im.held.erase(who);   // (a space they were driving to is free again)
         im.tellHousehold(c, who);
     }
@@ -1070,7 +1089,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         // (the space it drives to is held for its driver from now, so nobody else pulls into it first)
         if (im.isSpace(toSpace) && person != brain::kNoAgent) im.held[person] = toSpace.id;
         if (im.onRoad(c)) {
-            k.phase = CarPhase::OnRoad;
+            im.setPhase(c, CarPhase::OnRoad);
             k.tripWanted = false;
             if (!im.skill->beginTrip(ref, person, fromSpace, toSpace, 0)) return false;
             ++im.counts.tripsBegun;
@@ -1079,7 +1098,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         // in its space: it is placed beside the kerb lane when the lane is clear, and the trip begins then (it drives
         // out of the space on the driving's curve)
         k.tripWanted = true;
-        if (k.phase == CarPhase::Standing) k.phase = CarPhase::WaitingForRoom;
+        if (k.phase == CarPhase::Standing) im.setPhase(c, CarPhase::WaitingForRoom);
         return true;
     }
     void endTrip(CarRef ref) override {
@@ -1087,7 +1106,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         if (!c.valid() || im.keptOf(c).heldBy == kOutsider) return;
         CityCarKept& k = im.keptOf(c);
         k.tripWanted = false;
-        if (k.phase == CarPhase::WaitingForRoom) k.phase = CarPhase::Standing;
+        if (k.phase == CarPhase::WaitingForRoom) im.setPhase(c, CarPhase::Standing);
         im.skill->endTrip(ref);
     }
     // The car stands in `space` from now: off the road if it was still on it, and exactly where a car in the space
@@ -1105,7 +1124,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         Vec2 kerbward;
         if (im.spacePose(space, pose, kerbward)) im.writeCarPose(c, pose.at, pose.facing);
         CityCarKept& k = im.keptOf(c);
-        k.phase = CarPhase::Standing;
+        im.setPhase(c, CarPhase::Standing);
         k.tripWanted = false;
     }
     // The trip now ends beside `toSpace`. A car that has not left its space yet sets off for there when it does; one
@@ -1172,6 +1191,7 @@ void CityBrain::Impl::seat(int agent, Car c) {
     a.directedRide = Ride::None;
     a.state = Agent::State::Waiting;
     linkOf(c).driver = agent;
+    touchCar(c);
     sim.grid_.remove(agent);
 }
 
@@ -1188,7 +1208,10 @@ void CityBrain::Impl::unseat(int agent, Car c, Vec2 out) {
     a.leg = 0;
     a.distOnLeg = 0;
     a.state = Agent::State::Resting;
-    if (linkOf(c).driver == agent) linkOf(c).driver = -1;
+    if (linkOf(c).driver == agent) {
+        linkOf(c).driver = -1;
+        touchCar(c);
+    }
     sim.grid_.place(agent, out);
 }
 
@@ -1206,6 +1229,7 @@ Vec2 CityBrain::Impl::outOf(Car c) const {
 // THE CAR IS AT `pos`, POINTING ALONG `heading` (drawn sliding between its space and the lane, or put down). Its height
 // is left as it was: off the road the drawing stands it on the ground under it.
 void CityBrain::Impl::writeCarPose(Car c, Vec2 pos, Vec2 heading) {
+    touchCar(c);
     engine::Transform& t = poseOf(c);
     setCarPose(t, pos, heading, t.position.y);
     keptOf(c).spaceFront = driving::PathPoint();   // (moved by hand: not where the driving left it)
@@ -1231,7 +1255,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
         // A FAR DRIVE ENDS (ADR-0516): the car the clock drove stands in the space, where a car in it stands, and is
         // drawn again from there (no slide from where it last stood)
         standAt(c, pose.at, pose.facing);
-        kept.phase = CarPhase::Standing;
+        setPhase(c, CarPhase::Standing);
         kept.standing = space;
         ++counts.farParked;
         ++counts.parkedInSpace;
@@ -1258,7 +1282,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
         writeCarPose(c, pose.at, pose.facing);
     }
     CityCarKept& k = keptOf(c);
-    k.phase = CarPhase::Standing;
+    setPhase(c, CarPhase::Standing);
     k.standing = space;
     ++counts.parkedInSpace;
 }
@@ -1269,7 +1293,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
 void CityBrain::Impl::towAway(Car c) {
     syncLane(c);
     CityCarKept& k = keptOf(c);
-    k.phase = CarPhase::Standing;
+    setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
     k.spaceFront = driving::PathPoint();
     if (standInSpaceNear(c, carPos(c))) ++counts.towed;
@@ -1281,7 +1305,7 @@ void CityBrain::Impl::towAway(Car c) {
 // phase is Standing either way.
 bool CityBrain::Impl::standInSpaceNear(Car c, Vec2 at) {
     CityCarKept& k = keptOf(c);
-    k.phase = CarPhase::Standing;
+    setPhase(c, CarPhase::Standing);
     const uint32_t number = numberOf(c);
     CarRef ref;
     ref.id = number;
@@ -1316,7 +1340,7 @@ void CityBrain::Impl::sendAway(Car c) {
     }
     leaveEverySpace(c);
     CityCarKept& k = keptOf(c);
-    k.phase = CarPhase::Away;
+    setPhase(c, CarPhase::Away);
     k.tripWanted = false;
     k.stranded = false;
     k.spaceFront = driving::PathPoint();
@@ -1354,7 +1378,7 @@ bool CityBrain::Impl::putOnRoute(Car c, PlaceRef from, PlaceRef to, Real fractio
         if (positionOf(from, start) && (Vec2(mid.x, mid.z) - start).length() < kAtStartWithin) ++counts.raisedAtStart;
     }
     CityCarKept& k = keptOf(c);
-    k.phase = CarPhase::OnRoad;
+    setPhase(c, CarPhase::OnRoad);
     k.stranded = false;
     ++counts.raisedOnRoute;
     return true;
@@ -1390,7 +1414,7 @@ void CityBrain::Impl::tickCars() {
                 k.spaceFront = driving::PathPoint();
                 syncLane(c);
                 occupant.erase(k.standing.id);
-                k.phase = CarPhase::OnRoad;
+                setPhase(c, CarPhase::OnRoad);
                 ++counts.pulledOut;
                 if (k.tripWanted) {
                     k.tripWanted = false;
@@ -1406,7 +1430,7 @@ void CityBrain::Impl::tickCars() {
                         syncLane(c);
                         occupant[k.standing.id] = numberOf(c);
                         k.spaceFront = keptFront;
-                        k.phase = CarPhase::Standing;
+                        setPhase(c, CarPhase::Standing);
                         ++counts.refusedInSpace;
                     }
                 }
@@ -1990,10 +2014,11 @@ void CityBrain::Impl::outsiderTook(Car c, bool lost) {
     }
     leaveEverySpace(c);
     linkOf(c).away = lost;
+    touchCar(c);
     CityCarKept& k = keptOf(c);
     k.heldBy = kOutsider;
     k.stranded = false;
-    k.phase = CarPhase::Standing;
+    setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
     k.standing = PlaceRef();
     tellHousehold(c, brain::kNoAgent);
@@ -2009,9 +2034,10 @@ void CityBrain::Impl::outsiderLeft(Car c) {
     CarRef ref;
     ref.id = id.index;
     linkOf(c).away = false;
+    touchCar(c);
     CityCarKept& k = keptOf(c);
     k.heldBy = brain::kNoAgent;
-    k.phase = CarPhase::Standing;
+    setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
     k.stranded = false;
     const engine::KerbSpaceNear near = model->nearestKerbSpace(at, kLeftInSpaceWithin);
@@ -2620,6 +2646,13 @@ brain::PlanRoadCounts CityBrain::planRoadCounts() const {
     return impl_->planner ? impl_->planner->inner.roadCounts() : brain::PlanRoadCounts();
 }
 const CityBrainCost& CityBrain::cost() const { return impl_->cost; }
+bool CityBrain::takeTouchedCars(std::vector<engine::Entity>& out) {
+    out.insert(out.end(), impl_->touched.begin(), impl_->touched.end());
+    impl_->touched.clear();
+    const bool all = impl_->touchedOverflow;
+    impl_->touchedOverflow = false;
+    return !all;
+}
 brain::BrainTime CityBrain::now() const { return impl_->now(); }
 bool CityBrain::dayOn(int who) const { return impl_->isPerson(who) && impl_->people[static_cast<std::size_t>(who)].dayOn; }
 void CityBrain::setDay(bool on) {

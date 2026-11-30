@@ -1006,6 +1006,10 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     std::map<uint32_t, Real> offFor;
     Real worstOffFor = 0, worstOff = 0;
     uint32_t worstOffCar = 0;
+    // (ADR-0569: no standing car missed by the poses, and the bake's kept prefix as a bake anew would make it, with near
+    // cars going in and out of physics)
+    rig.city.simMutable().poses().setCheckSleepers(true);
+    rig.city.setCheckKeptCars(true);
     const std::vector<Vec2> route = playerRoute(rig, kRiverTownBusy);
     CHECK(route.size() >= 2);
     const Entity player = standInPlayer(rig, route.front());
@@ -1131,6 +1135,11 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
                 "physics step %.3f ms; the driving's state hash %016llx\n",
                 mostNear, mostNearAt, c.intoPhysics, c.intoLane, c.refusedCars, c.refused, c.mostThisStep, c.mostOverCap, c.contacts,
                 c.taken, c.givenBack, c.slotsMeasured, c.measureMs, rig.physicsWorstMs, static_cast<unsigned long long>(hash));
+    std::printf("    [near-crowd] standing cars missed by the poses %llu, kept prefixes unlike a bake anew %llu\n",
+                static_cast<unsigned long long>(rig.city.sim().poses().sleepersMissed()),
+                static_cast<unsigned long long>(rig.city.keptMismatches()));
+    CHECK(rig.city.sim().poses().sleepersMissed() == 0u);
+    CHECK(rig.city.keptMismatches() == 0u);
     CHECK(ringsSeen == 0);                       // no ring of waits, ever
     // (FAILING since the case moved to river_town's terrain, ADR-0492: the contacts and every kind of hit below, and the
     // longest off its lane: #336)

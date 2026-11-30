@@ -190,6 +190,9 @@ TEST_CASE(level_island_parallel_is_repeatable) {
         citysim::CityBrain* bp = sim.brain();
         CHECK(bp != nullptr);
         if (!bp) return 0;
+        // (ADR-0569: no standing car missed by the poses, and the bake's kept prefix as a bake anew would make it)
+        sim.poses().setCheckSleepers(true);
+        lc.city.setCheckKeptCars(true);
         const engine::Vec2 player(-4057.9, -439.6);
         const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
         double ms = 0;
@@ -200,6 +203,15 @@ TEST_CASE(level_island_parallel_is_repeatable) {
             ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
         }
         const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world), drawn = crowdtest::drawnHash(lc.world);
+        std::printf("    [repeat] standing cars missed by the poses %llu, kept prefixes unlike a bake anew %llu; passes over every car %llu, "
+                    "over the cars named %llu (%.1f cars a pass); bakes keeping the prefix %llu, anew %llu\n",
+                    static_cast<unsigned long long>(sim.poses().sleepersMissed()), static_cast<unsigned long long>(lc.city.keptMismatches()),
+                    static_cast<unsigned long long>(sim.poses().lookCounts().every), static_cast<unsigned long long>(sim.poses().lookCounts().named),
+                    static_cast<double>(sim.poses().lookCounts().cars) /
+                        static_cast<double>(std::max<uint64_t>(1, sim.poses().lookCounts().every + sim.poses().lookCounts().named)),
+                    static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.anewBakes()));
+        CHECK(sim.poses().sleepersMissed() == 0u);
+        CHECK(lc.city.keptMismatches() == 0u);
         std::printf("    [repeat] %2d thread(s): %d min, plans %llu (refused in apply %llu), the brain %.3f ms a tick, planning "
                     "%.3f, the whole step %.3f ms; state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),

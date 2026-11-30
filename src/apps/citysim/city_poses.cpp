@@ -1,6 +1,7 @@
 #include "city_poses.h"
 
 #include "city_sim.h"
+#include "city_brain.h"   // CityBrain::takeTouchedCars (ADR-0569)
 #include "../../sim_phase.h"
 
 #include <algorithm>
@@ -173,13 +174,63 @@ Mat4 CityPoses::carEntityPose(const CitySim& sim, const CityCarOnLane* lane, con
     return m;
 }
 
+namespace {
+// (a car's component in its pool, or none: the pool may not exist yet)
+template <class T>
+T* inPool(engine::SparseSet<T>* pool, Entity e) { return pool ? pool->get(e.index) : nullptr; }
+template <class T>
+bool hasIn(const engine::SparseSet<T>* pool, Entity e) { return pool && pool->containsIndex(e.index); }
+}  // namespace
+
+namespace {
+// (a pool's members as they were: the same entities in the same order, or not)
+template <class T>
+bool sameMembers(const engine::SparseSet<T>* pool, std::vector<uint32_t>& was) {
+    static const std::vector<uint32_t> none;
+    const std::vector<uint32_t>& now = pool ? pool->entityIndices() : none;
+    if (now == was) return true;
+    was = now;
+    return false;
+}
+}  // namespace
+
 void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     lastDt_ = dt;
     ++steps_;
     const std::vector<Vec3> he = halfExtents(sim);
-    poseCars_.clear();
-    world.each<CityCarBody>([&](Entity e, CityCarBody&) { poseCars_.push_back(e); });
     const CarPools pools(world);
+    // WHICH CARS ARE LOOKED AT (ADR-0569): a car standing where it was posed keeps its pose, and nothing about it can
+    // change but by one of these, so only these are looked at:
+    // - a car on a lane (the driving moves it) or a Jolt car (physics does);
+    // - a car whose pose was put on or taken off at its last look, until a look keeps it as it stands (it settles: a car
+    //   put down mid-tick is posed from between its places, then from its place once the tick has begun);
+    // - a car the brain changed (CityBrain::takeTouchedCars: put somewhere, a driver in or out, away or back);
+    // - any car made, gone, or given or losing its keeping or its roaming (the pools' members): then every car.
+    std::vector<Entity> touched;
+    bool listed = true;
+    if (CityBrain* brain = sim.brain()) listed = brain->takeTouchedCars(touched);
+    const bool sameCars = sameMembers(pools.body, bodyMembers_);
+    const bool sameKept = sameMembers(pools.kept, keptMembers_);
+    const bool sameRoams = sameMembers(pools.roams, roamsMembers_);
+    const bool every = !listed || !sameCars || !sameKept || !sameRoams || steps_ == 1;
+    poseCars_.clear();
+    if (every) {
+        world.each<CityCarBody>([&](Entity e, CityCarBody&) { poseCars_.push_back(e); });
+    } else {
+        // (each car once, by its index: the same cars in the same order whichever way each was named)
+        const auto name = [&](Entity e) {
+            if (!world.alive(e) || !hasIn(pools.body, e)) return;
+            if (e.index >= namedAt_.size()) namedAt_.resize(e.index + 1, 0);
+            if (namedAt_[e.index] == steps_) return;
+            namedAt_[e.index] = steps_;
+            poseCars_.push_back(e);
+        };
+        world.each<CityCarOnLane, CityCarBody>([&](Entity e, CityCarOnLane&, CityCarBody&) { name(e); });
+        world.each<engine::Vehicle, CityCarBody>([&](Entity e, engine::Vehicle&, CityCarBody&) { name(e); });
+        for (const Entity e : awake_) name(e);
+        for (const Entity e : touched) name(e);
+        std::sort(poseCars_.begin(), poseCars_.end(), [](Entity a, Entity b) { return a.index < b.index; });
+    }
     // EACH CAR'S FIT MEMORY, made before the phase: in the decide a car's memory is its own slot, but growing the map is
     // no decide's to do (one made for a car then given no pose goes below, with the others not posed this step). Two
     // entities with one number (never seen) would share one: the second is posed after the phase, on this thread.
@@ -205,32 +256,52 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     });
     for (const std::size_t i : shared)
         poseCalls_[i] = decideCarPose(pools, poseCars_[i], sim, he, dt, &carMemory_[pools.body->get(poseCars_[i].index)->id]);
-    for (std::size_t i = 0; i < n; ++i) applyCarPose(world, poseCars_[i], poseCalls_[i]);
-    // (the memories of cars not posed this step go: see carMemory_. A car here given no pose is one of them; any other is
-    // a car gone from the world, so while the cars are the very ones of the last step only theirs are looked at -- not
-    // every memory of the island's 16,000, ADR-0569)
-    poseIds_.resize(n);
-    bool sameCars = n == lastPoseIds_.size();
+    // ...carried out, in the list's order; a car whose pose changed is looked at again next step
+    awake_.clear();
     for (std::size_t i = 0; i < n; ++i) {
-        poseIds_[i] = pools.body->get(poseCars_[i].index)->id;
-        sameCars = sameCars && poseIds_[i] == lastPoseIds_[i];
+        if (applyCarPose(world, poseCars_[i], poseCalls_[i])) awake_.push_back(poseCars_[i]);
+        looked_.push_back(poseCars_[i]);
     }
-    if (sameCars) {
-        for (std::size_t i = 0; i < n; ++i) {
-            FitMemory& m = carMemory_[poseIds_[i]];
-            if (m.live && m.step != steps_) m = FitMemory{};
-        }
-    } else {
+    lookedAll_ = lookedAll_ || every;
+    ++(every ? lookCounts_.every : lookCounts_.named);
+    lookCounts_.cars += n;
+    // (the memories of cars not posed: a car taken off loses its memory. When every car was looked at, any memory not
+    // handed out this step is a car gone)
+    if (every) {
         for (FitMemory& m : carMemory_)
             if (m.live && m.step != steps_) m = FitMemory{};
+    } else {
+        for (std::size_t i = 0; i < n; ++i)
+            if (poseCalls_[i].what == CarPoseCall::Do::TakeOff) carMemory_[pools.body->get(poseCars_[i].index)->id] = FitMemory{};
     }
-    lastPoseIds_.swap(poseIds_);
+    // THE CHECK (a test's, setCheckSleepers): every car not looked at, decided on a copy of its memory -- it must keep
+    // its pose as it stands (a car that would have been posed again, or had its pose taken off, was missed)
+    if (checkSleepers_ && !every) {
+        world.each<CityCarBody>([&](Entity e, CityCarBody& body) {
+            if (e.index < namedAt_.size() && namedAt_[e.index] == steps_) return;
+            FitMemory copy = body.id < carMemory_.size() ? carMemory_[body.id] : FitMemory{};
+            const CarPoseCall call = decideCarPose(pools, e, sim, he, dt, &copy);
+            const bool changes = call.what == CarPoseCall::Do::Put || (call.what == CarPoseCall::Do::TakeOff && hasIn(pools.pose, e));
+            if (changes) ++sleepersMissed_;
+        });
+    }
+}
+
+bool CityPoses::takeLookedCars(std::vector<Entity>& out) {
+    out.swap(looked_);
+    looked_.clear();
+    const bool all = lookedAll_;
+    lookedAll_ = false;
+    return !all;
 }
 
 void CityPoses::poseCarNow(World& world, Entity car, const CitySim& sim) {
     if (!world.alive(car)) return;
     const CityCarBody* body = world.get<CityCarBody>(car);
-    applyCarPose(world, car, decideCarPose(CarPools(world), car, sim, halfExtents(sim), lastDt_, body ? &memoryOf(body->id) : nullptr));
+    if (applyCarPose(world, car, decideCarPose(CarPools(world), car, sim, halfExtents(sim), lastDt_, body ? &memoryOf(body->id) : nullptr))) {
+        awake_.push_back(car);   // (looked at again at the next step, and its new pose baked)
+        looked_.push_back(car);
+    }
 }
 
 CityPoses::CarPools::CarPools(World& world)
@@ -240,23 +311,21 @@ CityPoses::CarPools::CarPools(World& world)
       roams(world.componentPool<CityCarRoams>()), lane(world.componentPool<CityCarOnLane>()),
       pose(world.componentPool<CityCarPose>()) {}
 
-namespace {
-// (a car's component in its pool, or none: the pool may not exist yet)
-template <class T>
-T* inPool(engine::SparseSet<T>* pool, Entity e) { return pool ? pool->get(e.index) : nullptr; }
-template <class T>
-bool hasIn(const engine::SparseSet<T>* pool, Entity e) { return pool && pool->containsIndex(e.index); }
-}  // namespace
 
-void CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
-    if (call.what == CarPoseCall::Do::TakeOff)
+bool CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
+    if (call.what == CarPoseCall::Do::TakeOff) {
+        const bool had = world.has<CityCarPose>(e);
         world.remove<CityCarPose>(e);
-    else if (call.what == CarPoseCall::Do::Put) {
+        return had;
+    }
+    if (call.what == CarPoseCall::Do::Put) {
         const CityCarPose* was = world.get<CityCarPose>(e);
         CityCarPose pose = call.pose;
         pose.version = was ? was->version + 1 : 1;
         world.add<CityCarPose>(e, pose);
+        return true;
     }
+    return false;
 }
 
 namespace {

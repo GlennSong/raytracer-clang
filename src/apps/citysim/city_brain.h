@@ -349,6 +349,10 @@ public:
     // What the plans put on the roads: legs by car priced and chosen, and those on the freeway (brain_planner.h).
     brain::PlanRoadCounts planRoadCounts() const;
     const CityBrainCost& cost() const;
+    // THE CARS THE BRAIN CHANGED off the road since the list was last taken (ADR-0569): placed, a driver in or out, away
+    // or back, its kept phase set. CityPoses takes them each step (a standing car is looked at only when named). False:
+    // the list ran over and was dropped, so every car is to be looked at.
+    bool takeTouchedCars(std::vector<engine::Entity>& out);
     // How many people are far now (ADR-0493).
     int farCount() const;
     // Whether resident `who` is far now (the clock runs their day; ADR-0493).

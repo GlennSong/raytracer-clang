@@ -886,6 +886,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // built the same way as (and to scale with) the player's. The car entities draw
     // into them by their fleet slot (syncCarEntities).
     carGroups_.clear();
+    kept_ = KeptCars{};
     sim_.poses().models.groups = 0;   // (the sim's count of drawn models: carGroups_'s, kept as they are made)
     sim_.poses().reset();             // (the fit memories are the last city's cars')
     carMidGroups_.clear();
@@ -2111,10 +2112,24 @@ void CityRenderSystem::copyMidBodies(World& world) {
         const InstanceGroup* near = world.get<InstanceGroup>(carGroups_[v]);
         InstanceGroup* mid = world.get<InstanceGroup>(carMidGroups_[v]);
         if (!near || !mid) continue;
-        mid->transforms = near->transforms;
-        mid->ids = near->ids;
-        mid->prevTransforms = near->prevTransforms;
-        mid->prevIds = near->prevIds;
+        // (the standing cars' prefix is the near group's, kept: copied whole only in the two bakes its own poses and last
+        // step's are made anew, ADR-0569; else the rest after it)
+        const std::size_t keep = v < kept_.standing.size() ? kept_.standing[v] : 0;
+        if (kept_.bakesSince <= 1 || keep == 0 || mid->transforms.size() < keep || mid->prevTransforms.size() < keep) {
+            mid->transforms = near->transforms;
+            mid->ids = near->ids;
+            mid->prevTransforms = near->prevTransforms;
+            mid->prevIds = near->prevIds;
+        } else {
+            const auto tail = [keep](auto& to, const auto& from) {
+                to.resize(keep);
+                to.insert(to.end(), from.begin() + static_cast<std::ptrdiff_t>(keep), from.end());
+            };
+            tail(mid->transforms, near->transforms);
+            tail(mid->ids, near->ids);
+            tail(mid->prevTransforms, near->prevTransforms);
+            tail(mid->prevIds, near->prevIds);
+        }
         mid->boundsCenter = near->boundsCenter;
         mid->boundsRadius = near->boundsRadius;
     }
@@ -2227,20 +2242,189 @@ void CityRenderSystem::syncBeachThings(World& world) {
 // so the renderer draws it between bakes whether it is driven or parked; its key in carAgentIds_ is its driver while
 // somebody sits at its wheel (the driver is drawn in the seat, the glass and cabin swapped near the player, as for any
 // car with a driver), else entityCarKey.
+bool CityRenderSystem::keptStanding(const CityCarBody& body, const CityCarLink& link, bool onLane, int& v) const {
+    v = parkedVariant(body.slot, body.type);
+    if (v < 0 || v >= static_cast<int>(carGroups_.size())) return false;
+    return !onLane && entityCarDrawKey(body, link) < 0;
+}
+
 void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>& cars) {
     onLaneInstances_.clear();
-    if (cars.empty()) return;
-    const engine::SparseSet<CityCarOnLane>* lanes = world.componentPool<CityCarOnLane>();
-    world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity e, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+    if (carAgentIds_.size() != cars.size()) carAgentIds_.assign(cars.size(), {});
+    // THE CARS LOOKED AT since the last bake (CityPoses::takeLookedCars): every other car's pose and lane are as they
+    // were. The prefix is baked anew when one of them is in it and changed or left it, or wants to be in it.
+    std::vector<Entity> looked;
+    const bool some = sim_.poses().takeLookedCars(looked);
+    engine::SparseSet<CityCarOnLane>* lanes = world.componentPool<CityCarOnLane>();
+    engine::SparseSet<CityCarBody>* bodies = world.componentPool<CityCarBody>();
+    engine::SparseSet<CityCarLink>* links = world.componentPool<CityCarLink>();
+    engine::SparseSet<CityCarPose>* poses = world.componentPool<CityCarPose>();
+    const auto onLane = [&](Entity e) { return lanes && lanes->containsIndex(e.index); };
+    const auto inKept = [&](uint32_t id) { return id < kept_.bakedVersion.size() && kept_.bakedVersion[id] != 0; };
+    bool anew = !some || !kept_.valid || kept_.standing.size() != cars.size();
+    if (!anew && bodies && links && poses)
+        for (const Entity e : looked) {
+            const CityCarBody* body = world.alive(e) ? bodies->get(e.index) : nullptr;
+            if (!body) continue;   // (gone: the pools' members changed, and every car was looked at)
+            const CityCarLink* link = links->get(e.index);
+            const CityCarPose* pose = poses->get(e.index);
+            int v = -1;
+            const bool wants = link && pose && keptStanding(*body, *link, onLane(e), v) && cars[static_cast<std::size_t>(v)];
+            if (wants != inKept(body->id) || (wants && kept_.bakedVersion[body->id] != pose->version)) {
+                anew = true;
+                break;
+            }
+            // (posed off a lane with somebody at the wheel: baked with the lane cars, every bake)
+            if (!wants && pose && !onLane(e) && std::find(kept_.offLane.begin(), kept_.offLane.end(), e) == kept_.offLane.end())
+                kept_.offLane.push_back(e);
+        }
+    // (one somebody was at the wheel of, standing now with nobody: into the prefix)
+    for (std::size_t i = 0; !anew && i < kept_.offLane.size(); ++i) {
+        const Entity e = kept_.offLane[i];
+        const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;
+        const CityCarLink* link = body && links ? links->get(e.index) : nullptr;
+        int v = -1;
+        if (link && poses && poses->containsIndex(e.index) && keptStanding(*body, *link, onLane(e), v) && cars[static_cast<std::size_t>(v)])
+            anew = true;
+    }
+    kept_.rebuilt = anew;
+    kept_.bakesSince = anew ? 0 : kept_.bakesSince + 1;
+    ++(anew ? anewBakes_ : keptBakes_);
+    // THE STANDING CARS, IN THE WORLD'S ORDER: the prefix of each model's group (all `bakes` of them anew, or just
+    // collected into `scratch` for the check)
+    const auto bakeStanding = [&](std::vector<std::vector<Mat4>>* xf, std::vector<std::vector<uint64_t>>* ids,
+                                  std::vector<std::vector<int>>* keys, std::vector<Entity>* offLane) {
+        // (in the car pool's order, whichever pool is smallest: the order changes only when the cars do, and then the
+        // prefix is baked anew)
+        if (!links || !poses) return;
+        world.each<CityCarBody>([&](Entity e, CityCarBody& body) {
+            const CityCarLink* lp = links->get(e.index);
+            const CityCarPose* pp = poses->get(e.index);
+            if (!lp || !pp) return;
+            const CityCarLink& link = *lp;
+            const CityCarPose& pose = *pp;
+            int v = -1;
+            const bool lane = onLane(e);
+            if (!keptStanding(body, link, lane, v) || !cars[static_cast<std::size_t>(v)]) {
+                if (offLane && !lane && v >= 0 && v < static_cast<int>(cars.size()) && cars[static_cast<std::size_t>(v)]) offLane->push_back(e);
+                return;
+            }
+            const std::size_t k = static_cast<std::size_t>(v);
+            (*xf)[k].push_back(pose.body);
+            (*ids)[k].push_back(kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
+            (*keys)[k].push_back(entityCarDrawKey(body, link));
+            if (offLane == &kept_.offLane) {
+                if (body.id >= kept_.bakedVersion.size()) kept_.bakedVersion.resize(body.id + 1, 0);
+                kept_.bakedVersion[body.id] = pose.version;
+            }
+        });
+    };
+    const std::size_t models = cars.size();
+    if (anew) {
+        kept_ = KeptCars{};
+        kept_.valid = true;
+        kept_.rebuilt = true;
+        kept_.standing.assign(models, 0);
+        kept_.centre.assign(models, Vec3(0, 0, 0));
+        kept_.radius.assign(models, -1);
+        std::vector<std::vector<Mat4>> xf(models);
+        std::vector<std::vector<uint64_t>> ids(models);
+        std::vector<std::vector<int>> keys(models);
+        bakeStanding(&xf, &ids, &keys, &kept_.offLane);
+        for (std::size_t v = 0; v < models; ++v) {
+            carAgentIds_[v] = keys[v];
+            if (!cars[v]) continue;
+            cars[v]->beginStep();
+            for (std::size_t i = 0; i < xf[v].size(); ++i) cars[v]->push(xf[v][i], ids[v][i]);
+            kept_.standing[v] = xf[v].size();
+            if (xf[v].empty()) continue;
+            Vec3 c(0, 0, 0);
+            for (const Mat4& m : xf[v]) c = c + translationOf(m);
+            c = c / static_cast<Real>(xf[v].size());
+            Real r = 0;
+            for (const Mat4& m : xf[v]) r = std::max(r, (translationOf(m) - c).length());
+            kept_.centre[v] = c;
+            kept_.radius[v] = r;
+        }
+    } else {
+        for (std::size_t v = 0; v < models; ++v) {
+            carAgentIds_[v].resize(kept_.standing[v]);
+            if (cars[v]) cars[v]->beginStepKeeping(kept_.standing[v]);
+        }
+        // THE CHECK (a test's): the prefix a bake anew would make, beside the one kept
+        if (checkKept_) {
+            std::vector<std::vector<Mat4>> xf(models);
+            std::vector<std::vector<uint64_t>> ids(models);
+            std::vector<std::vector<int>> keys(models);
+            bakeStanding(&xf, &ids, &keys, nullptr);
+            for (std::size_t v = 0; v < models; ++v) {
+                if (!cars[v]) continue;
+                bool same = xf[v].size() == kept_.standing[v] && keys[v] == carAgentIds_[v];
+                for (std::size_t i = 0; same && i < xf[v].size(); ++i)
+                    same = std::memcmp(&xf[v][i], &cars[v]->transforms[i], sizeof(Mat4)) == 0 && ids[v][i] == cars[v]->ids[i];
+                if (!same) ++keptMismatches_;
+            }
+        }
+    }
+    // THE REST, EVERY BAKE: the cars on a lane in the lanes' order, then those off one somebody is at the wheel of
+    const auto bakeMoving = [&](Entity e, const CityCarBody& body, const CityCarLink& link, const CityCarPose& pose, bool lane) {
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(cars.size()) || !cars[static_cast<std::size_t>(v)]) return;
+        InstanceGroup* g = cars[static_cast<std::size_t>(v)];
         // (a car on a lane: its instance, where the lamps go, ADR-0569)
-        if (lanes && lanes->containsIndex(e.index))
-            onLaneInstances_.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(cars[static_cast<std::size_t>(v)]->transforms.size())});
-        cars[static_cast<std::size_t>(v)]->push(pose.body, kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
+        if (lane) onLaneInstances_.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(g->transforms.size())});
+        g->push(pose.body, kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
         carAgentIds_[static_cast<std::size_t>(v)].push_back(entityCarDrawKey(body, link));
-    });
+        (void)e;
+    };
+    world.each<CityCarOnLane, CityCarBody, CityCarLink, CityCarPose>(
+        [&](Entity e, CityCarOnLane&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
+    std::size_t keep = 0;
+    for (const Entity e : kept_.offLane) {
+        const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;
+        const CityCarLink* link = body && links ? links->get(e.index) : nullptr;
+        const CityCarPose* pose = link && poses ? poses->get(e.index) : nullptr;
+        int v = -1;
+        if (!pose || onLane(e) || keptStanding(*body, *link, false, v)) continue;   // (on a lane now, or unposed; not
+                                                                                       // standing: checked above)
+        kept_.offLane[keep++] = e;
+        bakeMoving(e, *body, *link, *pose, false);
+    }
+    kept_.offLane.resize(keep);
 }
+
+// The bounds of a group whose first `kept` instances are the standing cars' prefix (sphere `centre`, `radius`; -1:
+// none): the sphere round the prefix's and the rest's, padded as refreshBounds pads (ADR-0569)
+namespace {
+void keptBounds(InstanceGroup* g, std::size_t kept, Vec3 centre, Real radius) {
+    if (!g) return;
+    if (kept == 0 || radius < 0) { refreshBounds(g); return; }
+    Vec3 c(0, 0, 0);
+    const std::size_t n = g->transforms.size();
+    for (std::size_t i = kept; i < n; ++i) c = c + translationOf(g->transforms[i]);
+    Real r = -1;
+    if (n > kept) {
+        c = c / static_cast<Real>(n - kept);
+        r = 0;
+        for (std::size_t i = kept; i < n; ++i) r = std::max(r, (translationOf(g->transforms[i]) - c).length());
+    }
+    if (r >= 0) {
+        // (the sphere round both spheres)
+        const Vec3 d = c - centre;
+        const Real dl = d.length();
+        if (dl + r > radius) {
+            if (dl + radius <= r) { centre = c; radius = r; }
+            else {
+                const Real R = (dl + radius + r) * 0.5;
+                centre = dl > 1e-9 ? centre + d * ((R - radius) / dl) : centre;
+                radius = R;
+            }
+        }
+    }
+    g->boundsCenter = centre;
+    g->boundsRadius = radius + 5.0;
+}
+}  // namespace
 
 void CityRenderSystem::syncGroups(World& world) {
     std::vector<InstanceGroup*> cars;
@@ -2272,11 +2456,10 @@ void CityRenderSystem::syncGroups(World& world) {
     for (int s = 0; s < kLensColourCount; ++s) sig[s] = world.get<InstanceGroup>(signalGroups_[s]);
 
     // (moving: each instance named, so the renderer draws it between its last step and this one -- InstanceGroup::ids)
-    for (InstanceGroup* c : cars) if (c) c->beginStep();
+    // (the car groups begin their step in syncCarEntities: the standing cars' prefix is kept, ADR-0569)
     if (ped) ped->beginStep();
     for (int s = 0; s < kLensColourCount; ++s) if (sig[s]) sig[s]->transforms.clear();
 
-    carAgentIds_.assign(cars.size(), {});
     pedAgentIds_.assign(1, {});
     // RT_DUMP_STATS: where the sync goes, section by section (the island profile: 13 ms a bake)
     static const bool syncStats = std::getenv("RT_DUMP_STATS") != nullptr;
@@ -2361,7 +2544,9 @@ void CityRenderSystem::syncGroups(World& world) {
     // the GPU crowd, ADR-0495)
     farDrawn_ = 0;
 
-    for (InstanceGroup* c : cars) refreshBounds(c);
+    for (std::size_t v = 0; v < cars.size(); ++v)
+        if (v < kept_.standing.size()) keptBounds(cars[v], kept_.standing[v], kept_.centre[v], kept_.radius[v]);
+        else refreshBounds(cars[v]);
     refreshBounds(ped);
     refreshBounds(pedSeated);
     refreshBounds(pedGround);
@@ -2388,7 +2573,9 @@ void CityRenderSystem::syncGroups(World& world) {
                 const Vec2 c = sim_.tierCenter();
                 for (std::size_t v = 0; v < cars.size() && v < carSeeInto_.size(); ++v) {
                     if (!cars[v] || carSeeInto_[v]) continue;
-                    for (std::size_t k = 0; k < carAgentIds_[v].size() && k < cars[v]->transforms.size(); ++k) {
+                    // (from the standing cars' prefix on: nobody is at the wheel of any of those, ADR-0569)
+                    const std::size_t from = v < kept_.standing.size() ? kept_.standing[v] : 0;
+                    for (std::size_t k = from; k < carAgentIds_[v].size() && k < cars[v]->transforms.size(); ++k) {
                         const int ai = carAgentIds_[v][k];
                         if (ai < 0) continue;
                         if (!carOccupied(ai)) continue;   // a car left at the kerb is not swapped: nobody in it
@@ -2410,10 +2597,29 @@ void CityRenderSystem::syncGroups(World& world) {
             InstanceGroup* clear = carGlassGroups_[v].valid() ? world.get<InstanceGroup>(carGlassGroups_[v]) : nullptr;
             InstanceGroup* opaque = carGlassOpaqueGroups_[v].valid() ? world.get<InstanceGroup>(carGlassOpaqueGroups_[v]) : nullptr;
             InstanceGroup* cabin = carInteriorGroups_[v].valid() ? world.get<InstanceGroup>(carInteriorGroups_[v]) : nullptr;
-            if (clear) clear->beginStep();
-            if (opaque) opaque->beginStep();
-            if (cabin) cabin->beginStep();
-            for (std::size_t k = 0; k < cars[v]->transforms.size(); ++k) {
+            // THE STANDING CARS' GLASS (ADR-0569): the prefix's, kept with their bodies; baked anew with them
+            const std::size_t standing = v < kept_.standing.size() ? kept_.standing[v] : 0;
+            const bool anew = kept_.rebuilt || v >= kept_.clear.size();
+            if (anew) {
+                if (kept_.clear.size() != cars.size()) {
+                    kept_.clear.assign(cars.size(), 0);
+                    kept_.opaque.assign(cars.size(), 0);
+                    kept_.cabin.assign(cars.size(), 0);
+                }
+                if (clear) clear->beginStep();
+                if (opaque) opaque->beginStep();
+                if (cabin) cabin->beginStep();
+            } else {
+                if (clear) clear->beginStepKeeping(kept_.clear[v]);
+                if (opaque) opaque->beginStepKeeping(kept_.opaque[v]);
+                if (cabin) cabin->beginStepKeeping(kept_.cabin[v]);
+            }
+            for (std::size_t k = anew ? 0 : standing; k < cars[v]->transforms.size(); ++k) {
+                if (anew && k == standing) {
+                    kept_.clear[v] = clear ? clear->transforms.size() : 0;
+                    kept_.opaque[v] = opaque ? opaque->transforms.size() : 0;
+                    kept_.cabin[v] = cabin ? cabin->transforms.size() : 0;
+                }
                 const Mat4& xf = cars[v]->transforms[k];
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;   // its parts ride its name
                 const int ai = k < ids.size() ? ids[k] : -1;
@@ -2429,14 +2635,21 @@ void CityRenderSystem::syncGroups(World& world) {
                     clear->push(xf, body | 1);   // a slot with no opaque form keeps its clear glass
                 }
             }
-            refreshBounds(clear);
-            refreshBounds(opaque);
-            refreshBounds(cabin);
+            if (anew && standing >= cars[v]->transforms.size()) {   // (all of them standing: the counts after the last)
+                kept_.clear[v] = clear ? clear->transforms.size() : 0;
+                kept_.opaque[v] = opaque ? opaque->transforms.size() : 0;
+                kept_.cabin[v] = cabin ? cabin->transforms.size() : 0;
+            }
+            const Vec3 kc = v < kept_.centre.size() ? kept_.centre[v] : Vec3(0, 0, 0);
+            const Real kr = v < kept_.radius.size() ? kept_.radius[v] : Real(-1);
+            keptBounds(clear, kept_.clear[v], kc, kr);
+            keptBounds(opaque, kept_.opaque[v], kc, kr);
+            keptBounds(cabin, kept_.cabin[v], kc, kr);
             const bool hasDriver = carHasDriver_[v] != 0;
             InstanceGroup* rider = v < carRiderGroups_.size() && carRiderGroups_[v].valid() ? world.get<InstanceGroup>(carRiderGroups_[v]) : nullptr;
             if (rider) rider->beginStep();
             if (!hasDriver) continue;
-            for (std::size_t k = 0; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
+            for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
                 if (ai < 0) continue;   // a car with nobody at its wheel: nobody aboard
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
