@@ -120,7 +120,7 @@ float computeShadow(vec3 worldPos, vec3 N, float viewDepth) {
     if (c + 1 < count) {
         float splitFar = g.cascadeSplit[c];
         float splitNear = (c == 0) ? 0.0 : g.cascadeSplit[c - 1];
-        float bandStart = mix(splitFar, splitNear, 0.15);
+        float bandStart = mix(splitFar, splitNear, g.shadowBand.x);   // (ADR-0582: the casters' cull uses it too)
         if (viewDepth > bandStart) {
             float t = clamp((viewDepth - bandStart) / (splitFar - bandStart), 0.0, 1.0);
             v = mix(v, sampleCascade(c + 1, worldPos, N), t);

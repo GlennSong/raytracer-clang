@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace engine {
 
@@ -31,7 +32,19 @@ struct CascadeFit {
     Real radius = 0;   // orthographic half-extent
     Real splitFar = 0; // view-space far depth of the slice (cascade selection)
     Real farDepth = 0; // the box's far end: metres from the light's eye along the light (lightView's -z)
+    // THE RECEIVERS' SLAB (ADR-0582): the view depths whose points read this cascade -- the scene's pixels and the
+    // probes' texels alike pick their cascade by view depth from the frame's camera (lighting_common.glsl
+    // computeShadow), so cascade 0 has no near end (a probe texel behind the camera reads it) and each later one starts
+    // where the one before begins to blend into it. Widened by the receivers' own reach (the normal bias, the filter's
+    // texels). `slab` false: every depth (RT_NO_SHADOW_SLAB=1, the A/B).
+    bool slab = false;
+    Vec3 eye, forward, toSun;   // the camera's eye and the way it looks (view depth = dot(p - eye, forward)); the sun
+    Real receiverNear = 0, receiverFar = 0;
 };
+
+// The share of a cascade's depth range, at its far end, over which it blends into the next (computeShadow): the
+// one value, handed to the shaders in the globals (ADR-0582) and used by the receivers' slabs above.
+constexpr Real kCascadeBlendBand = 0.15;
 
 struct CascadeFitInput {
     Mat4 camViewProj;          // camera view-projection to slice
@@ -45,6 +58,11 @@ struct CascadeFitInput {
     int shadowMapSize = 2048;  // texel-snap granularity
     Real ndcNearZ = 0.0;       // NDC depth of the near plane (Vulkan reverse-Z: 1)
     Real ndcFarZ = 1.0;        // NDC depth of the far plane  (Vulkan reverse-Z: 0)
+    // the receivers' slabs (ADR-0582): on, and how far a receiver reads past its own point -- the normal bias (m) and
+    // the filter's radius (texels; one more is added)
+    bool receiverSlabs = true;
+    Real normalBias = 0;
+    Real pcfRadius = 1;
 };
 
 // Fills out[0..count) and returns count (the clamped cascade total).
@@ -61,7 +79,13 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
     const Vec3 farC[4] = {corner(-1, -1, in.ndcFarZ), corner(1, -1, in.ndcFarZ),
                           corner(1, 1, in.ndcFarZ), corner(-1, 1, in.ndcFarZ)};
 
+    // the way the camera looks: from the near plane's middle to the far plane's
+    Vec3 nearMid(0, 0, 0), farMid(0, 0, 0);
+    for (int k = 0; k < 4; ++k) { nearMid = nearMid + nearC[k] * 0.25; farMid = farMid + farC[k] * 0.25; }
+    const Vec3 forward = normalize(farMid - nearMid);
+
     Real prevFar = in.camNear;
+    Real splitBefore = 0, splitBeforeThat = 0;   // (the shader's: the first cascade's range starts at depth 0)
     for (int c = 0; c < cc; ++c) {
         // Practical split scheme: blend uniform and logarithmic by splitLambda.
         Real f = Real(c + 1) / Real(cc);
@@ -106,6 +130,16 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
         out[c].radius = radius;
         out[c].splitFar = zFar;
         out[c].farDepth = pullback + radius;
+        out[c].slab = in.receiverSlabs;
+        out[c].eye = in.cameraEye;
+        out[c].forward = forward;
+        out[c].toSun = in.sunDir;
+        const Real reach = in.normalBias + (in.pcfRadius + 1.0) * texelWorld;
+        out[c].receiverNear = c == 0 ? -std::numeric_limits<Real>::infinity()
+                                     : splitBefore - kCascadeBlendBand * (splitBefore - splitBeforeThat) - reach;
+        out[c].receiverFar = zFar + reach;
+        splitBeforeThat = splitBefore;
+        splitBefore = zFar;
     }
     return cc;
 }
@@ -114,10 +148,21 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
 // sides as the sun sees them, at any height toward the sun (the shadow pass clamps a caster past the light's near end
 // onto it), and not wholly past the box's far end (there it could only write the empty depth). The box's x and y run
 // +-radius in lightView's space, its depth along -z.
+// ...and (ADR-0582) when its shadow can land on a point that reads this cascade: the line down-sun from the sphere, to
+// the box's far end, crosses view depths dot(c - eye, forward) - t dot(toSun, forward), a straight run; it must meet the
+// receivers' slab.
 inline bool sphereInCascade(const CascadeFit& fit, const Vec3& centre, Real sphereRadius) {
     const Vec3 p = fit.lightView.transformPoint(centre);
-    return std::abs(p.x) <= fit.radius + sphereRadius && std::abs(p.y) <= fit.radius + sphereRadius &&
-           -p.z - sphereRadius <= fit.farDepth;
+    if (std::abs(p.x) > fit.radius + sphereRadius || std::abs(p.y) > fit.radius + sphereRadius ||
+        -p.z - sphereRadius > fit.farDepth)
+        return false;
+    if (!fit.slab) return true;
+    const Real depth = dot(centre - fit.eye, fit.forward);
+    const Real along = dot(fit.toSun, fit.forward);
+    const Real run = std::max<Real>(0.0, fit.farDepth + p.z + sphereRadius);   // down-sun from its nearest point
+    const Real lo = std::min(depth, depth - along * run) - sphereRadius;
+    const Real hi = std::max(depth, depth - along * run) + sphereRadius;
+    return hi >= fit.receiverNear && lo <= fit.receiverFar;
 }
 
 // ...and in any of `count` cascades: everything this frame's sun shadows can take from -- the casters' volume, the union

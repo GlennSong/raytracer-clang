@@ -221,6 +221,7 @@ struct GlobalsUBO {
     float    cloudTypeBase[4];
     float    cloudTypeMid[4];
     float    aerialRange[4];     // x the aerial volume's far end (kAerialFar), for mesh.frag's lookup
+    float    shadowBand[4];      // x the cascades' blend band (cascade_fit.h kCascadeBlendBand: the one value, ADR-0582)
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -9978,12 +9979,19 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         in.shadowMapSize = Impl::SHADOW_MAP_SIZE;
         in.ndcNearZ = 1.0;   // reverse-Z: the near plane at z = 1, the far at z = 0
         in.ndcFarZ = 0.0;
+        // the receivers' slabs (ADR-0582): a cascade's casters only where their shadows can be read; RT_NO_SHADOW_SLAB=1
+        // keeps the whole box (the A/B)
+        static const bool noSlab = std::getenv("RT_NO_SHADOW_SLAB") != nullptr;
+        in.receiverSlabs = !noSlab;
+        in.normalBias = lighting.shadow.normalBias;
+        in.pcfRadius = lighting.shadow.pcfRadius;
         const int cc = computeCascadeFits(in, impl->cascadeFits);
         for (int c = 0; c < cc; ++c) {
             packMat4(impl->cascadeFits[c].viewProj, impl->cpuGlobals.cascadeVP[c], /*flipY=*/false);
             impl->cpuGlobals.cascadeSplit[c] = static_cast<float>(impl->cascadeFits[c].splitFar);
         }
         impl->cpuGlobals.counts[1] = cc;
+        impl->cpuGlobals.shadowBand[0] = static_cast<float>(kCascadeBlendBand);   // the shader's blend, the slabs' value
         impl->activeCascadeCount = cc;
         impl->cpuGlobals.shadowParams[0] = lighting.shadow.normalBias;
         impl->cpuGlobals.shadowParams[1] = lighting.shadow.pcfRadius;

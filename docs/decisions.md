@@ -26728,3 +26728,50 @@ So a building or a car behind or beside the camera threw no shadow, even when th
 - **The GPU's frame** at Saltwood is 4.2 ms shorter. The frame rate does not move, because both spots are held by the CPU (27 ms and 22 ms frames against 16 and 13 ms of GPU).
 - **The price** is on the CPU: a third group to test, instance by instance (95,000 → 110,000 instances tested a frame at Saltwood; 83,000 → 98,000 at Penwood). That is 0.15 ms of encode at Saltwood and 0.6 at Penwood. Penwood's fps difference is within its run-to-run noise plus that.
 - **Shadows.** The far cascade's triangles fall a little (Saltwood 14.2 → 12.0 M), since the shadow pass draws the same groups.
+
+## ADR-0582 — A cascade takes only the casters whose shadows something reads from it (2026-11-30)
+
+**Words:**
+- *Cascade*, *the cascade's box*: as in ADR-0580: the sun's shadow maps, each a box seen from the sun.
+- *Receiver*: a point that reads a shadow map. That is a pixel of the scene, or a texel of a reflection probe being relit (ADR-0373).
+- *View depth*: how far a point is in front of the camera, measured along the way it looks (negative behind it).
+- *The blend band*: the far share of each cascade's depth range (15%), where a receiver mixes this cascade's shadow with the next one's, so no seam shows.
+
+**Why:** a cascade's box is centred on the camera (so it does not swim as the camera turns). The far box therefore covers as much ground behind the camera as ahead. ADR-0580's lists and ADR-0581's caster volume took every caster in the box. But a receiver picks its cascade by view depth (lighting_common.glsl `computeShadow`, for the scene and the probes alike):
+- cascade 0 is read by everything nearer than its split, behind the camera too (a probe texel behind it has a negative depth);
+- each later cascade is read only from where the one before starts its blend band out to its own split.
+
+So most of the far box's casters threw shadows nobody could read. ADR-0581 measured the cost of taking them: 1.5–2.2 ms of GPU, most of it in the far cascade.
+
+**What happens:**
+- **The receivers' slab.** Each fitted cascade (`computeCascadeFits`, cascade_fit.h) now also carries the view depths its receivers lie in (`receiverNear`, `receiverFar`), the camera's eye and forward direction, and the sun's direction:
+  - cascade 0 has no near end;
+  - cascade c starts where c - 1's blend band begins: split[c-1] - band × (split[c-1] - split[c-2]), counting from depth 0, as the shader does;
+  - each ends at its own split;
+  - both ends are widened by how far a receiver reads past its own point: the normal bias, plus the filter's radius and one more texel, in this cascade's texels.
+- **The cascade's reach** (`sphereInCascade`) adds one test after the box's. A caster's shadow runs straight down-sun from it to the box's far end. Along that line the view depth changes linearly, so the depths it can shade are one interval. The caster stays only if that interval meets the slab. It is the same function for ADR-0580's per-cascade lists and ADR-0581's volume (the union of the cascades'), so both shrink together.
+- **The blend band is one value.** `kCascadeBlendBand` (cascade_fit.h) is handed to the shaders in the globals (`shadowBand.x`, a new last field, so the passes that declare only the front of the block are unmoved), and `computeShadow` reads it there instead of its own 0.15.
+- **The camera's view does not matter beyond the depth.** A probe texel off to the side of the view picks its cascade by depth as a pixel does, so the slab is the depth range alone, not the view's slice: wider, but safe for the probes.
+- **To look at the difference:** `RT_NO_SHADOW_SLAB=1` keeps the whole box (ADR-0581 as it was).
+
+**Checks:**
+- **`cascade_slab_keeps_only_what_shadows_its_receivers`** (unit), with a camera at head height looking down -z and three cascades:
+  - **sun nearly overhead:** a box just behind the camera is kept by cascade 0 and dropped by cascade 1; one 40 m behind, inside both far boxes, is dropped by both; one ahead in the far slab is kept; with the slab off the box behind is back;
+  - **low sun behind the camera:** a tower behind the camera throws its shadow forward into the far slab, and is kept;
+  - **the same sun ahead:** its shadow runs away behind, and it is dropped.
+- **The box-only cases still pass:** `cascade_reach_takes_what_can_shadow_the_box` (now with the slab off) and `a_caster_behind_the_camera_still_reaches_the_shadow_pass` (the house 20 m behind stays shadow-only: cascade 0 takes it).
+- **A picture, on and off:** the same spot and hour, the sim paused. The two frames differ only where things move: leaves and grass in the wind, the walkers, the text overlay. No building's or tree's shadow changes. 2.3% of pixels differ by more than 8 levels, all of them those. Kept in ~/Pictures/Raytracer as 2026-11-30_adr0582_saltwood_slab_on.png, _slab_off.png and _diff_x4.png.
+- the unit suite 1,581/1,581;
+- the 1-vs-N cases, each the same at 1, 4 and 24 threads: river_town state 0xaa0040765758fac9, drawn 0x5bc04848ff2e7594; the island state 0x076b068a8d81ffd1, drawn 0xff2814dec63625f6. The drawn hashes are HEAD's (674b89f0). Nothing here runs in the sim.
+
+**Measured** (the viewer, island_8_nature at 07:45, at 674b89f0 (ADR-0570's far cars) plus this, the slab on and then `RT_NO_SHADOW_SLAB=1`, 150 s each, medians of the 120-frame windows):
+
+| Spot | cascades 0 / 1 / 2, GPU ms (off → on) | the cascades' sum | far cascade's draws, triangles | shadow-only entities / instances a frame |
+|---|---|---|---|---|
+| Port Penwood | 0.64 / 0.74 / 1.47 → 0.62 / 0.67 / 0.87 | 2.81 → 2.14 | 1,128, 11.5 M → 776, 6.6 M | 442 / 1,901 → 187 / 694 |
+| Ivycombe | 0.37 / 0.85 / 1.52 → 0.36 / 0.76 / 1.15 | 2.74 → 2.26 | 1,256, 12.4 M → 1,064, 9.3 M | 581 / 2,480 → 514 / 1,830 |
+| Saltwood | 0.47 / 0.82 / 1.62 → 0.42 / 0.63 / 0.90 | 2.91 → 1.95 | 1,623, 11.8 M → 782, 6.2 M | 1,106 / 4,173 → 454 / 1,247 |
+
+- **The far cascade** gives back 0.4–0.7 ms, and with the middle one 0.5–1.0 ms in all: about half of what ADR-0581 cost. The near cascade is unchanged (it keeps everything nearer than its split, by design).
+- **The CPU is unchanged** within noise: RenderSystem's encode 7.1–9.3 ms, and the cascades' draw lists 0.24–0.69 ms (1.9 ms at Ivycombe both ways).
+- **The frame rate does not move.** These spots are now held by the CPU (frames of 23–27 ms against 9.5–12 ms of GPU since ADR-0570), so the GPU's saving does not show as fps here.
