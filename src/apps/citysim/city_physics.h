@@ -78,7 +78,22 @@ private:
         engine::Vec3 at{};
         engine::Quat rot{};
         bool still = false;
+        uint32_t car = kNoCar;   // the car entity's number whose box it is (kNoCar: a walker's), for carBoxes_
     };
+    static constexpr uint32_t kNoCar = 0xFFFFFFFFu;
+    // A STANDING CAR'S BOX, by the car's number (ADR-0569): the box its pose was last put in, under which key, for which
+    // version of its pose (CityCarPose::version). A car whose pose has not changed since, and whose box is at rest there
+    // (ADR-0525's still), is only marked seen -- no look-up, no turn worked out, no move -- the island's 16,000 cars
+    // stand. Cleared whenever its box goes.
+    struct CarBox {
+        ProxyBody* box = nullptr;
+        long long key = 0;
+        uint32_t version = 0;
+    };
+    std::vector<CarBox> carBoxes_;
+    void forgetCarBox(const ProxyBody& b) {
+        if (b.car < carBoxes_.size()) carBoxes_[b.car] = CarBox{};
+    }
     // Keep `proxies` matched to this step's bodies as an incremental DIFF: add a box for a new one (spawned at its
     // pose — never swept in), remove boxes whose body went, move the rest. `withCarEntities`: the car entities' boxes
     // from their CityCarPose, of the model each is drawn as (one of `carModels`), sized by `extents` (one per model);

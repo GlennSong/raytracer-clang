@@ -24,6 +24,7 @@ using engine::BodyMotion;
 void CityPhysicsSystem::releaseBodies() {
     PhysicsWorld& pw = physics_.physicsWorld();
     for (const auto& kv : carProxies_) pw.removeBody(kv.second.id);
+    carBoxes_.clear();
     for (const auto& kv : pedProxies_) pw.removeBody(kv.second.id);
     for (PhysicsBodyId id : poleBodies_) pw.removeBody(id);
     carProxies_.clear();
@@ -43,6 +44,7 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
     PhysicsWorld& pw = physics_.physicsWorld();
     const std::vector<Agent>& agents = city_.sim().agents();
     const uint32_t stamp = ++proxyStamp_;
+    std::size_t seen = 0;   // (boxes stamped this pass: when every box was, none is stale and the sweep is skipped)
     // Proxy identity. An agent keys on its uid; a car entity with nobody at its wheel on -2 - its number: stable
     // across frames.
     const auto keyOf = [&](int ai) {
@@ -51,7 +53,7 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
                    : static_cast<long long>(ai);
     };
     // ONE BOX TO ITS POSE `m` this step
-    const auto place = [&](long long key, const Mat4& m, const Vec3& he) {
+    const auto place = [&](long long key, const Mat4& m, const Vec3& he) -> ProxyBody* {
         const Vec3 p(m.m[0][3], m.m[1][3], m.m[2][3]);
         const Real yaw = std::atan2(m.m[0][2], m.m[2][2]);   // heading from local +Z basis
         const Quat rot = Quat::fromAxisAngle(Vec3(0, 1, 0), yaw);
@@ -67,10 +69,11 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
             nb.at = p;
             nb.rot = rot;
             nb.still = true;   // (spawned at rest at its pose)
-            proxies.emplace(key, nb);
-            return;
+            ++seen;
+            return &proxies.emplace(key, nb).first->second;
         }
         ProxyBody& b = it->second;
+        if (b.stamp != stamp) ++seen;
         b.stamp = stamp;
         // NOT MOVED SINCE IT WAS LAST PUT (ADR-0525): once it has been moved onto its pose (its speed then nothing), it
         // is left there -- the city's parked cars and its standing people were moved to where they were, every step
@@ -78,20 +81,34 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
                           b.rot.z == rot.z && b.rot.w == rot.w;
         // (RT_BOXES_EVERY_STEP=1: every box moved every step, as before -- the A/B switch)
         static const bool everyStep = std::getenv("RT_BOXES_EVERY_STEP") != nullptr;
-        if (same && b.still && !everyStep) return;
+        if (same && b.still && !everyStep) return &b;
         pw.moveKinematic(b.id, p, rot, dt);
         b.still = same;
         b.at = p;
         b.rot = rot;
+        return &b;
     };
     // THE CAR ENTITIES (ADR-0454): each box at where its car's body is THIS step (city_car.h CityCarPose), set every
     // fixed step whether the drawing baked or not.
     if (withCarEntities)
         world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            const long long key = keyOf(CityRenderSystem::entityCarDrawKey(body, link));
+            // STANDING since its box was last put (ADR-0569): the same pose, the same key, the box at rest -- seen
+            static const bool everyStep = std::getenv("RT_BOXES_EVERY_STEP") != nullptr;
+            if (body.id < carBoxes_.size() && !everyStep) {
+                const CarBox& c = carBoxes_[body.id];
+                if (c.box && c.key == key && c.version == pose.version && c.box->still) {
+                    if (c.box->stamp != stamp) ++seen;
+                    c.box->stamp = stamp;
+                    return;
+                }
+            }
             const int v = city_.sim().poses().models.variantOf(body.slot, body.type);
             if (v < 0 || static_cast<std::size_t>(v) >= carModels || extents.empty()) return;
-            place(keyOf(CityRenderSystem::entityCarDrawKey(body, link)), pose.body,
-                  extents[std::min(static_cast<std::size_t>(v), extents.size() - 1)]);
+            ProxyBody* b = place(key, pose.body, extents[std::min(static_cast<std::size_t>(v), extents.size() - 1)]);
+            if (body.id >= carBoxes_.size()) carBoxes_.resize(static_cast<std::size_t>(body.id) + 1);
+            b->car = body.id;
+            carBoxes_[body.id] = CarBox{b, key, pose.version};
         });
     // POSES GIVEN FOR THIS STEP (the walkers', ADR-0454)
     if (posed && !extents.empty())
@@ -99,12 +116,14 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
     // Bodies gone this pass (a walker demoted, a car the player took): drop
     // them. Keys sorted so removal order reproduces run to run (ADR-0002).
     staleScratch_.clear();
-    for (const auto& kv : proxies)
-        if (kv.second.stamp != stamp) staleScratch_.push_back(kv.first);
+    if (seen != proxies.size())
+        for (const auto& kv : proxies)
+            if (kv.second.stamp != stamp) staleScratch_.push_back(kv.first);
     std::sort(staleScratch_.begin(), staleScratch_.end());
     for (long long k : staleScratch_) {
         auto it = proxies.find(k);
         pw.removeBody(it->second.id);
+        forgetCarBox(it->second);
         proxies.erase(it);
     }
 }
@@ -134,6 +153,7 @@ bool CityPhysicsSystem::dropEntityCarBox(engine::World& world, Entity car) {
     std::unordered_map<long long, ProxyBody>::iterator it = carProxies_.find(key);
     if (it == carProxies_.end()) return false;
     physics_.physicsWorld().removeBody(it->second.id);
+    forgetCarBox(it->second);
     carProxies_.erase(it);
     return true;
 }

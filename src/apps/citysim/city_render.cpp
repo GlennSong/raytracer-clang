@@ -1798,16 +1798,17 @@ void CityRenderSystem::syncCarLamps(World& world) {
             if (lamps.head || lamps.brake) lampLights(pose->body, v, lamps, 0x20000000u | body.id);
         });
     }
-    // ...onto the body instances syncGroups drew this bake (carAgentIds_ runs beside each group's transforms)
+    // ...onto the body instances syncGroups drew this bake (carAgentIds_ runs beside each group's transforms): only cars
+    // on a lane have lit lamps (masks are made above for them alone), so only their instances are looked at
+    // (onLaneInstances_, syncCarEntities: the island's 16,000 parked cars were each looked up, ADR-0569)
     if (!masks.empty())
-        for (std::size_t v = 0; v < carGroups_.size() && v < carAgentIds_.size(); ++v) {
-            InstanceGroup* g = world.get<InstanceGroup>(carGroups_[v]);
-            if (!g) continue;
-            const std::vector<int>& ids = carAgentIds_[v];
-            for (std::size_t k = 0; k < ids.size() && k < g->transforms.size(); ++k) {
-                const auto it = masks.find(ids[k]);
-                if (it != masks.end()) g->transforms[k].m[3][0] = static_cast<Real>(it->second);
-            }
+        for (const std::pair<uint32_t, uint32_t>& vk : onLaneInstances_) {
+            if (vk.first >= carGroups_.size() || vk.first >= carAgentIds_.size()) continue;
+            InstanceGroup* g = world.get<InstanceGroup>(carGroups_[vk.first]);
+            const std::vector<int>& ids = carAgentIds_[vk.first];
+            if (!g || vk.second >= ids.size() || vk.second >= g->transforms.size()) continue;
+            const auto it = masks.find(ids[vk.second]);
+            if (it != masks.end()) g->transforms[vk.second].m[3][0] = static_cast<Real>(it->second);
         }
     copyMidBodies(world);
 }
@@ -2227,10 +2228,15 @@ void CityRenderSystem::syncBeachThings(World& world) {
 // somebody sits at its wheel (the driver is drawn in the seat, the glass and cabin swapped near the player, as for any
 // car with a driver), else entityCarKey.
 void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>& cars) {
+    onLaneInstances_.clear();
     if (cars.empty()) return;
-    world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+    const engine::SparseSet<CityCarOnLane>* lanes = world.componentPool<CityCarOnLane>();
+    world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity e, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(cars.size()) || !cars[static_cast<std::size_t>(v)]) return;
+        // (a car on a lane: its instance, where the lamps go, ADR-0569)
+        if (lanes && lanes->containsIndex(e.index))
+            onLaneInstances_.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(cars[static_cast<std::size_t>(v)]->transforms.size())});
         cars[static_cast<std::size_t>(v)]->push(pose.body, kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
         carAgentIds_[static_cast<std::size_t>(v)].push_back(entityCarDrawKey(body, link));
     });

@@ -139,6 +139,9 @@ struct CityCarOnLane {
 struct CityCarPose {
     engine::Mat4 body;   // the body's frame: its middle on its wheels, local +Z forward
     Real road = 0;       // the height of the road it stands by (the lane graph's, blended to this step; 0 off the road)
+    // which pose this is: one more each time a pose is put on the car (CityPoses::applyCarPose), so a reader that keeps
+    // what it made of the last one -- its physics box, ADR-0569 -- knows it has not changed
+    uint32_t version = 0;
 };
 
 // DRIVES ROUND FOR EVER, sent on trip after trip by the hand-over (above). Only the hand-over's count of the places it
@@ -170,6 +173,9 @@ struct CityCarCarriesPlayer {};
 // NOWHERE: not drawn and not seen. A car that drives round for ever which the driving does not have (no lane component,
 // no physics car), or a household's car its far driver has away (CityCarPhase::Away).
 bool carNowhere(engine::World& world, engine::Entity e);
+// ...the one rule, from what the car has: its keeping (null: none), whether it roams, is on a lane, is a Jolt car (a
+// pass over every car asks it of the components' pools, ADR-0569)
+bool carNowhere(const CityCarKept* kept, bool roams, bool onLane, bool vehicle);
 // The car entity numbered `id` (CityCarBody::id), whoever's it is; none when there is no such car.
 engine::Entity carEntityNumbered(engine::World& world, uint32_t id);
 

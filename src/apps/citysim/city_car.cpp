@@ -28,8 +28,12 @@ void carTickBegins(engine::World& world) {
 }
 
 bool carNowhere(engine::World& world, engine::Entity e) {
-    if (const CityCarKept* kept = world.get<CityCarKept>(e); kept && kept->phase == CityCarPhase::Away) return true;
-    return world.has<CityCarRoams>(e) && !world.has<CityCarOnLane>(e) && !world.has<engine::Vehicle>(e);
+    return carNowhere(world.get<CityCarKept>(e), world.has<CityCarRoams>(e), world.has<CityCarOnLane>(e), world.has<engine::Vehicle>(e));
+}
+
+bool carNowhere(const CityCarKept* kept, bool roams, bool onLane, bool vehicle) {
+    if (kept && kept->phase == CityCarPhase::Away) return true;
+    return roams && !onLane && !vehicle;
 }
 
 // ---- The player takes a car, and gives it back (ADR-0455): one way each, whoever's the car is ----------------------

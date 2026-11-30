@@ -26357,3 +26357,65 @@ A car turning from kerb lane to kerb lane round a square corner cuts it. The cor
 - **Pins that fail before this step and after alike** (they came with the road changes, ADR-0565 and ADR-0568, and are not re-pinned here):
   - river_town's crowd and far cases: 851 → 867 household cars, and their counts and hashes;
   - near_tier_in_the_crowd: 10 failing checks, against 5 at ADR-0564.
+
+## ADR-0569 — A standing car costs only a look: the car poses, the city's boxes and the lamps pass over it cheaply (2026-11-29)
+
+**Words:**
+- *Car entity*: one of the city's cars in the entity world (`CityCarBody`, ADR-0444). The island now has 16,470 household cars (ADR-0563), most of them parked.
+- *Component pool*: the entity world's store of one kind of component, indexed by entity (`SparseSet`). `World::get<T>` first looks the pool up by type in a hash map; `World::componentPool<T>` hands the pool over once.
+- *Standing*: a car that has not moved since its pose was put on it: parked, nobody at the wheel, not a Jolt car, not carried.
+
+**Why:** Glenn's A/B at the Saltwood start spot at 07:45 went from 30–40 fps (f3217911) to 15–20 (2cdd9759). Every Saltwood household has a car since ADR-0563/0565, so there are about 2.4 times as many car entities, and the time per step rose with them:
+
+| | before | after |
+|---|---|---|
+| car poses | 0.6 ms | 1.5–1.7 ms |
+| CityPhysicsSystem | 0.9–1.1 ms | 2.1–2.7 ms |
+| the drawing's bake | 0.93 ms | 1.77 ms |
+
+Nearly all those cars stand. Each one still paid, every step:
+- **the poses:** nine hash look-ups of its components, before finding it stands (ADR-0519 already kept its pose). Once a second it was also asked of the ground again, 270 ground look-ups a step. And every fit memory on the island was looked at to find the ones not posed;
+- **its physics box:** a hash look-up, a turn worked out with atan2, sine and cosine, a comparison (ADR-0525 already left its box unmoved), and a sweep over every box for the stale ones;
+- **the lamps:** a hash look-up for its lit lamps, which only a car on a lane has.
+
+**What happens:** a standing car is looked at, never worked on. Every rule that decides what happens to it is unchanged, so a car that starts to move, is taken, hit, spawned or put away is seen the step it happens. Nothing has to wake it.
+- **The poses** (`CityPoses::stepCarPoses`):
+  - **The pools once.** The car components' pools are looked up once a pass (`CarPools`), and each car asks them by its index. The same tests in the same order.
+  - **One rule for "nowhere".** Whether a car is *nowhere* is the one rule `carNowhere`, now also taking what the car has (its keeping, roaming, lane, Jolt car), so the pass and the world's callers share it.
+  - **No asking the ground again.** A standing car is no longer asked of the ground once a second (ADR-0519's re-ask). The ground it stands on (CityGround's decks and terrain) is set when the city is built and never after, and a new city drops every fit memory, so the answer could only be the same.
+  - **Only the listed cars' memories.** While the cars are the very ones of the last step, only their fit memories are looked at for the ones not posed. When a car has come or gone, every memory is looked at, as before.
+- **The boxes** (`CityPhysicsSystem::syncKinematic`):
+  - **One more number on each pose.** Every pose put on a car counts (`CityCarPose::version`, one more each time).
+  - **What a car's box knows.** By the car's number, it keeps the box it was last put in, under which key, for which version of the pose (`carBoxes_`).
+  - **The cheap path.** A car whose pose is the same version, under the same key, with its box at rest (ADR-0525's `still`) is only marked seen: no look-up, no turn worked out, no move.
+  - **The full path.** Any other car goes the full way: a new pose, a driver at the wheel (a new key) or a box not yet settled.
+  - **The stale sweep** over every box runs only when some box was not seen this pass. A box's car memo is cleared whenever the box goes.
+- **The lamps** (`syncCarLamps`): the cars on a lane are listed as they are baked (`onLaneInstances_`), and only their instances look up their lit lamps. Only a car on a lane has any.
+- The bake itself still lists every car in its model's instances, one push each. Keeping parked cars' instances from bake to bake would change how the groups are filled and drawn, and is left.
+
+**What this deletes:**
+- the pass's per-car `World::get` look-ups;
+- the once-a-second re-ask of a standing car's ground (`kParkedReposeSteps`);
+- the second copy of `carNowhere`'s rule the pass would otherwise have needed;
+- the lamps' look-up over every car instance.
+
+**Checks:**
+- **Bit-identical, nothing re-pinned:**
+  - river_town's 1-vs-N case (state 0xfc3e657353b9db97, drawn 0x5d8106b325003f71);
+  - the island's (0xdca020796d0dce2d, 0x43533df0a33ebd69), each at 1, 4 and 24 threads;
+  - the walker capsules (0x88007bdbb74922d9, as at HEAD);
+  - near_tier_in_the_crowd's driving hash (0x48ecaf37ec2bf0f9), with the same 5 hit checks failing (#336, #349);
+  - brain_lab 13/13, among them the player taking the car from under its driver.
+- **Suites:** the driving suite 202/202; the unit suite 1,578.
+- **Failing as before:** traffic_lab's measurement reports (#320) and river_town's drivable grades.
+- **The drawn hashes** take every car pose and every instance, lamps included, so a car left un-posed, un-boxed or un-lit would show there.
+
+**Measured:**
+- **Headless, the island from load, the bake's parts (ms a bake):** parked cars 0.82 → 0.82 (unchanged: the bake still lists every car), car lamps 0.37 → 0.34.
+- **The viewer**, Saltwood start spot at 07:45, RT_VSYNC=0, 15 minutes (fps, minutes 6–12):
+  - f3217911 (before the cars): 25–35;
+  - 2cdd9759: 15.6–18.3;
+  - this: 18.6–21.5, then 23–25 by minute 15.
+  - CityPhysicsSystem 2.7 → 0.79 ms a step (0.87 before the cars).
+  - The car poses 1.54 → 1.09 ms (0.58 before).
+- **Still owed:** about 2 ms a step against f3217911. It is the bake's parked cars (0.32 → 0.93 ms a bake) and CityWalkerSystem (0.97 → 2.6 ms), which this change does not touch. The fixed-step spiral (more steps a frame when a frame is slower) turns those 2 ms into the fps gap.

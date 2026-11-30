@@ -508,6 +508,7 @@ private:
     std::vector<engine::Entity> carMidGroups_;
     void copyMidBodies(engine::World& world);
     std::vector<std::vector<int>> carAgentIds_;           // parallel to bakes
+    std::vector<std::pair<uint32_t, uint32_t>> onLaneInstances_;   // (model, instance) of each car on a lane this bake
     // Set per fixed step: bake the render poses only on the frame's LAST step
     // (see fixedUpdate). True by default so a direct step() call still bakes.
     bool bakeThisStep_ = true;

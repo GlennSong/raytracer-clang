@@ -179,6 +179,7 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     const std::vector<Vec3> he = halfExtents(sim);
     poseCars_.clear();
     world.each<CityCarBody>([&](Entity e, CityCarBody&) { poseCars_.push_back(e); });
+    const CarPools pools(world);
     // EACH CAR'S FIT MEMORY, made before the phase: in the decide a car's memory is its own slot, but growing the map is
     // no decide's to do (one made for a car then given no pose goes below, with the others not posed this step). Two
     // entities with one number (never seen) would share one: the second is posed after the phase, on this thread.
@@ -188,10 +189,10 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     constexpr uint64_t kClaimed = uint64_t(1) << 62;   // (a memory handed to a car this step, before its decide)
     std::vector<std::size_t> shared;
     uint32_t most = 0;
-    for (const Entity e : poseCars_) most = std::max(most, world.get<CityCarBody>(e)->id);
+    for (const Entity e : poseCars_) most = std::max(most, pools.body->get(e.index)->id);
     if (n > 0) memoryOf(most);   // (the list grown once, before any memory is handed out)
     for (std::size_t i = 0; i < n; ++i) {
-        const CityCarBody* body = world.get<CityCarBody>(poseCars_[i]);
+        const CityCarBody* body = pools.body->get(poseCars_[i].index);
         FitMemory& m = carMemory_[body->id];
         if (m.step == steps_ + kClaimed) { shared.push_back(i); continue; }
         m.step = steps_ + kClaimed;
@@ -200,54 +201,92 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
     }
     engine::sim_phase::decide(static_cast<int>(n), [&](int i) {
         const std::size_t k = static_cast<std::size_t>(i);
-        if (poseMemories_[k]) poseCalls_[k] = decideCarPose(world, poseCars_[k], sim, he, dt, poseMemories_[k]);
+        if (poseMemories_[k]) poseCalls_[k] = decideCarPose(pools, poseCars_[k], sim, he, dt, poseMemories_[k]);
     });
     for (const std::size_t i : shared)
-        poseCalls_[i] = decideCarPose(world, poseCars_[i], sim, he, dt, &carMemory_[world.get<CityCarBody>(poseCars_[i])->id]);
+        poseCalls_[i] = decideCarPose(pools, poseCars_[i], sim, he, dt, &carMemory_[pools.body->get(poseCars_[i].index)->id]);
     for (std::size_t i = 0; i < n; ++i) applyCarPose(world, poseCars_[i], poseCalls_[i]);
-    // (the memories of cars not posed this step go: see carMemory_)
-    for (FitMemory& m : carMemory_)
-        if (m.live && m.step != steps_) m = FitMemory{};
+    // (the memories of cars not posed this step go: see carMemory_. A car here given no pose is one of them; any other is
+    // a car gone from the world, so while the cars are the very ones of the last step only theirs are looked at -- not
+    // every memory of the island's 16,000, ADR-0569)
+    poseIds_.resize(n);
+    bool sameCars = n == lastPoseIds_.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        poseIds_[i] = pools.body->get(poseCars_[i].index)->id;
+        sameCars = sameCars && poseIds_[i] == lastPoseIds_[i];
+    }
+    if (sameCars) {
+        for (std::size_t i = 0; i < n; ++i) {
+            FitMemory& m = carMemory_[poseIds_[i]];
+            if (m.live && m.step != steps_) m = FitMemory{};
+        }
+    } else {
+        for (FitMemory& m : carMemory_)
+            if (m.live && m.step != steps_) m = FitMemory{};
+    }
+    lastPoseIds_.swap(poseIds_);
 }
 
 void CityPoses::poseCarNow(World& world, Entity car, const CitySim& sim) {
+    if (!world.alive(car)) return;
     const CityCarBody* body = world.get<CityCarBody>(car);
-    applyCarPose(world, car, decideCarPose(world, car, sim, halfExtents(sim), lastDt_, body ? &memoryOf(body->id) : nullptr));
+    applyCarPose(world, car, decideCarPose(CarPools(world), car, sim, halfExtents(sim), lastDt_, body ? &memoryOf(body->id) : nullptr));
 }
+
+CityPoses::CarPools::CarPools(World& world)
+    : body(world.componentPool<CityCarBody>()), link(world.componentPool<CityCarLink>()),
+      transform(world.componentPool<engine::Transform>()), prev(world.componentPool<engine::PrevTransform>()),
+      vehicle(world.componentPool<engine::Vehicle>()), kept(world.componentPool<CityCarKept>()),
+      roams(world.componentPool<CityCarRoams>()), lane(world.componentPool<CityCarOnLane>()),
+      pose(world.componentPool<CityCarPose>()) {}
+
+namespace {
+// (a car's component in its pool, or none: the pool may not exist yet)
+template <class T>
+T* inPool(engine::SparseSet<T>* pool, Entity e) { return pool ? pool->get(e.index) : nullptr; }
+template <class T>
+bool hasIn(const engine::SparseSet<T>* pool, Entity e) { return pool && pool->containsIndex(e.index); }
+}  // namespace
 
 void CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
     if (call.what == CarPoseCall::Do::TakeOff)
         world.remove<CityCarPose>(e);
-    else if (call.what == CarPoseCall::Do::Put)
-        world.add<CityCarPose>(e, call.pose);
+    else if (call.what == CarPoseCall::Do::Put) {
+        const CityCarPose* was = world.get<CityCarPose>(e);
+        CityCarPose pose = call.pose;
+        pose.version = was ? was->version + 1 : 1;
+        world.add<CityCarPose>(e, pose);
+    }
 }
 
 namespace {
-// (a standing car is asked of the ground again after this many fixed steps: a second at 60 Hz, ADR-0519)
-constexpr uint64_t kParkedReposeSteps = 60;
 bool samePlace(const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
 }  // namespace
 
-CityPoses::CarPoseCall CityPoses::decideCarPose(World& world, Entity e, const CitySim& sim, const std::vector<Vec3>& he,
+CityPoses::CarPoseCall CityPoses::decideCarPose(const CarPools& pools, Entity e, const CitySim& sim, const std::vector<Vec3>& he,
                                                 Real dt, FitMemory* mem) const {
     CarPoseCall call;
-    const CityCarBody* body = world.get<CityCarBody>(e);
-    const CityCarLink* link = world.get<CityCarLink>(e);
-    const engine::Transform* t = world.get<engine::Transform>(e);
-    const engine::PrevTransform* prev = world.get<engine::PrevTransform>(e);
-    if (!mem || !body || !link || !t || !prev || link->away || world.has<engine::Vehicle>(e) || carNowhere(world, e)) {
+    // (the cars come from the world's own list of them: alive, so asked by index)
+    const CityCarBody* body = inPool(pools.body, e);
+    const CityCarLink* link = inPool(pools.link, e);
+    const engine::Transform* t = inPool(pools.transform, e);
+    const engine::PrevTransform* prev = inPool(pools.prev, e);
+    const bool vehicle = hasIn(pools.vehicle, e);
+    const bool nowhere = carNowhere(inPool(pools.kept, e), hasIn(pools.roams, e), hasIn(pools.lane, e), vehicle);
+    if (!mem || !body || !link || !t || !prev || link->away || vehicle || nowhere) {
         call.what = CarPoseCall::Do::TakeOff;   // (its memory, not posed this step, goes with the others not posed)
         return call;
     }
     FitMemory& memory = *mem;
     memory.step = steps_;
     memory.live = true;
-    const CityCarOnLane* lane = world.get<CityCarOnLane>(e);
+    const CityCarOnLane* lane = inPool(pools.lane, e);
     const int variant = models.variantOf(body->slot, body->type);
     // A CAR STANDING OFF THE ROAD keeps its pose while it stands where it was posed (ADR-0519: the island's 6,700 parked
-    // household cars, each asked of the road deck every step, were 12 ms of a 22 ms step). Asked again once every
-    // kParkedReposeSteps, each car on its own step (its number), so ground that streams in under it is found within a
-    // second and the cars are not all asked at once.
+    // household cars, each asked of the road deck every step, were 12 ms of a 22 ms step). It is not asked of the ground
+    // again: the ground (CityGround's decks and terrain) is set when the city is built and never after, and a new city
+    // drops every fit memory (reset), so the answer could only be the same. (Asked once a second, the island's 16,000
+    // cars were 270 ground look-ups every step, ADR-0569.)
     FitMemory::Parked& parked = memory.parked;
     const engine::Transform& now = *t;
     const bool standing = !lane && samePlace(now.position, prev->value.position) && now.orientation.x == prev->value.orientation.x &&
@@ -255,7 +294,7 @@ CityPoses::CarPoseCall CityPoses::decideCarPose(World& world, Entity e, const Ci
                           now.orientation.w == prev->value.orientation.w;
     if (standing && parked.valid && parked.variant == variant && samePlace(parked.at, now.position) && parked.qx == now.orientation.x &&
         parked.qy == now.orientation.y && parked.qz == now.orientation.z && parked.qw == now.orientation.w &&
-        (steps_ + body->id) % kParkedReposeSteps != 0 && world.has<CityCarPose>(e))
+        hasIn(pools.pose, e))
         return call;   // (Keep)
     call.what = CarPoseCall::Do::Put;
     call.pose.body = carEntityPose(sim, lane, now, prev->value, variant, he, &memory, dt, &call.pose.road);
