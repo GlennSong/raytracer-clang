@@ -183,6 +183,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // 0, the first entity a level makes, and skipping that hid every lab's ground in play since 28fc0763)
             if (ctx.view.activeCameraEntity.valid() && entityIndex == ctx.view.activeCameraEntity.index) return;
             ++encEnt;
+            ctx.renderer.drawClassHint = static_cast<uint8_t>(r.drawClass);
             if (audit) {
                 BoundingSphere ab = ctx.renderer.getMeshBounds(r.mesh);
                 std::fprintf(stderr,
@@ -284,6 +285,7 @@ void RenderSystem::render(FrameContext& ctx) {
     auto drawGroup = [&](InstanceGroup& g) {
 
             if (g.transforms.empty()) return;
+            ctx.renderer.drawClassHint = static_cast<uint8_t>(g.drawClass);
             if (g.renderLayer & ctx.renderer.hiddenLayers) return;   // debug layer hidden
             if (!frustum.containsSphere(g.boundsCenter, g.boundsRadius)) return;
             // Live override (slider) wins over the level's per-group value, which
@@ -399,6 +401,7 @@ void RenderSystem::render(FrameContext& ctx) {
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,
                          cellOk, encT1);
     }
+    ctx.renderer.drawClassHint = 0;   // (what follows -- terrain, probe faces, debug -- is not the world walk's)
 
     // REFLECTION PROBES (ADR-0372/0374): ProbeSystem's slots, handed over when they change, and this frame's faces --
     // the static world only (the structures, scenery, furniture and ground paint within the board's reach), culled

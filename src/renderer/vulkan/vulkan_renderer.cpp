@@ -387,6 +387,7 @@ struct DrawItem {
     bool crowd = false;
     uint32_t crowdCmd = 0;
     bool crowdShadow = false;   // ...and its kind casts a shadow (the near walkers', ADR-0528)
+    uint8_t drawClass = 0;      // Renderer::drawClassHint as it was drawn: the shadow statistics' grouping only
 };
 
 // The sphere round a mesh's bounds under a transform (its largest axis scale), into an item's world bounds.
@@ -795,9 +796,12 @@ struct VulkanRenderer::Impl {
     // GPU PASS TIMES (RT_GPU_TIMES=1; Glenn: "get a breakdown"): a timestamp after each stage of the frame, one
     // query pool per frame slot, read when that slot's fence has passed (no stall). Logged every 120 frames.
     static constexpr int kGpuMarks = 9;   // start, shadows, scene, clouds, bloom, ssao, ssr, occlusion+dof, composite+ui
+    // ...and the shadow stage split (the second log line): one mark as the shadow pass itself begins (what runs before
+    // it -- the light bins, the sky, the air, the sky cube, the crowd -- was counted as "shadows"), one after each cascade
+    static constexpr int kShadowMarks = 1 + RT_MAX_CASCADES, kAllMarks = kGpuMarks + kShadowMarks;
     std::array<VkQueryPool, MAX_FRAMES_IN_FLIGHT> gpuTimePool{};
     std::array<bool, MAX_FRAMES_IN_FLIGHT> gpuTimeWritten{};
-    double gpuTickNs = 0, gpuAccumMs[kGpuMarks] = {};
+    double gpuTickNs = 0, gpuAccumMs[kGpuMarks] = {}, gpuShadowMs[kShadowMarks] = {};
     int gpuFrames = 0;
     double cpuWaitMs = 0, cpuRecordMs = 0, cpuQueueMs = 0;   // endFrame's CPU: fence wait, recording, submit + present
     void gpuMark(VkCommandBuffer cmd, int k) {
@@ -4038,7 +4042,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
         VkQueryPoolCreateInfo q{};
         q.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         q.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        q.queryCount = kGpuMarks;
+        q.queryCount = kAllMarks;
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
             if (gpuTickNs <= 0 || vkCreateQueryPool(device, &q, nullptr, &gpuTimePool[i]) != VK_SUCCESS) gpuTimePool[i] = VK_NULL_HANDLE;
         LOG_INFO("[vulkan] GPU pass timing on (tick %.2f ns)", gpuTickNs);
@@ -7086,14 +7090,53 @@ VkDescriptorSet VulkanRenderer::Impl::allocMaterialSet(const DrawItem& item) {
     return matSet;
 }
 
+// WHAT EACH CASCADE DRAWS (RT_SHADOW_STATS=1), averaged over 120 frames and logged: per kind of caster its draws,
+// instances and triangles; what was culled; and two measures of waste -- the instances an instanced draw sends although
+// their own sphere is outside the cascade (the cull is per draw, the whole batch goes when any of it is in), and the
+// instances smaller than two of the cascade's texels (a shadow too small to see)
+namespace {
+enum ShadowKind { SK_TERRAIN, SK_BUILDING, SK_TREE_CARDS, SK_SCENERY_SOLID, SK_SIM_BODY, SK_WALKER, SK_FURNITURE, SK_GROUND_PAINT,
+                  SK_OTHER, SK_COUNT };
+const char* const kShadowKindName[SK_COUNT] = {"terrain", "buildings", "tree cards (alpha-cut)", "scenery solid (wood, rocks, props)",
+                                               "sim bodies (cars, buses, trains)", "walkers (crowd)", "furniture", "ground paint",
+                                               "other"};
+struct ShadowTally {
+    double draws[SK_COUNT] = {}, instances[SK_COUNT] = {}, tris[SK_COUNT] = {};
+    double tested = 0, culled = 0, unbounded = 0;          // items tested against the sides, culled, with no sphere
+    double shadowOnly = 0, shadowOnlyTris = 0;            // the occluded (FLAG_SHADOW_ONLY) casters among the drawn
+    double outsideInstances = 0, outsideTris = 0;         // batch members outside the cascade, drawn anyway
+    double tinyInstances = 0, tinyTris = 0;               // members under two texels across
+    double cutSets = 0, cpuMs = 0, texel = 0;             // alpha-cut material sets allocated, recording time, texel (m)
+};
+// (DrawClass's numbers, engine/components.h: 1 terrain, 2 structure, 3 scenery, 4 furniture, 5 ground paint, 6 sim body)
+ShadowKind shadowKindOf(const DrawItem& item, bool cut) {
+    if (item.terrain) return SK_TERRAIN;
+    if (item.crowd) return SK_WALKER;
+    switch (item.drawClass) {
+        case 1: return SK_TERRAIN;
+        case 2: return SK_BUILDING;
+        case 3: return cut ? SK_TREE_CARDS : SK_SCENERY_SOLID;
+        case 4: return SK_FURNITURE;
+        case 5: return SK_GROUND_PAINT;
+        case 6: return SK_SIM_BODY;
+        default: return SK_OTHER;
+    }
+}
+}  // namespace
+
 void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
     static const bool shadowCullOff = std::getenv("RT_NO_SHADOW_CULL") != nullptr;   // A/B
+    static const bool shadowStats = std::getenv("RT_SHADOW_STATS") != nullptr;
+    static ShadowTally tally[RT_MAX_CASCADES];
+    static int tallyFrames = 0;
     // Render every cascade layer so all are in READ_ONLY layout for sampling;
     // inactive cascades are cleared only (no draws). cascadeCount==0 => sun casts
     // no shadow, but the clears still leave the array valid to sample (lit).
     VkViewport viewport{0, 0, float(SHADOW_MAP_SIZE), float(SHADOW_MAP_SIZE), 0.0f, 1.0f};
     VkRect2D scissor{{0, 0}, {SHADOW_MAP_SIZE, SHADOW_MAP_SIZE}};
     for (int c = 0; c < RT_MAX_CASCADES; ++c) {
+        const auto statT0 = std::chrono::steady_clock::now();
+        ShadowTally& st = tally[c];
         VkClearValue clear{};
         clear.depthStencil = {1.0f, 0};
         VkRenderPassBeginInfo rp{};
@@ -7127,17 +7170,24 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
                     len = std::sqrt(std::max(len, 1e-20f));
                     for (int k = 0; k < 4; ++k) planes[pi][k] /= len;
                 }
+                if (shadowStats) {   // the map's width is 2 / |the x row| (an orthographic box)
+                    const float w = 2.0f / std::sqrt(std::max(row(0, 0) * row(0, 0) + row(0, 1) * row(0, 1) + row(0, 2) * row(0, 2), 1e-20f));
+                    st.texel += w / SHADOW_MAP_SIZE;
+                }
             }
+            auto outside = [&](const float* centre, float radius) {
+                for (int pi = 0; pi < 4; ++pi)
+                    if (planes[pi][0] * centre[0] + planes[pi][1] * centre[1] + planes[pi][2] * centre[2] + planes[pi][3] < -radius)
+                        return true;
+                return false;
+            };
             for (const DrawItem& item : drawQueue) {
                 GpuMesh* m = meshes.get(item.mesh);
                 if (!m || m->indexCount == 0) continue;
                 if (item.crowd && !item.crowdShadow) continue;   // far travellers: beyond the cascades' reach
+                if (shadowStats) { if (item.worldRadius >= 0) st.tested += 1; else st.unbounded += 1; }
                 if (item.worldRadius >= 0 && !shadowCullOff) {
-                    bool out = false;
-                    for (int pi = 0; pi < 4 && !out; ++pi)
-                        out = planes[pi][0] * item.worldCenter[0] + planes[pi][1] * item.worldCenter[1] +
-                                  planes[pi][2] * item.worldCenter[2] + planes[pi][3] < -item.worldRadius;
-                    if (out) continue;
+                    if (outside(item.worldCenter, item.worldRadius)) { if (shadowStats) st.culled += 1; continue; }
                 }
                 // Debug-gizmo overlays (FLAG_OVERLAY), ground cover (FLAG_GRASS), the camera-turned impostor cards
                 // (FLAG_IMPOSTOR_VIEWS: their shadow-only crossed cards cast theirs) and SPRITES (FLAG_ALPHA_FROM_MAP: a
@@ -7179,9 +7229,70 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
                     vkCmdDrawIndexedIndirect(cmd, crowdCmds.buf, VkDeviceSize(item.crowdCmd) * 20u, 1, 20);
                 else
                     vkCmdDrawIndexed(cmd, m->indexCount, item.instanceCount, 0, 0, item.firstInstance);
+                if (shadowStats) {
+                    const ShadowKind k = shadowKindOf(item, cut);
+                    const double meshTris = m->indexCount / 3.0;
+                    // (a crowd draw's count is on the GPU: one draw, its instances unknown here)
+                    const double n = item.crowd ? 0.0 : item.instanceCount;
+                    st.draws[k] += 1;
+                    st.instances[k] += n;
+                    st.tris[k] += meshTris * n;
+                    if (cut) st.cutSets += 1;
+                    if (item.push.surfaceFlags[1] & RenderMaterial::FLAG_SHADOW_ONLY) {
+                        st.shadowOnly += 1;
+                        st.shadowOnlyTris += meshTris * n;
+                    }
+                    const float tiny = 2.0f * static_cast<float>(st.texel / (tallyFrames + 1));   // (the running texel)
+                    if (!item.crowd && item.instanceCount == 1 && item.worldRadius >= 0 && 2.0f * item.worldRadius < tiny) {
+                        st.tinyInstances += 1;
+                        st.tinyTris += meshTris;
+                    } else if (!item.crowd && item.instanceCount > 1 && m->bounds.radius > 0) {
+                        for (uint32_t i = 0; i < item.instanceCount; ++i) {
+                            const float* M = instanceData.data() + static_cast<std::size_t>(item.firstInstance + i) * 16;
+                            const Vec3& b = m->bounds.center;
+                            float centre[3];
+                            for (int r = 0; r < 3; ++r)
+                                centre[r] = M[r] * static_cast<float>(b.x) + M[4 + r] * static_cast<float>(b.y) +
+                                            M[8 + r] * static_cast<float>(b.z) + M[12 + r];
+                            float scale2 = 0;
+                            for (int col = 0; col < 3; ++col)
+                                scale2 = std::max(scale2, M[col * 4] * M[col * 4] + M[col * 4 + 1] * M[col * 4 + 1] + M[col * 4 + 2] * M[col * 4 + 2]);
+                            const float radius = static_cast<float>(m->bounds.radius) * std::sqrt(scale2);
+                            if (outside(centre, radius)) { st.outsideInstances += 1; st.outsideTris += meshTris; }
+                            else if (2.0f * radius < tiny) { st.tinyInstances += 1; st.tinyTris += meshTris; }
+                        }
+                    }
+                }
             }
         }
         vkCmdEndRenderPass(cmd);
+        gpuMark(cmd, kGpuMarks + 1 + c);
+        if (shadowStats) st.cpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - statT0).count();
+    }
+    if (shadowStats && ++tallyFrames == 120) {
+        const double n = tallyFrames;
+        for (int c = 0; c < activeCascadeCount; ++c) {
+            const ShadowTally& st = tally[c];
+            double draws = 0, tris = 0;
+            for (int k = 0; k < SK_COUNT; ++k) { draws += st.draws[k]; tris += st.tris[k]; }
+            std::string kinds;
+            char buf[256];
+            for (int k = 0; k < SK_COUNT; ++k) {
+                if (st.draws[k] <= 0) continue;
+                std::snprintf(buf, sizeof buf, "\n    %-36s %7.0f draws %8.0f instances %9.0f k tris", kShadowKindName[k], st.draws[k] / n,
+                              st.instances[k] / n, st.tris[k] / n / 1000.0);
+                kinds += buf;
+            }
+            LOG_INFO("[shadow] cascade %d (texel %.1f cm, %.0f m across): %.0f draws, %.0f k tris, recording %.2f ms on the CPU | "
+                     "tested %.0f, culled %.0f, no sphere %.0f | shadow-only (occluded) %.0f draws %.0f k tris | "
+                     "batch members outside the cascade %.0f (%.0f k tris) | under 2 texels %.0f (%.0f k tris) | alpha-cut sets %.0f%s",
+                     c, st.texel / n * 100.0, st.texel / n * SHADOW_MAP_SIZE, draws / n, tris / n / 1000.0, st.cpuMs / n,
+                     st.tested / n, st.culled / n, st.unbounded / n, st.shadowOnly / n, st.shadowOnlyTris / n / 1000.0,
+                     st.outsideInstances / n, st.outsideTris / n / 1000.0, st.tinyInstances / n, st.tinyTris / n / 1000.0,
+                     st.cutSets / n, kinds.c_str());
+        }
+        for (ShadowTally& st : tally) st = ShadowTally{};
+        tallyFrames = 0;
     }
 }
 
@@ -7440,7 +7551,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     vkBeginCommandBuffer(cmd, &begin);
     if (gpuTimePool[currentFrame]) {
-        vkCmdResetQueryPool(cmd, gpuTimePool[currentFrame], 0, kGpuMarks);
+        vkCmdResetQueryPool(cmd, gpuTimePool[currentFrame], 0, kAllMarks);
         gpuTimeWritten[currentFrame] = true;
     }
     gpuMark(cmd, 0);
@@ -7481,6 +7592,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     recordCrowd(cmd);   // the far travellers' instances, before any pass draws them
 
     // Cascaded shadow maps first (writes the depth array the lit pass samples).
+    gpuMark(cmd, kGpuMarks);
     recordShadowPass(cmd);
     gpuMark(cmd, 1);
     recordProbeCaptures(cmd);   // this frame's reflection-probe faces (ADR-0372: after the shadows, which set 0 samples)
@@ -7869,11 +7981,13 @@ void VulkanRenderer::Impl::drawFrame() {
     if (gpuTimePool[currentFrame]) cpuWaitMs += std::chrono::duration<double, std::milli>(GpuClock::now() - cw0).count();
     // This slot's GPU pass times are in (its fence passed): read, accumulate, report every 120 frames
     if (gpuTimePool[currentFrame] && gpuTimeWritten[currentFrame]) {
-        uint64_t ts[kGpuMarks] = {};
-        if (vkGetQueryPoolResults(device, gpuTimePool[currentFrame], 0, kGpuMarks, sizeof ts, ts, sizeof(uint64_t),
+        uint64_t ts[kAllMarks] = {};
+        if (vkGetQueryPoolResults(device, gpuTimePool[currentFrame], 0, kAllMarks, sizeof ts, ts, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
             for (int k = 1; k < kGpuMarks; ++k) gpuAccumMs[k] += (ts[k] - ts[k - 1]) * gpuTickNs * 1e-6;
             gpuAccumMs[0] += (ts[kGpuMarks - 1] - ts[0]) * gpuTickNs * 1e-6;
+            gpuShadowMs[0] += (ts[kGpuMarks] - ts[0]) * gpuTickNs * 1e-6;
+            for (int c = 1; c < kShadowMarks; ++c) gpuShadowMs[c] += (ts[kGpuMarks + c] - ts[kGpuMarks + c - 1]) * gpuTickNs * 1e-6;
             if (++gpuFrames == 120) {
                 const double n = gpuFrames;
                 LOG_INFO("[gpu] ms per frame: shadows %.2f scene %.2f clouds %.2f ssr+rays %.2f bloom %.2f ssao %.2f occlusion+dof %.2f "
@@ -7882,6 +7996,11 @@ void VulkanRenderer::Impl::drawFrame() {
                          gpuAccumMs[1] / n, gpuAccumMs[2] / n, gpuAccumMs[3] / n, gpuAccumMs[4] / n, gpuAccumMs[5] / n,
                          gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[0] / n, cpuWaitMs / n,
                          cpuRecordMs / n, cpuQueueMs / n, static_cast<int>(cpuGlobals.counts[0]));
+                LOG_INFO("[gpu] the shadows' share, ms per frame: before the cascades (light bins, sky, air, sky cube, crowd) %.2f"
+                         " | cascade 0 %.2f, 1 %.2f, 2 %.2f, 3 %.2f",
+                         gpuShadowMs[0] / n, gpuShadowMs[1] / n, gpuShadowMs[2] / n, gpuShadowMs[3] / n, gpuShadowMs[4] / n);
+                static_assert(kShadowMarks == 5, "the line above names four cascades");
+                for (double& m : gpuShadowMs) m = 0;
                 for (double& m : gpuAccumMs) m = 0;
                 cpuWaitMs = cpuRecordMs = cpuQueueMs = 0;
                 gpuFrames = 0;
@@ -9864,6 +9983,7 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
                               const RenderMaterial& material) {
     DrawItem item;
     item.mesh = handle;
+    item.drawClass = drawClassHint;
     item.sortPos[0] = static_cast<float>(transform.m[0][3]);
     item.sortPos[1] = static_cast<float>(transform.m[1][3]);
     item.sortPos[2] = static_cast<float>(transform.m[2][3]);

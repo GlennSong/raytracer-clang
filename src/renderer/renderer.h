@@ -1185,6 +1185,11 @@ public:
     // always drawn. Runtime-only; never serialized.
     uint32_t hiddenLayers = 0;
 
+    // WHAT THE NEXT DRAWS ARE, for the counts only: the DrawClass number (engine/components.h) of the drawable
+    // RenderSystem is about to submit. The Vulkan shadow statistics (RT_SHADOW_STATS=1) group each cascade's draws,
+    // instances and triangles by it. Never changes what is drawn.
+    uint8_t drawClassHint = 0;
+
     // Debug visualization: 0=normal, 1=AO only, 2=SSR only, 3=depth, 4=normals,
     // 5=shadow, 6=albedo, 7=facing (green=front / red=back), 8=shadow cascades
     int debugView = 0;
