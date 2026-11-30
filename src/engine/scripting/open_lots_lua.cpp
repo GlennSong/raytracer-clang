@@ -44,6 +44,46 @@ bool loadOpenLotsSource(const std::string& code, OpenLotBook& out, std::string* 
         }
     }
     lua_pop(L, 1);
+    lua_getfield(L, root, "fountains");
+    if (lua_istable(L, -1)) {
+        const int n = static_cast<int>(lua_rawlen(L, -1));
+        for (int i = 1; i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
+            if (lua_istable(L, -1)) {
+                const std::string prefab = strField(L, lua_gettop(L), "prefab");
+                const Real radius = numField(L, lua_gettop(L), "radius", 0.0);
+                if (prefab.empty() || radius <= 0) return fail("fountains[" + std::to_string(i) + "] needs a prefab and its radius");
+                book.fountains.emplace_back(prefab, radius);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, root, "garden");
+    if (lua_istable(L, -1)) {
+        const int g = lua_gettop(L);
+        book.gardenShed = strField(L, g, "shed");
+        book.gardenWater = strField(L, g, "water");
+        book.gardenCompost = strField(L, g, "compost");
+        lua_getfield(L, g, "bed");
+        if (lua_istable(L, -1)) {
+            book.gardenBedLength = numField(L, lua_gettop(L), "length", book.gardenBedLength);
+            book.gardenBedWidth = numField(L, lua_gettop(L), "width", book.gardenBedWidth);
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, g, "beds");
+        if (lua_istable(L, -1)) {
+            const int n = static_cast<int>(lua_rawlen(L, -1));
+            for (int i = 1; i <= n; ++i) {
+                lua_rawgeti(L, -1, i);
+                if (lua_type(L, -1) == LUA_TSTRING) book.gardenBeds.push_back(lua_tostring(L, -1));
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        if (book.gardenBedLength < 0.5 || book.gardenBedWidth < 0.3) return fail("garden.bed is too small");
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "playground");
     if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "equipment");
