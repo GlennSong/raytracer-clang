@@ -108,6 +108,14 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
     return cc;
 }
 
+// THE CASCADE'S REACH (ADR-0580): a sphere can throw a shadow into the cascade when it lies within the box's sides as
+// the sun sees them -- at any depth along the light, so a caster up toward the sun, or past the box's far end, still
+// counts. (The box's x and y run +-radius in lightView's space.)
+inline bool sphereInCascade(const CascadeFit& fit, const Vec3& centre, Real sphereRadius) {
+    const Vec3 p = fit.lightView.transformPoint(centre);
+    return std::abs(p.x) <= fit.radius + sphereRadius && std::abs(p.y) <= fit.radius + sphereRadius;
+}
+
 }  // namespace engine
 
 #endif

@@ -26569,3 +26569,47 @@ The rest of the tick is unchanged.
   - **The whole step:** 8.4–9.6 → 7.7–8.9 ms.
   - **fps:** 31.5–36.9 → 40.9–47.4, and 51.8 by minute 15. f3217911, before the cars, was 24.9–34.8.
   - **One dip.** Minute 4 read 19.7 fps with 22.8 ms a frame in the fixed steps, so the time went outside the sim (the frame's other 28 ms). No reload in the run.
+
+## ADR-0580 — Each shadow cascade draws only the instances inside it, and the ground pieces carry their bounds (2026-11-30)
+
+**Words:**
+- *Cascade*: one of the sun's shadow maps. The view is cut into depth ranges (the island uses 3), and each range gets its own square map seen from the sun, from 66 m across near the camera to 475 m across for the farthest. Every frame, each cascade draws everything that could throw a shadow into it.
+- *The cascade's box*: what a cascade's map covers, a box seen from the sun. Its *sides* are the four faces across the light.
+- *Instanced draw*: one draw of one mesh at many places (a model's parked cars, a forest's trees). Its rows of the instance buffer are the places.
+- *Bounding sphere*: the ball round a draw, used to throw it out cheaply. An instanced draw's sphere is round *all* its places.
+
+**Why:** measured with the new counts (RT_SHADOW_STATS=1, 81ba004b) at Port Penwood, Ivycombe and Saltwood at 07:45:
+- the shadow cascades took 17.4, 16.8 and 9.0 ms of GPU a frame. The nearest cascade, 66 m across, cost as much as the farthest, 475 m across;
+- about 88% of every cascade's triangles were cars: the island's ~16,000 household cars (ADR-0563), mostly parked, in about 20 instanced draws of ~4,200 triangles a car;
+- the cascade's test looked at a draw's one sphere. A car model's sphere goes round every car of that model on the island, so it touched every cascade, and the whole batch was drawn into every cascade, wherever its cars stood. Of ~65 M triangles a cascade, ~58 M were cars outside it;
+- the ground's pieces (the level of detail mesher's nodes, ADR-0036) had no sphere at all, so every piece, about 2.6 M triangles, went into every cascade.
+
+**What happens:**
+- **One cascade fit.** The Vulkan backend had its own copy of the fit. It now calls `computeCascadeFits` (`src/renderer/cascade_fit.h`), as WebGPU does, and keeps the fitted boxes for the frame (`cascadeFits`). Checked before anything used them: the old copy and the shared function were run side by side on 20,000 random cameras, suns, distances and cascade counts, and every view-projection matrix and split came out exactly the same (difference 0).
+- **The cascade's reach.** `sphereInCascade` (cascade_fit.h) says whether a sphere lies within a cascade's sides, at any depth along the light, the test the four side planes made before.
+- **Each cascade's draw list** (`buildShadowDraws`, run before the frame's instance rows are uploaded):
+  - a draw goes on the list when its sphere is in the cascade (as before);
+  - an instanced draw is looked at place by place: each place's own sphere from its row. If all are in, the draw keeps its own rows. If some are, their rows are copied after the frame's rows and the cascade draws only those. If none are, the cascade does not draw it;
+  - the walkers' draws (the crowd's count is on the GPU) and draws with no sphere are listed whole, as before.
+- **The ground pieces carry their spheres** (`drawTerrain`), so a cascade takes only the ground under it.
+- **The recording** walks each cascade's list. The draws, the pipelines, the alpha-cut leaves and the level of detail bands are unchanged.
+- **Kept to look at the difference:** `RT_NO_SHADOW_MEMBER_CULL=1` puts instanced draws in whole, as before. `RT_NO_SHADOW_CULL=1` still puts every caster in every cascade.
+- **Not done here:** ground paint still casts shadows. The renderer has no "casts no shadow" flag for a draw to carry (the draw class it now sees, `drawClassHint`, is for the counts only), so it is not a one-line change.
+
+**Checks:**
+- the unit suite 1,579/1,579, with the new `cascade_reach_takes_what_can_shadow_the_box`: a sphere at the box's middle, far up toward the sun and past the far end are in; one just past a side is out, and in the wider cascade;
+- the cascade cases 5/5;
+- nothing here runs in the simulation; the repeatability hashes read only the sim and its drawn groups.
+
+**Measured** (the viewer, island_8_nature, the same spots and hour, the same build folder, RT_VSYNC=0, 150 s each; GPU ms a frame):
+
+| Spot | cascades before (0 / 1 / 2) | after (0 / 1 / 2) | triangles a cascade, before → after | fps before → after |
+|---|---|---|---|---|
+| Port Penwood | 5.6 / 5.9 / 6.0 | 0.55 / 0.83 / 1.43 | 65–68 M → 3.6–9.7 M | 24.7 → 33.6 |
+| Ivycombe | 5.4 / 5.7 / 5.8 | 0.36 / 0.65 / 0.83 | 64–66 M → 3.5–6.0 M | 26.4 → 43.6 |
+| Saltwood | 2.8 / 3.0 / 3.2 | 0.40 / 0.57 / 0.78 | 33–35 M → 3.8–5.8 M | 35.4 → 42.1 |
+
+- **The CPU's price:** building the lists takes 0.46–0.72 ms a frame (every car's place tested against three boxes), and recording the cascades fell from 0.3–0.5 ms each to 0.06–0.19.
+- **What the old "shadows" figure also held:** the work before the cascades (the light bins, the sky, the air, the sky cube, the crowd) is 3.2–3.9 ms. It is not shadows, and is left.
+- The weather was not the same at Port Penwood (the clouds 0.23 → 1.57 ms, the scene 15.9 → 20.2 ms), so its fps understates the change; the cascades' times are the measure.
+- **What each cascade draws now:** buildings 1.2–2.5 M triangles, leaf cards up to 4.2 M (Penwood's far cascade), a few dozen ground pieces, and an unclassed 1.6 M in about 6 draws in every cascade (drawn whole: no sphere, or one round everything).

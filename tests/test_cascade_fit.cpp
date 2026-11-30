@@ -113,3 +113,24 @@ TEST_CASE(cascade_fit_is_look_direction_invariant) {
         CHECK((a[c].center - b[c].center).length() <= texel * 1.5);
     }
 }
+
+TEST_CASE(cascade_reach_takes_what_can_shadow_the_box) {
+    // sphereInCascade (ADR-0580), the test each cascade's casters pass: within the box's sides as the sun sees them,
+    // at any depth along the light
+    CascadeFit fits[4];
+    CascadeFitInput in = makeInput();
+    const int n = computeCascadeFits(in, fits);
+    const CascadeFit& near = fits[0];
+    const CascadeFit& far = fits[n - 1];
+    CHECK(sphereInCascade(near, near.center, 0.5));                              // at the box's middle
+    CHECK(sphereInCascade(near, near.center + in.sunDir * 2000.0, 0.5));        // far up toward the sun
+    CHECK(sphereInCascade(near, near.center - in.sunDir * 2000.0, 0.5));        // ...or past the box's far end
+    // across the light: a side's direction in world space (lightView's x axis), just past the edge and just touching
+    const Mat4 inv = near.lightView.inverse();
+    const Vec3 side = inv.transformPoint(Vec3(1, 0, 0)) - inv.transformPoint(Vec3(0, 0, 0));
+    CHECK(!sphereInCascade(near, near.center + side * (near.radius + 2.0), 1.0));
+    CHECK(sphereInCascade(near, near.center + side * (near.radius + 0.5), 1.0));
+    // the near box's out-of-reach point is inside the far one's (they share the camera's centre)
+    CHECK(sphereInCascade(far, near.center + side * (near.radius + 2.0), 1.0));
+    CHECK(!sphereInCascade(far, far.center + side * (far.radius * 3.0), 1.0));
+}
