@@ -890,6 +890,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     sim_.poses().models.groups = 0;   // (the sim's count of drawn models: carGroups_'s, kept as they are made)
     sim_.poses().reset();             // (the fit memories are the last city's cars')
     carMidGroups_.clear();
+    carFarGroups_.clear();
     carLights_.clear();
     carChassis_.clear();
     carWheels_.clear();
@@ -916,13 +917,13 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // load, and a baked mesh is plain data — determinism is intact.
         const bool vehScript = assets && fleetScripted;
 #endif
-        int fleetTriangles = 0, midTriangles = 0, midCount = 0;
+        int fleetTriangles = 0, midTriangles = 0, midCount = 0, farTriangles = 0, farCount = 0;
         for (int v = 0; v < fleetVariants; ++v) {
             MeshHandle mh{}, chassisMh{};
             std::vector<LampMarker> lights;
             std::vector<CarWheel> wheels;
-            engine::RenderMesh glassMesh, interiorMesh, midMesh;
-            Real midFrom = 0;
+            engine::RenderMesh glassMesh, interiorMesh, midMesh, farMesh;
+            Real midFrom = 0, farFrom = 0;
             bool seeInto = false;
             bool openSeat = false;
             float glassOpacity = 0.30f;
@@ -965,6 +966,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                         interiorMesh = std::move(recipe.interior);
                         midMesh = std::move(recipe.mid);
                         midFrom = static_cast<Real>(recipe.midFrom);
+                        farMesh = std::move(recipe.far);
+                        farFrom = static_cast<Real>(recipe.farFrom);
                         seeInto = recipe.seeInto;
                         glassOpacity = static_cast<float>(recipe.glassOpacity);
                         openSeat = recipe.openSeat;
@@ -1107,26 +1110,48 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             g.material.flags |= engine::RenderMaterial::FLAG_LAMP_STATE;   // its lenses light by the mask (ADR-0342)
             g.renderLayer = engine::LayerSim;   // debug layer toggle
             g.drawClass = engine::DrawClass::SimBody;
-            // THE MID-RANGE FORM: past midFrom the cheaper whole car draws instead, and the near body, its glass and
-            // its cabin stop there (InstanceGroup's per-instance distances)
-            Entity me{};
-            if (assets && !midMesh.vertices.empty() && midFrom > 0) {
+            // THE DISTANT FORMS (vehicles.lua `mid`, `far`): past midFrom the cheaper whole car draws instead, past
+            // farFrom the far stand-in (ADR-0570), each band carried by InstanceGroup's per-instance distances; the near
+            // body, its glass, its cabin and a bus's door leaves stop where the first distant form starts. The last form
+            // has no distance of its own: it draws to the level's simBody distance (DrawPolicy).
+            const bool hasMid = assets && !midMesh.vertices.empty() && midFrom > 0;
+            const bool hasFar = assets && !farMesh.vertices.empty() && farFrom > 0 && (!hasMid || farFrom > midFrom);
+            Entity me{}, fe{};
+            if (hasMid || hasFar) {
+                const Real nearTo = hasMid ? midFrom : farFrom;
+                g.drawDistance = nearTo;
+                for (Entity ne : {carGlassGroups_.back(), carGlassOpaqueGroups_.back(), carInteriorGroups_.back()})
+                    if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) ng->drawDistance = nearTo;
+                if (!carDoorLeaves_.empty() && carDoorLeaves_.size() == carGroups_.size() + 1)
+                    for (const DoorLeafGroups& lg : carDoorLeaves_.back())
+                        for (Entity ne : {lg.paint, lg.glass})
+                            if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) ng->drawDistance = nearTo;
+            }
+            if (hasMid) {
                 midTriangles += static_cast<int>(midMesh.indices.size() / 3);
                 ++midCount;
-                g.drawDistance = midFrom;
-                for (Entity ne : {carGlassGroups_.back(), carGlassOpaqueGroups_.back(), carInteriorGroups_.back()})
-                    if (InstanceGroup* ng = ne.valid() ? world.get<InstanceGroup>(ne) : nullptr) ng->drawDistance = midFrom;
                 me = world.create();
                 InstanceGroup mg = g;
                 mg.mesh = assets->acquireMesh(midMesh, "city:carmid" + std::to_string(v));
-                mg.drawDistance = 0;
+                mg.drawDistance = hasFar ? farFrom : 0;
                 mg.minDistance = midFrom;
                 world.add<InstanceGroup>(me, mg);
+            }
+            if (hasFar) {
+                farTriangles += static_cast<int>(farMesh.indices.size() / 3);
+                ++farCount;
+                fe = world.create();
+                InstanceGroup fg = g;
+                fg.mesh = assets->acquireMesh(farMesh, "city:carfar" + std::to_string(v));
+                fg.drawDistance = 0;
+                fg.minDistance = farFrom;
+                world.add<InstanceGroup>(fe, fg);
             }
             world.add<InstanceGroup>(e, g);
             carGroups_.push_back(e);
             sim_.poses().models.groups = static_cast<int>(carGroups_.size());
             carMidGroups_.push_back(me);
+            carFarGroups_.push_back(fe);
         }
 
         // PEOPLE ON THE BUS: seated figures posed from the same SAE manikin as
@@ -1200,7 +1225,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                      << " scripted car bodies (vehicles.lua), "
                      << fleetTriangles / std::max(1, scriptedCount)
                      << " tris/car avg; " << midCount << " mid-range bodies, "
-                     << midTriangles / std::max(1, midCount) << " tris avg";
+                     << midTriangles / std::max(1, midCount) << " tris avg; " << farCount << " far stand-ins, "
+                     << farTriangles / std::max(1, farCount) << " tris avg";
     }
     pedGroup_ = world.create();
     { InstanceGroup g; g.mesh = pedMesh; g.material = pedMaterial();
@@ -1811,7 +1837,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
             const auto it = masks.find(ids[vk.second]);
             if (it != masks.end()) g->transforms[vk.second].m[3][0] = static_cast<Real>(it->second);
         }
-    copyMidBodies(world);
+    copyDistantBodies(world);
 }
 
 // THE BUSES' BOARDS (ADR-0485; the boards themselves are ADR-0351's, engine/procgen/city/shop_signs.h): amber LED dots on
@@ -2104,34 +2130,47 @@ void CityRenderSystem::syncBusBoards(World& world) {
     busBoardsDrawn_ = boards;
 }
 
-// The mid-range groups draw the same cars as the near ones: their poses, ids (the renderer's interpolation) and lamp
-// masks, copied after the bake is complete (the mask is written last, syncCarLamps).
-void CityRenderSystem::copyMidBodies(World& world) {
-    for (std::size_t v = 0; v < carMidGroups_.size() && v < carGroups_.size(); ++v) {
-        if (!carMidGroups_[v].valid()) continue;
+// The distant forms' groups (mid and far, ADR-0570) draw the same cars as the near ones: their poses, ids (the renderer's
+// interpolation) and lamp masks, copied after the bake is complete (the mask is written last, syncCarLamps).
+void CityRenderSystem::copyDistantBodies(World& world) {
+    for (std::size_t v = 0; v < carGroups_.size(); ++v) {
         const InstanceGroup* near = world.get<InstanceGroup>(carGroups_[v]);
-        InstanceGroup* mid = world.get<InstanceGroup>(carMidGroups_[v]);
-        if (!near || !mid) continue;
+        if (!near) continue;
         // (the standing cars' prefix is the near group's, kept: copied whole only in the two bakes its own poses and last
         // step's are made anew, ADR-0569; else the rest after it)
         const std::size_t keep = v < kept_.standing.size() ? kept_.standing[v] : 0;
-        if (kept_.bakesSince <= 1 || keep == 0 || mid->transforms.size() < keep || mid->prevTransforms.size() < keep) {
-            mid->transforms = near->transforms;
-            mid->ids = near->ids;
-            mid->prevTransforms = near->prevTransforms;
-            mid->prevIds = near->prevIds;
-        } else {
-            const auto tail = [keep](auto& to, const auto& from) {
-                to.resize(keep);
-                to.insert(to.end(), from.begin() + static_cast<std::ptrdiff_t>(keep), from.end());
-            };
-            tail(mid->transforms, near->transforms);
-            tail(mid->ids, near->ids);
-            tail(mid->prevTransforms, near->prevTransforms);
-            tail(mid->prevIds, near->prevIds);
+        for (const std::vector<Entity>* forms : {&carMidGroups_, &carFarGroups_}) {
+            if (v >= forms->size() || !(*forms)[v].valid()) continue;
+            InstanceGroup* to = world.get<InstanceGroup>((*forms)[v]);
+            if (!to) continue;
+            if (kept_.bakesSince <= 1 || keep == 0 || to->transforms.size() < keep || to->prevTransforms.size() < keep) {
+                to->transforms = near->transforms;
+                to->ids = near->ids;
+                to->prevTransforms = near->prevTransforms;
+                to->prevIds = near->prevIds;
+            } else {
+                const auto tail = [keep](auto& into, const auto& from) {
+                    into.resize(keep);
+                    into.insert(into.end(), from.begin() + static_cast<std::ptrdiff_t>(keep), from.end());
+                };
+                tail(to->transforms, near->transforms);
+                tail(to->ids, near->ids);
+                tail(to->prevTransforms, near->prevTransforms);
+                tail(to->prevIds, near->prevIds);
+            }
+            to->boundsCenter = near->boundsCenter;
+            to->boundsRadius = near->boundsRadius;
+            // THE CHECK (a test's, setCheckKeptCars): a distant form is the near group's instances, bit for bit
+            if (checkKept_) {
+                bool same = to->transforms.size() == near->transforms.size() && to->ids == near->ids &&
+                            to->prevIds == near->prevIds && to->prevTransforms.size() == near->prevTransforms.size();
+                for (std::size_t i = 0; same && i < near->transforms.size(); ++i)
+                    same = std::memcmp(&to->transforms[i], &near->transforms[i], sizeof(Mat4)) == 0;
+                for (std::size_t i = 0; same && i < near->prevTransforms.size(); ++i)
+                    same = std::memcmp(&to->prevTransforms[i], &near->prevTransforms[i], sizeof(Mat4)) == 0;
+                if (!same) ++keptMismatches_;
+            }
         }
-        mid->boundsCenter = near->boundsCenter;
-        mid->boundsRadius = near->boundsRadius;
     }
 }
 

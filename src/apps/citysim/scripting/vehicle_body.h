@@ -67,9 +67,11 @@ struct CarBodyRecipe {
     // (the near body, its glass and cabin stop there). Empty: the near body is drawn at every distance.
     RenderMesh mid;
     double midFrom = 0.0;
-    // The FAR stand-in (`far`): the car's own silhouette in a few hundred triangles, in its colour, for the city's far
-    // band and the GPU crowd. Empty: the band's two-box stand-in.
+    // The FAR stand-in (`far`): the car's own silhouette in a few hundred triangles, in its colour, its lenses tagged,
+    // drawn from `farFrom` metres out (the mid form, or the near body where there is none, stops there; ADR-0570).
+    // Empty or farFrom 0: none, and the form before it is drawn to the level's simBody distance.
     RenderMesh far;
+    double farFrom = 0.0;
     bool seeInto = false;
     // `glass_opacity`: the clear glass's (a see-into or near car's), read as its absorption by mesh.frag's glass
     // filter -- a bus's tinted saloon glass is darker than a car's clear side window

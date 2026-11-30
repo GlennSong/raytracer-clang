@@ -247,6 +247,9 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
         lua_getfield(L, rec, "mid_from");
         body.midFrom = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
         lua_pop(L, 1);
+        lua_getfield(L, rec, "far_from");
+        body.farFrom = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
+        lua_pop(L, 1);
         lua_getfield(L, rec, "see_into");
         body.seeInto = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);

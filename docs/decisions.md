@@ -26679,3 +26679,52 @@ So a building or a car behind or beside the camera threw no shadow, even when th
 - **What it adds:** about 600–1,150 entities and 2,500–4,150 instances a frame drawn shadow-only. The far cascade's draws go from ~530–630 to ~1,350–1,580, and its triangles from 7 M to 14–17 M.
 - **The price:** 1.5–2.2 ms of GPU, most of it in the far cascade, plus 0.6–1.2 ms of CPU in the encode and 0.15 ms in the draw lists.
 - **Where the waste is:** a cascade's box is centred on the camera (ADR-0017: so it does not swim as you turn). The far box therefore covers as much ground behind the camera as ahead of it, and the volume takes every caster there, though only what falls on the slice of view the cascade shades can ever be seen. Culling each cascade's casters to its own slice of the view, seen from the sun, would take that back. It is the next step, not done here.
+
+## ADR-0570 — The island's cars draw a far stand-in past 150 m: three forms, each to its own distance (2026-11-30)
+
+**Words:**
+- *A car's drawn forms*, all from vehicles.lua:
+  - the *near* body (smooth shell, wheels, glass and cabin; about 12,800 triangles);
+  - the *mid-range* form (the faceted cage with the smooth body's normals; about 4,800);
+  - the *far stand-in* (`kit_far`: the same profile lofted through its key stations only, sharp, eight-sided wheels; about 650 with its lenses).
+- *The draw-distance policy* (`DrawPolicy`, `render.drawDistances` in a level): metres by content class. A car is `simBody`. A group's own `drawDistance` and `minDistance` win over it: that is how a matched pair of forms hands over.
+
+**Why:** the island has no `render.drawDistances`, and the mid-range group's `drawDistance` was 0, so every car on the island drew its mid-range form to the horizon. Four slots have no mid-range form (the bus among them), and those drew their 12,800-triangle near body at every distance. At Port Penwood, at 78dbd378, that was about 57 M of the scene's 68.6 M triangles: the cars of the whole island, at about 4,800 each. By 4b81e1c9 the shadow pass's own culling (ADR-0580/0581) had left Penwood's view with 12.8 M, but Saltwood still drew 36.8 M. The far stand-in had been built for every kit slot since 2026-11-06 and loaded into `CarBody::far`, but nothing drew it after the far band went (ADR-0499).
+
+**What happens** (`city_render.cpp`, the car groups; `vehicles.lua`):
+- **Three bands, the recipe's.**
+  - Near to `mid_from` (50 m, as before).
+  - The mid-range form from there to `far_from`: 150 m, `FLEET_FAR_FROM`, new, beside `FLEET_MID_FROM`.
+  - The far stand-in from `far_from` on.
+  - A slot with no mid-range form goes from its near body to the far one at `far_from`.
+  - Each band edge is the groups' own pair (`drawDistance` on the nearer, `minDistance` on the farther), as near and mid were.
+  - The near body's glass, cabin and a bus's door leaves stop where the first distant form starts (the door leaves drew at every distance).
+- **The last form has no distance of its own.** It draws to the level's `simBody` distance: one policy, unchanged. The island sets none, so a freeway seen from a tower still has its cars, at about 650 triangles each. A level that wants them gone past a distance says so in `render.drawDistances.simBody`.
+- **The far stand-in's lamps.** `kit_far` now casts the head and tail lenses onto its own shell (`kit.lamps`, coarse, no grille) and tags them as the near body's are (`lens_tag`). The far form's lamps light from the same mask at night. Every kit slot's far form has as many lens vertices as its mid-range form.
+- **One copy for both distant forms** (`copyDistantBodies`, which replaces `copyMidBodies`). The mid and far groups are the near group's instances, poses, ids and lamp masks, copied once the bake is done. With ADR-0569's kept prefix, only the rest after the prefix is copied, except in the two bakes after the prefix is made anew.
+- **The fleet's load line** says how many far stand-ins there are and their triangles: "14 far stand-ins, 646 tris avg" on river_town's fleet, "17 far stand-ins, 635 tris avg" on the island's.
+
+**What this deletes:** `copyMidBodies`; the near body drawn at every distance for a slot with no mid-range form.
+
+**Checks:**
+- **ADR-0569's kept-prefix check** now also compares each distant form's group with the near group, instance by instance, every bake. It is 0 in the 1-vs-N cases and near_tier's crowd case.
+- **The state hashes hold**, at 4b81e1c9 with and without this change: river_town 0xaa0040765758fac9, the island 0x076b068a8d81ffd1 (1, 4 and 24 threads), the walker capsules 0x70d1a9116fbf7d25 and near_tier_in_the_crowd 0x36a0a9eb668b49e0.
+- **Re-pinned: the drawn hashes,** because the far groups are new instance groups the hash takes in. Neither is pinned to a number; each is the same at 1, 4 and 24 threads:
+  - river_town 0x03a52c8db9574603 → 0x5bc04848ff2e7594;
+  - the island 0x5ac900a4c16fd023 → 0xff2814dec63625f6.
+  - (Checked on 26fa1fb3 first: 0xc5af09f4f20d7b3d → 0xc0a39377b77655dd and 0xe706d52b0b3125a1 → 0x29d1bab36c2def29.)
+- **Suites:** unit 1,580, driving 202, brain_lab 13/13.
+- **Failing the same with and without it at 4b81e1c9:**
+  - **The merge's lots tag** (2026-11-30.1) moved river_town's pins: crowd_drives 18 checks, far_people 7, without_the_driving 2. Also near_tier_in_the_crowd's 9 (its 5 hit checks and its counts).
+  - **As before:** traffic_lab_v2's reports (#320), river_town's grades, near_tier no_way_past.
+
+**Measured** (the viewer, run_shadow.sh, 4 minutes each, 4b81e1c9 → this; medians):
+
+| | scene triangles | GPU scene pass | GPU shadows | GPU total | fps | CPU: instance groups encoded |
+|---|---|---|---|---|---|---|
+| Saltwood start spot | 36.8 M → 14.4 M | 11.6 → 7.8 ms | 7.3 → 6.9 ms | 20.1 → 15.9 ms | 37.5 → 37.1 | 6.32 → 6.47 ms |
+| Port Penwood | 12.8 M → 9.0 M | 5.4 → 5.0 ms | 6.5 → 6.9 ms | 12.8 → 12.8 ms | 46.8 → 43.9 | 5.04 → 5.63 ms |
+
+- **The GPU's frame** at Saltwood is 4.2 ms shorter. The frame rate does not move, because both spots are held by the CPU (27 ms and 22 ms frames against 16 and 13 ms of GPU).
+- **The price** is on the CPU: a third group to test, instance by instance (95,000 → 110,000 instances tested a frame at Saltwood; 83,000 → 98,000 at Penwood). That is 0.15 ms of encode at Saltwood and 0.6 at Penwood. Penwood's fps difference is within its run-to-run noise plus that.
+- **Shadows.** The far cascade's triangles fall a little (Saltwood 14.2 → 12.0 M), since the shadow pass draws the same groups.

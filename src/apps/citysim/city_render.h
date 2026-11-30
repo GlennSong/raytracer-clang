@@ -512,7 +512,11 @@ private:
     // the same instances as carGroups_ (copied once the bake is done, lamp masks and all), the near group stopping
     // where this one starts. Invalid where the recipe has none.
     std::vector<engine::Entity> carMidGroups_;
-    void copyMidBodies(engine::World& world);
+    // THE FAR STAND-INS (vehicles.lua `far`, ADR-0570): per variant, the car's silhouette drawn from `far_from` out to
+    // the level's simBody distance, the mid form (or the near one, where there is none) stopping there; the same
+    // instances again. Invalid where the recipe has none.
+    std::vector<engine::Entity> carFarGroups_;
+    void copyDistantBodies(engine::World& world);
     std::vector<std::vector<int>> carAgentIds_;           // parallel to bakes
     std::vector<std::pair<uint32_t, uint32_t>> onLaneInstances_;   // (model, instance) of each car on a lane this bake
     // THE STANDING CARS' KEPT PREFIX (ADR-0569): each model's body, mid and glass groups begin with the cars standing off

@@ -456,7 +456,7 @@ vehicle.drivable = {
 --            becomes a Jolt Vehicle that grows its own wheels, and wants the body without them)
 --   wheel_layout = { { pos=, radius=, width=, steered=, driven=, hand_brake= }, ... } -- the same wheels as data, for
 --            the promoted car's Jolt config
---   glass, interior, mid, mid_from, far, seats, doors, driver_seat, rear_hip, see_into, open_seat
+--   glass, interior, mid, mid_from, far, far_from, seats, doors, driver_seat, rear_hip, see_into, open_seat
 --   lights = { { name=, pos={x,y,z} }, ... }   -- named markers (lamps, the bus's dest_sign). +Z forward, x>0 left.
 -- Each publishes its own `size` and the sim adopts it (CitySim::setFleet).
 -- (The classic mesh.car fleet retired 2026-11-06, ADR-0349: Glenn, "we may also just need to drop those classic
@@ -478,6 +478,9 @@ local FLEET_KIT_LEVEL = 1
 -- normals"): the faceted cage, a third of the smooth body's triangles, every vertex shaded with the smooth body's
 -- normal (mesh.transfer_normals), its glass dark and merged in, its wheels baked.
 local FLEET_MID_FROM = 50
+-- ...AND PAST THIS (m) ITS FAR STAND-IN (ADR-0570): the island's cars all drew their mid-range form to the horizon --
+-- 57 M of Port Penwood's 68.6 M scene triangles. A slot with no mid-range form goes from its near body to the far one.
+local FLEET_FAR_FROM = 150
 -- The mid-range car: the kit's level-0 parts painted like the near ones, normals from the near (smooth) parts
 local function kit_mid(P, color, near, wheels)
   local car = kit.build(P, 0, { coarse = true })
@@ -491,10 +494,12 @@ local function kit_mid(P, color, near, wheels)
 end
 -- THE FAR STAND-IN (Glenn, 2026-11-06: "something in the distance that doesn't look like a cube on a cube"): the same
 -- profile lofted through only its key stations (the ends, the arches, the glass keys) with every corner sharp -- the
--- car's own silhouette, a few hundred triangles -- its glass dark, eight-sided wheels in the arches. The city's far
--- band and the GPU crowd draw it past the near tier, in the slot's own colour.
+-- car's own silhouette, a few hundred triangles -- its glass dark, eight-sided wheels in the arches. The city draws it
+-- past FLEET_FAR_FROM, in the slot's own colour; its head and tail lenses are tagged as the near body's are, so a far
+-- car's lamps light at night (ADR-0570: kit.lamps on the far shell, no grille).
 local function kit_far(P, color)
-  local Q = setmetatable({ radii = { bottom = 0, side = 0, shoulder = 0, glass = 0, roof = 0 }, lines = false },
+  local Q = setmetatable({ radii = { bottom = 0, side = 0, shoulder = 0, glass = 0, roof = 0 }, lines = false,
+                           grille = false },
                          { __index = P })
   local half, g = P.length * 0.5, P.glass
   local zs = {}
@@ -507,12 +512,18 @@ local function kit_far(P, color)
   for _, z in ipairs(zs) do if #st == 0 or z - st[#st] > 0.05 then st[#st + 1] = z end end
   Q.stations = st
   local B = kit.body(Q)
+  do   -- (the lenses, cast onto the far shell itself, coarse)
+    local _, top = B:bounds()
+    local lamps = { polys = {}, height = top[2], coarse = true }
+    kit.lamps(Q, lamps, B)
+    for _, x in ipairs(lamps.polys) do B:append(x) end
+  end
   local lo, hi = B:bounds()
   B:translate{ 0, -0.5 * hi[2], -0.5 * (lo[3] + hi[3]) }
   local parts = {}
   for name, part in pairs(B:to_parts{ autosmooth = 8 }) do
-    local col = name == "body" and color or (KIT_TINT[name] or { 0.1, 0.1, 0.11 })
-    parts[#parts + 1] = mesh.paint(part, col)
+    local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.1, 0.1, 0.11 })
+    parts[#parts + 1] = lens_tag(mesh.paint(part, col), name)
   end
   local cy, cz = 0.5 * hi[2], 0.5 * (lo[3] + hi[3])
   local tyre = { 0.05, 0.05, 0.055 }
@@ -598,6 +609,7 @@ local function kit_car(spec, color)
     mid = mid,
     mid_from = mid and FLEET_MID_FROM or nil,
     far = kit_far(P, color),
+    far_from = FLEET_FAR_FROM,
     wheel_layout = layout,
     lights = car.lights,
     size = car.size,
