@@ -25335,14 +25335,35 @@ The first load grows the tree models: 271 s once. The frame was about 75 fps, th
 
 The average is no worse. The p95 reads about half a millisecond higher, inside what one run moves by but worth watching. The island stands 15,504 outdoor copies in 463 ground tiles, as 10,193 draw groups and 103,126 transforms.
 
+**Part 3, community gardens (same day):**
+- **A garden's raised beds, shed, water butt and compost bins are prefabs** (`open_lots.lua` `garden`: the bed prefabs a bed is rolled from, a bed's size, and the three others). The lot pass lays the same columns of beds up the lot with the shed's corner kept clear; the sculpted beds, crops, shed and bins are deleted. A shed's door opens and a compost bin's lid lifts.
+- **A bed is one size now** (2.4 by 1.2 m, the model's), where the sculpt made 3 m beds on a deep lot and 2 m on a shallow one.
+- **The allotment models have a far shape** (`allotment.lua`): a bed, a shed and a compost bin were gone past 45 m, which would have left a garden bare gravel from the street.
+- Not measured on the island by itself. **Seen in the game** (river_town, from a garden's gate): the shed, the water butt on its blocks and a raised bed standing on the gravel inside the fence; beside another garden's gate the game offers "park bench: lie down" with a second use to switch to, so a bench copy's uses reach the player.
+
+**Part 4, park and plaza fountains (same day):**
+- **The fountain at the middle of a park's round, and of a roomy plaza, is a prefab.** `open_lots.lua` `fountains` lists them with their radius; `fountainFor(room)` takes the largest that fits. The lathe-turned basin and its water disc are deleted from both places.
+- **A fountain is one of two sizes now** (3.2 m and 5.5 m across), where the sculpt scaled its basin to the round.
+- Tests pass. **Not seen in the game and not measured.**
+
+**Measured again with parts 3 and 4** (the same way, old and new in turn):
+
+| | frame avg (ms) | p95 (ms) | drawing (ms) | fixed step (ms) | GPU buffers |
+|---|---|---|---|---|---|
+| before | 25.66, 25.35, 25.26 | 33.41, 32.79, 32.88 | 6.71, 6.69, 6.67 | 16.48, 16.21, 16.15 | 3,523 MB |
+| parts 1 to 4 | 25.93, 25.97, 25.31 | 32.83, 33.15, 33.86 | 6.81, 6.81, 6.62 | 16.70, 16.74, 16.30 | 3,487 MB |
+
+**About 0.3 ms slower on average (1%), and the new run is the slower one in each of the three pairs**, so this is a small real cost, not noise. Memory is 36 MB lower. The gardens doubled the count: the island now stands 31,826 outdoor copies (about 16,000 of them garden beds) as 20,990 draw groups and 184,924 transforms. The first thing to try is fewer groups: the renderer walks every group several times a frame whether or not it is near.
+
 **Lots tag:** `2026-11-25.3`, with Glenn's OK given directly on 2026-11-25. Every level re-bakes its lots once.
 
 **Seen in the game** (river_town, from a playground's gate): sandpit, seesaw, climbing frame, slide and swings standing on the rubber inside the fence.
 
 **What is left:**
-- **Gardens, park fountains, the quad and the sports field** are still sculpted. Parts 3 on.
+- **Still sculpted:** the quad's and the paseo's rounds with their fountains (their stone rims are seats the city uses, placed by the rim's radius, so they go together with the round), the paseo's planters and string lights, a plaza's lamps and planters, and the sports field's goals.
 - **On a slope a piece stands at the ground height under its own middle**, upright, so a wide piece (the sandpit) is part buried on one side. The old sculpted pieces followed the slope instead. A playground lot wants a level pad.
-- **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a bench, a café terrace and a beach look with the prefabs.
+- **Not checked in the game:** walking into the equipment (the streamed bodies), using a swing in a city playground, and how a café terrace and a beach look with the prefabs.
+- **Two viewers on the one 10 GB card crash the second** (a segfault in the driver under ImGui's texture update, its log ending "near scene: budget 0 MB"). It looked like a fault of this step until the other viewer was closed.
 - **Too many draw groups:** 10,193 for the island's outdoor copies (a prefab is several parts at two levels, in every tile it stands in). It measures no worse, but fewer, larger groups for the far level is owed.
 - **A beach umbrella has no body**: the kit's box for it is its whole canopy down to the sand.
 - **A build without scripting stands no outdoor furniture**, as it stands no kerb props: the names come from `open_lots.lua`.
