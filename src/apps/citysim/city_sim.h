@@ -1243,6 +1243,19 @@ private:
         WalkStats walk;
     };
     std::vector<MoveSlot> moveSlots_;
+    // ...each block of agents' people out on the street (the street list, made a block at a time)
+    struct StreetBlock {
+        std::vector<int> street, active;
+    };
+    std::vector<StreetBlock> streetBlocks_;
+    // ...and the walkers' files for the gaps (computeGaps): each walker on its route by file, sorted; each file's first
+    struct GapEntry {
+        long long key = 0;
+        Real along = 0;
+        int id = 0;
+    };
+    std::vector<GapEntry> gapEntries_, gapFirsts_;
+    std::vector<std::size_t> gapFileFrom_;
     std::vector<std::vector<int>> gathered_;
     RailSim rail_;
     TrainRiders trainRiders_;

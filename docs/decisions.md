@@ -26516,7 +26516,7 @@ Nearly all those cars stand. Each one still paid, every step:
   | Jacobi | 24 + 4×4 | 1.0–5.9 | 1.49–1.65 ms |
 
   To keep as few overlaps, Jacobi needs twice the passes. At 4 threads that costs more than Gauss-Seidel does alone, so it is not kept.
-- **Not on the pool yet:** the rehash (1.3–1.4 ms, the tick's largest part) and the gaps (0.55–0.78 ms).
+- **Not on the pool yet:** the rehash (1.3–1.4 ms, the tick's largest part) and the gaps (0.55–0.78 ms). Done in the second commit below.
 
 **What this deletes:**
 - `RT_SOLVER_REQUERY`, ADR-0530's A/B switch for the solver's old grid query each pass, and its code;
@@ -26540,3 +26540,32 @@ Nearly all those cars stand. Each one still paid, every step:
 | this, 4 threads | 3.79–4.02 | 0.28–0.31 | 0.25–0.35 | 0.59–0.68 |
 
 The rest of the tick is unchanged.
+
+**Then, the rehash and the gaps (a second commit under this ADR):**
+- **What the rehash was.** Timed by part (temporary timers, the island at Saltwood): 1.13 ms of its 1.19 a tick was finding who is out on the street, by reading every one of the island's 113,581 agents' records. Placing the 1,250–1,570 people out in the grid took 0.04 ms, and the seats and tracks 0.01.
+  - **The scan, a phase on the job pool.** The agents are split into 64 fixed blocks. Each block lists its own people out (and those moving), and the lists are joined in block order. That gives the same lists, in agent order, at any thread count.
+  - The grid's placing stays on one thread.
+- **The gaps:**
+  - **A sorted list, not a map of lists.** The walkers' files were an `unordered_map` of lists, made afresh each tick. They are now one list of (file, how far along, walker) sorted by all three, so each file's walkers are together, nearest its start first (ties to the lower number), as each file's list was. Each file's first walker is found by a binary search over the files' firsts.
+  - **Each file on its own, on the job pool.** A walker is in one file, so it writes only its own gap.
+  - **The follow across a join, on the job pool.** Each walker reads the files' firsts and writes only its own slots.
+- **Checks:**
+  - **Bit-identical, nothing re-pinned:**
+    - the state hashes (river_town 0xfc3e657353b9db97, the island 0xdca020796d0dce2d) and the drawn ones (0xc5af09f4f20d7b3d, 0xe706d52b0b3125a1), each the same at 1, 4 and 24 threads;
+    - the walker capsules (0x88007bdbb74922d9) and near_tier_in_the_crowd (0x48ecaf37ec2bf0f9);
+    - river_town's crowd, far and no-driving pins;
+    - ADR-0569's sleeper and kept-prefix checks, at 0.
+  - **Suites:** unit 1,578, driving 202, brain_lab 13/13.
+  - **Failing as before:** traffic_lab_v2's reports (#320), river_town's grades, near_tier's in_the_crowd hit checks and no_way_past.
+- **Measured**, the crowd's tick on the island from 07:45, minutes 1–6 at 4 threads, ms a tick:
+
+  | | total | rehash | gaps |
+  |---|---|---|---|
+  | before | 3.40–3.53 | 1.18–1.20 | 0.52–0.61 |
+  | after | 2.32–2.54 | 0.47–0.53 | 0.25–0.28 |
+
+  The viewer, at the Saltwood start spot, 15 minutes, minutes 6–12:
+  - **The crowd's tick:** 3.71 → 2.17 ms on the ticks.
+  - **The whole step:** 8.4–9.6 → 7.7–8.9 ms.
+  - **fps:** 31.5–36.9 → 40.9–47.4, and 51.8 by minute 15. f3217911, before the cars, was 24.9–34.8.
+  - **One dip.** Minute 4 read 19.7 fps with 22.8 ms a frame in the fixed steps, so the time went outside the sim (the frame's other 28 ms). No reload in the run.

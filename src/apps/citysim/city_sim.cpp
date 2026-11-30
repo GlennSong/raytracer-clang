@@ -2489,64 +2489,87 @@ void CitySim::computeGaps() {
         const Real entry = s.forward ? s.from : W - s.from;
         return entry + metresOnStep;
     };
-    std::unordered_map<long long, std::vector<std::pair<Real, int>>> lanes;
+    // THE FILES, sorted (ADR-0567): every walker on its route as (its file's key, how far along, its number), sorted so
+    // each file's walkers are together, nearest its start first (ties: the lower number) -- the order each file's list
+    // had when they were kept in a map of lists, which only ever looked at one file at a time
+    std::vector<GapEntry>& onFiles = gapEntries_;
+    onFiles.clear();
     for (int i : active_) {
         const Agent& a = agents_[static_cast<std::size_t>(i)];
         if (!onRoute(a)) continue;
-        lanes[keyOf(a, a.leg)].push_back({wayAlong(a.route.steps[static_cast<std::size_t>(a.leg)], a.distOnLeg), i});
+        onFiles.push_back({keyOf(a, a.leg), wayAlong(a.route.steps[static_cast<std::size_t>(a.leg)], a.distOnLeg), i});
     }
-    // (walk, way, file) -> the walker nearest its start, so a follower coming onto that walk picks it up as its leader
-    std::unordered_map<long long, std::pair<Real, int>> minEntry;
-    for (auto& kv : lanes) {
-        std::vector<std::pair<Real, int>>& v = kv.second;
-        std::sort(v.begin(), v.end(), [](const std::pair<Real, int>& a,
-                                          const std::pair<Real, int>& b) {
-            return a.first != b.first ? a.first < b.first : a.second < b.second;
-        });
-        minEntry[kv.first] = { v.front().first, v.front().second };
-        for (std::size_t k = 0; k + 1 < v.size(); ++k) {
+    std::sort(onFiles.begin(), onFiles.end(), [](const GapEntry& x, const GapEntry& y) {
+        if (x.key != y.key) return x.key < y.key;
+        return x.along != y.along ? x.along < y.along : x.id < y.id;
+    });
+    // ...each file's first walker (walk, way, file -> the walker nearest its start), so a follower coming onto that walk
+    // picks it up as its leader; and where each file begins in the list
+    std::vector<GapEntry>& firsts = gapFirsts_;
+    std::vector<std::size_t>& fileFrom = gapFileFrom_;
+    firsts.clear();
+    fileFrom.clear();
+    for (std::size_t k = 0; k < onFiles.size(); ++k)
+        if (k == 0 || onFiles[k].key != onFiles[k - 1].key) {
+            firsts.push_back(onFiles[k]);
+            fileFrom.push_back(k);
+        }
+    fileFrom.push_back(onFiles.size());
+    // EACH FILE ON ITS OWN, A PHASE ON THE JOB POOL: its walkers' gaps to the next one ahead, written to their own slots
+    // (a walker is in one file only)
+    engine::sim_phase::decide(static_cast<int>(firsts.size()), [&](int f) {
+        const std::size_t lo = fileFrom[static_cast<std::size_t>(f)], hi = fileFrom[static_cast<std::size_t>(f) + 1];
+        for (std::size_t k = lo; k + 1 < hi; ++k) {
             // WALKERS go side by side, not in file: one LEVEL with me (within a body's depth along the way) is not in
             // front of me -- the lean takes us past each other. Counted as a leader, a crowd that set off from one
             // door together (a class change) stood at the same distance, each held behind the next, for ever.
             std::size_t j = k + 1;
-            while (j < v.size() && v[j].first - v[k].first < kPedSideBySide) ++j;
-            if (j >= v.size()) continue;
-            const Real g = std::max(Real(0), v[j].first - v[k].first);
-            if (g >= gaps_[v[k].second]) continue;
-            gaps_[v[k].second] = g;
-            minGaps_[v[k].second] = pairMinGap(v[k].second, v[j].second);
-            leaderSpeeds_[v[k].second] = agents_[v[j].second].speed;
+            while (j < hi && onFiles[j].along - onFiles[k].along < kPedSideBySide) ++j;
+            if (j >= hi) continue;
+            const std::size_t me = static_cast<std::size_t>(onFiles[k].id);
+            const Real g = std::max(Real(0), onFiles[j].along - onFiles[k].along);
+            if (g >= gaps_[me]) continue;
+            gaps_[me] = g;
+            minGaps_[me] = pairMinGap(onFiles[k].id, onFiles[j].id);
+            leaderSpeeds_[me] = agents_[static_cast<std::size_t>(onFiles[j].id)].speed;
         }
-    }
+    });
+    const auto firstOn = [&](long long key) -> const GapEntry* {
+        const auto it = std::lower_bound(firsts.begin(), firsts.end(), key, [](const GapEntry& e, long long k) { return e.key < k; });
+        return it != firsts.end() && it->key == key ? &*it : nullptr;
+    };
     // FOLLOWING ACROSS A JOIN: the front walker on a walk (no leader ahead on its own) keeps its gap to whoever is
     // ahead on the next steps of its route, the same way and file, within kFollowSight route metres. Never a walker
     // on a crossing: it walks on off the carriageway onto the pavement, beside whoever stands there, and is not held in
     // the road behind a queue on the far side. (Held there, river_town's crowd locked at one corner: a queue for the
     // next crosswalk filled the short corner walk, the people crossing to it stood on the first crosswalk behind it,
     // and the cars that gave way to them stood for good, among them the cars the queue was waiting for a gap in.)
+    // Each walker on its own, a phase on the job pool: it reads the files' first walkers, writes its own slots.
     constexpr Real kFollowSight = 20.0;
-    for (int i : active_) {
+    engine::sim_phase::decide(static_cast<int>(active_.size()), [&](int k) {
+        const int i = active_[static_cast<std::size_t>(k)];
         const Agent& a = agents_[static_cast<std::size_t>(i)];
-        if (gaps_[static_cast<std::size_t>(i)] != INF) continue;   // has a leader on its own walk already
-        if (!onRoute(a)) continue;
-        if (G.walks[a.route.steps[static_cast<std::size_t>(a.leg)].walk.index].modelCrosswalk != engine::kNoIndex) continue;
+        if (gaps_[static_cast<std::size_t>(i)] != INF) return;   // has a leader on its own walk already
+        if (!onRoute(a)) return;
+        if (G.walks[a.route.steps[static_cast<std::size_t>(a.leg)].walk.index].modelCrosswalk != engine::kNoIndex) return;
         const int legN = static_cast<int>(a.route.steps.size());
         Real ahead = legLength(a, a.leg) - a.distOnLeg;  // to the next step's start
         for (int step = 1; a.leg + step < legN && ahead < kFollowSight; ++step) {
             const int next = a.leg + step;
             const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(next)];
-            auto it = minEntry.find(keyOf(a, next));
+            const GapEntry* first = firstOn(keyOf(a, next));
             const Real entry = wayAlong(s, 0);
-            if (it != minEntry.end() && it->second.first >= entry - kPedSideBySide) {
-                gaps_[i] = std::max(Real(0), ahead + it->second.first - entry);
-                minGaps_[i] = pairMinGap(i, it->second.second);
-                leaderSpeeds_[i] = agents_[it->second.second].speed;
+            if (first && first->along >= entry - kPedSideBySide) {
+                gaps_[i] = std::max(Real(0), ahead + first->along - entry);
+                minGaps_[i] = pairMinGap(i, first->id);
+                leaderSpeeds_[i] = agents_[static_cast<std::size_t>(first->id)].speed;
                 break;
             }
             ahead += legLength(a, next);       // nobody on that step ahead of us; look one further
         }
-    }
+    });
 }
+
 
 
 void CitySim::step(Real dt, Real hoursPerSecond) {
@@ -3449,13 +3472,29 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     // Everyone else is indoors, or carried (in a car, on a bus), and stands where the brain put them. (These were the
     // K tier's lists: every agent the brain owns was pinned there, and the island's 115,000 were walked through every
     // tick for nothing.)
+    // A PHASE ON THE JOB POOL (ADR-0567): the island's 113,000 agents in kStreetBlocks fixed blocks, each block's people
+    // out listed on their own, then the lists joined in block order -- the same lists, in agent order, at any thread
+    // count. (Each agent read is a cache line or two of its record: 1.1 ms a tick on one thread, most of the rehash.)
+    constexpr int kStreetBlocks = 64;
+    streetBlocks_.resize(kStreetBlocks);
+    const std::size_t perBlock = (agents_.size() + kStreetBlocks - 1) / kStreetBlocks;
+    engine::sim_phase::decide(kStreetBlocks, [&](int b) {
+        StreetBlock& sb = streetBlocks_[static_cast<std::size_t>(b)];
+        sb.street.clear();
+        sb.active.clear();
+        const std::size_t from = static_cast<std::size_t>(b) * perBlock, to = std::min(agents_.size(), from + perBlock);
+        for (std::size_t i = from; i < to; ++i) {
+            const Agent& a = agents_[i];
+            if (!a.moving && !pedVisible(static_cast<int>(i))) continue;
+            sb.street.push_back(static_cast<int>(i));
+            if (a.moving) sb.active.push_back(static_cast<int>(i));
+        }
+    });
     street_.clear();
     active_.clear();
-    for (std::size_t i = 0; i < agents_.size(); ++i) {
-        const Agent& a = agents_[i];
-        if (!a.moving && !pedVisible(static_cast<int>(i))) continue;
-        street_.push_back(static_cast<int>(i));
-        if (a.moving) active_.push_back(static_cast<int>(i));
+    for (const StreetBlock& sb : streetBlocks_) {
+        street_.insert(street_.end(), sb.street.begin(), sb.street.end());
+        active_.insert(active_.end(), sb.active.begin(), sb.active.end());
     }
     stepSpots(dt);   // (the people on a seat, a track or a group's area: ADR-0512)
     if (rehashAll_) {
