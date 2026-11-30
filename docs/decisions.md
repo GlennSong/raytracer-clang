@@ -26447,3 +26447,56 @@ Nearly all those cars stand. Each one still paid, every step:
   - **The whole step**, minutes 6–12: 12.2–13.5 → 11.4–12.2 ms (10.3–12.3 at f3217911).
   - **fps** 18.6–21.5 → 21.2–25.1 (24.9–34.8 at f3217911).
   - **Still owed:** about 1 ms a step. It is the bake's parked cars (0.32 → 0.93 ms a bake) and the car poses (0.58 → 1.09 ms), both walked over every car.
+
+## ADR-0567 — The crowd's tick runs its per-walker parts on the job pool; the overlap passes stay in walker order (2026-11-29)
+
+**Words:**
+- *The crowd's tick* is `CitySim::stepTick`, the street walkers' part of the city step: whose cell they are in (*rehash*), the gaps ahead of them (*gaps*), each walker's step along its walk (*move*), its sidestep round who it sees (*the lean*), and the *overlap floor*. The overlap floor is the passes that push apart any two bodies closer than `kPedBodyMin`, then four rounds with the poles' and the player's berth.
+- *SimPhase* (`sim_phase.h`, ADR-0560) runs a phase's per-walker work on the job pool, each walker writing only its own slot, then applies the slots in walker order on one thread. That gives the same result at any thread count.
+- *Gauss-Seidel* passes make each push at once, so the next pair sees it. *Jacobi* passes take every push from the last pass's places, so a pass can be split among threads.
+
+**Why:** the parallel-sim plan's step 4. The crowd's tick was 4.5–4.9 ms on the island at Saltwood at 07:45 (Glenn's start spot), on one thread.
+
+**What happens** (`city_sim.cpp` `stepTick`), each phase through `sim_phase::decide`:
+- **The move.** `advance` is const except for the walker's own Agent and its own walk counts (`MoveSlot`). The counts are summed in walker order after.
+  - `holdWhy_` is sized before the phase.
+  - `arrive` touches only the walker's own Agent.
+  - The walk points' nearest-point cells are made before the phase (`WalkPointMap::prepareNearest`), not on the first ask.
+  - Whether the leash held a walker, and whether it moved, are its slot's, folded in walker order.
+- **The lean.** Each walker writes only its own Agent and crowd slots. Its look-up scratch is the thread's own (`thread_local`), not the sim's one `queryScratch_`.
+- **The solver's gather.** Each walker's neighbours are found into its own list (`gathered_`). The slots are then numbered in walker order, as before.
+- **The poles' and the player's berth.** Per walker, its own place only.
+- **The passes stay Gauss-Seidel, in walker order on one thread.** Jacobi was built and measured on the island, minutes 1–6 at 07:46 (overlaps: pairs still closer than a body after the floor, a tick):
+
+  | | passes | overlaps | the solver, at 4 threads |
+  |---|---|---|---|
+  | Gauss-Seidel | 6 + 4×1 | 3.8–17.6 | 0.59–0.68 ms (serial) |
+  | Jacobi | 6 + 4×1 | 13.5–35.4 | 0.77–0.87 ms |
+  | Jacobi | 12 + 4×2 | 2.9–13.2 | 0.92–1.06 ms |
+  | Jacobi | 24 + 4×4 | 1.0–5.9 | 1.49–1.65 ms |
+
+  To keep as few overlaps, Jacobi needs twice the passes. At 4 threads that costs more than Gauss-Seidel does alone, so it is not kept.
+- **Not on the pool yet:** the rehash (1.3–1.4 ms, the tick's largest part) and the gaps (0.55–0.78 ms).
+
+**What this deletes:**
+- `RT_SOLVER_REQUERY`, ADR-0530's A/B switch for the solver's old grid query each pass, and its code;
+- the sim's shared `pairScratch_`;
+- the lazy sizing in `holdWhy`.
+
+**Checks:**
+- **Bit-identical, nothing re-pinned:**
+  - river_town's 1-vs-N case (0xfc3e657353b9db97 / 0x5d8106b325003f71) and the island's (0xdca020796d0dce2d / 0x43533df0a33ebd69), each the same at 1, 4 and 24 threads;
+  - the walker capsules (0x88007bdbb74922d9);
+  - near_tier_in_the_crowd (0x48ecaf37ec2bf0f9);
+  - river_town's crowd, far and no-driving pins, all passing.
+- **Suites:** unit 1,578, driving 202, brain_lab 13/13.
+- **Failing as before:** traffic_lab_v2's measurement reports (#320), river_town's drivable grades, and near_tier's in_the_crowd hit checks and no_way_past.
+
+**Measured**, the crowd's tick on the island, the player held at Saltwood from 07:45, minutes 1–6, ms a tick:
+
+| | total | move | the lean | the solver (with the gather) |
+|---|---|---|---|---|
+| before | 4.48–4.89 | 0.59–0.66 | 0.53–0.79 | 0.78–0.96 |
+| this, 4 threads | 3.79–4.02 | 0.28–0.31 | 0.25–0.35 | 0.59–0.68 |
+
+The rest of the tick is unchanged.

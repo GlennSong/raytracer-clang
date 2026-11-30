@@ -63,19 +63,29 @@ int WalkPointMap::add(const engine::RoadModel& model, const engine::WalkPoint& p
 // THE NEAREST POINT (ADR-0513): rings of 64 m cells outward from p's, until no ring further out can hold a nearer one.
 // Ties go to the lower point number, as the scan of every point did (it kept the first of equals). Every brain person
 // setting out asked this, a scan of the island's every point each time.
-int WalkPointMap::nearestNode(Vec2 p) const {
-    if (nodes.empty()) return -1;
-    constexpr Real kCell = 64.0;
-    auto key = [](int64_t cx, int64_t cz) { return (cx << 32) ^ (cz & 0xffffffff); };
+namespace {
+constexpr Real kNearestCell = 64.0;
+int64_t nearestKey(int64_t cx, int64_t cz) { return (cx << 32) ^ (cz & 0xffffffff); }
+}  // namespace
+
+void WalkPointMap::prepareNearest() const {
+    constexpr Real kCell = kNearestCell;
     if (cellsVersion_ != version_ || cellsFor_ != nodes.size()) {
         cells_.clear();
         for (int i = 0; i < nodeCount(); ++i) {
             const Vec2 q = nodes[static_cast<std::size_t>(i)];
-            cells_[key(static_cast<int64_t>(std::floor(q.x / kCell)), static_cast<int64_t>(std::floor(q.y / kCell)))].push_back(i);
+            cells_[nearestKey(static_cast<int64_t>(std::floor(q.x / kCell)), static_cast<int64_t>(std::floor(q.y / kCell)))].push_back(i);
         }
         cellsVersion_ = version_;
         cellsFor_ = nodes.size();
     }
+}
+
+int WalkPointMap::nearestNode(Vec2 p) const {
+    if (nodes.empty()) return -1;
+    constexpr Real kCell = kNearestCell;
+    auto key = [](int64_t cx, int64_t cz) { return nearestKey(cx, cz); };
+    prepareNearest();
     const int64_t cx = static_cast<int64_t>(std::floor(p.x / kCell)), cz = static_cast<int64_t>(std::floor(p.y / kCell));
     int best = -1;
     Real bestD2 = 0;

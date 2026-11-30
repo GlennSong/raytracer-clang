@@ -506,12 +506,12 @@ public:
     // 12 a crossing car in the box, 13 oncoming (a turn), 14 no exit room, 15 its lane leader, 16 a body in the wedge,
     // 17 a person seen, 18 its tether, 19 a speed cap (bend, junction pace)
     int holdWhyOf(int i) const { return i >= 0 && i < static_cast<int>(holdWhy_.size()) ? holdWhy_[static_cast<std::size_t>(i)] : 0; }
-    void holdWhy(const Agent& a, uint8_t why) {
+    // (the walker's own entry: advance runs for many walkers at once, the list sized before them, ADR-0567)
+    void holdWhy(const Agent& a, uint8_t why) const {
         const std::size_t i = static_cast<std::size_t>(&a - agents_.data());
-        if (holdWhy_.size() != agents_.size()) holdWhy_.assign(agents_.size(), 0);
         if (i < holdWhy_.size()) holdWhy_[i] = why;
     }
-    std::vector<uint8_t> holdWhy_;
+    mutable std::vector<uint8_t> holdWhy_;
     std::vector<int> solverFrom_, solverNbr_;   // the overlap solver's neighbours, gathered once a tick (advance), by slot
     // ...and the slots (ADR-0530): the agent of each, each agent's (-1: none this tick), and their points in the passes
     std::vector<int> relaxIds_, relaxSlotOf_;
@@ -1143,7 +1143,8 @@ private:
     // A walker on a walk beside a road (a street's sidewalk or footway stretch, or a corner walk round a junction's kerb:
     // Agent::roadSide): it does not step into that road to get round anyone (no further than Agent::kerbRoom).
     bool onStreet(const Agent& a) const { return onRoute(a) && a.roadSide != 0; }
-    void advance(Agent& a, Real dt, Real gap, Real minGap);
+    // (const but for `a` and `counts`: run for many walkers at once, ADR-0567)
+    void advance(Agent& a, Real dt, Real gap, Real minGap, WalkStats& counts) const;
     // advance()'s crossing verdict for a walker: the speed target after the hold at the next crossing on its route.
     struct CrossingGate {
         Real cap = 0;               // speed target after the crossing's hold
@@ -1152,7 +1153,7 @@ private:
         CrossingKind kind = CrossingKind::Unmarked;   // how they would cross it, going now
     };
     CrossingGate crossingGate(const Agent& a, Real target) const;
-    void arrive(Agent& a);   // arrival: it stops; whoever sent it says what next
+    void arrive(Agent& a) const;   // arrival: it stops; whoever sent it says what next (its own Agent only: ADR-0567)
     void computeGaps();
     // The actual advance. step() is the cadence gate in front of it.
     void stepTick(Real dt, Real hoursPerSecond);
@@ -1235,8 +1236,14 @@ private:
     AgentGrid pedGrid_;               // the K tier's walkers out on the street, rebuilt each tick (the overlap solver)
     std::vector<int> pedGridIds_;
     std::vector<uint8_t> pedGridMark_;   // (out on the street this tick: the grid's update, ADR-0530)
-    mutable std::vector<int> queryScratch_;   // shared candidate buffer (queries
-    std::vector<int> pairScratch_;   // walker-vs-walker pair query (stepTick's overlap solver)
+    // THE CROWD'S TICK ON THE JOB POOL (ADR-0567): each moving walker's slot in the move phase (held by its leash, moved,
+    // and its walk counts, summed after), and each walker's neighbours as the solver's gather found them
+    struct MoveSlot {
+        bool held = false, advanced = false;
+        WalkStats walk;
+    };
+    std::vector<MoveSlot> moveSlots_;
+    std::vector<std::vector<int>> gathered_;
     RailSim rail_;
     TrainRiders trainRiders_;
     std::string populationCacheDir_;      // setPopulationCacheDir

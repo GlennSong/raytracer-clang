@@ -64,6 +64,8 @@ struct WalkPointMap {
     int add(const engine::RoadModel& model, const engine::WalkPoint& at, int inPart);
     // The point nearest `p` (-1: none); the `k` nearest, nearest first.
     int nearestNode(Vec2 p) const;
+    // ...its cells made now, if the points changed since (nearestNode asks it): before many ask at once (ADR-0567)
+    void prepareNearest() const;
     // (the points by 64 m cell, for nearestNode: made when first asked for after the points change, ADR-0513)
     mutable std::unordered_map<int64_t, std::vector<int>> cells_;
     mutable std::size_t cellsFor_ = ~std::size_t(0);

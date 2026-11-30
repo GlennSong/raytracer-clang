@@ -2365,7 +2365,7 @@ CitySim::CrossingGate CitySim::crossingGate(const Agent& a, Real target) const {
     return gate;
 }
 
-void CitySim::advance(Agent& a, Real dt, Real gap, Real minGap) {
+void CitySim::advance(Agent& a, Real dt, Real gap, Real minGap, WalkStats& counts) const {
     if (!a.moving) return;
     if (!onRoute(a)) {   // (no steps left: arrived)
         arrive(a);
@@ -2383,7 +2383,7 @@ void CitySim::advance(Agent& a, Real dt, Real gap, Real minGap) {
         const bool atKerb = x.found && x.toHold >= 0 && x.toHold < kCrossingAtKerb && gate.walkHold;
         const bool on = x.found && x.toHold < 0 && x.toFar > 0;
         if (on && !(a.onCrosswalk && a.crosswalkAt == static_cast<int>(x.crosswalk)))
-            ++walkStats_.crossings[std::min<std::size_t>(a.crossingKind, kCrossingKindCount - 1)];
+            ++counts.crossings[std::min<std::size_t>(a.crossingKind, kCrossingKindCount - 1)];
         if (x.found && x.toHold >= 0) a.crossingKind = static_cast<uint8_t>(gate.kind);
         a.crosswalkAt = atKerb || on ? static_cast<int>(x.crosswalk) : -1;
         a.crossFromEnd = static_cast<int8_t>(x.fromEnd);
@@ -2391,7 +2391,7 @@ void CitySim::advance(Agent& a, Real dt, Real gap, Real minGap) {
         a.aboutToCross = atKerb && gate.kind != CrossingKind::Lights;
         if (atKerb) {
             a.crossWaited += dt;
-            ++walkStats_.waitingTicks;
+            ++counts.waitingTicks;
         } else {
             a.crossWaited = 0;
         }
@@ -2433,7 +2433,7 @@ void CitySim::advance(Agent& a, Real dt, Real gap, Real minGap) {
 // `vArrive` is the speed still carried at the arrival tick — a chain keeps it.
 // ARRIVED: the walk's end, where the stepper last placed it. Whoever sent it there -- the brain, or a director --
 // says what happens next; the sim only stops it (ADR-0499: no day of its own chains the next trip).
-void CitySim::arrive(Agent& a) {
+void CitySim::arrive(Agent& a) const {
     a.moving = false;
     a.speed = 0;
     a.restNode = a.tripGoal >= 0 ? a.tripGoal : walkPoints_.nearestNode(a.pos);
@@ -2457,6 +2457,10 @@ Real CitySim::visitHours(Agent& a) {
     if (hi <= 0) siteKindMinutes(siteKindOf(a), lo, hi);
     return jitterHours(a, lo / 60.0, hi / 60.0);
 }
+
+// THE OVERLAP FLOOR'S PASSES: before the poles' berth, then in each of the four rounds with it
+constexpr int kRelaxPasses = 6;
+constexpr int kRelaxPassesWithPoles = 1;
 
 void CitySim::computeGaps() {
     const Real INF = std::numeric_limits<Real>::infinity();
@@ -3519,11 +3523,19 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     phaseMark(phase_.goals);   // clock + signals + sensed build
     computeGaps();
     phaseMark(phase_.gaps);
-    int tetherHeldThisTick = 0;   // stranded by the leash, city-wide
-    for (int ai : active_) {
-        Agent& a = agents_[ai];
+    // MOVE, A PHASE ON THE JOB POOL (ADR-0567, sim_phase.h): each walker along its route on its own -- its gap and its
+    // leader's speed were worked out above (computeGaps), what it reads at a crosswalk is the driving's -- writing its own
+    // Agent and its slot; the slots folded in walker order after. (What arriving asks, the walk points' cells, and the
+    // hold reasons' list are made before: not by the first walker to need them.)
+    walkPoints_.prepareNearest();
+    if (holdWhy_.size() != agents_.size()) holdWhy_.assign(agents_.size(), 0);
+    moveSlots_.assign(active_.size(), MoveSlot{});
+    engine::sim_phase::decide(static_cast<int>(active_.size()), [&](int k) {
+        const int ai = active_[static_cast<std::size_t>(k)];
+        Agent& a = agents_[static_cast<std::size_t>(ai)];
         const std::size_t i = static_cast<std::size_t>(ai);
-        if (a.playerControlled || a.released) continue;
+        MoveSlot& m = moveSlots_[static_cast<std::size_t>(k)];
+        if (a.playerControlled || a.released) return;
         // Tethered ghost too far from its physical body: WAIT for it. The plan can
         // never outrun the physics (ADR-0062).
         if (a.moving && a.tethered) {
@@ -3531,11 +3543,25 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             if (std::sqrt(dx * dx + dy * dy) > a.tetherLead) {
                 a.speed = 0;
                 a.state = Agent::State::Waiting;
-                ++tetherHeldThisTick;
-                continue;
+                m.held = true;
+                return;
             }
         }
-        if (a.moving) { advance(a, dt, gaps_[i], minGaps_[i]); advanced[i] = 1; advancedSet_.push_back(static_cast<int>(i)); }
+        if (a.moving) {
+            advance(a, dt, gaps_[i], minGaps_[i], m.walk);
+            m.advanced = true;
+        }
+    });
+    int tetherHeldThisTick = 0;   // stranded by the leash, city-wide
+    for (std::size_t k = 0; k < active_.size(); ++k) {
+        const MoveSlot& m = moveSlots_[k];
+        tetherHeldThisTick += m.held ? 1 : 0;
+        walkStats_.waitingTicks += m.walk.waitingTicks;
+        for (std::size_t c = 0; c < kCrossingKindCount; ++c) walkStats_.crossings[c] += m.walk.crossings[c];
+        if (m.advanced) {
+            advanced[static_cast<std::size_t>(active_[k])] = 1;
+            advancedSet_.push_back(active_[k]);
+        }
     }
     // Keep the flags: "did this agent get stepped" is the question a director
     // asks when its agent stands still (ADR-0091).
@@ -3558,16 +3584,20 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         Agent& a = agents_[static_cast<std::size_t>(ki)];
         if (!a.moving) { a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0); }
     }
-    for (int ki : active_) {
+    // THE LEAN, A PHASE ON THE JOB POOL (ADR-0567): each walker looks round from the sensed snapshot (made above) and the
+    // grid (not moved here), and writes its own Agent and its crowd base: no walker reads another's place in it.
+    engine::sim_phase::decide(static_cast<int>(active_.size()), [&](int kk) {
+        thread_local std::vector<int> seen;   // (each thread's own: was the sim's one seen)
+        const int ki = active_[static_cast<std::size_t>(kk)];
         const std::size_t i = static_cast<std::size_t>(ki);
         Agent& a = agents_[i];
-        if (!a.moving) continue;
+        if (!a.moving) return;
         // Only agents advance() re-anchored this tick may lean: the lean is
         // POS += offset on top of a fresh refreshPose. A tether-held (or host-
         // controlled) ghost skipped advance(), so leaning it again would stack
         // offset on offset — a pinned walker's ghost slid sideways without
         // bound, dragging its body after it through the tether feedback.
-        if (!advanced[i]) continue;
+        if (!advanced[i]) return;
         // `travel` is the walker's path direction this step (set by steer()); it
         // leans to `right` of that to go around what it SEES ahead.
         Vec2 travel = a.heading;
@@ -3595,10 +3625,10 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             // Slack past the cone range covers a tethered ghost at its anchor.
             // Skip myself, anyone with no sensable body, and player-agent ghosts: the host already injects the live
             // player as an external point -- seeing both would double it. (Kept before the sort, ADR-0530.)
-            grid_.queryKept(a.pos, cone.range + 12.0, queryScratch_, [&](int gi) {
+            grid_.queryKept(a.pos, cone.range + 12.0, seen, [&](int gi) {
                 return gi != static_cast<int>(i) && sensedIndex_[gi] >= 0 && !agents_[gi].playerControlled;
             });
-            for (int gi : queryScratch_) {
+            for (int gi : seen) {
                 const SensedGhost& g = sensed_[sensedIndex_[gi]];
                 if (engine::sees(sensor, g.pos, g.elevation - a.elevation))
                     a.memory.observe(g.id, g.pos, simSeconds_);
@@ -3667,7 +3697,7 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
                  travel.y * walk + rightv.y * (delta / dt));
         Real vl = std::sqrt(vel.x * vel.x + vel.y * vel.y);
         if (vl > 1e-6) a.heading = Vec2(vel.x / vl, vel.y / vl);
-    }
+    });
     // Hard body-overlap floor: several symmetric relaxation passes so two people
     // (whether or not they saw each other) never interpenetrate.
     phaseMark(phase_.advPop);
@@ -3676,8 +3706,7 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     // -- and the grid itself is not re-placed during them, so the passes see the same pairs in the same order. The
     // query was the step: a tower's door holds its hundreds of residents INDOORS in the grid, every walker near it
     // waded through them six times a tick (72 ms of a 112 ms step downtown at 07:48, Glenn: "that's killing the
-    // frame rate"); now the indoor ones are dropped once, when the list is made. RT_SOLVER_REQUERY: as before.
-    static const bool requery = std::getenv("RT_SOLVER_REQUERY") != nullptr;
+    // frame rate"); now the indoor ones are dropped once, when the list is made.
     solverFrom_.clear();
     solverNbr_.clear();
     // ...from the walkers OUT ON THE STREET only (the K tier's, moving or standing in view): the indoor residents at a
@@ -3686,19 +3715,17 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     // (moved, not rebuilt, ADR-0530: a walker still in its cell stays put, one no longer out on the street is taken
     // out. Taking every one out and putting it back scanned a cell's whole list for each, hundreds where a crowd stands.)
     if (pedGridMark_.size() < agents_.size()) pedGridMark_.resize(agents_.size(), 0);
-    if (!requery)
-        for (int ki : street_) {
-            pedGridMark_[static_cast<std::size_t>(ki)] = 1;
-            pedGrid_.place(ki, agents_[static_cast<std::size_t>(ki)].pos);
-        }
+    for (int ki : street_) {
+        pedGridMark_[static_cast<std::size_t>(ki)] = 1;
+        pedGrid_.place(ki, agents_[static_cast<std::size_t>(ki)].pos);
+    }
     for (int id : pedGridIds_)
         if (!pedGridMark_[static_cast<std::size_t>(id)]) pedGrid_.remove(id);
     pedGridIds_.clear();
-    if (!requery)
-        for (int ki : street_) {
-            pedGridMark_[static_cast<std::size_t>(ki)] = 0;
-            pedGridIds_.push_back(ki);
-        }
+    for (int ki : street_) {
+        pedGridMark_[static_cast<std::size_t>(ki)] = 0;
+        pedGridIds_.push_back(ki);
+    }
     // EACH BODY THE RELAXATION MOVES OR READS HAS A SLOT (ADR-0530): its place is copied into relaxPos_ for the passes and
     // back after them, so the passes read a short list of points, not a walker's whole record per neighbour (a crowd
     // waiting at a kerb gives each walker fifty neighbours). Neighbours are listed by slot.
@@ -3713,13 +3740,15 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         }
         return slot;
     };
-    for (int ai : active_) {
-        const std::size_t i = static_cast<std::size_t>(ai);
-        solverFrom_.push_back(static_cast<int>(solverNbr_.size()));
-        if (requery) continue;
-        slotOf(ai);
+    // EACH WALKER'S NEIGHBOURS, gathered on the job pool (ADR-0567) into its own list; the slots handed out after, in
+    // walker order and each walker's neighbours in theirs, as the one pass handed them out
+    gathered_.resize(active_.size());
+    engine::sim_phase::decide(static_cast<int>(active_.size()), [&](int k) {
+        std::vector<int>& near = gathered_[static_cast<std::size_t>(k)];
+        near.clear();
+        const std::size_t i = static_cast<std::size_t>(active_[static_cast<std::size_t>(k)]);
         const Agent& a = agents_[i];
-        if (!a.moving || !advanced[i]) continue;
+        if (!a.moving || !advanced[i]) return;
         // (kept before the sort, ADR-0530: the walker itself, anyone farther than the radius -- no push can bring them
         // together this tick, as the radius's slack is for (above) -- and anyone neither standing in view nor a moving
         // walker after it)
@@ -3733,8 +3762,12 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             const bool still = (!b.moving || !advanced[j]) && pedVisible(gj);
             return still || (b.moving && j > i);
         };
-        pedGrid_.queryKept(a.pos, kGatherReach, pairScratch_, touches);
-        for (int gj : pairScratch_) {
+        pedGrid_.queryKept(a.pos, kGatherReach, near, touches);
+    });
+    for (std::size_t k = 0; k < active_.size(); ++k) {
+        solverFrom_.push_back(static_cast<int>(solverNbr_.size()));
+        slotOf(active_[k]);
+        for (int gj : gathered_[k]) {
             const std::size_t j = static_cast<std::size_t>(gj);
             const Agent& b = agents_[j];
             const bool still = (!b.moving || !advanced[j]) && pedVisible(gj);
@@ -3757,126 +3790,70 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     // apart then (a pair that is pushed moves), and is exactly as far apart now. Each body's stamp is the count of moves
     // when it last moved; each pair's, the count when it was last looked at. (In a crowd standing at a kerb most pairs
     // are apart from the first pass on; the passes after it looked at every one of them again.)
+    // THE PASSES STAY GAUSS-SEIDEL, in walker order on one thread (ADR-0567): each push is made at once and the next pair
+    // sees it. Jacobi passes (every push from the last pass's places, summed on the job pool) were measured: they need
+    // twice the passes for as few overlaps and cost more than this does alone.
     uint32_t moves = 0;
-    if (!requery) {
-        relaxPos_.resize(relaxIds_.size());
-        for (std::size_t s = 0; s < relaxIds_.size(); ++s) relaxPos_[s] = agents_[static_cast<std::size_t>(relaxIds_[s])].pos;
-        relaxMoved_.assign(relaxIds_.size(), 0);
-        relaxLooked_.assign(solverNbr_.size(), 0);
-    }
+    relaxPos_.resize(relaxIds_.size());
+    for (std::size_t s = 0; s < relaxIds_.size(); ++s) relaxPos_[s] = agents_[static_cast<std::size_t>(relaxIds_[s])].pos;
+    relaxMoved_.assign(relaxIds_.size(), 0);
+    relaxLooked_.assign(solverNbr_.size(), 0);
     for (int iter = 0; iter < passes; ++iter) {
         bool parted = false;
         for (std::size_t k = 0; k < active_.size(); ++k) {
             const int ai = active_[k];
-            Agent& a = agents_[ai];
+            const Agent& a = agents_[ai];
             const std::size_t i = static_cast<std::size_t>(ai);
-            if (!a.moving)
-                continue;
+            if (!a.moving) continue;
             // a walker HELD by its leash this tick (not stepped) stands its ground like anyone standing: nothing
             // re-anchors it, so a shove would stay -- and the walkers round it now keep their spacing, so they press
             if (!advanced[i]) continue;
-            // THE BIG ONE. This was `for (j = i + 1; j < agents_.size(); ++j)`
-            // -- every agent in the city, per active walker, SIX TIMES a tick,
-            // with a sqrt on most of them. Measured: 163,259 us of a 178,607 us
-            // step at 50k, i.e. 91% of the whole simulation, and it scales as
-            // n^2: 2,588 us at 10k, 163,259 at 50k -- 5x the agents, 63x the
-            // cost. It ignores tiers entirely, which is why it got worse with
-            // every agent added and why fixing the car pair scan barely moved.
-            //
-            // grid_ returns a superset sorted ascending and callers apply their
-            // own predicates, so skipping j <= i keeps the same pairs in the
-            // same order. RADIUS: this loop MOVES agents, so grid positions go
-            // stale as it relaxes. Pushes are always apart, but an agent shoved
-            // clear of one neighbour can drift toward another, so the radius
-            // carries the body minimum plus room for six passes of drift. Pairs
-            // beyond it could not have touched anyway -- the push only fires
-            // below kPedBodyMin.
-            auto touch = [&](int gj, bool still) {
-                Agent& b = agents_[static_cast<std::size_t>(gj)];
-                Real dx = a.pos.x - b.pos.x, dy = a.pos.y - b.pos.y;
+            // its gathered neighbours (the solver gather above: moving pairs once, someone standing from every walker),
+            // pushed apart on the slots' points
+            const std::size_t as = static_cast<std::size_t>(relaxSlotOf_[i]);
+            Vec2& ap = relaxPos_[as];
+            for (int n = solverFrom_[k]; n < solverFrom_[k + 1]; ++n) {
+                const int e = solverNbr_[static_cast<std::size_t>(n)];
+                const bool still = e < 0;
+                const std::size_t bs = static_cast<std::size_t>(still ? -1 - e : e);
+                uint32_t& looked = relaxLooked_[static_cast<std::size_t>(n)];
+                if (iter > 0 && relaxMoved_[as] <= looked && relaxMoved_[bs] <= looked) continue;
+                looked = moves;
+                Vec2& bp = relaxPos_[bs];
+                Real dx = ap.x - bp.x, dy = ap.y - bp.y;
                 Real d = std::sqrt(dx * dx + dy * dy);
+                if (d <= 1e-4 || d < kPedBodyMin) {   // (pushed below: both, or the walker alone off someone standing)
+                    ++moves;
+                    relaxMoved_[as] = moves;
+                    if (!still) relaxMoved_[bs] = moves;
+                }
                 if (d > 1e-4 && d < kPedBodyMin) {
                     parted = true;
                     if (still) {
                         const Real push = kPedBodyMin - d;
-                        a.pos.x += dx / d * push; a.pos.y += dy / d * push;
+                        ap.x += dx / d * push; ap.y += dy / d * push;
                     } else {
                         Real push = (kPedBodyMin - d) * 0.5;
-                        a.pos.x += dx / d * push; a.pos.y += dy / d * push;
-                        b.pos.x -= dx / d * push; b.pos.y -= dy / d * push;
+                        ap.x += dx / d * push; ap.y += dy / d * push;
+                        bp.x -= dx / d * push; bp.y -= dy / d * push;
                     }
                 } else if (d <= 1e-4) {
                     parted = true;
                     if (still) {
-                        a.pos.x += kPedBodyMin;
+                        ap.x += kPedBodyMin;
                     } else {
-                        a.pos.x += kPedBodyMin * 0.5;
-                        b.pos.x -= kPedBodyMin * 0.5;
+                        ap.x += kPedBodyMin * 0.5;
+                        bp.x -= kPedBodyMin * 0.5;
                     }
                 }
-            };
-            if (!requery) {
-                // (the same arithmetic as touch, on the slots' points)
-                const std::size_t as = static_cast<std::size_t>(relaxSlotOf_[i]);
-                Vec2& ap = relaxPos_[as];
-                for (int n = solverFrom_[k]; n < solverFrom_[k + 1]; ++n) {
-                    const int e = solverNbr_[static_cast<std::size_t>(n)];
-                    const bool still = e < 0;
-                    const std::size_t bs = static_cast<std::size_t>(still ? -1 - e : e);
-                    uint32_t& looked = relaxLooked_[static_cast<std::size_t>(n)];
-                    if (iter > 0 && relaxMoved_[as] <= looked && relaxMoved_[bs] <= looked) continue;
-                    looked = moves;
-                    Vec2& bp = relaxPos_[bs];
-                    Real dx = ap.x - bp.x, dy = ap.y - bp.y;
-                    Real d = std::sqrt(dx * dx + dy * dy);
-                    if (d <= 1e-4 || d < kPedBodyMin) {   // (pushed below: both, or the walker alone off someone standing)
-                        ++moves;
-                        relaxMoved_[as] = moves;
-                        if (!still) relaxMoved_[bs] = moves;
-                    }
-                    if (d > 1e-4 && d < kPedBodyMin) {
-                        parted = true;
-                        if (still) {
-                            const Real push = kPedBodyMin - d;
-                            ap.x += dx / d * push; ap.y += dy / d * push;
-                        } else {
-                            Real push = (kPedBodyMin - d) * 0.5;
-                            ap.x += dx / d * push; ap.y += dy / d * push;
-                            bp.x -= dx / d * push; bp.y -= dy / d * push;
-                        }
-                    } else if (d <= 1e-4) {
-                        parted = true;
-                        if (still) {
-                            ap.x += kPedBodyMin;
-                        } else {
-                            ap.x += kPedBodyMin * 0.5;
-                            bp.x -= kPedBodyMin * 0.5;
-                        }
-                    }
-                }
-                continue;
-            }
-            grid_.query(a.pos, kPedBodyMin + 4.0, pairScratch_);
-            for (int gj : pairScratch_) {
-                const std::size_t j = static_cast<std::size_t>(gj);
-                if (j == i) continue;
-                Agent& b = agents_[j];
-                    // A person STANDING or SITTING out on the street holds their ground too: the walker steps round
-                // them. (Only walker pairs were separated, so a walker could brush through someone standing at
-                // a stop or sitting on a bench -- the one overlapping pair macOS CI caught.) Walker pairs are
-                // visited once (j > i); a still body never runs this loop, so it is visited from every walker.
-                const bool still = (!b.moving || !advanced[j]) && pedVisible(gj);
-                if (!still && (!b.moving || j <= i)) continue;
-                touch(gj, still);
             }
         }
         ++phase_.solverPasses;
         if (!parted) break;
     }
-    if (!requery)
-        for (std::size_t s = 0; s < relaxIds_.size(); ++s) agents_[static_cast<std::size_t>(relaxIds_[s])].pos = relaxPos_[s];
+    for (std::size_t s = 0; s < relaxIds_.size(); ++s) agents_[static_cast<std::size_t>(relaxIds_[s])].pos = relaxPos_[s];
     };
-    relaxWalkers(6);
+    relaxWalkers(kRelaxPasses);
 
     // KEEP THE CROWD'S SPACING: what the floor (and the offset carried in) moved each walker off its path this tick is
     // its crowd offset next tick -- at most 1.5 m, shrinking 0.4 m/s once nobody presses, so it drifts back to its
@@ -3928,12 +3905,18 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         forObstaclesNear(a.pos, obstacleMaxClearance_ + 0.5, [&](const StaticObstacle& o) { pushOut(o.p, o.clearance); });
         for (const Vec2& o : externalObstacles_) pushOut(o, kPlayerClearance);
     };
-    for (int ki : active_) clearOfPolesAndPlayer(agents_[static_cast<std::size_t>(ki)]);
+    // (each walker off the poles and the player on its own, on the job pool: ADR-0567)
+    const auto clearAll = [&] {
+        engine::sim_phase::decide(static_cast<int>(active_.size()), [&](int k) {
+            clearOfPolesAndPlayer(agents_[static_cast<std::size_t>(active_[static_cast<std::size_t>(k)])]);
+        });
+    };
+    clearAll();
     // ...a pass at a time with the poles' and the player's berth, which hold last (a hard rule:
     // walkers_keep_a_wide_berth_around_the_player); the two settle together
     for (int pass = 0; pass < 4; ++pass) {
-        relaxWalkers(1);
-        for (int ki : active_) clearOfPolesAndPlayer(agents_[static_cast<std::size_t>(ki)]);
+        relaxWalkers(kRelaxPassesWithPoles);
+        clearAll();
     }
 
 
