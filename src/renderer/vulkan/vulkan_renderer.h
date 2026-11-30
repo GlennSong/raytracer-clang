@@ -54,6 +54,7 @@ public:
     void submitUi(const std::vector<UiQuad>& quads) override;
     RenderStats getRenderStats() const override;
     const OcclusionDepth* occlusionDepth() const override;
+    int shadowCascades(CascadeFit* out) const override;
 
     void beginFrame() override;
     void setCamera(const CameraState& camera) override;

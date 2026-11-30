@@ -9617,6 +9617,10 @@ RenderStats VulkanRenderer::getRenderStats() const { return impl->stats; }
 const OcclusionDepth* VulkanRenderer::occlusionDepth() const {
     return impl->occSnapshot.valid ? &impl->occSnapshot : nullptr;
 }
+int VulkanRenderer::shadowCascades(CascadeFit* out) const {
+    for (int c = 0; c < impl->activeCascadeCount; ++c) out[c] = impl->cascadeFits[c];
+    return impl->activeCascadeCount;
+}
 
 void VulkanRenderer::beginFrame() {
     impl->stats = RenderStats{};

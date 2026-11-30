@@ -26613,3 +26613,48 @@ The rest of the tick is unchanged.
 - **What the old "shadows" figure also held:** the work before the cascades (the light bins, the sky, the air, the sky cube, the crowd) is 3.2–3.9 ms. It is not shadows, and is left.
 - The weather was not the same at Port Penwood (the clouds 0.23 → 1.57 ms, the scene 15.9 → 20.2 ms), so its fps understates the change; the cascades' times are the measure.
 - **What each cascade draws now:** buildings 1.2–2.5 M triangles, leaf cards up to 4.2 M (Penwood's far cascade), a few dozen ground pieces, and an unclassed 1.6 M in about 6 draws in every cascade (drawn whole: no sphere, or one round everything).
+
+## ADR-0581 — A caster the camera does not see still throws its shadow: out of view but in the sun's cascades, it is drawn shadow-only (2026-11-30)
+
+**Words:**
+- *Cascade*, *the cascade's box*: as in ADR-0580: the sun's shadow maps, each a box seen from the sun.
+- *The casters' volume*: everywhere a thing could stand and still throw a shadow into one of this frame's boxes. That is each box's four sides run out toward the sun without end, and cut at the box's far end (a thing wholly past it could only write the empty depth there). Toward the sun it does not end because the shadow pass clamps anything above the box's near end onto it ("pancaking", the device's depth clamp).
+- *Shadow-only*: a draw that goes into the shadow maps and nowhere else (`FLAG_SHADOW_ONLY`). Used since the occlusion test (engine/occlusion.h) for a thing hidden behind nearer geometry.
+- *The draw index*: RenderSystem's 200 m cells of static drawables. A frame visits only the members of the cells it wants (draw_index.h).
+
+**Why:** shadows came and went as the camera turned. RenderSystem dropped everything outside the camera's view before the renderer saw it:
+- the entities' box test;
+- the instance groups' sphere test and their per-instance test (`frustumCullInstances`);
+- the draw index's cell test.
+
+So a building or a car behind or beside the camera threw no shadow, even when that shadow fell right in front of it. The occluded case was already right, drawn shadow-only. The out-of-view case had no such path.
+
+**What happens:** RenderSystem asks the renderer for this frame's fitted boxes (`Renderer::shadowCascades`, the one fit of ADR-0580: Vulkan hands over `cascadeFits`; other backends say 0, and nothing changes there). Then:
+- **The camera's cull** (`cameraCullBox`): a box in view is drawn, as before. One out of view but in the casters' volume (`sphereInAnyCascade` round the box's sphere) is drawn shadow-only. Any other is skipped. A shadow-only entity goes through the same tests as one in view: the tier distances, the crossfade, the instance data. Only the material gains `FLAG_SHADOW_ONLY`.
+- **What may be shadow-only** is one rule, `castsShadow`: opaque, not ground cover, not a debug overlay. The occluded path now uses it too.
+- **Instance groups:** a group out of view but in the volume is walked. `frustumCullInstances` sorts each member: in view, out of view but in the volume (to a second list, drawn shadow-only), or neither. The member's draw distances apply to both lists, so a far tier's shadow is never drawn beside the near one's.
+- **The draw index** visits a cell that is out of view but in the volume (`inReach`). The occlusion skip of a far hidden cell now asks the volume instead of the old "past 400 m" rule; that rule stays where there are no cascades.
+- **The cascade's reach** (`sphereInCascade`, ADR-0580) gains the box's far end (`CascadeFit::farDepth`). That is the volume's one cut, and the shadow pass's lists use it too.
+- **To look at the difference:** `RT_NO_SHADOW_REACH=1` culls by the camera alone, as before.
+
+**Checks:**
+- `a_caster_behind_the_camera_still_reaches_the_shadow_pass` (unit). For a camera looking down -z, with its three cascades fitted:
+  - a house-sized box 20 m ahead is drawn;
+  - one 20 m behind is shadow-only, and skipped when there are no cascades;
+  - one 3 km behind is skipped;
+  - the same for a group's members, and a member past the draw distance is kept for neither;
+- `cascade_reach_takes_what_can_shadow_the_box`: the far end, just past and just short;
+- the unit suite 1,580/1,580;
+- the 1-vs-N cases are unchanged at 1, 4 and 24 threads, as at ADR-0567: river_town state 0xfc3e657353b9db97, drawn 0xc5af09f4f20d7b3d; the island state 0xdca020796d0dce2d, drawn 0xe706d52b0b3125a1. RenderSystem does not run in them, and the shadows touch nothing the sim reads.
+
+**Measured** (the viewer, island_8_nature at 07:45, the same build, the volume on and then `RT_NO_SHADOW_REACH=1`, 150 s each, medians of the 120-frame windows):
+
+| Spot | cascades 0 / 1 / 2, GPU ms (off → on) | the cascades' sum | RenderSystem's encode, CPU ms (entities + groups) | fps |
+|---|---|---|---|---|
+| Port Penwood | 0.46 / 0.66 / 0.91 → 0.66 / 1.34 / 2.18 | 2.03 → 4.18 | 7.57 → 8.16 | 38.0 → 35.2 |
+| Saltwood | 0.39 / 0.55 / 0.73 → 0.47 / 0.83 / 1.88 | 1.67 → 3.18 | 7.77 → 8.95 | 42.8 → 35.8 |
+| Ivycombe | 2.69 → 2.88 (the "off" run was noisy: a merge was building) | | 7.36 → 7.60 | |
+
+- **What it adds:** about 600–1,150 entities and 2,500–4,150 instances a frame drawn shadow-only. The far cascade's draws go from ~530–630 to ~1,350–1,580, and its triangles from 7 M to 14–17 M.
+- **The price:** 1.5–2.2 ms of GPU, most of it in the far cascade, plus 0.6–1.2 ms of CPU in the encode and 0.15 ms in the draw lists.
+- **Where the waste is:** a cascade's box is centred on the camera (ADR-0017: so it does not swim as you turn). The far box therefore covers as much ground behind the camera as ahead of it, and the volume takes every caster there, though only what falls on the slice of view the cascade shades can ever be seen. Culling each cascade's casters to its own slice of the view, seen from the sun, would take that back. It is the next step, not done here.

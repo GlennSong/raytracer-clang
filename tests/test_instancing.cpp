@@ -127,6 +127,51 @@ TEST_CASE(cull_into_scratch_reuses_the_buffer) {
     CHECK(scratch.capacity() == cap);    // and no reallocation the second time
 }
 
+TEST_CASE(a_caster_behind_the_camera_still_reaches_the_shadow_pass) {
+    // ADR-0581, the pop: the camera's cull dropped everything outside its view, so a building or a car behind the
+    // camera threw no shadow, and shadows came and went as the camera turned. Out of view but in the sun's cascades
+    // (fitted as the backend fits them, cascade_fit.h), a caster is kept shadow-only; out of both, it is dropped.
+    const Vec3 eye(0, 2, 0);
+    const Mat4 proj = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0);
+    const Mat4 vp = proj * Mat4::lookAt(eye, Vec3(0, 2, -10), Vec3(0, 1, 0));   // looking down -z
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(0.3, 0.8, 0.4));
+    in.camNear = 0.1;
+    in.camFar = 2000.0;
+    in.shadowDistance = 150.0;
+    in.cascadeCount = 3;
+    CascadeFit fits[4];
+    const int n = computeCascadeFits(in, fits);
+    CHECK(n == 3);
+
+    // a house-sized box 20 m ahead, 20 m behind, and 3 km behind
+    auto box = [](Real z, Vec3& lo, Vec3& hi) { lo = Vec3(-4, 0, z - 4); hi = Vec3(4, 8, z + 4); };
+    Vec3 lo, hi;
+    box(-20, lo, hi);
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Drawn);
+    box(20, lo, hi);
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::ShadowOnly);
+    CHECK(cameraCullBox(f, fits, 0, lo, hi) == CameraCull::Skipped);   // no cascades this frame: as before
+    box(3000, lo, hi);
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Skipped);
+
+    // the same for an instanced group's members: in view drawn, behind kept for the shadows, far behind dropped
+    std::vector<Mat4> xf = {Mat4::translate(0, 0, -20), Mat4::translate(0, 0, 20), Mat4::translate(0, 0, 3000)};
+    std::vector<Mat4> drawn, shadowOnly;
+    frustumCullInstances(xf, f, Vec3(0, 1, 0), 1.0, eye, 0, drawn, 0, fits, n, &shadowOnly);
+    CHECK(drawn.size() == 1);
+    CHECK(shadowOnly.size() == 1);
+    if (drawn.size() == 1) CHECK_APPROX(drawn[0].m[2][3], -20.0, 1e-9);
+    if (shadowOnly.size() == 1) CHECK_APPROX(shadowOnly[0].m[2][3], 20.0, 1e-9);
+    // a member past the draw distance is not kept for its shadow either (the nearer tier draws there)
+    frustumCullInstances(xf, f, Vec3(0, 1, 0), 1.0, eye, 10.0, drawn, 0, fits, n, &shadowOnly);
+    CHECK(drawn.empty());
+    CHECK(shadowOnly.empty());
+}
+
 TEST_CASE(draw_policy_resolves_distance_by_class) {
     // The whole point of DrawClass: the distance for a class is stated ONCE and
     // every drawable of that class inherits it, while a site that computed its

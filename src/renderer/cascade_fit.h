@@ -30,6 +30,7 @@ struct CascadeFit {
     Vec3 center;       // snapped world-space box center (probe/cull anchor)
     Real radius = 0;   // orthographic half-extent
     Real splitFar = 0; // view-space far depth of the slice (cascade selection)
+    Real farDepth = 0; // the box's far end: metres from the light's eye along the light (lightView's -z)
 };
 
 struct CascadeFitInput {
@@ -104,16 +105,27 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
         out[c].center = snapped;
         out[c].radius = radius;
         out[c].splitFar = zFar;
+        out[c].farDepth = pullback + radius;
     }
     return cc;
 }
 
-// THE CASCADE'S REACH (ADR-0580): a sphere can throw a shadow into the cascade when it lies within the box's sides as
-// the sun sees them -- at any depth along the light, so a caster up toward the sun, or past the box's far end, still
-// counts. (The box's x and y run +-radius in lightView's space.)
+// THE CASCADE'S REACH (ADR-0580, ADR-0581): a sphere can throw a shadow into the cascade when it lies within the box's
+// sides as the sun sees them, at any height toward the sun (the shadow pass clamps a caster past the light's near end
+// onto it), and not wholly past the box's far end (there it could only write the empty depth). The box's x and y run
+// +-radius in lightView's space, its depth along -z.
 inline bool sphereInCascade(const CascadeFit& fit, const Vec3& centre, Real sphereRadius) {
     const Vec3 p = fit.lightView.transformPoint(centre);
-    return std::abs(p.x) <= fit.radius + sphereRadius && std::abs(p.y) <= fit.radius + sphereRadius;
+    return std::abs(p.x) <= fit.radius + sphereRadius && std::abs(p.y) <= fit.radius + sphereRadius &&
+           -p.z - sphereRadius <= fit.farDepth;
+}
+
+// ...and in any of `count` cascades: everything this frame's sun shadows can take from -- the casters' volume, the union
+// of the cascades' boxes run out toward the sun (ADR-0581)
+inline bool sphereInAnyCascade(const CascadeFit* fits, int count, const Vec3& centre, Real sphereRadius) {
+    for (int c = count - 1; c >= 0; --c)   // (the widest first: it takes nearly everything)
+        if (sphereInCascade(fits[c], centre, sphereRadius)) return true;
+    return false;
 }
 
 }  // namespace engine

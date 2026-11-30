@@ -66,14 +66,18 @@ public:
     // fe(index) / fg(index): draw that entity / group; false = nothing drawable holds the index any more (dropped).
     // tEntities: stamped between the two halves (the encode stats).
     // groupDistance: the live vegetation slider (> 0 overrides every group's distance, as the walk does);
-    // cellOk(lo, hi, distance): a last say per visible cell (the occlusion test, for cells too far to shadow anything)
-    template <typename FE, typename FG, typename FC>
-    void visit(const Frustum& frustum, const Vec3& eye, Real groupDistance, FE&& fe, FG&& fg, FC&& cellOk,
+    // cellOk(lo, hi, distance): a last say per visible cell (the occlusion test, for cells too far to shadow anything);
+    // inReach(lo, hi): a cell out of view that is visited all the same, its members' shadows able to fall in the sun's
+    // cascades (ADR-0581: the members decide, each drawn shadow-only or not at all)
+    template <typename FE, typename FG, typename FC, typename FR>
+    void visit(const Frustum& frustum, const Vec3& eye, Real groupDistance, FE&& fe, FG&& fg, FC&& cellOk, FR&& inReach,
                std::chrono::steady_clock::time_point& tEntities) {
         visible_.clear();
         for (int c = 0; c < static_cast<int>(cells_.size()); ++c) {
             const Cell& cell = cells_[static_cast<std::size_t>(c)];
-            if ((cell.ents.empty() && cell.groups.empty()) || !frustum.containsAABB(cell.lo, cell.hi)) continue;
+            if (cell.ents.empty() && cell.groups.empty()) continue;
+            const bool inView = frustum.containsAABB(cell.lo, cell.hi);
+            if (!inView && !inReach(cell.lo, cell.hi)) continue;
             // beyond the farthest any member draws: none of them would (the walk's own distance tests, cell-wide)
             const Real reach = std::max(cell.unlimited ? Real(1e30) : cell.reach, groupDistance > 0 && !cell.groups.empty() ? groupDistance : Real(0));
             const Real dx = std::max({cell.lo.x - eye.x, Real(0), eye.x - cell.hi.x});
@@ -81,7 +85,7 @@ public:
             const Real dz = std::max({cell.lo.z - eye.z, Real(0), eye.z - cell.hi.z});
             const Real d2 = dx * dx + dy * dy + dz * dz;
             if (reach < 1e29 && d2 > reach * reach) continue;
-            if (!cellOk(cell.lo, cell.hi, std::sqrt(d2))) continue;
+            if (inView && !cellOk(cell.lo, cell.hi, std::sqrt(d2))) continue;
             visible_.push_back(c);
         }
         drop_.clear();

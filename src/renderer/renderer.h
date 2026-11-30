@@ -4,6 +4,7 @@
 #include "../rt_math.h"
 #include "../handle.h"
 #include "../lens_params.h"
+#include "cascade_fit.h"   // CascadeFit (shadowCascades)
 #include <array>
 #include <vector>
 #include <memory>
@@ -935,6 +936,10 @@ public:
     // The newest occlusion depth the GPU has finished (engine/occlusion.h), or null where the
     // backend has none (the caller then culls by frustum only).
     virtual const OcclusionDepth* occlusionDepth() const { return nullptr; }
+    // THE SUN'S SHADOW BOXES this frame (ADR-0581): the cascades setLights fitted (cascade_fit.h), into `out`, and how
+    // many. RenderSystem keeps a caster the camera does not see, but whose shadow can fall in one, as a shadow-only
+    // draw. 0 (the default): no sun shadows this frame, or a backend that does not say.
+    virtual int shadowCascades(CascadeFit* /*out: 4*/) const { return 0; }
 
     // Per-frame instance buffer capacities (general/shadow/foliage). A big level
     // (8 km city) raises these at load; small levels keep the lean defaults.

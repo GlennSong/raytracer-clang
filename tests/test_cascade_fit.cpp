@@ -115,8 +115,8 @@ TEST_CASE(cascade_fit_is_look_direction_invariant) {
 }
 
 TEST_CASE(cascade_reach_takes_what_can_shadow_the_box) {
-    // sphereInCascade (ADR-0580), the test each cascade's casters pass: within the box's sides as the sun sees them,
-    // at any depth along the light
+    // sphereInCascade (ADR-0580, ADR-0581), the test each cascade's casters pass: within the box's sides as the sun
+    // sees them, at any height toward the sun, not wholly past the box's far end
     CascadeFit fits[4];
     CascadeFitInput in = makeInput();
     const int n = computeCascadeFits(in, fits);
@@ -124,7 +124,10 @@ TEST_CASE(cascade_reach_takes_what_can_shadow_the_box) {
     const CascadeFit& far = fits[n - 1];
     CHECK(sphereInCascade(near, near.center, 0.5));                              // at the box's middle
     CHECK(sphereInCascade(near, near.center + in.sunDir * 2000.0, 0.5));        // far up toward the sun
-    CHECK(sphereInCascade(near, near.center - in.sunDir * 2000.0, 0.5));        // ...or past the box's far end
+    // the far end is `radius` down-sun of the centre (the light's eye stands farDepth - radius up-sun of it)
+    CHECK(!sphereInCascade(near, near.center - in.sunDir * (near.radius + 1.0), 0.5));
+    CHECK(sphereInCascade(near, near.center - in.sunDir * (near.radius - 1.0), 0.5));
+    CHECK(sphereInAnyCascade(fits, n, near.center + in.sunDir * 2000.0, 0.5));
     // across the light: a side's direction in world space (lightView's x axis), just past the edge and just touching
     const Mat4 inv = near.lightView.inverse();
     const Vec3 side = inv.transformPoint(Vec3(1, 0, 0)) - inv.transformPoint(Vec3(0, 0, 0));

@@ -22,8 +22,10 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Frustum& frustum,
                           const Vec3& meshCenter, Real meshRadius,
                           const Vec3& cameraPos, Real maxDistance,
-                          std::vector<Mat4>& out, Real minDistance) {
+                          std::vector<Mat4>& out, Real minDistance,
+                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut) {
     out.clear();
+    if (shadowOut) shadowOut->clear();
     Real maxDistSq = maxDistance * maxDistance;
     const Real minDistSq = minDistance * minDistance;
     for (const Mat4& m : transforms) {
@@ -33,9 +35,22 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
             continue;
         if (minDistance > 0 && d2 < minDistSq)   // (a nearer level of detail draws it there)
             continue;
-        if (frustum.containsSphere(center, meshRadius * instanceScale(m)))
+        const Real radius = meshRadius * instanceScale(m);
+        if (frustum.containsSphere(center, radius))
             out.push_back(m);
+        else if (shadowOut && sphereInAnyCascade(fits, fitCount, center, radius))
+            shadowOut->push_back(m);
     }
+}
+
+CameraCull cameraCullBox(const Frustum& frustum, const CascadeFit* fits, int fitCount, const Vec3& lo, const Vec3& hi) {
+    if (frustum.containsAABB(lo, hi)) return CameraCull::Drawn;
+    if (fitCount > 0 && sphereInAnyCascade(fits, fitCount, (lo + hi) * 0.5, (hi - lo).length() * 0.5)) return CameraCull::ShadowOnly;
+    return CameraCull::Skipped;
+}
+
+bool castsShadow(const RenderMaterial& m) {
+    return m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY));
 }
 
 std::vector<Mat4> frustumCullInstances(const std::vector<Mat4>& transforms,
@@ -93,6 +108,11 @@ void RenderSystem::render(FrameContext& ctx) {
         withLights.spotLights.insert(withLights.spotLights.end(), ctx.view.lights.spots.begin(), ctx.view.lights.spots.end());
         ctx.renderer.setLights(withLights);
     }
+    // THE SHADOWS' REACH (ADR-0581): the cascades just fitted. What the camera does not see but is in one of them is
+    // drawn shadow-only. RT_NO_SHADOW_REACH=1: the camera's view only, as before (the A/B).
+    static const bool noShadowReach = std::getenv("RT_NO_SHADOW_REACH") != nullptr;
+    CascadeFit shadowFits[4];
+    const int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
 
     const auto& cam = ctx.view.camera;
     Mat4 view = Mat4::lookAt(cam.position, cam.target, cam.up);
@@ -175,6 +195,7 @@ void RenderSystem::render(FrameContext& ctx) {
     static const bool encStats = std::getenv("RT_DUMP_STATS") != nullptr;
     static double encEntMs = 0, encGrpMs = 0;
     static long encEnt = 0, encEntDrawn = 0, encGrp = 0, encGrpIn = 0, encInst = 0, encInstDrawn = 0, encFrames = 0, encFading = 0;
+    static long encShadowOnly = 0, encInstShadow = 0;   // out of view, drawn shadow-only (ADR-0581): entities, instances
     const auto encT0 = std::chrono::steady_clock::now();
     // One drawable's cull + draw (reached through the draw index's visible cells, or the ECS walk with
     // RT_NO_DRAW_INDEX=1): the same tests whichever way it is found.
@@ -211,7 +232,10 @@ void RenderSystem::render(FrameContext& ctx) {
             BoundingSphere bounds = ctx.renderer.getMeshBounds(r.mesh);
             Vec3 worldMin, worldMax;
             transformedAABB(model, bounds.boxMin, bounds.boxMax, worldMin, worldMax);
-            if (!frustum.containsAABB(worldMin, worldMax)) {
+            // out of view but in the shadows' reach: drawn shadow-only, through the same tests as the rest (ADR-0581)
+            CameraCull cull = cameraCullBox(frustum, shadowFits, shadowFitCount, worldMin, worldMax);
+            if (cull == CameraCull::ShadowOnly && !castsShadow(r.material)) cull = CameraCull::Skipped;
+            if (cull == CameraCull::Skipped) {
                 if (audit)
                     std::fprintf(stderr, "[draw-audit] e%u FRUSTUM-CULLED world "
                                  "(%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)\n",
@@ -219,17 +243,19 @@ void RenderSystem::render(FrameContext& ctx) {
                                  worldMax.x, worldMax.y, worldMax.z);
                 return;
             }
+            const bool shadowOnly = cull == CameraCull::ShadowOnly;
+            if (shadowOnly) ++encShadowOnly;
             if (audit)
-                std::fprintf(stderr, "[draw-audit] e%u DRAWN world "
+                std::fprintf(stderr, "[draw-audit] e%u %s world "
                              "(%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)\n",
-                             entityIndex, worldMin.x, worldMin.y, worldMin.z,
+                             entityIndex, shadowOnly ? "SHADOW-ONLY (out of view)" : "DRAWN", worldMin.x, worldMin.y, worldMin.z,
                              worldMax.x, worldMax.y, worldMax.z);
-            if (occ && !(r.material.flags & RenderMaterial::FLAG_OVERLAY)) {
+            if (!shadowOnly && occ && !(r.material.flags & RenderMaterial::FLAG_OVERLAY)) {
                 ++occTested;
                 if (occludedBox(*occ, worldMin, worldMax, occSlack)) {
                     ++occCulled;
                     // hidden from the camera, but its shadow may fall where the camera sees
-                    if (r.material.opacity >= 1.0f && !(r.material.flags & RenderMaterial::FLAG_GRASS)) {
+                    if (castsShadow(r.material)) {
                         RenderMaterial shadowOnly = r.material;
                         shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                         ctx.renderer.drawMesh(r.mesh, model, shadowOnly);
@@ -267,6 +293,7 @@ void RenderSystem::render(FrameContext& ctx) {
                     if (f.a < 1.0f) {
                         RenderMaterial m = r.material;
                         tierFadeBand(m, dist, f.a, want);
+                        if (shadowOnly) m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                         ctx.renderer.drawMesh(r.mesh, model, m);
                         ++encEntDrawn;
                         ++encFading;
@@ -275,6 +302,12 @@ void RenderSystem::render(FrameContext& ctx) {
                 }
             }
             if (r.instanceData != 0.0f) model.m[3][0] = r.instanceData;   // (after the culls: data, not geometry)
+            if (shadowOnly) {
+                RenderMaterial m = r.material;
+                m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
+                ctx.renderer.drawMesh(r.mesh, model, m);
+                return;
+            }
             ctx.renderer.drawMesh(r.mesh, model, r.material);
             ++encEntDrawn;
         };
@@ -287,7 +320,10 @@ void RenderSystem::render(FrameContext& ctx) {
             if (g.transforms.empty()) return;
             ctx.renderer.drawClassHint = static_cast<uint8_t>(g.drawClass);
             if (g.renderLayer & ctx.renderer.hiddenLayers) return;   // debug layer hidden
-            if (!frustum.containsSphere(g.boundsCenter, g.boundsRadius)) return;
+            // in view, or (some of it) in the shadows' reach (ADR-0581)
+            const bool groupShadows = shadowFitCount > 0 && castsShadow(g.material);
+            const bool groupInView = frustum.containsSphere(g.boundsCenter, g.boundsRadius);
+            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, shadowFitCount, g.boundsCenter, g.boundsRadius))) return;
             // Live override (slider) wins over the level's per-group value, which
             // in turn wins over the class policy. Lets draw distance be balanced
             // against fog at runtime.
@@ -300,7 +336,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 (g.boundsCenter - cam.position).length() - g.boundsRadius > drawDist)
                 return;
             bool hidden = false;
-            if (occ) {
+            if (occ && groupInView) {
                 ++grpTested;
                 const Vec3 rr(g.boundsRadius, g.boundsRadius, g.boundsRadius);
                 if (occludedBox(*occ, g.boundsCenter - rr, g.boundsCenter + rr, occSlack)) {
@@ -348,16 +384,18 @@ void RenderSystem::render(FrameContext& ctx) {
                 }
                 drawn = &lerpScratch_;
             }
-            frustumCullInstances(*drawn, frustum, mb.center, mb.radius,
-                                 cam.position, drawDist, instanceScratch_, g.minDistance);
+            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, g.minDistance,
+                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr);
             encInstDrawn += static_cast<long>(instanceScratch_.size());
-            if (instanceScratch_.empty()) return;
-            if (hidden) {   // hidden from the camera, but its shadow may fall where the camera sees
-                RenderMaterial shadowOnly = g.material;
-                shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
-                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, shadowOnly);
-            } else {
-                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, g.material);
+            RenderMaterial shadowOnly = g.material;
+            shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
+            if (!instanceScratch_.empty()) {
+                // (hidden from the camera, but its shadow may fall where the camera sees)
+                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, hidden ? shadowOnly : g.material);
+            }
+            if (groupShadows && !shadowScratch_.empty()) {   // out of view, in the shadows' reach
+                encInstShadow += static_cast<long>(shadowScratch_.size());
+                ctx.renderer.drawMeshInstanced(g.mesh, shadowScratch_, shadowOnly);
             }
         };
     // THE DRAW INDEX (Glenn: "see what kind of performance you can eke out"): the island visited ~27,000 entities
@@ -391,15 +429,20 @@ void RenderSystem::render(FrameContext& ctx) {
             if (g) { ++encGrp; drawGroup(*g); }
             return g != nullptr;
         };
-        // a cell hidden whole behind nearer geometry (the occlusion depth), and too far for its members' shadows to
-        // reach the cascades (150 m of view depth; 400 m leaves room for a tall building's evening shadow), is
-        // skipped whole -- its members would only have drawn shadow-only
+        // a cell whose members' shadows can fall in the sun's cascades (ADR-0581), out of view or not
+        auto inReach = [&](const Vec3& lo, const Vec3& hi) {
+            return shadowFitCount > 0 && sphereInAnyCascade(shadowFits, shadowFitCount, (lo + hi) * 0.5, (hi - lo).length() * 0.5);
+        };
+        // a cell hidden whole behind nearer geometry (the occlusion depth), and out of the shadows' reach, is skipped
+        // whole -- its members would only have drawn shadow-only. (Without cascades to ask: past 400 m of the camera,
+        // which leaves room for a tall building's evening shadow.)
         auto cellOk = [&](const Vec3& lo, const Vec3& hi, Real dist) {
-            if (!occ || dist < 400.0) return true;
+            if (!occ) return true;
+            if (shadowFitCount > 0 ? inReach(lo, hi) : dist < 400.0) return true;
             return !occludedBox(*occ, lo, hi, occSlack);
         };
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,
-                         cellOk, encT1);
+                         cellOk, inReach, encT1);
     }
     ctx.renderer.drawClassHint = 0;   // (what follows -- terrain, probe faces, debug -- is not the world walk's)
 
@@ -537,10 +580,13 @@ void RenderSystem::render(FrameContext& ctx) {
         encGrpMs += std::chrono::duration<double, std::milli>(encT2 - encT1).count();
         if (++encFrames == 120) {
             std::fprintf(stderr, "[encode] per frame: entities %.2f ms (%ld visited, %ld drawn) | instance groups %.2f ms (%ld groups, "
-                         "%ld in view; %ld instances tested, %ld drawn); tier fades: %ld draws over the 120 frames\n", encEntMs / 120,
-                         encEnt / 120, encEntDrawn / 120, encGrpMs / 120, encGrp / 120, encGrpIn / 120, encInst / 120, encInstDrawn / 120, encFading);
+                         "%ld in view; %ld instances tested, %ld drawn); tier fades: %ld draws over the 120 frames | out of view, "
+                         "shadow-only: %ld entities, %ld instances\n", encEntMs / 120,
+                         encEnt / 120, encEntDrawn / 120, encGrpMs / 120, encGrp / 120, encGrpIn / 120, encInst / 120, encInstDrawn / 120, encFading,
+                         encShadowOnly / 120, encInstShadow / 120);
             encEntMs = encGrpMs = 0;
             encEnt = encEntDrawn = encGrp = encGrpIn = encInst = encInstDrawn = encFrames = encFading = 0;
+            encShadowOnly = encInstShadow = 0;
         }
     }
     // RT_OCC_STATS=1: what the occlusion test saved, every 120 frames
