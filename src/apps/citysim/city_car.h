@@ -209,7 +209,13 @@ struct CarSeen {
 // and with no engine::Vehicle (a car the player holds, or the near tier carries, is VehicleSystem's, found as a Vehicle
 // like any physical car: one car, one representation). Its speed and "on a trip" are its CityCarOnLane's; a car off the
 // road stands still. (The old driving's cars were listed first until ADR-0461.)
-void carsNear(engine::World& world, Vec2 p, Real radius, std::vector<CarSeen>& out);
+// `which`: every car (All), or only the cars on a lane (OnLane), the only ones that can be moving. A car of the city moves
+// only on a lane (the driving's) or as an engine::Vehicle (physics', which carsNear passes over in either case); off a
+// lane it stands. A reader that wants the moving cars asks OnLane and is walked over the few hundred on a lane, not the
+// island's 16,000 (the walkers' knock and dodge each step, ADR-0569). The same cars, the same tests, in the lane
+// list's order.
+enum class CarsListed { All, OnLane };
+void carsNear(engine::World& world, Vec2 p, Real radius, std::vector<CarSeen>& out, CarsListed which = CarsListed::All);
 
 }  // namespace citysim
 

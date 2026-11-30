@@ -26419,3 +26419,31 @@ Nearly all those cars stand. Each one still paid, every step:
   - CityPhysicsSystem 2.7 → 0.79 ms a step (0.87 before the cars).
   - The car poses 1.54 → 1.09 ms (0.58 before).
 - **Still owed:** about 2 ms a step against f3217911. It is the bake's parked cars (0.32 → 0.93 ms a bake) and CityWalkerSystem (0.97 → 2.6 ms), which this change does not touch. The fixed-step spiral (more steps a frame when a frame is slower) turns those 2 ms into the fps gap.
+
+**Then, the walkers' look at the cars (a second commit under this ADR):**
+- **Why.** CityWalkerSystem was 0.97 ms a step at f3217911, and 1.7–3.0 after the household cars. Timed by part in the viewer (temporary timers), `carsNear` over every car took 0.90–1.0 ms of it, flat for the whole run. Each step it walked all 16,470 car entities, with hash look-ups on each, to find the 0–145 that were moving. The rest grows with the near walkers' capsules (32 → 228 over the run): the walker loop 0.31 → 0.90 ms and the capsule moves 0.18 → 0.77 ms. That is the street getting busy, as on the night run.
+- **What happens.** `carsNear` takes which cars to list (`CarsListed`): every car, or only the cars on a lane. The walkers ask for the lane cars. It is the same one look-up, with the same tests on each car, walked over the few hundred cars on a lane.
+- **Why the lane cars are all the moving cars.** The walkers' filter takes a city car only when it is on a lane and on a trip (`CityCarOnLane::driven`). So a car with no lane was never in their list, and walking only the lane cars lists the same cars. Every kind of car that moves:
+  - **On a lane:** a household car or a bus driven by the driving.
+  - **An engine::Vehicle, from the walkers' own Vehicle loop, unchanged:**
+    - the player's car;
+    - a car taken from its driver (`takenByPlayer` drops its lane, and it becomes the player's Vehicle);
+    - a near-tier car carried by physics, which is how a car knocked or pushed moves (`CityNearSystem::toPhysics` drops its lane and makes it a Vehicle).
+  - **Off a lane, it stands:**
+    - A car going into or out of a kerb space does it on its lane (the near tier refuses one at the kerb, `atTheKerb`).
+    - A car put down in a space is placed, not driven there (`standAt`).
+    - City cars have no ragdoll: a crash is a physics car's, a Vehicle.
+- **The order.** The lane cars are walked in their own pool's order, not the car bodies'. That can matter only when two moving cars hit one walker in the same step (the first in the list throws it). The hashes held.
+- **Checks:**
+  - **The hashes, bit-identical:**
+    - river_town 1-vs-N (0xfc3e657353b9db97 / 0x5d8106b325003f71);
+    - the island's (0xdca020796d0dce2d / 0x43533df0a33ebd69);
+    - the walker capsules (0x88007bdbb74922d9);
+    - near_tier_in_the_crowd (0x48ecaf37ec2bf0f9).
+  - **Suites:** the unit suite 1,578, driving 202, brain_lab 13/13. near_tier fails the same two cases as before.
+  - **New case:** `near_tier_the_players_car_knocks_a_walker_down`, a Jolt car set going at 12 m/s at a walking capsule from behind on river_town, which throws it. No case had a car knocking a walker before.
+- **Measured** (the viewer at the Saltwood start spot, as above, 15 minutes):
+  - **CityWalkerSystem** 1.7–3.1 → 0.80–1.94 ms a step, the night run's own curve (0.96–1.92).
+  - **The whole step**, minutes 6–12: 12.2–13.5 → 11.4–12.2 ms (10.3–12.3 at f3217911).
+  - **fps** 18.6–21.5 → 21.2–25.1 (24.9–34.8 at f3217911).
+  - **Still owed:** about 1 ms a step. It is the bake's parked cars (0.32 → 0.93 ms a bake) and the car poses (0.58 → 1.09 ms), both walked over every car.

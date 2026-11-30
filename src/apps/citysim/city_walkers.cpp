@@ -462,9 +462,9 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         cars.push_back(c);
     });
     // ...and the city's own cars on a trip (carsNear, city_car.h: the car entities, ADR-0445; a car the player holds is
-    // a Vehicle, above).
+    // a Vehicle, above). Only a car on a lane can be on a trip, so only the lane cars are looked at (ADR-0569).
     std::vector<CarSeen> cityCars;
-    carsNear(world, Vec2(0, 0), -1, cityCars);
+    carsNear(world, Vec2(0, 0), -1, cityCars, CarsListed::OnLane);
     for (const CarSeen& seen : cityCars) {
         if (!seen.moving) continue;
         engine::DangerCar c;

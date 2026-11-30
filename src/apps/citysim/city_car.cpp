@@ -64,29 +64,40 @@ engine::Entity carEntityNumbered(engine::World& world, uint32_t id) {
     return found;
 }
 
-void carsNear(engine::World& world, Vec2 p, Real radius, std::vector<CarSeen>& out) {
+void carsNear(engine::World& world, Vec2 p, Real radius, std::vector<CarSeen>& out, CarsListed which) {
     const Real r2 = radius * radius;
     const auto within = [&](Vec2 at) { return radius < 0 || (at - p).lengthSquared() <= r2; };
+    // (one car's look, whichever list it is found in)
+    const auto see = [&](engine::Entity e, const CityCarBody& body, const CityCarLink& link, const engine::Transform& t,
+                         const CityCarOnLane* lane) {
+        if (link.away || world.has<engine::Vehicle>(e) || carNowhere(world, e)) return;
+        const Vec2 at = carPosition(t);
+        if (!within(at)) return;
+        CarSeen c;
+        c.pos = at;
+        c.heading = carHeading(t);
+        c.onRoad = lane != nullptr;
+        if (lane) {
+            c.speed = lane->speed;
+            c.moving = lane->driven;
+        }
+        c.length = body.length;
+        c.width = body.width;
+        c.entity = e;
+        c.id = body.id;
+        c.driver = link.driver;
+        out.push_back(c);
+    };
+    if (which == CarsListed::OnLane) {
+        world.each<CityCarOnLane, CityCarBody, CityCarLink, engine::Transform>(
+            [&](engine::Entity e, CityCarOnLane& lane, CityCarBody& body, CityCarLink& link, engine::Transform& t) {
+                see(e, body, link, t, &lane);
+            });
+        return;
+    }
     world.each<CityCarBody, CityCarLink, engine::Transform>(
         [&](engine::Entity e, CityCarBody& body, CityCarLink& link, engine::Transform& t) {
-            if (link.away || world.has<engine::Vehicle>(e) || carNowhere(world, e)) return;
-            const Vec2 at = carPosition(t);
-            if (!within(at)) return;
-            CarSeen c;
-            c.pos = at;
-            c.heading = carHeading(t);
-            const CityCarOnLane* lane = world.get<CityCarOnLane>(e);
-            c.onRoad = lane != nullptr;
-            if (lane) {
-                c.speed = lane->speed;
-                c.moving = lane->driven;
-            }
-            c.length = body.length;
-            c.width = body.width;
-            c.entity = e;
-            c.id = body.id;
-            c.driver = link.driver;
-            out.push_back(c);
+            see(e, body, link, t, world.get<CityCarOnLane>(e));
         });
 }
 

@@ -1459,6 +1459,74 @@ TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
     CHECK(std::atoi(after.c_str() + (after.rfind("ok ", 0) == 0 ? 3 : 0)) > std::atoi(before.c_str() + (before.rfind("ok ", 0) == 0 ? 3 : 0)));
 }
 
+// THE PLAYER'S CAR KNOCKS A WALKER DOWN (ADR-0569): a car the player drives is an engine::Vehicle, which the walkers
+// list from the Vehicles themselves, not from the city's cars (carsNear asks only the cars on a lane). On river_town,
+// a Jolt car set going at a walker with a capsule from behind it, at 12 m/s, throws it: `knock?` counts one more.
+TEST_CASE(near_tier_the_players_car_knocks_a_walker_down) {
+    Rig rig("river_town", false);
+    CHECK(rig.ok);
+    if (!rig.ok) return;
+    citysim::CityWalkerSystem walkers(rig.city, rig.physics);
+    rig.commands.add("knock?", "knock?", "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
+    FrameContext c = rig.ctx();
+    walkers.onStart(c);
+    const Entity player = standInPlayer(rig, kRiverTownBusy);
+    rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+    const auto step = [&]() {
+        rig.frame();
+        FrameContext f = rig.ctx();
+        walkers.fixedUpdate(f);
+    };
+    for (int t = 0; t < static_cast<int>(30.0 / kStep); ++t) step();
+    // a walker with a capsule, walking: where it is and which way it goes (over a quarter of a second)
+    const auto capsules = [&]() {
+        std::vector<std::pair<Entity, Vec3>> out;
+        rig.world.each<Transform, engine::CharacterController>(
+            [&](Entity e, Transform& t, engine::CharacterController&) { out.push_back({e, t.position}); });
+        return out;
+    };
+    const std::vector<std::pair<Entity, Vec3>> before = capsules();
+    for (int t = 0; t < static_cast<int>(0.25 / kStep); ++t) step();
+    Entity target;
+    Vec3 at, vel;
+    for (const std::pair<Entity, Vec3>& b : before) {
+        const Transform* t = rig.world.get<Transform>(b.first);
+        if (!t || !rig.world.has<engine::CharacterController>(b.first)) continue;
+        const Vec3 v = (t->position - b.second) * (1.0 / 0.25);
+        if (std::sqrt(v.x * v.x + v.z * v.z) < 0.8) continue;   // (walking, so it has a way to be come at from behind)
+        target = b.first;
+        at = t->position;
+        vel = v;
+        break;
+    }
+    CHECK(target.valid());
+    if (!target.valid()) return;
+    const std::string knocksBefore = rig.commands.run(engine::parseControlCommand("knock?"));
+    // the car: 6 m behind it on its way, aimed at where it will be, going at 12 m/s
+    const Vec2 dir = engine::normalize(Vec2(vel.x, vel.z));
+    constexpr Real kCarSpeed = 12.0;
+    const Vec2 from = Vec2(at.x, at.z) - dir * 6.0;
+    const Vec2 aim = Vec2(at.x, at.z) + Vec2(vel.x, vel.z) * (6.0 / kCarSpeed);
+    const Vec2 heading = engine::normalize(aim - from);
+    const Entity car = rig.world.create();
+    Transform t;
+    t.position = Vec3(from.x, at.y + 0.2, from.y);
+    t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(heading.x, heading.y));
+    rig.world.add<Transform>(car, t);
+    rig.world.add<engine::PrevTransform>(car, engine::PrevTransform{t});
+    Vehicle v;
+    v.startMoving = true;
+    v.startVelocity = Vec3(heading.x * kCarSpeed, 0, heading.y * kCarSpeed);
+    rig.world.add<Vehicle>(car, v);
+    for (int k = 0; k < static_cast<int>(2.0 / kStep); ++k) step();
+    const std::string knocksAfter = rig.commands.run(engine::parseControlCommand("knock?"));
+    const auto count = [](const std::string& a) { return std::atoi(a.c_str() + (a.rfind("ok ", 0) == 0 ? 3 : 0)); };
+    std::printf("    [knock] the car made: %d; knock? before: %s | after: %s\n", rig.world.get<Vehicle>(car) &&
+                rig.world.get<Vehicle>(car)->vehicleId != PhysicsWorld::INVALID_VEHICLE ? 1 : 0, knocksBefore.substr(0, 40).c_str(),
+                knocksAfter.substr(0, 40).c_str());
+    CHECK(count(knocksAfter) > count(knocksBefore));
+}
+
 TEST_CASE(near_tier_boxes_follow_their_cars_every_fixed_step) {
     Rig rig("traffic_lab", false);
     CHECK(rig.ok);
