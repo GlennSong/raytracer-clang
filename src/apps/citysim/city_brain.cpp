@@ -394,10 +394,30 @@ struct CityBrain::Impl {
         return p;
     }
     // WHERE THE PERSON WITH SPOT NUMBER `spot` STANDS AT A MARKER: the first on the marker's own spot, the rest
-    // kStandApart apart along the sidewalk, to one side and the other in turn.
+    // kStandApart apart along the sidewalk, to one side and the other in turn -- ON THE MARKER'S OWN SIDEWALK (ADR-0571):
+    // stepped along its street's spine and stood on the sidewalk there, folded back where the street ends. A straight
+    // line of 50 people from a big block's door ran past the street's end, into the junction, and a walk from there
+    // joined the walks somewhere cut off: every trip its people made from home found no way.
     Vec2 spotAt(const BrainMarker& m, uint32_t spot) const {
-        const Vec2 along = engine::perp(unit(m.stand - m.frontage.on, Vec2(1, 0)));
         const Real steps = static_cast<Real>((spot + 1) / 2) * (spot % 2 == 1 ? Real(1) : Real(-1));
+        if (spot > 0 && model && m.frontage.valid() && m.frontage.street.valid() &&
+            m.frontage.street.index < model->streets.size()) {
+            const engine::ModelStreet& st = model->streets[m.frontage.street.index];
+            const Real lo = st.from + kStandApart, hi = st.to - kStandApart;
+            Real at = m.frontage.station + steps * kStandApart;
+            if (hi > lo) {
+                // (folded back and forth between the street's ends: past one end, back the way it came)
+                const Real span = hi - lo, period = 2 * span;
+                Real x = std::fmod(at - lo, period);
+                if (x < 0) x += period;
+                at = lo + (x <= span ? x : period - x);
+            } else {
+                at = Real(0.5) * (st.from + st.to);
+            }
+            Vec2 on;
+            if (model->sidewalkBeside(model->frontageOn(m.frontage.street, at, m.frontage.dir), on)) return on;
+        }
+        const Vec2 along = engine::perp(unit(m.stand - m.frontage.on, Vec2(1, 0)));
         return m.stand + along * (steps * kStandApart);
     }
     PlaceRef pointPlace(Vec2 at) {

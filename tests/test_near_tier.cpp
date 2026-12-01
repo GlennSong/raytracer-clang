@@ -1256,15 +1256,18 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // corners and kerb spaces moved, its household cars 851 -> 867: 14 at minute 7 -> 12 at minute 12, in 35 -> 32,
     // out 21 -> 20, 0x07f8162b0cce574f -> 0x48ecaf37ec2bf0f9; contacts 0; hits parked 11 -> 12, driven boxes 3 -> 2,
     // walkers 51 -> 52 -- the checks above still failing, #336, #349)
-    CHECK(mostNear == 12);
-    CHECK(mostNearAt == 12);
-    CHECK(c.intoPhysics == 32u);
-    CHECK(c.intoLane == 20u);
+    // (ADR-0524's gardens and fountains as prefabs -- one walker fewer, the households drawn again -- and ADR-0571's
+    // marker spots on their own sidewalk: 12 at minute 12 -> 11 at minute 7, in 32 -> 24, out 20 -> 13,
+    // 0x48ecaf37ec2bf0f9 -> 0xc7532da29ec2f79e; contacts 0 -> 1 -- with the hit checks above, still failing, #336, #349)
+    CHECK(mostNear == 11);
+    CHECK(mostNearAt == 7);
+    CHECK(c.intoPhysics == 24u);
+    CHECK(c.intoLane == 13u);
     CHECK(c.mostOverCap == 0);
     // (ADR-0517, drivers lowered like anyone: the same counts, 0xaede09446c72904f -> 0x12420e766d0aab9e)
     // (ADR-0518, a far driver raised mid-drive drives on near: more cars round the player, into physics 21 -> 29, back
     // 11 -> 19, 0x12420e766d0aab9e -> 0xec0bc88842764973; the most near 10 at minute 7 the same, contacts 0)
-    CHECK(hash == 0x48ecaf37ec2bf0f9ull);
+    CHECK(hash == 0xc7532da29ec2f79eull);
 }
 
 // THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at

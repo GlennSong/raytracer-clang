@@ -524,30 +524,37 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
     // minute 6 still); trips by car 164 -> 175, parked 154 -> 162; arrivals 2925 -> 2917; set out 3295 -> 3298, arrived
     // 2899 -> 2891, at work 1763 -> 1764, plans with no way 166 -> 165; bus calls 164 -> 182; and the bus check passes
     // again (#344: bus 9, 87.2 s)
+    // RE-PINNED with the gardens and fountains as prefabs (ADR-0524 parts 3-4, lots tag 2026-11-30.1: the park paths' sidewalk-km 43.0351 -> 43.0331, so one walker fewer, 5164 -> 5163, and the households drawn again) and the marker spots kept on their own sidewalk (ADR-0571): residents 5107 -> 5106, households 2716 -> 2715, household cars 867 -> 881 and residents
+    // in a household with one 1305 -> 1301 (a draw of homes, cars and kerb spaces over 2715 households, not 2716); the
+    // most on the road 132 -> 131 (at minute 6 still); trips by car 175 -> 165, parked 162 -> 156; arrivals 2917 -> 2921;
+    // set out 3298 -> 3286, arrived 2891 -> 2901, at work 1764 -> 1763, no way 36 -> 31, plans with no way 165 -> 143
+    // (the merge alone had them 51 and 357: a big block's people stood past their street's end, ADR-0571); bus calls
+    // 182 -> 167; three residents waited for a bus and none boarded (riders' waits 0 -> 3, the residents' waits 0 -> 3);
+    // and the bus check FAILS again (#344, #361: bus 11 stands 975 s behind car 340's queue)
     if (minutes == kRiverMinutes) {
-        CHECK(b.residentCount() == 5107);
-        CHECK(households == 2716);
-        CHECK(b.cars().size() == 867u);
-        CHECK(withCar == 1305);
+        CHECK(b.residentCount() == 5106);
+        CHECK(households == 2715);
+        CHECK(b.cars().size() == 881u);
+        CHECK(withCar == 1301);
         CHECK(homeMarkers == 280u);
-        CHECK(mostOnRoad == 132);
+        CHECK(mostOnRoad == 131);
         CHECK(mostOnRoadAt == 6);
-        CHECK(b.counts().tripsBegun == 175u);
-        CHECK(b.counts().parkedReports == 162u);
+        CHECK(b.counts().tripsBegun == 165u);
+        CHECK(b.counts().parkedReports == 156u);
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
-        CHECK(b.machine()->counts().arrivals == 2917u);
+        CHECK(b.machine()->counts().arrivals == 2921u);
         // THE DAY (ADR-0491): nobody arrives at a place that is shut; every worker reaching their job does so inside their
         // shift; 436 trips begun, 392 arrived, 218 at work. Nowhere to go twice (one person's job has no street beside
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 3298u);
-        CHECK(b.counts().dayArrivals == 2891u);
-        CHECK(b.counts().dayToWork == 1764u);
+        CHECK(b.counts().daySetOut == 3286u);
+        CHECK(b.counts().dayArrivals == 2901u);
+        CHECK(b.counts().dayToWork == 1763u);
         CHECK(b.counts().dayNowhere == 4u);
-        CHECK(b.counts().dayNoWay == 36u);
-        CHECK(b.machine()->counts().noPlans == 165u);
+        CHECK(b.counts().dayNoWay == 31u);
+        CHECK(b.machine()->counts().noPlans == 143u);
         // (failing with lane changes on, 2 spells, #327; none since ADR-0490's people)
         CHECK(sim.drivingHost().measurements().rows().touches.spells == 0u);
         // 0x9757add914fdb773 -> 0x4b8f868f3d5e05e0 (ADR-0458): 27 paths' crossings of 5 crosswalks on sloping junctions
@@ -624,17 +631,20 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         // 0x831b01d985c4d317 -> 0xb3765a334dbe7f25 (ADR-0529: plans wait their turn in one queue): the counts above
         // 0xb3765a334dbe7f25 -> 0xfda8de11ad3ca77e (ADR-0560: the tick's plans made at once): the counts above
         // 0xfda8de11ad3ca77e -> 0x8429db675a879476 (ADR-0565 and ADR-0568: the road changes; the counts above)
-        CHECK(hash == 0x8429db675a879476ull);
+        // 0x8429db675a879476 -> 0xdd321595a67bc0f3 (ADR-0524's prefabs and ADR-0571's spots: the counts above)
+        CHECK(hash == 0xdd321595a67bc0f3ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 13u);
         // (165 -> 147, ADR-0490: bus 6 stood behind car 118, #333; 147 -> 160, ADR-0491: bus 4 stood there instead)
         // (160 -> 182, ADR-0493: nobody stands in junction 62's turn now that the old sim walks nobody, #333)
-        CHECK(sim.drivingHost().counts().busCalls == 182u);   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
+        CHECK(sim.drivingHost().counts().busCalls == 167u);   // (182 -> 167, ADR-0524/0571: the prefabs, the spots)   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
         // ...and no bus stands in the road, away from a stop, for minutes: a red light and a queue are the most it waits
         // (87 s); a bus held by something that never goes was 410 s
         // (FAILING from ADR-0490 to ADR-0491, the sim's own walkers standing in junction 62's turn, #333; passes since
         // ADR-0493, the old sim walking nobody: bus 9, 87.2 s)
+        // (FAILING again since ADR-0524/0571's re-pin: bus 11 stands 975 s in a queue behind cars that stand for good --
+        // a car stopped for "no room beyond" with its body on a crossing point holds it, #361, #344)
         CHECK(busStandTicks * kStep < 180.0);
         // THE RIDERS (ADR-0484): residents and the sim's own walkers wait, board and get off; no full bus left anyone
         {
@@ -650,8 +660,10 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
             // (ADR-0517, everyone near: one rider, waits, boardings and got off 0 -> 1; the residents' waits and rides 0 -> 1)
             // (ADR-0539, park visits in the park: the rider gone, waits, boardings and got off 1 -> 0; the residents'
             // waits and rides 1 -> 0)
-            CHECK(rc.waits == 0u && rc.boardings == 0u && rc.alightings == 0u && rc.leftFull == 0u);
-            CHECK(b.counts().busWaits == 0u && b.counts().busRides == 0u);
+            // (ADR-0524/0571, the prefabs and the spots: three residents waited at a stop, none boarded in the 30 minutes;
+            // waits 0 -> 3, the residents' waits 0 -> 3)
+            CHECK(rc.waits == 3u && rc.boardings == 0u && rc.alightings == 0u && rc.leftFull == 0u);
+            CHECK(b.counts().busWaits == 3u && b.counts().busRides == 0u);
             // (the check that some of the sim's own walkers rode too went with them, ADR-0499: every rider is the brain's)
         }
     }
@@ -798,16 +810,21 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // 3214; set out 2705 -> 2709, arrived 2245 the same, at work 1557 -> 1556; far drives 162 -> 156, stood in their
     // space 41 -> 42; lowered at the wheel 65 -> 55; raised mid-drive 120 -> 113, waited a turn for room 2 -> 6;
     // 0xcf7eb8d12ee956be -> 0xdf93e9879938af6a.)
+    // (ADR-0524's gardens and fountains as prefabs, one walker fewer and the households drawn again, and ADR-0571's
+    // marker spots on their own sidewalk: the most far 3082 -> 3078; lowered 3303 the same, raised 723 -> 744, far
+    // visits 3214 -> 3095; set out 2709 -> 2703, arrived 2245 -> 2219, at work 1556 -> 1538; far drives 156 -> 159,
+    // stood in their space 42 -> 29; lowered at the wheel 55 -> 69 (all on the road); raised mid-drive 113 -> 129, waited
+    // a turn for room 6 -> 0; 0xdf93e9879938af6a -> 0x1f960864ce5b31a4. The day's no way 17, as before the merge.)
     if (kFarMinutes == 15) {
-        CHECK(mostFar == 3082);
-        CHECK(c.lowered == 3303u && c.raised == 723u && c.farVisits == 3214u);
+        CHECK(mostFar == 3078);
+        CHECK(c.lowered == 3303u && c.raised == 744u && c.farVisits == 3095u);
         // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 2241 ->
         // 2244, at work 1555 -> 1558)
-        CHECK(c.daySetOut == 2709u && c.dayArrivals == 2245u && c.dayToWork == 1556u);
-        CHECK(c.drivenByClock == 156u && c.farParked == 42u && c.awayLeft == 0u);
-        CHECK(c.loweredDriving == 55u && c.loweredOnRoad == 55u);
-        CHECK(c.raisedOnRoute == 113u && c.raiseWaited == 6u);
-        CHECK(hash == 0xdf93e9879938af6aull);
+        CHECK(c.daySetOut == 2703u && c.dayArrivals == 2219u && c.dayToWork == 1538u);
+        CHECK(c.drivenByClock == 159u && c.farParked == 29u && c.awayLeft == 0u);
+        CHECK(c.loweredDriving == 69u && c.loweredOnRoad == 69u);
+        CHECK(c.raisedOnRoute == 129u && c.raiseWaited == 0u);
+        CHECK(hash == 0x1f960864ce5b31a4ull);
     }
 }
 
@@ -893,8 +910,10 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
     // 1961, at work 1373 -> 1376)
     // (ADR-0565 and ADR-0568, the road changes -- the kerb returns on one level took five corner walks, #358: set out
     // 2487 -> 2488, arrived 1961 -> 1966, at work 1376 -> 1381, arrivals 1973 -> 1978)
-    CHECK(c.daySetOut == 2488u && c.dayArrivals == 1966u && c.dayToWork == 1381u);
-    CHECK(b.machine()->counts().arrivals == 1978u);
+    // (ADR-0524's prefabs and ADR-0571's spots, one walker fewer and the households drawn again: set out 2488 -> 2501,
+    // arrived 1966 the same, at work 1381 -> 1383, arrivals 1978 -> 1977)
+    CHECK(c.daySetOut == 2501u && c.dayArrivals == 1966u && c.dayToWork == 1383u);
+    CHECK(b.machine()->counts().arrivals == 1977u);
 }
 
 // THE SIM'S PARALLEL PHASES ARE REPEATABLE (ADR-0560): the far case's town (the player by junction 62, people near and

@@ -26775,3 +26775,48 @@ So most of the far box's casters threw shadows nobody could read. ADR-0581 measu
 - **The far cascade** gives back 0.4–0.7 ms, and with the middle one 0.5–1.0 ms in all: about half of what ADR-0581 cost. The near cascade is unchanged (it keeps everything nearer than its split, by design).
 - **The CPU is unchanged** within noise: RenderSystem's encode 7.1–9.3 ms, and the cascades' draw lists 0.24–0.69 ms (1.9 ms at Ivycombe both ways).
 - **The frame rate does not move.** These spots are now held by the CPU (frames of 23–27 ms against 9.5–12 ms of GPU since ADR-0570), so the GPU's saving does not show as fps here.
+
+## ADR-0571 — A marker's people stand on its own sidewalk: their spots folded back where the street ends (2026-11-30)
+
+**Words:** a *marker* is where the brain's people stand at a place: a home's door, a job's, a shop's (`BrainMarker`, the middle of the sidewalk beside the door, `stand`). Each person at it has a *spot* number. Spot 0 is the marker's own place; the rest stand `kStandApart` (0.9 m) apart, to one side and the other in turn (`spotAt`).
+
+**Why:** after the gardens-and-fountains merge (4b81e1c9, lots tag 2026-11-30.1), river_town's 30-minute crowd case had 357 plans that found no way, against 165 before. Its day's "no way" went from 36 to 51, and the people stuck in `no_way` from 4 to 11.
+- **Counted by who and from where** (a temporary probe on the planner's failures): nearly all came from people at two homes' markers who never got one trip planned, retrying every minute. They were place 546, a 25-dwelling block (marker stand 446.2, 417.6), and place 134 (−256.3, 369.8).
+- **Where they stood:** at 452–457, 418 and −252..−254, 371, that is, spots 13 to 24 of a big household's line. The spots were stepped along a straight line from the door, so a long line ran past the end of the street the door fronts, into the junction. A walk from there is joined to the walks by position (`walkJoinNear`), and it joined somewhere cut off from the rest.
+- **Not the gardens' or fountains' doing.** The same two homes failed before the merge with fewer people (3 and 1). The merge took one walker away (below), the households were drawn again, and more people landed in those two homes' long lines.
+
+**What happens** (`city_brain.cpp`, `spotAt`):
+- **Along the street.** A spot is stepped along the marker's own street's spine from its station, and stood on that street's sidewalk there (`RoadModel::frontageOn`, `sidewalkBeside`).
+- **Folded back at the ends.** Past either end of the street (less a body's width), the line comes back the way it came. A spot can share its place with another, never run off the street.
+- **Spot 0** is the marker's stand, as before. A marker with no street (none stated or found) keeps the straight line.
+
+**The population change, explained:** places, dwellings and doors are identical before and after the merge (all 933 places compared). What moved is the sidewalk length the density population counts: 43.0351 → 43.0331 km. The walkways the lots lay are 2 m shorter in all; which path, round a garden or a fountain's claim, was not traced. So the town asks for 5163 walkers, not 5164, and `planHouseholds` fills the same homes with a different draw: 5107 → 5106 residents, 2716 → 2715 households, household cars 867 → 881 (a different set of households, so different kerb spaces held). A consequence of the new layout, not a bug.
+
+**The stuck bus is the driving's, filed as #361.** A car stops for "no room beyond" with its body already on a crossing point, and holds that crossing for good. At 4b81e1c9 bus 6 gave way to such a car (car 376) for 920 s; with this change, bus 11 stands 975 s in a queue behind such cars. Cars standing for good were there before the merge (230fa3e1: car 858, 1528.8 s). The traffic moved, and a bus was behind one. Not fixed here; the bus check fails again, with the issue named (#344, #361).
+
+**Measured** (river_town's crowd case, 30 minutes; 230fa3e1 → 4b81e1c9 → this):
+
+| | 230fa3e1 | the merge | this |
+|---|---|---|---|
+| plans with no way | 165 | 357 | 143 |
+| the day's "no way" | 36 | 51 | 31 |
+| people in `no_way` at the end | 4 | 11 | 4 |
+| "trying again" plans | 119 | 279 | 101 |
+
+- The far case's day "no way": 17 → 23 → 17.
+- The no-driving case's: 16 → 23 → 15.
+
+**Re-pinned** (old → new, in the tests' comments: the merge's prefabs and this together):
+- **river_town's crowd case:**
+  - residents 5107 → 5106, households 2716 → 2715, cars 867 → 881, with a car 1305 → 1301;
+  - the most on the road 132 → 131;
+  - trips 175 → 165, parked 162 → 156;
+  - arrivals 2917 → 2921;
+  - set out 3298 → 3286, arrived 2891 → 2901, at work 1764 → 1763, no way 36 → 31, plans with no way 165 → 143;
+  - bus calls 182 → 167, riders' waits 0 → 3;
+  - hash 0x8429db675a879476 → 0xdd321595a67bc0f3.
+- **The far case:** 0xdf93e9879938af6a → 0x1f960864ce5b31a4, and its counts.
+- **The no-driving case:** set out 2488 → 2501, at work 1381 → 1383, arrivals 1978 → 1977.
+- **near_tier_in_the_crowd:** 12 → 11 at most (minute 7), in 32 → 24, out 20 → 13, 0x48ecaf37ec2bf0f9 → 0xc7532da29ec2f79e. Contacts 0 → 1, among its hit checks failing as before (#336, #349).
+- **brain_lab's Ben:** the last walk 0.1 → 0.0 min (his spot at the ramp now on its sidewalk).
+- **The 1-vs-N hashes:** not pinned to numbers; the same at 1, 4 and 24 threads.

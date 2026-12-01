@@ -859,7 +859,9 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     std::printf("    [brain-lab] ben: %s (%s)\n", b.planText(kBen).c_str(), b.planReason(kBen).c_str());
     // (re-pinned at ADR-0500: walk 10.2 -> 10.5 min, car 6.3 -> 5.4 (0.2 + 6.0 + 0.2 -> 0.1 + 5.3 + 0.1): the walks a
     // little longer, the drive quicker by the driving's router as it is now)
-    CHECK(b.planReason(kBen) == "walk 10.5 min, car 5.4 min (0.1 walk + 5.3 car + 0.1 walk): car");
+    // (re-pinned at ADR-0571: the last walk 0.1 -> 0.0 min, Ben's spot at the ramp now on its own sidewalk, beside
+    // where he leaves the car)
+    CHECK(b.planReason(kBen) == "walk 10.5 min, car 5.4 min (0.1 walk + 5.3 car + 0.0 walk): car");
     CHECK(model.kerbSpaceName(b.heldSpace(kAna)) == "s182 against 3" && model.kerbSpaceName(b.heldSpace(kBen)) == "s223 against 3");
     // BEN IS AT THE CAR FIRST and takes it; ANA, at the kerb a second later, finds it taken: `vehicle_gone`, and a
     // plan without it
