@@ -632,6 +632,18 @@ struct CityBrain::Impl {
     std::vector<BrainTime> dueOf;
     std::vector<double> dayGateOf;
     std::vector<AgentId> changedNow;
+    // THE TICK'S SCRATCH LISTS (ADR-0572), made afresh each tick by the scans' decide phases and read only by their
+    // applies the same tick (never a second record of anyone): each fixed block of people's walkers, its people due a
+    // step (and whether far), and this tick's detail turn's wanted levels, in person order
+    struct ScanBlock {
+        std::vector<AgentId> who;
+        std::vector<uint8_t> far;
+    };
+    std::vector<ScanBlock> scanBlocks;
+    std::vector<uint8_t> turnWanted;
+    // (the people in fixed blocks for a scan on the job pool: the same blocks at any thread count)
+    template <class F>
+    void scanPeople(F&& keep);
     uint64_t tickNumber = 0;
     brain::Detail detailWanted(AgentId who) const;
     void placeFarBody(AgentId who, bool justLowered = false);
@@ -1030,13 +1042,37 @@ void CityBrain::Impl::haltWalker(AgentId who) {
     a.state = Agent::State::Resting;
 }
 
+// THE PEOPLE IN 64 FIXED BLOCKS, A PHASE ON THE JOB POOL (ADR-0572): `keep(who, far)` asked of each, read-only; the
+// kept listed per block, in person order. The applies go over the blocks in order: the people in person order, as the
+// serial scans were. (The island's 115,000 records read a cache line or two each: most of the brain's tick.)
+template <class F>
+void CityBrain::Impl::scanPeople(F&& keep) {
+    constexpr int kBlocks = 64;
+    scanBlocks.resize(kBlocks);
+    const std::size_t n = people.size(), per = (n + kBlocks - 1) / kBlocks;
+    engine::sim_phase::decide(kBlocks, [&](int b) {
+        ScanBlock& sb = scanBlocks[static_cast<std::size_t>(b)];
+        sb.who.clear();
+        sb.far.clear();
+        const std::size_t from = static_cast<std::size_t>(b) * per, to = std::min(n, from + per);
+        for (std::size_t i = from; i < to; ++i) {
+            uint8_t far = 0;
+            if (!keep(static_cast<AgentId>(i), far)) continue;
+            sb.who.push_back(static_cast<AgentId>(i));
+            sb.far.push_back(far);
+        }
+    });
+}
+
 void CityBrain::Impl::tickWalks(Real dt) {
-    for (AgentId who = 0; who < people.size(); ++who) {
+    // WHO IS WALKING, found on the job pool (scanPeople); each walked on, in person order, below
+    // (a person not walking is left as they are: nothing else moves them, since the sim's day table does not place
+    // an agent the brain owns -- Agent::brainOwned, ADR-0442)
+    scanPeople([&](AgentId who, uint8_t&) { return people[who].walk != WalkPhase::None && !people[who].heldByDirector; });
+    for (const ScanBlock& sb : scanBlocks)
+    for (const AgentId who : sb.who) {
         Person& p = people[who];
         Agent& a = agentOf(who);
-        // (a person not walking is left as they are: nothing else moves them, since the sim's day table does not place
-        // an agent the brain owns -- Agent::brainOwned, ADR-0442)
-        if (p.walk == WalkPhase::None || p.heldByDirector) continue;
         const brain::StateRow& state = table.states[machine->agent(who).state];
         bool arrived = false, blocked = false;
         if (p.walk == WalkPhase::Routed) {
@@ -1693,9 +1729,17 @@ void CityBrain::Impl::tickMachine() {
     // lowered; the scan below passes over whoever was (steppedNow)
     const uint32_t turn = detailTurn++ % kDetailTurns;
     changedNow.clear();
+    // (each one's wanted level decided on the job pool, read-only, into its slot; the raises and lowers below, in person
+    // order: ADR-0572)
+    const std::size_t turnCount = people.size() > turn ? (people.size() - turn + kDetailTurns - 1) / kDetailTurns : 0;
+    turnWanted.assign(turnCount, 0);
+    engine::sim_phase::decide(static_cast<int>(turnCount), [&](int k) {
+        turnWanted[static_cast<std::size_t>(k)] =
+            static_cast<uint8_t>(detailWanted(static_cast<AgentId>(turn + static_cast<std::size_t>(k) * kDetailTurns)));
+    });
     for (AgentId who = turn; who < people.size(); who += kDetailTurns) {
         Person& p = people[who];
-        const brain::Detail level = detailWanted(who);
+        const brain::Detail level = static_cast<brain::Detail>(turnWanted[(who - turn) / kDetailTurns]);
         if (level == p.level) continue;
         if (level == brain::Detail::Near) {
             // A FAR DRIVER RAISED MID-DRIVE (ADR-0518): their car is put as far along its route as the clock has it first;
@@ -1723,20 +1767,24 @@ void CityBrain::Impl::tickMachine() {
         showBody(who);
         changedNow.push_back(who);
     }
-    std::size_t next = 0;   // (changedNow is in person order)
-    // THE SCAN, over the compact arrays: near people with something to do this tick, far people whose clock is due
-    for (AgentId who = 0; who < people.size(); ++who) {
-        if (next < changedNow.size() && changedNow[next] == who) {
-            ++next;
-            continue;
-        }
-        if (!farOf[who]) {
-            if (!nearBusy(who)) continue;
+    // THE SCAN, over the compact arrays: near people with something to do this tick, far people whose clock is due --
+    // found on the job pool (scanPeople, read-only), stepped below in person order (ADR-0572). (A step changes only the
+    // stepped person's record and posts its events for the next tick's answers, so who is due is the same whether
+    // asked before the steps or between them.)
+    scanPeople([&](AgentId who, uint8_t& far) {
+        if (std::binary_search(changedNow.begin(), changedNow.end(), who)) return false;   // (changedNow is in person order)
+        if (!farOf[who]) return nearBusy(who);
+        far = 1;
+        return dueOf[who] != brain::kNever && dueOf[who] <= t;
+    });
+    for (const ScanBlock& sb : scanBlocks)
+    for (std::size_t k = 0; k < sb.who.size(); ++k) {
+        const AgentId who = sb.who[k];
+        if (!sb.far[k]) {
             machine->step(who, brain::Detail::Near);
             showBody(who);
             continue;
         }
-        if (dueOf[who] == brain::kNever || dueOf[who] > t) continue;
         machine->step(who, brain::Detail::Far);
         dayGateOf[who] = 0;
         ++counts.farVisits;

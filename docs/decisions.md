@@ -26820,3 +26820,43 @@ So most of the far box's casters threw shadows nobody could read. ADR-0581 measu
 - **near_tier_in_the_crowd:** 12 → 11 at most (minute 7), in 32 → 24, out 20 → 13, 0x48ecaf37ec2bf0f9 → 0xc7532da29ec2f79e. Contacts 0 → 1, among its hit checks failing as before (#336, #349).
 - **brain_lab's Ben:** the last walk 0.1 → 0.0 min (his spot at the ramp now on its sidewalk).
 - **The 1-vs-N hashes:** not pinned to numbers; the same at 1, 4 and 24 threads.
+
+## ADR-0572 — The brain's three scans over everyone run on the job pool: who is walking, the detail turn, who is due a step (2026-11-30)
+
+**Words:** the brain's *tick* (`CityBrain::tick`) has the walks (`tickWalks`), the machine (`tickMachine`: events answered, the *detail turn* that raises or lowers a 30th of the people a tick, and the *scan* for who is due a step) and the days. A *scan* goes over all 115,000 of the island's people to find the few with work this tick.
+
+**Why:** timed by part, headless, on the island from 07:45 at 4 threads, the brain was 4.0–4.2 ms a tick from minute 3 on. Three quarters of that was scans:
+- the walks, 1.0 ms: every person's record read to find the few hundred walking;
+- the detail turn, 1.2 ms: `detailWanted` for 3,800 people a tick, a far one's place along their leg asked of the machine;
+- the scan for who is due a step, 0.65 ms, against 0.3 ms for the steps themselves.
+
+The "SPIKE citysim step" lines of 14–21 ms in the viewer are tick steps: the sim ticks every other fixed step, and that step carries the brain (4–10 ms, the most and the most variable), the crowd (2.6–3.4) and the driving (0.6–2.0).
+
+**What happens** (`city_brain.cpp`):
+- **Who is walking, who is due a step** (`scanPeople`): the people in 64 fixed blocks on the job pool (`sim_phase::decide`). Each block lists, in person order, whom a read-only test keeps. The walks and the steps then go over the blocks in order, the people in person order, with the same code as before.
+- **The detail turn:** each person's wanted level (`detailWanted`, read-only) is decided on the job pool into their own slot. The raises and lowers follow in person order.
+- **The lists are scratch:** rebuilt every tick, read only by that tick's apply, never kept as a record of who is walking or due. No new index over the people.
+- **A step changes only the stepped person's record,** and posts its events for the next tick's answers. So who is due is the same whether asked before the steps or between them. The hashes below prove it.
+- **No random number** is drawn in these phases: `rng_` stays with the days, which stay on one thread.
+- **Not done here:** the events answered, the steps themselves and the days (their split into decisions and requests is a later step).
+
+**Checks:**
+- **Bit-identical to ef2b0a0e at 1, 4 and 24 threads:**
+  - river_town's 1-vs-N case (state 0x64e1908504e35ba7, drawn 0x38cfa32dd256c25f) and the island's (0x77d8dfb290120def, 0x15b2cb21dbd7fa8c);
+  - the walker capsules (0x3c8c1aeccaa3fc55) and near_tier_in_the_crowd (0xc7532da29ec2f79e);
+  - every river_town pin.
+- **Suites:** unit 1,581, driving 202, brain_lab 13/13, the island's two cases.
+- **Failing as before:** river_town's bus check (#361, #344) and grades, near_tier's hit checks and no_way_past, traffic_lab_v2's reports (#320).
+
+**Measured:**
+- **Headless** (island from 07:45, 4 threads, minutes 3–6, ms a tick):
+
+  | | the brain | walks | machine |
+  |---|---|---|---|
+  | before | 3.98–4.21 | 1.00 | 2.22–2.37 |
+  | this | 2.24–2.45 | 0.36 | 1.16–1.30 |
+
+  In the island's 1-vs-N case's first busy minute: 9.9 / 5.4 / 4.6 ms at 1 / 4 / 24 threads.
+- **The viewer** (ef2b0a0e → this):
+  - Saltwood start spot, 15 minutes, the same script: the brain on the ticks 3.57 → 2.13 ms, all the ticks' sim 8.70 → 7.23 ms. Minutes 6–12: ms a step 8.3–9.4 → 7.5–8.4, fps 28.3–32.2 → 30.7–34.5.
+  - The tower view, 6 minutes: fps median 25.8 → 27.3, the minimum 21.6 → 23.9; ms a step 7.88 → 7.28.
