@@ -26860,3 +26860,73 @@ The "SPIKE citysim step" lines of 14–21 ms in the viewer are tick steps: the s
 - **The viewer** (ef2b0a0e → this):
   - Saltwood start spot, 15 minutes, the same script: the brain on the ticks 3.57 → 2.13 ms, all the ticks' sim 8.70 → 7.23 ms. Minutes 6–12: ms a step 8.3–9.4 → 7.5–8.4, fps 28.3–32.2 → 30.7–34.5.
   - The tower view, 6 minutes: fps median 25.8 → 27.3, the minimum 21.6 → 23.9; ms a step 7.88 → 7.28.
+
+## ADR-0583 — The drawing's preparation stops walking the whole world: the rays' near scene from the draw index, moving members culled before they are blended, the widest shadow box first (2026-12-01)
+
+**Words:**
+- *The draw index* (draw_index.h): RenderSystem's 200 m cells of static drawables, plus a short list of everything else (the sim's bodies, effects, the unclassed). A frame visits only the cells it wants, and the short list.
+- *The rays' near scene* (ADR-0376): what a ray-traced reflection may hit, the instances within `near` of the camera, nearest first, handed to the renderer every frame. The static part is picked again every 5 m or 60 frames; the moving part (the city's cars, ADR-0381) every frame.
+- *Blending a member*: a moving instance group's member is drawn between its last step's pose and this one's, so cars move smoothly between sim steps.
+- *Cascade*, *the cascade's box*: the sun's shadow maps (ADR-0580..0582).
+
+**Why:** at the Saltwood start spot about 15 ms of every 25 ms frame was spent outside the sim's steps, and the frame is held by the CPU (the GPU about 11 ms). Measured part by part (the new timers below; ca85ce5a, 240 s):
+- RenderSystem 9.5 ms: the entity walk 2.0, the group walk 4.0, the draw index's refresh 0.8, and the rays' near scene 2.8.
+- endFrame 2.8 ms: the shadow lists 1.1, recording 1.1.
+- update() 3.2 ms: the camera 1.0, the grass 0.85, the traffic audio 0.8.
+
+Inside those:
+- **The rays' movers** (2.5 ms) walked every entity and every instance group in the world, every frame, to find the sim's bodies within `near`. The tower view then spent another 3.4 ms copying its 15,760 static instances into one list with the movers and sorting it all again, every frame.
+- **The car groups** (1.8 ms of the group walk): 138 sim-body groups, about 60,700 members. Each group's sphere spans the island, so every member was blended, then tested.
+- **The shadow lists** (ADR-0580) tested each instanced draw's members against every cascade in turn, though most are outside them all.
+
+**What happens:** no new structure; each part asks the ones it already has.
+- **The rays' near scene comes from the draw index.**
+  - The draw index gains two read-only walks: `visitDynamic`, its short list, and `visitNear`, the cells that can hold something within a radius plus the short list. A cell's members lie in its box and are no bigger than its half-diagonal, so a cell farther than radius + half-diagonal holds none of them.
+  - The movers are all on the short list, so each frame walks that list instead of the world. The static pick walks the cells within `near`. The tests on each one (class, distance, tier) are unchanged.
+  - The static list is sorted once, when it is picked. The movers are sorted each frame, and the two sorted lists are merged into what the renderer is handed.
+  - Without the index (`RT_NO_DRAW_INDEX=1`), and with `RT_RAYS_WORLD=1` (the A/B), it walks the world as before.
+- **Moving members are culled before they are blended** (`blendLikelyMembers`, render_system.h).
+  - The blend is linear in the matrix, so a blended pose's centre is the blend of the two poses' centres. Its scale is no more than the larger of theirs.
+  - Each member is tested there first: its draw distances, then the frustum, or the shadows' reach. That test is widened by 1 cm for rounding. Only a member that may pass is blended.
+  - frustumCullInstances then tests the blended poses exactly, as before.
+- **The widest shadow box first** (`sphereOutsideAllCascades`, cascade_fit.h).
+  - The cascades' boxes share the camera's centre, grow outward and run deeper down-sun, so a sphere outside the last one's box is outside them all.
+  - The shadow lists mark each member that way once, and test the rest per cascade. `sphereInAnyCascade` (ADR-0581's volume) asks it first too.
+  - It is the box that is asked, never the receivers' slab (ADR-0582): the first cascade's slab has no near end, so the slabs do not nest.
+- **The timers**, kept for the next round:
+  - `[cpu] endFrame` (RT_DUMP_STATS): endFrame's CPU part by part. The wait for the swapchain image (the GPU behind) is now its own part, "waiting for the swapchain image"; at the countryside spot it was 22.8 ms, and had been read as CPU work.
+  - The `[encode]` line gains camera + lights, the draw index's refresh, the probe faces and the rays' near scene (static and movers, with their counts).
+  - `[stats] render <system>`, as update and fixed already were.
+  - `RT_GROUP_STATS=1`: the group walk by draw class. It is its own switch because its clock reads cost about 1 ms of the walk.
+
+**Checks:**
+- **Unit cases** (`RT_TEST_FILTER` cascade, cull, caster_behind, moving_group, instance: 7 + 5 + 1 + 1 + 15, all pass):
+  - `a_moving_group_draws_the_same_when_only_its_likely_members_are_blended` (new): 4,000 cars over a square kilometre, some new, some jumped, the order shuffled. At four blends, three draw distances and two near limits, what the camera's cull keeps, and what it keeps for the shadows, is bit for bit what it kept with every member blended, and under half the members are blended.
+  - `the_widest_cascade_box_holds_the_others` (new): 200 cameras, suns and cascade counts, 200 spheres each. No sphere that any cascade takes is called outside them all, and `sphereInAnyCascade` agrees with asking each cascade.
+- **The 1-vs-N cases** are the same at ca85ce5a and with this, at 1, 4 and 24 threads: river_town state 0x64e1908504e35ba7, drawn 0x38cfa32dd256c25f; the island state 0x77d8dfb290120def, drawn 0x15b2cb21dbd7fa8c. Nothing re-pinned.
+
+**Measured** (the viewer, island_8_nature at 07:45, ca85ce5a against this, 240 s each, medians of the 4 s windows; ms a frame):
+
+| | Saltwood start | the tower view |
+|---|---|---|
+| fps | 38.7 → 45.6 | 28.9 → 37.4 |
+| frame | 26.0 → 22.0 | 34.7 → 26.9 |
+| render (encode + submit) | 12.23 → 10.21 | 17.37 → 12.75 |
+| RenderSystem's encode | 9.32 → 7.47 | 13.14 → 8.97 |
+| – the rays' near scene | about 2.6 → 0.73 | about 6 → 1.70 |
+| – the group walk | about 3.9 → 3.82 | about 4.3 → 4.26 |
+| endFrame | 2.87 → 2.60 | 4.19 → 3.70 |
+| – the shadow lists | 1.11 → 0.48 | 1.63 → 0.86 |
+
+- **The same sky both ways.** A viewer reads `settings.json` from the folder it runs in, and that file remembers the calendar, the latitude, the clouds, the weather and the window size. The measuring worktree's copy said 40° N on day 172, overcast, 1280 × 720; the main one's said 21.4° N on day 310, fair, 2560 × 1366. A first base run with its own copy was not like for like. The base was run again with the main worktree's settings.json copied in.
+- The base's "instance groups" figure held the rays (its clock stopped after them), so its group and ray parts are read from the run with the new timers at ca85ce5a: groups 3.99 and rays 2.81 at Saltwood, groups 4.34 and rays 5.81 at the tower.
+- **Culling before blending gives little:** about 0.1–0.2 ms. The car groups with no draw distance (the mid and far forms) still test every member against the frustum, and that test, not the blend, was the cost.
+- **The fixed steps per frame fall** (10.5 → 8.7, 14.1 → 11.0) because a shorter frame takes fewer catch-up steps (1.55 → 1.32 and 2.07 → 1.60 steps a frame); the sim's own cost per step is unchanged (6.8 and 6.6–6.8 ms).
+
+**Left, for an issue:**
+- the draw index's refresh (0.8 ms, a fixed slice of 4,000 entities and 4,000 groups re-classified each frame);
+- the one ground-paint group (18,464 members tested every frame);
+- recording (1–2 ms);
+- the entity walk (1.9 ms);
+- CameraSystem's flat 1 ms in update;
+- car groups filled per area, so their spheres can reject: the per-member frustum test of the island-wide car groups is now most of the group walk's cost for cars.

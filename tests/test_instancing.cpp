@@ -172,6 +172,83 @@ TEST_CASE(a_caster_behind_the_camera_still_reaches_the_shadow_pass) {
     CHECK(shadowOnly.empty());
 }
 
+TEST_CASE(a_moving_group_draws_the_same_when_only_its_likely_members_are_blended) {
+    // ADR-0583: blendLikelyMembers tests each member at its blended centre before blending it; what the camera's cull
+    // then keeps (and what it keeps for the shadows) must be exactly what it kept when every member was blended first.
+    // A city's worth of cars over a square kilometre, each a step's move and turn from its last pose; some new this step,
+    // some jumped, the order shuffled between the steps.
+    uint32_t seed = 12345;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0; };
+    InstanceGroup g;
+    for (uint64_t id = 0; id < 4000; ++id) {
+        const Real x = (rnd() - 0.5) * 1000.0, z = (rnd() - 0.5) * 1000.0, yaw = rnd() * 6.2831853;
+        g.prevIds.push_back(id);
+        g.prevTransforms.push_back(Mat4::translate(x, 0.3, z) * Mat4::rotateY(yaw));
+        if (id % 97 == 0) continue;   // gone this step
+        const bool jump = id % 53 == 0;
+        g.ids.push_back(id + (id % 211 == 0 ? 100000 : 0));   // (a new id: no last pose)
+        g.transforms.push_back(Mat4::translate(x + (jump ? 40.0 : rnd() * 0.6), 0.3 + (jump ? 3.0 : 0.0), z + rnd() * 0.6) *
+                               Mat4::rotateY(yaw + rnd() * 0.05));
+    }
+    for (std::size_t i = 0; i + 7 < g.ids.size(); i += 13) {   // shuffled: the look-up by id
+        std::swap(g.ids[i], g.ids[i + 7]);
+        std::swap(g.transforms[i], g.transforms[i + 7]);
+    }
+    // the reference: every member blended (the walk before ADR-0583)
+    auto blendAll = [&](Real alpha) {
+        std::unordered_map<uint64_t, std::size_t> byId;
+        for (std::size_t j = 0; j < g.prevIds.size(); ++j) byId[g.prevIds[j]] = j;
+        std::vector<Mat4> all = g.transforms;
+        for (std::size_t i = 0; i < all.size(); ++i) {
+            const auto it = byId.find(g.ids[i]);
+            if (it == byId.end()) continue;
+            const Mat4& from = g.prevTransforms[it->second];
+            const Real jx = all[i].m[0][3] - from.m[0][3], jz = all[i].m[2][3] - from.m[2][3];
+            if (jx * jx + jz * jz > 25.0) continue;
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c) all[i].m[r][c] = from.m[r][c] + (all[i].m[r][c] - from.m[r][c]) * alpha;
+        }
+        return all;
+    };
+    auto same = [](const std::vector<Mat4>& a, const std::vector<Mat4>& b) {
+        if (a.size() != b.size()) return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            for (int r = 0; r < 4; ++r)
+                for (int c = 0; c < 4; ++c)
+                    if (a[i].m[r][c] != b[i].m[r][c]) return false;
+        return true;
+    };
+    const Vec3 eye(30, 2, -40);
+    const Mat4 vp = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0) * Mat4::lookAt(eye, eye + Vec3(0.3, -0.05, -1), Vec3(0, 1, 0));
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(-0.4, 0.5, 0.6));
+    in.camFar = 2000.0;
+    in.cascadeCount = 3;
+    CascadeFit fits[4];
+    const int n = computeCascadeFits(in, fits);
+    std::unordered_map<uint64_t, std::size_t> scratch;
+    std::vector<Mat4> likely, drawnA, drawnB, shadowA, shadowB;
+    int kept = 0;
+    for (Real alpha : {0.0, 0.25, 0.5, 0.9}) {
+        for (Real maxDist : {0.0, 60.0, 150.0}) {
+            for (Real minDist : {0.0, 50.0}) {
+                const std::vector<Mat4> all = blendAll(alpha);
+                frustumCullInstances(all, f, Vec3(0, 0.7, 0), 2.4, eye, maxDist, drawnA, minDist, fits, n, &shadowA);
+                blendLikelyMembers(g, alpha, Vec3(0, 0.7, 0), 2.4, f, eye, maxDist, minDist, fits, n, scratch, likely);
+                frustumCullInstances(likely, f, Vec3(0, 0.7, 0), 2.4, eye, maxDist, drawnB, minDist, fits, n, &shadowB);
+                CHECK(same(drawnA, drawnB));
+                CHECK(same(shadowA, shadowB));
+                CHECK(likely.size() < all.size() / 2);   // (most are never blended)
+                kept += static_cast<int>(drawnB.size() + shadowB.size());
+            }
+        }
+    }
+    CHECK(kept > 100);   // (the cases draw something)
+}
+
 TEST_CASE(draw_policy_resolves_distance_by_class) {
     // The whole point of DrawClass: the distance for a class is stated ONCE and
     // every drawable of that class inherits it, while a site that computed its

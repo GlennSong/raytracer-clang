@@ -151,11 +151,15 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
 // ...and (ADR-0582) when its shadow can land on a point that reads this cascade: the line down-sun from the sphere, to
 // the box's far end, crosses view depths dot(c - eye, forward) - t dot(toSun, forward), a straight run; it must meet the
 // receivers' slab.
+// ...the box part alone, and the point in lightView's space (`p`) for the rest.
+inline bool sphereInCascadeBox(const CascadeFit& fit, const Vec3& centre, Real sphereRadius, Vec3& p) {
+    p = fit.lightView.transformPoint(centre);
+    return std::abs(p.x) <= fit.radius + sphereRadius && std::abs(p.y) <= fit.radius + sphereRadius &&
+           -p.z - sphereRadius <= fit.farDepth;
+}
 inline bool sphereInCascade(const CascadeFit& fit, const Vec3& centre, Real sphereRadius) {
-    const Vec3 p = fit.lightView.transformPoint(centre);
-    if (std::abs(p.x) > fit.radius + sphereRadius || std::abs(p.y) > fit.radius + sphereRadius ||
-        -p.z - sphereRadius > fit.farDepth)
-        return false;
+    Vec3 p;
+    if (!sphereInCascadeBox(fit, centre, sphereRadius, p)) return false;
     if (!fit.slab) return true;
     const Real depth = dot(centre - fit.eye, fit.forward);
     const Real along = dot(fit.toSun, fit.forward);
@@ -165,9 +169,19 @@ inline bool sphereInCascade(const CascadeFit& fit, const Vec3& centre, Real sphe
     return hi >= fit.receiverNear && lo <= fit.receiverFar;
 }
 
+// THE WIDEST BOX HOLDS THE OTHERS (ADR-0583): the boxes share the camera's centre (each snapped to its own texels,
+// under one of the widest's), grow outward and run deeper down-sun, so a sphere outside the last cascade's box is outside
+// every cascade's -- one test for the many far ones instead of one per cascade. (The receivers' slabs do not nest --
+// the first cascade's has no near end -- so it is the box that is asked, never the whole reach.)
+inline bool sphereOutsideAllCascades(const CascadeFit* fits, int count, const Vec3& centre, Real sphereRadius) {
+    Vec3 p;
+    return count <= 0 || !sphereInCascadeBox(fits[count - 1], centre, sphereRadius, p);
+}
+
 // ...and in any of `count` cascades: everything this frame's sun shadows can take from -- the casters' volume, the union
 // of the cascades' boxes run out toward the sun (ADR-0581)
 inline bool sphereInAnyCascade(const CascadeFit* fits, int count, const Vec3& centre, Real sphereRadius) {
+    if (sphereOutsideAllCascades(fits, count, centre, sphereRadius)) return false;
     for (int c = count - 1; c >= 0; --c)   // (the widest first: it takes nearly everything)
         if (sphereInCascade(fits[c], centre, sphereRadius)) return true;
     return false;

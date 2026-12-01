@@ -806,6 +806,17 @@ struct VulkanRenderer::Impl {
     double gpuTickNs = 0, gpuAccumMs[kGpuMarks] = {}, gpuShadowMs[kShadowMarks] = {};
     int gpuFrames = 0;
     double cpuWaitMs = 0, cpuRecordMs = 0, cpuQueueMs = 0;   // endFrame's CPU: fence wait, recording, submit + present
+    // ENDFRAME'S CPU, PART BY PART (RT_DUMP_STATS=1): each mark closes the part since the one before; logged every 120
+    // frames as "[cpu] endFrame"
+    enum CpuPart { CP_FENCE, CP_READBACK, CP_UPLOADS, CP_SHADOW_LISTS, CP_INSTANCES_ACQUIRE, CP_PREP, CP_IMAGE_WAIT, CP_RECORD,
+                   CP_SUBMIT, CP_OTHER, CP_COUNT };
+    double cpuPartMs[CP_COUNT] = {};
+    std::chrono::steady_clock::time_point cpuPartT;
+    void cpuPart(CpuPart k) {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        cpuPartMs[k] += std::chrono::duration<double, std::milli>(now - cpuPartT).count();
+        cpuPartT = now;
+    }
     void gpuMark(VkCommandBuffer cmd, int k) {
         if (gpuTimePool[currentFrame]) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, gpuTimePool[currentFrame], static_cast<uint32_t>(k));
     }
@@ -7187,12 +7198,15 @@ void VulkanRenderer::Impl::buildShadowDraws() {
                     for (int col = 0; col < 3; ++col)
                         scale2 = std::max(scale2, M[col * 4] * M[col * 4] + M[col * 4 + 1] * M[col * 4 + 1] + M[col * 4 + 2] * M[col * 4 + 2]);
                     s[3] = static_cast<float>(m->bounds.radius) * std::sqrt(scale2);
+                    // outside the widest box, outside them all (ADR-0583): marked once, never asked per cascade
+                    if (sphereOutsideAllCascades(cascadeFits, cc, Vec3(s[0], s[1], s[2]), s[3])) s[3] = -1.0f;
                 }
                 spheresMade = true;
             }
             shadowKeep.clear();
             for (uint32_t k = 0; k < item.instanceCount; ++k) {
                 const std::array<float, 4>& s = shadowSpheres[k];
+                if (s[3] < 0.0f) continue;
                 if (sphereInCascade(cascadeFits[c], Vec3(s[0], s[1], s[2]), s[3])) shadowKeep.push_back(item.firstInstance + k);
             }
             if (kShadowStats) {
@@ -8008,6 +8022,7 @@ void VulkanRenderer::Impl::drawFrame() {
     if (!initialized || width == 0 || height == 0) return;
 
     using GpuClock = std::chrono::steady_clock;
+    cpuPart(CP_OTHER);   // (endFrame before this)
     const auto cw0 = GpuClock::now();
     vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
     readLumHistogram();   // (this slot's last measurement, now its fence has passed: ADR-0368)
@@ -8024,6 +8039,7 @@ void VulkanRenderer::Impl::drawFrame() {
         crowdDrawnLast = sum;
     }
     if (gpuTimePool[currentFrame]) cpuWaitMs += std::chrono::duration<double, std::milli>(GpuClock::now() - cw0).count();
+    cpuPart(CP_FENCE);
     // This slot's GPU pass times are in (its fence passed): read, accumulate, report every 120 frames
     if (gpuTimePool[currentFrame] && gpuTimeWritten[currentFrame]) {
         uint64_t ts[kAllMarks] = {};
@@ -8069,6 +8085,7 @@ void VulkanRenderer::Impl::drawFrame() {
         occSnapshot.valid = true;
         o.valid = false;
     }
+    cpuPart(CP_READBACK);
 
     // Whatever was uploaded since the last frame goes to the GPU as one batch, before
     // this frame can draw it; resources retired MAX_FRAMES_IN_FLIGHT frames ago are
@@ -8076,8 +8093,10 @@ void VulkanRenderer::Impl::drawFrame() {
     flushUploads();
     ++frameCounter;
     collectRetired(false);
+    cpuPart(CP_UPLOADS);
     // Each cascade's casters, member by member (ADR-0580): their rows join the frame's before the upload.
     buildShadowDraws();
+    cpuPart(CP_SHADOW_LISTS);
     // The frame's model matrices, for every draw recorded below (ADR-0097).
     if (!uploadInstances()) return;
 
@@ -8097,6 +8116,7 @@ void VulkanRenderer::Impl::drawFrame() {
         LOG_ERROR("[vulkan] vkAcquireNextImageKHR failed (%d)", static_cast<int>(acquire));
         return;
     }
+    cpuPart(CP_INSTANCES_ACQUIRE);
 
     // CLUSTERED LIGHTS: bin this frame's lights into the froxels and upload the three buffers -- on the GPU (ADR-0364:
     // the lights only; cluster_bin.comp writes the lists in recordCommandBuffer), else here
@@ -8358,8 +8378,10 @@ void VulkanRenderer::Impl::drawFrame() {
         ++cloudFrames;
     }
 
+    cpuPart(CP_PREP);
     if (imagesInFlight[imageIndex] != VK_NULL_HANDLE)
         vkWaitForFences(device, 1, &imagesInFlight[imageIndex], VK_TRUE, UINT64_MAX);
+    cpuPart(CP_IMAGE_WAIT);   // (the GPU behind: waiting for the frame that last drew into this swapchain image)
     imagesInFlight[imageIndex] = inFlightFences[currentFrame];
 
     // Frame-dump arming (see the capture members): env arm waits for frame 90,
@@ -8371,9 +8393,11 @@ void VulkanRenderer::Impl::drawFrame() {
 
     VkCommandBuffer cmd = commandBuffers[currentFrame];
     vkResetCommandBuffer(cmd, 0);
+    cpuPart(CP_PREP);
     const auto cr0 = GpuClock::now();
     recordCommandBuffer(cmd, imageIndex);
     const auto cr1 = GpuClock::now();
+    cpuPart(CP_RECORD);
     if (gpuTimePool[currentFrame]) cpuRecordMs += std::chrono::duration<double, std::milli>(cr1 - cr0).count();
 
     VkPipelineStageFlags waitStage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -8402,6 +8426,7 @@ void VulkanRenderer::Impl::drawFrame() {
     present.pImageIndices = &imageIndex;
     VkResult result = vkQueuePresentKHR(presentQueue, &present);
     if (gpuTimePool[currentFrame]) cpuQueueMs += std::chrono::duration<double, std::milli>(GpuClock::now() - cr1).count();
+    cpuPart(CP_SUBMIT);
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || framebufferResized)
         recreateSwapchain();
     else if (result != VK_SUCCESS)
@@ -10407,6 +10432,7 @@ uint32_t VulkanRenderer::crowdTravellers() const { return impl->crowdLive; }
 uint32_t VulkanRenderer::crowdDrawn() const { return impl->crowdDrawnLast; }
 
 void VulkanRenderer::endFrame() {
+    impl->cpuPartT = std::chrono::steady_clock::now();   // (the parts' clock starts here)
     // RT_RT_MEASURE=<frame>: from that frame, for RT_RT_WINDOW frames (600), every instance drawn within 300 m of the
     // camera is collected (turn the camera round meanwhile: reflections see behind you); then what acceleration
     // structures would cost -- every mesh on the GPU, and only those within 100 / 150 / 300 m -- the driver's sizes from
@@ -10548,6 +10574,23 @@ void VulkanRenderer::endFrame() {
     if (impl->imguiInitialized) ImGui::Render();
 #endif
     impl->drawFrame();
+    impl->cpuPart(Impl::CP_OTHER);   // (drawFrame's tail, after the present)
+    static const bool dumpStats = std::getenv("RT_DUMP_STATS") != nullptr;
+    static int partFrames = 0;
+    if (dumpStats && ++partFrames == 120) {
+        double* p = impl->cpuPartMs;
+        double sum = 0;
+        for (int k = 0; k < Impl::CP_COUNT; ++k) sum += p[k];
+        const double n = partFrames;
+        LOG_INFO("[cpu] endFrame ms per frame: fence wait %.2f | read-backs %.2f | uploads + retire %.2f | shadow lists %.2f | "
+                 "instances + acquire %.2f | globals, lights, probes %.2f | waiting for the swapchain image (the GPU behind) %.2f "
+                 "| record %.2f | submit + present %.2f | the rest %.2f | total %.2f",
+                 p[Impl::CP_FENCE] / n, p[Impl::CP_READBACK] / n, p[Impl::CP_UPLOADS] / n, p[Impl::CP_SHADOW_LISTS] / n,
+                 p[Impl::CP_INSTANCES_ACQUIRE] / n, p[Impl::CP_PREP] / n, p[Impl::CP_IMAGE_WAIT] / n, p[Impl::CP_RECORD] / n,
+                 p[Impl::CP_SUBMIT] / n, p[Impl::CP_OTHER] / n, sum / n);
+        for (int k = 0; k < Impl::CP_COUNT; ++k) p[k] = 0;
+        partFrames = 0;
+    }
 }
 
 // Defined unconditionally (the header declares the overrides); the body is a

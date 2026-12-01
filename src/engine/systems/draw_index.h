@@ -108,6 +108,33 @@ public:
     std::size_t cellCount() const { return cells_.size(); }
     std::size_t visibleCells() const { return visible_.size(); }
 
+    // THE OTHER WALKS (ADR-0583): what a question about "what is near" needs from the index, read only -- no drop, no
+    // visible list. fe(index) / fg(index) see entity and group indices; a member the pools no longer hold is theirs to
+    // skip (the draw walk drops it).
+    // visitDynamic: every member of the short list -- the bodies, effects and unclassed, everything not in a cell.
+    template <typename FE, typename FG>
+    void visitDynamic(FE&& fe, FG&& fg) const {
+        for (uint32_t i : dynEnts_) fe(i);
+        for (uint32_t i : dynGroups_) fg(i);
+    }
+    // visitNear: the members of every cell that can hold one whose bounding sphere comes within `radius` of `p`, then
+    // the short list's. (A member's box lies in its cell's, so its centre is no nearer than the cell's box and its
+    // sphere is no bigger than the cell's half-diagonal: a cell farther than radius + that half-diagonal holds none.)
+    template <typename FE, typename FG>
+    void visitNear(const Vec3& p, Real radius, FE&& fe, FG&& fg) const {
+        for (const Cell& cell : cells_) {
+            if (cell.ents.empty() && cell.groups.empty()) continue;
+            const Real dx = std::max({cell.lo.x - p.x, Real(0), p.x - cell.hi.x});
+            const Real dy = std::max({cell.lo.y - p.y, Real(0), p.y - cell.hi.y});
+            const Real dz = std::max({cell.lo.z - p.z, Real(0), p.z - cell.hi.z});
+            const Real reach = radius + (cell.hi - cell.lo).length() * 0.5;
+            if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+            for (uint32_t i : cell.ents) fe(i);
+            for (uint32_t i : cell.groups) fg(i);
+        }
+        visitDynamic(fe, fg);
+    }
+
 private:
     struct Cell {
         std::vector<uint32_t> ents, groups;

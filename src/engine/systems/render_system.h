@@ -43,6 +43,17 @@ CameraCull cameraCullBox(const Frustum& frustum, const CascadeFit* fits, int fit
 // ...and what may be drawn shadow-only at all: opaque, not ground cover, not a debug overlay
 bool castsShadow(const RenderMaterial& m);
 
+// A MOVING GROUP'S MEMBERS, BLENDED, BUT ONLY THOSE THAT MAY BE DRAWN (ADR-0583): each member is drawn between its last
+// step's pose and this one's (InstanceGroup::ids, prevIds) at `alpha`. The island's car groups hold ~60,000 members,
+// nearly all far or out of view, and every one used to be blended, then tested. A blended pose's centre is the blend of
+// the two poses' centres (the matrix blends linearly) and its scale no more than the larger of theirs, so each member is
+// first tested there -- its draw distances, then the frustum or (with `fitCount` cascades) the shadows' reach -- and only
+// one that may pass is blended into `out`. frustumCullInstances then tests the blended poses exactly, as before: what
+// it keeps is what it kept from every member blended. `prevById`: the caller's scratch.
+void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
+                        const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
+                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out);
+
 // The tier crossfade's dither (FLAG_LOD_BAND, ADR-0226): `m` drawn at `share` of its pixels, uniformly over a
 // drawable `dist` metres away -- coming in, or going out on the complementary pixels.
 void tierFadeBand(RenderMaterial& m, double dist, float share, bool coming);
@@ -88,7 +99,7 @@ private:
     // the ray-traced reflections' near scene (ADR-0376): where and when it was last picked, and the lists (reused)
     Vec3 rayEye_{1e30, 0, 0};
     uint64_t rayFrame_ = 0;
-    std::vector<std::pair<Real, Renderer::RayInstance>> rayNear_, rayMoving_, rayAll_;   // static, moving, both
+    std::vector<std::pair<Real, Renderer::RayInstance>> rayNear_, rayMoving_;   // static, moving: each nearest first
     std::vector<Renderer::RayInstance> rayList_;   // the probe board's slots last handed to the renderer (ADR-0374)
     std::chrono::steady_clock::time_point lastRender_;
 };

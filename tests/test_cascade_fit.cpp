@@ -192,3 +192,41 @@ TEST_CASE(cascade_slab_keeps_only_what_shadows_its_receivers) {
     slabFits(Vec3(0.0, 0.25, -1.0), fits);
     CHECK(!sphereInCascade(fits[2], tower, 20.0));
 }
+
+TEST_CASE(the_widest_cascade_box_holds_the_others) {
+    // ADR-0583: a sphere outside the last cascade's box is outside every cascade (sphereOutsideAllCascades, the shadow
+    // lists' one test for the many far members). Over many cameras, suns and spheres: none that some cascade takes is
+    // called outside them all, and the far ones are.
+    uint32_t seed = 777;
+    auto rnd = [&]() { seed = seed * 1664525u + 1013904223u; return (seed >> 8) / 16777216.0; };
+    int taken = 0, outside = 0;
+    for (int t = 0; t < 200; ++t) {
+        const Vec3 eye((rnd() - 0.5) * 4000, 2 + rnd() * 80, (rnd() - 0.5) * 4000);
+        const Vec3 look = eye + Vec3(rnd() - 0.5, (rnd() - 0.5) * 0.6, rnd() - 0.5);
+        Vec3 sun(rnd() - 0.5, 0.05 + rnd(), rnd() - 0.5);
+        if (t % 20 == 0) sun = Vec3(0.001, 1, 0);   // (straight up: the fit's other up vector)
+        CascadeFitInput in;
+        in.camViewProj = Mat4::perspective(0.6 + rnd(), 16.0 / 9.0, 0.1, 3000.0) * Mat4::lookAt(eye, look, Vec3(0, 1, 0));
+        in.cameraEye = eye;
+        in.sunDir = normalize(sun);
+        in.camFar = 3000.0;
+        in.shadowDistance = 60.0 + rnd() * 200.0;
+        in.cascadeCount = 1 + t % 4;
+        in.normalBias = 0.05;
+        CascadeFit fits[4];
+        const int n = computeCascadeFits(in, fits);
+        for (int k = 0; k < 200; ++k) {
+            const Real spread = (k % 4 == 0) ? 3000.0 : 400.0;
+            const Vec3 c = eye + Vec3((rnd() - 0.5) * spread, (rnd() - 0.5) * 200.0, (rnd() - 0.5) * spread);
+            const Real r = rnd() * 20.0;
+            bool any = false;
+            for (int i = 0; i < n; ++i) any = any || sphereInCascade(fits[i], c, r);
+            const bool out = sphereOutsideAllCascades(fits, n, c, r);
+            if (any) { ++taken; CHECK(!out); }
+            if (out) ++outside;
+            CHECK(sphereInAnyCascade(fits, n, c, r) == any);
+        }
+    }
+    CHECK(taken > 1000);
+    CHECK(outside > 1000);
+}
