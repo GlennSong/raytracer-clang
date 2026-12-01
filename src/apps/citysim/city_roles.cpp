@@ -111,6 +111,11 @@ std::string RoleCatalog::describe() const {
                           r.staff.finishHi, r.staff.splitOver);
             out += b;
         }
+        if (r.commute.given) {
+            std::snprintf(b, sizeof b, "  commute nearby=%g other_town=%g falloff=%g most=%g\n", r.commute.nearby, r.commute.otherTown,
+                          r.commute.falloffM, r.commute.mostM);
+            out += b;
+        }
         if (r.side.share > 0) {
             out += "  side_job";
             for (const std::string& k : r.side.places) out += " " + k;
@@ -213,6 +218,7 @@ RoleCatalog defaultRoleCatalog() {
     // stays in), the afternoon, the errand on the way home, and out on about one night in five
     add("worker", work, 0.22);
     c.roles.back().job = {true, {}, false};
+    c.roles.back().commute = {true, 0.10, 0.12, 4000.0, 20000.0};   // (roles.lua `commute`, ADR-0573)
     // THE STUDENT: to class in the teaching hall, a break between classes (the quad, the library, a run), back to
     // class, until the day is done; a college club or a night out on two evenings in five
     RoleDay study;
@@ -240,8 +246,9 @@ RoleCatalog defaultRoleCatalog() {
     // THE STAFF (Glenn: "you'd need teachers for the students, managers for shops, waiters for restaurants"). Each
     // place pulls its own from the workers living nearest it.
     auto staff = [&](const char* name, RoleDay d, double share, std::vector<std::string> places, int per, bool placeHours,
-                     double sLo = 8, double sHi = 9, double fLo = 17, double fHi = 18) {
+                     double mostM, double sLo = 8, double sHi = 9, double fLo = 17, double fHi = 18) {
         add(name, d, share);
+        c.roles.back().commute = {true, 0.0, 0.0, 0.0, mostM};   // how far on foot it hires from (ADR-0573)
         StaffSpec& s = c.roles.back().staff;
         s.places = std::move(places);
         s.perPlace = per;
@@ -249,17 +256,17 @@ RoleCatalog defaultRoleCatalog() {
         s.startLo = sLo; s.startHi = sHi; s.finishLo = fLo; s.finishHi = fHi;
     };
     // a teacher's and a librarian's day is a worker's, on the campus's hours
-    staff("teacher", work, 0.15, {"teaching"}, 4, false, 7.5, 8.5, 16.0, 17.5);
-    staff("librarian", work, 0.15, {"library"}, 2, false, 8.5, 9.0, 17.0, 18.5);
+    staff("teacher", work, 0.15, {"teaching"}, 4, false, 3000.0, 7.5, 8.5, 16.0, 17.5);
+    staff("librarian", work, 0.15, {"library"}, 2, false, 2500.0, 8.5, 9.0, 17.0, 18.5);
     // a manager runs the place: its hours, lunch out, the errand home
-    staff("manager", work, 0.12, {"shop", "supermarket", "cafe", "restaurant", "bar", "club"}, 1, true);
+    staff("manager", work, 0.12, {"shop", "supermarket", "cafe", "restaurant", "bar", "club"}, 1, true, 2500.0);
     // the floor: on the place's hours, no break out (they eat at work), straight home
     RoleDay floor;
     floor.eveningMenu = "evening";
-    staff("waiter", floor, 0.10, {"restaurant", "cafe"}, 3, true);
-    staff("cook", floor, 0.08, {"restaurant"}, 2, true);
-    staff("clerk", floor, 0.15, {"supermarket", "shop"}, 2, true);
-    staff("bartender", floor, 0.05, {"bar", "club"}, 2, true);
+    staff("waiter", floor, 0.10, {"restaurant", "cafe"}, 3, true, 1500.0);
+    staff("cook", floor, 0.08, {"restaurant"}, 2, true, 2000.0);
+    staff("clerk", floor, 0.15, {"supermarket", "shop"}, 2, true, 1500.0);
+    staff("bartender", floor, 0.05, {"bar", "club"}, 2, true, 2000.0);
     return c;
 }
 

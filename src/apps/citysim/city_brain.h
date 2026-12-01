@@ -114,18 +114,14 @@ constexpr Real kKerbLaneEndMargin = 2.0;
 // A car the driving has standing this near its space's offset beside the kerb lane (m) drove into the space: it stays
 // where it came to rest (the driving settles a pull-in to the offset exactly; a car that ended in the lane is metres off).
 constexpr Real kInSpaceWithin = 0.05;
-// How far on foot from a marker a kerb space may be to be offered for it, and how many are looked at.
-constexpr Real kSpaceReach = 400.0;
-// (64: a crowd's homes share the spaces of their streets, and the ones a car cannot drive from are passed over, ADR-0446;
-// it was 24)
-constexpr std::size_t kSpacesLookedAt = 64;
-// THE KERB SPACES OFFERED FOR A PLACE whose frontage is `f`: of the kSpacesLookedAt nearest it on foot within
-// kSpaceReach (RoadModel::kerbSpacesNear), nearest first, those `keep` keeps (the caller's word that a car can stand
-// there and be driven away). The one list both sides use: the brain offers a car its spaces from it (spacesFor; a
-// household's car at the start takes the first free one), and brainPeopleFromHouseholds holds a household's cars'
-// spaces in it as it takes the home, so it never deals a household the brain must refuse.
-std::vector<engine::KerbSpace> kerbSpacesOffered(const engine::RoadModel& model, const engine::RoadFrontage& f,
-                                                 const std::function<bool(const engine::KerbSpace&)>& keep);
+// THE KERB SPACES OFFERED FOR A PLACE whose frontage is `f`: of the `lookedAt` nearest it on foot within `reach` m
+// (RoadModel::kerbSpacesNear; both people.lua `people.brain.parking`, ADR-0573), nearest first with how far, those `keep`
+// keeps (the caller's word that a car can stand there and be driven away). The one list both sides use: the brain
+// offers a car its spaces from it (spacesFor; a household's car at the start takes the first free one), and
+// brainPeopleFromHouseholds holds a household's cars' spaces in it as it takes the home, so it never deals a household
+// the brain must refuse.
+std::vector<engine::KerbSpaceNear> kerbSpacesOffered(const engine::RoadModel& model, const engine::RoadFrontage& f, Real reach,
+                                                     std::size_t lookedAt, const std::function<bool(const engine::KerbSpace&)>& keep);
 // Where a person stands to get into a car or after getting out: this far out from the car's side, on the kerb side.
 constexpr Real kDoorStandOff = 0.6;
 // A walk has arrived when the person is within this of where it ends.

@@ -1,6 +1,12 @@
 #include "city_sim.h"
 #include "../../sim_phase.h"   // the guard on shared mutators (ADR-0560)
 #include "city_car.h"
+#include "city_brain.h"     // kerbSpacesOffered, kKerbLaneEndMargin: where a household's car stands (ADR-0573)
+#include "brain_people.h"   // placeFrontage
+#include "trip_plan.h"     // bestRide: a commute by bus (ADR-0573)
+#include "../../engine/script_assets.h"   // loadScriptCode: travel.lua (ADR-0573)
+#include "scripting/travel_lua.h"
+#include "../../engine/scripting/script_vm.h"
 #include "../../log.h"     // the new driving's cars are entities (startDrivingV2)
 #include "../../hash.h"   // lowbias32
 
@@ -705,7 +711,7 @@ void CitySim::build(int pedCount, uint32_t seed) {
 
 namespace {
 // ---- the population cache (CitySim::setPopulationCacheDir) --------------------------------------------
-constexpr uint32_t kPopulationFormat = 14;   // (14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
+constexpr uint32_t kPopulationFormat = 15;   // (15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
 struct Fnv : engine::bundle::Fnv {
     void real(Real v) { const double d = static_cast<double>(v); pod(d); }
     void vec(const engine::Vec2& v) { real(v.x); real(v.y); }
@@ -722,6 +728,37 @@ struct PopTail {
     double medianAll, medianWalk;
 };
 }  // namespace
+
+std::string CitySim::commuteLine() const {
+    int sameTown = 0, otherTown = 0, otherCarless = 0, otherCarOnly = 0, noJob = 0;
+    std::vector<double> carlessMinutes;
+    for (const Agent& a : agents_) {
+        const bool works = a.stage >= 0 && static_cast<std::size_t>(a.stage) < people_.stages.size() &&
+                           people_.stages[static_cast<std::size_t>(a.stage)].job;
+        if (works && a.workPlace == kNoPlace) ++noJob;   // (no job they can get to by any way at all)
+        if (a.workPlace == kNoPlace || a.home < 0 || a.work < 0) continue;
+        const bool same = walkPoints_.part[static_cast<std::size_t>(a.home)] == walkPoints_.part[static_cast<std::size_t>(a.work)];
+        if (same) { ++sameTown; continue; }
+        ++otherTown;
+        const bool car = a.household >= 0 && a.household < static_cast<int>(households_.households.size()) &&
+                         households_.households[static_cast<std::size_t>(a.household)].cars > 0;
+        if (!car) {
+            ++otherCarless;
+            carlessMinutes.push_back(a.commuteSeconds / 60.0);
+        } else if (a.commuteSeconds <= 0) {
+            ++otherCarOnly;
+        }
+    }
+    std::sort(carlessMinutes.begin(), carlessMinutes.end());
+    const double median = carlessMinutes.empty() ? 0.0 : carlessMinutes[carlessMinutes.size() / 2];
+    char b[400];
+    std::snprintf(b, sizeof b,
+                  "%d cars drawn, %d with a kerb space; workers: %d in their own town, %d in another (%d with no car in the "
+                  "household, a median %.0f min by train or bus; %d who can go only by car); %d with no job they can get to",
+                  households_.carsAsked, households_.carsAsked - households_.carsNoSpace, sameTown, otherTown, otherCarless, median,
+                  otherCarOnly, noJob);
+    return b;
+}
 
 void CitySim::assignPlaces(const PlaceMap& places) {
     relationships_.clear();
@@ -787,6 +824,30 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             }
         }
         unhoused_ = static_cast<int>(drivers.size() + walkers.size() - nextD - nextW);
+        // THE CARS EACH HOUSEHOLD OWNS (people.lua brain.cars, by its kind of home: ADR-0573), one seeded draw a household
+        // by its number, at most one a driver among its people; read below for its drivers' jobs, and by the brain
+        for (std::size_t h = 0; h < households_.households.size(); ++h) {
+            Household& hh = households_.households[h];
+            int drivers = 0;
+            for (uint32_t m = hh.first; m < hh.first + hh.count; ++m) drivers += households_.people[m].walks ? 0 : 1;
+            const BrainPeopleRules::HomeCars* kind = hh.place != kNoPlace ? people_.brain.carsFor(places[hh.place].dwellingCount) : nullptr;
+            hh.cars = 0;
+            if (!kind || drivers == 0) continue;
+            double sum = 0;
+            for (const std::pair<int, double>& row : kind->cars) sum += std::max(0.0, row.second);
+            if (!(sum > 0)) continue;
+            uint32_t x = static_cast<uint32_t>(h) * 0x9E3779B9u ^ seed_ * 0x85EBCA6Bu;
+            x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+            const double at = (static_cast<double>(x) + 0.5) / 4294967296.0 * sum;
+            double run = 0;
+            int cars = kind->cars.back().first;
+            for (const std::pair<int, double>& row : kind->cars) {
+                run += std::max(0.0, row.second);
+                if (at < run) { cars = row.first; break; }
+            }
+            hh.cars = static_cast<uint8_t>(std::clamp(cars, 0, std::min(drivers, 255)));
+        }
+
         // LODGERS: anyone past the housing (a level's own count) is someone on their own, of people.lua's lodger bands
         for (const std::vector<int>* pool : {&drivers, &walkers})
             for (std::size_t k = pool == &drivers ? nextD : nextW; k < pool->size(); ++k) {
@@ -795,6 +856,78 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 a.age = r.age;
                 a.stage = static_cast<int8_t>(r.stage);
             }
+    }
+    // THE CARS' KERB SPACES, DEALT WITH THE HOUSEHOLDS (ADR-0573): each household, in a seeded order, holds as many of
+    // the free kerb spaces offered near its home (kerbSpacesOffered, the brain's own list: people.lua brain.parking) as it
+    // has cars, of those beside a lane every vehicle class drives; a car with none is not had. So the job draw below sees
+    // the cars that will stand somewhere, and the brain stands each car in the space dealt here.
+    const engine::RoadModel* carModel =
+        drivingV2_ && drivingV2_->model() && drivingHost_.active() ? drivingV2_->model() : nullptr;
+    EveryClassParts everyClass;
+    if (carModel) everyClass.build(*drivingV2_, kKerbLaneEndMargin);
+    const engine::RoadModel* frontModel = carModel ? carModel : roads_.get();
+    const std::unordered_map<std::string, uint32_t> streetOf = frontModel ? streetIndex(*frontModel) : std::unordered_map<std::string, uint32_t>{};
+    std::vector<engine::RoadFrontage> frontOf(places.places().size());
+    if (frontModel)
+        for (const Place& p : places.places()) frontOf[p.id] = placeFrontage(p, p.id, *frontModel, streetOf);
+    {
+        households_.carSpaces.assign(households_.households.size(), {});
+        households_.carsAsked = 0;
+        households_.carsNoSpace = 0;
+        std::vector<std::size_t> order(households_.households.size());
+        for (std::size_t h = 0; h < order.size(); ++h) order[h] = h;
+        for (std::size_t i = order.size(); i > 1; --i) {
+            uint32_t x = static_cast<uint32_t>(i) * 0x2545F491u ^ seed_ * 0x9E3779B9u;
+            x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+            std::swap(order[i - 1], order[x % i]);
+        }
+        std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>> offered;
+        using SpaceKey = std::tuple<uint32_t, int, uint32_t>;
+        std::set<SpaceKey> held;
+        const BrainPeopleRules& parking = people_.brain;
+        // (each kerb's spaces, and how many the households may hold of them: people.lua brain.parking residents_share)
+        std::map<std::pair<uint32_t, int>, uint32_t> kerbLeft;
+        if (carModel) {
+            std::map<std::pair<uint32_t, int>, uint32_t> kerbTotal;
+            for (const engine::ModelKerbRun& run : carModel->kerbRuns) kerbTotal[{run.street.index, run.dir}] += run.count;
+            for (const std::pair<const std::pair<uint32_t, int>, uint32_t>& kt : kerbTotal)
+                kerbLeft[kt.first] = static_cast<uint32_t>(std::floor(parking.parkingResidentsShare * kt.second + 1e-9));
+        }
+        for (const std::size_t h : order) {
+            Household& hh = households_.households[h];
+            const int asked = hh.cars;
+            hh.carsAsked = static_cast<uint8_t>(asked);
+            households_.carsAsked += asked;
+            if (asked == 0) continue;
+            hh.cars = 0;
+            if (!carModel || hh.place == kNoPlace) {
+                households_.carsNoSpace += asked;
+                continue;
+            }
+            std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>>::iterator it = offered.find(hh.place);
+            if (it == offered.end()) {
+                const engine::RoadFrontage& f = frontOf[hh.place];
+                std::vector<engine::KerbSpaceNear> list;
+                if (f.valid() && f.street.valid())
+                    list = kerbSpacesOffered(*carModel, f, parking.parkingReach, static_cast<std::size_t>(parking.parkingLookedAt),
+                                             [&](const engine::KerbSpace& sp) {
+                                                 const engine::KerbLanePlace lane = carModel->kerbLaneBeside(sp);
+                                                 return lane.valid() && everyClass.laneUsable(lane.path);
+                                             });
+                it = offered.emplace(hh.place, std::move(list)).first;
+            }
+            for (const engine::KerbSpaceNear& found : it->second) {
+                const SpaceKey key{found.space.street.index, found.space.dir, found.space.index};
+                if (held.count(key) > 0) continue;
+                uint32_t& left = kerbLeft[{found.space.street.index, found.space.dir}];
+                if (left == 0) continue;   // (this kerb's share for the households is held: the rest are for arrivals)
+                --left;
+                held.insert(key);
+                households_.carSpaces[h].push_back(found);
+                if (++hh.cars >= asked) break;
+            }
+            households_.carsNoSpace += asked - hh.cars;
+        }
     }
     // EACH STAGE'S ROLE (people.lua `role`, a roles.lua name); a stage with a job takes the job's
     std::vector<int> stageRole(people_.stages.size(), catchAllRole_);
@@ -857,6 +990,60 @@ void CitySim::assignPlaces(const PlaceMap& places) {
     };
     // THE JOB SEARCH's test: there and back by car for a driver, on foot (or by train) for a walker
     auto reachable = [&](const Agent&, int h, int w) { return walkable(h, w); };
+    // A COMMUTE BY BUS (ADR-0573; Glenn: "they'll need a pathway to walk, take public transit to the other town"): the
+    // trip planner's own ride (bestRide over the timetable the brain plans with), its stops within the bus row's reach
+    // (travel.lua stop_reach_m) and in the walk parts of home and job, so the walks to and from them are walks
+    Real busReach = 800;
+#ifdef RT_ENABLE_SCRIPTING
+    {
+        const std::string code = engine::loadScriptCode("travel.lua", "");
+        engine::ScriptVM vm;
+        TravelCatalog travel;
+        std::string err;
+        if (!code.empty() && vm.doString(code, &err) && engine::loadTravelCatalog(vm, travel, &err))
+            for (const TravelMode& m : travel.modes)
+                if (m.transit == "bus") busReach = m.stopReach;
+    }
+#endif
+    std::vector<std::vector<int>> stopPart(transit_.lines.size());
+    for (std::size_t l = 0; l < transit_.lines.size(); ++l)
+        for (const TransitTimetable::Stop& st : transit_.lines[l].stops) {
+            engine::WalkPoint joined;
+            uint32_t part = 0;
+            stopPart[l].push_back(walkJoin(st.wait, joined, &part) ? static_cast<int>(part) : -1);
+        }
+    const bool anyBus = transit_.any("bus");
+    auto byBus = [&](int h, Vec2 hd, int w, Vec2 wd) {
+        if (!anyBus || h < 0 || w < 0) return false;
+        const TransitRide r = bestRide(transit_, "bus", hd, wd, kWalkSpeed, busReach);
+        if (!r.found()) return false;
+        const std::vector<int>& sp = stopPart[static_cast<std::size_t>(r.line)];
+        return sp[static_cast<std::size_t>(r.board)] == walkPoints_.part[static_cast<std::size_t>(h)] &&
+               sp[static_cast<std::size_t>(r.alight)] == walkPoints_.part[static_cast<std::size_t>(w)];
+    };
+    // ...AND BY CAR (ADR-0573): a driver whose household has a car standing (dealt above) drives where the roads join the
+    // kerb lanes beside home and job for every vehicle class
+    std::vector<engine::PathId> laneOf(places.places().size());
+    if (carModel)
+        for (const Place& p : places.places()) {
+            const engine::KerbLanePlace l = frontOf[p.id].valid() ? carModel->kerbLaneBeside(frontOf[p.id]) : engine::KerbLanePlace{};
+            if (l.valid()) laneOf[p.id] = l.path;
+        }
+    auto byCar = [&](const Agent& a, PlaceId hp, PlaceId wp) {
+        if (a.household < 0 || a.household >= static_cast<int>(households_.households.size()) ||
+            households_.households[static_cast<std::size_t>(a.household)].cars == 0)
+            return false;
+        if (a.stage < 0 || people_.stages[static_cast<std::size_t>(a.stage)].walks) return false;
+        return laneOf[hp].valid() && laneOf[wp].valid() && everyClass.sameParts(laneOf[hp], laneOf[wp]);
+    };
+    // THE COMMUTE A WORKER CAN MAKE, day after day: on foot (however long), by train or by bus, or by car with a car
+    // standing; how it is made is the brain's choice each day
+    auto commutable = [&](const Agent& a, int hn, PlaceId hp, PlaceId wp) {
+        const int wn = nodeOf(wp);
+        if (wn < 0 || wn == hn) return false;
+        return walkable(hn, wn) || byBus(hn, placeDoor(places[hp]), wn, placeDoor(places[wp])) || byCar(a, hp, wp);
+    };
+    const CommuteSpec& jobCommute = roles_.roles[static_cast<std::size_t>(std::max(0, roles_.catchAllJobRole()))].commute;
 
     auto doorOf = [&](PlaceId id) { return placeDoor(places[id]); };
     // Everywhere people go OUT to: every place but a home. What outings and
@@ -952,7 +1139,15 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         k.pod(kPopulationFormat);
         k.str(placeKinds_.describe());   // the kinds' tags and beds decide who lives where
         k.str(people_.describe());       // ...and the households who
+        k.str(people_.brain.describe()); // ...the cars they own and where those stand (ADR-0573)
         k.pod(seed_);
+        // (where the households' cars can stand, which decides who has one and so whose job is a drive away: ADR-0573)
+        k.pod(static_cast<uint8_t>(carModel != nullptr));
+        if (frontModel) {
+            const engine::KerbSpaceCounts kc = engine::kerbSpaceCounts(*frontModel);
+            k.pod(kc.spaces);
+            k.real(kc.kerbMetres);
+        }
         k.pod(static_cast<uint32_t>(places.dwellings().size()));
         for (const PlaceMap::Dwelling& d : places.dwellings()) { k.pod(d.place); k.pod(d.beds); }
         k.pod(static_cast<int32_t>(walkPoints_.nodeCount()));
@@ -1144,76 +1339,61 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             // pass: drivers 0.59 in-world hours each way, walkers 3.86. On foot: a job in a band of distance, below.
             // (The drivers' search, the nearest routable of sampled jobs, went with the old driving: ADR-0463.)
             {
-                // A WALK WORTH TAKING (Glenn, 2026-09-17: "I haven't seen
-                // anybody in the suburbs"). Taking the NEAREST job put walkers
-                // ~70 m from home, so they reached work almost at once and sat
-                // indoors: measured, moving fell 847 -> 377 at 17:00 and
-                // 332 -> 76 at noon. What fills a street is not headcount but
-                // the SHARE OF THE DAY spent walking -- at a 5% outdoor share
-                // you need ~70k walkers for the street life 12k gives at 30%.
-                // So aim for a real commute: the nearest routable job at least
-                // kWalkJobFloor out, and only if none of those route does the
-                // nearest of all win.
-                constexpr Real kWalkJobFloor = 300.0;   // metres, straight line
-                constexpr Real kWalkJobCeil  = 900.0;   // "a local place to work"
-                // (from the job cells: every job within the band's reach -- the same candidates the old scan of all
-                // jobs ranked, in the same (distance, id) order; widened below only if the fallback needs farther)
-                jobsNear(homePos, kWalkJobCeil, jobDist);
-                const auto byDist = [](const std::pair<Real, PlaceId>& x,
-                                       const std::pair<Real, PlaceId>& y) {
-                    if (x.first != y.first) return x.first < y.first;
-                    return x.second < y.second;   // deterministic ties
+                // THE JOB BY THE KIND OF WORK (ADR-0573; Glenn, 2026-12-01: "an office worker would have to go downtown
+                // ... other people may work in other towns completely"): the job search's role's commute (roles.lua):
+                //   - a share works NEARBY: the nearest place in their own town they can get to;
+                //   - the rest draw among the places within most_m by floor area and distance, exp(-d / falloff_m), so
+                //     the big offices downtown draw the most -- in their own town, or, for the share willing to, in
+                //     another town too;
+                //   - every draw is from the agent's own bits (seeded), and a job is taken only where the commute can be
+                //     made (commutable: on foot, by train, by bus, or by car with a car standing); a long one is fine.
+                const auto unit01 = [&](uint32_t salt) {
+                    uint32_t x = a.brain * 0x27d4eb2fU + salt * 0x9E3779B9u;
+                    x ^= x >> 15; x *= 0x2c1b3c6dU; x ^= x >> 12; x *= 0x297a2d39U; x ^= x >> 15;
+                    return (static_cast<double>(x) + 0.5) / 4294967296.0;
                 };
-                // [begin, split) are far enough to be a commute; [split, end) are not.
-                // BAND, not a floor. The floor alone stopped walkers working
-                // 70 m away and emptying the streets; a ceiling stops them
-                // crossing town. Rank: inside the band first, then beyond it,
-                // then nearer than it -- nearest first within each group.
-                const auto split = std::stable_partition(
-                    jobDist.begin(), jobDist.end(),
-                    [&](const std::pair<Real, PlaceId>& e) {
-                        return e.first >= kWalkJobFloor * kWalkJobFloor &&
-                               e.first <= kWalkJobCeil * kWalkJobCeil;
-                    });
-                const std::size_t far =
-                    static_cast<std::size_t>(split - jobDist.begin());
-                // ...by floor area among those in walking range (the office tower down the road, more often than
-                // the corner shop): eight draws, in order of the band (sorted, so the draws are deterministic)
-                std::sort(jobDist.begin(), split, byDist);
-                thread_local std::vector<double> bandCum;
-                bandCum.resize(far);
-                double bandW = 0;
-                for (std::size_t c = 0; c < far; ++c) bandCum[c] = (bandW += weightOf(jobDist[c].second));
-                for (int c = 0; c < 8 && far > 0 && pick == kNoPlace; ++c) {
-                    uint32_t wh = a.brain * 0x27d4eb2fU + static_cast<uint32_t>(c) * 0x9E3779B9u;
-                    wh ^= wh >> 15; wh *= 0x2c1b3c6dU; wh ^= wh >> 12;
-                    const double u = (static_cast<double>(wh) + 0.5) / 4294967296.0 * bandW;
-                    const std::size_t j = std::min(far - 1, static_cast<std::size_t>(std::upper_bound(bandCum.begin(), bandCum.end(), u) - bandCum.begin()));
-                    if (reachable(a, hn, nodeOf(jobDist[j].second))) pick = jobDist[j].second;
-                }
-                if (pick == kNoPlace) {   // nothing beyond the floor routes
-                    // the nearest 8 OUTSIDE the band, from every job: widen the reach until 8 of them lie inside it
-                    // (or it covers every job), so the ranking matches a scan of all of them
-                    std::vector<std::pair<Real, PlaceId>> outside;
-                    for (Real reach = kWalkJobCeil * 2;; reach *= 2) {
-                        jobsNear(homePos, reach, outside);
-                        outside.erase(std::remove_if(outside.begin(), outside.end(),
-                                                     [&](const std::pair<Real, PlaceId>& e) {
-                                                         return e.first >= kWalkJobFloor * kWalkJobFloor &&
-                                                                e.first <= kWalkJobCeil * kWalkJobCeil;
-                                                     }),
-                                      outside.end());
-                        std::size_t within = 0;
-                        for (const auto& e : outside) within += e.first <= reach * reach ? 1 : 0;
-                        const bool coversAll = homePos.x - reach <= jobLo.x && homePos.x + reach >= jobHi.x &&
-                                               homePos.y - reach <= jobLo.y && homePos.y + reach >= jobHi.y;
-                        if (within >= 8 || coversAll) break;
+                const bool nearby = unit01(1) < jobCommute.nearby;
+                const bool otherTown = unit01(2) < jobCommute.otherTown;
+                const int homePart = walkPoints_.part[static_cast<std::size_t>(hn)];
+                const auto inTown = [&](PlaceId w) {
+                    const int wn = nodeOf(w);
+                    return wn >= 0 && walkPoints_.part[static_cast<std::size_t>(wn)] == homePart;
+                };
+                const Real most = static_cast<Real>(jobCommute.mostM), falloff = static_cast<Real>(jobCommute.falloffM);
+                const auto byDist = [](const std::pair<Real, PlaceId>& x, const std::pair<Real, PlaceId>& y) {
+                    return x.first != y.first ? x.first < y.first : x.second < y.second;   // (deterministic ties)
+                };
+                const auto takeNearest = [&]() {
+                    // (rings out from home until one holds a job they can reach, nearest first, ties by place id)
+                    for (Real reach = std::min(most, Real(800));; reach = std::min(most, reach * 2)) {
+                        jobsNear(homePos, reach, jobDist);
+                        std::sort(jobDist.begin(), jobDist.end(), byDist);
+                        for (const std::pair<Real, PlaceId>& e : jobDist)
+                            if (e.first <= reach * reach && inTown(e.second) && commutable(a, hn, hp, e.second)) return e.second;
+                        if (reach >= most) return kNoPlace;
                     }
-                    const std::size_t takeNear = std::min<std::size_t>(8, outside.size());
-                    std::partial_sort(outside.begin(), outside.begin() + takeNear, outside.end(), byDist);
-                    for (std::size_t c = 0; c < takeNear && pick == kNoPlace; ++c)
-                        if (reachable(a, hn, nodeOf(outside[c].second)))
-                            pick = outside[c].second;
+                };
+                if (nearby) {
+                    pick = takeNearest();
+                } else {
+                    jobsNear(homePos, most, jobDist);   // (in the job cells' order: the same at any thread count)
+                    thread_local std::vector<double> bandCum;
+                    bandCum.resize(jobDist.size());
+                    double total = 0;
+                    for (std::size_t c = 0; c < jobDist.size(); ++c) {
+                        const std::pair<Real, PlaceId>& e = jobDist[c];
+                        double w = 0;
+                        if (e.first <= most * most && (otherTown || inTown(e.second)))
+                            w = weightOf(e.second) * (falloff > 0 ? std::exp(-std::sqrt(e.first) / falloff) : 1.0);
+                        bandCum[c] = (total += w);
+                    }
+                    for (int c = 0; c < 8 && total > 0 && pick == kNoPlace; ++c) {
+                        const double u = unit01(10 + static_cast<uint32_t>(c)) * total;
+                        const std::size_t j = std::min(jobDist.size() - 1,
+                                                       static_cast<std::size_t>(std::upper_bound(bandCum.begin(), bandCum.end(), u) - bandCum.begin()));
+                        if (commutable(a, hn, hp, jobDist[j].second)) pick = jobDist[j].second;
+                    }
+                    if (pick == kNoPlace) pick = takeNearest();   // (none of the draws can be got to: the nearest that can)
                 }
             }
             if (pick == kNoPlace) {   // none of the samples routed: widen out
@@ -1256,6 +1436,10 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                                                     walkPoints_.nodes[static_cast<std::size_t>(a.work)], &railSecs))
                             secs = railSecs;
                     }
+                    if (secs <= 0) {   // (by bus: the planner's own estimate of the ride and its walks, ADR-0573)
+                        const TransitRide r = anyBus ? bestRide(transit_, "bus", a.homeDoor, a.workDoor, kWalkSpeed, busReach) : TransitRide{};
+                        if (r.found() && byBus(hn, a.homeDoor, a.work, a.workDoor)) secs = r.estimate;
+                    }
                     a.commuteSeconds = secs;
                 }
                 // THE JOB'S ROLE (roles.lua `job`): the first role that takes this kind of place -- the shopkeeper
@@ -1293,7 +1477,12 @@ void CitySim::assignPlaces(const PlaceMap& places) {
     // so every place has its first before any has its second. At most half the commuters become staff: the
     // population stays what it was, its jobs change. Their hours are the role's (fixed) or the place's.
     {
-        constexpr Real kCell = 250.0, kReach = 2500.0, kWalkReach = 1500.0;
+        // (each staff role hires from within its own walk, roles.lua commute.most_m, ADR-0573; the search's rings reach
+        // the farthest of them)
+        constexpr Real kCell = 250.0;
+        Real kReach = 0;
+        for (const ResidentRole& r : roles_.roles)
+            if (!r.staff.places.empty()) kReach = std::max(kReach, static_cast<Real>(r.commute.mostM));
         auto cellKey = [](int64_t cx, int64_t cz) { return (cx << 32) ^ (cz & 0xffffffff); };
         std::unordered_map<int64_t, std::vector<int>> homeCells;
         int commuters = 0;
@@ -1337,7 +1526,8 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                             const Agent& a = agents_[static_cast<std::size_t>(i)];
                             const Real d2 = (a.homeDoor - at).lengthSquared();
                             if (d2 > best || (d2 == best && i > pick)) continue;
-                            if (d2 > kWalkReach * kWalkReach || a.home == j.node || !walkable(a.home, j.node)) continue;
+                            const Real walkReach = static_cast<Real>(roles_.roles[static_cast<std::size_t>(j.role)].commute.mostM);
+                            if (d2 > walkReach * walkReach || a.home == j.node || !walkable(a.home, j.node)) continue;
                             best = d2;
                             pick = i;
                         }

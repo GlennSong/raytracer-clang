@@ -137,7 +137,25 @@ people.crossing = {
 --   intent  what they want at each place: a row of brain.lua's `intents`
 -- Their day is their role's (roles.lua), run by the brain on the sim's clock (ADR-0491).
 people.brain = {
-  cars = { { cars = 0, share = 0.33 }, { cars = 1, share = 0.60 }, { cars = 2, share = 0.07 } },
+  -- THE CARS A HOUSEHOLD OWNS, BY ITS KIND OF HOME (ADR-0573): the first row whose `most_dwellings` the home's dwellings do
+  -- not exceed (a row with none takes any), its shares drawn once per household. People in a block of flats own fewer
+  -- cars than people in a house. [~ estimate: shares in the spirit of the UK census's cars per household by
+  -- accommodation type -- detached and semi houses mostly one or two cars, purpose-built flats mostly none or one]
+  cars = {
+    { home = "house", most_dwellings = 1,
+      shares = { { cars = 0, share = 0.15 }, { cars = 1, share = 0.45 }, { cars = 2, share = 0.33 }, { cars = 3, share = 0.07 } } },
+    { home = "small block", most_dwellings = 8,
+      shares = { { cars = 0, share = 0.33 }, { cars = 1, share = 0.55 }, { cars = 2, share = 0.12 } } },
+    { home = "flats",
+      shares = { { cars = 0, share = 0.52 }, { cars = 1, share = 0.42 }, { cars = 2, share = 0.06 } } },
+  },
+  -- WHERE A CAR MAY STAND (ADR-0573): a household's car holds a free kerb space within `reach` metres' walk of home, the
+  -- nearest first of the `looked_at` nearest; a car going anywhere parks by the same rule. [~ estimate: 600 m, about seven
+  -- minutes' walk; 64 spaces were taken up by a block of flats' near kerbs]
+  -- `residents_share`: of each kerb of each street, at most this share of its spaces is held by the households' cars,
+  -- the rest left for cars arriving (a car going to work or the shops parks near the door it goes to; with every
+  -- space held, there was nowhere to park and nobody drove). [~ estimate: a quarter of the kerb for visitors]
+  parking = { reach = 600, looked_at = 512, residents_share = 0.75 },
   traits = { has_board = 0.08, has_scooter = 0.05 },
   intent = "be_at",
 }

@@ -52,6 +52,17 @@ constexpr Real kMovingRoom = 70.0;
 constexpr Real kPlaceMargin = 2.0;
 // A part of the road counts for trips only with at least this many lanes: a car is never sent round a scrap.
 constexpr std::size_t kSmallestTripPart = 8;
+
+// THE PARTS OF THE ROAD EVERY VEHICLE CLASS DRIVES (ADR-0563, ADR-0573): per class, its trip places (findTripPlaces over
+// Driving::classParts, the one table). Whether a kerb space is beside a lane every class can drive from (where a
+// household's car may stand), and whether two lanes are in the same part for every class (a car can drive between
+// them, whatever it is). Empty (no driving): nothing is.
+struct EveryClassParts {
+    std::vector<driving::TripPlaces> classes;
+    void build(const driving::Driving& d, Real margin);
+    bool laneUsable(engine::PathId path) const;
+    bool sameParts(engine::PathId a, engine::PathId b) const;
+};
 // Picks tried for one car before trying again on the next tick.
 constexpr uint32_t kPlaceTries = 64;
 // A car's brake lamps are lit while its acceleration is below minus this (m/s2): firmer than easing off the

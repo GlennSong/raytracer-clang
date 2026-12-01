@@ -18,6 +18,7 @@
 
 #include "../../engine/ai/danger_dodge.h"   // DodgeTuning
 #include "places.h"
+#include "../../engine/procgen/city/roads/road_model.h"   // KerbSpaceNear: a household car's space (ADR-0573)
 
 #include <cstdint>
 #include <string>
@@ -94,10 +95,28 @@ struct CrossingTuning {
 // WHAT THE AGENT BRAIN'S PEOPLE OWN (people.lua `people.brain`; ADR-0490): read only where the brain runs the city's own
 // households (brain_people.h). Their day is their role's (ADR-0491).
 struct BrainPeopleRules {
-    std::vector<std::pair<int, double>> cars;           // (cars a household owns, share)
+    // THE CARS A HOUSEHOLD OWNS BY ITS KIND OF HOME (ADR-0573): the first row whose mostDwellings the home's dwellings do
+    // not exceed (-1: any), its (cars, share) rows drawn once per household
+    struct HomeCars {
+        std::string home;
+        int mostDwellings = -1;
+        std::vector<std::pair<int, double>> cars;
+    };
+    std::vector<HomeCars> cars;
+    const HomeCars* carsFor(uint32_t dwellings) const {
+        for (const HomeCars& h : cars)
+            if (h.mostDwellings < 0 || static_cast<int64_t>(dwellings) <= h.mostDwellings) return &h;
+        return nullptr;
+    }
+    // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest
+    double parkingReach = 400.0;
+    int parkingLookedAt = 64;
+    double parkingResidentsShare = 1.0;   // of each kerb, the most the households' cars hold (the rest for arrivals)
     std::vector<std::pair<std::string, double>> traits;  // (travel.lua trait, share of people), by name
     std::string intent;                                  // brain.lua's `intents` row
     bool given = false;                                  // people.lua has the table
+    // the cars and the parking, a line each: what the population's car draw and kerb dealing read (its cache key)
+    std::string describe() const;
 };
 
 struct PeopleCatalog {
@@ -145,12 +164,20 @@ struct Household {
     static constexpr uint16_t kHall = 0xFFFF;
     static constexpr uint32_t kNoDwelling = 0xFFFFFFFFu;
     uint16_t type = 0;
+    // THE CARS IT OWNS (people.lua brain.cars by its kind of home, ADR-0573): drawn with the households, so its drivers'
+    // jobs can be a drive away (roles.lua `commute`); the brain then stands as many as it finds kerb spaces for
+    uint8_t cars = 0;
+    uint8_t carsAsked = 0;   // ...as drawn, before the kerb spaces were dealt (cars: those with a space)
     PlaceId place = kNoPlace;
     uint32_t dwelling = kNoDwelling;
     uint32_t first = 0, count = 0;
 };
 struct HouseholdPlan {
     std::vector<Household> households;
+    // THE CARS' KERB SPACES (ADR-0573): per household, the spaces its cars hold, nearest first (CitySim::assignPlaces
+    // deals them with the households; Household::cars is how many); and the cars drawn, and of them those with none
+    std::vector<std::vector<engine::KerbSpaceNear>> carSpaces;
+    int carsAsked = 0, carsNoSpace = 0;
     std::vector<Resident> people;
     int asked = 0;               // the people it was asked to house
     int walkersOnly = 0;         // of people: those who must be walkers

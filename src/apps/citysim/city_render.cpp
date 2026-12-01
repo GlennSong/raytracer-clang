@@ -791,6 +791,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     if (!std::getenv("RT_NOCACHE")) sim_.setPopulationCacheDir("cache/population");
     { const auto tT0 = std::chrono::steady_clock::now();
     sim_.assignPlaces(places_);
+    if (!sim_.households().households.empty()) LOG_INFO << "[citysim] commutes: " << sim_.commuteLine();
     if (!sim_.households().households.empty())
         LOG_INFO << "[citysim] population: " << sim_.populationLine()
                  << (sim_.unhousedCount() > 0 ? ", " + std::to_string(sim_.unhousedCount()) + " unhoused (more than the housing holds)" : std::string());
@@ -1617,23 +1618,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // keeps those of the car's own class, so these are among them); as many of them free as its household has cars, which the home then holds, each car
         // naming its space (ADR-0493: there is no least number of spaces a home must have; a household has the cars it
         // can park)
-        std::vector<driving::TripPlaces> classParts;
-        for (uint32_t cls = 0; driven && cls < sim_.drivingV2()->vehicleClasses().size(); ++cls) {
-            const driving::Driving& d2 = *sim_.drivingV2();
-            classParts.push_back(driving::findTripPlaces(*d2.roads(), d2.routeClass(cls), kKerbLaneEndMargin, kSmallestTripPart,
-                                                         d2.classParts(cls)));
-        }
         const engine::RoadModel& model = driven ? *sim_.drivingV2()->model() : *sim_.roads();
-        const auto everyClass = [&](const engine::KerbSpace& space) {
-            const engine::KerbLanePlace lane = model.kerbLaneBeside(space);
-            bool every = lane.valid();
-            for (std::size_t cls = 0; cls < classParts.size() && every; ++cls)
-                every = classParts[cls].partOf(lane.path) != driving::kNoTripPart;
-            return every;
-        };
-        // (no driving: no space finder, so no household has a car)
-        BrainCarSpaces carSpaces;
-        if (driven) carSpaces = [&](const engine::RoadFrontage& f) { return kerbSpacesOffered(model, f, everyClass); };
+        // (the households' cars hold the kerb spaces dealt them with the households: CitySim::assignPlaces, ADR-0573)
         const auto onFoot = [&](Vec2 p, const engine::RoadFrontage&) {
             engine::WalkPoint joined;
             uint32_t part = 0;
@@ -1643,7 +1629,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             BrainPeople made;
             std::string err;
             if (!brainPeopleFromHouseholds(sim_, places_, model,
-                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, carSpaces, params_.seed, made, &err)) {
+                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, params_.seed, made, &err)) {
                 LOG_WARN << "[citysim] the brain's people from the households: " << err;
             } else {
                 LOG_INFO << "[citysim] the brain's people from the households: " << made.describe();

@@ -18,20 +18,6 @@ namespace citysim {
 
 namespace {
 
-// A seeded pick from (value, share) rows: the value drawn (`otherwise`: no row has a share).
-int pickValue(engine::ProcRng& rng, const std::vector<std::pair<int, double>>& rows, int otherwise) {
-    double sum = 0;
-    for (const std::pair<int, double>& r : rows) sum += std::max(0.0, r.second);
-    if (!(sum > 0)) return otherwise;
-    const double at = rng.next() * sum;
-    double run = 0;
-    for (const std::pair<int, double>& r : rows) {
-        run += std::max(0.0, r.second);
-        if (at < run) return r.first;
-    }
-    return rows.back().first;
-}
-
 // One place's marker, made once: where its door fronts the road, the point a person stands at, and how many people
 // use it so far.
 struct PlaceMarker {
@@ -62,7 +48,19 @@ std::string BrainPeople::describe() const {
     return std::to_string(residents.size()) + " people in " + std::to_string(households.size()) + " households, " +
            std::to_string(cars) + " cars, " + std::to_string(workers) + " with a job to go to, " +
            std::to_string(markers.size()) + " homes (" + walkPartsText() + "); left out: " + std::to_string(homesUnusable) +
-           " households whose home has no street beside it, " + std::to_string(carsNoSpace) + " cars with no kerb space";
+           " households whose home has no street beside it, " + std::to_string(carsNoSpace) + " cars with no kerb space (" +
+           std::to_string(spacesHeld) + " of the " + std::to_string(kerbSpaces) + " kerb spaces held)" +
+           byHomeText();
+}
+
+std::string BrainPeople::byHomeText() const {
+    std::string t;
+    for (const ByHome& h : byHome)
+        t += "; " + h.home + ": " + std::to_string(h.households) + " households, " + std::to_string(h.carsMade) + " of " +
+             std::to_string(h.carsAsked) + " cars made, " +
+             std::to_string(static_cast<int>(h.carsMade > 0 ? h.walkMetres / h.carsMade + 0.5 : 0)) + " m from home on average, " +
+             std::to_string(h.carsFar) + " beyond 200 m";
+    return t;
 }
 
 engine::CityMarker placeMarkerSpec(const Place& p, PlaceId id, const engine::RoadModel& model) {
@@ -98,8 +96,25 @@ PlaceId placeOfMarkerName(const std::string& name) {
     return id;
 }
 
+std::unordered_map<std::string, uint32_t> streetIndex(const engine::RoadModel& model) {
+    std::unordered_map<std::string, uint32_t> streetOf;
+    for (uint32_t s = 0; s < model.streets.size(); ++s) streetOf.emplace(model.streets[s].id, s);
+    return streetOf;
+}
+
+engine::RoadFrontage placeFrontage(const Place& p, PlaceId id, const engine::RoadModel& model,
+                                   const std::unordered_map<std::string, uint32_t>& streetOf) {
+    const engine::CityMarker m = placeMarkerSpec(p, id, model);
+    if (m.stated) {
+        const std::unordered_map<std::string, uint32_t>::const_iterator s = streetOf.find(m.street);
+        if (s != streetOf.end()) return model.frontageOn(engine::ModelStreetId(s->second), m.station, m.dir);
+        return engine::RoadFrontage{};
+    }
+    return model.frontageAt(Vec2(m.x, m.z));
+}
+
 bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const engine::RoadModel& model, int most,
-                               const BrainPlaceWalkPart& walkPart, const BrainCarSpaces& spaces, uint32_t seed,
+                               const BrainPlaceWalkPart& walkPart, uint32_t seed,
                                BrainPeople& out, std::string* why) {
     out = BrainPeople{};
     const PeopleCatalog& people = sim.people();
@@ -120,8 +135,7 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
     }
 
     // THE STREETS BY ID (a place's door states its street by the road file's id)
-    std::unordered_map<std::string, uint32_t> streetOf;
-    for (uint32_t s = 0; s < model.streets.size(); ++s) streetOf.emplace(model.streets[s].id, s);
+    const std::unordered_map<std::string, uint32_t> streetOf = streetIndex(model);
     std::vector<PlaceMarker> placeMarker(places.places().size());
     const auto markerOf = [&](PlaceId id) -> PlaceMarker& {
         PlaceMarker& pm = placeMarker[static_cast<std::size_t>(id)];
@@ -130,12 +144,7 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         const Place& p = places[id];
         engine::CityMarker& m = pm.marker;
         m = placeMarkerSpec(p, id, model);
-        if (m.stated) {
-            const std::unordered_map<std::string, uint32_t>::const_iterator s = streetOf.find(m.street);
-            pm.frontage = model.frontageOn(engine::ModelStreetId(s->second), m.station, m.dir);
-        } else {
-            pm.frontage = model.frontageAt(Vec2(m.x, m.z));
-        }
+        pm.frontage = placeFrontage(p, id, model, streetOf);
         engine::Vec2 stand;
         if (!pm.frontage.valid() || !pm.frontage.street.valid() || !model.sidewalkBeside(pm.frontage, stand)) return pm;
         pm.resolved = true;
@@ -169,8 +178,20 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         }
         // (no space finder: no driving on the level, so no household has a car; the draw is made all the same, so the
         // seeded stream is the one it would be)
-        const int carsDrawn = std::clamp(pickValue(rng, rules.cars, 0), 0, drivers);
-        const int cars = spaces ? carsDrawn : 0;
+        // (the cars it owns, drawn with the households by its kind of home: CitySim::assignPlaces, ADR-0573)
+        const BrainPeopleRules::HomeCars* kind = rules.carsFor(places[hh.place].dwellingCount);
+        // (its cars' spaces, dealt with the households: CitySim::assignPlaces, ADR-0573)
+        const std::vector<engine::KerbSpaceNear>& dealt = plan.carSpaces.size() > h ? plan.carSpaces[h] : std::vector<engine::KerbSpaceNear>{};
+        const int cars = std::min(static_cast<int>(hh.cars), static_cast<int>(dealt.size()));
+        BrainPeople::ByHome* tally = nullptr;
+        if (kind) {
+            const std::size_t k = static_cast<std::size_t>(kind - rules.cars.data());
+            if (out.byHome.size() < rules.cars.size()) {
+                out.byHome.resize(rules.cars.size());
+                for (std::size_t i = 0; i < rules.cars.size(); ++i) out.byHome[i].home = rules.cars[i].home;
+            }
+            tally = &out.byHome[k];
+        }
         PlaceMarker& home = markerOf(hh.place);
         if (!home.resolved) {   // (no street beside its door: the brain has nowhere to put them)
             ++out.homesUnusable;
@@ -179,18 +200,28 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         if (home.walkPart < 0) ++out.homesOffTheWalks;   // (they live there all the same; their trips find no way)
         else ++byPart[home.walkPart];
         // ITS CARS, each holding a free kerb space near home (fewer when there are not enough)
+        // (the nearest free ones first, as far as people.lua's brain.parking walk: a block of flats' near kerbs fill, and
+        // its later households' cars stand a street or two away, ADR-0573)
         std::vector<SpaceKey> holding;
         holdingSpaces.clear();
-        if (cars > 0 && spaces)
-            for (const engine::KerbSpace& s : spaces(home.frontage)) {
-                const SpaceKey key{s.street.index, s.dir, s.index};
-                if (heldSpaces.count(key) > 0) continue;
-                holding.push_back(key);
-                holdingSpaces.push_back(s);
-                if (static_cast<int>(holding.size()) >= cars) break;
-            }
-        out.carsNoSpace += cars - static_cast<int>(holding.size());
+        double walked = 0;
+        int far = 0;
+        for (int c = 0; c < cars; ++c) {
+            const engine::KerbSpaceNear& found = dealt[static_cast<std::size_t>(c)];
+            const engine::KerbSpace& s = found.space;
+            holding.push_back(SpaceKey{s.street.index, s.dir, s.index});
+            holdingSpaces.push_back(s);
+            walked += found.distance;
+            far += found.distance > 200.0 ? 1 : 0;
+        }
         heldSpaces.insert(holding.begin(), holding.end());
+        if (tally) {
+            ++tally->households;
+            tally->carsAsked += hh.carsAsked;
+            tally->carsMade += static_cast<int>(holding.size());
+            tally->carsFar += far;
+            tally->walkMetres += walked;
+        }
         use(home, who.size());
         engine::CityHousehold made;
         made.name = "h" + std::to_string(h);
@@ -217,6 +248,9 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         }
         out.households.push_back(made);
     }
+    out.carsNoSpace = plan.carsNoSpace;
+    out.kerbSpaces = static_cast<int>(engine::kerbSpaceCounts(model).spaces);
+    out.spacesHeld = static_cast<int>(heldSpaces.size());
     for (const std::pair<const int, int>& kv : byPart) out.householdsByWalkPart.push_back(kv);
     std::stable_sort(out.householdsByWalkPart.begin(), out.householdsByWalkPart.end(),
                      [](const std::pair<int, int>& a, const std::pair<int, int>& b) { return a.second > b.second; });

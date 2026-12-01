@@ -246,16 +246,40 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
         citysim::BrainPeopleRules& k = c.brain;
         k.given = true;
         k.intent = strField(L, b, "intent");
+        // brain.cars: by kind of home, each its shares (ADR-0573)
         lua_getfield(L, b, "cars");
         if (lua_istable(L, -1)) {
             const int ct = lua_gettop(L);
             for (lua_Integer i = 1;; ++i) {
                 lua_rawgeti(L, ct, i);
                 if (!lua_istable(L, -1)) { lua_pop(L, 1); break; }
-                const int row = lua_gettop(L);
-                k.cars.push_back({static_cast<int>(numField(L, row, "cars", 0)), numField(L, row, "share", 0)});
+                const int kind = lua_gettop(L);
+                citysim::BrainPeopleRules::HomeCars hc;
+                hc.home = strField(L, kind, "home");
+                hc.mostDwellings = static_cast<int>(numField(L, kind, "most_dwellings", -1));
+                lua_getfield(L, kind, "shares");
+                if (lua_istable(L, -1)) {
+                    const int st = lua_gettop(L);
+                    for (lua_Integer j = 1;; ++j) {
+                        lua_rawgeti(L, st, j);
+                        if (!lua_istable(L, -1)) { lua_pop(L, 1); break; }
+                        const int row = lua_gettop(L);
+                        hc.cars.push_back({static_cast<int>(numField(L, row, "cars", 0)), numField(L, row, "share", 0)});
+                        lua_pop(L, 1);
+                    }
+                }
+                lua_pop(L, 1);
+                k.cars.push_back(hc);
                 lua_pop(L, 1);
             }
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, b, "parking");
+        if (lua_istable(L, -1)) {
+            const int pk = lua_gettop(L);
+            k.parkingReach = numField(L, pk, "reach", k.parkingReach);
+            k.parkingLookedAt = static_cast<int>(numField(L, pk, "looked_at", k.parkingLookedAt));
+            k.parkingResidentsShare = numField(L, pk, "residents_share", k.parkingResidentsShare);
         }
         lua_pop(L, 1);
         lua_getfield(L, b, "traits");
@@ -271,8 +295,14 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             std::sort(k.traits.begin(), k.traits.end());
         }
         lua_pop(L, 1);
-        for (const std::pair<int, double>& row : k.cars)
-            if (row.first < 0 || row.second < 0) return bail("brain.cars: a row with fewer than 0 cars or a share under 0");
+        for (const citysim::BrainPeopleRules::HomeCars& hc : k.cars) {
+            if (hc.home.empty()) return bail("brain.cars: a kind of home with no `home` name");
+            for (const std::pair<int, double>& row : hc.cars)
+                if (row.first < 0 || row.second < 0) return bail("brain.cars." + hc.home + ": a row with fewer than 0 cars or a share under 0");
+        }
+        if (!k.cars.empty() && k.cars.back().mostDwellings >= 0) return bail("brain.cars: the last kind of home must take any (no most_dwellings)");
+        if (k.parkingReach <= 0 || k.parkingLookedAt <= 0) return bail("brain.parking: reach and looked_at must be above 0");
+        if (k.parkingResidentsShare < 0 || k.parkingResidentsShare > 1) return bail("brain.parking: residents_share must be 0..1");
         if (k.intent.empty()) return bail("brain: no `intent`");
     }
     lua_pop(L, 1);

@@ -255,6 +255,29 @@ bool DrivingHost::putDown(driving::Driving& d, engine::Entity e, Real room) {
     return true;
 }
 
+void EveryClassParts::build(const driving::Driving& d, Real margin) {
+    classes.clear();
+    if (!d.roads()) return;
+    for (uint32_t cls = 0; cls < d.vehicleClasses().size(); ++cls)
+        classes.push_back(driving::findTripPlaces(*d.roads(), d.routeClass(cls), margin, kSmallestTripPart, d.classParts(cls)));
+}
+
+bool EveryClassParts::laneUsable(engine::PathId path) const {
+    if (classes.empty()) return false;
+    for (const driving::TripPlaces& c : classes)
+        if (c.partOf(path) == driving::kNoTripPart) return false;
+    return true;
+}
+
+bool EveryClassParts::sameParts(engine::PathId a, engine::PathId b) const {
+    if (classes.empty()) return false;
+    for (const driving::TripPlaces& c : classes) {
+        const uint32_t pa = c.partOf(a);
+        if (pa == driving::kNoTripPart || pa != c.partOf(b)) return false;
+    }
+    return true;
+}
+
 bool DrivingHost::takenByPlayer(driving::Driving& d, engine::Entity e) {
     if (!carWorld_ || !carWorld_->has<CityCarRoams>(e)) return false;
     const driving::CarId car(carWorld_->get<CityCarBody>(e)->id);

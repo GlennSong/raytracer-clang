@@ -32,12 +32,14 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine {
 struct RoadModel;
 struct RoadFrontage;
 struct KerbSpace;
+struct KerbSpaceNear;
 }  // namespace engine
 
 namespace citysim {
@@ -61,23 +63,35 @@ struct BrainPeople {
     // left out
     int homesUnusable = 0;     // households whose home has no street and sidewalk beside its door
     int carsNoSpace = 0;       // cars with no free kerb space near home
+    int kerbSpaces = 0, spacesHeld = 0;   // the road model's kerb spaces, and how many the households' cars hold
+    // BY KIND OF HOME (people.lua brain.cars, ADR-0573): households, cars drawn, cars made, and the walk from home to
+    // the space each car holds (m, in all; and how many beyond 200 m)
+    struct ByHome {
+        std::string home;
+        int households = 0, carsAsked = 0, carsMade = 0, carsFar = 0;
+        double walkMetres = 0;
+    };
+    std::vector<ByHome> byHome;
     std::string describe() const;
     std::string walkPartsText() const;   // (householdsByWalkPart, in a few words)
+    std::string byHomeText() const;      // (byHome, in a few words)
 };
 
 // WHERE A PERSON CAN WALK FROM (the caller's answer): the part of the walks a point beside a street joins (`stand`,
 // the middle of its sidewalk; `f` its frontage), -1 for none: what its people can walk to.
 using BrainPlaceWalkPart = std::function<int(engine::Vec2 stand, const engine::RoadFrontage& f)>;
-// THE KERB SPACES A HOUSEHOLD'S CARS CAN START IN at a home whose frontage is `f`, nearest first on foot (the brain's
-// own list, city_brain.h kerbSpacesOffered). A household's cars hold as many of them as they are, unheld by an earlier
-// household, so the brain, putting each car in the first free space of its list in the same order, always finds one.
-// Empty (no function): the level has no driving, and no household has a car.
-using BrainCarSpaces = std::function<std::vector<engine::KerbSpace>(const engine::RoadFrontage& f)>;
+
 
 // A PLACE'S MARKER, as a level would state it: named placeMarkerName(id); by street, station and kerb when the place's
 // door names a street of `model` (Place::frontage, as the lot pass recorded it), else at its entrance. The one way a
 // place becomes a marker: here for homes, and in the brain for wherever a day goes (CityBrain, ADR-0491).
 engine::CityMarker placeMarkerSpec(const Place& p, PlaceId id, const engine::RoadModel& model);
+// ...and WHERE ITS DOOR FRONTS the road: by the street, station and kerb its marker states (`streetOf`: the model's
+// streets by id, streetIndex), else looked up from its marker's point (RoadModel::frontageAt). The one rule for a home's
+// marker and for where its households' cars are dealt their spaces (ADR-0573).
+std::unordered_map<std::string, uint32_t> streetIndex(const engine::RoadModel& model);
+engine::RoadFrontage placeFrontage(const Place& p, PlaceId id, const engine::RoadModel& model,
+                                   const std::unordered_map<std::string, uint32_t>& streetOf);
 std::string placeMarkerName(PlaceId id);
 // ...and back: the place a marker of that name stands for (kNoPlace: a marker of no place, a lab level's own).
 PlaceId placeOfMarkerName(const std::string& name);
@@ -85,7 +99,7 @@ PlaceId placeOfMarkerName(const std::string& name);
 // MAKE THE BRAIN'S PEOPLE from `sim`'s households (its plan and agents, after assignPlaces) in `places`, on `model`,
 // at most `most` people, seeded by `seed`. False, with the reason in `why`, when people.lua has no `people.brain`.
 bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const engine::RoadModel& model, int most,
-                               const BrainPlaceWalkPart& walkPart, const BrainCarSpaces& spaces, uint32_t seed,
+                               const BrainPlaceWalkPart& walkPart, uint32_t seed,
                                BrainPeople& out, std::string* why);
 
 }  // namespace citysim

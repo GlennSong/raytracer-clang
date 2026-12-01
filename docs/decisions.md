@@ -26930,3 +26930,107 @@ Inside those:
 - the entity walk (1.9 ms);
 - CameraSystem's flat 1 ms in update;
 - car groups filled per area, so their spheres can reject: the per-member frustum test of the island-wide car groups is now most of the group walk's cost for cars.
+
+## ADR-0573 — Cars by kind of home, dealt their kerb spaces with the households; jobs by kind of work, as far as a way there reaches (2026-12-01)
+
+**Words:**
+- *Kind of home:* a row of people.lua `people.brain.cars`. Each row gives the most dwellings a home of that kind has (`most_dwellings`) and the shares of households that own 0, 1, 2… cars. A home takes the first row it fits: a house (1 dwelling), a small block (up to 8), or flats (any more).
+- *Kerb space:* one of the road model's parking spaces along a kerb. These are the only places the sim's cars stand; the old driving's car-park stalls went with it (ADR-0462).
+- *Part of the walks:* the walk graph's connected pieces, one per town more or less. Two places in different parts cannot be walked between.
+- *The population:* `CitySim::assignPlaces`. It sets everyone's home, household, job and staff post, and it is cached on disk (`kPopulationFormat`).
+- *Commutable:* a worker can get from home to the job every day. That means one of: on foot (however long), by train (TrainRiders' joined towns), by bus (travel.lua's own `bestRide` between the stops near each end), or by car when the household has a car standing and the roads join the two.
+
+**Why:**
+- Issue #363: on island 8, people.lua asked for about 40,000 household cars and only 16,481 were made. The rest found no free kerb space among the 64 nearest the home within 400 m (`kSpaceReach`, `kSpacesLookedAt`, fixed in C++).
+- Glenn (2026-12-01), on parking: "park further away, and own cars by kind of home" (people in flats own fewer).
+- Then on the roads: every job was drawn 300–900 m from home (`kWalkJobFloor`, `kWalkJobCeil`), so a car rarely beat the walk, and the roads stayed empty at 8 am. Glenn, on jobs: "what kind of jobs? ... office worker would have to go downtown. Other people may work in other towns completely." And: "It's possible for someone without a car to get a job in another town. Their commute will just suck ... Use the trip planner's own reachability."
+- And the jobs must stay consistent: a worker gets a job only a car can reach only if their household will actually have a car standing. So the kerb spaces are dealt in the population, before the jobs, not afterwards by the brain.
+
+**What happens:**
+- **Cars by kind of home** (people.lua `people.brain.cars`, [~ estimate]):
+
+  | kind | 0 cars | 1 | 2 | 3 |
+  |---|---|---|---|---|
+  | house | 0.15 | 0.45 | 0.33 | 0.07 |
+  | small block (≤ 8 dwellings) | 0.33 | 0.55 | 0.12 | |
+  | flats | 0.52 | 0.42 | 0.06 | |
+
+  There is one draw per household, from its own bits, and the number is capped at its drivers.
+- **The cars are dealt their kerb spaces in the population** (people.lua `people.brain.parking = { reach = 600, looked_at = 512, residents_share = 0.75 }`, [~ estimate]):
+  - Households are taken in a seeded shuffled order.
+  - Each car holds the nearest free space it can drive from (`EveryClassParts`: every car class's road parts). The spaces come from the 512 nearest that are within 600 m on foot of home (`kerbSpacesOffered`, the one list that `spacesFor` and `standInSpaceNear` use too).
+  - At most three in four of a kerb's spaces go to residents. The rest are left for cars arriving at work, shops and visits. Dealing them all left arriving cars nowhere to stand, and the near car trips fell to about 5.
+  - `Household::cars` is the cars that got a space. `HouseholdPlan::carSpaces` is those spaces, and the brain stands each car in its own (`brainPeopleFromHouseholds` no longer deals them).
+- **Jobs by kind of work** (roles.lua `commute`, [~ estimate]). The catch-all job role (the worker) has `commute = { nearby = 0.10, other_town = 0.12, falloff_m = 4000, most_m = 20000 }`:
+  - One in ten works **nearby**: the nearest commutable place in their own town.
+  - The rest draw among the places within `most_m`, weighted by floor area × exp(−d / `falloff_m`). So the big offices downtown draw the most.
+  - Only the one in eight willing to (`other_town`) draws places in other towns too.
+  - Up to 8 draws; the first commutable one is taken. If none is, it falls back to the nearest commutable place in town.
+  - A long commute is fine. A job no way reaches is never given.
+- **The staff's hiring reach is per role** (`commute = { most_m = N }`; one 1.5 km for every role before): teacher 3,000 m, librarian 2,500, manager 2,500, waiter 1,500, cook 2,000, clerk 1,500, bartender 2,000. Staffing is otherwise as before: each place pulls its own from the commuters living nearest it.
+- **A commute's seconds** get the bus estimate when there is no walk or rail route.
+- **The start logs** `[citysim] commutes:` (cars drawn, cars with a space, workers in their own town or another, the carless among those with their median minutes, those who can go only by car, and workers with no job they can get to), plus the brain-people line by kind of home (cars made of asked, walk to the car, the kerb spaces held).
+- **The population cache's key** adds the cars and parking rules (`BrainPeopleRules::describe`), whether the driving runs, and the kerb space counts. `kPopulationFormat` 14 → 15.
+
+**What this deletes:** `kWalkJobFloor`, `kWalkJobCeil`, `kSpaceReach`, `kSpacesLookedAt`, and the brain's own dealing of kerb spaces (`BrainCarSpaces`).
+
+**Not changed:** travel.lua (the car's start and end minutes, the walk's weight). Jobs by kind of work were enough.
+
+**Measured:**
+
+*Island 8, the start's commute line:*
+- 31,370 cars drawn, 12,146 with a kerb space. Before: 16,481 made, by the brain's dealing, which left no spaces for arrivals.
+- Workers: 57,061 in their own town, 2,185 in another.
+- Of those 2,185, 1,735 are in carless households, with a median commute of 37 min by train or bus. 11 can go only by car.
+- 65 workers have no job they can get to by any way at all. This is the only "no way to work".
+
+*Island 8, cars driving* (the probe at 07:45 and 11:45, minutes 5–8 after load; near = on the road model, far = driven by the clock):
+
+| | before | this |
+|---|---|---|
+| 8 am, near on the road | 65–138 | 116–158 |
+| 8 am, far drives | 81–285 | 401–850 |
+| 8 am, car trips begun a minute (near / far) | 12–167 / 39–255 | 169–322 / 235–705 |
+| midday, near on the road | 123–166 | 114–194 |
+| midday, far drives | 84–339 | 771–1,090 |
+
+**The daytime errands answer:** yes, people drive at midday as well as at 8 am: 234–325 near and 452–908 far car trips a minute at 11:50–11:53. These are not broken down by purpose. The probe starts the sim at that hour, so its first minutes also hold the plans everyone makes on load.
+
+*river_town (one town, 30 minutes):*
+- 1,380 cars drawn, 747 with a space (881 before).
+- The most on the road 131 → 80; trips by car 165 → 140.
+- Set out 3,286 → 3,302, arrived 2,901 → 2,946, at work 1,763 → 1,799.
+
+*The sim step at the Saltwood start spot* (viewer, RT_VSYNC=0): about the same, within the noise.
+- The per-minute means over 4 minutes at 07:45: before 6.4 / 6.1 / 6.8 / 7.9 ms a step, after 8.3 / 5.6 / 5.9 / 7.0.
+- Frames: 39–47 fps before, 46–52 after (the first minute after, 41).
+- The near cars there at the end: 84 moving and 45 standing before, 52 and 22 after. The jobs are no longer all a few hundred metres from home, so fewer drive round Saltwood's own streets at that minute.
+
+*Coping:*
+- No-plan answers 143 → 152 and the day's no way 31 → 35 in river_town's 30 minutes.
+- The longest car stand is as before: a car stopped for good about 1,500 s (#361).
+- The bus check passes (bus 12 stood 105 s at most).
+- There are no rings of waits.
+- The 1-vs-N hashes are the same at 1, 4 and 24 threads (river_town 0x810257c9c831d5e6, the island 0x5d192b6d34bb4a3f).
+- The population takes about 45 s longer on a cache miss on the island (the kerb dealing and the commutable tests).
+
+**Re-pinned** (old → new, and why, in the tests' comments):
+- **river_town's crowd case:**
+  - cars 881 → 747, residents with a car 1301 → 1115;
+  - the most on the road 131 → 80 (minute 6 → 8);
+  - trips 165 → 140, parked 156 → 130;
+  - arrivals 2921 → 2968;
+  - set out / arrived / at work 3286 / 2901 / 1763 → 3302 / 2946 / 1799;
+  - no way 31 → 35, no plan 143 → 152;
+  - bus calls 167 → 177, waits 3 → 2;
+  - hash 0xdd321595a67bc0f3 → 0x659b1c876c912b61.
+  - Its bus check passes again; #361 is not fixed.
+- **The far case:** lowered 3303 → 3311, raised 744 → 656, far visits 3095 → 3197, at work 1538 → 1603, far drives 159 → 164, lowered at the wheel 69 → 84, 0x1f960864ce5b31a4 → 0xdb36a85492e85242.
+- **Without the driving:** set out 2501 → 2527, at work 1383 → 1467, arrivals 1977 → 2052.
+- **near_tier_in_the_crowd:** the most near 11 at minute 7 → 13 at minute 12, in 24 → 22, out 13 → 9, 0xc7532da29ec2f79e → 0x36cd4ea1bb4517b8. Contacts 1 → 5, among its hit checks failing as before (#336, #349).
+- **brain_lab** reads the parking reach from people.lua.
+- **The built-in role catalog** carries the commute rows, and people.lua's built-in test compares the households only; the cars and parking rules have their own describe.
+
+**Checks:**
+- Passing: unit, driving (202), brain_lab (13/13), the island's two cases, the 1-vs-N repeats.
+- Failing as before: river_town's grades, traffic_lab_v2's reports (queue discharge, jumps), near_tier's hit checks and no_way_past.

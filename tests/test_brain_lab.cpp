@@ -531,7 +531,7 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
         CHECK(atOrBefore(kerbFlank, section.carriagewayHalfWidth(), kSamePoint));   // no wheel on the kerb or the sidewalk
         CHECK(lane.valid() && approxEqual(engine::dot(r.car().heading, traffic), 1, kParkedWithin));
     }
-    const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, citysim::kSpaceReach, 1);
+    const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, r.sim().people().brain.parkingReach, 1);
     CHECK(nearWork.size() == 1u && model.kerbSpaceName(nearWork[0].space) == "s182 against 3");
     // WHERE THE PERSON ENDS: on foot, standing at the marker
     CHECK(!r.person().moving);
@@ -615,7 +615,7 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
         CHECK(shopMarker == 2);
         if (shopMarker < 0) return;
         const std::vector<engine::KerbSpaceNear> nearShop =
-            model.kerbSpacesNear(b.markers()[static_cast<std::size_t>(shopMarker)].frontage, citysim::kSpaceReach, 1);
+            model.kerbSpacesNear(b.markers()[static_cast<std::size_t>(shopMarker)].frontage, r.sim().people().brain.parkingReach, 1);
         CHECK(nearShop.size() == 1u && model.kerbSpaceName(nearShop[0].space) == "s106 along 2");
     }
     CHECK(b.machine()->agent(0).legNow == 0 && b.machine()->agent(0).legCount == 2);
@@ -665,7 +665,7 @@ TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
     CHECK(stateNames(b) == "standing walking pulling_out driving parking driving parking walking standing");
     CHECK(b.counts().nextSpaces == 1u && b.counts().parkedReports == 2u && b.counts().parkedInSpace == 1u);
     CHECK(b.machine()->counts().plans == 1u);
-    const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, citysim::kSpaceReach, 2);
+    const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, r.sim().people().brain.parkingReach, 2);
     CHECK(nearWork.size() == 2u);
     if (nearWork.size() == 2u) CHECK(b.carSpaceName() == model.kerbSpaceName(nearWork[1].space));
     CHECK(b.carSpaceName() != "s182 against 3" && !b.carSpaceName().empty());
@@ -1014,7 +1014,7 @@ TEST_CASE(level_brain_lab_the_player_takes_the_car_from_under_its_driver) {
     CHECK(b.counts().alighted == 0u && b.counts().parkedReports == 0u);   // nobody parked anything
     // THE PLAYER LEAVES IT IN A KERB SPACE (the second space by home): it stands there, free, and ben plans with it
     {
-        const std::vector<engine::KerbSpaceNear> nearHome = model.kerbSpacesNear(b.markers()[0].frontage, citysim::kSpaceReach, 2);
+        const std::vector<engine::KerbSpaceNear> nearHome = model.kerbSpacesNear(b.markers()[0].frontage, r.sim().people().brain.parkingReach, 2);
         CHECK(nearHome.size() == 2u);
         if (nearHome.size() != 2u) return;
         engine::KerbSpacePose pose;
@@ -1377,7 +1377,7 @@ TEST_CASE(level_brain_lab_who_has_a_car_has_one_answer) {
     // IT BACK, the one way, where it stands
     {
         const engine::RoadModel& model = *r.sim().drivingV2()->model();
-        const std::vector<engine::KerbSpaceNear> nearHome = model.kerbSpacesNear(b.markers()[0].frontage, citysim::kSpaceReach, 2);
+        const std::vector<engine::KerbSpaceNear> nearHome = model.kerbSpacesNear(b.markers()[0].frontage, sim.people().brain.parkingReach, 2);
         CHECK(nearHome.size() == 2u);
         if (nearHome.size() != 2u) return;
         engine::KerbSpacePose pose;

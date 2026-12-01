@@ -824,6 +824,10 @@ public:
     // The households assignPlaces housed the agents in (Agent::household indexes it), and what it came to.
     const HouseholdPlan& households() const { return households_; }
     std::string populationLine() const { return describePlan(people_, households_); }
+    // THE COMMUTES (ADR-0573), in words: the cars drawn and those with a space, and the workers -- in their own town or
+    // another, of those in another town how many have no car and their median commute (minutes), and how many could
+    // go only by car
+    std::string commuteLine() const;
     // Agents assignPlaces could give no household (more people than the housing holds, an authored count), drivers
     // of buses and cabs aside: they take a home by floor area, as everyone did before households.
     int unhousedCount() const { return unhoused_; }

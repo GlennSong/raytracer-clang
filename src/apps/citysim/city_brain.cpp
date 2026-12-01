@@ -123,13 +123,13 @@ Vec2 unit(Vec2 v, Vec2 otherwise) {
 
 }  // namespace
 
-std::vector<engine::KerbSpace> kerbSpacesOffered(const engine::RoadModel& model, const engine::RoadFrontage& f,
-                                                 const std::function<bool(const engine::KerbSpace&)>& keep) {
-    std::vector<engine::KerbSpace> out;
+std::vector<engine::KerbSpaceNear> kerbSpacesOffered(const engine::RoadModel& model, const engine::RoadFrontage& f, Real reach,
+                                                     std::size_t lookedAt, const std::function<bool(const engine::KerbSpace&)>& keep) {
+    std::vector<engine::KerbSpaceNear> out;
     if (!f.street.valid()) return out;
     engine::KerbSpacePose pose;
-    for (const engine::KerbSpaceNear& found : model.kerbSpacesNear(f, kSpaceReach, kSpacesLookedAt))
-        if (model.kerbSpacePose(found.space, pose) && (!keep || keep(found.space))) out.push_back(found.space);
+    for (const engine::KerbSpaceNear& found : model.kerbSpacesNear(f, reach, lookedAt))
+        if (model.kerbSpacePose(found.space, pose) && (!keep || keep(found.space))) out.push_back(found);
     return out;
 }
 
@@ -549,11 +549,14 @@ struct CityBrain::Impl {
         if (isMarker(door) && markerIndex(door) < markers.size()) frontage = markers[markerIndex(door)].frontage;
         else if (positionOf(door, at)) frontage = model->frontageAt(at);
         if (!frontage.street.valid()) return out;
-        for (const engine::KerbSpace& space : kerbSpacesOffered(*model, frontage, [&](const engine::KerbSpace& s) {
-                 const PlaceRef place = spaces->placeOf(s);
-                 return place.valid() && drivable(place, cls, part);
-             }))
-            out.push_back(spaces->placeOf(space));
+        const BrainPeopleRules& parking = sim.people().brain;
+        for (const engine::KerbSpaceNear& found :
+             kerbSpacesOffered(*model, frontage, parking.parkingReach, static_cast<std::size_t>(parking.parkingLookedAt),
+                               [&](const engine::KerbSpace& s) {
+                                   const PlaceRef place = spaces->placeOf(s);
+                                   return place.valid() && drivable(place, cls, part);
+                               }))
+            out.push_back(spaces->placeOf(found.space));
         return out;
     }
     // Could `car`, driven by `who` (kNoAgent: by nobody yet), be left in `space` this moment? No other car stands in
@@ -1365,7 +1368,8 @@ bool CityBrain::Impl::standInSpaceNear(Car c, Vec2 at) {
     const uint32_t number = numberOf(c);
     CarRef ref;
     ref.id = number;
-    for (const PlaceRef space : spaces->spacesNear(at, kSpaceReach, kSpacesLookedAt)) {
+    for (const PlaceRef space :
+         spaces->spacesNear(at, sim.people().brain.parkingReach, static_cast<std::size_t>(sim.people().brain.parkingLookedAt))) {
         if (!spaceFree(space, ref, brain::kNoAgent)) continue;
         engine::KerbSpacePose pose;
         Vec2 kerbward;
@@ -2362,7 +2366,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             Vec2 kerbward;
             if (!chosen.valid() || !im.spacePose(chosen, pose, kerbward))
                 return refuse(at + (cs.space.empty() ? std::string() : " in space \"" + cs.space + "\"") +
-                              ": no such free kerb parking space within " + fmt("%.0f m", kSpaceReach) + " on foot of the marker");
+                              ": no such free kerb parking space within " + fmt("%.0f m", sim.people().brain.parkingReach) + " on foot of the marker");
             CityCarBody carBody;
             carBody.id = number;
             carBody.slot = slot;
