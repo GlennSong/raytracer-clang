@@ -27034,3 +27034,62 @@ Inside those:
 **Checks:**
 - Passing: unit, driving (202), brain_lab (13/13), the island's two cases, the 1-vs-N repeats.
 - Failing as before: river_town's grades, traffic_lab_v2's reports (queue discharge, jumps), near_tier's hit checks and no_way_past.
+
+## ADR-0574 — The island's buses: each town its own loops, laid by the one bus planner inside the town's limits (buses on the island, step 1 of #365) (2026-12-01)
+
+**What it does:** island 8 runs buses again. Each of its 11 towns has its own local lines: loops on its own streets, with stops, posts, benches and boards, driven by real buses on the one driving. Glenn (2026-12-01): "Both. We should have local only buses and regional buses", and "Hopefully you won't have to duplicate or build new systems for the buses." This step is the local loops. The regional lines between towns are step 2.
+
+**Words:**
+- *Town limits:* the outline of a town, written by the island planner into the level's districts hubs as `limits`, with the town's name as `_place`. The lots already read them (ADR-0112, `LandmarkCluster::limits`).
+- *Part a bus can drive round* (ADR-0482): the lanes from which a bus can reach every other lane and come back.
+
+**Nothing new but two arguments.** The lines are the road file's `bus_lines` (ADR-0481), laid by the bus planner (`planBusLines`, ADR-0482) through `lanes_tool buslines`. They are driven by the buses of ADR-0483 and ridden through BusRiders and the trip planner's `bestRide` (ADR-0484), and drawn with the stop props and LED boards of ADR-0485. What changed:
+- **`BusPlanParams::area`** (the town's limits) and **`namePrefix`**. With an area:
+  - a street serves a stop only if the middle of its centre line is inside the limits;
+  - the hubs, the stops, the coverage and the street share count only the town's streets;
+  - a section outside the limits costs `outsidePrice` (20) times its time to the router, through the planner's existing `SectionSeconds` (the reuse price's mechanism), so a loop keeps to the town where it can;
+  - the hubs sit in the part a bus can drive round that holds the most of the town's stop lanes, rather than the model's largest part.
+- **That last point matters for Weyby.** Weyby's streets are a part of their own (2,288 paths): a bus from the rest of the island can drive in but not out, or the other way round. With the island-wide part, Weyby got 0 hubs. Its local loops are fine as it is. It matters for the regional lines (step 2).
+- **The planner's free-flow time per section** is worked out once, not by scanning every path for every section on every leg. The result is the same: river_town's plan is unchanged (3 lines, 10, 12 and 16 stops).
+- **`lanes_tool buslines <level> --towns`** reads the level's hubs (`_place`, `limits`) and plans each town in turn. Line ids are the town's name without spaces plus a number (`Saltwood1`); names are the town plus "Line k" ("Saltwood Line 1"). It writes all the lines with the one `insertBusLinesText`.
+
+**The island** (`lanes_tool buslines assets/levels/island_8_nature.json --towns --write`): 30 lines, 441 stops, written into `assets/lanelab/planned/island_8_nature_lanelab.json`.
+
+| town | lines (stops) | coverage | street share |
+|---|---|---|---|
+| Saltwood | 3 (20, 23, 39) | 82.5% | 49.7% |
+| Weyby | 3 (22, 22, 34) | 74.6% | 52.8% |
+| Coldwell | 3 (14, 24, 17) | 95.4% | 57.5% |
+| Brookcliff | 3 (15, 17, 16) | 94.9% | 51.7% |
+| Carrcombe Harbor | 3 (10, 21, 22) | 92.7% | 57.1% |
+| Dunwyn Harbor | 3 (15, 13, 18) | 90.5% | 52.1% |
+| Port Penwood | 3 (7, 15, 15) | 100% | 75.8% |
+| Ivycombe | 3 (7, 5, 6) | 97.9% | 61.7% |
+| Marlwick | 2 (3, 4) | 100% | 41.7% |
+| Heathholm | 2 (3, 5) | 100% | 66.8% |
+| Deerhaven | 2 (5, 4) | 91.2% | 33.3% |
+
+- The load check finds 0 faults.
+- Kerb life plants 441 bus stops (it planted 0 before).
+- `[buses] 146 buses on 30 lines`; 212 board labels.
+
+**No bake tag moves.** The city's bake key leaves `bus_lines` out (ADR-0481). The saved road model mixes the lines into its key, so the island's road model is built again once on first load (211 s). The population cache is unchanged.
+
+**Measured:**
+- **island 8** (`level_island_brain_runs_every_household`, 5 minutes from 10:30):
+  - 146 buses called at 287 stops, their legs taking 2.76 times their free-flow time.
+  - Riders: 1 wait, no boardings. Nobody's trip in town chose the bus over walking ("bus -- no quicker"), as in river_town (#335).
+  - The driving's tick went 0.57 → 1.61 ms (watching it 0.10 → 0.33, the hand-over 0.01 → 0.12), and the whole step 11.6 → 12.4 ms.
+  - That cost is the 146 buses driven on the road model everywhere on the island: unlike the households' cars, a bus has no far tier. BusRiders itself does not show.
+- **The sim step at the Saltwood start spot** (viewer, 07:45, minutes 2–4): 7.2 / 7.4 / 8.3 ms a step, against 5.6 / 5.9 / 7.0 at ADR-0573. Frames 40–46 fps against 46–52. At the end, 146 buses driven, routes not found 0.
+- **Seen:** ~/Pictures/Raytracer/buses/saltwood_bus1.png (a Saltwood bus at a crossing), saltwood_bus_standing.png (bus "2 CLOCKWISE" standing at its stop, the post and bench beside it).
+
+**Tests:**
+- `level_island_brain_runs_every_household` now checks that the 30 lines are held, that the fleet's bus drives every leg (0 faults), and that buses run and call at stops. It prints the riders.
+- Passing: run_tests' bus cases (29/29) and lanes_tests (158/158).
+
+**Not yet** (steps 2 and 3):
+- regional lines between the towns and the stations, with the kind of line as data;
+- transfers;
+- the board shows the line's number among all 30 (`L + 1`), not its number in its town;
+- buses far from the player still drive on the road model (the step cost above).

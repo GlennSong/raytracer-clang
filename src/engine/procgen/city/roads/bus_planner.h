@@ -39,6 +39,12 @@ struct BusPlanParams {
     Real reusePrice = 4;        // each line on a street adds this many times its time for the next line's router
     Real reach = 220;           // coverage: a street point this near a stop is served
     std::string idPrefix = "B"; // lines "B1", "B2"...; stops "B1-01"...
+    std::string namePrefix;     // lines "<namePrefix>Line 1"... (a town's name and a space: "Saltwood Line 1")
+    // A TOWN'S OWN LINES (ADR-0574): the town's limits (the level's districts hub `limits`, as the lots read them); empty:
+    // the whole model. Its hubs and stops are on its own streets, coverage and street share count only them, and a
+    // section outside drives `outsidePrice` times slower to the router, so a loop keeps to the town where it can.
+    std::vector<Poly2> area;
+    Real outsidePrice = 20;
 };
 
 struct BusPlan {

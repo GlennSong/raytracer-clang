@@ -60,6 +60,22 @@ TEST_CASE(level_island_brain_runs_every_household) {
     citysim::CityBrain& b = *bp;
     std::printf("    [island] loaded and built in %.1f s; %d brain people of the sim's %zu agents, %zu cars, %zu markers; %.0f MB\n",
                 loadS, b.residentCount(), sim.agents().size(), b.cars().size(), b.markers().size(), residentMbIsland());
+    // THE TOWNS' OWN BUS LINES (ADR-0574, laid by `lanes_tool buslines island_8_nature.json --towns`): held, every leg
+    // driven by the fleet's bus
+    if (sim.drivingV2()) {
+        const driving::Driving& d = *sim.drivingV2();
+        const int busClass = d.vehicleClasses().indexOf("bus");
+        CHECK(busClass >= 0);
+        std::size_t stops = 0;
+        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.stops.size();
+        const std::vector<std::string> faults = busClass >= 0 ? d.busLineProblems(static_cast<uint32_t>(busClass)) : std::vector<std::string>();
+        std::printf("    [island] bus lines %zu (%zu stops), %zu faults; buses %u\n", d.model()->busLines.size(), stops, faults.size(),
+                    sim.drivingHost().counts().buses);
+        for (const std::string& f : faults) std::printf("    [island]   %s\n", f.c_str());
+        CHECK(d.model()->busLines.size() == 30u);
+        CHECK(faults.empty());
+        CHECK(sim.drivingHost().counts().buses > 0u);
+    }
     const engine::Vec2 player(-4057.9, -439.6);   // (the level's player start, in Saltwood)
     const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
     const int minutes = std::getenv("RT_ISLAND_MINUTES") ? std::atoi(std::getenv("RT_ISLAND_MINUTES")) : 5;
@@ -163,6 +179,17 @@ TEST_CASE(level_island_brain_runs_every_household) {
                 sim.rail().lines().size(), sim.trainRiders().stations().size(), byTrain, example.c_str(), c.trainWaits,
                 c.trainRides, static_cast<unsigned long long>(tc.boardings), static_cast<unsigned long long>(tc.alightings),
                 static_cast<unsigned long long>(tc.leftFull));
+    // THE BUSES AND THEIR RIDERS (ADR-0574)
+    {
+        const citysim::BusRiders::Counts& rc = sim.buses().counts();
+        std::printf("    [island] buses %u; %llu stops called at; their legs took %.2f times their free-flow time; riders: %llu waits, "
+                    "%llu boardings, %llu got off, a full bus left someone %llu times; residents rode %u times (%u waits)\n",
+                    sim.drivingHost().counts().buses, static_cast<unsigned long long>(sim.drivingHost().counts().busCalls),
+                    sim.drivingHost().counts().busFreeFlow > 0 ? sim.drivingHost().counts().busDriven / sim.drivingHost().counts().busFreeFlow : 0.0,
+                    static_cast<unsigned long long>(rc.waits), static_cast<unsigned long long>(rc.boardings),
+                    static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), c.busRides, c.busWaits);
+        CHECK(sim.drivingHost().counts().busCalls > 0u);
+    }
     CHECK(b.residentCount() > static_cast<int>(sim.agents().size()) * 9 / 10);   // (the brain runs nearly everyone)
     // THE ISLAND DRIVES (ADR-0533): its households have cars in kerb spaces, and the far car tier holds
     std::printf("    [island] cars: %zu household cars; the most on the road at once %d\n", b.cars().size(), mostOnRoad);

@@ -71,6 +71,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 
 // Whether writing `out` over `text` (a road file's bytes) keeps the city's bake key: the bytes it hashes
@@ -983,33 +984,83 @@ int main(int argc, char** argv) {
         for (int i = 3; i < argc; ++i)
             if (std::strcmp(argv[i], "--where") == 0) where = true;
         if (busClass.tags == 0) { std::fprintf(stderr, "lanes: the road model knows no vehicle tag \"%s\"\n", bv.tag.c_str()); return 1; }
-        const BusPlan plan = planBusLines(model, busClass, bp);
-        std::printf("bus lines for %s: %d hubs, %zu lines; coverage %.1f%% of the sidewalk streets within %.0f m of a stop, street share %.1f%%\n",
-                    roadFile.c_str(), plan.hubs, plan.lines.size(), plan.coverage * 100.0, bp.reach, plan.streetShare * 100.0);
-        for (const ModelBusLine& L : plan.lines) {
-            std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
-            for (const ModelBusStop& st : L.stops) {
-                std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
-                if (where) {   // --where: where the bus stands there (x, z), to frame a shot
-                    const KerbLanePlace at = model.busStopLane(st);
-                    if (at.valid()) std::printf(" at %.1f %.1f", at.at.x, at.at.y);
+        // --towns (a level): each town its own loops, inside its limits (the level's districts hubs: `_place` and
+        // `limits`, as the lots read them; ADR-0574), the lines named and numbered by the town; otherwise the one plan
+        // over the whole model
+        struct TownArea {
+            std::string name;
+            std::vector<engine::Poly2> limits;
+        };
+        std::vector<TownArea> towns;
+        bool byTown = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--towns") == 0) byTown = true;
+        if (byTown) {
+            std::ifstream lf(argv[2]);
+            nlohmann::json lv;
+            try { lf >> lv; } catch (const std::exception&) { lv = nlohmann::json(); }
+            const nlohmann::json hubs = lv.is_object() ? lv.value("citysim", nlohmann::json::object()).value("districts", nlohmann::json::object())
+                                                          .value("hubs", nlohmann::json::array())
+                                                    : nlohmann::json::array();
+            for (const nlohmann::json& hj : hubs) {
+                if (!hj.is_object() || !hj.contains("limits") || !hj["limits"].is_array()) continue;
+                const std::string name = hj.value("_place", std::string());
+                if (name.empty()) continue;
+                TownArea* t = nullptr;
+                for (TownArea& have : towns)
+                    if (have.name == name) t = &have;
+                if (!t) { towns.push_back({name, {}}); t = &towns.back(); }
+                for (const nlohmann::json& rj : hj["limits"]) {
+                    engine::Poly2 ring;
+                    for (const nlohmann::json& q : rj)
+                        if (q.is_array() && q.size() >= 2) ring.push_back(engine::Vec2(q[0].get<double>(), q[1].get<double>()));
+                    if (ring.size() >= 3) t->limits.push_back(std::move(ring));
                 }
             }
-            std::printf("\n");
+            if (towns.empty()) { std::fprintf(stderr, "lanes_tool: --towns: %s names no hub with a `_place` and `limits`\n", argv[2]); return 1; }
+        } else {
+            towns.push_back({"", {}});
         }
-        for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
+        std::vector<ModelBusLine> allLines;
+        for (const TownArea& town : towns) {
+            BusPlanParams tp = bp;
+            if (!town.name.empty()) {
+                tp.area = town.limits;
+                tp.namePrefix = town.name + " ";
+                tp.idPrefix.clear();
+                for (char ch : town.name)
+                    if (std::isalnum(static_cast<unsigned char>(ch))) tp.idPrefix += ch;   // ("Carrcombe Harbor" -> CarrcombeHarbor1)
+            }
+            const BusPlan plan = planBusLines(model, busClass, tp);
+            std::printf("bus lines for %s%s%s: %d hubs, %zu lines; coverage %.1f%% of the sidewalk streets within %.0f m of a stop, street share %.1f%%\n",
+                        roadFile.c_str(), town.name.empty() ? "" : ", ", town.name.c_str(), plan.hubs, plan.lines.size(),
+                        plan.coverage * 100.0, bp.reach, plan.streetShare * 100.0);
+            for (const ModelBusLine& L : plan.lines) {
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
+                for (const ModelBusStop& st : L.stops) {
+                    std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
+                    if (where) {   // --where: where the bus stands there (x, z), to frame a shot
+                        const KerbLanePlace at = model.busStopLane(st);
+                        if (at.valid()) std::printf(" at %.1f %.1f", at.at.x, at.at.y);
+                    }
+                }
+                std::printf("\n");
+            }
+            for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
+            allLines.insert(allLines.end(), plan.lines.begin(), plan.lines.end());
+        }
         if (write) {
             std::ifstream in(roadFile);
             std::stringstream ss;
             ss << in.rdbuf();
             std::string err;
-            const std::string out = insertBusLinesText(ss.str(), busLinesJson(plan.lines), &err);
+            const std::string out = insertBusLinesText(ss.str(), busLinesJson(allLines), &err);
             if (out.empty()) { std::fprintf(stderr, "lanes: %s\n", err.c_str()); return 1; }
             std::ofstream o(roadFile);
             o << out;
-            std::printf("written into %s\n", roadFile.c_str());
+            std::printf("written into %s (%zu lines)\n", roadFile.c_str(), allLines.size());
         }
-        return plan.lines.empty() ? 1 : 0;
+        return allLines.empty() ? 1 : 0;
     }
     if (argc >= 3 && std::strcmp(argv[1], "lanegraph") == 0) {
         // THE LANE GRAPH (#237, #238): the built lanes cut into sections, the junctions and the connectors through them;
@@ -1297,7 +1348,7 @@ int main(int argc, char** argv) {
     }
     if (argc < 3 || (std::strcmp(argv[1], "build") != 0 && std::strcmp(argv[1], "blocks") != 0)) {
         std::fprintf(stderr, "usage: lanes_tool build <graph.json> [--out <dir>]\n"
-                             "       lanes_tool buslines <level.json | graph.json> [--write] [--vehicle tag:radius:width[:length] ...] [--lines N] [--spacing M] [--hub-every M] [--lane-changes] [--where]   (the town's bus lines laid over the road model, ADR-0482)\n"
+                             "       lanes_tool buslines <level.json | graph.json> [--write] [--vehicle tag:radius:width[:length] ...] [--lines N] [--spacing M] [--hub-every M] [--lane-changes] [--where] [--towns]   (the town's bus lines laid over the road model, ADR-0482)\n"
                              "       lanes_tool lanegraph <graph.json> [--out <dir>] [--vehicle tag:radius:width[:length] ...] [--junction J ...]   (the lane graph: dump, problems, reach, plan SVG; junction close-ups)\n"
                              "       lanes_tool design <graph.json> <out.json> [--plan-crossings]   (the graph with every road's planned profile; built again, taken as given)\n"
                              "       lanes_tool landings <graph.json> ...   (each ramp end on a street: on the carriageway going its way? #282)\n"

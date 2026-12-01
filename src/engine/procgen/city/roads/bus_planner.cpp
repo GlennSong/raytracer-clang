@@ -26,9 +26,23 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
         plan.notes.push_back("the road model has no lane level: no line can be laid");
         return plan;
     }
-    // A STREET A BUS SERVES: carries cars, is no freeway or ramp, and has a sidewalk on a kerb
+    // IN THE TOWN (params.area; none: everywhere): a street by the middle point of its centre line, a section by its first
+    // lane's middle
+    const auto inArea = [&](const Vec2& p) {
+        if (params.area.empty()) return true;
+        for (const Poly2& ring : params.area)
+            if (pointInPolygon(ring, p)) return true;
+        return false;
+    };
+    std::vector<uint8_t> streetIn(m.streets.size(), 1);
+    if (!params.area.empty())
+        for (uint32_t s = 0; s < m.streets.size(); ++s) {
+            const ModelStreet& S = m.streets[s];
+            streetIn[s] = S.line.count > 0 && inArea(m.linePoints[S.line.first + S.line.count / 2]) ? 1 : 0;
+        }
+    // A STREET A BUS SERVES: carries cars, is no freeway or ramp, has a sidewalk on a kerb, and is in the town
     const auto servedStreet = [&](uint32_t s) {
-        if (s >= m.streets.size()) return false;
+        if (s >= m.streets.size() || !streetIn[s]) return false;
         const ModelSection& sec = m.streets[s].section;
         return sec.carriesCars() && sec.klass != RoadClass::Freeway && sec.klass != RoadClass::Ramp && sec.sidewalk > 0;
     };
@@ -61,13 +75,23 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     openToBus.open.assign(g.paths.size(), 0);
     for (uint32_t i = 0; i < g.paths.size(); ++i) openToBus.open[i] = mayUse(g, bus, PathId(i)) ? 1 : 0;
     const ReachableParts parts = reachableParts(g, openToBus);
+    // ...the town's: of the parts, the one holding the most lanes a stop could stand beside in the town (the whole model:
+    // its largest). An island's town may lie in a part of its own, joined to the rest by roads a bus drives one way only.
+    uint32_t townPart = parts.largest;
+    if (!params.area.empty()) {
+        std::vector<uint32_t> standers(parts.sizes.size(), 0);
+        for (uint32_t i = 0; i < g.paths.size() && i < parts.partOf.size(); ++i)
+            if (stopLane(PathId(i)) && parts.partOf[i] < standers.size()) ++standers[parts.partOf[i]];
+        for (uint32_t q = 0; q < standers.size(); ++q)
+            if (standers[q] > standers[townPart]) townPart = q;
+    }
     // where a bus can stand near a junction: the lanes a stop may stand beside, at a junctionClear from their end
     std::vector<PathPoint> standing;
     std::size_t outside = 0;
     for (uint32_t i = 0; i < g.paths.size(); ++i) {
-        if (stopLane(PathId(i)) && i < parts.partOf.size() && parts.partOf[i] != parts.largest) ++outside;
+        if (stopLane(PathId(i)) && i < parts.partOf.size() && parts.partOf[i] != townPart) ++outside;
         if (stopLane(PathId(i)) && g.paths[i].length > 2 * params.junctionClear && i < parts.partOf.size() &&
-            parts.partOf[i] == parts.largest) {
+            parts.partOf[i] == townPart) {
             PathPoint pp;
             pp.path = PathId(i);
             pp.along = g.paths[i].length - params.junctionClear;
@@ -75,8 +99,8 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
         }
     }
     if (outside > 0)
-        plan.notes.push_back(std::to_string(outside) + " lanes a stop could stand beside lie outside the largest part of the roads "
-                             "a bus can drive round (of " + std::to_string(parts.sizes.empty() ? 0u : parts.sizes[parts.largest]) +
+        plan.notes.push_back(std::to_string(outside) + " lanes a stop could stand beside lie outside the part of the roads "
+                             "a bus can drive round (of " + std::to_string(parts.sizes.empty() ? 0u : parts.sizes[townPart]) +
                              " paths): no hub is put there");
     if (standing.size() < 2) {
         plan.notes.push_back("fewer than two lanes a bus could stand beside: no line can be laid");
@@ -129,20 +153,25 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     const RouteBounds bounds = studyRoads(m);
     std::vector<int> uses(g.sections.size(), 0);
     SectionSeconds priced(g.sections.size(), 0);
+    // each section's time at its first lane's free-flow speed, and whether it lies in the town
+    std::vector<Real> freeSecs(g.sections.size(), 0);
+    std::vector<uint8_t> sectionIn(g.sections.size(), 1);
+    {
+        std::vector<uint8_t> seen(g.sections.size(), 0);
+        for (uint32_t i = 0; i < g.paths.size(); ++i) {
+            const Path& p = g.paths[i];
+            if (p.kind != PathKind::Lane || !p.section.valid() || p.section.index >= g.sections.size() || seen[p.section.index]) continue;
+            seen[p.section.index] = 1;
+            const Real v = freeFlowSpeed(m, bus, PathId(i));
+            freeSecs[p.section.index] = v > 0 ? p.length / v : 0;
+            sectionIn[p.section.index] = inArea(g.pointAt(PathId(i), p.length * Real(0.5))) ? 1 : 0;
+        }
+    }
     const auto reprice = [&]() {
         for (std::size_t s = 0; s < g.sections.size(); ++s) {
-            if (uses[s] == 0) {
-                priced[s] = 0;
-                continue;
-            }
-            // the section's time at its first lane's free-flow speed, times the reuse price
-            Real secs = 0;
-            for (uint32_t i = 0; i < g.paths.size() && secs <= 0; ++i)
-                if (g.paths[i].kind == PathKind::Lane && g.paths[i].section.index == s) {
-                    const Real v = freeFlowSpeed(m, bus, PathId(i));
-                    secs = v > 0 ? g.paths[i].length / v : 0;
-                }
-            priced[s] = secs * (1 + params.reusePrice * uses[s]);
+            // the free-flow time, times the reuse price, and the outside price beyond the town (0: the free-flow time)
+            const Real factor = (1 + params.reusePrice * uses[s]) * (sectionIn[s] ? 1 : params.outsidePrice);
+            priced[s] = factor > 1 ? freeSecs[s] * factor : 0;
         }
     };
     const int lineCount = params.lines > 0 ? params.lines : std::min(3, std::max(1, plan.hubs - 1));
@@ -192,7 +221,7 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
         // ---- 3. STOPS along the loop ----------------------------------------------------------------------------------
         ModelBusLine line;
         line.id = params.idPrefix + std::to_string(k + 1);
-        line.name = "Line " + std::to_string(k + 1);
+        line.name = params.namePrefix + "Line " + std::to_string(k + 1);
             Real since = params.spacing;   // (the loop's first good place is its first stop)
         for (const Piece& pc : loop) {
             if (!pc.lane.valid() || !stopLane(pc.lane)) {
