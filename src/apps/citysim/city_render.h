@@ -616,8 +616,7 @@ private:
     std::unordered_map<int, BuildingPeople> buildingPlace_;
     std::vector<std::vector<std::array<double, 2>>> jogLoops_;   // the tracks to run (CitySimConfig)
     std::vector<engine::CitySimConfig::ActivityAreaSpec> activityAreas_;   // the pitches, the lawns (CitySimConfig)
-    std::vector<std::array<double, 5>> sitSpots_;
-    std::vector<std::string> sitSpotTags_;   // ...each one's spot tags by name (ADR-0575)
+    std::vector<engine::CitySimConfig::SitSpotSpec> sitSpots_;   // a fountain's rim, a shelter's bench (CitySimConfig)
     std::vector<engine::CitySimConfig::StopTimetable> stopTimetables_;   // the bus stops' panels (ADR-0575)
     std::vector<std::array<double, 2>> propObstacles_;                   // ...and their walls and posts, for the walkers
     // THE OPEN SIGNS: each authored place's PlaceId (kNoPlace: skipped), and who is on shift where (dealOpenSigns)

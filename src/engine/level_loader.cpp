@@ -7035,10 +7035,7 @@ bool LevelLoader::load(const std::string& path,
                     }
                     // (its paths are the road model's walkways now, stated when the lots were read: ADR-0476)
                     for (const engine::LotBuilding::SitSpot& sp : lb.sitSpots)
-                    {
-                        cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip});
-                        cfg.sitSpotTags.emplace_back();
-                    }
+                        cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip, true, {}});
                     for (const engine::LotBuilding::Area& ar : lb.areas)
                         cfg.activityAreas.push_back({ar.kind, ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, ar.halfL, ar.halfW});
                     // A PLAYGROUND (an open lot's, the swings and the frames): where the children play (activities.lua
@@ -8889,8 +8886,10 @@ bool LevelLoader::load(const std::string& path,
                                     const Vec2 fh(face.x, face.z);
                                     if (fh.lengthSquared() < 1e-8) continue;
                                     const Vec2 fn = fh * (1.0 / fh.length());
-                                    cfg.sitSpots.push_back({p.x, p.z, fn.x, fn.y, f.position.y});
-                                    cfg.sitSpotTags.push_back(kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string());
+                                    // (the hip where the marker is in the world: the model stands on the pavement, which
+                                    // is above the terrain, ADR-0576)
+                                    cfg.sitSpots.push_back({p.x, p.z, fn.x, fn.y, p.y, false,
+                                                            kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string()});
                                 } else if (mk.role == "poster") {
                                     // AN ADVERT (ADR-0575): a business of the town's kind, by the shop signs' own names
                                     // and boards, lettered across the poster facing out of its face

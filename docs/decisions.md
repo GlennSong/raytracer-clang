@@ -27334,4 +27334,14 @@ Inside those:
 **Not yet:**
 - the timetable lists lines, not times;
 - rain does not send people under the roof;
-- a seated person looks low on the bench: the plank crosses their middle in the shot. The seat height is the marker's, as for every other seat; this was not looked into.
+- the player can sit on a shelter seat a waiting rider already holds; the two bodies are drawn in one place (#369).
+
+**Amended (2026-12-02): a seated rider was drawn too low.** In shelter_rider_seated.png the plank crossed the rider's middle.
+- Cause: a kerb prop's seat gave its hip as the marker's height (0.46 m) over the *terrain*. The city added the terrain height under it. But a shelter stands on the pavement, which is above the terrain: in river_town the seat's world y is 13.32 against terrain + 0.46 = 13.13 to 13.19.
+- So the sitter was drawn 0.13 to 0.26 m low. The shared sitting pose was not wrong: furniture seats (park benches, cafe chairs) give their hip in the world, and their sitters sat right.
+- Fix: `CitySimConfig::sitSpots` is one struct, `SitSpotSpec`: where, the face, the hip, `overTerrain`, and the tags. It replaces the 5-number array and the parallel `sitSpotTags`. A kerb prop's seat gives the marker's world y (`overTerrain = false`). A lot's spot (a fountain's rim) keeps its hip over the terrain. The marker in bus_shelter.lua was right.
+- Seen in ~/Pictures/Raytracer/seats/:
+  - shelter_rider_seated_fixed.png: the same X2 rider, thighs on the plank;
+  - shelter_player_seated.png: the player on the same bench;
+  - park_bench.png: a crowd sitter on a park bench, for comparison.
+- No re-pins: the hip is only where the body is drawn. river_town's crowd and far hashes and near_tier's hash are unchanged. Unit tests pass 1585/1585.

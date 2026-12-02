@@ -247,7 +247,6 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         jogLoops_ = c.jogLoops;       // the tracks to run
         activityAreas_ = c.activityAreas;   // the pitches, the lawns
         sitSpots_ = c.sitSpots;             // a fountain's rim, the bus stops' benches
-        sitSpotTags_ = c.sitSpotTags;
         stopTimetables_ = c.stopTimetables; // the bus stops' panels
         propObstacles_ = c.propObstacles;   // ...and their walls and posts
     });
@@ -668,22 +667,20 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 }
             }
         });
-        // THE RIMS (a fountain's): seats with no furniture, the hip measured from the ground under them
-        for (std::size_t qi = 0; qi < sitSpots_.size(); ++qi) {
-            const auto& q = sitSpots_[qi];
+        // THE RIMS AND BENCHES with no furniture (a fountain's, a bus shelter's): a lot's hip measured from the terrain
+        // under it, a kerb prop's where its model put it (ADR-0576: the pavement stands above the terrain)
+        for (const engine::CitySimConfig::SitSpotSpec& q : sitSpots_) {
             CitySim::SeatSpot s;
             // (its tags by name: a bus stop's bench is "transit", ADR-0575)
-            if (qi < sitSpotTags_.size()) {
-                std::string word;
-                for (const char ch : sitSpotTags_[qi] + " ") {
-                    if (ch != ' ') { word += ch; continue; }
-                    if (!word.empty()) s.tags |= spotTagFromName(word);
-                    word.clear();
-                }
+            std::string word;
+            for (const char ch : q.tags + " ") {
+                if (ch != ' ') { word += ch; continue; }
+                if (!word.empty()) s.tags |= spotTagFromName(word);
+                word.clear();
             }
-            s.pos = Vec2(q[0], q[1]);
-            s.face = normalize(Vec2(q[2], q[3]));
-            s.hip = (heightAt_ ? heightAt_(q[0], q[1]) : 0.0) + q[4];
+            s.pos = Vec2(q.x, q.z);
+            s.face = normalize(Vec2(q.faceX, q.faceZ));
+            s.hip = q.overTerrain ? (heightAt_ ? heightAt_(q.x, q.z) : 0.0) + q.hip : q.hip;
             seats.push_back(s);
         }
         // THE TRACKS (activity spots, behaviour plan step 3): each loop the sim's, with eight places round it to start a

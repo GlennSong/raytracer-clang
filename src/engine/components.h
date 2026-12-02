@@ -1336,10 +1336,16 @@ struct CitySimConfig {
     // AREAS an activity happens on (a pitch): kind, centre x z, long axis x z, half length, half width.
     struct ActivityAreaSpec { std::string kind; double cx = 0, cz = 0, ax = 1, az = 0, halfL = 0, halfW = 0; };
     std::vector<ActivityAreaSpec> activityAreas;
-    // PLACES TO SIT that are not furniture (a fountain's rim): x, z, face x, face z, hip (above the ground).
-    std::vector<std::array<double, 5>> sitSpots;
-    // ...and each one's spot tags by name, space-separated ("transit": a bus stop's bench, ADR-0575), in the same order
-    std::vector<std::string> sitSpotTags;
+    // PLACES TO SIT that are not furniture (a fountain's rim, a bus shelter's bench): where, the way a sitter faces, and
+    // the hip's height. A lot's spot gives it above the terrain under it (`overTerrain`); a kerb prop's seat marker gives
+    // it in the world, where its model stands on the pavement (ADR-0576). Its spot tags by name, space-separated
+    // ("transit": a bus stop's bench, ADR-0575).
+    struct SitSpotSpec {
+        double x = 0, z = 0, faceX = 0, faceZ = 1, hip = 0.45;
+        bool overTerrain = true;
+        std::string tags;
+    };
+    std::vector<SitSpotSpec> sitSpots;
     // THE BUS STOPS' TIMETABLES (ADR-0575): where each stop's panel is (its model's "timetable" marker, in the world)
     // and the lines that call there, by their ids in the road file
     struct StopTimetable {
