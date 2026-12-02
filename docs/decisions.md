@@ -27345,3 +27345,76 @@ Inside those:
   - shelter_player_seated.png: the player on the same bench;
   - park_bench.png: a crowd sitter on a park bench, for comparison.
 - No re-pins: the hip is only where the body is drawn. river_town's crowd and far hashes and near_tier's hash are unchanged. Unit tests pass 1585/1585.
+
+## ADR-0576 — The spot book: one record of who is using which spot, the player and the city's people alike (step A of #369) (2026-12-02)
+
+**What it does:** the city's people and the player now book the spots their bodies take in one book. These are seats, places to lie, and later places to stand and use something. A seat the player sits on is not given to a rider, and a seat a rider holds is not offered to the player. Glenn (2026-12-02): "the player sitting should be noted in the simulation", and "honestly any kind of interactable object should know if it's in use or not by player or agent." This is step A of three. Step B is buses and trains (ADR-0577); step C is interiors, cars and deleting the old occupancy bits (ADR-0578).
+
+**Words:**
+- *Spot book* (`engine/spot_book.h`, `SpotBook`): who is using which spot. Taking a spot is *booking* it.
+- *Group* (`SpotGroup`): what the spots belong to and are numbered within. That is:
+  - a prefab copy drawn in a batch (its holder entity and copy number; once awake, its `BatchAwake` names the same group);
+  - a stamped prefab (its entity);
+  - a furniture piece (its `Interactables` set and piece number);
+  - or the city's own list (no owner: a fountain's rim, a jogging loop's start).
+- *Spot* (`SpotKey`): the group and the spot's number in it (a prefab's use number, a piece's spot index, or the place in the city's list).
+- *Holder*: a city agent's index, or `SpotBook::kPlayer`.
+- *Layout*: a group's spots in rows (a bench is one row), for `adjacentFree`: `n` free spots side by side, for a party.
+
+**Occupancy only.** What an object is doing stays its own state: a door open, a lamp on, a rocking chair rocking (the prefab uses' on-flags). The book does not hold it.
+
+**Keys come from the load, never a position search:**
+- A kerb prop's seat names its batch holder, copy and use. The loader records each prop's copy as it batches it (`propCopy`) and the seat marker's use by its marker name. They travel in `CitySimConfig::SitSpotSpec` (`holder`, `copy`, `use`).
+- An outdoor furniture piece's spots are keyed by the set entity and piece when the city builds its spots (city_render).
+- The city's own spots are numbered in its list (`CitySim::setSpots`).
+
+**One book.** The world holds it (`SpotBooks`, made by `spotBookOf`). The city's build hands it to the sim (`CitySim::setSpotBook`), so the sim, the prefab offers and the furniture offers read the same one. A sim with no world (a unit test) has its own.
+
+**What changed:**
+- `ActivitySpot::occupant` is gone. `pickSpot` books the spot it picks, `releaseSeat` releases it, and the free checks ask the book (`spotFree`, `spotHolder`).
+- **The player** (outside the sim's phases):
+  - `PrefabUseSystem` does not offer a prefab seat someone else has booked, and refuses E on one.
+  - `InteractionSystem` (`pieceVerbs`, `takeInteraction`) does the same for a furniture piece's spots.
+  - Each frame `syncPlayerSpots` makes the book say exactly what the player's `Seated` says: what they stood up from, were teleported off or thrown from is let go, however it happened. It also books at once when they sit.
+- Group queries: `freeIn`, `adjacentFree`, `whoIn`. A shelter's seats are one row in the model's marker order; a furniture piece's spots are a row in the library's order.
+
+**Determinism:**
+- The city's books are serial: `pickSpot` and `releaseSeat` are already phase-guarded, outside the parallel decide. The player's are outside the phases.
+- The book is ordered by key, and nothing in the sim walks it in key order (spots are picked from the spot list by index). So an entity's number cannot steer a choice.
+- The holder and set entities are made in the loader's serial passes, in plan order.
+- Proof: the 1-vs-N case gives the same hashes at 1, 4 and 24 threads (below).
+
+**Storage.** Each spot gets a *slot* the first time it is named (`slotOf`). The holders are one array by slot, and that array is the book's only record of who has what. The map is only key → slot; a list of keys by slot is kept so the player's holds can be named. The city stores each spot's slot (`ActivitySpot::slot`) and reads `holderAt(slot)`: an array read, as the old field was.
+- The first version kept holders in a `std::map` by key. Every free-spot test in the city's activity counts then cost a tree search, and the tower spot's sim step went 7.57 → 8.18 ms (every sample of the 4 minutes, 0.6–0.8 ms more). With slots it is 7.59.
+
+**Measured:**
+- **The island** (`level_island_brain_runs_every_household`, 5 minutes): 400 groups with layouts (the shelters), 2,378 city spots, 742 held at the end; 805 taken in 18,000 ticks (0.04 a tick).
+- **The tower spot** (`-4047.7 33.1 -412.5`, viewer, 07:45, 240 s, medians; before = 865d8794 in ab-now with buildings' settings.json):
+
+| | fps | sim step |
+|---|---|---|
+| before | 35.2 | 7.57 ms |
+| after, holders in a map | 32.7 | 8.18 ms |
+| after, slots | 35.6 | 7.59 ms |
+
+**1-vs-N:** the same at 1, 4 and 24 threads.
+- river_town: state 0x8da1f14007bf9fe5, drawn 0xa41dfc64b6cf8c95.
+- The island: state 0x724fda9392ab37f3, drawn 0xa857f20d94d97fa7.
+
+**No re-pins.** The city's picks are the same picks: the book holds what `occupant` held. river_town's crowd and far hashes, near_tier's hash and the boards case are unchanged.
+
+**Tests:**
+- New: `river_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book` (physics_tests). It uses the real level, PrefabUseSystem and E:
+  - the player sits on a shelter's free seat, and the book says it is theirs;
+  - a rider at the stop asks for a seat (the riders' query) and gets another;
+  - `whoIn` gives the two of them; `adjacentFree(2)` finds two free side by side, neither of theirs; `adjacentFree(4)` finds none;
+  - standing up lets the player's seat go;
+  - the rider's seat is not offered to the player, and E on it does nothing.
+- Unit tests 1585/1585; river_town's 3 bus-ride cases pass. The near_tier crowd case still fails its 5 known hit checks, as before.
+
+**Cars:** `takenByPlayer` already handles a car with people in it. A household car carries only its driver (`CityBrain::aboard` is the driver alone), and taking it puts that driver out on the kerb (ADR-0455). There are no passengers to refuse. `away` stays as car state (step C).
+
+**Not yet:**
+- Step B (ADR-0577): bus and train seats.
+- Step C (ADR-0578): interiors, cars, and deleting `Interactables::taken` and the seat on-flags as occupancy.
+- Until C, the prefab copies' on-flag still marks the player's seat for the prefab's own offers, and the indoor planner still uses `taken`; the book is checked beside them.

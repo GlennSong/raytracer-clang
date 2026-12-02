@@ -39,6 +39,10 @@
 #include "../src/engine/systems/camera_system.h"
 #include "../src/engine/systems/physics_system.h"
 #include "../src/engine/systems/player_system.h"
+#include "../src/engine/systems/prefab_use_system.h"
+#include "../src/engine/interaction.h"
+#include "../src/engine/prefab_batch.h"
+#include "../src/engine/spot_book.h"
 #include "../src/engine/systems/vehicle_system.h"
 #include "../src/renderer/renderer.h"
 
@@ -91,6 +95,8 @@ struct Rig {
     citysim::BusRideSystem bus{city, physics, cameras.flyController()};
     citysim::CityNearSystem near{city, physics};
     VehicleSystem vehicles{physics, cameras};
+    PrefabUseSystem prefabs{&physics};
+    bool withPrefabs = false;   // (the seats on the kerb props: the shelter case, ADR-0576)
     GamepadState pad;
     double time = 0;
     bool ok = false;
@@ -118,6 +124,7 @@ struct Rig {
         near.onStart(c);
         near.useBoxes(&bridge);
         vehicles.onStart(c);
+        prefabs.onStart(c);
         fly().positionLocked = true;
         ok = city.sim().drivingV2() != nullptr && body().valid();
     }
@@ -176,6 +183,7 @@ struct Rig {
         FrameContext c = ctx();
         if (InteractOffers* o = world.get<InteractOffers>(body())) o->list.clear();   // (the broker clears them)
         player.update(c);
+        if (withPrefabs) prefabs.update(c);
         bus.update(c);
         vehicles.update(c);
         c.fixedStepIndex = 0;
@@ -452,4 +460,120 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
     CHECK(unplain == 0);
     CHECK(outside == 0);
     CHECK(stopRows > 0);   // (river_town's stops have their timetables)
+}
+
+// THE SPOT BOOK (ADR-0576): the player sitting on a shelter's seat is one of the city's bookings. The player sits on a
+// free seat of a river_town shelter (its E offer, PrefabUseSystem); one of the city's people waiting there then takes
+// another seat (the city's own pick, CitySim::pickSpot, the riders' query); the seat that person holds is not offered
+// to the player, and E on it does nothing; standing up lets the player's seat go. The group's queries: free seats,
+// two side by side, who is in it.
+TEST_CASE(river_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book) {
+    Rig r;
+    CHECK(r.ok);
+    if (!r.ok) return;
+    r.withPrefabs = true;
+    SpotBook& book = r.city.sim().spotBook();
+    CHECK(findSpotBook(r.world) == &book);   // (one book: the world's, the sim's)
+    // a shelter: a group of the book with four seats
+    const CitySimConfig* cfg = nullptr;
+    r.world.each<CitySimConfig>([&](Entity, CitySimConfig& c) { cfg = &c; });
+    CHECK(cfg != nullptr);
+    if (!cfg) return;
+    SpotGroup g;
+    std::vector<const CitySimConfig::SitSpotSpec*> seats;
+    for (const CitySimConfig::SitSpotSpec& q : cfg->sitSpots) {
+        if (q.use < 0 || q.tags.find("transit") == std::string::npos) continue;
+        const SpotGroup here{q.holder, q.copy};
+        if (seats.empty()) g = here;
+        if (here == g) seats.push_back(&q);
+    }
+    std::printf("    [spots] %zu spots booked of the book's %zu groups at the start; a shelter with %zu seats\n", book.booked(),
+                book.groups(), seats.size());
+    CHECK(seats.size() == 4);
+    if (seats.size() < 4) return;
+    std::vector<uint32_t> freeNow;
+    book.freeIn(g, freeNow);
+    CHECK(freeNow.size() == 4);
+    // the seat's world place, and where to stand in front of it
+    auto standBefore = [&](const CitySimConfig::SitSpotSpec& q) {
+        const Vec3 at(q.x, q.hip - 0.46, q.z);
+        r.place(at + Vec3(q.faceX, 0, q.faceZ) * 0.55);
+        r.walk(Vec3(-q.faceX, 0, -q.faceZ), false);
+    };
+    auto offerFor = [&](uint32_t use) -> const InteractOffer* {
+        const InteractOffers* o = r.world.get<InteractOffers>(r.body());
+        if (!o) return nullptr;
+        for (const InteractOffer& offer : o->list)
+            if (offer.provider == "prefab" && offer.entity == g.owner &&
+                offer.key == ((static_cast<uint64_t>(g.part) << 16) | use))
+                return &offer;
+        return nullptr;
+    };
+    auto pressOn = [&](Entity e, uint64_t key) {
+        InteractCommand c;
+        c.provider = "prefab";
+        c.entity = e;
+        c.key = key;
+        r.world.add<InteractCommand>(r.body(), c);
+    };
+    // THE PLAYER SITS on the first seat
+    const CitySimConfig::SitSpotSpec& mine = *seats[0];
+    standBefore(mine);
+    for (int i = 0; i < 4; ++i) r.frame();
+    const InteractOffer* sit = offerFor(static_cast<uint32_t>(mine.use));
+    CHECK(sit != nullptr);
+    if (!sit) return;
+    pressOn(sit->entity, sit->key);
+    for (int i = 0; i < 3; ++i) r.frame();
+    CHECK(r.world.has<Seated>(r.body()));
+    const SpotKey mineKey{g, static_cast<uint32_t>(mine.use)};
+    CHECK(book.holderOf(mineKey) == SpotBook::kPlayer);
+    // A RIDER ARRIVES and asks for a seat at the stop, nearest the player's: theirs is another
+    citysim::ActivityQuery q;
+    q.kinds = citysim::spotKindBit(citysim::SpotKind::Sit);
+    q.tags = citysim::spot_tag::kTransit;
+    q.maxDist = 8.0;
+    q.nearest = 1;
+    const int rider = 0;
+    const int riderSeat = r.city.simMutable().pickSpotFor(rider, Vec2(mine.x, mine.z), q);
+    CHECK(riderSeat >= 0);
+    if (riderSeat < 0) return;
+    const SpotKey riderKey = r.city.sim().spots()[static_cast<std::size_t>(riderSeat)].key;
+    CHECK(!(riderKey == mineKey));
+    CHECK(book.holderOf(riderKey) == rider);
+    std::vector<std::pair<uint32_t, int32_t>> who;
+    book.whoIn(g, who);
+    std::printf("    [spots] the player on seat %u, the rider (agent %d) on %u of the group; %zu in it\n", mineKey.spot, rider,
+                riderKey.spot, who.size());
+    CHECK(riderKey.group == g ? who.size() == 2 : who.size() == 1);
+    // two side by side still free, and not on either taken seat
+    std::vector<uint32_t> pair;
+    if (riderKey.group == g) {
+        CHECK(book.adjacentFree(g, 2, pair));
+        CHECK(pair.size() == 2);
+        for (uint32_t s : pair) CHECK(s != mineKey.spot && s != riderKey.spot);
+        std::vector<uint32_t> three;
+        CHECK(!book.adjacentFree(g, 4, three));
+    }
+    // STAND UP: the player's seat is let go
+    const Seated* seated = r.world.get<Seated>(r.body());
+    if (seated) pressOn(seated->set, seated->piece);
+    for (int i = 0; i < 3; ++i) r.frame();
+    CHECK(!r.world.has<Seated>(r.body()));
+    CHECK(book.holderOf(mineKey) == SpotBook::kFree);
+    // THE RIDER'S SEAT: not offered, and E on it does nothing
+    if (riderKey.group == g) {
+        const CitySimConfig::SitSpotSpec* theirs = nullptr;
+        for (const CitySimConfig::SitSpotSpec* s : seats)
+            if (static_cast<uint32_t>(s->use) == riderKey.spot) theirs = s;
+        CHECK(theirs != nullptr);
+        if (!theirs) return;
+        standBefore(*theirs);
+        for (int i = 0; i < 4; ++i) r.frame();
+        CHECK(offerFor(riderKey.spot) == nullptr);
+        pressOn(g.owner, (static_cast<uint64_t>(g.part) << 16) | riderKey.spot);
+        for (int i = 0; i < 3; ++i) r.frame();
+        CHECK(!r.world.has<Seated>(r.body()));
+        CHECK(book.holderOf(riderKey) == rider);
+    }
 }

@@ -619,10 +619,16 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     {
         const engine::FurnitureLibrary& flib = engine::FurnitureLibrary::global();
         std::vector<CitySim::SeatSpot> seats;
-        world.each<engine::Interactables>([&](Entity, engine::Interactables& set) {
-            for (const engine::InteractPiece& ip : set.pieces) {
+        // WHO IS ON WHICH SPOT (ADR-0576): the world's spot book, the player's and the city's people's alike
+        const std::shared_ptr<engine::SpotBook> book = engine::spotBookOf(world);
+        sim_.setSpotBook(book);
+        world.each<engine::Interactables>([&](Entity setEntity, engine::Interactables& set) {
+            for (std::size_t pieceNo = 0; pieceNo < set.pieces.size(); ++pieceNo) {
+                const engine::InteractPiece& ip = set.pieces[pieceNo];
                 const engine::FurnitureAsset* fa = flib.find(static_cast<engine::Piece>(ip.piece));
                 if (!fa) continue;
+                // (a piece's spots are a group of the book: a bench's seats side by side, by the library's order)
+                const engine::SpotGroup pieceGroup{setEntity, static_cast<uint32_t>(pieceNo)};
                 bool outdoor = false;
                 uint32_t tags = 0;   // (the library's tags the catalog knows: a lounger's "beach")
                 for (const std::string& tg : fa->tags) {
@@ -630,6 +636,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                     tags |= spotTagFromName(tg);
                 }
                 if (!outdoor) continue;
+                book->setSpotCount(pieceGroup, static_cast<uint32_t>(fa->spots.size()));
                 for (const engine::FurnVerb& v : fa->verbs) {
                     // A PLACE TO LIE (a sun lounger, a towel; Glenn, 2026-11-02): one spot for the verb, the middle of
                     // the spots it takes, the body's feet pointing away from the eye at its head
@@ -645,6 +652,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                         if (along.lengthSquared() < 1e-6) continue;
                         CitySim::SeatSpot s;
                         s.kind = SpotKind::Lie;
+                        for (std::size_t q = 0; q < fa->spots.size(); ++q)   // (its first spot: the player lying takes them all)
+                            if (v.spots & (1u << q)) { s.key = engine::SpotKey{pieceGroup, static_cast<uint32_t>(q)}; break; }
                         s.pos = Vec2(at.x, at.z);
                         s.face = normalize(along);
                         s.hip = at.y;
@@ -658,6 +667,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                         const Vec3 at = engine::piecePoint(ip.xform, fa->spots[k].at);
                         const Vec3 f = engine::pieceDir(ip.xform, Vec3(0, 0, 1));
                         CitySim::SeatSpot s;
+                        s.key = engine::SpotKey{pieceGroup, static_cast<uint32_t>(k)};
                         s.pos = Vec2(at.x, at.z);
                         s.face = normalize(Vec2(f.x, f.z));
                         s.hip = at.y;
@@ -667,6 +677,19 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 }
             }
         });
+        // (each prefab copy's seats as its group's row, in the model's marker order: seat_1, seat_2 ...)
+        {
+            std::map<engine::SpotGroup, std::vector<engine::SpotBook::Place>> rows;
+            for (const engine::CitySimConfig::SitSpotSpec& q : sitSpots_) {
+                if (q.use < 0) continue;
+                std::vector<engine::SpotBook::Place>& places = rows[engine::SpotGroup{q.holder, q.copy}];
+                if (places.size() <= static_cast<std::size_t>(q.use)) places.resize(static_cast<std::size_t>(q.use) + 1, {-1, 0});
+                int16_t along = 0;
+                for (const engine::SpotBook::Place& p : places) along = static_cast<int16_t>(along + (p.row >= 0 ? 1 : 0));
+                places[static_cast<std::size_t>(q.use)] = {0, along};
+            }
+            for (std::pair<const engine::SpotGroup, std::vector<engine::SpotBook::Place>>& g : rows) book->setLayout(g.first, std::move(g.second));
+        }
         // THE RIMS AND BENCHES with no furniture (a fountain's, a bus shelter's): a lot's hip measured from the terrain
         // under it, a kerb prop's where its model put it (ADR-0576: the pavement stands above the terrain)
         for (const engine::CitySimConfig::SitSpotSpec& q : sitSpots_) {
@@ -678,6 +701,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 if (!word.empty()) s.tags |= spotTagFromName(word);
                 word.clear();
             }
+            // (a prefab copy's seat: its key in the book, as the load named it -- the copy is the group, the use the spot)
+            if (q.use >= 0) s.key = engine::SpotKey{engine::SpotGroup{q.holder, q.copy}, static_cast<uint32_t>(q.use)};
             s.pos = Vec2(q.x, q.z);
             s.face = normalize(Vec2(q.faceX, q.faceZ));
             s.hip = q.overTerrain ? (heightAt_ ? heightAt_(q.x, q.z) : 0.0) + q.hip : q.hip;

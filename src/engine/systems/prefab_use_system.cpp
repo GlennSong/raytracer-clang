@@ -6,6 +6,7 @@
 #include "../components.h"
 #include "../interact_broker.h"
 #include "../interaction.h"   // Seated
+#include "../spot_book.h"     // who is on a seat: the city's people and the player (ADR-0576)
 #include "../lights/light_board.h"
 #include "../lights/light_kinds.h"
 #include "../model_motion.h"
@@ -368,6 +369,9 @@ void PrefabUseSystem::update(FrameContext& ctx) {
         if (const CharacterController* cc = ctx.world.get<CharacterController>(e)) feetDrop = cc->halfHeight + cc->radius;
     });
     if (!player.valid()) return;
+    syncPlayerSpots(ctx.world, player);   // (the book says what they are on, however they left it: ADR-0576)
+    const SpotBook* book = findSpotBook(ctx.world);
+    auto heldByOther = [&](const SpotKey& k) { return book != nullptr && book->takenByOther(k, SpotBook::kPlayer); };
     batchBodies(ctx, pos);   // (driving too: a car meets a swing)
     if (ctx.world.has<InVehicle>(player) || ctx.world.has<Passenger>(player)) return;
     const Vec3 feet = pos - Vec3(0, feetDrop, 0);
@@ -443,12 +447,17 @@ void PrefabUseSystem::update(FrameContext& ctx) {
     if (commanded && cmd.entity.valid() && ctx.world.alive(cmd.entity)) {
         if (const PrefabUses* uses = ctx.world.get<PrefabUses>(cmd.entity); uses != nullptr && cmd.key < uses->uses.size()) {
             const PrefabUse use = uses->uses[static_cast<std::size_t>(cmd.key)].use;
+            // (a seat one of the city's people has is not theirs to take, ADR-0576)
+            if ((use.sit || use.lie) && heldByOther(prefabUseSpot(ctx.world, cmd.entity, static_cast<uint32_t>(cmd.key)))) return;
             const bool done = doPrefabUse(ctx.world, cmd.entity, static_cast<std::size_t>(cmd.key));
             if (done && (use.sit || use.lie)) {
                 Seated seat;
                 seat.set = cmd.entity;
                 seat.piece = static_cast<uint32_t>(cmd.key);
-                if (seatAt(ctx.world, cmd.entity, use.at, use.lie, seat)) ctx.world.add<Seated>(player, seat);
+                if (seatAt(ctx.world, cmd.entity, use.at, use.lie, seat)) {
+                    ctx.world.add<Seated>(player, seat);
+                    syncPlayerSpots(ctx.world, player);   // (booked at once: nobody else takes it this frame)
+                }
             }
             return;
         }
@@ -468,6 +477,7 @@ void PrefabUseSystem::update(FrameContext& ctx) {
             Vec3 at;
             Quat turn;
             if ((uses.uses[i].use.sit || uses.uses[i].use.lie) && uses.uses[i].on) continue;   // (someone is on it)
+            if ((uses.uses[i].use.sit || uses.uses[i].use.lie) && heldByOther(prefabUseSpot(ctx.world, e, static_cast<uint32_t>(i)))) continue;
             if (!prefabUseOffered(uses, i)) continue;
             if (!modelMarkerWorld(ctx.world, e, uses.uses[i].use.at, at, turn)) continue;
             if (std::hypot(at.x - feet.x, at.z - feet.z) > REACH || at.y < feet.y - 0.5 || at.y > feet.y + 2.6) continue;
@@ -501,6 +511,9 @@ void PrefabUseSystem::update(FrameContext& ctx) {
                 Vec3 at;
                 Quat turn;
                 if ((as.uses[i].use.sit || as.uses[i].use.lie) && as.uses[i].on) continue;   // (someone is on it)
+                if ((as.uses[i].use.sit || as.uses[i].use.lie) &&
+                    heldByOther(SpotKey{SpotGroup{holder, static_cast<uint32_t>(ci)}, static_cast<uint32_t>(i)}))
+                    continue;   // (...or one of the city's people has it: the book, ADR-0576)
                 if (!prefabUseOffered(as, i) || !batchCopyMarker(c, as.uses[i].use.at, at, turn)) continue;
                 if (std::hypot(at.x - feet.x, at.z - feet.z) > REACH || at.y < feet.y - 0.5 || at.y > feet.y + 2.6) continue;
                 batchNear.push_back(BatchNear{holder, static_cast<uint32_t>(ci), i, at, prefabUseWord(as.uses[i]), c.prefab,

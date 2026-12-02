@@ -1118,7 +1118,7 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
             for (int m : se.members) playing += sm.agents()[static_cast<std::size_t>(m)].seatPhase == 2 ? 1 : 0;
         }
         int jogBooked = 0;   // runners on their way: jog spots held
-        for (const CitySim::ActivitySpot& sp : sm.spots()) jogBooked += sp.kind == SpotKind::Jog && sp.occupant >= 0 ? 1 : 0;
+        for (const CitySim::ActivitySpot& sp : sm.spots()) jogBooked += sp.kind == SpotKind::Jog && sm.spotBook().holderAt(sp.slot) != engine::SpotBook::kFree ? 1 : 0;
         // (by distance from the player: within the body radius, the near ring, its leaving radius, and beyond -- ADR-0538)
         int byRing[4] = {0, 0, 0, 0};
         if (sm.hasTierCenter())

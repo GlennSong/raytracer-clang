@@ -8810,7 +8810,10 @@ bool LevelLoader::load(const std::string& path,
                 };
                 std::map<std::pair<int, int>, Entity> cellHolder;
                 std::vector<int> nProp(nKinds, 0);
-                for (const engine::KerbProp& kp : fplan.props) {
+                // (each prop's batch copy: its holder and number, for the seats below to name, ADR-0576)
+                std::vector<std::pair<Entity, uint32_t>> propCopy(fplan.props.size(), {Entity(), engine::kNoBatchCopy});
+                for (std::size_t pi = 0; pi < fplan.props.size(); ++pi) {
+                    const engine::KerbProp& kp = fplan.props[pi];
                     if (kp.kind >= nKinds || kindModel[kp.kind] == nullptr) continue;
                     const std::size_t k = kp.kind;
                     // the model's +Z out to the pavement: a yaw about +Y takes +Z to (sin, cos)
@@ -8830,6 +8833,7 @@ bool LevelLoader::load(const std::string& path,
                     std::string why;
                     const uint32_t copy = engine::batchPrefab(world, cell->second, kerbDresser.get(), kindPrefab[k], at, levelDir, &why);
                     if (copy == engine::kNoBatchCopy) continue;
+                    propCopy[pi] = {cell->second, copy};
                     ++nProp[k];
                     if (kindBody[k].half.y <= 0) continue;
                     // the body: a box standing where it stands, turned as it is
@@ -8855,9 +8859,21 @@ bool LevelLoader::load(const std::string& path,
                 // are written
                 std::vector<engine::ShopSign> posterSigns;   // (the shelters' adverts, ADR-0575)
                 world.each<CitySimConfig>([&](Entity, CitySimConfig& cfg) {
-                    for (const engine::KerbProp& kp : fplan.props) {
+                    for (std::size_t pi = 0; pi < fplan.props.size(); ++pi) {
+                        const engine::KerbProp& kp = fplan.props[pi];
                         if (kp.kind >= nKinds || kindModel[kp.kind] == nullptr) continue;
                         const engine::ProcModel& pm = *kindModel[kp.kind];
+                        // (the copy's seats by their markers: which of its uses sits there, ADR-0576)
+                        const engine::PrefabBatches* held = propCopy[pi].second != engine::kNoBatchCopy
+                                                                ? world.get<engine::PrefabBatches>(propCopy[pi].first)
+                                                                : nullptr;
+                        auto seatUse = [&](const std::string& marker) {
+                            if (held == nullptr || propCopy[pi].second >= held->copies.size()) return -1;
+                            const std::vector<engine::PrefabUse>& uses = held->copies[propCopy[pi].second].uses;
+                            for (std::size_t u = 0; u < uses.size(); ++u)
+                                if (uses[u].sit && uses[u].at == marker) return static_cast<int>(u);
+                            return -1;
+                        };
                         const Real yaw = std::atan2(kp.toPavement.x, kp.toPavement.y);
                         const Mat4 at = Mat4::trs(kp.base, Quat::fromAxisAngle(Vec3(0, 1, 0), yaw), Vec3(1, 1, 1));
                         // (a prop solid by its own shapes: its walls and posts that stand on the ground, a point every
@@ -8889,7 +8905,8 @@ bool LevelLoader::load(const std::string& path,
                                     // (the hip where the marker is in the world: the model stands on the pavement, which
                                     // is above the terrain, ADR-0576)
                                     cfg.sitSpots.push_back({p.x, p.z, fn.x, fn.y, p.y, false,
-                                                            kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string()});
+                                                            kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string(),
+                                                            propCopy[pi].first, propCopy[pi].second, seatUse(mk.name)});
                                 } else if (mk.role == "poster") {
                                     // AN ADVERT (ADR-0575): a business of the town's kind, by the shop signs' own names
                                     // and boards, lettered across the poster facing out of its face

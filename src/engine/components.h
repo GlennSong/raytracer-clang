@@ -1340,10 +1340,15 @@ struct CitySimConfig {
     // the hip's height. A lot's spot gives it above the terrain under it (`overTerrain`); a kerb prop's seat marker gives
     // it in the world, where its model stands on the pavement (ADR-0576). Its spot tags by name, space-separated
     // ("transit": a bus stop's bench, ADR-0575).
+    // A kerb prop's seat also names the prefab use it is (ADR-0576): its batch holder, copy and use, so the player
+    // sitting there and the city's people are one record (the city's spot reservations). `use` -1: no prefab seat.
     struct SitSpotSpec {
         double x = 0, z = 0, faceX = 0, faceZ = 1, hip = 0.45;
         bool overTerrain = true;
         std::string tags;
+        Entity holder;
+        uint32_t copy = 0;
+        int use = -1;
     };
     std::vector<SitSpotSpec> sitSpots;
     // THE BUS STOPS' TIMETABLES (ADR-0575): where each stop's panel is (its model's "timetable" marker, in the world)

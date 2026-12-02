@@ -216,6 +216,12 @@ TEST_CASE(level_island_brain_runs_every_household) {
             else if (sim.agents()[static_cast<std::size_t>(ag)].seatPhase == 1) ++walkingToSeat;
         }
         std::printf("    [island] waiting for a bus now: %d, %d of them seated, %d walking to a seat\n", waiting, sitting, walkingToSeat);
+        // (ADR-0576: the spot book -- its groups, the spots the city knows, how many are held now, and how often one is
+        // taken a tick)
+        const engine::SpotBook& book = sim.spotBook();
+        std::printf("    [island] spot book: %zu groups, %zu city spots, %zu held now; %llu taken in %d ticks (%.2f a tick)\n",
+                    book.groups(), sim.spots().size(), book.booked(), static_cast<unsigned long long>(book.books()),
+                    minutes * ticksPerMinute, static_cast<double>(book.books()) / std::max(1, minutes * ticksPerMinute));
         CHECK(sim.drivingHost().counts().busCalls > 0u);
     }
     CHECK(b.residentCount() > static_cast<int>(sim.agents().size()) * 9 / 10);   // (the brain runs nearly everyone)

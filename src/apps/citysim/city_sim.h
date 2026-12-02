@@ -20,6 +20,7 @@
 #include "city_driving.h"         // ...and the city sim's side of it: the drivers handed over (#255)
 #include "city_buses.h"           // the people on the buses (ADR-0484)
 #include "city_poses.h"           // where the city's bodies are each fixed step (ADR-0454)
+#include "../../engine/spot_book.h"  // who is using which spot: the city's people and the player (ADR-0576)
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -879,7 +880,10 @@ public:
         engine::Vec2 pos, face{0, 1};
         Real hip = 0.45;
         int node = -1;
-        int occupant = -1;
+        // which spot it is in the world's spot book (ADR-0576): a prefab copy's seat or a furniture piece's spot, as the
+        // load or the build named it; a spot of the city's own (a rim, a loop's start) is numbered in this list
+        engine::SpotKey key;
+        uint32_t slot = 0;   // ...and its slot there (SpotBook::slotOf), set by setSpots
         SpotKind kind = SpotKind::Sit;
         uint32_t tags = 0;
         int loop = -1;     // a Jog spot: the loop it runs (setLoops) and where on it the run starts (m)
@@ -923,9 +927,22 @@ public:
     void setSpots(std::vector<ActivitySpot> spots);
     void setSeats(std::vector<SeatSpot> seats) { setSpots(std::move(seats)); }
     const std::vector<ActivitySpot>& spots() const { return seats_; }
+    // WHO IS ON A SPOT (ADR-0576): the world's spot book, shared with the player (and the prefabs' and furniture's
+    // offers); the sim has one of its own until the city's build hands it the world's
+    void setSpotBook(std::shared_ptr<engine::SpotBook> book) { if (book) book_ = std::move(book); }
+    engine::SpotBook& spotBook() const { return *book_; }
+    bool spotFree(int spot) const { return spotHolder(spot) == engine::SpotBook::kFree; }
+    int spotHolder(int spot) const {
+        return spot >= 0 && spot < static_cast<int>(seats_.size()) ? book_->holderAt(seats_[static_cast<std::size_t>(spot)].slot)
+                                                                     : engine::SpotBook::kFree;
+    }
     const std::vector<SeatSpot>& seats() const { return seats_; }
     // A free spot answering `q` from `here`, reserved for agent `a`; -1 none. The one picker every goal goes through.
     int pickSpot(Agent& a, engine::Vec2 here, const ActivityQuery& q);
+    // ...for agent `agentIndex` (a test standing in for one of the city's people arriving): -1 none
+    int pickSpotFor(int agentIndex, engine::Vec2 here, const ActivityQuery& q) {
+        return agentIndex >= 0 && agentIndex < static_cast<int>(agents_.size()) ? pickSpot(agents_[static_cast<std::size_t>(agentIndex)], here, q) : -1;
+    }
     // The agent's seat while it is SITTING on it (seatPhase 2 on a Sit or Lie spot), else nullptr: the renderer and
     // the walker system draw a seated body there. A jogger is not seated: it is drawn on the move where it runs.
     const SeatSpot* seatedOn(int agentIndex) const;
@@ -1297,6 +1314,7 @@ public:
     VenueStaffing venueStaffing(Real clock) const;
 private:
     std::vector<SeatSpot> seats_;
+    std::shared_ptr<engine::SpotBook> book_ = std::make_shared<engine::SpotBook>();
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };
     std::vector<Loop> loops_;
     std::vector<ActivityArea> areas_;

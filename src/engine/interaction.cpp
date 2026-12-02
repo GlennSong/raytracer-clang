@@ -1,4 +1,5 @@
 #include "interaction.h"
+#include "spot_book.h"
 #include <algorithm>
 #include <cmath>
 
@@ -37,10 +38,18 @@ Vec3 verbCentre(const FurnitureAsset& a, const FurnVerb& v) {
     return n ? s * (1.0 / n) : Vec3(0, 0, 0);
 }
 
+// Whether one of the city's people has booked any of a verb's spots (ADR-0576).
+bool bookedByOther(const SpotBook* book, Entity setEntity, uint32_t pi, uint32_t spots) {
+    if (book == nullptr) return false;
+    for (uint32_t k = 0; k < 32; ++k)
+        if ((spots & (1u << k)) && book->takenByOther(SpotKey{SpotGroup{setEntity, pi}, k}, SpotBook::kPlayer)) return true;
+    return false;
+}
+
 }  // namespace
 
 bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& lib, const Vec3& feet, Real reach,
-                int& primary, int& secondary, Vec3& anchor, Real& distance) {
+                int& primary, int& secondary, Vec3& anchor, Real& distance, const SpotBook* book, Entity setEntity) {
     primary = secondary = -1;
     if (pi >= set.pieces.size()) return false;
     const InteractPiece& ip = set.pieces[pi];
@@ -52,7 +61,7 @@ bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& l
     Vec3 primAt, secAt;
     for (std::size_t vi = 0; vi < a->verbs.size(); ++vi) {
         const FurnVerb& v = a->verbs[vi];
-        if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant)) continue;
+        if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant) || bookedByOther(book, setEntity, pi, v.spots)) continue;
         const Vec3 c = piecePoint(ip.xform, verbCentre(*a, v));
         const Real d = Vec3(c.x - feet.x, 0, c.z - feet.z).length();
         if (d > reach) continue;
@@ -102,13 +111,13 @@ InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interac
 }
 
 bool takeInteraction(Interactables& set, Entity setEntity, uint32_t pi, int vi, const FurnitureLibrary& lib,
-                     Seated& out) {
+                     Seated& out, const SpotBook* book) {
     if (pi >= set.pieces.size() || vi < 0) return false;
     InteractPiece& ip = set.pieces[pi];
     const FurnitureAsset* a = lib.find(static_cast<Piece>(ip.piece));
     if (!a || static_cast<std::size_t>(vi) >= a->verbs.size()) return false;
     const FurnVerb& v = a->verbs[static_cast<std::size_t>(vi)];
-    if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant)) return false;
+    if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant) || bookedByOther(book, setEntity, pi, v.spots)) return false;
     ip.taken |= v.spots;
     out = Seated{};
     out.set = setEntity;

@@ -25,6 +25,8 @@
 
 namespace engine {
 
+class SpotBook;
+
 struct InteractPiece {
     uint8_t piece = 0;   // Piece
     Mat4 xform;          // piece space -> world
@@ -81,12 +83,15 @@ InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interac
 // ONE piece's verbs from where someone stands: the primary (nearest free use of the entry's first verb kind) and the
 // secondary (nearest free use of any other kind) within `reach`, and `anchor` -- where the tap's verb puts the
 // body, in the world (the hold's if there is no tap). False when nothing on it is in reach and free.
+// `book`: the world's spot book (ADR-0576): a verb whose spots someone else has booked (one of the city's people) is
+// not free; `setEntity` is the set's entity, its group in the book.
 bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& lib, const Vec3& feet, Real reach,
-                int& primary, int& secondary, Vec3& anchor, Real& distance);
+                int& primary, int& secondary, Vec3& anchor, Real& distance, const SpotBook* book = nullptr,
+                Entity setEntity = Entity{});
 
 // Take verb `vi` on piece `pi` of `set` for a user: marks its spots and fills `out`. False if taken meanwhile.
 bool takeInteraction(Interactables& set, Entity setEntity, uint32_t pi, int vi, const FurnitureLibrary& lib,
-                     Seated& out);
+                     Seated& out, const SpotBook* book = nullptr);
 // Give the spots back (the set may already be gone: then nothing to do).
 void releaseInteraction(Interactables* set, const Seated& s);
 

@@ -2275,7 +2275,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                         [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
             for (int si : near)
                 if (const ActivitySpot& sp = seats_[static_cast<std::size_t>(si)];
-                    sp.occupant < 0 && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude)) {
+                    spotFree(si) && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude)) {
                     const Real d2 = (sp.pos - here).lengthSquared();
                     if (d2 >= q.minDist * q.minDist && d2 <= q.maxDist * q.maxDist) ++n;
                 }
@@ -2878,8 +2878,12 @@ void CitySim::setSpots(std::vector<ActivitySpot> seats) {
             best = d2;
             s.node = i;
         }
-        s.occupant = -1;
-        if (s.node >= 0) seats_.push_back(s);
+        if (s.node < 0) continue;
+        // (a spot of the city's own is numbered in this list; a prefab's or a furniture piece's keeps the key it came
+        // with)
+        if (!s.key.group.owner.valid()) s.key = engine::SpotKey{engine::SpotGroup{}, static_cast<uint32_t>(seats_.size())};
+        s.slot = book_->slotOf(s.key);
+        seats_.push_back(s);
     }
     tagSpots();
 }
@@ -2925,7 +2929,7 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
                 [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
     for (int i : near) {
         const ActivitySpot& s = seats_[static_cast<std::size_t>(i)];
-        if (s.occupant >= 0 || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude)) continue;
+        if (!spotFree(i) || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude)) continue;
         const Real d2 = (s.pos - here).lengthSquared();
         if (d2 < q.minDist * q.minDist || d2 > q.maxDist * q.maxDist) continue;
         c.push_back({d2, i});
@@ -2934,7 +2938,7 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
     const std::size_t k = std::min<std::size_t>(static_cast<std::size_t>(std::max(1, q.nearest)), c.size());
     std::partial_sort(c.begin(), c.begin() + static_cast<std::ptrdiff_t>(k), c.end());
     const int pick = c[rnd() % static_cast<uint32_t>(k)].second;
-    seats_[static_cast<std::size_t>(pick)].occupant = indexOf(a);
+    book_->bookAt(seats_[static_cast<std::size_t>(pick)].slot, indexOf(a));
     return pick;
 }
 
@@ -3526,8 +3530,7 @@ bool CitySim::beginSpotUse(Agent& a, bool far) {
         }
         return true;
     }
-    if (a.tripSeat >= 0 && a.tripSeat < static_cast<int>(seats_.size()) &&
-        seats_[static_cast<std::size_t>(a.tripSeat)].occupant == indexOf(a)) {
+    if (spotHolder(a.tripSeat) == indexOf(a)) {
         a.seatBack = a.pos;
         a.seatPhase = 1;
         if (far) {
@@ -3674,9 +3677,8 @@ Vec2 CitySim::loopPoint(int loop, Real s, Vec2* tangent) const {
 void CitySim::releaseSeat(Agent& a) {
     engine::sim_phase::guard("CitySim::releaseSeat");
     if (a.session >= 0) leaveSession(a);
-    if (a.tripSeat >= 0 && a.tripSeat < static_cast<int>(seats_.size()) &&
-        seats_[static_cast<std::size_t>(a.tripSeat)].occupant == indexOf(a))
-        seats_[static_cast<std::size_t>(a.tripSeat)].occupant = -1;
+    if (a.tripSeat >= 0 && a.tripSeat < static_cast<int>(seats_.size()))
+        book_->releaseAt(seats_[static_cast<std::size_t>(a.tripSeat)].slot, indexOf(a));
     a.tripSeat = -1;
     a.seatPhase = 0;
 }
