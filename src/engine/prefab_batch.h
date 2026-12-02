@@ -37,6 +37,8 @@
 
 namespace engine {
 
+class SpotBook;
+
 class ModelDresser;
 
 // On a holder: its groups and its copies.
@@ -59,7 +61,7 @@ struct PrefabBatches {
         std::vector<uint8_t> on;                 // which of them are on (kept while it sleeps)
         Entity awake;                            // the stamped copy while it is awake
         bool lively = false;                     // it does something by itself: awake whenever the player is close
-        // (and while someone the city put on it makes it move -- a rocking chair, an exercise bike: occupyBatchSpot)
+        // (and while someone the city put on it makes it move -- a rocking chair, an exercise bike: setBatchUseOn)
         int busy = 0;
         int16_t unit = -1;                       // the shop unit it furnishes (PlacedPiece::unit); -1: the building's own
         // A DOOR THAT SWINGS (components.h SwingDoor): given to the stamped copy when it wakes
@@ -148,16 +150,13 @@ struct BatchSpot {
     int16_t unit = -1;
     bool taken = false;   // (the planner's own: set as it fills them, so two plans over one list do not share a seat)
 };
-// Every spot of a holder that is free, in a fixed order (by copy, then by use), so the same people take the same
-// seats each time. `mine`: spots to count as free although they are taken (the caller's own, from its last plan).
-void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const std::vector<std::pair<uint32_t, uint32_t>>* mine = nullptr);
-// The free spot nearest `point`, within `radius` of it, on any holder's copies: for whoever knows only where a seat
-// is (the city's activity spots, which the lot pass states beside each bench). `pose`: 0 a seat, 1 a place to lie,
-// -1 either. False when there is none. The distance is from the point to the spot's marker.
-bool findBatchUse(World& world, const Vec3& point, Real radius, int pose, BatchSpot& out, Entity& holder);
-// Put someone on a spot, or take them off. A taken seat is not offered to the player. A seat whose use runs or
-// sways makes its copy busy: it wakes and moves while the player is near, and is only a flag when they are not.
-void occupyBatchSpot(World& world, Entity holder, uint32_t copy, uint32_t use, bool taken);
+// Every spot of a holder that nobody but `me` has in `book` (spot_book.h: the copy is the group, the use the spot;
+// null: all free), in a fixed order (by copy, then by use), so the same people take the same seats each time.
+void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const SpotBook* book = nullptr, int32_t me = -1);
+// A copy's use on or off as its own STATE (ADR-0578): what a body on a seat does to it -- a rocking chair rocks, an
+// exercise bike spins -- not who is on it (the spot book's). A use that runs or sways makes its copy busy: it wakes
+// and moves while the player is near, and is only a flag when they are not.
+void setBatchUseOn(World& world, Entity holder, uint32_t copy, uint32_t use, bool on);
 // Whether a copy's use is on now, asleep or awake.
 bool batchUseOn(World& world, const PrefabBatches::Copy& copy, std::size_t use);
 

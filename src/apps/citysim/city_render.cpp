@@ -3010,9 +3010,9 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
     // A SLOT: one place's people on its own pieces -- each shop unit's (its staff behind the counter, its customers at
     // its tables), and the building's own (the flats, the offices) on the rest
     struct Slot { PlaceId place; std::vector<uint8_t> units; int people = 0, staff = 0; };
-    struct Inside { engine::Interactables* set; int building; std::vector<Slot> slots; };
+    struct Inside { engine::Interactables* set; Entity setEntity; int building; std::vector<Slot> slots; };
     std::vector<Inside> inside;
-    world.each<engine::Interactables>([&](Entity, engine::Interactables& set) {
+    world.each<engine::Interactables>([&](Entity setEntity, engine::Interactables& set) {
         if (set.building < 0 || !cb || set.building >= static_cast<int>(cb->records.size())) return;
         // which interior this is: its shop units' floor heights (a storey window of a tower has its own, or none)
         std::vector<double> unitsKey;
@@ -3076,7 +3076,7 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
             }
         }
         const BuildingPeople& bp = it->second;
-        Inside in{&set, set.building, {}};
+        Inside in{&set, setEntity, set.building, {}};
         Slot whole{bp.whole, std::vector<uint8_t>(set.units.size() + 1, 0)};
         whole.units[0] = 1;   // the building's own pieces, and any shop unit that found no place
         for (std::size_t u = 0; u < bp.unit.size(); ++u) {
@@ -3107,33 +3107,44 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
     // copies are held by one entity (engine::PrefabBatches), found here by the building's record.
     std::unordered_map<int, engine::Entity> holderOf;
     world.each<engine::PrefabBatches>([&](engine::Entity e, engine::PrefabBatches& b) { if (b.building >= 0) holderOf[b.building] = e; });
+    // WHO IS ON WHICH SEAT (ADR-0578): the world's spot book, each place's people booking as one holder (counted, not
+    // named); the player's spots are left to them
+    engine::SpotBook& book = sim_.spotBook();
     for (Inside& in : inside) {
         engine::Interactables& set = *in.set;
         const std::unordered_map<int, engine::Entity>::const_iterator holder = holderOf.find(in.building);
-        std::vector<std::pair<uint32_t, uint32_t>>& heldSpots = indoorHeldSpots_[in.building];
-        std::vector<engine::BatchSpot> spots;   // the free ones, ours from the last plan among them
-        if (holder != holderOf.end()) engine::batchSpots(world, holder->second, spots, &heldSpots);
+        // this building's bookings from the last plan given back first: the plan is the same for the same count, so
+        // the same seats are booked again (the player, who books outside this, never sees them let go)
+        std::vector<std::pair<engine::SpotKey, int32_t>>& booked = indoorBooked_[in.building];
+        for (const std::pair<engine::SpotKey, int32_t>& b : booked) book.release(b.first, b.second);
+        booked.clear();
+        std::vector<std::pair<uint32_t, uint32_t>>& heldSpots = indoorHeldSpots_[in.building];   // (the copies' uses on)
+        std::vector<engine::BatchSpot> spots;   // the free ones
+        if (holder != holderOf.end()) engine::batchSpots(world, holder->second, spots, &book);
         std::vector<std::pair<uint32_t, uint32_t>> nowSpots;
-        std::vector<uint32_t>& held = indoorHeld_[in.building];
-        held.resize(set.pieces.size(), 0);
-        for (std::size_t i = 0; i < set.pieces.size(); ++i) set.pieces[i].taken &= ~held[i];   // ours back first
-        std::fill(held.begin(), held.end(), 0u);
         for (Slot& s : in.slots) {
             engine::OccupantPlan plan;
+            plan.holder = engine::SpotBook::insideOf(s.place);
             plan.people = s.people;
             plan.staff = s.staff;
             plan.units = &s.units;
             plan.night = (h >= 22.5 || h < 6.5) && places_[s.place].type == PlaceType::Home;   // asleep at home, not at work
             plan.lecturer = cb->records[static_cast<std::size_t>(in.building)].params.campus == 1 && s.people > 0 && !plan.night;
             plan.seed = static_cast<uint32_t>(in.building);
-            const std::vector<engine::Occupant> occ = engine::planOccupants(set, lib, plan, spots.empty() ? nullptr : &spots);
+            const std::vector<engine::Occupant> occ =
+                engine::planOccupants(set, lib, plan, spots.empty() ? nullptr : &spots, &book, in.setEntity);
             for (const engine::Occupant& o : occ) {
                 if (o.batchSpot >= 0) {
                     const engine::BatchSpot& spot = spots[static_cast<std::size_t>(o.batchSpot)];
                     nowSpots.emplace_back(spot.copy, spot.use);
+                    const engine::SpotKey k{engine::SpotGroup{holder->second, spot.copy}, spot.use};
+                    if (book.book(k, plan.holder)) booked.emplace_back(k, plan.holder);
                 } else {
-                    set.pieces[o.piece].taken |= o.spots;
-                    held[o.piece] |= o.spots;
+                    for (uint32_t b = 0; b < 32; ++b)
+                        if (o.spots & (1u << b)) {
+                            const engine::SpotKey k{engine::SpotGroup{in.setEntity, o.piece}, b};
+                            if (book.book(k, plan.holder)) booked.emplace_back(k, plan.holder);
+                        }
                 }
                 (o.pose == engine::Occupant::Pose::Sit ? sit : body)->transforms.push_back(o.at);
                 ++indoorDrawn_;
@@ -3159,27 +3170,29 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
                     }
             }
         }
-        // the places on prefab copies: let go of the ones this plan no longer fills, then take the new ones, each in
-        // the order it was planned (a seat held from one step to the next is left alone: nobody is stood up and sat
-        // down again every step)
+        // the prefab copies' seats a body is on now, as their own state (a rocking chair rocks): off the ones this plan
+        // no longer fills, then on the new, each in the order it was planned (a seat held from one step to the next is
+        // left alone: nobody is stood up and sat down again every step)
         if (holder != holderOf.end()) {
             auto among = [](const std::vector<std::pair<uint32_t, uint32_t>>& list, const std::pair<uint32_t, uint32_t>& one) {
                 return std::find(list.begin(), list.end(), one) != list.end();
             };
             for (const std::pair<uint32_t, uint32_t>& was : heldSpots)
-                if (!among(nowSpots, was)) engine::occupyBatchSpot(world, holder->second, was.first, was.second, false);
+                if (!among(nowSpots, was)) engine::setBatchUseOn(world, holder->second, was.first, was.second, false);
             for (const std::pair<uint32_t, uint32_t>& is : nowSpots)
-                if (!among(heldSpots, is)) engine::occupyBatchSpot(world, holder->second, is.first, is.second, true);
+                if (!among(heldSpots, is)) engine::setBatchUseOn(world, holder->second, is.first, is.second, true);
         }
         heldSpots = nowSpots;
     }
     refreshBounds(sit);   // a group with no bounds is culled whole
     refreshBounds(body);
     // a building released since: forget what we held there
-    for (auto it = indoorHeld_.begin(); it != indoorHeld_.end();) {
+    for (auto it = indoorBooked_.begin(); it != indoorBooked_.end();) {   // (its bookings let go)
         bool live = false;
         for (const Inside& in : inside) live = live || in.building == it->first;
-        it = live ? std::next(it) : indoorHeld_.erase(it);
+        if (!live)
+            for (const std::pair<engine::SpotKey, int32_t>& b : it->second) book.release(b.first, b.second);
+        it = live ? std::next(it) : indoorBooked_.erase(it);
     }
     for (auto it = indoorHeldSpots_.begin(); it != indoorHeldSpots_.end();) {   // (its copies went with it)
         bool live = false;
@@ -3191,6 +3204,25 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
 void CityRenderSystem::step(World& world, Real dt) {
     if (!built_) return;
     stepIndoors(world, dt);
+    // THE PLAYER AT A CAR'S WHEEL (ADR-0578): the driver's seat of the car they are in is theirs in the spot book (the
+    // car is the group, its driver's seat spot 0) -- a household's, taken with its driver put out, or any other; let
+    // go once they are out of it, however they got out. (A bus's seat is the bus ride's.)
+    {
+        engine::SpotBook& book = sim_.spotBook();
+        Entity player, car;
+        world.each<engine::Transform, engine::ControlledBy>([&](Entity e, engine::Transform&, engine::ControlledBy&) {
+            if (!player.valid()) player = e;
+        });
+        if (const engine::InVehicle* iv = player.valid() ? world.get<engine::InVehicle>(player) : nullptr)
+            if (iv->vehicle.valid() && world.has<CityCarBody>(iv->vehicle) && !world.has<CityBusRuns>(iv->vehicle)) car = iv->vehicle;
+        const engine::SpotKey wheel{engine::SpotGroup{car, 0}, 0};
+        const std::vector<engine::SpotKey> held = book.playerHolds();
+        for (const engine::SpotKey& k : held)
+            if (k.group.owner.valid() && k.group.part == 0 && !(car.valid() && k == wheel) &&
+                (!world.alive(k.group.owner) || (world.has<CityCarBody>(k.group.owner) && !world.has<CityBusRuns>(k.group.owner))))
+                book.release(k, engine::SpotBook::kPlayer);
+        if (car.valid()) book.book(wheel, engine::SpotBook::kPlayer);
+    }
     bakeDt_ = dt;   // the tilt low-pass keys its gain to the bake interval
     // CADENCE IS THE SIM'S OWN (P8.2e): hand it the level's period, scaled by
     // the adaptive load multiplier, and let it decide whether this call

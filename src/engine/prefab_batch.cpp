@@ -1,4 +1,5 @@
 #include "prefab_batch.h"
+#include "spot_book.h"
 
 #include "../log.h"
 #include "model_spawn.h"
@@ -286,7 +287,7 @@ bool batchUseOn(World& world, const PrefabBatches::Copy& copy, std::size_t use) 
     return use < copy.on.size() && copy.on[use] != 0;
 }
 
-void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const std::vector<std::pair<uint32_t, uint32_t>>* mine) {
+void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const SpotBook* book, int32_t me) {
     const PrefabBatches* b = world.get<PrefabBatches>(holder);
     if (b == nullptr) return;
     for (std::size_t ci = 0; ci < b->copies.size(); ++ci) {
@@ -295,12 +296,8 @@ void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const 
         for (std::size_t ui = 0; ui < c.uses.size(); ++ui) {
             const PrefabUse& use = c.uses[ui];
             if (!use.sit && !use.lie) continue;
-            if (batchUseOn(world, c, ui)) {
-                bool ours = false;
-                if (mine != nullptr)
-                    for (const std::pair<uint32_t, uint32_t>& m : *mine) ours = ours || (m.first == ci && m.second == ui);
-                if (!ours) continue;
-            }
+            if (book != nullptr && book->takenByOther(SpotKey{SpotGroup{holder, static_cast<uint32_t>(ci)}, static_cast<uint32_t>(ui)}, me))
+                continue;   // (someone else is on it: ADR-0578)
             Vec3 at;
             Quat turn;
             if (!batchCopyMarker(c, use.at, at, turn)) continue;
@@ -327,34 +324,7 @@ void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const 
     }
 }
 
-bool findBatchUse(World& world, const Vec3& point, Real radius, int pose, BatchSpot& out, Entity& holder) {
-    std::vector<Entity> near;
-    world.each<PrefabBatches>([&](Entity e, PrefabBatches& b) { if (b.near(point, radius)) near.push_back(e); });
-    Real best = radius;
-    bool found = false;
-    std::vector<BatchSpot> spots;
-    for (Entity e : near) {
-        const PrefabBatches* b = world.get<PrefabBatches>(e);
-        spots.clear();
-        batchSpots(world, e, spots);
-        for (const BatchSpot& sp : spots) {
-            if (pose >= 0 && sp.pose != pose) continue;
-            Vec3 at;
-            Quat turn;
-            const PrefabBatches::Copy& c = b->copies[sp.copy];
-            if (!batchCopyMarker(c, c.uses[sp.use].at, at, turn)) continue;
-            const Real d = (at - point).length();
-            if (d > best) continue;
-            best = d;
-            out = sp;
-            holder = e;
-            found = true;
-        }
-    }
-    return found;
-}
-
-void occupyBatchSpot(World& world, Entity holder, uint32_t copy, uint32_t use, bool taken) {
+void setBatchUseOn(World& world, Entity holder, uint32_t copy, uint32_t use, bool taken) {
     PrefabBatches* b = world.get<PrefabBatches>(holder);
     if (b == nullptr || copy >= b->copies.size() || use >= b->copies[copy].uses.size()) return;
     PrefabBatches::Copy& c = b->copies[copy];

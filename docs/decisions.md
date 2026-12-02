@@ -27477,3 +27477,64 @@ Inside those:
 **Not yet:**
 - Step C (ADR-0578): interiors (the indoor planner and `Interactables::taken`), the prefab seats' on-flags as occupancy, and household cars' seats.
 - A party sitting together (`adjacentFree`) is ready in the book, but nobody asks for it yet: the households ride alone.
+
+## ADR-0578 — Interiors and cars in the spot book; the old occupancy bits deleted (step C of #369) (2026-12-02)
+
+**What it does:** the last places that kept their own record of who is on a seat now use the spot book (ADR-0576):
+- the furniture sets (`Interactables`);
+- the people drawn inside buildings;
+- the prefab seats' on-flags;
+- the driver's seat of a car.
+
+So every spot a body takes has one occupancy record, for the city's people and the player.
+
+**Words:**
+- *The people inside a place* (`SpotBook::insideOf(place)`): a holder for a building's occupants. The city knows how many people are inside a place, not which of them sits where. So a place's people book its seats and beds as one holder: counted, not named.
+- *A use on* (`setBatchUseOn`, was `occupyBatchSpot`): a prefab copy's use switched on as its own **state**, such as a rocking chair rocking or an exercise bike spinning. It no longer says who is on it.
+
+**Deleted:**
+- `InteractPiece::taken` (the spots in use, as bits) and `verbFree`. A furniture piece's spots are a group of the book (the set and the piece; the library's spot number is the spot).
+- The occupancy reading of the prefab on-flags. `batchSpots` used to drop a copy's seat whose use was on, and took a `mine` list for the planner's own. It now takes the book and a holder. PrefabUseSystem used to skip an offered seat whose use was on; it now asks the book only.
+- `findBatchUse` (a seat found by position; nothing called it but its test).
+- city_render's `indoorHeld_` (the bits its occupants held, per building). It is replaced by `indoorBooked_`: the keys they booked, given back before the next plan.
+
+**What changed:**
+- **Furniture** (`interaction.h`):
+  - `pieceVerbs`, `findInteraction` and `takeInteraction` ask the book: a verb with any spot booked, by anyone, is not free.
+  - `takeInteraction` books the verb's spots for the player, and `releaseInteraction(book, seated)` lets them go.
+  - InteractionSystem and PrefabUseSystem use the world's book, making it if nothing has (`spotBookOf`).
+- **The people inside** (`CityRenderSystem::stepIndoors`, once a second):
+  - each building's bookings from the last plan are given back;
+  - `planOccupants` plans over the spots nobody has (`book`, the set's entity, `OccupantPlan::holder`);
+  - what it filled is booked for the place's people.
+  - The plan is the same for the same count, so the same seats are booked again. The player books outside this pass and never sees them let go.
+  - A prefab seat someone is on still gets its use switched on, as state, from one plan to the next (`setBatchUseOn`).
+  - A building released lets its bookings go.
+- **Cars:**
+  - The car is the group; its driver's seat is spot 0.
+  - The brain books the driver's seat when a person gets in (`seat`) and lets it go when they get out (`unseat`).
+  - The player's driver's seat is booked while they are in a car (`InVehicle`, not a bus) and let go however they leave it (city_render's step). When they take a household car, the driver is put out first (ADR-0455), so the seat is free for them.
+  - `CityCarLink::away` stays as the car's state: "this car is away, plan without it".
+  - A household car carries only its driver today, so there are no passengers to book. When there are, they book spots 1 and on, and a household sits together with `adjacentFree`.
+
+**1-vs-N:** the state and drawn hashes are the same as at ADR-0577, at 1, 4 and 24 threads:
+- river_town 0x8da1f14007bf9fe5 / 0xdf29071268a2534d;
+- the island 0x724fda9392ab37f3 / 0x455abba4f7d85e87.
+
+**No re-pins:**
+- river_town's crowd and far cases pass, as do its 3 bus-ride cases.
+- near_tier's driving hash is unchanged (0x4e4475a04782eb31).
+- `near_tier_a_near_car_with_no_way_past_finds_another_way` fails its `arrived` check. It failed the same way at 279fd5bb, before this step; that was checked in a worktree at that commit.
+
+**Tests:**
+- `sitting_on_the_sofa_leaves_the_other_seats_but_not_room_to_lie` now books through a book.
+- The furniture planner case books every spot of the lecture hall for the player, and the plan leaves them all.
+- The prefab-copies case: a spot booked by one holder is off the list for the player and on it for that holder; a use switched on (a rocking chair rocking) is still offered.
+- `near_tier_the_player_takes_a_near_car_and_gives_it_back` checks that her driver's seat is hers in the book while she drives, and the player's once they have taken the car.
+- Unit tests 1588/1588.
+
+**The island** (5 minutes): 401 groups, 891 spots held at the end, 1,199 taken in 18,000 ticks (0.07 a tick). The 146 more held than at ADR-0577 are the households' drivers (the only new booking in this step that runs headless).
+
+**Not yet:**
+- Passengers in household cars (none ride today).
+- Buildings' "use" spots that are not furniture verbs (a vending machine, an ATM) are booked only if they are prefab sit or lie uses. A prefab use that is not a body spot is still its own state.

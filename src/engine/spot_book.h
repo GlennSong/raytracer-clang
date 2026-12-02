@@ -10,7 +10,8 @@
 //           number), a stamped prefab (the entity), a set of furniture (an Interactables entity and the piece), or the
 //           city's own list (no owner: a fountain's rim, a jogging loop's start).
 //   spot    its number in the group: the model's marker order (seat_1, seat_2 ...), a piece's spot index.
-//   holder  who has it: a city agent's index (>= 0), or kPlayer.
+//   holder  who has it: a city agent's index (>= 0), kPlayer, or the people inside a place (insideOf: counted, not
+//           named -- an interior's occupants).
 //   layout  a group's spots in rows (a bench is one row; a bus has many), for finding a party seats side by side.
 //
 // Only occupancy is here. What an object is doing (a door open, a lamp on, a rocking chair rocking) is its own state
@@ -50,6 +51,9 @@ class SpotBook {
 public:
     static constexpr int32_t kFree = -1;
     static constexpr int32_t kPlayer = -2;
+    // THE PEOPLE INSIDE A PLACE (ADR-0578): the city knows how many are in, not which of them sits where, so a
+    // building's seats and beds are booked by the place's people as one holder
+    static int32_t insideOf(uint32_t place) { return -16 - static_cast<int32_t>(place); }
 
     // Take `key` for `holder`. True if it is theirs now (also when it already was); false if someone else has it.
     bool book(const SpotKey& key, int32_t holder);

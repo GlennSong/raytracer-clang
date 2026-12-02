@@ -38,15 +38,14 @@ Vec3 verbCentre(const FurnitureAsset& a, const FurnVerb& v) {
     return n ? s * (1.0 / n) : Vec3(0, 0, 0);
 }
 
-// Whether one of the city's people has booked any of a verb's spots (ADR-0576).
-bool bookedByOther(const SpotBook* book, Entity setEntity, uint32_t pi, uint32_t spots) {
+}  // namespace
+
+bool spotsTakenByOther(const SpotBook* book, Entity setEntity, uint32_t pi, uint32_t spots, int32_t me) {
     if (book == nullptr) return false;
     for (uint32_t k = 0; k < 32; ++k)
-        if ((spots & (1u << k)) && book->takenByOther(SpotKey{SpotGroup{setEntity, pi}, k}, SpotBook::kPlayer)) return true;
+        if ((spots & (1u << k)) && book->takenByOther(SpotKey{SpotGroup{setEntity, pi}, k}, me)) return true;
     return false;
 }
-
-}  // namespace
 
 bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& lib, const Vec3& feet, Real reach,
                 int& primary, int& secondary, Vec3& anchor, Real& distance, const SpotBook* book, Entity setEntity) {
@@ -61,7 +60,7 @@ bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& l
     Vec3 primAt, secAt;
     for (std::size_t vi = 0; vi < a->verbs.size(); ++vi) {
         const FurnVerb& v = a->verbs[vi];
-        if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant) || bookedByOther(book, setEntity, pi, v.spots)) continue;
+        if (!verbOnPiece(*a, v, ip.variant) || spotsTakenByOther(book, setEntity, pi, v.spots, SpotBook::kFree)) continue;
         const Vec3 c = piecePoint(ip.xform, verbCentre(*a, v));
         const Real d = Vec3(c.x - feet.x, 0, c.z - feet.z).length();
         if (d > reach) continue;
@@ -75,7 +74,8 @@ bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& l
 }
 
 InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interactables*>>& sets,
-                               const FurnitureLibrary& lib, const Vec3& feet, const Vec3& forward, Real reach) {
+                               const FurnitureLibrary& lib, const Vec3& feet, const Vec3& forward, Real reach,
+                               const SpotBook* book) {
     InteractChoice best;
     Real bestScore = 1e30;
     Vec3 fw(forward.x, 0, forward.z);
@@ -91,7 +91,7 @@ InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interac
             int prim = -1, sec = -1;
             Vec3 at;
             Real d = 0;
-            if (!pieceVerbs(*set, static_cast<uint32_t>(pi), lib, feet, reach, prim, sec, at, d)) continue;
+            if (!pieceVerbs(*set, static_cast<uint32_t>(pi), lib, feet, reach, prim, sec, at, d, book, ent)) continue;
             Vec3 to(at.x - feet.x, 0, at.z - feet.z);
             const Real facing = d > 1e-6 ? (to.x * fw.x + to.z * fw.z) / std::max(Real(1e-6), to.length()) : 1.0;
             if (d > 0.7 && facing < 0.25) continue;   // behind you: not what you're reaching for
@@ -111,14 +111,16 @@ InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interac
 }
 
 bool takeInteraction(Interactables& set, Entity setEntity, uint32_t pi, int vi, const FurnitureLibrary& lib,
-                     Seated& out, const SpotBook* book) {
+                     Seated& out, SpotBook* book) {
     if (pi >= set.pieces.size() || vi < 0) return false;
-    InteractPiece& ip = set.pieces[pi];
+    const InteractPiece& ip = set.pieces[pi];
     const FurnitureAsset* a = lib.find(static_cast<Piece>(ip.piece));
     if (!a || static_cast<std::size_t>(vi) >= a->verbs.size()) return false;
     const FurnVerb& v = a->verbs[static_cast<std::size_t>(vi)];
-    if (!verbFree(v, ip.taken) || !verbOnPiece(*a, v, ip.variant) || bookedByOther(book, setEntity, pi, v.spots)) return false;
-    ip.taken |= v.spots;
+    if (!verbOnPiece(*a, v, ip.variant) || spotsTakenByOther(book, setEntity, pi, v.spots, SpotBook::kFree)) return false;
+    if (book != nullptr)
+        for (uint32_t k = 0; k < 32; ++k)
+            if (v.spots & (1u << k)) book->book(SpotKey{SpotGroup{setEntity, pi}, k}, SpotBook::kPlayer);
     out = Seated{};
     out.set = setEntity;
     out.piece = pi;
@@ -132,9 +134,10 @@ bool takeInteraction(Interactables& set, Entity setEntity, uint32_t pi, int vi, 
     return true;
 }
 
-void releaseInteraction(Interactables* set, const Seated& s) {
-    if (!set || s.piece >= set->pieces.size()) return;
-    set->pieces[s.piece].taken &= ~s.spots;
+void releaseInteraction(SpotBook* book, const Seated& s) {
+    if (book == nullptr) return;
+    for (uint32_t k = 0; k < 32; ++k)
+        if (s.spots & (1u << k)) book->release(SpotKey{SpotGroup{s.set, s.piece}, k}, SpotBook::kPlayer);
 }
 
 }  // namespace engine

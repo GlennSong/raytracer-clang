@@ -628,7 +628,8 @@ private:
     void listSignedStaff();
     void dealOpenSigns(engine::World& world, engine::Vec3 cam);
     int parkingTick_ = 0;   // (traffic? telemetry every 60 frames, the open signs every 30)
-    std::unordered_map<int, std::vector<uint32_t>> indoorHeld_;   // record index -> spots our occupants hold, per piece
+    // record index -> the spots its occupants booked at the last plan (ADR-0578: the spot book, their place's holder)
+    std::unordered_map<int, std::vector<std::pair<engine::SpotKey, int32_t>>> indoorBooked_;
     // ...and the places they hold on the building's prefab copies (prefab_batch.h): a copy and one of its uses each,
     // in the order they were taken
     std::unordered_map<int, std::vector<std::pair<uint32_t, uint32_t>>> indoorHeldSpots_;

@@ -7,8 +7,9 @@
 //
 //   Interactables  ONE ECS entity per SET of placed pieces -- a streamed interior's furniture (the interior system
 //                  makes it with the building and destroys it on release), later a city cell's benches. A set holds
-//                  the pieces' world transforms and which spots are taken; nothing per piece is an entity, so
-//                  thousands of chairs cost nothing until someone stands next to one.
+//                  the pieces' world transforms; who is on which spot is the world's spot book's (spot_book.h,
+//                  ADR-0578: the set and the piece are the group, the library entry's spot number the spot). Nothing
+//                  per piece is an entity, so thousands of chairs cost nothing until someone stands next to one.
 //   Seated         on the player while they sit or lie: which piece and verb, where the eye is. PlayerSystem
 //                  leaves the character alone and puts the camera at the eye; standing up removes it.
 //
@@ -30,7 +31,6 @@ class SpotBook;
 struct InteractPiece {
     uint8_t piece = 0;   // Piece
     Mat4 xform;          // piece space -> world
-    uint32_t taken = 0;  // spots in use (bit i = the library entry's spot i)
     int16_t unit = -1;   // the shop unit it furnishes (Interactables::units), -1: the building's own
     uint32_t variant = 0;   // its build (furniturePiece): a shorter style has fewer seats (verbOnPiece)
 };
@@ -76,24 +76,29 @@ struct InteractChoice {
 // The best piece within `reach` (horizontal metres from `feet`, the user's floor point) that `forward` roughly
 // faces, among `sets`. On it: the PRIMARY verb is the nearest free use of the entry's first verb kind, the SECONDARY
 // the nearest free use of any other kind (a sofa: sit on the nearest free cushion / lie along it).
+// `book`: who is on which spot (null: nobody anywhere).
 InteractChoice findInteraction(const std::vector<std::pair<Entity, const Interactables*>>& sets,
                                const FurnitureLibrary& lib, const Vec3& feet, const Vec3& forward,
-                               Real reach = 1.8);
+                               Real reach = 1.8, const SpotBook* book = nullptr);
+
+// Whether anyone but `me` has any of `spots` (bit k: the library entry's spot k) of piece `pi` of the set `setEntity`.
+bool spotsTakenByOther(const SpotBook* book, Entity setEntity, uint32_t pi, uint32_t spots, int32_t me);
 
 // ONE piece's verbs from where someone stands: the primary (nearest free use of the entry's first verb kind) and the
 // secondary (nearest free use of any other kind) within `reach`, and `anchor` -- where the tap's verb puts the
 // body, in the world (the hold's if there is no tap). False when nothing on it is in reach and free.
-// `book`: the world's spot book (ADR-0576): a verb whose spots someone else has booked (one of the city's people) is
-// not free; `setEntity` is the set's entity, its group in the book.
+// `book`: the world's spot book (ADR-0576/0578): a verb with any spot booked (by one of the city's people, or the
+// player already) is not free; `setEntity` is the set's entity, its group in the book.
 bool pieceVerbs(const Interactables& set, uint32_t pi, const FurnitureLibrary& lib, const Vec3& feet, Real reach,
                 int& primary, int& secondary, Vec3& anchor, Real& distance, const SpotBook* book = nullptr,
                 Entity setEntity = Entity{});
 
-// Take verb `vi` on piece `pi` of `set` for a user: marks its spots and fills `out`. False if taken meanwhile.
+// Take verb `vi` on piece `pi` of `set` for the player: books its spots in `book` and fills `out`. False if someone
+// has one of them.
 bool takeInteraction(Interactables& set, Entity setEntity, uint32_t pi, int vi, const FurnitureLibrary& lib,
-                     Seated& out, const SpotBook* book = nullptr);
-// Give the spots back (the set may already be gone: then nothing to do).
-void releaseInteraction(Interactables* set, const Seated& s);
+                     Seated& out, SpotBook* book);
+// Give the player's spots back.
+void releaseInteraction(SpotBook* book, const Seated& s);
 
 }  // namespace engine
 

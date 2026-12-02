@@ -258,6 +258,8 @@ struct CityBrain::Impl {
     engine::Transform& poseOf(Car c) const { return *ecs->get<engine::Transform>(c); }
     const CityCarBody& bodyOf(Car c) const { return *ecs->get<CityCarBody>(c); }
     CityCarLink& linkOf(Car c) const { return *ecs->get<CityCarLink>(c); }
+    // A CAR'S SEATS in the spot book (ADR-0578): the car is the group, the driver's seat its spot 0
+    static engine::SpotKey driverSpot(Car c) { return engine::SpotKey{engine::SpotGroup{c, 0}, 0}; }
     CityCarKept& keptOf(Car c) const { return *ecs->get<CityCarKept>(c); }
     uint32_t numberOf(Car c) const { return bodyOf(c).id; }
     Vec2 carPos(Car c) const { return carPosition(poseOf(c)); }
@@ -1279,6 +1281,7 @@ void CityBrain::Impl::seat(int agent, Car c) {
     a.directedRide = Ride::None;
     a.state = Agent::State::Waiting;
     linkOf(c).driver = agent;
+    sim.book_->book(driverSpot(c), agent);   // (the driver's seat: the car is the group, ADR-0578)
     touchCar(c);
     sim.grid_.remove(agent);
 }
@@ -1300,6 +1303,7 @@ void CityBrain::Impl::unseat(int agent, Car c, Vec2 out) {
         linkOf(c).driver = -1;
         touchCar(c);
     }
+    sim.book_->release(driverSpot(c), agent);
     sim.grid_.place(agent, out);
 }
 

@@ -21,7 +21,7 @@ void InteractionSystem::onStart(FrameContext& ctx) {
 void InteractionSystem::standUp(FrameContext& ctx, Entity player) {
     const Seated* s = ctx.world.get<Seated>(player);
     if (!s) return;
-    if (s->set.valid() && ctx.world.alive(s->set)) releaseInteraction(ctx.world.get<Interactables>(s->set), *s);
+    releaseInteraction(findSpotBook(ctx.world), *s);
     ctx.world.remove<Seated>(player);   // structural: callers are outside any each()
 }
 
@@ -39,7 +39,7 @@ void InteractionSystem::update(FrameContext& ctx) {
     const FurnitureLibrary& lib = FurnitureLibrary::global();
     const Vec3 feet = pos - Vec3(0, feetDrop, 0);
     syncPlayerSpots(ctx.world, player);   // (the book says what they are on: ADR-0576)
-    const SpotBook* book = findSpotBook(ctx.world);
+    SpotBook* book = spotBookOf(ctx.world).get();   // (the world's: made here if nothing has made it yet)
 
     InteractCommand cmd;
     const bool commanded = takeInteractCommand(ctx.world, player, "furniture", cmd);

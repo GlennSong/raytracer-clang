@@ -39,18 +39,22 @@ struct OccupantPlan {
     const std::vector<uint8_t>* units = nullptr;
     int staff = 0;         // of `people`, how many WORK there: they go to the staff places (a counter, the bar, the
                            // pass) first, and nobody else does; staff with no place left are out the back
+    int32_t holder = -1;   // whom the spots are booked for (spot_book.h): a spot already theirs is free to them
 };
 
-// `count` people on the free spots of `set` (spots already taken -- the player -- are left alone). Beds take the
+// `count` people on the free spots of `set` (spots someone else has in `book` -- the player -- are left alone; `book`
+// null: all free; `setEntity`: the set's group in the book). Beds take the
 // sleepers at night; by day people sit, a piece at a time with a gap here and there, never on a fixture (a
 // toilet); a lectern takes its lecturer first, and while one is there the lecture hall's rows fill first. A place to
 // STAND that is not a lectern (a lab bench) takes a standing worker like a seat takes a sitter. Fewer places than people: the rest are elsewhere in the building
 // (a storey not streamed, the corridor).
 // `prefabSpots`: the free places on the building's prefab copies (prefab_batch.h batchSpots), which take people as
 // the kit's seats and beds do, in the same draw: a chair is a chair whichever way it is drawn. The planner marks
-// each one it fills `taken`, so the next plan over the same list (another shop unit's) leaves it.
+// each one it fills `taken`, so the next plan over the same list (another shop unit's) leaves it. The caller books
+// what the plan fills (ADR-0578).
 std::vector<Occupant> planOccupants(const Interactables& set, const FurnitureLibrary& lib, const OccupantPlan& plan,
-                                    std::vector<BatchSpot>* prefabSpots = nullptr);
+                                    std::vector<BatchSpot>* prefabSpots = nullptr, const SpotBook* book = nullptr,
+                                    Entity setEntity = Entity{});
 
 }  // namespace engine
 

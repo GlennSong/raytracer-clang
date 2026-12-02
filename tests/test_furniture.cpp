@@ -1,6 +1,7 @@
 // THE FURNITURE KIT (buildings M4b): modelled pieces, one mesh per finish, drawn instanced; and the rooms they are
 // placed in.
 #include "test_framework.h"
+#include "../src/engine/spot_book.h"
 
 #include "../src/engine/procgen/city/roads/lanes/geom2d.h"
 #include "../src/engine/procgen/furniture_kit.h"
@@ -600,7 +601,7 @@ TEST_CASE(students_sit_in_the_lecture_rows_and_sleep_in_the_dorm_beds) {
         Interactables set;
         for (const PlacedPiece& pp : out)
             if (lib.interactive(static_cast<Piece>(pp.piece)))
-                set.pieces.push_back({pp.piece, interactXform(lib.find(static_cast<Piece>(pp.piece)), pp.xform, pp.variant), 0});
+                set.pieces.push_back({pp.piece, interactXform(lib.find(static_cast<Piece>(pp.piece)), pp.xform, pp.variant)});
         return set;
     };
     // the teaching hall's ground storey: the lecture hall is there (campus_buildings_have_their_rooms_and_furniture)
@@ -636,11 +637,13 @@ TEST_CASE(students_sit_in_the_lecture_rows_and_sleep_in_the_dorm_beds) {
     CHECK(rowSeats >= 20);
     CHECK(raised >= 5);
     CHECK(faceHall == rowSeats);
-    // a seat the player holds is left alone
+    // a seat the player holds is left alone (the spot book, ADR-0578)
     {
-        Interactables h2 = hall;
-        for (InteractPiece& ip : h2.pieces) ip.taken = ~0u;
-        CHECK(planOccupants(h2, lib, cls).empty());
+        SpotBook book;
+        const Entity hallEntity{1, 1};
+        for (uint32_t pi = 0; pi < hall.pieces.size(); ++pi)
+            for (uint32_t k = 0; k < 32; ++k) book.book(SpotKey{SpotGroup{hallEntity, pi}, k}, SpotBook::kPlayer);
+        CHECK(planOccupants(hall, lib, cls, nullptr, &book, hallEntity).empty());
     }
 
     // the residence hall at night: in bed, on their backs, along the bed
@@ -810,7 +813,7 @@ TEST_CASE(students_stand_at_the_lab_benches) {
         Interactables set;
         for (const PlacedPiece& pp : out)
             if (lib.interactive(static_cast<Piece>(pp.piece)))
-                set.pieces.push_back({pp.piece, interactXform(lib.find(static_cast<Piece>(pp.piece)), pp.xform, pp.variant), 0});
+                set.pieces.push_back({pp.piece, interactXform(lib.find(static_cast<Piece>(pp.piece)), pp.xform, pp.variant)});
         for (const InteractPiece& ip : set.pieces) benches += static_cast<Piece>(ip.piece) == Piece::LabBench;
         OccupantPlan cls;
         cls.people = 400; cls.seed = 5;   // more than the storey's places: every one is taken
@@ -1344,7 +1347,7 @@ TEST_CASE(shop_staff_stand_behind_their_own_counter_and_nobody_sits_in_a_closed_
     Interactables set;
     auto add = [&](Piece pc, Real x, Real z, int unit) {
         const Mat4 xf = Mat4::translate(x, 0, z);
-        set.pieces.push_back({static_cast<uint8_t>(pc), interactXform(lib.find(pc), xf, 0), 0, static_cast<int16_t>(unit)});
+        set.pieces.push_back({static_cast<uint8_t>(pc), interactXform(lib.find(pc), xf, 0), static_cast<int16_t>(unit)});
     };
     add(Piece::ShopCounter, 0, 0, 0);    // the cafe: a counter, two chairs
     add(Piece::BistroChair, 0, 3, 0);

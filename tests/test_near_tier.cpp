@@ -15,6 +15,7 @@
 // and acceleration, and the speed kept; what a physics car costs a step.
 
 #include "test_framework.h"
+#include "../src/engine/spot_book.h"
 
 #include "../src/apps/citysim/city_brain.h"
 #include "../src/apps/citysim/city_car.h"
@@ -1682,6 +1683,9 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
         std::printf("    [near-take] her car never became a physics car: %s\n", why.c_str());
         return;
     }
+    // HER SEAT (ADR-0578): the driver's seat of her car is hers in the spot book
+    const SpotKey wheel{SpotGroup{car, 0}, 0};
+    CHECK(rig.city.sim().spotBook().holderOf(wheel) == brain->residentAgent(0));
     // THE KEY: the stand-in player beside it, E
     const Entity player = standInPlayer(rig, Vec2());
     bool inIt = false;
@@ -1701,6 +1705,7 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
                 rig.world.has<Vehicle>(car) ? 1 : 0, rig.world.has<citysim::CityNearCar>(car) ? 1 : 0);
     CHECK(rig.near.counts().taken == 1u);
     CHECK(link && link->away);
+    CHECK(rig.city.sim().spotBook().holderOf(wheel) == SpotBook::kPlayer);   // (hers let go as she was put out; the player's)
     CHECK(!rig.world.has<citysim::CityNearCar>(car));
     // DRIVE IT a little, then stop
     // (straight on, the wheel let go: a short run, so it is still on the road when it stops)

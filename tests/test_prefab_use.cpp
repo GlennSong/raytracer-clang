@@ -1,5 +1,6 @@
 // What a person can do to a stamped prefab (#191, step 9): a line's `uses`, and doing them on a copy.
 #include "test_framework.h"
+#include "../src/engine/spot_book.h"
 
 #include "../src/engine/audio/sfx.h"
 #include "../src/engine/components.h"
@@ -735,24 +736,6 @@ TEST_CASE(a_buildings_prefab_seats_take_the_citys_people_in_a_fixed_order) {
     for (const BatchSpot& sp : spots)
         if (sp.pose == 1) CHECK(sp.at.m[1][3] > 0.3 && sp.at.m[1][3] < 0.9);
 
-    // FOUND BY PLACE (findBatchUse: the city knows where a seat is, not which copy it is on): the second chair's seat
-    // from a point beside it; nothing from far off; a place to lie only on the bed
-    {
-        BatchSpot found;
-        Entity where;
-        CHECK(findBatchUse(world, Vec3(2.1, 0.4, 0.1), 1.0, 0, found, where) && where == holder && found.copy == 1 && found.pose == 0);
-        CHECK(!findBatchUse(world, Vec3(40, 0, 40), 1.0, -1, found, where));
-        CHECK(findBatchUse(world, Vec3(0, 0.4, 5), 3.0, 1, found, where) && found.copy == bedCopy && found.pose == 1);
-        // taken, it is no longer found; the next nearest is
-        occupyBatchSpot(world, holder, 1, found.use, false);
-        BatchSpot seat;
-        CHECK(findBatchUse(world, Vec3(2.1, 0.4, 0.1), 1.0, 0, seat, where));
-        occupyBatchSpot(world, holder, seat.copy, seat.use, true);
-        BatchSpot next;
-        CHECK(!findBatchUse(world, Vec3(2.1, 0.4, 0.1), 1.0, 0, next, where));
-        occupyBatchSpot(world, holder, seat.copy, seat.use, false);
-    }
-
     // THE PLANNER (interior_occupants.h): three people by day sit; nobody lies down. The same three seats each time.
     const Interactables none;
     const FurnitureLibrary& lib = FurnitureLibrary::global();
@@ -782,18 +765,25 @@ TEST_CASE(a_buildings_prefab_seats_take_the_citys_people_in_a_fixed_order) {
     const std::vector<Occupant> asleep = planOccupants(none, lib, night, &forNight);
     CHECK(asleep.size() == 1 && asleep[0].pose == Occupant::Pose::Lie && forNight[static_cast<std::size_t>(asleep[0].batchSpot)].copy == bedCopy);
 
-    // TAKING ONE: off the list for anyone else, still on it for whoever holds it
+    // TAKING ONE (the spot book, ADR-0578): off the list for anyone else, still on it for whoever holds it
     const BatchSpot held = spots[static_cast<std::size_t>(a[0].batchSpot)];
-    occupyBatchSpot(world, holder, held.copy, held.use, true);
+    SpotBook book;
+    const SpotKey heldKey{SpotGroup{holder, held.copy}, held.use};
+    CHECK(book.book(heldKey, 3));
     std::vector<BatchSpot> others, mineToo;
-    batchSpots(world, holder, others);
-    const std::vector<std::pair<uint32_t, uint32_t>> mine{{held.copy, held.use}};
-    batchSpots(world, holder, mineToo, &mine);
+    batchSpots(world, holder, others, &book, SpotBook::kPlayer);
+    batchSpots(world, holder, mineToo, &book, 3);
     CHECK(others.size() == spots.size() - 1 && mineToo.size() == spots.size());
-    occupyBatchSpot(world, holder, held.copy, held.use, false);
+    book.release(heldKey, 3);
     others.clear();
-    batchSpots(world, holder, others);
+    batchSpots(world, holder, others, &book, SpotBook::kPlayer);
     CHECK(others.size() == spots.size());
+    // ...and a use on (a rocking chair rocking) is its state, not who is on it: still offered
+    setBatchUseOn(world, holder, held.copy, held.use, true);
+    others.clear();
+    batchSpots(world, holder, others, &book, SpotBook::kPlayer);
+    CHECK(others.size() == spots.size());
+    setBatchUseOn(world, holder, held.copy, held.use, false);
 
     // A SEAT THAT ROCKS: taken, its copy is busy (it wakes and rocks only with the player near); woken, the seat's use
     // is on and rocking; let go, the copy is quiet again
@@ -802,11 +792,11 @@ TEST_CASE(a_buildings_prefab_seats_take_the_citys_people_in_a_fixed_order) {
     CHECK(rockUse != 99);
     if (rockUse == 99) return;
     CHECK(world.get<PrefabBatches>(holder)->copies[rockCopy].busy == 0);
-    occupyBatchSpot(world, holder, rockCopy, rockUse, true);
+    setBatchUseOn(world, holder, rockCopy, rockUse, true);
     CHECK(world.get<PrefabBatches>(holder)->copies[rockCopy].busy == 1);
     const Entity woken = wakeBatchCopy(world, holder, rockCopy);
     CHECK(woken.valid() && world.get<PrefabUses>(woken)->uses[rockUse].on && !batchCopySettled(world, woken));
-    occupyBatchSpot(world, holder, rockCopy, rockUse, false);
+    setBatchUseOn(world, holder, rockCopy, rockUse, false);
     CHECK(world.get<PrefabBatches>(holder)->copies[rockCopy].busy == 0 && !world.get<PrefabUses>(woken)->uses[rockUse].on);
     releaseBatches(world, holder);
 }

@@ -1,4 +1,5 @@
 #include "interior_occupants.h"
+#include "spot_book.h"
 #include "../hash.h"   // lowbias32
 #include "prefab_batch.h"   // BatchSpot: a place on a prefab copy
 
@@ -34,7 +35,7 @@ struct Use {
 }  // namespace
 
 std::vector<Occupant> planOccupants(const Interactables& set, const FurnitureLibrary& lib, const OccupantPlan& plan,
-                                    std::vector<BatchSpot>* prefabSpots) {
+                                    std::vector<BatchSpot>* prefabSpots, const SpotBook* book, Entity setEntity) {
     std::vector<Occupant> out;
     if (plan.people <= 0) return out;
     std::vector<uint32_t> held(set.pieces.size(), 0);
@@ -71,7 +72,7 @@ std::vector<Occupant> planOccupants(const Interactables& set, const FurnitureLib
         out.push_back(o);
     };
     auto freeNow = [&](uint32_t pi, const FurnVerb& v) {
-        return (v.spots & (set.pieces[pi].taken | held[pi])) == 0;
+        return (v.spots & held[pi]) == 0 && !spotsTakenByOther(book, setEntity, pi, v.spots, plan.holder);
     };
 
     auto inUnit = [&](uint32_t pi) {

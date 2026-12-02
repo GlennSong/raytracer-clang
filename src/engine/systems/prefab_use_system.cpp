@@ -370,7 +370,7 @@ void PrefabUseSystem::update(FrameContext& ctx) {
     });
     if (!player.valid()) return;
     syncPlayerSpots(ctx.world, player);   // (the book says what they are on, however they left it: ADR-0576)
-    const SpotBook* book = findSpotBook(ctx.world);
+    const SpotBook* book = spotBookOf(ctx.world).get();   // (the world's: made here if nothing has made it yet)
     auto heldByOther = [&](const SpotKey& k) { return book != nullptr && book->takenByOther(k, SpotBook::kPlayer); };
     batchBodies(ctx, pos);   // (driving too: a car meets a swing)
     if (ctx.world.has<InVehicle>(player) || ctx.world.has<Passenger>(player)) return;
@@ -476,7 +476,7 @@ void PrefabUseSystem::update(FrameContext& ctx) {
         for (std::size_t i = 0; i < uses.uses.size(); ++i) {
             Vec3 at;
             Quat turn;
-            if ((uses.uses[i].use.sit || uses.uses[i].use.lie) && uses.uses[i].on) continue;   // (someone is on it)
+            // (someone is on it: the spot book's, ADR-0578 -- a seat's on-flag is only what it is doing, a rocking chair rocking)
             if ((uses.uses[i].use.sit || uses.uses[i].use.lie) && heldByOther(prefabUseSpot(ctx.world, e, static_cast<uint32_t>(i)))) continue;
             if (!prefabUseOffered(uses, i)) continue;
             if (!modelMarkerWorld(ctx.world, e, uses.uses[i].use.at, at, turn)) continue;
@@ -510,10 +510,9 @@ void PrefabUseSystem::update(FrameContext& ctx) {
             for (std::size_t i = 0; i < as.uses.size(); ++i) {
                 Vec3 at;
                 Quat turn;
-                if ((as.uses[i].use.sit || as.uses[i].use.lie) && as.uses[i].on) continue;   // (someone is on it)
                 if ((as.uses[i].use.sit || as.uses[i].use.lie) &&
                     heldByOther(SpotKey{SpotGroup{holder, static_cast<uint32_t>(ci)}, static_cast<uint32_t>(i)}))
-                    continue;   // (...or one of the city's people has it: the book, ADR-0576)
+                    continue;   // (someone is on it: the spot book's, ADR-0578)
                 if (!prefabUseOffered(as, i) || !batchCopyMarker(c, as.uses[i].use.at, at, turn)) continue;
                 if (std::hypot(at.x - feet.x, at.z - feet.z) > REACH || at.y < feet.y - 0.5 || at.y > feet.y + 2.6) continue;
                 batchNear.push_back(BatchNear{holder, static_cast<uint32_t>(ci), i, at, prefabUseWord(as.uses[i]), c.prefab,

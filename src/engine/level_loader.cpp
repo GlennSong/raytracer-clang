@@ -8854,9 +8854,8 @@ bool LevelLoader::load(const std::string& path,
                     streetBodies.add(c);
                 }
                 // THE SEATS AND THE TIMETABLES OF THE STOPS (ADR-0575): every seat marker of a kerb prop's model is a place
-                // the city's people sit (its sit spots, as a fountain's rim: the city marks the copy's seat taken when
-                // someone sits there, findBatchUse), and a stop's "timetable" marker is where the lines calling there
-                // are written
+                // the city's people sit (its sit spots, as a fountain's rim; who is on it is the spot book's, ADR-0576),
+                // and a stop's "timetable" marker is where the lines calling there are written
                 std::vector<engine::ShopSign> posterSigns;   // (the shelters' adverts, ADR-0575)
                 world.each<CitySimConfig>([&](Entity, CitySimConfig& cfg) {
                     for (std::size_t pi = 0; pi < fplan.props.size(); ++pi) {
