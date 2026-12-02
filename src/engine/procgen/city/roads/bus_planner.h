@@ -40,11 +40,27 @@ struct BusPlanParams {
     Real reach = 220;           // coverage: a street point this near a stop is served
     std::string idPrefix = "B"; // lines "B1", "B2"...; stops "B1-01"...
     std::string namePrefix;     // lines "<namePrefix>Line 1"... (a town's name and a space: "Saltwood Line 1")
+    std::string kind;           // the lines' kind (ModelBusLine::kind: "local", "regional"; empty: local)
+    std::string labelPrefix;    // each line's board label: this and its number in the plan ("1", "2"...; "X1"...)
     // A TOWN'S OWN LINES (ADR-0574): the town's limits (the level's districts hub `limits`, as the lots read them); empty:
     // the whole model. Its hubs and stops are on its own streets, coverage and street share count only them, and a
     // section outside drives `outsidePrice` times slower to the router, so a loop keeps to the town where it can.
     std::vector<Poly2> area;
     Real outsidePrice = 20;
+    // LINES BETWEEN TOWNS (ADR-0574): the hubs given -- each a town's centre and name -- instead of picked. Each is the
+    // kerb-lane point nearest its centre in the part of the roads a bus can drive round (none within `hubReach`: that
+    // town is left out, and the note says which way a bus cannot go between it and the rest); every line runs through
+    // all of them in their order round the middle, the second (`bothWays`) the other way round; a stop stands only
+    // within `stopsWithin` of a hub's centre, named for the town, at most `stopsPerHub` there.
+    struct Hub {
+        Vec2 at;
+        std::string name;
+    };
+    std::vector<Hub> givenHubs;
+    Real hubReach = 800;
+    bool bothWays = false;
+    Real stopsWithin = 0;       // 0: stops all along the line (a town's own lines)
+    int stopsPerHub = 2;
 };
 
 struct BusPlan {

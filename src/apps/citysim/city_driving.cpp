@@ -1,6 +1,7 @@
 #include "city_driving.h"
 
 #include "city_car.h"
+#include "trip_plan.h"            // TransitTimetable: the far buses' clock (ADR-0574)
 
 #include "../driving/act.h"            // registerMoveNeeds
 #include "../driving/give_way.h"       // registerJunctionFacts
@@ -125,26 +126,44 @@ const BusService& busService() {
             return b;
         }
         const nlohmann::json doc = nlohmann::json::parse(in, nullptr, false);
-        if (doc.is_discarded() || !doc.contains("headway_minutes") || !doc.contains("most_buses_per_line") || !doc.contains("dwell_seconds") ||
-            !doc.contains("traffic_factor") || !doc.contains("capacity") || !doc.contains("door_seconds") ||
-            !doc.contains("doors_shut_before")) {
-            LOG_WARN << "[buses] " << path << ": not JSON, or a number is missing (headway_minutes, most_buses_per_line, dwell_seconds, "
-                                              "traffic_factor, capacity, door_seconds, doors_shut_before): no bus runs";
+        if (doc.is_discarded() || !doc.contains("kinds") || !doc["kinds"].is_object() || !doc.contains("dwell_seconds") ||
+            !doc.contains("capacity") || !doc.contains("door_seconds") || !doc.contains("doors_shut_before")) {
+            LOG_WARN << "[buses] " << path << ": not JSON, or a number is missing (kinds, dwell_seconds, capacity, door_seconds, "
+                                              "doors_shut_before): no bus runs";
             return b;
         }
-        b.headwayMinutes = doc["headway_minutes"].get<Real>();
-        b.mostBusesPerLine = doc["most_buses_per_line"].get<int>();
+        bool kindsOk = doc["kinds"].contains("local");
+        for (const auto& [name, kj] : doc["kinds"].items()) {
+            BusService::Kind k;
+            k.name = name;
+            if (!kj.is_object() || !kj.contains("headway_minutes") || !kj.contains("most_buses_per_line") || !kj.contains("traffic_factor")) {
+                LOG_WARN << "[buses] " << path << ": kind " << name << " wants headway_minutes, most_buses_per_line, traffic_factor";
+                kindsOk = false;
+                continue;
+            }
+            k.headwayMinutes = kj["headway_minutes"].get<Real>();
+            k.mostBusesPerLine = kj["most_buses_per_line"].get<int>();
+            k.trafficFactor = kj["traffic_factor"].get<Real>();
+            kindsOk = kindsOk && k.headwayMinutes > 0 && k.mostBusesPerLine > 0 && k.trafficFactor >= 1;
+            b.kinds.push_back(k);
+        }
         b.dwellSeconds = doc["dwell_seconds"].get<Real>();
-        b.trafficFactor = doc["traffic_factor"].get<Real>();
+        b.changeWalkMetres = doc.value("change_walk_metres", Real(0));
         b.capacity = doc["capacity"].get<int>();
         b.doorSeconds = doc["door_seconds"].get<Real>();
         b.doorsShutBefore = doc["doors_shut_before"].get<Real>();
-        b.usable = b.headwayMinutes > 0 && b.mostBusesPerLine > 0 && b.dwellSeconds >= 0 && b.trafficFactor >= 1 && b.capacity > 0 &&
-                   b.doorSeconds > 0 && b.doorsShutBefore >= 0 && 2 * b.doorSeconds + b.doorsShutBefore < b.dwellSeconds;
+        b.usable = kindsOk && b.dwellSeconds >= 0 && b.capacity > 0 && b.doorSeconds > 0 && b.doorsShutBefore >= 0 &&
+                   2 * b.doorSeconds + b.doorsShutBefore < b.dwellSeconds;
         if (!b.usable) LOG_WARN << "[buses] " << path << ": a number is out of range: no bus runs";
         return b;
     }();
     return service;
+}
+
+const BusService::Kind* BusService::kind(const std::string& name) const {
+    for (const Kind& k : kinds)
+        if (k.name == name) return &k;
+    return nullptr;
 }
 
 Real busDoorsOpenness(const CityBusRuns& runs) {
@@ -343,6 +362,7 @@ void DrivingHost::reset() {
     guestEvents_.clear();
     placesOfClass_.clear();
     placesFound_.clear();
+    busStopsAt_.clear();
     measurements_ = std::make_unique<driving::Measurements>();
     counts_ = DrivingCounts();
     cost_ = Cost();
@@ -425,6 +445,130 @@ std::string DrivingHost::begin(driving::Driving& d, engine::World& world, uint32
     return line;
 }
 
+// ---- The buses' far tier (ADR-0574) ----------------------------------------------------------------------------------
+
+Real DrivingHost::busLegClock(uint32_t line, uint32_t from) const {
+    if (!busTimetable_ || line >= busTimetable_->lines.size() || busTimetable_->lines[line].stops.empty()) return 0;
+    const std::vector<TransitTimetable::Stop>& stops = busTimetable_->lines[line].stops;
+    return std::max(Real(1), stops[from % stops.size()].toNextSeconds - busService().dwellSeconds);
+}
+
+const DrivingHost::BusStopAt& DrivingHost::busStopAt(const driving::Driving& d, uint32_t line, uint32_t stop) {
+    const engine::RoadModel* m = d.model();
+    if (busStopsAt_.empty() && m) {
+        busStopsAt_.resize(m->busLines.size());
+        for (std::size_t L = 0; L < m->busLines.size(); ++L)
+            for (const engine::ModelBusStop& st : m->busLines[L].stops) {
+                const engine::KerbLanePlace k = m->busStopLane(st);
+                BusStopAt a;
+                a.valid = k.valid();
+                a.at = k.at;
+                a.lane.path = k.path;
+                a.lane.along = k.along;
+                busStopsAt_[L].push_back(a);
+            }
+    }
+    static const BusStopAt none;
+    if (line >= busStopsAt_.size() || stop >= busStopsAt_[line].size()) return none;
+    return busStopsAt_[line][stop];
+}
+
+bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns& runs, Real dt) {
+    const engine::RoadModel* m = d.model();
+    if (!busTier_.on || !busTimetable_ || !m || runs.line >= m->busLines.size()) return false;
+    const engine::ModelBusLine& line = m->busLines[runs.line];
+    const uint32_t n = static_cast<uint32_t>(line.stops.size());
+    if (n < 2) return false;
+    const CityCarBody& body = *carWorld_->get<CityCarBody>(e);
+    const driving::CarId car(body.id);
+    engine::Transform& t = *carWorld_->get<engine::Transform>(e);
+    const uint32_t prev = (runs.stop + n - 1) % n;
+    const auto stopAt = [&](uint32_t k) { return busStopAt(d, runs.line, k).at; };
+    if (!runs.far) {
+        // ON THE ROAD: lowered beyond the demote radius (not one the player rides, nor one physics carries)
+        if (carWorld_->has<CityCarCarriesPlayer>(e)) return false;
+        const bool placed = d.car(car) != nullptr;
+        if (placed && d.carried(car)) return false;
+        if ((carPosition(t) - busTier_.centre).length() <= busTier_.demote) return false;
+        if (placed) {
+            const driving::TripId trip = d.tripOf(car);
+            if (trip.valid()) d.endTrip(trip);
+            d.removeCar(car);
+            carWorld_->remove<CityCarOnLane>(e);
+            --counts_.placed;
+        }
+        runs.far = true;
+        runs.legClock = busLegClock(runs.line, prev);
+        // standing (or never put down: standing at the stop it starts from) the dwell left; driving, the leg's clock
+        // less the time it has driven
+        if (runs.standing || !placed) {
+            runs.standing = true;
+            runs.clockLeft = placed ? runs.dwellLeft : busService().dwellSeconds;
+        } else {
+            runs.clockLeft = std::max(Real(0), runs.legClock - runs.driving);
+        }
+        ++counts_.busLowered;
+        ++counts_.busesFar;
+        return true;
+    }
+    // FAR: the clock runs the line
+    runs.clockLeft -= dt;
+    while (runs.clockLeft <= 0) {
+        if (runs.standing) {   // (leaves the stop for the next)
+            runs.standing = false;
+            const uint32_t from = runs.stop;
+            runs.stop = (runs.stop + 1) % n;
+            runs.legClock = busLegClock(runs.line, from);
+            runs.clockLeft += runs.legClock;
+        } else {               // (calls at its stop)
+            runs.standing = true;
+            runs.clockLeft += busService().dwellSeconds;
+            ++runs.calls;
+            ++counts_.busCalls;
+            ++counts_.busFarCalls;
+        }
+    }
+    // where the clock has it: at its stop, or that share of the way from the last one in a straight line (as the
+    // brain judges a far walker, by its leg's ends)
+    const uint32_t from = (runs.stop + n - 1) % n;
+    const Real done = runs.standing || runs.legClock <= 0 ? Real(1) : std::clamp(1 - runs.clockLeft / runs.legClock, Real(0), Real(1));
+    const Vec2 a = stopAt(from), b = stopAt(runs.stop);
+    const Vec2 at = a + (b - a) * done;
+    setCarPose(t, at, b - a, t.position.y);
+    if ((at - busTier_.centre).length() >= busTier_.promote) return true;
+    // RAISED: put on the road where the clock has it -- standing at its stop, or part-way along its leg
+    const BusStopAt& sa = busStopAt(d, runs.line, from);
+    const BusStopAt& sb = busStopAt(d, runs.line, runs.stop);
+    if (!sa.valid || !sb.valid) return true;
+    const driving::PathPoint pa = sa.lane, pb = sb.lane;
+    const Real length = d.vehicleClasses().at(body.vehicleClass).length;
+    bool put = false;
+    if (runs.standing) {
+        put = driving::roomFor(*d.roads(), d.pathLists(), pb, length, kStartRoom) && d.placeCar(car, body.vehicleClass, pb);
+    } else {
+        put = driving::putCarAlong(d, car, body.vehicleClass, pa, pb, done, 10.0, 3.0, 5);
+    }
+    if (!put) {
+        ++counts_.busRaiseWaited;
+        return true;
+    }
+    runs.far = false;
+    --counts_.busesFar;
+    ++counts_.busRaised;
+    ++counts_.placed;
+    CityCarOnLane lane;
+    lane.car = car;
+    copyPose(d, *d.car(car), carWorld_->add<CityCarOnLane>(e, lane), t);
+    if (engine::PrevTransform* p = carWorld_->get<engine::PrevTransform>(e)) p->value = t;
+    if (runs.standing) {
+        runs.dwellLeft = runs.clockLeft;
+    } else {
+        sendOn(d, e);
+        runs.partLeg = true;
+    }
+    return false;
+}
+
 void DrivingHost::tick(driving::Driving& d, Real dt) {
     // (where each car entity is as the tick begins, which the drawing blends from)
     if (carWorld_) carTickBegins(*carWorld_);
@@ -463,10 +607,11 @@ void DrivingHost::tick(driving::Driving& d, Real dt) {
             bus->dwellLeft = busService().dwellSeconds;
             ++bus->calls;
             ++counts_.busCalls;
-            if (bus->freeFlow > 0) {
+            if (bus->freeFlow > 0 && !bus->partLeg) {
                 counts_.busDriven += bus->driving;
                 counts_.busFreeFlow += bus->freeFlow;
             }
+            bus->partLeg = false;
             continue;
         }
         sendOn(d, e);
@@ -474,6 +619,7 @@ void DrivingHost::tick(driving::Driving& d, Real dt) {
     for (const std::pair<uint32_t, engine::Entity>& c : own) {
         const driving::CarId car(c.first);
         const engine::Entity e = c.second;
+        if (CityBusRuns* bus = carWorld_->get<CityBusRuns>(e); bus && busTierStep(d, e, *bus, dt)) continue;   // (far: the clock's)
         if (CityBusRuns* bus = carWorld_->get<CityBusRuns>(e); bus && !bus->standing) bus->driving += dt;
         if (CityBusRuns* bus = carWorld_->get<CityBusRuns>(e); bus && bus->standing && d.car(car)) {
             bus->dwellLeft -= dt;

@@ -2356,7 +2356,7 @@ template <class IO, class W> void fields(IO& io, W& w, ModelWalkway*) {
 template <class IO, class S> void fields(IO& io, S& s, ModelBusStop*) {
     io(s.id); io(s.name); io(s.streetId); io(s.street); io(s.station); io(s.kerb);
 }
-template <class IO, class L> void fields(IO& io, L& l, ModelBusLine*) { io(l.id); io(l.name); io(l.stops); }
+template <class IO, class L> void fields(IO& io, L& l, ModelBusLine*) { io(l.id); io(l.name); io(l.kind); io(l.label); io(l.stops); }
 template <class IO, class S> void fields(IO& io, S& s, ModelLaneSpan*) { io(s.street); io(s.from); io(s.to); }
 template <class IO, class L> void fields(IO& io, L& l, ModelLane*) {
     io(l.id); io(l.kind); io(l.edge); io(l.dir); io(l.slot); io(l.width); io(l.curve); io(l.spineFrom); io(l.spineTo); io(l.streets);

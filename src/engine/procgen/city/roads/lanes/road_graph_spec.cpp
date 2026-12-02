@@ -542,6 +542,8 @@ RoadLabGraph RoadLabGraph::fromJson(const nlohmann::json& spec, const std::strin
             ModelBusLine line;
             line.id = lj.at("id").get<std::string>();
             line.name = lj.value("name", std::string());
+            line.kind = lj.value("kind", std::string());
+            line.label = lj.value("label", std::string());
             for (const nlohmann::json& sj : lj.at("stops")) {
                 ModelBusStop stop;
                 stop.id = sj.at("id").get<std::string>();

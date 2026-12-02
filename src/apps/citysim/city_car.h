@@ -163,6 +163,11 @@ struct CityBusRuns {
     uint64_t calls = 0;      // stops called at since it was put down
     Real driving = 0;        // seconds since it set off for `stop` (the leg's time so far, on the road)
     Real freeFlow = 0;       // ...and the leg's time at the free-flow speed (its route's), for the timetable's measure
+    bool partLeg = false;    // ...set off part-way along its leg (raised from far): not measured
+    // FAR (ADR-0574): off the road, the clock runs its line as the timetable has it -- `clockLeft` seconds more of the
+    // leg to `stop` (or of standing there), of `legClock` for the whole leg; raised onto the road where the clock has it
+    bool far = false;
+    Real clockLeft = 0, legClock = 0;
 };
 
 // THE PLAYER RIDES IN IT (ADR-0486): a bus with the player aboard as a passenger (BusRideSystem sets and clears it). The

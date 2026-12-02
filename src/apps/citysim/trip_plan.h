@@ -38,6 +38,9 @@ using engine::Vec2;
 // THE MOST LEGS A PLAN HOLDS (agent-brain-design.md section 12): a way of making the trip that would need more is
 // refused and the next cheapest is taken, so a plan can never grow without end.
 constexpr int kMaxPlanLegs = 8;
+// A TRIP BY TRANSIT RIDES AT MOST THIS MANY LINES (ADR-0574): two changes -- a local bus to the regional one and on to
+// another town's local, or to a train (its walk, rides, changes and last walk fit kMaxPlanLegs: 2 * 3 + 1)
+constexpr int kMostRides = 3;
 // THE MOST TRAITS a person can be dealt (TravelCatalog::traits): one bit each of a byte in a person's record.
 constexpr int kMaxTraits = 8;
 
@@ -222,6 +225,14 @@ struct TransitTimetable {
     // the first line of `network` (-1: none), and whether there is any
     int firstOf(const std::string& network) const;
     bool any(const std::string& network) const { return firstOf(network) >= 0; }
+    // WHERE A RIDER CAN CHANGE (ADR-0574): for each line's each stop, the stops of the other lines whose waiting places
+    // lie within a short walk of it (linkTransfers, made once with the timetable: the planner reads it from many threads)
+    struct Transfer {
+        uint32_t line = 0, stop = 0;
+        Real metres = 0;
+    };
+    std::vector<std::vector<std::vector<Transfer>>> transfers;   // [line][stop]
+    void linkTransfers(Real walkMetres);
 };
 
 // THE BEST RIDE between two points on `network`'s lines (ADR-0484): the line and the two stops (each within `reach` of
@@ -235,6 +246,23 @@ struct TransitRide {
     bool found() const { return line >= 0; }
 };
 TransitRide bestRide(const TransitTimetable& tt, const std::string& network, Vec2 from, Vec2 to, Real walkPace, Real reach);
+
+// THE BEST JOURNEY WITH CHANGES (ADR-0574): as bestRide, but up to `mostRides` rides, a change between two lines where
+// one's stop lies within the timetable's transfer walk of the other's (linkTransfers) -- the walk between them in a
+// straight line, the new line's mean wait and its ways in and out. Lines of every network named in `networks` (each
+// with its own reach from the trip's ends) may be ridden: a local bus to the regional one, the regional to a train.
+// Found by a least-cost search over (line, stop, rides so far). One ride is exactly bestRide's choice of the networks'.
+struct TransitJourney {
+    struct Ride {
+        int line = -1, board = -1, alight = -1;
+        Real seconds = 0;   // the mean wait, the way in and out, and the ride, as bestRide's rideSeconds
+    };
+    std::vector<Ride> rides;
+    Real estimate = 0;   // the walks in straight lines (to, between and from the stops) and the rides
+    bool found() const { return !rides.empty(); }
+};
+TransitJourney bestJourney(const TransitTimetable& tt, const std::vector<std::pair<std::string, Real>>& networks, Vec2 from, Vec2 to,
+                           Real walkPace, int mostRides);
 
 // The network a plan is routed on: the road model, the walker on its walks (route.h bindWalker), the driving, whose
 // router prices a leg on the roads (none: no leg on the roads can be made), and the transit timetable (none: no bus,

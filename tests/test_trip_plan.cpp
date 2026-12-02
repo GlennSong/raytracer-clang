@@ -351,3 +351,42 @@ TEST_CASE(trip_plan_prices_a_bus_trip_by_the_timetable) {
     const TripPlan none = planTrip(nav, cat, far);
     CHECK(!none.options[2].offered && none.reason.find("bus") == std::string::npos);
 }
+
+// A CHANGE OF LINE (ADR-0574): two lines that share no stop near both ends but meet at one place (stops 50 m apart)
+// are ridden one after the other -- on to the first, off at the meeting place, a walk to the second, its mean wait,
+// on to the door; with only one ride allowed there is no journey; and the single-ride answer is bestRide's.
+TEST_CASE(trip_plan_bus_journey_changes_lines_where_two_meet) {
+    TransitTimetable tt;
+    TransitTimetable::Line a, b;
+    a.network = b.network = "bus";
+    a.source = 0;
+    b.source = 1;
+    a.headwaySeconds = 480;
+    b.headwaySeconds = 1200;
+    // line A along the x axis, 0 -> 3000 m; line B up from where A ends, (3050, 0) -> (3050, 3000)
+    for (const Real x : {0.0, 1000.0, 2000.0, 3000.0}) a.stops.push_back(TransitTimetable::Stop{Vec2(x, 0), 120.0, 0});
+    for (const Real y : {0.0, 1000.0, 2000.0, 3000.0}) b.stops.push_back(TransitTimetable::Stop{Vec2(3050, y), 120.0, 0});
+    tt.lines = {a, b};
+    tt.linkTransfers(300);
+    CHECK(tt.transfers.size() == 2u && tt.transfers[0][3].size() == 1u && tt.transfers[0][3][0].line == 1u);
+    const std::vector<std::pair<std::string, Real>> nets{{"bus", 800}};
+    const TransitJourney j = bestJourney(tt, nets, Vec2(0, 100), Vec2(3050, 2900), 1.4, 3);
+    CHECK(j.rides.size() == 2u);
+    if (j.rides.size() == 2u) {
+        CHECK(j.rides[0].line == 0 && j.rides[0].board == 0 && j.rides[0].alight == 3);
+        CHECK(j.rides[1].line == 1 && j.rides[1].board == 0 && j.rides[1].alight == 3);
+        // the first ride: A's mean wait (240 s) and three legs (360 s); the second: B's mean wait (600 s) and three
+        CHECK(std::fabs(j.rides[0].seconds - 600.0) < 1e-6 && std::fabs(j.rides[1].seconds - 960.0) < 1e-6);
+        // the estimate: the walks (100 m, the 50 m change, 100 m) at 1.4 m/s and both rides
+        CHECK(std::fabs(j.estimate - (250.0 / 1.4 + 600.0 + 960.0)) < 1e-6);
+    }
+    CHECK(!bestJourney(tt, nets, Vec2(0, 100), Vec2(3050, 2900), 1.4, 1).found());
+    // one ride: as bestRide
+    const TransitJourney one = bestJourney(tt, nets, Vec2(0, 100), Vec2(2000, 100), 1.4, 3);
+    const TransitRide r = bestRide(tt, "bus", Vec2(0, 100), Vec2(2000, 100), 1.4, 800);
+    CHECK(one.rides.size() == 1u && r.found());
+    if (one.rides.size() == 1u && r.found()) {
+        CHECK(one.rides[0].line == r.line && one.rides[0].board == r.board && one.rides[0].alight == r.alight);
+        CHECK(std::fabs(one.rides[0].seconds - r.rideSeconds) < 1e-6 && std::fabs(one.estimate - r.estimate) < 1e-6);
+    }
+}

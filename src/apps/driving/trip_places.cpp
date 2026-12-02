@@ -109,6 +109,22 @@ bool roomFor(const engine::LaneGraph& roads, const PathLists& lists, const PathP
     return carsOnStretch(lists, front.path, rear - gap, front.along + gap).empty();
 }
 
+bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to,
+                 Real fractionDone, Real step, Real gap, int tries) {
+    const engine::LaneGraph* roads = driving.roads();
+    if (!roads || vehicleClass >= driving.vehicleClasses().size()) return false;
+    const Route route = driving.routeBetween(vehicleClass, from, to);
+    if (!route.found) return false;
+    const Real length = driving.vehicleClasses().at(vehicleClass).length;
+    const Real first = std::clamp(fractionDone, Real(0), Real(1)) * route.metres;
+    for (int k = 0; k < tries; ++k) {
+        PathPoint at;
+        if (!pointAlong(route, *roads, first + step * static_cast<Real>(k), at)) return false;
+        if (roomFor(*roads, driving.pathLists(), at, length, gap) && driving.placeCar(car, vehicleClass, at)) return true;
+    }
+    return false;
+}
+
 TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId car, uint32_t vehicleClass, Real gap,
                             uint32_t seed, PersonId person, uint32_t& draw, uint32_t maxTries) {
     TripPlacing r;

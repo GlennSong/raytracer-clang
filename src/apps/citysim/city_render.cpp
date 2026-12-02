@@ -1857,7 +1857,8 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
             const Vec2 p = model->busStopLane(line.stops[k]).at, q = model->busStopLane(line.stops[(k + 1) % line.stops.size()]).at;
             a2 += p.x * q.y - q.x * p.y;
         }
-        busLineRow_[L] = row(std::to_string(L + 1) + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
+        // (the line's own label, its town's number or a regional one, ADR-0574; none: its number in the file)
+        busLineRow_[L] = row((line.label.empty() ? std::to_string(L + 1) : upper(line.label)) + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
         for (const engine::ModelBusStop& stop : line.stops) {
             std::string name = stop.name;
             const std::size_t sp = name.find_last_of(' ');
@@ -1988,9 +1989,9 @@ void CityRenderSystem::syncBusBoards(World& world) {
         world.each<CityBusRuns, CityCarBody, engine::Transform>([&](Entity e, CityBusRuns& runs, CityCarBody& body, engine::Transform& t) {
             char b[192];
             const Vec2 h = carHeading(t);
-            std::snprintf(b, sizeof b, " | bus %u line %u %s stop %u at %.1f %.1f %.1f heading %.2f %.2f aboard %d", body.id, runs.line + 1,
+            std::snprintf(b, sizeof b, " | bus %u line %u %s stop %u at %.1f %.1f %.1f heading %.2f %.2f aboard %d%s", body.id, runs.line + 1,
                           runs.standing ? "standing at" : "going to", runs.stop + 1, t.position.x, t.position.y, t.position.z, h.x, h.y,
-                          sim_.buses().aboardOn(e));
+                          sim_.buses().aboardOn(e), runs.far ? " far (on the clock)" : "");
             rows.push_back({body.id, b});
         });
         std::sort(rows.begin(), rows.end());

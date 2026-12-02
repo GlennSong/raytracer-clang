@@ -36,6 +36,7 @@
 namespace citysim {
 
 struct CityCarRoams;
+struct TransitTimetable;   // (trip_plan.h: the buses' far tier times their legs by it, ADR-0574)
 using engine::Real;
 
 // HOW THE HAND-OVER PICKS PLACES (metres), named here because the rule set says how drivers drive, not where the lab
@@ -73,10 +74,21 @@ constexpr Real kBrakeLampDecel = 0.5;
 // is and where it came from). `usable` false: the file is missing or lacks a number, and no bus runs (the log says why).
 struct BusService {
     bool usable = false;
-    Real headwayMinutes = 0;
-    int mostBusesPerLine = 0;
+    // EACH KIND OF LINE's service (ADR-0574; a line's ModelBusLine::kind, "local" when it names none): how often a bus
+    // comes, at most how many a line, and its legs as driven over the same legs at the free-flow speed
+    struct Kind {
+        std::string name;
+        Real headwayMinutes = 0;
+        int mostBusesPerLine = 0;
+        Real trafficFactor = 1;
+    };
+    std::vector<Kind> kinds;
+    // the kind named `name` ("" and unknown: none)
+    const Kind* kind(const std::string& name) const;
+    // ...of a line: its own kind's, or "local"'s
+    const Kind* kindOf(const std::string& lineKind) const { return kind(lineKind.empty() ? std::string("local") : lineKind); }
     Real dwellSeconds = 0;
-    Real trafficFactor = 1;   // a bus's leg as driven over the same leg at the free-flow speed (measured)
+    Real changeWalkMetres = 0;   // a change between two lines (bus or train) is a walk of at most this between stops
     int capacity = 0;         // people aboard one bus at most
     Real doorSeconds = 0;       // its doors' time to slide open, or shut
     Real doorsShutBefore = 0;   // ...fully shut this long before it pulls away
@@ -104,6 +116,10 @@ struct DrivingCounts {
     // THE BUSES' LEGS AS DRIVEN (ADR-0484): their seconds from one stop to the next on the road, and the same legs at the
     // free-flow speed (their routes'): what traffic and the lights cost a bus, the service file's `traffic_factor`
     double busDriven = 0, busFreeFlow = 0;
+    // THE BUSES' FAR TIER (ADR-0574): buses off the road on the clock now, and how often one was lowered, raised, or
+    // waited for room to be raised; the stops far buses called at (of busCalls)
+    uint32_t busesFar = 0;
+    uint64_t busLowered = 0, busRaised = 0, busRaiseWaited = 0, busFarCalls = 0;
 };
 
 class DrivingHost {
@@ -140,6 +156,22 @@ public:
     // Is the model's car `car` braking (its acceleration below -kBrakeLampDecel, or held at rest on its trip)?
     static bool braking(const driving::Driving& d, driving::CarId car);
 
+    // THE BUSES' FAR TIER (ADR-0574), the household cars' (ADR-0516..0518) for a bus: beyond `demote` metres of
+    // `centre` a bus leaves the road and the clock runs its line -- each leg the timetable's time (`timetable`, the
+    // riders' own: its route at the free-flow speed times the traffic factor), each stop the dwell -- and within
+    // `promote` it is put back on the road where the clock has it (part-way along its leg, or standing at its stop).
+    // Its riders get on and off at the stops it stands at either way (BusRiders). `on` false (no player, or no
+    // timetable): every bus drives on the road.
+    struct BusTier {
+        bool on = false;
+        engine::Vec2 centre{0, 0};
+        Real promote = 0, demote = 0;
+    };
+    void setBusTier(const BusTier& tier, const TransitTimetable* timetable) {
+        busTier_ = tier;
+        busTimetable_ = timetable;
+    }
+
     const DrivingCounts& counts() const { return counts_; }
     const driving::Measurements& measurements() const { return *measurements_; }
     // `driving?`: one line -- cars placed, moving, standing, trips, arrivals, cars put down again, routes not found,
@@ -171,6 +203,11 @@ private:
     bool keptForGuest(const driving::Event& e, const OwnCars& own);
     // The model's pose of every car entity on its road, copied in.
     void mirrorCarEntities(const driving::Driving& d);
+    // THE BUS'S FAR TIER (setBusTier): one bus a tick -- lowered off the road, its clock run, raised back onto it.
+    // True when the bus is far (and so the rest of the tick's work passes over it).
+    bool busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns& runs, Real dt);
+    // the timetable's seconds for the leg from stop `from` of `line` to the next, driving only (no dwell)
+    Real busLegClock(uint32_t line, uint32_t from) const;
 
     engine::World* carWorld_ = nullptr;        // where the car entities are (begin)
     std::vector<driving::Event> guestEvents_;  // the events of cars not the host's own, until taken
@@ -181,6 +218,16 @@ private:
     std::unique_ptr<driving::Measurements> measurements_ = std::make_unique<driving::Measurements>();
     DrivingCounts counts_;
     Cost cost_;
+    BusTier busTier_;
+    const TransitTimetable* busTimetable_ = nullptr;
+    // each line's stops where their buses stand (RoadModel::busStopLane, asked once): the far tier's every tick
+    struct BusStopAt {
+        bool valid = false;
+        engine::Vec2 at{0, 0};
+        driving::PathPoint lane;
+    };
+    std::vector<std::vector<BusStopAt>> busStopsAt_;
+    const BusStopAt& busStopAt(const driving::Driving& d, uint32_t line, uint32_t stop);
 };
 
 // READS THE RULE SET `file` (a path under assets/scripts, as a level names it) and hands it to `d` with the facts the

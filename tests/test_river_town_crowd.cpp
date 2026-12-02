@@ -751,6 +751,14 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     CHECK(c.farParked > 0u);
     CHECK(c.raisedAtStart == 0u);   // (ADR-0518: a driver raised mid-drive has the car put along its route, never at the start)
     std::printf("    [far] the most cars away at once %d\n", mostAway);
+    {   // THE BUSES' FAR TIER (ADR-0574): lowered beyond the ring, raised onto the road where the clock has them
+        const citysim::DrivingCounts& dc = sim.drivingHost().counts();
+        std::printf("    [far] buses %u, %u far now; lowered %llu, raised %llu (waited for room %llu); stops called at %llu (far %llu)\n",
+                    dc.buses, dc.busesFar, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised),
+                    static_cast<unsigned long long>(dc.busRaiseWaited), static_cast<unsigned long long>(dc.busCalls),
+                    static_cast<unsigned long long>(dc.busFarCalls));
+        CHECK(dc.busLowered > 0u && dc.busRaised > 0u);
+    }
     {   // WHERE THE PLANS COME FROM (ADR-0529's count)
         const citysim::brain::BrainCounts& mc = b.machine()->counts();
         std::string line;
@@ -830,6 +838,8 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // out 2703 -> 2726, arrived 2219 -> 2268, at work 1538 -> 1603; far drives 159 -> 164, stood in their space 29 -> 40;
     // lowered at the wheel 69 -> 84 (all on the road); raised mid-drive 129 -> 123; 0x1f960864ce5b31a4 ->
     // 0xdb36a85492e85242)
+    // (ADR-0574, the buses' far tier: 10 of the 13 buses far at the end, 19 lowered, 9 raised, 51 of the 75 stops called
+    // at on the clock; every count above the same; 0xdb36a85492e85242 -> 0xadeed443bd0891b7)
     if (kFarMinutes == 15) {
         CHECK(mostFar == 3072);
         CHECK(c.lowered == 3311u && c.raised == 656u && c.farVisits == 3197u);
@@ -839,7 +849,7 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
         CHECK(c.drivenByClock == 164u && c.farParked == 40u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 84u && c.loweredOnRoad == 84u);
         CHECK(c.raisedOnRoute == 123u && c.raiseWaited == 0u);
-        CHECK(hash == 0xdb36a85492e85242ull);
+        CHECK(hash == 0xadeed443bd0891b7ull);
     }
 }
 

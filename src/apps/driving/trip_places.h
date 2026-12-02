@@ -100,6 +100,13 @@ struct TripPlacing {
 TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId car, uint32_t vehicleClass, Real gap,
                             uint32_t seed, PersonId person, uint32_t& draw, uint32_t maxTries);
 
+// PUT A CAR DOWN PART-WAY ALONG ITS ROUTE (ADR-0518; a bus raised mid-leg, ADR-0574): the route from `from` to `to` for
+// `vehicleClass`, the point `fractionDone` of its length along it, standing there when `roomFor` has `gap` round it;
+// else `step` metres further on, `tries` places in all. False: no route, or no room at any of them. The car must not
+// already be placed.
+bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to,
+                 Real fractionDone, Real step, Real gap, int tries);
+
 // SEND A PLACED CAR SOMEWHERE: a trip for `person` to a place picked in the part the car's front is on, picking again
 // (Destination question, draws counted as above) while the trip is refused, at most `maxTries` picks. Each refusal for
 // want of a route is counted (and Driving queued a NoRoute event for it). Not done when the car is on no part, is not

@@ -60,8 +60,8 @@ TEST_CASE(level_island_brain_runs_every_household) {
     citysim::CityBrain& b = *bp;
     std::printf("    [island] loaded and built in %.1f s; %d brain people of the sim's %zu agents, %zu cars, %zu markers; %.0f MB\n",
                 loadS, b.residentCount(), sim.agents().size(), b.cars().size(), b.markers().size(), residentMbIsland());
-    // THE TOWNS' OWN BUS LINES (ADR-0574, laid by `lanes_tool buslines island_8_nature.json --towns`): held, every leg
-    // driven by the fleet's bus
+    // THE TOWNS' OWN BUS LINES AND THE ISLAND RING (ADR-0574, laid by `lanes_tool buslines island_8_nature.json --towns
+    // --regional`: 30 local, X1 and X2 regional): held, every leg driven by the fleet's bus
     if (sim.drivingV2()) {
         const driving::Driving& d = *sim.drivingV2();
         const int busClass = d.vehicleClasses().indexOf("bus");
@@ -72,7 +72,7 @@ TEST_CASE(level_island_brain_runs_every_household) {
         std::printf("    [island] bus lines %zu (%zu stops), %zu faults; buses %u\n", d.model()->busLines.size(), stops, faults.size(),
                     sim.drivingHost().counts().buses);
         for (const std::string& f : faults) std::printf("    [island]   %s\n", f.c_str());
-        CHECK(d.model()->busLines.size() == 30u);
+        CHECK(d.model()->busLines.size() == 32u);
         CHECK(faults.empty());
         CHECK(sim.drivingHost().counts().buses > 0u);
     }
@@ -173,6 +173,19 @@ TEST_CASE(level_island_brain_runs_every_household) {
         if (plan.find("train>") == std::string::npos) continue;
         if (byTrain++ == 0) example = plan + " (" + b.planReason(who) + ")";
     }
+    // WITH A CHANGE (ADR-0574): whose plan rides two or more lines (a local bus to the regional one, a bus to a train)
+    int changes = 0, byBus = 0;
+    std::string changeExample;
+    for (int who = 0; who < b.residentCount(); ++who) {
+        const std::string plan = b.planText(who);
+        int rides = 0;
+        for (const char* w : {"bus>", "train>"})
+            for (std::size_t at = plan.find(w); at != std::string::npos; at = plan.find(w, at + 1)) ++rides;
+        byBus += plan.find("bus>") != std::string::npos ? 1 : 0;
+        if (rides >= 2 && changes++ == 0) changeExample = plan;
+    }
+    std::printf("    [island] by bus: %d people's plans ride a bus; %d ride two lines or more, e.g. %s\n", byBus, changes,
+                changeExample.c_str());
     const citysim::TrainRiders::Counts& tc = sim.trainRiders().counts();
     std::printf("    [island] trains: %zu lines, %zu stations; %d people's plans go by train, e.g. %s; near riders: %u went "
                 "in, %u came out; the riders: boarded %llu, got off %llu, a full train left someone %llu times\n",
@@ -188,6 +201,10 @@ TEST_CASE(level_island_brain_runs_every_household) {
                     sim.drivingHost().counts().busFreeFlow > 0 ? sim.drivingHost().counts().busDriven / sim.drivingHost().counts().busFreeFlow : 0.0,
                     static_cast<unsigned long long>(rc.waits), static_cast<unsigned long long>(rc.boardings),
                     static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), c.busRides, c.busWaits);
+        const citysim::DrivingCounts& dc = sim.drivingHost().counts();
+        std::printf("    [island] the buses' far tier: %u far now; lowered %llu, raised %llu (waited for room %llu); far calls %llu\n",
+                    dc.busesFar, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised),
+                    static_cast<unsigned long long>(dc.busRaiseWaited), static_cast<unsigned long long>(dc.busFarCalls));
         CHECK(sim.drivingHost().counts().busCalls > 0u);
     }
     CHECK(b.residentCount() > static_cast<int>(sim.agents().size()) * 9 / 10);   // (the brain runs nearly everyone)

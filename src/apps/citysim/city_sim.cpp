@@ -432,6 +432,11 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
         for (uint32_t li = 0; li < model->busLines.size(); ++li) {
             const engine::ModelBusLine& line = model->busLines[li];
             const std::size_t n = line.stops.size();
+            const BusService::Kind* kind = service.kindOf(line.kind);
+            if (!kind) {
+                LOG_WARN << "[buses] line " << line.id << ": kind \"" << line.kind << "\" is not in the bus service file: no bus runs it";
+                continue;
+            }
             Real loop = 0;
             bool drivable = true;
             for (std::size_t k = 0; k < n && drivable; ++k) {
@@ -444,10 +449,10 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
                 const engine::roads::Route r = a.valid() && b.valid() ? drivingV2_->routeBetween(static_cast<uint32_t>(busClass), pa, pb)
                                                                       : engine::roads::Route();
                 drivable = r.found;
-                loop += r.seconds * service.trafficFactor + service.dwellSeconds;
+                loop += r.seconds * kind->trafficFactor + service.dwellSeconds;
             }
             if (!drivable) continue;   // (said at load: Driving::busLineProblems)
-            const int count = std::clamp(static_cast<int>(std::ceil(loop / (service.headwayMinutes * 60.0))), 1, service.mostBusesPerLine);
+            const int count = std::clamp(static_cast<int>(std::ceil(loop / (kind->headwayMinutes * 60.0))), 1, kind->mostBusesPerLine);
             for (int k = 0; k < count; ++k) {
                 CityCarBody body;
                 body.id = nextCarNumber(world);
@@ -711,7 +716,7 @@ void CitySim::build(int pedCount, uint32_t seed) {
 
 namespace {
 // ---- the population cache (CitySim::setPopulationCacheDir) --------------------------------------------
-constexpr uint32_t kPopulationFormat = 15;   // (15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
+constexpr uint32_t kPopulationFormat = 16;   // (16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
 struct Fnv : engine::bundle::Fnv {
     void real(Real v) { const double d = static_cast<double>(v); pod(d); }
     void vec(const engine::Vec2& v) { real(v.x); real(v.y); }
@@ -1013,14 +1018,24 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             stopPart[l].push_back(walkJoin(st.wait, joined, &part) ? static_cast<int>(part) : -1);
         }
     const bool anyBus = transit_.any("bus");
-    auto byBus = [&](int h, Vec2 hd, int w, Vec2 wd) {
+    // (the planner's own journey by bus, changes and all, ADR-0574: each walk -- to the first stop, between two lines,
+    // from the last -- in one part of the walks)
+    const std::vector<std::pair<std::string, Real>> busNets{{"bus", busReach}};
+    auto busJourney = [&](int h, Vec2 hd, int w, Vec2 wd, Real* secs) {
         if (!anyBus || h < 0 || w < 0) return false;
-        const TransitRide r = bestRide(transit_, "bus", hd, wd, kWalkSpeed, busReach);
-        if (!r.found()) return false;
-        const std::vector<int>& sp = stopPart[static_cast<std::size_t>(r.line)];
-        return sp[static_cast<std::size_t>(r.board)] == walkPoints_.part[static_cast<std::size_t>(h)] &&
-               sp[static_cast<std::size_t>(r.alight)] == walkPoints_.part[static_cast<std::size_t>(w)];
+        const TransitJourney j = bestJourney(transit_, busNets, hd, wd, kWalkSpeed, kMostRides);
+        if (!j.found()) return false;
+        int part = walkPoints_.part[static_cast<std::size_t>(h)];
+        for (const TransitJourney::Ride& r : j.rides) {
+            const std::vector<int>& sp = stopPart[static_cast<std::size_t>(r.line)];
+            if (sp[static_cast<std::size_t>(r.board)] != part) return false;
+            part = sp[static_cast<std::size_t>(r.alight)];
+        }
+        if (part != walkPoints_.part[static_cast<std::size_t>(w)]) return false;
+        if (secs) *secs = j.estimate;
+        return true;
     };
+    auto byBus = [&](int h, Vec2 hd, int w, Vec2 wd) { return busJourney(h, hd, w, wd, nullptr); };
     // ...AND BY CAR (ADR-0573): a driver whose household has a car standing (dealt above) drives where the roads join the
     // kerb lanes beside home and job for every vehicle class
     std::vector<engine::PathId> laneOf(places.places().size());
@@ -1167,6 +1182,16 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             k.real(a.departHome); k.real(a.departWork);
         }
         { const std::string rd = roles_.describe(); k.bytes(rd.data(), rd.size()); }   // the roles hire the staff
+        // (the bus and train lines: a carless worker's job in another town is one a walk and a ride reach, ADR-0573;
+        // a line laid or retimed draws the jobs again, ADR-0574)
+        k.pod(static_cast<uint32_t>(transit_.lines.size()));
+        for (const TransitTimetable::Line& tl : transit_.lines) {
+            k.str(tl.network);
+            k.pod(static_cast<uint8_t>(tl.loop));
+            k.real(tl.headwaySeconds);
+            k.pod(static_cast<uint32_t>(tl.stops.size()));
+            for (const TransitTimetable::Stop& st : tl.stops) { k.vec(st.wait); k.real(st.toNextSeconds); k.real(st.accessSeconds); }
+        }
         popCache_.used = true;
         popCache_.key = k.h;
         char name[40];
@@ -1437,8 +1462,8 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                             secs = railSecs;
                     }
                     if (secs <= 0) {   // (by bus: the planner's own estimate of the ride and its walks, ADR-0573)
-                        const TransitRide r = anyBus ? bestRide(transit_, "bus", a.homeDoor, a.workDoor, kWalkSpeed, busReach) : TransitRide{};
-                        if (r.found() && byBus(hn, a.homeDoor, a.work, a.workDoor)) secs = r.estimate;
+                        Real busSecs = 0;
+                        if (busJourney(hn, a.homeDoor, a.work, a.workDoor, &busSecs)) secs = busSecs;
                     }
                     a.commuteSeconds = secs;
                 }
@@ -2052,6 +2077,7 @@ void CitySim::setRail(const std::vector<engine::RailTrack>& tracks) {
 void CitySim::rebuildTransit() {
     transit_ = buses_.timetable();     // (the bus lines first: a line's index is its bus line's)
     trainRiders_.addTimetable(transit_);
+    transit_.linkTransfers(busService().changeWalkMetres);   // (where a rider can change lines, ADR-0574)
 }
 
 bool CitySim::pedVisible(int i) const {
@@ -2792,7 +2818,16 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
             thingsForDriving(thingsScratch_);
             drivingV2_->setThingsOnRoad(thingsScratch_);
         }
-        if (drivingHost_.active()) drivingHost_.tick(*drivingV2_, simDt);
+        if (drivingHost_.active()) {
+            // (the buses' far tier on the brain's near ring round the player, ADR-0574)
+            DrivingHost::BusTier tier;
+            tier.on = haveTierCenter_ && buses_.any();
+            tier.centre = tierCenter_;
+            tier.promote = pedPromoteRadius;
+            tier.demote = pedDemoteRadius;
+            drivingHost_.setBusTier(tier, buses_.any() ? &buses_.timetable() : nullptr);
+            drivingHost_.tick(*drivingV2_, simDt);
+        }
         else drivingV2_->tick(simDt);
     }
     // THE PEOPLE ON THE BUSES (ADR-0484), after the buses moved: on and off at the stops the buses stand at, reported to

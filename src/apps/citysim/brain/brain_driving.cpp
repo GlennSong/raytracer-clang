@@ -116,22 +116,9 @@ bool DrivingSkill::beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, Pla
 bool DrivingSkill::placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) {
     const driving::CarId id(car.id);
     if (driving_.car(id)) return true;
-    const engine::LaneGraph* roads = driving_.roads();
     driving::PathPoint from, to;
-    if (!roads || vehicleClass >= driving_.vehicleClasses().size() || !lanes_.kerbLane(fromSpace, from) ||
-        !lanes_.kerbLane(toSpace, to))
-        return false;
-    const driving::Route route = driving_.routeBetween(vehicleClass, from, to);
-    if (!route.found) return false;
-    const Real length = driving_.vehicleClasses().at(vehicleClass).length;
-    const Real first = std::clamp(fractionDone, Real(0), Real(1)) * route.metres;
-    for (int k = 0; k < kPlaceTries; ++k) {
-        driving::PathPoint at;
-        if (!driving::pointAlong(route, *roads, first + kPlaceStep * static_cast<Real>(k), at)) return false;
-        if (driving::roomFor(*roads, driving_.pathLists(), at, length, kPlaceGap) && driving_.placeCar(id, vehicleClass, at))
-            return true;
-    }
-    return false;
+    if (!driving_.roads() || !lanes_.kerbLane(fromSpace, from) || !lanes_.kerbLane(toSpace, to)) return false;
+    return driving::putCarAlong(driving_, id, vehicleClass, from, to, fractionDone, kPlaceStep, kPlaceGap, kPlaceTries);
 }
 
 void DrivingSkill::endTrip(CarRef car) {

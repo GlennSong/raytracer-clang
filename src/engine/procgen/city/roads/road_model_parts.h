@@ -386,6 +386,12 @@ struct ModelBusStop {
 struct ModelBusLine {
     std::string id;                  // unique in the road file ("R1")
     std::string name;                // "River Loop"
+    // WHAT KIND OF LINE (ADR-0574): "local" (round one town's streets) or "regional" (between towns); the bus service
+    // file (assets/data/bus_service.json `kinds`) has each kind's headway, cap and traffic factor. Empty: local.
+    std::string kind;
+    // WHAT ITS BOARDS SAY for the line (ADR-0574): the planner's, per town ("1", "2" in each town; "X1" between towns).
+    // Empty: its number in the file.
+    std::string label;
     std::vector<ModelBusStop> stops;
 };
 

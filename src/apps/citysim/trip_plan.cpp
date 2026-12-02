@@ -147,6 +147,137 @@ TransitRide bestRide(const TransitTimetable& tt, const std::string& network, Vec
     return best;
 }
 
+void TransitTimetable::linkTransfers(Real walkMetres) {
+    transfers.assign(lines.size(), {});
+    for (std::size_t L = 0; L < lines.size(); ++L) {
+        transfers[L].assign(lines[L].stops.size(), {});
+        for (std::size_t k = 0; k < lines[L].stops.size(); ++k)
+            for (std::size_t M = 0; M < lines.size(); ++M) {
+                if (M == L) continue;
+                for (std::size_t j = 0; j < lines[M].stops.size(); ++j) {
+                    const Real d = (lines[M].stops[j].wait - lines[L].stops[k].wait).length();
+                    if (d <= walkMetres)
+                        transfers[L][k].push_back({static_cast<uint32_t>(M), static_cast<uint32_t>(j), d});
+                }
+            }
+    }
+}
+
+TransitJourney bestJourney(const TransitTimetable& tt, const std::vector<std::pair<std::string, Real>>& networks, Vec2 from, Vec2 to,
+                           Real walkPace, int mostRides) {
+    TransitJourney best;
+    const Real pace = std::max(walkPace, Real(0.1));
+    const int rides = std::max(1, mostRides);
+    // the lines that may be ridden, and each one's reach from the trip's ends (its network's)
+    std::vector<Real> reachOf(tt.lines.size(), -1);
+    for (std::size_t L = 0; L < tt.lines.size(); ++L)
+        for (const std::pair<std::string, Real>& n : networks)
+            if (tt.lines[L].network == n.first) reachOf[L] = n.second;
+    // THE STATES: on board line L at its stop k having ridden r lines (r 0-based); each the least seconds so far, and
+    // where it was boarded (for the ride's own seconds) and the state the ride began from
+    std::vector<std::size_t> first(tt.lines.size() + 1, 0);
+    for (std::size_t L = 0; L < tt.lines.size(); ++L) first[L + 1] = first[L] + tt.lines[L].stops.size();
+    const std::size_t perRide = first.back();
+    if (perRide == 0) return best;
+    const std::size_t states = perRide * static_cast<std::size_t>(rides);
+    const Real inf = std::numeric_limits<Real>::infinity();
+    std::vector<Real> cost(states, inf), boardedAt(states, 0);
+    std::vector<int64_t> boardState(states, -1), cameFrom(states, -1);   // the state where this ride was boarded; the
+                                                                         // state alighted from before it (-1: from home)
+    struct Q {
+        Real c;
+        std::size_t s;
+        bool operator<(const Q& o) const { return c > o.c || (c == o.c && s > o.s); }
+    };
+    std::vector<Q> heap;
+    const auto push = [&](std::size_t st, Real c, std::size_t boardSt, int64_t prev, Real boardCost) {
+        if (c >= cost[st]) return;
+        cost[st] = c;
+        boardState[st] = static_cast<int64_t>(boardSt);
+        boardedAt[st] = boardCost;
+        cameFrom[st] = prev;
+        heap.push_back({c, st});
+        std::push_heap(heap.begin(), heap.end());
+    };
+    const auto stateOf = [&](std::size_t L, std::size_t k, int r) { return static_cast<std::size_t>(r) * perRide + first[L] + k; };
+    // boarding from the trip's start: the walk, the mean wait, the way in
+    for (std::size_t L = 0; L < tt.lines.size(); ++L) {
+        if (reachOf[L] < 0) continue;
+        const TransitTimetable::Line& line = tt.lines[L];
+        for (std::size_t k = 0; k < line.stops.size(); ++k) {
+            const Real wa = (line.stops[k].wait - from).length();
+            if (wa > reachOf[L]) continue;
+            const std::size_t st = stateOf(L, k, 0);
+            const Real waitIn = 0.5 * line.headwaySeconds + line.stops[k].accessSeconds;
+            push(st, wa / pace + waitIn, st, -1, wa / pace);
+        }
+    }
+    Real bestEnd = inf;
+    std::size_t bestEndState = 0;
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end());
+        const Q q = heap.back();
+        heap.pop_back();
+        if (q.c > cost[q.s] || q.c >= bestEnd) continue;
+        const int r = static_cast<int>(q.s / perRide);
+        const std::size_t flat = q.s % perRide;
+        const std::size_t L = static_cast<std::size_t>(std::upper_bound(first.begin(), first.end(), flat) - first.begin()) - 1;
+        const std::size_t k = flat - first[L];
+        const TransitTimetable::Line& line = tt.lines[L];
+        const std::size_t n = line.stops.size();
+        const bool boardedHere = boardState[q.s] == static_cast<int64_t>(q.s);
+        // OFF HERE, to the trip's end (not where they got on)
+        if (!boardedHere) {
+            const Real wb = (line.stops[k].wait - to).length();
+            if (wb <= reachOf[L]) {
+                const Real end = q.c + line.stops[k].accessSeconds + wb / pace;
+                if (end < bestEnd) {
+                    bestEnd = end;
+                    bestEndState = q.s;
+                }
+            }
+            // ...or off here and onto another line (a change)
+            if (r + 1 < rides && L < tt.transfers.size() && k < tt.transfers[L].size())
+                for (const TransitTimetable::Transfer& t : tt.transfers[L][k]) {
+                    if (reachOf[t.line] < 0) continue;
+                    const TransitTimetable::Line& next = tt.lines[t.line];
+                    const std::size_t st = stateOf(t.line, t.stop, r + 1);
+                    const Real c = q.c + line.stops[k].accessSeconds + t.metres / pace + 0.5 * next.headwaySeconds +
+                                   next.stops[t.stop].accessSeconds;
+                    push(st, c, st, static_cast<int64_t>(q.s), q.c + line.stops[k].accessSeconds + t.metres / pace);
+                }
+        }
+        // ON along the line: to its next stop (round a loop; an open line ends at its last)
+        if (line.loop || k + 1 < n) {
+            const std::size_t k2 = (k + 1) % n;
+            if (k2 != static_cast<std::size_t>(static_cast<int64_t>(boardState[q.s]) - static_cast<int64_t>(stateOf(L, 0, r)))) {
+                const std::size_t st = stateOf(L, k2, r);
+                push(st, q.c + line.stops[k].toNextSeconds, static_cast<std::size_t>(boardState[q.s]), cameFrom[q.s], boardedAt[q.s]);
+            }
+        }
+    }
+    if (bestEnd == inf) return best;
+    // the rides, back from the end
+    std::vector<TransitJourney::Ride> back;
+    std::size_t at = bestEndState;
+    while (true) {
+        const std::size_t boardSt = static_cast<std::size_t>(boardState[at]);
+        const std::size_t flatA = at % perRide, flatB = boardSt % perRide;
+        const std::size_t L = static_cast<std::size_t>(std::upper_bound(first.begin(), first.end(), flatA) - first.begin()) - 1;
+        TransitJourney::Ride ride;
+        ride.line = static_cast<int>(L);
+        ride.board = static_cast<int>(flatB - first[L]);
+        ride.alight = static_cast<int>(flatA - first[L]);
+        ride.seconds = cost[at] - boardedAt[at] + tt.lines[L].stops[static_cast<std::size_t>(ride.alight)].accessSeconds;
+        back.push_back(ride);
+        if (cameFrom[at] < 0) break;
+        at = static_cast<std::size_t>(cameFrom[at]);
+    }
+    best.rides.assign(back.rbegin(), back.rend());
+    best.estimate = bestEnd;
+    return best;
+}
+
 TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRequest& req) {
     TripPlan plan;
     plan.from = req.from;
@@ -174,6 +305,8 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
     for (const TravelMode& fm : cat.modes)
         if (!fm.roads && !fm.isTransit() && !fm.ownVehicle && has(fm) && fm.speed > 0)
             footPerMetre = std::min(footPerMetre, fm.weight / (fm.speed * 60.0));
+    TransitJourney sharedJourney;   // (the transit ways' journey with changes, ADR-0574)
+    bool journeyDone = false;
     for (std::size_t i = 0; i < cat.modes.size(); ++i) {
         const TravelMode& m = cat.modes[i];
         const int mode = static_cast<int>(i);
@@ -236,34 +369,77 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
             const TransitTimetable* tt = nav.transit;
             const int walkRow = cat.find("walk");
             const Real pace = walkRow >= 0 ? cat.modes[static_cast<std::size_t>(walkRow)].speed : Real(1.4);
-            const TransitRide best = tt ? bestRide(*tt, m.transit, req.from, req.to, pace, m.stopReach) : TransitRide();
-            const int bestLine = best.line, bestA = best.board, bestB = best.alight;
-            const Real bestRide = best.rideSeconds;
-            const std::vector<TransitTimetable::Stop>* st = bestLine >= 0 ? &tt->lines[static_cast<std::size_t>(bestLine)].stops : nullptr;
-            const Vec2 board = st ? (*st)[static_cast<std::size_t>(bestA)].wait : Vec2(), alight = st ? (*st)[static_cast<std::size_t>(bestB)].wait : Vec2();
-            const Real bound = st ? ((board - req.from).length() + (req.to - alight).length()) * footPerMetre +
-                                        (m.startMinutes + bestRide / 60.0 + m.endMinutes) * m.weight
-                                  : 0;
-            if (bestLine < 0) {
+            // WITH CHANGES (ADR-0574): every transit way the person has may carry part of it (a local bus to the
+            // regional one, that to a train), so long as this way carries some of it; else this way's own best line
+            std::vector<std::pair<std::string, Real>> nets;
+            std::vector<std::pair<std::string, int>> rowOf;   // (network, its row)
+            for (std::size_t f = 0; f < cat.modes.size(); ++f) {
+                const TravelMode& fm = cat.modes[f];
+                if (!fm.isTransit() || !has(fm) || ruledOut(static_cast<int>(f)) || !tt || !tt->any(fm.transit)) continue;
+                bool seen = false;
+                for (const std::pair<std::string, int>& r : rowOf) seen = seen || r.first == fm.transit;
+                if (seen) continue;
+                nets.push_back({fm.transit, fm.stopReach});
+                rowOf.push_back({fm.transit, static_cast<int>(f)});
+            }
+            const auto rowFor = [&](int line) {
+                for (const std::pair<std::string, int>& r : rowOf)
+                    if (r.first == tt->lines[static_cast<std::size_t>(line)].network) return r.second;
+                return mode;
+            };
+            // (the same for every transit way of this trip: searched once)
+            if (!journeyDone) {
+                sharedJourney = tt ? bestJourney(*tt, nets, req.from, req.to, pace, kMostRides) : TransitJourney();
+                journeyDone = true;
+            }
+            TransitJourney jr = sharedJourney;
+            bool carries = false;
+            for (const TransitJourney::Ride& r : jr.rides) carries = carries || tt->lines[static_cast<std::size_t>(r.line)].network == m.transit;
+            if (jr.found() && !carries) jr = bestJourney(*tt, {{m.transit, m.stopReach}}, req.from, req.to, pace, 1);
+            if (!jr.found()) {
                 o.why = "no stop near both ends";
-            } else if (bound >= bestSoFar) {
-                o.why = "no quicker";   // (its least, the walks in a straight line: never chosen, so not routed)
             } else {
-                o.possible = footLeg(req.from, board, LegEnd::Stop, "no route to the stop");
-                if (o.possible) {
-                    o.legs.back().line = bestLine;
-                    o.legs.back().toStop = bestA;
-                    TripLeg ride;
-                    ride.mode = mode;
-                    ride.end = LegEnd::Stop;
-                    ride.from = board;
-                    ride.to = alight;
-                    ride.minutes = m.startMinutes + bestRide / 60.0 + m.endMinutes;
-                    ride.line = bestLine;
-                    ride.fromStop = bestA;
-                    ride.toStop = bestB;
-                    o.legs.push_back(ride);
-                    o.possible = footLeg(alight, req.to, LegEnd::Door, "no route from the stop");
+                // its least: the walks in straight lines and the rides by the timetable, each at its own way's weight
+                Real bound = 0;
+                Vec2 prev = req.from;
+                for (const TransitJourney::Ride& r : jr.rides) {
+                    const std::vector<TransitTimetable::Stop>& st = tt->lines[static_cast<std::size_t>(r.line)].stops;
+                    const TravelMode& rm = cat.modes[static_cast<std::size_t>(rowFor(r.line))];
+                    bound += (st[static_cast<std::size_t>(r.board)].wait - prev).length() * footPerMetre +
+                             (rm.startMinutes + r.seconds / 60.0 + rm.endMinutes) * rm.weight;
+                    prev = st[static_cast<std::size_t>(r.alight)].wait;
+                }
+                bound += (req.to - prev).length() * footPerMetre;
+                if (bound >= bestSoFar) {
+                    o.why = "no quicker";   // (its least, the walks in a straight line: never chosen, so not routed)
+                } else {
+                    o.possible = true;
+                    prev = req.from;
+                    bool firstRide = true;
+                    for (const TransitJourney::Ride& r : jr.rides) {
+                        if (!o.possible) break;
+                        const std::vector<TransitTimetable::Stop>& st = tt->lines[static_cast<std::size_t>(r.line)].stops;
+                        const Vec2 board = st[static_cast<std::size_t>(r.board)].wait, alight = st[static_cast<std::size_t>(r.alight)].wait;
+                        o.possible = footLeg(prev, board, LegEnd::Stop, firstRide ? "no route to the stop" : "no route between the stops");
+                        firstRide = false;
+                        if (!o.possible) break;
+                        o.legs.back().line = r.line;
+                        o.legs.back().toStop = r.board;
+                        const int rideRow = rowFor(r.line);
+                        const TravelMode& rm = cat.modes[static_cast<std::size_t>(rideRow)];
+                        TripLeg ride;
+                        ride.mode = rideRow;
+                        ride.end = LegEnd::Stop;
+                        ride.from = board;
+                        ride.to = alight;
+                        ride.minutes = rm.startMinutes + r.seconds / 60.0 + rm.endMinutes;
+                        ride.line = r.line;
+                        ride.fromStop = r.board;
+                        ride.toStop = r.alight;
+                        o.legs.push_back(ride);
+                        prev = alight;
+                    }
+                    if (o.possible) o.possible = footLeg(prev, req.to, LegEnd::Door, "no route from the stop");
                 }
             }
         } else if (!m.ownVehicle) {

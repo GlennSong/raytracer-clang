@@ -29,7 +29,9 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
         tl.network = "bus";
         tl.source = static_cast<int>(timetable_.lines.size());
         tl.loop = true;   // (a bus line runs round)
-        tl.headwaySeconds = service.headwayMinutes * 60.0;
+        // (its kind's service, ADR-0574; a kind the file has not: the line is timed as no bus comes, 600 s a leg)
+        const BusService::Kind* kind = service.kindOf(line.kind);
+        tl.headwaySeconds = (kind ? kind->headwayMinutes : 60.0) * 60.0;
         std::vector<TransitTimetable::Stop>& stops = tl.stops;
         const std::size_t n = line.stops.size();
         for (std::size_t k = 0; k < n; ++k) {
@@ -45,7 +47,7 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
                 pb.path = b.path;
                 pb.along = b.along;
                 const engine::roads::Route r = d.routeBetween(static_cast<uint32_t>(bus), pa, pb);
-                if (r.found) drive = r.seconds * service.trafficFactor;
+                if (r.found && kind) drive = r.seconds * kind->trafficFactor;
             }
             st.toNextSeconds = drive + service.dwellSeconds;
             stops.push_back(st);

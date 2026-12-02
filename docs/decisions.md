@@ -27093,3 +27093,105 @@ Inside those:
 - transfers;
 - the board shows the line's number among all 30 (`L + 1`), not its number in its town;
 - buses far from the player still drive on the road model (the step cost above).
+
+### ADR-0574, step 2 — a bus far from the player runs on the clock; the board says the town's number; the island ring between the towns; a trip may change lines (2026-12-01)
+
+**Words:**
+- *Far tier:* the household cars' far tier (ADR-0516..0518), now used for buses too.
+- *The clock:* the timetable the riders already price by.
+- *Ring:* the brain's near ring round the player (`pedPromoteRadius` / `pedDemoteRadius`, the level's 300 / 440 m on the island).
+- *Change:* getting off one line and onto another.
+
+**1. A bus far from the player costs what a far household car costs.** Step 1's 146 buses were all driven on the road model, and the driving's tick went 0.57 → 1.61 ms. Now:
+- **Beyond the demote radius a bus leaves the road** (`DrivingHost::busTierStep`): its trip is ended and its car taken off the driving's road. A car the hand-over owns with no lane is nowhere (`carNowhere`): not drawn, not seen.
+- **The clock runs its line.** Each leg takes the timetable's time (`TransitTimetable::Stop::toNextSeconds` less the dwell: the bus's route at the free-flow speed times its kind's traffic factor), and each stop the dwell.
+  - A far bus still calls at its stops (`busCalls`, of them `busFarCalls`).
+  - Riders get on and off as it stands there (BusRiders reads `standing` and `stop`, whichever tier).
+  - Its Transform is moved to where the clock has it: at its stop, or that share of the way from the last stop in a straight line. That is how the brain judges a far walker, by its leg's ends. Riders aboard go with it.
+- **Within the promote radius it is put back on the road where the clock has it:**
+  - standing at its stop, for the rest of its dwell;
+  - or part-way along its leg, through the brain's own placing call, now one function for both: `driving::putCarAlong` (trip_places.h), which `DrivingSkill::placeAlong` calls too. Then it drives on to its stop.
+  - With no room there, it stays on the clock and tries again next tick (`busRaiseWaited`).
+- **Never lowered:** a bus the player rides, or one physics carries. With no player (`clearTierCenter`, the crowd tests' everyone-near ring), no bus is lowered.
+- A leg begun part-way is not counted into the traffic factor's measure (`partLeg`).
+- **Measured** (island 8, 5 minutes): the driving's tick 1.61 → 0.63 ms (0.57 before any bus), the hand-over 0.12 → 0.05 ms, the whole step 12.4 → 11.9 ms (11.6 before any bus). 152 of 154 buses are far.
+- **river_town's far case** (the player by junction 62): 13 buses, 19 lowered, 9 raised, 75 stops called at, 51 of them far.
+
+**2. The board says the line's own label** (`ModelBusLine::label`, and `kind`, both road-file data).
+- The planner sets the label per town: "1", "2", "3" in each town, "X1" and "X2" for the ring. The board shows it with CLOCKWISE or ANTICLOCKWISE.
+- With no label, the number in the file, as before (river_town).
+- The saved road model holds both, so `kRoadModelFormat` 20 → 21. Every level's road model is built again once; the island's takes 211 s.
+
+**3. The kind of line is data** (`assets/data/bus_service.json` `kinds`):
+- `local`: every 8 minutes, at most 6 buses, traffic factor 4.0 (as before, measured).
+- `regional`: every 20 minutes, at most 4 buses, traffic factor 1.5 [~ estimate].
+- `BusService::kindOf(line.kind)` sizes each line's fleet and times its timetable. A line with no kind is local.
+- The one headway, cap and traffic factor are deleted.
+
+**4. The island ring** (`lanes_tool buslines <level> --towns --regional`).
+- The same planner, given its hubs (`BusPlanParams::givenHubs`: each town's centre and name) rather than picking them.
+- Every line runs through all of them in their order round the island; the second line (`bothWays`) goes the other way round.
+- A stop stands only within 450 m of a town's centre (`stopsWithin`), at most 2 there, named for the town.
+- Result:
+  - **X1 "Island Ring Line 1":** 18 stops in 10 towns.
+  - **X2:** 20 stops, the other way round.
+  - 4 buses each (the cap), routed for the bus over the freeway and the main roads.
+- **Weyby is left out:** no route for a bus either way between it and the rest. Cars do get there (`--as car`: all 11 towns on the ring). Filed as #366, linked from #352: the bus class's corner faults cut off 2,288 paths. Weyby keeps its own local loops; rail joins it to the other towns.
+
+**5. A trip may change lines** (`bestJourney`, trip_plan.h). The planner could ride only one line (`bestRide`).
+- Now a least-cost search over (line, stop, rides so far), up to `kMostRides` = 3. That allows two changes: a local bus to the regional one and on to the other town's local, or a bus to a train.
+- A change is a walk of at most `change_walk_metres` (400 m, bus_service.json, [~ estimate]) between stops, the new line's mean wait (half its headway) and its ways in and out.
+- `TransitTimetable::linkTransfers` finds the pairs once, when the timetable is assembled (`CitySim::rebuildTransit`): the planner reads them from many threads.
+- In `planTrip`, every transit way the person has may carry part of the journey, so long as this row's way carries some of it. Otherwise the row prices its own best single line, exactly as bestRide did; one ride is bestRide's answer (a unit test holds the two equal).
+- Each ride leg is its own way's row. The legs are walk, ride, walk, ride, …, walk, within kMaxPlanLegs (8). The brain's legs already carry a line per ride.
+- **The population** (ADR-0573's carless worker by bus) asks the same journey over the bus lines, each walk in one part of the walks. The population cache's key now holds the transit lines too: ADR-0573 left them out, so laying step 1's lines did not draw the jobs again. `kPopulationFormat` 15 → 16.
+
+**Measured (step 3):**
+
+*island 8* (`level_island_brain_runs_every_household`, 5 minutes from 10:30):
+
+| | before any bus | step 1, every bus on the road | this |
+|---|---|---|---|
+| the driving's tick | 0.57 ms | 1.61 ms | 0.63 ms |
+| the hand-over | 0.01 ms | 0.12 ms | 0.05 ms |
+| the whole step | 11.6 ms | 12.4 ms | 11.9 ms |
+
+- **Buses and riders:** 154 buses on 32 lines (479 stops), 0 faults, 207 stops called at. Riders: 13 waits and 3 boardings, against 1 wait and none at step 1.
+- **Plans:** 1,443 people's plans ride a bus, and 1,092 ride two lines or more. The first listed changes trains, from the island loop at Dunwyn Harbor to Weyby's town line, which one ride could not do before. How the 1,092 split between bus and train changes is not counted yet.
+- **The day's no way** in the 5 minutes: 690 → 393.
+- **Commutes:** 2,185 → 2,225 workers in another town; the carless among them 1,735 → 1,768, median 37 min. Those who can go only by car: 11 → 0. Workers with no job they can get to: 65.
+
+*The sim step at the Saltwood start spot* (viewer, 07:45, minutes 2–4):
+
+| | ms a step | frames |
+|---|---|---|
+| ADR-0573 | 5.6 / 5.9 / 7.0 | 46–52 fps |
+| step 1 | 7.2 / 7.4 / 8.3 | 40–46 fps |
+| this | 5.9 / 6.1 / 7.3 | 46–54 fps |
+
+*river_town:*
+- **The crowd case** (everyone near) is unchanged and its bus check passes (bus 12 stood 105.1 s at most). The changes find nothing better than the one line in a one-town level of three loops.
+- **The far case:** 10 of the 13 buses are far at the end, 19 were lowered and 9 raised, and 51 of the 75 stops called at were on the clock. Every person's count is the same; only the hash moves.
+
+**Seen:** ~/Pictures/Raytracer/buses/saltwood_x2_regional.png (an X2 ring bus raised near the player in Saltwood).
+
+**Re-pinned:**
+- `level_river_town_far_people_keep_their_day`: 0xdb36a85492e85242 → 0xadeed443bd0891b7 (the buses' far tier; every count the same). It also checks now that buses are lowered and raised.
+- `near_tier_in_the_crowd_follows_the_player`: 0x36cd4ea1bb4517b8 → 0x4a97b4ca37c919e8; the same counts, contacts 5 → 4, its hit checks failing as before (#336, #349).
+- `level_island_brain_runs_every_household`: 32 lines (30 → 32), and it prints the far tier and the plans with changes.
+- New: `trip_plan_bus_journey_changes_lines_where_two_meet` (run_tests). Two lines that meet at one place are ridden with a change, at the hand-worked seconds; with one ride allowed there is no journey; and a one-ride journey is bestRide's.
+
+**Bake tags:** `kRoadModelFormat` 20 → 21 (the line's kind and label); `kPopulationFormat` 15 → 16 (journeys with changes; the transit lines in its key). travel.lua is unchanged.
+
+**Checks:**
+- Passing: run_tests 1,584 of 1,584; driving_tests 202 of 202; lanes_tests 158 of 158; river_town's crowd, far and no-driving cases; the island case.
+- Failing as before:
+  - river_town's grades;
+  - near_tier's hit checks;
+  - in brain_tests, `brain_includes_nothing_past_its_boundary` (brain.h includes sim_phase.h, since cb01c14e) and `brain_scale_stepping_the_machine_allocates_nothing` (the allocations of ADR-0560's plans at once). Nothing in this change touches either.
+
+**Not yet:**
+- Regional legs' traffic factor is a guess (1.5), to measure apart from the local legs; `busDriven` and `busFreeFlow` count all legs together.
+- The ring's 4 buses make its real headway its round trip over 4, longer than the 20 minutes asked: the cap holds.
+- Weyby (#366).
+- A far bus is not drawn. The household cars' far stand-ins (ADR-0570) are for cars on the road.

@@ -953,10 +953,14 @@ int main(int argc, char** argv) {
                 const LevelBuiltRoads built = obtainLevelRoadModel(in, levelRoadModelCacheDir());
                 if (!built.model) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], built.error.c_str()); return 1; }
                 modelHeld = built.model;
+                // (--as TAG: plan for another of the fleet's vehicles, to see where a car can go that a bus cannot)
+                std::string as = "bus";
+                for (int i = 3; i + 1 < argc; ++i)
+                    if (std::strcmp(argv[i], "--as") == 0) as = argv[i + 1];
                 bool named = false;
                 for (const VehicleSize& v : built.vehicles.vehicles)
-                    if (v.tag == "bus") { lgo.vehicles = {v}; named = true; }
-                if (!named) { std::fprintf(stderr, "lanes_tool: the level's fleet has no bus\n"); return 1; }
+                    if (v.tag == as) { lgo.vehicles = {v}; named = true; }
+                if (!named) { std::fprintf(stderr, "lanes_tool: the level's fleet has no %s\n", as.c_str()); return 1; }
                 std::printf("the level's road model: %s; its road file %s\n", describeLevelRoadModel(built).c_str(), roadFile.c_str());
             }
         }
@@ -990,6 +994,7 @@ int main(int argc, char** argv) {
         struct TownArea {
             std::string name;
             std::vector<engine::Poly2> limits;
+            engine::Vec2 centre{0, 0};   // (its first hub's `at`)
         };
         std::vector<TownArea> towns;
         bool byTown = false;
@@ -1009,7 +1014,12 @@ int main(int argc, char** argv) {
                 TownArea* t = nullptr;
                 for (TownArea& have : towns)
                     if (have.name == name) t = &have;
-                if (!t) { towns.push_back({name, {}}); t = &towns.back(); }
+                if (!t) {
+                    towns.push_back({name, {}, {0, 0}});
+                    t = &towns.back();
+                    if (hj.contains("at") && hj["at"].is_array() && hj["at"].size() >= 2)
+                        t->centre = engine::Vec2(hj["at"][0].get<double>(), hj["at"][1].get<double>());
+                }
                 for (const nlohmann::json& rj : hj["limits"]) {
                     engine::Poly2 ring;
                     for (const nlohmann::json& q : rj)
@@ -1019,7 +1029,7 @@ int main(int argc, char** argv) {
             }
             if (towns.empty()) { std::fprintf(stderr, "lanes_tool: --towns: %s names no hub with a `_place` and `limits`\n", argv[2]); return 1; }
         } else {
-            towns.push_back({"", {}});
+            towns.push_back({"", {}, {0, 0}});
         }
         std::vector<ModelBusLine> allLines;
         for (const TownArea& town : towns) {
@@ -1027,6 +1037,7 @@ int main(int argc, char** argv) {
             if (!town.name.empty()) {
                 tp.area = town.limits;
                 tp.namePrefix = town.name + " ";
+                tp.kind = "local";
                 tp.idPrefix.clear();
                 for (char ch : town.name)
                     if (std::isalnum(static_cast<unsigned char>(ch))) tp.idPrefix += ch;   // ("Carrcombe Harbor" -> CarrcombeHarbor1)
@@ -1044,6 +1055,33 @@ int main(int argc, char** argv) {
                         if (at.valid()) std::printf(" at %.1f %.1f", at.at.x, at.at.y);
                     }
                 }
+                std::printf("\n");
+            }
+            for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
+            allLines.insert(allLines.end(), plan.lines.begin(), plan.lines.end());
+        }
+        // --regional (with --towns): THE LINES BETWEEN THE TOWNS (ADR-0574), the island ring both ways round, each
+        // calling near every town's centre it can reach both ways; labelled X1, X2
+        bool regional = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--regional") == 0) regional = true;
+        if (regional && byTown) {
+            BusPlanParams rp = bp;
+            for (const TownArea& t : towns) rp.givenHubs.push_back({t.centre, t.name});
+            rp.bothWays = true;
+            rp.kind = "regional";
+            rp.idPrefix = "X";
+            rp.labelPrefix = "X";
+            rp.namePrefix = "Island Ring ";
+            rp.reusePrice = 0;
+            rp.spacing = 300;
+            rp.stopsWithin = 450;
+            rp.stopsPerHub = 2;
+            const BusPlan plan = planBusLines(model, busClass, rp);
+            std::printf("regional lines for %s: %d towns, %zu lines\n", roadFile.c_str(), plan.hubs, plan.lines.size());
+            for (const ModelBusLine& L : plan.lines) {
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
+                for (const ModelBusStop& st : L.stops) std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
                 std::printf("\n");
             }
             for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
@@ -1348,7 +1386,7 @@ int main(int argc, char** argv) {
     }
     if (argc < 3 || (std::strcmp(argv[1], "build") != 0 && std::strcmp(argv[1], "blocks") != 0)) {
         std::fprintf(stderr, "usage: lanes_tool build <graph.json> [--out <dir>]\n"
-                             "       lanes_tool buslines <level.json | graph.json> [--write] [--vehicle tag:radius:width[:length] ...] [--lines N] [--spacing M] [--hub-every M] [--lane-changes] [--where] [--towns]   (the town's bus lines laid over the road model, ADR-0482)\n"
+                             "       lanes_tool buslines <level.json | graph.json> [--write] [--vehicle tag:radius:width[:length] ...] [--lines N] [--spacing M] [--hub-every M] [--lane-changes] [--where] [--towns [--regional]] [--as TAG]   (the town's bus lines laid over the road model, ADR-0482)\n"
                              "       lanes_tool lanegraph <graph.json> [--out <dir>] [--vehicle tag:radius:width[:length] ...] [--junction J ...]   (the lane graph: dump, problems, reach, plan SVG; junction close-ups)\n"
                              "       lanes_tool design <graph.json> <out.json> [--plan-crossings]   (the graph with every road's planned profile; built again, taken as given)\n"
                              "       lanes_tool landings <graph.json> ...   (each ramp end on a street: on the carriageway going its way? #282)\n"

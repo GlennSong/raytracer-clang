@@ -109,9 +109,57 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     Vec2 middle(0, 0);
     for (const PathPoint& p : standing) middle = middle + g.pointAt(p.path, p.along);
     middle = middle * (Real(1) / static_cast<Real>(standing.size()));
+    std::vector<PathPoint> hubs;
+    std::vector<int> hubGiven;   // (given hubs: which one each is)
+    const RouteBounds bounds = studyRoads(m);
+    if (!params.givenHubs.empty()) {
+        // THE TOWNS GIVEN: each the standing point nearest its centre in the part a bus can drive round
+        middle = Vec2(0, 0);
+        for (const BusPlanParams::Hub& h : params.givenHubs) middle = middle + h.at;
+        middle = middle * (Real(1) / static_cast<Real>(params.givenHubs.size()));
+        for (std::size_t h = 0; h < params.givenHubs.size(); ++h) {
+            const BusPlanParams::Hub& gh = params.givenHubs[h];
+            std::size_t best = standing.size();
+            Real bestD = params.hubReach;
+            for (std::size_t i = 0; i < standing.size(); ++i) {
+                const Real d = (g.pointAt(standing[i].path, standing[i].along) - gh.at).length();
+                if (d < bestD) {
+                    bestD = d;
+                    best = i;
+                }
+            }
+            if (best < standing.size()) {
+                hubs.push_back(standing[best]);
+                hubGiven.push_back(static_cast<int>(h));
+                continue;
+            }
+            // none: which way a bus cannot go, from the town's own nearest stop lane (in its own part) to the first
+            // town kept and back
+            std::string why = gh.name + ": no lane a stop could stand beside within " + std::to_string(static_cast<int>(params.hubReach)) +
+                              " m of its centre lies in the part of the roads a bus can drive round; left out";
+            // (of the stop lanes within reach, one in the largest part among them: the town's own roads, not a stub)
+            PathPoint own;
+            uint32_t ownSize = 0;
+            for (uint32_t i = 0; i < g.paths.size(); ++i)
+                if (stopLane(PathId(i)) && g.paths[i].length > 2 * params.junctionClear && i < parts.partOf.size() &&
+                    (g.pointAt(PathId(i), g.paths[i].length * Real(0.5)) - gh.at).length() < params.hubReach &&
+                    parts.sizes[parts.partOf[i]] > ownSize) {
+                    ownSize = parts.sizes[parts.partOf[i]];
+                    own.path = PathId(i);
+                    own.along = g.paths[i].length * Real(0.5);
+                }
+            if (own.path.valid() && !standing.empty()) {
+                const PathPoint& rest = standing.front();
+                const bool out = findRoute(m, bounds, bus, own, rest).found, in = findRoute(m, bounds, bus, rest, own).found;
+                why += std::string(" (from it to the rest: ") + (out ? "a route" : "NO route") + "; from the rest to it: " +
+                       (in ? "a route" : "NO route") + "; its part holds " +
+                       std::to_string(parts.sizes[parts.partOf[own.path.index]]) + " paths)";
+            }
+            plan.notes.push_back(why);
+        }
+    } else {
     const int want = std::clamp(static_cast<int>(std::lround(servedLength / std::max(Real(1), params.hubEvery))), params.fewestHubs,
                                 params.mostHubs);
-    std::vector<PathPoint> hubs;
     {
         // the first: nearest the middle; each next: the farthest from those already picked
         std::size_t first = 0;
@@ -140,17 +188,31 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             hubs.push_back(standing[far]);
         }
     }
-    // in their order round the town's middle
-    std::sort(hubs.begin(), hubs.end(), [&](const PathPoint& x, const PathPoint& y) {
-        const Vec2 a = g.pointAt(x.path, x.along) - middle, b = g.pointAt(y.path, y.along) - middle;
-        const Real ta = std::atan2(a.y, a.x), tb = std::atan2(b.y, b.x);
-        if (ta != tb) return ta < tb;
-        return x.path.index < y.path.index;
-    });
+    }
+    // in their order round the town's middle (given hubs carry their names with them)
+    {
+        std::vector<std::size_t> order(hubs.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t xi, std::size_t yi) {
+            const PathPoint& x = hubs[xi];
+            const PathPoint& y = hubs[yi];
+            const Vec2 a = g.pointAt(x.path, x.along) - middle, b = g.pointAt(y.path, y.along) - middle;
+            const Real ta = std::atan2(a.y, a.x), tb = std::atan2(b.y, b.x);
+            if (ta != tb) return ta < tb;
+            return x.path.index < y.path.index;
+        });
+        std::vector<PathPoint> h2;
+        std::vector<int> g2;
+        for (std::size_t i : order) {
+            h2.push_back(hubs[i]);
+            if (!hubGiven.empty()) g2.push_back(hubGiven[i]);
+        }
+        hubs.swap(h2);
+        hubGiven.swap(g2);
+    }
     plan.hubs = static_cast<int>(hubs.size());
 
     // ---- 2. LINES: rings through the hubs, each leaving one out, routes spread by the reuse price --------------------------
-    const RouteBounds bounds = studyRoads(m);
     std::vector<int> uses(g.sections.size(), 0);
     SectionSeconds priced(g.sections.size(), 0);
     // each section's time at its first lane's free-flow speed, and whether it lies in the town
@@ -174,13 +236,15 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             priced[s] = factor > 1 ? freeSecs[s] * factor : 0;
         }
     };
-    const int lineCount = params.lines > 0 ? params.lines : std::min(3, std::max(1, plan.hubs - 1));
+    const bool given = !params.givenHubs.empty();
+    const int lineCount = given ? (params.bothWays ? 2 : 1) : params.lines > 0 ? params.lines : std::min(3, std::max(1, plan.hubs - 1));
     std::set<uint32_t> drivenStreets;
     std::map<std::string, int> stopNames;   // (a name already on the line gets a number)
     for (int k = 0; k < lineCount; ++k) {
         std::vector<PathPoint> ring;
         for (int h = 0; h < plan.hubs; ++h)
-            if (plan.hubs < 3 || h != k % plan.hubs) ring.push_back(hubs[static_cast<std::size_t>(h)]);
+            if (given || plan.hubs < 3 || h != k % plan.hubs) ring.push_back(hubs[static_cast<std::size_t>(h)]);
+        if (given && k == 1) std::reverse(ring.begin(), ring.end());   // (the other way round)
         if (ring.size() < 2) continue;
         // the loop, leg by leg (a hub no route reaches from the one before is left out)
         std::vector<Piece> loop;
@@ -222,6 +286,8 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
         ModelBusLine line;
         line.id = params.idPrefix + std::to_string(k + 1);
         line.name = params.namePrefix + "Line " + std::to_string(k + 1);
+        line.kind = params.kind;
+        line.label = params.labelPrefix + std::to_string(k + 1);
             Real since = params.spacing;   // (the loop's first good place is its first stop)
         for (const Piece& pc : loop) {
             if (!pc.lane.valid() || !stopLane(pc.lane)) {
@@ -233,14 +299,23 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             Real s = pc.a;
             const Real step = 5;
             for (; s <= pc.b; s += step) {
-                if (since >= params.spacing && s >= lo && s <= hi) {
+                // (lines between towns: only near a town's centre, named for it, at most stopsPerHub there)
+                int nearHub = -1;
+                if (params.stopsWithin > 0 && since >= params.spacing && s >= lo && s <= hi) {
+                    const Vec2 here = g.pointAt(pc.lane, s);
+                    for (std::size_t h = 0; h < params.givenHubs.size() && nearHub < 0; ++h)
+                        if ((here - params.givenHubs[h].at).length() <= params.stopsWithin &&
+                            stopNames[line.id + "|" + params.givenHubs[h].name] < params.stopsPerHub)
+                            nearHub = static_cast<int>(h);
+                }
+                if (since >= params.spacing && s >= lo && s <= hi && (params.stopsWithin <= 0 || nearHub >= 0)) {
                     ModelBusStop stop;
                     const Real station = p.stationFrom + (p.stationTo - p.stationFrom) * (s / std::max(p.length, kSamePoint));
                     stop.street = ModelStreetId(p.street);
                     stop.streetId = m.streets[p.street].id;
                     stop.station = station;
                     stop.kerb = kerbOf(p);
-                    std::string name = streetName(m, stop.street);
+                    std::string name = nearHub >= 0 ? params.givenHubs[static_cast<std::size_t>(nearHub)].name : streetName(m, stop.street);
                     if (name.empty()) name = stop.streetId;
                     const int n = ++stopNames[line.id + "|" + name];
                     stop.name = n > 1 ? name + " " + std::to_string(n) : name;
@@ -336,7 +411,11 @@ nlohmann::json busLinesJson(const std::vector<ModelBusLine>& lines) {
             const double station = std::round(s.station * 100.0) / 100.0;   // (to the centimetre, as the file states stations)
             stops.push_back({{"id", s.id}, {"name", s.name}, {"street", s.streetId}, {"station", station}, {"kerb", s.kerb}});
         }
-        out.push_back({{"id", L.id}, {"name", L.name}, {"stops", stops}});
+        nlohmann::json lj = {{"id", L.id}, {"name", L.name}};
+        if (!L.kind.empty()) lj["kind"] = L.kind;
+        if (!L.label.empty()) lj["label"] = L.label;
+        lj["stops"] = stops;
+        out.push_back(lj);
     }
     return out;
 }
