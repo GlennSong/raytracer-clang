@@ -57,6 +57,18 @@ bool loadStreetProps(const std::string& levelDir, StreetPropsSpec& out, std::str
             kind.junction = numField(L, k, "junction", kind.junction);
             kind.mainOnly = boolField(L, k, "main_only", false);
             kind.atBusStops = boolField(L, k, "at_bus_stops", false);
+            kind.minPavement = numField(L, k, "min_pavement", 0.0);
+            kind.minPavementRegional = numField(L, k, "min_pavement_regional", kind.minPavement);
+            lua_getfield(L, k, "seat_tags");
+            if (lua_istable(L, -1)) {
+                const int st = lua_gettop(L);
+                for (int j = 1; j <= static_cast<int>(luaL_len(L, st)); ++j) {
+                    lua_rawgeti(L, st, j);
+                    if (lua_isstring(L, -1)) kind.seatTags += (kind.seatTags.empty() ? "" : " ") + std::string(lua_tostring(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
             kind.collider = readCollider(L, k);
             lua_getfield(L, k, "mesh");
             if (lua_isfunction(L, -1)) {
@@ -72,7 +84,8 @@ bool loadStreetProps(const std::string& levelDir, StreetPropsSpec& out, std::str
                 kind.sprayUp = numField(L, sp, "up", 0.0);
             }
             lua_pop(L, 1);
-            if (kind.mesh) out.kinds.push_back(std::move(kind));
+            // (a kind is drawn as its prefab; a mesh() of its own is the model of a prefab that is the kind itself)
+            if (kind.mesh || !kind.collider.prefab.empty()) out.kinds.push_back(std::move(kind));
         }
         lua_pop(L, 1);
     }

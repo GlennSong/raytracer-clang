@@ -27,7 +27,10 @@ struct StreetPropKind {
     Real every = 90, verge = 0.55, junction = 6;
     bool mainOnly = false;
     bool atBusStops = false;            // stands at each bus stop the roads state (ADR-0485), not every so many metres
-    std::shared_ptr<RenderMesh> mesh;   // at the origin, standing on y = 0
+    // ...where the pavement there is at least this wide (0: any), or this at a stop of a regional line (ADR-0575)
+    Real minPavement = 0, minPavementRegional = 0;
+    std::string seatTags;               // the spot tags of its seats, space-separated (`seat_tags`: "transit", ADR-0575)
+    std::shared_ptr<RenderMesh> mesh;   // at the origin, standing on y = 0 (none: its prefab's model is a recipe's)
     StreetPropCollider collider;
     std::string sprayEffect;            // empty: none
     Real sprayRate = 0, sprayUp = 0;

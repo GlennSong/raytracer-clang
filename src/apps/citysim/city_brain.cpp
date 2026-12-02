@@ -945,7 +945,27 @@ struct CityBrain::Impl::LabRide : brain::RideSkill {
             return true;
         }
         if (!im.sim.buses_.wait(agent, static_cast<uint32_t>(tl->source), Impl::stopIndex(board), Impl::stopIndex(alight))) return false;
-        im.agentOf(who).indoors = false;   // (standing at the stop: the walk there left them on its waiting place)
+        Agent& a = im.agentOf(who);
+        a.indoors = false;   // (standing at the stop: the walk there left them on its waiting place)
+        // A SEAT WHILE THEY WAIT (ADR-0575): someone near takes a free seat at the stop -- the shelter's bench, among the
+        // city's sit spots -- and sits there as anyone sits on one (stepSpots); off it again when the bus takes them
+        // (tickRides). A seat their day held elsewhere is let go first (they are here, not there).
+        if (im.people[who].level != brain::Detail::Far && a.seatPhase == 0) {
+            if (a.tripSeat >= 0) im.sim.releaseSeat(a);
+            const Vec2 stopAt = Impl::stopIndex(board) < tl->stops.size() ? tl->stops[Impl::stopIndex(board)].wait : a.pos;
+            ActivityQuery q;
+            q.kinds = spotKindBit(SpotKind::Sit);
+            q.tags = spot_tag::kTransit;   // (the stop's own seats)
+            q.maxDist = kStopSeatReach;
+            q.nearest = 1;
+            const int seat = im.sim.pickSpot(a, stopAt, q);
+            if (seat >= 0) {
+                a.tripSeat = seat;
+                a.seatBack = a.pos;
+                a.seatPhase = 1;
+                ++im.counts.busWaitSeated;
+            }
+        }
         ++im.counts.busWaits;
         return true;
     }
@@ -964,6 +984,10 @@ struct CityBrain::Impl::LabRide : brain::RideSkill {
     void cancel(AgentId who) override {
         if (who >= im.people.size()) return;
         im.sim.buses_.cancel(im.people[who].agent, im.sim.agents_);
+        // (a seat taken while waiting goes with the wait, ADR-0575)
+        const int ag = im.people[who].agent;
+        if (ag >= 0 && static_cast<std::size_t>(ag) < im.sim.agents_.size() && im.sim.agents_[static_cast<std::size_t>(ag)].seatPhase != 0)
+            im.sim.releaseSeat(im.sim.agents_[static_cast<std::size_t>(ag)]);
         im.sim.trainRiders_.cancel(im.people[who].agent, im.sim.agents_);
     }
 };
@@ -976,6 +1000,11 @@ void CityBrain::Impl::tickRides() {
         const int who = personOfAgent(e.agent);
         if (who < 0) continue;
         if (!e.boarded) ++(e.train ? counts.trainRides : counts.busRides);
+        // (on the bus: off the seat they waited on, ADR-0575)
+        if (e.boarded && e.agent >= 0 && static_cast<std::size_t>(e.agent) < sim.agents_.size()) {
+            Agent& a = sim.agents_[static_cast<std::size_t>(e.agent)];
+            if (a.tripSeat >= 0) sim.releaseSeat(a);
+        }
         machine->post(static_cast<AgentId>(who), e.boarded ? boarded : alighted);
     }
     sim.brainRideEvents_.clear();
@@ -1958,6 +1987,7 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
             ActivityQuery q;
             q.kinds = spotKindBit(SpotKind::Sit);   // (a park's lawns are its groups' areas: no Lie spot is tagged `park`)
             q.tags = spot_tag::kPark;
+            q.exclude = spot_tag::kTransit;   // (not a bus shelter's bench by the park, ADR-0575)
             q.maxDist = kParkSeatReach;
             q.nearest = kParkSeatsWeighed;
             const int spot = sim.pickSpot(a, sim.venues_[static_cast<std::size_t>(v)].door, q);

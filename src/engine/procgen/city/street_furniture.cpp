@@ -558,11 +558,25 @@ StreetFurniturePlan planStreetFurniture(
     // pieces stand where they always did: each kind at its spacing a side, clear of everything placed
     std::vector<Spaced> kinds;
     for (const StreetFurnitureParams::KerbKind& kk : p.kerbKinds) kinds.push_back(Spaced{std::max(kk.every, Real(8)), {}});
+    bool busStopsPlaced = false;   // (the stop kinds are placed together, at the first of them)
     for (std::size_t ki = 0; ki < p.kerbKinds.size(); ++ki) {
         const StreetFurnitureParams::KerbKind& kk = p.kerbKinds[ki];
         if (kk.atBusStops) {
-            // AT EACH BUS STOP (ADR-0485): on the stop's own kerb, level with it, `verge` out from the kerb line, facing the
-            // pavement (+Z from the kerb to the buildings), as the stop states it (ADR-0481) -- never marched
+            // AT EACH BUS STOP (ADR-0485), the stop kinds all at once: on the stop's own kerb, level with it, `verge` out
+            // from the kerb line, facing the pavement (+Z from the kerb to the buildings), as the stop states it
+            // (ADR-0481) -- never marched. Each stop takes the first stop kind its pavement has room for (ADR-0575: the
+            // shelter, else the post and bench), and another line's stop at the same place is the same one: its
+            // timetable lists both lines.
+            if (busStopsPlaced) continue;
+            busStopsPlaced = true;
+            struct Placed {
+                Vec2 kerb, towards;
+                std::size_t prop = 0;
+                std::vector<std::string> lines;
+            };
+            std::vector<Placed> placed;
+            constexpr Real kSameStop = 12.0;   // m along the kerb: two lines' stops this close are one stop. [~] An estimate.
+            constexpr Real kStopClear = 3.5;   // m: the stop's spot kept clear of street trees. [~] An estimate.
             for (const FurnitureCity& fc : cities) {
                 if (!fc.model || !fc.model->built) continue;
                 for (const ModelBusLine& line : fc.model->busLines)
@@ -570,16 +584,40 @@ StreetFurniturePlan planStreetFurniture(
                         if (!stop.street.valid()) continue;
                         const RoadFrontage f = fc.model->frontageOn(stop.street, stop.station, stop.kerb);
                         if (!f.valid()) continue;
-                        const Vec2 sp = f.on + f.towards * (f.section->carriagewayHalfWidth() + kk.verge);
+                        const std::string& label = line.id;
+                        const Vec2 kerb = f.on + f.towards * f.section->carriagewayHalfWidth();
+                        bool same = false;
+                        for (Placed& pl : placed)
+                            if ((pl.kerb - kerb).length() < kSameStop && dot(pl.towards, f.towards) > 0.7) {
+                                if (std::find(pl.lines.begin(), pl.lines.end(), label) == pl.lines.end()) pl.lines.push_back(label);
+                                same = true;
+                                break;
+                            }
+                        if (same) continue;
+                        const bool regional = line.kind == "regional";
+                        const Real pavement = f.section->sidewalk;
+                        int kind = -1;
+                        for (std::size_t kj = 0; kj < p.kerbKinds.size() && kind < 0; ++kj) {
+                            const StreetFurnitureParams::KerbKind& sk = p.kerbKinds[kj];
+                            if (sk.atBusStops && pavement >= (regional ? sk.minPavementRegional : sk.minPavement)) kind = static_cast<int>(kj);
+                        }
+                        if (kind < 0) continue;
+                        const Vec2 sp = kerb + f.towards * p.kerbKinds[static_cast<std::size_t>(kind)].verge;
                         // (a stop keeps its spot clear: a street tree planted there gives way to it)
-                        constexpr Real kStopClear = 3.0;   // m: the post, the bench and room to stand. [~] An estimate.
                         out.trees.erase(std::remove_if(out.trees.begin(), out.trees.end(),
                                                        [&](const StreetTree& t) { return (Vec2(t.base.x, t.base.z) - sp).length() < kStopClear; }),
                                         out.trees.end());
-                        out.props.push_back({Vec3(sp.x, gy(sp.x, sp.y), sp.y), f.towards, static_cast<uint8_t>(KerbProp::kFirstDataKind + ki)});
-                        add(kinds[ki], sp, f.towards);
+                        Placed pl;
+                        pl.kerb = kerb;
+                        pl.towards = f.towards;
+                        pl.prop = out.props.size();
+                        pl.lines.push_back(label);
+                        placed.push_back(std::move(pl));
+                        out.props.push_back({Vec3(sp.x, gy(sp.x, sp.y), sp.y), f.towards, static_cast<uint8_t>(KerbProp::kFirstDataKind + kind)});
+                        add(kinds[static_cast<std::size_t>(kind)], sp, f.towards);
                     }
             }
+            for (const Placed& pl : placed) out.props[pl.prop].lines = pl.lines;
             continue;
         }
         for (const StreetPiece& K : pieces) {

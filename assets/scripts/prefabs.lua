@@ -33,6 +33,7 @@ return {
   sofa = { model = "sofa", physics = { body = "static" } },
   hydrant = { model = "hydrant", physics = { body = "static" } },
   bus_stop = { model = "bus_stop", physics = { body = "static" }, draw = { class = "structure" } },
+  bus_shelter = { model = "bus_shelter", physics = { body = "static" }, draw = { class = "structure" } },
   street_lamp = { model = "street_lamp", physics = { body = "static" }, lights = { { at = "lamp", kind = "street_lamp" } } },
   oak = { model = "oak", physics = { body = "static" }, draw = { class = "scenery" } },
   boulder = { model = "boulder", physics = { body = "static" }, draw = { class = "scenery" } },

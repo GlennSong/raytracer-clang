@@ -27264,3 +27264,74 @@ Inside those:
 **Seen:** ~/Pictures/Raytracer/buses/:
 - board_x_front.png: an X1 bus's front board, "X1 CLOCKWISE", the sim paused;
 - map_bus_lines_saltwood.png: the map round Saltwood, the local lines, X1, their stops and buses, and the rail.
+
+## ADR-0575 — Covered bus shelters: a model with a roof, glass, an advert, a bench people sit on, and a timetable of its lines (2026-12-02)
+
+**What it does:** a bus stop on a wide pavement is now a covered shelter like a city's, not a post and a bench. It has a metal frame and roof, a glass back and end, a lit advert at one end, a four-seat bench, the stop's flag, and a timetable panel listing the lines that call there. Where the pavement is too narrow, the stop is a post with a small bench. The player can sit on the bench. So can the people waiting for a bus, and only them: a stroller looking for a bench does not walk to a shelter. Glenn (2026-12-02): "I wish we had some better bus stops... can you make something that's like a covered bus stop you'd see in a city?"
+
+**Words:**
+- *Shelter / post:* the two models of one recipe, `bus_shelter.lua` (`kind = "shelter"` or `"post"`). It is built in the model layer: nodes, shapes and markers.
+- *Seat marker:* a model marker with role `seat`. Sit spots are made from them, as from the lots' furniture.
+- *Transit seat:* a sit spot tagged `transit`, from the kind's `seat_tags` in street_props.lua. Riders ask for these; the generic bench activity leaves them out.
+- *Exclude:* a new general field of an activity in activities.lua (`exclude = { "transit" }`). A spot with any of those tags is never picked for that activity. It is the reverse of `tags`.
+- *Poster marker:* a marker with role `poster`. The level loader puts a shop sign there (the shop-sign system, ADR shop signs). The advert is a made-up shop's name from the same `shopName` the street shops use.
+
+**Data, not branches:**
+- **street_props.lua**: the old `bus_stop()` mesh is gone. There are two `at_bus_stops` kinds, both prefabs:
+  - `bus_shelter` (min_pavement 3.85, min_pavement_regional 3.35, verge 2.35; no collider box, so its own shapes collide);
+  - `bus_stop` (the post; its collider box as before).
+  - Both have `seat_tags { "transit" }`.
+- **models.lua / prefabs.lua**: `bus_shelter` and `bus_stop` name the recipe with their `kind`. The shelter's prefab is a static structure.
+- **activities.lua**: `bench` gains `exclude = { "transit" }`. The tags list documents `transit`.
+
+**Choosing the size** (`planStreetFurniture`): the at_bus_stops kinds are now taken together. A stop gets the first kind whose `min_pavement` fits the pavement (a regional stop uses `min_pavement_regional`). Stops of different lines within 12 m on the same kerb merge into one, and `KerbProp::lines` holds every line that calls there. The timetable lists them all.
+
+**Sitting while waiting** (`LabRide::waitFor`, city_brain.cpp):
+- A near rider asks for the nearest free transit seat within 8 m of their stop's waiting place.
+- Any seat their day held elsewhere is let go first.
+- They walk to it and sit through the city's existing seat steps (`stepSpots`).
+- The seat is let go when the bus takes them (`tickRides`, boarded) or when the wait is cancelled.
+- A far rider waits on the clock as before.
+
+**What the loader adds** (level_loader.cpp, after the kerb copies):
+- seat markers become sit spots, with their tags (`CitySimConfig::sitSpotTags`, parallel to `sitSpots`);
+- the timetable marker becomes a `StopTimetable` (where it is, and the line ids). city_render draws the rows as LED rows (`0x6C`), from the same bus sign images as the boards;
+- poster markers become shop signs, through `placeShopSignSet`. This is the shop-sign lambda made into one function that the shops and the posters both use;
+- the prop's tall box shapes become crowd obstacles (`propObstacles`), so walkers go round a shelter, not through it.
+- The kerb props' prefab bodies are kept within 60 m (`bodiesWithin`), so the front posts and the glass collide for the player.
+
+**Measured:**
+- **Island 8:** 400 shelters and 0 posts (every island pavement is 5 m), 800 adverts, 3,095 outdoor seats (1,495 before).
+- **Island brain test, 5 minutes:** 13 near riders waited and 3 boarded. All 13 found a seat, and at the end the other 10 were sitting on one (0 still walking to it). The 1,292 others in the "waiting" state are far, so they wait on the clock.
+- **Boards test:** 1,496 bus boards and 6,802 timetable rows, 0 bad.
+- Boards now stop drawing at 250 m, not 150 m, so the cut doesn't pop.
+
+**No bake tag moves.** Kerb props are placed at load, not baked (ADR-0523). The lots bundle, the terrain and the population cache all hit.
+
+**Re-pins** (old → new). Why: the shelter's seats are new sit spots and its shapes are new obstacles, so the crowd's choices and paths change.
+- river_town crowd: trips 140 → 138, parked 130 → 128, arrivals 2968 → 2962, set out 3302 → 3304, arrived 2946 → 2940; hash 0x659b1c876c912b61 → 0x2535e5473f25d700.
+- river_town far case: hash 0x014955f42a37a81f → 0x278ccbe4ae19822c (counts the same).
+- near_tier: mostNear 14 → 15, intoLane 9 → 8, hash 0x2c5c668d51091cc3 → 0x4e4475a04782eb31 (contacts 4).
+
+**Tests:**
+- New: `bus_stops_take_the_shelter_where_the_pavement_has_room_else_the_post` (street furniture). It checks a wide pavement gets the shelter, a narrow one the post, and a regional stop uses its own width.
+- The boards test counts only bus boards (`0x6B`) as boards and checks that there are timetable rows.
+- The island brain test prints how many riders are waiting now and how many of them are seated.
+
+**Seen:** ~/Pictures/Raytracer/buses/:
+- shelter_saltwood_street.png: a shelter on a Saltwood street;
+- shelter_sitting.png: the player seated on the bench;
+- shelter_rider_seated.png: a rider for the X2 (r34898, 85) sitting on a Saltwood shelter's bench while waiting (`who?`: seat phase 2), the timetable reading "X2 ISLAND RING LINE 2";
+- shelter_advert_golden_roasters.png: the advert end, "Golden Roasters";
+- shelter_advert.png: the advert ("Lucky Market") with an X1 bus at the stop;
+- bus_stop_post_sheet.png: the narrow post (a model sheet; the sheet tracer draws glass opaque and the advert unlit).
+
+**Issues filed:**
+- #367: bench activities reserve seats up to 500 m away;
+- #368: kerb parking spaces inside a bus stop's zone (about 1,600 of 18,464). Linked to #363/#365;
+- #366: the Weyby bus class is cut off.
+
+**Not yet:**
+- the timetable lists lines, not times;
+- rain does not send people under the roof;
+- a seated person looks low on the bench: the plank crosses their middle in the shot. The seat height is the marker's, as for every other seat; this was not looked into.

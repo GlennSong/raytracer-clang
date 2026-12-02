@@ -617,6 +617,9 @@ private:
     std::vector<std::vector<std::array<double, 2>>> jogLoops_;   // the tracks to run (CitySimConfig)
     std::vector<engine::CitySimConfig::ActivityAreaSpec> activityAreas_;   // the pitches, the lawns (CitySimConfig)
     std::vector<std::array<double, 5>> sitSpots_;
+    std::vector<std::string> sitSpotTags_;   // ...each one's spot tags by name (ADR-0575)
+    std::vector<engine::CitySimConfig::StopTimetable> stopTimetables_;   // the bus stops' panels (ADR-0575)
+    std::vector<std::array<double, 2>> propObstacles_;                   // ...and their walls and posts, for the walkers
     // THE OPEN SIGNS: each authored place's PlaceId (kNoPlace: skipped), and who is on shift where (dealOpenSigns)
     std::vector<PlaceId> placeOfAuthored_;
     std::vector<uint16_t> onShift_;
@@ -665,6 +668,7 @@ public:
 private:
     std::vector<int> busLineRow_;
     std::vector<std::vector<int>> busNextRow_;
+    std::vector<int> busNameRow_;   // each line's own row for a stop's timetable: its label and its name (ADR-0575)
     bool busBoardsTried_ = false;
     std::size_t busBoardsDrawn_ = 0;   // boards set on the buses at the last bake (`buses?`)
     std::size_t busRidersDrawn_ = 0;   // riders seated in the buses at the last bake (`buses?`)

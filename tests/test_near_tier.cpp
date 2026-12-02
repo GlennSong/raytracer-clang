@@ -1267,15 +1267,17 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // 0x4a97b4ca37c919e8)
     // (ADR-0574 step 3, a far bus raised where the clock has it along its route: the most near 13 -> 14 (minute 12), in
     // 22 -> 23, out 9, contacts 4; 0x4a97b4ca37c919e8 -> 0x2c5c668d51091cc3)
-    CHECK(mostNear == 14);
+    // (ADR-0575, the covered shelters in the walkers' way: the most near 14 -> 15, out 9 -> 8, contacts 4;
+    // 0x2c5c668d51091cc3 -> 0x4e4475a04782eb31)
+    CHECK(mostNear == 15);
     CHECK(mostNearAt == 12);
     CHECK(c.intoPhysics == 23u);
-    CHECK(c.intoLane == 9u);
+    CHECK(c.intoLane == 8u);
     CHECK(c.mostOverCap == 0);
     // (ADR-0517, drivers lowered like anyone: the same counts, 0xaede09446c72904f -> 0x12420e766d0aab9e)
     // (ADR-0518, a far driver raised mid-drive drives on near: more cars round the player, into physics 21 -> 29, back
     // 11 -> 19, 0x12420e766d0aab9e -> 0xec0bc88842764973; the most near 10 at minute 7 the same, contacts 0)
-    CHECK(hash == 0x2c5c668d51091cc3ull);
+    CHECK(hash == 0x4e4475a04782eb31ull);
 }
 
 // THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at

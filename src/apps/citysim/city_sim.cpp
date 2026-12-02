@@ -2266,7 +2266,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
     }
     if (kinds) {
         ActivityQuery q;
-        q.kinds = kinds; q.tags = d.tags; q.minDist = d.distLo; q.maxDist = d.distHi;
+        q.kinds = kinds; q.tags = d.tags; q.exclude = d.exclude; q.minDist = d.distLo; q.maxDist = d.distHi;
         q.nearest = d.nearest > 0 ? d.nearest : 1 << 30;
         if (countOnly) {
             int n = 0;
@@ -2275,7 +2275,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                         [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
             for (int si : near)
                 if (const ActivitySpot& sp = seats_[static_cast<std::size_t>(si)];
-                    sp.occupant < 0 && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags) {
+                    sp.occupant < 0 && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude)) {
                     const Real d2 = (sp.pos - here).lengthSquared();
                     if (d2 >= q.minDist * q.minDist && d2 <= q.maxDist * q.maxDist) ++n;
                 }
@@ -2400,6 +2400,7 @@ int CitySim::pickCampusSeat(Agent& a, Vec2 here) {
     ActivityQuery q;
     q.kinds = spotKindBit(SpotKind::Sit);
     q.tags = spot_tag::kCampus;
+    q.exclude = spot_tag::kTransit;
     q.maxDist = 600.0; q.nearest = 6;
     return pickSpot(a, here, q);
 }
@@ -2924,7 +2925,7 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
                 [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
     for (int i : near) {
         const ActivitySpot& s = seats_[static_cast<std::size_t>(i)];
-        if (s.occupant >= 0 || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags) continue;
+        if (s.occupant >= 0 || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude)) continue;
         const Real d2 = (s.pos - here).lengthSquared();
         if (d2 < q.minDist * q.minDist || d2 > q.maxDist * q.maxDist) continue;
         c.push_back({d2, i});
@@ -2944,6 +2945,7 @@ int CitySim::pickActivity(Agent& a, int origin, const GoalState& st) {
     ActivityQuery q;
     q.kinds = st.spotKinds ? st.spotKinds : spotKindBit(SpotKind::Sit);
     q.tags = st.spotTags;
+    q.exclude = (st.spotTags & spot_tag::kTransit) ? 0u : spot_tag::kTransit;   // (a bus stop's seats only when asked for, ADR-0575)
     const int s = pickSpot(a, walkPoints_.nodes[static_cast<std::size_t>(origin)], q);
     if (s < 0) return -1;
     a.tripSeat = s;

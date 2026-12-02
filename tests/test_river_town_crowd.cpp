@@ -538,6 +538,8 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
     // 165 -> 140, parked 156 -> 130; arrivals 2921 -> 2968; set out 3286 -> 3302, arrived 2901 -> 2946, at work 1763 ->
     // 1799; the day's no way 31 -> 35, no plan 143 -> 152; bus calls 167 -> 177; two residents waited, none boarded
     // (riders' waits 3 -> 2, the residents' 3 -> 2); and the bus check passes again (bus 12 stood 105.1 s at most)
+    // (ADR-0575, the bus stops covered shelters: their walls in the walkers' way, their benches the people waiting's --
+    // trips by car 140 -> 138, parked 130 -> 128, arrivals 2968 -> 2962, set out 3302 -> 3304, arrived 2946 -> 2940)
     if (minutes == kRiverMinutes) {
         CHECK(b.residentCount() == 5106);
         CHECK(households == 2715);
@@ -546,18 +548,18 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         CHECK(homeMarkers == 280u);
         CHECK(mostOnRoad == 80);
         CHECK(mostOnRoadAt == 8);
-        CHECK(b.counts().tripsBegun == 140u);
-        CHECK(b.counts().parkedReports == 130u);
+        CHECK(b.counts().tripsBegun == 138u);
+        CHECK(b.counts().parkedReports == 128u);
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
-        CHECK(b.machine()->counts().arrivals == 2968u);
+        CHECK(b.machine()->counts().arrivals == 2962u);
         // THE DAY (ADR-0491): nobody arrives at a place that is shut; every worker reaching their job does so inside their
         // shift; 436 trips begun, 392 arrived, 218 at work. Nowhere to go twice (one person's job has no street beside
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 3302u);
-        CHECK(b.counts().dayArrivals == 2946u);
+        CHECK(b.counts().daySetOut == 3304u);
+        CHECK(b.counts().dayArrivals == 2940u);
         CHECK(b.counts().dayToWork == 1799u);
         CHECK(b.counts().dayNowhere == 4u);
         CHECK(b.counts().dayNoWay == 35u);
@@ -640,7 +642,8 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
         // 0xfda8de11ad3ca77e -> 0x8429db675a879476 (ADR-0565 and ADR-0568: the road changes; the counts above)
         // 0x8429db675a879476 -> 0xdd321595a67bc0f3 (ADR-0524's prefabs and ADR-0571's spots: the counts above)
         // 0xdd321595a67bc0f3 -> 0x659b1c876c912b61 (ADR-0573: cars by kind of home, jobs by kind of work; the counts above)
-        CHECK(hash == 0x659b1c876c912b61ull);
+        // 0x659b1c876c912b61 -> 0x2535e5473f25d700 (ADR-0575: the covered shelters; the counts above)
+        CHECK(hash == 0x2535e5473f25d700ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 13u);
@@ -843,6 +846,8 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // (ADR-0574 step 3, a far bus where the clock has it along its leg's route, not on the straight line between its
     // stops: raised at other times, 21 lowered and 11 raised; every count above the same; 0xadeed443bd0891b7 ->
     // 0x014955f42a37a81f)
+    // (ADR-0575, the covered shelters, their walls in the walkers' way and their benches the waiting riders': every count
+    // the same; 0x014955f42a37a81f -> 0x278ccbe4ae19822c)
     if (kFarMinutes == 15) {
         CHECK(mostFar == 3072);
         CHECK(c.lowered == 3311u && c.raised == 656u && c.farVisits == 3197u);
@@ -852,7 +857,7 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
         CHECK(c.drivenByClock == 164u && c.farParked == 40u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 84u && c.loweredOnRoad == 84u);
         CHECK(c.raisedOnRoute == 123u && c.raiseWaited == 0u);
-        CHECK(hash == 0x014955f42a37a81full);
+        CHECK(hash == 0x278ccbe4ae19822cull);
     }
 }
 

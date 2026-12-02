@@ -4504,6 +4504,43 @@ void writeElevationMaps(const std::string& prefix, double half, double cell,
 }
 }  // namespace
 
+// THE SHOP SIGN BOARDS of a set, lettered into atlas pages and merged per 200 m cell (storefronts stage 2): the shops'
+// fascias, and the adverts on the bus shelters (ADR-0575). `glow`: how bright they light at night; `cellNo` counts the
+// cells made, across sets.
+static engine::ShopSignAtlas placeShopSignSet(World& world, Renderer& renderer, AssetManager& assets,
+                                              const std::vector<engine::ShopSign>& set, const engine::Font& face,
+                                              const engine::Font* tube, double glow, int& cellNo) {
+    if (set.empty()) return engine::ShopSignAtlas{};
+    engine::ShopSignAtlas atlas = engine::buildShopSignAtlas(face, set, 2048, tube);
+    const engine::ShopSignMeshes sm = engine::buildShopSignMeshes(set, atlas);
+    std::vector<TextureHandle> pages, glows;
+    for (const engine::TextImage& pg : atlas.pages) pages.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
+    for (const engine::TextImage& pg : atlas.glow) glows.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
+    for (const engine::ShopSignMeshes::Cell& c : sm.cells) {
+        if (c.mesh.vertices.empty()) continue;
+        InstanceGroup g;
+        g.mesh = assets.acquireMesh(c.mesh, "city:shopsigns:" + std::to_string(cellNo++));
+        g.material.albedo = Vec3(1, 1, 1);
+        g.material.roughness = 0.6f;
+        g.material.albedoMap = pages[static_cast<std::size_t>(c.page)];
+        // LIT AT NIGHT (stage 3): the lettering glows in its trade's colour and the dark board hardly at all; NightGlow
+        // ramps it in through dusk
+        g.material.emissiveMap = glows.empty() ? pages[static_cast<std::size_t>(c.page)] : glows[static_cast<std::size_t>(c.page)];
+        g.material.flags |= RenderMaterial::FLAG_TWO_SIDED;
+        g.transforms.push_back(Mat4());
+        g.boundsCenter = c.centre;
+        g.boundsRadius = c.radius + 1.0;
+        g.drawDistance = glows.empty() ? 220.0 : 320.0;   // (neon carries down a street at night)
+        g.drawClass = engine::DrawClass::Furniture;
+        const Entity signs = world.create();
+        world.add<InstanceGroup>(signs, g);
+        engine::NightGlow ng{Vec3(1.0, 1.0, 1.0) * glow};
+        ng.nits = engine::lightGlowNits("sign");
+        world.add<engine::NightGlow>(signs, ng);
+    }
+    return atlas;
+}
+
 bool LevelLoader::load(const std::string& path,
                        World& world, Renderer& renderer, RenderView& view,
                        AssetManager& assets, bool editorMode) {
@@ -6998,7 +7035,10 @@ bool LevelLoader::load(const std::string& path,
                     }
                     // (its paths are the road model's walkways now, stated when the lots were read: ADR-0476)
                     for (const engine::LotBuilding::SitSpot& sp : lb.sitSpots)
+                    {
                         cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip});
+                        cfg.sitSpotTags.emplace_back();
+                    }
                     for (const engine::LotBuilding::Area& ar : lb.areas)
                         cfg.activityAreas.push_back({ar.kind, ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, ar.halfL, ar.halfW});
                     // A PLAYGROUND (an open lot's, the swings and the frames): where the children play (activities.lua
@@ -7383,40 +7423,7 @@ bool LevelLoader::load(const std::string& path,
                     ((sg.style != 0 && engine::neonFont()) ? neonSigns : boardSigns).push_back(sg);
                 int cellNo = 0;
                 auto place = [&](const std::vector<engine::ShopSign>& set, const engine::Font& face, const engine::Font* tube,
-                                 double glow) {
-                    if (set.empty()) return engine::ShopSignAtlas{};
-                    engine::ShopSignAtlas atlas = engine::buildShopSignAtlas(face, set, 2048, tube);
-                    const engine::ShopSignMeshes sm = engine::buildShopSignMeshes(set, atlas);
-                    std::vector<TextureHandle> pages, glows;
-                    for (const engine::TextImage& pg : atlas.pages)
-                        pages.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
-                    for (const engine::TextImage& pg : atlas.glow)
-                        glows.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
-                    for (const engine::ShopSignMeshes::Cell& c : sm.cells) {
-                        if (c.mesh.vertices.empty()) continue;
-                        InstanceGroup g;
-                        g.mesh = assets.acquireMesh(c.mesh, "city:shopsigns:" + std::to_string(cellNo++));
-                        g.material.albedo = Vec3(1, 1, 1);
-                        g.material.roughness = 0.6f;
-                        g.material.albedoMap = pages[static_cast<std::size_t>(c.page)];
-                        // LIT AT NIGHT (stage 3): the lettering glows in its trade's colour and the dark board hardly
-                        // at all; NightGlow ramps it in through dusk
-                        g.material.emissiveMap = glows.empty() ? pages[static_cast<std::size_t>(c.page)]
-                                                               : glows[static_cast<std::size_t>(c.page)];
-                        g.material.flags |= RenderMaterial::FLAG_TWO_SIDED;
-                        g.transforms.push_back(Mat4());
-                        g.boundsCenter = c.centre;
-                        g.boundsRadius = c.radius + 1.0;
-                        g.drawDistance = glows.empty() ? 220.0 : 320.0;   // (neon carries down a street at night)
-                        g.drawClass = engine::DrawClass::Furniture;
-                        const Entity signs = world.create();
-                        world.add<InstanceGroup>(signs, g);
-                        engine::NightGlow ng{Vec3(1.0, 1.0, 1.0) * glow};
-                        ng.nits = engine::lightGlowNits("sign");
-                        world.add<engine::NightGlow>(signs, ng);
-                    }
-                    return atlas;
-                };
+                                 double glow) { return placeShopSignSet(world, renderer, assets, set, face, tube, glow, cellNo); };
                 const engine::ShopSignAtlas atlas = place(boardSigns, *font, nullptr, 1.1);   // (2.2 washed the colours to white)
                 const engine::ShopSignAtlas neon = neonSigns.empty() ? engine::ShopSignAtlas{}
                                                                      : place(neonSigns, *engine::neonFont(), engine::tubeFont(), 2.4);
@@ -8150,7 +8157,7 @@ bool LevelLoader::load(const std::string& path,
                 [&] {
                     engine::StreetFurnitureParams fp;
                     for (const engine::StreetPropKind& k : streetProps.kinds)
-                        fp.kerbKinds.push_back({k.every, k.verge, k.junction, k.mainOnly, k.atBusStops});
+                        fp.kerbKinds.push_back({k.every, k.verge, k.junction, k.mainOnly, k.atBusStops, k.minPavement, k.minPavementRegional});
                     fp.controlsStated = modelFurniture;
 #ifdef RT_ROADS_LANES
                     if (modelFurniture) {
@@ -8758,7 +8765,9 @@ bool LevelLoader::load(const std::string& path,
                         LOG_WARN << "[furniture] kerb prop '" << kindName[k] << "': " << why << " (none are drawn)";
                         continue;
                     }
-                    kindPrefab[k].body = engine::Prefab::Body::None;   // (its body is the street's own box, below)
+                    // (its body is the street's own box, below -- or, a kind that gives none (the bus shelter, ADR-0575), its
+                    // model's own shapes, made bodies near the player as any batch copy's are: bodiesWithin)
+                    if (kindBody[k].half.y > 0) kindPrefab[k].body = engine::Prefab::Body::None;
                     const Real reach = kerbDist * 0.5;
                     kindPrefab[k].drawDistance = kindPrefab[k].drawDistance > 0 ? std::min(kindPrefab[k].drawDistance, reach) : reach;
                 }
@@ -8817,6 +8826,7 @@ bool LevelLoader::load(const std::string& path,
                         const Entity holder = world.create();
                         engine::PrefabBatches held;
                         held.dresser = kerbDresser;
+                        held.bodiesWithin = 60;   // (the copies with bodies of their own: solid near the player, as a tile's)
                         world.add<engine::PrefabBatches>(holder, std::move(held));
                         cell = cellHolder.emplace(holderCell(kp.base), holder).first;
                     }
@@ -8841,6 +8851,76 @@ bool LevelLoader::load(const std::string& path,
                         streetBodies.pieces.push_back(piece);
                     }
                     streetBodies.add(c);
+                }
+                // THE SEATS AND THE TIMETABLES OF THE STOPS (ADR-0575): every seat marker of a kerb prop's model is a place
+                // the city's people sit (its sit spots, as a fountain's rim: the city marks the copy's seat taken when
+                // someone sits there, findBatchUse), and a stop's "timetable" marker is where the lines calling there
+                // are written
+                std::vector<engine::ShopSign> posterSigns;   // (the shelters' adverts, ADR-0575)
+                world.each<CitySimConfig>([&](Entity, CitySimConfig& cfg) {
+                    for (const engine::KerbProp& kp : fplan.props) {
+                        if (kp.kind >= nKinds || kindModel[kp.kind] == nullptr) continue;
+                        const engine::ProcModel& pm = *kindModel[kp.kind];
+                        const Real yaw = std::atan2(kp.toPavement.x, kp.toPavement.y);
+                        const Mat4 at = Mat4::trs(kp.base, Quat::fromAxisAngle(Vec3(0, 1, 0), yaw), Vec3(1, 1, 1));
+                        // (a prop solid by its own shapes: its walls and posts that stand on the ground, a point every
+                        // 0.8 m along each, for the walkers to step round -- not a seat, which they sit on)
+                        if (kindPrefab[kp.kind].body != engine::Prefab::Body::None)
+                            for (const engine::ProcCollider& c : pm.colliders) {
+                                if (c.kind != engine::ProcCollider::Kind::Box || c.node != 0) continue;
+                                if (c.center.y - c.halfExtent.y > 0.3 || c.halfExtent.y * 2 < 1.0) continue;
+                                const Vec3 ax = c.rotation.rotate(Vec3(c.halfExtent.x, 0, 0)), az = c.rotation.rotate(Vec3(0, 0, c.halfExtent.z));
+                                const bool alongX = c.halfExtent.x >= c.halfExtent.z;
+                                const Vec3 axis = alongX ? ax : az;
+                                const int n = std::max(1, static_cast<int>(std::ceil(axis.length() * 2 / 0.8)));
+                                for (int i = 0; i <= n; ++i) {
+                                    const Vec3 local = c.center + axis * (-1.0 + 2.0 * i / n);
+                                    const Vec3 w = at.transformPoint(Vec3(local.x, 0, local.z));
+                                    cfg.propObstacles.push_back({w.x, w.z});
+                                }
+                            }
+                        for (const engine::ProcNode& node : pm.nodes)
+                            for (const engine::ProcMarker& mk : node.markers) {
+                                engine::ProcFrame f;
+                                if (!pm.markerFrame(mk.name, f)) continue;
+                                if (mk.role == "seat") {
+                                    const Vec3 p = at.transformPoint(f.position);
+                                    const Vec3 face = at.transformPoint(f.point(Vec3(0, 0, 1))) - p;
+                                    const Vec2 fh(face.x, face.z);
+                                    if (fh.lengthSquared() < 1e-8) continue;
+                                    const Vec2 fn = fh * (1.0 / fh.length());
+                                    cfg.sitSpots.push_back({p.x, p.z, fn.x, fn.y, f.position.y});
+                                    cfg.sitSpotTags.push_back(kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string());
+                                } else if (mk.role == "poster") {
+                                    // AN ADVERT (ADR-0575): a business of the town's kind, by the shop signs' own names
+                                    // and boards, lettered across the poster facing out of its face
+                                    const Vec3 c = at.transformPoint(f.position);
+                                    const Vec3 n = at.transformPoint(f.point(Vec3(0, 0, 1))) - c;
+                                    const uint32_t seed = engine::hashPair(static_cast<uint32_t>(std::lround(c.x * 10.0)),
+                                                                           static_cast<uint32_t>(std::lround(c.z * 10.0)));
+                                    engine::ShopSign sg;
+                                    sg.trade = static_cast<uint8_t>(seed % static_cast<uint32_t>(std::max(1, engine::tradeCount())));
+                                    sg.text = engine::shopName(sg.trade, seed);
+                                    sg.centre = c;
+                                    sg.n = n;
+                                    sg.up = Vec3(0, 1, 0);
+                                    sg.right = cross(n * -1.0, sg.up);
+                                    sg.width = mk.size > 0 ? mk.size : 1.0;
+                                    sg.height = 0.42;
+                                    posterSigns.push_back(sg);
+                                } else if (mk.name == "timetable" && !kp.lines.empty()) {
+                                    CitySimConfig::StopTimetable tt;
+                                    tt.at = at * f.matrix();
+                                    tt.lines = kp.lines;
+                                    cfg.stopTimetables.push_back(std::move(tt));
+                                }
+                            }
+                    }
+                });
+                if (const engine::Font* font = engine::signFont(); font && !posterSigns.empty()) {
+                    int posterCells = 100000;   // (their meshes' names past the shop signs' cells)
+                    const engine::ShopSignAtlas pa = placeShopSignSet(world, renderer, assets, posterSigns, *font, nullptr, 1.1, posterCells);
+                    LOG_INFO << "[signs] " << posterSigns.size() << " adverts on the bus shelters, " << pa.pages.size() << " atlas page(s)";
                 }
                 // the trunks and the lamp posts: they stop the car
                 if (streetProps.trunkRadius > 0)

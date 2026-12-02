@@ -196,15 +196,26 @@ TEST_CASE(level_island_brain_runs_every_household) {
     {
         const citysim::BusRiders::Counts& rc = sim.buses().counts();
         std::printf("    [island] buses %u; %llu stops called at; their legs took %.2f times their free-flow time; riders: %llu waits, "
-                    "%llu boardings, %llu got off, a full bus left someone %llu times; residents rode %u times (%u waits)\n",
+                    "%llu boardings, %llu got off, a full bus left someone %llu times; residents rode %u times (%u waits, %u of them seated)\n",
                     sim.drivingHost().counts().buses, static_cast<unsigned long long>(sim.drivingHost().counts().busCalls),
                     sim.drivingHost().counts().busFreeFlow > 0 ? sim.drivingHost().counts().busDriven / sim.drivingHost().counts().busFreeFlow : 0.0,
                     static_cast<unsigned long long>(rc.waits), static_cast<unsigned long long>(rc.boardings),
-                    static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), c.busRides, c.busWaits);
+                    static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), c.busRides, c.busWaits,
+                    c.busWaitSeated);
         const citysim::DrivingCounts& dc = sim.drivingHost().counts();
         std::printf("    [island] the buses' far tier: %u far now; lowered %llu, raised %llu (waited for room %llu); far calls %llu\n",
                     dc.busesFar, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised),
                     static_cast<unsigned long long>(dc.busRaiseWaited), static_cast<unsigned long long>(dc.busFarCalls));
+        // (ADR-0575: who is waiting for a bus now, and of them who sits on a seat at their stop)
+        int waiting = 0, sitting = 0, walkingToSeat = 0;
+        for (int who = 0; who < b.residentCount(); ++who) {
+            if (b.stateName(who) != "waiting") continue;
+            ++waiting;
+            const int ag = b.residentAgent(who);
+            if (sim.seatedOn(ag)) ++sitting;
+            else if (sim.agents()[static_cast<std::size_t>(ag)].seatPhase == 1) ++walkingToSeat;
+        }
+        std::printf("    [island] waiting for a bus now: %d, %d of them seated, %d walking to a seat\n", waiting, sitting, walkingToSeat);
         CHECK(sim.drivingHost().counts().busCalls > 0u);
     }
     CHECK(b.residentCount() > static_cast<int>(sim.agents().size()) * 9 / 10);   // (the brain runs nearly everyone)

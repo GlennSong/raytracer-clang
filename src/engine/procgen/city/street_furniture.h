@@ -154,6 +154,9 @@ struct StreetFurnitureParams {
         Real junction = 6.0;
         bool mainOnly = false;
         bool atBusStops = false;   // one at each bus stop of the roads' lines (ADR-0485), on the stop's kerb, `verge` out
+        // ...the first such kind whose room the stop's pavement has: at least this wide, or this at a regional line's
+        // stop (ADR-0575; 0: any)
+        Real minPavement = 0, minPavementRegional = 0;
     };
     std::vector<KerbKind> kerbKinds;
     // A key the same along one stated street run (the trees' "same street": LevelRoadModel::runKey), 0: none (the
@@ -175,6 +178,8 @@ struct KerbProp {
     Vec3 base;
     Vec2 toPavement{0, 1};
     uint8_t kind = Bin;
+    // AT A BUS STOP (ADR-0575): the lines that call there, by their ids in the road file, for its timetable
+    std::vector<std::string> lines;
 };
 
 struct StreetFurniturePlan {

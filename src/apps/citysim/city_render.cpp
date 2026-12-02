@@ -246,7 +246,10 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         authoredPlaces_ = c.places;   // level-authored destinations (ADR-0066)
         jogLoops_ = c.jogLoops;       // the tracks to run
         activityAreas_ = c.activityAreas;   // the pitches, the lawns
-        sitSpots_ = c.sitSpots;             // a fountain's rim
+        sitSpots_ = c.sitSpots;             // a fountain's rim, the bus stops' benches
+        sitSpotTags_ = c.sitSpotTags;
+        stopTimetables_ = c.stopTimetables; // the bus stops' panels
+        propObstacles_ = c.propObstacles;   // ...and their walls and posts
     });
 
     // The road entities' look: the lift and the sidewalk width the sim draws its people and cars with.
@@ -666,8 +669,18 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         });
         // THE RIMS (a fountain's): seats with no furniture, the hip measured from the ground under them
-        for (const auto& q : sitSpots_) {
+        for (std::size_t qi = 0; qi < sitSpots_.size(); ++qi) {
+            const auto& q = sitSpots_[qi];
             CitySim::SeatSpot s;
+            // (its tags by name: a bus stop's bench is "transit", ADR-0575)
+            if (qi < sitSpotTags_.size()) {
+                std::string word;
+                for (const char ch : sitSpotTags_[qi] + " ") {
+                    if (ch != ' ') { word += ch; continue; }
+                    if (!word.empty()) s.tags |= spotTagFromName(word);
+                    word.clear();
+                }
+            }
             s.pos = Vec2(q[0], q[1]);
             s.face = normalize(Vec2(q[2], q[3]));
             s.hip = (heightAt_ ? heightAt_(q[0], q[1]) : 0.0) + q[4];
@@ -1433,6 +1446,14 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             if (r.drawClass == engine::DrawClass::Furniture) furniture.push_back(engine::Vec2(t.position.x, t.position.z));
         });
         sim_.addStaticObstacles(furniture, 0.75);
+        // ...and the walls and posts of the kerb props that stand by their own shapes (a bus shelter, ADR-0575): a point
+        // every 0.8 m along each, with a narrow clearance, so a walker goes round the shelter, not through its glass
+        {
+            std::vector<engine::Vec2> walls;
+            for (const auto& q : propObstacles_) walls.push_back(engine::Vec2(q[0], q[1]));
+            sim_.addStaticObstacles(walls, 0.3);   // (a seat on the bench is 0.33 m from the back wall's line)
+            furniture.insert(furniture.end(), walls.begin(), walls.end());
+        }
         LOG_INFO << "[citysim] walkers steer round " << sim_.staticObstacleCount() << " static obstacles ("
                  << poleCount << " signal poles, " << furniture.size() << " pieces of street furniture)";
     }
@@ -1861,6 +1882,7 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
     };
     busLineRow_.assign(model->busLines.size(), -1);
     busNextRow_.assign(model->busLines.size(), {});
+    busNameRow_.assign(model->busLines.size(), -1);
     for (std::size_t L = 0; L < model->busLines.size(); ++L) {
         const engine::ModelBusLine& line = model->busLines[L];
         Real a2 = 0;   // the loop's turn, from its stops (x east, z down the map)
@@ -1869,7 +1891,10 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
             a2 += p.x * q.y - q.x * p.y;
         }
         // (the line's own label, its town's number or a regional one, ADR-0574; none: its number in the file)
-        busLineRow_[L] = row((line.label.empty() ? std::to_string(L + 1) : upper(line.label)) + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
+        const std::string number = line.label.empty() ? std::to_string(L + 1) : upper(line.label);
+        busLineRow_[L] = row(number + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
+        // (a stop's timetable lists the lines calling there, each its number and its name: "2|SALTWOOD LINE 2")
+        busNameRow_[L] = row(number + "|" + upper(line.name.empty() ? line.id : line.name));
         for (const engine::ModelBusStop& stop : line.stops) {
             std::string name = stop.name;
             const std::size_t sp = name.find_last_of(' ');
@@ -1898,7 +1923,13 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
         ctx.world.add<InstanceGroup>(e, g);
         busBoardGroups_.push_back(e);
     }
-    LOG_INFO << "[citysim] bus boards: " << labels.size() << " labels on " << model->busLines.size() << " lines";
+    // (past this no board is drawn, buses' and stops' alike: a lit 2 m board at 250 m is about 8 by 1 pixels on a
+    // 2560-wide screen at a 90-degree view, so it goes without a pop; the stops' small panels are long unreadable by
+    // then)
+    for (const Entity e : busBoardGroups_)
+        if (InstanceGroup* g = ctx.world.get<InstanceGroup>(e)) g->drawDistance = 250.0;
+    LOG_INFO << "[citysim] bus boards: " << labels.size() << " labels on " << model->busLines.size() << " lines, "
+             << stopTimetables_.size() << " stop timetables";
 }
 
 // Each bus's boards where its body's markers put them (the kit bus: dest_sign at the front, dest_sign_rear,
@@ -2084,6 +2115,25 @@ void CityRenderSystem::syncBusBoards(World& world) {
             ++b;
         }
     });
+    // THE STOPS' TIMETABLES (ADR-0575): at each stop's panel, the lines calling there, one board a line down the panel,
+    // each a quarter of a bus board's width and half again its height
+    if (const engine::RoadModel* model = sim_.roads()) {
+        std::map<std::string, std::size_t> lineOf;
+        for (std::size_t L = 0; L < model->busLines.size(); ++L) lineOf[model->busLines[L].id] = L;
+        for (std::size_t si = 0; si < stopTimetables_.size(); ++si) {
+            const engine::CitySimConfig::StopTimetable& st = stopTimetables_[si];
+            for (std::size_t i = 0; i < st.lines.size(); ++i) {
+                const auto it = lineOf.find(st.lines[i]);
+                if (it == lineOf.end() || it->second >= busNameRow_.size()) continue;
+                const int r = busNameRow_[it->second];
+                InstanceGroup* g = r >= 0 && r < static_cast<int>(groups.size()) ? groups[static_cast<std::size_t>(r)] : nullptr;
+                if (!g) continue;
+                const Real down = 0.25 - static_cast<Real>(i) * 0.11;   // (from the panel's top, a row a line)
+                g->push(st.at * Mat4::translate(0, down, 0) * Mat4::scale(0.26, 0.45, 1),
+                        (uint64_t(0x6C) << 56) | (uint64_t(si) << 8) | static_cast<uint64_t>(i));
+            }
+        }
+    }
     // THE RIDERS ABOARD (ADR-0485): one seated figure on each seat, in order, for each rider the bus carries
     if (InstanceGroup* riders = busRiderGroup_.valid() ? world.get<InstanceGroup>(busRiderGroup_) : nullptr) {
         riders->beginStep();

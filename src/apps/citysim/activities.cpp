@@ -58,6 +58,7 @@ uint32_t spotTagFromName(const std::string& name) {
     if (name == "park") return spot_tag::kPark;
     if (name == "sports") return spot_tag::kSports;
     if (name == "beach") return spot_tag::kBeach;
+    if (name == "transit") return spot_tag::kTransit;
     return 0;
 }
 
@@ -85,8 +86,8 @@ std::string ActivityCatalog::describe() const {
     for (const ActivityDef& d : defs) {
         out += "activity " + d.name + " sites";
         for (const std::string& s : d.sites) out += " " + s;
-        std::snprintf(b, sizeof b, " tags=%u hours=%g-%g minutes=%g-%g dist=%g-%g nearest=%d perSite=%d walkers=%d shift=%d own=%d home=%d perform=%d\n",
-                      d.tags, d.hourLo, d.hourHi, d.minutesLo, d.minutesHi, d.distLo, d.distHi, d.nearest, d.perSite ? 1 : 0,
+        std::snprintf(b, sizeof b, " tags=%u exclude=%u hours=%g-%g minutes=%g-%g dist=%g-%g nearest=%d perSite=%d walkers=%d shift=%d own=%d home=%d perform=%d\n",
+                      d.tags, d.exclude, d.hourLo, d.hourHi, d.minutesLo, d.minutesHi, d.distLo, d.distHi, d.nearest, d.perSite ? 1 : 0,
                       d.walkersOnly ? 1 : 0, d.inShift ? 1 : 0, d.bringOwnEighths, d.fromHome ? 1 : 0, static_cast<int>(d.perform));
         out += b;
         for (const RoleDef& r : d.roles) {
@@ -148,7 +149,8 @@ ActivityCatalog defaultActivityCatalog() {
     };
     // A DAY OFF'S STOPS (the old pickOuting): a sit on a bench, a trip across town, the local places by kind (each
     // place counts: three cafes, three times the chance of a coffee), or a walk round the block.
-    { ActivityDef& d = def("bench", {"seat"}); d.distLo = 30; d.distHi = 500; d.nearest = 4; d.perform = Perform::Spot; }
+    { ActivityDef& d = def("bench", {"seat"}); d.distLo = 30; d.distHi = 500; d.nearest = 4; d.perform = Perform::Spot;
+      d.exclude = spot_tag::kTransit; }   // (nobody walks 500 m to sit in a bus shelter, ADR-0575)
     { ActivityDef& d = def("across_town", {"park", "quad", "field", "civic", "library", "teaching", "restaurant", "cafe"});
       d.distLo = 1200; d.distHi = 3000; }
     { ActivityDef& d = def("park_visit", {"park", "quad", "field"}); d.distLo = 60; d.perSite = true; d.perform = Perform::Outside; }

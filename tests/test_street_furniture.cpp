@@ -178,20 +178,90 @@ TEST_CASE(streets_are_planted_by_their_character) {
 #ifdef RT_ENABLE_SCRIPTING
 // THE KERB PROPS THAT ARE DATA (street_props.lua) all build: a kind whose mesh() fails is left out of the level with
 // only a warning, so every kind is checked here -- the bus stop (ADR-0485) once went missing that way (mesh.box takes
-// one table). The bus stop is placed at the stops, not marched.
+// one table). A kind is its prefab; a mesh() of its own is the model of a prefab that is the kind itself (the hydrant).
+// The bus stops (ADR-0575) are placed at the stops, not marched: the shelter first, where the pavement has room for it,
+// else the post and bench, and both have seats.
 TEST_CASE(street_props_lua_builds_every_kind_and_the_bus_stop_stands_at_the_stops) {
     engine::StreetPropsSpec spec;
     std::string err;
     CHECK(engine::loadStreetProps("assets/levels", spec, &err));
     if (!err.empty()) std::printf("    %s\n", err.c_str());
     CHECK(err.empty());
-    bool hydrant = false, busStop = false;
-    for (const engine::StreetPropKind& k : spec.kinds) {
-        CHECK(k.mesh && !k.mesh->indices.empty());
-        if (k.name == "hydrant") hydrant = !k.atBusStops;
-        if (k.name == "bus_stop") busStop = k.atBusStops;
+    bool hydrant = false;
+    int shelter = -1, post = -1;
+    for (std::size_t i = 0; i < spec.kinds.size(); ++i) {
+        const engine::StreetPropKind& k = spec.kinds[i];
+        CHECK((k.mesh && !k.mesh->indices.empty()) || !k.collider.prefab.empty());
+        if (k.name == "hydrant") hydrant = !k.atBusStops && k.mesh != nullptr;
+        if (k.name == "bus_shelter" && k.atBusStops) shelter = static_cast<int>(i);
+        if (k.name == "bus_stop" && k.atBusStops) post = static_cast<int>(i);
     }
     CHECK(hydrant);
-    CHECK(busStop);
+    CHECK(shelter >= 0 && post > shelter);   // (the first a stop has room for is taken: the shelter is tried first)
+    if (shelter >= 0 && post >= 0) {
+        CHECK(spec.kinds[static_cast<std::size_t>(shelter)].minPavement > spec.kinds[static_cast<std::size_t>(shelter)].minPavementRegional);
+        CHECK(spec.kinds[static_cast<std::size_t>(post)].minPavement == 0);
+    }
 }
 #endif
+
+// THE STOP KINDS (ADR-0575): each bus stop takes the first stop kind its pavement has room for -- the shelter where the
+// pavement is wide enough (or wide enough for a regional line's stop), else the post and bench -- and another line's
+// stop at the same place is the same stop, its timetable naming both lines.
+TEST_CASE(bus_stops_take_the_shelter_where_the_pavement_has_room_else_the_post) {
+    const citytest::ModelScene& s = citytest::crossScene(80);
+    RoadModel m = *s.model;
+    // a stop's street: the first that carries cars and has a pavement on its kerb
+    uint32_t street = 0;
+    while (street < m.streets.size() && !(m.streets[street].section.carriesCars() && m.streets[street].section.sidewalkOnKerb(1))) ++street;
+    CHECK(street < m.streets.size());
+    if (street >= m.streets.size()) return;
+    const ModelStreet& S = m.streets[street];
+    const Real pavement = S.section.sidewalk, mid = (S.from + S.to) * 0.5;
+    const auto stopAt = [&](const std::string& id, Real station) {
+        ModelBusStop st;
+        st.id = id;
+        st.streetId = S.id;
+        st.street = ModelStreetId(street);
+        st.station = station;
+        st.kerb = 1;
+        return st;
+    };
+    ModelBusLine local, regional, other;
+    local.id = "L1";
+    local.stops = {stopAt("L1-01", mid - 20)};
+    regional.id = "X1";
+    regional.kind = "regional";
+    regional.stops = {stopAt("X1-01", mid + 20)};
+    other.id = "L2";
+    other.stops = {stopAt("L2-01", mid - 16)};   // (4 m from L1's: the same stop)
+    m.busLines = {local, regional, other};
+    StreetFurnitureParams fp;
+    // the shelter: too wide a pavement asked of a local stop, room for a regional one; then the post, anywhere
+    StreetFurnitureParams::KerbKind shelter, post;
+    shelter.atBusStops = post.atBusStops = true;
+    shelter.minPavement = pavement + 0.5;
+    shelter.minPavementRegional = pavement - 0.1;
+    shelter.verge = 2.35;
+    post.verge = 0.9;
+    fp.kerbKinds = {shelter, post};
+    const StreetFurniturePlan p = planStreetFurniture({FurnitureCity{&m, 0}}, [](Real, Real) { return Real(0); }, fp);
+    int shelters = 0, posts = 0;
+    for (const KerbProp& kp : p.props) {
+        if (kp.kind == KerbProp::kFirstDataKind) {
+            ++shelters;
+            CHECK(kp.lines == std::vector<std::string>{"X1"});
+        } else if (kp.kind == KerbProp::kFirstDataKind + 1) {
+            ++posts;
+            CHECK((kp.lines == std::vector<std::string>{"L1", "L2"}));
+        }
+    }
+    std::printf("    [stops] pavement %.2f m: %d shelter(s), %d post(s)\n", pavement, shelters, posts);
+    CHECK(shelters == 1 && posts == 1);
+    // with room for the shelter everywhere, every stop takes it
+    fp.kerbKinds[0].minPavement = 0;
+    const StreetFurniturePlan all = planStreetFurniture({FurnitureCity{&m, 0}}, [](Real, Real) { return Real(0); }, fp);
+    int allShelters = 0;
+    for (const KerbProp& kp : all.props) allShelters += kp.kind == KerbProp::kFirstDataKind ? 1 : 0;
+    CHECK(allShelters == 2);
+}

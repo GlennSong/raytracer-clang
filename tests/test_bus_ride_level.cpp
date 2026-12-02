@@ -412,7 +412,7 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
     CHECK(r.ok);
     if (!r.ok) return;
     const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
-    int checked = 0, unplain = 0, outside = 0, lit = 0;
+    int checked = 0, unplain = 0, outside = 0, lit = 0, stopRows = 0;
     for (int s = 0; s < 180; ++s) {
         for (int i = 0; i < perSecond; ++i) r.frame();
         {   // (the frame's own update, which makes the boards' groups the first time: the rig steps only the fixed steps)
@@ -424,8 +424,9 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
             if (!g) continue;
             for (std::size_t k = 0; k < g->transforms.size() && k < g->ids.size(); ++k) {
                 const Mat4& m = g->transforms[k];
-                ++checked;
                 if (m.m[3][0] != 0 || m.m[3][1] != 0 || m.m[3][2] != 0 || m.m[3][3] != 1) ++unplain;
+                if ((g->ids[k] >> 56) != 0x6B) { ++stopRows; continue; }   // (a stop's timetable row, ADR-0575: plain, not on a bus)
+                ++checked;
                 const uint32_t id = static_cast<uint32_t>((g->ids[k] >> 8) & 0xFFFFFFFFull);
                 const Entity bus = citysim::carEntityNumbered(r.world, id);
                 const citysim::CityCarBody* body = bus.valid() ? r.world.get<citysim::CityCarBody>(bus) : nullptr;
@@ -443,11 +444,12 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
         }
     }
     const citysim::DrivingCounts& dc = r.city.sim().drivingHost().counts();
-    std::printf("    [boards] %d boards looked at, %d not a plain pose, %d off their bus; %d lit car bodies seen; buses lowered %llu, "
-                "raised %llu\n",
-                checked, unplain, outside, lit, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised));
+    std::printf("    [boards] %d boards looked at (and %d stop timetable rows), %d not a plain pose, %d off their bus; %d lit car "
+                "bodies seen; buses lowered %llu, raised %llu\n",
+                checked, stopRows, unplain, outside, lit, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised));
     CHECK(checked > 100);
     CHECK(lit > 0);
     CHECK(unplain == 0);
     CHECK(outside == 0);
+    CHECK(stopRows > 0);   // (river_town's stops have their timetables)
 }

@@ -12,7 +12,10 @@
 --   prefab        the prefab it is drawn as (prefabs.lua), a copy in its street cell's batches (#315): with its uses
 --                 (a bin's flap), and nothing else new -- its body and its breaking are still the entry's own, below
 --   mesh()        the prop at the origin: y = 0 the pavement, +X along the street, +Z from the kerb to the buildings.
---                 The prefab's model is this mesh where the prefab is the kind itself (prop_models.lua street_prop)
+--                 The prefab's model is this mesh where the prefab is the kind itself (prop_models.lua street_prop);
+--                 none where the prefab's model is a recipe of its own (the bus stops: bus_shelter.lua)
+--   at_bus_stops  one at each bus stop instead of every so many metres (min_pavement, min_pavement_regional below)
+--   seat_tags     the spot tags of its seats, by name (activities.lua): "transit", a bus stop's bench
 --   collider      { half = {x, y, z} }: a box standing on the pavement
 --   breaks_at     m/s: a car hitting it this hard knocks it loose (nil: it stops the car, as a tree does)
 --   mass          kg once it is loose
@@ -60,32 +63,36 @@ props[#props + 1] = {
   spray = { effect = "splash", rate = 260, up = 7.5 },
 }
 
--- A BUS STOP (ADR-0485): a post with the stop's flag on top, its face to the street, and a bench beside it, its back to
--- the buildings. Placed at each stop the roads state (`at_bus_stops`: the road file's bus lines, ADR-0481), on the
--- stop's kerb, not marched. The post 2.9 m to the top of the flag; the bench 1.8 m long, seat at 0.45 m.
-local function bus_stop()
-  local metal, flag, band, wood = { 0.30, 0.31, 0.33 }, { 0.95, 0.78, 0.12 }, { 0.10, 0.25, 0.55 }, { 0.48, 0.32, 0.18 }
-  local parts = {
-    mesh.paint(at(mesh.cylinder(0.04, 2.6), -1.3, 1.3, 0), metal),                  -- the post
-    mesh.paint(at(mesh.box({ 0.50, 0.36, 0.03 }), -1.3, 2.62, -0.02), flag),            -- the flag, facing the street
-    mesh.paint(at(mesh.box({ 0.50, 0.08, 0.035 }), -1.3, 2.52, -0.02), band),           -- its band, where the line goes
-    mesh.paint(at(mesh.box({ 1.80, 0.05, 0.42 }), 0.3, 0.45, 0.35), wood),              -- the seat
-    mesh.paint(at(mesh.box({ 1.80, 0.40, 0.04 }), 0.3, 0.70, 0.55), wood),              -- the back
-  }
-  for _, sx in ipairs({ -0.5, 1.1 }) do
-    parts[#parts + 1] = mesh.paint(at(mesh.box({ 0.05, 0.45, 0.42 }), sx, 0.225, 0.35), metal)   -- the legs
-  end
-  return mesh.merge(parts)
-end
-
+-- A BUS STOP (ADR-0485; covered, ADR-0575): placed at each stop the roads state (`at_bus_stops`: the road file's bus
+-- lines, ADR-0481), on the stop's kerb, not marched. Each stop takes the FIRST of these kinds its pavement has room for:
+--   min_pavement           the pavement at the stop must be at least this wide (metres)
+--   min_pavement_regional  ...or this, at a stop of a regional line (they get the shelter wherever it fits)
+-- Both are models of bus_shelter.lua: the covered shelter, or the flag's pole and a bench. The shelter's back is its
+-- origin, `verge` out from the kerb, so its open front stands 0.9 m back from the kerb, as the old post did.
+-- [~ estimate] room: the shelter 1.45 m deep from 0.9 m out, and a walk of 1.5 m behind it (1.0 m at a regional stop).
+props[#props + 1] = {
+  name = "bus_shelter",
+  prefab = "bus_shelter",
+  at_bus_stops = true,
+  seat_tags = { "transit" },   -- its bench is for the people waiting there (activities.lua: a bench pick excludes it)
+  min_pavement = 3.85,
+  min_pavement_regional = 3.35,
+  verge = 2.35,
+  junction = 0,
+  main_only = false,
+  -- (no `collider`: what a car meets is the model's own collision shapes -- the front posts, the end panels, the back,
+  -- the flag's pole, the bench -- made bodies near the player as any prefab copy's are, so it stops at a post and
+  -- the open front lets a person walk in)
+  mass = 400,
+}
 props[#props + 1] = {
   name = "bus_stop",
   prefab = "bus_stop",
   at_bus_stops = true,
+  seat_tags = { "transit" },
   verge = 0.9,
   junction = 0,
   main_only = false,
-  mesh = bus_stop,
   collider = { half = { 1.25, 0.45, 0.30 } },
   -- (no breaks_at: a car stops at a bus stop's post and bench, as it does at a tree)
   mass = 120,

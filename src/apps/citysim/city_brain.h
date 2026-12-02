@@ -124,6 +124,9 @@ std::vector<engine::KerbSpaceNear> kerbSpacesOffered(const engine::RoadModel& mo
                                                      std::size_t lookedAt, const std::function<bool(const engine::KerbSpace&)>& keep);
 // Where a person stands to get into a car or after getting out: this far out from the car's side, on the kerb side.
 constexpr Real kDoorStandOff = 0.6;
+// A SEAT WHILE WAITING FOR A BUS (ADR-0575): a free sit spot this near where the rider waits (the stop's bench) is
+// taken, metres. [~] An estimate: the shelter's bench is 2-3 m from the stop's waiting place.
+constexpr Real kStopSeatReach = 8.0;
 // A walk has arrived when the person is within this of where it ends.
 constexpr Real kWalkArrivedWithin = 0.3;
 // A MARKER IS DRAWN AS A RING AND A POST BESIDE IT. The ring, this wide, is round the spot where a person at the marker
@@ -191,6 +194,7 @@ struct CityBrainCounts {
     uint32_t held = 0, letGo = 0;  // times a director took one of the brain's people over, and let them go
     uint32_t busWaits = 0;         // times someone near began waiting at a bus stop (ADR-0484)
     uint32_t busRides = 0;         // ...and got off a bus at their stop
+    uint32_t busWaitSeated = 0;    // ...of the waits, those that took a seat at the stop (ADR-0575)
     uint32_t trainWaits = 0;       // times someone near went in at a station for a train (step 4f)
     uint32_t trainRides = 0;       // ...and came out at the far station
     // ADR-0491: their role's day

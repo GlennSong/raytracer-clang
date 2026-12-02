@@ -1338,6 +1338,18 @@ struct CitySimConfig {
     std::vector<ActivityAreaSpec> activityAreas;
     // PLACES TO SIT that are not furniture (a fountain's rim): x, z, face x, face z, hip (above the ground).
     std::vector<std::array<double, 5>> sitSpots;
+    // ...and each one's spot tags by name, space-separated ("transit": a bus stop's bench, ADR-0575), in the same order
+    std::vector<std::string> sitSpotTags;
+    // THE BUS STOPS' TIMETABLES (ADR-0575): where each stop's panel is (its model's "timetable" marker, in the world)
+    // and the lines that call there, by their ids in the road file
+    struct StopTimetable {
+        Mat4 at;
+        std::vector<std::string> lines;
+    };
+    std::vector<StopTimetable> stopTimetables;
+    // WHAT A WALKER STEPS ROUND on the pavement besides the furniture the city finds itself (ADR-0575): points along the
+    // standing walls and posts of kerb props solid by their own model's shapes (a bus shelter), world x z
+    std::vector<std::array<double, 2>> propObstacles;
 };
 
 // THE OPEN SIGNS in shop windows (storefronts stage 3), one 200 m cell's: the loader makes two InstanceGroups of the
