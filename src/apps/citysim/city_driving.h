@@ -167,6 +167,11 @@ public:
         engine::Vec2 centre{0, 0};
         Real promote = 0, demote = 0;
     };
+    // THE LINES' LEGS AS THE BUSES DRIVE THEM, routed once where the fleet is sized (CitySim::startDrivingV2): by line,
+    // from each stop to the next (a leg not found: an empty route). The far tier poses its buses along them.
+    void setBusLegRoutes(std::vector<std::vector<driving::Route>> routes) { busLegRoutes_ = std::move(routes); }
+    // ...as they are (the map draws each line along them)
+    const std::vector<std::vector<driving::Route>>& busLegRoutes() const { return busLegRoutes_; }
     void setBusTier(const BusTier& tier, const TransitTimetable* timetable) {
         busTier_ = tier;
         busTimetable_ = timetable;
@@ -228,6 +233,10 @@ private:
     };
     std::vector<std::vector<BusStopAt>> busStopsAt_;
     const BusStopAt& busStopAt(const driving::Driving& d, uint32_t line, uint32_t stop);
+    // each line's legs as its buses drive them (Driving::routeBetween, asked the first time a far bus needs the leg):
+    // where the clock has a far bus is that share of the way along its leg's route
+    std::vector<std::vector<driving::Route>> busLegRoutes_;
+    const driving::Route* busLegRoute(uint32_t line, uint32_t from) const;
 };
 
 // READS THE RULE SET `file` (a path under assets/scripts, as a level names it) and hands it to `d` with the facts the

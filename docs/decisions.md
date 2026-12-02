@@ -27195,3 +27195,72 @@ Inside those:
 - The ring's 4 buses make its real headway its round trip over 4, longer than the 20 minutes asked: the cap holds.
 - Weyby (#366).
 - A far bus is not drawn. The household cars' far stand-ins (ADR-0570) are for cars on the road.
+
+### ADR-0574, step 3 — a bus on the clock is drawn; the ring every 20 minutes; the brain's two tests (2026-12-01)
+
+**1. A bus on the clock is drawn.** At step 2 a bus vanished as it crossed the demote radius (440 m on the island): Glenn would see buses disappear down a street. Now:
+- **It is posed where the clock has it, along its leg's route.**
+  - That is the route the fleet was sized by. The leg routes are made once in `CitySim::startDrivingV2` and handed to the host (`setBusLegRoutes`); nothing routes them again.
+  - The pose is `pointAlong` at the share of the leg's time gone, pointing along the path it is on there; at a stop, along the stop's lane.
+  - The straight line of step 2 is kept only for a leg with no route.
+- **It is drawn by the car groups' one path.**
+  - A new tag, `CityBusOnClock`, is put on when the bus is lowered and taken off when it is raised.
+  - The car poses look at it every step, as at a lane car (`CityPoses::stepCarPoses`), and pose it as any car off a lane (`parkedCarPose` on the ground under it).
+  - The bake takes it with the moving cars, never into the standing prefix (ADR-0569's kept prefix stays kept). Its distant forms are ADR-0570's: the mid-range body to 150 m, the far stand-in beyond, copied by `copyDistantBodies`.
+- **Its lamps:** a moving one has the lamps of a car rolling on its trip, from the same mask (`lampMask`). It has no light source of its own: it is past the ring, where lamps' lights are not looked at.
+- **To everything else it is still nowhere** (`carNowhere` unchanged). No driver, walker or physics box sees it (`CityPhysicsSystem` skips it), as no far car is seen.
+  - A first try made it "somewhere": the near tier's crowd case then had 12 contacts, not 4, and its hash moved. The drivers were seeing far buses standing in their lanes.
+- **A bus on the clock carries no boards, doors or riders.** It is past the ring, and its board instances were 233 more draws a frame at first. `busCabinOf` gives no cabin for it: the player gets into a bus only once it is raised. With far buses drawn, the bus-ride test had begun to pick a far one as "a bus at its stop".
+- **Measured** (viewer, 4 minutes each, medians; before = e0744a07 in the ab-now tree, with its 154 buses; after = this, with 160):
+
+| | fps | scene triangles | GPU total | GPU scene | draws | instances | ms a step |
+|---|---|---|---|---|---|---|---|
+| Saltwood start, before | 46.4 | 12.82 M | 9.9 ms | 6.6 ms | 749 | 22,305 | 7.15 |
+| Saltwood start, after | 42.2 | 13.24 M | 11.1 ms | 7.5 ms | 929 | 23,997 | 7.47 |
+| the tower view, before | 36.5 | 12.96 M | 13.4 ms | 7.9 ms | 799 | 16,774 | 7.18 |
+| the tower view, after | 35.8 | 12.98 M | 13.1 ms | 7.7 ms | 799 | 16,825 | 7.46 |
+
+  - **The tower view** is the same within noise.
+  - **Saltwood** costs about 1.2 ms of GPU, 180 more draws and 0.4 M more triangles. Not explained yet: the shadow cascades' draw-class tables (sim bodies about +30 k triangles) do not hold it, and Saltwood's far buses should be about 30 far stand-ins of about 650 triangles each. It is owed a group-by-group look (`RT_GROUP_STATS=1`).
+  - Runs that Glenn used, or that blender-anim's headless burst or my own build overlapped, were thrown away and run again.
+
+**2. The ring every 20 minutes.**
+- With 4 buses each (step 2's cap), X1's lap of 164 minutes ran a bus every 41, and X2's lap of 87 minutes one every 22. The two ways round differ by almost two to one; why X1's lap is the longer one (the roads one-way, the turns a bus can make) is not looked into yet.
+- About 20 minutes wants 9 and 5.
+- The cap is already data per kind (`most_buses_per_line`). The regional one is now 10: X1 has 9 buses (one every 18 minutes) and X2 has 5 (every 17).
+- The island runs 160 buses (154 before).
+- The start's log now says each regional line's lap, buses and headway (`[buses] line X1 (regional): a lap 164 min, 9 buses: one every 18 min`).
+- **The cost** (island case, 5 minutes): the driving 0.61 ms a tick, the hand-over 0.17 ms (0.05 at step 2: the route poses of 158 far buses), the whole step 11.9 ms.
+
+**3. The brain's two tests.**
+- **`brain_includes_nothing_past_its_boundary`:** brain.h has included `sim_phase.h` since cb01c14e (ADR-0560). It holds `engine::sim_phase::Requests` as a member, so a forward declaration cannot do. `sim_phase.h` is the sim's one way of running a pass in parallel, and it includes only the job pool (`job_system.h`) and the standard library. It reaches nothing of the city's. So it goes on the allow-list, with `job_system.h`. That is cleaner than pointer-boxing a member to dodge a rule the header does not break.
+- **`brain_scale_stepping_the_machine_allocates_nothing`:** not a per-tick allocation.
+  - The test assumed the first tick makes every plan. Since ADR-0529 the planning budget serves the queue a tick's worth at a time, so the plans after the first tick were made in the counted ticks: the trip planner allocates, 32,033 allocations in all.
+  - The test now drains the queue at the same time before it counts. 0 allocations, 2,025 transitions.
+
+**Checks:**
+- Passing: run_tests 1,584 of 1,584; brain_tests 24 of 24; the bus ride and the boards (physics_tests, 2 of 2); river_town's crowd, far and no-driving cases; the island case and its 1-vs-N repeats (b78).
+- Failing as before: river_town's grades and near_tier's hit checks.
+
+**Re-pinned:**
+- `level_river_town_far_people_keep_their_day`: 0xadeed443bd0891b7 → 0x014955f42a37a81f. A far bus raised where the route has it: 21 lowered, 11 raised; every count the same.
+- `near_tier_in_the_crowd_follows_the_player`: the most near 13 → 14 (minute 12), in 22 → 23, out 9, contacts 4; 0x4a97b4ca37c919e8 → 0x2c5c668d51091cc3.
+- The island's 1-vs-N hashes are the same at 1, 4 and 24 threads (state 0x79d451f5eef1210f, drawn 0xdb7e9b9602738bf5). They are not pinned to numbers.
+
+**4. The board bug Glenn saw** ("the bus' digital sign has triangles that stretch really far"):
+- **Cause:** each car instance carries its lit-lamp mask on its matrix's bottom row (`m[3][0]`, ADR-0342, written by `syncCarLamps`). The buses' boards, door leaves and seated riders were posed from that same matrix after the mask was written. So whenever a bus's brake lamps, indicators or headlights were lit, its board's quads went through a projective bottom row and stretched across the town. A bus standing at its stop holds its brakes, so every stop showed it. It has been there since ADR-0485; the new labels were not the cause, since a label picks only which atlas row is drawn.
+- **Fix:** `drawnBody` hands back the pose with the bottom row reset to 0 0 0 1.
+- **New test:** `river_town_bus_boards_stay_on_their_buses` (physics_tests, the bus-ride rig): three minutes round the player's start, every board instance every second. Each must be a plain pose with its middle inside its own bus's box. Lit bodies must be seen meanwhile, and buses lowered and raised.
+  - With the fix: 1,496 boards, 0 bad.
+  - Without it: 448 of 1,496 carried a mask, and the test fails.
+
+**5. The bus routes on the map** (Glenn; `city_map_tool.cpp`, beside the rail):
+- Each line is drawn along the routes its buses drive (`DrivingHost::busLegRoutes`, the leg routes above), as a dark casing and its colour.
+- A town's loops are thin; X1 and X2 are thicker.
+- The colour comes from the line's label through one transit palette (`transitColour`, which the rail's `lineColour` now uses too).
+- Each stop is a ringed dot, larger on a regional line. Each bus is a moving dot in its line's colour, a far bus where the clock has it.
+- The rail draws no labels, so the bus lines draw none either.
+
+**Seen:** ~/Pictures/Raytracer/buses/:
+- board_x_front.png: an X1 bus's front board, "X1 CLOCKWISE", the sim paused;
+- map_bus_lines_saltwood.png: the map round Saltwood, the local lines, X1, their stops and buses, and the rail.

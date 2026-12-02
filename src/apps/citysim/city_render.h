@@ -473,7 +473,9 @@ private:
     // made once there are buses (one atlas row per label), set on each bus's board markers every bake
     void makeBusBoards(engine::FrameContext& ctx);
     void syncBusBoards(engine::World& world);
-    const engine::Mat4* drawnBody(engine::World& world, int slot, int key) const;
+    // ...without the lamps' mask its instance carries on its bottom row (ADR-0342): the body's pose, to put the boards,
+    // doors and riders on (false: not drawn this bake)
+    bool drawnBody(engine::World& world, int slot, int key, engine::Mat4& out) const;
     // A walker's drawn pose (the sim's walker pose, city_poses.h).
     engine::Mat4 agentPose(const Agent& a) const;
     // Where a placed signal pole stands and which way its head/arm point (the loader's StreetFurniture).
@@ -657,6 +659,10 @@ private:
     // THE BUSES' BOARDS (ADR-0485): one instance group per label; per line its label's row, per line and stop the
     // NEXT row; whether they were made
     std::vector<engine::Entity> busBoardGroups_;
+public:
+    // the buses' board groups (one per label), for a test to look at where each board was put
+    const std::vector<engine::Entity>& busBoardGroups() const { return busBoardGroups_; }
+private:
     std::vector<int> busLineRow_;
     std::vector<std::vector<int>> busNextRow_;
     bool busBoardsTried_ = false;

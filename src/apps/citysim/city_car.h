@@ -170,6 +170,14 @@ struct CityBusRuns {
     Real clockLeft = 0, legClock = 0;
 };
 
+// A BUS ON THE CLOCK (ADR-0574): off the driving's road, its line run by the timetable (CityBusRuns::far), and still
+// DRAWN -- posed where the clock has it along its leg's route, its distant forms and its lamps as any car's (ADR-0570).
+// To everything else it is nowhere (carNowhere): no driver, walker or physics box sees it, as no far car is seen.
+// `moving`: on a leg, not standing at a stop.
+struct CityBusOnClock {
+    bool moving = false;
+};
+
 // THE PLAYER RIDES IN IT (ADR-0486): a bus with the player aboard as a passenger (BusRideSystem sets and clears it). The
 // near tier leaves it on the driving -- never a physical car, which would push the passenger's capsule out of its solid
 // body -- and hands it back if it was one.

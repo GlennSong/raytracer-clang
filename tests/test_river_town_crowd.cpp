@@ -840,6 +840,9 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
     // 0xdb36a85492e85242)
     // (ADR-0574, the buses' far tier: 10 of the 13 buses far at the end, 19 lowered, 9 raised, 51 of the 75 stops called
     // at on the clock; every count above the same; 0xdb36a85492e85242 -> 0xadeed443bd0891b7)
+    // (ADR-0574 step 3, a far bus where the clock has it along its leg's route, not on the straight line between its
+    // stops: raised at other times, 21 lowered and 11 raised; every count above the same; 0xadeed443bd0891b7 ->
+    // 0x014955f42a37a81f)
     if (kFarMinutes == 15) {
         CHECK(mostFar == 3072);
         CHECK(c.lowered == 3311u && c.raised == 656u && c.farVisits == 3197u);
@@ -849,7 +852,7 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
         CHECK(c.drivenByClock == 164u && c.farParked == 40u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 84u && c.loweredOnRoad == 84u);
         CHECK(c.raisedOnRoute == 123u && c.raiseWaited == 0u);
-        CHECK(hash == 0xadeed443bd0891b7ull);
+        CHECK(hash == 0x014955f42a37a81full);
     }
 }
 

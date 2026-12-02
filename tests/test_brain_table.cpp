@@ -401,6 +401,9 @@ TEST_CASE(brain_includes_nothing_past_its_boundary) {
         "engine/procgen/city/roads/route.h",        // the one route-finder the driving routes cars by (ADR-0467)
         "engine/bundle/bundle.h", "engine/bundle/binary_stream.h",   // the repo's hash
         "rt_math.h", "hash.h", "handle.h", "slot_map.h", "proc_rng.h",
+        // the sim's one way of running a pass in parallel (ADR-0560): the brain's tick plans at once through it, and
+        // holds its request list as a member; it reaches nothing of the city's (only the job pool, which it runs on)
+        "sim_phase.h", "job_system.h",
     };
     const std::filesystem::path src = std::filesystem::weakly_canonical(std::filesystem::path(RT_SOURCE_DIR) / "src");
     const std::filesystem::path dir = src / "apps" / "citysim" / "brain";

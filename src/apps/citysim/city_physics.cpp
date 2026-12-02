@@ -91,7 +91,8 @@ void CityPhysicsSystem::syncKinematic(World& world, std::size_t carModels, const
     // THE CAR ENTITIES (ADR-0454): each box at where its car's body is THIS step (city_car.h CityCarPose), set every
     // fixed step whether the drawing baked or not.
     if (withCarEntities)
-        world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+        world.each<CityCarBody, CityCarLink, CityCarPose>([&](Entity e, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            if (world.has<CityBusOnClock>(e)) return;   // (a bus on the clock is drawn, not a body: ADR-0574)
             const long long key = keyOf(CityRenderSystem::entityCarDrawKey(body, link));
             // STANDING since its box was last put (ADR-0569): the same pose, the same key, the box at rest -- seen
             static const bool everyStep = std::getenv("RT_BOXES_EVERY_STEP") != nullptr;

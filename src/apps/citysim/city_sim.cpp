@@ -428,7 +428,9 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
         if (classOfSlot[s] == busClass) busSlot = static_cast<int>(s);
     const BusService& service = busService();
     uint32_t buses = 0;
+    std::vector<std::vector<driving::Route>> legRoutes;   // (each leg's route, for the far tier's poses, ADR-0574)
     if (model && !model->busLines.empty() && busClass >= 0 && busSlot >= 0 && service.usable) {
+        legRoutes.resize(model->busLines.size());
         for (uint32_t li = 0; li < model->busLines.size(); ++li) {
             const engine::ModelBusLine& line = model->busLines[li];
             const std::size_t n = line.stops.size();
@@ -450,9 +452,14 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
                                                                       : engine::roads::Route();
                 drivable = r.found;
                 loop += r.seconds * kind->trafficFactor + service.dwellSeconds;
+                legRoutes[li].push_back(r);
             }
             if (!drivable) continue;   // (said at load: Driving::busLineProblems)
             const int count = std::clamp(static_cast<int>(std::ceil(loop / (kind->headwayMinutes * 60.0))), 1, kind->mostBusesPerLine);
+            if (line.kind == "regional")   // (the lap and the headway the cap leaves it, ADR-0574)
+                LOG_INFO << "[buses] line " << line.id << " (" << line.kind << "): a lap " << std::lround(loop / 60.0) << " min, "
+                         << count << " buses: one every " << std::lround(loop / 60.0 / count) << " min (asked "
+                         << kind->headwayMinutes << ", at most " << kind->mostBusesPerLine << ")";
             for (int k = 0; k < count; ++k) {
                 CityCarBody body;
                 body.id = nextCarNumber(world);
@@ -486,6 +493,7 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     brainRideEvents_.clear();
     if (buses && model) buses_.build(*model, *drivingV2_, walker_.open, world);
     rebuildTransit();
+    drivingHost_.setBusLegRoutes(std::move(legRoutes));
     const std::string line = drivingHost_.begin(*drivingV2_, world, seed_);
     if (report) *report = line;
     return true;

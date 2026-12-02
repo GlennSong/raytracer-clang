@@ -166,8 +166,13 @@ TEST_CASE(brain_scale_stepping_the_machine_allocates_nothing) {
     lab.machine->traceTo(nullptr);   // (a trace is the caller's list, and grows)
     for (int i = 0; i < kPeople; ++i) lab.machine->setIntent(static_cast<AgentId>(i), 0, crowd.wants[static_cast<std::size_t>(i)]);
     lab.tick();   // every plan is made here, by the trip planner, which allocates
-    CHECK(lab.machine->counts().plans == static_cast<uint64_t>(kPeople));
+    // ...or in the ticks after, at the same time: the planning budget (ADR-0529) serves the queue a tick's worth at a
+    // time, so the first tick plans only part of the thousand. Those later plans were the allocations counted below
+    // (32,033), not anything a tick allocates every time.
     const uint64_t transitionsBefore = lab.machine->counts().transitions;
+    for (int k = 0; k < 1000 && lab.machine->planQueueLength() > 0; ++k) lab.tick();
+    CHECK(lab.machine->planQueueLength() == 0u);
+    CHECK(lab.machine->counts().plans == static_cast<uint64_t>(kPeople));
     allocationsCounted = 0;
     countingAllocations = true;
     for (BrainTime t = kTick; t <= kRunFor; t += kTick) {

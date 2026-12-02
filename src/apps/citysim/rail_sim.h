@@ -63,6 +63,9 @@ struct RailLine {
 // A line's colour on the map and the platform board: the main line charcoal, each light-rail or metro RING its own
 // (both ways of a ring share it -- keyed by the ring's first station name in sort order).
 engine::Vec3 lineColour(const RailLine& line);
+// A TRANSIT LINE'S COLOUR on the map, from a name it is known by (a rail line's first station, a bus line's label): one
+// palette for the trains and the buses
+engine::Vec3 transitColour(const std::string& key);
 
 struct Train {
     int line = -1;

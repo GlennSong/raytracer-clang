@@ -9,6 +9,9 @@
 #include "../../engine/world.h"
 #include "city_render.h"
 #include "rail_sim.h"
+#include "city_car.h"                                  // CityBusRuns: the buses, drawn live
+#include "../driving/driving.h"
+#include "../../engine/procgen/city/roads/road_model.h"   // the bus lines (ADR-0574)
 
 #include <algorithm>
 #include <atomic>
@@ -254,6 +257,41 @@ std::vector<TransitLine> CityMapToolSystem::transitLines() const {
                 l.b = static_cast<float>(c.z);
                 l.width = pass == 0 ? 2.2f : 1.3f;
                 l.closed = L.loop;
+                lines.push_back(std::move(l));
+            }
+    }
+    // THE BUS LINES (ADR-0574; Glenn: the bus routes on the map): each along the routes its buses drive, a dark casing
+    // and its colour, as the rail -- a town's own loops thin, the regional lines between the towns thicker; the colour
+    // the line's label's (its town number, or X1, X2), from the one transit palette
+    const driving::Driving* d = city_.sim().drivingV2();
+    const engine::RoadModel* model = d ? d->model() : nullptr;
+    if (d && model && d->roads()) {
+        const engine::LaneGraph& g = *d->roads();
+        const std::vector<std::vector<driving::Route>>& legs = city_.sim().drivingHost().busLegRoutes();
+        for (int pass = 0; pass < 2; ++pass)
+            for (std::size_t li = 0; li < model->busLines.size() && li < legs.size(); ++li) {
+                const engine::ModelBusLine& line = model->busLines[li];
+                const bool regional = line.kind == "regional";
+                TransitLine l;
+                for (const driving::Route& r : legs[li])
+                    for (const engine::roads::RouteLeg& leg : r.legs) {
+                        if (!leg.lane.valid() || leg.lane.index >= g.paths.size()) continue;
+                        const Real len = g.paths[leg.lane.index].length;
+                        const Real a = leg.enterFraction * len, b = leg.leaveFraction * len;
+                        for (Real s = a;; s = std::min(b, s + 20)) {
+                            const engine::Vec2 p = g.pointAt(leg.lane, s);
+                            l.path.push_back({p.x, p.y});
+                            if (s >= b) break;
+                        }
+                    }
+                if (l.path.size() < 2) continue;
+                const engine::Vec3 c = pass == 0 ? engine::Vec3(0.08, 0.08, 0.09)
+                                                 : transitColour(line.label.empty() ? line.id : line.label);
+                l.r = static_cast<float>(c.x);
+                l.g = static_cast<float>(c.y);
+                l.b = static_cast<float>(c.z);
+                l.width = regional ? (pass == 0 ? 1.8f : 1.0f) : (pass == 0 ? 1.0f : 0.55f);
+                l.closed = true;
                 lines.push_back(std::move(l));
             }
     }
@@ -618,6 +656,34 @@ std::vector<engine::Renderer::UiQuad> CityMapToolSystem::composeFrame(engine::Wo
                     }
             }
         }
+
+    // THE BUSES, live (ADR-0574): every stop a small ringed dot -- larger on a regional line -- and every bus a dot in its
+    // line's colour, wherever it is (on the road, or where the clock has it)
+    if (city_.built())
+        if (const driving::Driving* d = city_.sim().drivingV2())
+            if (const engine::RoadModel* model = d->model()) {
+                for (const engine::ModelBusLine& line : model->busLines) {
+                    const float r = line.kind == "regional" ? 5.0f : 3.0f;
+                    for (const engine::ModelBusStop& st : line.stops) {
+                        const engine::KerbLanePlace k = model->busStopLane(st);
+                        if (!k.valid()) continue;
+                        const Vec2 s = toPx(k.at.x, k.at.y);
+                        if (!onPanel(s, -6.0f)) continue;
+                        dot(s, r + 1.5f, ink);
+                        dot(s, r, white);
+                    }
+                }
+                world.each<CityBusRuns, engine::Transform>([&](engine::Entity, CityBusRuns& runs, engine::Transform& t) {
+                    if (runs.line >= model->busLines.size()) return;
+                    const engine::ModelBusLine& line = model->busLines[runs.line];
+                    const Vec2 s = toPx(t.position.x, t.position.z);
+                    if (!onPanel(s, -8.0f)) return;
+                    const engine::Vec3 lc = transitColour(line.label.empty() ? line.id : line.label);
+                    const float col[4] = {static_cast<float>(lc.x), static_cast<float>(lc.y), static_cast<float>(lc.z), 1.0f};
+                    dot(s, 6.5f, ink);
+                    dot(s, 4.5f, col);
+                });
+            }
 
     // THE WAYPOINT, pinned to the panel's edge when it is off it; and the crosshair it is marked at
     {

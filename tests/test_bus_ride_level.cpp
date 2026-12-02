@@ -401,3 +401,53 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
     CHECK(std::fabs(r.centre().y - y0) < 0.05);
     CHECK(floorY - feetY > -0.2 && floorY - feetY < 1.0);
 }
+
+// THE BOARDS STAY ON THEIR BUSES (ADR-0574 step 3): every board instance a bake puts on a bus -- front, rear, side and the
+// one inside -- is a plain pose (its bottom row 0 0 0 1: no lamp mask carried over from the body, which projected the
+// board's triangles out across the town while the brake lamps or indicators were lit) whose middle lies inside its own
+// bus's box (half its length, a metre to spare), every second of three minutes of river_town round the player's start:
+// buses braking at their stops, lowered onto the clock beyond the ring and raised back onto the road.
+TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
+    Rig r;
+    CHECK(r.ok);
+    if (!r.ok) return;
+    const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
+    int checked = 0, unplain = 0, outside = 0, lit = 0;
+    for (int s = 0; s < 180; ++s) {
+        for (int i = 0; i < perSecond; ++i) r.frame();
+        {   // (the frame's own update, which makes the boards' groups the first time: the rig steps only the fixed steps)
+            FrameContext c = r.ctx();
+            r.city.update(c);
+        }
+        for (const Entity ge : r.city.busBoardGroups()) {
+            const InstanceGroup* g = r.world.get<InstanceGroup>(ge);
+            if (!g) continue;
+            for (std::size_t k = 0; k < g->transforms.size() && k < g->ids.size(); ++k) {
+                const Mat4& m = g->transforms[k];
+                ++checked;
+                if (m.m[3][0] != 0 || m.m[3][1] != 0 || m.m[3][2] != 0 || m.m[3][3] != 1) ++unplain;
+                const uint32_t id = static_cast<uint32_t>((g->ids[k] >> 8) & 0xFFFFFFFFull);
+                const Entity bus = citysim::carEntityNumbered(r.world, id);
+                const citysim::CityCarBody* body = bus.valid() ? r.world.get<citysim::CityCarBody>(bus) : nullptr;
+                const citysim::CityCarPose* pose = bus.valid() ? r.world.get<citysim::CityCarPose>(bus) : nullptr;
+                if (!body || !pose) { ++outside; continue; }
+                const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]), mid(pose->body.m[0][3], pose->body.m[1][3], pose->body.m[2][3]);
+                if ((at - mid).length() > body->length * 0.5 + 1.0) ++outside;
+            }
+        }
+        // (how many buses' bodies carried a lamp mask this second: the case the boards were wrong in)
+        for (const Entity ge : r.city.carGroups()) {
+            const InstanceGroup* g = r.world.get<InstanceGroup>(ge);
+            if (!g) continue;
+            for (std::size_t k = 0; k < g->transforms.size(); ++k) lit += g->transforms[k].m[3][0] != 0 ? 1 : 0;
+        }
+    }
+    const citysim::DrivingCounts& dc = r.city.sim().drivingHost().counts();
+    std::printf("    [boards] %d boards looked at, %d not a plain pose, %d off their bus; %d lit car bodies seen; buses lowered %llu, "
+                "raised %llu\n",
+                checked, unplain, outside, lit, static_cast<unsigned long long>(dc.busLowered), static_cast<unsigned long long>(dc.busRaised));
+    CHECK(checked > 100);
+    CHECK(lit > 0);
+    CHECK(unplain == 0);
+    CHECK(outside == 0);
+}

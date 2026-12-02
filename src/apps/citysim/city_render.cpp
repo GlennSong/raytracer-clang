@@ -1811,6 +1811,17 @@ void CityRenderSystem::syncCarLamps(World& world) {
             if (lamps.head || lamps.brake) lampLights(pose->body, v, lamps, 0x20000000u | body.id);
         });
     }
+    // A BUS ON THE CLOCK (ADR-0574): its lamps as a car rolling on its trip, from the mask alone (no light of its own:
+    // it is past the near ring, where the lamps' lights are not looked at)
+    if (drawCars) {
+        world.each<CityCarBody, CityCarLink, CityBusOnClock>([&](Entity, CityCarBody& body, CityCarLink& link, CityBusOnClock& clock) {
+            const int v = parkedVariant(body.slot, body.type);
+            if (!clock.moving || v < 0 || v >= static_cast<int>(carLights_.size())) return;
+            const engine::VehicleLamps lamps = engine::vehicleLampState(engine::LampMotion::Rolling, 10.0, 10.0, dark, 0);
+            const uint32_t m = engine::lampMask(lamps, blinkOn);
+            if (m) masks[entityCarDrawKey(body, link)] = m;
+        });
+    }
     // ...onto the body instances syncGroups drew this bake (carAgentIds_ runs beside each group's transforms): only cars
     // on a lane have lit lamps (masks are made above for them alone), so only their instances are looked at
     // (onLaneInstances_, syncCarEntities: the island's 16,000 parked cars were each looked up, ADR-0569)
@@ -1898,6 +1909,8 @@ bool CityRenderSystem::busCabinOf(World& world, Entity bus, BusCabin& cabin, Mat
     const CityCarBody* body = world.get<CityCarBody>(bus);
     const CityCarLink* link = world.get<CityCarLink>(bus);
     if (!body || !link || !world.has<CityBusRuns>(bus)) return false;
+    // (a bus on the clock is drawn, its body only: no cabin to get into until it is raised onto the road, ADR-0574)
+    if (world.get<CityBusRuns>(bus)->far) return false;
     const int v = parkedVariant(body->slot, body->type);
     if (v < 0 || v >= static_cast<int>(carPassengerSeats_.size()) || v >= static_cast<int>(carDoors_.size())) return false;
     const std::size_t k = static_cast<std::size_t>(v);
@@ -1931,14 +1944,22 @@ bool CityRenderSystem::busCabinOf(World& world, Entity bus, BusCabin& cabin, Mat
 
 // Where a car entity's body is DRAWN this bake (its instance in its slot's group, by its draw key; ADR-0485: what the
 // boards and the riders ride, as the cabin and the glass do). Null: not drawn.
-const Mat4* CityRenderSystem::drawnBody(World& world, int slot, int key) const {
-    if (slot < 0 || slot >= static_cast<int>(carGroups_.size()) || slot >= static_cast<int>(carAgentIds_.size())) return nullptr;
+bool CityRenderSystem::drawnBody(World& world, int slot, int key, Mat4& out) const {
+    if (slot < 0 || slot >= static_cast<int>(carGroups_.size()) || slot >= static_cast<int>(carAgentIds_.size())) return false;
     const InstanceGroup* g = world.get<InstanceGroup>(carGroups_[static_cast<std::size_t>(slot)]);
-    if (!g) return nullptr;
+    if (!g) return false;
     const std::vector<int>& ids = carAgentIds_[static_cast<std::size_t>(slot)];
     for (std::size_t k = 0; k < ids.size() && k < g->transforms.size(); ++k)
-        if (ids[k] == key) return &g->transforms[k];
-    return nullptr;
+        if (ids[k] == key) {
+            // (the lamps' mask rides the instance's bottom row, syncCarLamps; a board or a door posed by a matrix that
+            // still carried it was projected by it -- Glenn: "the bus' digital sign has triangles that stretch really
+            // far", whenever its brake lamps or indicators were lit)
+            out = g->transforms[k];
+            out.m[3][0] = out.m[3][1] = out.m[3][2] = 0;
+            out.m[3][3] = 1;
+            return true;
+        }
+    return false;
 }
 
 // Each bus's door leaves where its drawn body puts them, slid open by busDoorsOpenness (the one answer the player's way
@@ -1955,12 +1976,14 @@ void CityRenderSystem::syncBusDoors(World& world) {
     if (groups.empty()) return;
     std::size_t open = 0;
     world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
+        if (runs.far) return;   // (a bus on the clock: its body only, past the ring, ADR-0574)
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(carDoorLeaves_.size())) return;
         const std::vector<DoorLeafGroups>& leaves = carDoorLeaves_[static_cast<std::size_t>(v)];
         if (leaves.empty()) return;
-        const Mat4* drawn = drawnBody(world, v, entityCarDrawKey(body, link));
-        if (!drawn) return;
+        Mat4 drawnPose;
+        if (!drawnBody(world, v, entityCarDrawKey(body, link), drawnPose)) return;
+        const Mat4* drawn = &drawnPose;
         const Real f = busDoorsOpenness(runs);
         if (f > 0) open += leaves.size();
         for (std::size_t li = 0; li < leaves.size(); ++li) {
@@ -2033,10 +2056,12 @@ void CityRenderSystem::syncBusBoards(World& world) {
         groups.push_back(g);
     }
     world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
+        if (runs.far) return;   // (a bus on the clock: its body only, past the ring, ADR-0574)
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(carLights_.size()) || runs.line >= busLineRow_.size()) return;
-        const Mat4* drawn = drawnBody(world, v, entityCarDrawKey(body, link));
-        if (!drawn) return;
+        Mat4 drawnPose;
+        if (!drawnBody(world, v, entityCarDrawKey(body, link), drawnPose)) return;
+        const Mat4* drawn = &drawnPose;
         const std::vector<int>& next = busNextRow_[runs.line];
         const uint32_t ahead = runs.standing && !next.empty() ? (runs.stop + 1) % static_cast<uint32_t>(next.size()) : runs.stop;
         const int lineRow = busLineRow_[runs.line];
@@ -2062,11 +2087,13 @@ void CityRenderSystem::syncBusBoards(World& world) {
     // THE RIDERS ABOARD (ADR-0485): one seated figure on each seat, in order, for each rider the bus carries
     if (InstanceGroup* riders = busRiderGroup_.valid() ? world.get<InstanceGroup>(busRiderGroup_) : nullptr) {
         riders->beginStep();
-        world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity e, CityBusRuns&, CityCarBody& body, CityCarLink& link) {
+        world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity e, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
+            if (runs.far) return;   // (a bus on the clock: its body only, ADR-0574)
             const int v = parkedVariant(body.slot, body.type);
             if (v < 0 || v >= static_cast<int>(carPassengerSeats_.size())) return;
-            const Mat4* drawn = drawnBody(world, v, entityCarDrawKey(body, link));
-            if (!drawn) return;
+            Mat4 drawnPose;
+            if (!drawnBody(world, v, entityCarDrawKey(body, link), drawnPose)) return;
+            const Mat4* drawn = &drawnPose;
             const std::vector<Vec3>& seats = carPassengerSeats_[static_cast<std::size_t>(v)];
             const std::vector<Vec3>& facing = carPassengerFacing_[static_cast<std::size_t>(v)];
             const int n = std::min(sim_.buses().aboardOn(e), static_cast<int>(seats.size()));
@@ -2285,7 +2312,11 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     engine::SparseSet<CityCarBody>* bodies = world.componentPool<CityCarBody>();
     engine::SparseSet<CityCarLink>* links = world.componentPool<CityCarLink>();
     engine::SparseSet<CityCarPose>* poses = world.componentPool<CityCarPose>();
-    const auto onLane = [&](Entity e) { return lanes && lanes->containsIndex(e.index); };
+    engine::SparseSet<CityBusOnClock>* clocks = world.componentPool<CityBusOnClock>();
+    // (a bus on the clock moves as a lane car does, every step: baked with them, never into the standing prefix, ADR-0574)
+    const auto onLane = [&](Entity e) {
+        return (lanes && lanes->containsIndex(e.index)) || (clocks && clocks->containsIndex(e.index));
+    };
     const auto inKept = [&](uint32_t id) { return id < kept_.bakedVersion.size() && kept_.bakedVersion[id] != 0; };
     bool anew = !some || !kept_.valid || kept_.standing.size() != cars.size();
     if (!anew && bodies && links && poses)
@@ -2405,6 +2436,8 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     };
     world.each<CityCarOnLane, CityCarBody, CityCarLink, CityCarPose>(
         [&](Entity e, CityCarOnLane&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
+    world.each<CityBusOnClock, CityCarBody, CityCarLink, CityCarPose>(
+        [&](Entity e, CityBusOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
     std::size_t keep = 0;
     for (const Entity e : kept_.offLane) {
         const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;

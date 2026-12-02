@@ -26,11 +26,13 @@
     "[~] A regional bus between towns every 15-30 minutes (the same manual: level of service C-D by headway), 20 here;",
     "its traffic factor a guess [~ estimate]: most of a regional leg is the freeway and the open road, at about the",
     "free-flow speed, so far less than a town leg's 4 (to measure, as the local one was).",
+    "The regional cap 10: the island ring's laps (164 and 87 minutes, ADR-0574) at one bus every 20 minutes want 9 and 5;",
+    "at 4 they ran every 41 and 22.",
     "Guesses to tune by watching, but for the local traffic factor, which is measured."
   ],
   "kinds": {
     "local": { "headway_minutes": 8.0, "most_buses_per_line": 6, "traffic_factor": 4.0 },
-    "regional": { "headway_minutes": 20.0, "most_buses_per_line": 4, "traffic_factor": 1.5 }
+    "regional": { "headway_minutes": 20.0, "most_buses_per_line": 10, "traffic_factor": 1.5 }
   },
   "dwell_seconds": 20.0,
   "change_walk_metres": 400.0,

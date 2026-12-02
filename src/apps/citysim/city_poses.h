@@ -170,6 +170,7 @@ private:
         engine::SparseSet<CityCarRoams>* roams = nullptr;
         engine::SparseSet<CityCarOnLane>* lane = nullptr;
         engine::SparseSet<CityCarPose>* pose = nullptr;
+        engine::SparseSet<CityBusOnClock>* clock = nullptr;   // (a bus on the clock, ADR-0574)
         explicit CarPools(engine::World& world);
     };
     // ...decided: reads the world and the sim, writes only `memory` (the car's own; null: none made, the car has no body)

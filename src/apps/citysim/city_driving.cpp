@@ -363,6 +363,7 @@ void DrivingHost::reset() {
     placesOfClass_.clear();
     placesFound_.clear();
     busStopsAt_.clear();
+    busLegRoutes_.clear();
     measurements_ = std::make_unique<driving::Measurements>();
     counts_ = DrivingCounts();
     cost_ = Cost();
@@ -473,6 +474,12 @@ const DrivingHost::BusStopAt& DrivingHost::busStopAt(const driving::Driving& d, 
     return busStopsAt_[line][stop];
 }
 
+const driving::Route* DrivingHost::busLegRoute(uint32_t line, uint32_t from) const {
+    if (line >= busLegRoutes_.size() || busLegRoutes_[line].empty()) return nullptr;
+    const driving::Route& r = busLegRoutes_[line][from % busLegRoutes_[line].size()];
+    return r.found ? &r : nullptr;
+}
+
 bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns& runs, Real dt) {
     const engine::RoadModel* m = d.model();
     if (!busTier_.on || !busTimetable_ || !m || runs.line >= m->busLines.size()) return false;
@@ -498,6 +505,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
             --counts_.placed;
         }
         runs.far = true;
+        carWorld_->add<CityBusOnClock>(e);
         runs.legClock = busLegClock(runs.line, prev);
         // standing (or never put down: standing at the stop it starts from) the dwell left; driving, the leg's clock
         // less the time it has driven
@@ -528,13 +536,35 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
             ++counts_.busFarCalls;
         }
     }
-    // where the clock has it: at its stop, or that share of the way from the last one in a straight line (as the
-    // brain judges a far walker, by its leg's ends)
+    // where the clock has it: at its stop, or that share of the way along its leg's route (drawn there, ADR-0574; no
+    // route known: in a straight line from the last stop)
     const uint32_t from = (runs.stop + n - 1) % n;
     const Real done = runs.standing || runs.legClock <= 0 ? Real(1) : std::clamp(1 - runs.clockLeft / runs.legClock, Real(0), Real(1));
     const Vec2 a = stopAt(from), b = stopAt(runs.stop);
-    const Vec2 at = a + (b - a) * done;
-    setCarPose(t, at, b - a, t.position.y);
+    Vec2 at = a + (b - a) * done, heading = b - a;
+    if (CityBusOnClock* clock = carWorld_->get<CityBusOnClock>(e)) clock->moving = !runs.standing;
+    if (const driving::Route* r = runs.standing ? nullptr : busLegRoute(runs.line, from)) {
+        driving::PathPoint p;
+        const Real along = done * r->metres;
+        if (driving::pointAlong(*r, *d.roads(), along, p) && p.path.index < d.roads()->paths.size()) {
+            // (pointing along the path it is on there: a lane, or a turn's connector)
+            const engine::LaneGraph& g = *d.roads();
+            const Real len = g.paths[p.path.index].length;
+            at = g.pointAt(p.path, p.along);
+            const Vec2 ahead = g.pointAt(p.path, std::min(len, p.along + 1)) - g.pointAt(p.path, std::max(Real(0), p.along - 1));
+            if (ahead.lengthSquared() > 1e-6) heading = ahead;
+        }
+    } else if (runs.standing) {
+        // (standing at its stop: pointing as it drove in, along the stop's lane)
+        const BusStopAt& sb = busStopAt(d, runs.line, runs.stop);
+        if (sb.valid && d.roads() && sb.lane.path.index < d.roads()->paths.size()) {
+            const engine::LaneGraph& g = *d.roads();
+            const Real len = g.paths[sb.lane.path.index].length;
+            const Vec2 h = g.pointAt(sb.lane.path, std::min(len, sb.lane.along + 2)) - g.pointAt(sb.lane.path, std::max(Real(0), sb.lane.along - 2));
+            if (h.lengthSquared() > 1e-6) heading = h;
+        }
+    }
+    setCarPose(t, at, heading, t.position.y);
     if ((at - busTier_.centre).length() >= busTier_.promote) return true;
     // RAISED: put on the road where the clock has it -- standing at its stop, or part-way along its leg
     const BusStopAt& sa = busStopAt(d, runs.line, from);
@@ -553,6 +583,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
         return true;
     }
     runs.far = false;
+    carWorld_->remove<CityBusOnClock>(e);
     --counts_.busesFar;
     ++counts_.busRaised;
     ++counts_.placed;

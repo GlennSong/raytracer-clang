@@ -227,6 +227,7 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
         };
         world.each<CityCarOnLane, CityCarBody>([&](Entity e, CityCarOnLane&, CityCarBody&) { name(e); });
         world.each<engine::Vehicle, CityCarBody>([&](Entity e, engine::Vehicle&, CityCarBody&) { name(e); });
+        world.each<CityBusOnClock, CityCarBody>([&](Entity e, CityBusOnClock&, CityCarBody&) { name(e); });   // (the clock moves it)
         for (const Entity e : awake_) name(e);
         for (const Entity e : touched) name(e);
         std::sort(poseCars_.begin(), poseCars_.end(), [](Entity a, Entity b) { return a.index < b.index; });
@@ -309,7 +310,7 @@ CityPoses::CarPools::CarPools(World& world)
       transform(world.componentPool<engine::Transform>()), prev(world.componentPool<engine::PrevTransform>()),
       vehicle(world.componentPool<engine::Vehicle>()), kept(world.componentPool<CityCarKept>()),
       roams(world.componentPool<CityCarRoams>()), lane(world.componentPool<CityCarOnLane>()),
-      pose(world.componentPool<CityCarPose>()) {}
+      pose(world.componentPool<CityCarPose>()), clock(world.componentPool<CityBusOnClock>()) {}
 
 
 bool CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
@@ -341,7 +342,8 @@ CityPoses::CarPoseCall CityPoses::decideCarPose(const CarPools& pools, Entity e,
     const engine::Transform* t = inPool(pools.transform, e);
     const engine::PrevTransform* prev = inPool(pools.prev, e);
     const bool vehicle = hasIn(pools.vehicle, e);
-    const bool nowhere = carNowhere(inPool(pools.kept, e), hasIn(pools.roams, e), hasIn(pools.lane, e), vehicle);
+    // (nowhere is not drawn -- but a bus on the clock is, where the clock has it: ADR-0574)
+    const bool nowhere = carNowhere(inPool(pools.kept, e), hasIn(pools.roams, e), hasIn(pools.lane, e), vehicle) && !hasIn(pools.clock, e);
     if (!mem || !body || !link || !t || !prev || link->away || vehicle || nowhere) {
         call.what = CarPoseCall::Do::TakeOff;   // (its memory, not posed this step, goes with the others not posed)
         return call;

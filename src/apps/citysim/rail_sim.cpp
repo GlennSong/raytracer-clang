@@ -300,6 +300,10 @@ engine::Vec3 lineColour(const RailLine& line) {
     if (line.cls == "rail") return engine::Vec3(0.24, 0.24, 0.27);
     std::string key;
     for (const engine::RailStop& st : line.stops) if (key.empty() || st.name < key) key = st.name;
+    return transitColour(key);
+}
+
+engine::Vec3 transitColour(const std::string& key) {
     uint32_t h = 2166136261u;
     for (char c : key) h = (h ^ static_cast<uint8_t>(c)) * 16777619u;
     static const engine::Vec3 kPalette[] = {{0.78, 0.18, 0.55}, {0.0, 0.58, 0.60}, {0.93, 0.55, 0.05},
