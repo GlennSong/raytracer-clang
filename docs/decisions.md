@@ -27418,3 +27418,62 @@ Inside those:
 - Step B (ADR-0577): bus and train seats.
 - Step C (ADR-0578): interiors, cars, and deleting `Interactables::taken` and the seat on-flags as occupancy.
 - Until C, the prefab copies' on-flag still marks the player's seat for the prefab's own offers, and the indoor planner still uses `taken`; the book is checked beside them.
+
+## ADR-0577 — Bus and train seats in the spot book: riders book a seat as they get on, the player's offers skip theirs (step B of #369) (2026-12-02)
+
+**What it does:** a bus's and a train coach's seats are booked in the spot book (ADR-0576), by the city's riders and the player alike. A rider getting on books a seat and is drawn on it. With none free they stand in the aisle. The player is not offered a seat a rider has, and no rider takes the player's. Glenn (2026-12-02): "Like you take a seat on the bus it shouldn't allow someone to double book it."
+
+**Words:**
+- *Seat plan* (`SeatPlan`, city_buses.h): a vehicle's seats as its model has them. It gives each seat's row and place along the row (`SpotPlace`) and the order riders fill them:
+  - a bus from the middle out, as before, with the front rows last;
+  - a coach in a stride through its seats (37 apart), so a half-empty coach is spread out, as its hashed seats were.
+- *Group:*
+  - a bus is its entity (`BusRiders::groupOf`);
+  - a train coach has no entity, so it is the train's number and the coach's (`TrainRiders::groupOf`: an ownerless group whose part is 1 + train × 64 + coach; part 0 is the city's own list).
+
+**Rows come from where the seats are built:**
+- `buildBusInterior` writes each seat's row beside its hip point (`seatRowsOut`):
+  - a pair of seats is a row of two;
+  - a wall bench is one row a side, its count along going on past the door so the door breaks it;
+  - the back bench is a row of five.
+- They travel through `mesh.cabin_interior` (`seat_rows`), the vehicle kit and vehicles.lua, into `VehicleBody::seatRows`.
+- `buildTrainCarriage` writes `TrainBodyMesh::seatRows`: a transverse pair (aisle, window) is a row of two, and a longitudinal bench is one row between doors.
+
+**Riders:**
+- **Buses** (`BusRiders`): a rider getting on (or first seen aboard, raised from far) books the first free seat of the bus's plan (`SpotBook::bookFirstFree`). Getting off, cancelling, waiting again or a reset lets it go. `aboardOn(bus, seated, standing)` says who sits where and who stands.
+- **Trains** (`TrainRiders`): a rider getting on (or raised aboard) books a seat in their own coach (by their number, as the hashed drawing chose), else the next coach with one free, else stands in their own. Getting off, cancelling and clearing let it go.
+- The plans come from what draws the vehicles. For buses that is city_render's models (`CitySim::setBusSeats`); for coaches it is the train system's stock (`setTrainSeats`). Headless, with no train system, coach riders book no seat; nothing in the sim's state reads a seat.
+
+**The player:**
+- `BusRideSystem` and `TrainSystem` each book the seat they sit on (`syncSeat`). The book is made to say what their `seat_` says each step, so standing up, getting off, being moved off or the player going all let it go.
+- E on a seat a rider has does nothing ("seat N is taken"), and such a seat is not offered.
+- `syncPlayerSpots` (ADR-0576) now lets go only of the player's prefab and furniture spots, never a bus's or a train's.
+
+**Drawing:**
+- Bus riders are drawn on their booked seats. Those standing are drawn in the aisle, 0.6 m apart from the front (a new standing group, `busStanderGroup_`, instance id 0x6D).
+- Train riders are drawn on their booked seats, or standing down their coach's aisle (`standers_`).
+
+**Deleted:** `CityRenderSystem::setPlayerBusSeat`, `playerBus_` and `playerBusSeat_` (the riders' seat order skipped the player's seat at draw time), and the train's hashed seats at draw time. `buses?` finds the player's bus by `CityCarCarriesPlayer` and their seat in the book.
+
+**1-vs-N:** the state hashes are unchanged and the same at 1, 4 and 24 threads: river_town 0x8da1f14007bf9fe5, the island 0x724fda9392ab37f3.
+- The *drawn* hashes moved, but are the same at every thread count: river_town 0xa41dfc64b6cf8c95 → 0xdf29071268a2534d, the island 0xa857f20d94d97fa7 → 0x455abba4f7d85e87.
+- Why: the drawn hash reads every instance group, and the standing riders are a new group (empty or not). No test pins a drawn hash.
+
+**No re-pins:**
+- river_town's crowd and far cases pass unchanged;
+- near_tier's driving hash is unchanged (0x4e4475a04782eb31; its 5 known hit checks fail as before);
+- river_town's 3 bus-ride cases pass.
+
+**Tests:**
+- New unit cases (test_spot_book.cpp):
+  - `spot_book_one_holder_a_spot_and_slots_that_stay`;
+  - `spot_book_finds_a_party_seats_side_by_side_in_a_row`;
+  - `a_bus_and_a_train_coach_say_which_row_each_seat_is_in`: a bus has 37 seats in 37 distinct places, a pair is found side by side and five on the back bench; a coach has 72 seats, each with a row.
+- The bus ride case now checks that the player's seat is theirs in the book, that no rider is booked on it, and that standing up lets it go.
+- Unit tests 1588/1588.
+
+**The island** (5 minutes): 401 groups, 745 spots held at the end, 808 taken in 18,000 ticks. That is one more group than ADR-0576: the one bus a rider boarded in the run.
+
+**Not yet:**
+- Step C (ADR-0578): interiors (the indoor planner and `Interactables::taken`), the prefab seats' on-flags as occupancy, and household cars' seats.
+- A party sitting together (`adjacentFree`) is ready in the book, but nobody asks for it yet: the households ride alone.

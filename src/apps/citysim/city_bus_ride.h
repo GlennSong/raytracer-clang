@@ -71,6 +71,11 @@ private:
     int sitRequest_ = -2;   // -2 none, -1 stand up, >= 0 sit on that seat
     void ride(engine::FrameContext& ctx, engine::Real dt);
     void getOff(engine::FrameContext& ctx, engine::Entity player);
+    // THE SEAT IN THE SPOT BOOK (ADR-0577): the book made to say what `bus_` and `seat_` say -- a seat let go however it
+    // was left, the one sat on booked; false when someone else has it (then the player stands)
+    bool syncSeat();
+    engine::SpotKey held_{};
+    bool holding_ = false;
 };
 
 }  // namespace citysim

@@ -172,7 +172,10 @@ void emitSteeringWheel(RenderMesh& out, const Vec3& hub, const InteriorParams& p
 
 RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
                             Vec3* driverSgrpOut, std::vector<Vec3>* seatsOut,
-                            std::vector<Vec3>* doorsOut, std::vector<Vec3>* facingOut) {
+                            std::vector<Vec3>* doorsOut, std::vector<Vec3>* facingOut,
+                            std::vector<std::array<int, 2>>* rowsOut) {
+    // (each seat's row and place along it, beside its hip point, ADR-0577)
+    const auto rowOf = [&](int r, int along) { if (rowsOut) rowsOut->push_back({r, along}); };
     // (the way a rider on a seat faces: against its frame's aft axis, flat)
     const auto faces = [&](const Scope& s) {
         if (!facingOut) return;
@@ -242,8 +245,9 @@ RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
         const Real depth = Real(0.46), seatW = Real(0.48);
         for (int side = 0; side < 2; ++side) {
             const bool kerbSide = side == 1;
-            for (Real z = firstZ; z + seatW <= lastZ; z += seatW) {
-                if (kerbSide && z + seatW > doorZ0 && z < doorZ1) continue;
+            int along = 0;
+            for (Real z = firstZ; z + seatW <= lastZ; z += seatW, ++along) {
+                if (kerbSide && z + seatW > doorZ0 && z < doorZ1) continue;   // (the door breaks the row: along goes on)
                 Scope s;
                 s.axis[kUp] = Vec3(0, 1, 0);
                 s.size = Vec3(seatW, H, depth);
@@ -263,6 +267,7 @@ RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
                 Vec3 hip;
                 emitSeat(bm, insetScope(s, Real(0.02)), bench, &hip);
                 if (seatsOut) seatsOut->push_back(hip);
+                rowOf(side, along);   // (a wall bench: one row a side)
                 faces(s);
             }
         }
@@ -278,10 +283,12 @@ RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
             const Real x0 = kerbSide ? hw + aisle * Real(0.5) : Real(0);
             const std::vector<Scope> pair =
                 splitMetres(at(x0, 0, z, pairW, H, pitch), kRight, {-1, -1});
+            int along = 0;
             for (const Scope& seat : pair) {
                 Vec3 hip;
                 emitSeat(bm, insetScope(seat, Real(0.02)), p, &hip);
                 if (seatsOut) seatsOut->push_back(hip);
+                rowOf(2 + row * 2 + side, along++);   // (a pair: a row of two)
                 faces(seat);
             }
         }
@@ -308,10 +315,12 @@ RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
         const std::vector<Scope> bench =
             splitMetres(at(0, 0, len - benchD, hw * 2, H, benchD), kRight,
                         {-1, -1, -1, -1, -1});
+        int along = 0;
         for (const Scope& seat : bench) {
             Vec3 hip;
             emitSeat(bm, insetScope(seat, Real(0.02)), p, &hip);
             if (seatsOut) seatsOut->push_back(hip);
+            rowOf(1000, along++);   // (the back bench: a row of its own)
             faces(seat);
         }
     }
@@ -336,8 +345,9 @@ RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
 
 RenderMesh buildCarInterior(const CabinSpace& cabin, const InteriorParams& p,
                             Vec3* sgrpOut, std::vector<Vec3>* seatsOut,
-                            std::vector<Vec3>* doorsOut, std::vector<Vec3>* rearHipOut, std::vector<Vec3>* seatFacingOut) {
-    if (p.rows <= 0) return buildBusInterior(cabin, p, sgrpOut, seatsOut, doorsOut, seatFacingOut);
+                            std::vector<Vec3>* doorsOut, std::vector<Vec3>* rearHipOut, std::vector<Vec3>* seatFacingOut,
+                            std::vector<std::array<int, 2>>* seatRowsOut) {
+    if (p.rows <= 0) return buildBusInterior(cabin, p, sgrpOut, seatsOut, doorsOut, seatFacingOut, seatRowsOut);
     RenderMesh out;
     const Real cabinLen = cabin.frontZ - cabin.rearZ;
     const Real cabinH = cabin.roofY - cabin.floorY;

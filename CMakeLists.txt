@@ -1122,7 +1122,8 @@ if(RT_ENABLE_SCRIPTING)
         tests/test_flora.cpp
         tests/test_agent_goals.cpp
         tests/test_vehicle_body.cpp
-        tests/test_interaction.cpp)
+        tests/test_interaction.cpp
+        tests/test_spot_book.cpp)
     # Lets the gun test read the actual shipped assets/scripts/gun.lua.
     target_compile_definitions(run_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 endif()

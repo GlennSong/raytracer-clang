@@ -7,6 +7,7 @@
 #include "../../engine/asset_manager.h"
 #include "../../engine/audio/sfx.h"
 #include "../../engine/procgen/vehicle/occupant.h"
+#include "../../engine/procgen/person.h"   // a rider standing, no seat free (ADR-0577)
 #include "../../engine/interact_broker.h"
 #include "../../engine/camera/fly_camera_controller.h"
 #include "../../engine/input/input_map.h"
@@ -101,6 +102,19 @@ void TrainSystem::build(engine::FrameContext& ctx) {
             st.coachBody = makeGroup(ctx, st.coach.body, tag + "coach", false);
             st.coachGlass = makeGroup(ctx, st.coach.glass, tag + "coachglass", true);
             st.leaves = makeGroup(ctx, st.coach.doorLeaf, tag + "door", false);
+            {   // (its seats for the riders: their rows, filled in a stride through them so a half-empty coach is spread out,
+                // not filled from one end -- 37 is coprime with the seat count, so every seat once)
+                const uint32_t n = static_cast<uint32_t>(st.coach.seats.size());
+                for (uint32_t s = 0; s < n; ++s) {
+                    engine::SpotPlace place;
+                    if (s < st.coach.seatRows.size()) {
+                        place.row = static_cast<int16_t>(st.coach.seatRows[s][0]);
+                        place.along = static_cast<int16_t>(st.coach.seatRows[s][1]);
+                    }
+                    st.seats.places.push_back(place);
+                    st.seats.order.push_back((s * 37u) % n);
+                }
+            }
             LOG_INFO << "[trains] " << st.name << " stock: coach " << st.coach.body.indices.size() / 3 << " tris, " << st.coach.seats.size()
                      << " seats; locomotive " << st.loco.body.indices.size() / 3 << " tris";
             stock_.push_back(std::move(st));
@@ -108,6 +122,7 @@ void TrainSystem::build(engine::FrameContext& ctx) {
         }
         stockOf_.push_back(k);
     }
+    handSeatsToCity();
     // THE STATION ENTRANCES (station_entrance.h): a pavilion over each station's way in, on the city's ground, its
     // walls and machines solid; its name board joins the platforms' below
     std::vector<StationBoard> entranceBoards;
@@ -205,6 +220,13 @@ void TrainSystem::build(engine::FrameContext& ctx) {
                 g->material.roughness = 0.85f;
                 g->drawDistance = 160.0;
             }
+        }
+        // (those standing, no seat free: ADR-0577)
+        standers_ = makeGroup(ctx, engine::buildStandingPerson(0.0, 1), "train:stander", false);
+        if (InstanceGroup* g = standers_.valid() ? ctx.world.get<InstanceGroup>(standers_) : nullptr) {
+            g->material.metallic = 0.0f;
+            g->material.roughness = 0.85f;
+            g->drawDistance = 160.0;
         }
     }
     LOG_INFO << "[trains] " << rail().describe();
@@ -371,6 +393,10 @@ void TrainSystem::update(engine::FrameContext& ctx) {
         const Vec3& s = coachOf(train_).seats[i];
         const Real dx = s.x - local_.x, dz = s.z - local_.z;
         if (dx * dx + dz * dz > kSeatReach * kSeatReach) continue;
+        // (a seat a rider has booked is theirs: not offered, ADR-0577)
+        if (city_ && city_->sim().spotBook().takenByOther(engine::SpotKey{TrainRiders::groupOf(train_, car_), static_cast<uint32_t>(i)},
+                                                          engine::SpotBook::kPlayer))
+            continue;
         engine::InteractOffer so = o;
         so.key = i;
         so.anchor = P.m.transformPoint(s) + Vec3(0, 0.55, 0);
@@ -381,6 +407,30 @@ void TrainSystem::update(engine::FrameContext& ctx) {
         so.tap = "sit down";
         engine::offerInteraction(ctx.world, player, so);
     }
+}
+
+void TrainSystem::handSeatsToCity() {
+    if (!cityRuns() || rail_ != &city_->sim().rail()) return;
+    city_->simMutable().setTrainSeats([this](int train) -> const SeatPlan* {
+        if (train < 0 || train >= static_cast<int>(stockOf_.size())) return nullptr;
+        return &stock_[static_cast<std::size_t>(stockOf_[static_cast<std::size_t>(train)])].seats;
+    });
+}
+
+bool TrainSystem::syncSeat() {
+    if (!city_) return true;
+    engine::SpotBook& book = city_->sim().spotBook();
+    const bool want = train_ >= 0 && car_ >= 1 && seat_ >= 0 && rail_ == &city_->sim().rail();
+    const engine::SpotKey key{TrainRiders::groupOf(std::max(0, train_), std::max(0, car_)), static_cast<uint32_t>(std::max(0, seat_))};
+    if (holding_ && (!want || !(held_ == key))) {
+        book.release(held_, engine::SpotBook::kPlayer);
+        holding_ = false;
+    }
+    if (!want || holding_) return true;
+    if (!book.book(key, engine::SpotBook::kPlayer)) return false;
+    held_ = key;
+    holding_ = true;
+    return true;
 }
 
 void TrainSystem::onStart(engine::FrameContext& ctx) {
@@ -399,6 +449,9 @@ void TrainSystem::fixedUpdate(engine::FrameContext& ctx) {
         rail_ = &city_->sim().rail();
         own_ = RailSim();
         train_ = -1;   // (aboard one of ours: put off, as the trains start again in the city's places)
+        seat_ = -1;
+        syncSeat();
+        handSeatsToCity();
     }
     if (rail_ == &own_) own_.step(dt);   // (the city's trains are stepped by the city)
     // A TrainBoardRequest (`train_board <train> <car>`): put the player aboard (a probe's way in; on foot you walk
@@ -445,7 +498,8 @@ void TrainSystem::ride(engine::FrameContext& ctx, Real dt) {
     Entity player;
     ctx.world.each<Transform, engine::CharacterController, engine::ControlledBy>(
         [&](Entity e, Transform&, engine::CharacterController&, engine::ControlledBy&) { if (!player.valid()) player = e; });
-    if (!player.valid()) { train_ = -1; return; }
+    syncSeat();   // (off, put off, moved or gone since the last step: the seat let go)
+    if (!player.valid()) { train_ = -1; seat_ = -1; syncSeat(); return; }
     Transform* pt = ctx.world.get<Transform>(player);
     auto* cc = ctx.world.get<engine::CharacterController>(player);
     if (!pt || !cc) return;
@@ -509,10 +563,16 @@ void TrainSystem::ride(engine::FrameContext& ctx, Real dt) {
             seat_ = -1;
         } else if (sitRequest_ >= 0 && sitRequest_ < static_cast<int>(coachOf(train_).seats.size())) {
             seat_ = sitRequest_;
-            LOG_INFO << "[trains] you sat down: seat " << seat_ << " of car " << car_;
+            if (syncSeat()) {
+                LOG_INFO << "[trains] you sat down: seat " << seat_ << " of car " << car_;
+            } else {
+                LOG_INFO << "[trains] seat " << seat_ << " of car " << car_ << " is taken";
+                seat_ = -1;   // (a rider has it: ADR-0577)
+            }
         }
         sitRequest_ = -2;
     }
+    syncSeat();   // (the book says where you sit, however you left the last one)
     // HELD IN THE CARRIAGE (engine/riding.h): at `local` in this car's frame, the rest rideStep's -- the pin, the frame
     // blend, the footsteps and the body (seated, or walking only as fast as the feet go in the car: Glenn, "when my
     // guy is on the train he's walking when the train moves"), the view turning with the train
@@ -610,37 +670,37 @@ void TrainSystem::render(engine::FrameContext& ctx) {
                 }
         }
     }
-    // THE CITY'S RIDERS in their seats: each aboard rider has a carriage (by a hash of who they are) and the next free
-    // seat in it, a stride through the seats so a half-empty coach is spread out, not filled from one end
+    // THE CITY'S RIDERS on the seats they booked (ADR-0577), and those who found none free standing in their coach's aisle
     InstanceGroup* rg[3] = {nullptr, nullptr, nullptr};
     for (int k = 0; k < 3; ++k) {
         rg[k] = riders_[k].valid() ? ctx.world.get<InstanceGroup>(riders_[k]) : nullptr;
         if (rg[k]) rg[k]->transforms.clear();
     }
-    if (city_ && rg[0]) {
+    InstanceGroup* sg = standers_.valid() ? ctx.world.get<InstanceGroup>(standers_) : nullptr;
+    if (sg) sg->transforms.clear();
+    if (city_ && rg[0] && rail_ == &city_->sim().rail()) {
         const TrainRiders& rr = city_->sim().trainRiders();
-        std::vector<int> filled;   // per (train, car)
-        const int maxCars = 16;
-        filled.assign(rail().trains().size() * maxCars, 0);
+        std::vector<int> standingIn(rail().trains().size() * 64, 0);   // per (train, coach): how many stand there
         for (int p : rr.passengers()) {
             const TrainRide* t = rr.rideOf(p);
-            if (!t || t->phase != TrainRide::Phase::Aboard || t->train < 0 || t->train >= static_cast<int>(rail().trains().size())) continue;
-            const int cars = rail().carCount(t->train) - 1;
+            if (!t || t->phase != TrainRide::Phase::Aboard || t->train < 0 || t->train >= static_cast<int>(rail().trains().size()) ||
+                t->car < 1 || t->car >= rail().carCount(t->train))
+                continue;
             const engine::TrainBodyMesh& coach = coachOf(t->train);
-            const int nSeats = static_cast<int>(coach.seats.size());
-            if (cars < 1 || nSeats == 0 || coach.seatYaw.size() != coach.seats.size()) continue;
+            const CarPose P = rail().carPose(t->train, t->car, alpha);
             const uint32_t h = static_cast<uint32_t>(p) * 2654435761u;
-            const int car = 1 + static_cast<int>((h >> 8) % static_cast<uint32_t>(cars));
-            int& n = filled[static_cast<std::size_t>(t->train) * maxCars + std::min(car, maxCars - 1)];
-            if (n >= nSeats) continue;
-            int seat = (n * 37 + t->train * 11) % nSeats;   // 37: coprime with the seat count, every seat once
-            ++n;
-            if (t->train == train_ && car == car_ && seat == seat_) continue;   // the player's
-            const CarPose P = rail().carPose(t->train, car, alpha);
-            const Vec3& sp = coach.seats[static_cast<std::size_t>(seat)];
-            if (InstanceGroup* g = rg[(h >> 20) % 3])
-                g->transforms.push_back(P.m * Mat4::translate(sp.x, sp.y, sp.z) *
-                                        Mat4::rotateY(static_cast<Real>(coach.seatYaw[static_cast<std::size_t>(seat)])));
+            if (t->seat >= 0 && t->seat < static_cast<int>(coach.seats.size()) && coach.seatYaw.size() == coach.seats.size()) {
+                const Vec3& sp = coach.seats[static_cast<std::size_t>(t->seat)];
+                if (InstanceGroup* g = rg[(h >> 20) % 3])
+                    g->transforms.push_back(P.m * Mat4::translate(sp.x, sp.y, sp.z) *
+                                            Mat4::rotateY(static_cast<Real>(coach.seatYaw[static_cast<std::size_t>(t->seat)])));
+            } else if (sg) {   // (down the aisle from the coach's middle, 0.7 m apart, a body built about its middle)
+                int& n = standingIn[static_cast<std::size_t>(t->train) * 64 + static_cast<std::size_t>(std::min(t->car, 63))];
+                const Real z = (n % 2 == 0 ? 1 : -1) * static_cast<Real>((n + 1) / 2) * Real(0.7);
+                ++n;
+                if (std::fabs(z) < coach.length / 2 - 1.0)
+                    sg->transforms.push_back(P.m * Mat4::translate(0, static_cast<Real>(coach.floor) + 0.9, z));
+            }
         }
     }
     const Vec3 centre = (lo + hi) * 0.5;
@@ -650,6 +710,7 @@ void TrainSystem::render(engine::FrameContext& ctx) {
             if (InstanceGroup* g = group(e)) { g->boundsCenter = centre; g->boundsRadius = radius; }
     for (InstanceGroup* g : rg)
         if (g) { g->boundsCenter = centre; g->boundsRadius = radius; }
+    if (sg) { sg->boundsCenter = centre; sg->boundsRadius = radius; }
 
     // THE EYE IN THE CARRIAGE AS DRAWN, and the view turning with it
     Entity player;

@@ -43,6 +43,9 @@ struct SpotKey {
     bool operator<(const SpotKey& o) const { return group < o.group || (group == o.group && spot < o.spot); }
 };
 
+// A spot's row in its group and its place along the row; row -1: a number that is no body's spot (a prefab's door).
+struct SpotPlace { int16_t row = 0, along = 0; };
+
 class SpotBook {
 public:
     static constexpr int32_t kFree = -1;
@@ -65,8 +68,11 @@ public:
 
     // A GROUP'S LAYOUT: for each spot (by number) its row and its place along the row; a number that is no body's spot
     // (a prefab's use that is a door) has row -1. `setSpotCount`: one row, the spots in number order.
-    struct Place { int16_t row = 0, along = 0; };
+    using Place = SpotPlace;
     void setLayout(const SpotGroup& group, std::vector<Place> places);
+    bool hasLayout(const SpotGroup& group) const { return layouts_.count(group) > 0; }
+    // The first free spot of the group in `order` (spot numbers), booked for `holder`; -1 when all are taken.
+    int bookFirstFree(const SpotGroup& group, const std::vector<uint32_t>& order, int32_t holder);
     void setSpotCount(const SpotGroup& group, uint32_t count);
     uint32_t spotCount(const SpotGroup& group) const;
     // The group's free spots, by number.

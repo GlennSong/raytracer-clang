@@ -930,6 +930,10 @@ public:
     // WHO IS ON A SPOT (ADR-0576): the world's spot book, shared with the player (and the prefabs' and furniture's
     // offers); the sim has one of its own until the city's build hands it the world's
     void setSpotBook(std::shared_ptr<engine::SpotBook> book) { if (book) book_ = std::move(book); }
+    // ...and a bus's seats, for its riders to book (ADR-0577; the drawing's models have them)
+    void setBusSeats(std::function<const SeatPlan*(engine::Entity bus)> plan) { buses_.setSeats(book_, std::move(plan)); }
+    // ...and a train's coaches' (the train system's meshes have them)
+    void setTrainSeats(std::function<const SeatPlan*(int train)> plan) { trainRiders_.setSeats(book_, std::move(plan)); }
     engine::SpotBook& spotBook() const { return *book_; }
     bool spotFree(int spot) const { return spotHolder(spot) == engine::SpotBook::kFree; }
     int spotHolder(int spot) const {

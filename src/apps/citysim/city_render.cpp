@@ -941,6 +941,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     carRearHip_.clear();
     carPassengerSeats_.clear();
     carPassengerFacing_.clear();
+    carSeatPlans_.clear();
     carDoors_.clear();
     carDoorLeaves_.clear();
     carHasRear_.clear();
@@ -966,7 +967,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             Vec3 driverSeat(0, 0, 0), rearHip(0, 0, 0);
             bool hasRear = false;
             bool hasDriver = false;
-            std::vector<Vec3> passengerSeats, passengerFacing, doors;
+            std::vector<Vec3> passengerSeats, passengerFacing, doors, passengerRows;
             std::vector<engine::CarBodyRecipe::DoorLeaf> doorLeaves;
             if (assets) {
                 engine::RenderMesh mesh;
@@ -1012,6 +1013,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                         rearHip = recipe.rearHip;
                         passengerSeats = recipe.seats;
                         passengerFacing = recipe.seatFacing;
+                        passengerRows = recipe.seatRows;
                         doors = recipe.doors;
                         doorLeaves = std::move(recipe.doorLeaves);
                         hasRear = recipe.hasRearHip;
@@ -1102,6 +1104,25 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 carOpenSeat_.push_back(openSeat ? 1 : 0);
                 carDriverSeat_.push_back(driverSeat);
                 carRearHip_.push_back(rearHip);
+                {   // (its seats as a group of the spot book: their rows, and riders filling them from the middle out, as
+                    // people do -- the front rows, over the wheel arch and by the door, last; ADR-0577)
+                    SeatPlan plan;
+                    for (std::size_t s = 0; s < passengerSeats.size(); ++s) {
+                        engine::SpotPlace place;
+                        if (s < passengerRows.size()) {
+                            place.row = static_cast<int16_t>(passengerRows[s].x);
+                            place.along = static_cast<int16_t>(passengerRows[s].y);
+                        } else {
+                            place.row = static_cast<int16_t>(s);   // (no rows from the model: each seat alone)
+                        }
+                        plan.places.push_back(place);
+                        plan.order.push_back(static_cast<uint32_t>(s));
+                    }
+                    std::stable_sort(plan.order.begin(), plan.order.end(), [&](uint32_t a, uint32_t b) {
+                        return std::fabs(passengerSeats[a].z) < std::fabs(passengerSeats[b].z);
+                    });
+                    carSeatPlans_.push_back(std::move(plan));
+                }
                 carPassengerSeats_.push_back(std::move(passengerSeats));
                 carPassengerFacing_.push_back(std::move(passengerFacing));
                 carDoors_.push_back(std::move(doors));
@@ -1195,6 +1216,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // slot publishes seats, so ordinary cities pay nothing.
         busDriverGroup_ = Entity{};
         busRiderGroup_ = Entity{};
+        busStanderGroup_ = Entity{};
         bool anySeats = false;
         for (char hd : carHasDriver_) anySeats = anySeats || hd;
         for (const std::vector<Vec3>& ps : carPassengerSeats_) anySeats = anySeats || !ps.empty();   // (a bus's riders)
@@ -1225,6 +1247,25 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                                      Vec3(0.72, 0.54, 0.42), 72.0, "city:busdriver");
             // ...and the riders (ADR-0485): hands in the lap, in everyday colours
             busRiderGroup_ = person(Vec3(0.62, 0.30, 0.26), Vec3(0.22, 0.24, 0.30), Vec3(0.80, 0.62, 0.50), 20.0, "city:busrider");
+            // ...and those who found no seat free, standing in the aisle (ADR-0577)
+            busStanderGroup_ = world.create();
+            InstanceGroup sg;
+            sg.mesh = pedMesh;
+            sg.material = pedMaterial();
+            sg.renderLayer = engine::LayerSim;
+            sg.drawClass = engine::DrawClass::SimBody;
+            sg.drawDistance = 160.0;
+            world.add<InstanceGroup>(busStanderGroup_, sg);
+        }
+        // THE BUSES' SEATS FOR THEIR RIDERS TO BOOK (ADR-0577): a bus's model's seats, by the model it is drawn as
+        {
+            engine::World* w = &world;
+            sim_.setBusSeats([this, w](Entity bus) -> const SeatPlan* {
+                const CityCarBody* body = w->get<CityCarBody>(bus);
+                if (!body) return nullptr;
+                const int v = parkedVariant(body->slot, body->type);
+                return v >= 0 && v < static_cast<int>(carSeatPlans_.size()) ? &carSeatPlans_[static_cast<std::size_t>(v)] : nullptr;
+            });
         }
         // RIDERS ASTRIDE (a motorcycle, a moped): a slot whose seat has bars draws its own rider, posed by the
         // player's seat rule (seatedPose: hands on the grips, feet on the pegs, the seat's lean) -- the same body the
@@ -2074,10 +2115,16 @@ void CityRenderSystem::syncBusBoards(World& world) {
         const BusRiders::Counts& rc = sim_.buses().counts();
         std::string out = std::to_string(rows.size()) + " buses; riders: " + std::to_string(rc.waits) + " waits, " +
                           std::to_string(rc.boardings) + " boardings, " + std::to_string(rc.alightings) + " got off";
-        if (playerBus_.valid())
-            if (const CityCarBody* pb = world.get<CityCarBody>(playerBus_))
+        // (the bus carrying the player, and their seat on it: the spot book's, ADR-0577)
+        Entity playerBus;
+        world.each<CityCarCarriesPlayer>([&](Entity e, CityCarCarriesPlayer&) { if (!playerBus.valid()) playerBus = e; });
+        int playerSeat = -1;
+        for (const engine::SpotKey& k : sim_.spotBook().playerHolds())
+            if (playerBus.valid() && k.group == BusRiders::groupOf(playerBus)) playerSeat = static_cast<int>(k.spot);
+        if (playerBus.valid())
+            if (const CityCarBody* pb = world.get<CityCarBody>(playerBus))
             {
-                out += "; you: aboard bus " + std::to_string(pb->id) + (playerBusSeat_ >= 0 ? ", seat " + std::to_string(playerBusSeat_) : ", standing");
+                out += "; you: aboard bus " + std::to_string(pb->id) + (playerSeat >= 0 ? ", seat " + std::to_string(playerSeat) : ", standing");
                 // ...and where your body is, in the bus as drawn and in the world (a probe's drift check)
                 Entity me;
                 world.each<engine::Transform, engine::ControlledBy>([&](Entity e, engine::Transform&, engine::ControlledBy&) {
@@ -2086,12 +2133,12 @@ void CityRenderSystem::syncBusBoards(World& world) {
                 BusCabin cab;
                 Mat4 drawnAt;
                 const engine::Transform* mt = me.valid() ? world.get<engine::Transform>(me) : nullptr;
-                if (mt && busCabinOf(world, playerBus_, cab, &drawnAt)) {
+                if (mt && busCabinOf(world, playerBus, cab, &drawnAt)) {
                     const Vec3 l = drawnAt.inverse().transformPoint(mt->position);
                     char b[160];
                     std::snprintf(b, sizeof b, " at %.4f %.4f %.4f in the bus (%.2f %.2f %.2f; its %s frame; physical %d)", l.x, l.y,
                                   l.z, mt->position.x, mt->position.y, mt->position.z, cab.frame,
-                                  world.has<engine::Vehicle>(playerBus_) ? 1 : 0);
+                                  world.has<engine::Vehicle>(playerBus) ? 1 : 0);
                     out += b;
                 }
             }
@@ -2157,6 +2204,11 @@ void CityRenderSystem::syncBusBoards(World& world) {
         }
     }
     // THE RIDERS ABOARD (ADR-0485): one seated figure on each seat, in order, for each rider the bus carries
+    if (InstanceGroup* stand = busStanderGroup_.valid() ? world.get<InstanceGroup>(busStanderGroup_) : nullptr) {
+        stand->beginStep();
+        stand->boundsCenter = Vec3(0, 0, 0);
+        stand->boundsRadius = 6000.0;
+    }
     if (InstanceGroup* riders = busRiderGroup_.valid() ? world.get<InstanceGroup>(busRiderGroup_) : nullptr) {
         riders->beginStep();
         world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity e, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
@@ -2168,7 +2220,11 @@ void CityRenderSystem::syncBusBoards(World& world) {
             const Mat4* drawn = &drawnPose;
             const std::vector<Vec3>& seats = carPassengerSeats_[static_cast<std::size_t>(v)];
             const std::vector<Vec3>& facing = carPassengerFacing_[static_cast<std::size_t>(v)];
-            const int n = std::min(sim_.buses().aboardOn(e), static_cast<int>(seats.size()));
+            // WHO IS ON WHICH SEAT (ADR-0577): the riders' seats as they booked them; those with none stand in the aisle
+            std::vector<std::pair<int, int>> seated;
+            std::vector<int> standing;
+            sim_.buses().aboardOn(e, seated, standing);
+            const int n = static_cast<int>(seated.size());
             if (n > 0 && busRiderNote_.empty()) {   // (`buses?`: the first seated bus's seats, as placed)
                 char b[400];
                 const Vec3 o = drawn->transformPoint(Vec3(0, 0, 0)), fw = drawn->transformPoint(Vec3(0, 0, 1)) - o;
@@ -2180,24 +2236,29 @@ void CityRenderSystem::syncBusBoards(World& world) {
                               o.x, o.y, o.z, fw.x, fw.y, fw.z, p0.x, p0.y, p0.z);
                 busRiderNote_ = b;
             }
-            // (riders fill a bus from its middle out, as people do: the seats nearest the middle first -- and the front
-            // rows, over the wheel arch and by the door, last)
-            std::vector<int> order(seats.size());
-            for (std::size_t i = 0; i < order.size(); ++i) order[i] = static_cast<int>(i);
-            std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
-                return std::fabs(seats[static_cast<std::size_t>(a)].z) < std::fabs(seats[static_cast<std::size_t>(b)].z);
-            });
-            // (the player's seat, when they sit on this bus, is left to them: the order skips it)
-            if (e == playerBus_ && playerBusSeat_ >= 0)
-                order.erase(std::remove(order.begin(), order.end(), playerBusSeat_), order.end());
-            for (int i = 0; i < n && i < static_cast<int>(order.size()); ++i) {
-                const std::size_t k = static_cast<std::size_t>(order[static_cast<std::size_t>(i)]);
+            for (const std::pair<int, int>& sa : seated) {
+                const std::size_t k = static_cast<std::size_t>(sa.first);
+                if (k >= seats.size()) continue;
                 const Vec3& s = seats[k];
                 // turned to face the way its seat faces (a wall bench: the aisle); the figure faces +Z
                 const Vec3 f = k < facing.size() ? facing[k] : Vec3(0, 0, 1);
                 const Quat turn = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(f.x, f.z));
                 riders->push(*drawn * Mat4::trs(s, turn, Vec3(1, 1, 1)),
                              (uint64_t(0x6C) << 56) | (uint64_t(body.id) << 12) | static_cast<uint64_t>(k));
+            }
+            // standing: down the aisle's middle from its front, 0.6 m apart, facing forward (a standing body is built about
+            // its middle, 0.9 m over its feet, on the doors' floor)
+            if (InstanceGroup* stand = busStanderGroup_.valid() ? world.get<InstanceGroup>(busStanderGroup_) : nullptr;
+                stand && !standing.empty() && !seats.empty()) {
+                Real front = seats[0].z, back = seats[0].z;
+                for (const Vec3& s : seats) { front = std::max(front, s.z); back = std::min(back, s.z); }
+                const std::vector<Vec3>& doors = carDoors_[static_cast<std::size_t>(v)];
+                const Real floorY = doors.empty() ? seats[0].y - 0.45 : doors[0].y;
+                for (std::size_t i = 0; i < standing.size(); ++i) {
+                    const Real z = front - 0.3 - static_cast<Real>(i) * 0.6;
+                    if (z < back) break;   // (more than the aisle holds: the rest are not drawn)
+                    stand->push(*drawn * Mat4::translate(0, floorY + 0.9, z), (uint64_t(0x6D) << 56) | (uint64_t(body.id) << 12) | i);
+                }
             }
         });
         riders->boundsCenter = Vec3(0, 0, 0);

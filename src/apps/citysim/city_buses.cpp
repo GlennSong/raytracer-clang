@@ -11,6 +11,7 @@
 namespace citysim {
 
 void BusRiders::reset() {
+    for (Rider& r : riders_) leaveSeat(r);
     riders_.clear();
     timetable_ = TransitTimetable();
     world_ = nullptr;
@@ -59,6 +60,7 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
 bool BusRiders::wait(int agent, uint32_t line, uint32_t board, uint32_t alight) {
     if (line >= timetable_.lines.size() || board >= timetable_.lines[line].stops.size() || alight >= timetable_.lines[line].stops.size())
         return false;
+    leaveSeatOf(agent);
     riders_.erase(std::remove_if(riders_.begin(), riders_.end(), [agent](const Rider& r) { return r.agent == agent; }), riders_.end());
     Rider r;
     r.agent = agent;
@@ -72,6 +74,7 @@ bool BusRiders::wait(int agent, uint32_t line, uint32_t board, uint32_t alight) 
 
 bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
     if (line >= timetable_.lines.size() || alight >= timetable_.lines[line].stops.size()) return false;
+    leaveSeatOf(agent);
     riders_.erase(std::remove_if(riders_.begin(), riders_.end(), [agent](const Rider& r) { return r.agent == agent; }), riders_.end());
     Rider r;
     r.agent = agent;
@@ -83,6 +86,7 @@ bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
 }
 
 void BusRiders::cancel(int agent, std::vector<Agent>& agents) {
+    leaveSeatOf(agent);
     for (const Rider& r : riders_)
         if (r.agent == agent && r.onBoard && agent >= 0 && static_cast<std::size_t>(agent) < agents.size())
             agents[static_cast<std::size_t>(agent)].indoors = false;   // put down where the bus is
@@ -93,6 +97,34 @@ bool BusRiders::riding(int agent) const {
     for (const Rider& r : riders_)
         if (r.agent == agent) return true;
     return false;
+}
+
+void BusRiders::takeSeat(Rider& r) {
+    r.seat = -1;
+    if (!book_ || !seatPlan_ || !r.bus.valid()) return;
+    const SeatPlan* plan = seatPlan_(r.bus);
+    if (!plan || plan->order.empty()) return;
+    const engine::SpotGroup g = groupOf(r.bus);
+    if (!book_->hasLayout(g)) book_->setLayout(g, plan->places);
+    r.seat = book_->bookFirstFree(g, plan->order, r.agent);
+}
+
+void BusRiders::leaveSeat(Rider& r) {
+    if (book_ && r.seat >= 0 && r.bus.valid()) book_->release(engine::SpotKey{groupOf(r.bus), static_cast<uint32_t>(r.seat)}, r.agent);
+    r.seat = -1;
+}
+
+void BusRiders::leaveSeatOf(int agent) {
+    for (Rider& r : riders_)
+        if (r.agent == agent) leaveSeat(r);
+}
+
+void BusRiders::aboardOn(engine::Entity bus, std::vector<std::pair<int, int>>& seated, std::vector<int>& standing) const {
+    for (const Rider& r : riders_) {
+        if (!r.onBoard || r.bus != bus) continue;
+        if (r.seat >= 0) seated.emplace_back(r.seat, r.agent);
+        else standing.push_back(r.agent);
+    }
 }
 
 int BusRiders::aboardOn(engine::Entity bus) const {
@@ -130,11 +162,15 @@ std::vector<RideEvent> BusRiders::tick(std::vector<Agent>& agents) {
                     a.pos = timetable_.lines[r.line].stops[r.alight].wait;
                     a.indoors = false;
                     if (r.bus == bus) --load;
+                    leaveSeat(r);
                     ++counts_.alightings;
                     out.push_back(RideEvent{r.agent, false});
                     continue;
                 }
-                if (r.bus == engine::Entity{}) r.bus = bus;   // (the first bus of the line it is seen on: theirs)
+                if (r.bus == engine::Entity{}) {   // (the first bus of the line it is seen on: theirs, and a seat on it)
+                    r.bus = bus;
+                    takeSeat(r);
+                }
                 keep.push_back(r);
                 continue;
             }
@@ -147,6 +183,7 @@ std::vector<RideEvent> BusRiders::tick(std::vector<Agent>& agents) {
                 // ON: the bus they waited for stands at their stop, with room
                 r.onBoard = true;
                 r.bus = bus;
+                takeSeat(r);
                 ++load;
                 a.indoors = true;
                 a.moving = false;

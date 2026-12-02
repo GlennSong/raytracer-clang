@@ -56,6 +56,14 @@ void SpotBook::holdsOf(int32_t holder, std::vector<SpotKey>& out) const {
         if (holders_[s.second] == holder) out.push_back(s.first);
 }
 
+int SpotBook::bookFirstFree(const SpotGroup& group, const std::vector<uint32_t>& order, int32_t holder) {
+    for (uint32_t s : order) {
+        const SpotKey k{group, s};
+        if (holderOf(k) == kFree && book(k, holder)) return static_cast<int>(s);
+    }
+    return -1;
+}
+
 void SpotBook::setLayout(const SpotGroup& group, std::vector<Place> places) { layouts_[group] = std::move(places); }
 
 void SpotBook::setSpotCount(const SpotGroup& group, uint32_t count) {
@@ -147,9 +155,14 @@ void syncPlayerSpots(World& world, Entity player) {
     std::vector<SpotKey> now;
     if (player.valid() && world.alive(player))
         if (const Seated* s = world.get<Seated>(player)) spotsOfSeat(world, *s, now);
+    // (only the spots this answers for: a prefab's or a furniture piece's -- a bus's or a train's seat is its ride's)
+    const auto mine = [&](const SpotKey& k) {
+        return k.group.owner.valid() && (!world.alive(k.group.owner) || world.has<PrefabBatches>(k.group.owner) ||
+                                         world.has<PrefabUses>(k.group.owner) || world.has<Interactables>(k.group.owner));
+    };
     const std::vector<SpotKey> held = book->playerHolds();
     for (const SpotKey& k : held)
-        if (std::find(now.begin(), now.end(), k) == now.end()) book->release(k, SpotBook::kPlayer);
+        if (mine(k) && std::find(now.begin(), now.end(), k) == now.end()) book->release(k, SpotBook::kPlayer);
     for (const SpotKey& k : now) book->book(k, SpotBook::kPlayer);
 }
 

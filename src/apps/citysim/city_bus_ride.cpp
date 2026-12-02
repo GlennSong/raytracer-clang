@@ -65,10 +65,13 @@ void BusRideSystem::update(engine::FrameContext& ctx) {
         engine::offerInteraction(ctx.world, player, o);
         return;
     }
+    const engine::SpotBook& book = city_.sim().spotBook();
     for (std::size_t i = 0; i < cabin.seats.size(); ++i) {
         const Vec3& s = cabin.seats[i];
         const Real dx = s.x - local_.x, dz = s.z - local_.z;
         if (dx * dx + dz * dz > kSeatReach * kSeatReach) continue;
+        // (a seat a rider has booked is theirs: not offered, ADR-0577)
+        if (book.takenByOther(engine::SpotKey{BusRiders::groupOf(bus_), static_cast<uint32_t>(i)}, engine::SpotBook::kPlayer)) continue;
         engine::InteractOffer so = o;
         so.key = i;
         so.anchor = drawn.transformPoint(s + Vec3(0, 0.55, 0));
@@ -84,16 +87,33 @@ void BusRideSystem::fixedUpdate(engine::FrameContext& ctx) { ride(ctx, ctx.clock
 void BusRideSystem::getOff(engine::FrameContext& ctx, Entity player) {
     if (ctx.world.has<engine::Passenger>(player)) ctx.world.remove<engine::Passenger>(player);
     if (bus_.valid() && ctx.world.alive(bus_) && ctx.world.has<CityCarCarriesPlayer>(bus_)) ctx.world.remove<CityCarCarriesPlayer>(bus_);
-    city_.setPlayerBusSeat(Entity{}, -1);
     bus_ = Entity{};
     seat_ = -1;
     sitRequest_ = -2;
+    syncSeat();
+}
+
+bool BusRideSystem::syncSeat() {
+    engine::SpotBook& book = city_.sim().spotBook();
+    const bool want = bus_.valid() && seat_ >= 0;
+    const engine::SpotKey key{BusRiders::groupOf(bus_), static_cast<uint32_t>(std::max(0, seat_))};
+    if (holding_ && (!want || !(held_ == key))) {
+        book.release(held_, engine::SpotBook::kPlayer);
+        holding_ = false;
+    }
+    if (!want || holding_) return true;
+    if (!book.book(key, engine::SpotBook::kPlayer)) return false;
+    held_ = key;
+    holding_ = true;
+    return true;
 }
 
 void BusRideSystem::ride(engine::FrameContext& ctx, Real dt) {
     const Entity player = thePlayer(ctx.world);
     if (!player.valid()) {
         bus_ = Entity{};
+        seat_ = -1;
+        syncSeat();   // (the player gone: their seat with them)
         return;
     }
     Transform* pt = ctx.world.get<Transform>(player);
@@ -158,7 +178,7 @@ void BusRideSystem::ride(engine::FrameContext& ctx, Real dt) {
     Mat4 drawn;
     if (!city_.busCabinOf(ctx.world, bus_, cabin, &drawn)) return;   // (not drawn this bake: held as it was)
     const CityBusRuns& runs = *ctx.world.get<CityBusRuns>(bus_);
-    city_.setPlayerBusSeat(bus_, seat_);   // (the riders drawn aboard leave your seat; `buses?` says where you are)
+    syncSeat();   // (the book says where you sit: `buses?`, and the riders keep off it)
     // SIT / STAND (the broker's E)
     if (sitRequest_ != -2) {
         if (sitRequest_ == -1 && seat_ >= 0) {   // stand up in the aisle beside the seat
@@ -167,10 +187,15 @@ void BusRideSystem::ride(engine::FrameContext& ctx, Real dt) {
             seat_ = -1;
         } else if (sitRequest_ >= 0 && sitRequest_ < static_cast<int>(cabin.seats.size())) {
             seat_ = sitRequest_;
-            LOG_INFO << "[bus] you sat down: seat " << seat_;
+            if (syncSeat()) {
+                LOG_INFO << "[bus] you sat down: seat " << seat_;
+            } else {
+                seat_ = -1;   // (a rider has it: ADR-0577)
+                LOG_INFO << "[bus] seat " << sitRequest_ << " is taken";
+            }
         }
         sitRequest_ = -2;
-        city_.setPlayerBusSeat(bus_, seat_);
+        syncSeat();
     }
     // HELD IN THE BUS (engine/riding.h): at `local` in its frame as drawn this bake; the rest is rideStep's
     auto hold = [&](const Vec3& local, bool sitting, const Vec3& facing) {

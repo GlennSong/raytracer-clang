@@ -14,6 +14,7 @@
 #include "../../../rt_math.h"
 
 #include <string>
+#include <array>
 #include <vector>
 
 namespace engine {
@@ -38,6 +39,8 @@ struct TrainBodyMesh {
     double gangwayHalf = 0.55;
     std::vector<Vec3> seats;
     std::vector<double> seatYaw;   // the way each seat faces, radians about +y: 0 toward +z (atan2(face.x, face.z))
+    // ...and each seat's row and place along it (ADR-0577): a pair across from the aisle, a wall bench between doors
+    std::vector<std::array<int, 2>> seatRows;
     bool walkable = false;  // a carriage (true) or the locomotive (false: its cab is not ours)
 };
 

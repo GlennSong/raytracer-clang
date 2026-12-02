@@ -281,6 +281,7 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
         };
         readPoints("seats", body.seats);
         readPoints("seat_facing", body.seatFacing);
+        readPoints("seat_rows", body.seatRows);   // ({ row, along } pairs: read as points, the third number 0)
         readPoints("doors", body.doors);
         // bus_doors = { { body = Mesh, glass = Mesh, slide = {x,y,z} }, ... } (ADR-0356)
         lua_getfield(L, rec, "bus_doors");

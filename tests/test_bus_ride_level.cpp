@@ -295,6 +295,15 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
     for (int i = 0; i < 3; ++i) r.frame();
     CHECK(r.bus.seat() >= 0);
     const int seat = r.bus.seat();
+    // (the seat is the player's in the spot book, and no rider is on it: ADR-0577)
+    const SpotKey mySeat{citysim::BusRiders::groupOf(b), static_cast<uint32_t>(std::max(0, seat))};
+    CHECK(r.city.sim().spotBook().holderOf(mySeat) == SpotBook::kPlayer);
+    {
+        std::vector<std::pair<int, int>> seatedRiders;
+        std::vector<int> standingRiders;
+        r.city.sim().buses().aboardOn(b, seatedRiders, standingRiders);
+        for (const std::pair<int, int>& sr : seatedRiders) CHECK(sr.first != seat);
+    }
 
     // 5. RIDE: seated until it has set off and gone a way, never physical, never a jump in the bus
     Vec3 seated;
@@ -343,6 +352,7 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
     CHECK(pressed);
     for (int i = 0; i < 3; ++i) rideStep();
     CHECK(r.bus.seat() < 0);
+    CHECK(r.city.sim().spotBook().holderOf(mySeat) == SpotBook::kFree);   // (stood up: let go)
     if (r.inBus(b, local)) prevLocal = local;   // (standing up moves you from the seat to the aisle: not a jump)
     jumpWorst = jumpSeated;
     bool offWhileDriving = false;

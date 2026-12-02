@@ -22,6 +22,8 @@
 #include "../../engine/procgen/vehicle/train_mesh.h"
 #include "../../engine/audio/audio_engine.h"
 #include "rail_sim.h"
+#include "city_buses.h"   // SeatPlan: the coaches' seats for the riders to book (ADR-0577)
+#include "../../engine/spot_book.h"
 
 #include <string>
 #include <vector>
@@ -80,10 +82,12 @@ private:
         std::string name;
         engine::TrainBodyMesh loco, coach;
         engine::Entity locoBody, locoGlass, coachBody, coachGlass, leaves;
+        SeatPlan seats;   // the coach's seats as the riders book them: rows, and the order they fill (ADR-0577)
     };
     std::vector<Stock> stock_;
     std::vector<int> stockOf_;      // per train
     engine::Entity riders_[3];      // the city's people in the seats (CitySim's train riders), three outfits
+    engine::Entity standers_;       // ...and those standing in the aisle, no seat free (ADR-0577)
     std::vector<engine::Entity> boards_;   // the stations' name boards (station_boards.h): frames, then one group per name
     // THE SOUNDS: clips made once; per train its rumble voice and what it has already sounded
     bool audioTried_ = false;
@@ -103,6 +107,11 @@ private:
     int seat_ = -1;              // the seat held in car_ (its coach's seats), -1 standing
     int sitRequest_ = -2;        // from the broker: a seat to take, -1 stand up, -2 nothing
     engine::Vec3 pinned_{0, 0, 0};
+    // THE SEAT IN THE SPOT BOOK (ADR-0577): made to say what train_, car_ and seat_ say; false when a rider has it
+    bool syncSeat();
+    engine::SpotKey held_{};
+    bool holding_ = false;
+    void handSeatsToCity();   // the coaches' seat plans, for the city's riders to book by
 };
 
 }  // namespace citysim

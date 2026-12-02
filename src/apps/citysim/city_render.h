@@ -251,8 +251,6 @@ public:
         const char* frame = "";   // where the frame came from: "drawn", "step" (its pose) or "physics"
     };
     bool busCabinOf(engine::World& world, engine::Entity bus, BusCabin& cabin, engine::Mat4* drawn) const;
-    // The seat the player sits in on bus `bus` (-1: none): the riders drawn aboard leave it (ADR-0486)
-    void setPlayerBusSeat(engine::Entity bus, int seat) { playerBus_ = bus; playerBusSeat_ = seat; }
     // The model (variant) a household car is drawn as: its fleet slot, and its kind's (a bus, a cab, a fire engine).
     int carEntityVariant(int slot, VehicleType type) const { return parkedVariant(slot, type); }
     // The key of each car instance this bake (parallel to each carGroup's transforms): the car entity's driver's
@@ -720,9 +718,9 @@ private:
     engine::Entity busRiderGroup_{};
     std::vector<std::vector<engine::Vec3>> carPassengerSeats_;
     std::vector<std::vector<engine::Vec3>> carPassengerFacing_;   // beside each seat: the way its rider faces
+    std::vector<SeatPlan> carSeatPlans_;   // ...each seat's row and the order riders fill them (ADR-0577)
+    engine::Entity busStanderGroup_;          // the riders standing in a bus's aisle, no seat free (ADR-0577)
     std::vector<std::vector<engine::Vec3>> carDoors_;             // per slot: its doors' floor points (a bus's)
-    engine::Entity playerBus_{};
-    int playerBusSeat_ = -1;
     std::vector<engine::Entity> carRiderGroups_;   // per slot: its rider astride (invalid: a car's driver, if any)
     // THE DRAW CACHE (bytes per agent; Glenn: "Why do you keep putting off this work?"): what the drawers keep per
     // drawn thing -- a car entity's speed for the brake-light test (by entityCarKey), a far walker's ground height --

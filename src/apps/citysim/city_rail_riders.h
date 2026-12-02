@@ -21,6 +21,8 @@
 #include "rail_sim.h"
 #include "trip_plan.h"    // TransitTimetable
 
+#include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -44,6 +46,7 @@ struct TrainRide {
     int from = -1, to = -1;                   // the stations
     Phase phase = Phase::Entering;
     int train = -1;               // aboard: which train
+    int car = -1, seat = -1;      // ...the coach they are in, and the seat they booked there (-1: standing; ADR-0577)
     engine::Real timer = 0;       // Entering / Leaving: seconds left on the footway
     engine::Vec2 spot{0, 0};      // Waiting: where on the platform
     engine::Real top = 0;         // ...and its height
@@ -52,6 +55,18 @@ struct TrainRide {
 
 class TrainRiders {
 public:
+    // THE SEATS (ADR-0577): a rider getting on books a seat in a coach (the coach is the group in the world's spot book,
+    // its seats numbered as its mesh has them), from a coach of their own (by their number) on to the next with one
+    // free; with none free they stand in it. `plan`: a train's coach seats (null: none known -- headless, nobody seated).
+    void setSeats(std::shared_ptr<engine::SpotBook> book, std::function<const SeatPlan*(int train)> plan) {
+        book_ = std::move(book);
+        seatPlan_ = std::move(plan);
+    }
+    // A train's coach as a group of the book: no entity owns it, so its number is the train's and the coach's
+    // (part 0 of the ownerless groups is the city's own list).
+    static engine::SpotGroup groupOf(int train, int car) {
+        return engine::SpotGroup{engine::Entity{}, 1u + static_cast<uint32_t>(train) * 64u + static_cast<uint32_t>(car)};
+    }
     // The stations of `rail`'s lines (by name), their ways in pinned to the street points `spots`: the nearest within
     // `reach` in a part of the walks of at least `minNetworkStreet` metres (or the largest part).
     void build(const RailSim* rail, const WalkPointMap& spots, engine::Real reach = 120.0,
@@ -102,6 +117,10 @@ public:
 
 private:
     int stationOf(int line, int stop) const;   // the station of a line's stop (-1: none)
+    void takeSeat(TrainRide& r);    // a coach and a seat in it, booked (none free: standing in their coach)
+    void leaveSeat(TrainRide& r);   // ...given back
+    std::shared_ptr<engine::SpotBook> book_;
+    std::function<const SeatPlan*(int)> seatPlan_;
     TrainRide* find(int agent);
     const RailSim* rail_ = nullptr;
     std::vector<int> comp_;   // the part of the walks per street point

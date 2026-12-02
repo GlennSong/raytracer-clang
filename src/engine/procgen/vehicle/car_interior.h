@@ -4,6 +4,7 @@
 #include "../../../renderer/renderer.h"
 #include "../../../rt_math.h"
 
+#include <array>
 #include <vector>
 
 namespace engine {
@@ -70,12 +71,15 @@ struct InteriorParams {
 // room for one -- where a back-seat rider sits.
 // `seatFacingOut`, when set, receives beside each of `seatsOut` the way a rider on it faces (unit, body space): +Z
 // for a forward seat, across toward the aisle for a bus's wall bench (ADR-0485: riders drawn on their seats).
+// `seatRowsOut`, when set, receives beside each its row and place along the row (ADR-0577: a pair of seats is a row
+// of two, a wall bench a row broken where the door is, the back bench a row of five), for a party sitting together.
 RenderMesh buildCarInterior(const CabinSpace& cabin, const InteriorParams& p,
                             Vec3* sgrpOut = nullptr,
                             std::vector<Vec3>* seatsOut = nullptr,
                             std::vector<Vec3>* doorsOut = nullptr,
                             std::vector<Vec3>* rearHipOut = nullptr,
-                            std::vector<Vec3>* seatFacingOut = nullptr);
+                            std::vector<Vec3>* seatFacingOut = nullptr,
+                            std::vector<std::array<int, 2>>* seatRowsOut = nullptr);
 
 // A CITY BUS saloon (Glenn, 2026-09-18: "build an actual bus model with an
 // interior and exterior and have it look like a city bus"). Not a car cabin
@@ -89,7 +93,8 @@ RenderMesh buildCarInterior(const CabinSpace& cabin, const InteriorParams& p,
 // inside the body: where a passenger stands to step off.
 RenderMesh buildBusInterior(const CabinSpace& cabin, const InteriorParams& p,
                             Vec3* driverSgrpOut, std::vector<Vec3>* seatsOut,
-                            std::vector<Vec3>* doorsOut = nullptr, std::vector<Vec3>* facingOut = nullptr);
+                            std::vector<Vec3>* doorsOut = nullptr, std::vector<Vec3>* facingOut = nullptr,
+                            std::vector<std::array<int, 2>>* rowsOut = nullptr);
 
 }  // namespace engine
 

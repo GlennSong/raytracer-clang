@@ -622,6 +622,7 @@ local function kit_car(spec, color)
     rear_hip = car.rear_hip,
     seats = car.seats,
     seat_facing = car.seat_facing,   -- beside each seat, the way its rider faces (ADR-0485)
+    seat_rows = car.seat_rows,       -- ...and its row and place along it (ADR-0577)
     doors = car.doors,
     bus_doors = #busDoors > 0 and busDoors or nil,
   }

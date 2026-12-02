@@ -13,9 +13,12 @@
 // Same result every run: riders are kept in the order they began, buses are walked in the order of their numbers.
 
 #include "trip_plan.h"   // TransitTimetable
+#include "../../engine/spot_book.h"   // who sits where: the riders and the player (ADR-0577)
 #include "../../engine/world.h"
 
 #include <cstdint>
+#include <functional>
+#include <memory>
 #include <vector>
 
 namespace driving {
@@ -36,8 +39,25 @@ struct RideEvent {
     bool train = false;   // carried by the train riders (else a bus's)
 };
 
+// A VEHICLE'S SEATS as its model has them (ADR-0577: a bus's, a train coach's): each seat's row and place along it (a pair of seats, a wall bench, the
+// back bench), and the order riders fill them in -- from the middle out, as people do, the front rows last.
+struct SeatPlan {
+    std::vector<engine::SpotPlace> places;
+    std::vector<uint32_t> order;
+};
+
 class BusRiders {
 public:
+    // THE SEATS (ADR-0577): riders book a seat in the world's spot book as they get on (the bus is the group, its seats
+    // numbered as its model has them) and let it go as they get off; a rider who finds none free stands. `plan`: a bus's
+    // seats (null: a bus with none, everyone stands).
+    void setSeats(std::shared_ptr<engine::SpotBook> book, std::function<const SeatPlan*(engine::Entity bus)> plan) {
+        book_ = std::move(book);
+        seatPlan_ = std::move(plan);
+    }
+    static engine::SpotGroup groupOf(engine::Entity bus) { return engine::SpotGroup{bus, 0}; }
+    // Who is aboard bus `bus`: on a seat (seat, agent), or standing (agent), in the order they got on.
+    void aboardOn(engine::Entity bus, std::vector<std::pair<int, int>>& seated, std::vector<int>& standing) const;
     // THE TIMETABLE from the road model's lines, for the fleet's "bus" class (none: no timetable, nobody rides), and the
     // world whose buses it watches. `openWalks`: the walks a walker may use (RouteWalker::open).
     void build(const engine::RoadModel& model, const driving::Driving& d, const std::vector<uint8_t>& openWalks,
@@ -55,7 +75,7 @@ public:
     void cancel(int agent, std::vector<Agent>& agents);
     // Waiting or aboard?
     bool riding(int agent) const;
-    // How many are aboard bus `bus` (ADR-0485: one drawn on each of its seats, in order)
+    // How many are aboard bus `bus`
     int aboardOn(engine::Entity bus) const;
 
     // WHAT A TICK DID: who got on and off, in the order it happened
@@ -72,7 +92,13 @@ private:
         uint32_t line = 0, board = 0, alight = 0;
         bool onBoard = false;
         engine::Entity bus;   // aboard: theirs (none: raised from far aboard "a bus of the line")
+        int seat = -1;        // the seat they booked on it (-1: standing)
     };
+    void takeSeat(Rider& r);           // a free seat on their bus, booked (none: they stand)
+    void leaveSeat(Rider& r);          // ...given back
+    void leaveSeatOf(int agent);       // ...whoever's ride this was
+    std::shared_ptr<engine::SpotBook> book_;
+    std::function<const SeatPlan*(engine::Entity)> seatPlan_;
     std::vector<Rider> riders_;
     TransitTimetable timetable_;
     engine::World* world_ = nullptr;

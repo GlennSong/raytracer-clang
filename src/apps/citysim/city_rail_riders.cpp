@@ -36,6 +36,7 @@ void frameAt(const RailLine& L, double s, int side, Vec2& p, Vec2& fwd, Vec2& ou
 }  // namespace
 
 void TrainRiders::clear() {
+    for (TrainRide& r : rides_) leaveSeat(r);
     rail_ = nullptr;
     comp_.clear();
     stations_.clear();
@@ -275,6 +276,8 @@ bool TrainRiders::aboard(int agent, int line, int alight) {
     r.to = to;
     r.phase = TrainRide::Phase::Aboard;
     r.train = best;
+    if (TrainRide* had = find(agent)) leaveSeat(*had);
+    takeSeat(r);
     if (TrainRide* had = find(agent)) *had = r;
     else rides_.insert(std::lower_bound(rides_.begin(), rides_.end(), agent, [](const TrainRide& x, int a) { return x.agent < a; }), r);
     return true;
@@ -291,7 +294,37 @@ void TrainRiders::cancel(int agent, std::vector<Agent>& agents) {
         a.tickFromPos = a.pos;
         a.indoors = false;
     }
+    leaveSeat(*find(agent));
     rides_.erase(rides_.begin() + (r - rides_.data()));
+}
+
+void TrainRiders::takeSeat(TrainRide& r) {
+    r.car = r.seat = -1;
+    if (!rail_ || r.train < 0) return;
+    const int coaches = rail_->carCount(r.train) - 1;   // (car 0 is the locomotive)
+    if (coaches < 1) return;
+    const uint32_t h = static_cast<uint32_t>(r.agent) * 2654435761u;
+    const int first = static_cast<int>((h >> 8) % static_cast<uint32_t>(coaches));   // (their own coach first: spread down the train)
+    r.car = 1 + first;
+    const SeatPlan* plan = book_ && seatPlan_ ? seatPlan_(r.train) : nullptr;
+    if (!plan || plan->order.empty()) return;
+    for (int k = 0; k < coaches; ++k) {
+        const int car = 1 + (first + k) % coaches;
+        const engine::SpotGroup g = groupOf(r.train, car);
+        if (!book_->hasLayout(g)) book_->setLayout(g, plan->places);
+        const int seat = book_->bookFirstFree(g, plan->order, r.agent);
+        if (seat >= 0) {
+            r.car = car;
+            r.seat = seat;
+            return;
+        }
+    }
+}
+
+void TrainRiders::leaveSeat(TrainRide& r) {
+    if (book_ && r.train >= 0 && r.car >= 1 && r.seat >= 0)
+        book_->release(engine::SpotKey{groupOf(r.train, r.car), static_cast<uint32_t>(r.seat)}, r.agent);
+    r.car = r.seat = -1;
 }
 
 std::vector<RideEvent> TrainRiders::tick(Real dt, std::vector<Agent>& agents) {
@@ -348,6 +381,7 @@ std::vector<RideEvent> TrainRiders::tick(Real dt, std::vector<Agent>& agents) {
             if (r.phase == TrainRide::Phase::Aboard && r.train == static_cast<int>(ti) && r.alight == stop) {
                 r.phase = TrainRide::Phase::Leaving;
                 r.timer = stations_[static_cast<std::size_t>(r.to)].walkIn;
+                leaveSeat(r);
                 r.train = -1;
                 --aboardOn[ti];
                 ++counts_.alightings;
@@ -359,6 +393,7 @@ std::vector<RideEvent> TrainRiders::tick(Real dt, std::vector<Agent>& agents) {
                 }
                 r.phase = TrainRide::Phase::Aboard;
                 r.train = static_cast<int>(ti);
+                takeSeat(r);
                 ++aboardOn[ti];
                 ++counts_.boardings;
                 if (r.agent >= 0 && r.agent < static_cast<int>(agents.size())) agents[static_cast<std::size_t>(r.agent)].indoors = true;
