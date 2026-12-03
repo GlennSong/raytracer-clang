@@ -12,6 +12,12 @@
   "usage": "agent?"
  },
  {
+  "name": "aim?",
+  "owner": "engine",
+  "summary": "What the view's centre is on: the point, how far, the surface, and the entity whose body it is (the player's own car is looked through). The field report's \"looking at\".",
+  "usage": "aim?"
+ },
+ {
   "name": "alight",
   "owner": "engine",
   "summary": "The possessed walker gets out of the car it is in.",
@@ -34,6 +40,18 @@
   "owner": "engine",
   "summary": "The level bundle: hit or miss, how long it took, and where it lives.",
   "usage": "bundle?"
+ },
+ {
+  "name": "bus_board",
+  "owner": "engine",
+  "summary": "Put the player aboard a bus (its number, as buses? gives it), standing inside its first door.",
+  "usage": "bus_board <bus>"
+ },
+ {
+  "name": "buses?",
+  "owner": "engine",
+  "summary": "The buses on the road file's lines (ADR-0485): each bus's number, line, the stop it is going to (or standing at), where it is, and the riders' counts.",
+  "usage": "buses?"
  },
  {
   "name": "camera",
@@ -92,20 +110,14 @@
  {
   "name": "daynight",
   "owner": "engine",
-  "summary": "Drive the day/night cycle: set the hour, hold or run it, its length, the calendar day, the moon, terrain shadows, the sky HUD, or write the sky chart.",
-  "usage": "daynight <hour 0-24> | hold | run | minutes <n> | day <1-365> | moon <age|auto> | terrain on|off | hud on|off | chart <path.svg>"
+  "summary": "Drive the day/night cycle: set the hour, hold or run it, its length, the calendar day, the moon, terrain shadows, the physical or classic sky, the sky HUD, or write the sky chart.",
+  "usage": "daynight <hour 0-24> | hold | run | minutes <n> | day <1-365> | moon <age|auto> | terrain on|off | sky physical|classic | hud on|off | chart <path.svg>"
  },
  {
   "name": "daynight?",
   "owner": "engine",
   "summary": "The clock: the sky's hour, the loop length, sunrise and sunset, and the city sim's hour beside it.",
   "usage": "daynight?"
- },
- {
-  "name": "depots?",
-  "owner": "engine",
-  "summary": "Buses: on route, heading in, off duty and parked in depot bays, the nearest bus and bay, and any stalled heading in.",
-  "usage": "depots?"
  },
  {
   "name": "detach",
@@ -120,10 +132,16 @@
   "usage": "direct on|off"
  },
  {
-  "name": "drive_to",
+  "name": "driver?",
   "owner": "engine",
-  "summary": "Drive the possessed car to a point.",
-  "usage": "drive_to <x> <z>"
+  "summary": "With an id, ask for a car's driver card in the new driving model; alone, read it (refreshed every step).",
+  "usage": "driver? [car id]"
+ },
+ {
+  "name": "driving?",
+  "owner": "engine",
+  "summary": "The new driving model's cars in one line: how many are placed, moving and standing, trips begun and arrived, cars put down again from a road's end, routes not found, mean speed, and what a tick costs.",
+  "usage": "driving?"
  },
  {
   "name": "elevator",
@@ -236,13 +254,13 @@
  {
   "name": "jitter",
   "owner": "engine",
-  "summary": "Record how evenly a vehicle is drawn for some frames (default 300): -1 the bus or cab you ride, else the nearest moving one. jitter? answers.",
+  "summary": "Record how evenly an agent is drawn for some frames (default 300): -1 the nearest moving walker. jitter? answers.",
   "usage": "jitter [agent id|-1] [frames]"
  },
  {
   "name": "jitter?",
   "owner": "engine",
-  "summary": "The jitter measurement: which vehicle is being recorded, then how evenly it and the camera moved.",
+  "summary": "The jitter measurement: which agent is being recorded, then how evenly it and the camera moved.",
   "usage": "jitter?"
  },
  {
@@ -262,6 +280,12 @@
   "owner": "engine",
   "summary": "Townspeople thrown so far, and the ragdolls in play.",
   "usage": "knock?"
+ },
+ {
+  "name": "lanegraph?",
+  "owner": "engine",
+  "summary": "The new driving model's lane graph: paths, sections, junctions, connectors, refused turns, how much a car can get round, and whether it came from the cache or was built.",
+  "usage": "lanegraph?"
  },
  {
   "name": "ledger",
@@ -294,6 +318,30 @@
   "usage": "mem?"
  },
  {
+  "name": "model?",
+  "owner": "engine",
+  "summary": "One stamped model's tree as JSON (n from models?, default 0): each node under its parent with its placement and motion, and its parts, used pieces, markers and collision shapes, each with the script line that made it.",
+  "usage": "model? [n]"
+ },
+ {
+  "name": "model_overlay",
+  "owner": "engine",
+  "summary": "Draw over every stamped model what it carries that is not drawn: its collision shapes (green: still; orange: on a moving node), its markers (three axes each), its joints (axis, limits, where it is now). Names what to show; no argument answers what is shown.",
+  "usage": "model_overlay [shapes] [markers] [joints] | all | off"
+ },
+ {
+  "name": "model_set",
+  "owner": "engine",
+  "summary": "Move a moving node of a stamped model: degrees for a turn, metres for a slide; with a speed (per second) it travels there, without it is there at once. n from models?, default 0.",
+  "usage": "model_set <node> <value> [speed] [n]"
+ },
+ {
+  "name": "models?",
+  "owner": "engine",
+  "summary": "The stamped prefabs in the world, numbered: prefab, place, pieces and bodies.",
+  "usage": "models?"
+ },
+ {
   "name": "move?",
   "owner": "engine",
   "summary": "The player's movement: mode, ground, position, velocity, stamina and the last change.",
@@ -308,20 +356,14 @@
  {
   "name": "overlay",
   "owner": "engine",
-  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer.",
-  "usage": "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan> <on|off>"
+  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
+  "usage": "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain> <on|off>"
  },
  {
   "name": "panels",
   "owner": "engine",
   "summary": "Swing every drivable car's moving panels (doors, hood, trunk; ADR-0352) open or shut, or knock them off (ADR-0353); only those whose name holds `name` (door, hood, trunk, hatch, door_front_r ...).",
   "usage": "panels open|shut|knock [name]"
- },
- {
-  "name": "parking?",
-  "owner": "engine",
-  "summary": "Parking: kerb bays and garage stalls taken, and the nearest taken stall.",
-  "usage": "parking?"
  },
  {
   "name": "person",
@@ -356,8 +398,8 @@
  {
   "name": "possess",
   "owner": "engine",
-  "summary": "Take over a city car or walker (the nearest, or the one nearest x z). Poll possess?.",
-  "usage": "possess car|walker [x z]"
+  "summary": "Take over a city walker (the nearest, or the one nearest x z). Poll possess?.",
+  "usage": "possess walker [x z]"
  },
  {
   "name": "possess?",
@@ -370,6 +412,18 @@
   "owner": "engine",
   "summary": "Stop the possessed agent where it is.",
   "usage": "possess_stop"
+ },
+ {
+  "name": "prefab?",
+  "owner": "engine",
+  "summary": "One prefab as JSON: its model and how that is built (recipe and arguments), its physics, draw class and distance, its behaviour script, and the line of prefabs.lua it is on; `error` when its line is wrong.",
+  "usage": "prefab? <name>"
+ },
+ {
+  "name": "prefabs?",
+  "owner": "engine",
+  "summary": "The names in prefabs.lua: every thing a level can place a copy of.",
+  "usage": "prefabs?"
  },
  {
   "name": "publish",
@@ -408,10 +462,10 @@
   "usage": "render apply|save"
  },
  {
-  "name": "ride",
+  "name": "report",
   "owner": "engine",
-  "summary": "The player boards the nearest bus or taxi, or gets off; with x z, the possessed agent rides a bus there.",
-  "usage": "ride bus|taxi|any|off | ride <x> <z>"
+  "summary": "Make a field report as F9 does (field_report.h), without the note box: the shot, the facts and this note, saved to the reports folder once the frame lands. Read the log for the folder.",
+  "usage": "report [note]"
  },
  {
   "name": "set",
@@ -434,8 +488,8 @@
  {
   "name": "sim",
   "owner": "engine",
-  "summary": "Pause, resume or single-step the sim clock, or set its speed.",
-  "usage": "sim pause|resume|step|speed <x>"
+  "summary": "Pause, resume or single-step the sim clock, set its speed, or cap the threads the sim's phases use for this session (sim.threads; RT_SIM_THREADS wins when set).",
+  "usage": "sim pause|resume|step|speed <x>|threads <n>"
  },
  {
   "name": "speeders?",
@@ -482,7 +536,7 @@
  {
   "name": "traffic?",
   "owner": "engine",
-  "summary": "City traffic: cars driving island-wide and any pile-ups (more with RT_TRAFFIC_DEBUG).",
+  "summary": "The city's people near the camera (out of doors, indoors, in the full sim) and any pile-ups (more with RT_TRAFFIC_DEBUG); the cars are driving?'s.",
   "usage": "traffic?"
  },
  {
@@ -538,6 +592,12 @@
   "owner": "engine",
   "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone; plus wireframe.",
   "usage": "view <0-10> [wire 0-2]"
+ },
+ {
+  "name": "waiting?",
+  "owner": "engine",
+  "summary": "Who is waiting for whom in the new driving model: counts, loops, the longest queue and its head.",
+  "usage": "waiting?"
  },
  {
   "name": "walk_to",
