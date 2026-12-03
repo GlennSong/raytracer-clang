@@ -28132,3 +28132,13 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 **Measured** (as ADR-0622): the rays' near scene 1.59 -> 0.78 ms a frame at the tower view, 0.59 -> 0.53 at Carrcombe (fewer static instances there). The backend's share of the main thread's samples 4.4% -> 2.5% at the tower view.
 
 **Left:** the merged list and its rows are still written whole each frame (16k instances, ~2.5 MB), and the rows uploaded whole; and memcpy is still 4-7% of the main thread's samples, mostly not here.
+
+## ADR-0624 — A drawable that stood still since the last step is drawn at its pose, without the blend (2026-12-03, #364)
+
+**Why:** the entity walk (#364's item 2: 1.58 ms at the tower view, 5,634 entities visited for ~417 drawn) blends every entity between its last step's pose and this one's by the frame's interpolation (`lerp`: a slerp of the orientation) before it tests it. Nearly every one it visits is a building piece, a lot's ground or furniture that never moves, and the blend of a pose with itself is the pose.
+
+**What happens:** when the entity's PrevTransform is the same as its Transform, byte for byte, it is drawn at its Transform's matrix; otherwise it is blended as before.
+
+**Measured** (as ADR-0622): the entity walk 1.58 -> 1.47 ms at the tower view, 1.37 -> 1.29 at Carrcombe.
+
+**Profiled, left (item 2):** at the tower view the walk visits 3,994 structure entities to draw 320, 698 unclassed ones (on the index's short list, visited every frame) to draw 9, and 435 lot pads (ground paint) to draw none.

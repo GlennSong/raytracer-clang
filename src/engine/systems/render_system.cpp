@@ -6,6 +6,7 @@
 
 #include <chrono>
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -312,7 +313,9 @@ void RenderSystem::render(FrameContext& ctx) {
             // Interpolated local matrix, then composed through any parent
             // chain (editor only — PLAY flattens parenting at load, so there
             // parentId is 0 and this is just the interpolated local).
-            Mat4 model = lerp(prev.value, t, alpha).matrix();
+            // (a drawable that stood still since the last step -- nearly every one -- is drawn at its pose, without
+            // the blend's slerp: ADR-0624)
+            Mat4 model = std::memcmp(&prev.value, &t, sizeof(Transform)) == 0 ? t.matrix() : lerp(prev.value, t, alpha).matrix();
             SourceSpec* s = sourceSpecs ? sourceSpecs->get(entityIndex) : nullptr;
             if (s && s->parentId != 0) {
                 Entity parent = findByDocumentId(ctx.world, s->parentId);
