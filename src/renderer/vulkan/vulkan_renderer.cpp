@@ -7177,6 +7177,8 @@ void VulkanRenderer::Impl::buildShadowDraws() {
         bool spheresMade = false;
         for (int c = 0; c < cc; ++c) {
             ShadowTally& st = shadowTally[c];
+            // a near/far pair's near half leaves the widest cascade to its far half (ADR-0584)
+            if (!RenderMaterial::castsInCascade(item.push.surfaceFlags[1], c, cc)) continue;
             if (kShadowStats) { if (item.worldRadius >= 0) st.tested += 1; else st.unbounded += 1; }
             if (bounded && !sphereInCascade(cascadeFits[c], centre, item.worldRadius)) {
                 if (kShadowStats) st.culled += 1;
@@ -7203,10 +7205,23 @@ void VulkanRenderer::Impl::buildShadowDraws() {
                 }
                 spheresMade = true;
             }
+            // a pair's far half outside the widest cascade: its members nearer than its fade-in's middle are cut by the
+            // band there (mesh_shadow*), so they are left out here rather than sent to be cut fragment by fragment
+            // (RenderSystem keeps them, shadow-only, for the widest; ADR-0584)
+            const float* band = &item.push.features[12];
+            const bool farHalfCut = (item.push.surfaceFlags[1] & RenderMaterial::FLAG_SHADOW_FAR_HALF) && band[1] > band[0] &&
+                                    RenderMaterial::fadesInInCascade(item.push.surfaceFlags[1], c, cc);
+            const float cut2 = 0.25f * (band[0] + band[1]) * (band[0] + band[1]);
             shadowKeep.clear();
             for (uint32_t k = 0; k < item.instanceCount; ++k) {
                 const std::array<float, 4>& s = shadowSpheres[k];
                 if (s[3] < 0.0f) continue;
+                if (farHalfCut) {
+                    const float* M = instanceData.data() + static_cast<std::size_t>(item.firstInstance + k) * 16;
+                    const float dx = M[12] - static_cast<float>(frameEye.x), dy = M[13] - static_cast<float>(frameEye.y),
+                                dz = M[14] - static_cast<float>(frameEye.z);
+                    if (dx * dx + dy * dy + dz * dz < cut2) continue;
+                }
                 if (sphereInCascade(cascadeFits[c], Vec3(s[0], s[1], s[2]), s[3])) shadowKeep.push_back(item.firstInstance + k);
             }
             if (kShadowStats) {
@@ -7281,6 +7296,9 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
                     push.model[1] = static_cast<float>(frameEye.y);
                     push.model[2] = static_cast<float>(frameEye.z);
                     for (int k = 0; k < 4; ++k) push.model[4 + k] = item.push.features[12 + k];
+                    // (a pair's far half in the widest cascade: from the camera out, its fade-in edge left open, ADR-0584)
+                    if (!RenderMaterial::fadesInInCascade(item.push.surfaceFlags[1], c, activeCascadeCount))
+                        push.model[4] = push.model[5] = 0.0f;
                     push.model[8] = 1.0f;
                 }
                 vkCmdPushConstants(cmd, layout, cut ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT) : VK_SHADER_STAGE_VERTEX_BIT,

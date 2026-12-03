@@ -2163,11 +2163,14 @@ static void loadTerrain(const TerrainParams& p, const Noise& noise, const json& 
 // and drawn to lastDrawM -- the bark in `wood` (its trunk zone's bark crossfading), the leaves in their level's atlas,
 // uploaded once a species by foliage mode (`leafTex`)
 struct RecipeTreePart { MeshHandle mesh; RenderMaterial mat; double drawM = 0, minM = 0; };
+// THE SHADOW PAIR (ADR-0584): every level is the near half of its tree's shadow pair, and the far half -- what casts
+// for the whole tree in the widest cascade -- is its last (lightest) level; or, with `impostorCasts`, the forest's
+// impostor cards (flagged where they are made), and then the last level is a near half too
 static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeLevel>& levels, const std::string& key,
                                                    const RenderMaterial& wood, const RenderMaterial& leafBase,
                                                    std::map<int, std::pair<TextureHandle, TextureHandle>>& leafTex,
                                                    double lastOut0, double lastOut1, double lastDrawM, Renderer& renderer,
-                                                   AssetManager& assets) {
+                                                   AssetManager& assets, bool impostorCasts) {
     auto uploadTex = [&](const TextureData& td) -> TextureHandle {
         if (td.pixels.empty()) return TextureHandle{};
         return renderer.uploadTexture(td.width, td.height, td.channels, td.pixels.data());
@@ -2178,6 +2181,7 @@ static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeL
         const bool last = li + 1 == levels.size();
         auto band = [&](RenderMaterial& m) {
             m.flags |= RenderMaterial::FLAG_LOD_BAND;
+            m.flags |= last && !impostorCasts ? RenderMaterial::FLAG_SHADOW_FAR_HALF : RenderMaterial::FLAG_SHADOW_NEAR_HALF;
             m.lodIn0 = L.in0; m.lodIn1 = L.in1;
             m.lodOut0 = last ? static_cast<float>(lastOut0) : L.out0;
             m.lodOut1 = last ? static_cast<float>(lastOut1) : L.out1;
@@ -2263,7 +2267,7 @@ static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, cons
     for (std::size_t v = 0; v < levels.size(); ++v) {
         CityRecipeKit k;
         k.parts = recipeTreeParts(levels[v], label + ":" + std::to_string(v), wood, leafBase, leafTex, drawTo - 40.0, drawTo,
-                                  drawTo + 10.0, renderer, assets);
+                                  drawTo + 10.0, renderer, assets, /*impostorCasts=*/false);   // (a lot tree: its light level)
         k.height = 0.0;
         for (const RenderMesh* mm : {&levels[v].front().tree.branches, &levels[v].front().tree.leaves})
             for (const Vertex& vx : mm->vertices) k.height = std::max(k.height, static_cast<double>(vx.position.y));
@@ -2442,8 +2446,9 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
                         : growRecipeLevels(variantRecipes[static_cast<std::size_t>(v)], seed, {}, bands, true, &branchCards);
                 if (!hit && cacheKey) grown.push_back(levels);
                 const std::string key = "forest:recipe:" + fs.recipe + ":" + std::to_string(fp.seed) + ":" + std::to_string(v);
+                // (a forest tree's impostor casts for it in the widest cascade; a bush has none: its light level does)
                 var.parts = recipeTreeParts(levels, key, wood, barkMat, leafTex, reach - reachFade, reach, reach + 10.0,
-                                            renderer, assets);
+                                            renderer, assets, /*impostorCasts=*/!fs.understory);
                 // the impostor's tree: the light level, measured as real_tree.h measures its own
                 const TreeMesh& lt = levels.back().tree;
                 RealTree& rt = var.tree;
@@ -2737,6 +2742,10 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
                 InstanceGroup g;
                 g.mesh = part.mesh;
                 g.material = part.mat;
+                // the near half of a shadow pair: its impostor's crossed cards cast for it in the widest cascade
+                // (ADR-0584) -- not a bush's, which has no impostor
+                if (!fp.species[static_cast<std::size_t>(vars[v].species)].understory)
+                    g.material.flags |= RenderMaterial::FLAG_SHADOW_NEAR_HALF;
                 g.transforms = per[v];
                 g.boundsCenter = cen;
                 g.boundsRadius = spread + vars[v].tree.height * 1.3;
@@ -2767,6 +2776,9 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     }
     RenderMaterial farShadowMat = farMat;   // (a many-view impostor's shadow: crossed cards, nothing else)
     farShadowMat.flags = (farMat.flags & ~RenderMaterial::FLAG_IMPOSTOR_VIEWS) | RenderMaterial::FLAG_SHADOW_ONLY;
+    // ...the far half of the shadow pair: in the widest cascade it casts for every tree, near ones too (ADR-0584)
+    if (impViews) farShadowMat.flags |= RenderMaterial::FLAG_SHADOW_FAR_HALF;
+    else farMat.flags |= RenderMaterial::FLAG_SHADOW_FAR_HALF;
     std::map<std::pair<int, int>, RenderMesh> farCells, farShadowCells;
     for (const ForestTree& t : trees) {
         if (vars[t.variant].species < 0) continue;

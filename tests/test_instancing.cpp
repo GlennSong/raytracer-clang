@@ -317,3 +317,56 @@ TEST_CASE(a_tier_crossfade_splits_every_pixel_between_the_two_tiers) {
             }
         }
 }
+
+TEST_CASE(a_near_far_shadow_pair_leaves_the_widest_cascade_to_its_far_half) {
+    // ADR-0584: a forest's near models (FLAG_SHADOW_NEAR_HALF) cast into every cascade but the widest; their impostor's
+    // crossed cards (FLAG_SHADOW_FAR_HALF) cast into the widest from the camera out (their fade-in ignored), and into the
+    // others as before. Anything else, and every cascade when there is only one, as before.
+    const uint32_t nearHalf = RenderMaterial::FLAG_SHADOW_NEAR_HALF | RenderMaterial::FLAG_LOD_BAND;
+    const uint32_t farHalf = RenderMaterial::FLAG_SHADOW_FAR_HALF | RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_SHADOW_ONLY;
+    const uint32_t plain = RenderMaterial::FLAG_LOD_BAND;
+    for (int count = 1; count <= 4; ++count)
+        for (int c = 0; c < count; ++c) {
+            const bool widest = count > 1 && c == count - 1;
+            CHECK(RenderMaterial::castsInCascade(nearHalf, c, count) == !widest);
+            CHECK(RenderMaterial::castsInCascade(farHalf, c, count));
+            CHECK(RenderMaterial::fadesInInCascade(farHalf, c, count) == !widest);
+            CHECK(RenderMaterial::fadesInInCascade(nearHalf, c, count));
+            CHECK(RenderMaterial::castsInCascade(plain, c, count) && RenderMaterial::fadesInInCascade(plain, c, count));
+        }
+    // the two flags are bits of their own (nothing else in the material's flags or surface id)
+    CHECK((RenderMaterial::FLAG_SHADOW_NEAR_HALF & RenderMaterial::FLAG_SHADOW_FAR_HALF) == 0);
+    CHECK((RenderMaterial::FLAG_SHADOW_NEAR_HALF & (RenderMaterial::FLAG_INDOOR | RenderMaterial::FLAG_LAMP_STATE)) == 0);
+}
+
+TEST_CASE(a_far_half_inside_its_minimum_distance_is_kept_for_the_shadows) {
+    // ADR-0584: a lot tree's light level (the far half) draws from 70 m; nearer, its members are not drawn -- the hero and
+    // mid levels draw those trees -- but they cast for them in the widest cascade, so the camera's cull keeps them
+    // shadow-only (frustumCullInstances' shadowOnlyInside), seen or not. Past 70 m they are drawn as before; without the
+    // shadows' list nothing changes.
+    const Vec3 eye(0, 2, 0);
+    const Mat4 vp = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0) * Mat4::lookAt(eye, Vec3(0, 2, -10), Vec3(0, 1, 0));
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(0.3, 0.8, 0.4));
+    in.camFar = 2000.0;
+    in.cascadeCount = 3;
+    CascadeFit fits[4];
+    const int n = computeCascadeFits(in, fits);
+    // a tree 20 m ahead (in view, inside 70 m), one 20 m behind (out of view, inside), one 100 m ahead (in view, past)
+    const std::vector<Mat4> xf = {Mat4::translate(0, 0, -20), Mat4::translate(0, 0, 20), Mat4::translate(0, 0, -100)};
+    std::vector<Mat4> drawn, shadowOnly;
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 0, fits, n, &shadowOnly, 70.0);
+    CHECK(drawn.size() == 1);
+    if (drawn.size() == 1) CHECK_APPROX(drawn[0].m[2][3], -100.0, 1e-9);
+    CHECK(shadowOnly.size() == 2);   // both near ones, the one in view too
+    // the cull as it was (the minimum distance drops the near ones): only the far one, drawn
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 70.0, fits, n, &shadowOnly);
+    CHECK(drawn.size() == 1);
+    CHECK(shadowOnly.empty());
+    // no shadows' list: nothing is kept shadow-only, and an in-view near one is drawn (the caller asks only with cascades)
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 0, fits, n, nullptr, 70.0);
+    CHECK(drawn.size() == 2);
+}

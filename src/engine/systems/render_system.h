@@ -27,12 +27,16 @@ std::vector<Mat4> frustumCullInstances(const std::vector<Mat4>& transforms,
 // draw path uses this one; the returning overload above stays for the tests.
 // With `shadowOut` (ADR-0581): an instance outside the frustum whose shadow can fall in one of the `fitCount` cascades
 // (sphereInAnyCascade) goes there instead, to be drawn shadow-only.
+// `shadowOnlyInside` (ADR-0584): an instance nearer than that goes to `shadowOut` (shadow-only) whether the camera sees
+// it or not -- a shadow pair's far half (FLAG_SHADOW_FAR_HALF) casts for its near trees in the widest cascade, where the
+// nearer levels that draw them do not.
 void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Frustum& frustum,
                           const Vec3& meshCenter, Real meshRadius,
                           const Vec3& cameraPos, Real maxDistance,
                           std::vector<Mat4>& out, Real minDistance = 0,
-                          const CascadeFit* fits = nullptr, int fitCount = 0, std::vector<Mat4>* shadowOut = nullptr);
+                          const CascadeFit* fits = nullptr, int fitCount = 0, std::vector<Mat4>* shadowOut = nullptr,
+                          Real shadowOnlyInside = 0);
 
 // THE CAMERA'S CULL (ADR-0581): a box the camera sees is drawn; one it does not see, but whose shadow can fall in this
 // frame's cascades (the casters' volume, sphereInAnyCascade round the box's sphere), is drawn shadow-only -- so a

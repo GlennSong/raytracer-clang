@@ -171,6 +171,20 @@ struct RenderMaterial {
     // street's reflection probes or the open sky's light (Glenn: interior walls "occlude the outside but catch the
     // color of the outside"); indoors the sky reaches it only as a dim, neutral share. Vulkan.
     static constexpr uint32_t FLAG_INDOOR = 1u << 28;
+    // A NEAR/FAR SHADOW PAIR (bits 29, 30; ADR-0584): a near model and the cheap far form that takes over from it (a
+    // forest's trees and their impostors' crossed-card shadow). In the WIDEST shadow cascade -- 23 cm texels, where a
+    // leaf's cut-out is no longer seen -- the far form stands for both: the near half is not drawn there, and the far
+    // half is drawn from the camera out (its fade-in band ignored). The nearer cascades are as before. Set by the
+    // forest on its materials; read by the shadow pass (castsInCascade, fadesInInCascade below).
+    static constexpr uint32_t FLAG_SHADOW_NEAR_HALF = 1u << 29;
+    static constexpr uint32_t FLAG_SHADOW_FAR_HALF = 1u << 30;
+    // ...the rule: does a draw with `flags` go into cascade `cascade` of `count`, and does its fade-in band hold there
+    static bool castsInCascade(uint32_t flags, int cascade, int count) {
+        return !(flags & FLAG_SHADOW_NEAR_HALF) || count < 2 || cascade < count - 1;
+    }
+    static bool fadesInInCascade(uint32_t flags, int cascade, int count) {
+        return !(flags & FLAG_SHADOW_FAR_HALF) || count < 2 || cascade < count - 1;
+    }
     float lodIn0 = 0.0f, lodIn1 = 0.0f, lodOut0 = 0.0f, lodOut1 = 0.0f;
     float fadeStart = 0.0f, fadeEnd = 0.0f;   // FLAG_GRASS only
     // FLAG_GRASS: grows in over [fadeInStart, fadeInEnd] (the far field's cards, arriving as the

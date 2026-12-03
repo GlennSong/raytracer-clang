@@ -27722,3 +27722,31 @@ Three of the red cases that did run measured things a later design had replaced:
   - the river_town crowd file;
   - labs and island.
   Run as one 180-minute job, no nightly from 2026-11-27 to 2026-12-02 finished; those checked were cancelled inside every_shipped_level_loads. So the cases above would otherwise run nowhere. The nightly runs on main, so it sees this after the next merge.
+
+## ADR-0584 — In the widest shadow cascade a tree casts from its far form: its near levels leave it to their lightest one, or to the forest's impostor (2026-12-02)
+
+**Words:**
+- *Cascade*: one of the sun's shadow maps (ADR-0580..0583). The *widest* covers about 475 m with 23 cm texels, where a leaf card's cut-out no longer shows.
+- *A tree's levels*: a recipe tree is drawn as a few levels of detail -- hero, mid, light -- each from its own distance, crossfading (`FLAG_LOD_BAND`). A forest tree past those is its impostor (crossed cards).
+- *Shadow pair*: a tree's near levels (the *near half*) and the one form that casts for the whole tree in the widest cascade (the *far half*).
+
+**Why:** the trees' shadows cost 1–1.3 ms of GPU at Coldwell and Carrcombe, most of it in the widest cascade, which took every tree's full near levels: 6.9 M triangles of leaf cards at Carrcombe.
+
+**What happens -- one rule for every recipe tree:**
+- **The flags** (`RenderMaterial::FLAG_SHADOW_NEAR_HALF`, `FLAG_SHADOW_FAR_HALF`; `castsInCascade`, `fadesInInCascade`): in the widest cascade a near half is not drawn, and a far half draws from the camera out (its fade-in band ignored). The nearer cascades, and any level with one cascade, are as before.
+- **Who is which** (`recipeTreeParts`, the one place a recipe tree's levels are made): every level is a near half and the last, lightest level the far half -- or, for a forest tree (`impostorCasts`), its impostor's crossed-card shadow is the far half and every level is near. A forest bush has no impostor: its light level casts.
+- **The far half's near trees:** a lot tree's light level is drawn only past its minimum distance, so RenderSystem's cull used to drop its nearer members. A far half's members inside that distance are now kept shadow-only (`frustumCullInstances`' `shadowOnlyInside`), seen or not; the shadow pass leaves them out of every cascade but the widest (cutting them before they are sent, where the band would cut them fragment by fragment).
+
+**Checks:**
+- `a_near_far_shadow_pair_leaves_the_widest_cascade_to_its_far_half`: the rule for one to four cascades, the bits their own;
+- `a_far_half_inside_its_minimum_distance_is_kept_for_the_shadows`: trees 20 m ahead and behind, inside a 70 m minimum, kept shadow-only; one at 100 m drawn; the old cull and the no-shadow-list case unchanged;
+- the cascade, cull and instance cases.
+
+**Measured** (Carrcombe, the widest cascade, the same settings.json, base cc5a4328): **small.**
+- GPU 1.78 → 1.65 ms;
+- leaf cards 6.92 → 5.77 M triangles (553 → 503 instances);
+- solid scenery 1.35 → 1.13 M.
+
+A lot tree's light level is itself about 11,500 triangles, nearly what it stands in for. A first version that swapped only the forest's trees changed nothing at these spots: the trees there are the towns' lot trees.
+
+**Next:** lot trees get the forest's crossed-card impostors as their far half (approved as the next step), and `impostorCasts` turns on for them. The forest half is not yet measured on a forest view.

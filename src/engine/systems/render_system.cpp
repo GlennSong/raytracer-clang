@@ -23,11 +23,12 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Vec3& meshCenter, Real meshRadius,
                           const Vec3& cameraPos, Real maxDistance,
                           std::vector<Mat4>& out, Real minDistance,
-                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut) {
+                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut, Real shadowOnlyInside) {
     out.clear();
     if (shadowOut) shadowOut->clear();
     Real maxDistSq = maxDistance * maxDistance;
     const Real minDistSq = minDistance * minDistance;
+    const Real insideSq = shadowOnlyInside * shadowOnlyInside;
     for (const Mat4& m : transforms) {
         const Vec3 center = instanceCentre(m, meshCenter);   // affine: the bottom row is data (rt_math.h)
         const Real d2 = (center - cameraPos).lengthSquared();
@@ -36,7 +37,8 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
         if (minDistance > 0 && d2 < minDistSq)   // (a nearer level of detail draws it there)
             continue;
         const Real radius = meshRadius * instanceScale(m);
-        if (frustum.containsSphere(center, radius))
+        const bool nearShadowOnly = shadowOut && shadowOnlyInside > 0 && d2 < insideSq;   // (a far half's, ADR-0584)
+        if (!nearShadowOnly && frustum.containsSphere(center, radius))
             out.push_back(m);
         else if (shadowOut && sphereInAnyCascade(fits, fitCount, center, radius))
             shadowOut->push_back(m);
@@ -414,15 +416,21 @@ void RenderSystem::render(FrameContext& ctx) {
             // entity is between PrevTransform and Transform -- the same `alpha`, so a bus and the rider pinned in it
             // move together
             const std::vector<Mat4>* drawn = &g.transforms;
+            // A SHADOW PAIR'S FAR HALF (ADR-0584): its members nearer than its own draw range are not drawn, but cast for
+            // their trees in the widest cascade (the shadow pass keeps them out of the others), so they are kept,
+            // shadow-only
+            const Real farHalfInside = groupShadows && shadowFitCount > 1 && (g.material.flags & RenderMaterial::FLAG_SHADOW_FAR_HALF)
+                                           ? g.minDistance : 0.0;
+            const Real minDist = farHalfInside > 0 ? 0.0 : g.minDistance;
             static const bool noLerp = std::getenv("RT_NO_INSTANCE_LERP") != nullptr;   // the A/B: as baked
             if (!noLerp && !g.ids.empty() && g.ids.size() == g.transforms.size() && !g.prevTransforms.empty() &&
                 g.prevIds.size() == g.prevTransforms.size() && alpha < 1.0) {
-                blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, g.minDistance, shadowFits,
+                blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, minDist, shadowFits,
                                    groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_);
                 drawn = &lerpScratch_;
             }
-            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, g.minDistance,
-                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr);
+            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, minDist,
+                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr, farHalfInside);
             encInstDrawn += static_cast<long>(instanceScratch_.size());
             RenderMaterial shadowOnly = g.material;
             shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
