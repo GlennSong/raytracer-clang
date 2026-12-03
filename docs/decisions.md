@@ -27792,3 +27792,40 @@ And Glenn asked of the cars: "A lot of them should be occluded?" They were never
 - **At the mountainside** the draws fall by a third and the triangles by 2.8 M, but the frame barely moves. Its cost is the terrain's shading across a full-screen slope and the sea, per pixel, not what is far away.
 
 **Left:** the terrain material's per-pixel cost on large slopes; the sea's 1.4 M-triangle transparent mesh; road paint drawn as structure (unlimited) where it could be ground paint.
+
+## ADR-0586 — The city's lot trees cast their far shadows from the forest's impostor cards: one picture builder, the pictures kept in the tree cache (2026-12-03)
+
+**Words:**
+- *Impostor picture*: a tree drawn once, on the CPU, as a flat picture seen from one direction. The forest's far trees are cards wearing these pictures (ADR-0193): 8 directions round the tree at 3 heights.
+- *Crossed shadow cards*: two of those pictures, side views a quarter turn apart, stood up crossed through the tree's centre. They cast a crown-shaped shadow for 4 triangles (`appendImpostorShadow`).
+- *Shadow pair* (ADR-0584): a tree's near levels cast in the near cascades. In the widest cascade one far form casts for the whole tree instead.
+
+**Why:** in ADR-0584 the lot trees' far form was their own lightest level, about 11,500 triangles a tree, because they had no impostor. Their light level cast for every one of the 10,733 lot trees inside the widest cascade, so ADR-0584 gained little in the towns (Carrcombe's widest cascade 1.78 → 1.65 ms).
+
+**What happens:**
+- **One picture builder** (`bakeImpostorViews`, procgen/forest.h). The forest's many-view atlas loop moved out of `loadForest` into it. The forest and the city's recipe trees both call it, with the same 80 × 160 cells.
+- **One impostor measurement** (`impostorTreeOf`): a recipe tree's light level measured as real_tree.h measures its own trees (height, crown base, reach, trunk). It is also moved out of `loadForest`, not copied.
+- **The pictures are kept beside the trees** (tree_cache.h `loadImpostorPictures` / `saveImpostorPictures`). They go in a `.imp` file next to the species' `.tree` file, under the same key: the recipe file's bytes, its name and age, the seeds and bands, the cache version and the engine build. So a recipe edit is a new key and bakes again. The file also records its cell size and colour scale, and a file of another size is a miss. The cache's size limit (`RT_TREE_CACHE_MAX_GB`) counts and prunes both kinds of file. The island's six lot kinds are 2.4 MB each.
+- **The lot trees use them** (`cityRecipeKits(..., impostors=true)`, the lot mix only):
+  - every level, the light one included, is now a near half;
+  - the far half is crossed cards, merged into one shadow-only mesh per 280 m cell and kind (1,776 meshes);
+  - each tree's place, turn and size are read back from its own instance transform, so nothing is stored twice.
+- **Street trees are unchanged.** They are few, and they draw only to the kerb distance.
+- **No tag bump.** The pictures are made at load from the tree cache. Nothing in the lots or bake bundles changed.
+
+**Checks:**
+- `a_recipe_trees_impostor_pictures_bake_once_and_read_back_the_same` (unit): a birch's two variants baked by the builder, each slot's block inside the atlas, the two shadow views holding the tree; saved and read back byte for byte, and missed at another cell size;
+- the forest, instancing and species-cache cases.
+
+**Measured** (the viewer, island_8_nature, the same settings.json, base e11cde31 against this, 150 s each, medians; GPU ms from RT_GPU_TIMES):
+
+| Spot | fps | widest cascade (ms) | all shadows (ms) | GPU total (ms) |
+|---|---|---|---|---|
+| Carrcombe | 42.8 → 42.7 | 1.69 → 1.45 | 3.43 → 3.20 | 5.75 → 5.62 |
+| Coldwell | 49.6 → 49.1 | 1.29 → 1.03 | 2.89 → 2.65 | 5.87 → 5.71 |
+| Tower view | 28.9 → 29.0 | 1.39 → 1.35 | 3.50 → 3.45 | 8.18 → 8.10 |
+
+- **The widest cascade costs a quarter less in the towns** (about 0.25 ms). At the tower view, which looks over the downtown with few lot trees, it barely changes.
+- **The frame rate does not move.** At these spots the GPU finishes in under 6 ms of a 20 ms frame, so the frame is set by the CPU. The saving is GPU headroom, not frames, until the CPU side is cut.
+
+**Left:** street trees could take the same cards if a street view ever shows their shadow cost. The CPU side of these frames is what limits them now.

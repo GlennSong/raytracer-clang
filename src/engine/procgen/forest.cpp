@@ -516,4 +516,71 @@ void appendImpostorShadow(RenderMesh& mesh, const ForestTree& t, const ImpostorS
     }
 }
 
+ImpostorViewAtlas bakeImpostorViews(const std::vector<const RealTree*>& trees, const std::vector<const TextureData*>& foliage,
+                                    const std::vector<const TextureData*>& bark, int cellW, int cellH, double colourScale,
+                                    std::vector<ImpostorSlot>& slots) {
+    ImpostorViewAtlas a;
+    const int n = static_cast<int>(trees.size());
+    slots.resize(trees.size());
+    if (n == 0) return a;
+    const int bw = kImpostorAzimuths * cellW, bh = kImpostorElevations * cellH;
+    const int perRow = std::max(1, static_cast<int>(std::ceil(std::sqrt(n * static_cast<double>(bh) / bw))));
+    a.width = perRow * bw;
+    a.height = ((n + perRow - 1) / perRow) * bh;
+    a.colour.assign(static_cast<std::size_t>(a.width) * a.height * 4, 0);
+    a.normal.assign(static_cast<std::size_t>(a.width) * a.height * 4, 0);
+    for (std::size_t q = 0; q < a.normal.size(); q += 4) { a.normal[q] = 128; a.normal[q + 1] = 128; a.normal[q + 2] = 255; a.normal[q + 3] = 255; }
+    const double maxEl = (kImpostorElevations - 1) * kImpostorElevationStep;
+    for (int i = 0; i < n; ++i) {
+        const RealTree* tree = trees[static_cast<std::size_t>(i)];
+        if (!tree || !foliage[static_cast<std::size_t>(i)]) continue;
+        ImpostorSlot& sl = slots[static_cast<std::size_t>(i)];
+        sl.centreY = 0.5 * tree->height;
+        double rb = 0.1;
+        for (const RenderMesh* m : {&tree->bark, &tree->foliage})
+            for (const Vertex& vx : m->vertices) rb = std::max(rb, std::hypot(vx.position.x, vx.position.z));
+        sl.Rb = rb * 1.03 + 0.05;
+        sl.Hh = impostorViewHalfHeight(*tree, sl.centreY, maxEl) * 1.03 + 0.05;
+        const int bx = (i % perRow) * bw, by = (i / perRow) * bh;
+        for (int e = 0; e < kImpostorElevations; ++e)
+            for (int az = 0; az < kImpostorAzimuths; ++az) {
+                const std::size_t off = (static_cast<std::size_t>(by + e * cellH) * a.width + bx + az * cellW) * 4;
+                renderImpostorView(*tree, *foliage[static_cast<std::size_t>(i)], az * 2.0 * PI / kImpostorAzimuths,
+                                   e * kImpostorElevationStep, sl.centreY, sl.Rb, sl.Hh, cellW, cellH, colourScale,
+                                   a.colour.data() + off, a.width * 4, a.normal.data() + off, bark[static_cast<std::size_t>(i)]);
+            }
+        sl.vu0 = static_cast<double>(bx) / a.width;
+        sl.vv0 = static_cast<double>(by) / a.height;
+        sl.cellU = static_cast<double>(cellW) / a.width;
+        sl.cellV = static_cast<double>(cellH) / a.height;
+    }
+    return a;
+}
+
+RealTree impostorTreeOf(const TreeMesh& lt) {
+    RealTree rt;
+    rt.bark = lt.branches;
+    rt.foliage = lt.leaves;
+    double top = 0, base = 1e9, reach = 0;
+    for (const Vertex& vx : lt.branches.vertices) top = std::max(top, static_cast<double>(vx.position.y));
+    for (const Vertex& vx : lt.leaves.vertices) {
+        top = std::max(top, static_cast<double>(vx.position.y));
+        base = std::min(base, static_cast<double>(vx.position.y));
+        reach = std::max(reach, std::hypot(static_cast<double>(vx.position.x), static_cast<double>(vx.position.z)));
+    }
+    double trunkR = 0.1;
+    for (const TreeMesh::Limb& lm : lt.limbs) {   // the trunk's radius a metre up
+        const double y0 = std::min(lm.a.y, lm.b.y), y1 = std::max(lm.a.y, lm.b.y);
+        if (y0 <= 1.0 && y1 >= 1.0 && y1 > y0) {
+            const double t = (1.0 - lm.a.y) / (lm.b.y - lm.a.y);
+            trunkR = std::max(trunkR, lm.ra + (lm.rb - lm.ra) * std::clamp(t, 0.0, 1.0));
+        }
+    }
+    rt.height = top;
+    rt.crownBase = base < 1e8 ? std::max(0.0, base) : 0.5 * top;
+    rt.crownRadius = std::max(0.5, reach);
+    rt.trunkRadius = trunkR * 1.45;
+    return rt;
+}
+
 }  // namespace engine

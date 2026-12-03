@@ -2230,10 +2230,21 @@ static bool cityRecipeTrees(const json& root) {
 // "everything needs to be in proportion"): a recipe at an age grown from each of `seeds` at the city's bands (hero to
 // 24 m, mid to 60, light to 130, the last level out to `drawTo`), kept in the tree cache, as drawable parts and the
 // tree's height. Empty: no such recipe.
-struct CityRecipeKit { std::vector<RecipeTreePart> parts; double height = 9.0; };
+// With `impostors` (the lot trees, ADR-0586): the far half of each tree's shadow pair is the forest's crossed impostor
+// cards (appendImpostorShadow), not its light level -- the kit's `slot` in the variants' many-view pictures
+// (bakeImpostorViews, the forest's builder), kept in the tree cache beside the levels under the same key, worn by
+// `shadowMat`; the caller lays the cards per cell.
+struct CityRecipeKit {
+    std::vector<RecipeTreePart> parts;
+    double height = 9.0;
+    bool impostor = false;
+    ImpostorSlot slot;
+    RenderMaterial shadowMat;
+};
 static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, const std::string& age,
                                                  const std::vector<uint32_t>& seeds, const std::string& label, double drawTo,
-                                                 Renderer& renderer, AssetManager& assets, bool* fromCache = nullptr) {
+                                                 Renderer& renderer, AssetManager& assets, bool* fromCache = nullptr,
+                                                 bool impostors = false) {
     std::vector<CityRecipeKit> kits;
     std::string path;
     const TreeRecipeBook& book = shippedTreeRecipes(&path);
@@ -2256,18 +2267,58 @@ static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, cons
     wood.albedo = Vec3(1, 1, 1);
     wood.roughness = 1.0f;
     BarkKind bk;
+    TextureData barkAlbedo;
     if (barkKindFromName(rr.bark, bk)) {
         const BarkTextures bt = barkTextures(bk, 1u);
+        barkAlbedo = bt.albedo;
         wood.albedoMap = renderer.uploadTexture(bt.albedo.width, bt.albedo.height, bt.albedo.channels, bt.albedo.pixels.data());
         wood.normalMap = renderer.uploadTexture(bt.normal.width, bt.normal.height, bt.normal.channels, bt.normal.pixels.data());
     }
     RenderMaterial leafBase;
     leafBase.albedo = Vec3(1, 1, 1);
     std::map<int, std::pair<TextureHandle, TextureHandle>> leafTex;
+    // THE IMPOSTORS' PICTURES (ADR-0586): from the tree cache, or baked by the forest's builder and kept there
+    std::vector<ImpostorSlot> slots;
+    RenderMaterial shadowMat;
+    if (impostors) {
+        constexpr int kCellW = 80, kCellH = 160;   // (the forest's view cells)
+        constexpr double kColour = 3.0;            // (the forest's colour scale: the shadow reads only the alpha)
+        ImpostorViewAtlas views;
+        if (!loadImpostorPictures(ckey, kCellW, kCellH, kColour, views, slots) || slots.size() != levels.size()) {
+            std::vector<RealTree> trees;
+            trees.reserve(levels.size());
+            for (const auto& lv : levels) trees.push_back(impostorTreeOf(lv.back().tree));
+            std::vector<const RealTree*> tp;
+            std::vector<const TextureData*> fol, bark;
+            for (std::size_t v = 0; v < levels.size(); ++v) {
+                tp.push_back(&trees[v]);
+                fol.push_back(&levels[v].back().atlas.albedo);
+                bark.push_back(barkAlbedo.pixels.empty() ? nullptr : &barkAlbedo);
+            }
+            views = bakeImpostorViews(tp, fol, bark, kCellW, kCellH, kColour, slots);
+            if (ckey) saveImpostorPictures(ckey, kCellW, kCellH, kColour, views, slots);
+        }
+        shadowMat.albedo = Vec3(1, 1, 1);
+        shadowMat.roughness = 0.95f;
+        shadowMat.albedoMap = renderer.uploadTexture(views.width, views.height, 4, views.colour.data());
+        // the far half of the shadow pair (ADR-0584): fading in where the light level fades out, and in the widest
+        // cascade casting for every tree, near ones too
+        shadowMat.flags = RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_TWO_SIDED | RenderMaterial::FLAG_LOD_BAND |
+                          RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_SHADOW_FAR_HALF;
+        shadowMat.lodIn0 = static_cast<float>(drawTo - 40.0);
+        shadowMat.lodIn1 = static_cast<float>(drawTo);
+        shadowMat.lodOut0 = static_cast<float>(drawTo);
+        shadowMat.lodOut1 = static_cast<float>(drawTo + 10.0);
+    }
     for (std::size_t v = 0; v < levels.size(); ++v) {
         CityRecipeKit k;
         k.parts = recipeTreeParts(levels[v], label + ":" + std::to_string(v), wood, leafBase, leafTex, drawTo - 40.0, drawTo,
-                                  drawTo + 10.0, renderer, assets, /*impostorCasts=*/false);   // (a lot tree: its light level)
+                                  drawTo + 10.0, renderer, assets, /*impostorCasts=*/impostors);
+        if (impostors) {
+            k.impostor = true;
+            k.slot = slots[v];
+            k.shadowMat = shadowMat;
+        }
         k.height = 0.0;
         for (const RenderMesh* mm : {&levels[v].front().tree.branches, &levels[v].front().tree.leaves})
             for (const Vertex& vx : mm->vertices) k.height = std::max(k.height, static_cast<double>(vx.position.y));
@@ -2449,30 +2500,7 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
                 // (a forest tree's impostor casts for it in the widest cascade; a bush has none: its light level does)
                 var.parts = recipeTreeParts(levels, key, wood, barkMat, leafTex, reach - reachFade, reach, reach + 10.0,
                                             renderer, assets, /*impostorCasts=*/!fs.understory);
-                // the impostor's tree: the light level, measured as real_tree.h measures its own
-                const TreeMesh& lt = levels.back().tree;
-                RealTree& rt = var.tree;
-                rt.bark = lt.branches;
-                rt.foliage = lt.leaves;
-                double top = 0, base = 1e9, reach = 0;
-                for (const Vertex& vx : lt.branches.vertices) top = std::max(top, static_cast<double>(vx.position.y));
-                for (const Vertex& vx : lt.leaves.vertices) {
-                    top = std::max(top, static_cast<double>(vx.position.y));
-                    base = std::min(base, static_cast<double>(vx.position.y));
-                    reach = std::max(reach, std::hypot(static_cast<double>(vx.position.x), static_cast<double>(vx.position.z)));
-                }
-                double trunkR = 0.1;
-                for (const TreeMesh::Limb& lm : lt.limbs) {   // the trunk's radius a metre up
-                    const double y0 = std::min(lm.a.y, lm.b.y), y1 = std::max(lm.a.y, lm.b.y);
-                    if (y0 <= 1.0 && y1 >= 1.0 && y1 > y0) {
-                        const double t = (1.0 - lm.a.y) / (lm.b.y - lm.a.y);
-                        trunkR = std::max(trunkR, lm.ra + (lm.rb - lm.ra) * std::clamp(t, 0.0, 1.0));
-                    }
-                }
-                rt.height = top;
-                rt.crownBase = base < 1e8 ? std::max(0.0, base) : 0.5 * top;
-                rt.crownRadius = std::max(0.5, reach);
-                rt.trunkRadius = trunkR * 1.45;
+                var.tree = impostorTreeOf(levels.back().tree);   // (the impostor's tree: the light level)
                 if (folData[s].pixels.empty()) folData[s] = levels.back().atlas.albedo;
             }
             if (!hit && cacheKey && grown.size() == seeds.size()) saveRecipeSpecies(cacheKey, grown);
@@ -2545,35 +2573,29 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     // RT_IMPOSTOR_VIEWS=0 for the crossed cards above (the A/B)
     const bool impViews = !(std::getenv("RT_IMPOSTOR_VIEWS") && std::string(std::getenv("RT_IMPOSTOR_VIEWS")) == "0");
     if (impViews) {
-        const int vcw = 80, vch = 160;   // (the impostors start nearer now: 150 m in recipe_forest)
-        const int bw = kImpostorAzimuths * vcw, bh = kImpostorElevations * vch;
-        const int perRow = std::max(1, static_cast<int>(std::ceil(std::sqrt(nVar * static_cast<double>(bh) / bw))));
-        const int vw = perRow * bw, vh = ((nVar + perRow - 1) / perRow) * bh;
-        std::vector<uint8_t> vcol(static_cast<std::size_t>(vw) * vh * 4, 0), vnrm(static_cast<std::size_t>(vw) * vh * 4, 0);
-        for (std::size_t q = 0; q < vnrm.size(); q += 4) { vnrm[q] = 128; vnrm[q + 1] = 128; vnrm[q + 2] = 255; vnrm[q + 3] = 255; }
-        const double maxEl = (kImpostorElevations - 1) * kImpostorElevationStep;
+        // (bakeImpostorViews, the one builder: the city's recipe trees bake theirs with it too, ADR-0586)
+        std::vector<const RealTree*> viewTrees(nVar, nullptr);
+        std::vector<const TextureData*> viewFol(nVar, nullptr), viewBark(nVar, nullptr);
         for (int i = 0; i < nVar; ++i) {
-            Var& var = vars[i];
+            const Var& var = vars[i];
             if (var.species < 0) continue;
             if (fp.species[static_cast<std::size_t>(var.species)].understory) continue;   // (bushes have no impostor)
-            ImpostorSlot& sl = var.slot;
-            sl.centreY = 0.5 * var.tree.height;
-            double rb = 0.1;
-            for (const RenderMesh* m : {&var.tree.bark, &var.tree.foliage})
-                for (const Vertex& vx : m->vertices) rb = std::max(rb, std::hypot(vx.position.x, vx.position.z));
-            sl.Rb = rb * 1.03 + 0.05;
-            sl.Hh = impostorViewHalfHeight(var.tree, sl.centreY, maxEl) * 1.03 + 0.05;
-            const int bx = (i % perRow) * bw, by = (i / perRow) * bh;
-            for (int e = 0; e < kImpostorElevations; ++e)
-                for (int a = 0; a < kImpostorAzimuths; ++a) {
-                    const std::size_t off = (static_cast<std::size_t>(by + e * vch) * vw + bx + a * vcw) * 4;
-                    renderImpostorView(var.tree, folData[var.species], a * 2.0 * PI / kImpostorAzimuths, e * kImpostorElevationStep,
-                                       sl.centreY, sl.Rb, sl.Hh, vcw, vch, colourScale, vcol.data() + off, vw * 4, vnrm.data() + off,
-                                       &barkData[static_cast<std::size_t>(var.species)]);
-                }
-            sl.vu0 = static_cast<double>(bx) / vw; sl.vv0 = static_cast<double>(by) / vh;
-            sl.cellU = static_cast<double>(vcw) / vw; sl.cellV = static_cast<double>(vch) / vh;
+            viewTrees[i] = &var.tree;
+            viewFol[i] = &folData[var.species];
+            viewBark[i] = &barkData[static_cast<std::size_t>(var.species)];
         }
+        std::vector<ImpostorSlot> viewSlots;
+        const ImpostorViewAtlas views = bakeImpostorViews(viewTrees, viewFol, viewBark, 80, 160, colourScale, viewSlots);
+        for (int i = 0; i < nVar; ++i) {
+            if (!viewTrees[i]) continue;
+            ImpostorSlot& sl = vars[i].slot;
+            const ImpostorSlot& vs = viewSlots[static_cast<std::size_t>(i)];
+            sl.centreY = vs.centreY; sl.Rb = vs.Rb; sl.Hh = vs.Hh;
+            sl.vu0 = vs.vu0; sl.vv0 = vs.vv0; sl.cellU = vs.cellU; sl.cellV = vs.cellV;
+        }
+        const int vw = views.width, vh = views.height;
+        const std::vector<uint8_t>& vcol = views.colour;
+        const std::vector<uint8_t>& vnrm = views.normal;
         if (const char* dump = std::getenv("RT_IMPOSTOR_DUMP")) {   // the views, over grey (a look at what the far trees wear)
             std::vector<uint8_t> rgb(static_cast<std::size_t>(vw) * vh * 3);
             for (std::size_t q = 0, n = static_cast<std::size_t>(vw) * vh; q < n; ++q) {
@@ -6697,7 +6719,7 @@ bool LevelLoader::load(const std::string& path,
                 for (std::size_t m = 0; m < sizeof(mix) / sizeof(mix[0]); ++m) {
                     std::vector<CityRecipeKit> k = cityRecipeKits(mix[m].first, mix[m].second, {0xF00Du + static_cast<uint32_t>(m) * 977u},
                                                                   std::string("lotTree:recipe:") + mix[m].first + ":" + mix[m].second, 600.0,
-                                                                  renderer, assets);
+                                                                  renderer, assets, nullptr, /*impostors=*/true);
                     if (!k.empty()) lotRecipeKits.push_back(std::move(k.front()));
                 }
             }
@@ -7387,7 +7409,7 @@ bool LevelLoader::load(const std::string& path,
                 }
             }
             {   // (the recipe lot trees: a group a cell, a kit and a level part)
-                std::size_t planted = 0, groups = 0;
+                std::size_t planted = 0, groups = 0, cardMeshes = 0;
                 for (auto& [cell, byKit] : lotRecipeCells)
                     for (auto& [ki, xf] : byKit) {
                         planted += xf.size();
@@ -7410,8 +7432,34 @@ bool LevelLoader::load(const std::string& path,
                             world.add<InstanceGroup>(world.create(), g);
                             ++groups;
                         }
+                        // ...and the far half of their shadows, the impostor's crossed cards, one mesh a cell and kit
+                        // (ADR-0586): each tree's place, turn and size read back from its own transform
+                        const CityRecipeKit& kit = lotRecipeKits[ki];
+                        if (!kit.impostor) continue;
+                        RenderMesh cards;
+                        for (const Mat4& m : xf) {
+                            ForestTree t;
+                            t.scale = static_cast<float>(std::hypot(m.m[0][0], m.m[2][0]));   // (local x: (cos, 0, sin) x scale)
+                            t.yaw = static_cast<float>(std::atan2(m.m[2][0], m.m[0][0]));
+                            t.pos = Vec3(m.m[0][3], m.m[1][3] + 0.15 * t.scale, m.m[2][3]);   // (the cards sit 0.15 down, as the forest's)
+                            appendImpostorShadow(cards, t, kit.slot);
+                        }
+                        cards.materialIndex = 0;
+                        Entity e = world.create();
+                        world.add<Transform>(e, Transform{});
+                        world.add<PrevTransform>(e, PrevTransform{Transform{}});
+                        Renderable r;
+                        r.mesh = assets.acquireMesh(cards, "lotTree:cards:" + std::to_string(cell.first) + ":" + std::to_string(cell.second) +
+                                                               ":" + std::to_string(ki));
+                        r.material = kit.shadowMat;
+                        r.drawDistance = 610.0;
+                        r.drawClass = engine::DrawClass::Scenery;
+                        r.renderLayer = engine::LayerFoliage;
+                        world.add<Renderable>(e, r);
+                        ++cardMeshes;
                     }
-                if (planted) LOG_INFO << "[trees] lot trees as recipe trees: " << planted << " in " << groups << " groups";
+                if (planted) LOG_INFO << "[trees] lot trees as recipe trees: " << planted << " in " << groups << " groups, "
+                                      << cardMeshes << " impostor shadow meshes";
             }
             LOG_INFO << "[trees] scatter: " << treesOnPad << " on pad, "
                      << treesOffPad << " skipped (not placeable on their pad), "

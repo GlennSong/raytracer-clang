@@ -12,6 +12,7 @@
 // a write deletes the least recently used files past it.
 
 #include "tree_lods.h"
+#include "forest.h"   // ImpostorViewAtlas, ImpostorSlot (the impostors' pictures, ADR-0586)
 
 #include <cstdint>
 #include <string>
@@ -30,6 +31,14 @@ std::string treeCacheDir();   // cache/trees (RT_TREE_CACHE_DIR)
 // Read / write a species' variants' levels. Read: false (and `out` untouched) on a miss or a file it cannot read.
 bool loadRecipeSpecies(uint64_t key, std::vector<std::vector<RecipeTreeLevel>>& out);
 bool saveRecipeSpecies(uint64_t key, const std::vector<std::vector<RecipeTreeLevel>>& variants);
+
+// ...AND THEIR IMPOSTORS' PICTURES BESIDE THEM (ADR-0586): the variants' many-view pictures (forest.h bakeImpostorViews)
+// and their slots, in a .imp file under the same species key -- a recipe edit, a new seed or band is a new key --
+// with the pictures' own size and colour scale in it. Read: false on a miss, or a file for another size.
+bool loadImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale, ImpostorViewAtlas& atlas,
+                          std::vector<ImpostorSlot>& slots);
+bool saveImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale, const ImpostorViewAtlas& atlas,
+                          const std::vector<ImpostorSlot>& slots);
 
 }  // namespace engine
 
