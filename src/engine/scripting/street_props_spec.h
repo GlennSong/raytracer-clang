@@ -19,13 +19,18 @@ struct StreetPropCollider {
     Vec3 half{0, 0, 0};       // a box standing on the pavement (half extents)
     Real breaksAt = 0;        // m/s a car knocks it loose at (0: it stops the car)
     Real mass = 30;           // kg, once loose
+    std::string prefab;       // the prefab it is drawn as (prefabs.lua)
 };
 
 struct StreetPropKind {
     std::string name;
     Real every = 90, verge = 0.55, junction = 6;
     bool mainOnly = false;
-    std::shared_ptr<RenderMesh> mesh;   // at the origin, standing on y = 0
+    bool atBusStops = false;            // stands at each bus stop the roads state (ADR-0485), not every so many metres
+    // ...where the pavement there is at least this wide (0: any), or this at a stop of a regional line (ADR-0575)
+    Real minPavement = 0, minPavementRegional = 0;
+    std::string seatTags;               // the spot tags of its seats, space-separated (`seat_tags`: "transit", ADR-0575)
+    std::shared_ptr<RenderMesh> mesh;   // at the origin, standing on y = 0 (none: its prefab's model is a recipe's)
     StreetPropCollider collider;
     std::string sprayEffect;            // empty: none
     Real sprayRate = 0, sprayUp = 0;

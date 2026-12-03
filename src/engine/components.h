@@ -11,15 +11,17 @@
 #include "player/seat_geometry.h"   // SeatGeometry (Vehicle: where the rider's hands and feet go)
 #include "player/seat_motion.h"     // RideJolt, SeatSway (Passenger: what the seat does to its rider)
 #include "procgen/city/polygon.h"   // Poly2 (city-plan debug outlines, ADR-0066)
-#include "procgen/city/road_network.h"   // RoadGraph (ExtraNavGraph, plan §8 P8.4)
+#include "procgen/city/road_network.h"   // RoadGraph (plan §8 P8.4)
 #include "procgen/city/road_mesh.h"      // RoadDeckField (RoadDeck)
 #include "weather_cycle.h"               // WeatherClimate (DayNightConfig)
 #include "procgen/city/rail_track.h"     // RailTrack (RailTracks)
+#include "procgen/proc_model.h"         // ProcModel, ProcPose (ModelInstance)
 #include "procgen/terrain.h"
 #include "procgen/height_pyramid.h"   // TerrainLodConfig::baked (ADR-0095)
 #include "procgen/terrain_world_map.h"   // TerrainLodConfig's world maps (ADR-0205, ADR-0208)
 #include "world.h"
 #include <array>
+#include <map>
 #include <unordered_map>
 #include <cmath>
 #include <cstdint>
@@ -172,9 +174,79 @@ struct Renderable {
     // Content class. An explicit drawDistance above still wins (the HLOD chunks
     // compute theirs); this is what everything else resolves through.
     DrawClass drawClass = DrawClass::Unset;
+    // ONE MODEL, ONE DISTANCE (#191, step 7). lodAnchored: the distance tests above measure to `lodAnchor`, a world
+    // point, not to this mesh's own bounds: every piece of one model instance is given the model's own point, so
+    // the whole model changes level of detail at the same moment (and cross-fades as a lodCell does).
+    // `lodAnchorReach`: how far this piece's bounds centre is from the anchor, for the draw index.
+    bool lodAnchored = false;
+    Vec3 lodAnchor;
+    Real lodAnchorReach = 0;
     // Per-draw DATA on the model's bottom row (Mat4::m[3][0]), as an instance carries it, for a material flag that
     // reads it -- a vehicle's lit-lamp mask under FLAG_LAMP_STATE (ADR-0342). 0: none.
     float instanceData = 0.0f;
+};
+
+// A MODEL INSTANCE (#191, step 7): one copy of a model in the world, made by stamping a prefab (prefab_stamp.h).
+// It is the entity's one reference to its model; what draws it and what collides for it find the model through it.
+// The entity's Transform is where the model's own space stands in the world.
+struct ModelInstance {
+    std::string prefab;                      // its line in prefabs.lua
+    std::shared_ptr<const ProcModel> model;  // shared with every other copy (the model store's)
+    ProcPose pose;                           // THIS copy's value for each moving node (none given: at rest)
+    // MOTION (#191, step 8; engine/model_motion.h): where each moving node is headed and how fast (radians or
+    // metres a second). A node with no target stays where it is. ModelMotionSystem moves `pose` toward `target`
+    // each fixed step, stopping at the model's limits, and the pieces and bodies follow.
+    ProcPose target;
+    std::map<std::string, Real> speed;
+    // The pieces have been put somewhere new since the last fixed step (poseModelPieces sets it, whoever moved
+    // them: a target being approached, or a value set at once by a script). ModelMotionSystem brings their previous
+    // place up on the next step and clears it; without that the renderer, which draws between the previous place and
+    // this one, goes on drawing a part between where it was long ago and where it is.
+    bool settle = false;
+    // WHAT STANDS ON IT (engine/model_motion.h rideMarker): the copies tied to one of this copy's markers (each has
+    // a RidesMarker). Whenever this copy's pieces are put somewhere new, so are they: a mug on a desk that rises.
+    std::vector<Entity> riders;
+    // ...and the copies IN A BATCH that stand on it (rideMarkerInBatch): one transform of an instance group each,
+    // rewritten where its marker now carries it. The copy stays in its batch; only where it is drawn changes.
+    struct BatchRider {
+        Entity group;          // an entity with an InstanceGroup
+        uint32_t index = 0;    // which of its transforms
+        std::string marker;
+        Mat4 local;            // the copy's matrix in the marker's own frame
+    };
+    std::vector<BatchRider> batchRiders;
+    std::vector<Entity> pieces;              // the entities that draw it (each has a ModelPiece)
+    std::vector<Entity> bodies;              // the entities that hold its collision bodies
+};
+
+// A copy that stands ON another copy: tied to one of its markers, at the place it had there when it was tied
+// (engine/model_motion.h rideMarker). The marker is on a node; when that node moves the rider goes with it.
+struct RidesMarker {
+    Entity owner;
+    std::string marker;
+    Vec3 localPosition;   // in the marker's own frame
+    Quat localRotation;
+};
+
+// One collision body of a model instance that stands for ONE of the model's shapes (a box, sphere or capsule):
+// which shape, so it can be put where the shape's node is in the instance's pose. (Mesh shapes merged into one
+// static body have none.)
+struct ModelShape {
+    Entity owner;
+    int collider = -1;   // an index into the model's colliders
+};
+
+// One drawn piece of a model instance: a part of the model, or a part of one copy of a used piece. Its entity's
+// Transform is the owner's times `local`.
+struct ModelPiece {
+    Entity owner;
+    Mat4 local;          // where it stands in the model's space
+    Real from = 0;       // the band of distances it is drawn in (ProcModelDraw); until 0: no end
+    Real until = 0;
+    // WHAT MADE THIS (the model studio): the recipe line that put it there, and what it is in words ("steel on boom,
+    // 1,240 triangles"), for whatever shows a clicked piece.
+    int line = 0;
+    std::string what;
 };
 
 // Many instances of one mesh, drawn as a batch (ROADMAP Phase B instancing).
@@ -215,7 +287,27 @@ struct InstanceGroup {
         prevIds.swap(ids);
         transforms.clear();
         ids.clear();
+        keptSame = 0;
     }
+    // ...all but the first `keep` instances, which stand as they did last step (the city's standing cars, ADR-0569):
+    // they are kept in this step's poses and in last step's alike, and only the rest are emptied for the bake. Copied
+    // in full only while last step's first `keep` are not yet this step's (the step after they were baked anew).
+    void beginStepKeeping(std::size_t keep) {
+        if (keep > transforms.size() || keep > ids.size()) keep = 0;
+        if (keptSame < keep) {
+            prevTransforms = transforms;
+            prevIds = ids;
+        } else {
+            prevTransforms.resize(keep);
+            prevIds.resize(keep);
+            prevTransforms.insert(prevTransforms.end(), transforms.begin() + static_cast<std::ptrdiff_t>(keep), transforms.end());
+            prevIds.insert(prevIds.end(), ids.begin() + static_cast<std::ptrdiff_t>(keep), ids.end());
+        }
+        transforms.resize(keep);
+        ids.resize(keep);
+        keptSame = keep;
+    }
+    std::size_t keptSame = 0;   // (how many first instances last step's poses share with this step's)
     void push(const Mat4& m, uint64_t id) {
         transforms.push_back(m);
         ids.push_back(id);
@@ -554,6 +646,12 @@ struct Carryable {
     float mass = 10.0f;    // kg (its body's, once it is put down)
     Vec3 half{0.2, 0.2, 0.2};   // its box's half extents, its own frame
 };
+// A carried thing that has been PUT ON a slot of a stamped prefab (#191): a marker whose role is "slot" (a desk's
+// corner, a shelf). It rides that marker (RidesMarker), has no body, and the slot is taken while it is there.
+struct OnSlot {
+    Entity owner;
+    std::string marker;
+};
 struct CarriedBy {
     Entity holder;
 };
@@ -578,6 +676,10 @@ struct Vehicle {
     bool fourWheel = false;
     bool pedalled = false;         // legs, not an engine (a bicycle): no engine note (VehicleSystem's tyre sounds)
     PhysicsWorld::VehicleId vehicleId = PhysicsWorld::INVALID_VEHICLE;
+    // MOVING FROM THE START (ADR-0447): when its Jolt car is made, it is set going at `startVelocity`, its wheels
+    // rolling with it (PhysicsWorld::setVehicleMotion) -- a car switched into physics carries on at its speed.
+    bool startMoving = false;
+    Vec3 startVelocity{0, 0, 0};
     Entity driver;                 // invalid = unoccupied; set on enter, cleared on exit
     // Live driver input, written by VehicleSystem each step (for inspection/debug).
     // `steer` is the driver's raw value (the indicators read it); `steerApplied`
@@ -779,6 +881,17 @@ struct AgentDriver {
     DriverCommand command;      // heading + speed the brain currently wants
     DriverTuning tuning;        // controller gains
     int agentId = -1;           // brain handle (CitySim agent index); -1 = none
+    // The wheel through the player's steering assist (vehicle_steering.h shapeSteer: less lock the faster, wound on
+    // at a finite rate; ADR-0087), as a car of the near tier is driven (ADR-0447). Off: the controller's angle as is.
+    bool assistSteer = false;
+};
+
+// TAKE THIS CAR OUT OF PHYSICS (ADR-0447; #293's engine half): VehicleSystem removes its Jolt vehicle and body, the
+// entities it made for it (wheels, the driver, body parts, the hood's smoke) and the Vehicle component, then this
+// request. `dropRenderable`: its Renderable goes too (a car drawn some other way once it is not a Vehicle). Refused,
+// the request removed and the car left as it is, while someone sits at its wheel or carries things in its trunk.
+struct VehicleRetire {
+    bool dropRenderable = false;
 };
 
 // Night-gated emission (WS3, "street lights, building window lights"): a
@@ -891,19 +1004,50 @@ struct CityMap {
     std::shared_ptr<const std::vector<SidewalkCrossing>> conflicts;
 };
 
-// THE STREETS BY NAME (procgen/city/street_names.h): every named street as a
-// chain of the level's road-graph edges, published by the loader for the name
-// signs, the map, and addresses.
-struct StreetNaming;
-struct StreetDirectory {
-    std::shared_ptr<const StreetNaming> naming;
-    // each named street's centreline (its node chain's plan positions, in naming->streets order): what a place is
-    // looked up by -- the nearest street names a bus stop (the bus's next-stop display)
-    std::vector<std::vector<Vec2>> lines;
-    // The street nearest `p` (its name; empty when there is none within `reach` metres)
-    std::string nearestName(const Vec2& p, Real reach = 40.0) const;
-    // How many signs stood up (the loader's census; 0 with signs off).
-    int signPosts = 0;
+// THE LEVEL'S ROAD MODEL (procgen/city/roads/road_model.h, ADR-0420): one per level, covering every lane-built city in
+// it, in the order the level lists them. It is made in one place, lanes/road_model_cache.h obtainLevelRoadModel
+// (ADR-0435), and the loader publishes what that returns: the first city's BUILT model (lanes, turns and the lane level
+// the driving reads, from its cache or built) when its road file states what the lane level needs, otherwise its
+// planned layer; every later city's planned layer. The lot pass and the driving read this object; nothing else makes a
+// road model for a level. What the readers that only label the roads read: the
+// street names (the model's name attachments), the name signs (attached to the junction arms they stand at, as the
+// loader plans them), the map, and a bus stop's street; and (ADR-0421) which junctions are lit -- the street furniture's
+// signal poles, the city sim's signals -- and the junctions and streets the lamps and trees keep to. (The street map
+// made from it, ADR-0425, went with #306: every reader asks the model.)
+struct RoadModel;
+struct ModelJunction;
+struct LevelRoadModel {
+    std::vector<std::shared_ptr<RoadModel>> cities;
+    // THE ROAD MODEL OF CITY `c`, and THE JUNCTION `junction` OF IT, by the numbers the street map's nodes and the
+    // placed signs carry (ADR-0436: the one look-up, with the bounds checked once). Null: no such city or junction.
+    const RoadModel* city(int c) const {
+        return c >= 0 && static_cast<std::size_t>(c) < cities.size() ? cities[static_cast<std::size_t>(c)].get() : nullptr;
+    }
+    const ModelJunction* junctionAt(int c, int junction) const;
+    // THE BUILT MODEL (its lanes and lane level, the walks among them): the first city's, when it was built; null when
+    // the level has no lane-built city or its first city is only the planned layer. The one the city sim's people walk
+    // by and its driving drives on (CitySim::setRoads), whether or not the level drives (ADR-0480).
+    std::shared_ptr<RoadModel> builtCity() const;
+    // What making the first city's lane level found, in one line (the load's log line and the `lanegraph?` answer):
+    // its counts and where it came from, or why there is none.
+    std::string laneLevelReport;
+    // The named street nearest `p` over every city (its name; empty when none is within `reach` metres): the model's
+    // own question (road_model.h streetNameNear), for a label (a bus stop's street).
+    std::string streetNameNear(const Vec2& p, Real reach = 40.0) const;
+
+    // A place on the model: a city and a junction (and one of its arms), or a street.
+    struct Place {
+        int city = -1, junction = -1, arm = -1, street = -1;
+        bool valid() const { return city >= 0; }
+    };
+    // Every junction's points (its centre and its arms' mouths), every city: what lamps and trees keep clear of.
+    std::vector<Vec2> junctionPoints() const;
+    // A key the same for every street of one stated run (its name: a run is named as one), or the street's own id.
+    uint64_t runKey(const Place& s) const;
+    // Does any junction state a control (the road file carries a control plan)?
+    bool controlsStated() const;
+    // Is this junction's stated control one the signal poles stand for (road_attachments.json, "signal_pole")?
+    bool lit(const Place& j) const;
 };
 
 struct AuthoredPlace {
@@ -918,6 +1062,10 @@ struct AuthoredPlace {
     // keeps the legacy centroid snap.
     bool hasEntrance = false;
     float ex = 0, ez = 0;
+    // WHERE THAT DOOR FRONTS (ADR-0474): the street, station and kerb the lot pass recorded for it (DoorSpec::frontage).
+    // Says nothing for an authored marker, a shop front or a door the lot pass found no street for. Nothing reads it
+    // yet: the walks will ask from it (RoadModel::walkJoinOn) in #306 task 4 piece 6.
+    StatedFrontage frontage;
     // The RECIPE that grew it (empty for an authored marker): the citysim's place kind (places.lua) and, for a home,
     // its dwellings' rule (by the recipe's use, building_uses.lua) come from it. `units`: how many units it grew (a
     // row of houses is one place of several houses). `capacity`: how many it holds; 0 = no limit (a hall's beds
@@ -943,6 +1091,22 @@ struct AuthoredPlace {
 // default, the same silent-override class as the bloom-settings stomp). A
 // level that authors a static sun sets enabled=false; one that wants the
 // cycle seeds its start time/speed. Absent block = cycle runs as before.
+// THE GAME'S CLOCK, where anything can read it (#191: a prefab's clock shows the game's time). One entity carries it;
+// DayNightSystem writes the hour of the game's day each frame. Absent in a level with no cycle.
+// A DOOR THAT SWINGS OUT OF A WALKER'S WAY (#191): on a door prefab stood in a building's doorway
+// (BuildingInteriorSystem). DoorSystem turns its leaves (the model's `door_1`, `door_2`) away from whoever comes
+// through and shuts them behind. The doorway stays open to walk through: the leaf is for show, as the old box leaf was.
+struct SwingDoor {
+    Vec2 foot, normal;        // the sill's middle and the way out (world XZ)
+    Real y = 0;               // the sill's height
+    Real target = 0;          // degrees its leaves were last sent to
+    double clearFor = 1e9;    // seconds since anyone was near
+};
+
+struct GameClock {
+    double hour = 12.0;   // 0..24
+};
+
 struct DayNightConfig {
     bool enabled = true;
     float timeOfDay = -1.0f;   // [0,1) start; <0 = keep the cycle's default
@@ -974,6 +1138,67 @@ struct DayNightConfig {
     WeatherClimate climate;
 };
 
+// A MARKER (ADR-0441): a named point beside a street, where a resident with the agent brain can be told to be. It
+// stands in for a building's door on a level that has none (the traffic lab). STATED: a street of the road file by its
+// id, a station (metres along that road's centre line) and a kerb -- "along": the kerb of the traffic running along the
+// centre line; "against": of the traffic running against it -- so the road model answers with no search
+// (RoadModel::frontageOn). INTERIM: a plan point `at`, which the model looks up by position (RoadModel::frontageAt).
+//   "markers": [{"name": "home", "street": "s75", "station": 45, "kerb": "along"}, {"name": "south", "at": [15, -425]}]
+struct CityMarker {
+    std::string name;
+    // what kind of place it is ("lunch", "work": a data name, never asked about by name in C++). A person who finds no
+    // way to a place may choose another of the same kind (ADR-0446); empty: of no kind, never swapped. ("kind" in JSON)
+    std::string kind;
+    bool stated = false;          // street, station and kerb are given
+    std::string street;           // the road file's street id
+    double station = 0;
+    int dir = 1;                  // +1: the kerb of the traffic running along the centre line; -1: against it
+    double x = 0, z = 0;          // the interim point
+};
+
+// ONE RESIDENT WITH THE AGENT BRAIN (ADR-0441; docs/agent-brain-design.md section 9): where they live (a marker), what
+// they have (travel.lua's traits by name; a car, parked in the kerb space nearest home), and their day: the markers
+// they go round, in order, staying `minutes` at each before leaving for the next. An empty day: they stay until told.
+// Before first setting out they wait at home for the minutes of the day's last stop (the stop the round comes back to).
+// `intent` is the row of brain.lua's `intents` their wants are (what they do once there: stand outside, go indoors).
+//   "residents": [{"name": "ana", "home": "home", "intent": "be_outside_at", "traits": [],
+//                  "day": [{"at": "work", "minutes": 2}, ...]}, ...]
+// SEVERAL RESIDENTS (ADR-0443): a list, each with a `name` the verbs take (`goto ana work`). Which car a resident may
+// use is their HOUSEHOLD's to say (CityHousehold below), not theirs. The older single form
+//   "resident": {"home": "home", "intent": "be_outside_at", "car": true, "traits": [], "day": [...]}
+// still reads: one resident named "resident" in a household of their own, with one car near home when `car` is true.
+struct CityResident {
+    std::string name;
+    std::string home;
+    std::string intent;
+    std::vector<std::string> traits;
+    // false: they never drive (a child, a student; ADR-0490): their household's cars are not theirs to take ("drives")
+    bool drives = true;
+    // true: their day is their ROLE's (the city's own households, ADR-0491): the brain runs the sim's role table for
+    // their agent on the sim's clock, going where it says, and `day` is not used. Made by code, never stated.
+    bool roleDay = false;
+    struct Stop {
+        std::string at;
+        double minutes = 0;
+    };
+    std::vector<Stop> day;
+};
+
+// A HOUSEHOLD (ADR-0443; docs/agent-brain-design.md section 12): the residents who live together and the cars they
+// share. Nobody is assigned a car: whoever reaches one first takes it, and it stays where its last driver left it.
+// Each car states the marker it starts near (`near`: the nearest free kerb space to that marker on foot) and may name
+// the space itself as the road model names it (`space`: "s19 along 3", looked for among the spaces near that marker).
+//   "households": [{"name": "east", "members": ["ana", "ben"], "cars": [{"near": "home"}]}, ...]
+struct CityHousehold {
+    std::string name;
+    std::vector<std::string> members;
+    struct Car {
+        std::string near;
+        std::string space;
+    };
+    std::vector<Car> cars;
+};
+
 struct CitySimConfig {
     // Population: explicit counts, or -1 = BY DENSITY (roads-v2.1 4c) — the
     // citysim bridge computes counts from the built nav graph's lane-km /
@@ -983,16 +1208,8 @@ struct CitySimConfig {
     int pedestrians = 40;
     float carsPerLaneKm = 10.0f;   // density mode: ambient cars per lane-km
     float pedsPerKm = 6.0f;        // density mode: walkers per sidewalk-km
-    // Share of DRIVERS who commute across town: their job is drawn from 1.2 km+
-    // away, so a city with a ring freeway sees it used (Glenn, 2026-09-22: "I'd
-    // like more traffic on the freeway"). 0 = everyone takes the nearest of their
-    // sampled jobs (the short-commute rule).
-    float longCommuteShare = 0.0f;
-    // Share of WALKERS who work in another town and ride there: their job is
-    // drawn from a different street network (a town, the mountain city, the
-    // city) that the buses — local, regional, local — can take them to. 0 =
-    // every walker works within walking distance (the old rule).
-    float busCommuteShare = 0.0f;
+    // (The old driving's buses and cabs are gone, ADR-0460: busRoutes, busStops, buses, busMaxWalk, busService,
+    // busCommuteShare, taxiFraction, hailChance and hailMinMetres in a level file are not read.)
     // Ceiling on EACH density-derived count. This was a literal 400 in the
     // bridge, which silently halved metro v2: its own network asks for 769
     // cars and 788 walkers, and got 400 of each (measured 2026-09-16,
@@ -1009,7 +1226,6 @@ struct CitySimConfig {
     // their schedules at this hour, so any start costs the same — a level can
     // open at 03:00 as cheaply as at midday.
     float startHour = 10.5f;
-    float perceptionReliability = 0.97f; // <1 -> agents occasionally err
     // Draw radius for PARKED scenery cars (m). City-wide instance groups can't
     // be partially frustum-culled, so this is what keeps thousands of parked
     // bodies out of the colour and shadow passes. 0 = draw them all.
@@ -1030,31 +1246,14 @@ struct CitySimConfig {
     // not.
     float pedPromoteRadius = 280.0f;
     float pedDemoteRadius = 350.0f;
-    // CABS (city_dispatch / taxiGoals). `taxiFraction` of the DRIVERS work as
-    // taxis; a walker facing a trip at least `hailMinMetres` long hails one
-    // with probability `hailChance` instead of walking. All three default to
-    // OFF, so no existing level changes behaviour by being reloaded.
-    float taxiFraction = 0.0f;
-    float hailChance = 0.0f;
-    float hailMinMetres = 400.0f;
-    // BUSES (city_bus.h): `busRoutes` derived loops of `busStops` stops, with
-    // `buses` drivers on them. `busMaxWalk` is how far a rider will walk to a
-    // stop, and is in practice the knob that decides how often a bus is used.
-    int busRoutes = 0;
-    int busStops = 8;
-    int buses = 0;
-    float busMaxWalk = 120.0f;
-    // THE SERVICE DAY (hours): outside it the buses go back to their depot. Used only where the city has a depot
-    // (a bus depot lot); end <= start is around the clock.
-    float busServiceStart = 5.5f, busServiceEnd = 23.5f;
-    // PHYSICAL TRAFFIC (R5): how many of the moving cars nearest the player are
-    // handed to real Jolt vehicles that chase the sim's plan. 0 = none: every
-    // car is drawn on the sim's own motion, which keeps its wheels on the road
-    // and never snaps. Off by default since 2026-09-18 -- the chasing bodies
-    // floated or sank by up to 0.65 m (one sedan chassis for every class, the
-    // bus included) and snapped back onto the plan when they fell behind,
-    // which read on screen as a car jumping back and pivoting on the spot.
-    int physicalCars = 0;
+    // THE RULE SET the driving drives by (#258): a Lua file under assets/scripts ("rules/lab.lua"). A level that names
+    // one has traffic: the driving (src/apps/driving) runs on its road model and drives its `cars` and its crowd's
+    // households' cars. Empty: no driving and no traffic (ADR-0461: the old driving, and the `driving` key that chose
+    // between the two, are gone).
+    std::string drivingRules;
+    // The level file this block came from (the loader's path): the city sim keys and builds the level's built road
+    // model from it (lanes/road_model_cache.h). Empty for a level not loaded from a file.
+    std::string levelPath;
     // Sim tick rate for LOCAL agents (Hz). 0 = every fixed step (historical).
     // 30 halves the traffic sim's cost; poses extrapolate between ticks.
     float localHz = 0.0f;
@@ -1067,7 +1266,30 @@ struct CitySimConfig {
     bool dormantAgents = false;
     bool showPlan = false;               // boot with block/lot outlines on
                                          // (plan-only demarcation levels)
-    bool wander = false;                 // agents take perpetual random trips
+    bool schedule = true;                // false: nobody keeps a day; everyone waits at home to be sent (the trip lab)
+    // MARKERS AND THE RESIDENT WITH THE AGENT BRAIN (ADR-0441). `"markers"`: a list, or the name of a file beside the
+    // level holding {"markers": [...]} (so two levels on the same roads share one list). `"residents"` and
+    // `"households"`: the people driven by the brain and the cars they share (ADR-0443; the older `"resident"` reads as
+    // one of each). None changes a lot, so none is part of the lots' bake key (lots_producer.cpp).
+    std::vector<CityMarker> markers;
+    std::vector<CityResident> residents;
+    std::vector<CityHousehold> households;
+    // THE CITY'S OWN HOUSEHOLDS, RUN BY THE BRAIN (ADR-0490; apps/citysim/brain_people.h): `"brainPeople": 630` has the
+    // agent brain run whole households of the people the city's dwellings were filled with, up to that many people,
+    // added to what the level states. -1 (the default since ADR-0499, the old sim's people gone): every household.
+    // 0: none -- the city's people stand where they were made.
+    int brainPeople = -1;
+    // `"drivableSpacesOnly": true` (ADR-0446): the brain offers its households only kerb spaces a car can drive away
+    // from and back to (apps/citysim/city_brain.h). brain_lab, built before it, does not ask.
+    bool drivableSpacesOnly = false;
+    // THE NEAR TIER (ADR-0448; design section 4): the driven cars nearest the player are physics cars, up to `cap`
+    // (0: none); a car comes in within `enter` metres and goes back beyond `leave`; at most `perStep` switch in a fixed
+    // step, nearest first. "near": {"cap": 100, "enter": 150, "leave": 180, "per_step": 3}
+    struct NearTier {
+        int cap = 0;
+        double enter = 0, leave = 0;
+        int perStep = 0;
+    } near;
     bool ambientBus = false;             // a test lab's ambient rotation includes the bus body (wheel_lab)
                                          // (no schedule) — the lab car keeps lapping
     // Scripted goal tables (ADR-0064): the loaded TEXT of the level's
@@ -1107,21 +1329,38 @@ struct CitySimConfig {
     // park/civic) the citysim bridge turns into a routable PlaceMap at build.
     // Empty for levels that don't author any (the generator emits them later).
     std::vector<AuthoredPlace> places;
-    // THE WALKS (parks' paths, the campus quad's): ax, az, bx, bz, width -- a negative width keeps the walk's loose
-    // ends off the streets (NavGraph::appendFootpaths). The citysim joins them into its walking network.
-    std::vector<std::array<double, 5>> footpaths;
+    // (THE WALKS -- parks' paths, the campus quad's -- are the road model's walkways, ADR-0476: the citysim walks them
+    // as walks of its lane level)
     // LOOPS to run (a sports field's track), closed polylines world XZ: the citysim's jog spots.
     std::vector<std::vector<std::array<double, 2>>> jogLoops;
     // AREAS an activity happens on (a pitch): kind, centre x z, long axis x z, half length, half width.
     struct ActivityAreaSpec { std::string kind; double cx = 0, cz = 0, ax = 1, az = 0, halfL = 0, halfW = 0; };
     std::vector<ActivityAreaSpec> activityAreas;
-    // PLACES TO SIT that are not furniture (a fountain's rim): x, z, face x, face z, hip (above the ground).
-    std::vector<std::array<double, 5>> sitSpots;
-    // THE PARKING GARAGES you can drive into (shape_grammar buildGarage): the portal on the street (x z, the way out)
-    // and every stall -- x, z, face x, face z, the deck's height (world y).
-    // buses: a BUS DEPOT's bays (sculptBusDepot) -- only buses park there, and buses park nowhere else
-    struct GarageSpec { double px = 0, pz = 0, ox = 0, oz = 1; std::vector<std::array<double, 5>> stalls; bool buses = false; };
-    std::vector<GarageSpec> garages;
+    // PLACES TO SIT that are not furniture (a fountain's rim, a bus shelter's bench): where, the way a sitter faces, and
+    // the hip's height. A lot's spot gives it above the terrain under it (`overTerrain`); a kerb prop's seat marker gives
+    // it in the world, where its model stands on the pavement (ADR-0576). Its spot tags by name, space-separated
+    // ("transit": a bus stop's bench, ADR-0575).
+    // A kerb prop's seat also names the prefab use it is (ADR-0576): its batch holder, copy and use, so the player
+    // sitting there and the city's people are one record (the city's spot reservations). `use` -1: no prefab seat.
+    struct SitSpotSpec {
+        double x = 0, z = 0, faceX = 0, faceZ = 1, hip = 0.45;
+        bool overTerrain = true;
+        std::string tags;
+        Entity holder;
+        uint32_t copy = 0;
+        int use = -1;
+    };
+    std::vector<SitSpotSpec> sitSpots;
+    // THE BUS STOPS' TIMETABLES (ADR-0575): where each stop's panel is (its model's "timetable" marker, in the world)
+    // and the lines that call there, by their ids in the road file
+    struct StopTimetable {
+        Mat4 at;
+        std::vector<std::string> lines;
+    };
+    std::vector<StopTimetable> stopTimetables;
+    // WHAT A WALKER STEPS ROUND on the pavement besides the furniture the city finds itself (ADR-0575): points along the
+    // standing walls and posts of kerb props solid by their own model's shapes (a bus shelter), world x z
+    std::vector<std::array<double, 2>> propObstacles;
 };
 
 // THE OPEN SIGNS in shop windows (storefronts stage 3), one 200 m cell's: the loader makes two InstanceGroups of the
@@ -1140,14 +1379,6 @@ struct OpenSigns {
 // for where they are"). The loader plans and SPAWNS every signal pole and
 // street lamp from the roads' deterministic nav graph; this component tells
 // the sim where they stand. The sim animates lenses / reacts to phases only.
-// THE level's road network (§10): streets and corridor chains welded into
-// ONE derived graph at load. Every consumer — the citysim nav build, street
-// furniture, editor queries — reads this; nothing merges graphs privately.
-// (Supersedes the P8.4 ExtraNavGraph bolt-on, which only the sim could see.)
-struct LevelRoadGraph {
-    RoadGraph graph;
-};
-
 // The DECK a road entity's mesh actually rode (RoadDeckField), stored by the
 // loader beside the Renderable. Everything placed ON a road — sim cars, parked
 // cars, bay paint, signal lenses and poles — samples this, not the terrain
@@ -1165,13 +1396,15 @@ struct StreetFurniture {
     struct Signal {
         Vec3 base;      // pole foot (on the road deck)
         Vec3 face;      // head faces this way (toward its approaching traffic)
-        int link = -1;  // NavGraph link the signal governs
-        bool shared = false;   // an earlier signal's pole and head (two links on one approach): no head of its own
+        bool shared = false;   // an earlier signal's pole and head (two arms on one approach): no head of its own
+        // THE ARM ITS HEAD IS ATTACHED TO in the road model (attachFurniture's `signal_head`, ADR-0421): the city (an
+        // index into LevelRoadModel::cities), the model junction and its arm. -1: none (a hand-made road graph, or an
+        // approach no arm takes). The ids only: what the head shows is asked of the new driving's lamps there (ADR-0456).
+        int city = -1, junction = -1, arm = -1;
     };
     std::vector<Signal> signalPoles;   // ("signals" is a Qt macro — editor includes this)
     std::vector<Vec3> lampHeads;  // street-lamp bulb positions (night lights)
     std::vector<Vec3> streetTrees;   // street-tree trunk feet, in their pits on the sidewalk (Scenery instances)
-    int navLinkCount = 0;         // consumer sanity check: same nav build?
     Entity postGroup{};           // the loader's signal-post InstanceGroup
 };
 

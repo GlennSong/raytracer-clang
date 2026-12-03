@@ -3,15 +3,20 @@
 
 #include "architect.h"      // ArchetypeBook (the Lua-authored selection layer)
 #include "polygon.h"        // Poly2, Vec2
+#include "road_network.h"   // RoadClass (a road's class, as the lot pass reads it)
+#include "roads/walkway.h"  // ModelWalkway: a lot's paths, stated as the road model's walkways (ADR-0476)
+#include "road_mesh.h"      // RoadDeckField (the drawn deck the lot pass keeps off)
 #include "shape_grammar.h"  // BuildingParams (the style-book hook's target)
 #include "site_plan.h"      // OpenSpace (the lot's ground around the building)
 #include "../furniture_kit.h"   // Piece (an outdoor piece)
 #include "../terrain.h"      // TerrainFlatten (block grades computed in-pass)
 #include "../../../rt_math.h"   // Vec3
 #include "../../../renderer/renderer.h"   // RenderMesh (the grown building geometry)
+#include <map>
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -35,7 +40,11 @@ namespace engine {
 // A kit piece placed OUTDOORS (furniture_kit.h Piece). `yaw` turns the piece's +z (its front) to world
 // (sin yaw, 0, cos yaw); `y` is its floor -- world height, or above the finished ground when `draped` (parks lie on
 // the terrain, which is only known once it is graded).
+// Or a PREFAB placed outdoors (#315, ADR-0524): `prefab` names it (prefabs.lua) and `piece` and `variant` are unused.
+// `at` is then the prefab's own origin, and `yaw` turns its +z as it does a kit piece's. The level loader stands it as
+// a copy in its ground tile's batches (prefab_batch.h).
 struct OutdoorPiece {
+    std::string prefab;
     uint8_t piece = 0;
     uint32_t variant = 0;
     Vec2 at{0, 0};
@@ -49,6 +58,35 @@ Mat4 outdoorPieceXform(const OutdoorPiece& p, Real y);
 uint32_t posHash(const Vec2& p);
 // An outdoor library piece at `at` (its back's centre), its front facing `face`; the variant's wood from `h`.
 OutdoorPiece outdoorPiece(Piece pc, uint32_t h, const Vec2& at, const Vec2& face, Real y, bool draped);
+// A prefab at `at` (its origin), its +z facing `face` and then turned `turnDeg` anticlockwise from above.
+OutdoorPiece outdoorPrefab(const std::string& prefab, const Vec2& at, const Vec2& face, Real turnDeg, Real y, bool draped);
+
+// WHAT STANDS ON AN OPEN LOT (open_lots.lua, #315): the prefabs a playground chooses from and the room each needs.
+// The lot pass reads only this -- never a prefab's model -- so this file is what a re-bake follows.
+struct OpenLotPiece {
+    std::string prefab;
+    Real along = 4, deep = 4;   // metres along the street and back from it
+    Real turn = 0;              // degrees from facing the gate
+};
+struct OpenLotFurniture {
+    std::vector<std::string> prefabs;   // one of these, by where the piece stands
+    Real back = 0;   // the prefab's origin, this far in front of its back edge
+};
+struct OpenLotBook {
+    std::vector<OpenLotPiece> playground;
+    std::map<std::string, OpenLotFurniture> furniture;   // by the kit piece's name (furniturePieceName)
+    // a community garden's: the bed prefabs a bed is rolled from and a bed's size, the shed, the water butt, the
+    // compost bin
+    // the fountains a park's round or a plaza stands, each with its own radius; `fountainFor` picks one
+    std::vector<std::pair<std::string, Real>> fountains;
+    std::vector<std::string> gardenBeds;
+    Real gardenBedLength = 2.4, gardenBedWidth = 1.2;
+    std::string gardenShed, gardenWater, gardenCompost;
+};
+// The largest fountain the book lists whose radius is at most `room`; empty when none fits. `radius`: the one chosen's.
+std::string fountainFor(Real room, Real* radius = nullptr);
+const OpenLotBook& openLotBook();          // open_lots.lua's once read (a scripting build), else empty
+void setOpenLotBook(const OpenLotBook& book);
 
 struct DoorSpec {
     Vec2 foot;
@@ -57,6 +95,9 @@ struct DoorSpec {
     Real height = 0;
     bool back = false;   // the rear service door (attached buildings): it faces the yard, not the street
     bool open = false;   // an OPEN BAY (a fire station's, its roller door up): a gap in the wall, no leaf to swing
+    // WHERE ITS FOOT FRONTS (ADR-0474): the street a building may front nearest the foot, its station and kerb, as the
+    // road model answers for the same point (LotRoads::frontageOf, RoadModel::frontageAt). Written once every unit stands.
+    StatedFrontage frontage{};
 };
 
 // One GROWN MASSING and its verbatim regen key (ADR-0080): growPlanBuilding
@@ -89,10 +130,13 @@ struct LotBuilding {
     // bounded by streets, so every building in a block must share a district.
     // Without the block id that invariant can only be checked by
     // point-in-polygon against LotPlanDebug, which no test should have to do.
-    int block = -1;
+    int block = -1;   // the block's own number (its outline's, 31 bits: ADR-0503/0504), not its place in a list
     std::string district;   // districtName(tag) — "financial", "oldtown", ...
     std::string recipe;     // the architect RECIPE that built it ("school",
                             // "glass_tower", "fire_station", ...) — debug/UI
+    // WHERE IT FRONTS (ADR-0474): the street it was turned to face at the facing step, from its site, its station and
+    // kerb (LotRoads::frontageOf). Says nothing for a lot that never reaches the facing step (a park, a green).
+    StatedFrontage frontage;
     Real baseY = 0;         // world Y the building grows from (terrain-sampled
                             // when LotParams::ground is set; 0 on flat ground)
     Real groundY = 0;       // the building's graded PAD plane (terrain levels):
@@ -128,12 +172,13 @@ struct LotBuilding {
     // SEALED GROUND on a park (the quad, a park's walks): its paths and plazas, world XZ -- the host keeps grass off
     // them (a meadow grew over every path once the grass came to the city).
     std::vector<Poly2> sealed;
-    // ITS WALKS as lines (a park's paths, the quad's walks): centre a -> b and width, world XZ. The citysim joins
-    // them into its walking network (NavGraph::appendFootpaths), so people cross the parks and the quad.
-    // streetEnds false: its loose ends are not joined to a street (a walk to a hall's quad door: the nearest street is
-    // through the hall)
-    struct Walk { Vec2 a, b; Real width = 2.0; bool streetEnds = true; };
-    std::vector<Walk> walks;
+    // ITS PATHS, STATED AS WALKWAYS of the one road model (ADR-0476): a park's paths, the quad's walks, a paseo's, an
+    // open lot's. Drawn as lines with a kind and a width; once every lot stands, each gets its id, its heights and where
+    // each end lands (another path, a street's sidewalk, or a dead end), looked up once. The host hands every lot's to
+    // the level's road model (lots_producer.h stateLotWalkways); nothing joins them by distance after.
+    // (While drawing, an end already marked a dead end is one that may not land on a street: a walk to a hall's quad
+    // door, whose nearest street is through the hall.)
+    std::vector<ModelWalkway> walkways;
     // LOOPS to run (a sports field's track: the middle of its first lane), closed polylines, world XZ: the citysim's
     // jog spots (activities.h)
     std::vector<Poly2> loops;
@@ -173,6 +218,7 @@ struct LotBuilding {
     Poly2 padBound;
 };
 
+struct LotTileHooks;   // (below: the lot pass by tiles)
 struct LotParams {
     // The ground already carries the streets smoothly (a lane city's earthwork field): skip the block
     // planes and terraces -- they would replace a gentle slope with steps.
@@ -283,6 +329,15 @@ struct LotParams {
     // than the 56 a downtown centre rolls.
     bool wholeBlocks = false;
     std::string recipe;
+    // ...or BLOCK BY BLOCK (citysim.recipeAt, the test level prefab_street): the block a point lies in grows this
+    // recipe, as ONE site (`whole`) or on each of the lots the parcel walk makes of it (a street of one kind of
+    // house). Blocks with no point are the district's, as in a city.
+    struct RecipeAt {
+        Vec2 at;
+        std::string recipe;
+        bool whole = true;
+    };
+    std::vector<RecipeAt> recipeAt;
     Real recipeCoreness = -1;
     // ...and where its stairs and lifts stand (citysim.stairs = "core" | "ends", citysim.lifts = "bank" | "facing":
     // BuildingParams::stairPlace / liftBanks; 0 leaves the recipe's)
@@ -334,11 +389,19 @@ struct LotParams {
     // (makeArchetypeBook). Empty = the architect's compiled ladders. The
     // style book restyles what stands; this book decides WHAT stands.
     ArchetypeBook archetypeBook;
+    // THE TILES' HOST (#317 step 6b, ADR-0504): asked for each tile's key and for a tile kept from the last bake, and
+    // handed each tile as it is done (its parts with it, which the pass then lets go). None: the pass keeps every tile's
+    // parts in `outParts` and `outFlatParts`, in tile order.
+    std::shared_ptr<const LotTileHooks> tiles;
 };
 
 // The intermediate planning geometry, exposed for debug visualization: the block
 // interiors the parcel pass actually subdivided (post road-margin inset) and every
 // lot it produced (built or not) — so "blocks → lots → buildings" can be SEEN.
+// THE LOT PASS'S TILE (#317 step 6, ADR-0503): a square this many metres on a side. A block belongs, whole, to the tile
+// holding its centre; the blocks are taken tile by tile (row, then column), and within a tile by their centres.
+constexpr Real kLotTile = 1000.0;
+
 struct LotPlanDebug {
     int wholeBlocks = 0;         // blocks the parcel walk could not fill, given to ONE landmark
     std::vector<Poly2> blocks;   // buildable block interiors (inset from the roads)
@@ -386,6 +449,50 @@ struct LotPlanDebug {
     int rejRelief = 0;   // ground range across the lot exceeds maxPadRelief
     // THE OPEN-LOT PROGRAM: what the lots that did not build became instead of a bare green
     int openCarParks = 0, openPlaygrounds = 0, openGardens = 0, openParks = 0;
+};
+
+// THE LOT PASS BY TILES (#317 step 6b, ADR-0504). The pass plans the whole city at once (parcels, grades, landmarks,
+// every choice made in block order), then grows it a tile at a time: a tile is a kLotTile square, and a block belongs,
+// whole, to the tile holding its centre. A tile's lots, their parts, the grades they add and what they counted are its
+// own; the next tile starts empty, so the pass holds one tile's parts at a time, not the city's.
+struct LotTileId {
+    int64_t tz = 0, tx = 0;   // the row (z) and column (x) of the kLotTile square
+    bool operator<(const LotTileId& o) const { return tz != o.tz ? tz < o.tz : tx < o.tx; }
+    bool operator==(const LotTileId& o) const { return tz == o.tz && tx == o.tx; }
+};
+// A tile as planned, before it grows: what the host needs to key it.
+struct LotTilePlan {
+    LotTileId id;
+    Vec2 lo, hi;              // its REACH: every block of it, the paths and parks round them, kLotTileReach out
+    uint64_t plan = 0;        // a hash of its slice of the plan: its blocks, lots, landmarks, greens and the grades
+                              // that reach it (the host adds the ground, roads and rules it reads)
+};
+// A tile as grown (or as kept from the last bake): its records (before the paths' ends and the doors' streets are
+// stated, which the pass does for the whole city after every tile), parts, the grades it added, and its counts.
+struct LotTile {
+    LotTileId id;
+    uint64_t key = 0;                     // the host's
+    bool kept = false;                    // kept from the last bake (no parts: the host copies its cells)
+    std::vector<LotBuilding> lots;
+    std::vector<RenderMesh> parts, flatParts;
+    std::vector<TerrainFlatten> grade;
+    LotPlanDebug counts;                  // what its lots added to the ledger's counts (no lists)
+    bool malls = false;                   // it read or changed the malls placed so far (ONE MALL IN kMallSpacing):
+    std::vector<Vec2> mallsBefore, mallsAfter;   // ...the list as it found it and as it left it
+};
+// The ledger's counts as one list, in a fixed order (a tile's, stored with it), and back
+const std::vector<int LotPlanDebug::*>& lotPlanCountFields();
+std::vector<int> lotPlanCounts(const LotPlanDebug& d);
+bool setLotPlanCounts(LotPlanDebug& d, const std::vector<int>& counts);
+constexpr Real kLotTileReach = 150.0;     // metres past a tile's blocks its lots may lay anything
+struct LotTileHooks {
+    // a tile's key (its plan's, with what else the host knows it reads)
+    std::function<uint64_t(const LotTilePlan&)> key;
+    // the tile kept from the last bake under `key`, when the host can hand it over unchanged (its lots, grades, counts
+    // and malls; never its parts): true = it is not grown
+    std::function<bool(const LotTilePlan&, uint64_t key, LotTile& kept)> keep;
+    // a tile done, grown or kept, in tile order (a kept one comes without parts)
+    std::function<void(LotTile&)> done;
 };
 
 // The SKYLINE CENSUS (skyscrapers v2, M0): what the lot pass actually BUILT, as
@@ -495,9 +602,58 @@ void drapeOnGround(RenderMesh& m, const std::function<Real(Real, Real)>& ground,
 //
 // `roads` + `roadClearance` (device: "buildings overlapping sidewalks and poking
 // out onto the street"): when given, every building box is additionally kept at
-// least `edge width/2 + roadClearance` from every road centreline — pass the
-// sidewalk width (+ margin) so towers on wide arterials stay behind the curb.
-struct RoadGraph;   // road_network.h (forward-declared to keep this header light)
+// least `roadClearance` from every drawn road's carriageway.
+//
+// THE ROADS AS THE LOT PASS READS THEM (LotRoadInputs). Two things, and nothing else about the roads:
+//   - the road model's streets, each by its id: its centre line, how wide its carriageway and its sidewalk are and
+//     its class. A door faces the nearest one a building may front; a lot's paving reaches out to its sidewalk.
+//   - the drawn deck (RoadDeckField): the asphalt as built. What keeps buildings, pads and trees off the road, and
+//     what says a lot lies under a freeway, asks it.
+// Both are copied numbers and a built product: this is a look-up made from the road model on request (never saved,
+// holding no fact of its own). A host makes it with roads::lanes::lotRoadInputs (lots_producer.h).
+struct LotRoad {
+    std::string id;            // the road model's street id; for a stretch of road inside a junction, the junction's id
+    std::vector<Vec2> line;    // its centre line
+    // each point's station along its road's spine, as the road model states it (RoadModel::lineStations); a hand-made
+    // road's are its lengths from the first point (lotRoadsFromLines)
+    std::vector<Real> stations;
+    bool insideJunction = false;   // a stretch of road inside a junction (`id` is the junction's): no street to front
+    // where its sidewalks run, as stations: from the kerb end at its first junction to the one at its last (the model's
+    // kerbEndStation; the street's own ends where it meets no junction). A path ending past them lands at the kerb end.
+    // NaN: not known (a hand-made road), and nothing is moved.
+    Real sidewalkFrom = std::numeric_limits<Real>::quiet_NaN(), sidewalkTo = std::numeric_limits<Real>::quiet_NaN();
+    Real halfWidth = 0;      // from the centre line to the carriageway's edge (travel lanes and shoulder)
+    Real sidewalk = 0;         // the sidewalk's width beyond that edge (0: none)
+    RoadClass klass = RoadClass::Local;
+    // Buildings may face it: the road model section's `frontage`, its class's (ADR-0515). A hand-made road's
+    // (lotRoadSegment) is a freeway's or a ramp's "none", any other's "both", as the classes' rows say.
+    bool frontage = true;
+    // Carried over the ground on a bridge here: no one's front door (Glenn, 2026-09-30: "assuming the city road
+    // is on the ground in front of the house"). The road model does not state this of a street yet, so a level's
+    // roads all say false (lotRoadInputs); a hand-made scene may say it.
+    bool overGround = false;
+};
+struct LotRoadInputs {
+    std::vector<LotRoad> roads;
+    std::shared_ptr<const RoadDeckField> deck;   // the drawn deck, its index built (null: no keeping off)
+};
+// For a test or a hand-made scene with no road build: the roads as given, and a deck drawn from the same lines at the
+// same half widths (flat, at height 0).
+LotRoadInputs lotRoadsFromLines(std::vector<LotRoad> roads);
+// WHERE THE LOTS' PATHS LAND (ADR-0476): the step growLotBuildings ends with, once every lot stands. Each lot's drawn
+// paths (LotBuilding::walkways) get an id ("lot<8 hex of its site>.p<k>", ADR-0503), a height per point (`ground`; none: the lot's groundY) and
+// both ends stated, looked up once: another path's end or middle, else the street a building may front nearest within
+// reach (its station and kerb, by the road model's one rule), else a dead end. A door on a path states it in its
+// frontage's walkway slot. What landed where, counted:
+struct LotPathCounts {
+    int walkways = 0, dropped = 0, onWalkway = 0, onStreet = 0, deadEnds = 0, insideJunction = 0, crossCarriageway = 0;
+    int doorsOnWalkway = 0;
+    int heldToKerbEnd = 0;   // street ends past the sidewalk's kerb end, stated at it (within reach)
+    int pastKerbEnd = 0;     // ...too far past it: dead ends
+};
+LotPathCounts stateLotPaths(std::vector<LotBuilding>& lots, const LotRoadInputs* roads, const std::function<Real(Real, Real)>& ground);
+// One straight road from a to b, for a test or a hand-made scene.
+LotRoad lotRoadSegment(const Vec2& a, const Vec2& b, Real halfWidth, RoadClass klass = RoadClass::Local, Real sidewalk = 0);
 // A building's graded pad: its plan dilated by `apron` (the foundation ring and entrance steps sit just
 // outside the plan) as a flat TerrainFlatten at groundY with the given feather. One derivation for the
 // loader and every audit — a pad that is built one way and checked another is not checked.
@@ -507,7 +663,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                           const LotParams& params,
                                           LotPlanDebug* debug = nullptr,
                                           std::vector<RenderMesh>* outParts = nullptr,
-                                          const RoadGraph* roads = nullptr,
+                                          const LotRoadInputs* roads = nullptr,
                                           Real roadClearance = 0.0,
                                           std::vector<RenderMesh>* outFlatParts = nullptr,
                                           std::vector<TerrainFlatten>* outGrade = nullptr);

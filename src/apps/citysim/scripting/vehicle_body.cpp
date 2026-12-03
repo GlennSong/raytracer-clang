@@ -5,6 +5,7 @@
 #include "../../../engine/scripting/procgen_mesh.h"   // luaToMesh (mesh.car shells)
 #include "../../../engine/scripting/lua_helpers.h" // strField/vec3Field spec readers
 #include "../../../engine/mesh_builder.h"          // MeshBuilder::box (same primitive as addBox)
+#include "../../driving/scripting/vehicle_class_lua.h"   // a slot's `driving` block (#248)
 
 namespace engine {
 
@@ -45,34 +46,8 @@ bool optMeshField(lua_State* L, int t, const char* key, RenderMesh& out,
     return ok;
 }
 
-// Push `vehicle.fleet[slot+1]` onto the stack. On failure the stack is restored
-// to `base` and false is returned with `err` filled.
-bool pushFleetSlot(lua_State* L, int base, int slot, const std::string& where,
-                   std::string* err) {
-    lua_getglobal(L, "vehicle");
-    if (!lua_istable(L, -1)) {
-        lua_settop(L, base);
-        return fail(err, "vehicles.lua: no global `vehicle` table (load it first)");
-    }
-    lua_getfield(L, -1, "fleet");
-    if (!lua_istable(L, -1)) {
-        lua_settop(L, base);
-        return fail(err, "vehicles.lua: no `vehicle.fleet` array");
-    }
-    const int fleet = lua_gettop(L);
-    const int n = static_cast<int>(luaL_len(L, fleet));
-    if (slot < 0 || slot >= n) {
-        lua_settop(L, base);
-        return fail(err, where + ": slot out of range (fleet has " +
-                             std::to_string(n) + ")");
-    }
-    lua_rawgeti(L, fleet, slot + 1);
-    if (!lua_istable(L, -1)) {
-        lua_settop(L, base);
-        return fail(err, where + " is not a table");
-    }
-    return true;
-}
+// (pushFleetSlot, the slot count, a slot's catalogue entry and its handling: the engine's fleet reader,
+// engine/scripting/fleet_lua.h, which the roads read the fleet with too.)
 
 // Append a vertex-coloured box (centred at `c`, dimensions `size`) into `out` —
 // the EXACT primitive citysim's addBox uses (MeshBuilder::box, offset, tint), so
@@ -82,18 +57,6 @@ void addColoredBox(RenderMesh& out, Vec3 size, Vec3 c, Vec3 color) {
 }
 
 }  // namespace
-
-bool selectFleet(ScriptVM& vm, const std::string& name, std::string* err) {
-    lua_State* L = luaState(vm);
-    const int base = lua_gettop(L);
-    lua_getglobal(L, "vehicle");
-    if (!lua_istable(L, -1)) { lua_settop(L, base); return fail(err, "no global `vehicle` table"); }
-    lua_getfield(L, -1, name.c_str());
-    if (!lua_istable(L, -1)) { lua_settop(L, base); return fail(err, "no `vehicle." + name + "` table"); }
-    lua_setfield(L, -2, "fleet");   // vehicle.fleet = vehicle[name]
-    lua_settop(L, base);
-    return true;
-}
 
 bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
                       std::string* err) {
@@ -284,6 +247,9 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
         lua_getfield(L, rec, "mid_from");
         body.midFrom = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
         lua_pop(L, 1);
+        lua_getfield(L, rec, "far_from");
+        body.farFrom = lua_isnumber(L, -1) ? lua_tonumber(L, -1) : 0.0;
+        lua_pop(L, 1);
         lua_getfield(L, rec, "see_into");
         body.seeInto = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
@@ -314,6 +280,8 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
             lua_pop(L, 1);
         };
         readPoints("seats", body.seats);
+        readPoints("seat_facing", body.seatFacing);
+        readPoints("seat_rows", body.seatRows);   // ({ row, along } pairs: read as points, the third number 0)
         readPoints("doors", body.doors);
         // bus_doors = { { body = Mesh, glass = Mesh, slide = {x,y,z} }, ... } (ADR-0356)
         lua_getfield(L, rec, "bus_doors");
@@ -363,54 +331,21 @@ bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
     return true;
 }
 
-int fleetSlotCount(ScriptVM& vm) {
-    lua_State* L = luaState(vm);
-    const int base = lua_gettop(L);
-    int n = 0;
-    lua_getglobal(L, "vehicle");
-    if (lua_istable(L, -1)) {
-        lua_getfield(L, -1, "fleet");
-        if (lua_istable(L, -1)) n = static_cast<int>(luaL_len(L, lua_gettop(L)));
-    }
-    lua_settop(L, base);
-    return n;
-}
-
-bool loadFleetCatalogueEntry(ScriptVM& vm, int slot, Vec3& size,
-                             std::string& className, std::string* err) {
-    lua_State* L = luaState(vm);
-    const int base = lua_gettop(L);
+bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, std::string* err) {
+    // its body as it follows a road: the engine's reader, the one the roads are checked with (fleet_lua.h)
+    FleetSlotBody body;
+    if (!loadFleetSlotBody(vm, slot, body, err)) return false;
     const std::string where = "vehicle.fleet[" + std::to_string(slot + 1) + "]";
-    if (!pushFleetSlot(L, base, slot, where, err)) return false;
-    const int rec = lua_gettop(L);
-
-    // Deliberately does NOT touch `build` — reading a car's measurements must
-    // not cost a car's geometry.
-    size = vec3Field(L, rec, "size", Vec3(0, 0, 0));
-    className = strField(L, rec, "class");
-    lua_settop(L, base);
-
-    if (size.x < 0 || size.y < 0 || size.z < 0)
-        return fail(err, where + ": `size` has a negative component");
-    return true;
-}
-
-bool loadFleetHandling(ScriptVM& vm, int slot, VehicleSpec& out, std::string* err) {
+    driving::VehicleClass c =
+        driving::deriveVehicleClass(body.className, body.length, body.width, body.wheelbase, body.maxSteerDegrees);
     lua_State* L = luaState(vm);
     const int base = lua_gettop(L);
-    const std::string where = "vehicle.fleet[" + std::to_string(slot + 1) + "]";
     if (!pushFleetSlot(L, base, slot, where, err)) return false;
-    lua_getfield(L, lua_gettop(L), "handling");
-    if (!lua_istable(L, -1)) {
-        lua_settop(L, base);
-        return fail(err, where + ": no `handling` table");
-    }
-    VehicleSpec spec;
-    readVehicleHandling(L, lua_gettop(L), spec);
+    lua_getfield(L, lua_gettop(L), "driving");
+    const bool ok = driving::readVehicleClassBlock(L, -1, where + ".driving", c, err);
     lua_settop(L, base);
-    if (spec.config.wheels.size() < 2) return fail(err, where + ": `handling` has no wheels");
-    out = std::move(spec);
-    return true;
+    if (ok) out = std::move(c);
+    return ok;
 }
 
 bool loadFleetDrivable(ScriptVM& vm, int slot, std::string& recipe, Vec3& color) {

@@ -1,4 +1,5 @@
 #include "day_night_system.h"
+#include "../procgen/city/roads/road_model.h"   // the streets' centre lines: the city's footprint
 #include "../components.h"
 #include "../procgen/noise.h"
 #include "../procgen/terrain.h"          // terrainHeight: the horizon raster
@@ -324,20 +325,23 @@ void DayNightSystem::seedFromConfig(const DayNightConfig& c) {
     }
 }
 
-// The city's footprint: the bounding circle of the level's road network's nodes (LevelRoadGraph, the one graph; a
+// The city's footprint: the bounding circle of the level's road model's street centre lines (LevelRoadModel::cities; a
 // lanes city's RoadEntity graph is empty, ADR-0374). Found once (roads are level data); a level with no roads has no
 // city and no pollution anywhere.
 void DayNightSystem::findCityBounds(FrameContext& ctx) {
     if (cityBoundsKnown_) return;
     double minX = 1e30, minZ = 1e30, maxX = -1e30, maxZ = -1e30;
     bool any = false;
-    ctx.world.each<LevelRoadGraph>([&](Entity, LevelRoadGraph& g) {
-        for (const RoadNode& n : g.graph.nodes) {
-            minX = std::min(minX, static_cast<double>(n.pos.x));
-            maxX = std::max(maxX, static_cast<double>(n.pos.x));
-            minZ = std::min(minZ, static_cast<double>(n.pos.y));
-            maxZ = std::max(maxZ, static_cast<double>(n.pos.y));
+    ctx.world.each<LevelRoadModel>([&](Entity, LevelRoadModel& m) {
+        for (const std::shared_ptr<RoadModel>& c : m.cities) {
+            if (!c) continue;
+            for (const Vec2& n : c->linePoints) {
+            minX = std::min(minX, static_cast<double>(n.x));
+            maxX = std::max(maxX, static_cast<double>(n.x));
+            minZ = std::min(minZ, static_cast<double>(n.y));
+            maxZ = std::max(maxZ, static_cast<double>(n.y));
             any = true;
+            }
         }
     });
     if (!any) return;
@@ -374,6 +378,7 @@ void DayNightSystem::applyRequests(FrameContext&) {
             enabled = true;
         }
         if (r.terrain >= 0) terrainShadows_ = r.terrain > 0;
+        if (r.physicalSky >= 0) physicalSky_ = r.physicalSky > 0;
         if (r.hud >= 0) skyHud_ = r.hud > 0;
         if (!r.chart.empty()) writeSkyChart(r.chart);
         if (r.moon >= 0.0 || r.moonAuto) {
@@ -416,6 +421,11 @@ void DayNightSystem::applyRequests(FrameContext&) {
 }
 
 void DayNightSystem::publishStatus(FrameContext& ctx, bool active) {
+    {   // the hour, for whoever reads the game's clock (GameClock)
+        Entity holder;
+        ctx.world.each<GameClock>([&](Entity e, GameClock& c) { holder = e; c.hour = cycle.timeOfDay * 24.0; });
+        if (!holder.valid()) ctx.world.add<GameClock>(ctx.world.create(), GameClock{cycle.timeOfDay * 24.0});
+    }
     char buf[384];
     const DayNightState st = cycle.evaluate();
     std::snprintf(buf, sizeof(buf),
@@ -663,9 +673,13 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
     lit.exposure = baseExposure_ * (1.0f + (kNightAdapt - 1.0f) * (1.0f - dayEase));
     nightAdapt_ = baseExposure_ > 0.0f ? lit.exposure / baseExposure_ : 1.0f;
 
-    static const bool physical = [] { const char* e = std::getenv("RT_SKY"); return e && std::string(e) == "physical"; }();
-    if (physical) applyPhysicalSky(ctx, st);
-    else lit.physicalSky.enabled = false;
+    if (physicalSky_) {
+        applyPhysicalSky(ctx, st);
+    } else {
+        lit.physicalSky.enabled = false;
+        glowPerNit_ = 0.0;      // (the glows back to their old values)
+        autoExposure_ = -1.0f;  // (and the eye snaps, not adapts, when the physical sky comes back)
+    }
 }
 
 // THE PHYSICAL SKY (ADR-0367): the sun and the moon through the atmosphere model -- their colour and strength at the
@@ -1089,6 +1103,9 @@ void DayNightSystem::render(FrameContext& ctx) {
             cycle.dayOfYear = doy;
             if (enabled) applyLighting(ctx);
         }
+        // THE PHYSICAL SKY (ADR-0367; on by default since ADR-0505): off draws the old analytic day model, and the
+        // ray-traced reflections (which need it) stop.
+        if (ImGui::Checkbox("Physical sky##physsky", &physicalSky_)) { if (enabled) applyLighting(ctx); }
         // The stars.
         if (ImGui::Checkbox("Stars##stars", &stars_)) { if (enabled) applyLighting(ctx); }
         ImGui::SameLine();

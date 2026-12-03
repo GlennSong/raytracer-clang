@@ -112,7 +112,29 @@ void PlayingState::fixedUpdate(FrameContext& ctx) {
 }
 
 void PlayingState::render(FrameContext& ctx) {
-    for (auto& system : systems) system->render(ctx);
+    // RT_DUMP_STATS: each system's render(), as update's and fixedUpdate's are
+    static const bool dumpStats = std::getenv("RT_DUMP_STATS") != nullptr;
+    if (!dumpStats) {
+        for (auto& system : systems) system->render(ctx);
+    } else {
+        static std::vector<double> ms;
+        static int calls = 0;
+        ms.resize(systems.size(), 0.0);
+        for (std::size_t i = 0; i < systems.size(); ++i) {
+            const auto t0 = std::chrono::steady_clock::now();
+            systems[i]->render(ctx);
+            ms[i] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        }
+        if (++calls % 300 == 0) {
+            for (std::size_t i = 0; i < systems.size(); ++i)
+                if (ms[i] / calls > 0.05) {
+                    const System& sys = *systems[i];   // see the update() note above
+                    LOG_INFO << "[stats] render " << (ms[i] / calls) << " ms  " << typeid(sys).name();
+                }
+            std::fill(ms.begin(), ms.end(), 0.0);
+            calls = 0;
+        }
+    }
 
 #ifdef RT_ENABLE_IMGUI
     if (ctx.renderer.showHud) {

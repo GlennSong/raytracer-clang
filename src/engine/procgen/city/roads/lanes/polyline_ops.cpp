@@ -12,13 +12,13 @@ void frames(const std::vector<Vec2>& xy, std::vector<Vec2>& tan, std::vector<Vec
     for (size_t i = 0; i < n; ++i) { tan[i] = tangentAt(xy, i); nrm[i] = perp(tan[i]); }
 }
 
-Vec2 tangentAt(const std::vector<Vec2>& xy, size_t i, double minLen) {
+Vec2 tangentAt(Span<Vec2> xy, size_t i, double minLen) {
     if (xy.size() < 2) return {1, 0};
     size_t j = std::min(i + 1, xy.size() - 1), k = i == 0 ? 0 : i - 1; Vec2 d = xy[j] - xy[k];
     return d.length() > minLen ? normalize(d) : Vec2(1, 0);
 }
 
-Projection project(const std::vector<Vec2>& xy, const std::vector<double>& s, const Vec2& p) {
+Projection project(Span<Vec2> xy, Span<double> s, const Vec2& p) {
     Projection best; best.distance = std::numeric_limits<double>::infinity();
     if (xy.size() == 1) { best.distance = distance(xy[0], p); return best; }
     for (size_t i = 0; i + 1 < xy.size(); ++i) {
@@ -29,24 +29,41 @@ Projection project(const std::vector<Vec2>& xy, const std::vector<double>& s, co
     return best;
 }
 
-Vec2 pointAt(const std::vector<Vec2>& xy, const std::vector<double>& s, double station) {
-    if (station <= s.front()) return xy.front();
-    if (station >= s.back()) return xy.back();
-    size_t k = std::upper_bound(s.begin(), s.end(), station) - s.begin();
-    double f = (station - s[k-1]) / std::max(s[k] - s[k-1], 1e-12); return lerp(xy[k-1], xy[k], f);
+// These three are polyline.h's station readers over the whole vector (the lane graph reads ranges with the same ones).
+Vec2 pointAt(Span<Vec2> xy, Span<double> s, double station) {
+    return pointAtStation(xy.data(), s.data(), s.size(), station);
 }
 
-Vec2 tangentAtStation(const std::vector<Vec2>& xy, const std::vector<double>& s, double station) {
-    Vec2 a = pointAt(xy, s, std::max(station - 0.5, s.front())), b = pointAt(xy, s, std::min(station + 0.5, s.back()));
-    Vec2 d = b - a; return d.length() > 1e-12 ? normalize(d) : tangentAt(xy, 0);
+Vec2 tangentAtStation(Span<Vec2> xy, Span<double> s, double station) {
+    const Vec2 d = chordAtStation(xy.data(), s.data(), s.size(), station);
+    return d.length() > kShortestStationSpan ? normalize(d) : tangentAt(xy, 0);
+}
+
+Vec2 smoothTangentAtStation(Span<Vec2> xy, Span<double> s, double station) {
+    if (xy.size() < 2) return tangentAtStation(xy, s, station);
+    // the direction of the smooth curve through the points (a Catmull-Rom spline: at each point the chord across it, as
+    // tangentAt), so the direction turns at a rate that runs on without a jump from one segment into the next
+    const StationSpot spot = spotAtStation(s.data(), s.size(), station);
+    const std::size_t k = spot.seg, last = xy.size() - 1;
+    const Vec2 p0 = xy[k], p1 = xy[k + 1];
+    const Vec2 m0 = (xy[std::min(k + 1, last)] - xy[k == 0 ? 0 : k - 1]) * (k == 0 ? 1.0 : 0.5);
+    const Vec2 m1 = (xy[std::min(k + 2, last)] - xy[k]) * (k + 2 > last ? 1.0 : 0.5);
+    const double t = spot.t;
+    const Vec2 d = p0 * (6 * t * t - 6 * t) + m0 * (3 * t * t - 4 * t + 1) + p1 * (6 * t - 6 * t * t) + m1 * (3 * t * t - 2 * t);
+    return d.length() > kShortestStationSpan ? normalize(d) : tangentAtStation(xy, s, station);
 }
 
 double interp(const std::vector<double>& xs, const std::vector<double>& ys, double x) {
-    if (xs.empty()) return 0.0;
-    if (x <= xs.front()) return ys.front();
-    if (x >= xs.back()) return ys.back();
-    size_t k = std::upper_bound(xs.begin(), xs.end(), x) - xs.begin();
-    double f = (x - xs[k-1]) / std::max(xs[k] - xs[k-1], 1e-12); return ys[k-1] + (ys[k] - ys[k-1]) * f;
+    return valueAtStation(xs.data(), ys.data(), xs.size(), x);
+}
+
+std::vector<Vec2> sliceAtStations(const std::vector<Vec2>& xy, const std::vector<double>& s, double from, double to,
+                                  double minGap) {
+    std::vector<Vec2> out;
+    if (xy.empty() || s.size() != xy.size()) return out;
+    const double a = std::clamp(from, s.front(), s.back()), b = std::clamp(std::max(from, to), s.front(), s.back());
+    stretchAtStations(xy.data(), s.data(), xy.size(), a, b, minGap, out);   // the one function (polyline.h)
+    return out;
 }
 
 std::vector<Vec2> crossings(const std::vector<Vec2>& a, const std::vector<Vec2>& b) {
@@ -70,8 +87,16 @@ std::vector<Vec2> crossings(const std::vector<Vec2>& a, const std::vector<Vec2>&
     return out;
 }
 
-SegmentGrid::SegmentGrid(const std::vector<Vec2>& xy, double cell) : pts_(xy), cell_(cell) {
+SegmentGrid::SegmentGrid(Span<Vec2> xy, double cell) : pts_(xy.begin(), xy.end()), cell_(cell) {
     if (xy.size() < 2) return;
+    // the runs of kRun segments and their boxes, for project()
+    for (size_t first = 0; first + 1 < xy.size(); first += kRun) {
+        Run r{1e300, 1e300, -1e300, -1e300};
+        for (size_t i = first; i <= std::min(first + kRun, xy.size() - 1); ++i) {
+            r.x0 = std::min(r.x0, xy[i].x); r.y0 = std::min(r.y0, xy[i].y); r.x1 = std::max(r.x1, xy[i].x); r.y1 = std::max(r.y1, xy[i].y);
+        }
+        runs_.push_back(r);
+    }
     s_.assign(xy.size(), 0.0); for (size_t i = 1; i < xy.size(); ++i) s_[i] = s_[i-1] + distance(xy[i-1], xy[i]);
     double x1 = -1e300, y1 = -1e300; x0_ = y0_ = 1e300;
     for (const Vec2& p : xy) { x0_ = std::min(x0_, p.x); y0_ = std::min(y0_, p.y); x1 = std::max(x1, p.x); y1 = std::max(y1, p.y); }
@@ -98,6 +123,39 @@ double SegmentGrid::distanceWithin(const Vec2& p, double radius, double* station
         }
     }
     return best <= radius ? best : std::numeric_limits<double>::infinity();
+}
+
+Projection SegmentGrid::project(Span<Vec2> xy, Span<double> s, const Vec2& p) const {
+    if (pts_.size() < 2 || xy.size() != pts_.size() || s.size() != xy.size() || runs_.empty() || !std::isfinite(p.x) || !std::isfinite(p.y) ||
+        !(xy[0].x == pts_[0].x && xy[0].y == pts_[0].y) || !(xy[xy.size() - 1].x == pts_.back().x && xy[xy.size() - 1].y == pts_.back().y))
+        return lanes::project(xy, s, p);
+    // THE RUNS NEAREST FIRST: each run's box's distance from p is the least any of its segments can be
+    thread_local std::vector<std::pair<double, uint32_t>> order;
+    order.clear();
+    for (uint32_t r = 0; r < runs_.size(); ++r) {
+        const Run& run = runs_[r];
+        const double dx = p.x < run.x0 ? run.x0 - p.x : p.x > run.x1 ? p.x - run.x1 : 0.0;
+        const double dy = p.y < run.y0 ? run.y0 - p.y : p.y > run.y1 ? p.y - run.y1 : 0.0;
+        order.emplace_back(std::sqrt(dx * dx + dy * dy), r);
+    }
+    std::sort(order.begin(), order.end());
+    Projection best;
+    best.distance = std::numeric_limits<double>::infinity();
+    bool found = false;
+    for (const std::pair<double, uint32_t>& o : order) {
+        // (a run whose box is exactly the best distance off may still hold a lower segment that ties: it is read)
+        if (found && o.first > best.distance) break;
+        const size_t first = static_cast<size_t>(o.second) * kRun, last = std::min(first + kRun, xy.size() - 1);
+        for (size_t i = first; i < last; ++i) {
+            Real t = 0;
+            const double dist = distance(closestOnSegment(p, xy[i], xy[i + 1], &t, 1e-18), p);   // (project's own arithmetic)
+            if (!found || dist < best.distance || (dist == best.distance && i < best.segment)) {
+                found = true;
+                best.distance = dist; best.segment = i; best.t = t; best.station = s[i] + (s[i + 1] - s[i]) * t;
+            }
+        }
+    }
+    return best;
 }
 
 }  // namespace roads::lanes

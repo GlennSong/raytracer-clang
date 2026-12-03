@@ -54,6 +54,7 @@ public:
     void submitUi(const std::vector<UiQuad>& quads) override;
     RenderStats getRenderStats() const override;
     const OcclusionDepth* occlusionDepth() const override;
+    int shadowCascades(CascadeFit* out) const override;
 
     void beginFrame() override;
     void setCamera(const CameraState& camera) override;
@@ -75,6 +76,8 @@ public:
     void setCrowdRoutes(const std::vector<uint32_t>& pairs, std::size_t firstChanged) override;
     void setCrowdAgents(const std::vector<CrowdAgent>& agents, const std::vector<uint32_t>& dirty, bool all) override;
     void setCrowdClock(float simSeconds) override;
+    void setCrowdPosed(const std::vector<CrowdPosed>& posed) override;
+    void setCrowdPosedClock(float tickFraction) override;
     uint32_t crowdTravellers() const override;
     uint32_t crowdDrawn() const override;
 

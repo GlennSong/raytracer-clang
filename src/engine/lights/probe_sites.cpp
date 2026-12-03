@@ -1,5 +1,5 @@
 #include "probe_sites.h"
-#include "../procgen/city/road_network.h"
+#include "../procgen/city/roads/road_model.h"   // the streets the sites stand along
 
 #include <algorithm>
 #include <cmath>
@@ -12,7 +12,7 @@ namespace {
 uint64_t mergeKey(int64_t cx, int64_t cz) { return (static_cast<uint64_t>(cx) << 32) ^ static_cast<uint64_t>(static_cast<uint32_t>(cz)); }
 }  // namespace
 
-void placeProbeSites(const RoadGraph& g, const ProbeGroundFn& ground, const ProbeRules& rules, std::vector<ProbeSite>& out) {
+void placeProbeSites(const RoadModel& map, const ProbeGroundFn& ground, const ProbeRules& rules, std::vector<ProbeSite>& out) {
     const double spacing = std::max(rules.spacing, 5.0);
     const double merge = std::max(rules.merge, 1.0);
     // the sites so far, by merge cell, so a junction's arms share one
@@ -30,31 +30,30 @@ void placeProbeSites(const RoadGraph& g, const ProbeGroundFn& ground, const Prob
             }
         return false;
     };
-    // a node's carriageway height (absolute)
-    auto nodeY = [&](const RoadNode& n) {
-        return n.elevAbsolute ? static_cast<double>(n.elev) : ground(n.pos.x, n.pos.y) + n.elev;
-    };
-    for (const RoadEdge& e : g.edges) {
-        if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(g.nodes.size()) || e.b >= static_cast<int>(g.nodes.size())) continue;
-        const RoadNode& na = g.nodes[static_cast<std::size_t>(e.a)];
-        const RoadNode& nb = g.nodes[static_cast<std::size_t>(e.b)];
-        const double dx = nb.pos.x - na.pos.x, dz = nb.pos.y - na.pos.y;
+    // the road model's streets, each piece of each centre line once (#306: the street map's links were), at the height
+    // the model draws each street's road (RoadModel::streetHeightAt: on a deck, the deck), `ground` only where it cannot
+    // say
+    for (uint32_t si = 0; si < map.streets.size(); ++si) {
+        const ModelStreet& S = map.streets[si];
+        if (S.section.footway || S.line.count < 2) continue;
+        for (uint32_t i = S.line.first; i + 1 < S.line.end(); ++i) {
+        const Vec2 pa = map.linePoints[i], pb = map.linePoints[i + 1];
+        const double dx = pb.x - pa.x, dz = pb.y - pa.y;
         const double len = std::sqrt(dx * dx + dz * dz);
         if (len < 1e-3) continue;
         const double ux = dx / len, uz = dz / len;
         const int n = std::max(1, static_cast<int>(std::lround(len / spacing)));
-        // at grade both ends: follow the ground between them; a deck or a ramp: the line between its ends
-        const bool atGrade = !na.elevAbsolute && !nb.elevAbsolute;
-        const double ya = nodeY(na), yb = nodeY(nb);
         // the box: the piece of street this site stands for (with a little overlap), past the kerbs to the frontages
         const double along = len / n * 0.5 + 5.0;
-        const double across = e.width * 0.5 + rules.side;
+        const double across = S.section.travelWidth() * 0.5 + rules.side;
         const double hx = std::fabs(ux) * along + std::fabs(uz) * across;
         const double hz = std::fabs(uz) * along + std::fabs(ux) * across;
         for (int k = 0; k < n; ++k) {
             const double t = (k + 0.5) / n;
-            const double x = na.pos.x + dx * t, z = na.pos.y + dz * t;
-            const double road = atGrade ? ground(x, z) + na.elev + (nb.elev - na.elev) * t : ya + (yb - ya) * t;
+            const double x = pa.x + dx * t, z = pa.y + dz * t;
+            Real drawn = 0;
+            const double road = map.streetHeightAt(ModelStreetId(si), Vec2(static_cast<Real>(x), static_cast<Real>(z)), drawn)
+                                    ? static_cast<double>(drawn) : ground(x, z);
             ProbeSite s;
             s.position = Vec3(x, road + rules.height, z);
             if (nearOne(s.position)) continue;
@@ -63,6 +62,7 @@ void placeProbeSites(const RoadGraph& g, const ProbeGroundFn& ground, const Prob
             const int64_t cx = static_cast<int64_t>(std::floor(x / merge)), cz = static_cast<int64_t>(std::floor(z / merge));
             cells[mergeKey(cx, cz)].push_back(out.size());
             out.push_back(s);
+        }
         }
     }
 }

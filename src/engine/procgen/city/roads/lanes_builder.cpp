@@ -5,7 +5,8 @@
 // and because the loader, rt_bake and the editor's bake button must all get the
 // same city to the byte. So this builder does not build — it OBTAINS, and hands
 // the three products out of what the city producer made: the conformed ground, the
-// cell meshes, and the class-faithful twin that everything routes on.
+// cell meshes, and the lot pass's twin of the streets (agents route on the street map the loader builds from the
+// road model, ADR-0425).
 //
 // That is also why it needs the level rather than just the road entity.
 #include "road_builder.h"
@@ -70,17 +71,11 @@ public:
         return out;
     }
 
-    // What everything routes on: the twin derived from the built pavement, not from
-    // the plan that produced it (the pavement is the source of truth).
-    RoadGraph navGraph(const RoadBuildInput& in) const override {
-        const lanes::CityProducts* p = products(in);
-        return p ? p->nav : RoadGraph{};
-    }
-    bool ownsNavGraph() const override { return true; }
+    bool pavesCity() const override { return true; }
 
 private:
-    // One obtain per level, not one per question: ground(), build() and navGraph()
-    // are three views of the same city.
+    // One obtain per level, not one per question: ground() and build()
+    // are two views of the same city.
     const lanes::CityProducts* products(const RoadBuildInput& in) const {
         // A caller working from the level's JSON ALONE has no level to obtain against.
         // It gets nothing, by design and without a complaint: a lane-built city's ground
@@ -127,7 +122,7 @@ private:
             return nullptr;
         }
         LOG_INFO << "[roads/lanes] " << in.levelPath << " e" << ordinal << ": " << p.cells.size()
-                 << " cell meshes, " << p.nav.edges.size() << " nav edges, " << p.holes.size()
+                 << " cell meshes, " << p.holes.size()
                  << " pavement holes, bundle " << status;
         slot = std::move(p);
         return &*slot;

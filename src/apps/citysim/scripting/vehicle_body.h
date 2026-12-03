@@ -3,6 +3,8 @@
 
 #include "../../../renderer/renderer.h"   // RenderMesh, Vertex, Vec3
 #include "../../../engine/scripting/vehicle_spec.h"   // VehicleSpec, readVehicleHandling
+#include "../../../engine/scripting/fleet_lua.h"      // the fleet's slots: count, class and size, handling
+#include "../../driving/vehicle_class.h"              // driving::VehicleClass (#248)
 
 #include <string>
 #include <vector>
@@ -65,9 +67,11 @@ struct CarBodyRecipe {
     // (the near body, its glass and cabin stop there). Empty: the near body is drawn at every distance.
     RenderMesh mid;
     double midFrom = 0.0;
-    // The FAR stand-in (`far`): the car's own silhouette in a few hundred triangles, in its colour, for the city's far
-    // band and the GPU crowd. Empty: the band's two-box stand-in.
+    // The FAR stand-in (`far`): the car's own silhouette in a few hundred triangles, in its colour, its lenses tagged,
+    // drawn from `farFrom` metres out (the mid form, or the near body where there is none, stops there; ADR-0570).
+    // Empty or farFrom 0: none, and the form before it is drawn to the level's simBody distance.
     RenderMesh far;
+    double farFrom = 0.0;
     bool seeInto = false;
     // `glass_opacity`: the clear glass's (a see-into or near car's), read as its absorption by mesh.frag's glass
     // filter -- a bus's tinted saloon glass is darker than a car's clear side window
@@ -76,6 +80,8 @@ struct CarBodyRecipe {
     // Seat hip points (body-local), for drawing people IN the vehicle: the
     // driver, and one per passenger seat. Empty when the recipe has none.
     std::vector<Vec3> seats;
+    std::vector<Vec3> seatFacing;   // beside each of `seats`: the way its rider faces (unit; empty: forward, +Z) (ADR-0485)
+    std::vector<Vec3> seatRows;     // ...and its row (x) and place along the row (y), for a party sitting together (ADR-0577)
     std::vector<Vec3> doors;   // floor points a passenger steps off from
     // A BUS's DOOR LEAVES (ADR-0356): drawn apart from the body, each slid by `slide` (body frame) as the bus stands at
     // its stop with its doors open -- its painted leaf and its glass
@@ -110,36 +116,13 @@ struct CarBodyRecipe {
 bool loadFleetCarBody(ScriptVM& vm, int slot, CarBodyRecipe& out,
                       std::string* err = nullptr);
 
-// How many slots `vehicle.fleet` declares. THE FLEET'S LENGTH IS THE ASSET'S TO
-// DECIDE: it used to be a C++ constant (the size of city_meshes' colour table),
-// so a thirteenth slot in vehicles.lua was silently never built and a shorter
-// fleet left every missing slot falling back to a box car. Returns 0 when there
-// is no fleet to count (no global, not an array), which the caller reads as
-// "use the built-in fleet".
-int fleetSlotCount(ScriptVM& vm);
+// (How many slots the fleet has, choosing a named fleet, a slot's class and size and its handling: the engine's fleet
+// reader, engine/scripting/fleet_lua.h, included above. The roads read the fleet with it too.)
 
-// Point `vehicle.fleet` at one of the script's NAMED fleets (vehicles.lua: fleet_kit, classic, fleet_mixed),
-// after the script has run -- a level's citysim.fleet. False (err filled, fleet untouched) when there is no
-// such table.
-bool selectFleet(ScriptVM& vm, const std::string& name, std::string* err = nullptr);
-
-// The CATALOGUE half of a slot — its class name and its size — without building
-// any geometry. A recipe may publish its body behind a `build()` function; this
-// never calls it, so reading what a car MEASURES costs nothing while reading
-// what it LOOKS like costs a mesh.car shell. The sim needs only the former, and
-// needs it for every headless run.
-//
-// `size` is left zero when the slot declares none (a legacy recipe): the caller
-// keeps its built-in dimensions for that slot. Returns false only for a missing
-// global, a missing/out-of-range slot, or a malformed entry.
-bool loadFleetCatalogueEntry(ScriptVM& vm, int slot, Vec3& size,
-                             std::string& className, std::string* err = nullptr);
-
-// The HANDLING half of a slot (item 23, #117): its `handling` table -- the same one a drivable spec of its kit or
-// class publishes (vehicles.lua class_handling / kit_handling) -- read by the one handling reader into a spec whose
-// config is what a physical-tier car or a commandeered one drives with. No geometry is built. False (err filled)
-// when the slot has none or it carries no wheels.
-bool loadFleetHandling(ScriptVM& vm, int slot, VehicleSpec& out, std::string* err = nullptr);
+// THE SLOT AS THE DRIVING MODEL SEES IT (#248): its body as it follows a road (fleet_lua.h loadFleetSlotBody: class
+// name, length, width, wheelbase, largest steering angle) and the tightest turn from that; then its `driving` block for
+// the rest. No geometry is built. False (err filled) when any part is missing or malformed.
+bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, std::string* err = nullptr);
 
 // THE SLOT AS THE PLAYER'S CAR (ADR-0355; Glenn: "Why is an SUV in the world different than mine? I can't open the
 // hatch"): its `drivable` recipe (the menu's -- "kit_suv") and its paint `color`, so a car taken from the traffic is

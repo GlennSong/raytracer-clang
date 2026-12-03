@@ -8,6 +8,7 @@
 #include "procgen/city/city_svg.h"     // the layered city map
 #include "procgen/city/building_records.h"   // `lot?`: what is actually here
 #include "application.h"
+#include "../sim_phase.h"   // sim threads (ADR-0560)
 #include "event_types.h"
 #include "systems/camera_system.h"   // CameraPoseRequest, CameraDetachRequest
 #include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest
@@ -17,9 +18,15 @@
 #include "systems/vehicle_system.h"  // VehicleSpawnRequest
 #include "systems/interact_broker_system.h"   // InteractRequest
 #include "systems/elevator_system.h"   // ElevatorRequest
-#include "control/city_requests.h"     // PossessRequest, RideRequest, CityLayerRequest, JitterRequest, ...
+#include "control/city_requests.h"     // PossessRequest, CityLayerRequest, JitterRequest, ...
 #include "systems/debug_overlay_system.h"   // static settings<->renderer mapping (control `render`)
 #include "../log.h"
+#include "model_inspect.h"   // models?, model?
+#include "model_motion.h"    // model_set
+#include "model_overlay.h"   // model_overlay
+#ifdef RT_ENABLE_SCRIPTING
+#include "scripting/prefab_list.h"   // prefabs?, prefab?
+#endif
 #include "engine/bundle/bundle.h"
 #include "engine/bundle/bake.h"
 #include <algorithm>
@@ -127,6 +134,23 @@ void Application::registerCameraVerbs() {
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
                      "(stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
                      unanswered("a CloudMapSystem: a level with volumetric clouds and clouds.lua"));
+    commandTable.add("report", "report [note]",
+                     "Make a field report as F9 does (field_report.h), without the note box: the shot, the facts and "
+                     "this note, saved to the reports folder once the frame lands. Read the log for the folder.",
+                     [this](const ControlCommand& cmd) -> std::string {
+#ifdef RT_DEV_TOOLS
+        if (reportPhase_ != ReportPhase::Idle) return "err report: one is being made";
+        startFieldReport(cmd.rest, true);
+        return report_.dir.empty() ? "err report: no folder (" + reportToast_ + ")" : "ok report " + report_.dir;
+#else
+        (void)cmd;
+        return "err report: a build without RT_DEV_TOOLS";
+#endif
+    });
+    commandTable.add("aim?", "aim?",
+                     "What the view's centre is on: the point, how far, the surface, and the entity whose body it is "
+                     "(the player's own car is looked through). The field report's \"looking at\".",
+                     unanswered("a TeleportSystem: play mode"));
     commandTable.add("frame?", "frame?", "The last `frame`: what it found, its box and the eye it chose.",
                      unanswered("a CameraSystem"));
     commandTable.add("lots?", "lots?", "Every recipe the city grew, with how many lots of each (the names `frame lot` takes).",
@@ -172,15 +196,21 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan> <on|off>",
-                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer.",
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain> <on|off>",
+                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer "
+                     "(brain: the agent brain's markers, plan line, panel and names; the / key).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 2) return "err usage: overlay <name> <on|off>";
         const std::string& what = cmd.args[0];
         const bool on = cmd.args[1] == "on" || cmd.args[1] == "1";
         if (what == "hud") { rendererPtr->showHud = on; return "ok hud"; }
         if (what == "ui") { rendererPtr->uiHidden = !on; return "ok ui"; }
-        if (what == "debug") { setDebugOverlay(on); return "ok debug"; }
+        if (what == "debug") {
+            // the report box is on top of the stack and pops itself: a pop here would take the box, not the overlay
+            if (reportPhase_ == ReportPhase::Open) return "err overlay debug: a field report box is open";
+            setDebugOverlay(on);
+            return "ok debug";
+        }
         // Street-lamp POINT LIGHTS, live (the emissive heads stay lit): a
         // LampLightsRequest, which LightSystem hears (ADR-0362; declared in render_system.h).
         if (what == "lamplights") {
@@ -191,13 +221,13 @@ void Application::registerCameraVerbs() {
         // The city sim's debug layers: a CityLayerRequest for CityRenderSystem,
         // the same one the web build's panel (rt_web_city) sends.
         if (what == "master" || what == "agents" || what == "cones" ||
-            what == "nav" || what == "plan") {
+            what == "nav" || what == "plan" || what == "brain") {
             CityLayerRequest r;
             r.layer = what;
             r.on = on;
             return publishRequest(eventBus, r, "overlay " + what, "ok " + what);
         }
-        return "err unknown overlay (hud|ui|debug|lamplights|master|agents|cones|nav|plan)";
+        return "err unknown overlay (hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain)";
     });
 
     commandTable.add("person", "person first|third|toggle",
@@ -259,10 +289,17 @@ void Application::registerCameraVerbs() {
 
 // Time, sky and weather
 void Application::registerSkyVerbs() {
-    commandTable.add("sim", "sim pause|resume|step|speed <x>",
-                     "Pause, resume or single-step the sim clock, or set its speed.",
+    commandTable.add("sim", "sim pause|resume|step|speed <x>|threads <n>",
+                     "Pause, resume or single-step the sim clock, set its speed, or cap the threads the sim's phases use "
+                     "for this session (sim.threads; RT_SIM_THREADS wins when set).",
                      [this](const ControlCommand& cmd) -> std::string {
-        if (cmd.args.empty()) return "err usage: sim pause|resume|step|speed <x>";
+        if (cmd.args.empty()) return "err usage: sim pause|resume|step|speed <x>|threads <n>";
+        if (cmd.args[0] == "threads") {
+            double n;
+            if (cmd.args.size() < 2 || !num(cmd.args[1], n) || n < 1.0) return "err usage: sim threads <n, 1 or more>";
+            sim_phase::setThreads(static_cast<int>(n));
+            return "ok the sim's phases on " + std::to_string(sim_phase::threads()) + " thread(s)";
+        }
         const std::string& what = cmd.args[0];
         if (what == "pause") { clock.setPaused(true); return "ok paused"; }
         if (what == "resume") { clock.setPaused(false); return "ok resumed"; }
@@ -277,8 +314,8 @@ void Application::registerSkyVerbs() {
         return "err unknown sim action";
     });
 
-    commandTable.add("daynight", "daynight <hour 0-24> | hold | run | minutes <n> | day <1-365> | moon <age|auto> | terrain on|off | hud on|off | chart <path.svg>",
-                     "Drive the day/night cycle: set the hour, hold or run it, its length, the calendar day, the moon, terrain shadows, the sky HUD, or write the sky chart.",
+    commandTable.add("daynight", "daynight <hour 0-24> | hold | run | minutes <n> | day <1-365> | moon <age|auto> | terrain on|off | sky physical|classic | hud on|off | chart <path.svg>",
+                     "Drive the day/night cycle: set the hour, hold or run it, its length, the calendar day, the moon, terrain shadows, the physical or classic sky, the sky HUD, or write the sky chart.",
                      [this](const ControlCommand& cmd) -> std::string {
         // A DayNightRequest for DayNightSystem — it works while the sim clock
         // is paused (update still runs), which is exactly the "freeze golden
@@ -293,6 +330,13 @@ void Application::registerSkyVerbs() {
                 return "err usage: daynight terrain on|off";
             r.terrain = cmd.args[1] == "on" ? 1 : 0;
             return send("ok terrain shadows staged");
+        }
+        if (cmd.args[0] == "sky") {
+            // The physical sky (the default, ADR-0505) or the old analytic day model.
+            if (cmd.args.size() < 2 || (cmd.args[1] != "physical" && cmd.args[1] != "classic"))
+                return "err usage: daynight sky physical|classic";
+            r.physicalSky = cmd.args[1] == "physical" ? 1 : 0;
+            return send("ok sky staged");
         }
         if (cmd.args[0] == "hud") {
             // The sky HUD (compass strip + polar chart), debug overlay only.
@@ -492,6 +536,74 @@ void Application::registerSkyVerbs() {
 
 // The player
 void Application::registerPlayerVerbs() {
+    // STAMPED MODELS (#191): the prefabs' model instances in the world, one's make-up, and moving one of its nodes.
+    // They work wherever a prefab stands: a level in the viewer, or the editor's model studio.
+    commandTable.add("models?", "models?",
+                     "The stamped prefabs in the world, numbered: prefab, place, pieces and bodies.",
+                     [this](const ControlCommand&) -> std::string { return "ok " + modelsListing(worldState); });
+    commandTable.add("model?", "model? [n]",
+                     "One stamped model's tree as JSON (n from models?, default 0): each node under its parent with its placement and motion, and its parts, used pieces, markers and collision shapes, each with the script line that made it.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        const std::vector<Entity> all = modelInstances(worldState);
+        const std::size_t n = cmd.args.empty() ? 0 : static_cast<std::size_t>(std::max(0, std::atoi(cmd.args[0].c_str())));
+        if (n >= all.size()) return all.empty() ? "err no stamped model in the world" : "err there are " + std::to_string(all.size()) + " models (0 to " + std::to_string(all.size() - 1) + ")";
+        return "ok " + modelTreeJson(worldState, all[n]);
+    });
+    commandTable.add("model_set", "model_set <node> <value> [speed] [n]",
+                     "Move a moving node of a stamped model: degrees for a turn, metres for a slide; with a speed (per second) it travels there, without it is there at once. n from models?, default 0.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.size() < 2) return "err model_set <node> <value> [speed] [n]";
+        const std::vector<Entity> all = modelInstances(worldState);
+        const std::size_t n = cmd.args.size() > 3 ? static_cast<std::size_t>(std::max(0, std::atoi(cmd.args[3].c_str()))) : 0;
+        if (n >= all.size()) return "err no such stamped model (see models?)";
+        const ModelInstance* mi = worldState.get<ModelInstance>(all[n]);
+        const ProcNode* node = mi != nullptr && mi->model != nullptr ? mi->model->jointAt(cmd.args[0]) : nullptr;
+        if (node == nullptr) return "err the model has no moving node named '" + cmd.args[0] + "' (model? lists them: the rows with a joint)";
+        const double unit = node->motion.kind == ProcMotion::Kind::Turn ? 3.14159265358979323846 / 180.0 : 1.0;
+        const double value = std::atof(cmd.args[1].c_str()), speed = cmd.args.size() > 2 ? std::atof(cmd.args[2].c_str()) : 0.0;
+        std::string why;
+        if (!setModelTarget(worldState, all[n], cmd.args[0], value * unit, speed * unit, &why)) return "err " + why;
+        char buf[96];
+        std::snprintf(buf, sizeof buf, "ok %s %s %.4g", cmd.args[0].c_str(), speed > 0 ? "heading for" : "at", node->motion.clamped(value * unit) / unit);
+        return buf;
+    });
+
+    commandTable.add("model_overlay", "model_overlay [shapes] [markers] [joints] | all | off",
+                     "Draw over every stamped model what it carries that is not drawn: its collision shapes (green: still; orange: on a moving node), its markers (three axes each), its joints (axis, limits, where it is now). Names what to show; no argument answers what is shown.",
+                     [](const ControlCommand& cmd) -> std::string {
+        ModelOverlay& o = modelOverlay();
+        if (!cmd.args.empty()) {
+            ModelOverlay next;
+            for (const std::string& a : cmd.args) {
+                if (a == "all") next.shapes = next.markers = next.joints = true;
+                else if (a == "shapes") next.shapes = true;
+                else if (a == "markers") next.markers = true;
+                else if (a == "joints") next.joints = true;
+                else if (a != "off") return "err model_overlay [shapes] [markers] [joints] | all | off";
+            }
+            o = next;
+        }
+        std::string shown = std::string(o.shapes ? " shapes" : "") + (o.markers ? " markers" : "") + (o.joints ? " joints" : "");
+        return "ok" + (shown.empty() ? std::string(" off") : shown);
+    });
+
+#ifdef RT_ENABLE_SCRIPTING
+    // PREFABS AS DATA (#191): the list's names, and one prefab as the editor's inspector shows it.
+    commandTable.add("prefabs?", "prefabs?",
+                     "The names in prefabs.lua: every thing a level can place a copy of.",
+                     [](const ControlCommand&) -> std::string {
+        std::string why, names;
+        for (const std::string& name : namedPrefabs(std::string(), &why)) names += (names.empty() ? "" : " ") + name;
+        return why.empty() ? "ok " + names : "err " + why;
+    });
+    commandTable.add("prefab?", "prefab? <name>",
+                     "One prefab as JSON: its model and how that is built (recipe and arguments), its physics, draw class and distance, its behaviour script, and the line of prefabs.lua it is on; `error` when its line is wrong.",
+                     [](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.empty()) return "err prefab? <name>";
+        return "ok " + prefabJson(cmd.args[0]);
+    });
+#endif
+
     commandTable.add("teleport", "teleport <x y z [pitch yaw] | x z> | open",
                      "Move the player (the camera when there is none); `x z` lands on the ground. Read the result with teleport?. `open` unfolds the Teleport panel.",
                      [this](const ControlCommand& cmd) -> std::string {
@@ -618,31 +730,20 @@ void Application::registerPlayerVerbs() {
         return publishRequest(eventBus, r, "train_board", "ok staged");
     });
 
+    // `bus_board <bus>`: aboard a bus, standing inside its first door (ADR-0486)
+    commandTable.add("bus_board", "bus_board <bus>",
+                     "Put the player aboard a bus (its number, as buses? gives it), standing inside its first door.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        BusBoardRequest r;
+        double v;
+        if (cmd.args.size() != 1 || !num(cmd.args[0], v) || v < 0) return "err usage: bus_board <bus>";
+        r.bus = static_cast<int>(v);
+        return publishRequest(eventBus, r, "bus_board", "ok staged");
+    });
+
     commandTable.add("interact?", "interact?",
                      "What the interaction focus is on.",
                      unanswered("an InteractBrokerSystem: play mode"));
-
-    commandTable.add("ride", "ride bus|taxi|any|off | ride <x> <z>",
-                     "The player boards the nearest bus or taxi, or gets off; with x z, the possessed agent rides a bus there.",
-                     [this](const ControlCommand& cmd) -> std::string {
-        // One verb, two riders. `ride <x> <z>` sends the possessed agent by bus to a
-        // place (ADR-0091); it was a second handler further down that this one always
-        // returned before, so it never ran.
-        double x, z;
-        if (cmd.args.size() >= 2 && num(cmd.args[0], x) && num(cmd.args[1], z)) {
-            return publishRequest(eventBus, PossessRequest{"ride " + cmd.args[0] + " " + cmd.args[1]}, cmd.name, "ok staged (poll possess?)");
-        }
-        // Otherwise the player boards the nearest bus or cab, or gets off
-        // (city_player_transit.h). NPCs have been riding since RideBook; this is the player's seat.
-        const std::string what = cmd.args.empty() ? "any" : cmd.args[0];
-        RideRequest r;
-        if (what == "off") r.mode = 0;
-        else if (what == "bus") r.mode = 1;
-        else if (what == "taxi" || what == "cab") r.mode = 2;
-        else if (what == "any") r.mode = 3;
-        else return "err usage: ride bus|taxi|any|off  (or ride <x> <z> for the possessed agent)";
-        return publishRequest(eventBus, r, "ride", "ok ride " + what + " staged");
-    });
 
     commandTable.add("elevator", "elevator call | pick <delta>",
                      "Press the elevator call key, or move the panel's floor selection by delta.",
@@ -677,31 +778,27 @@ void Application::registerPossessionVerbs() {
     // publish a PossessRequest (control/city_requests.h); CityPossessSystem
     // (registered by city-running states) hears it and answers possess?,
     // look? and agent?. In a state without that system the verbs say so.
-    commandTable.add("possess", "possess car|walker [x z]",
-                     "Take over a city car or walker (the nearest, or the one nearest x z). Poll possess?.",
+    // (Only a walker: possession's own car driver went with the old driving, ADR-0459. A possessed walker can still
+    // `board` a household's car of the new driving.)
+    commandTable.add("possess", "possess walker [x z]",
+                     "Take over a city walker (the nearest, or the one nearest x z). Poll possess?.",
                      [this](const ControlCommand& cmd) -> std::string {
-        if (cmd.args.empty() ||
-            (cmd.args[0] != "car" && cmd.args[0] != "walker"))
-            return "err usage: possess <car|walker> [x z]";
+        if (cmd.args.empty() || cmd.args[0] != "walker") return "err usage: possess walker [x z]";
         std::string staged = cmd.args[0];
         for (size_t i = 1; i < cmd.args.size() && i < 3; ++i)
             staged += " " + cmd.args[i];
         return publishRequest(eventBus, PossessRequest{staged}, cmd.name, "ok staged (poll possess?)");
     });
 
-    {
-        const ControlCommands::Handler h = [this](const ControlCommand& cmd) -> std::string {
-            double x, z;
-            if (cmd.args.size() < 2 || !num(cmd.args[0], x) || !num(cmd.args[1], z))
-                return "err usage: " + cmd.name + " <x> <z>";
-            const std::string line = (cmd.name == "drive_to" ? "driveto " : "walkto ") + cmd.args[0] + " " + cmd.args[1];
-            return publishRequest(eventBus, PossessRequest{line}, cmd.name, "ok staged (poll possess?)");
-        };
-        commandTable.add("drive_to", "drive_to <x> <z>",
-                         "Drive the possessed car to a point.", h);
-        commandTable.add("walk_to", "walk_to <x> <z>",
-                         "Walk the possessed walker to a point.", h);
-    }
+    commandTable.add("walk_to", "walk_to <x> <z>",
+                     "Walk the possessed walker to a point.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double x, z;
+        if (cmd.args.size() < 2 || !num(cmd.args[0], x) || !num(cmd.args[1], z))
+            return "err usage: " + cmd.name + " <x> <z>";
+        return publishRequest(eventBus, PossessRequest{"walkto " + cmd.args[0] + " " + cmd.args[1]}, cmd.name,
+                              "ok staged (poll possess?)");
+    });
 
     // Hold the goal layer off the possessed agent so a director's plan is not
     // overwritten by its schedule seconds later (ADR-0091).
@@ -800,26 +897,22 @@ void Application::registerCityVerbs() {
                      "People drawn moving faster than a sprint: how many, and the latest with their state.",
                      unanswered("a CityWalkerSystem: play mode on a city level"));
 
-    commandTable.add("parking?", "parking?",
-                     "Parking: kerb bays and garage stalls taken, and the nearest taken stall.",
-                     unanswered("a CityRenderSystem: play mode on a city level"));
-
     commandTable.add("traffic?", "traffic?",
-                     "City traffic: cars driving island-wide and any pile-ups (more with RT_TRAFFIC_DEBUG).",
+                     "The city's people near the camera (out of doors, indoors, in the full sim) and any pile-ups (more with RT_TRAFFIC_DEBUG); the cars are driving?'s.",
                      unanswered("a CityRenderSystem: play mode on a city level"));
 
     commandTable.add("opensigns?", "opensigns?",
                      "Shops' OPEN signs: lit, closed for the night, open with nobody on shift, and the nearest lit one.",
                      unanswered("a CityRenderSystem: play mode on a city level"));
 
+    commandTable.add("buses?", "buses?",
+                     "The buses on the road file's lines (ADR-0485): each bus's number, line, the stop it is going to (or standing at), where it is, and the riders' counts.",
+                     unanswered("a CityRenderSystem: play mode on a city level with bus lines"));
+
     // the trains (citysim train_system): lines, stops, every train's place, speed and doors, and whether you are aboard
     commandTable.add("trains?", "trains?",
                      "The trains: lines, stops, every train's place, speed and doors, and whether you are aboard.",
                      unanswered("a TrainSystem: play mode on a level with rail"));
-
-    commandTable.add("depots?", "depots?",
-                     "Buses: on route, heading in, off duty and parked in depot bays, the nearest bus and bay, and any stalled heading in.",
-                     unanswered("a CityRenderSystem: play mode on a city level"));
 
     // `pin <agent>` / `unpin <agent>`: FOLLOW an agent -- it stays in the full sim however far it goes
     {
@@ -838,7 +931,7 @@ void Application::registerCityVerbs() {
     }
 
     commandTable.add("jitter", "jitter [agent id|-1] [frames]",
-                     "Record how evenly a vehicle is drawn for some frames (default 300): -1 the bus or cab you ride, else the nearest moving one. jitter? answers.",
+                     "Record how evenly an agent is drawn for some frames (default 300): -1 the nearest moving walker. jitter? answers.",
                      [this](const ControlCommand& cmd) -> std::string {
         JitterRequest r;
         double v;
@@ -854,7 +947,7 @@ void Application::registerCityVerbs() {
     });
 
     commandTable.add("jitter?", "jitter?",
-                     "The jitter measurement: which vehicle is being recorded, then how evenly it and the camera moved.",
+                     "The jitter measurement: which agent is being recorded, then how evenly it and the camera moved.",
                      unanswered("a CityRenderSystem: play mode on a city level"));
 
     commandTable.add("pin?", "pin?",
@@ -877,6 +970,21 @@ void Application::registerCityVerbs() {
     // `who? <agent>`: stage a question about any agent; `who?` alone: the answer (refreshed every step)
     commandTable.add("who?", "who? [agent id]",
                      "With an id, ask about any agent; alone, read the answer (refreshed every step).",
+                     unanswered("a CityWalkerSystem: play mode on a city level"));
+    // `driver? <car>`: the driving's card for one car (a level that names citysim.drivingRules); `waiting?`: who waits for whom
+    commandTable.add("driver?", "driver? [car id]",
+                     "With an id, ask for a car's driver card in the new driving model; alone, read it (refreshed every step).",
+                     unanswered("a CityWalkerSystem: play mode on a city level"));
+    commandTable.add("waiting?", "waiting?",
+                     "Who is waiting for whom in the new driving model: counts, loops, the longest queue and its head.",
+                     unanswered("a CityWalkerSystem: play mode on a city level"));
+    // `lanegraph?`: the road the driving drives on
+    commandTable.add("lanegraph?", "lanegraph?",
+                     "The new driving model's lane graph: paths, sections, junctions, connectors, refused turns, how much a car can get round, and whether it came from the cache or was built.",
+                     unanswered("a CityWalkerSystem: play mode on a city level"));
+    // `driving?`: the driving's cars at a glance
+    commandTable.add("driving?", "driving?",
+                     "The new driving model's cars in one line: how many are placed, moving and standing, trips begun and arrived, cars put down again from a road's end, routes not found, mean speed, and what a tick costs.",
                      unanswered("a CityWalkerSystem: play mode on a city level"));
 }
 
@@ -963,27 +1071,27 @@ void Application::registerGroundVerbs() {
         const CityMap* map = nullptr;
         worldState.each<CityMap>([&](Entity, CityMap& m) { if (!map) map = &m; });
         if (map && map->data) {
-            const engine::RoadGraph& g = map->data->roads;
+            // the streets' centre lines (the road model's, CityMapData::streets)
             double bestD = 1e30, bestW = 0;
             int bestE = -1;
-            for (std::size_t e = 0; e < g.edges.size(); ++e) {
-                const engine::RoadEdge& ed = g.edges[e];
-                if (ed.a < 0 || ed.b < 0 ||
-                    ed.a >= static_cast<int>(g.nodes.size()) ||
-                    ed.b >= static_cast<int>(g.nodes.size())) continue;
-                const engine::Vec2& A = g.nodes[ed.a].pos;
-                const engine::Vec2& B = g.nodes[ed.b].pos;
-                engine::Vec2 ab = B - A;
-                const double l2 = ab.x * ab.x + ab.y * ab.y;
-                double t = l2 > 1e-12 ? ((q.x - A.x) * ab.x + (q.y - A.y) * ab.y) / l2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                const engine::Vec2 P(A.x + ab.x * t, A.y + ab.y * t);
-                const double d = std::sqrt((q.x - P.x) * (q.x - P.x) + (q.y - P.y) * (q.y - P.y));
-                if (d < bestD) { bestD = d; bestW = ed.width; bestE = static_cast<int>(e); }
+            for (std::size_t e = 0; e < map->data->streets.size(); ++e) {
+                const engine::CityMapData::Street& s = map->data->streets[e];
+                if (s.footway || s.track) continue;
+                for (std::size_t i = 0; i + 1 < s.line.size(); ++i) {
+                    const engine::Vec2& A = s.line[i];
+                    const engine::Vec2& B = s.line[i + 1];
+                    engine::Vec2 ab = B - A;
+                    const double l2 = ab.x * ab.x + ab.y * ab.y;
+                    double t = l2 > 1e-12 ? ((q.x - A.x) * ab.x + (q.y - A.y) * ab.y) / l2 : 0.0;
+                    t = t < 0 ? 0 : (t > 1 ? 1 : t);
+                    const engine::Vec2 P(A.x + ab.x * t, A.y + ab.y * t);
+                    const double d = std::sqrt((q.x - P.x) * (q.x - P.x) + (q.y - P.y) * (q.y - P.y));
+                    if (d < bestD) { bestD = d; bestW = s.width; bestE = static_cast<int>(e); }
+                }
             }
             if (bestE >= 0) {
                 const double into = bestW * 0.5 - bestD;
-                out += " | road edge " + std::to_string(bestE) + " width " +
+                out += " | street " + std::to_string(bestE) + " width " +
                        std::to_string(bestW) + " centreline " + std::to_string(bestD) + " m";
                 out += into > 0 ? (" -- IN THE CARRIAGEWAY by " + std::to_string(into) + " m")
                                 : (" (clear by " + std::to_string(-into) + " m)");

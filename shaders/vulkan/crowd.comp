@@ -5,6 +5,8 @@
 // distances, placed on that link (heights interpolated between the link's ends, set off sideways to its lane or
 // pavement), culled by distance and the view, and appended to its kind's instance run (an indirect draw's count).
 // The CPU never touches a far person per frame: it writes a record when a far trip changes (CityRenderSystem).
+// THE POSED WALKERS (ADR-0528), after the far records: a near person with no capsule, written by the CPU on each sim tick
+// (where it was as the tick began and where it is, its heading both ends, its pose's kind), slid along the tick here.
 layout(local_size_x = 64) in;
 
 struct Agent {
@@ -37,19 +39,59 @@ layout(std430, binding = 2) readonly buffer Agents { Agent A[]; };
 layout(std430, binding = 3) readonly buffer Kinds { Kind K[]; };
 layout(std430, binding = 4) buffer Cmds { Cmd C[]; };
 layout(std430, binding = 5) writeonly buffer Instances { vec4 I[]; };   // 4 columns per instance
+struct Posed {       // 48 bytes: Renderer::CrowdPosed
+    float fx, fy, fz, tx, ty, tz;   // where it was as the tick began, where it is (the body's middle)
+    float yawFrom, yawTo;           // atan2(heading.x, heading.y), both ends
+    float scale;
+    uint kind;
+    float pad0, pad1;
+};
+layout(std430, binding = 6) readonly buffer PosedWalkers { Posed P[]; };
 
 layout(push_constant) uniform Push {
     vec4 planes[6];   // the view's planes, normalised (inside: dot(n, p) + d >= 0)
     vec4 camNow;      // xyz the eye, w the sim clock (seconds)
-    uvec4 counts;     // x agents, y 1 = debug (every instance 8x: to be seen from anywhere)
+    uvec4 counts;     // x agents, y 1 = debug (every instance 8x: to be seen from anywhere), z posed walkers,
+                      // w how far through the sim's tick the frame is drawn (0..1, float bits)
 } pc;
 
 vec3 linkFrom(uint l) { return vec3(L[l * 6u], L[l * 6u + 1u], L[l * 6u + 2u]); }
 vec3 linkTo(uint l) { return vec3(L[l * 6u + 3u], L[l * 6u + 4u], L[l * 6u + 5u]); }
 
+// THE SLIDE ALONG THE TICK, copied from src/apps/citysim/tick_slide.h (tickSlidePos, tickSlideYaw): the C++ rule
+// CityRenderSystem::drawnAgentPos uses. Change one, change both. (The snap of a placement, 8 m or more, is the CPU's:
+// it writes such a walker with both ends the same.)
+void posed(uint j) {
+    const Posed r = P[j];
+    const float t = clamp(uintBitsToFloat(pc.counts.w), 0.0, 1.0);
+    vec3 p = mix(vec3(r.fx, r.fy, r.fz), vec3(r.tx, r.ty, r.tz), t);
+    float dy = r.yawTo - r.yawFrom;
+    const float PI = 3.14159265358979;
+    while (dy > PI) dy -= 2.0 * PI;
+    while (dy < -PI) dy += 2.0 * PI;
+    const float yaw = r.yawFrom + dy * t;
+    const Kind k = K[r.kind];
+    const float camD = distance(p, pc.camNow.xyz);
+    if (camD > k.maxDist || camD < k.minDist) return;
+    for (int f = 0; f < 6; ++f)
+        if (dot(pc.planes[f].xyz, p) + pc.planes[f].w < -4.0) return;   // (a body's slack)
+    const uint idx = atomicAdd(C[r.kind].instanceCount, 1u);
+    const uint o = (k.base + idx) * 4u;
+    // the walker entity's pose: Quat::fromAxisAngle(up, yaw) scaled about the body's middle
+    const vec3 fw = vec3(sin(yaw), 0.0, cos(yaw));
+    const vec3 rt = vec3(fw.z, 0.0, -fw.x);
+    I[o] = vec4(rt * r.scale, 0.0);
+    I[o + 1u] = vec4(0.0, r.scale, 0.0, 0.0);
+    I[o + 2u] = vec4(fw * r.scale, 0.0);
+    I[o + 3u] = vec4(p, 1.0);
+}
+
 void main() {
     const uint i = gl_GlobalInvocationID.x;
-    if (i >= pc.counts.x) return;
+    if (i >= pc.counts.x) {
+        if (i - pc.counts.x < pc.counts.z) posed(i - pc.counts.x);
+        return;
+    }
     const Agent a = A[i];
     if (a.live == 0u || a.routeLen == 0u) return;
     const float d = a.dist0 + a.speed * max(pc.camNow.w - a.t0, 0.0);

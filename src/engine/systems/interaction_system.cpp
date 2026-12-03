@@ -1,6 +1,8 @@
 #include "interaction_system.h"
 #include "../components.h"
 #include "../interact_broker.h"
+#include "../prefab_use.h"
+#include "../spot_book.h"
 #ifdef RT_ENABLE_SCRIPTING
 #include "../scripting/furniture_library_lua.h"
 #endif
@@ -19,7 +21,7 @@ void InteractionSystem::onStart(FrameContext& ctx) {
 void InteractionSystem::standUp(FrameContext& ctx, Entity player) {
     const Seated* s = ctx.world.get<Seated>(player);
     if (!s) return;
-    if (s->set.valid() && ctx.world.alive(s->set)) releaseInteraction(ctx.world.get<Interactables>(s->set), *s);
+    releaseInteraction(findSpotBook(ctx.world), *s);
     ctx.world.remove<Seated>(player);   // structural: callers are outside any each()
 }
 
@@ -36,12 +38,16 @@ void InteractionSystem::update(FrameContext& ctx) {
     if (!player.valid() || ctx.world.has<InVehicle>(player) || ctx.world.has<Passenger>(player)) return;
     const FurnitureLibrary& lib = FurnitureLibrary::global();
     const Vec3 feet = pos - Vec3(0, feetDrop, 0);
+    syncPlayerSpots(ctx.world, player);   // (the book says what they are on: ADR-0576)
+    SpotBook* book = spotBookOf(ctx.world).get();   // (the world's: made here if nothing has made it yet)
 
     InteractCommand cmd;
     const bool commanded = takeInteractCommand(ctx.world, player, "furniture", cmd);
 
     // SEATED: stand up on the command, on any move key, or when the furniture streamed away under them.
     if (const Seated* s = ctx.world.get<Seated>(player)) {
+        // (seated on a stamped prefab: PrefabUseSystem's, not ours)
+        if (s->set.valid() && ctx.world.alive(s->set) && ctx.world.has<PrefabUses>(s->set)) return;
         const bool gone = !s->set.valid() || !ctx.world.alive(s->set) || !ctx.world.has<Interactables>(s->set);
         const bool move = std::fabs(ctx.actions.axis("cam_forward")) > 0.5 || std::fabs(ctx.actions.axis("cam_right")) > 0.5;
         if (gone || move || commanded) { standUp(ctx, player); return; }
@@ -67,11 +73,13 @@ void InteractionSystem::update(FrameContext& ctx) {
             int prim = -1, sec = -1;
             Vec3 at;
             Real d = 0;
-            if (pieceVerbs(*set, static_cast<uint32_t>(cmd.key), lib, feet, REACH + 0.5, prim, sec, at, d)) {
+            if (pieceVerbs(*set, static_cast<uint32_t>(cmd.key), lib, feet, REACH + 0.5, prim, sec, at, d, book, cmd.entity)) {
                 const int vi = cmd.hold && sec >= 0 ? sec : (prim >= 0 ? prim : sec);
                 Seated seat;
-                if (takeInteraction(*set, cmd.entity, static_cast<uint32_t>(cmd.key), vi, lib, seat))
+                if (takeInteraction(*set, cmd.entity, static_cast<uint32_t>(cmd.key), vi, lib, seat, book)) {
                     ctx.world.add<Seated>(player, seat);
+                    syncPlayerSpots(ctx.world, player);   // (booked at once: nobody else takes it this frame)
+                }
                 return;
             }
         }
@@ -89,7 +97,7 @@ void InteractionSystem::update(FrameContext& ctx) {
             int prim = -1, sec = -1;
             Vec3 at;
             Real d = 0;
-            if (!pieceVerbs(*set, static_cast<uint32_t>(pi), lib, feet, REACH, prim, sec, at, d)) continue;
+            if (!pieceVerbs(*set, static_cast<uint32_t>(pi), lib, feet, REACH, prim, sec, at, d, book, ent)) continue;
             const FurnitureAsset* a = lib.find(static_cast<Piece>(set->pieces[pi].piece));
             auto label = [&](int vi) {
                 if (vi < 0) return std::string();

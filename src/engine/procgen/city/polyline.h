@@ -56,6 +56,26 @@ inline bool segmentsCross(const Vec2& a, const Vec2& b, const Vec2& c, const Vec
     return true;
 }
 
+// HOW FAR APART THE SEGMENTS a->b and c->d come: 0 where they cross, else the nearest of each one's ends to the other.
+// `tab` and `tcd`, when given: the fractions along a->b and c->d of the two nearest points (where they cross, the
+// crossing; the first nearest of the four end tests wins a tie).
+inline Real distSegmentToSegment(const Vec2& a, const Vec2& b, const Vec2& c, const Vec2& d, Real* tab = nullptr,
+                                 Real* tcd = nullptr) {
+    Real t = 0, u = 0;
+    if (lineCross(a, b, c, d, t, u) && t >= 0 && t <= 1 && u >= 0 && u <= 1) {
+        if (tab) *tab = t;
+        if (tcd) *tcd = u;
+        return 0;
+    }
+    const Real ends[4] = {distToSegment(a, c, d), distToSegment(b, c, d), distToSegment(c, a, b), distToSegment(d, a, b)};
+    int best = 0;
+    for (int k = 1; k < 4; ++k)
+        if (ends[k] < ends[best]) best = k;
+    if (tab) *tab = best == 0 ? 0 : best == 1 ? 1 : segmentParam(best == 2 ? c : d, a, b);
+    if (tcd) *tcd = best == 2 ? 0 : best == 3 ? 1 : segmentParam(best == 0 ? a : b, c, d);
+    return ends[best];
+}
+
 // THE NEAREST POINT OF A POLYLINE (closed: a ring, its last point joined to its first). The first nearest segment
 // wins a tie.
 struct PolylineNearest {
@@ -95,11 +115,147 @@ inline Real distToPolyline(const Vec2& p, const std::vector<Vec2>& P, bool close
     return nearestOnPolyline(p, P, closed).dist;
 }
 
+// THE NEAREST OF SEVERAL OPEN POLYLINES TO A POINT -- THE ONE SEARCH (ADR-0439) behind "which road is nearest this
+// point": the lot pass's (city_lots.cpp LotRoads: the street a door faces, the nearest road surface) and the road
+// model's (road_model.h RoadModel::frontageAt, nearestKerbSpace). The caller hands in its lines by number (`lineAt(i)`
+// gives a pointer and a count), each line's bounding box (boxOfLine), how far from its line each one's surface starts
+// (`offsetOf(i)`, taken off the distance: 0 measures to the line itself) and which lines count (`keep(i)`). A line whose
+// box is already no nearer than the best so far is passed over unread; a line of fewer than two points is skipped.
+// Only a line strictly nearer than `reach`, and then strictly nearer than the best so far, is taken, so the first
+// found wins a tie, in the order of the numbers.
+struct LineBox {
+    Vec2 lo = Vec2(Real(1e30), Real(1e30)), hi = Vec2(Real(-1e30), Real(-1e30));
+};
+inline LineBox boxOfLine(const Vec2* xy, std::size_t n) {
+    LineBox b;
+    for (std::size_t i = 0; i < n; ++i) {
+        b.lo = Vec2(std::min(b.lo.x, xy[i].x), std::min(b.lo.y, xy[i].y));
+        b.hi = Vec2(std::max(b.hi.x, xy[i].x), std::max(b.hi.y, xy[i].y));
+    }
+    return b;
+}
+struct NearestLine {
+    int line = -1;          // which (-1: none within reach)
+    Real distance = 1e30;   // from the point to it, less its offset (may be below zero: inside the surface)
+    Vec2 on;                // the point of the line nearest the point
+    std::size_t seg = 0;    // its segment: point seg -> seg + 1 of that line
+    Real t = 0;             // the fraction along that segment
+};
+template <class LineAt, class OffsetOf, class Keep>
+NearestLine nearestLine(const Vec2& p, Real reach, std::size_t count, const LineBox* boxes, LineAt lineAt, OffsetOf offsetOf, Keep keep) {
+    NearestLine f;
+    f.distance = reach;
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::pair<const Vec2*, std::size_t> line = lineAt(i);
+        if (line.second < 2 || !keep(i)) continue;
+        const Real off = offsetOf(i);
+        const LineBox& bx = boxes[i];
+        const Real dx = std::max(Real(0), std::max(bx.lo.x - p.x, p.x - bx.hi.x));
+        const Real dy = std::max(Real(0), std::max(bx.lo.y - p.y, p.y - bx.hi.y));
+        // (a search's choice is exact, like a sort's order: of two lines a hair apart the nearer one is the nearer)
+        if (std::sqrt(dx * dx + dy * dy) - off >= f.distance) continue;
+        for (std::size_t k = 0; k + 1 < line.second; ++k) {
+            Real t = 0;
+            const Vec2 q = closestOnSegment(p, line.first[k], line.first[k + 1], &t);
+            const Real d = (p - q).length() - off;
+            if (d < f.distance) {
+                f.distance = d;
+                f.line = static_cast<int>(i);
+                f.on = q;
+                f.seg = k;
+                f.t = t;
+            }
+        }
+    }
+    return f;
+}
+
 // THE STATIONS of an open polyline: each point's distance along it from the first (0 first, the length last).
 inline std::vector<Real> stations(const std::vector<Vec2>& P) {
     std::vector<Real> s(P.size(), 0.0);
     for (std::size_t i = 1; i < P.size(); ++i) s[i] = s[i - 1] + (P[i] - P[i - 1]).length();
     return s;
+}
+
+// READING AN OPEN POLYLINE AT A STATION (a distance along it), given as a pointer and a count so a range of one of the
+// lane graph's shared arrays serves as well as a whole vector. `s` holds each point's station, rising (stations()).
+// A station before the first point reads the first, one past the last reads the last. Each finds its segment by a
+// binary search over the stations. The road builder's pointAt / interp / tangentAtStation (lanes/polyline_ops.h) and
+// the lane graph's path lookups (LaneGraph::pointAt and the rest) are all these.
+
+// The shortest segment a station divides: a shorter one (two points at one station) is read as this long.
+constexpr Real kShortestStationSpan = 1e-12;
+// How far each way of a station a polyline's direction is measured over (tangentAtStation's span): the direction is
+// the chord from (station - this) to (station + this), each end clamped to the polyline's ends.
+constexpr Real kTangentHalfSpan = 0.5;
+
+// Where along the polyline a station falls: the segment (P[seg] -> P[seg + 1]) and the fraction along it. Before the
+// start: segment 0 at fraction 0; past the end: the last segment at fraction 1. Fewer than two points: segment 0, 0.
+struct StationSpot {
+    std::size_t seg = 0;
+    Real t = 0;
+};
+inline StationSpot spotAtStation(const Real* s, std::size_t n, Real station) {
+    StationSpot spot;
+    if (n < 2 || station <= s[0]) return spot;
+    if (station >= s[n - 1]) {
+        spot.seg = n - 2;
+        spot.t = 1;
+        return spot;
+    }
+    const std::size_t k = static_cast<std::size_t>(std::upper_bound(s, s + n, station) - s);
+    spot.seg = k - 1;
+    spot.t = (station - s[k - 1]) / std::max(s[k] - s[k - 1], kShortestStationSpan);
+    return spot;
+}
+
+// The point at a station. No points: the origin.
+inline Vec2 pointAtStation(const Vec2* xy, const Real* s, std::size_t n, Real station) {
+    if (n == 0) return Vec2();
+    if (station <= s[0]) return xy[0];
+    if (station >= s[n - 1]) return xy[n - 1];
+    const StationSpot spot = spotAtStation(s, n, station);
+    return lerp(xy[spot.seg], xy[spot.seg + 1], spot.t);
+}
+
+// THE STRETCH OF A LINE BETWEEN TWO STATIONS -- THE ONE FUNCTION that picks a line's points inside a stretch (issue #292:
+// the road model's centre lines, the street map's runs and the lane level's slices each had their own, with tolerances
+// of a millionth of a metre, 7.5 mm and 1 mm). Appended to `pts` (and their stations to `st`, when given): the point at
+// `from`, every point of the line strictly inside the stretch -- more than `gap` past `from` and more than `gap` before
+// `to` -- and the point at `to`. `gap` is how near an end a point may lie and still be that end: for stations a file
+// wrote (to the centimetre), rt_math.h kWrittenStation; for stations worked out, kSamePoint. from <= to.
+inline void stretchAtStations(const Vec2* xy, const Real* s, std::size_t n, Real from, Real to, Real gap, std::vector<Vec2>& pts,
+                              std::vector<Real>* st = nullptr) {
+    pts.push_back(pointAtStation(xy, s, n, from));
+    if (st) st->push_back(from);
+    for (std::size_t i = 0; i < n; ++i)
+        if (strictlyPast(s[i], from, gap) && strictlyBefore(s[i], to, gap)) {
+            pts.push_back(xy[i]);
+            if (st) st->push_back(s[i]);
+        }
+    pts.push_back(pointAtStation(xy, s, n, to));
+    if (st) st->push_back(to);
+}
+
+// A value carried at each point (a height, a width), read at a station by straight-line interpolation (numpy's interp,
+// clamped). No points: 0.
+inline Real valueAtStation(const Real* s, const Real* v, std::size_t n, Real station) {
+    if (n == 0) return 0;
+    if (station <= s[0]) return v[0];
+    if (station >= s[n - 1]) return v[n - 1];
+    const StationSpot spot = spotAtStation(s, n, station);
+    return v[spot.seg] + (v[spot.seg + 1] - v[spot.seg]) * spot.t;
+}
+
+// The CHORD across a station: from the point `halfSpan` before it to the point `halfSpan` after it, each end clamped to
+// the polyline's ends; not normalised. Its direction blends the directions of the segments it spans, so it turns
+// smoothly through a vertex instead of jumping there. It is zero when the span covers no length (one point, or points
+// all in one place): the caller picks its own direction then.
+inline Vec2 chordAtStation(const Vec2* xy, const Real* s, std::size_t n, Real station, Real halfSpan = kTangentHalfSpan) {
+    if (n == 0) return Vec2();
+    const Vec2 a = pointAtStation(xy, s, n, std::max(station - halfSpan, s[0]));
+    const Vec2 b = pointAtStation(xy, s, n, std::min(station + halfSpan, s[n - 1]));
+    return b - a;
 }
 
 // How far p lies off the LINE through a and b (to a itself when they meet).

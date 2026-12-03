@@ -15,7 +15,9 @@ Everything lives under `cache/` in the checkout the game runs from (each worktre
 | `cache/terrain/<hash>.pyramid` | the baked ground mesh (terrain with every lot flatten folded in) | the ground's content, flattens included | 145–385 MB |
 | `cache/terrain/maps_*.bin`, `weather_*.bin` | the cover maps, the weathered ground | the terrain settings | ~65 MB each; slow to remake |
 | `cache/population/<hash>.pop` | who lives and works where | places, street graph, agents, buses | small |
-| `*.uses` beside the terrain and population files | which levels used the file, and when (ADR-0256) | | tiny |
+| `cache/roadmodel/<key>.roadmodel` | the level's **built road model** (levels with `citysim.driving = "v2"` only): its lanes, connections and turns, and inside it the **lane level** the new driving model drives on, every lane and every path through a junction (ADR-0429). A bundle file holding one model. Built at the first load from the roads (the road build again, ~45 s on the traffic lab), read in a fraction of a second after (`lanes/road_model_cache.h`). The roads' one cache outside the bake | one key: the city producer's key (lanes tag + road graph), the road file's layout and lane facts the bake key leaves out (junctions, streets, divided pairs, `lane_rules`: `laneLevelKey`), the turn table's hash (`assets/data/lane_turns.json`), the fleet's vehicle sizes by tag, `kLaneGraphBuildVersion`, `kRoadModelFormat` | a few MB |
+| `cache/lanegraph/<key>.lanegraph` | **no longer written** (the lane graph's own cache went in ADR-0429: the lane level is part of the road model); old files are cleared by `rt_bake --prune` | — | — |
+| `*.uses` beside the terrain, population and road model files (and old lane graph files, until pruned) | which levels used the file, and when (ADR-0256) | | tiny |
 | `cache/fields`, `cache/road_signs`, `cache/clouds` | textures, sign atlases, cloud fields | their own inputs | small |
 
 Every one of these is a **cache**: deleting it is always safe; it is rebuilt on the next load.
@@ -24,16 +26,36 @@ Every one of these is a **cache**: deleting it is always safe; it is rebuilt on 
 
 A bundle is built by **producers**, in order, each writing named sections:
 
-1. `city` (lanes levels): the road network — decks, junctions, the nav graph. Tag `kLanesBuildTag` in
-   `procgen/city/roads/lanes/city_producer.cpp`.
+1. `city` (lanes levels): the built roads. Tag `kLanesBuildTag` in `procgen/city/roads/lanes/city_producer.cpp`.
+   Its sections under `city/e<n>/`: `meta`, `ground` (the conformed ground grid), `blocks/holes` (the gaps in the
+   pavement: the city's blocks), `roads/deck` (the drawn road surface, one centre line per road of the file),
+   `roads/bands` (the kerb line), `rail/tracks`, `cells` and `cell/<cx>_<cz>/mesh/<material>`, `report`.
+   It holds NO copy of the road graph (ADR-0430): agents route on the street map made from the road model at load, and
+   the lot pass reads the road model's streets from the road file plus `roads/deck`. A bundle baked before
+   2026-11-14 may still hold `roads/nav`, `roads/twin` and `roads/lotnav`; nothing reads them, and a `city` that is
+   copied forward from such a bundle carries them along until the roads are next built.
 2. `lots`: lots, buildings, parks, the campus, every part mesh, split per 160 m render cell
    (`lots/cell/<cx>_<cz>/parts/<n>`). Tag `kLotsBuildTag` (`lots_producer.cpp`). (The lattice's `citylots`
    and its tag retired with the lattice.)
 
 A producer's **key** is a hash of: its tag, the lot format version (`lotcache::kLotsFormatVersion`), the
-Real width, scripting on/off, the level JSON blocks it reads (`terrain`, `water`, `citysim`, road
-entities), the render cell, the spawn point, the style books (`style_book.lua`, `archetype_book.lua`) —
-and, for `lots`, **the `city` key**. So the stages chain: new roads always mean new lots.
+Real width, scripting on/off, the level JSON blocks it reads (`terrain`, `water`, road entities; of `citysim`, only
+the fields the lot pass reads: `src/engine/lot_citysim.h` `kLotCitysimFields`, ADR-0457), the render cell, the spawn
+point, the style books (`style_book.lua`, `archetype_book.lua`) — and, for `lots`, **the `city` key**. So the stages
+chain: new roads always mean new lots. Changing how the sim runs (people, cars, driving, a crowd, buses) re-bakes
+nothing; a new citysim field the lot pass reads is one line in that list (the lot pass cannot read one that is not:
+`lot_citysim_the_lot_pass_reads_only_what_its_key_hashes`).
+
+The road file's LAYOUT (its junctions' streets, headings and through pairs, and its `streets` list: ADR-0417) is mostly
+not in the `city` key: the key hashes the file with those parts taken out (`keyedRoadFileText`). What the paint reads is
+in it (ADR-0428): each stated junction's arms (road, station, way) and its stretches inside. Since ADR-0431 the paint's
+lane lines, stop bars and arrows are read off the road model, so the `city` key also hashes what they read
+(`paintFactsKey`, deck_mesh.h): each junction's control, arms (streets, headings, signs, order) and through pairs, the
+streets without their names, `arms_in_ring`, `lane_rules`, the turn table (`assets/data/lane_turns.json`) and the marking
+rows of `assets/data/road_attachments.json`. Writing a control, a sign, a street or the arms' order re-bakes the city;
+writing a street's name, a junction's points or its `why` re-bakes nothing. The `lots` key also hashes what
+the lot pass reads of the layout (ADR-0430, `lotRoadsKeyText`): each street's and each inside stretch's id, road and
+stations. Adding, removing or re-cutting a street re-grows the lots; renaming one does not.
 
 On load (`obtainForLevel`): if a bundle with every producer's current key exists, it is opened (a hit,
 well under a second). Otherwise the level is baked: a producer whose key matches an older bundle is
@@ -99,6 +121,10 @@ stage reads against its key.
 - **`kLotsBuildTag`**: any change to what the lot pass OUTPUTS — sculpting (parks, quad, sports field),
   recipes and massing, lot selection (campus, big box), grading, anything stored in a `LotBuilding` or a
   part mesh.
+- **`kLaneGraphBuildVersion`** (`lane_graph_build.h`): any change to the built road model or the lane level in it
+  that the driving model reads (a connector's shape, how the table is built from the model; which turns exist is the
+  turn table's, which keys itself). It keys only the `cache/roadmodel` files, so a bump
+  rebuilds those at the next v2 load and touches no bake.
 - **`kLanesBuildTag`**: any change to the roads the lanes builder produces. **`kRailBuildTag`**: any change
   to the track and stations (keyed only by graphs with a track class).
 - **A bump replaces the tag's comment** with the reason for this bump; it doesn't add to a list. The

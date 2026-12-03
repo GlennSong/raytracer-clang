@@ -456,7 +456,7 @@ vehicle.drivable = {
 --            becomes a Jolt Vehicle that grows its own wheels, and wants the body without them)
 --   wheel_layout = { { pos=, radius=, width=, steered=, driven=, hand_brake= }, ... } -- the same wheels as data, for
 --            the promoted car's Jolt config
---   glass, interior, mid, mid_from, far, seats, doors, driver_seat, rear_hip, see_into, open_seat
+--   glass, interior, mid, mid_from, far, far_from, seats, doors, driver_seat, rear_hip, see_into, open_seat
 --   lights = { { name=, pos={x,y,z} }, ... }   -- named markers (lamps, the bus's dest_sign). +Z forward, x>0 left.
 -- Each publishes its own `size` and the sim adopts it (CitySim::setFleet).
 -- (The classic mesh.car fleet retired 2026-11-06, ADR-0349: Glenn, "we may also just need to drop those classic
@@ -478,6 +478,9 @@ local FLEET_KIT_LEVEL = 1
 -- normals"): the faceted cage, a third of the smooth body's triangles, every vertex shaded with the smooth body's
 -- normal (mesh.transfer_normals), its glass dark and merged in, its wheels baked.
 local FLEET_MID_FROM = 50
+-- ...AND PAST THIS (m) ITS FAR STAND-IN (ADR-0570): the island's cars all drew their mid-range form to the horizon --
+-- 57 M of Port Penwood's 68.6 M scene triangles. A slot with no mid-range form goes from its near body to the far one.
+local FLEET_FAR_FROM = 150
 -- The mid-range car: the kit's level-0 parts painted like the near ones, normals from the near (smooth) parts
 local function kit_mid(P, color, near, wheels)
   local car = kit.build(P, 0, { coarse = true })
@@ -491,10 +494,12 @@ local function kit_mid(P, color, near, wheels)
 end
 -- THE FAR STAND-IN (Glenn, 2026-11-06: "something in the distance that doesn't look like a cube on a cube"): the same
 -- profile lofted through only its key stations (the ends, the arches, the glass keys) with every corner sharp -- the
--- car's own silhouette, a few hundred triangles -- its glass dark, eight-sided wheels in the arches. The city's far
--- band and the GPU crowd draw it past the near tier, in the slot's own colour.
+-- car's own silhouette, a few hundred triangles -- its glass dark, eight-sided wheels in the arches. The city draws it
+-- past FLEET_FAR_FROM, in the slot's own colour; its head and tail lenses are tagged as the near body's are, so a far
+-- car's lamps light at night (ADR-0570: kit.lamps on the far shell, no grille).
 local function kit_far(P, color)
-  local Q = setmetatable({ radii = { bottom = 0, side = 0, shoulder = 0, glass = 0, roof = 0 }, lines = false },
+  local Q = setmetatable({ radii = { bottom = 0, side = 0, shoulder = 0, glass = 0, roof = 0 }, lines = false,
+                           grille = false },
                          { __index = P })
   local half, g = P.length * 0.5, P.glass
   local zs = {}
@@ -507,12 +512,18 @@ local function kit_far(P, color)
   for _, z in ipairs(zs) do if #st == 0 or z - st[#st] > 0.05 then st[#st + 1] = z end end
   Q.stations = st
   local B = kit.body(Q)
+  do   -- (the lenses, cast onto the far shell itself, coarse)
+    local _, top = B:bounds()
+    local lamps = { polys = {}, height = top[2], coarse = true }
+    kit.lamps(Q, lamps, B)
+    for _, x in ipairs(lamps.polys) do B:append(x) end
+  end
   local lo, hi = B:bounds()
   B:translate{ 0, -0.5 * hi[2], -0.5 * (lo[3] + hi[3]) }
   local parts = {}
   for name, part in pairs(B:to_parts{ autosmooth = 8 }) do
-    local col = name == "body" and color or (KIT_TINT[name] or { 0.1, 0.1, 0.11 })
-    parts[#parts + 1] = mesh.paint(part, col)
+    local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.1, 0.1, 0.11 })
+    parts[#parts + 1] = lens_tag(mesh.paint(part, col), name)
   end
   local cy, cz = 0.5 * hi[2], 0.5 * (lo[3] + hi[3])
   local tyre = { 0.05, 0.05, 0.055 }
@@ -598,6 +609,7 @@ local function kit_car(spec, color)
     mid = mid,
     mid_from = mid and FLEET_MID_FROM or nil,
     far = kit_far(P, color),
+    far_from = FLEET_FAR_FROM,
     wheel_layout = layout,
     lights = car.lights,
     size = car.size,
@@ -609,6 +621,8 @@ local function kit_car(spec, color)
     driver_seat = car.driver_seat,
     rear_hip = car.rear_hip,
     seats = car.seats,
+    seat_facing = car.seat_facing,   -- beside each seat, the way its rider faces (ADR-0485)
+    seat_rows = car.seat_rows,       -- ...and its row and place along it (ADR-0577)
     doors = car.doors,
     bus_doors = #busDoors > 0 and busDoors or nil,
   }
@@ -670,6 +684,39 @@ local FLEET_SLOTS = {
     { kit = "bus_standing", color = { 0.86, 0.62, 0.08 } },
 }
 
+-- HOW EACH CLASS DRIVES, for the driving model (#248; read by apps/driving/scripting/vehicle_class_lua.cpp, published
+-- on each catalogue entry as `driving`). ONLY what the data above cannot give: the sizes are NOT here -- length and
+-- width come from the body (`size`), the wheelbase from the wheel layout, the tightest turn from the wheelbase and
+-- `max_steer_deg` -- so no size is written twice.
+--   speed_up        m/s2   comfortable speeding-up (the "a" of the car-following formula, design 8)
+--   brake           m/s2   comfortable braking ("b")
+--   hardest_brake   m/s2   the hardest it can brake (the emergency stop the safe-speed limit assumes of the car ahead)
+--   top_speed       m/s    (km/h in the comment)
+--   tags            names a lane's `open_to` / `closed_to` is matched against (design 5.4): what kind of service it is in
+--   trailer         { length = m, hitch_ahead = m ahead of the back axle's middle } -- only a vehicle that pulls one
+-- SOURCING, as in vehicle_classes.lua: [J] a figure verified from a primary standard; [~] a plausible default, good
+-- enough to drive from, not good enough to cite. Every number here is [~]. The bands they were picked from: comfortable
+-- speeding-up 1-2 m/s2 for a car, under 1 for a heavy vehicle, and comfortable braking 1.5-2 m/s2 (the usual values in
+-- the car-following literature); hardest braking about 0.8 g for a car on dry road, less for the heavy ones; a bus kept
+-- gentle in both for its standing passengers.
+local DRIVING = {
+  sedan       = { speed_up = 1.5, brake = 2.0, hardest_brake = 8.0, top_speed = 50, tags = { "car" } },   -- [~] 180 km/h
+  hatchback   = { speed_up = 1.4, brake = 2.0, hardest_brake = 8.0, top_speed = 47, tags = { "car" } },   -- [~] 170 km/h
+  taxi        = { speed_up = 1.5, brake = 2.0, hardest_brake = 8.0, top_speed = 50, tags = { "car", "taxi" } },   -- [~]
+  convertible = { speed_up = 2.0, brake = 2.0, hardest_brake = 8.5, top_speed = 61, tags = { "car" } },   -- [~] 220 km/h
+  suv         = { speed_up = 1.4, brake = 2.0, hardest_brake = 7.5, top_speed = 50, tags = { "car" } },   -- [~] 180 km/h
+  jeep        = { speed_up = 1.3, brake = 2.0, hardest_brake = 7.5, top_speed = 44, tags = { "car" } },   -- [~] 160 km/h
+  pickup      = { speed_up = 1.3, brake = 2.0, hardest_brake = 7.5, top_speed = 47, tags = { "car" } },   -- [~] 170 km/h
+  offroad     = { speed_up = 1.2, brake = 2.0, hardest_brake = 7.0, top_speed = 44, tags = { "car" } },   -- [~] 160 km/h
+  step_van    = { speed_up = 1.0, brake = 1.8, hardest_brake = 6.5, top_speed = 33, tags = { "van", "goods" } },   -- [~] 120 km/h
+  small_truck = { speed_up = 0.8, brake = 1.6, hardest_brake = 6.0, top_speed = 31, tags = { "truck", "goods" } },   -- [~] 110 km/h
+  fire_engine = { speed_up = 1.0, brake = 1.6, hardest_brake = 5.5, top_speed = 31, tags = { "truck", "emergency" } },   -- [~] 110 km/h
+  bus         = { speed_up = 0.8, brake = 1.3, hardest_brake = 5.0, top_speed = 28, tags = { "bus" } },   -- [~] 100 km/h
+  motorcycle  = { speed_up = 2.0, brake = 2.0, hardest_brake = 7.0, top_speed = 50, tags = { "motorcycle" } },   -- [~] 180 km/h
+  moped       = { speed_up = 1.2, brake = 1.8, hardest_brake = 5.5, top_speed = 12.5, tags = { "moped" } },   -- [~] 45 km/h, the usual moped class limit
+}
+DRIVING.bus_standing = DRIVING.bus   -- (the same bus, another saloon)
+
 -- A TWO-WHEELER IN THE FLEET (Glenn, 2026-11-04: "motorcycles -- can you make it available"): the drivable recipe
 -- above, its wheels baked in for traffic like every fleet body. Its handling IS that drivable spec (two_wheeler,
 -- lean, the seat's bars and pegs), so a commandeered bike rides like the one N drops, and the city draws its rider
@@ -718,6 +765,7 @@ local function catalogue(slots)
                 size = { 0.7, spec.chassis.half[2] * 2, math.abs(spec.wheels[1].z - spec.wheels[2].z) + 2 * spec.wheel.radius },
                 -- its handling IS the drivable spec: two wheels, the lean, the seat's bars and pegs
                 handling = spec,
+                driving = DRIVING[slot.bike],    -- how it drives, for the driving model (#248)
                 drivable = slot.bike,
                 color = slot.color,
                 build = function() return bike_fleet(slot.bike, slot.color) end,
@@ -730,6 +778,7 @@ local function catalogue(slots)
                 size = car.size,
                 -- what the physics tier and a commandeered car drive with: the kit's drivable handling
                 handling = kit_handling(P, car, KIT_HANDLING[slot.kit] or {}),
+                driving = DRIVING[slot.kit],     -- how it drives, for the driving model (#248)
                 drivable = "kit_" .. slot.kit,   -- the menu's recipe for this car (nil: none)
                 color = slot.color,              -- ...and its paint: a car taken from the traffic is built as that
                 build = function() return kit_car(slot.kit, slot.color) end,
@@ -746,11 +795,20 @@ local function isBus(s) return s.kit == "bus" or s.kit == "bus_standing" end
 for _, s in ipairs(FLEET_SLOTS) do if not isBus(s) and s.kit ~= "fire_engine" then MIXED_SLOTS[#MIXED_SLOTS + 1] = s end end
 for _, s in ipairs(FLEET_SLOTS) do if s.kit == "fire_engine" then MIXED_SLOTS[#MIXED_SLOTS + 1] = s end end
 for _, s in ipairs(FLEET_SLOTS) do if isBus(s) then MIXED_SLOTS[#MIXED_SLOTS + 1] = s end end
+-- THE TRAFFIC LAB'S FLEET (#284 item 9): the ordinary cars and trucks (no cab, no fire engine) and ONE city bus last,
+-- for a level that puts the bus in its ambient rotation (citysim.ambientBus): every sixteenth car is then a 11.5 m bus,
+-- so the driving model's lab tests always have long bodies turning among the cars. The box truck is the lorry.
+local LAB_SLOTS = {}
+for _, s in ipairs(FLEET_SLOTS) do
+  if not isBus(s) and s.kit ~= "fire_engine" and s.kit ~= "taxi" then LAB_SLOTS[#LAB_SLOTS + 1] = s end
+end
+for _, s in ipairs(FLEET_SLOTS) do if s.kit == "bus" then LAB_SLOTS[#LAB_SLOTS + 1] = s end end
 
 -- The named fleets. A level picks one with `citysim.fleet` (level_loader points vehicle.fleet at it);
 -- without one it gets the kit fleet.
 vehicle.fleet_kit = catalogue(FLEET_SLOTS)
 vehicle.fleet_mixed = catalogue(MIXED_SLOTS)
+vehicle.fleet_lab = catalogue(LAB_SLOTS)
 vehicle.fleet = vehicle.fleet_kit
 
 return vehicle

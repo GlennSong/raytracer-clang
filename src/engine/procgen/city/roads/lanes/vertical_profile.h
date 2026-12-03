@@ -46,8 +46,9 @@ struct CrossingMeet { std::size_t hi = 0, lo = 0; Vec2 p; double sHi = 0, sLo = 
 std::vector<std::string> undeclaredCrossings(const RoadLabGraph& g, const std::vector<CrossingMeet>& meets);
 // crossingConsistency's worst level-crossing mismatch, measured only (a designed graph is checked, not corrected)
 double crossingMismatch(const RoadLabGraph& g, const std::vector<CrossingMeet>& meets, double maxDz, double rampMaxDz, const CrossingMeet** worstAt = nullptr);
-// Two roads that may never meet at grade where their centrelines cross: a freeway and any road but a ramp.
-bool mustSeparate(const EdgeSpec& a, const EdgeSpec& b);
+// Two roads that may never meet at grade where their centrelines cross: a road of a limited-access class (a freeway:
+// RoadClassSpec::limitedAccess) and any road but a ramp.
+bool mustSeparate(const RoadLabGraph& g, const EdgeSpec& a, const EdgeSpec& b);
 // A TRACK crossing anything (a road, a ramp, the freeway) is a grade separation, whatever the scene's rules: there are
 // no level crossings yet (the island loop, 2026-10-11). Two of the graph's crossings that must be structure.
 bool separates(const RoadLabGraph& g, const EdgeSpec& a, const EdgeSpec& b);
@@ -61,6 +62,13 @@ void applyFloors(EdgeSpec& e, const RoadClassSpec& c);   // re-impose a through 
 // only, and the next section met it 4 m lower (Saltwood). Recompute whenever a track's floorPts change.
 void chainTrackFloors(RoadLabGraph& g, double tol);
 void rampProfile(RoadLabGraph& g, EdgeSpec& e, const HeightField& terrain);
+// A RAMP'S HEIGHT OVER ITS FREE RUN (#282): the one model rampProfile builds a ramp by and the planner (diamondRamps)
+// plans one by, so a ramp is planned at the heights it will be built at. Between its departure (station s0, height za)
+// and its arrival (s1, zb): a smoothstep from za to zb, lifted to clear each HOLD (a floor point: height `z` within
+// `half` of station `s`, falling away beyond at the design grade, kDesignGrade x gMax), and never higher than gMax
+// reaches from either end -- a hold the ramp cannot afford is met as far as the grade allows, not by a cliff.
+struct RampHold { double s = 0, z = 0, half = 0; };
+double rampFreeHeight(double s, double s0, double s1, double za, double zb, const std::vector<RampHold>& holds, double gMax);
 double projectZ(const EdgeSpec& e, const Vec2& p);
 double maxGrade(const EdgeSpec& e);
 

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <fstream>
 #include <iomanip>
+#include <map>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -16,8 +18,8 @@ namespace {
 
 const char* kLayerNames[] = {"roads", "curbs", "sidewalks", "gaps", "nav", "furniture",
                              "objects", "blocks", "lots", "buildings", "districts",
-                             "places", "doors", "conflicts", "legend"};
-constexpr int kLayerCount = 15;
+                             "places", "doors", "conflicts", "legend", "junctions", "names"};
+constexpr int kLayerCount = 17;
 
 bool* layerFlag(CityMapLayers& L, int i) {
     switch (i) {
@@ -25,7 +27,8 @@ bool* layerFlag(CityMapLayers& L, int i) {
         case 3: return &L.gaps;      case 4: return &L.nav;      case 5: return &L.furniture;
         case 6: return &L.objects;   case 7: return &L.blocks;   case 8: return &L.lots;
         case 9: return &L.buildings; case 10: return &L.districts; case 11: return &L.places;
-        case 12: return &L.doors;    case 13: return &L.conflicts;
+        case 12: return &L.doors;    case 13: return &L.conflicts; case 15: return &L.junctions;
+        case 16: return &L.streetNames;
         default: return &L.legend;
     }
 }
@@ -146,21 +149,44 @@ std::vector<SidewalkCrossing> findSidewalkRoadCrossings(
     const CityMapData& data, const std::vector<const RoadDeckField*>& decks,
     double tolerance, double mergeRadius) {
     std::vector<SidewalkCrossing> out;
-    const RoadGraph& g = data.roads;
-    const int N = static_cast<int>(g.nodes.size());
+    // the streets' centre lines (the road model's, CityMapData::streets), each piece between two of a line's points once,
+    // the points shared where lines meet (to the centimetre): only to LABEL a hit with its road, and its ends' degree
+    struct Piece { int a, b; RoadClass klass; double width; };
+    std::vector<Piece> pieces;
+    std::vector<Vec2> nodes;
+    {
+        std::map<std::pair<long long, long long>, int> at;
+        auto nodeOf = [&](const Vec2& v) {
+            const std::pair<long long, long long> k{std::llround(v.x * 100.0), std::llround(v.y * 100.0)};
+            const std::map<std::pair<long long, long long>, int>::iterator it = at.find(k);
+            if (it != at.end()) return it->second;
+            nodes.push_back(v);
+            at.emplace(k, static_cast<int>(nodes.size()) - 1);
+            return static_cast<int>(nodes.size()) - 1;
+        };
+        std::set<std::pair<int, int>> seen;
+        for (const CityMapData::Street& s : data.streets) {
+            if (s.footway || s.track) continue;
+            for (std::size_t i = 0; i + 1 < s.line.size(); ++i) {
+                const int a = nodeOf(s.line[i]), b = nodeOf(s.line[i + 1]);
+                if (a == b || !seen.insert({std::min(a, b), std::max(a, b)}).second) continue;
+                pieces.push_back({a, b, s.klass, s.width});
+            }
+        }
+    }
+    const int N = static_cast<int>(nodes.size());
     if (decks.empty() || data.curbLoops.empty()) return out;
-    // A spatial hash of the graph edges, only to LABEL a hit with its road.
+    // A spatial hash of the pieces, only to LABEL a hit with its road.
     const double cell = 32.0;
     std::unordered_map<long long, std::vector<int>> cells;
     auto key = [](int cx, int cz) {
         return (static_cast<long long>(cx) << 32) ^ (static_cast<long long>(cz) & 0xffffffffLL);
     };
     auto cellOf = [&](double v) { return static_cast<int>(std::floor(v / cell)); };
-    for (int ei = 0; ei < static_cast<int>(g.edges.size()); ++ei) {
-        const RoadEdge& e = g.edges[ei];
-        if (e.a < 0 || e.b < 0 || e.a >= N || e.b >= N) continue;
-        const Vec2& A = g.nodes[e.a].pos;
-        const Vec2& B = g.nodes[e.b].pos;
+    for (int ei = 0; ei < static_cast<int>(pieces.size()); ++ei) {
+        const Piece& e = pieces[static_cast<std::size_t>(ei)];
+        const Vec2& A = nodes[static_cast<std::size_t>(e.a)];
+        const Vec2& B = nodes[static_cast<std::size_t>(e.b)];
         const double hw = e.width;
         for (int cz = cellOf(std::min(A.y, B.y) - hw); cz <= cellOf(std::max(A.y, B.y) + hw); ++cz)
             for (int cx = cellOf(std::min(A.x, B.x) - hw); cx <= cellOf(std::max(A.x, B.x) + hw); ++cx)
@@ -172,7 +198,8 @@ std::vector<SidewalkCrossing> findSidewalkRoadCrossings(
         auto it = cells.find(key(cellOf(p.x), cellOf(p.y)));
         if (it == cells.end()) return best;
         for (int ei : it->second) {
-            const double d = distToSegment(p, g.nodes[g.edges[ei].a].pos, g.nodes[g.edges[ei].b].pos);
+            const Piece& e = pieces[static_cast<std::size_t>(ei)];
+            const double d = distToSegment(p, nodes[static_cast<std::size_t>(e.a)], nodes[static_cast<std::size_t>(e.b)]);
             if (d < bestD) { bestD = d; best = ei; }
         }
         return best;
@@ -232,27 +259,27 @@ std::vector<SidewalkCrossing> findSidewalkRoadCrossings(
         }
         c.spanMetres = std::hypot(maxX - minX, maxZ - minZ);
         c.edge = nearestEdge(c.pos);
-        if (c.edge >= 0) { c.klass = g.edges[c.edge].klass; c.width = g.edges[c.edge].width; }
+        if (c.edge >= 0) { c.klass = pieces[static_cast<std::size_t>(c.edge)].klass; c.width = pieces[static_cast<std::size_t>(c.edge)].width; }
         out.push_back(c);
     }
-    // Dead-end stubs: degree from the edges, nearest degree-1 node per place.
-    std::vector<int> degree(N, 0);
-    for (const RoadEdge& e : g.edges)
-        if (e.a >= 0 && e.b >= 0 && e.a < N && e.b < N) { ++degree[e.a]; ++degree[e.b]; }
+    // Dead-end stubs: degree from the pieces, nearest degree-1 node per place.
+    std::vector<int> degree(static_cast<std::size_t>(std::max(0, N)), 0);
+    for (const Piece& e : pieces)
+        if (e.a >= 0 && e.b >= 0 && e.a < N && e.b < N) { ++degree[static_cast<std::size_t>(e.a)]; ++degree[static_cast<std::size_t>(e.b)]; }
     for (SidewalkCrossing& c : out) {
         double best = 25.0, nearest = 15.0;
         int nearestNode = -1;
         for (int v = 0; v < N; ++v) {
-            const double d = (g.nodes[v].pos - c.pos).length();
-            if (degree[v] == 1 && d < best) { best = d; c.deadEndDist = d; }
-            if (d < nearest) { nearest = d; c.nodeDist = d; c.nodeDegree = degree[v]; nearestNode = v; }
+            const double d = (nodes[static_cast<std::size_t>(v)] - c.pos).length();
+            if (degree[static_cast<std::size_t>(v)] == 1 && d < best) { best = d; c.deadEndDist = d; }
+            if (d < nearest) { nearest = d; c.nodeDist = d; c.nodeDegree = degree[static_cast<std::size_t>(v)]; nearestNode = v; }
         }
         if (nearestNode >= 0) {
             for (int v = 0; v < N; ++v) {
-                if ((g.nodes[v].pos - g.nodes[nearestNode].pos).length() > 2.0) continue;
+                if ((nodes[static_cast<std::size_t>(v)] - nodes[static_cast<std::size_t>(nearestNode)]).length() > 2.0) continue;
                 ++c.coincident;
                 if (!c.coincidentDegrees.empty()) c.coincidentDegrees += "+";
-                c.coincidentDegrees += std::to_string(degree[v]);
+                c.coincidentDegrees += std::to_string(degree[static_cast<std::size_t>(v)]);
             }
         }
     }
@@ -261,34 +288,23 @@ std::vector<SidewalkCrossing> findSidewalkRoadCrossings(
     return out;
 }
 
-const char* roadClassName(RoadClass k) {
-    switch (k) {
-        case RoadClass::Freeway:   return "freeway";
-        case RoadClass::Ramp:      return "ramp";
-        case RoadClass::Arterial:  return "arterial";
-        case RoadClass::Collector: return "collector";
-        case RoadClass::Local:     return "local";
-        case RoadClass::Alley:     return "alley";
-    }
-    return "?";
-}
-
 bool writeCityMapSvg(const std::string& path, const CityMapData& data,
                      const CityMapLayers& layers,
                      const std::vector<const RoadDeckField*>& decks) {
-    const RoadGraph& g = data.roads;
     double minX = 1e30, minZ = 1e30, maxX = -1e30, maxZ = -1e30;
     auto grow = [&](double x, double z) {
         minX = std::min(minX, x); maxX = std::max(maxX, x);
         minZ = std::min(minZ, z); maxZ = std::max(maxZ, z);
     };
-    for (const RoadNode& n : g.nodes) grow(n.pos.x, n.pos.y);
+    for (const CityMapData::Street& s : data.streets) for (const Vec2& v : s.line) grow(v.x, v.y);
     for (const Poly2& p : data.blocks) for (const Vec2& v : p) grow(v.x, v.y);
     for (const CityMapData::Building& b : data.buildings) for (const Vec2& v : b.plan) grow(v.x, v.y);
     if (minX > maxX) { LOG_ERROR << "[citymap] nothing to draw"; return false; }
     const double pad = 60.0;
     minX -= pad; minZ -= pad; maxX += pad; maxZ += pad;
-    const double w = maxX - minX, h = maxZ - minZ;
+    // THE LEGEND STANDS BESIDE THE DRAWING (ADR-0422), never over it: the page is widened by its panel.
+    const double legendW = layers.legend ? 980.0 : 0.0;
+    const double w = maxX - minX + legendW, h = std::max(maxZ - minZ, layers.legend ? 40.0 + 30.0 * 24 : 0.0);
 
     std::ofstream out(path);
     if (!out) {
@@ -311,7 +327,6 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
            "  if (el) el.setAttribute('opacity', off ? '1' : '0.35');\n"
            "}\n]]></script>\n";
 
-    const int N = static_cast<int>(g.nodes.size());
     int drawn = 0;
 
     // --- districts: lots filled by district, hub rings + labels ------------------
@@ -369,18 +384,41 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
         out << "</g>\n";
         ++drawn;
     }
-    // --- roads: one stroke per edge, width = carriageway, colour = class -----------
+    // --- roads: the road model's streets (ADR-0420), one stroke each, width = its travel lanes, colour = class -----------
     if (layers.roads) {
-        out << "<g id='layer-roads' stroke-linecap='round' fill='none'>\n";
+        out << "<g id='layer-roads' stroke-linecap='round' stroke-linejoin='round' fill='none'>\n";
         const RoadClass order[] = {RoadClass::Freeway, RoadClass::Ramp, RoadClass::Arterial,
                                    RoadClass::Collector, RoadClass::Local, RoadClass::Alley};
         for (RoadClass k : order)
-            for (const RoadEdge& e : g.edges) {
-                if (e.klass != k || e.a < 0 || e.b < 0 || e.a >= N || e.b >= N) continue;
-                out << "<line x1='" << g.nodes[e.a].pos.x << "' y1='" << g.nodes[e.a].pos.y << "' x2='"
-                    << g.nodes[e.b].pos.x << "' y2='" << g.nodes[e.b].pos.y << "' stroke='"
-                    << classColor(k) << "' stroke-width='" << e.width << "'/>\n";
+            for (const CityMapData::Street& s : data.streets) {
+                if (s.klass != k || s.line.size() < 2) continue;
+                out << "<polyline points='";
+                polyPoints(out, s.line);
+                // a track as a dark dashed line; a footway as a thin pale one
+                if (s.track) out << "' stroke='#3d3d3d' stroke-dasharray='6 4' stroke-width='" << s.width * 0.5 << "'/>\n";
+                else if (s.footway) out << "' stroke='#d9cfa8' stroke-width='" << s.width << "'/>\n";
+                else out << "' stroke='" << classColor(k) << "' stroke-width='" << s.width << "'/>\n";
             }
+        out << "</g>\n";
+        if (data.streets.empty()) LOG_WARN << "[citymap] roads layer: the level has no road model; no streets drawn";
+        ++drawn;
+    }
+    // --- junctions: a ring at each of the road model's junctions, filled green where the sim signals it (ADR-0421) -----
+    if (layers.junctions) {
+        out << "<g id='layer-junctions' fill='white' fill-opacity='0.8' stroke='#b0122b' stroke-width='1.2'>\n";
+        for (std::size_t i = 0; i < data.junctions.size(); ++i) {
+            const Vec2& j = data.junctions[i];
+            if (i < data.junctionControl.size()) {
+                // each control its own colour (the data's: CityMapData::controlColours); no colour named: grey
+                std::string fill = "#9e9e9e";
+                for (const std::pair<std::string, std::string>& kc : data.controlColours)
+                    if (kc.first == data.junctionControl[i]) fill = kc.second;
+                out << "<circle cx='" << j.x << "' cy='" << j.y << "' r='7' fill='" << fill << "' fill-opacity='1'/>\n";
+                continue;
+            }
+            const bool lit = i < data.junctionLit.size() && data.junctionLit[i];
+            out << "<circle cx='" << j.x << "' cy='" << j.y << (lit ? "' r='6' fill='#2e9e3e' fill-opacity='1'/>\n" : "' r='4'/>\n");
+        }
         out << "</g>\n";
         ++drawn;
     }
@@ -432,20 +470,13 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
         out << "</g>\n";
         ++drawn;
     }
-    // --- nav graph -------------------------------------------------------------------
+    // --- the streets' centre lines (the road model's; the "nav" layer drew the street map's links until #306) ---------
     if (layers.nav) {
         out << "<g id='layer-nav' stroke='#0aa2c7' stroke-width='0.6' fill='none' opacity='0.9'>\n";
-        for (int li = 0; li < data.nav.linkCount(); ++li) {
-            const NavLink& L = data.nav.links[li];
-            if (L.from < 0 || L.to < 0 || L.from >= data.nav.nodeCount() || L.to >= data.nav.nodeCount())
-                continue;
-            out << "<line x1='" << data.nav.nodes[L.from].x << "' y1='" << data.nav.nodes[L.from].y
-                << "' x2='" << data.nav.nodes[L.to].x << "' y2='" << data.nav.nodes[L.to].y << "'/>\n";
-        }
-        for (std::size_t ni = 0; ni < data.nav.nodes.size(); ++ni)
-            if (ni < data.nav.outLinks.size() && data.nav.outLinks[ni].size() >= 3)
-                out << "<circle cx='" << data.nav.nodes[ni].x << "' cy='" << data.nav.nodes[ni].y
-                    << "' r='3'/>\n";
+        for (const CityMapData::Street& s : data.streets)
+            for (std::size_t i = 0; i + 1 < s.line.size(); ++i)
+                out << "<line x1='" << s.line[i].x << "' y1='" << s.line[i].y << "' x2='" << s.line[i + 1].x << "' y2='"
+                    << s.line[i + 1].y << "'/>\n";
         out << "</g>\n";
         ++drawn;
     }
@@ -524,12 +555,56 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
         ++drawn;
     }
 
+    // --- names: each named street's name along it, at its middle; a short street is labelled only where its name has no
+    // longer street to sit on (one label per street of 120 m or more, else the name's longest) -----------------------------
+    int labels = 0;
+    if (layers.streetNames) {
+        out << "<g id='layer-names' font-size='9' fill='#1a1a1a' stroke='#f4f1ea' stroke-width='2.4' paint-order='stroke' "
+               "text-anchor='middle' dominant-baseline='middle'>\n";
+        constexpr double kLabelledLength = 120.0;
+        std::map<std::string, std::pair<double, std::size_t>> longest;   // name -> (its longest street's length, which)
+        std::vector<double> length(data.streets.size(), 0.0);
+        for (std::size_t i = 0; i < data.streets.size(); ++i) {
+            const CityMapData::Street& s = data.streets[i];
+            for (std::size_t k = 0; k + 1 < s.line.size(); ++k) length[i] += (s.line[k + 1] - s.line[k]).length();
+            if (s.name.empty()) continue;
+            std::pair<double, std::size_t>& l = longest[s.name];
+            if (length[i] > l.first) l = {length[i], i};
+        }
+        for (std::size_t i = 0; i < data.streets.size(); ++i) {
+            const CityMapData::Street& s = data.streets[i];
+            if (s.name.empty() || s.line.size() < 2) continue;
+            if (length[i] < kLabelledLength && longest[s.name].second != i) continue;
+            // the point halfway along, and the line's way there, turned to read left to right
+            const double half = length[i] * 0.5;
+            double at = 0;
+            std::size_t k = 0;
+            while (k + 2 < s.line.size()) {
+                const double piece = (s.line[k + 1] - s.line[k]).length();
+                if (at + piece >= half) break;
+                at += piece;
+                ++k;
+            }
+            const Vec2 a = s.line[k], b = s.line[k + 1];
+            const double seg = (b - a).length();
+            const Vec2 p = seg > 1e-9 ? a + (b - a) * std::clamp((half - at) / seg, 0.0, 1.0) : a;
+            double deg = std::atan2(b.y - a.y, b.x - a.x) * 180.0 / PI;
+            if (deg > 90) deg -= 180;
+            if (deg < -90) deg += 180;
+            out << "<text x='" << p.x << "' y='" << p.y << "' transform='rotate(" << deg << " " << p.x << " " << p.y << ")'>"
+                << esc(s.name) << "</text>\n";
+            ++labels;
+        }
+        out << "</g>\n";
+        ++drawn;
+    }
+
     // --- legend: one clickable entry per drawn layer, counts, scale bar ----------------
     if (layers.legend) {
-        const double lx = minX + 24, ly = minZ + 40;
+        const double lx = maxX + 24, ly = minZ + 40;
         out << "<g id='layer-legend' font-size='22' fill='#222'>\n";
-        out << "<rect x='" << lx - 12 << "' y='" << ly - 30 << "' width='560' height='"
-            << 40 + 30 * 14 << "' fill='white' fill-opacity='0.8' stroke='#999'/>\n";
+        out << "<rect x='" << lx - 12 << "' y='" << ly - 30 << "' width='" << legendW - 30 << "' height='"
+            << 40 + 30 * 23 << "' fill='white' fill-opacity='0.8' stroke='#999'/>\n";
         out << "<text x='" << lx << "' y='" << ly << "' font-weight='bold'>city map · 1 unit = 1 m · y = world z · click a row to toggle its layer</text>\n";
         int row = 1;
         auto entry = [&](bool on, const char* id, const std::string& swatch, const std::string& text) {
@@ -560,14 +635,32 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
               "sidewalks: the mesher's curb band, " + std::to_string(static_cast<int>(data.sidewalkWidth * 10) / 10.0).substr(0, 4) +
                   " m wide, outside " + std::to_string(data.curbLoops.size()) + " curb loops");
         entry(layers.roads, "layer-roads", sw("#7c7c7c", "none", 8),
-              "streets by class (stroke = carriageway width), " + std::to_string(g.edges.size()) + " edges");
+              "streets by class (the road model; stroke = travel lanes' width), " + std::to_string(data.streets.size()) + " streets");
+        if (data.junctionControl.empty())
+            entry(layers.junctions, "layer-junctions", sw("white", "#b0122b", 8),
+                  "junctions (the road model's), " + std::to_string(data.junctions.size()) + "; green: lit (the sim signals it), " +
+                      std::to_string(std::count(data.junctionLit.begin(), data.junctionLit.end(), uint8_t(1))));
+        else {
+            entry(layers.junctions, "layer-junctions", sw("white", "#b0122b", 8),
+                  "junctions (the road model's), " + std::to_string(data.junctions.size()) + ", by control" +
+                      (data.controlsFrom.empty() ? std::string() : " (" + data.controlsFrom + ")") + ":");
+            long listed = 0;
+            for (const std::pair<std::string, std::string>& kc : data.controlColours) {
+                const long n = std::count(data.junctionControl.begin(), data.junctionControl.end(), kc.first);
+                listed += n;
+                entry(layers.junctions, "layer-junctions", sw(kc.second, "#b0122b", 8), "    " + kc.first + ": " + std::to_string(n));
+            }
+            const long other = static_cast<long>(data.junctionControl.size()) - listed;
+            if (other > 0) entry(layers.junctions, "layer-junctions", sw("#9e9e9e", "#b0122b", 8), "    anything else: " + std::to_string(other));
+        }
+        entry(layers.streetNames, "layer-names", sw("#1a1a1a", "none", 8), "street names (the road file's), " + std::to_string(labels) + " labels");
         entry(layers.curbs, "layer-curbs", sw("none", "#4a4036", 8), "curb lines (asphalt union outline)");
         entry(layers.gaps, "layer-gaps", sw("none", "#d81b60", 8),
               "band gaps: non-street mouths (" + std::to_string(data.mouthGaps.size()) + ")");
         entry(layers.buildings, "layer-buildings", sw("#8f8378", "#3f3731", 8),
               "buildings: plan polygons (" + std::to_string(data.buildings.size()) + ")");
         entry(layers.nav, "layer-nav", sw("none", "#0aa2c7", 8),
-              "nav graph: links + junction rings (" + std::to_string(data.nav.linkCount()) + " links)");
+              "street centre lines (" + std::to_string(data.streets.size()) + " streets)");
         entry(layers.objects, "layer-objects", sw("#2e7d32", "#6a1b9a", 8),
               "planted objects: trees/scenery " + std::to_string(nTrees) + " (green), furniture " +
                   std::to_string(nFurn) + " (purple)");
@@ -586,7 +679,7 @@ bool writeCityMapSvg(const std::string& path, const CityMapData& data,
     }
     out << "</svg>\n";
     LOG_INFO << "[citymap] wrote " << path << " (" << drawn << " layers: " << layers.toList() << "; "
-             << g.edges.size() << " edges, " << data.curbLoops.size() << " curb loops, "
+             << data.streets.size() << " streets, " << data.curbLoops.size() << " curb loops, "
              << data.buildings.size() << " buildings, " << data.objects.size() << " objects)";
     return static_cast<bool>(out);
 }

@@ -160,6 +160,13 @@ public:
     // standing, which is what keeps a crouched player under a ledge crouched.
     bool setCharacterHeight(CharacterId id, Real halfHeight, Real radius);
     Vec3 characterPosition(CharacterId id) const;
+    // IS ANY DYNAMIC BODY (a crate, a ragdoll's block, a car on its wheels) within the box `halfExtent` about `centre`,
+    // among what a character can touch? A character with none near can be moved on any thread, alongside others: it
+    // pushes nothing (ADR-0562).
+    bool dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) const;
+    // MOVING CHARACTERS AT ONCE (ADR-0562): moveCharacter may be called for different characters on different threads
+    // while nothing adds, removes or moves a body. Inside a decide (sim_phase.h) a character pushes no body (an impulse's
+    // order would follow the threads): one with a dynamic body near is moved after the phase.
 
     // Cast a ray against every body (static + dynamic). Returns true on hit
     // and fills hitPoint. Powers point-and-teleport (device: "click somewhere
@@ -174,8 +181,28 @@ public:
         PhysicsBodyId body = INVALID_PHYSICS_BODY;
         bool dynamic = false;
     };
-    bool castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& hit) const;
+    // `ignore`: a body the ray passes through (the player's own car, for `aim?`)
+    bool castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& hit,
+                    PhysicsBodyId ignore = INVALID_PHYSICS_BODY) const;
     Vec3 characterVelocity(CharacterId id) const;
+    // WHAT A BOX SWEPT ALONG A LINE MEETS FIRST (ADR-0451: what is in a driver's way). The box (half extents
+    // `halfExtent`, turned by `orientation`, its middle at `from`) moved by `motion`, against everything that MOVES --
+    // every dynamic and kinematic body (the moving layer) and every character's capsule -- and never the fixed world:
+    // the ground, the roads, buildings and the fixed street furniture are static bodies, which a swept box would always
+    // meet. `ignore` (sorted): bodies passed through (the car's own, the cars the caller already knows of). True when it
+    // meets something: the nearest, by how far along `motion` (0: already overlapping at the start).
+    struct SweepHit {
+        Real fraction = 0;
+        Vec3 point;                                 // where it meets it (a character: its middle)
+        Vec3 velocity;                              // how the thing met moves
+        PhysicsBodyId body = INVALID_PHYSICS_BODY;  // the body met, or none for a character
+        bool character = false;
+    };
+    bool sweepBox(const Vec3& halfExtent, const Vec3& from, const Quat& orientation, const Vec3& motion,
+                  const std::vector<PhysicsBodyId>& ignore, SweepHit& out) const;
+    // ...EVERYTHING it meets, nearest first (appended to `out`).
+    void sweepBoxAll(const Vec3& halfExtent, const Vec3& from, const Quat& orientation, const Vec3& motion,
+                     const std::vector<PhysicsBodyId>& ignore, std::vector<SweepHit>& out) const;
     GroundState characterGroundState(CharacterId id) const;
     // The body the character stands on (INVALID_PHYSICS_BODY in the air): what a footstep lands on.
     PhysicsBodyId characterGroundBody(CharacterId id) const;
@@ -432,6 +459,20 @@ public:
     // full droop -- its own wheels' attach height, travel and radius, so it settles onto them from no height at all,
     // a truck's long travel as much as a sedan's. Never less than half the box (its floor on the road) and a hair over.
     static Real spawnHeight(const VehicleConfig& config);
+    // WHAT A CAR DOES (ADR-0447, ADR-0448), measured in one world of its own on flat road of `friction`:
+    //   restHeight  where its chassis centre stands over the road on its springs, settled under its own weight (where a
+    //               car switched into physics is put, so it neither drops nor is thrown up);
+    //   launch      its mean acceleration from rest to 10 m/s at full throttle (as launchAccel);
+    //   brake       its mean deceleration from 15 m/s to rest with the full brake.
+    // Each 0 when it could not be measured.
+    struct CarMeasures {
+        Real restHeight = 0, launch = 0, brake = 0;
+    };
+    static CarMeasures measureCar(const VehicleConfig& config, Real friction = 0.85);
+    // SET A CAR MOVING (ADR-0447): its chassis at `velocity` (and no spin), each wheel turning at the rate that rolls it
+    // along at its forward speed -- a car switched into physics carries on at the speed it had, without its tyres
+    // skidding up to it.
+    void setVehicleMotion(VehicleId id, const Vec3& velocity);
     // Driver input, each in [-1,1] (brake/handBrake in [0,1]): forward (throttle,
     // negative = reverse), right (steering), brake, handBrake. Wakes the chassis.
     void setVehicleInput(VehicleId id, Real forward, Real right, Real brake,

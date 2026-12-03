@@ -8,7 +8,8 @@
 --                             spots: seat bed stand loop pitch watch; areas: lawn pitch plaza (a paseo) beach shore playground;
 --                             or street;
 --                             or side_job (the agent's own evening job, on a shift night)
---   tags       = { campus | park | sports | beach }   -- a spot site must carry them all
+--   tags       = { campus | park | sports | beach | transit }   -- a spot site must carry them all
+--   exclude    = { ... }       -- ...and none of these (the same names)
 --   hours      = { lo, hi }    when it is offered (default all day; may wrap midnight)
 --   minutes    = { lo, hi }    how long (default: what that kind of site keeps a visitor)
 --   distance   = { lo, hi }    straight line from where the agent stands (default 0-650 m)
@@ -32,7 +33,8 @@ activities = {
             "play", "tag", "skate", "scoot" },
 
   -- A DAY OFF'S STOPS
-  bench            = { sites = { "seat" }, distance = { 30, 500 }, nearest = 4, perform = "spot" },
+  -- (not a bus shelter's bench: nobody walks 500 m to sit in one; it is for the people waiting there, ADR-0575)
+  bench            = { sites = { "seat" }, exclude = { "transit" }, distance = { 30, 500 }, nearest = 4, perform = "spot" },
   across_town      = { sites = { "park", "quad", "field", "civic", "library", "teaching", "restaurant", "cafe" },
                        distance = { 1200, 3000 } },
   park_visit       = { sites = { "park", "quad", "field" }, distance = { 60, 650 }, per_site = true, perform = "outside" },

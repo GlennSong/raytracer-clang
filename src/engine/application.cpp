@@ -114,6 +114,8 @@ bool Application::initialize(const Config& config,
     audioEngine.initialize(audioEnv && std::string(audioEnv) == "null" ? AudioBackendMode::Null : config.audio);
 
     clock.setFixedStep(settingsStore.getDouble("fixedTimestep", kDefaultFixedStep));
+    clock.setCatchUpSteps(static_cast<int>(settingsStore.getDouble("fixedStepCatchUp", kDefaultCatchUpSteps)));
+    if (const char* c = std::getenv("RT_CATCH_UP")) clock.setCatchUpSteps(std::atoi(c));   // (a run's own, unsaved)
 
     // Frame-ledger capture without a UI (ADR-0077): RT_FRAME_STATS=<path.csv>
     // records every frame from boot; RT_FRAME_STATS_LOG=<seconds> prints a
@@ -181,6 +183,7 @@ void Application::renderFrame() {
         RT_PROFILE_ZONE_NAMED("encode");
         frameStats.beginPhase(FramePhase::RenderEncode);
         stateStack.forEachRenderable([&](AppState& state) { state.render(ctx); });
+        drawFieldReportToast(ctx);
         frameStats.endPhase(FramePhase::RenderEncode);
     }
     {
@@ -221,6 +224,11 @@ void Application::begin() {
         FrameContext ctx = makeContext();
         stateStack.onStart(ctx);
     }
+#ifdef RT_DEV_TOOLS
+    // F9: a field report (field_report.h). Bound here, not by a state's system, so every mode has it.
+    if (!inputMap.bindButtonByName("report", settingsStore.getString("bind.report", "")))
+        inputMap.bindButton("report", KeyCode::F9);
+#endif
     // Render through the window so it keeps painting during a modal resize,
     // when pollEvents blocks and the loop is suspended. (Hosted windows
     // ignore this — the host paints by calling runFrame.)
@@ -367,7 +375,8 @@ void Application::runFrame() {
             // Backtick toggles debug overlay
             if (event.type == EventType::KeyPressed
                 && event.key == KeyCode::GraveAccent
-                && !event.repeat) {
+                && !event.repeat
+                && reportPhase_ == ReportPhase::Idle) {   // the report box sits on top of the stack: it closes itself
                 setDebugOverlay(!debugOverlayActive);
             } else {
                 stateStack.onEvent(event, ctx);
@@ -416,12 +425,15 @@ void Application::runFrame() {
         playerInputs.updateGamepads(window->getGamepads());
         inputMap.updateGamepad(window->getGamepads()[0]);
         stateStack.forEachActive([&](AppState& state) { state.update(ctx); });
+        stepFieldReport();   // F9 (field_report.h)
         frameStats.endPhase(FramePhase::Update);
     }
 
     int steps = clock.advance(frameDelta);
     interpolation = clock.interpolationAlpha();
-    if (clock.droppedBacklog())
+    // A STALL (a frame past the clock's 0.25 s clamp: a debugger, a window drag, a load) is warned of; a slow frame the
+    // catch-up cap held back is not -- it is counted (droppedBacklogCount) and its time dilation is in the [stats] line
+    if (clock.droppedBacklog() && frameDelta > 0.25)
         LOG_WARN << "SimClock dropped backlog (stall #" << clock.droppedBacklogCount()
                  << "): fixed steps capped at " << steps
                  << " this frame — motion will visibly jump";
@@ -450,9 +462,16 @@ void Application::runFrame() {
                       std::chrono::steady_clock::now() - t0).count();
             stepSum += steps;
             if (++frames % 120 == 0) {
+                // (time dilation: simulated over real seconds in the window, under 1 when the catch-up cap held
+                // the sim back; the frames it did so in)
+                static unsigned long long dropsBefore = 0;
+                const unsigned long long drops = clock.droppedBacklogCount();
                 LOG_INFO << "[stats] fixedUpdate " << (ms / frames)
                          << " ms/frame over " << (static_cast<double>(stepSum) / frames)
-                         << " steps/frame (" << (ms / stepSum) << " ms/step)";
+                         << " steps/frame (" << (ms / stepSum) << " ms/step); time dilation "
+                         << clock.takeDilation() << " (" << (drops - dropsBefore) << " of " << frames
+                         << " frames held at the catch-up cap of " << clock.stepCap() << ")";
+                dropsBefore = drops;
                 frames = 0; ms = 0.0; stepSum = 0;
             }
         }
@@ -533,9 +552,10 @@ void Application::runFrame() {
             statsLogTimer = 0.0;
             FrameStats::Summary s = frameStats.summarize();
             LOG_INFO("frame %.2fms avg / %.2f p95 / %.2f max (%.0f fps) | "
-                     "update %.2f fixed %.2f render %.2f wait %.2f",
+                     "update %.2f fixed %.2f render %.2f (acquire %.2f encode %.2f submit %.2f) wait %.2f gpu %.2f other %.2f",
                      s.avgTotalMs, s.p95TotalMs, s.maxTotalMs, s.avgFps,
-                     s.avgUpdateMs, s.avgFixedMs, s.avgRenderMs, s.avgWaitMs);
+                     s.avgUpdateMs, s.avgFixedMs, s.avgRenderMs, s.avgAcquireMs, s.avgEncodeMs, s.avgSubmitMs, s.avgWaitMs,
+                     s.avgGpuMs, s.avgOtherMs);
         }
     }
     RT_PROFILE_FRAME();

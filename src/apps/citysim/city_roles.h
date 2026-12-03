@@ -47,6 +47,9 @@ struct RoleDay {
     bool errand = false;
     // The evening (addNightOut): the activity menu a night out picks from; empty = never goes out.
     std::string eveningMenu;
+    // ALWAYS DRIVING (the traffic lab's driver, #214): no home, work or hours -- from the start, a trip to a destination
+    // and straight on to the next, for ever (the agent lab's perpetual trip, wanderGoals, as a role). Overrides the rest.
+    bool roam = false;
 };
 
 // WHO WORKS WHERE, for a STAFF role (Glenn: "you'd need teachers for the students, managers for shops, waiters for
@@ -82,12 +85,24 @@ struct SideJobSpec {
     double reach = 1500.0;
 };
 
+// HOW FAR A JOB OF THIS ROLE IS FROM HOME (roles.lua `commute`, ADR-0573): a job role's search, a staff role's hiring.
+//   nearby      the share who take the nearest suitable place (works nearby)
+//   otherTown   the share willing to work in another town (another part of the walks: by train, or by car where the
+//               household has one standing and the roads join them)
+//   falloffM    among the rest, a place d m away counts exp(-d / falloffM) beside its floor area (0: no falloff)
+//   mostM       no farther than this (straight line); a staff role's hiring reach on foot
+struct CommuteSpec {
+    bool given = false;
+    double nearby = 0, otherTown = 0, falloffM = 0, mostM = 1500;
+};
+
 struct ResidentRole {
     std::string name;
     RoleDay day;
     double nightOutShare = 0;   // of this role, the share out on any one night (CitySim::eveningPlan)
     JobSpec job;
     StaffSpec staff;
+    CommuteSpec commute;
     SideJobSpec side;
 };
 

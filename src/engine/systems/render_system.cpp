@@ -22,8 +22,10 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Frustum& frustum,
                           const Vec3& meshCenter, Real meshRadius,
                           const Vec3& cameraPos, Real maxDistance,
-                          std::vector<Mat4>& out, Real minDistance) {
+                          std::vector<Mat4>& out, Real minDistance,
+                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut) {
     out.clear();
+    if (shadowOut) shadowOut->clear();
     Real maxDistSq = maxDistance * maxDistance;
     const Real minDistSq = minDistance * minDistance;
     for (const Mat4& m : transforms) {
@@ -33,8 +35,72 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
             continue;
         if (minDistance > 0 && d2 < minDistSq)   // (a nearer level of detail draws it there)
             continue;
-        if (frustum.containsSphere(center, meshRadius * instanceScale(m)))
+        const Real radius = meshRadius * instanceScale(m);
+        if (frustum.containsSphere(center, radius))
             out.push_back(m);
+        else if (shadowOut && sphereInAnyCascade(fits, fitCount, center, radius))
+            shadowOut->push_back(m);
+    }
+}
+
+CameraCull cameraCullBox(const Frustum& frustum, const CascadeFit* fits, int fitCount, const Vec3& lo, const Vec3& hi) {
+    if (frustum.containsAABB(lo, hi)) return CameraCull::Drawn;
+    if (fitCount > 0 && sphereInAnyCascade(fits, fitCount, (lo + hi) * 0.5, (hi - lo).length() * 0.5)) return CameraCull::ShadowOnly;
+    return CameraCull::Skipped;
+}
+
+bool castsShadow(const RenderMaterial& m) {
+    return m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY));
+}
+
+void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
+                        const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
+                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out) {
+    // (m) how far the pre-blend test is widened: the blended centre worked out two ways differs only by rounding, and a
+    // member on the edge must reach the exact test, not be dropped before it
+    constexpr Real kBlendSlack = 0.01;
+    out.clear();
+    bool mapped = false;
+    const Real maxD = maxDistance > 0 ? maxDistance + kBlendSlack : 0.0;
+    const Real minD = minDistance > 0 ? std::max<Real>(0.0, minDistance - kBlendSlack) : 0.0;
+    for (std::size_t i = 0; i < g.transforms.size(); ++i) {
+        const Mat4* from = nullptr;
+        if (i < g.prevIds.size() && g.prevIds[i] == g.ids[i]) {
+            from = &g.prevTransforms[i];
+        } else {
+            if (!mapped) {
+                prevById.clear();
+                for (std::size_t j = 0; j < g.prevIds.size(); ++j) prevById[g.prevIds[j]] = j;
+                mapped = true;
+            }
+            const auto it = prevById.find(g.ids[i]);
+            if (it != prevById.end()) from = &g.prevTransforms[it->second];
+        }
+        const Mat4& to = g.transforms[i];
+        // a step apart is a few centimetres and a degree or two: blending the matrix is the blend of the poses (the
+        // columns stay a rotation to well within a pixel); a jump (a placement, a teleport) is drawn where it landed,
+        // as is a member new this step
+        if (from) {
+            const Real jx = to.m[0][3] - from->m[0][3], jz = to.m[2][3] - from->m[2][3];
+            if (jx * jx + jz * jz > 25.0) from = nullptr;
+        }
+        Vec3 centre = instanceCentre(to, meshCenter);
+        if (from) {
+            const Vec3 fromCentre = instanceCentre(*from, meshCenter);
+            centre = fromCentre + (centre - fromCentre) * alpha;
+        }
+        const Real d2 = (centre - cameraPos).lengthSquared();
+        if (maxD > 0 && d2 > maxD * maxD) continue;
+        if (minD > 0 && d2 < minD * minD) continue;
+        const Real radius = meshRadius * (from ? std::max(instanceScale(to), instanceScale(*from)) : instanceScale(to)) + kBlendSlack;
+        if (!frustum.containsSphere(centre, radius) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, centre, radius)))
+            continue;
+        out.push_back(to);
+        if (!from) continue;
+        Mat4& blended = out.back();
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c)
+                blended.m[r][c] = from->m[r][c] + (blended.m[r][c] - from->m[r][c]) * alpha;
     }
 }
 
@@ -82,6 +148,7 @@ void RenderSystem::update(FrameContext& ctx) {
 
 void RenderSystem::render(FrameContext& ctx) {
     RT_PROFILE_ZONE_NAMED("renderSubmit");
+    const std::chrono::steady_clock::time_point encTStart = std::chrono::steady_clock::now();   // (RT_DUMP_STATS' parts)
     ctx.renderer.setCamera(ctx.view.camera);
     // THE FRAME'S LIGHTS (ADR-0362): the level's own, then what LightSystem picked from everything that gives off
     // light (lamps, rooms, beacons, headlights, the flashlight), on a COPY so the level's are never displaced
@@ -93,6 +160,13 @@ void RenderSystem::render(FrameContext& ctx) {
         withLights.spotLights.insert(withLights.spotLights.end(), ctx.view.lights.spots.begin(), ctx.view.lights.spots.end());
         ctx.renderer.setLights(withLights);
     }
+    // THE SHADOWS' REACH (ADR-0581): the cascades just fitted. What the camera does not see but is in one of them is
+    // drawn shadow-only. RT_NO_SHADOW_REACH=1: the camera's view only, as before (the A/B).
+    static const bool noShadowReach = std::getenv("RT_NO_SHADOW_REACH") != nullptr;
+    CascadeFit shadowFits[4];
+    const int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
+    const std::chrono::steady_clock::time_point encTLights = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point encTRefresh = encTLights, encTRefreshEnd = encTLights;
 
     const auto& cam = ctx.view.camera;
     Mat4 view = Mat4::lookAt(cam.position, cam.target, cam.up);
@@ -175,6 +249,15 @@ void RenderSystem::render(FrameContext& ctx) {
     static const bool encStats = std::getenv("RT_DUMP_STATS") != nullptr;
     static double encEntMs = 0, encGrpMs = 0;
     static long encEnt = 0, encEntDrawn = 0, encGrp = 0, encGrpIn = 0, encInst = 0, encInstDrawn = 0, encFrames = 0, encFading = 0;
+    static long encShadowOnly = 0, encInstShadow = 0;   // out of view, drawn shadow-only (ADR-0581): entities, instances
+    // RT_GROUP_STATS=1 (with RT_DUMP_STATS): the group walk by draw class -- groups visited, empty, instances past the
+    // group tests, all members, ms. Its own switch: a clock read round every group costs ~1 ms of the walk it measures
+    static const bool grpStats = encStats && std::getenv("RT_GROUP_STATS") != nullptr;
+    static long grpN[static_cast<int>(DrawClass::Count)] = {}, grpEmpty[static_cast<int>(DrawClass::Count)] = {};
+    static long grpInst[static_cast<int>(DrawClass::Count)] = {}, grpAll[static_cast<int>(DrawClass::Count)] = {};
+    static double grpMs[static_cast<int>(DrawClass::Count)] = {};
+    static double rayStaticMs = 0, rayMoverMs = 0;
+    static long rayStaticPicks = 0;
     const auto encT0 = std::chrono::steady_clock::now();
     // One drawable's cull + draw (reached through the draw index's visible cells, or the ECS walk with
     // RT_NO_DRAW_INDEX=1): the same tests whichever way it is found.
@@ -183,6 +266,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // 0, the first entity a level makes, and skipping that hid every lab's ground in play since 28fc0763)
             if (ctx.view.activeCameraEntity.valid() && entityIndex == ctx.view.activeCameraEntity.index) return;
             ++encEnt;
+            ctx.renderer.drawClassHint = static_cast<uint8_t>(r.drawClass);
             if (audit) {
                 BoundingSphere ab = ctx.renderer.getMeshBounds(r.mesh);
                 std::fprintf(stderr,
@@ -210,7 +294,10 @@ void RenderSystem::render(FrameContext& ctx) {
             BoundingSphere bounds = ctx.renderer.getMeshBounds(r.mesh);
             Vec3 worldMin, worldMax;
             transformedAABB(model, bounds.boxMin, bounds.boxMax, worldMin, worldMax);
-            if (!frustum.containsAABB(worldMin, worldMax)) {
+            // out of view but in the shadows' reach: drawn shadow-only, through the same tests as the rest (ADR-0581)
+            CameraCull cull = cameraCullBox(frustum, shadowFits, shadowFitCount, worldMin, worldMax);
+            if (cull == CameraCull::ShadowOnly && !castsShadow(r.material)) cull = CameraCull::Skipped;
+            if (cull == CameraCull::Skipped) {
                 if (audit)
                     std::fprintf(stderr, "[draw-audit] e%u FRUSTUM-CULLED world "
                                  "(%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)\n",
@@ -218,17 +305,19 @@ void RenderSystem::render(FrameContext& ctx) {
                                  worldMax.x, worldMax.y, worldMax.z);
                 return;
             }
+            const bool shadowOnly = cull == CameraCull::ShadowOnly;
+            if (shadowOnly) ++encShadowOnly;
             if (audit)
-                std::fprintf(stderr, "[draw-audit] e%u DRAWN world "
+                std::fprintf(stderr, "[draw-audit] e%u %s world "
                              "(%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f)\n",
-                             entityIndex, worldMin.x, worldMin.y, worldMin.z,
+                             entityIndex, shadowOnly ? "SHADOW-ONLY (out of view)" : "DRAWN", worldMin.x, worldMin.y, worldMin.z,
                              worldMax.x, worldMax.y, worldMax.z);
-            if (occ && !(r.material.flags & RenderMaterial::FLAG_OVERLAY)) {
+            if (!shadowOnly && occ && !(r.material.flags & RenderMaterial::FLAG_OVERLAY)) {
                 ++occTested;
                 if (occludedBox(*occ, worldMin, worldMax, occSlack)) {
                     ++occCulled;
                     // hidden from the camera, but its shadow may fall where the camera sees
-                    if (r.material.opacity >= 1.0f && !(r.material.flags & RenderMaterial::FLAG_GRASS)) {
+                    if (castsShadow(r.material)) {
                         RenderMaterial shadowOnly = r.material;
                         shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                         ctx.renderer.drawMesh(r.mesh, model, shadowOnly);
@@ -248,9 +337,10 @@ void RenderSystem::render(FrameContext& ctx) {
                     c.z = (std::floor(c.z / r.lodCell) + 0.5) * r.lodCell;
                     c.y = std::clamp(cam.position.y, worldMin.y, worldMax.y);
                 }
+                if (r.lodAnchored) c = r.lodAnchor;   // one model, one distance: every piece measures to the model's point
                 const Real dist = (c - cam.position).length();
                 const bool want = !(drawDist > 0 && dist > drawDist) && !(r.minDistance > 0 && dist <= r.minDistance);
-                const bool fades = r.lodCell > 0 && tierFades && !(r.material.flags & (RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_GRASS));
+                const bool fades = (r.lodCell > 0 || r.lodAnchored) && tierFades && !(r.material.flags & (RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_GRASS));
                 if (!fades) {
                     if (!want) return;
                 } else {
@@ -265,6 +355,7 @@ void RenderSystem::render(FrameContext& ctx) {
                     if (f.a < 1.0f) {
                         RenderMaterial m = r.material;
                         tierFadeBand(m, dist, f.a, want);
+                        if (shadowOnly) m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                         ctx.renderer.drawMesh(r.mesh, model, m);
                         ++encEntDrawn;
                         ++encFading;
@@ -273,6 +364,12 @@ void RenderSystem::render(FrameContext& ctx) {
                 }
             }
             if (r.instanceData != 0.0f) model.m[3][0] = r.instanceData;   // (after the culls: data, not geometry)
+            if (shadowOnly) {
+                RenderMaterial m = r.material;
+                m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
+                ctx.renderer.drawMesh(r.mesh, model, m);
+                return;
+            }
             ctx.renderer.drawMesh(r.mesh, model, r.material);
             ++encEntDrawn;
         };
@@ -283,8 +380,12 @@ void RenderSystem::render(FrameContext& ctx) {
     auto drawGroup = [&](InstanceGroup& g) {
 
             if (g.transforms.empty()) return;
+            ctx.renderer.drawClassHint = static_cast<uint8_t>(g.drawClass);
             if (g.renderLayer & ctx.renderer.hiddenLayers) return;   // debug layer hidden
-            if (!frustum.containsSphere(g.boundsCenter, g.boundsRadius)) return;
+            // in view, or (some of it) in the shadows' reach (ADR-0581)
+            const bool groupShadows = shadowFitCount > 0 && castsShadow(g.material);
+            const bool groupInView = frustum.containsSphere(g.boundsCenter, g.boundsRadius);
+            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, shadowFitCount, g.boundsCenter, g.boundsRadius))) return;
             // Live override (slider) wins over the level's per-group value, which
             // in turn wins over the class policy. Lets draw distance be balanced
             // against fog at runtime.
@@ -297,7 +398,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 (g.boundsCenter - cam.position).length() - g.boundsRadius > drawDist)
                 return;
             bool hidden = false;
-            if (occ) {
+            if (occ && groupInView) {
                 ++grpTested;
                 const Vec3 rr(g.boundsRadius, g.boundsRadius, g.boundsRadius);
                 if (occludedBox(*occ, g.boundsCenter - rr, g.boundsCenter + rr, occSlack)) {
@@ -316,45 +417,22 @@ void RenderSystem::render(FrameContext& ctx) {
             static const bool noLerp = std::getenv("RT_NO_INSTANCE_LERP") != nullptr;   // the A/B: as baked
             if (!noLerp && !g.ids.empty() && g.ids.size() == g.transforms.size() && !g.prevTransforms.empty() &&
                 g.prevIds.size() == g.prevTransforms.size() && alpha < 1.0) {
-                lerpScratch_.resize(g.transforms.size());
-                bool mapped = false;
-                for (std::size_t i = 0; i < g.transforms.size(); ++i) {
-                    const Mat4* from = nullptr;
-                    if (i < g.prevIds.size() && g.prevIds[i] == g.ids[i]) {
-                        from = &g.prevTransforms[i];
-                    } else {
-                        if (!mapped) {
-                            prevById_.clear();
-                            for (std::size_t j = 0; j < g.prevIds.size(); ++j) prevById_[g.prevIds[j]] = j;
-                            mapped = true;
-                        }
-                        const auto it = prevById_.find(g.ids[i]);
-                        if (it != prevById_.end()) from = &g.prevTransforms[it->second];
-                    }
-                    Mat4& out = lerpScratch_[i];
-                    out = g.transforms[i];
-                    if (!from) continue;   // new this step: where it is
-                    // a step apart is a few centimetres and a degree or two: blending the matrix is the blend of
-                    // the poses (the columns stay a rotation to well within a pixel); a jump (a placement, a
-                    // teleport) is drawn where it landed
-                    const Real jx = out.m[0][3] - from->m[0][3], jz = out.m[2][3] - from->m[2][3];
-                    if (jx * jx + jz * jz > 25.0) continue;
-                    for (int r = 0; r < 3; ++r)
-                        for (int c = 0; c < 4; ++c)
-                            out.m[r][c] = from->m[r][c] + (out.m[r][c] - from->m[r][c]) * alpha;
-                }
+                blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, g.minDistance, shadowFits,
+                                   groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_);
                 drawn = &lerpScratch_;
             }
-            frustumCullInstances(*drawn, frustum, mb.center, mb.radius,
-                                 cam.position, drawDist, instanceScratch_, g.minDistance);
+            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, g.minDistance,
+                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr);
             encInstDrawn += static_cast<long>(instanceScratch_.size());
-            if (instanceScratch_.empty()) return;
-            if (hidden) {   // hidden from the camera, but its shadow may fall where the camera sees
-                RenderMaterial shadowOnly = g.material;
-                shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
-                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, shadowOnly);
-            } else {
-                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, g.material);
+            RenderMaterial shadowOnly = g.material;
+            shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
+            if (!instanceScratch_.empty()) {
+                // (hidden from the camera, but its shadow may fall where the camera sees)
+                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, hidden ? shadowOnly : g.material);
+            }
+            if (groupShadows && !shadowScratch_.empty()) {   // out of view, in the shadows' reach
+                encInstShadow += static_cast<long>(shadowScratch_.size());
+                ctx.renderer.drawMeshInstanced(g.mesh, shadowScratch_, shadowOnly);
             }
         };
     // THE DRAW INDEX (Glenn: "see what kind of performance you can eke out"): the island visited ~27,000 entities
@@ -375,7 +453,9 @@ void RenderSystem::render(FrameContext& ctx) {
         encT1 = std::chrono::steady_clock::now();
         ctx.world.each<InstanceGroup>([&](Entity, InstanceGroup& g) { ++encGrp; drawGroup(g); });
     } else {
+        encTRefresh = std::chrono::steady_clock::now();
         drawIndex_.refresh(*tPool, *rPool, gPool, ctx.renderer, policy);
+        encTRefreshEnd = std::chrono::steady_clock::now();
         auto entityAt = [&](uint32_t i) {
             Transform* t = tPool->get(i);
             PrevTransform* pv = t ? pPool->get(i) : nullptr;
@@ -385,19 +465,40 @@ void RenderSystem::render(FrameContext& ctx) {
         };
         auto groupAt = [&](uint32_t i) {
             InstanceGroup* g = gPool ? gPool->get(i) : nullptr;
-            if (g) { ++encGrp; drawGroup(*g); }
+            if (g && grpStats) {   // (the measure, by draw class: groups, empty ones, instances, time)
+                const int cls = static_cast<int>(g->drawClass);
+                const long inst0 = encInst;
+                const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+                ++encGrp;
+                drawGroup(*g);
+                grpMs[cls] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                ++grpN[cls];
+                if (g->transforms.empty()) ++grpEmpty[cls];
+                grpInst[cls] += encInst - inst0;
+                grpAll[cls] += static_cast<long>(g->transforms.size());
+            } else if (g) {
+                ++encGrp;
+                drawGroup(*g);
+            }
             return g != nullptr;
         };
-        // a cell hidden whole behind nearer geometry (the occlusion depth), and too far for its members' shadows to
-        // reach the cascades (150 m of view depth; 400 m leaves room for a tall building's evening shadow), is
-        // skipped whole -- its members would only have drawn shadow-only
+        // a cell whose members' shadows can fall in the sun's cascades (ADR-0581), out of view or not
+        auto inReach = [&](const Vec3& lo, const Vec3& hi) {
+            return shadowFitCount > 0 && sphereInAnyCascade(shadowFits, shadowFitCount, (lo + hi) * 0.5, (hi - lo).length() * 0.5);
+        };
+        // a cell hidden whole behind nearer geometry (the occlusion depth), and out of the shadows' reach, is skipped
+        // whole -- its members would only have drawn shadow-only. (Without cascades to ask: past 400 m of the camera,
+        // which leaves room for a tall building's evening shadow.)
         auto cellOk = [&](const Vec3& lo, const Vec3& hi, Real dist) {
-            if (!occ || dist < 400.0) return true;
+            if (!occ) return true;
+            if (shadowFitCount > 0 ? inReach(lo, hi) : dist < 400.0) return true;
             return !occludedBox(*occ, lo, hi, occSlack);
         };
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,
-                         cellOk, encT1);
+                         cellOk, inReach, encT1);
     }
+    ctx.renderer.drawClassHint = 0;   // (what follows -- terrain, probe faces, debug -- is not the world walk's)
+    const std::chrono::steady_clock::time_point encTWalk = std::chrono::steady_clock::now();   // (the walk's end)
 
     // REFLECTION PROBES (ADR-0372/0374): ProbeSystem's slots, handed over when they change, and this frame's faces --
     // the static world only (the structures, scenery, furniture and ground paint within the board's reach), culled
@@ -428,7 +529,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 Vec3 lo, hi;
                 transformedAABB(model, b.boxMin, b.boxMax, lo, hi);
                 const Vec3 c = (lo + hi) * 0.5;
-                const Real d = (c - eye).length();
+                const Real d = ((r.lodAnchored ? r.lodAnchor : c) - eye).length();
                 const Real dd = std::min(reach, resolveDistance(r.drawDistance, r.drawClass) > 0 ? resolveDistance(r.drawDistance, r.drawClass) : reach);
                 if (d > dd || (r.minDistance > 0 && d < r.minDistance)) return;
                 if (!ff.containsAABB(lo, hi)) return;
@@ -465,6 +566,7 @@ void RenderSystem::render(FrameContext& ctx) {
     // world again once the camera has moved 5 m, or every 60 frames; what MOVES (simBody: the city's cars, ADR-0381) every
     // frame, at its pose this frame. Transparent parts (a car's glass) stay out: a ray goes into the car, as an eye
     // would. The renderer builds the structures within its memory budget (a car's model once, its instances each frame).
+    const std::chrono::steady_clock::time_point encTProbes = std::chrono::steady_clock::now();   // (the probes' end)
     if (ctx.renderer.supportsRayQuery()) {
         const LightBook::RayTrace& rules = lightBook().raytrace;
         bool hits[static_cast<int>(DrawClass::Count)] = {};
@@ -481,7 +583,7 @@ void RenderSystem::render(FrameContext& ctx) {
         // (the moving or the static ones, into `out`)
         auto pick = [&](bool moving, std::vector<std::pair<Real, Renderer::RayInstance>>& out) {
             out.clear();
-            ctx.world.each<Transform, Renderable>([&](Entity, Transform& t, Renderable& r) {
+            auto takeEntity = [&](Transform& t, Renderable& r) {
                 if (moves(r.drawClass) != moving || !takes(r.drawClass, r.material) || (r.renderLayer & ctx.renderer.hiddenLayers)) return;
                 const Mat4 model = t.matrix();
                 const BoundingSphere b = ctx.renderer.getMeshBounds(r.mesh);
@@ -489,12 +591,12 @@ void RenderSystem::render(FrameContext& ctx) {
                 transformedAABB(model, b.boxMin, b.boxMax, lo, hi);
                 const Real d = std::max<Real>(0.0, ((lo + hi) * 0.5 - eye).length() - (hi - lo).length() * 0.5);
                 // the tier you would see from here, as the draw picks it (a building's far models stay out)
-                const Real c = ((lo + hi) * 0.5 - eye).length();
+                const Real c = ((r.lodAnchored ? r.lodAnchor : (lo + hi) * 0.5) - eye).length();
                 const Real dd = resolveDistance(r.drawDistance, r.drawClass);
                 if ((dd > 0 && c > dd) || (r.minDistance > 0 && c < r.minDistance)) return;
                 if (d <= near) out.emplace_back(d, Renderer::RayInstance{r.mesh, model, r.material});
-            });
-            ctx.world.each<InstanceGroup>([&](Entity, InstanceGroup& g) {
+            };
+            auto takeGroup = [&](InstanceGroup& g) {
                 if (moves(g.drawClass) != moving || !takes(g.drawClass, g.material) || g.transforms.empty()) return;
                 if ((g.boundsCenter - eye).length() - g.boundsRadius > near) return;
                 const BoundingSphere mb = ctx.renderer.getMeshBounds(g.mesh);
@@ -505,23 +607,59 @@ void RenderSystem::render(FrameContext& ctx) {
                     const Real d = std::max<Real>(0.0, c - mb.radius);
                     if (d <= near) out.emplace_back(d, Renderer::RayInstance{g.mesh, m, g.material});
                 }
-            });
+            };
+            // WHERE THEY ARE LOOKED FOR (ADR-0583): the draw index's own lists -- the movers (sim bodies) are all on its
+            // short list of non-static drawables, the rest are in its cells within `near` or on that list -- rather than
+            // a walk of every entity and group in the world every frame (2.5 ms at the Saltwood start). Without the
+            // index (RT_NO_DRAW_INDEX=1, or no pools), the world as before; RT_RAYS_WORLD=1 too (the A/B: the same
+            // instances, counted on the RT_DUMP_STATS line)
+            static const bool raysWorld = std::getenv("RT_RAYS_WORLD") != nullptr;
+            if (raysWorld || noIndex || !tPool || !rPool) {
+                ctx.world.each<Transform, Renderable>([&](Entity, Transform& t, Renderable& r) { takeEntity(t, r); });
+                ctx.world.each<InstanceGroup>([&](Entity, InstanceGroup& g) { takeGroup(g); });
+                return;
+            }
+            auto entityAt = [&](uint32_t i) {
+                Transform* t = tPool->get(i);
+                Renderable* r = t ? rPool->get(i) : nullptr;
+                if (r) takeEntity(*t, *r);
+            };
+            auto groupAt = [&](uint32_t i) {
+                if (InstanceGroup* g = gPool ? gPool->get(i) : nullptr) takeGroup(*g);
+            };
+            if (moving) drawIndex_.visitDynamic(entityAt, groupAt);
+            else drawIndex_.visitNear(eye, near, entityAt, groupAt);
         };
         const bool staticDue = (cam.position - rayEye_).length() > 5.0 || frameNo_ >= rayFrame_ + 60;
+        auto nearer = [](const std::pair<Real, Renderer::RayInstance>& x, const std::pair<Real, Renderer::RayInstance>& y) {
+            return x.first < y.first;
+        };
+        const std::chrono::steady_clock::time_point rt0 = std::chrono::steady_clock::now();
         if (staticDue) {
             rayEye_ = cam.position;
             rayFrame_ = frameNo_;
             pick(false, rayNear_);
+            std::sort(rayNear_.begin(), rayNear_.end(), nearer);   // (once a pick, not every frame: ADR-0583)
+            ++rayStaticPicks;
         }
+        const std::chrono::steady_clock::time_point rt1 = std::chrono::steady_clock::now();
+        rayStaticMs += std::chrono::duration<double, std::milli>(rt1 - rt0).count();
         const bool movers = hits[static_cast<int>(DrawClass::SimBody)];
-        if (movers) pick(true, rayMoving_);
+        if (movers) {
+            pick(true, rayMoving_);
+            std::sort(rayMoving_.begin(), rayMoving_.end(), nearer);
+        }
+        rayMoverMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt1).count();
         if (staticDue || movers) {
-            rayAll_ = rayNear_;
-            if (movers) rayAll_.insert(rayAll_.end(), rayMoving_.begin(), rayMoving_.end());
-            std::sort(rayAll_.begin(), rayAll_.end(), [](const std::pair<Real, Renderer::RayInstance>& x,
-                                                         const std::pair<Real, Renderer::RayInstance>& y) { return x.first < y.first; });
+            // nearest first: the two sorted lists merged (the static one was copied whole and sorted again with the movers
+            // every frame -- 15,760 instances at the tower view, 3.4 ms)
             rayList_.clear();
-            for (const std::pair<Real, Renderer::RayInstance>& p : rayAll_) rayList_.push_back(p.second);
+            const std::size_t nm = movers ? rayMoving_.size() : 0;
+            std::size_t a = 0, b = 0;
+            while (a < rayNear_.size() || b < nm) {
+                const bool fromStatic = b >= nm || (a < rayNear_.size() && !nearer(rayMoving_[b], rayNear_[a]));
+                rayList_.push_back(fromStatic ? rayNear_[a++].second : rayMoving_[b++].second);
+            }
             const float rayRules[3] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness)};
             ctx.renderer.setRayInstances(rayList_, static_cast<float>(rules.memoryShare), rayRules);
         }
@@ -529,14 +667,40 @@ void RenderSystem::render(FrameContext& ctx) {
 
     if (encStats) {
         const auto encT2 = std::chrono::steady_clock::now();
-        encEntMs += std::chrono::duration<double, std::milli>(encT1 - encT0).count();
-        encGrpMs += std::chrono::duration<double, std::milli>(encT2 - encT1).count();
+        static double encLightsMs = 0, encRefreshMs = 0, encProbesMs = 0, encRaysMs = 0;
+        encLightsMs += std::chrono::duration<double, std::milli>(encTLights - encTStart).count();
+        encRefreshMs += std::chrono::duration<double, std::milli>(encTRefreshEnd - encTRefresh).count();
+        encEntMs += std::chrono::duration<double, std::milli>(encT1 - encT0).count() -
+                    std::chrono::duration<double, std::milli>(encTRefreshEnd - encTRefresh).count();
+        encGrpMs += std::chrono::duration<double, std::milli>(encTWalk - encT1).count();
+        encProbesMs += std::chrono::duration<double, std::milli>(encTProbes - encTWalk).count();
+        encRaysMs += std::chrono::duration<double, std::milli>(encT2 - encTProbes).count();
         if (++encFrames == 120) {
             std::fprintf(stderr, "[encode] per frame: entities %.2f ms (%ld visited, %ld drawn) | instance groups %.2f ms (%ld groups, "
-                         "%ld in view; %ld instances tested, %ld drawn); tier fades: %ld draws over the 120 frames\n", encEntMs / 120,
-                         encEnt / 120, encEntDrawn / 120, encGrpMs / 120, encGrp / 120, encGrpIn / 120, encInst / 120, encInstDrawn / 120, encFading);
+                         "%ld in view; %ld instances tested, %ld drawn); tier fades: %ld draws over the 120 frames | out of view, "
+                         "shadow-only: %ld entities, %ld instances | camera + lights %.2f ms, the draw index's refresh %.2f, "
+                         "probe faces %.2f, the rays' near scene %.2f\n", encEntMs / 120,
+                         encEnt / 120, encEntDrawn / 120, encGrpMs / 120, encGrp / 120, encGrpIn / 120, encInst / 120, encInstDrawn / 120, encFading,
+                         encShadowOnly / 120, encInstShadow / 120, encLightsMs / 120, encRefreshMs / 120, encProbesMs / 120,
+                         encRaysMs / 120);
+            for (int c = 0; c < static_cast<int>(DrawClass::Count); ++c) {
+                if (grpN[c] == 0) continue;
+                const char* name = drawClassName(static_cast<DrawClass>(c));
+                std::fprintf(stderr, "[encode]   groups of class %s: %ld visited a frame (%ld empty), %ld members (%ld past the "
+                             "group's own tests), %.2f ms\n", name ? name : (c == 0 ? "unset" : "unlimited"), grpN[c] / 120,
+                             grpEmpty[c] / 120, grpAll[c] / 120, grpInst[c] / 120, grpMs[c] / 120);
+                grpN[c] = grpEmpty[c] = grpInst[c] = grpAll[c] = 0;
+                grpMs[c] = 0;
+            }
+            std::fprintf(stderr, "[encode]   the rays' near scene: the static world %.2f ms a frame (%ld picks in 120 frames, "
+                         "%zu instances), the movers %.2f ms a frame (%zu instances)\n", rayStaticMs / 120, rayStaticPicks,
+                         rayNear_.size(), rayMoverMs / 120, rayMoving_.size());
+            rayStaticMs = rayMoverMs = 0;
+            rayStaticPicks = 0;
+            encLightsMs = encRefreshMs = encProbesMs = encRaysMs = 0;
             encEntMs = encGrpMs = 0;
             encEnt = encEntDrawn = encGrp = encGrpIn = encInst = encInstDrawn = encFrames = encFading = 0;
+            encShadowOnly = encInstShadow = 0;
         }
     }
     // RT_OCC_STATS=1: what the occlusion test saved, every 120 frames

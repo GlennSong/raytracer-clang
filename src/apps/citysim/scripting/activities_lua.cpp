@@ -101,6 +101,11 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
             if (!b) { lua_settop(L, base); return fail(err, "activities." + name + ": unknown tag `" + tg + "`"); }
             d.tags |= b;
         }
+        for (const std::string& tg : strings(L, dt, "exclude")) {
+            const uint32_t b = citysim::spotTagFromName(tg);
+            if (!b) { lua_settop(L, base); return fail(err, "activities." + name + ": unknown tag `" + tg + "` in exclude"); }
+            d.exclude |= b;
+        }
         if (!pair(L, dt, "hours", d.hourLo, d.hourHi) || !pair(L, dt, "minutes", d.minutesLo, d.minutesHi) ||
             !pair(L, dt, "distance", d.distLo, d.distHi)) {
             lua_settop(L, base);

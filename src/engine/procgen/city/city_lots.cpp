@@ -1,14 +1,19 @@
 #include "city_lots.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../../scripting/open_lots_lua.h"   // ensureOpenLotsLoaded: open_lots.lua, once
+#endif
 #include "polyline.h"   // distToSegment
 #include "implicit.h"   // simplifyLoop: a curved lot's outline for its open frame
 #include "../../../proc_rng.h"
+#include "../../../hash.h"   // hashPair: blocks and lots told apart
 #include "trades.h"
 
 #include <unordered_map>
 #include <memory>
 #include <functional>
 #include "parcel.h"          // subdivideBlock, Lot, ParcelParams
-#include "road_network.h"    // RoadGraph (edge blocks walk its chains)
+#include "road_network.h"    // RoadClass
+#include "roads/line_frontage.h"   // frontageOnLine: where a point fronts a road, the road model's one statement (ADR-0474)
 #include "architect.h"       // DistrictMap + archetype tables (the architect pass)
 #include "section.h"         // the toolkit's section massing (issue #105)
 #include "cells.h"           // the toolkit's complex: a bundle of tubes (issue #105 step 5)
@@ -21,8 +26,14 @@
 #include "../furniture_kit.h"   // Piece: outdoor library furniture (M2)
 #include "../../../log.h"    // plaza site report (find them on the map)
 #include "../../mesh_builder.h"   // MeshBuilder::append (merge parts by PartId)
+#include "../../../job_system.h"   // sharedJobs: PASS C grows the lots on the shared pool (#317 step 5)
 #include <algorithm>
+#include <tuple>
 #include <array>
+#include <atomic>
+#include <condition_variable>
+#include <exception>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -58,7 +69,37 @@ uint32_t posHash(const Vec2& p) {
     return h;
 }
 // An outdoor library piece at `at` (its back's centre), its front facing `face`; the variant's wood from `h`.
+namespace {
+OpenLotBook& openLotBookStore() { static OpenLotBook book; return book; }
+}  // namespace
+void setOpenLotBook(const OpenLotBook& book) { openLotBookStore() = book; }
+const OpenLotBook& openLotBook() {
+#ifdef RT_ENABLE_SCRIPTING
+    ensureOpenLotsLoaded();
+#endif
+    return openLotBookStore();
+}
+
+std::string fountainFor(Real room, Real* radius) {
+    std::string best;
+    Real bestR = 0;
+    for (const std::pair<std::string, Real>& f : openLotBook().fountains)
+        if (f.second <= room && f.second > bestR) { best = f.first; bestR = f.second; }
+    if (radius != nullptr) *radius = bestR;
+    return best;
+}
+
 OutdoorPiece outdoorPiece(Piece pc, uint32_t h, const Vec2& at, const Vec2& face, Real y, bool draped) {
+    {   // the prefab open_lots.lua names for this piece (#315, ADR-0524): the same place, facing the same way
+        const std::map<std::string, OpenLotFurniture>& named = openLotBook().furniture;
+        const std::map<std::string, OpenLotFurniture>::const_iterator it = named.find(furniturePieceName(pc));
+        if (it != named.end() && !it->second.prefabs.empty()) {
+            const Real fl = face.length();
+            const Vec2 out = fl > 1e-9 ? face * (1.0 / fl) : Vec2(0, 1);
+            const std::vector<std::string>& of = it->second.prefabs;
+            return outdoorPrefab(of[(h >> 3) % of.size()], at + out * it->second.back, face, 0, y, draped);
+        }
+    }
     OutdoorPiece o;
     o.piece = static_cast<uint8_t>(pc);
     o.variant = (h % 4u) << 3;   // the wood (furniture_kit.h variant bits 3-4)
@@ -68,6 +109,17 @@ OutdoorPiece outdoorPiece(Piece pc, uint32_t h, const Vec2& at, const Vec2& face
     o.draped = draped;
     return o;
 }
+
+OutdoorPiece outdoorPrefab(const std::string& prefab, const Vec2& at, const Vec2& face, Real turnDeg, Real y, bool draped) {
+    OutdoorPiece o;
+    o.prefab = prefab;
+    o.at = at;
+    o.yaw = std::atan2(face.x, face.y) + turnDeg * (3.14159265358979323846 / 180.0);
+    o.y = y;
+    o.draped = draped;
+    return o;
+}
+
 
 namespace {
 
@@ -82,6 +134,21 @@ void appendKit(const BuildingMesh& kit, std::vector<RenderMesh>* outParts,
                                         : static_cast<std::size_t>(mi);
         if (slot < outParts->size()) MeshBuilder::append((*outParts)[slot], part);
     }
+}
+
+// A PATH DRAWN FOR THE WALKERS (ADR-0476): one of the lot's walkways, a to b, `width` wide, of `kind` (a row of the path
+// users' table, assets/data/path_users.json, which says who may use it: the drawing says what it draws). Its id, heights
+// and where its ends land are stated once every lot stands (stateLotPaths). `streetEnds` false: neither end may land on
+// a street (marked a dead end until another path is found there).
+constexpr const char* kParkPathKind = "park_path";   // a path through a park
+constexpr const char* kFootwayKind = "footway";      // a walk across a quad, down a paseo, into an open lot
+static void addPath(LotBuilding& g, const Vec2& a, const Vec2& b, Real width, const char* kind, bool streetEnds = true) {
+    ModelWalkway w;
+    w.kind = kind;
+    w.width = width;
+    w.line = {a, b};
+    w.ends[0].deadEnd = w.ends[1].deadEnd = !streetEnds;
+    g.walkways.push_back(std::move(w));
 }
 
 // PARK SCULPTING (device: "sculpting building lots to include landscaping
@@ -159,7 +226,7 @@ void sculptPark(LotBuilding& g, const Poly2& poly, Real h,
         if (ar.halfL > 4.0 && ar.halfW > 3.0 && A > 300.0) g.areas.push_back(ar);
     }
     for (int k = 0; k < PN; ++k)                // ...and a ring across it for the walkers' network
-        g.walks.push_back({c + (rim[k] - c) * 0.6, c + (rim[(k + 1) % PN] - c) * 0.6, 1.2});
+        addPath(g, c + (rim[k] - c) * 0.6, c + (rim[(k + 1) % PN] - c) * 0.6, 1.2, kParkPathKind);
     // Walking-path SPOKES: from the plaza out to the midpoints of the longest
     // lot edges — the desire lines to the surrounding sidewalks.
     struct Spoke { Vec2 a, b; };
@@ -188,7 +255,7 @@ void sculptPark(LotBuilding& g, const Poly2& poly, Real h,
         {   // sealed: no grass on the walk; and a line for the walkers' network, from the plaza's ring to the street
             const Vec2 pe = p0 + dir * (len - r0 * 0.85);
             g.sealed.push_back({p0 - perp * hw, p0 + perp * hw, pe + perp * hw, pe - perp * hw});
-            g.walks.push_back({c + dir * (r0 * 0.6), pe, hw * 2});
+            addPath(g, c + dir * (r0 * 0.6), pe, hw * 2, kParkPathKind);
         }
         for (int s = 0; s < segs; ++s) {
             Vec2 q0 = p0 + dir * ((len - r0 * 0.85) * s / segs);
@@ -238,24 +305,17 @@ void sculptPark(LotBuilding& g, const Poly2& poly, Real h,
 
     if (outParts) {
         BuildingMesh kit;
-        const Real fy = gy(c) + py;
         const Vec3 stone(0.72, 0.70, 0.66);
         const Vec3 up(0, 1, 0);
         if (r0 > 2.5) {
-            // The stone FOUNTAIN: basin ring + column + bowl (one lathe), a
-            // still water disc (glass) inside the basin.
-            std::vector<Vec2> basin = {
-                {r0 * 0.42, 0.0},  {r0 * 0.44, 0.42}, {r0 * 0.36, 0.50},
-                {r0 * 0.34, 0.14}, {0.14, 0.14},      {0.11, 1.05},
-                {0.30, 1.18},      {0.24, 1.32},      {0.0, 1.40}};
-            MeshBuilder::append(
-                (*outParts)[static_cast<std::size_t>(PartId::Trim)],
-                latheMesh(Vec3(c.x, fy, c.y), basin, 14, stone));
-            std::vector<Vec2> water = {{r0 * 0.33, 0.36}, {0.0, 0.36}};
-            MeshBuilder::append(
-                (*outParts)[static_cast<std::size_t>(PartId::Glass)],
-                latheMesh(Vec3(c.x, fy, c.y), water, 14, Vec3(0.036, 0.092, 0.136)));
-            claim(c, r0 * 0.5);
+            // The FOUNTAIN: a prefab from open_lots.lua (#315, ADR-0524), the largest the round takes (the basin
+            // sculpted here was r0 * 0.44 across its half; a little more is allowed so a small park still has one)
+            Real fr = 0;
+            const std::string fountain = fountainFor(r0 * 0.66, &fr);
+            if (!fountain.empty()) {
+                g.furniture.push_back(outdoorPrefab(fountain, c, Vec2(0, 1), 0, py, true));
+                claim(c, std::max(r0 * Real(0.5), fr + Real(0.3)));
+            }
         }
         // BENCHES around the plaza, facing the centre.
         const Vec3 wood(0.45, 0.34, 0.22);
@@ -461,7 +521,7 @@ static void sculptQuad(LotBuilding& g, const Poly2& poly, uint32_t seed, std::ve
     auto inside = [&](const Vec2& q) { return pointInPolygon(poly, q); };
     const Real segLen = std::min(Real(3.0), std::max(Real(1.2), meshCell * Real(0.75)));
     // a walk from a to b, `w` wide: a ribbon jointed every terrain cell (it is draped), sealed
-    auto walk = [&](Vec2 a, Vec2 b, Real w, const Vec3& col) {
+    auto walk = [&](Vec2 a, Vec2 b, Real w, const Vec3& col, bool streetEnds = true) {
         const Vec2 d = b - a;
         const Real L = d.length();
         if (L < 0.5) return;
@@ -473,7 +533,7 @@ static void sculptQuad(LotBuilding& g, const Poly2& poly, uint32_t seed, std::ve
                                   Vec3(q1.x + perp.x * w / 2, py, q1.y + perp.y * w / 2), Vec3(q1.x - perp.x * w / 2, py, q1.y - perp.y * w / 2), up, col);
         }
         g.sealed.push_back({a - perp * (w / 2), a + perp * (w / 2), b + perp * (w / 2), b - perp * (w / 2)});
-        g.walks.push_back({a, b, w});
+        addPath(g, a, b, w, kFootwayKind, streetEnds);
     };
     // a paved disc, sealed -- in RINGS a terrain cell apart: it is draped, and a fan from its centre to a 7 m rim
     // hung its middle 0.4 m over a sloping courtyard
@@ -523,7 +583,7 @@ static void sculptQuad(LotBuilding& g, const Poly2& poly, uint32_t seed, std::ve
         const int n = 12;
         for (int k = 0; k < n; ++k) {
             const Real a0 = 6.2831853 * k / n, a1 = 6.2831853 * (k + 1) / n;
-            g.walks.push_back({c + Vec2(std::cos(a0), std::sin(a0)) * (R - 0.6), c + Vec2(std::cos(a1), std::sin(a1)) * (R - 0.6), 1.2});
+            addPath(g, c + Vec2(std::cos(a0), std::sin(a0)) * (R - 0.6), c + Vec2(std::cos(a1), std::sin(a1)) * (R - 0.6), 1.2, kFootwayKind);
         }
     }
     // THE WALKS run on past the quad until they meet the SIDEWALK (Glenn: "those ribbons should go to the edges where
@@ -563,8 +623,7 @@ static void sculptQuad(LotBuilding& g, const Poly2& poly, uint32_t seed, std::ve
         const Vec2 d = axis - foot;
         if (d.length() < 2.0 || d.length() > hw + 30.0) continue;
         const Vec2 dir = normalize(d);
-        walk(foot, axis - dir * (wMain / 2 - 0.1), wDiag, stone * 0.97);
-        g.walks.back().streetEnds = false;
+        walk(foot, axis - dir * (wMain / 2 - 0.1), wDiag, stone * 0.97, false);
         diags.push_back({foot, axis});
     }
     auto offWalks = [&](const Vec2& q, Real clear) {
@@ -699,7 +758,7 @@ static void sculptPaseo(LotBuilding& g, const Poly2& poly, uint32_t seed, std::v
         return from + dir * t;
     };
     auto walkLine = [&](Vec2 a, Vec2 b, Real w, bool paint) {
-        g.walks.push_back({a, b, w});
+        addPath(g, a, b, w, kFootwayKind);
         if (!paint) return;
         // out past the paseo (an end, a passage): paved too, a ribbon jointed every terrain cell
         const Vec2 d = b - a;
@@ -1382,7 +1441,7 @@ static void openWalkOut(LotBuilding& g, RenderMesh& m, const Poly2& poly, const 
     Poly2 s{f.W(x - hw, yOut), f.W(x + hw, yOut), f.W(x + hw, f.y0), f.W(x - hw, f.y0)};
     ensureCCW(s);
     g.sealed.push_back(s);
-    g.walks.push_back({f.W(x, yOut), f.W(x, f.y0 + 1.0), hw * 2});
+    addPath(g, f.W(x, yOut), f.W(x, f.y0 + 1.0), hw * 2, kFootwayKind);
 }
 
 // A fence round the frame rectangle with a gap of `gate` metres at x = gx on the street side. `kind` 0: low painted
@@ -1566,7 +1625,6 @@ static bool sculptPlayground(LotBuilding& g, const Poly2& poly, Vec2 frontage, u
     RenderMesh m;
     auto quad = [&](Real a0, Real b0, Real a1, Real b1, Real h, const Vec3& col) { emitPlanRect(m, f, a0, b0, a1, b1, h, col); };
     const Vec3 rubber = rng.next() < 0.5 ? Vec3(0.42, 0.13, 0.09) : Vec3(0.10, 0.22, 0.38);
-    const Vec3 rubber2 = rng.next() < 0.5 ? Vec3(0.12, 0.30, 0.14) : Vec3(0.55, 0.40, 0.08);
     quad(f.x0 + 0.3, f.y0 + 0.3, f.x1 - 0.3, f.y1 - 0.3, 0.04, rubber);
     {
         Poly2 s{f.W(f.x0, f.y0), f.W(f.x1, f.y0), f.W(f.x1, f.y1), f.W(f.x0, f.y1)};
@@ -1575,93 +1633,28 @@ static bool sculptPlayground(LotBuilding& g, const Poly2& poly, Vec2 frontage, u
     }
     const Real gx = (f.x0 + f.x1) * 0.5;
     openWalkOut(g, m, poly, f, gx, 0.9, Vec3(0.72, 0.68, 0.60));
-    g.walks.push_back({f.W(gx, f.y0), f.W(gx, f.y0 + D * 0.5), 1.8, false});
+    addPath(g, f.W(gx, f.y0), f.W(gx, f.y0 + D * 0.5), 1.8, kFootwayKind, false);
     BuildingMesh kit;
     openFence(g, kit, f, gx, 1.8, 0);
-    // the equipment, in bright powder-coated colours, in slots along the rectangle behind a strip for the benches
-    const Vec3 paint[4] = {{0.80, 0.18, 0.12}, {0.95, 0.72, 0.10}, {0.12, 0.40, 0.75}, {0.15, 0.55, 0.25}};
-    const Vec3 steel(0.55, 0.57, 0.60), timber(0.42, 0.30, 0.18);
-    auto box = [&](Real x, Real y, Real h, Real sx, Real sy, Real sh, PartId part, const Vec3& col) {
-        emitBox(kit, Scope::inFrame(f, x, y, h, Vec3(sx, sh, sy)), part, col);
-    };
-    // a bar between two frame points at heights (the swing's A-frame legs, the slide's chute)
-    auto bar = [&](Real xa, Real ya, Real ha, Real xb, Real yb, Real hb, Real t, PartId part, const Vec3& col) {
-        const Vec3 A = f.P(xa, ya, ha), B = f.P(xb, yb, hb);
-        Vec3 d = B - A;
-        const Real L = d.length();
-        if (L < 1e-3) return;
-        d = d / L;
-        Vec3 side = cross(d, up);
-        if (side.length() < 1e-3) side = u3;
-        side = normalize(side);
-        const Vec3 n = cross(side, d);
-        emitBox(kit, Scope{A - side * (t * 0.5) - n * (t * 0.5), {d, n, side}, Vec3(L, t, t)}, part, col);
-    };
-    std::vector<int> items = {0, 1, 2, 3, 4};   // swings, slide, climbing frame, seesaw, sandpit
+    // THE EQUIPMENT: prefabs from open_lots.lua (#315, ADR-0524), each in its own space along the rectangle behind a
+    // strip for the benches, in rows along the street with a second row behind on a deep lot. The loader stands
+    // them: a swing swings, a roundabout turns.
+    const std::vector<OpenLotPiece>& book = openLotBook().playground;
+    std::vector<int> items(book.size());
+    for (std::size_t i = 0; i < items.size(); ++i) items[i] = static_cast<int>(i);
     for (std::size_t i = items.size(); i > 1; --i) std::swap(items[i - 1], items[static_cast<std::size_t>(rng.next() * i) % i]);
     const Real by0 = f.y0 + 2.1;   // the benches' strip by the gate
-    Real cursor = f.x0 + 1.2, rowY = by0, rowDeep = 0;   // laid in rows along the street, a second row behind on a deep lot
+    Real cursor = f.x0 + 1.2, rowY = by0, rowDeep = 0;
     int placed = 0;
     std::vector<std::pair<Vec2, Vec2>> slots;   // what went where (frame), for the trees
     for (int it : items) {
-        const Real need = it == 0 ? 6.0 : it == 1 ? 6.4 : it == 2 ? 4.6 : it == 3 ? 4.6 : 4.0;
-        const Real deep = it == 0 ? 5.0 : it == 1 ? 6.0 : it == 2 ? 4.0 : it == 3 ? 2.4 : 4.0;
+        const OpenLotPiece& piece = book[static_cast<std::size_t>(it)];
+        const Real need = piece.along, deep = piece.deep;
         if (cursor + need > f.x1 - 0.8 && rowDeep > 0) { rowY += rowDeep + 1.4; cursor = f.x0 + 1.2; rowDeep = 0; }
         if (cursor + need > f.x1 - 0.8 || rowY + deep > f.y1 - 0.6) continue;
         const Real x = cursor, y = rowY;
-        const Vec3 col = paint[(placed + static_cast<int>(rng.next() * 4)) % 4];
-        if (it == 0) {   // SWINGS: two A-frames, a beam, two seats on chains, a mat under each
-            const Real bx0 = x + 0.5, bx1 = x + need - 0.5, cyy = y + deep * 0.5;
-            for (Real ex : {bx0, bx1}) {
-                bar(ex, cyy - 1.2, 0, ex, cyy, 2.5, 0.09, PartId::Metal, col);
-                bar(ex, cyy + 1.2, 0, ex, cyy, 2.5, 0.09, PartId::Metal, col);
-            }
-            bar(bx0, cyy, 2.5, bx1, cyy, 2.5, 0.11, PartId::Metal, col);
-            for (Real sx : {bx0 + (bx1 - bx0) * 0.3, bx0 + (bx1 - bx0) * 0.7}) {
-                for (Real dx : {Real(-0.22), Real(0.22)}) bar(sx + dx, cyy, 2.45, sx + dx, cyy, 0.55, 0.02, PartId::Metal, steel);
-                box(sx - 0.25, cyy - 0.12, 0.5, 0.5, 0.24, 0.05, PartId::Furniture, Vec3(0.08, 0.08, 0.09));
-                quad(sx - 0.7, cyy - 2.0, sx + 0.7, cyy + 2.0, 0.055, rubber2);
-            }
-        } else if (it == 1) {   // SLIDE TOWER: four posts, a deck at 1.5 m, a roof, a ladder, a chute down
-            const Real tx = x + 0.4, ty = y + deep * 0.5 - 0.8;
-            for (Real dx : {Real(0), Real(1.5)})
-                for (Real dy : {Real(0), Real(1.5)}) box(tx + dx, ty + dy, 0, 0.12, 0.12, 2.9, PartId::Metal, col);
-            box(tx, ty, 1.45, 1.62, 1.62, 0.08, PartId::Wood, timber);
-            box(tx - 0.1, ty - 0.1, 2.9, 1.82, 1.82, 0.12, PartId::Trim, paint[(placed + 1) % 4]);
-            box(tx - 0.05, ty + 1.5, 1.53, 1.6, 0.05, 0.6, PartId::Metal, col);   // the guard
-            for (int r = 0; r < 5; ++r) box(tx + 0.4, ty - 0.55 - 0.02, 0.3 * (r + 1), 0.7, 0.05, 0.05, PartId::Metal, steel);   // ladder
-            for (Real dx : {Real(0.38), Real(1.12)}) bar(tx + dx, ty - 0.6, 0, tx + dx, ty, 1.5, 0.06, PartId::Metal, steel);
-            bar(tx + 1.62, ty + 0.4, 1.45, tx + 5.6, ty + 0.4, 0.3, 0.06, PartId::Metal, steel);   // the chute's rails
-            bar(tx + 1.62, ty + 1.2, 1.45, tx + 5.6, ty + 1.2, 0.3, 0.06, PartId::Metal, steel);
-            {
-                RenderMesh chute;   // the bed, polished steel
-                MeshBuilder::emitQuad(chute, f.P(tx + 1.62, ty + 0.42, 1.42), f.P(tx + 1.62, ty + 1.18, 1.42),
-                                      f.P(tx + 5.6, ty + 1.18, 0.27), f.P(tx + 5.6, ty + 0.42, 0.27), up, Vec3(0.75, 0.76, 0.78));
-                MeshBuilder::emitQuad(chute, f.P(tx + 5.6, ty + 0.42, 0.27), f.P(tx + 5.6, ty + 1.18, 0.27),
-                                      f.P(tx + 1.62, ty + 1.18, 1.42), f.P(tx + 1.62, ty + 0.42, 1.42), up * -1.0, Vec3(0.75, 0.76, 0.78));
-                MeshBuilder::append((*outParts)[drapedSlot(PartId::Metal)], chute);
-            }
-        } else if (it == 2) {   // CLIMBING FRAME: a lattice cube of bars
-            const Real cx0 = x + 0.3, cy0 = y;
-            for (int i = 0; i <= 3; ++i)
-                for (int j = 0; j <= 3; ++j) box(cx0 + i * 1.3 - 0.04, cy0 + j * 1.3 - 0.04, 0, 0.08, 0.08, 2.4, PartId::Metal, col);
-            for (int lv = 1; lv <= 3; ++lv)
-                for (int i = 0; i <= 3; ++i) {
-                    box(cx0 + i * 1.3 - 0.03, cy0, lv * 0.8, 0.06, 3.9, 0.06, PartId::Metal, steel);
-                    box(cx0, cy0 + i * 1.3 - 0.03, lv * 0.8, 3.9, 0.06, 0.06, PartId::Metal, steel);
-                }
-        } else if (it == 3) {   // SEESAW: a pivot, a plank tipped one way, two handles
-            const Real cx = x + need * 0.5, cyy = y + deep * 0.5;
-            box(cx - 0.2, cyy - 0.3, 0, 0.4, 0.6, 0.45, PartId::Metal, steel);
-            bar(cx - 1.9, cyy, 0.18, cx + 1.9, cyy, 0.78, 0.22, PartId::Metal, col);
-            for (Real dx : {Real(-1.5), Real(1.5)}) bar(cx + dx, cyy, 0.48 + dx * 0.16, cx + dx, cyy, 0.9 + dx * 0.16, 0.04, PartId::Metal, steel);
-        } else {   // SANDPIT: a timber kerb and the sand
-            box(x, y, 0, 4.0, 0.2, 0.3, PartId::Wood, timber);
-            box(x, y + 3.8, 0, 4.0, 0.2, 0.3, PartId::Wood, timber);
-            box(x, y, 0, 0.2, 4.0, 0.3, PartId::Wood, timber);
-            box(x + 3.8, y, 0, 0.2, 4.0, 0.3, PartId::Wood, timber);
-            quad(x + 0.2, y + 0.2, x + 3.8, y + 3.8, 0.2, Vec3(0.72, 0.62, 0.42));
-        }
+        // (it faces the gate: back down the lot toward the street)
+        g.furniture.push_back(outdoorPrefab(piece.prefab, f.W(x + need * 0.5, y + deep * 0.5), f.v * -1.0, piece.turn, 0.04, true));
         slots.push_back({Vec2(x, y), Vec2(x + need, y + deep)});
         cursor += need + 1.4;
         rowDeep = std::max(rowDeep, deep);
@@ -1695,7 +1688,8 @@ static bool sculptPlayground(LotBuilding& g, const Poly2& poly, Vec2 frontage, u
     g.padMesh = std::move(m);
     g.color = Vec3(1, 1, 1);
     if (std::getenv("RT_OPENLOT_DEBUG"))
-        std::printf("[openlot] playground %.0f x %.0f at %.0f %.0f: %d pieces\n", W, D, f.origin.x, f.origin.y, placed);
+        std::printf("[openlot] playground %.0f x %.0f at %.0f %.0f: %d pieces; its gate at %.1f %.1f, looking in along %.2f %.2f\n", W, D,
+                    f.origin.x, f.origin.y, placed, f.W(gx, f.y0).x, f.W(gx, f.y0).y, f.v.x, f.v.y);
     return true;
 }
 
@@ -1722,19 +1716,18 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
     openWalkOut(g, m, poly, f, gx, 0.8, gravel);
     BuildingMesh kit;
     openFence(g, kit, f, gx, 1.4, 1);
-    auto box = [&](Real x, Real y, Real h, Real sx, Real sy, Real sh, PartId part, const Vec3& col) {
-        emitBox(kit, Scope::inFrame(f, x, y, h, Vec3(sx, sh, sy)), part, col);
-    };
+    // WHAT STANDS IN IT is prefabs from open_lots.lua (#315, ADR-0524): the beds, the shed, the water butt, the
+    // compost bins. The loader stands them; a shed's door opens and a compost bin's lid lifts.
+    const OpenLotBook& book = openLotBook();
+    if (book.gardenBeds.empty()) return false;
     // the shed's corner is kept clear of beds
     const bool shedLeft = rng.next() < 0.5;
     const Real shx = shedLeft ? f.x0 + 0.8 : f.x1 - 0.8 - 2.6, shy = f.y1 - 0.8 - 2.0;
-    // THE BEDS: columns of 1.2 m beds along v, 0.9 m paths between them; the middle column left as the main path
-    const Real bedW = 1.2, bedL = D >= 12.0 ? 3.0 : 2.0, path = 0.9;
+    // THE BEDS: columns of beds along v, 0.9 m paths between them; the middle column left as the main path
+    const Real bedW = book.gardenBedWidth, bedL = book.gardenBedLength, path = 0.9;
     const int cols = static_cast<int>((W - 1.0) / (bedW + path));
     const int rows = static_cast<int>((D - 2.6) / (bedL + path));
     const Real bx0 = gx - cols * (bedW + path) * 0.5 + path * 0.5;
-    const Vec3 crops[6] = {{0.20, 0.42, 0.16}, {0.30, 0.50, 0.18}, {0.16, 0.34, 0.20},
-                           {0.70, 0.28, 0.32}, {0.82, 0.64, 0.18}, {0.36, 0.46, 0.14}};
     int beds = 0;
     for (int i = 0; i < cols; ++i) {
         const Real x = bx0 + i * (bedW + path);
@@ -1742,63 +1735,28 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
         for (int j = 0; j < rows; ++j) {
             const Real y = f.y0 + 1.8 + j * (bedL + path);
             if (x + bedW > shx - 0.6 && x < shx + 2.6 + 0.6 && y + bedL > shy - 0.6) continue;   // the shed's corner
-            box(x, y, 0, bedW, bedL, 0.35, PartId::Wood, timber);
-            box(x + 0.06, y + 0.06, 0.33, bedW - 0.12, bedL - 0.12, 0.03, PartId::Detail, soil);   // (a bed's top is no ground)
-            const int crop = static_cast<int>(rng.next() * 7.99);
-            if (crop == 7) { ++beds; continue; }   // a bed lying fallow
-            if (crop == 6) {   // BEAN CANES: wigwams of thin poles, leafy at the foot
-                for (int k = 0; k < 2; ++k) {
-                    const Real cy = y + bedL * (0.28 + 0.44 * k), cx = x + bedW * 0.5;
-                    for (int p2 = 0; p2 < 4; ++p2) {
-                        const Real a2 = 1.5707963 * p2 + 0.4;
-                        const Vec3 A = f.P(cx + std::cos(a2) * 0.45, cy + std::sin(a2) * 0.45, 0.36), B = f.P(cx, cy, 2.0);
-                        Vec3 d = B - A; const Real L = d.length(); d = d / L;
-                        const Vec3 s = normalize(cross(d, up)), n = cross(s, d);
-                        emitBox(kit, Scope{A - s * 0.015 - n * 0.015, {d, n, s}, Vec3(L, 0.03, 0.03)}, PartId::Wood, Vec3(0.55, 0.45, 0.30));
-                    }
-                    emitSoftBox(kit, Scope::inFrame(f, cx - 0.4, cy - 0.4, 0.36, Vec3(0.8, 0.9, 0.8)), PartId::Foliage, crops[1], 0u);
-                }
-            } else {   // ROWS of a crop across the bed (flowers and squash in fewer, fuller clumps)
-                const int n = crop >= 3 && crop <= 4 ? 3 : 5;
-                const Real hgt = crop == 5 ? 0.55 : crop >= 3 ? 0.45 : rng.in(0.22, 0.38);
-                for (int k = 0; k < n; ++k) {
-                    const Real cy = y + 0.15 + (bedL - 0.3) * (k + 0.5) / n;
-                    emitSoftBox(kit, Scope::inFrame(f, x + 0.12, cy - 0.18, 0.36, Vec3(bedW - 0.24, hgt, 0.36)),
-                                PartId::Foliage, crops[crop], 0u);
-                }
-            }
+            const std::string& bed = book.gardenBeds[static_cast<std::size_t>(rng.next() * book.gardenBeds.size()) % book.gardenBeds.size()];
+            // (a bed model's length is its x: facing along the street puts it up the lot)
+            g.furniture.push_back(outdoorPrefab(bed, f.W(x + bedW * 0.5, y + bedL * 0.5), f.u, 0, 0.03, true));
             ++beds;
         }
     }
     if (beds < 3) return false;
-    // THE SHED: a timber box under a pent roof, a door on its gate side
-    box(shx, shy, 0, 2.6, 2.0, 2.1, PartId::Wood, Vec3(0.30, 0.38, 0.30));
-    {
-        RenderMesh roof;
-        MeshBuilder::emitQuad(roof, f.P(shx - 0.15, shy - 0.2, 2.35), f.P(shx + 2.75, shy - 0.2, 2.35), f.P(shx + 2.75, shy + 2.2, 2.05),
-                              f.P(shx - 0.15, shy + 2.2, 2.05), up, Vec3(0.20, 0.20, 0.21));
-        MeshBuilder::emitQuad(roof, f.P(shx - 0.15, shy + 2.2, 2.0), f.P(shx + 2.75, shy + 2.2, 2.0), f.P(shx + 2.75, shy - 0.2, 2.3),
-                              f.P(shx - 0.15, shy - 0.2, 2.3), up * -1.0, Vec3(0.20, 0.20, 0.21));
-        MeshBuilder::append((*outParts)[drapedSlot(PartId::Roof)], roof);
-        box(shx, shy - 0.05, 2.1, 2.6, 0.05, 0.25, PartId::Wood, Vec3(0.30, 0.38, 0.30));   // the gable over the door
-        box(shx + 0.9, shy - 0.06, 0, 0.85, 0.04, 1.85, PartId::Door, Vec3(0.24, 0.18, 0.12));
-    }
-    {   // the water butt (a green drum) and two compost bins (slatted boxes)
-        const Real wx = shedLeft ? shx + 3.1 : shx - 0.8, wy = shy + 1.0;
-        MeshBuilder::append((*outParts)[drapedSlot(PartId::Metal)],
-                            latheMesh(f.P(wx, wy, 0), {{0.32, 0.0}, {0.34, 0.9}, {0.30, 0.95}, {0.0, 0.95}}, 12, Vec3(0.12, 0.28, 0.14)));
+    // THE SHED in its back corner, its door toward the gate; the water butt beside it; two compost bins in the other
+    // back corner
+    if (!book.gardenShed.empty()) g.furniture.push_back(outdoorPrefab(book.gardenShed, f.W(shx + 1.3, shy + 1.0), f.v * -1.0, 0, 0.03, true));
+    if (!book.gardenWater.empty()) g.furniture.push_back(outdoorPrefab(book.gardenWater, f.W(shedLeft ? shx + 3.1 : shx - 0.5, shy + 1.0), f.v * -1.0, 0, 0.03, true));
+    if (!book.gardenCompost.empty())
         for (int k = 0; k < 2; ++k) {
-            const Real cx = shedLeft ? f.x1 - 1.0 - 1.1 * (k + 1) : f.x0 + 1.0 + 1.1 * k, cy = f.y1 - 1.1;
-            for (int s = 0; s < 4; ++s) box(cx, cy, 0.05 + s * 0.24, 1.0, 1.0, 0.16, PartId::Wood, timber * 0.8);
-            box(cx + 0.05, cy + 0.05, 0.86, 0.9, 0.9, 0.03, PartId::Detail, Vec3(0.20, 0.15, 0.08));
+            const Real cx = shedLeft ? f.x1 - 1.0 - 1.2 * (k + 1) : f.x0 + 1.0 + 1.2 * k;
+            g.furniture.push_back(outdoorPrefab(book.gardenCompost, f.W(cx + 0.5, f.y1 - 1.1 + 0.5), f.v * -1.0, 0, 0.03, true));
         }
-    }
     {   // the bench by the gate, looking up the main path
         const Vec2 at = f.W(gx + 1.6, f.y0 + 0.9);
         g.furniture.push_back(outdoorPiece(Piece::Bench, posHash(at), at, f.v, 0.03, true));
         g.sitSpots.push_back({at + f.v * 0.33, f.v, 0.45});
     }
-    g.walks.push_back({f.W(gx, f.y0), f.W(gx, f.y1 - 1.5), 1.6, false});
+    addPath(g, f.W(gx, f.y0), f.W(gx, f.y1 - 1.5), 1.6, kFootwayKind, false);
     for (const Vec2 t : {Vec2(f.x0 - 2.0, f.y1 - 1.0), Vec2(f.x1 + 2.0, f.y1 - 1.0)}) {
         const Vec2 w = f.W(t.x, t.y);
         Poly2 in = inset(poly, 1.6);
@@ -1808,7 +1766,8 @@ static bool sculptCommunityGarden(LotBuilding& g, const Poly2& poly, Vec2 fronta
     g.padMesh = std::move(m);
     g.color = Vec3(1, 1, 1);
     if (std::getenv("RT_OPENLOT_DEBUG"))
-        std::printf("[openlot] garden %.0f x %.0f at %.0f %.0f: %d beds\n", W, D, f.origin.x, f.origin.y, beds);
+        std::printf("[openlot] garden %.0f x %.0f at %.0f %.0f: %d beds; its gate at %.1f %.1f, looking in along %.2f %.2f\n", W, D,
+                    f.origin.x, f.origin.y, beds, f.W(gx, f.y0).x, f.W(gx, f.y0).y, f.v.x, f.v.y);
     return true;
 }
 
@@ -1873,6 +1832,394 @@ static void sculptUnderPad(LotBuilding& g, const Poly2& poly,
     g.color = Vec3(1, 1, 1);
 }
 
+// WHAT THE LOT PASS ASKS OF THE ROADS. Every question this file puts to the roads is one of the functions below, and
+// nothing outside this type reads a road. Three kinds of question, and where each answer comes from:
+//   KEEPING OFF    is this point clear of every road; how deep into a road it is and which way is out.
+//                  From the DRAWN DECK (RoadDeckField): the asphalt as built, junction areas included.
+//   FACING         the nearest street a building may face, where that street's carriageway and sidewalk end, whether
+//                  a block edge lies beside a street, how far the nearest road surface is.
+//                  From the ROAD MODEL'S STREETS (LotRoadInputs::roads): centre line, widths and class, by id.
+//   FREEWAYS       is this point under a freeway or ramp deck, or within a clearance of one. From the drawn deck.
+// The alleys the pass cuts itself are kept here as plain segments and count in the keep-off and surface questions.
+// (docs/road-model-design.md step 5: the lot pass reads the one road description, not a copy of the roads.)
+class LotRoads {
+public:
+    // WHAT A BUILDING MAY FRONT (Glenn, 2026-09-29: "buildings shouldn't face a freeway as a road since that's
+    // not an accessible road"): a door, its walk and a plaza's mouths reach for city streets, never a freeway or
+    // a ramp, nor a street carried over the ground on a bridge. The rule is written once (road_network.h
+    // buildingMayFront); the road model answers "where does this door front the road" by it too (ADR-0439).
+    static bool mayFront(const LotRoad& r) { return buildingMayFront(r.frontage, r.overGround); }
+    static bool freewayOrRamp(RoadClass k) { return k == RoadClass::Freeway || k == RoadClass::Ramp; }
+    // A service lane the lot pass cut through a block: its centre line's two ends and its paved width.
+    struct Alley { Vec2 a, b; Real width = 0; };
+    // How near a building may stand to an alley's paved edge. A service lane wants buildings AT its edge (garage
+    // doors open onto an alley). The lane is centred on the rows' SHARED lot boundary and buildings already stand
+    // lotSetback (1.4 m) off that line, so a 2.8 m pavement with almost no clearance costs the existing rows
+    // NOTHING: 0.7 m of clearance measurably shrank the inner rows and COST coverage (living_city 48.6% -> 47.3%);
+    // 0.35 m broke even.
+    static constexpr Real kAlleyClear = 0.05;
+
+    // `in`: the roads (null: the level has none, and every question answers as if no road were near).
+    // `clearance`: how far beyond a road's carriageway a building must stand (alleys take kAlleyClear instead).
+    LotRoads(const LotRoadInputs* in, Real clearance) : in_(in), clearance_(clearance) {
+        if (!in_) return;
+        boxes_.reserve(in_->roads.size());
+        for (const LotRoad& r : in_->roads) {
+            boxes_.push_back(boxOfLine(r.line.data(), r.line.size()));
+            anyNotToFront_ = anyNotToFront_ || (r.line.size() >= 2 && !mayFront(r));
+        }
+    }
+
+    bool known() const { return in_ != nullptr; }                       // the level has roads to ask about
+    bool any() const { return in_ && !in_->roads.empty(); }             // ...and at least one
+    // Some road is a freeway or a ramp: one no building may front.
+    bool hasRoadsNotToFront() const { return anyNotToFront_; }
+
+    void addAlley(const Vec2& a, const Vec2& b, Real width) { alleys_.push_back(Alley{a, b, width}); }
+    const std::vector<Alley>& alleys() const { return alleys_; }
+
+    // ---- keeping off (the drawn deck, and the alleys) ------------------------------------------------------------
+    // Is `c` clear of every road and alley: off every junction area, and at least the clearance beyond every
+    // road's carriageway edge?
+    bool clearOf(const Vec2& c) const {
+        if (!in_) return true;
+        return !onDeck(c, clearance_) && !onAlley(c, kAlleyClear);
+    }
+    // Is `c` within `margin` of a road's or an alley's surface (margin 0: on the carriageway itself)?
+    bool onOrWithin(const Vec2& c, Real margin) const {
+        if (!in_) return false;
+        return onDeck(c, margin) || onAlley(c, margin);
+    }
+    // How far `v` must move to stand clear of the road it is deepest inside (0: it is clear of them all), and the
+    // way out of that road, `away` (untouched when clear). A junction area has no one way out: the roads that meet
+    // there push.
+    Real deepestInside(const Vec2& v, Vec2& away) const {
+        Real worst = 0;
+        if (!in_) return worst;
+        auto push = [&](Real need, Real d, const Vec2& q) {
+            if (need - d > worst) {
+                worst = need - d;
+                away = d > 1e-6 ? (v - q) * (1.0 / d) : Vec2(1, 0);
+            }
+        };
+        if (in_->deck)
+            in_->deck->roadsAt(v.x, v.y, clearance_, [&](const RoadDeckField::RoadAt& r) {
+                if (!r.pad) push(r.halfWidth + clearance_, r.distance, r.nearest);
+            });
+        for (const Alley& al : alleys_) {
+            Vec2 q;
+            const Real d = distanceTo(v, al.a, al.b, &q);
+            push(al.width * 0.5 + kAlleyClear, d, q);
+        }
+        return worst;
+    }
+
+    // ---- facing (the road model's streets) ----------------------------------------------------------------------
+    // One road found near a point: which (an index into the inputs' roads; -1: none), the distance from the point
+    // to its centre line, and the point of the centre line nearest it.
+    struct Found { int road = -1; Real distance = Real(1e30); Vec2 on; NearestLine hit; };
+    // The street a building at `from` may face: the nearest one a building may front, by its centre line.
+    Found nearestFrontable(const Vec2& from) const {
+        return nearest(from, Real(1e30), false, [](const LotRoad& r) { return mayFront(r); });
+    }
+    // WHERE `from` FRONTS, from the street found for it (nearestFrontable): that street's id, the station and the kerb,
+    // by the road model's one statement of them (road_model.h frontageOnLine; RoadModel::frontageAt asks the same of the
+    // same lines), ADR-0474. Says nothing when no street was found or it is a stretch inside a junction.
+    StatedFrontage frontageOf(const Found& f, const Vec2& from) const {
+        StatedFrontage s;
+        if (f.road < 0) return s;
+        const LotRoad& r = in_->roads[static_cast<std::size_t>(f.road)];
+        if (r.insideJunction || r.stations.size() != r.line.size()) return s;
+        const LineFrontage lf = frontageOnLine(r.line.data(), r.stations.data(), f.hit, from);
+        s.street = r.id;
+        s.station = lf.station;
+        s.dir = lf.dir;
+        return s;
+    }
+    StatedFrontage frontageOf(const Vec2& from) const { return frontageOf(nearestFrontable(from), from); }
+    // The road a search found (null: none).
+    const LotRoad* roadOf(const Found& f) const { return f.road >= 0 ? &in_->roads[static_cast<std::size_t>(f.road)] : nullptr; }
+    // The road model's id of a road found (empty: none).
+    const std::string& idOf(const Found& f) const {
+        static const std::string none;
+        return f.road >= 0 ? in_->roads[static_cast<std::size_t>(f.road)].id : none;
+    }
+    // How far `q` still is from the pavement of the nearest street a building may face: beyond that street's
+    // carriageway and its own sidewalk (0: on the pavement or the road).
+    Real shortOfPavement(const Vec2& q) const {
+        const Found f = nearestFrontable(q);
+        if (f.road < 0) return Real(1e30);
+        const LotRoad& r = in_->roads[static_cast<std::size_t>(f.road)];
+        return std::max(Real(0), f.distance - (r.halfWidth + r.sidewalk));
+    }
+    // The carriageway edge of the nearest street a building may face, on `from`'s side of it and 0.4 m beyond:
+    // `kerb`. Returns the distance from `from` to that street's centre line (1e30 and `kerb` untouched: none).
+    Real nearestCarriagewayEdge(const Vec2& from, Vec2& kerb) const {
+        const Found f = nearestFrontable(from);
+        if (f.road < 0 || f.distance < 1e-6) return Real(1e30);
+        const LotRoad& r = in_->roads[static_cast<std::size_t>(f.road)];
+        kerb = f.on + (from - f.on) * ((r.halfWidth + 0.4) / f.distance);   // stop at the carriageway edge, on `from`'s side
+        return f.distance;
+    }
+    // The nearest road of any kind to `m`: the distance to its centre line (1e30: none), its carriageway's half
+    // width and its sidewalk's width.
+    Real nearestRoad(const Vec2& m, Real& halfWidth, Real& sidewalk) const {
+        const Found f = nearest(m, Real(1e30), false, [](const LotRoad&) { return true; });
+        if (f.road < 0) return Real(1e30);
+        halfWidth = in_->roads[static_cast<std::size_t>(f.road)].halfWidth;
+        sidewalk = in_->roads[static_cast<std::size_t>(f.road)].sidewalk;
+        return f.distance;
+    }
+    // Distance from `c` to the nearest road's carriageway or alley's pavement (never below 0). 0 when the level
+    // has no roads. The frontage gate asks it: a lot must reach a road.
+    Real surfaceDistance(const Vec2& c) const {
+        if (!in_) return Real(0);
+        const Found f = nearest(c, Real(1e30), true, [](const LotRoad&) { return true; });
+        Real best = f.road >= 0 ? std::max(Real(0), f.distance) : Real(1e30);
+        for (const Alley& al : alleys_) {
+            const Real d = distanceTo(c, al.a, al.b) - al.width * 0.5;
+            best = std::min(best, d < 0 ? Real(0) : d);
+        }
+        return best;
+    }
+    // Does the block edge a-b lie beside a street a building may face? Asked at its quarter points: a street when
+    // most of them lie nearest one (an edge can run past a ramp's end). No road's carriageway within 60 m: a street.
+    bool edgeBesideStreet(const Vec2& a, const Vec2& b) const {
+        int street = 0, freeway = 0;
+        for (Real t : {Real(0.25), Real(0.5), Real(0.75)}) {
+            const Found f = nearest(a + (b - a) * t, Real(60), true, [](const LotRoad&) { return true; });
+            if (f.road < 0 || mayFront(in_->roads[static_cast<std::size_t>(f.road)])) ++street;
+            else ++freeway;
+        }
+        return street >= freeway;
+    }
+
+    // ---- freeways (the drawn deck) ------------------------------------------------------------------------------
+    // Is `q` within `clear` of the carriageway of a freeway or ramp?
+    bool besideFreeway(const Vec2& q, Real clear) const {
+        bool beside = false;
+        if (in_ && in_->deck)
+            in_->deck->roadsAt(q.x, q.y, clear, [&](const RoadDeckField::RoadAt& r) { beside = beside || (!r.pad && freewayOrRamp(r.klass)); });
+        return beside;
+    }
+    // Is `c` under a freeway or ramp deck (within its carriageway in plan)? `nearestIsRamp` (optional): whether the
+    // nearest such deck is a ramp.
+    bool underDeck(const Vec2& c, bool* nearestIsRamp) const {
+        bool under = false; Real best = 1e30;
+        if (in_ && in_->deck)
+            in_->deck->roadsAt(c.x, c.y, 0.0, [&](const RoadDeckField::RoadAt& r) {
+                if (r.pad || !freewayOrRamp(r.klass) || !(r.distance < r.halfWidth)) return;
+                under = true;
+                if (r.distance < best) { best = r.distance; if (nearestIsRamp) *nearestIsRamp = r.klass == RoadClass::Ramp; }
+            });
+        return under;
+    }
+
+private:
+    // Distance from `p` to the segment a-b; `nearest` (optional) takes the point of the segment nearest `p`.
+    static Real distanceTo(const Vec2& p, const Vec2& a, const Vec2& b, Vec2* nearest = nullptr) {
+        Vec2 ab = b - a;
+        Real len2 = ab.lengthSquared();
+        Real t = len2 > 1e-12 ? dot(p - a, ab) / len2 : 0.0;
+        t = t < 0 ? 0 : (t > 1 ? 1 : t);
+        Vec2 q(a.x + ab.x * t, a.y + ab.y * t);
+        if (nearest) *nearest = q;
+        return (p - q).length();
+    }
+    // Is `c` on a junction area, or within `margin` of a drawn road's carriageway?
+    bool onDeck(const Vec2& c, Real margin) const {
+        bool on = false;
+        if (in_->deck)
+            in_->deck->roadsAt(c.x, c.y, margin, [&](const RoadDeckField::RoadAt& r) { on = on || r.pad || r.distance < r.halfWidth + margin; });
+        return on;
+    }
+    bool onAlley(const Vec2& c, Real margin) const {
+        for (const Alley& al : alleys_)
+            if (distanceTo(c, al.a, al.b) < al.width * 0.5 + margin) return true;
+        return false;
+    }
+    // THE NEAREST ROAD TO `p` among those `keep` passes, nearer than `reach`: by its centre line, or (`surface`) by
+    // its carriageway's edge (then `distance` is from that edge and may be negative: on the road). The first found
+    // wins a tie. A road whose bounding box is already farther than the best so far is passed over unread. THE SEARCH
+    // ITSELF IS THE SHARED ONE (polyline.h nearestLine, ADR-0439): the road model answers "the road nearest this
+    // point" with the same function over the same lines (RoadModel::frontageAt), so the two cannot differ.
+    template <class Keep> Found nearest(const Vec2& p, Real reach, bool surface, Keep keep) const {
+        Found f;
+        f.distance = reach;
+        if (!in_) return f;
+        const std::vector<LotRoad>& roads = in_->roads;
+        const NearestLine n = nearestLine(
+            p, reach, roads.size(), boxes_.data(),
+            [&](std::size_t i) { return std::pair<const Vec2*, std::size_t>(roads[i].line.data(), roads[i].line.size()); },
+            [&](std::size_t i) { return surface ? roads[i].halfWidth : Real(0); }, [&](std::size_t i) { return keep(roads[i]); });
+        f.distance = n.distance;
+        f.road = n.line;
+        f.hit = n;
+        if (n.line >= 0) f.on = n.on;
+        return f;
+    }
+
+    const LotRoadInputs* in_ = nullptr;
+    Real clearance_ = 0;
+    std::vector<Alley> alleys_;
+    std::vector<LineBox> boxes_;   // each road's centre line's bounding box, beside the inputs' roads
+    bool anyNotToFront_ = false;
+};
+
+// WHERE THE LOTS' PATHS AND DOORS LAND, stated once every lot stands (ADR-0476; Glenn's option 1: draw as before, then
+// look up ONCE where each end lands and record it). Each path becomes a walkway with an id, heights and two stated ends:
+//   - another path (its id and the metres along it): an end within kPathEndsMeet of another path's end, or within reach
+//     of another path's middle (a tee) -- the first such path in the lots' order;
+//   - else, for an end that may reach a street, the street a building may front nearest it within kPathStreetReach of its
+//     centre line, its station and kerb (LotRoads::frontageOf: the road model's one rule, line_frontage.h);
+//   - else a dead end.
+// A door on a path (its foot within kDoorOnPathReach of one, and kDoorFarFromStreet or more past the street's pavement)
+// states that walkway and the metres along it instead of a street; every other door states its street (ADR-0474).
+// Counted for the log: what each end landed on, and the paths that cross a carriageway (drawn as before, and said).
+// one path's counts added to the pass's
+static void addPathCounts(LotPathCounts& into, const LotPathCounts& c) {
+    into.walkways += c.walkways; into.dropped += c.dropped; into.onWalkway += c.onWalkway; into.onStreet += c.onStreet;
+    into.deadEnds += c.deadEnds; into.insideJunction += c.insideJunction; into.crossCarriageway += c.crossCarriageway;
+    into.doorsOnWalkway += c.doorsOnWalkway; into.heldToKerbEnd += c.heldToKerbEnd; into.pastKerbEnd += c.pastKerbEnd;
+}
+
+static LotPathCounts stateLotPathsOn(std::vector<LotBuilding>& out, const LotRoads& roads, const std::function<Real(Real, Real)>& ground) {
+    constexpr Real kShortestPath = 0.5;       // a path shorter than this is no path (as the street map dropped them)
+    constexpr Real kPathEndsMeet = 0.8;       // two ends this near are one meeting point
+    constexpr Real kTeeReach = 1.6;           // an end this near another path's middle tees into it (or half its width + 0.2)
+    constexpr Real kTeeEdge = 0.02;           // ...and not within this fraction of that path's ends (an end meets there)
+    constexpr Real kPathStreetReach = 14.0;   // a loose end this near a street's centre line lands on its sidewalk
+    constexpr Real kDoorOnPathReach = 4.0;    // a door this near a path opens onto it ...
+    constexpr Real kDoorFarFromStreet = 6.0;  // ... when it stands this far or more past the street's pavement
+    constexpr Real kCrossStep = 0.5;          // a path is looked along at this spacing for a carriageway under it
+    constexpr Real kKerbEndReach = 3.0;       // an end this far past the sidewalk's kerb end is stated there; farther, a dead end
+    LotPathCounts n;
+    struct Ref { std::size_t lot, path; };
+    std::vector<Ref> all;
+    // A PATH'S ID IS ITS LOT'S OWN (ADR-0503): "lot" and eight hex digits of the lot's site to the centimetre (told apart
+    // from an earlier lot on the same spot by how many came before, as blocks are), then ".p" and the path's place among
+    // its lot's. It was the lot's place in the whole list, so a lot added or lost anywhere renamed every path after it.
+    std::map<uint32_t, uint32_t> siteSeen;
+    for (std::size_t li = 0; li < out.size(); ++li) {
+        std::vector<ModelWalkway>& ws = out[li].walkways;
+        uint32_t site = hashPair(static_cast<uint32_t>(std::llround(out[li].site.x * 100.0)), static_cast<uint32_t>(std::llround(out[li].site.y * 100.0)));
+        if (!ws.empty()) { const uint32_t before = siteSeen[site]++; if (before > 0) site = hashPair(site, before); }
+        char lotId[16];
+        std::snprintf(lotId, sizeof lotId, "lot%08x", site);
+        std::vector<ModelWalkway> kept;
+        for (ModelWalkway& w : ws) {
+            if (w.line.size() < 2 || !strictlyPast((w.line.back() - w.line.front()).length(), kShortestPath, kSamePoint)) {
+                ++n.dropped;
+                continue;
+            }
+            w.id = std::string(lotId) + ".p" + std::to_string(kept.size());
+            w.heights.clear();
+            for (const Vec2& q : w.line) w.heights.push_back(ground ? ground(q.x, q.y) : out[li].groundY);
+            kept.push_back(std::move(w));
+        }
+        ws = std::move(kept);
+        for (std::size_t k = 0; k < ws.size(); ++k) all.push_back(Ref{li, k});
+    }
+    auto pathOf = [&](const Ref& r) -> ModelWalkway& { return out[r.lot].walkways[r.path]; };
+    std::vector<std::vector<Real>> st(all.size());   // each path's stations along its line
+    for (std::size_t i = 0; i < all.size(); ++i) st[i] = stations(pathOf(all[i]).line);
+    // where a point lies along path i: the metres along it, and how far off its line
+    auto along = [&](std::size_t i, const Vec2& q, Real& off) {
+        const PolylineNearest near = nearestOnPolyline(q, pathOf(all[i]).line);
+        off = near.dist;
+        return st[i][near.seg] + (st[i][near.seg + 1] - st[i][near.seg]) * near.t;
+    };
+    // EACH PATH'S ENDS ON THE SHARED POOL (#317 step 5): a path states only its own two ends (from the other paths' lines
+    // and ids, set above, and the roads), and its counts are summed after
+    std::vector<LotPathCounts> countsOf(all.size());
+    parallelRows(static_cast<int>(all.size()), [&](int row) {
+        const std::size_t i = static_cast<std::size_t>(row);
+        LotPathCounts& n = countsOf[i];
+        ModelWalkway& W = pathOf(all[i]);
+        for (int e = 0; e < 2; ++e) {
+            const Vec2 q = e == 0 ? W.line.front() : W.line.back();
+            WalkwayEnd& E = W.ends[static_cast<std::size_t>(e)];
+            const bool mayReachStreet = !E.deadEnd;
+            E = WalkwayEnd();
+            // another path's end here, else another path's middle
+            for (std::size_t j = 0; j < all.size() && !E.meets.onWalkway(); ++j) {
+                if (j == i) continue;
+                const ModelWalkway& O = pathOf(all[j]);
+                if (strictlyBefore((O.line.front() - q).length(), kPathEndsMeet, kSamePoint)) { E.meets.walkway = O.id; E.meets.along = 0; }
+                else if (strictlyBefore((O.line.back() - q).length(), kPathEndsMeet, kSamePoint)) { E.meets.walkway = O.id; E.meets.along = st[j].back(); }
+            }
+            for (std::size_t j = 0; j < all.size() && !E.meets.onWalkway(); ++j) {
+                if (j == i) continue;
+                const ModelWalkway& O = pathOf(all[j]);
+                const Real length = st[j].back();
+                Real off = 0;
+                const Real a = along(j, q, off);
+                if (atOrBefore(a, length * kTeeEdge, kSamePoint) || atOrPast(a, length * (1 - kTeeEdge), kSamePoint)) continue;
+                if (strictlyPast(off, std::max(kTeeReach, O.width * Real(0.5) + Real(0.2)), kSamePoint)) continue;
+                E.meets.walkway = O.id;
+                E.meets.along = a;
+            }
+            if (E.meets.onWalkway()) { ++n.onWalkway; continue; }
+            if (mayReachStreet) {
+                const LotRoads::Found f = roads.nearestFrontable(q);
+                if (f.road >= 0 && strictlyBefore(f.distance, kPathStreetReach, kSamePoint)) {
+                    E.meets = roads.frontageOf(f, q);
+                    // a station past where that kerb's sidewalk runs (by a junction, nearer it than where a person steps
+                    // off the kerb): stated at the kerb end when that is near; farther, the path meets no sidewalk there
+                    const LotRoad* road = roads.roadOf(f);
+                    if (E.meets.onStreet() && road && !std::isnan(road->sidewalkFrom) && !std::isnan(road->sidewalkTo)) {
+                        const Real lo = std::min(road->sidewalkFrom, road->sidewalkTo), hi = std::max(road->sidewalkFrom, road->sidewalkTo);
+                        const Real kerbEnd = std::min(std::max(E.meets.station, lo), hi);
+                        const Real past = std::fabs(E.meets.station - kerbEnd);
+                        if (strictlyPast(past, kKerbEndReach, kSamePoint)) {
+                            E.meets = StatedFrontage();
+                            ++n.pastKerbEnd;
+                        } else if (strictlyPast(past, 0, kSamePoint)) {
+                            E.meets.station = kerbEnd;
+                            ++n.heldToKerbEnd;
+                        }
+                    }
+                    if (E.meets.onStreet()) { ++n.onStreet; continue; }
+                    if (road && road->insideJunction) ++n.insideJunction;
+                }
+            }
+            E.deadEnd = true;
+            ++n.deadEnds;
+        }
+        // a path over a carriageway (between its ends: an end may stand on the sidewalk by the kerb)
+        const Real length = st[i].back();
+        bool crosses = false;
+        for (Real t = kCrossStep; t < length - kCrossStep && !crosses; t += kCrossStep)
+            crosses = roads.onOrWithin(pointAtStation(W.line.data(), st[i].data(), W.line.size(), t), 0);
+        n.crossCarriageway += crosses ? 1 : 0;
+    });
+    for (const LotPathCounts& c : countsOf) addPathCounts(n, c);
+    n.walkways = static_cast<int>(all.size());
+    // the doors that open onto a path (each lot's doors on the pool: a door states only its own frontage)
+    std::vector<int> doorsOn(out.size(), 0);
+    parallelRows(static_cast<int>(out.size()), [&](int row) {
+        LotBuilding& lb = out[static_cast<std::size_t>(row)];
+        for (BuildingUnit& u : lb.units)
+            for (DoorSpec& d : u.doors) {
+                if (strictlyBefore(roads.shortOfPavement(d.foot), kDoorFarFromStreet, kSamePoint)) continue;
+                Real best = kDoorOnPathReach, at = 0;
+                const ModelWalkway* on = nullptr;
+                for (std::size_t i = 0; i < all.size(); ++i) {
+                    Real off = 0;
+                    const Real a = along(i, d.foot, off);
+                    if (strictlyBefore(off, best, kSamePoint)) { best = off; at = a; on = &pathOf(all[i]); }
+                }
+                if (!on) continue;
+                d.frontage = StatedFrontage();
+                d.frontage.walkway = on->id;
+                d.frontage.along = at;
+                ++doorsOn[static_cast<std::size_t>(row)];
+            }
+    });
+    for (int c : doorsOn) n.doorsOnWalkway += c;
+    return n;
+}
+
 // A WALK FROM EVERY DOOR TO THE PAVEMENT (Glenn, 2026-09-21: "If it can't [face the
 // street] it would be nice to have a walk way to the door and the walk way should be on
 // the ground leading to the house's front door").
@@ -1889,34 +2236,11 @@ static void sculptUnderPad(LotBuilding& g, const Poly2& poly,
 // The ribbon DRAPES: a joint every metre, each vertex ground-relative (kDrapedPartBase),
 // so once the host lays it on the finished terrain it follows it instead of floating
 // over a dip or cutting into a rise.
-// WHAT A BUILDING MAY FRONT (Glenn, 2026-09-29: "buildings shouldn't face a freeway as a road since that's
-// not an accessible road"): a door, its walk and a plaza's mouths reach for city streets. Freeway and ramp
-// edges stay in the graph for what needs them (the deck-shadow test below) but are never frontage.
-// ...and ON THE GROUND (Glenn, 2026-09-30: "assuming the city road is on the ground in front of the house"):
-// a city street carried over the block on a bridge is no one's front door either.
-static bool faces(const RoadEdge& e) { return e.klass != RoadClass::Freeway && e.klass != RoadClass::Ramp && e.layer == 0; }
-
-void sculptDoorWalks(const LotBuilding& b, const RoadGraph* roads, Real sidewalkWidth,
+void sculptDoorWalks(const LotBuilding& b, const LotRoads& roads, Real sidewalkWidth,
                      const Poly2* block, std::vector<RenderMesh>* outParts) {
-    if (!outParts || !roads || roads->edges.empty() || sidewalkWidth <= 0) return;
+    if (!outParts || !roads.any() || sidewalkWidth <= 0) return;
     // How far past the sidewalk band this point still is (0 = on it or beyond it).
-    auto pastBand = [&](const Vec2& q) {
-        Real best = Real(1e30), bestHw = 0;
-        for (const RoadEdge& e : roads->edges) {
-            if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(roads->nodes.size()) ||
-                e.b >= static_cast<int>(roads->nodes.size())) continue;
-            if (!faces(e)) continue;   // a building fronts a street, never a freeway or a ramp
-            const Vec2& ra = roads->nodes[e.a].pos;
-            const Vec2& rb = roads->nodes[e.b].pos;
-            const Vec2 ab = rb - ra;
-            const Real len2 = ab.lengthSquared();
-            Real t = len2 > 1e-12 ? dot(q - ra, ab) / len2 : 0.0;
-            t = std::max(Real(0), std::min(Real(1), t));
-            const Real d = (q - (ra + ab * t)).length();
-            if (d < best) { best = d; bestHw = e.width * 0.5; }
-        }
-        return std::max(Real(0), best - (bestHw + sidewalkWidth));
-    };
+    auto pastBand = [&](const Vec2& q) { return roads.shortOfPavement(q); };
     // GROUND-RELATIVE (kDrapedPartBase): y is the lift over the ground; the host
     // lays the ribbon on the finished terrain.
     auto gy = [](const Vec2&) { return Real(0); };
@@ -2390,7 +2714,7 @@ void sculptParking(LotBuilding& b, const Poly2& lotP, const SiteFrame& f, Real y
 
 void sculptPlaza(LotBuilding& b, const Poly2& planIn,
                  const std::function<Real(Real, Real)>& ground, uint32_t seed,
-                 std::vector<RenderMesh>* outParts, const RoadGraph* roads,
+                 std::vector<RenderMesh>* outParts, const LotRoads& roads,
                  std::vector<TerrainFlatten>* outFlatten = nullptr,
                  Real meshCell = 3.0) {
     if (!outParts || planIn.size() < 3) return;
@@ -2475,29 +2799,12 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
     // foot to the nearest carriageway edge — a paver ribbon that follows the
     // terrain with side skirts (the same construction the park spokes use),
     // so the plaza is HOOKED to its sidewalks instead of floating in a lot.
-    if (roads) {
+    if (roads.known()) {
         RenderMesh walk;
         for (const Mouth& mo : mouths) {
-            Real best = 1e30;
+            // stop the walk at the carriageway edge, on the mouth's side
             Vec2 curb{};
-            for (const RoadEdge& e : roads->edges) {
-                if (e.a < 0 || e.b < 0 ||
-                    e.a >= static_cast<int>(roads->nodes.size()) ||
-                    e.b >= static_cast<int>(roads->nodes.size())) continue;
-                if (!faces(e)) continue;   // a building fronts a street, never a freeway or a ramp
-                const Vec2& ra = roads->nodes[e.a].pos;
-                const Vec2& rb = roads->nodes[e.b].pos;
-                Vec2 ab = rb - ra;
-                Real len2 = ab.lengthSquared();
-                Real t = len2 > 1e-12 ? dot(mo.foot - ra, ab) / len2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                Vec2 q(ra.x + ab.x * t, ra.y + ab.y * t);
-                const Real d = (q - mo.foot).length();
-                if (d >= best || d < 1e-6) continue;
-                best = d;
-                // stop the walk at the carriageway edge, on the mouth's side
-                curb = q + (mo.foot - q) * ((e.width * 0.5 + 0.4) / d);
-            }
+            const Real best = roads.nearestCarriagewayEdge(mo.foot, curb);
             const Real len = (curb - mo.foot).length();
             if (best > 1e29 || len < 1.2 || len > 28.0) continue;
             Vec2 dir = (curb - mo.foot) * (1.0 / len);
@@ -2585,21 +2892,16 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
     };
     const Vec3 stone(0.72, 0.70, 0.66);
 
-    // The FOUNTAIN: centrepiece of a roomy plaza.
+    // The FOUNTAIN: centrepiece of a roomy plaza, a prefab from open_lots.lua (#315, ADR-0524).
     Real r0 = 0;
     if (A > 380 && onDeck(c)) {
         r0 = std::min(Real(4.5), std::max(Real(2.2), std::sqrt(A) * 0.11));
-        std::vector<Vec2> basin = {
-            {r0 * 0.42, 0.0},  {r0 * 0.44, 0.42}, {r0 * 0.36, 0.50},
-            {r0 * 0.34, 0.14}, {0.14, 0.14},      {0.11, 1.05},
-            {0.30, 1.18},      {0.24, 1.32},      {0.0, 1.40}};
-        MeshBuilder::append((*outParts)[static_cast<std::size_t>(PartId::Trim)],
-                            latheMesh(Vec3(c.x, slabY, c.y), basin, 16, stone));
-        std::vector<Vec2> water = {{r0 * 0.33, 0.36}, {0.0, 0.36}};
-        MeshBuilder::append((*outParts)[static_cast<std::size_t>(PartId::Glass)],
-                            latheMesh(Vec3(c.x, slabY, c.y), water, 16,
-                                      Vec3(0.036, 0.092, 0.136)));
-        claim(c, r0 * 0.5 + 0.4);
+        Real fr = 0;
+        const std::string fountain = fountainFor(r0 * 0.66, &fr);
+        if (!fountain.empty()) {
+            b.furniture.push_back(outdoorPrefab(fountain, c, Vec2(0, 1), 0, slabY, false));
+            claim(c, std::max(r0 * Real(0.5), fr) + 0.4);
+        } else r0 = 0;
     }
 
     // Plaza LAMPS: the street-kit lamp, standing on the deck.
@@ -2689,6 +2991,10 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
     b.color = Vec3(1, 1, 1);   // the surfaces carry the plaza's look
 }
 }  // namespace
+
+LotPathCounts stateLotPaths(std::vector<LotBuilding>& lots, const LotRoadInputs* roads, const std::function<Real(Real, Real)>& ground) {
+    return stateLotPathsOn(lots, LotRoads(roads, 0), ground);
+}
 
 std::vector<ParkingStall> surfaceStallsOf(const Poly2& lotP, Vec2 facing, Vec2* portal, Vec2* out) {
     std::vector<ParkingStall> st;
@@ -2898,6 +3204,36 @@ void drapeOnGround(RenderMesh& m, const std::function<Real(Real, Real)>& ground,
     }
 }
 
+LotRoad lotRoadSegment(const Vec2& a, const Vec2& b, Real halfWidth, RoadClass klass, Real sidewalk) {
+    LotRoad r;
+    r.line = {a, b};
+    r.halfWidth = halfWidth;
+    r.klass = klass;
+    r.frontage = klass != RoadClass::Freeway && klass != RoadClass::Ramp;   // (as road_classes.json's rows for them)
+    r.sidewalk = sidewalk;
+    return r;
+}
+
+LotRoadInputs lotRoadsFromLines(std::vector<LotRoad> roads) {
+    LotRoadInputs in;
+    std::shared_ptr<RoadDeckField> deck = std::make_shared<RoadDeckField>();
+    for (const LotRoad& r : roads) {
+        if (r.line.size() < 2) continue;
+        UnionSpine s;
+        s.points = r.line;
+        s.halfWidth = r.halfWidth;
+        s.klass = r.klass;
+        s.yAbs.assign(r.line.size(), 0.0);   // flat, at height 0: only where the road lies is asked
+        deck->spines.push_back(std::move(s));
+    }
+    deck->buildIndex();
+    for (LotRoad& r : roads)   // (a hand-made road states no stations: its lengths from the first point)
+        if (r.stations.empty()) r.stations = stations(r.line);
+    in.roads = std::move(roads);
+    in.deck = std::move(deck);
+    return in;
+}
+
 TerrainFlatten lotPadFlatten(const LotBuilding& lb, double apron, double falloff) {
     // A paved lot (ADR-0086) is flat to its lot line: the plate covers the
     // whole lot, so the pad does too, with only a hair of apron past it.
@@ -2969,10 +3305,60 @@ TerrainFlatten lotPadFlatten(const LotBuilding& lb, double apron, double falloff
     return makeFlattenPad(std::move(poly), lb.groundY, falloff);
 }
 
+// every count of the ledger, in one order (ADR-0504: a tile's counts are stored as a list in it)
+const std::vector<int LotPlanDebug::*>& lotPlanCountFields() {
+    static const std::vector<int LotPlanDebug::*> kCounts = {
+        &LotPlanDebug::wholeBlocks, &LotPlanDebug::rejChance, &LotPlanDebug::rejSliver, &LotPlanDebug::rejAspect, &LotPlanDebug::rejFill,
+        &LotPlanDebug::attachedSites, &LotPlanDebug::attachedBuilt, &LotPlanDebug::partyTopped, &LotPlanDebug::bigBoxBlocks,
+        &LotPlanDebug::mallBlocks, &LotPlanDebug::paseoBlocks, &LotPlanDebug::nightlifeBuildings, &LotPlanDebug::towerVenues,
+        &LotPlanDebug::campusBlocks, &LotPlanDebug::sportsBlocks, &LotPlanDebug::dormBlocks, &LotPlanDebug::depotBlocks,
+        &LotPlanDebug::rejPlan, &LotPlanDebug::rejClear, &LotPlanDebug::rejBox, &LotPlanDebug::rejFrontage, &LotPlanDebug::bisectedBlocks,
+        &LotPlanDebug::pEdgeShort, &LotPlanDebug::pShallow, &LotPlanDebug::pMitered, &LotPlanDebug::pOverlap, &LotPlanDebug::pNotStreet,
+        &LotPlanDebug::pEscaped, &LotPlanDebug::pTiny, &LotPlanDebug::pThin, &LotPlanDebug::pPlaced, &LotPlanDebug::pClips,
+        &LotPlanDebug::pLeftOverlapping, &LotPlanDebug::pSameEdge, &LotPlanDebug::pAtInsert, &LotPlanDebug::pConcave,
+        &LotPlanDebug::pClipFailed, &LotPlanDebug::rejRelief, &LotPlanDebug::openCarParks, &LotPlanDebug::openPlaygrounds,
+        &LotPlanDebug::openGardens, &LotPlanDebug::openParks};
+    return kCounts;
+}
+std::vector<int> lotPlanCounts(const LotPlanDebug& d) {
+    std::vector<int> out;
+    for (int LotPlanDebug::*c : lotPlanCountFields()) out.push_back(d.*c);
+    return out;
+}
+bool setLotPlanCounts(LotPlanDebug& d, const std::vector<int>& v) {
+    const std::vector<int LotPlanDebug::*>& f = lotPlanCountFields();
+    if (v.size() != f.size()) return false;
+    for (std::size_t i = 0; i < f.size(); ++i) d.*f[i] = v[i];
+    return true;
+}
+
+namespace {
+// THE LEDGER'S COUNTS, `sign` times d's added to into's (a lot's or a tile's counts added to the pass's, or taken off a
+// snapshot to see what a tile added: ADR-0502, ADR-0504)
+void addPlanCounts(LotPlanDebug& into, const LotPlanDebug& d, int sign = 1) {
+    for (int LotPlanDebug::*c : lotPlanCountFields()) into.*c += sign * d.*c;
+}
+// A lot's own ledger (grown on the pool, PASS C) added to the pass's, as if it had counted into it: every count summed,
+// every list appended -- the two the log keeps only the first four of, to four (#317 step 5).
+void addPlanDebug(LotPlanDebug& into, const LotPlanDebug& d) {
+    addPlanCounts(into, d);
+    into.blocks.insert(into.blocks.end(), d.blocks.begin(), d.blocks.end());
+    into.lots.insert(into.lots.end(), d.lots.begin(), d.lots.end());
+    into.alleys.insert(into.alleys.end(), d.alleys.begin(), d.alleys.end());
+    for (const Vec2& a : d.attachedAt) if (into.attachedAt.size() < 4) into.attachedAt.push_back(a);
+    into.mallAt.insert(into.mallAt.end(), d.mallAt.begin(), d.mallAt.end());
+    into.paseoAt.insert(into.paseoAt.end(), d.paseoAt.begin(), d.paseoAt.end());
+    into.campusAt.insert(into.campusAt.end(), d.campusAt.begin(), d.campusAt.end());
+    into.campusWhat.insert(into.campusWhat.end(), d.campusWhat.begin(), d.campusWhat.end());
+    for (const Vec2& a : d.bigBoxAt) if (into.bigBoxAt.size() < 4) into.bigBoxAt.push_back(a);
+    into.depotAt.insert(into.depotAt.end(), d.depotAt.begin(), d.depotAt.end());
+}
+}  // namespace
+
 std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                           const LotParams& pIn, LotPlanDebug* debug,
                                           std::vector<RenderMesh>* outParts,
-                                          const RoadGraph* roads, Real roadClearance,
+                                          const LotRoadInputs* roadInputs, Real roadClearance,
                                           std::vector<RenderMesh>* outFlatParts,
                                           std::vector<TerrainFlatten>* outGrade) {
     std::vector<Poly2> paseoGrades;   // the open-air malls' footprints, graded flat after PASS A
@@ -3051,46 +3437,16 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     districts.hubRadii = p.hubRadii;
     districts.hubRadius = p.hubRadius;
     districts.seed = p.seed;
-    // Stage-10 ALLEYS live in their own small graph BESIDE the (const) sampled
-    // graph: the frontage gate counts them as street surface, and the clearance
-    // passes keep buildings just off the pavement. An Alley-class edge takes a
-    // small FIXED clearance — a garage may abut a service lane; a tower may
-    // not abut an arterial — so the lane doesn't sterilize the rows it exists
-    // to serve.
-    RoadGraph alleyGraph;
-    // Abutting: a service lane wants buildings AT its edge (garage doors open
-    // onto an alley). The lane is centred on the rows' SHARED lot boundary and
-    // buildings already stand lotSetback (1.4 m) off that line — so a 2.8 m
-    // pavement with epsilon clearance costs the existing rows NOTHING, which
-    // is the whole trick: 0.7 m of clearance measurably shrank the inner rows
-    // and COST coverage (living_city 48.6% -> 47.3%); 0.35 m broke even.
-    constexpr Real kAlleyClear = 0.05;
-    // Road-clearance corner test (device: buildings poking onto the street): a
-    // building box corner must stay `edge width/2 + roadClearance` from every
-    // road centreline. Checked against the SAMPLED graph the asphalt is meshed
-    // from, so a curvy road that bows into a straight-edged block still pushes
-    // the building back. Folded into scopeFromFootprint's shrink-to-fit below.
-    auto clearOfRoads = [&](const Vec2& c) {
-        if (!roads) return true;
-        const RoadGraph* gs[2] = {roads, &alleyGraph};
-        for (int gi = 0; gi < 2; ++gi) {
-            const RoadGraph& g = *gs[gi];
-            const Real clear = gi == 0 ? roadClearance : kAlleyClear;
-            for (const RoadEdge& e : g.edges) {
-                if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(g.nodes.size()) ||
-                    e.b >= static_cast<int>(g.nodes.size())) continue;
-                const Vec2& a = g.nodes[e.a].pos;
-                const Vec2& b = g.nodes[e.b].pos;
-                Vec2 ab = b - a;
-                Real len2 = ab.lengthSquared();
-                Real t = len2 > 1e-12 ? dot(c - a, ab) / len2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                Vec2 q(a.x + ab.x * t, a.y + ab.y * t);
-                if ((c - q).length() < e.width * 0.5 + clear) return false;
-            }
-        }
-        return true;
-    };
+    // EVERYTHING THIS PASS ASKS OF THE ROADS goes through this one look-up (LotRoads, above). It also holds the
+    // Stage-10 ALLEYS the pass cuts itself, beside the roads it was handed: the frontage gate counts them as street
+    // surface, and the clearance questions keep buildings just off their pavement. An alley takes a small FIXED
+    // clearance (LotRoads::kAlleyClear) — a garage may abut a service lane; a tower may not abut an arterial — so
+    // the lane doesn't sterilize the rows it exists to serve.
+    // The clearance question (device: buildings poking onto the street): a building box corner must stay
+    // `road width/2 + roadClearance` from every road centre line. Asked of the sampled roads the asphalt is meshed
+    // from, so a curvy road that bows into a straight-edged block still pushes the building back. Folded into
+    // scopeFromFootprint's shrink-to-fit below.
+    LotRoads lotRoads(roadInputs, roadClearance);
 
     // TREES IN THE ROAD (Glenn, 2026-09-17: "one lot being built in the middle
     // of a street which is placing trees in the road"). The BUILDING is shrunk
@@ -3099,63 +3455,54 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // parcel that runs into the street grows its trees there while its facade
     // politely stops at the kerb. Prune any spot inside a carriageway; a lot
     // keeps whatever spots are genuinely on its own ground.
-    int treeSpotsPruned = 0;
+    // THE PASS'S TALLIES (the build-end log's ledger): one set for the pass, and while a lot grows on the shared pool
+    // (PASS C, #317 step 5) its own set, added to the pass's in lot order. Every helper below counts into tally().
+    struct GrowTally {
+        int treeSpotsPruned = 0, padsStillInRoad = 0, padsChecked = 0, padsOnCarriageway = 0;
+        int underFwCount = 0, sitesRectified = 0, sitesNoRect = 0, sitesRectUnfit = 0, pavedLots = 0;
+        std::vector<Vec2> rejectedPadAt;   // WHERE the road-locked pads were
+        void add(const GrowTally& o) {
+            treeSpotsPruned += o.treeSpotsPruned; padsStillInRoad += o.padsStillInRoad; padsChecked += o.padsChecked;
+            padsOnCarriageway += o.padsOnCarriageway; underFwCount += o.underFwCount; sitesRectified += o.sitesRectified;
+            sitesNoRect += o.sitesNoRect; sitesRectUnfit += o.sitesRectUnfit; pavedLots += o.pavedLots;
+            rejectedPadAt.insert(rejectedPadAt.end(), o.rejectedPadAt.begin(), o.rejectedPadAt.end());
+        }
+    };
+    GrowTally passTally;
+    static thread_local GrowTally* tallyHere = nullptr;   // the growing lot's own, on this thread; none: the pass's
+    auto tally = [&passTally]() -> GrowTally& { return tallyHere ? *tallyHere : passTally; };
     // MEASURED, not assumed: pads that come back from pushPolyClearOfRoads
     // still covering carriageway. The relaxation pushes to width/2 +
     // roadClearance (4.6 m) but VERIFIES at width/2 + 0.3, and when up to
     // 20%% of vertices still fail it DELETES them and returns the rest --
     // and a polygon missing the vertex that poked into a street can still
     // span it, because the edge across the gap is never re-tested.
-    int padsStillInRoad = 0, padsChecked = 0;
-    int padsOnCarriageway = 0;   // the STRICT question: on the asphalt itself
+
+    // (padsOnCarriageway: the STRICT question, on the asphalt itself)
     int lotsInCarriageway = 0;   // PARCELS that reach into a lane
-    std::vector<Vec2> rejectedPadAt;   // WHERE the road-locked pads were
+
     auto pruneTreeSpotsIntoRoad = [&](std::vector<Vec3>& spots) {
-        if (!roads || spots.empty()) return;
+        if (!lotRoads.known() || spots.empty()) return;
         const std::size_t before = spots.size();
         spots.erase(std::remove_if(spots.begin(), spots.end(),
                                    [&](const Vec3& sp) {
-                                       return !clearOfRoads(Vec2(sp.x, sp.z));
+                                       return !lotRoads.clearOf(Vec2(sp.x, sp.z));
                                    }),
                     spots.end());
-        treeSpotsPruned += static_cast<int>(before - spots.size());
+        tally().treeSpotsPruned += static_cast<int>(before - spots.size());
     };
-    // Distance from a point to the nearest road SURFACE edge (centreline
-    // distance minus half-width, floored at 0). Frontage gate: a lot whose
-    // whole footprint sits farther than the frontage bound from every road
-    // goes GREEN instead of building — stage 4 of the city contract ("lots
-    // touch the road; the middle of a block is parks and plazas").
-    auto roadSurfaceDist = [&](const Vec2& c) {
-        if (!roads) return Real(0);
-        Real best = Real(1e30);
-        const RoadGraph* gs[2] = {roads, &alleyGraph};
-        for (const RoadGraph* gp : gs) {
-            const RoadGraph& g = *gp;
-            for (const RoadEdge& e : g.edges) {
-                if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(g.nodes.size()) ||
-                    e.b >= static_cast<int>(g.nodes.size())) continue;
-                const Vec2& a = g.nodes[e.a].pos;
-                const Vec2& b = g.nodes[e.b].pos;
-                Vec2 ab = b - a;
-                Real len2 = ab.lengthSquared();
-                Real t = len2 > 1e-12 ? dot(c - a, ab) / len2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                Vec2 q(a.x + ab.x * t, a.y + ab.y * t);
-                Real d = (c - q).length() - e.width * 0.5;
-                best = std::min(best, d < 0 ? Real(0) : d);
-            }
-        }
-        return best;
-    };
+    // (The frontage gate asks LotRoads::surfaceDistance: a lot whose whole footprint sits farther than the
+    // frontage bound from every road surface goes GREEN instead of building — stage 4 of the city contract
+    // ("lots touch the road; the middle of a block is parks and plazas").)
     // PUSH a polygon clear of the sampled road ribbons (roads-v2.1 R4-6c,
     // drive feedback: "parks don't sit on their lots and explode into the
-    // street including fences"). Buildings shrink-to-fit via clearOfRoads;
+    // street including fences"). Buildings shrink-to-fit via LotRoads::clearOf;
     // parks/greens used their raw footprint and a uniform inset that assumed
     // 4 m half-width roads — arterials and curved streets overran them, so
     // fences and trees stood in the carriageway. Edges are subdivided first
     // so a road bowing into a LONG park edge still gets pushed.
     auto pushPolyClearOfRoads = [&](Poly2 poly) {
-        if (!roads || poly.size() < 3) return poly;
+        if (!lotRoads.known() || poly.size() < 3) return poly;
         Poly2 dense;
         for (std::size_t i = 0; i < poly.size(); ++i) {
             const Vec2& a2 = poly[i];
@@ -3168,32 +3515,8 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         }
         for (Vec2& v : dense) {
             for (int guard = 0; guard < 4; ++guard) {
-                Real worst = 0;
                 Vec2 away(0, 0);
-                const RoadGraph* gs[2] = {roads, &alleyGraph};
-                for (int gi = 0; gi < 2; ++gi) {
-                    const RoadGraph& g = *gs[gi];
-                    const Real clear = gi == 0 ? roadClearance : kAlleyClear;
-                    for (const RoadEdge& e : g.edges) {
-                        if (e.a < 0 || e.b < 0 ||
-                            e.a >= static_cast<int>(g.nodes.size()) ||
-                            e.b >= static_cast<int>(g.nodes.size()))
-                            continue;
-                        const Vec2& a2 = g.nodes[e.a].pos;
-                        const Vec2& b2 = g.nodes[e.b].pos;
-                        Vec2 ab = b2 - a2;
-                        Real len2 = ab.lengthSquared();
-                        Real t = len2 > 1e-12 ? dot(v - a2, ab) / len2 : 0.0;
-                        t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                        const Vec2 q(a2.x + ab.x * t, a2.y + ab.y * t);
-                        const Real need = e.width * 0.5 + clear;
-                        const Real d = (v - q).length();
-                        if (need - d > worst) {
-                            worst = need - d;
-                            away = d > 1e-6 ? (v - q) * (1.0 / d) : Vec2(1, 0);
-                        }
-                    }
-                }
+                const Real worst = lotRoads.deepestInside(v, away);
                 if (worst <= 0) break;
                 v = v + away * (worst + 0.2);
             }
@@ -3207,27 +3530,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         std::vector<char> badAt(dense.size(), 0);
         for (std::size_t vi = 0; vi < dense.size(); ++vi) {
             const Vec2& v = dense[vi];
-            const RoadGraph* gs[2] = {roads, &alleyGraph};
-            for (const RoadGraph* gp : gs) {
-                const RoadGraph& g = *gp;
-                for (const RoadEdge& e : g.edges) {
-                    if (e.a < 0 || e.b < 0 ||
-                        e.a >= static_cast<int>(g.nodes.size()) ||
-                        e.b >= static_cast<int>(g.nodes.size()))
-                        continue;
-                    const Vec2& a2 = g.nodes[e.a].pos;
-                    const Vec2& b2 = g.nodes[e.b].pos;
-                    Vec2 ab = b2 - a2;
-                    Real len2 = ab.lengthSquared();
-                    Real t = len2 > 1e-12 ? dot(v - a2, ab) / len2 : 0.0;
-                    t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                    if ((v - (a2 + ab * t)).length() < e.width * 0.5 + 0.3) {
-                        ++bad;
-                        badAt[vi] = 1;
-                        break;
-                    }
-                }
-                if (badAt[vi]) break;
+            if (lotRoads.onOrWithin(v, 0.3)) {
+                ++bad;
+                badAt[vi] = 1;
             }
         }
         if (bad * 5 > static_cast<int>(dense.size()))   // > 20% hopeless
@@ -3247,43 +3552,24 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // Does a finished pad still cover roadway? Samples the RING and the
     // centroid against the same predicate the buildings use, so this asks the
     // question at the clearance the pass actually intends.
-    // ON THE ASPHALT. clearOfRoads() carries the 4.6 m building clearance, so a
+    // ON THE ASPHALT. LotRoads::clearOf carries the 4.6 m building clearance, so a
     // park touching the pavement trips it without being in the road at all.
     // This asks the question Glenn actually asked: is the point on the
     // carriageway surface?
-    auto onCarriageway = [&](const Vec2& c) {
-        if (!roads) return false;
-        const RoadGraph* gs[2] = {roads, &alleyGraph};
-        for (const RoadGraph* gp : gs) {
-            const RoadGraph& g = *gp;
-            for (const RoadEdge& e : g.edges) {
-                if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(g.nodes.size()) ||
-                    e.b >= static_cast<int>(g.nodes.size())) continue;
-                const Vec2& a2 = g.nodes[e.a].pos;
-                const Vec2& b2 = g.nodes[e.b].pos;
-                Vec2 ab = b2 - a2;
-                Real len2 = ab.lengthSquared();
-                Real t = len2 > 1e-12 ? dot(c - a2, ab) / len2 : 0.0;
-                t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                const Vec2 q(a2.x + ab.x * t, a2.y + ab.y * t);
-                if ((c - q).length() < e.width * 0.5) return true;
-            }
-        }
-        return false;
-    };
+    auto onCarriageway = [&](const Vec2& c) { return lotRoads.onOrWithin(c, 0); };
     auto padCoversRoad = [&](const Poly2& pad) {
         if (pad.size() < 3) return false;
-        ++padsChecked;
+        ++tally().padsChecked;
         for (const Vec2& v : pad)
-            if (!clearOfRoads(v)) { ++padsStillInRoad; return true; }
-        if (!clearOfRoads(centroid(pad))) { ++padsStillInRoad; return true; }
+            if (!lotRoads.clearOf(v)) { ++tally().padsStillInRoad; return true; }
+        if (!lotRoads.clearOf(centroid(pad))) { ++tally().padsStillInRoad; return true; }
         // Edge midpoints: the case a deleted vertex leaves behind.
         bool near = false;
         for (std::size_t i = 0; i < pad.size(); ++i) {
             const Vec2 m = (pad[i] + pad[(i + 1) % pad.size()]) * 0.5;
-            if (!clearOfRoads(m)) { near = true; break; }
+            if (!lotRoads.clearOf(m)) { near = true; break; }
         }
-        if (near) ++padsStillInRoad;
+        if (near) ++tally().padsStillInRoad;
         return near;
     };
     // Same sampling, strict predicate: ring, centroid and edge midpoints (the
@@ -3298,27 +3584,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // a road crossing a polygon must cross its boundary somewhere.
     auto padClearOrEmpty = [&](const Poly2& pad) -> Poly2 {
         if (pad.size() < 3) return pad;
-        auto hit = [&](const Vec2& c) {
-            if (!roads) return false;
-            const RoadGraph* gs2[2] = {roads, &alleyGraph};
-            for (const RoadGraph* gp : gs2)
-                for (const RoadEdge& e : gp->edges) {
-                    const RoadGraph& g = *gp;
-                    if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(g.nodes.size()) ||
-                        e.b >= static_cast<int>(g.nodes.size())) continue;
-                    const Vec2& a3 = g.nodes[e.a].pos;
-                    const Vec2& b3 = g.nodes[e.b].pos;
-                    Vec2 ab3 = b3 - a3;
-                    Real l2 = ab3.lengthSquared();
-                    Real t3 = l2 > 1e-12 ? dot(c - a3, ab3) / l2 : 0.0;
-                    t3 = t3 < 0 ? 0 : (t3 > 1 ? 1 : t3);
-                    const Vec2 q3(a3.x + ab3.x * t3, a3.y + ab3.y * t3);
-                    if ((c - q3).length() < e.width * 0.5) return true;
-                }
-            return false;
-        };
+        auto hit = [&](const Vec2& c) { return lotRoads.onOrWithin(c, 0); };
         const Vec2 c0 = centroid(pad);
-        if (hit(c0)) { rejectedPadAt.push_back(c0); return Poly2{}; }
+        if (hit(c0)) { tally().rejectedPadAt.push_back(c0); return Poly2{}; }
         for (std::size_t i2 = 0; i2 < pad.size(); ++i2) {
             const Vec2& A = pad[i2];
             const Vec2& B = pad[(i2 + 1) % pad.size()];
@@ -3326,7 +3594,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             const int steps = std::max(1, static_cast<int>(len / 2.0));
             for (int k2 = 0; k2 <= steps; ++k2)
                 if (hit(A + (B - A) * (static_cast<Real>(k2) / steps))) {
-                    rejectedPadAt.push_back(c0);
+                    tally().rejectedPadAt.push_back(c0);
                     return Poly2{};
                 }
         }
@@ -3334,43 +3602,21 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     };
     auto padOnCarriageway = [&](const Poly2& pad) {
         if (pad.size() < 3) return false;
-        for (const Vec2& v : pad) if (onCarriageway(v)) { ++padsOnCarriageway; return true; }
-        if (onCarriageway(centroid(pad))) { ++padsOnCarriageway; return true; }
+        for (const Vec2& v : pad) if (onCarriageway(v)) { ++tally().padsOnCarriageway; return true; }
+        if (onCarriageway(centroid(pad))) { ++tally().padsOnCarriageway; return true; }
         for (std::size_t i = 0; i < pad.size(); ++i)
             if (onCarriageway((pad[i] + pad[(i + 1) % pad.size()]) * 0.5)) {
-                ++padsOnCarriageway; return true;
+                ++tally().padsOnCarriageway; return true;
             }
         return false;
     };
-    // Under a FREEWAY/RAMP deck? The clearance graph carries the freeway
-    // right-of-way as RoadClass::Freeway / ::Ramp edges whose width is the deck
+    // Under a FREEWAY/RAMP deck (LotRoads::underDeck)? The roads carry the freeway
+    // right-of-way as freeway and ramp links whose width is the deck
     // SHADOW (set by the loader). A point within that shadow can't host a normal
     // building (it would clip the elevated structure) — the lot pass turns it
     // into deck-fitting open space instead (see PASS C).
-    auto underFreeway = [&](const Vec2& c, bool* nearestIsRamp) {
-        if (!roads) return false;
-        bool under = false; Real best = 1e30;
-        for (const RoadEdge& e : roads->edges) {
-            if (e.klass != RoadClass::Freeway && e.klass != RoadClass::Ramp) continue;
-            if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(roads->nodes.size()) ||
-                e.b >= static_cast<int>(roads->nodes.size())) continue;
-            const Vec2& a = roads->nodes[e.a].pos;
-            const Vec2& b = roads->nodes[e.b].pos;
-            Vec2 ab = b - a;
-            Real len2 = ab.lengthSquared();
-            Real t = len2 > 1e-12 ? dot(c - a, ab) / len2 : 0.0;
-            t = t < 0 ? 0 : (t > 1 ? 1 : t);
-            Vec2 q(a.x + ab.x * t, a.y + ab.y * t);
-            const Real d = (c - q).length();
-            if (d < e.width * 0.5) {                             // within the deck shadow
-                under = true;
-                if (d < best) { best = d; if (nearestIsRamp) *nearestIsRamp = e.klass == RoadClass::Ramp; }
-            }
-        }
-        return under;
-    };
-    int underFwCount = 0;
-    int sitesRectified = 0, sitesNoRect = 0, sitesRectUnfit = 0, pavedLots = 0;   // site-plan ledger (M1)
+    // (counted in tally().underFwCount)
+    // (the site-plan ledger, M1: tally().sitesRectified, sitesNoRect, sitesRectUnfit, pavedLots)
     // TERRAIN base for a plan: the LOWEST ground under its vertices so the
     // downhill corner never floats, embedded slightly on real slopes so the
     // uphill side beds in instead of hovering behind a knife-edge gap.
@@ -3454,8 +3700,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // LOD0 and, when grown, the LOD1 flat twin — because a foundation that
     // exists only up close is a building that floats at a distance (the
     // census's mechanism 4).
-    auto emitFoundation = [&](const Poly2& plIn, Real planeY, Real topY) {
-        if (!outParts || plIn.size() < 3 || !p.ground) return;
+    // (into the part sets it is given: the pass's, or a growing lot's own -- PASS C)
+    auto emitFoundation = [&](std::vector<RenderMesh>* intoParts, std::vector<RenderMesh>* intoFlat, const Poly2& plIn, Real planeY, Real topY) {
+        if (!intoParts || plIn.size() < 3 || !p.ground) return;
         Poly2 pl = plIn;
         // ensureCCW, NOT `if (area(pl) < 0) reverse`: area() is |signedArea|,
         // so that guard can never fire — and roughly half the plan sources
@@ -3520,8 +3767,8 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                       Vec3(0, 1, 0), col);
             }
         };
-        emitInto(outParts);
-        emitInto(outFlatParts);   // the LOD1 twin stands on the same concrete
+        emitInto(intoParts);
+        emitInto(intoFlat);   // the LOD1 twin stands on the same concrete
     };
     if (outParts) {
         outParts->assign(kLotPartSlots, RenderMesh{});   // base + draped slots
@@ -3641,9 +3888,13 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         Real lotSetback, buildChance;
         Yards yards;  // front / side / rear setbacks the site plan honours
         Poly2 foot;   // the parcelled interior (the alley pass clips to it)
+        uint32_t key = 0;   // the block's own number (its outline's, ADR-0503): its lots' records name it
+        LotTileId tile;     // the kLotTile square holding its centre (ADR-0504)
+        Vec2 lo, hi;        // its outline's box
     };
     struct LotCand {
-        std::size_t li;      // lot index within its block (the rng stream id)
+        std::size_t li;      // lot index within its block
+        uint32_t key;        // the lot's own number (its outline's: the rng stream id, ADR-0503)
         int block;           // index into binfos
         Lot lot;
         int landmark = -1;   // LandmarkKind once the planner assigns one
@@ -3671,8 +3922,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // reserve the lot and record the seed; the sculpt runs post-rebind.
     struct DeferredPark { std::size_t lot; uint32_t seed; };
     std::vector<DeferredPark> deferredParks;
-    struct DeferredAlley { Vec2 a, b; };
-    std::vector<DeferredAlley> deferredAlleys;
+    std::vector<LotTileId> outTile;   // the tile of each record PASS A makes (its block's)
 
     // WHICH BLOCK EDGES ARE STREETS: a block edge whose nearest road is a freeway or a ramp gets no lots
     // (ParcelParams::isFrontage). The road segments are binned once on a 32 m grid; an edge is asked at its
@@ -3686,67 +3936,49 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // 6 m from the lot graph's carriageway edge: its ramp widths run ~2 m narrower than the drawn deck, and at 4 m
     // an office still stood 1.8 m from a ramp's asphalt
     constexpr Real kFreewayClear = 6.0;
-    if (roads && !roads->edges.empty()) {
-        constexpr Real kCell = 32;
-        auto segGrid = std::make_shared<std::unordered_map<long long, std::vector<int>>>();
-        auto key = [](int cx, int cz) { return (static_cast<long long>(cx) << 32) ^ static_cast<uint32_t>(cz); };
-        bool anyFreeway = false;
-        for (std::size_t ei = 0; ei < roads->edges.size(); ++ei) {
-            const RoadEdge& e = roads->edges[ei];
-            if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(roads->nodes.size()) || e.b >= static_cast<int>(roads->nodes.size())) continue;
-            anyFreeway = anyFreeway || !faces(e);
-            const Vec2& ra = roads->nodes[e.a].pos; const Vec2& rb = roads->nodes[e.b].pos;
-            const int x0 = static_cast<int>(std::floor(std::min(ra.x, rb.x) / kCell)), x1 = static_cast<int>(std::floor(std::max(ra.x, rb.x) / kCell));
-            const int z0 = static_cast<int>(std::floor(std::min(ra.y, rb.y) / kCell)), z1 = static_cast<int>(std::floor(std::max(ra.y, rb.y) / kCell));
-            if ((x1 - x0 + 1) * (z1 - z0 + 1) > 4096) continue;   // a degenerate span; never on a real net
-            for (int cx = x0; cx <= x1; ++cx) for (int cz = z0; cz <= z1; ++cz) (*segGrid)[key(cx, cz)].push_back(static_cast<int>(ei));
-        }
-        if (anyFreeway) {
-            if (!nearFreeway) {
-                const RoadGraph* g = roads;
-                nearFreeway = [g, segGrid, key](const Vec2& q) {
-                    const int qx = static_cast<int>(std::floor(q.x / 32)), qz = static_cast<int>(std::floor(q.y / 32));
-                    for (int cx = qx - 1; cx <= qx + 1; ++cx) for (int cz = qz - 1; cz <= qz + 1; ++cz) {
-                        auto it = segGrid->find(key(cx, cz)); if (it == segGrid->end()) continue;
-                        for (int ei : it->second) {
-                            const RoadEdge& e = g->edges[static_cast<std::size_t>(ei)];
-                            if (faces(e) || e.layer != 0) continue;   // at-grade freeway and ramp carriageways
-                            const Vec2& ra = g->nodes[e.a].pos; const Vec2& rb = g->nodes[e.b].pos;
-                            const Vec2 ab = rb - ra; const Real l2 = ab.lengthSquared();
-                            Real u = l2 > 1e-12 ? dot(q - ra, ab) / l2 : Real(0); u = std::max(Real(0), std::min(Real(1), u));
-                            if ((q - (ra + ab * u)).length() - e.width * Real(0.5) < kFreewayClear) return true;
-                        }
-                    }
-                    return false;
-                };
-            }
-            const RoadGraph* g = roads;
-            isFrontage = [g, segGrid, key](const Vec2& a, const Vec2& b) {
-                int street = 0, freeway = 0;
-                for (Real t : {Real(0.25), Real(0.5), Real(0.75)}) {
-                    const Vec2 q = a + (b - a) * t;
-                    Real best = Real(60); int bestE = -1;
-                    const int qx = static_cast<int>(std::floor(q.x / 32)), qz = static_cast<int>(std::floor(q.y / 32));
-                    for (int cx = qx - 2; cx <= qx + 2; ++cx) for (int cz = qz - 2; cz <= qz + 2; ++cz) {
-                        auto it = segGrid->find(key(cx, cz)); if (it == segGrid->end()) continue;
-                        for (int ei : it->second) {
-                            const RoadEdge& e = g->edges[static_cast<std::size_t>(ei)];
-                            const Vec2& ra = g->nodes[e.a].pos; const Vec2& rb = g->nodes[e.b].pos;
-                            const Vec2 ab = rb - ra; const Real l2 = ab.lengthSquared();
-                            Real u = l2 > 1e-12 ? dot(q - ra, ab) / l2 : Real(0); u = std::max(Real(0), std::min(Real(1), u));
-                            const Real d = (q - (ra + ab * u)).length() - e.width * Real(0.5);
-                            if (d < best) { best = d; bestE = ei; }
-                        }
-                    }
-                    if (bestE < 0 || faces(g->edges[static_cast<std::size_t>(bestE)])) ++street;
-                    else ++freeway;
-                }
-                return street >= freeway;
-            };
+    // (both asked of the look-up, which lives as long as this pass: LotRoads::edgeBesideStreet, ::besideFreeway)
+    if (lotRoads.hasRoadsNotToFront()) {
+        const LotRoads* lr = &lotRoads;
+        if (!nearFreeway) nearFreeway = [lr](const Vec2& q) { return lr->besideFreeway(q, kFreewayClear); };
+        isFrontage = [lr](const Vec2& a, const Vec2& b) { return lr->edgeBesideStreet(a, b); };
+    }
+    // EACH BLOCK'S OWN NUMBER, from its outline (polygon.h outlineKey; #317 step 6, ADR-0503): its dice. A block's
+    // position in the list the pavement's holes come in was its dice and its place in the order, so a
+    // block added or lost anywhere reseeded every block after it, and the order-dependent choices (big boxes 700 m apart,
+    // the first block a campus fits) moved with them. Two blocks with the same outline (none on a real city) are told
+    // apart by how many came before in the list: the second is hashPair(key, 1), and so on.
+    std::vector<uint32_t> blockKey(blocks.size());
+    {
+        std::map<uint32_t, uint32_t> seen;
+        // (31 bits: the number is a record's `block`, where -1 is none -- ADR-0504; twins told apart in the same 31)
+        for (std::size_t i = 0; i < blocks.size(); ++i) {
+            const uint32_t k = outlineKey(blocks[i]) & 0x7fffffffu;
+            uint32_t before = seen[k]++, key = k;
+            while (before > 0 && seen.count(key = hashPair(k, before) & 0x7fffffffu)) ++before;
+            if (key != k) ++seen[key];
+            blockKey[i] = key;
         }
     }
-    for (std::size_t bi = 0; bi < blocks.size(); ++bi) {
-        const Poly2& block = blocks[bi];
+    // THE ORDER THE BLOCKS ARE TAKEN IN is where they stand: by the kLotTile square holding the block's centre (row, then
+    // column), then by the centre itself to the metre (row, then column), then by its number. An edited block keeps its
+    // place unless it moves past a neighbour's centre, and a tile's blocks come one after another (lots are added, and a
+    // cell's parts laid, in this order).
+    struct BlockPlace { int64_t tz, tx, cz, cx; uint32_t key; std::size_t i; };
+    std::vector<BlockPlace> places(blocks.size());
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        const Vec2 c = blocks[i].size() >= 3 ? centroid(blocks[i]) : Vec2(0, 0);
+        places[i] = {static_cast<int64_t>(std::floor(c.y / kLotTile)), static_cast<int64_t>(std::floor(c.x / kLotTile)),
+                     std::llround(c.y), std::llround(c.x), blockKey[i], i};
+    }
+    std::sort(places.begin(), places.end(), [](const BlockPlace& a, const BlockPlace& b) {
+        return std::tie(a.tz, a.tx, a.cz, a.cx, a.key, a.i) < std::tie(b.tz, b.tx, b.cz, b.cx, b.key, b.i);
+    });
+    std::vector<std::size_t> blockOrder(blocks.size());
+    for (std::size_t k = 0; k < places.size(); ++k) blockOrder[k] = places[k].i;
+    for (std::size_t bo = 0; bo < blockOrder.size(); ++bo) {
+        const std::size_t bi = blockOrder[bo];
+        Poly2 block = blocks[bi];
+        startAtLowestCorner(block);   // (the parcel walk starts at the first corner: the same one for every copy of it)
         if (block.size() < 3) continue;
         // Pull in from the road edge to the buildable interior (road + sidewalk).
         Poly2 foot = inset(block, p.roadMargin);
@@ -3773,7 +4005,13 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         blockFoots.push_back(foot);
 
         BlockInfo bf;
-        bf.pp.seed = mix(static_cast<uint32_t>(bi), p.seed);
+        bf.key = blockKey[bi];
+        {
+            const Vec2 c0 = centroid(blocks[bi]);
+            bf.tile = LotTileId{static_cast<int64_t>(std::floor(c0.y / kLotTile)), static_cast<int64_t>(std::floor(c0.x / kLotTile))};
+            bounds(blocks[bi], bf.lo, bf.hi);
+        }
+        bf.pp.seed = mix(blockKey[bi], p.seed);
         bf.pp.isFrontage = isFrontage;
         bf.pp.targetArea = 480;
         bf.pp.minArea = ppMinArea;
@@ -3869,6 +4107,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 // part of plazas and parks"). Same ordering fix the pads
                 // got in the buried-buildings round.
                 out.push_back(std::move(g));
+                outTile.push_back(bf.tile);
                 deferredParks.push_back({out.size() - 1, mix(bf.pp.seed, 0xB10C2u)});
                 continue;
             }
@@ -4000,7 +4239,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // ...or a CAR PARK the level asked for here (a beach town's, LotParams::parkingAt): the whole block, paved
             bool parkingHere = false;
             for (const Vec2& q : p.parkingAt) parkingHere = parkingHere || pointInPolygon(foot, q);
-            if ((unfillable || p.wholeBlocks || parkingHere) &&
+            bool namedWhole = false;   // (a level named a recipe for this block, as one site: LotParams::recipeAt)
+            for (const LotParams::RecipeAt& r : p.recipeAt) namedWhole = namedWhole || (r.whole && pointInPolygon(foot, r.at));
+            if ((unfillable || p.wholeBlocks || namedWhole || parkingHere) &&
                 (parkingHere || 2 * std::min(fb.half[0], fb.half[1]) >= kWholeBlockMinShort) && !padOnCarriageway(foot) &&
                 seatable && hasStreet) {
                 Lot whole;
@@ -4498,6 +4739,17 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         for (const Lot& lot : lots) dbg->lots.push_back(lot.footprint);
         bf.foot = foot;
         binfos.push_back(bf);
+        // each lot's own number: its outline's, told apart from an identical one earlier in the block as blocks are
+        // (its dice are mix(block seed, number): the block's seed and the lot's own outline)
+        std::vector<uint32_t> lotKey(lots.size());
+        {
+            std::map<uint32_t, uint32_t> seen;
+            for (std::size_t i = 0; i < lots.size(); ++i) {
+                const uint32_t k = outlineKey(lots[i].footprint);
+                const uint32_t before = seen[k]++;
+                lotKey[i] = before == 0 ? k : hashPair(k, before);
+            }
+        }
         for (std::size_t li = 0; li < lots.size(); ++li) {
             // A block-interior COURT (frontage parceler, v2 step 10) is open
             // space, never a building lot — nothing landlocked gets built.
@@ -4522,13 +4774,14 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 // Deferred like the city square above: sculpt on the graded
                 // ground, not the pre-terrace hill.
                 out.push_back(std::move(g));
+                outTile.push_back(bf.tile);
                 deferredParks.push_back(
                     {out.size() - 1,
-                     mix(bf.pp.seed, 0xC0947u + static_cast<uint32_t>(li))});
+                     mix(bf.pp.seed, 0xC0947u + lotKey[li])});
                 continue;
             }
             if (area(lots[li].footprint) < bf.pp.minArea) continue;
-            cands.push_back({li, static_cast<int>(binfos.size()) - 1,
+            cands.push_back({li, lotKey[li], static_cast<int>(binfos.size()) - 1,
                              lots[li], -1});
         }
     }
@@ -4543,11 +4796,11 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // failing rows' front line — into the CLEARANCE graph, not the parcel
     // geometry. The rows already exist and are correctly shaped; they only
     // lack legal frontage. The gate then passes them, buildings keep just off
-    // the pavement (Alley class, kAlleyClear), and a draped Path strip makes
+    // the pavement (LotRoads::kAlleyClear), and a draped Path strip makes
     // the lane visible. Measured on living_city this fires on rim rectangles;
     // a deep enclosed block whose parcel walk orphans a row takes the same cut.
     const Real kFrontReach = 14.0;
-    if (p.alleys && roads && p.alleyWidth > 0) {
+    if (p.alleys && lotRoads.known() &&p.alleyWidth > 0) {
         // Failing candidates, grouped by block: lot -> its front distance and
         // the vertex that attains it (the alley must pass near those fronts).
         struct BlockFail { std::vector<Vec2> fronts; };
@@ -4556,7 +4809,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             Real front = Real(1e30);
             Vec2 at = c.lot.footprint.front();
             for (const Vec2& v : c.lot.footprint) {
-                const Real d = roadSurfaceDist(v);
+                const Real d = lotRoads.surfaceDistance(v);
                 if (d < front) { front = d; at = v; }
             }
             if (front > kFrontReach) failing[c.block].fronts.push_back(at);
@@ -4611,23 +4864,15 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // the pavement visually meets the street's sidewalk band.
             const Vec2 A = through + axis * (tMin - Real(2.5));
             const Vec2 B = through + axis * (tMax + Real(2.5));
-            const int na = static_cast<int>(alleyGraph.nodes.size());
-            alleyGraph.nodes.push_back(RoadNode{A});
-            alleyGraph.nodes.push_back(RoadNode{B});
-            RoadEdge ae;
-            ae.a = na; ae.b = na + 1;
-            ae.width = static_cast<Real>(p.alleyWidth);
-            ae.klass = RoadClass::Alley;
-            alleyGraph.edges.push_back(ae);
+            lotRoads.addAlley(A, B, static_cast<Real>(p.alleyWidth));
             dbg->alleys.push_back({A, B});
-            // The PAVEMENT is emitted LATE (deferredAlleys, after the grade
-            // rebind): the inline emit sampled the pre-terrace ground — the
+            // The PAVEMENT is emitted LATE (from the look-up's alleys, after the
+            // grade rebind): the inline emit sampled the pre-terrace ground — the
             // same ordering bug the parks had — and stamped no flatten, so
             // the ribbon floated over graded hillsides and coarse-LOD tiles
             // bulged through it (device: "floating walkways", round 3 — the
             // scored hillside ribbons were ALLEY pavements between rows
             // whose houses the relief gate had rejected).
-            deferredAlleys.push_back({A, B});
         }
     }
 
@@ -4723,22 +4968,31 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     // Deferred park sculpting (see the parcelling loop): now that p.ground is
     // the grade-aware sampler, parks drape their plazas, paths and furniture
     // on the same terraced ground the terrain will show.
-    for (const DeferredPark& dp : deferredParks) {
-        LotBuilding& g = out[dp.lot];
-        sculptPark(g, g.pad, g.height, meshGround, dp.seed, outParts, outGrade,
+    // (done tile by tile, ADR-0504: `sculptDeferred` for the greens a tile holds, into its own sets)
+    auto sculptDeferred = [&](LotBuilding& g, uint32_t seed, std::vector<RenderMesh>* intoParts, std::vector<TerrainFlatten>* intoGrade) {
+        sculptPark(g, g.pad, g.height, meshGround, seed, intoParts, intoGrade,
                    p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0));
-    }
+    };
     // Deferred alley pavements: draped on the SAME terraced ground as the
     // parks, and each segment stamps its band into the flatten set so the
     // rendered terrain agrees at every LOD (see the sculptPark spoke ramps).
-    if (outParts && !deferredAlleys.empty()) {
+    // (an alley is paved with the tile holding its middle, ADR-0504)
+    auto alleyTile = [](const LotRoads::Alley& da) {
+        const Vec2 m = (da.a + da.b) * 0.5;
+        return LotTileId{static_cast<int64_t>(std::floor(m.y / kLotTile)), static_cast<int64_t>(std::floor(m.x / kLotTile))};
+    };
+    auto paveAlleys = [&](const LotTileId& tile, std::vector<RenderMesh>* intoParts, std::vector<TerrainFlatten>* intoGrade) {
+        if (!intoParts || lotRoads.alleys().empty()) return;
+        std::vector<RenderMesh>* const outParts = intoParts;
+        std::vector<TerrainFlatten>* const outGrade = intoGrade;
         // GROUND-RELATIVE ribbon (kDrapedPartBase); the RAMP it stamps grades the
         // terrain and so reads the absolute ground.
         RenderMesh& path = (*outParts)[drapedSlot(PartId::Path)];
         auto gy = [&](const Vec2& v) {
             return meshGround ? meshGround(v.x, v.y) : Real(0);
         };
-        for (const DeferredAlley& da : deferredAlleys) {
+        for (const LotRoads::Alley& da : lotRoads.alleys()) {
+            if (!(alleyTile(da) == tile)) continue;
             const Vec2 dirN = normalize(da.b - da.a);
             const Vec2 perp(-dirN.y, dirN.x);
             const Real hw = p.alleyWidth * Real(0.5);
@@ -4772,7 +5026,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         (y1L + y1R) * Real(0.5) - Real(0.05), hw + 0.6, 2.5));
             }
         }
-    }
+    };
 
     // ---- THE PASEOS, graded flat (one level for the walk and every shop on it), on top of the block grades ----
     if (p.ground && !paseoGrades.empty()) {
@@ -4864,7 +5118,6 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         Real baseY = 0;
         std::vector<PartRun> runs, flatRuns;
     };
-    std::vector<Attached> attached;
     auto mergePartsRuns = [](std::vector<RenderMesh>* dst, const BuildingMesh& bm) {
         std::vector<PartRun> runs;
         if (!dst) return runs;
@@ -4882,14 +5135,41 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
     };
 
     // ---- PASS C: grow every lot (landmarks use their PLACED recipes) --------
-    for (const LotCand& cand : cands) {
+    // ON THE SHARED POOL (#317 step 5). A lot grows from its own block's plan and the ground, roads and catalogs every lot
+    // reads, so the lots grow at once, each into its own sets (GrowInto): its records, parts, flat parts, grades, ledger
+    // and tallies. They are then added to the pass's in lot order -- the same records and the same meshes, vertex for
+    // vertex, as growing them one after another. A lot that needs what earlier lots made (the malls placed so far, a
+    // paseo's shops, a quad's halls) says so (`again`) and is grown again in its turn, on the pass's own sets.
+    struct GrowInto {
+        std::vector<LotBuilding>* out = nullptr;
+        std::vector<RenderMesh>* parts = nullptr;
+        std::vector<RenderMesh>* flatParts = nullptr;
+        std::vector<TerrainFlatten>* grade = nullptr;
+        LotPlanDebug* dbg = nullptr;
+        std::vector<Attached>* attached = nullptr;
+        bool alone = false;   // grown beside the other lots: it may not read what they made
+        bool again = false;   // ...and it needed to: grown again in lot order
+    };
+    auto growLot = [&](const LotCand& cand, GrowInto& into) {
+        std::vector<LotBuilding>& out = *into.out;
+        std::vector<RenderMesh>* const outParts = into.parts;
+        std::vector<RenderMesh>* const outFlatParts = into.flatParts;
+        std::vector<TerrainFlatten>* const outGrade = into.grade;
+        LotPlanDebug* const dbg = into.dbg;
+        std::vector<Attached>& attached = *into.attached;
+        // the malls placed so far (ONE MALL IN kMallSpacing): known only in lot order
+        auto mallNear = [&](const Vec2& at) {
+            if (into.alone) { into.again = true; return false; }
+            for (const Vec2& c0 : dbg->mallAt) if ((c0 - at).length() < kMallSpacing) return true;
+            return false;
+        };
         {
             const BlockInfo& bf = binfos[cand.block];
             const ParcelParams& pp = bf.pp;
             const DistrictTag blockTag = bf.tag;
             const Real lotSetback = bf.lotSetback;
             const Real buildChance = bf.buildChance;
-            const std::size_t li = cand.li;
+            const uint32_t li = cand.key;   // (the lot's own number, not its place in the block: ADR-0503)
             const Lot& lot = cand.lot;
             ProcRng rng(mix(pp.seed, static_cast<uint32_t>(li) + 1));
             // An unbuilt lot is reported as a GREEN (device: "empty lots had
@@ -4976,7 +5256,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                             ++dbg->openParks;
                         }
                         if (!ok) continue;
-                        o.block = cand.block;
+                        o.block = static_cast<int>(bf.key);   // (the block's own number, ADR-0504)
                         o.district = districtName(blockTag);
                         pruneTreeSpotsIntoRoad(o.treeSpots);
                         out.push_back(std::move(o));
@@ -4999,7 +5279,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             {
                 Real front = Real(1e30);
                 for (const Vec2& v : lot.footprint)
-                    front = std::min(front, roadSurfaceDist(v));
+                    front = std::min(front, lotRoads.surfaceDistance(v));
                 if (front > 14.0) {
                     dbg->rejFrontage++;
                     if (std::getenv("RT_PARCEL_DEBUG")) {
@@ -5011,7 +5291,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                      lot.district);
                     }
                     emitGreen(/*natural=*/false, /*street=*/false);
-                    continue;
+                    return;
                 }
             }
             // UNDER A FREEWAY DECK: a normal building would clip the elevated
@@ -5024,7 +5304,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             {
                 bool nearestIsRamp = false;
                 if (cand.landmark < 0 &&
-                    underFreeway(centroid(lot.footprint), &nearestIsRamp)) {
+                    lotRoads.underDeck(centroid(lot.footprint), &nearestIsRamp)) {
                     const uint32_t s =
                         mix(pp.seed, static_cast<uint32_t>(li) * 17u + 11u);
                     const Real roll = ProcRng(s).next();
@@ -5056,15 +5336,15 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         } else {                 // paved parking / utility yard
                             sculptUnderPad(u, u.pad, p.ground, s, /*utility=*/kind == 2);
                         }
-                        ++underFwCount;
+                        ++tally().underFwCount;
                         out.push_back(std::move(u));
-                        continue;
+                        return;
                     }
                 }
             }
             if (cand.landmark < 0 && !lot.wholeBlock && !lot.campus && rng.next() > buildChance) {
                 dbg->rejChance++;
-                emitGreen(); continue;   // plaza / gap (landmarks always build)
+                emitGreen(); return;   // plaza / gap (landmarks always build)
             }
 
             // RELIEF gate (device: buildings "floating off the ground" on the
@@ -5085,7 +5365,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 sampleG(centroid(lot.footprint));
                 if (hi - lo > p.maxPadRelief) {
                     dbg->rejRelief++;
-                    emitGreen(/*natural=*/true); continue;
+                    emitGreen(/*natural=*/true); return;
                 }
             }
 
@@ -5104,7 +5384,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     ? std::min(p.minShort, p.minShortUrban) : p.minShort;
             if (shortSide < minShort) {                                         // sliver
                 dbg->rejSliver++;
-                emitGreen(); continue;
+                emitGreen(); return;
             }
             // A rescued site is the sub-rectangle the building actually
             // takes; recompute the derived frame from it.
@@ -5126,7 +5406,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     const Vec2 m2 = (v + rect[(vi + 1) % rect.size()]) * 0.5;
                     if (!pointInPolygon(host, v + (c0 - v) * 0.02)) return false;
                     if (!pointInPolygon(host, m2 + (c0 - m2) * 0.02)) return false;
-                    if (roads && (!clearOfRoads(v) || !clearOfRoads(m2)))
+                    if (lotRoads.known() &&(!lotRoads.clearOf(v) || !lotRoads.clearOf(m2)))
                         return false;
                 }
                 return true;
@@ -5165,9 +5445,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     rectified = true;
                     break;
                 }
-                if (rectified) ++sitesRectified;
-                else if (anyRect) ++sitesRectUnfit;
-                else ++sitesNoRect;
+                if (rectified) ++tally().sitesRectified;
+                else if (anyRect) ++tally().sitesRectUnfit;
+                else ++tally().sitesNoRect;
                 if (!rectified && std::getenv("RT_SITE_DEBUG")) {
                     const OBB2 lo = orientedBoundingBox(lot.footprint);
                     std::printf("[site-fail] %s at (%.0f, %.0f) area %.0f obb %.1fx%.1f n %zu frontage (%.2f, %.2f) minShort %.1f %s\n",
@@ -5233,7 +5513,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 }
                 if (!rescued) {
                     dbg->rejAspect++;
-                    emitGreen(); continue;
+                    emitGreen(); return;
                 }
             }
             // How much of its oriented box the lot actually fills. PLAN massing
@@ -5248,7 +5528,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 // RECOVERABLE: shrink-fit a box INSIDE the polygon (the same
                 // mechanism as the box fallback below) — a wedge or L off-cut
                 // still builds on its fat part instead of greening whole.
-                Scope sc = scopeFromFootprint(site, 0.0, 10.0, clearOfRoads);
+                Scope sc = scopeFromFootprint(site, 0.0, 10.0, [&](const Vec2& c) { return lotRoads.clearOf(c); });
                 const Real fitShort = std::min(sc.size.x, sc.size.z);
                 const Real fitLong = std::max(sc.size.x, sc.size.z);
                 Vec2 r2(sc.axis[0].x, sc.axis[0].z);
@@ -5263,7 +5543,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     fill = 1.0;
                 } else {
                     dbg->rejFill++;
-                    emitGreen(); continue;
+                    emitGreen(); return;
                 }
             }
 
@@ -5427,18 +5707,26 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // A LAB'S NAMED RECIPE (LotParams::recipe, citysim.recipe): the architect's own recipe by name on this
             // lot, grown as a lineup grows it (its dice, the slenderness cap on this plan), at the lot's coreness
             // or the one the level asks for. A sculpted site (a store, a depot, a campus, a paseo) keeps its own.
-            if (!p.recipe.empty() && !lot.bigBox && !lot.depot && !lot.campus && !lot.paseo) {
+            std::string recipeHere = p.recipe;   // (...or the one named for this lot's block: LotParams::recipeAt)
+            if (cand.block >= 0)
+                for (const LotParams::RecipeAt& r : p.recipeAt)
+                    if (pointInPolygon(binfos[static_cast<std::size_t>(cand.block)].foot, r.at)) recipeHere = r.recipe;
+            if (!recipeHere.empty() && !lot.bigBox && !lot.depot && !lot.campus && !lot.paseo) {
                 BuildingRecipe named;
                 const Real cz = p.recipeCoreness >= 0 ? std::clamp(p.recipeCoreness, Real(0), Real(1)) : coreness;
-                if (architectRecipeByName(p.recipe, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u), cz,
+                if (architectRecipeByName(recipeHere, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u), cz,
                                           shortSide, area(site), named)) {
                     rec = std::move(named);
                     if (p.recipeStairs) rec.params.stairPlace = p.recipeStairs;
                     if (p.recipeLifts) rec.params.liftBanks = p.recipeLifts;
                 } else
-                    LOG_ERROR << "[citylots] citysim.recipe '" << p.recipe << "' is not an architect recipe";
+                    LOG_ERROR << "[citylots] citysim.recipe '" << recipeHere << "' is not an architect recipe";
             }
-            if (rec.complex.kind == BuildingRecipe::ComplexSpec::Kind::Mall) dbg->mallAt.push_back(b.site);   // (the recipe it grows)
+            if (rec.complex.kind == BuildingRecipe::ComplexSpec::Kind::Mall) {   // (the recipe it grows)
+                if (into.alone) { into.again = true; return; }   // (the malls are placed in lot order)
+                dbg->mallAt.push_back(b.site);
+            }
+            if (into.again) return;
             // THE SHOP MIX (~/.claude/plans/nightlife-and-malls.md): a residential street's everyday shops, a high
             // street's eating and drinking, and -- round each town's NIGHTLIFE STRIP -- low-rise buildings of bars,
             // restaurants and clubs (Glenn: "these all don't need to be located on skyscrapers").
@@ -5466,20 +5754,21 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             }
             b.type = rec.placeType;
             b.recipe = rec.name;
-            b.block = cand.block;
+            b.block = static_cast<int>(bf.key);   // (the block's own number: a kept tile's records still name it, ADR-0504)
             b.district = districtName(tag);
             b.color = colorFor(b.type);
             if (lot.carPark || rec.name == "car_park") {   // a car park: the open lots' (sculptCarPark), its way in a street
                 emitGreen(false, true, 0);
-                continue;
+                return;
             }
             if (rec.massing == BuildingRecipe::Massing::Park) {
                 b.height = 0.18;  // low green pad — stays UNDER the road deck
                                   // lift so park edges tuck below the asphalt
                 b.pad = pushPolyClearOfRoads(lot.footprint); b.pad = padClearOrEmpty(b.pad);
                 (void)padCoversRoad(b.pad); (void)padOnCarriageway(b.pad);
-                if (b.pad.empty()) continue;   // road-locked sliver: no park
+                if (b.pad.empty()) return;   // road-locked sliver: no park
                 if (rec.name == "paseo") {
+                    if (into.alone) { into.again = true; return; }   // (it reads the shops grown before it)
                     // its passages: the gaps between the shop buildings already grown along it
                     const OBB2 ob = orientedBoundingBox(b.pad);
                     const int la = ob.longAxis();
@@ -5501,7 +5790,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                    passages.end());
                     sculptPaseo(b, b.pad, mix(pp.seed, static_cast<uint32_t>(li) * 13u + 5u), outParts,
                                 p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0),
-                                [&](const Vec2& q) { return !clearOfRoads(q); }, passages);
+                                [&](const Vec2& q) { return !lotRoads.clearOf(q); }, passages);
                 } else if (rec.name == "bus_depot") {
                     // THE BUS DEPOT's yard; a block that cannot hold a row of bays is a park after all
                     if (sculptBusDepot(b, b.pad, lot.frontage, mix(pp.seed, static_cast<uint32_t>(li) * 13u + 5u), outParts)) {
@@ -5524,6 +5813,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                                    nullptr, p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0));
                     }
                 } else if (rec.name == "campus_quad" || rec.name == "dorm_courtyard") {
+                    if (into.alone) { into.again = true; return; }   // (it reads the halls grown before it)
                     // the halls round it are grown before it (the quad is the block's last lot): their quad doors
                     std::vector<std::pair<Vec2, Vec2>> hallDoors;
                     const Vec2 qc = centroid(b.pad);
@@ -5536,7 +5826,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     }
                     sculptQuad(b, b.pad, mix(pp.seed, static_cast<uint32_t>(li) * 13u + 5u), outParts,
                                p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0),
-                               [&](const Vec2& q) { return !clearOfRoads(q); }, rec.name == "campus_quad", hallDoors);
+                               [&](const Vec2& q) { return !lotRoads.clearOf(q); }, rec.name == "campus_quad", hallDoors);
                     if (std::getenv("RT_CAMPUS_DEBUG")) {
                         std::printf("[quad] %s: %zu hall doors onto it\n", rec.name.c_str(), hallDoors.size());
                         for (const LotBuilding& h : out) {
@@ -5560,7 +5850,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 if (std::getenv("RT_CAMPUS_DEBUG") && lot.campus)
                     std::printf("[campus lot] role %d %s padMesh %zu verts\n", lot.campus, rec.name.c_str(), b.padMesh.vertices.size());
                 out.push_back(std::move(b));
-                continue;
+                return;
             }
             // Grow a REAL building that FITS the lot: its oriented footprint IS the
             // scope — shrunk until it sits inside the lot AND clear of every road
@@ -5571,7 +5861,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             BuildingParams bp = rec.params;   // the architect's recipe
             // Under a high freeway deck: one storey only, so the mass clears the
             // structure (a low outbuilding beneath the viaduct, not a tower).
-            if (ufShort) { bp.floors = 1; b.type = "underfreeway"; ++underFwCount; }
+            if (ufShort) { bp.floors = 1; b.type = "underfreeway"; ++tally().underFwCount; }
             // The STYLE BOOK (Lua data layer) overlays look overrides by
             // recipe name — cladding, windows, colours — before growth.
             if (p.styleHook) p.styleHook(rec.name, bp);
@@ -5583,24 +5873,11 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             b.color = bp.wallColor;
             // The door (and the retail front) faces the nearest STREET, not a
             // fixed +Z: aim faceDir at the closest point on the road network.
-            if (roads) {
-                Real best = 1e30;
-                Vec2 q = b.site;
-                for (const RoadEdge& e : roads->edges) {
-                    if (e.a < 0 || e.b < 0 ||
-                        e.a >= static_cast<int>(roads->nodes.size()) ||
-                        e.b >= static_cast<int>(roads->nodes.size())) continue;
-                    if (!faces(e)) continue;   // a building fronts a street, never a freeway or a ramp
-                    const Vec2& ra = roads->nodes[e.a].pos;
-                    const Vec2& rb = roads->nodes[e.b].pos;
-                    Vec2 ab = rb - ra;
-                    Real len2 = ab.lengthSquared();
-                    Real t = len2 > 1e-12 ? dot(b.site - ra, ab) / len2 : 0.0;
-                    t = t < 0 ? 0 : (t > 1 ? 1 : t);
-                    Vec2 cp(ra.x + ab.x * t, ra.y + ab.y * t);
-                    Real dd = (cp - b.site).length();
-                    if (dd < best) { best = dd; q = cp; }
-                }
+            if (lotRoads.known()) {
+                // (a building fronts a street, never a freeway or a ramp; with no such street it keeps its plan's facing)
+                const LotRoads::Found street = lotRoads.nearestFrontable(b.site);
+                b.frontage = lotRoads.frontageOf(street, b.site);   // the street it faces, kept (ADR-0474)
+                const Vec2 q = street.road >= 0 ? street.on : b.site;
                 Vec2 dir = q - b.site;
                 if (dir.length() > 1e-6) {
                     dir = normalize(dir);
@@ -5663,7 +5940,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 if (s3.size() >= 3) plan = s3;
             }
             bool planOk = plan.size() >= 3 && area(plan) > p.minLotArea * 0.5;
-            if (planOk && roads) {
+            if (planOk && lotRoads.known()) {
                 bool fit = false;
                 for (Real t : {Real(0), Real(0.8), Real(1.6), Real(2.6), Real(3.6)}) {
                     Poly2 cand = t > 0 ? inset(plan, t) : plan;
@@ -5675,7 +5952,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     // AND collider off the street.
                     bool clear = true;
                     for (const Vec2& v : cand)
-                        if (!clearOfRoads(v)) { clear = false; break; }
+                        if (!lotRoads.clearOf(v)) { clear = false; break; }
                     if (clear) { plan = cand; fit = true; break; }
                 }
                 // Corner-pocket rescue: a curvy road bows into ONE corner of
@@ -5689,9 +5966,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     bool ok = cand.size() >= 3;
                     for (Vec2& v : cand) {
                         int guard = 0;
-                        while (!clearOfRoads(v) && guard++ < 8)
+                        while (!lotRoads.clearOf(v) && guard++ < 8)
                             v = v + (c0 - v) * 0.18;
-                        if (!clearOfRoads(v)) { ok = false; break; }
+                        if (!lotRoads.clearOf(v)) { ok = false; break; }
                     }
                     if (ok && area(cand) > std::max(Real(40), area(plan) * 0.5)) {
                         plan = cand;
@@ -5714,7 +5991,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     // metro_v2 that is 3 lots of 1,413, which is the right price
                     // for never putting a facade or a collider in a traffic lane.
                     emitGreen(/*natural=*/true);
-                    continue;
+                    return;
                 }
                 planOk = fit;
             }
@@ -5761,7 +6038,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         bool ok = true;
                         const Vec2 cc = centroid(cand);
                         for (const Vec2& q : cand) {
-                            if (roads && !clearOfRoads(q)) { ok = false; break; }
+                            if (lotRoads.known() &&!lotRoads.clearOf(q)) { ok = false; break; }
                             if (!pointInPolygon(plan, q + (cc - q) * 0.02)) {
                                 ok = false; break;
                             }
@@ -5937,6 +6214,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         parkingPoly.clear();
                         parkingBack.clear();
                         const Vec2 at = centroid(lot.footprint);
+                        if (into.alone) { into.again = true; return; }   // (the malls are placed in lot order)
                         for (std::size_t mi = 0; mi < dbg->mallAt.size(); ++mi)
                             if ((dbg->mallAt[mi] - at).length() < 1e-6) {
                                 dbg->mallAt.erase(dbg->mallAt.begin() + static_cast<std::ptrdiff_t>(mi));
@@ -5968,7 +6246,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // A STORE WITH NO LOT IS NOT A STORE: the box fallback filled the whole block with a parking-less box,
             // seated at the block's lowest corner (Glenn: "a massive sunken building"). A block whose site cannot take
             // the store and its parking stays open ground.
-            if (rec.massing == BuildingRecipe::Massing::BigBox && parkingPoly.empty() && !(bp.bigBox == 6 && planOk)) continue;
+            if (rec.massing == BuildingRecipe::Massing::BigBox && parkingPoly.empty() && !(bp.bigBox == 6 && planOk)) return;
             // THE PAGODA stands on the square inscribed in its lot's rectangle (pagodaPlan, ADR-0270), its tiers and
             // eaves grown by the plan grammar like any other building. A lot with no rectangle to hold one stays open.
             if (planOk && rec.massing == BuildingRecipe::Massing::Pagoda) {
@@ -5997,7 +6275,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     bool clear = true;
                     for (const Vec2& v : house)
                         if (!pointInPolygon(site, v) ||
-                            (roads && !clearOfRoads(v))) { clear = false; break; }
+                            (lotRoads.known() &&!lotRoads.clearOf(v))) { clear = false; break; }
                     if (clear) { plan = house; yardApplied = true; break; }
                     hw2 *= 0.82;
                     hd2 *= 0.82;
@@ -6023,7 +6301,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     }
                     bool clear = true;
                     for (const Vec2& v : circ)
-                        if ((roads && !clearOfRoads(v)) ||
+                        if ((lotRoads.known() &&!lotRoads.clearOf(v)) ||
                             !pointInPolygon(plan, v)) { clear = false; break; }
                     if (clear) { plan = circ; break; }
                 }
@@ -6046,7 +6324,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     const Poly2 rim = sec.tessellateForBays(rec.params.bayWidth);   // one even facade bay per chord
                     bool clear = rim.size() >= 3;
                     for (const Vec2& v : rim)
-                        if ((roads && !clearOfRoads(v)) || !pointInPolygon(plan, v)) { clear = false; break; }
+                        if ((lotRoads.known() &&!lotRoads.clearOf(v)) || !pointInPolygon(plan, v)) { clear = false; break; }
                     if (clear) { plan = rim; ensureCCW(plan); break; }
                     w *= 0.9;
                     d *= 0.9;
@@ -6066,7 +6344,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     for (int sx = -1; sx <= 1 && fits; sx += 2)
                         for (int sy = -1; sy <= 1; sy += 2) {
                             const Vec2 corner = sb.center + u * (len * 0.5 * sx) + v * (dep * 0.5 * sy);
-                            if ((roads && !clearOfRoads(corner)) || !pointInPolygon(plan, corner)) { fits = false; break; }
+                            if ((lotRoads.known() &&!lotRoads.clearOf(corner)) || !pointInPolygon(plan, corner)) { fits = false; break; }
                         }
                     if (fits) { boxOk = true; break; }
                     len *= 0.92;
@@ -6129,7 +6407,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     } else {
                         cx = courtyard ? courtyardWings(box, bp, wingDepth, floors) : bundledTubes(box, bp, nx, ny, floors);
                     }
-                    if (cx.cells.empty()) { dbg->rejPlan++; emitGreen(); continue; }
+                    if (cx.cells.empty()) { dbg->rejPlan++; emitGreen(); return; }
                     // ONE CROWN PER BUNDLE (ADR-0179): the tallest tube wears the top; the others' decks stay bare, as
                     // a courtyard block crowns its tallest wing and a ring none
                     if (!courtyard && !ring && !twins && !mall) {
@@ -6162,10 +6440,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     b.depth = dep;
                     b.yaw = std::atan2(u.y, u.x);
                     b.plan = box;
-                    emitFoundation(b.plan, b.groundY, b.baseY);
+                    emitFoundation(outParts, outFlatParts, b.plan, b.groundY, b.baseY);
                     pruneTreeSpotsIntoRoad(b.treeSpots);
                     out.push_back(std::move(b));
-                    continue;
+                    return;
                 }
             }
             // ROWHOUSES (device: "town homes ... packed side by side"): the
@@ -6193,7 +6471,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         for (int sy = -1; sy <= 1; sy += 2) {
                             Vec2 corner = sb.center + u * (len * 0.5 * sx) +
                                           v * (dep * 0.5 * sy);
-                            if ((roads && !clearOfRoads(corner)) ||
+                            if ((lotRoads.known() &&!lotRoads.clearOf(corner)) ||
                                 !pointInPolygon(plan, corner)) {
                                 fits = false; break;
                             }
@@ -6242,10 +6520,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                               sb.center + u * (len * 0.5) - v * (dep * 0.5),
                               sb.center + u * (len * 0.5) + v * (dep * 0.5),
                               sb.center - u * (len * 0.5) + v * (dep * 0.5)};
-                    emitFoundation(b.plan, b.groundY, b.baseY);
+                    emitFoundation(outParts, outFlatParts, b.plan, b.groundY, b.baseY);
                     pruneTreeSpotsIntoRoad(b.treeSpots);
                     out.push_back(std::move(b));
-                    continue;
+                    return;
                 }
                 // Too short/shallow for a terrace: build as one plan building.
             }
@@ -6264,7 +6542,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     shortSide, 4 * area(plan) / std::max(per, Real(1e-6)));
                 if (effShort < 5.5) {
                     dbg->rejPlan++;
-                    emitGreen(); continue;
+                    emitGreen(); return;
                 }
                 const Real qq = effShort / std::max(shortSide, Real(1e-6));
                 if (qq < 0.8 && plazaPoly.size() < 3 && parkingPoly.size() < 3)
@@ -6288,7 +6566,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // out there read the hillside: a pad 4.8 m above the road beside it.
             {
                 const Vec2 nearestRoad(bp.faceDir.x, bp.faceDir.z);
-                const Vec2 probeDir = (roads && nearestRoad.length() > Real(1e-6)) ? nearestRoad
+                const Vec2 probeDir = (lotRoads.known() &&nearestRoad.length() > Real(1e-6)) ? nearestRoad
                                       : (lot.frontage.length() > Real(1e-6) ? lot.frontage : nearestRoad);
                 b.groundY = padPlaneFor(lot.footprint.size() >= 3 ? lot.footprint : (planOk ? plan : site),
                                         probeDir);
@@ -6349,7 +6627,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 // (halfWidth + sidewalkWidth) from that road's centreline. The
                 // parcel, pad and yards stay where they are: the strip's ground
                 // is the road's own carve, and the plate's skirt covers the rise.
-                if (roads && p.sidewalkWidth > 0 && bf.foot.size() >= 3) {
+                if (lotRoads.known() &&p.sidewalkWidth > 0 && bf.foot.size() >= 3) {
                     auto distToBlock = [&](const Vec2& q) {
                         Real best = 1e30;
                         for (std::size_t i = 0; i < bf.foot.size(); ++i) {
@@ -6365,18 +6643,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         const Vec2 a = b.pavedLot[i], c = b.pavedLot[(i + 1) % b.pavedLot.size()];
                         if (distToBlock(a) > 0.6 || distToBlock(c) > 0.6) continue;   // not a block edge
                         const Vec2 m = (a + c) * 0.5;
-                        Real best = 1e30, bestHw = 0;
-                        for (const RoadEdge& e : roads->edges) {
-                            if (e.a < 0 || e.b < 0 || e.a >= static_cast<int>(roads->nodes.size()) ||
-                                e.b >= static_cast<int>(roads->nodes.size())) continue;
-                            const Vec2& ra = roads->nodes[e.a].pos;
-                            const Vec2& rb = roads->nodes[e.b].pos;
-                            const Vec2 ab = rb - ra; const Real len2 = ab.lengthSquared();
-                            Real t = len2 > 1e-12 ? dot(m - ra, ab) / len2 : 0.0; t = std::max(Real(0), std::min(Real(1), t));
-                            const Real d = (m - (ra + ab * t)).length();
-                            if (d < best) { best = d; bestHw = e.width * 0.5; }
-                        }
-                        const Real bandEdge = bestHw + p.sidewalkWidth;
+                        Real bestHw = 0;
+                        Real bestSidewalk = 0;
+                        const Real best = lotRoads.nearestRoad(m, bestHw, bestSidewalk);
+                        const Real bandEdge = bestHw + bestSidewalk;   // the back of that road's own sidewalk
                         // Only an edge that really lies beside that road (within a few
                         // metres of its band): an alley-side edge finds a far street.
                         if (best < bandEdge || best > bandEdge + 4.0) continue;
@@ -6446,7 +6716,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                         std::printf("[plaza-at] %s at (%.1f, %.1f) plaza %.0f m2 floors %d\n", rec.name.c_str(),
                                     b.site.x, b.site.y, area(plazaPoly), bp.floors);
                 }
-                ++pavedLots;
+                ++tally().pavedLots;
             }
             // Entrance steps meet the REAL ground (Glenn's foundation-block
             // design): sample the ground at the entrance-edge middle, 2 m
@@ -6489,7 +6759,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // park/green flatten skip doesn't apply), then dressed with
             // stairs, fencing, fountain, planters, benches. No storeys grown.
             if (rec.massing == BuildingRecipe::Massing::Plaza) {
-                if (!planOk) { emitGreen(); continue; }
+                if (!planOk) { emitGreen(); return; }
                 b.plan = plan;               // pad flatten + walkable prism
                 OBB2 pb = orientedBoundingBox(plan);
                 b.site = pb.center;
@@ -6500,13 +6770,13 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 b.height = 0.35;             // the podium IS the massing
                 sculptPlaza(b, plan, meshGround,
                             mix(pp.seed, static_cast<uint32_t>(li) * 31u + 17u),
-                            outParts, roads, outGrade,
+                            outParts, lotRoads, outGrade,
                             p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0));
                 LOG_INFO << "[plaza] at (" << b.site.x << ", " << b.site.y
                          << ") area " << static_cast<int>(area(plan)) << " m2";
                 pruneTreeSpotsIntoRoad(b.treeSpots);
                 out.push_back(std::move(b));
-                continue;
+                return;
             }
             if (paved) bp.entranceSteps = false;   // a downtown door is flush with the paving
             if (p.ground && !paved && !bp.entranceSteps && bp.portico == 0 &&
@@ -6544,7 +6814,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     towerOk = true;
                     for (const Vec2& v : tplan)
                         if (!pointInPolygon(plan, v) ||
-                            (roads && !clearOfRoads(v))) {
+                            (lotRoads.known() &&!lotRoads.clearOf(v))) {
                             towerOk = false;
                             break;
                         }
@@ -6640,20 +6910,20 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 // take a shrink-fit box from the old box grammar, growBuilding, retired.)
                 dbg->rejBox++;
                 emitGreen();
-                continue;
+                return;
             }
-            if (bm.parts.empty()) continue;
+            if (bm.parts.empty()) return;
             const std::size_t unitAt = b.units.size();
             collectUnit(b, b.plan, bp, b.baseY, bm);
             if (planOk && bp.partyWalls > 0) {
-                attached.push_back({out.size(), unitAt, cand.block, plan, bp, b.baseY,
+                attached.push_back({out.size(), unitAt, static_cast<int>(bf.key), plan, bp, b.baseY,
                                     mergePartsRuns(outParts, bm), mergePartsRuns(outFlatParts, bmFlat)});
             } else {
                 mergeParts(outParts, bm);
                 mergeParts(outFlatParts, bmFlat);
             }
             b.height = bm.height > 0 ? bm.height : 8.0;
-            if (!paved) emitFoundation(b.plan, b.groundY, b.baseY);   // the plate is the foundation of a paved lot
+            if (!paved) emitFoundation(outParts, outFlatParts, b.plan, b.groundY, b.baseY);   // the plate is the foundation of a paved lot
             else sculptPaving(b.pavedLot, b.paveY, meshGround, outParts, outFlatParts);
             if (paved && plazaPoly.size() >= 3)
                 sculptForecourt(b, plazaPoly, siteFrameOf, b.paveY,
@@ -6677,7 +6947,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     const Real L = d0.length();
                     if (L < 2.4) continue;
                     const Vec2 d = d0 * (1.0 / L);
-                    auto onPaving = [&](const Vec2& q) { return pointInPolygon(b.pavedLot, q) && clearOfRoads(q); };
+                    auto onPaving = [&](const Vec2& q) { return pointInPolygon(b.pavedLot, q) && lotRoads.clearOf(q); };
                     Real room = 0;
                     for (Real t = 0.3; t <= 8.0; t += 0.25) {
                         if (!onPaving((sf.a + sf.b) * 0.5 + sf.n * t)) break;
@@ -6703,7 +6973,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             if (paved && planOk && b.pavedLot.size() >= 3 && outParts) {
                 BuildingMesh kit;
                 const Vec3 up(0, 1, 0);
-                auto onPaving = [&](const Vec2& q) { return pointInPolygon(b.pavedLot, q) && clearOfRoads(q); };
+                auto onPaving = [&](const Vec2& q) { return pointInPolygon(b.pavedLot, q) && lotRoads.clearOf(q); };
                 auto boxAt = [&](const Vec2& c, const Vec2& d, const Vec2& n, Real w, Real dep, Real y0, Real h, PartId part, const Vec3& col) {
                     emitBox(kit, Scope::standing(c, b.paveY + y0, d, n, Vec3(w, h, dep)), part, col);
                 };
@@ -6839,18 +7109,20 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                            mix(pp.seed, static_cast<uint32_t>(li) * 29u + 11u),
                            outParts);
             else
-                sculptDoorWalks(b, roads, p.sidewalkWidth, &bf.foot, outParts);
+                sculptDoorWalks(b, lotRoads, p.sidewalkWidth, &bf.foot, outParts);
             pruneTreeSpotsIntoRoad(b.treeSpots);
             out.push_back(std::move(b));
         }
-    }
+    };
     // PARTY WALLS STOP AT THE NEIGHBOUR'S ROOF (Glenn's grey glass towers, 2026-10-23): PASS C grows a lot before
     // its neighbour, so every party wall went up blank to the roof, and a tower against a walk-up showed a whole
     // blank side. Now that every building on the block stands, each wall is blank only as high as the neighbour
     // against it (its highest storey still on the line), and the storeys above take their windows (partyTop, as a
     // complex's cells do). A building that changes is grown again and its first growth cut out of the parts. A wall
     // with no building against it stays blank to the roof: the bare party wall by a vacant lot.
-    {
+    // (per tile, ADR-0504: a block is whole in its tile, so every wall and its neighbour are in the same tile's sets)
+    auto cutPartyWalls = [&](std::vector<LotBuilding>& out, std::vector<RenderMesh>* outParts, std::vector<RenderMesh>* outFlatParts,
+                             std::vector<Attached>& attached) {
         constexpr Real kNearGap = 6.0;   // a detached neighbour this close to the line still stands against the wall
         std::map<int, std::vector<std::size_t>> byBlock;
         for (std::size_t i = 0; i < attached.size(); ++i) byBlock[attached[i].block].push_back(i);
@@ -6935,48 +7207,360 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             ++topped;
         }
         // cut the first growths out: the runs are whole appends, so an index outside a run moves down by the
-        // vertices cut below it
+        // vertices cut below it. IN PLACE (#317): what is kept only ever moves down, so the mesh is compacted where it
+        // lies -- a new copy beside the old held the island's biggest part mesh (6.6 GiB) twice at the lots peak.
         auto cut = [](RenderMesh& m, std::vector<PartRun>& runs) {
             if (runs.empty()) return;
             std::sort(runs.begin(), runs.end(), [](const PartRun& a, const PartRun& b) { return a.v0 < b.v0; });
             std::vector<std::size_t> below(runs.size() + 1, 0);   // vertices cut before run r
             for (std::size_t r = 0; r < runs.size(); ++r) below[r + 1] = below[r] + (runs[r].v1 - runs[r].v0);
-            std::vector<Vertex> vs;
-            vs.reserve(m.vertices.size() - below.back());
-            std::size_t v = 0;
-            for (const PartRun& r : runs) { vs.insert(vs.end(), m.vertices.begin() + v, m.vertices.begin() + r.v0); v = r.v1; }
-            vs.insert(vs.end(), m.vertices.begin() + v, m.vertices.end());
-            std::vector<uint32_t> is;
-            is.reserve(m.indices.size());
-            std::size_t i = 0;
+            std::size_t v = 0, vw = 0;
+            auto keepVertices = [&](std::size_t from, std::size_t to) {
+                if (vw != from) std::copy(m.vertices.begin() + static_cast<std::ptrdiff_t>(from), m.vertices.begin() + static_cast<std::ptrdiff_t>(to),
+                                          m.vertices.begin() + static_cast<std::ptrdiff_t>(vw));
+                vw += to - from;
+            };
+            for (const PartRun& r : runs) { keepVertices(v, r.v0); v = r.v1; }
+            keepVertices(v, m.vertices.size());
+            m.vertices.resize(vw);
+            std::size_t i = 0, iw = 0;
             auto keep = [&](std::size_t from, std::size_t to) {
                 for (std::size_t j = from; j < to; ++j) {
                     const std::size_t x = m.indices[j];
                     const std::size_t r = static_cast<std::size_t>(
                         std::upper_bound(runs.begin(), runs.end(), x, [](std::size_t q, const PartRun& pr) { return q < pr.v0; }) - runs.begin());
-                    is.push_back(static_cast<uint32_t>(x - below[r]));
+                    m.indices[iw++] = static_cast<uint32_t>(x - below[r]);   // (iw <= j: the write never passes the read)
                 }
             };
             std::vector<PartRun> byI = runs;
             std::sort(byI.begin(), byI.end(), [](const PartRun& a, const PartRun& b) { return a.i0 < b.i0; });
             for (const PartRun& r : byI) { keep(i, r.i0); i = r.i1; }
             keep(i, m.indices.size());
-            m.vertices = std::move(vs);
-            m.indices = std::move(is);
+            m.indices.resize(iw);
         };
         for (std::size_t mi = 0; mi < drop.size(); ++mi) cut((*outParts)[mi], drop[mi]);
         for (std::size_t mi = 0; mi < dropFlat.size(); ++mi) cut((*outFlatParts)[mi], dropFlat[mi]);
-        dbg->partyTopped = topped;
+        dbg->partyTopped += topped;
+    };
+    {
+        // The lots handed to the pool in order, a window of them at a time (so few grown lots wait to be added), and
+        // added here, on this thread, in order.
+        struct Grown {
+            GrowInto into;
+            std::vector<LotBuilding> out;
+            std::vector<RenderMesh> parts, flatParts;
+            std::vector<TerrainFlatten> grade;
+            LotPlanDebug dbg;
+            std::vector<Attached> attached;
+            GrowTally tally;
+            std::exception_ptr failed;
+        };
+        // THE TILE BEING GROWN: the sets its lots are added to (ADR-0504)
+        struct TileSets { std::vector<LotBuilding> out; std::vector<RenderMesh> parts, flatParts; std::vector<TerrainFlatten> grade; std::vector<Attached> attached; };
+        TileSets cur;
+        std::vector<RenderMesh>* curParts = nullptr;
+        std::vector<RenderMesh>* curFlat = nullptr;
+        std::vector<TerrainFlatten>* curGrade = nullptr;
+        struct TallyScope {   // this thread's tallies go to `t` (null: the pass's) until the scope ends
+            GrowTally* saved;
+            explicit TallyScope(GrowTally* t) : saved(tallyHere) { tallyHere = t; }
+            ~TallyScope() { tallyHere = saved; }
+        };
+        const std::size_t nc = cands.size();
+        std::vector<std::unique_ptr<Grown>> grown(nc);
+        std::vector<char> done(nc, 0);
+        std::mutex doneMu;
+        std::condition_variable doneCv;
+        auto growAlone = [&](std::size_t i) {
+            std::unique_ptr<Grown> g = std::make_unique<Grown>();
+            auto slots = [](std::vector<RenderMesh>& m) {
+                m.assign(kLotPartSlots, RenderMesh{});
+                for (std::size_t k = 0; k < m.size(); ++k) m[k].materialIndex = static_cast<int>(baseSlot(k));
+            };
+            if (outParts) slots(g->parts);
+            if (outFlatParts) slots(g->flatParts);
+            g->into.out = &g->out;
+            g->into.parts = outParts ? &g->parts : nullptr;
+            g->into.flatParts = outFlatParts ? &g->flatParts : nullptr;
+            g->into.grade = outGrade ? &g->grade : nullptr;
+            g->into.dbg = &g->dbg;
+            g->into.attached = &g->attached;
+            g->into.alone = true;
+            try {
+                TallyScope scope(&g->tally);
+                growLot(cands[i], g->into);
+            } catch (...) { g->failed = std::current_exception(); }
+            {
+                std::lock_guard<std::mutex> lock(doneMu);
+                grown[i] = std::move(g);
+                done[i] = 1;
+            }
+            doneCv.notify_all();
+        };
+        // A RUN OF GROWN LOTS ADDED TO THE PASS'S SETS, in lot order: their records, their parts (each material's mesh on
+        // the pool: one mesh per task, the lots' pieces appended in order), the attached ledger's indices into those
+        // meshes moved by what stood before, their grades, ledgers and tallies.
+        auto addGrown = [&](std::vector<std::unique_ptr<Grown>>& run) {
+            auto addParts = [&](std::vector<RenderMesh>* into, std::vector<RenderMesh> Grown::*piece, std::vector<PartRun> Attached::*runsOf) {
+                if (!into) return;
+                std::vector<std::size_t> vb(into->size()), ib(into->size());   // where the next lot's pieces start
+                for (std::size_t k = 0; k < into->size(); ++k) { vb[k] = (*into)[k].vertices.size(); ib[k] = (*into)[k].indices.size(); }
+                for (std::unique_ptr<Grown>& g : run) {
+                    for (Attached& at : g->attached)
+                        for (PartRun& r : at.*runsOf) {
+                            const std::size_t k = static_cast<std::size_t>(r.mi);
+                            r.v0 += vb[k]; r.v1 += vb[k]; r.i0 += ib[k]; r.i1 += ib[k];
+                        }
+                    for (std::size_t k = 0; k < into->size(); ++k) { vb[k] += ((*g).*piece)[k].vertices.size(); ib[k] += ((*g).*piece)[k].indices.size(); }
+                }
+                parallelRows(static_cast<int>(into->size()), [&](int k) {
+                    RenderMesh& m = (*into)[static_cast<std::size_t>(k)];
+                    // grown by half again, not doubled (a mesh of the island's parts is gigabytes, and a doubling holds
+                    // the old buffer and one twice its size at once); still geometric, so a few copies in all
+                    auto grow = [](auto& v, std::size_t need) { if (need > v.capacity()) v.reserve(std::max(need, v.capacity() + v.capacity() / 2)); };
+                    grow(m.vertices, vb[static_cast<std::size_t>(k)]);
+                    grow(m.indices, ib[static_cast<std::size_t>(k)]);
+                    for (std::unique_ptr<Grown>& g : run) {
+                        RenderMesh& part = ((*g).*piece)[static_cast<std::size_t>(k)];
+                        MeshBuilder::append(m, part);
+                        part = RenderMesh();   // (freed as soon as it is added)
+                    }
+                }, 1);
+            };
+            addParts(curParts, &Grown::parts, &Attached::runs);
+            addParts(curFlat, &Grown::flatParts, &Attached::flatRuns);
+            for (std::unique_ptr<Grown>& g : run) {
+                for (Attached& at : g->attached) { at.outAt += cur.out.size(); cur.attached.push_back(std::move(at)); }
+                for (LotBuilding& lb : g->out) cur.out.push_back(std::move(lb));
+                if (curGrade) curGrade->insert(curGrade->end(), g->grade.begin(), g->grade.end());
+                addPlanDebug(*dbg, g->dbg);
+                passTally.add(g->tally);
+            }
+            run.clear();
+        };
+        JobSystem& jobs = sharedJobs();
+        const std::size_t window = 16 * (static_cast<std::size_t>(jobs.workerCount()) + 1);   // lots handed out, not yet added
+        std::atomic<int> running{0};
+        std::vector<std::unique_ptr<Grown>> run;
+        // ---- THE TILES (ADR-0504) ----
+        // Which tile each lot, green and alley is in (a block's lots are one run of `cands`, the blocks having been
+        // taken tile by tile), each tile's reach, and the hash of its slice of the plan.
+        struct TilePlan {
+            std::size_t c0 = 0, c1 = 0;   // its lots: cands[c0, c1)
+            bool anyLots = false;
+            std::vector<std::size_t> greens;   // its records from PASS A (indices into `out` as it stands)
+            Vec2 lo{1e30, 1e30}, hi{-1e30, -1e30};
+            std::vector<std::size_t> blocks;   // binfos indices
+        };
+        std::map<LotTileId, TilePlan> tilePlans;
+        auto grow = [](TilePlan& t, const Vec2& a, const Vec2& b) {
+            t.lo = Vec2(std::min(t.lo.x, a.x), std::min(t.lo.y, a.y)); t.hi = Vec2(std::max(t.hi.x, b.x), std::max(t.hi.y, b.y));
+        };
+        for (std::size_t bi = 0; bi < binfos.size(); ++bi) { TilePlan& t = tilePlans[binfos[bi].tile]; t.blocks.push_back(bi); grow(t, binfos[bi].lo, binfos[bi].hi); }
+        for (std::size_t i = 0; i < cands.size(); ++i) {
+            TilePlan& t = tilePlans[binfos[static_cast<std::size_t>(cands[i].block)].tile];
+            if (!t.anyLots) { t.c0 = i; t.anyLots = true; }
+            else if (t.c1 != i) throw std::runtime_error("lot pass: a tile's lots are not one run (the blocks were not taken tile by tile)");
+            t.c1 = i + 1;
+        }
+        std::vector<LotBuilding> planned = std::move(out);   // PASS A's records, handed to their tiles below
+        out.clear();
+        for (std::size_t i = 0; i < planned.size(); ++i) {
+            TilePlan& t = tilePlans[outTile[i]]; t.greens.push_back(i);
+            if (!planned[i].pad.empty()) { Vec2 a, b; bounds(planned[i].pad, a, b); grow(t, a, b); }
+        }
+        std::map<std::size_t, uint32_t> deferredSeed;   // PASS A record -> its park's seed
+        for (const DeferredPark& dp : deferredParks) deferredSeed[dp.lot] = dp.seed;
+        for (const LotRoads::Alley& da : lotRoads.alleys()) {
+            TilePlan& t = tilePlans[alleyTile(da)];
+            grow(t, Vec2(std::min(da.a.x, da.b.x), std::min(da.a.y, da.b.y)), Vec2(std::max(da.a.x, da.b.x), std::max(da.a.y, da.b.y)));
+        }
+        // THE HASH OF A TILE'S SLICE OF THE PLAN: its blocks (their numbers, outlines, districts and parcel rules), its
+        // lots (their numbers, outlines, fronts, kinds and the landmark planned onto them), its PASS A records, its
+        // alleys, and every grade of the plan that reaches it
+        struct PlanHash {
+            uint64_t h = 0xcbf29ce484222325ull;
+            void bytes(const void* d, std::size_t n) { const unsigned char* c = static_cast<const unsigned char*>(d); for (std::size_t i = 0; i < n; ++i) { h ^= c[i]; h *= 0x100000001b3ull; } }
+            void num(double v) { bytes(&v, sizeof v); }
+            void num(int64_t v) { bytes(&v, sizeof v); }
+            void str(const std::string& t) { num(static_cast<int64_t>(t.size())); bytes(t.data(), t.size()); }
+            void pt(const Vec2& v) { num(static_cast<double>(v.x)); num(static_cast<double>(v.y)); }
+            void ring(const Poly2& r) { num(static_cast<int64_t>(r.size())); for (const Vec2& v : r) pt(v); }
+        };
+        std::vector<LotTilePlan> plans;
+        for (std::pair<const LotTileId, TilePlan>& kv : tilePlans) {
+            TilePlan& t = kv.second;
+            t.lo = t.lo - Vec2(kLotTileReach, kLotTileReach); t.hi = t.hi + Vec2(kLotTileReach, kLotTileReach);
+            PlanHash h;
+            h.num(kv.first.tz); h.num(kv.first.tx);
+            for (std::size_t bi : t.blocks) {
+                const BlockInfo& b = binfos[bi];
+                h.num(static_cast<int64_t>(b.key)); h.num(static_cast<int64_t>(b.tag)); h.num(static_cast<double>(b.lotSetback)); h.num(static_cast<double>(b.buildChance));
+                h.num(static_cast<double>(b.yards.front)); h.num(static_cast<double>(b.yards.side)); h.num(static_cast<double>(b.yards.rear)); h.ring(b.foot);
+                const ParcelParams& q = b.pp;
+                for (Real v : {q.targetArea, q.minArea, q.minEdge, q.jitter, q.frontWidth, q.lotDepth, q.courtMinArea}) h.num(static_cast<double>(v));
+                h.num(static_cast<int64_t>(q.seed));
+            }
+            for (std::size_t i = t.c0; t.anyLots && i < t.c1; ++i) {
+                const LotCand& c = cands[i]; const Lot& l = c.lot;
+                h.num(static_cast<int64_t>(c.li)); h.num(static_cast<int64_t>(c.key)); h.num(static_cast<int64_t>(binfos[static_cast<std::size_t>(c.block)].key));
+                h.num(static_cast<int64_t>(c.landmark)); h.ring(l.footprint); h.pt(l.frontage); h.num(static_cast<double>(l.area)); h.num(static_cast<int64_t>(l.district));
+                h.num(static_cast<int64_t>((l.court ? 1 : 0) | (l.wholeBlock ? 2 : 0) | (l.bigBox ? 4 : 0) | (l.mall ? 8 : 0) | (l.mallWings ? 16 : 0) |
+                                           (l.carPark ? 32 : 0) | (l.depot ? 64 : 0)));
+                h.num(static_cast<int64_t>(l.campus)); h.num(static_cast<int64_t>(l.paseo)); h.num(static_cast<int64_t>(l.partyCount));
+                for (int k = 0; k < 2; ++k) { h.pt(l.partyN[k]); h.num(static_cast<double>(l.partyAt[k])); }
+            }
+            for (std::size_t gi : t.greens) {
+                const LotBuilding& g = planned[gi];
+                h.str(g.type); h.str(g.recipe); h.pt(g.site); h.ring(g.pad); h.ring(g.lot);
+                for (Real v : {g.width, g.depth, g.height, g.yaw, g.groundY, g.baseY}) h.num(static_cast<double>(v));
+                h.num(static_cast<double>(g.color.x)); h.num(static_cast<double>(g.color.y)); h.num(static_cast<double>(g.color.z));
+                const std::map<std::size_t, uint32_t>::const_iterator ds = deferredSeed.find(gi);
+                h.num(static_cast<int64_t>(ds == deferredSeed.end() ? -1 : static_cast<int64_t>(ds->second)));
+            }
+            for (const LotRoads::Alley& da : lotRoads.alleys())
+                if (alleyTile(da) == kv.first) { h.pt(da.a); h.pt(da.b); h.num(static_cast<double>(da.width)); }
+            if (outGrade)
+                for (const TerrainFlatten& f : *outGrade) {
+                    if (f.maxX + f.falloff < t.lo.x || f.minX - f.falloff > t.hi.x || f.maxZ + f.falloff < t.lo.y || f.minZ - f.falloff > t.hi.y) continue;
+                    h.num(static_cast<int64_t>(f.polygon.size()));
+                    for (const Vec3& v : f.polygon) { h.num(static_cast<double>(v.x)); h.num(static_cast<double>(v.z)); }
+                    for (double v : {f.c, f.dx, f.dz, f.falloff, f.cutBatter, f.fillBatter}) h.num(v);
+                    h.num(static_cast<int64_t>(f.falloffMode)); h.num(static_cast<int64_t>(f.priority)); h.num(static_cast<int64_t>(f.owner));
+                }
+            LotTilePlan tp; tp.id = kv.first; tp.lo = t.lo; tp.hi = t.hi; tp.plan = h.h;
+            plans.push_back(tp);
+        }
+        const LotTileHooks* hooks = p.tiles.get();
+        // each tile kept from the last bake, or grown: asked once, before any lot is handed out
+        std::vector<uint64_t> tileKey(plans.size(), 0);
+        std::vector<std::unique_ptr<LotTile>> kept(plans.size());
+        std::vector<char> growIt(cands.size(), 1);
+        // (every key first: whether a tile can be kept depends on its neighbours' keys, the cells they share)
+        for (std::size_t ti = 0; ti < plans.size(); ++ti)
+            if (hooks && hooks->key) tileKey[ti] = hooks->key(plans[ti]);
+        for (std::size_t ti = 0; ti < plans.size(); ++ti) {
+            if (!hooks) continue;
+            std::unique_ptr<LotTile> k = std::make_unique<LotTile>();
+            if (hooks->keep && hooks->keep(plans[ti], tileKey[ti], *k)) {
+                kept[ti] = std::move(k);
+                const TilePlan& t = tilePlans[plans[ti].id];
+                for (std::size_t i = t.c0; t.anyLots && i < t.c1; ++i) growIt[i] = 0;
+            }
+        }
+        std::size_t handed = 0;   // the next lot to hand out (those of kept tiles are passed over)
+        auto handOut = [&](std::size_t upTo) {
+            for (; handed < std::min(cands.size(), upTo); ++handed) {
+                if (!growIt[handed]) continue;
+                const std::size_t k = handed;
+                jobs.run([&growAlone, k] { growAlone(k); }, &running);
+            }
+        };
+        auto slotsOf = [](std::vector<RenderMesh>& m) {
+            m.assign(kLotPartSlots, RenderMesh{});
+            for (std::size_t k = 0; k < m.size(); ++k) m[k].materialIndex = static_cast<int>(baseSlot(k));
+        };
+        for (std::size_t ti = 0; ti < plans.size(); ++ti) {
+            const TilePlan& t = tilePlans[plans[ti].id];
+            if (kept[ti]) {   // kept from the last bake: its records, grades and counts as they were (no parts)
+                LotTile& k = *kept[ti];
+                k.id = plans[ti].id; k.key = tileKey[ti]; k.kept = true;
+                for (const LotBuilding& lb : k.lots) out.push_back(lb);
+                if (outGrade) outGrade->insert(outGrade->end(), k.grade.begin(), k.grade.end());
+                addPlanCounts(*dbg, k.counts);
+                if (hooks->done) hooks->done(k);
+                kept[ti].reset();
+                continue;
+            }
+            // a tile grown: its sets start empty
+            cur = TileSets();
+            if (outParts) slotsOf(cur.parts);
+            if (outFlatParts) slotsOf(cur.flatParts);
+            curParts = outParts ? &cur.parts : nullptr;
+            curFlat = outFlatParts ? &cur.flatParts : nullptr;
+            curGrade = outGrade ? &cur.grade : nullptr;
+            LotPlanDebug before; addPlanCounts(before, *dbg);
+            const std::vector<Vec2> mallsBefore = dbg->mallAt;
+            bool malls = false;
+            // its PASS A records, their parks sculpted, and its alleys paved
+            for (std::size_t gi : t.greens) {
+                cur.out.push_back(std::move(planned[gi]));
+                const std::map<std::size_t, uint32_t>::const_iterator ds = deferredSeed.find(gi);
+                if (ds != deferredSeed.end()) sculptDeferred(cur.out.back(), ds->second, curParts, curGrade);
+            }
+            paveAlleys(plans[ti].id, curParts, curGrade);
+            // its lots, from the pool, added in lot order
+            for (std::size_t i = t.c0; t.anyLots && i < t.c1;) {
+                handOut(i + window);
+                {
+                    std::unique_lock<std::mutex> lock(doneMu);
+                    doneCv.wait(lock, [&] { return done[i] != 0; });
+                }
+                std::unique_ptr<Grown> g = std::move(grown[i]);
+                if (g->failed) { jobs.wait(&running); std::rethrow_exception(g->failed); }
+                if (g->into.again) {
+                    // grown again in its turn, on the tile's own sets, as the serial pass grew it
+                    malls = true;   // (a lot grown again reads what earlier lots made: the malls among it)
+                    GrowInto pass;
+                    pass.out = &cur.out; pass.parts = curParts; pass.flatParts = curFlat; pass.grade = curGrade;
+                    pass.dbg = dbg; pass.attached = &cur.attached;
+                    TallyScope scope(nullptr);
+                    growLot(cands[i], pass);
+                    ++i;
+                    continue;
+                }
+                // this lot and the grown ones after it that are ready (none needing its turn), added together
+                run.push_back(std::move(g));
+                ++i;
+                while (i < t.c1 && run.size() < window) {
+                    {
+                        std::lock_guard<std::mutex> lock(doneMu);
+                        if (!done[i]) break;
+                    }
+                    if (grown[i]->failed || grown[i]->into.again) break;
+                    run.push_back(std::move(grown[i]));
+                    ++i;
+                }
+                addGrown(run);
+            }
+            cutPartyWalls(cur.out, curParts, curFlat, cur.attached);
+            // handed over: its records kept by the pass (for the paths, doors and census of the whole city), its grades
+            // added to the pass's, its parts to the host -- or, with none, to the pass's parts
+            LotTile done1;
+            done1.id = plans[ti].id; done1.key = tileKey[ti];
+            done1.counts = LotPlanDebug(); addPlanCounts(done1.counts, *dbg); addPlanCounts(done1.counts, before, -1);
+            auto sameList = [](const std::vector<Vec2>& a, const std::vector<Vec2>& b) {
+                if (a.size() != b.size()) return false;
+                for (std::size_t k = 0; k < a.size(); ++k) if (a[k].x != b[k].x || a[k].y != b[k].y) return false;
+                return true;
+            };
+            done1.malls = malls || !sameList(dbg->mallAt, mallsBefore);
+            if (done1.malls) { done1.mallsBefore = mallsBefore; done1.mallsAfter = dbg->mallAt; }
+            for (const LotBuilding& lb : cur.out) out.push_back(lb);
+            if (outGrade) outGrade->insert(outGrade->end(), cur.grade.begin(), cur.grade.end());
+            done1.lots = std::move(cur.out);
+            done1.grade = std::move(cur.grade);
+            if (hooks && hooks->done) {
+                done1.parts = std::move(cur.parts);
+                done1.flatParts = std::move(cur.flatParts);
+                hooks->done(done1);
+            } else {
+                if (outParts) for (std::size_t k = 0; k < outParts->size(); ++k) MeshBuilder::append((*outParts)[k], cur.parts[k]);
+                if (outFlatParts) for (std::size_t k = 0; k < outFlatParts->size(); ++k) MeshBuilder::append((*outFlatParts)[k], cur.flatParts[k]);
+            }
+            cur = TileSets();
+        }
+        jobs.wait(&running);
     }
-    if (underFwCount > 0)
-        LOG_INFO << "[citylots] under-freeway lots: " << underFwCount
+    if (tally().underFwCount > 0)
+        LOG_INFO << "[citylots] under-freeway lots: " << tally().underFwCount
                  << " re-zoned to fit beneath the deck (open space / parking / "
                     "utility / short building)";
-    LOG_INFO << "[citylots] site plans: " << sitesRectified
+    LOG_INFO << "[citylots] site plans: " << tally().sitesRectified
              << " lots rectified to a frontage-aligned rectangle; kept their lot shape: "
-             << sitesNoRect << " (no rectangle of minShort in the lot), "
-             << sitesRectUnfit << " (rectangle found but a corner or edge was on a road)"
-             << "; " << pavedLots << " urban lots paved at the sidewalk datum";
+             << tally().sitesNoRect << " (no rectangle of minShort in the lot), "
+             << tally().sitesRectUnfit << " (rectangle found but a corner or edge was on a road)"
+             << "; " << tally().pavedLots << " urban lots paved at the sidewalk datum";
     // The DENSITY line (Glenn's "why did lots fail" dial): one glance says how
     // much of the parcelled city actually built and where the rest went.
     {
@@ -7028,10 +7612,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                  << dbg->rejChance << ", sliver " << dbg->rejSliver
                  << ", aspect " << dbg->rejAspect << ", fill " << dbg->rejFill
                  << ", plan " << dbg->rejPlan << ", clear " << dbg->rejClear
-                 << " | tree spots pruned from carriageways " << treeSpotsPruned
-                 << " | pads still covering road " << padsStillInRoad
-                 << " (ON THE CARRIAGEWAY " << padsOnCarriageway << ")"
-                 << " of " << padsChecked
+                 << " | tree spots pruned from carriageways " << tally().treeSpotsPruned
+                 << " | pads still covering road " << tally().padsStillInRoad
+                 << " (ON THE CARRIAGEWAY " << tally().padsOnCarriageway << ")"
+                 << " of " << tally().padsChecked
                  << ", box " << dbg->rejBox << ", frontage "
                  << dbg->rejFrontage << ", relief " << dbg->rejRelief
                  << " | alleys " << dbg->alleys.size()
@@ -7040,9 +7624,9 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                  << " | " << dbg->bisectedBlocks
                  << " blocks BLIND-BISECTED (no street reference)"
                  << " | lots dropped for reaching into a lane " << lotsInCarriageway;
-    for (std::size_t k = 0; k < rejectedPadAt.size(); ++k)
+    for (std::size_t k = 0; k < tally().rejectedPadAt.size(); ++k)
         LOG_INFO << "[citylots] road-locked lot " << k << " REMOVED at ("
-                 << rejectedPadAt[k].x << ", " << rejectedPadAt[k].y
+                 << tally().rejectedPadAt[k].x << ", " << tally().rejectedPadAt[k].y
                  << ") -- this ground is street again";
     LOG_INFO << "[citylots] frontage walk: placed " << dbg->pPlaced
              << " lots; freeway/ramp edges (no frontage) " << dbg->pNotStreet
@@ -7052,6 +7636,21 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
              << ", tiny " << dbg->pTiny << ", thin " << dbg->pThin
              << " | backstop clipped " << dbg->pClips << ", pairs STILL overlapping "
              << dbg->pLeftOverlapping << " (" << dbg->pSameEdge << " from ONE edge, " << dbg->pAtInsert << " already overlapping AT INSERT, " << dbg->pConcave << " NON-CONVEX, " << dbg->pClipFailed << " CLIPS THAT DID NOT SEPARATE)";
+    }
+    // WHERE EACH DOOR FRONTS (ADR-0474), once every unit stands (the party-wall pass above grows some again, doors and
+    // all): the street a building may front nearest its foot, the station and the kerb. Geometry is untouched.
+    if (lotRoads.known())
+        for (LotBuilding& lb : out)
+            for (BuildingUnit& u : lb.units)
+                for (DoorSpec& d : u.doors) d.frontage = lotRoads.frontageOf(d.foot);
+    // ...AND WHERE EACH PATH'S ENDS LAND, and the doors that open onto a path (ADR-0476)
+    {
+        const LotPathCounts pc = stateLotPathsOn(out, lotRoads, p.ground);
+        LOG_INFO << "[citylots] paths stated as walkways: " << pc.walkways << " (" << pc.dropped << " too short dropped); ends on another "
+                 << "path " << pc.onWalkway << ", on a street " << pc.onStreet << ", dead ends " << pc.deadEnds << " (" << pc.insideJunction
+                 << " of them nearest a stretch inside a junction, " << pc.pastKerbEnd << " too far past a sidewalk's kerb end); "
+                 << pc.heldToKerbEnd << " street ends stated at the kerb end they came just past; " << pc.crossCarriageway << " paths cross a carriageway; "
+                 << pc.doorsOnWalkway << " doors open onto a path";
     }
     // The SKYLINE lines: storeys, towers, footprint shape and open space —
     // the same census the loader prints on a warm load (which grows nothing).

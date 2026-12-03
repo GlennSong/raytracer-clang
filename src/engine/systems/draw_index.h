@@ -66,14 +66,18 @@ public:
     // fe(index) / fg(index): draw that entity / group; false = nothing drawable holds the index any more (dropped).
     // tEntities: stamped between the two halves (the encode stats).
     // groupDistance: the live vegetation slider (> 0 overrides every group's distance, as the walk does);
-    // cellOk(lo, hi, distance): a last say per visible cell (the occlusion test, for cells too far to shadow anything)
-    template <typename FE, typename FG, typename FC>
-    void visit(const Frustum& frustum, const Vec3& eye, Real groupDistance, FE&& fe, FG&& fg, FC&& cellOk,
+    // cellOk(lo, hi, distance): a last say per visible cell (the occlusion test, for cells too far to shadow anything);
+    // inReach(lo, hi): a cell out of view that is visited all the same, its members' shadows able to fall in the sun's
+    // cascades (ADR-0581: the members decide, each drawn shadow-only or not at all)
+    template <typename FE, typename FG, typename FC, typename FR>
+    void visit(const Frustum& frustum, const Vec3& eye, Real groupDistance, FE&& fe, FG&& fg, FC&& cellOk, FR&& inReach,
                std::chrono::steady_clock::time_point& tEntities) {
         visible_.clear();
         for (int c = 0; c < static_cast<int>(cells_.size()); ++c) {
             const Cell& cell = cells_[static_cast<std::size_t>(c)];
-            if ((cell.ents.empty() && cell.groups.empty()) || !frustum.containsAABB(cell.lo, cell.hi)) continue;
+            if (cell.ents.empty() && cell.groups.empty()) continue;
+            const bool inView = frustum.containsAABB(cell.lo, cell.hi);
+            if (!inView && !inReach(cell.lo, cell.hi)) continue;
             // beyond the farthest any member draws: none of them would (the walk's own distance tests, cell-wide)
             const Real reach = std::max(cell.unlimited ? Real(1e30) : cell.reach, groupDistance > 0 && !cell.groups.empty() ? groupDistance : Real(0));
             const Real dx = std::max({cell.lo.x - eye.x, Real(0), eye.x - cell.hi.x});
@@ -81,7 +85,7 @@ public:
             const Real dz = std::max({cell.lo.z - eye.z, Real(0), eye.z - cell.hi.z});
             const Real d2 = dx * dx + dy * dy + dz * dz;
             if (reach < 1e29 && d2 > reach * reach) continue;
-            if (!cellOk(cell.lo, cell.hi, std::sqrt(d2))) continue;
+            if (inView && !cellOk(cell.lo, cell.hi, std::sqrt(d2))) continue;
             visible_.push_back(c);
         }
         drop_.clear();
@@ -104,6 +108,33 @@ public:
     std::size_t cellCount() const { return cells_.size(); }
     std::size_t visibleCells() const { return visible_.size(); }
 
+    // THE OTHER WALKS (ADR-0583): what a question about "what is near" needs from the index, read only -- no drop, no
+    // visible list. fe(index) / fg(index) see entity and group indices; a member the pools no longer hold is theirs to
+    // skip (the draw walk drops it).
+    // visitDynamic: every member of the short list -- the bodies, effects and unclassed, everything not in a cell.
+    template <typename FE, typename FG>
+    void visitDynamic(FE&& fe, FG&& fg) const {
+        for (uint32_t i : dynEnts_) fe(i);
+        for (uint32_t i : dynGroups_) fg(i);
+    }
+    // visitNear: the members of every cell that can hold one whose bounding sphere comes within `radius` of `p`, then
+    // the short list's. (A member's box lies in its cell's, so its centre is no nearer than the cell's box and its
+    // sphere is no bigger than the cell's half-diagonal: a cell farther than radius + that half-diagonal holds none.)
+    template <typename FE, typename FG>
+    void visitNear(const Vec3& p, Real radius, FE&& fe, FG&& fg) const {
+        for (const Cell& cell : cells_) {
+            if (cell.ents.empty() && cell.groups.empty()) continue;
+            const Real dx = std::max({cell.lo.x - p.x, Real(0), p.x - cell.hi.x});
+            const Real dy = std::max({cell.lo.y - p.y, Real(0), p.y - cell.hi.y});
+            const Real dz = std::max({cell.lo.z - p.z, Real(0), p.z - cell.hi.z});
+            const Real reach = radius + (cell.hi - cell.lo).length() * 0.5;
+            if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
+            for (uint32_t i : cell.ents) fe(i);
+            for (uint32_t i : cell.groups) fg(i);
+        }
+        visitDynamic(fe, fg);
+    }
+
 private:
     struct Cell {
         std::vector<uint32_t> ents, groups;
@@ -111,7 +142,7 @@ private:
         Real reach = 0;          // the farthest any member draws from (grows)
         bool unlimited = false;  // ...or one draws at any distance
     };
-    // slack: a member measured from elsewhere than its own box (a lodCell centre) can be that much nearer
+    // slack: a member measured from elsewhere than its own box (a lodCell centre, a model's own point) can be that much nearer
     void note(Cell& c, Real explicitDist, DrawClass cls, Real slack = 0) {
         const Real d = explicitDist > 0 ? explicitDist : (policy_ ? policy_->distanceFor(cls) : Real(0));
         if (d <= 0) c.unlimited = true;
@@ -172,7 +203,7 @@ private:
         transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
         const int c = cellFor((lo + hi) * 0.5);
         grow(cells_[static_cast<std::size_t>(c)], lo, hi);
-        note(cells_[static_cast<std::size_t>(c)], r->drawDistance, r->drawClass, r->lodCell);
+        note(cells_[static_cast<std::size_t>(c)], r->drawDistance, r->drawClass, std::max(r->lodCell, r->lodAnchored ? r->lodAnchorReach : Real(0)));
         placeIn(eSlot_, i, c, true);
     }
     void classifyGroup(uint32_t i, SparseSet<InstanceGroup>& gPool) {

@@ -1,14 +1,55 @@
 // lanes_tool — the headless host for the lanes road builder (ADR-0083, ADR-0089).
 //   lanes_tool build <graph.json> [--out <dir>]     build, print the summary and invariants, write <name>.glb/.svg/stats.json
 //                      [--probe x y r] [--quick] [--holes] [--walls]   heights and steps around a point; --quick skips the invariant sweep and the exports; --holes lists unpaved holes; --walls lists parapets that end on drivable road
+//   lanes_tool lanegraph <graph.json> [--out <dir>] [--vehicle tag:radius:width[:length] ...] [--junction J ...]   the lane graph
+//                      (#237, #238, #239; built from the road model since ADR-0426): lane_graph.txt (its dump), problems.txt,
+//                      model_problems.txt (the road model's own), corner_faults.txt, reach.txt (how much a car can get
+//                      round, and why not the rest) and lane_graph.svg (lanes by section, junction outlines, connectors by
+//                      turn, refused turns as red crosses -- at the corner's middle where the turn fits no vehicle, at the
+//                      junction's centre where no lane path takes it -- crossing points by kind); with --junction,
+//                      junction_J.svg and junction_J.txt close up. Prints the problems counted by kind, each kind with what
+//                      it means (road_problem.h, ADR-0438)
 //   lanes_tool terrain <graph.json> <out.json> [step]   the scene's natural ground on a grid (for a map)
 //   lanes_tool interchange-demo <out.json>   write the system-interchange test scene: a curved elevated ring over a radial
 //                      expressway at ground level, its four ramps, and the expressway's inner leg becoming a boulevard
+//   lanes_tool layout <graph.json> [--write] [--fresh] [--names] [--nodes] [--lane-rules M] [--arm-order]   the road file's
+//                      junctions and streets with ids (ADR-0417); --write puts them into the file in place (the bake key does
+//                      not see them); --fresh starts the layout over, dropping what the file states; --names names the
+//                      streets' runs once, from the planner's generator, keeping names the file has (ADR-0420); --nodes the
+//                      points of each junction spread over several, once, as the layout finds them (ADR-0425);
+//                      --lane-rules M the lane level's rules, the solid stretch before a stop line M metres (ADR-0426);
+//                      --arm-order lists each junction whose arms are not listed in their ring (exit 3 when one is not, or
+//                      the file does not say they are), and with --write puts them in order and marks the file (ADR-0427);
+//                      --state-arm J ROAD states the end of ROAD at junction J's point as one of J's arms, in its ring, with
+//                      the through pairs the rule gives it, then writes the layout (ADR-0473); --split-junction J R1,R2,...
+//                      states junction J as two: its points holding those roads become a new junction at the list's end,
+//                      then writes the layout (ADR-0477)
+//   lanes_tool reclass <graph.json> <class> <road> ... [--write]   each road's class set, in place (ADR-0473)
+//   lanes_tool reframe <graph.json> <carriageway a> <carriageway b> <ramp> ... [--write]   each system-interchange ramp's
+//                      stated centre line set out again in the freeway's frame turning smoothly, without the sideways steps
+//                      the planner's old frame left at every point of the freeway (ADR-0473)
+//   lanes_tool model <graph.json> [--out <dir>] [--door x y ...]   build the roads and assemble THE ROAD MODEL: model.txt,
+//                      report.txt, model.svg (the kerb parking spaces drawn on it) and parking.txt (every kerb parking
+//                      space in words: its stations, where a car in it stands, the kerb lane path beside it; ADR-0439);
+//                      prints how many streets park and how many spaces they hold. --door x y: where that plan point
+//                      fronts the road (street, station, kerb), the nearest place to walk, where to set down in the kerb
+//                      lane, and the five nearest kerb spaces by walking distance
+//   lanes_tool regions-lots <level.json> [--out <dir>]   the level's lots grown again in memory from its bundle (run with
+//                      RT_BUNDLE_WRITE=0), dumped beside the stored ones (lots_grown.txt, lots_stored.txt). Writes nothing else.
+//   lanes_tool junctions <graph.json> [--top N]   the junctions the file's grouping makes (the control plan's where the file
+//                      plans controls, else the layout's), each with its nodes and its size (the most any two nodes lie
+//                      apart), the biggest first (ADR-0418)
+#include "engine/procgen/city/roads/lanes/control_plan.h"   // junctions: findJunctions, the one grouping
 #include "engine/procgen/city/roads/lanes/lanes.h"
 #include "engine/procgen/city/roads/lanes/road_design.h"
-#include "engine/procgen/city/roads/lanes/road_twin.h"
+#include "engine/procgen/city/roads/lanes/road_layout.h"   // layout: the road file's junctions and streets (ADR-0417)
+#include "engine/procgen/city/roads/road_model.h"   // model: the one road model (ADR-0417)
+#include "engine/procgen/city/roads/bus_planner.h"   // buslines: a town's bus lines laid over the model (ADR-0482)
 #include "engine/procgen/city/roads/lanes/block_audit.h"
-#include "engine/procgen/city/road_network.h"   // extractBlocks: the lot pass's face walk
+#include "engine/procgen/city/roads/lanes/city_producer.h"   // regions-lots: the level's city bundle and its products
+#include "engine/procgen/city/roads/lanes/lots_producer.h"   // regions-lots: the lot pass grown again in memory
+#include "engine/procgen/city/lot_cache.h"                   // regions-lots: the lots the bundle stores
+#include "engine/procgen/city/roads/lanes/road_model_cache.h"   // regions-lots: the built model the lots' paths are stated on
 #include "engine/procgen/city/polygon.h"
 #include "engine/procgen/city/roads/lanes/geom2d.h"
 #include <set>
@@ -18,16 +59,29 @@
 #include <algorithm>
 #include <cmath>
 #include "engine/procgen/city/roads/lanes/lanes_export.h"
+#include "engine/procgen/city/roads/lane_turns.h"            // turnKey
+#include "engine/procgen/city/roads/lanes/lane_graph_build.h"
 #include "engine/procgen/city/roads/lanes/interchange.h"
 #include "engine/procgen/city/roads/lanes/terrain_recipe.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <nlohmann/json.hpp>
 
 #include <cstdio>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
+
+// Whether writing `out` over `text` (a road file's bytes) keeps the city's bake key: the bytes it hashes
+// (keyedRoadFileText) and what the paint reads of the layout (deck_mesh.h paintFactsKey, ADR-0431) are both unchanged.
+static bool bakeKeyUnchanged(const std::string& out, const std::string& text) {
+    using namespace engine::roads::lanes;
+    if (keyedRoadFileText(out) != keyedRoadFileText(text)) return false;
+    const nlohmann::json a = nlohmann::json::parse(out, nullptr, false), b = nlohmann::json::parse(text, nullptr, false);
+    return paintFactsKey(a) == paintFactsKey(b);
+}
 #include <string>
 #include <sys/stat.h>
 
@@ -35,6 +89,17 @@ using namespace engine;
 using namespace engine::roads::lanes;
 
 namespace {
+
+// The --out folder, made with every folder above it (`out/lanelab/x` when `out/lanelab` is not there yet). Says so
+// and returns false when it cannot be made: a plain mkdir made only the last folder, failed silently, and the tool
+// went on to print "wrote ..." for files it had not written.
+bool makeOutDir(const std::string& dir) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (!ec && std::filesystem::is_directory(dir, ec)) return true;
+    std::fprintf(stderr, "lanes: cannot make the output folder %s%s%s\n", dir.c_str(), ec ? ": " : "", ec ? ec.message().c_str() : "");
+    return false;
+}
 
 // THE SYSTEM-INTERCHANGE SCENE, the city planner's geometry in miniature: a ring of radius 1000
 // held 8 m up, crossed square by a radial expressway at ground level, with the ring's frontage
@@ -106,6 +171,37 @@ nlohmann::json interchangeDemo() {
     return scene;
 }
 
+// EVERY LOT IN WORDS (regions-lots): its kind, recipe, block, site and size, its lot line, its plan and every door with
+// where it faces, to the tenth of a millimetre -- two grows of the same city compare byte for byte.
+std::string lotDump(const std::vector<LotBuilding>& lots) {
+    std::string out;
+    char buf[512];
+    auto ring = [&](const char* what, const std::vector<Vec2>& pts) {
+        out += what;
+        for (const Vec2& p : pts) {
+            std::snprintf(buf, sizeof buf, " (%.4f, %.4f)", p.x, p.y);
+            out += buf;
+        }
+        out += "\n";
+    };
+    for (std::size_t i = 0; i < lots.size(); ++i) {
+        const LotBuilding& b = lots[i];
+        std::snprintf(buf, sizeof buf, "lot %zu: %s %s block %d district %s site (%.4f, %.4f) yaw %.5f size %.4f x %.4f x %.4f base %.4f ground %.4f units %zu\n",
+                      i, b.type.c_str(), b.recipe.c_str(), b.block, b.district.c_str(), b.site.x, b.site.y, b.yaw, b.width, b.depth, b.height, b.baseY,
+                      b.groundY, b.units.size());
+        out += buf;
+        ring("  lot line:", b.lot);
+        ring("  plan:", b.plan);
+        for (const BuildingUnit& u : b.units)
+            for (const DoorSpec& d : u.doors) {
+                std::snprintf(buf, sizeof buf, "  door at (%.4f, %.4f) facing (%.5f, %.5f) %.3f x %.3f%s%s\n", d.foot.x, d.foot.y, d.normal.x, d.normal.y,
+                              d.width, d.height, d.back ? " back" : "", d.open ? " open" : "");
+                out += buf;
+            }
+    }
+    return out;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -122,6 +218,649 @@ int main(int argc, char** argv) {
         out["z"] = rows;
         std::ofstream(argv[3]) << out.dump() << "\n";
         std::printf("wrote %s: %zu x %zu\n", argv[3], rows.empty() ? 0 : rows[0].size(), rows.size());
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "landings") == 0) {
+        // THE RAMPS' LANDINGS (#282): each ramp end on a street checked as build() checks it, without the build -- the
+        // lanes composed, no heights, so a planned crossing's clearance is not measured here. Every graph named.
+        int faults = 0, planned = 0;
+        for (int i = 2; i < argc; ++i) {
+            try {
+                RoadLabGraph g = RoadLabGraph::load(argv[i]);
+                (void)expand(g);
+                int ramps = 0;
+                for (const EdgeSpec& e : g.edges) ramps += e.isRamp() ? 1 : 0;
+                const std::vector<RampLandingFault> fs = checkRampLandings(g);
+                std::printf("%s: %d ramps, %zu ends land wrongly\n", argv[i], ramps, fs.size());
+                for (const RampLandingFault& f : fs) { std::printf("  %s\n", describe(f).c_str()); planned += f.declared ? 1 : 0; }
+                faults += static_cast<int>(fs.size());
+                // and the frontage roads the ramps land on, as planned (ADR-0413): always planned, so always refused
+                int frontage = 0;
+                for (const EdgeSpec& e : g.edges) frontage += e.frontageOf.empty() ? 0 : 1;
+                const std::vector<FrontageFault> ffs = checkFrontageRoads(g);
+                if (frontage > 0) std::printf("%s: %d frontage road pieces, %zu run wrongly\n", argv[i], frontage, ffs.size());
+                for (const FrontageFault& f : ffs) std::printf("  %s\n", describe(f).c_str());
+                faults += static_cast<int>(ffs.size());
+                planned += static_cast<int>(ffs.size());
+            } catch (const std::exception& ex) { std::fprintf(stderr, "lanes: %s: %s\n", argv[i], ex.what()); }
+        }
+        std::printf("%d ramp ends land wrongly (or frontage roads run wrongly) in all, %d of them planned (build() refuses those)\n", faults, planned);
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "junctions") == 0) {
+        // THE JUNCTIONS AS THE FILE'S GROUPING MAKES THEM (control_plan.h findJunctions): the control plan's where the file
+        // plans controls (city_plan controls finds them so), else the layout's (lanes_tool layout --fresh); each with its
+        // nodes and its size, the biggest first. One line per junction: "junction <id> at <x> <y> nodes <n> size <m> roads
+        // <a,b,..> points <x,y> ..." (a script reads them to draw the close-ups).
+        std::size_t top = 20;
+        for (int i = 3; i + 1 < argc; ++i)
+            if (std::strcmp(argv[i], "--top") == 0) top = static_cast<std::size_t>(std::atoi(argv[i + 1]));
+        std::vector<JunctionFacts> js;
+        bool controls = false;
+        try {
+            const RoadLabGraph g = RoadLabGraph::load(argv[2]);
+            controls = g.declaresJunctions;
+            js = controls ? findJunctions(g, ControlPolicy()) : layoutJunctionFacts(g, LayoutSource::Inferred);
+        } catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], ex.what()); return 1; }
+        auto sizeOf = [](const JunctionFacts& j) {
+            double s = 0;
+            for (const Vec2& a : j.nodes)
+                for (const Vec2& b : j.nodes) s = std::max(s, (a - b).length());
+            return s;
+        };
+        std::vector<std::size_t> order(js.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return sizeOf(js[a]) > sizeOf(js[b]); });
+        std::size_t multi = 0;
+        for (const JunctionFacts& j : js) multi += j.nodes.size() > 1 ? 1 : 0;
+        std::printf("%s: %zu junctions (%s's grouping), %zu of them of two nodes or more\n", argv[2], js.size(),
+                    controls ? "the control plan" : "the layout", multi);
+        for (std::size_t k = 0; k < order.size() && k < top; ++k) {
+            const JunctionFacts& j = js[order[k]];
+            std::set<std::string> roads;
+            for (const ArmFacts& a : j.arms) roads.insert(a.road);
+            for (const ModelStretch& st : j.inside) roads.insert(st.road);
+            std::string rs, pts;
+            for (const std::string& r : roads) rs += (rs.empty() ? "" : ",") + r;
+            for (const Vec2& p : j.nodes) {
+                char b[64];
+                std::snprintf(b, sizeof b, " %.1f,%.1f", p.x, p.y);
+                pts += b;
+            }
+            std::printf("junction %s at %.1f %.1f nodes %zu size %.1f arms %zu roads %s points%s\n", j.id.c_str(), j.at.x, j.at.y,
+                        j.nodes.size(), sizeOf(j), j.arms.size(), rs.c_str(), pts.c_str());
+        }
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "layout") == 0) {
+        // THE ROAD FILE'S LAYOUT (road_layout.h, ADR-0417): its junctions and streets with ids, derived ONCE from what the
+        // file holds today (LayoutSource::Inferred: ends within the endpoint tolerance, the planner's crossing policy where
+        // the file declares no crossings), printed; --write puts it into the file in place, nothing else moving by a byte,
+        // for a person to read and correct. A layout the file already has is kept (--fresh derives it again); a control
+        // plan's junctions list is kept as stated and given its streets.
+        // --names (ADR-0420): the streets' names, ONCE, from the planner's generator (street_names.h) over the runs the file
+        // states (through pairs, carries_on, divided roads), written into its streets in place for a person to read and
+        // edit; a name the file already has is kept. A layout written again keeps the names the file had.
+        // --nodes (ADR-0425): the points of each junction the layout spread over several (which roads meet at each), ONCE,
+        // as the layout finds them, written into the file's own junctions in place for a person to read: what the street
+        // map joins a spread junction's arms and inside stretches by.
+        // --lane-rules M (ADR-0426): the lane level's rules, ONCE, written into the file for a person to read and edit: how far
+        // back from a stop line the lines between lanes are solid (M metres). Nothing else moves; the bake key does not see it.
+        // --arm-order (ADR-0427): THE CHECK -- each listed junction whose stated ring (its arms' list order) differs from the
+        // one measure (road_layout.h armRing, on the roads composed), and the measure's notes; exits 3 when any differs or the
+        // file is not marked "arms_in_ring". With --write: each listed junction's arms put in ring order by the measure,
+        // their texts moved whole, the through pairs renumbered, and the file marked; nothing else moves.
+        // --state-arm J ROAD (ADR-0473): ONCE, the end of ROAD that lies at junction J's point stated as one of J's arms, in its
+        // ring, with the through pairs the rule gives it (road_layout.h insertArmText); then the layout as usual (the arm's
+        // street and heading, the street's end junction). For a file that keeps its own grouping (traffic_lab, ADR-0419).
+        bool write = false, fresh = false, names = false, nodes = false, armOrder = false;
+        double laneRules = -1;
+        // --split-junction J R1,R2,... (ADR-0477): ONCE, junction J stated as two, its points holding those roads a new
+        // junction at the list's end (road_layout.h insertSplitJunctionText); then the layout as usual.
+        std::string armJunction, armRoad, splitJunction;
+        std::vector<std::string> splitRoads;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--state-arm") == 0 && i + 2 < argc) {
+                armJunction = argv[i + 1];
+                armRoad = argv[i + 2];
+            }
+            if (std::strcmp(argv[i], "--split-junction") == 0 && i + 2 < argc) {
+                splitJunction = argv[i + 1];
+                std::stringstream list(argv[i + 2]);
+                for (std::string r; std::getline(list, r, ',');)
+                    if (!r.empty()) splitRoads.push_back(r);
+            }
+            if (std::strcmp(argv[i], "--arm-order") == 0) armOrder = true;
+            if (std::strcmp(argv[i], "--write") == 0) write = true;
+            if (std::strcmp(argv[i], "--fresh") == 0) fresh = true;
+            if (std::strcmp(argv[i], "--names") == 0) names = true;
+            if (std::strcmp(argv[i], "--nodes") == 0) nodes = true;
+            if (std::strcmp(argv[i], "--lane-rules") == 0 && i + 1 < argc) laneRules = std::atof(argv[i + 1]);
+        }
+        std::string text;
+        {
+            std::ifstream f(argv[2], std::ios::binary);
+            if (!f) { std::fprintf(stderr, "lanes_tool: cannot read %s\n", argv[2]); return 1; }
+            std::ostringstream ss;
+            ss << f.rdbuf();
+            text = ss.str();
+        }
+        const std::string original = text;
+        if (!armJunction.empty() || !splitJunction.empty()) {
+            // ONE ARM STATED, or ONE JUNCTION SPLIT, then the layout below writes the streets and headings (with --write)
+            const std::string dir = std::filesystem::path(argv[2]).parent_path().string();
+            std::string err, added;
+            std::string out;
+            try {
+                const RoadLabGraph asRead = RoadLabGraph::fromJson(nlohmann::json::parse(text), dir.empty() ? "." : dir);
+                out = !armJunction.empty() ? insertArmText(text, asRead, armJunction, armRoad, &added, &err)
+                                           : insertSplitJunctionText(text, asRead, splitJunction, splitRoads, &added, &err);
+                if (!out.empty()) (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir);
+            } catch (const std::exception& ex) {
+                std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], ex.what());
+                return 1;
+            }
+            if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: not written: %s\n", argv[2], err.c_str()); return 1; }
+            std::printf("%s: %s%s\n", argv[2], added.c_str(), write ? "" : " (not written: --write)");
+            if (!write) return 0;
+            text = out;
+        }
+        if (armOrder) {
+            // THE RING CHECKED (never a gate: a marked file is trusted at load), or with --write put in ring order and marked
+            const std::string dir = std::filesystem::path(argv[2]).parent_path().string();
+            RoadLabGraph stated;
+            try {
+                stated = RoadLabGraph::fromJson(nlohmann::json::parse(text), dir.empty() ? "." : dir);
+            } catch (const std::exception& ex) {
+                std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], ex.what());
+                return 1;
+            }
+            if (!write) {
+                const ArmRingCheck c = checkArmRings(stated);
+                for (const std::string& n : c.notes) std::printf("  note: %s\n", n.c_str());
+                std::printf("%s: %s; %zu of %zu junctions' stated rings differ from the measure%s", argv[2],
+                            stated.armsInRing ? "marked \"arms_in_ring\"" : "NOT marked \"arms_in_ring\"", c.differ.size(),
+                            stated.junctions.size(), c.differ.empty() ? "" : ":");
+                for (const std::string& id : c.differ) std::printf(" %s", id.c_str());
+                std::printf("\n");
+                return c.differ.empty() && stated.armsInRing ? 0 : 3;
+            }
+            std::string err;
+            std::vector<std::string> changed, notes;
+            const std::string out = insertArmOrderText(text, stated, &changed, &err, &notes);
+            if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+            for (const std::string& n : notes) std::printf("  note: %s\n", n.c_str());
+            std::printf("%s: %zu junctions' arms put in ring order:", argv[2], changed.size());
+            for (const std::string& id : changed) std::printf(" %s", id.c_str());
+            std::printf("\n");
+            try {
+                const RoadLabGraph again = RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir);
+                const ArmRingCheck c = checkArmRings(again);
+                if (!again.armsInRing || !c.differ.empty()) {
+                    std::fprintf(stderr, "lanes_tool: %s: read back, %s; not written\n", argv[2],
+                                 again.armsInRing ? ("junction " + c.differ.front() + " still differs from the measure").c_str() : "not marked");
+                    return 1;
+                }
+            } catch (const std::exception& ex) {
+                std::fprintf(stderr, "lanes_tool: %s: would not read back (%s); not written\n", argv[2], ex.what());
+                return 1;
+            }
+            std::ofstream(argv[2], std::ios::binary) << out;
+            std::printf("wrote the ring order and \"arms_in_ring\": true into %s (the bytes the bake keys are unchanged: %s)\n", argv[2],
+                        bakeKeyUnchanged(out, text) ? "yes" : "NO");
+            return 0;
+        }
+        if (laneRules >= 0) {
+            std::string err;
+            const std::string out = insertLaneRulesText(text, laneRules, &err);
+            if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+            const std::string dir = std::filesystem::path(argv[2]).parent_path().string();
+            try { (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir); }
+            catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: would not read back (%s); not written\n", argv[2], ex.what()); return 1; }
+            std::printf("%s: lane rules: the lines between lanes solid %.1f m before a stop line%s\n", argv[2], laneRules,
+                        write ? "" : " (not written: --write)");
+            if (!write) return 0;
+            std::ofstream(argv[2], std::ios::binary) << out;
+            std::printf("wrote \"lane_rules\" into %s (%zu bytes more; the bytes the bake keys are unchanged: %s)\n", argv[2],
+                        out.size() - text.size(), bakeKeyUnchanged(out, text) ? "yes" : "NO");
+            return 0;
+        }
+        // the file without its layout; its junctions' nodes stay where they are (they are written once, by --nodes, and
+        // the layout written again must not drop them: ADR-0435), except with --fresh, which starts the layout over
+        const std::string base = stripLayoutText(text, !fresh);
+        const std::string dir = std::filesystem::path(argv[2]).parent_path().string();
+        RoadLayout layout;
+        std::vector<NamedStretch> keep;
+        try {
+            const RoadLabGraph stated = RoadLabGraph::fromJson(nlohmann::json::parse(text), dir.empty() ? "." : dir);
+            keep = namedStretches(stated.streets);
+            if (nodes) {
+                std::vector<std::string> notes;
+                const std::vector<JunctionNodes> found = junctionNodes(stated, LayoutSource::Inferred, &notes);
+                std::size_t spread = 0, points = 0, listed = 0;
+                for (const JunctionNodes& jn : found) {
+                    spread += 1;
+                    points += jn.nodes.size();
+                }
+                for (const ModelJunction& pj : stated.junctions) listed += pj.nodes.empty() ? 0 : 1;
+                std::printf("%s: %zu junctions over several points, %zu points found for them (%zu junctions list theirs already)\n", argv[2],
+                            spread, points, listed);
+                for (const std::string& n : notes) std::printf("  note: %s\n", n.c_str());
+                if (!write) return 0;
+                // (a node no junction of the file holds is reported and left out; an arm or an inside stretch at no node, or
+                // at two, is a node list that does not fit the file: refused)
+                for (const std::string& n : notes)
+                    if (n.rfind("junction ", 0) == 0) { std::fprintf(stderr, "lanes_tool: %s: not written: the nodes do not fit the file's junctions (notes above)\n", argv[2]); return 1; }
+                std::string err;
+                const std::string out = insertJunctionNodesText(text, stated, found, &err);
+                if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: not written: %s\n", argv[2], err.c_str()); return 1; }
+                try { (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir); }
+                catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: would not read back (%s); not written\n", argv[2], ex.what()); return 1; }
+                std::ofstream(argv[2], std::ios::binary) << out;
+                std::printf("wrote the nodes into %s (%zu bytes more; the bytes the bake keys are unchanged: %s; the lane graph's key is unchanged: %s)\n",
+                            argv[2], out.size() - text.size(), bakeKeyUnchanged(out, text) ? "yes" : "NO",
+                            laneLevelKey(nlohmann::json::parse(out)) == laneLevelKey(nlohmann::json::parse(text)) ? "yes" : "NO");
+                return 0;
+            }
+            if (names && !fresh && stated.listsStreets) {
+                // the file's own streets, as they are: only their names are added
+                std::vector<ModelStreet> streets = stated.streets;
+                const NamingReport rep = nameStreetRuns(streets, stated.junctions, stated.divided, stated, streetNameBook(), keep);
+                std::printf("%s: %u runs named over %u streets (%u kept, %u new)\n", argv[2], rep.runs, rep.streets, rep.kept, rep.generated);
+                if (!write) return 0;
+                std::string err;
+                const std::string out = insertStreetNamesText(text, streets, &err);
+                if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: not written: %s\n", argv[2], err.c_str()); return 1; }
+                (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir);
+                std::ofstream(argv[2], std::ios::binary) << out;
+                std::printf("wrote the names into %s (%zu bytes more; the bytes the bake keys are unchanged: %s)\n", argv[2], out.size() - text.size(),
+                            stripLayoutText(out) == stripLayoutText(base) ? "yes" : "NO");
+                return 0;
+            }
+            const nlohmann::json spec = nlohmann::json::parse(fresh ? base : text);
+            const RoadLabGraph g = RoadLabGraph::fromJson(spec, dir.empty() ? "." : dir);
+            layout = deriveLayout(g, LayoutSource::Inferred);
+            if (names || !keep.empty()) {
+                const NamingReport rep = nameLayout(layout, g, keep);
+                std::printf("%s: names: %u runs (%u kept, %u new)\n", argv[2], rep.runs, rep.kept, rep.generated);
+            }
+        } catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], ex.what()); return 1; }
+        std::printf("%s: %s", argv[2], describeLayout(layout).c_str());
+        if (!write) return 0;
+        std::string err;
+        const std::string out = insertLayoutText(base, layout, &err);
+        if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: not written: %s\n", argv[2], err.c_str()); return 1; }
+        try { (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir); }
+        catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: the file written would not read back (%s); not written\n", argv[2], ex.what()); return 1; }
+        {
+            std::ofstream f(argv[2], std::ios::binary);
+            f << out;
+        }
+        std::printf("wrote the layout into %s (%zu bytes more; the bytes the bake keys are unchanged: %s; the file is %s)\n", argv[2],
+                    out.size() - base.size(), stripLayoutText(out) == stripLayoutText(base) ? "yes" : "NO",
+                    out == original ? "unchanged, byte for byte" : "CHANGED");
+        return 0;
+    }
+    if (argc >= 5 && (std::strcmp(argv[1], "reclass") == 0 || std::strcmp(argv[1], "reframe") == 0)) {
+        // ONE-OFF EDITS TO A FROZEN ROAD FILE'S ROADS, in place (road_layout.h setEdgeMemberText; ADR-0473), checked by reading
+        // the file back; with --write only.
+        //   reclass <file> <class> <road> ...: each road's "class" set to <class> (a row of the file's classes or of
+        //     assets/data/road_classes.json); its lanes, limit, barriers and sidewalks follow the class.
+        //   reframe <file> <carriageway a> <carriageway b> <ramp> ...: each ramp's stated centre line set out again in the
+        //     freeway's frame with a smoothly turning direction. The planner placed a system interchange's ramps
+        //     (interchange.cpp systemInterchange) in the frame of the freeway's centre line (here the middle of its two
+        //     carriageways, a and b, point for point), set out along each segment's own direction, so the ramps jump
+        //     sideways at every point of the freeway, by their offset times its turn. Each ramp point is read back into
+        //     that frame (station, offset; inside the bend two segments both hold it: the reading nearest the circle the
+        //     readings fit, on the legs the one nearest its neighbour); the ramp's arc (the points within kArcOn of that
+        //     circle: the planner's loopR 60 m / linkR 80 m) is laid evenly round the circle and set out in the smooth frame
+        //     (polyline_ops.h smoothTangentAtStation, which the planner now uses); each leg is set out in the smooth frame
+        //     by the arc and eases back to its stated points at the gore, so both ends stay where they were.
+        const bool reclass = std::strcmp(argv[1], "reclass") == 0;
+        bool write = false;
+        std::vector<std::string> args;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--write") == 0) write = true;
+            else args.push_back(argv[i]);
+        }
+        std::string text;
+        {
+            std::ifstream f(argv[2], std::ios::binary);
+            if (!f) { std::fprintf(stderr, "lanes_tool: cannot read %s\n", argv[2]); return 1; }
+            std::ostringstream ss;
+            ss << f.rdbuf();
+            text = ss.str();
+        }
+        const std::string dir = std::filesystem::path(argv[2]).parent_path().string();
+        const nlohmann::json spec = nlohmann::json::parse(text, nullptr, false);
+        if (spec.is_discarded() || !spec.contains("edges")) { std::fprintf(stderr, "lanes_tool: %s: not a road file\n", argv[2]); return 1; }
+        auto statedPoints = [&](const std::string& id) {
+            std::vector<Vec2> pts;
+            for (const nlohmann::json& e : spec["edges"])
+                if (e.value("id", std::string()) == id && e.contains("path"))
+                    for (const nlohmann::json& p : e["path"]["points"]) pts.push_back(Vec2(p.at(0).get<double>(), p.at(1).get<double>()));
+            return pts;
+        };
+        std::string out = text, err;
+        if (reclass) {
+            const std::string cls = args.front();
+            const bool known = (spec.contains("classes") && spec["classes"].contains(cls)) || roadClasses().count(cls) > 0;
+            if (!known) { std::fprintf(stderr, "lanes_tool: %s: no road class %s\n", argv[2], cls.c_str()); return 1; }
+            for (std::size_t k = 1; k < args.size(); ++k) {
+                out = setEdgeMemberText(out, args[k], {"class"}, cls, &err);
+                if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+                std::printf("%s: %s is now class %s\n", argv[2], args[k].c_str(), cls.c_str());
+            }
+        } else {
+            if (args.size() < 3) { std::fprintf(stderr, "lanes_tool reframe <file> <carriageway a> <carriageway b> <ramp> ...\n"); return 1; }
+            const std::vector<Vec2> ca = statedPoints(args[0]), cbReversed = statedPoints(args[1]);
+            if (ca.size() < 2 || ca.size() != cbReversed.size()) {
+                std::fprintf(stderr, "lanes_tool: %s: %s and %s are not two carriageways point for point\n", argv[2], args[0].c_str(), args[1].c_str());
+                return 1;
+            }
+            std::vector<Vec2> line(ca.size());
+            for (std::size_t i = 0; i < ca.size(); ++i) line[i] = (ca[i] + cbReversed[ca.size() - 1 - i]) * 0.5;
+            const std::vector<double> ls = stations(line);
+            constexpr double kVertexZone = 0.5;   // tangentAtStation turns within this of a point: a reading there is not exact
+            constexpr double kArcOn = 0.3;        // metres: a reading this near the fitted circle is on the ramp's arc
+            auto smoothAt = [&](const Vec2& sv) { return pointAt(line, ls, sv.x) + perp(smoothTangentAtStation(line, ls, sv.x)) * sv.y; };
+            for (std::size_t r = 2; r < args.size(); ++r) {
+                const std::vector<Vec2> p = statedPoints(args[r]);
+                const std::size_t n = p.size();
+                if (n < 8) { std::fprintf(stderr, "lanes_tool: %s: ramp %s has too few points\n", argv[2], args[r].c_str()); return 1; }
+                // each point read back into the stepped frame: every (station, offset) that sets out to it exactly. Inside the
+                // freeway's bend two segments' frames overlap, so a point has two readings; outside it a corner the frame
+                // skips has none. First the reading nearest the freeway; once the circle is fitted, the one nearest it.
+                std::vector<std::vector<Vec2>> readings(n);
+                for (std::size_t i = 0; i < n; ++i)
+                    for (std::size_t k = 0; k + 1 < line.size(); ++k) {
+                        const double len = ls[k + 1] - ls[k];
+                        const Vec2 t = (line[k + 1] - line[k]) / len;
+                        const double u = dot(p[i] - line[k], t);
+                        if (u < kVertexZone || u > len - kVertexZone) continue;
+                        readings[i].push_back(Vec2(ls[k] + u, dot(p[i] - line[k], perp(t))));
+                    }
+                std::vector<Vec2> sv(n);
+                std::vector<char> read(n, 0);
+                for (std::size_t i = 0; i < n; ++i)
+                    for (const Vec2& c : readings[i])
+                        if (!read[i] || std::fabs(c.y) < std::fabs(sv[i].y)) { sv[i] = c; read[i] = 1; }
+                // the circle the readings fit (least squares on x^2 + y^2 = 2ax + 2by + c): on all, then on those near it
+                Vec2 centre;
+                double radius = 0;
+                std::vector<char> use = read;   // (the first fit on the middle half: the legs lie off the circle)
+                for (std::size_t i = 0; i < n; ++i) use[i] = read[i] && i >= n / 4 && i < n - n / 4;
+                for (int pass = 0; pass < 5; ++pass) {
+                    if (pass >= 2)   // each point's reading nearest the circle fitted so far
+                        for (std::size_t i = 0; i < n; ++i)
+                            for (const Vec2& c : readings[i])
+                                if (std::fabs((c - centre).length() - radius) < std::fabs((sv[i] - centre).length() - radius)) sv[i] = c;
+                    double m[3][4] = {};
+                    for (std::size_t i = 0; i < n; ++i) {
+                        if (!use[i]) continue;
+                        const double row[3] = {2 * sv[i].x, 2 * sv[i].y, 1.0}, rhs = dot(sv[i], sv[i]);
+                        for (int a = 0; a < 3; ++a) {
+                            for (int b = 0; b < 3; ++b) m[a][b] += row[a] * row[b];
+                            m[a][3] += row[a] * rhs;
+                        }
+                    }
+                    for (int a = 0; a < 3; ++a)   // Gauss-Jordan on the 3x3 normal equations
+                        for (int b = 0; b < 3; ++b) {
+                            if (a == b) continue;
+                            const double f = m[b][a] / m[a][a];
+                            for (int c = 0; c < 4; ++c) m[b][c] -= f * m[a][c];
+                        }
+                    centre = Vec2(m[0][3] / m[0][0], m[1][3] / m[1][1]);
+                    radius = std::sqrt(m[2][3] / m[2][2] + dot(centre, centre));
+                    const double keep = pass == 0 ? 2.0 : kArcOn;
+                    for (std::size_t i = 0; i < n; ++i) use[i] = read[i] && std::fabs((sv[i] - centre).length() - radius) < keep;
+                }
+                std::size_t first = n, last = 0;
+                double rms = 0;
+                int on = 0;
+                for (std::size_t i = 0; i < n; ++i)
+                    if (use[i]) {
+                        first = std::min(first, i);
+                        last = std::max(last, i);
+                        const double e = (sv[i] - centre).length() - radius;
+                        rms += e * e;
+                        ++on;
+                    }
+                if (on < 8) { std::fprintf(stderr, "lanes_tool: %s: ramp %s has no arc in the frame of %s/%s\n", argv[2], args[r].c_str(), args[0].c_str(), args[1].c_str()); return 1; }
+                // the legs: each point's reading nearest the one before it, walking out from the arc
+                for (std::size_t i = first; i-- > 0;)
+                    for (const Vec2& c : readings[i])
+                        if (read[i + 1] && (c - sv[i + 1]).length() < (sv[i] - sv[i + 1]).length()) sv[i] = c;
+                for (std::size_t i = last + 1; i < n; ++i)
+                    for (const Vec2& c : readings[i])
+                        if (read[i - 1] && (c - sv[i - 1]).length() < (sv[i] - sv[i - 1]).length()) sv[i] = c;
+                // the arc: its points evenly round the circle, from its first reading's direction to its last's (a point the
+                // steps had pushed off the circle, or bunched along it, goes back in its turn), set out in the smooth frame
+                std::vector<Vec2> q = p;
+                std::vector<Vec2> moveBy(n);
+                std::vector<char> moved(n, 0);
+                {
+                    double sweep = 0;
+                    for (std::size_t i = first; i < last; ++i) {
+                        const Vec2 a = sv[i] - centre, b = sv[i + 1] - centre;
+                        sweep += std::atan2(cross(a, b), dot(a, b));
+                    }
+                    const double from = std::atan2(sv[first].y - centre.y, sv[first].x - centre.x);
+                    for (std::size_t i = first; i <= last; ++i) {
+                        const double th = from + sweep * static_cast<double>(i - first) / static_cast<double>(last - first);
+                        q[i] = smoothAt(centre + Vec2(std::cos(th), std::sin(th)) * radius);
+                    }
+                }
+                // the legs: set out in the smooth frame by the arc, easing back to their stated points at the gore (the leg
+                // along the crossing road was set out in that road's own frame there, and the gore stays where its anchor is)
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (i >= first && i <= last) continue;
+                    const bool startLeg = i < first;
+                    const double legLength = startLeg ? static_cast<double>(first) : static_cast<double>(n - 1 - last);
+                    const double fromArc = startLeg ? static_cast<double>(first - i) : static_cast<double>(i - last);
+                    const double weight = 1.0 - smoothstep01(fromArc / legLength);
+                    if (read[i]) {
+                        moveBy[i] = (smoothAt(sv[i]) - p[i]) * weight;
+                        moved[i] = 1;
+                    }
+                }
+                for (std::size_t i = 0; i < n; ++i) {   // a leg point the frame skipped: moved as its neighbours are
+                    if ((i >= first && i <= last) || moved[i]) continue;
+                    std::size_t a = i, b = i;
+                    while (a > 0 && !moved[a] && !(a >= first && a <= last)) --a;
+                    while (b + 1 < n && !moved[b] && !(b >= first && b <= last)) ++b;
+                    const Vec2 ma = moved[a] ? moveBy[a] : (a >= first && a <= last ? q[a] - p[a] : Vec2());
+                    const Vec2 mb = moved[b] ? moveBy[b] : (b >= first && b <= last ? q[b] - p[b] : Vec2());
+                    moveBy[i] = b == a ? ma : ma + (mb - ma) * (static_cast<double>(i - a) / static_cast<double>(b - a));
+                }
+                for (std::size_t i = 0; i < n; ++i)
+                    if (i < first || i > last) q[i] = p[i] + moveBy[i];
+                // in words: the fit, how far the points moved, and the sharpest turn from one point to the next before and after
+                auto sharpest = [](const std::vector<Vec2>& v) {
+                    double worst = 0;
+                    for (std::size_t i = 1; i + 1 < v.size(); ++i) {
+                        const Vec2 a = normalize(v[i] - v[i - 1]), b = normalize(v[i + 1] - v[i]);
+                        worst = std::max(worst, std::fabs(std::atan2(cross(a, b), dot(a, b))) * RAD_TO_DEG);
+                    }
+                    return worst;
+                };
+                double most = 0, ends = 0;
+                for (std::size_t i = 0; i < n; ++i) most = std::max(most, (q[i] - p[i]).length());
+                ends = std::max((q[0] - p[0]).length(), (q[n - 1] - p[n - 1]).length());
+                std::printf("%s: %s: arc points %zu-%zu of %zu on a circle of %.2f m in the frame (rms %.3f m, %d readings); "
+                            "points moved up to %.2f m (its ends %.2f m); sharpest turn between points %.1f -> %.1f degrees\n",
+                            argv[2], args[r].c_str(), first, last, n, radius, std::sqrt(rms / on), on, most, ends, sharpest(p), sharpest(q));
+                nlohmann::json pts = nlohmann::json::array();
+                for (const Vec2& v : q) pts.push_back({std::round(v.x * 100) / 100, std::round(v.y * 100) / 100});
+                out = setEdgeMemberText(out, args[r], {"path", "points"}, pts, &err);
+                if (out.empty()) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+            }
+        }
+        try { (void)RoadLabGraph::fromJson(nlohmann::json::parse(out), dir.empty() ? "." : dir); }
+        catch (const std::exception& ex) { std::fprintf(stderr, "lanes_tool: %s: would not read back (%s); not written\n", argv[2], ex.what()); return 1; }
+        if (!write) { std::printf("%s: not written (--write)\n", argv[2]); return 0; }
+        std::ofstream(argv[2], std::ios::binary) << out;
+        std::printf("wrote %s (%zu bytes before, %zu after)\n", argv[2], text.size(), out.size());
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "model") == 0) {
+        // THE ROAD MODEL (road_model.h, ADR-0417): the roads built, the model assembled from the build; `model` writes its
+        // dump (model.txt), its report (report.txt: what it holds, what is not stated, where the build does not match) and
+        // a map (model.svg, the kerb parking spaces drawn on it), and the kerb parking spaces in words (parking.txt,
+        // ADR-0439). --door x y: where that plan point fronts the road, as the model answers it.
+        std::string outDir = ".";
+        std::vector<Vec2> doors;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) outDir = argv[++i];
+            else if (std::strcmp(argv[i], "--door") == 0 && i + 2 < argc) { doors.emplace_back(std::atof(argv[i + 1]), std::atof(argv[i + 2])); i += 2; }
+        }
+        if (!makeOutDir(outDir)) return 1;
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        std::unique_ptr<Result> rp;
+        try { rp = build(RoadLabGraph::load(argv[2])); } catch (const std::exception& e) { std::fprintf(stderr, "lanes: %s\n", e.what()); return 1; }
+        const double buildSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+        const RoadModel model = assembleRoadModel(*rp, LaneGraphOptions());   // (no vehicles named: `lanegraph` is the lane level's command)
+        const double modelSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t1).count();
+        std::printf("%s: built in %.1f s, the model assembled in %.2f s: %zu junctions, %zu streets, %zu lanes, %zu connections, %zu problems\n", argv[2],
+                    buildSeconds, modelSeconds, model.junctions.size(), model.streets.size(), model.lanes.size(), model.connections.size(),
+                    model.problems.size());
+        std::ofstream(outDir + "/model.txt") << dumpRoadModel(model);
+        std::ofstream(outDir + "/report.txt") << reportRoadModel(model);
+        std::ofstream(outDir + "/model.svg") << roadModelSvg(model);
+        {   // THE KERB PARKING SPACES (ADR-0439): every space in words, and what the model holds of them in one line
+            std::ofstream parking(outDir + "/parking.txt");
+            for (const std::string& line : kerbSpaceLines(model)) parking << line;
+            const KerbSpaceCounts c = kerbSpaceCounts(model);
+            // how each space really lies: the shortest on the ground (a space on the inside of a bend is shorter than its
+            // stretch of the spine), and how many have no kerb lane path beside them
+            uint32_t noLane = 0;
+            Real shortest = std::numeric_limits<Real>::infinity();
+            std::string shortestName;
+            for (std::size_t s = 0; s < model.streets.size(); ++s) {
+                const ModelStreetId street(static_cast<uint32_t>(s));
+                for (const KerbSpace& space : model.kerbSpacesOf(street)) {
+                    noLane += model.kerbLaneBeside(space).valid() ? 0u : 1u;
+                    const RoadFrontage a = model.frontageOn(street, space.from, space.dir), b = model.frontageOn(street, space.to, space.dir);
+                    const Real offset = model.streets[s].section.parkingOffset;
+                    const Real onGround = ((b.on + b.towards * offset) - (a.on + a.towards * offset)).length();
+                    if (onGround < shortest) { shortest = onGround; shortestName = model.kerbSpaceName(space); }
+                }
+            }
+            std::printf("kerb parking: %u streets state a parking band, %u hold spaces: %u spaces along %.1f m of kerb; %u with no kerb lane "
+                        "path beside them", c.streetsWithBand, c.streets, c.spaces, c.kerbMetres, noLane);
+            if (c.spaces) std::printf("; the shortest on the ground %.2f m (%s)", shortest, shortestName.c_str());
+            std::printf("\n");
+        }
+        for (const Vec2& door : doors) {
+            const RoadFrontage f = model.frontageAt(door);
+            if (!f.valid()) { std::printf("door (%.2f, %.2f): no road a building may front\n", door.x, door.y); continue; }
+            std::printf("door (%.2f, %.2f): fronts %s at station %.2f, the kerb of the traffic running %s the spine, %.2f m from the centre line\n",
+                        door.x, door.y, f.street.valid() ? ("street " + model.streets[f.street.index].id).c_str()
+                                                         : ("junction " + model.junctions[f.junction.index].id).c_str(),
+                        f.station, f.dir > 0 ? "along" : "against", f.distance);
+            Vec2 walk;
+            if (model.sidewalkBeside(f, walk)) std::printf("  the nearest place to walk: (%.2f, %.2f)\n", walk.x, walk.y);
+            else std::printf("  no sidewalk beside it\n");
+            const KerbLanePlace lane = model.kerbLaneBeside(f);
+            if (lane.valid()) std::printf("  set down in the kerb lane: lane path %u at %.2f m along, (%.2f, %.2f)\n", lane.path.index, lane.along, lane.at.x, lane.at.y);
+            else std::printf("  no kerb lane path beside it\n");
+            for (const KerbSpaceNear& n : model.kerbSpacesNear(f, 200.0, 5))
+                std::printf("  space %s: %.1f m on foot, a car in it at (%.2f, %.2f)\n", model.kerbSpaceName(n.space).c_str(), n.distance, n.at.x, n.at.y);
+        }
+        std::printf("wrote %s/model.txt, report.txt, model.svg, parking.txt\n", outDir.c_str());
+        return 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "regions-lots") == 0) {
+        // THE LOTS GROWN AGAIN (moves nothing, saves nothing but the files named here): the
+        // level's city bundle as it is (run with RT_BUNDLE_WRITE=0: a bundle that is not current is baked in memory, never
+        // written), its lots grown again in memory by the existing lot pass from the bundle's own city products, every lot
+        // dumped (lots_grown.txt) beside the lots the bundle stores (lots_stored.txt)
+        std::string outDir = ".";
+        for (int i = 3; i + 1 < argc; ++i)
+            if (std::strcmp(argv[i], "--out") == 0) outDir = argv[i + 1];
+        if (!makeOutDir(outDir)) return 1;
+        bundle::LevelInputs in;
+        std::string err;
+        if (!bundle::loadLevelInputs(argv[2], in, &err)) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+        const std::vector<CityEntity> ents = cityEntities(in.level);
+        if (ents.empty()) { std::fprintf(stderr, "lanes_tool: %s has no lane-built city\n", argv[2]); return 1; }
+        std::string status;
+        const std::shared_ptr<bundle::Bundle> b = levelCityBundle(in, &status);
+        std::printf("bundle: %s\n", status.c_str());
+        if (!b) return 1;
+        CityProducts p;
+        if (!readCityProducts(*b, ents.back().ordinal, p, &err)) { std::fprintf(stderr, "lanes_tool: %s\n", err.c_str()); return 1; }
+        NetLotResult stored;
+        if (!lotcache::readLotResult(*b, kLotsSectionPrefix, stored, &err, false)) { std::fprintf(stderr, "lanes_tool: stored lots: %s\n", err.c_str()); return 1; }
+        const LotsCityInputs city = lotsCityInputs(p);   // the lots producer's inputs, from the same sections it reads
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        const NetLotResult grown = growLotsForLevel(in, city);
+        std::printf("grew %zu lots in memory in %.1f s (the bundle stores %zu)\n", grown.lots.size(),
+                    std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), stored.lots.size());
+        const std::string dumpGrown = lotDump(grown.lots), dumpStored = lotDump(stored.lots);
+        std::ofstream(outDir + "/lots_grown.txt") << dumpGrown;
+        std::ofstream(outDir + "/lots_stored.txt") << dumpStored;
+        std::printf("the lots grown in memory and the lots the bundle stores dump %s\n", dumpGrown == dumpStored ? "byte-identical" : "DIFFERENTLY");
+        // the grown part meshes, counted and hashed (positions, normals, colours, uvs, indices), so two grows' geometry compare
+        for (const std::vector<RenderMesh>* set : {&grown.parts, &grown.flatParts}) {
+            bundle::Fnv h;
+            std::size_t vertices = 0, indices = 0;
+            for (const RenderMesh& m : *set) {
+                h.pod(m.materialIndex);
+                for (const Vertex& v : m.vertices) {
+                    h.pod(v.position);
+                    h.pod(v.normal);
+                    h.pod(v.color);
+                    h.pod(v.u);
+                    h.pod(v.v);
+                }
+                if (!m.indices.empty()) h.bytes(m.indices.data(), m.indices.size() * sizeof(m.indices[0]));
+                vertices += m.vertices.size();
+                indices += m.indices.size();
+            }
+            std::printf("%s: %zu meshes, %zu vertices, %zu indices, hash %016llx\n", set == &grown.parts ? "parts" : "flat parts", set->size(), vertices,
+                        indices, static_cast<unsigned long long>(h.h));
+        }
+        // where they front, as the lot pass recorded it (ADR-0474)
+        std::size_t buildings = 0, buildingsStated = 0, doors = 0, doorsStated = 0;
+        for (const LotBuilding& lb : grown.lots) {
+            if (lb.units.empty()) continue;
+            ++buildings;
+            buildingsStated += lb.frontage.onStreet() ? 1 : 0;
+            for (const BuildingUnit& u : lb.units)
+                for (const DoorSpec& d : u.doors) {
+                    ++doors;
+                    doorsStated += d.frontage.onStreet() ? 1 : 0;
+                }
+        }
+        std::printf("frontage: %zu of %zu buildings and %zu of %zu doors state the street they front\n", buildingsStated, buildings, doorsStated, doors);
+        // the lots' paths as walkways (ADR-0476): where their ends land, the doors on them, and what the built model
+        // says does not land
+        {
+            std::size_t ways = 0, onStreet = 0, onWalkway = 0, deadEnd = 0, doorsOnPath = 0;
+            for (const LotBuilding& lb : grown.lots) {
+                ways += lb.walkways.size();
+                for (const ModelWalkway& w : lb.walkways)
+                    for (const WalkwayEnd& e : w.ends) {
+                        onStreet += e.meets.onStreet() ? 1 : 0;
+                        onWalkway += e.meets.onWalkway() ? 1 : 0;
+                        deadEnd += e.deadEnd ? 1 : 0;
+                    }
+                for (const BuildingUnit& u : lb.units)
+                    for (const DoorSpec& d : u.doors) doorsOnPath += d.frontage.onWalkway() ? 1 : 0;
+            }
+            std::printf("walkways: %zu; ends on a street %zu, on another walkway %zu, dead ends %zu; doors on a walkway %zu\n", ways, onStreet,
+                        onWalkway, deadEnd, doorsOnPath);
+            const LevelBuiltRoads built = obtainLevelRoadModel(in, levelRoadModelCacheDir());
+            const std::vector<WalkwayProblem> faults = stateLotWalkways(built.cities, grown.lots);
+            const int c = lotsCity(built.cities);
+            std::printf("stated on city %d's road model: %zu walkways, %zu faults%s%s\n", c,
+                        c >= 0 && built.cities[static_cast<std::size_t>(c)] ? built.cities[static_cast<std::size_t>(c)]->walkways.size() : 0,
+                        faults.size(), faults.empty() ? "" : ": ", describeWalkwayProblems(faults).c_str());
+            for (std::size_t k = 0; k < faults.size() && k < 12; ++k) std::printf("  %s\n", faults[k].why.c_str());
+        }
+        std::printf("wrote %s/lots_grown.txt, lots_stored.txt\n", outDir.c_str());
         return 0;
     }
     if (argc == 3 && std::strcmp(argv[1], "interchange-demo") == 0) {
@@ -151,9 +890,509 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < rep.undeclared.size() && (i < 20 || std::getenv("LANES_ALL_UNDECLARED")); ++i) std::printf("  not in the plan: %s\n", rep.undeclared[i].c_str());
         return 0;
     }
-    if (argc < 3 || (std::strcmp(argv[1], "build") != 0 && std::strcmp(argv[1], "twin") != 0 && std::strcmp(argv[1], "blocks") != 0)) {
+    if (argc >= 3 && std::strcmp(argv[1], "buslines") == 0) {
+        // THE TOWN'S BUS LINES (ADR-0482): laid over the road model built from the road file, for a bus (the level fleet's:
+        // --vehicle tag:radius:width[:length], default bus:7.3:2.55:11.45, with a car beside it as the level's model is
+        // checked), the report printed; --write puts them into the file as its "bus_lines" (ADR-0481), in place.
+        // --lines N, --spacing M, --hub-every M: the planner's numbers (bus_planner.h BusPlanParams).
+        using engine::roads::BusPlanParams;
+        using engine::roads::BusPlan;
+        using engine::roads::RouteClass;
+        using engine::roads::planBusLines;
+        using engine::roads::busLinesJson;
+        LaneGraphOptions lgo;
+        BusPlanParams bp;
+        bool write = false;
+        for (int i = 3; i < argc; ++i) {
+            if (std::strcmp(argv[i], "--write") == 0) write = true;
+            if (i + 1 >= argc) continue;
+            if (std::strcmp(argv[i], "--lines") == 0) bp.lines = std::atoi(argv[i + 1]);
+            if (std::strcmp(argv[i], "--spacing") == 0) bp.spacing = std::atof(argv[i + 1]);
+            if (std::strcmp(argv[i], "--hub-every") == 0) bp.hubEvery = std::atof(argv[i + 1]);
+            if (std::strcmp(argv[i], "--vehicle") == 0) {
+                const std::string spec = argv[i + 1];
+                const std::size_t a = spec.find(':'), b = a == std::string::npos ? a : spec.find(':', a + 1);
+                if (b == std::string::npos) { std::fprintf(stderr, "lanes: --vehicle wants tag:radius:width[:length], not %s\n", spec.c_str()); return 2; }
+                const std::size_t c = spec.find(':', b + 1);
+                VehicleSize v;
+                v.tag = spec.substr(0, a);
+                v.turningRadius = std::atof(spec.substr(a + 1, b - a - 1).c_str());
+                v.width = std::atof(spec.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1).c_str());
+                if (c != std::string::npos) v.length = std::atof(spec.substr(c + 1).c_str());
+                lgo.vehicles.push_back(v);
+            }
+        }
+        if (lgo.vehicles.empty()) {
+            VehicleSize car, bus;
+            car.tag = "car";
+            car.turningRadius = 6.15;
+            car.width = 2.05;
+            car.length = 5.57;
+            bus.tag = "bus";
+            bus.turningRadius = 7.30;
+            bus.width = 2.55;
+            bus.length = 11.45;
+            lgo.vehicles = {car, bus};
+        }
+        // A LEVEL (a file with no "edges"): the model the level drives on, exactly (obtainLevelRoadModel: from its cache or
+        // built, its turns checked for the level's own fleet), and the lines written into its first city's road file. A
+        // ROAD FILE: built here, for the vehicles above.
+        std::string roadFile = argv[2];
+        std::shared_ptr<const RoadModel> modelHeld;
+        {
+            std::ifstream probe(argv[2]);
+            nlohmann::json head;
+            try { probe >> head; } catch (const std::exception&) { head = nlohmann::json(); }
+            if (head.is_object() && !head.contains("edges")) {
+                bundle::LevelInputs in;
+                std::string err;
+                if (!bundle::loadLevelInputs(argv[2], in, &err)) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], err.c_str()); return 1; }
+                const std::vector<CityEntity> ents = cityEntities(in.level);
+                if (ents.empty() || ents.front().graphPath.empty()) { std::fprintf(stderr, "lanes_tool: %s has no lane-built city with a road file\n", argv[2]); return 1; }
+                roadFile = ents.front().graphPath;
+                const LevelBuiltRoads built = obtainLevelRoadModel(in, levelRoadModelCacheDir());
+                if (!built.model) { std::fprintf(stderr, "lanes_tool: %s: %s\n", argv[2], built.error.c_str()); return 1; }
+                modelHeld = built.model;
+                // (--as TAG: plan for another of the fleet's vehicles, to see where a car can go that a bus cannot)
+                std::string as = "bus";
+                for (int i = 3; i + 1 < argc; ++i)
+                    if (std::strcmp(argv[i], "--as") == 0) as = argv[i + 1];
+                bool named = false;
+                for (const VehicleSize& v : built.vehicles.vehicles)
+                    if (v.tag == as) { lgo.vehicles = {v}; named = true; }
+                if (!named) { std::fprintf(stderr, "lanes_tool: the level's fleet has no %s\n", as.c_str()); return 1; }
+                std::printf("the level's road model: %s; its road file %s\n", describeLevelRoadModel(built).c_str(), roadFile.c_str());
+            }
+        }
+        if (!modelHeld) {
+            std::unique_ptr<Result> rp;
+            try { rp = build(RoadLabGraph::load(argv[2])); } catch (const std::exception& e) { std::fprintf(stderr, "lanes: %s\n", e.what()); return 1; }
+            LaneGraphBuild lg;
+            modelHeld = std::make_shared<const RoadModel>(assembleRoadModel(*rp, lgo, &lg));
+            if (!lg.error.empty()) { std::fprintf(stderr, "lanes: %s\n", lg.error.c_str()); return 1; }
+        }
+        const RoadModel& model = *modelHeld;
+        // the bus as the router sees it: the tag of the last vehicle named (the bus), its turning circle, a bus's top speed
+        RouteClass busClass;
+        const VehicleSize& bv = lgo.vehicles.back();
+        for (std::size_t t = 0; t < model.laneLevel.vehicleTagNames.size(); ++t)
+            if (model.laneLevel.vehicleTagNames[t] == bv.tag) busClass.tags |= TagMask(1) << t;
+        busClass.tightestTurnRadius = bv.turningRadius;
+        busClass.topSpeed = 28.0;   // (vehicles.lua's bus)
+        // (as the city sim drives: no lane changes yet, city_sim.cpp DrivingSettings::laneChanges; --lane-changes to plan
+        // for a driving that has them)
+        busClass.laneChanges = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--lane-changes") == 0) busClass.laneChanges = true;
+        bool where = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--where") == 0) where = true;
+        if (busClass.tags == 0) { std::fprintf(stderr, "lanes: the road model knows no vehicle tag \"%s\"\n", bv.tag.c_str()); return 1; }
+        // --towns (a level): each town its own loops, inside its limits (the level's districts hubs: `_place` and
+        // `limits`, as the lots read them; ADR-0574), the lines named and numbered by the town; otherwise the one plan
+        // over the whole model
+        struct TownArea {
+            std::string name;
+            std::vector<engine::Poly2> limits;
+            engine::Vec2 centre{0, 0};   // (its first hub's `at`)
+        };
+        std::vector<TownArea> towns;
+        bool byTown = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--towns") == 0) byTown = true;
+        if (byTown) {
+            std::ifstream lf(argv[2]);
+            nlohmann::json lv;
+            try { lf >> lv; } catch (const std::exception&) { lv = nlohmann::json(); }
+            const nlohmann::json hubs = lv.is_object() ? lv.value("citysim", nlohmann::json::object()).value("districts", nlohmann::json::object())
+                                                          .value("hubs", nlohmann::json::array())
+                                                    : nlohmann::json::array();
+            for (const nlohmann::json& hj : hubs) {
+                if (!hj.is_object() || !hj.contains("limits") || !hj["limits"].is_array()) continue;
+                const std::string name = hj.value("_place", std::string());
+                if (name.empty()) continue;
+                TownArea* t = nullptr;
+                for (TownArea& have : towns)
+                    if (have.name == name) t = &have;
+                if (!t) {
+                    towns.push_back({name, {}, {0, 0}});
+                    t = &towns.back();
+                    if (hj.contains("at") && hj["at"].is_array() && hj["at"].size() >= 2)
+                        t->centre = engine::Vec2(hj["at"][0].get<double>(), hj["at"][1].get<double>());
+                }
+                for (const nlohmann::json& rj : hj["limits"]) {
+                    engine::Poly2 ring;
+                    for (const nlohmann::json& q : rj)
+                        if (q.is_array() && q.size() >= 2) ring.push_back(engine::Vec2(q[0].get<double>(), q[1].get<double>()));
+                    if (ring.size() >= 3) t->limits.push_back(std::move(ring));
+                }
+            }
+            if (towns.empty()) { std::fprintf(stderr, "lanes_tool: --towns: %s names no hub with a `_place` and `limits`\n", argv[2]); return 1; }
+        } else {
+            towns.push_back({"", {}, {0, 0}});
+        }
+        std::vector<ModelBusLine> allLines;
+        for (const TownArea& town : towns) {
+            BusPlanParams tp = bp;
+            if (!town.name.empty()) {
+                tp.area = town.limits;
+                tp.namePrefix = town.name + " ";
+                tp.kind = "local";
+                tp.idPrefix.clear();
+                for (char ch : town.name)
+                    if (std::isalnum(static_cast<unsigned char>(ch))) tp.idPrefix += ch;   // ("Carrcombe Harbor" -> CarrcombeHarbor1)
+            }
+            const BusPlan plan = planBusLines(model, busClass, tp);
+            std::printf("bus lines for %s%s%s: %d hubs, %zu lines; coverage %.1f%% of the sidewalk streets within %.0f m of a stop, street share %.1f%%\n",
+                        roadFile.c_str(), town.name.empty() ? "" : ", ", town.name.c_str(), plan.hubs, plan.lines.size(),
+                        plan.coverage * 100.0, bp.reach, plan.streetShare * 100.0);
+            for (const ModelBusLine& L : plan.lines) {
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
+                for (const ModelBusStop& st : L.stops) {
+                    std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
+                    if (where) {   // --where: where the bus stands there (x, z), to frame a shot
+                        const KerbLanePlace at = model.busStopLane(st);
+                        if (at.valid()) std::printf(" at %.1f %.1f", at.at.x, at.at.y);
+                    }
+                }
+                std::printf("\n");
+            }
+            for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
+            allLines.insert(allLines.end(), plan.lines.begin(), plan.lines.end());
+        }
+        // --regional (with --towns): THE LINES BETWEEN THE TOWNS (ADR-0574), the island ring both ways round, each
+        // calling near every town's centre it can reach both ways; labelled X1, X2
+        bool regional = false;
+        for (int i = 3; i < argc; ++i)
+            if (std::strcmp(argv[i], "--regional") == 0) regional = true;
+        if (regional && byTown) {
+            BusPlanParams rp = bp;
+            for (const TownArea& t : towns) rp.givenHubs.push_back({t.centre, t.name});
+            rp.bothWays = true;
+            rp.kind = "regional";
+            rp.idPrefix = "X";
+            rp.labelPrefix = "X";
+            rp.namePrefix = "Island Ring ";
+            rp.reusePrice = 0;
+            rp.spacing = 300;
+            rp.stopsWithin = 450;
+            rp.stopsPerHub = 2;
+            const BusPlan plan = planBusLines(model, busClass, rp);
+            std::printf("regional lines for %s: %d towns, %zu lines\n", roadFile.c_str(), plan.hubs, plan.lines.size());
+            for (const ModelBusLine& L : plan.lines) {
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
+                for (const ModelBusStop& st : L.stops) std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
+                std::printf("\n");
+            }
+            for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
+            allLines.insert(allLines.end(), plan.lines.begin(), plan.lines.end());
+        }
+        if (write) {
+            std::ifstream in(roadFile);
+            std::stringstream ss;
+            ss << in.rdbuf();
+            std::string err;
+            const std::string out = insertBusLinesText(ss.str(), busLinesJson(allLines), &err);
+            if (out.empty()) { std::fprintf(stderr, "lanes: %s\n", err.c_str()); return 1; }
+            std::ofstream o(roadFile);
+            o << out;
+            std::printf("written into %s (%zu lines)\n", roadFile.c_str(), allLines.size());
+        }
+        return allLines.empty() ? 1 : 0;
+    }
+    if (argc >= 3 && std::strcmp(argv[1], "lanegraph") == 0) {
+        // THE LANE GRAPH (#237, #238): the built lanes cut into sections, the junctions and the connectors through them;
+        // its text dump, its problems, how much of it a car can get round, and a plan SVG in --out.
+        // --vehicle tag:radius:width[:length] (again for each): a vehicle tag every lane is open to, the tightest radius
+        // its path may have, its width and its body's length (metres; none: swept as a point). None given: the tool's two
+        // test vehicles below.
+        // --junction J (again for each): also junction_J.svg, the plan close up round junction J, and junction_J.txt, its
+        // connectors and every crossing point on them.
+        std::string outDir = ".";
+        LaneGraphOptions lgo;
+        std::vector<uint32_t> closeUps;
+        for (int i = 3; i + 1 < argc; ++i) {
+            if (std::strcmp(argv[i], "--out") == 0) outDir = argv[i + 1];
+            if (std::strcmp(argv[i], "--junction") == 0) closeUps.push_back(static_cast<uint32_t>(std::atoi(argv[i + 1])));
+            if (std::strcmp(argv[i], "--vehicle") == 0) {
+                const std::string spec = argv[i + 1];
+                const std::size_t a = spec.find(':'), b = a == std::string::npos ? a : spec.find(':', a + 1);
+                if (b == std::string::npos) { std::fprintf(stderr, "lanes: --vehicle wants tag:radius:width[:length], not %s\n", spec.c_str()); return 2; }
+                const std::size_t c = spec.find(':', b + 1);   // the body's length, when given (#284 item 9)
+                VehicleSize v;
+                v.tag = spec.substr(0, a);
+                v.turningRadius = std::atof(spec.substr(a + 1, b - a - 1).c_str());
+                v.width = std::atof(spec.substr(b + 1, c == std::string::npos ? std::string::npos : c - b - 1).c_str());
+                if (c != std::string::npos) v.length = std::atof(spec.substr(c + 1).c_str());
+                lgo.vehicles.push_back(v);
+            }
+        }
+        // The tool's test vehicles: a car (about a 5 m turning radius, 1.9 m wide) and a long vehicle (a bus or a
+        // lorry: about 10 m, 2.6 m). Names and sizes for looking at the lab's roads; the driving model's own vehicles
+        // are its data, passed in by whoever builds the graph for it.
+        if (lgo.vehicles.empty()) {
+            VehicleSize car, longVehicle;
+            car.tag = "car";
+            car.turningRadius = 5.0;
+            car.width = 1.9;
+            longVehicle.tag = "long_vehicle";
+            longVehicle.turningRadius = 10.0;
+            longVehicle.width = 2.6;
+            lgo.vehicles = {car, longVehicle};
+        }
+        if (!makeOutDir(outDir)) return 1;
+        const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+        std::unique_ptr<Result> rp;
+        try { rp = build(RoadLabGraph::load(argv[2])); } catch (const std::exception& e) { std::fprintf(stderr, "lanes: %s\n", e.what()); return 1; }
+        const double buildMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // THE ROAD MODEL of this build, its lane level with it (ADR-0429), and what building the lane level found
+        LaneGraphBuild lg;
+        const RoadModel model = assembleRoadModel(*rp, lgo, &lg);
+        if (!lg.error.empty()) { std::fprintf(stderr, "lanes: %s\n", lg.error.c_str()); return 1; }
+        const LaneGraph& G = model.laneLevel;
+        uint32_t lanes = 0;
+        for (const Path& p : G.paths) lanes += p.kind == PathKind::Lane ? 1 : 0;
+        uint32_t full = 0, partly = 0, refused = 0, noTurns = 0, fitsNone = 0, noPath = 0;
+        for (const JunctionNote& n : lg.junctionNotes) {
+            if (n.turnsStated == 0) ++noTurns;
+            else if (n.turnsRefused == 0) ++full;
+            else if (n.turnsRefused < n.turnsStated) ++partly;
+            else ++refused;
+        }
+        for (const Refusal& ref : lg.refusals) ++(ref.why == RefusalWhy::NoLanePath ? noPath : fitsNone);
+        std::printf("%s: %u lane paths, %zu connectors (%u straight on, %u near turns, %u far turns) of %zu stated turns, %u fitting no "
+                    "vehicle, %u with no lane path to take them; %zu sections, %zu junctions (%u with every stated turn built, %u some, "
+                    "%u none, %u with no turns), %zu problems; largest part a car can get round: %.1f%% of the lane paths\n",
+                    rp->graph.name.c_str(), lanes, G.paths.size() - lanes, lg.connectorsByTurn[static_cast<int>(Turn::Straight)],
+                    lg.connectorsByTurn[static_cast<int>(Turn::NearTurn)], lg.connectorsByTurn[static_cast<int>(Turn::FarTurn)],
+                    model.turns.size(), fitsNone, noPath, G.sections.size(), G.junctions.size(), full, partly, refused, noTurns,
+                    lg.problems.size(), 100.0 * lg.reachableShare);
+        {
+            // THE ROAD MODEL'S OWN PROBLEMS (its one home: where the paint and the stated junctions disagree, the stated
+            // turns it could not settle -- an arriving lane that takes no turn, an arm with no heading), in model_problems.txt
+            std::ofstream f(outDir + "/model_problems.txt");
+            for (const std::string& p : model.problems) f << p << "\n";
+            uint32_t inJunctions = 0, other = 0;
+            for (const LaneGap& gp : lg.laneGaps) ++(gp.junction != kNoIndex ? inJunctions : other);
+            std::printf("  the road model's own problems: %zu (model_problems.txt); lane stretches with no lane path: %u inside a "
+                        "junction, %u for another reason (each in the problems); %u lanes cars drive made into no lane path\n",
+                        model.problems.size(), inJunctions, other, lg.drivenLanesLeftOut);
+        }
+        std::printf("  lane level %.0f ms (%.0f of it the connectors), the build before it %.0f ms", lg.milliseconds,
+                    lg.connectMilliseconds, buildMs);
+        for (const char* stage : {"lanes", "profiles", "footprints", "surfaces"})
+            if (rp->timings.count(stage)) std::printf(", %s %.0f", stage, 1000 * rp->timings.at(stage));
+        std::printf("\n  left out: %u connector lanes, %u track/footway lanes; %u lanes tidied; joined as stated: %u where a "
+                    "street carries on, %u where a lane leaves its host, %u where one merges into it, %u of them with a gap\n",
+                    lg.connectorsLeftOut, lg.otherLanesLeftOut, lg.tidiedLanes, lg.carryOnJoins, lg.divergeJoins, lg.mergeJoins, lg.joinsWithGap);
+        {
+            // THE CORNER FAULTS (ADR-0426): the stated turns whose drawn corner does not fit a class, by class; one line per
+            // turn in corner_faults.txt (the work list for step 9)
+            std::map<std::string, uint32_t> byTag;
+            std::map<uint32_t, std::string> perTurn;
+            for (const CornerFault& f : lg.cornerFaults) {
+                ++byTag[f.tag.empty() ? std::string("every class") : f.tag];
+                char b[96];
+                std::snprintf(b, sizeof b, " (%.1f, %.1f)", f.at.x, f.at.y);
+                perTurn[f.turn] += " [" + (f.tag.empty() ? std::string("every class") : f.tag) + ": " + f.why + b + "]";
+            }
+            std::printf("  corner faults: %zu over %zu stated turns;", lg.cornerFaults.size(), perTurn.size());
+            for (const std::pair<const std::string, uint32_t>& t : byTag) std::printf(" %s %u;", t.first.c_str(), t.second);
+            std::printf("\n");
+            std::ofstream f(outDir + "/corner_faults.txt");
+            for (const std::pair<const uint32_t, std::string>& t : perTurn) {
+                const ModelTurn& mt = model.turns[t.first];
+                f << model.junctions[mt.junction.index].id << " arm " << mt.fromArm << " -> " << mt.toArm << " " << turnKey(mt.turn) << " "
+                  << model.lanes[mt.from.index].id << " -> " << model.lanes[mt.to.index].id << ":" << t.second << "\n";
+            }
+        }
+        for (std::size_t i = 0; i < G.vehicleTagNames.size() && i < lg.closedTo.size(); ++i)
+            std::printf("  %u connectors closed to %s (too tight for it, or it would leave the paved road)\n", lg.closedTo[i],
+                        G.vehicleTagNames[i].c_str());
+        for (const std::pair<std::string, std::vector<uint32_t>>& o : lg.outside)
+            std::printf("  outside the largest part: %zu lanes %s\n", o.second.size(), o.first.c_str());
+        // EACH VEHICLE TAG'S REACH (ADR-0426): the share of the lane paths in the largest part a vehicle of the tag can get
+        // round and back, the paths it may use only (its tag, no bend tighter than it turns), with the lane changes the lines
+        // allow and with next paths alone (what a car can do while the driving changes no lanes); and the freeway's lane
+        // paths in that part (next paths alone)
+        for (const VehicleSize& v : lgo.vehicles) {
+            const NameIndex bit = LaneGraph::nameIndex(G.vehicleTagNames, v.tag);
+            double share[2] = {0, 0};
+            uint32_t freeway = 0, freewayAll = 0;
+            for (int changes = 1; changes >= 0; --changes) {
+                ReachRules rr;
+                rr.laneChanges = changes != 0;
+                rr.open.assign(G.paths.size(), 0);
+                for (uint32_t p = 0; p < G.paths.size(); ++p)
+                    rr.open[p] = bit < kMaxTagNames && (G.paths[p].vehicleTags & (TagMask(1) << bit)) && G.paths[p].tightestRadius >= v.turningRadius;
+                const ReachableParts parts = reachableParts(G, rr);
+                uint32_t in = 0;
+                freeway = freewayAll = 0;
+                for (uint32_t p = 0; p < G.paths.size(); ++p) {
+                    if (G.paths[p].kind != PathKind::Lane) continue;
+                    const bool inLargest = !parts.sizes.empty() && parts.partOf[p] == parts.largest && rr.open[p];
+                    in += inLargest ? 1 : 0;
+                    const bool fw = model.roadClassOf(PathId(p)) == "freeway";
+                    freewayAll += fw ? 1 : 0;
+                    freeway += fw && inLargest ? 1 : 0;
+                }
+                share[changes] = lanes ? 100.0 * in / lanes : 0.0;
+            }
+            std::printf("  %s: %.1f%% of the lane paths in the largest part it can get round with lane changes, %.1f%% without; freeway "
+                        "lane paths in it without: %u of %u\n", v.tag.c_str(), share[1], share[0], freeway, freewayAll);
+        }
+        {
+            const CrossingReport& cr = lg.crossings;
+            std::printf("  crossing points: %zu (%u crosses, %u joins, %u splits between two paths; %u with crosswalks); of "
+                        "the path pairs, %u reach across two junctions and %u are a connector and a lane; the busiest "
+                        "junction %u has %u; %u junctions with two or more connectors have none; %u far turns have a "
+                        "place to wait inside; long bodies: %u records of their own, %u made longer; %.0f ms\n",
+                        G.crossings.size(), cr.byMeeting[static_cast<int>(Meeting::Cross)],
+                        cr.byMeeting[static_cast<int>(Meeting::Join)], cr.byMeeting[static_cast<int>(Meeting::Split)],
+                        cr.withCrosswalks, cr.betweenJunctions, cr.withLanes, cr.busiestJunction, cr.busiestCount,
+                        cr.junctionsWithout, cr.waitInsidePoints, cr.onlyForLength, cr.widenedForLength, cr.milliseconds);
+        }
+        {
+            // the stated controls and signs, carried through (#240)
+            const ControlPlanReport& cp = lg.controlPlan;
+            std::string controls, kinds;
+            for (const std::pair<std::string, uint32_t>& c : cp.byControl)
+                controls += (controls.empty() ? "" : ", ") + std::to_string(c.second) + " " + c.first;
+            for (const std::pair<std::string, uint32_t>& k : cp.regulations)
+                kinds += (kinds.empty() ? "" : ", ") + std::to_string(k.second) + " " + k.first;
+            std::printf("  controls: %u stated junctions; lane-level junctions: %s; at arriving lanes' ends: %s; posted limits on %u lanes "
+                        "and %u connectors\n", cp.planned, controls.c_str(), kinds.empty() ? "nothing" : kinds.c_str(), cp.lanesPosted,
+                        cp.connectorsPosted);
+        }
+        {
+            // THE BENDS BY ROAD CLASS (#281): each path's tightest measured bend (its bend profile's tightest piece), lanes
+            // by their section's class and connectors by the class of the lane they lead into, so a glance says whether
+            // the numbers look like the roads (a freeway ring in the hundreds of metres, a street corner a few metres).
+            struct Group { std::vector<double> radii; uint32_t bent = 0; double least = kNoBend; uint32_t leastPath = 0; double leastAt = 0; };
+            std::map<std::pair<int, std::string>, Group> groups;   // (lanes 0 / connectors 1, class) -> its paths
+            for (uint32_t p = 0; p < G.paths.size(); ++p) {
+                const Path& path = G.paths[p];
+                const std::string& stated = model.roadClassOf(PathId(p));   // a connector's: the lane's it leads into
+                const std::string cls = stated.empty() ? std::string("?") : stated;
+                Group& gr = groups[{path.kind == PathKind::Lane ? 0 : 1, cls}];
+                const BendSpan t = G.tightestBend(PathId(p));
+                gr.radii.push_back(t.radius);
+                if (std::isfinite(t.radius)) ++gr.bent;
+                if (t.radius < gr.least) { gr.least = t.radius; gr.leastPath = p; gr.leastAt = t.from; }
+            }
+            auto radius = [](double r) {
+                if (!std::isfinite(r)) return std::string("no bend");
+                char b[32];
+                std::snprintf(b, sizeof b, "%.1f m", r);
+                return std::string(b);
+            };
+            std::printf("  bends by road class (each path's tightest measured bend; kinks: %u in lanes, the worst %.1f deg; %u in "
+                        "connectors, the worst %.1f deg; %u where paths join, the worst %.1f deg; bend profiles %zu pieces, "
+                        "%zu bytes):\n", lg.laneKinks, lg.worstLaneKink, lg.connectorKinks, lg.worstConnectorKink,
+                        lg.joinKinks, lg.worstJoinKink, G.bendPieces.size(), lg.bendPieceBytes);
+            std::printf("    %-28s %6s %6s %10s %12s %10s  %s\n", "paths", "count", "bent", "median", "lowest 10%", "minimum", "where the minimum is");
+            for (std::pair<const std::pair<int, std::string>, Group>& kv : groups) {
+                std::vector<double>& rs = kv.second.radii;
+                std::sort(rs.begin(), rs.end());
+                const double median = rs[rs.size() / 2], tenth = rs[rs.size() / 10];
+                const std::string who = (kv.first.first == 0 ? "lanes, " : "connectors into ") + kv.first.second;
+                char where[96] = "-";
+                if (std::isfinite(kv.second.least))
+                    std::snprintf(where, sizeof where, "%s %u from %.1f m along",
+                                  G.paths[kv.second.leastPath].kind == PathKind::Lane ? "lane" : "connector",
+                                  kv.second.leastPath, kv.second.leastAt);
+                std::printf("    %-28s %6zu %6u %10s %12s %10s  %s\n", who.c_str(), rs.size(), kv.second.bent, radius(median).c_str(),
+                            radius(tenth).c_str(), radius(kv.second.least).c_str(), where);
+            }
+        }
+        const std::string dumpPath = outDir + "/lane_graph.txt", problemsPath = outDir + "/problems.txt", svgPath = outDir + "/lane_graph.svg";
+        const std::string reachPath = outDir + "/reach.txt";
+        { std::ofstream f(dumpPath); f << dumpText(G); if (!f) { std::fprintf(stderr, "lanes: cannot write %s\n", dumpPath.c_str()); return 1; } }
+        { std::ofstream f(problemsPath); for (const engine::RoadProblem& p : lg.problems) f << engine::problemLine(p) << "\n"; }
+        {
+            std::ofstream f(reachPath);
+            f << "largest part a car can get round: " << lg.reach.sizes[lg.reach.largest] << " paths (" << 100.0 * lg.reachableShare
+              << "% of the lane paths)\n";
+            for (const std::pair<std::string, std::vector<uint32_t>>& o : lg.outside) {
+                f << o.second.size() << " lanes " << o.first << ":";
+                for (uint32_t p : o.second) f << " " << p;
+                f << "\n";
+            }
+        }
+        // THE PROBLEMS BY KIND (road_problem.h): how many of each, with what the kind means, then the first few in words
+        std::printf("  problems by kind (%zu in all):\n", lg.problems.size());
+        for (const std::pair<engine::RoadProblemKind, uint32_t>& k : engine::problemsByKind(lg.problems))
+            std::printf("    %6u  %-36s %s\n", k.second, engine::problemKindRow(k.first).name, engine::problemKindRow(k.first).meaning);
+        for (std::size_t i = 0; i < lg.problems.size() && i < 10; ++i) std::printf("  problem: %s\n", engine::problemLine(lg.problems[i]).c_str());
+        LaneGraphSvgMarks marks;
+        for (const Refusal& r : lg.refusals) marks.refusedTurns.push_back(r.at);
+        if (!writeLaneGraphSvg(model, svgPath, marks)) { std::fprintf(stderr, "lanes: cannot write %s\n", svgPath.c_str()); return 1; }
+        std::printf("wrote %s, %s, %s, %s\n", dumpPath.c_str(), problemsPath.c_str(), reachPath.c_str(), svgPath.c_str());
+        for (uint32_t j : closeUps) {
+            if (j >= G.junctions.size()) { std::fprintf(stderr, "lanes: no junction %u (%zu junctions)\n", j, G.junctions.size()); return 2; }
+            const Junction& jn = G.junctions[j];
+            // the window: the junction's outline and its connectors, and a margin round them
+            constexpr double kCloseUpMargin = 8.0;
+            std::vector<Vec2> pts(G.planPoints.begin() + jn.box.first, G.planPoints.begin() + jn.box.end());
+            for (uint32_t k = jn.connectors.first; k < jn.connectors.end(); ++k) {
+                const Range& c = G.paths[G.junctionConnectors[k].index].curve;
+                pts.insert(pts.end(), G.points.begin() + c.first, G.points.begin() + c.end());
+            }
+            LaneGraphSvgMarks close = marks;
+            close.cropped = true;
+            bounds(pts, close.cropLo, close.cropHi);
+            close.cropLo = close.cropLo - Vec2(kCloseUpMargin, kCloseUpMargin);
+            close.cropHi = close.cropHi + Vec2(kCloseUpMargin, kCloseUpMargin);
+            const std::string base = outDir + "/junction_" + std::to_string(j);
+            if (!writeLaneGraphSvg(model, base + ".svg", close)) { std::fprintf(stderr, "lanes: cannot write %s.svg\n", base.c_str()); return 1; }
+            // the junction itself (its control, the signs its arriving lanes face), the planned junctions it came from (what
+            // the road graph's control plan says and why), then its connectors, then every crossing point on one of them
+            std::ofstream f(base + ".txt");
+            {
+                // the dump's lines for this junction: its header and the indented lines under it
+                std::istringstream all(dumpText(G));
+                const std::string head = "junction " + std::to_string(j) + ":";
+                bool in = false;
+                for (std::string line; std::getline(all, line);) {
+                    if (line.compare(0, head.size(), head) == 0) in = true;
+                    else if (in && line.compare(0, 2, "  ") != 0) break;
+                    if (in) f << line << "\n";
+                }
+            }
+            if (jn.modelJunction < rp->graph.junctions.size()) {
+                // the stated junction it is (the road model's junction of the same index: the road file's list)
+                const ModelJunction& p = rp->graph.junctions[jn.modelJunction];
+                f << "stated as " << p.id << " at (" << p.at.x << ", " << p.at.y << "): " << p.control << ", \"" << p.why << "\"\n";
+                for (const ModelArm& a : p.arms) {
+                    f << "  arm: road " << a.road << ", its spine running " << (a.spineIn ? "in" : "out") << " at " << a.station << " m";
+                    for (const std::string& r : a.regulations) f << ", " << r;
+                    f << "\n";
+                }
+            }
+            std::vector<uint32_t> records;
+            for (uint32_t k = jn.connectors.first; k < jn.connectors.end(); ++k) {
+                const PathId c = G.junctionConnectors[k];
+                f << engine::dumpPath(G, c);
+                for (uint32_t m = G.paths[c.index].crossings.first; m < G.paths[c.index].crossings.end(); ++m)
+                    records.push_back(G.pathCrossings[m].index);
+            }
+            std::sort(records.begin(), records.end());
+            records.erase(std::unique(records.begin(), records.end()), records.end());
+            for (uint32_t c : records) f << dumpCrossing(G, CrossingId(c));
+            std::printf("wrote %s.svg, %s.txt (%u connectors, %zu crossing points)\n", base.c_str(), base.c_str(),
+                        jn.connectors.count, records.size());
+        }
+        return 0;
+    }
+    if (argc < 3 || (std::strcmp(argv[1], "build") != 0 && std::strcmp(argv[1], "blocks") != 0)) {
         std::fprintf(stderr, "usage: lanes_tool build <graph.json> [--out <dir>]\n"
+                             "       lanes_tool buslines <level.json | graph.json> [--write] [--vehicle tag:radius:width[:length] ...] [--lines N] [--spacing M] [--hub-every M] [--lane-changes] [--where] [--towns [--regional]] [--as TAG]   (the town's bus lines laid over the road model, ADR-0482)\n"
+                             "       lanes_tool lanegraph <graph.json> [--out <dir>] [--vehicle tag:radius:width[:length] ...] [--junction J ...]   (the lane graph: dump, problems, reach, plan SVG; junction close-ups)\n"
                              "       lanes_tool design <graph.json> <out.json> [--plan-crossings]   (the graph with every road's planned profile; built again, taken as given)\n"
+                             "       lanes_tool landings <graph.json> ...   (each ramp end on a street: on the carriageway going its way? #282)\n"
+                             "       lanes_tool layout <graph.json> [--write] [--fresh] [--names]   (the road file's junctions and streets with ids; --write puts them in the file, ADR-0417; --names their names, ADR-0420)\n"
+                             "       lanes_tool model <graph.json> [--out <dir>]   (the road model: model.txt, report.txt, model.svg)\n"
+                             "       lanes_tool regions-lots <level.json> [--out <dir>]   (the level's lots grown in memory, dumped beside the stored ones)\n"
                              "                    [--ramp-width M] [--ramp-shoulder M]   ramp carriageway (default 4.5 m lane, 2.5 m shoulder)\n");
         return 2;
     }
@@ -164,7 +1403,7 @@ int main(int argc, char** argv) {
     bool holes = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--holes") == 0) holes = true;
     bool walls = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--walls") == 0) walls = true;
     if (std::strcmp(argv[1], "blocks") == 0) {
-        // blocks <graph.json> [--citysim level.json] [--out dir]: the engine's block/lot pass on the twin, audited and drawn
+        // blocks <graph.json> [--citysim level.json] [--out dir]: the engine's block/lot pass on the pavement's holes, audited and drawn
         using namespace engine::roads::lanes;
         std::string out = ".", cs; for (int i = 3; i + 1 < argc; ++i) { if (std::strcmp(argv[i], "--out") == 0) out = argv[i + 1]; if (std::strcmp(argv[i], "--citysim") == 0) cs = argv[i + 1]; }
         nlohmann::json citysim = nlohmann::json::object();
@@ -177,7 +1416,8 @@ int main(int argc, char** argv) {
         BlockAudit a = auditBlocks(*r, citysim);
         std::printf("scene-hole blocks: ");
         std::printf("%s", summary(a).c_str());
-        mkdir(out.c_str(), 0755); const std::string svg = out + "/blocks.svg"; writeBlocksSvg(*r, a, svg); std::printf("wrote %s\n", svg.c_str());
+        if (!makeOutDir(out)) return 1;
+        const std::string svg = out + "/blocks.svg"; writeBlocksSvg(*r, a, svg); std::printf("wrote %s\n", svg.c_str());
         {   // --at x y r: what the lot pass put near a point — lots, building part meshes, LOD1 boxes (set LANELAB_AUDIT_PARTS=1 to grow meshes)
             bool at = false; double ax = 0, ay = 0, ar = 30; for (int i = 3; i + 3 < argc; ++i) if (std::strcmp(argv[i], "--at") == 0) { at = true; ax = std::atof(argv[i + 1]); ay = std::atof(argv[i + 2]); ar = std::atof(argv[i + 3]); }
             if (at) {
@@ -198,143 +1438,6 @@ int main(int argc, char** argv) {
             }
         }
         return (a.broken || !a.padConflicts.empty()) ? 2 : 0;
-    }
-    if (std::strcmp(argv[1], "twin") == 0) {
-        // twin <graph.json>: the RoadEntity twin's degree census and the block faces the lot pass would walk
-        using namespace engine::roads::lanes;
-        std::unique_ptr<Result> r = build(RoadLabGraph::load(argv[2]));
-        bool forLots = false; for (int i = 3; i < argc; ++i) if (std::strcmp(argv[i], "--lot-twin") == 0) forLots = true;
-        engine::RoadEntity twin = roadTwin(*r, 60.0, forLots);   // default: what the block/lot pass sees today; --lot-twin: the parked variant
-        std::vector<int> deg(twin.graph.nodes.size(), 0);
-        for (const engine::RoadEdge& e : twin.graph.edges) { ++deg[static_cast<size_t>(e.a)]; ++deg[static_cast<size_t>(e.b)]; }
-        int d1 = 0, d3 = 0, d4 = 0; for (int d : deg) { d1 += d == 1; d3 += d == 3; d4 += d >= 4; }
-        std::printf("twin: %zu nodes, %zu edges; degree-1 %d, T %d, X %d\n", twin.graph.nodes.size(), twin.graph.edges.size(), d1, d3, d4);
-        for (int i = 3; i + 3 < argc; ++i) if (std::strcmp(argv[i], "--nodes") == 0) {   // --nodes x y r: the twin's nodes near a point
-            const engine::Vec2 c(std::atof(argv[i + 1]), std::atof(argv[i + 2])); const double rr = std::atof(argv[i + 3]);
-            for (size_t n = 0; n < twin.graph.nodes.size(); ++n) { const auto& p = twin.graph.nodes[n].pos; if ((p - c).length() > rr) continue;
-                std::printf("  node %zu at (%.2f, %.2f) degree %d:", n, p.x, p.y, deg[n]);
-                for (const engine::RoadEdge& e : twin.graph.edges) if (e.a == static_cast<int>(n) || e.b == static_cast<int>(n)) { const auto& o = twin.graph.nodes[static_cast<size_t>(e.a == static_cast<int>(n) ? e.b : e.a)].pos; std::printf(" ->(%.1f,%.1f) c%d w%.1f%s", o.x, o.y, static_cast<int>(e.klass), e.width, e.baked ? " baked" : ""); }
-                std::printf("\n"); }
-        }
-        engine::RoadGraph rg;   // the twin's street subgraph: freeways and ramps left out
-        for (const engine::RoadNode& n : twin.graph.nodes) rg.nodes.push_back({n.pos});
-        for (const engine::RoadEdge& e : twin.graph.edges) {
-            if (e.baked || e.klass == engine::RoadClass::Freeway || e.klass == engine::RoadClass::Ramp) continue;
-            rg.edges.push_back(engine::RoadEdge{e.a, e.b, e.width, engine::RoadClass::Local, 0});
-        }
-        std::vector<engine::Poly2> faces = engine::extractBlocks(rg);
-        std::printf("street subgraph: %zu edges -> %zu faces\n", rg.edges.size(), faces.size());
-        {   // spurs: a face vertex where the boundary turns straight back (a dead end poking into the block)
-            int spurFaces = 0, spurs = 0;
-            for (const auto& f : faces) { int n = 0; for (size_t i = 0; i < f.size(); ++i) { const auto& a = f[(i + f.size() - 1) % f.size()]; const auto& b = f[i]; const auto& c = f[(i + 1) % f.size()]; engine::Vec2 u1 = b - a, u2 = c - b; double l1 = u1.length(), l2 = u2.length(); if (l1 < 1e-6 || l2 < 1e-6) continue; if (dot(u1, u2) / (l1 * l2) < -0.985) ++n; } if (n) { ++spurFaces; spurs += n; } }
-            int dead = 0; for (int d : deg) dead += d == 1;
-            std::printf("spurs: %d faces carry %d dead-end spurs (twin dead ends: %d)\n", spurFaces, spurs, dead);
-        }
-        std::vector<double> areas; for (const auto& f : faces) { double a = 0; for (size_t i = 0; i < f.size(); ++i) { const auto& p = f[i]; const auto& q = f[(i + 1) % f.size()]; a += p.x * q.y - q.x * p.y; } areas.push_back(a / 2); }
-        std::sort(areas.begin(), areas.end());
-        std::printf("face areas (m2):"); for (size_t i = 0; i < areas.size() && i < 40; ++i) std::printf(" %.0f", areas[i]); std::printf("\n");
-        // the lot pass's first step on each face: inset by the road margin (sidewalk). Collinear vertices are the suspect.
-        double margin = 5.0; for (int i = 3; i + 1 < argc; ++i) if (std::strcmp(argv[i], "--margin") == 0) margin = std::atof(argv[i + 1]);
-        size_t ok = 0, dead = 0; double worst = 1e300; size_t maxVerts = 0;
-        for (const auto& f : faces) {
-            maxVerts = std::max(maxVerts, f.size());
-            engine::Poly2 foot = engine::inset(f, margin); double a = 0;
-            for (size_t i = 0; i < foot.size(); ++i) { const auto& p = foot[i]; const auto& q = foot[(i + 1) % foot.size()]; a += p.x * q.y - q.x * p.y; }
-            a = std::fabs(a / 2);
-            if (foot.size() >= 3 && a > 135 && std::isfinite(a)) ++ok;
-            else {   // a dead face: its size, vertex count, centroid and shortest edge (the inset's reversal trigger)
-                ++dead; double fa = 0, cx = 0, cy = 0, shortest = 1e300;
-                for (size_t i = 0; i < f.size(); ++i) { const auto& p = f[i]; const auto& q = f[(i + 1) % f.size()]; fa += p.x * q.y - q.x * p.y; cx += p.x; cy += p.y; shortest = std::min(shortest, std::hypot(q.x - p.x, q.y - p.y)); }
-                std::printf("  dead face: %.0f m2, %zu vertices, shortest edge %.1f m, at (%.0f, %.0f)\n", std::fabs(fa / 2), f.size(), shortest, cx / f.size(), cy / f.size());
-            }
-            worst = std::min(worst, a);
-        }
-        std::printf("inset(face, %.1f): %zu ok, %zu dead (smallest area %.1f, most vertices on a face %zu)\n", margin, ok, dead, worst, maxVerts);
-        // BROKEN BLOCKS: the lot pass's block foot (face inset by the margin) against the BUILT paved surface —
-        // every lane's asphalt, freeways and ramps included. A foot that overlaps pavement is a block the
-        // parceller will fill across a road. Reported with the roads it crosses.
-        {
-            const PolySet& paved = r->pavement.surface; std::vector<std::tuple<double, engine::Vec2, double, std::string>> bad;
-            // the lot pass's second step, reproduced: densify the foot every 8 m and push every vertex clear of the
-            // sampled ribbons (twin edge width/2 + sidewalk clearance), four rounds — city_lots.cpp pushPolyClearOfRoads
-            const double roadClear = margin + 0.6;
-            auto pushClear = [&](engine::Poly2 poly) {
-                engine::Poly2 dense;
-                for (size_t i = 0; i < poly.size(); ++i) { const auto& a = poly[i]; const auto& b = poly[(i + 1) % poly.size()]; dense.push_back(a); const int div = static_cast<int>((b - a).length() / 8.0); for (int k = 1; k <= div; ++k) dense.push_back(a + (b - a) * (static_cast<double>(k) / (div + 1))); }
-                for (auto& v : dense) for (int guard = 0; guard < 4; ++guard) {
-                    double worstNeed = 0; engine::Vec2 away;
-                    for (const engine::RoadEdge& e : twin.graph.edges) {
-                        const auto& a = twin.graph.nodes[static_cast<size_t>(e.a)].pos; const auto& b = twin.graph.nodes[static_cast<size_t>(e.b)].pos;
-                        engine::Vec2 ab = b - a; double l2 = ab.lengthSquared(); double t = l2 > 1e-12 ? std::max(0.0, std::min(1.0, dot(v - a, ab) / l2)) : 0.0;
-                        engine::Vec2 q = a + ab * t; double d = (v - q).length(); double need = e.width * 0.5 + roadClear - d;
-                        if (need > worstNeed) { worstNeed = need; away = d > 1e-6 ? (v - q) * (1.0 / d) : engine::Vec2(0, 1); }
-                    }
-                    if (worstNeed <= 0.01) break; v = v + away * worstNeed;
-                }
-                return dense;
-            };
-            for (const auto& f : faces) {
-                engine::Poly2 foot = engine::inset(f, margin); if (foot.size() < 3) continue;
-                foot = pushClear(foot); if (foot.size() < 3 || std::fabs(engine::area(foot)) < 135.0) continue;
-                Ring ring(foot.begin(), foot.end()); PolySet fs = fromRing(ring); double a = setArea(intersectSets(fs, paved));
-                if (a <= 1.0) continue;
-                std::set<std::string> roads;
-                for (size_t li = 0; li < r->lanes.lanes.size(); ++li) {
-                    const Lane& l = r->lanes.lanes[li]; if (l.parent < 0 || r->pavement.footprints[li].empty()) continue;
-                    if (setArea(intersectSets(fs, r->pavement.footprints[li])) > 0.5) roads.insert(r->graph.edges[static_cast<size_t>(l.parent)].id + "(" + r->graph.edges[static_cast<size_t>(l.parent)].cls + ")");
-                }
-                std::string rs; for (const auto& x : roads) rs += (rs.empty() ? "" : " ") + x;
-                engine::Vec2 c; for (const auto& q : foot) c += q; c = c / static_cast<double>(foot.size());
-                bad.emplace_back(a, c, std::fabs(engine::area(foot)), rs);
-            }
-            std::sort(bad.begin(), bad.end(), [](const auto& x, const auto& y) { return std::get<0>(x) > std::get<0>(y); });
-            double tot = 0; for (const auto& b : bad) tot += std::get<0>(b);
-            std::printf("BROKEN BLOCKS: %zu of %zu block feet overlap built pavement by > 1 m2 (total %.0f m2)\n", bad.size(), faces.size(), tot);
-            for (size_t i = 0; i < bad.size() && i < 12; ++i) std::printf("  %7.0f m2 of a %6.0f m2 block at (%.0f, %.0f) across: %s\n", std::get<0>(bad[i]), std::get<2>(bad[i]), std::get<1>(bad[i]).x, std::get<1>(bad[i]).y, std::get<3>(bad[i]).c_str());
-        }
-        // --at x y: the face that contains the point, and every twin edge with a node inside that face
-        // (a street the face SHOULD have been split by), plus an SVG of the twin around it.
-        for (int i = 3; i + 2 < argc; ++i) if (std::strcmp(argv[i], "--at") == 0) {
-            const engine::Vec2 at(std::atof(argv[i + 1]), std::atof(argv[i + 2]));
-            auto inside = [](const engine::Poly2& f, const engine::Vec2& q) { bool in = false; for (size_t a = 0, b = f.size() - 1; a < f.size(); b = a++) { if ((f[a].y > q.y) != (f[b].y > q.y) && q.x < (f[b].x - f[a].x) * (q.y - f[a].y) / (f[b].y - f[a].y) + f[a].x) in = !in; } return in; };
-            int hit = -1; for (size_t f = 0; f < faces.size(); ++f) if (inside(faces[f], at)) { hit = static_cast<int>(f); break; }
-            if (hit < 0) { std::printf("--at (%.0f, %.0f): no face contains the point\n", at.x, at.y); continue; }
-            const engine::Poly2& F = faces[static_cast<size_t>(hit)]; double ar = 0; for (size_t k = 0; k < F.size(); ++k) { const auto& a = F[k]; const auto& b = F[(k + 1) % F.size()]; ar += a.x * b.y - b.x * a.y; }
-            std::printf("--at (%.0f, %.0f): face %d, %zu vertices, %.0f m2\n", at.x, at.y, hit, F.size(), std::fabs(ar / 2));
-            std::map<std::string, int> interior;   // class:baked -> edges with a node strictly inside the face
-            int nIn = 0;
-            for (const engine::RoadEdge& e : twin.graph.edges) {
-                const engine::Vec2 m = (twin.graph.nodes[static_cast<size_t>(e.a)].pos + twin.graph.nodes[static_cast<size_t>(e.b)].pos) * 0.5;
-                if (!inside(F, m)) continue; ++nIn;
-                std::string key = std::to_string(static_cast<int>(e.klass)) + (e.baked ? ":baked" : ":live"); ++interior[key];
-            }
-            std::printf("  twin edges whose midpoint lies inside this face: %d\n", nIn);
-            // the nearest twin sub-edge of each kind to the point itself: is a street boundary right here, or only a ramp?
-            struct Near { double d = 1e300; int klass = -1; bool baked = false; } nearLive, nearBaked, nearRamp;
-            for (const engine::RoadEdge& e : twin.graph.edges) {
-                const auto& a = twin.graph.nodes[static_cast<size_t>(e.a)].pos; const auto& b = twin.graph.nodes[static_cast<size_t>(e.b)].pos;
-                engine::Vec2 ab = b - a; double l2 = ab.lengthSquared(); double t = l2 > 1e-9 ? std::max(0.0, std::min(1.0, dot(at - a, ab) / l2)) : 0.0;
-                double d = (at - (a + ab * t)).length();
-                Near& n = (e.klass == engine::RoadClass::Ramp || e.klass == engine::RoadClass::Freeway) ? nearRamp : (e.baked ? nearBaked : nearLive);
-                if (d < n.d) { n.d = d; n.klass = static_cast<int>(e.klass); n.baked = e.baked; }
-            }
-            std::printf("  nearest live street sub-edge %.1f m (class %d); nearest baked %.1f m; nearest ramp/freeway %.1f m\n", nearLive.d, nearLive.klass, nearBaked.d, nearRamp.d);
-            for (const auto& kv : interior) std::printf("    class %s -> %d\n", kv.first.c_str(), kv.second);
-            // the SVG: 250 m around the point
-            std::ofstream svg(std::string(argv[2]) + ".twin_at.svg"); const double R = 250;
-            svg << "<svg xmlns='http://www.w3.org/2000/svg' viewBox='" << at.x - R << " " << at.y - R << " " << 2 * R << " " << 2 * R << "'>\n<rect x='" << at.x - R << "' y='" << at.y - R << "' width='" << 2 * R << "' height='" << 2 * R << "' fill='#f4f4ee'/>\n";
-            svg << "<polygon fill='#cfe3ff' fill-opacity='0.6' stroke='#2255aa' stroke-width='1' points='"; for (const auto& q : F) svg << q.x << "," << q.y << " "; svg << "'/>\n";
-            std::vector<int> deg(twin.graph.nodes.size(), 0); for (const engine::RoadEdge& e : twin.graph.edges) { ++deg[static_cast<size_t>(e.a)]; ++deg[static_cast<size_t>(e.b)]; }
-            for (const engine::RoadEdge& e : twin.graph.edges) {
-                const auto& a = twin.graph.nodes[static_cast<size_t>(e.a)].pos; const auto& b = twin.graph.nodes[static_cast<size_t>(e.b)].pos;
-                const char* col = e.klass == engine::RoadClass::Freeway ? "#c33" : e.klass == engine::RoadClass::Ramp ? "#e80" : e.baked ? "#999" : "#223";
-                svg << "<line x1='" << a.x << "' y1='" << a.y << "' x2='" << b.x << "' y2='" << b.y << "' stroke='" << col << "' stroke-width='" << (e.baked ? 1.0 : 1.6) << "'/>\n";
-            }
-            for (size_t n = 0; n < deg.size(); ++n) if (deg[n] != 2) { const auto& q = twin.graph.nodes[n].pos; svg << "<circle cx='" << q.x << "' cy='" << q.y << "' r='2.5' fill='" << (deg[n] == 1 ? "#c00" : deg[n] == 3 ? "#0a0" : "#00c") << "'/>\n"; }
-            svg << "<circle cx='" << at.x << "' cy='" << at.y << "' r='6' fill='none' stroke='#f0f' stroke-width='2'/>\n</svg>\n";
-            std::printf("  wrote %s.twin_at.svg\n", argv[2]);
-        }
-        return 0;
     }
     std::unique_ptr<Result> rp;
     try { rp = build(RoadLabGraph::load(argv[2])); } catch (const std::exception& e) { std::fprintf(stderr, "lanes: %s\n", e.what()); return 1; }
@@ -393,9 +1496,9 @@ int main(int argc, char** argv) {
         std::printf("\n");
         std::map<std::string, std::array<double, 3>> byClass;   // class -> metres of none/wall/guardrail
         for (const ParapetRun& run : runs) {
-            if (run.lane < 0 || r.lanes.lanes[static_cast<size_t>(run.lane)].parent < 0) continue;
+            if (run.lane < 0 || r.lanes.lanes[static_cast<size_t>(run.lane)].road() < 0) continue;
             double len = 0; for (size_t i = 0; i + 1 < run.pts.size(); ++i) len += distance(run.pts[i], run.pts[i + 1]);
-            const EdgeSpec& e = r.graph.edges[static_cast<size_t>(r.lanes.lanes[static_cast<size_t>(run.lane)].parent)];
+            const EdgeSpec& e = r.graph.edges[static_cast<size_t>(r.lanes.lanes[static_cast<size_t>(run.lane)].road())];
             byClass[e.isRamp() ? std::string("ramp") : e.cls][static_cast<size_t>(run.kind)] += len;
         }
         for (const auto& [cls, m] : byClass) std::printf("         %-10s wall %.0f m, guardrail %.0f m\n", cls.c_str(), m[1], m[2]);
@@ -411,8 +1514,8 @@ int main(int argc, char** argv) {
                 const engine::Vec2 q(G.x0 + i * G.res, G.y0 + j * G.res); if (distance(q, P) > probeR) continue;
                 const double zg = G.at(i, j);
                 for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
-                    const Lane& l = r.lanes.lanes[li]; if (l.xy.size() < 2) continue;
-                    if (project(l.xy, l.s, q).distance > l.w / 2 + 1.0) continue;
+                    const Lane& l = r.lanes.lanes[li]; if (l.xy().size() < 2) continue;
+                    if (project(l.xy(), l.s(), q).distance > l.width / 2 + 1.0) continue;
                     const double excess = zg - r.heights->deck(static_cast<int>(li), q);
                     if (excess > 0.01) { ++over; if (excess > worst) { worst = excess; worstAt = q; worstLane = l.id; } }
                 }
@@ -466,7 +1569,7 @@ int main(int argc, char** argv) {
                 // how far the run wanders sideways from its own lane: a run crossing the road shows up here
                 double maxLat = 0;
                 if (run.lane >= 0) { const Lane& l = r.lanes.lanes[static_cast<size_t>(run.lane)];
-                    for (const engine::Vec2& q : run.pts) maxLat = std::max(maxLat, project(l.xy, l.s, q).distance); }
+                    for (const engine::Vec2& q : run.pts) maxLat = std::max(maxLat, project(l.xy(), l.s(), q).distance); }
                 std::printf("           %-14s %-9s h %.2f  %5.0f m  %3zu pts  (%.0f,%.0f)->(%.0f,%.0f)  max %.1f m off its lane\n",
                             lane.c_str(), run.kind == BarrierKind::Guardrail ? "guardrail" : "wall", run.height, len, run.pts.size(),
                             run.pts.front().x, run.pts.front().y, run.pts.back().x, run.pts.back().y, maxLat);
@@ -534,7 +1637,7 @@ int main(int argc, char** argv) {
             std::printf("  (ends %.2f / %.2f)\n", e.z.front(), e.z.back());
         }
         for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
-            const Lane& l = r.lanes.lanes[li]; if (l.isConnector()) continue; const Projection pr = project(l.xy, l.s, P); if (pr.distance > probeR) continue;
+            const Lane& l = r.lanes.lanes[li]; if (l.isConnector()) continue; const Projection pr = project(l.xy(), l.s(), P); if (pr.distance > probeR) continue;
             std::printf("  lane %-10s %.1f m off: own %.2f deck %.2f at P; partners:", l.id.c_str(), pr.distance, r.heights->own(static_cast<int>(li), P), r.heights->deck(static_cast<int>(li), P));
             for (int q : r.pavement.partners[li]) std::printf(" %s", r.lanes.lanes[static_cast<size_t>(q)].id.c_str()); std::printf("\n");
         }
@@ -542,7 +1645,7 @@ int main(int argc, char** argv) {
         for (const Surface& s : r.pavement.decks) for (size_t ti = 0; ti < s.tris.size(); ++ti) {
             const auto& tr = s.tris[ti]; const engine::Vec2 c = (s.verts[static_cast<size_t>(tr[0])].xy + s.verts[static_cast<size_t>(tr[1])].xy + s.verts[static_cast<size_t>(tr[2])].xy) / 3.0;
             if (std::hypot(c.x - P.x, c.y - P.y) > probeR) continue; const int o = s.triOwner[ti]; const Lane& l = r.lanes.lanes[static_cast<size_t>(o)];
-            const std::string road = l.parent >= 0 ? r.graph.edges[static_cast<size_t>(l.parent)].id : l.id; auto& a = byRoad[road];
+            const std::string road = l.road() >= 0 ? r.graph.edges[static_cast<size_t>(l.road())].id : l.id; auto& a = byRoad[road];
             const double z = (s.verts[static_cast<size_t>(tr[0])].z + s.verts[static_cast<size_t>(tr[1])].z + s.verts[static_cast<size_t>(tr[2])].z) / 3.0;
             if (a[2] == 0) { a[0] = a[1] = z; } a[0] = std::min(a[0], z); a[1] = std::max(a[1], z); a[2] += 1;
         }
@@ -568,7 +1671,8 @@ int main(int argc, char** argv) {
         }
     }
     if (!out.empty() && !quick) {
-        mkdir(out.c_str(), 0755); std::string base = out + "/" + r.graph.name; std::string err;
+        if (!makeOutDir(out)) return 1;
+        std::string base = out + "/" + r.graph.name; std::string err;
         std::vector<NamedMesh> meshes = buildMeshes(r); size_t tris = 0; for (const NamedMesh& m : meshes) tris += m.mesh.indices.size() / 3;
     if (!debugLane.empty()) {   // the lane's footprint (raw rings), its spine and every deck triangle within its bbox, by owner
         using namespace engine::roads::lanes;
@@ -588,12 +1692,15 @@ int main(int argc, char** argv) {
                 f << "<polygon points='" << A.x << "," << A.y << " " << B.x << "," << B.y << " " << C.x << "," << C.y << "' fill='" << (mine ? "#f2a33c" : "#c9c9c9") << "' fill-opacity='0.8' stroke='#666' stroke-width='0.05'/>\n";
             }
             for (const Polygon2& pg : fp) { f << "<polygon fill='none' stroke='#c0392b' stroke-width='0.3' points='"; for (const engine::Vec2& q : pg.outer) f << q.x << "," << q.y << " "; f << "'/>\n"; for (const Ring& h : pg.holes) { f << "<polygon fill='none' stroke='#8e44ad' stroke-width='0.3' points='"; for (const engine::Vec2& q : h) f << q.x << "," << q.y << " "; f << "'/>\n"; } }
-            f << "<polyline fill='none' stroke='#1f4e9c' stroke-width='0.25' stroke-dasharray='1 0.6' points='"; for (const engine::Vec2& q : l.xy) f << q.x << "," << q.y << " "; f << "'/>\n</g>\n</svg>\n";
+            f << "<polyline fill='none' stroke='#1f4e9c' stroke-width='0.25' stroke-dasharray='1 0.6' points='"; for (const engine::Vec2& q : l.xy()) f << q.x << "," << q.y << " "; f << "'/>\n</g>\n</svg>\n";
             std::printf("--debug-lane %s: %d deck triangles in its bbox, %d owned by it; footprint polygons %zu, ring vertices %zu; wrote %s\n", debugLane.c_str(), inBox, owned, fp.size(), fp.empty() ? size_t(0) : fp[0].outer.size(), (out + "/lane_" + debugLane + ".svg").c_str());
         }
     }
-        if (!writeGlb(meshes, base + ".glb", &err)) std::fprintf(stderr, "lanes: %s\n", err.c_str());
-        writePlanSvg(r, base + ".svg"); writeStatsJson(r, out + "/stats.json");
+        bool wrote = true;
+        if (!writeGlb(meshes, base + ".glb", &err)) { std::fprintf(stderr, "lanes: %s\n", err.c_str()); wrote = false; }
+        if (!writePlanSvg(r, base + ".svg")) { std::fprintf(stderr, "lanes: cannot write %s.svg\n", base.c_str()); wrote = false; }
+        if (!writeStatsJson(r, out + "/stats.json")) { std::fprintf(stderr, "lanes: cannot write %s/stats.json\n", out.c_str()); wrote = false; }
+        if (!wrote) return 1;
         std::printf("wrote %s.glb (%zu meshes, %zu triangles), %s.svg, %s/stats.json\n", base.c_str(), meshes.size(), tris, base.c_str(), out.c_str());
     }
     return ok ? 0 : 1;

@@ -14,6 +14,7 @@
 #include "../../hydrology.h"
 #include "city_plan.h"
 #include "../roads/lanes/interchange.h"
+#include "../roads/lanes/control_plan.h"   // ControlPolicy: the controls a fresh scene states (ADR-0422)
 
 #include <nlohmann/json.hpp>
 
@@ -27,7 +28,20 @@ struct SceneOptions {
     Real clearance = 8.0;           // the deck's height over a street it crosses
     int diamondsPerRoute = 6;       // interchanges per freeway route
     Real interchangeSpacing = 650;  // least distance between them along the route
+    // HOW FAR BEFORE A STOP LINE THE LINES BETWEEN LANES ARE SOLID (metres; no car changes lanes on the approach to a
+    // junction). The plan's one statement of it (ADR-0435): the scene writes it into the road file as
+    // `lane_rules.solid_before_stop_line`, which the lane level and the paint read, and lays its ramps by the same
+    // number (an off-ramp's merge lane ends before that stretch).
+    Real solidBeforeStopLine = 20.0;
+    // THE CONTROL PLACEMENT POLICY (ADR-0422; the driving library's loadControlPolicy reads the shared one): given, the
+    // scene's last step plans every junction's control, its signs and the row that decided it (`why`), and each road's
+    // posted limit (control_plan.h planControls), and writes them in, so a fresh road file states its controls. Null:
+    // none stated (a place's scene the island re-plans as a whole).
+    const roads::lanes::ControlPolicy* controls = nullptr;
 };
+
+// THE CONTROLS, STATED: `policy` over the scene's junctions (its layout already written), written into it.
+roads::lanes::ControlPlan stateControls(nlohmann::json& scene, const roads::lanes::ControlPolicy& policy);
 
 // The scene, ready for `lanes_tool build` or a level's road entity.
 nlohmann::json planToLanesScene(const CityPlan& plan, const SceneOptions& opt = {});
@@ -49,6 +63,9 @@ struct FreewaySection {
     Real carriageHalf = 10;     // a carriageway's half-width, shoulders included
     Real carriage = 12;         // centreline -> a carriageway's centreline
     Real edgeReach = 22;        // centreline -> the outer edge of the pavement
+    // centreline -> the FRONTAGE ROADS either side of the ring (the corridor's half-width): the plan draws them here, and
+    // the scene finds them here to make them one-way (ADR-0413)
+    Real frontage = 50;
 };
 FreewaySection freewaySection(const Brief& b, Real medianGap = SceneOptions{}.medianGap);
 roads::lanes::SystemOptions systemOptions();

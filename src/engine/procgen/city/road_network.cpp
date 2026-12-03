@@ -7,6 +7,37 @@
 
 namespace engine {
 
+Real classSpeed(RoadClass klass) {
+    switch (klass) {
+        case RoadClass::Freeway:   return 28.0;   // ~100 km/h
+        case RoadClass::Arterial:  return 16.0;   // ~58 km/h
+        case RoadClass::Collector: return 12.0;
+        case RoadClass::Local:     return 8.0;
+        case RoadClass::Ramp:      return 10.0;
+        case RoadClass::Alley:     return 8.0;
+    }
+    return 8.0;
+}
+
+const char* roadClassName(RoadClass k) {
+    switch (k) {
+        case RoadClass::Freeway:   return "freeway";
+        case RoadClass::Ramp:      return "ramp";
+        case RoadClass::Arterial:  return "arterial";
+        case RoadClass::Collector: return "collector";
+        case RoadClass::Local:     return "local";
+        case RoadClass::Alley:     return "alley";
+    }
+    return "?";
+}
+
+bool parseRoadClass(const std::string& name, RoadClass& out) {
+    for (RoadClass k : {RoadClass::Freeway, RoadClass::Arterial, RoadClass::Collector, RoadClass::Local,
+                        RoadClass::Ramp, RoadClass::Alley})
+        if (name == roadClassName(k)) { out = k; return true; }
+    return false;
+}
+
 int RoadGraph::addNode(const Vec2& p, Real tol) {
     Real tol2 = tol * tol;
     for (std::size_t i = 0; i < nodes.size(); ++i)
@@ -20,30 +51,6 @@ void RoadGraph::addEdge(int a, int b, Real width, RoadClass klass) {
     for (const RoadEdge& e : edges)                  // no duplicate undirected edge
         if ((e.a == a && e.b == b) || (e.a == b && e.b == a)) return;
     edges.push_back({a, b, width, klass});
-}
-
-Vec2 RoadArc::at(Real t) const {
-    Real a = a0 + (a1 - a0) * t;
-    return center + Vec2(std::cos(a), std::sin(a)) * radius;
-}
-
-void sampleArc(RoadGraph& g, int n0, int n1, const RoadArc& arc, Real width,
-               RoadClass klass, Real maxErr, int minSegs) {
-    Real sweep = std::abs(arc.a1 - arc.a0);
-    int segs = std::max(1, minSegs);
-    if (arc.radius > 1e-6 && maxErr > 0.0) {
-        // Chord error e = R(1 - cos(dTheta/2)); pick the step so e <= maxErr.
-        Real dThetaMax = 2.0 * std::acos(std::max(Real(0), Real(1) - maxErr / arc.radius));
-        if (dThetaMax > 1e-6)
-            segs = std::max(segs, static_cast<int>(std::ceil(sweep / dThetaMax)));
-    }
-    int prev = n0;
-    for (int i = 1; i < segs; ++i) {
-        int mid = g.addNode(arc.at(static_cast<Real>(i) / segs), 0.01);
-        g.addEdge(prev, mid, width, klass);
-        prev = mid;
-    }
-    g.addEdge(prev, n1, width, klass);
 }
 
 std::vector<Poly2> extractBlocks(const RoadGraph& g, Real minArea) {

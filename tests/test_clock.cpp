@@ -58,6 +58,31 @@ TEST_CASE(clock_spiral_of_death_guard) {
     CHECK(steps > 0);
 }
 
+// THE CATCH-UP CAP: a slow frame runs at most kDefaultCatchUpSteps steps at speed 1 and lets simulated time fall behind
+// (counted, and read as a time dilation); sped up, the cap is times the speed, under the hard cap of 8
+TEST_CASE(clock_catch_up_cap_lets_a_slow_frame_fall_behind) {
+    SimClock clock(STEP);
+    CHECK(clock.stepCap() == kDefaultCatchUpSteps);
+    // a frame of 5.5 steps: 3 run, the 2 whole steps behind are dropped, the half step left is the interpolation
+    CHECK(clock.advance(STEP * 5.5) == 3);
+    CHECK(clock.droppedBacklog());
+    CHECK(clock.droppedBacklogCount() == 1);
+    CHECK_APPROX(clock.interpolationAlpha(), 0.5, 1e-6);
+    CHECK_APPROX(clock.takeDilation(), 3.0 / 5.5, 1e-6);
+    // a frame that keeps up drops nothing
+    CHECK(clock.advance(STEP * 1.6) == 2);
+    CHECK(!clock.droppedBacklog());
+    CHECK(clock.droppedBacklogCount() == 1);
+    // sped up: 3 x 2 = 6 steps; at 16 the hard cap, 8
+    clock.setTimeScale(2.0);
+    CHECK(clock.stepCap() == 6);
+    clock.setTimeScale(16.0);
+    CHECK(clock.stepCap() == 8);
+    clock.setTimeScale(1.0);
+    clock.setCatchUpSteps(0);   // (below 1 is 1)
+    CHECK(clock.catchUpSteps() == 1);
+}
+
 TEST_CASE(clock_set_fixed_step_rejects_nonpositive) {
     SimClock clock(STEP);
     clock.setFixedStep(0.0);

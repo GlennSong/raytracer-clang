@@ -2,6 +2,7 @@
 // on sofas and benches"): the shipped descriptions are sane against the kit's own pieces, occupancy is per spot,
 // and the reach query offers what a person standing there would expect.
 #include "test_framework.h"
+#include "../src/engine/spot_book.h"
 
 #include "../src/engine/interaction.h"
 #include "../src/engine/interact_broker.h"
@@ -74,7 +75,7 @@ TEST_CASE(the_furniture_library_describes_its_pieces_sanely) {
 TEST_CASE(sitting_on_the_sofa_leaves_the_other_seats_but_not_room_to_lie) {
     const FurnitureLibrary lib = shippedLibrary();
     Interactables set;
-    set.pieces.push_back({static_cast<uint8_t>(Piece::Sofa), at(0, 0, 0), 0});
+    set.pieces.push_back({static_cast<uint8_t>(Piece::Sofa), at(0, 0, 0)});
     set.refreshBounds();
     const Entity e;
     const std::vector<std::pair<Entity, const Interactables*>> sets = {{e, &set}};
@@ -85,14 +86,15 @@ TEST_CASE(sitting_on_the_sofa_leaves_the_other_seats_but_not_room_to_lie) {
     CHECK(c.primary >= 0 && a->verbs[static_cast<std::size_t>(c.primary)].verb == Verb::Sit);
     CHECK(c.secondary >= 0 && a->verbs[static_cast<std::size_t>(c.secondary)].verb == Verb::Lie);
     Seated s;
-    CHECK(takeInteraction(set, e, c.piece, c.primary, lib, s));
+    SpotBook book;   // (who is on which spot: ADR-0578)
+    CHECK(takeInteraction(set, e, c.piece, c.primary, lib, s, &book));
     CHECK(s.eye.y > 1.0);
-    c = findInteraction(sets, lib, Vec3(0.6, 0, 1.4), Vec3(0, 0, -1));
+    c = findInteraction(sets, lib, Vec3(0.6, 0, 1.4), Vec3(0, 0, -1), 1.8, &book);
     CHECK(c.valid());
     CHECK(c.primary >= 0 && c.primary != static_cast<int>(s.verb));   // another cushion
     CHECK(c.secondary < 0);                                          // no lying down past someone
-    releaseInteraction(&set, s);
-    c = findInteraction(sets, lib, Vec3(0, 0, 1.4), Vec3(0, 0, -1));
+    releaseInteraction(&book, s);
+    c = findInteraction(sets, lib, Vec3(0, 0, 1.4), Vec3(0, 0, -1), 1.8, &book);
     CHECK(c.secondary >= 0);
 }
 
@@ -100,7 +102,7 @@ TEST_CASE(sitting_on_the_sofa_leaves_the_other_seats_but_not_room_to_lie) {
 TEST_CASE(a_bed_offers_lying_down_and_nothing_is_offered_out_of_reach) {
     const FurnitureLibrary lib = shippedLibrary();
     Interactables set;
-    set.pieces.push_back({static_cast<uint8_t>(Piece::Bed), at(10, 3, 0), 0});
+    set.pieces.push_back({static_cast<uint8_t>(Piece::Bed), at(10, 3, 0)});
     set.refreshBounds();
     const std::vector<std::pair<Entity, const Interactables*>> sets = {{Entity{}, &set}};
     InteractChoice c = findInteraction(sets, lib, Vec3(11.3, 3, 1.1), Vec3(-1, 0, 0));
@@ -196,7 +198,7 @@ TEST_CASE(you_can_sit_on_the_toilet) {
     const BuildingMesh bm = growInterior(plan, p, 0.0, nullptr, 6, 7);
     Interactables set;
     for (const PlacedPiece& pp : bm.furniture)
-        if (lib.interactive(static_cast<Piece>(pp.piece))) set.pieces.push_back({pp.piece, pp.xform, 0, -1, pp.variant});
+        if (lib.interactive(static_cast<Piece>(pp.piece))) set.pieces.push_back({pp.piece, pp.xform, -1, pp.variant});
     set.refreshBounds();
     int toilets = 0, offered = 0;
     for (std::size_t i = 0; i < set.pieces.size(); ++i) {

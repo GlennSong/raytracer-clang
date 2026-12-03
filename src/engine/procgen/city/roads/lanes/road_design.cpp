@@ -69,13 +69,7 @@ nlohmann::json planCrossings(const RoadLabGraph& spec) {
     for (EdgeSpec& e : g.edges)
         if (e.xy.size() >= 2 && e.z.size() < 2) { e.s = stations(e.xy); e.z.assign(e.xy.size(), 0.0); }
     auto kindOf = [&](const EdgeSpec& a, const EdgeSpec& b, bool aEndsOnB, bool bEndsOnA) {
-        if (g.cls(a).track || g.cls(b).track) return "bridge";
-        if ((a.cls == "freeway" && !b.isRamp()) || (b.cls == "freeway" && !a.isRamp())) return "bridge";
-        if (g.cls(a).footway || g.cls(b).footway) {
-            const bool footEnds = (g.cls(a).footway && aEndsOnB) || (g.cls(b).footway && bEndsOnA);
-            return footEnds ? "at_grade" : "bridge";
-        }
-        return "at_grade";
+        return meetAtGrade(g, a, b, aEndsOnB, bEndsOnA) ? "at_grade" : "bridge";
     };
     auto endsOn = [&](const EdgeSpec& e, const EdgeSpec& o, const Vec2& p) {
         const double tol = g.hw(o) + g.hw(e) + 1.0;
@@ -104,6 +98,27 @@ nlohmann::json planCrossings(const RoadLabGraph& spec) {
     return out;
 }
 
+bool meetAtGrade(const RoadLabGraph& g, const EdgeSpec& a, const EdgeSpec& b, bool aEndsOnB, bool bEndsOnA) {
+    if (g.cls(a).track || g.cls(b).track) return false;
+    if ((g.cls(a).limitedAccess && !b.isRamp()) || (g.cls(b).limitedAccess && !a.isRamp())) return false;
+    if (g.cls(a).footway || g.cls(b).footway) return (g.cls(a).footway && aEndsOnB) || (g.cls(b).footway && bEndsOnA);
+    return true;
+}
+
+bool roadEndMeetsAnother(const RoadLabGraph& g, const EdgeSpec& e, int end) {
+    if (e.xy.size() < 2) return false;
+    const Vec2 q = end ? e.xy.back() : e.xy.front();
+    for (const EdgeSpec& o : g.edges) {
+        if (&o == &e || o.xy.size() < 2) continue;
+        // two roads' ends together: the file joins them there (one road carrying on, or a node), whatever they are
+        if (std::min(distance(o.xy.front(), q), distance(o.xy.back(), q)) <= g.rules.endpointTol) return true;
+        // `e`'s end inside `o`'s paved band: they meet only where the crossing policy lets them meet at grade (`e` ends
+        // where they meet, `o` runs on)
+        if (project(o.xy, o.s, q).distance <= g.hw(o) + g.hw(e) && meetAtGrade(g, e, o, true, false)) return true;
+    }
+    return false;
+}
+
 DesignReport designRoads(RoadLabGraph& g, const HeightField& terrain) {
     if (g.designed()) return applyDesign(g, terrain);
     DesignReport rep;
@@ -114,18 +129,12 @@ DesignReport designRoads(RoadLabGraph& g, const HeightField& terrain) {
     for (EdgeSpec& e : g.edges) {
         if (e.xy.size() < 2) continue;
         for (int k = 0; k < 2; ++k) {
-            const Vec2 q = k ? e.xy.back() : e.xy.front();
             bool met = false;
             // a FOOTWAY's end its own floor holds stays up: a footbridge ends over the far platform, not on the ground
             // there (any class at all lifted the island's diamond ramps off the ground at their ends: 0.5 % steeper)
             if (g.cls(e).footway) for (const auto& fp : e.floorPts)
                 if (std::fabs(project(e.xy, e.s, Vec2(fp[0], fp[1])).station - (k ? e.s.back() : 0.0)) <= fp[3]) met = true;
-            for (const EdgeSpec& o : g.edges) {
-                if (met) break;
-                if (&o == &e || o.xy.size() < 2) continue;
-                if (std::min(distance(o.xy.front(), q), distance(o.xy.back(), q)) <= R.endpointTol) { met = true; break; }
-                if (project(o.xy, o.s, q).distance <= g.hw(o) + g.hw(e)) { met = true; break; }
-            }
+            met = met || roadEndMeetsAnother(g, e, k);
             e.openEnd[k] = !met;
         }
     }
@@ -186,7 +195,7 @@ DesignReport designRoads(RoadLabGraph& g, const HeightField& terrain) {
             auto addEnd = [&](const EdgeSpec& e, const EdgeSpec& o) {
                 // a street ending on a street is a junction (levelled by crossingConsistency), never an
                 // overpass to lift -- ends count here only where a freeway or a ramp is one of the two
-                if (!e.isRamp() && !o.isRamp() && e.cls != "freeway" && o.cls != "freeway") return;
+                if (!e.isRamp() && !o.isRamp() && !g.cls(e).limitedAccess && !g.cls(o).limitedAccess) return;
                 for (const Vec2& q : {e.xy.front(), e.xy.back()}) {
                     // a road ending anywhere under the other's paved band counts (streets the importer clipped at a
                     // frontage road's edge end 5 m from its centreline); at-grade tees are excluded by the bridge test
@@ -236,14 +245,14 @@ DesignReport designRoads(RoadLabGraph& g, const HeightField& terrain) {
                             const bool roadClears = zRoad - zTrack >= R.underClearance + g.cls(road).thick + R.structureDepth;
                             aHi = roadClears ? !ta : ta;
                         }
-                        else if (std::fabs(za - zb) < R.bridgeH && (a.cls == "freeway") != (b.cls == "freeway")) aHi = a.cls == "freeway";
+                        else if (std::fabs(za - zb) < R.bridgeH && g.cls(a).limitedAccess != g.cls(b).limitedAccess) aHi = g.cls(a).limitedAccess;
                     }
                     EdgeSpec& hi = aHi ? a : b; EdgeSpec& lo = aHi ? b : a;
                     // The hold must span the whole crossing, not the centreline point: a tent peaks at its station
                     // and falls away at design grade, so the deck over the far kerb of a 20 m road sat half a
                     // metre low. The floor point holds flat over a half-span covering the lower road's paved band
                     // plus the upper road's own width, measured along the upper road (over the crossing sine).
-                    auto pavedW = [&](const EdgeSpec& e) { const RoadClassSpec& c = g.cls(e); return e.laneCount() * e.lanes.w + e.lanes.gap + 2.0 * c.shoulder; };
+                    auto pavedW = [&](const EdgeSpec& e) { return 2.0 * g.carriagewayHalfWidth(e); };
                     const double sHi = project(hi.xy, hi.s, p).station, sLo = project(lo.xy, lo.s, p).station;
                     auto tangent = [](const EdgeSpec& e, double st) { const Vec2 q0 = pointAt(e.xy, e.s, std::max(0.0, st - 0.5)), q1 = pointAt(e.xy, e.s, std::min(e.s.back(), st + 0.5)); const Vec2 d = q1 - q0; const double L = std::hypot(d.x, d.y); return L > 1e-9 ? d / L : Vec2(1, 0); };
                     const Vec2 th = tangent(hi, sHi), tl = tangent(lo, sLo); const double sinT = std::max(0.25, std::fabs(cross(th, tl)));

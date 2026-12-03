@@ -14,6 +14,7 @@
 #include "engine/procgen/city/polyline.h"   // stations
 #include "engine/procgen/city/polygon.h"      // Vec2
 #include "engine/procgen/city/road_spec.h"    // RoadSpec / RoadBand
+#include "engine/procgen/city/roads/road_model_parts.h"   // ModelJunction, ModelStreet: the road file's junctions and streets ARE the model's
 #include <nlohmann/json.hpp>
 #include <array>
 #include <map>
@@ -23,17 +24,40 @@
 namespace engine {
 namespace roads::lanes {
 
+// A road's lanes, as its class states them (and a road's own "lanes" may restate). `fwd` and `back` are the TRAVEL
+// lanes each way: what the builder lays and what the city sim drives -- one lane count for every reader (ADR-0418).
+//
+// KERB PARKING (`parking`, ADR-0418): a band this many metres wide along each kerb edge of the carriageway (the paved
+// width between the kerbs), where cars park; traffic keeps to the rest. It is not a lane of its own: the builder lays the
+// lanes as stated, and the band lies over the kerb side of the kerb lane each way (a planned city's local street: one
+// 6 m lane each way, the kerb 2.5 m of it the parking). 0: no parking. A band that would leave a travel lane narrower
+// than kMinTravelLane is not built, and the road model says so. streetSection (below) is the one reader.
 struct LaneLayout {
     double w = 3.5;          // lane width
     int fwd = 1, back = 0;   // lanes per direction; forward lanes lie on the RIGHT of the spine direction
     double gap = 0.0;        // median between directions (two-way roads)
     double dovetail = 60.0;  // ramps with fwd >= 2: station where the second lane starts dying into the first
+    double parking = 0.0;    // kerb parking: the band's width along each kerb (above); 0 none
+    // One-way, and the width the travel lanes take across: the cross-section's one answer to each (road_model_parts.h).
+    bool oneWay() const { return lanesRunOneWay(fwd, back); }
+    double travelWidth() const { return lanesTravelWidth(fwd, back, w, gap); }
 };
+
+// The narrowest travel lane kerb parking may leave (metres): a band that would leave less is not built.
+constexpr double kMinTravelLane = 3.2;
+
+// THE TAPER A ROAD FILE DOES NOT STATE, in lane widths: a turn pocket's (of its road's lanes) and a ramp anchor's (of its
+// host's). Each is applied once, where the road file is read (RoadLabGraph::fromJson), so PocketSpec::taper and
+// RampAnchor::taper always hold the metres the builder lays and the road model states.
+constexpr double kPocketTaperLaneWidths = 10.0;
+constexpr double kRampTaperLaneWidths = 30.0;
 
 struct PocketSpec {
     std::string id, kind = "turn", side = "right";
     int dir = +1;            // +1 forward lanes, -1 backward lanes
-    double s0 = 0, s1 = 0, taper = 0, taperOut = 0;   // taper 0 -> 10 lane widths
+    double s0 = 0, s1 = 0;
+    double taper = 0;        // metres over which it is swept out of its lane (the file's, else kPocketTaperLaneWidths)
+    double taperOut = 0;     // metres over which it runs back into it; 0: it does not
 };
 
 struct RampAnchor {
@@ -43,10 +67,18 @@ struct RampAnchor {
     char axis = 0; double coord = 0;   // 'x' or 'y': nearest host vertex to that coordinate; 'p': nearest to (px, py)
     double px = 0, py = 0;
     std::string side = "right";
-    double aux = 120, decel = 100, taper = -1, approach = 150;   // taper < 0 -> 30 lane widths
+    // metres: the auxiliary lane beside the host after an entry's gore, the deceleration lane before an exit's, the
+    // taper beyond it (the file's, else kRampTaperLaneWidths of the host's lanes; 0 only on an anchor that is not set)
+    double aux = 120, decel = 100, taper = 0, approach = 150;
 };
 
 struct ConnectorSpec { std::string from, to; double toS = 0; };
+
+// A DIVIDED ROAD'S TWO CARRIAGEWAYS AS PLANNED (ADR-0419): two one-way road-file edges that are one road, its two ways.
+// Where both meet the same street, the planner built them as ONE junction there, however far apart along the street
+// their two ends are. Authored at the graph's top level: "divided": [["bv0_in", "bv0_out"]]. Part of the layout: the
+// bake key does not see it (road_layout.h stripLayoutText).
+using DividedPair = std::array<std::string, 2>;
 
 // A CROSSING AS PLANNED (ADR-0215, Glenn: "the planner and builder should know the intent of the roads so it's not
 // guessing"): where two roads cross or one ends on the other away from a shared node, what the plan means there --
@@ -101,7 +133,37 @@ struct RoadClassSpec {
     // car routes onto it. An end held by the edge's own floor point stays up (a footbridge ends over a platform).
     // Steeper than kFootwayStairGrade, its deck is built as steps.
     bool footway = false;
+    // WHETHER ITS ARMS AT A JUNCTION ARE MARKED (issue #292): a crosswalk across the arm, and the stop bar and lane arrows
+    // the road model states for it (deck_mesh.h paintsJunctionBoxes, the one reader). A street's are; a freeway's, a
+    // ramp's, a track's, a footway's and a divider's are not. The class's own row says so ("junction_markings" in a
+    // road file's `classes`); no code asks the class's name or rank. A class a file adds starts from the local row: marked.
+    bool junctionMarkings = true;
+    // WHETHER BUILDINGS MAY FACE IT (ADR-0515; Glenn, 2026-11-26: "a road in the road graph should have a way to turn off
+    // buildings built along the edges like for a mountain road"): `frontage` ("frontage": "both" | "none" in a class
+    // row). "none": no lot's door, walk or plaza mouth faces it, and the road model answers no door with it -- a freeway,
+    // a ramp, a mountain pass. The one rule's input (road_network.h buildingMayFront); no code asks the class's name.
+    bool frontage = true;
+    // WHAT THE BUILDER ONCE ASKED A CLASS'S NAME FOR, stated by its row instead (ADR-0438; assets/data/road_classes.json
+    // says what each means):
+    //   - `engineClass` ("engine_class"): which of the engine's six driving classes it is (classOf, the one mapping);
+    //   - `limitedAccess` ("limited_access"): a road other roads never meet at one level (a freeway): a crossing with any
+    //     road but a ramp is a bridge, two side by side share a median wall, a street close beside gets a noise wall;
+    //   - `defaultBarriers` ("default_barriers"): its edges carry the builder's usual barriers where `edges` states none;
+    //   - `planColour` ("plan_colour"): its lanes' fill on the plan picture (empty: the picture's usual one).
+    RoadClass engineClass = RoadClass::Local;
+    bool limitedAccess = false;
+    bool defaultBarriers = false;
+    std::string planColour;
+    // Do cars drive on its roads (the cross-section's one answer, road_model_parts.h: not a track, not a footway)?
+    bool carriesCars() const { return sectionCarriesCars(track, footway); }
 };
+
+// HOW FAR OUT FROM THE SPINE A SECTION'S BANDS REACH -- the one sum each (issue #292), for a class row and the lanes laid
+// on it: to the carriageway's edge (half the travel lanes' width, then the shoulder), and to the sidewalk's outer edge
+// (the sidewalk lies outside the shoulder). A road-file edge asks the same through RoadLabGraph::carriagewayHalfWidth /
+// sidewalkOuterHalfWidth; a street that is not yet an edge of a graph (the interchange maker's) asks these.
+inline double carriagewayHalfWidth(const RoadClassSpec& c, const LaneLayout& lanes) { return carriagewayHalfWidthOf(lanes.travelWidth(), c.shoulder); }
+inline double sidewalkOuterHalfWidth(const RoadClassSpec& c, const LaneLayout& lanes) { return carriagewayHalfWidth(c, lanes) + c.sidewalk; }
 
 // A station platform beside a track edge, authored on the edge: "platforms": [{"name": "Central", "s0": 300,
 // "s1": 420, "side": "both", "w": 4.5}]. Built on the OUTSIDE of the edge's outermost track on that side, its
@@ -119,6 +181,11 @@ struct Rules {
     double underClearance = 5.0, structureDepth = 1.6;   // free height under a deck's structure over any road it crosses, and the girder depth below the slab
     bool freewaySeparates = false;             // a freeway is never met at grade by a road crossing it (not a ramp): structure at any height. Off by default -- authored scenes (freeway_cross, ring_city) cross streets over freeways at grade -- and on for the island (ADR-0114)
     double rampLevelDz = 1.5;                  // a ramp within this of a street it crosses is at grade with it (the street meets it); above, it is structure (the ramp clears it)
+    // STORAGE ("storage", metres; ADR-0419): the street a car needs to wait in between two junctions -- a car's length
+    // and the gap behind it (4.5 m + 2 m). Two junction points next to each other along a road whose stretch between
+    // their stop lines is shorter than this are ONE junction: not even a car could wait between them. (A longer vehicle
+    // that cannot wait there is the driving's to keep out: it checks the room beyond for each vehicle class.)
+    double storage = 6.5;
 };
 
 constexpr double kFootwayStairGrade = 0.15;
@@ -145,6 +212,24 @@ struct TerrainSpec {
     bool hasCalm = false; double calmDx = 1, calmDy = 0, calmFrom = 0, calmTo = 0;
 };
 
+// A RAMP'S LANDING AS PLANNED (#282, ADR-0411; interchange.h): how the planner meant the ramp's end on a street to meet
+// it -- written into the ramp's "landing" for the builder to check (checkRampLandings), never to work out:
+//   "landing": {"street": "s276", "joins": "merge", "carriageway": "backward", "half": "far",
+//               "crossing": {"kind": "over", "street": "s340", "at": [x, y], "clearance": 7.6}}
+// `joins`: "merge" -- by a lane of its own beside the kerb lane of the street's `carriageway` ("forward": the lanes
+// running along the street's spine; "backward": the other way), its end anchored there; "junction" -- as one arm of a
+// junction on the street, its end bare. `half`: the half of the street, seen from the freeway, the carriageway is on
+// ("near" or "far"). `crossing`: how the ramp gets to that half -- "over" a street (holding `clearance` over it, deck
+// to deck, at `at`), or "none". A ramp without one was planned before the rule (or by hand): the builder checks its
+// geometry all the same, and only warns.
+struct RampLanding {
+    bool declared = false;
+    std::string street, joins, carriageway, half;
+    std::string crossingKind, crossingStreet;   // kind "over" or "none"
+    Vec2 crossingAt;
+    double clearance = 0;
+};
+
 struct RampInfo {
     bool valid = false;
     double departS = 0, touchS = 0, length = 0, climb = 0, freeLen = 0, requiredLen = 0;
@@ -168,10 +253,25 @@ struct EdgeSpec {
     // as the design stage made it ("profile": {"step": 1, "z": [...]}). A graph whose roads all carry one is DESIGNED:
     // the builder takes the heights as given and checks them, never re-designs them.
     std::vector<double> profile; double profileStep = 0.0;
+    // THE POSTED SPEED LIMIT (issue #240, the control plan; "speed_limit": metres per second), on every lane of the road
+    // both ways; 0: none posted (the rule set's default for the road's class holds). `speedLimitHand`
+    // ("speed_limit_hand": true): set by a person, so re-planning keeps it.
+    double speedLimit = 0.0;
+    bool speedLimitHand = false;
+    // A FRONTAGE ROAD AS PLANNED (ADR-0413; "frontage_of": the id of the freeway carriageway it runs beside): a one-way
+    // road, every lane running the way that carriageway's traffic runs, so a ramp joins or leaves it at grade on its lane
+    // nearest the freeway. The builder checks it (checkFrontageRoads); empty: not one.
+    std::string frontageOf;
+    // WHICH KERBS HAVE ITS CLASS'S SIDEWALK (ADR-0464; "sidewalks": "both" | "along" | "against" | "none"): [0] the kerb of
+    // the traffic running along the spine, [1] the other. Not stated: both. Only the road model reads it so far (its
+    // cross-section, ModelSection::sidewalkOnKerb); the pavement is still built on both kerbs.
+    std::array<bool, 2> sidewalks{{true, true}};
+    bool sidewalksStated = false;   // the file states "sidewalks" on this edge
     // resolved geometry and profile
     std::vector<Vec2> xy;                // spine, resampled at rules.step
     std::vector<double> s, z, t;         // station, deck height, terrain height along the spine
     RampInfo ramp;
+    RampLanding landing;                 // a ramp's end on a street, as planned (#282)
     // Does anything meet this end? An OPEN end is pinned to the ground by the profile
     // solve: gradeLimit only ever RAISES a profile, so a road that cannot follow its
     // terrain otherwise floats — steep_climb began 65 m in the air over a valley floor
@@ -179,6 +279,10 @@ struct EdgeSpec {
     bool openEnd[2] = {false, false};
     int anchorIdx[2] = {-1, -1};         // spine index of the from-gore and the to-gore, when anchored
     std::map<std::string, std::string> anchorLanes;   // "from"/"to" -> host lane id
+    // WHERE THE RAMP'S LINE LEAVES ([0], its from-anchor) OR MEETS ([1], its to-anchor) ITS HOST LANE'S LINE: the station
+    // along the host's spine where composeRamp laid the far end of the deceleration or auxiliary lane and its taper.
+    // The builder's record; the road model copies it (ModelConnection::meets). NaN: no such anchor.
+    double anchorMeets[2] = {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::quiet_NaN()};
     bool isRamp() const { return !from.edge.empty() || !to.edge.empty(); }
     int laneCount() const { return lanes.fwd + lanes.back; }
     double length() const { return s.empty() ? 0.0 : s.back(); }
@@ -193,7 +297,46 @@ struct RoadLabGraph {
     std::vector<ConnectorSpec> connectors;
     std::vector<CrossingSpec> crossings;  // as planned (see CrossingSpec)
     bool declaresCrossings = false;       // the graph carried a "crossings" list: every crossing is on it
-    bool designed() const;                // every road with a spine carries its planned profile
+    // THE CONTROL PLAN (road_model_parts.h ModelJunction). A graph whose "junctions" list names controls DECLARES every junction's
+    // control: the lane graph builder reports a junction it builds that no planned one names. Without the list, or with a
+    // list that names no control (the road model's layout alone), each junction carries the lane graph options' one
+    // control, as before.
+    std::vector<ModelJunction> junctions;
+    bool declaresJunctions = false;       // the list names each junction's CONTROL (the control plan)
+    bool listsJunctions = false;          // the graph carried a "junctions" list at all, with controls or without
+    // THE JUNCTIONS' ARMS ARE LISTED IN THEIR RING (ADR-0427), stated at the graph's top level beside the junctions list,
+    // "arms_in_ring": true -- the file's word that every junction's "arms" list goes round it counter-clockwise in plan
+    // coordinates (road_layout.h armRing says how its writer worked that out). Its writers: the layout (deriveLayout,
+    // writeLayout), the control plan (writeControlPlan) and the one-off `lanes_tool layout <file> --arm-order --write`.
+    // Every reader trusts a marked file's list order and never measures it again; the lane level refuses an unmarked
+    // file. (Outside the bake key, like the rest of the layout: road_layout.h keyedRoadFileText.)
+    bool armsInRing = false;
+    // WHERE A STREET ONLY CARRIES ON (no junction, ADR-0419) the lane graph builder may still make a junction of its own
+    // until the builder builds the stated ones: the control the plan gives it there ("carry_on_control"; control_plan.h)
+    std::string carryOnControl;
+    // THE DIVIDED ROADS AS PLANNED (DividedPair); `listsDivided`: the graph carried the list.
+    std::vector<DividedPair> divided;
+    bool listsDivided = false;
+    // THE STREETS AS PLANNED (road_model_parts.h ModelStreet); `listsStreets`: the graph carried the list.
+    std::vector<ModelStreet> streets;
+    bool listsStreets = false;
+    // THE LANE LEVEL'S RULES (ADR-0426), stated at the graph's top level, "lane_rules": {"solid_before_stop_line": 20.0}:
+    // how far back from a stop line the lines between lanes running the same way are solid (no changing lanes on the
+    // approach to a junction). THE ROAD FILE IS THE NUMBER'S ONE HOME (ADR-0435): the lane level (lanes/lane_level.h) and
+    // the paint read it here; the planner states it in the file it writes, from the number its ramps are laid by
+    // (plan/plan_scene.h SceneOptions::solidBeforeStopLine). The city's own bake key leaves it out (road_layout.h
+    // keyedRoadFileText); the paint's key holds it. `statesLaneRules`: the graph carried the member.
+    struct LaneRules {
+        double solidBeforeStopLine = 0;
+    };
+    LaneRules laneRules;
+    bool statesLaneRules = false;
+    // THE BUS LINES (the buses plan, step 1), stated at the graph's top level, "bus_lines": [{"id", "name",
+    // "stops": [{"id", "name", "street", "station", "kerb"}]}], read as written (their streets by id; the road model
+    // resolves and checks them: plannedRoadModel). The city's bake key leaves them out (keyedRoadFileText): no mesh or
+    // lot reads them.
+    std::vector<ModelBusLine> busLines;
+    bool designed() const;               // every road with a spine carries its planned profile
     std::map<std::string, int> index;    // edge id -> position in edges
     // the planned crossing of edges a and b nearest p (within `within` m), or null
     const CrossingSpec* declaredCrossing(const std::string& a, const std::string& b, const Vec2& p, double within = 12.0) const;
@@ -202,7 +345,15 @@ struct RoadLabGraph {
     EdgeSpec* find(const std::string& id);
     const RoadClassSpec& cls(const EdgeSpec& e) const { return classes.at(e.cls); }
     int rank(const std::string& edgeId) const { return cls(*find(edgeId)).rank; }
-    double hw(const EdgeSpec& e) const;      // half-width of the through lanes
+    // half the width of a road's travel lanes, and the spine to its carriageway's edge (with the class's shoulder): both
+    // the cross-section's one answer (road_model_parts.h), asked for a road-file edge
+    double hw(const EdgeSpec& e) const { return e.lanes.travelWidth() * 0.5; }
+    double carriagewayHalfWidth(const EdgeSpec& e) const { return roads::lanes::carriagewayHalfWidth(cls(e), e.lanes); }
+    // WHERE THE SIDEWALK STARTS AND ENDS, out from the spine (issue #292): it starts at the carriageway's edge, OUTSIDE the
+    // shoulder (as bandsFor lays the bands: lanes, shoulder, sidewalk), and is the class's sidewalk wide. The pavement
+    // draws it there and the ground conforms out to there. (The pavement once measured it from the lanes' edge, so a
+    // class with a shoulder and a sidewalk had its sidewalk drawn under its shoulder: narrower than stated, or gone.)
+    double sidewalkOuterHalfWidth(const EdgeSpec& e) const { return roads::lanes::sidewalkOuterHalfWidth(cls(e), e.lanes); }
     std::array<double, 4> bounds() const;    // terrain bounds, or the edges' extent plus a margin
     std::vector<const EdgeSpec*> paved() const;
 
@@ -214,15 +365,56 @@ struct RoadLabGraph {
 // one-way roads centred. Lane offsets are derived from RoadSpec::bandSpan, so the lane model is the engine's.
 RoadSpec bandsFor(const RoadClassSpec& c, const LaneLayout& layout);
 
+// Which engine RoadClass a road-file edge carries. ONE mapping: the road model, the drawn deck and anything else that
+// has to speak both vocabularies reads it here. A road laid as a ramp (anchored to a host's lane) is a ramp; any other
+// is what its class's row states (RoadClassSpec::engineClass, "engine_class"). No class is asked by name.
+RoadClass classOf(const RoadLabGraph& g, const EdgeSpec& e);
+
+// THE STREET'S CROSS-SECTION AS THE CITY READS IT (ADR-0418): the engine band list of a road-file edge --
+// the carriageway (the road's lanes and shoulders: 2 x (hw + shoulder)) split into travel bands and, where the road states
+// kerb parking that fits (LaneLayout::parking), a Parking band that wide along each kerb, carved out of the carriageway's
+// edges (so it lies over the kerb side of the kerb lane; the carriageway's width never moves). The one reader of the
+// stated parking: the road model's kerb parking (which the sim lays its kerbside bays in) comes from here.
+// `e` is a whole road-file edge.
+RoadSpec streetSection(const RoadLabGraph& g, const EdgeSpec& e);
+// The kerb parking `e` really has along each kerb: its stated width where it fits, else 0. `fits` (optional): false when
+// it states parking that would leave a travel lane narrower than kMinTravelLane.
+double kerbParking(const RoadLabGraph& g, const EdgeSpec& e, bool* fits = nullptr);
+
 // (name, left-normal offset from the spine, direction) of each Travel band, from the RoadSpec.
 struct LaneSlot { std::string name; double offset; int dir; };
-// THE ROAD CLASS TABLE (ADR-0276): every class's section, grade and profile, once -- what a graph's classes start
-// from, what the planner writes into the graphs it plans, and DesignRules' grades. `roadClass` falls back to local.
+// THE ROAD CLASS TABLE (ADR-0276; a data file since ADR-0438): every class's section, grade, profile and the builder's
+// treatment of it, once -- what a graph's classes start from, what the planner writes into the graphs it plans, and
+// DesignRules' grades. ITS ONE HOME IS assets/data/road_classes.json, read once by roadClasses(); there is no copy in
+// code. A missing or unreadable file, or one without its default row, throws std::runtime_error naming the file: no
+// road can be built without it. `roadClass` gives the default row (the file's "default": the local street) for a name
+// the table does not have. A level's road file states its own `classes` on top (RoadLabGraph::fromJson), through the
+// same row reader (readRoadClassRow).
+constexpr const char* kRoadClassTableFile = "assets/data/road_classes.json";
 const std::map<std::string, RoadClassSpec>& roadClasses();
 const RoadClassSpec& roadClass(const std::string& name);
+// The name of the row a class no table row names starts from (the file's "default").
+const std::string& defaultRoadClassName();
+// THE TABLE READ FROM A DOCUMENT (the file's own shape: {"default": name, "classes": {name: row}}); `defaultName`
+// receives its default row's name. Throws std::runtime_error on a row that names a `like` it cannot follow, an
+// `engine_class` the engine does not have, or a missing default row. roadClasses() is this over the shipped file.
+std::map<std::string, RoadClassSpec> parseRoadClassTable(const nlohmann::json& doc, std::string* defaultName = nullptr);
+// ONE ROW'S KEYS applied over `c` (each key present replaces c's value; `like` is the table's own and is not read
+// here): the one reader of a class row, for the table's file and for a road file's `classes`.
+void readRoadClassRow(RoadClassSpec& c, const nlohmann::json& row);
+// The table file's bytes, hashed: part of the city's bake key (lanes/city_producer.cpp), so editing a row re-bakes.
+uint64_t roadClassTableHash();
 // A table row as a graph's "classes" entry (what fromJson reads back to the same spec).
 nlohmann::json classJson(const RoadClassSpec& c);
 std::vector<LaneSlot> laneSlots(const RoadClassSpec& c, const LaneLayout& layout);
+// THE LINE A TRAVEL LANE IS DRIVEN ALONG (ADR-0450, #302): the middle of the part of the lane traffic keeps to. The kerb
+// parking band lies over the kerb side of the kerb lane (LaneLayout::parking, above), and traffic keeps to the rest, so
+// a lane the band overlaps is driven along the middle of what is left, that much narrower; any other lane along its
+// own middle, at its width. From the band `e` states and that fits (streetSection), never a measurement. `offset` as
+// LaneSlot's (left of the spine is +), `width` in metres. The lane level drives this line (lane_level.cpp); the builder
+// lays and paints the lane as stated.
+struct DrivenLine { double offset = 0, width = 0; };
+DrivenLine drivenLine(const RoadLabGraph& g, const EdgeSpec& e, const LaneSlot& slot);
 
 // --- path helpers shared with lane expansion (ramps are recomposed from their anchors) ---
 std::vector<Vec2> bezier(const std::array<Vec2, 4>& p, int n = 200);

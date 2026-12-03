@@ -41,12 +41,14 @@ using namespace engine::bundle;
 namespace {
 int usage() {
     std::fprintf(stderr,
-        "usage: rt_bake <level.json> [--out <root>] [--producer a,b] [--glb] [--glb-split cell] [--force] [--threads N] [--require]\n"
+        "usage: rt_bake <level.json> [--out <root>] [--producer a,b] [--glb] [--glb-split cell] [--force] [--rebuild a,b] [--threads N] [--require]\n"
         "       rt_bake --inspect <bundle-dir>\n"
         "       rt_bake --sections <bundle-dir>   every section: name, bytes, fnv (diff two bakes section by section)\n"
+        "       rt_bake --section <bundle-dir> <name>   one section's bytes, to stdout (what a --sections difference is)\n"
         "       rt_bake --audit <bundle-dir>   every baked mesh through the mesh audit (inward, degenerate, non-finite)\n"
         "       rt_bake --prune [--yes] [--out <root>] [level.json ...]   list stale bundles under the root, and with the default root\n"
-        "                                                     stale cache/terrain and cache/population files; --yes deletes them\n"
+        "                                                     stale cache/terrain, cache/population and cache/roadmodel files (and old cache/lanegraph ones);\n"
+        "                                                     --yes deletes them\n"
         "                    (stale = not the newest for its level path, and not the current bundle of a listed level)\n"
         "       rt_bake --status <level.json> [--out <root>]   is the level baked, is the bake current, its size (the editor's Level cache panel)\n"
         "  --out        bundle root (default: $RT_BUNDLE_DIR or cache/levels)\n"
@@ -54,7 +56,8 @@ int usage() {
         "  --glb        also write city.glb (one object per material) into the bundle dir\n"
         "  --glb-split cell   also write cells/<cx>_<cz>.glb + index.json (one file per render cell)\n"
         "  --force      rebuild even when the keys match\n"
-        "  --threads N  worker threads for the builders (default: every hardware thread)\n"
+        "  --rebuild    rebuild these producers only; the others are copied forward from the bundle there when current\n"
+        "  --threads N  threads for the builders and the shared job pool (default: every hardware thread)\n"
         "  --require    exit 1 instead of building when the bundle is missing or stale\n"
         "  --check      also run the city's invariant sweep into the report (minutes on metro)\n");
     return 2;
@@ -93,6 +96,16 @@ int inspect(const std::string& dir) {
 }
 // EVERY SECTION with its size and content hash, sorted by name: `diff` two of these and a refactor that should change
 // nothing is proved to (or the sections it did change are named).
+// ONE SECTION'S BYTES, to stdout: when two bakes' section lists differ (`--sections`), what the difference is.
+int sectionBytes(const std::string& dir, const std::string& name) {
+    std::string err; std::unique_ptr<Bundle> b = Bundle::open(dir + "/" + kBundleFile, &err);
+    if (!b) { std::fprintf(stderr, "rt_bake: %s\n", err.c_str()); return 1; }
+    const Bundle::View v = b->section(name);
+    if (v.empty()) { std::fprintf(stderr, "rt_bake: no section %s\n", name.c_str()); return 1; }
+    std::fwrite(v.data, 1, v.size, stdout);
+    return 0;
+}
+
 int sections(const std::string& dir) {
     std::string err; std::unique_ptr<Bundle> b = Bundle::open(dir + "/" + kBundleFile, &err);
     if (!b) { std::fprintf(stderr, "rt_bake: %s\n", err.c_str()); return 1; }
@@ -289,6 +302,7 @@ int main(int argc, char** argv) {
 #endif
     if (std::strcmp(argv[1], "--inspect") == 0) { if (argc < 3) return usage(); return inspect(argv[2]); }
     if (std::strcmp(argv[1], "--sections") == 0) { if (argc < 3) return usage(); return sections(argv[2]); }
+    if (std::strcmp(argv[1], "--section") == 0) { if (argc < 4) return usage(); return sectionBytes(argv[2], argv[3]); }
     if (std::strcmp(argv[1], "--audit") == 0) { if (argc < 3) return usage(); return audit(argv[2]); }
     if (std::strcmp(argv[1], "--status") == 0) {
         if (argc < 3) return usage();
@@ -320,14 +334,14 @@ int main(int argc, char** argv) {
         std::printf("%zu bundles under %s, %zu stale (%s)\n", rep.entries.size(), root.c_str(), stale, humanBytes(rep.staleBytes).c_str());
         if (!yes && stale) std::printf("dry run: pass --yes to delete the stale bundles\n"); else if (yes) std::printf("removed %zu\n", rep.removed);
         if (!outRoot.empty()) return 0;
-        // The terrain and population files, by the levels that used them (engine/bundle/cache_use.h).
-        const CachePruneReport files = pruneCacheFiles({"cache/terrain", "cache/population"}, yes);
+        // The terrain, population, lane graph and road model files, by the levels that used them (engine/bundle/cache_use.h).
+        const CachePruneReport files = pruneCacheFiles({"cache/terrain", "cache/population", "cache/lanegraph", "cache/roadmodel"}, yes);
         size_t fileStale = 0, unowned = 0;
         for (const CacheFileEntry& f : files.files) {
             fileStale += f.stale; unowned += !f.owned;
             if (f.stale) std::printf("stale   %9s  %s  %s\n", humanBytes(f.bytes).c_str(), f.path.c_str(), f.kind.c_str());
         }
-        std::printf("%zu terrain and population files, %zu stale (%s); %zu with no record of their levels (%s), kept\n", files.files.size(), fileStale,
+        std::printf("%zu terrain, population and lane graph files, %zu stale (%s); %zu with no record of their levels (%s), kept\n", files.files.size(), fileStale,
                     humanBytes(files.staleBytes).c_str(), unowned, humanBytes(files.unownedBytes).c_str());
         if (!yes && fileStale) std::printf("dry run: pass --yes to delete the stale files\n"); else if (yes) std::printf("removed %zu files\n", files.removed);
         return 0;
@@ -340,7 +354,11 @@ int main(int argc, char** argv) {
         else if (a == "--glb") glb = true;
         else if (a == "--glb-split" && i + 1 < argc) { if (std::string(argv[++i]) != "cell") return usage(); split = true; }
         else if (a == "--force") req.force = true;
-        else if (a == "--threads" && i + 1 < argc) req.threads = static_cast<unsigned>(std::max(0, std::atoi(argv[++i])));
+        else if (a == "--rebuild" && i + 1 < argc) { std::string list = argv[++i]; size_t p; while ((p = list.find(',')) != std::string::npos) { req.rebuild.push_back(list.substr(0, p)); list.erase(0, p + 1); } if (!list.empty()) req.rebuild.push_back(list); }
+        else if (a == "--threads" && i + 1 < argc) {
+            req.threads = static_cast<unsigned>(std::max(0, std::atoi(argv[++i])));
+            if (req.threads > 0) setenv("RT_JOB_THREADS", std::to_string(req.threads).c_str(), 1);   // the shared pool too (job_system.h)
+        }
         else if (a == "--require") require = true;
         else if (a == "--check") setenv("RT_CITY_CHECK", "1", 1);   // run the lab's invariant sweep into the report (slow on metro)
         else return usage();

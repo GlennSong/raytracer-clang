@@ -1,5 +1,8 @@
 #include "../../log.h"
 #include "city_walkers.h"
+#include "../../sim_phase.h"   // the capsules moved on the job pool (ADR-0562)
+#include "tick_slide.h"   // the slide along the sim's tick (the posed walkers, ADR-0528)
+#include "city_car.h"   // carsNear: the city's cars, the households' among them (ADR-0445)
 #include <cstdio>
 
 #include "../../engine/asset_manager.h"
@@ -40,6 +43,13 @@ constexpr Real kFaceSpeed = 0.3;        // turn to face travel above this speed
 constexpr Real kPersonalSpace = 1.3;    // 360-degree separation radius from people
 constexpr Real kSeparationGain = 1.8;   // push strength inside that radius
 constexpr Real kBackoffTime = 0.8;      // blocked -> stand still this long, re-think
+constexpr Real kPosedSlack = 100.0;     // m: the posed walkers' kinds are drawn this far past the near ring's edge
+constexpr Real kPosedFloorStep = 1.0;   // m: a posed walker's floor is asked again once it has walked this far
+constexpr Real kKnockWait = 2.0;        // s: `knock` on a walker with no capsule waits this long for one (ADR-0528)
+// A CHILD'S HEAD (poseMesh): three heads by how tall -- an adult's, an older child's, a small child's
+int headBinOf(Real bodyScale) { return bodyScale >= 0.88 ? 0 : bodyScale >= 0.7 ? 1 : 2; }
+// a baked pose mesh's key: its outfit, its walk pose and its head (poseMesh's cache; the posed walkers' kinds)
+int poseMeshKey(int outfit, int pose, Real bodyScale) { return (outfit * engine::kWalkPoses + pose) * 3 + headBinOf(bodyScale); }
 }  // namespace
 
 // The walk cycle (kWalkPoses / walkPoseSwing / walkPoseIndex, city_meshes.h) is
@@ -73,15 +83,158 @@ void CityWalkerSystem::watchDrawn(Walker& w, Vec2 p, int path, Real dt, const Ci
     w.drawnPath = path;
 }
 
+void CityWalkerSystem::makeEntity(Walker& w, World& world, engine::AssetManager& assets) {
+    const CitySim& sim = city_.sim();
+    const Agent& a = sim.agents()[static_cast<std::size_t>(w.agentId)];
+    Entity e = world.create();
+    // Spawn a little above the ghost's spot; the character settles under gravity like the player does.
+    // Transform.position = capsule CENTRE. A posed record becoming an entity starts where it was drawn (ADR-0528).
+    Transform t;
+    const Real s = sim.bodyScale(w.agentId);
+    if (w.posed && w.posedYValid) {
+        const Vec2 dp = city_.drawnAgentPos(w.agentId);
+        t.position = Vec3(dp.x, w.posedY, dp.y);
+        t.scale = Vec3(s, s, s);
+    } else {
+        t.position = Vec3(a.pos.x, kCapsuleHalf + kCapsuleRadius + 0.6, a.pos.y);
+        t.scale = Vec3(1, 1, 1);
+    }
+    const Vec2 face = w.posed ? w.facing : a.heading;
+    t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(face.x, face.y));
+    world.add<Transform>(e, t);
+    world.add<PrevTransform>(e, PrevTransform{t});
+    Renderable r;
+    r.mesh = poseMesh(assets, w.outfit, 0, s);
+    r.material.albedo = Vec3(1, 1, 1);
+    r.material.metallic = 0.0f;
+    r.material.roughness = 0.9f;
+    r.material.opacity = 1.0f;
+    world.add<Renderable>(e, r);
+    w.entity = e;
+    w.posed = false;
+}
+
+void CityWalkerSystem::dropEntity(Walker& w, World& world) {
+    if (world.alive(w.entity)) world.destroy(w.entity);   // (no capsule: only a walker with none is posed)
+    w.entity = Entity{};
+    w.posed = true;
+    w.posedYValid = false;
+}
+
+uint32_t CityWalkerSystem::nearKind(engine::AssetManager& assets, int outfit, int pose, Real bodyScale) {
+    const int key = poseMeshKey(outfit, pose, bodyScale);
+    std::unordered_map<int, uint32_t>::const_iterator it = nearKindOf_.find(key);
+    CityRenderSystem::NearCrowd& nc = city_.nearCrowd();
+    if (it != nearKindOf_.end()) return city_.nearKindBase() + it->second;
+    engine::Renderer::CrowdKind k;
+    k.mesh = poseMesh(assets, outfit, pose, bodyScale);
+    k.material.albedo = Vec3(1, 1, 1);
+    k.material.metallic = 0.0f;
+    k.material.roughness = 0.9f;
+    k.material.opacity = 1.0f;
+    k.yOffset = 0.0f;   // (a record's heights are the body's middle)
+    k.maxDistance = static_cast<float>(city_.sim().pedDemoteRadius + kPosedSlack);
+    k.minDistance = 0.0f;
+    k.castsShadow = true;
+    const uint32_t local = static_cast<uint32_t>(nc.kinds.size());
+    nc.kinds.push_back(k);
+    ++nc.kindsVersion;
+    nearKindOf_.emplace(key, local);
+    return city_.nearKindBase() + local;
+}
+
+void CityWalkerSystem::writePosed(Walker& w, engine::AssetManager& assets, Real wholeDt, Real dt,
+                                  std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses) {
+    const CitySim& sim = city_.sim();
+    const Agent& g = sim.agents()[static_cast<std::size_t>(w.agentId)];
+    city_.simMutable().clearAgentTether(w.agentId);   // (no body: no leash)
+    // ITS TICK: from where it was as the tick began to where it is -- both ends at once when the sim has no cadence, it is
+    // released, or it was placed (tick_slide.h's snap: drawnAgentPos's own)
+    const Real period = sim.tickPeriod();
+    Vec2 from = g.tickFromPos, to = g.pos;
+    const bool snap = period <= 0.0 || g.released || tickSlideSnaps(from, to);
+    if (snap) from = to;
+    // (a body just given up: a metre or two behind its plan, eased away over the tick as a whole step eases it)
+    if (w.drawnPath == 2 && w.drawnValid) w.handoff = w.drawnLast - from;
+    from = from + w.handoff;
+    {
+        const Real L = w.handoff.length(), ease = 3.0 * std::max(period, dt);
+        w.handoff = L > ease ? w.handoff * ((L - ease) / L) : Vec2(0, 0);
+    }
+    to = to + w.handoff;
+    Real yawFrom, yawTo;
+    if (g.speed > 0.05) {
+        yawFrom = snap ? std::atan2(g.heading.x, g.heading.y) : std::atan2(g.tickFromHeading.x, g.tickFromHeading.y);
+        yawTo = std::atan2(g.heading.x, g.heading.y);
+        w.facing = g.heading;
+    } else {
+        yawFrom = yawTo = std::atan2(w.facing.x, w.facing.y);
+    }
+    const Real s = sim.bodyScale(w.agentId);
+    // (the floor asked again once it has walked kPosedFloorStep from where it was last asked: a posed walker is 140 m off
+    // or more, and asking every tick was a third of the walker system's samples left)
+    const bool sameFloor = w.floorValid && (to - w.floorAt).lengthSquared() < kPosedFloorStep * kPosedFloorStep;
+    const Real floor = sameFloor ? w.floorY : floorOf(w, to);
+    const Real yTo = floor + (kCapsuleHalf + kCapsuleRadius) * s;   // (the body's middle, scaled about its feet)
+    const Real yFrom = w.posedYValid && !snap ? w.posedY : yTo;
+    w.posedY = yTo;
+    w.posedYValid = true;
+    const int pose = walkPoseIndex(w.stride, g.speed, wholeDt);
+    engine::Renderer::CrowdPosed rec;
+    rec.from[0] = static_cast<float>(from.x); rec.from[1] = static_cast<float>(yFrom); rec.from[2] = static_cast<float>(from.y);
+    rec.to[0] = static_cast<float>(to.x); rec.to[1] = static_cast<float>(yTo); rec.to[2] = static_cast<float>(to.y);
+    rec.yawFrom = static_cast<float>(yawFrom);
+    rec.yawTo = static_cast<float>(yawTo);
+    rec.scale = static_cast<float>(s);
+    rec.kind = nearKind(assets, w.outfit, pose, s);
+    city_.nearCrowd().posed.push_back(rec);
+    posedAgents_.push_back(w.agentId);
+    watchDrawn(w, from, 3, wholeDt, sim);
+    widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, from, w.facing, g.pos, -1});
+}
+
+bool CityWalkerSystem::lightStep(Walker& w, World& world, Transform& t, Real dt,
+                                 std::vector<CityRenderSystem::ExternalAgentPose>& widgetPoses) {
+    if (!w.drawnValid || (w.drawnPath != 0 && w.drawnPath != 1)) return false;
+    w.sinceWhole += dt;
+    PrevTransform* pt = world.get<PrevTransform>(w.entity);
+    if (pt) pt->value = t;
+    if (w.drawnPath == 0) return true;   // (resting: where it sits or lies, as it was)
+    Vec2 hd;
+    Vec2 dp = city_.drawnAgentPos(w.agentId, &hd);
+    {   // (a body just given up eases to its plan as on a whole step)
+        const Real L = w.handoff.length(), ease = 3.0 * dt;
+        w.handoff = L > ease ? w.handoff * ((L - ease) / L) : Vec2(0, 0);
+        dp = dp + w.handoff;
+    }
+    t.position = Vec3(dp.x, t.position.y, dp.y);
+    const Agent& g = city_.sim().agents()[static_cast<std::size_t>(w.agentId)];
+    if (g.speed > 0.05) w.facing = hd;
+    t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
+    widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, g.pos, -1});
+    return true;
+}
+
+Real CityWalkerSystem::floorOf(Walker& w, Vec2 p) {
+    constexpr uint64_t kFloorReposeSteps = 60;   // (a second at 60 Hz)
+    if (w.floorValid && w.floorAt.x == p.x && w.floorAt.y == p.y &&
+        (steps_ + static_cast<uint64_t>(std::max(0, w.agentId))) % kFloorReposeSteps != 0)
+        return w.floorY;
+    w.floorAt = p;
+    w.floorY = city_.floorAt(w.agentId, p.x, p.y);
+    w.floorValid = true;
+    return w.floorY;
+}
+
 engine::MeshHandle CityWalkerSystem::poseMesh(engine::AssetManager& assets,
                                               int outfit, int pose, Real bodyScale) {
     // A CHILD'S HEAD (Glenn, 2026-11-05: "Children tend to have slightly bigger heads and smaller bodies. Maybe their
     // heads aren't the size of a full on adult's head but I think there's a proportion to keep in mind"): scaled with
     // the body, a 1.15 m six-year-old's head came out 64 % of an adult's; a real one is about 90 %. Three heads, by
     // how tall: an adult's, an older child's (x1.15 before the scale), a small child's (x1.4)
-    const int bin = bodyScale >= 0.88 ? 0 : bodyScale >= 0.7 ? 1 : 2;
+    const int bin = headBinOf(bodyScale);
     static const Real kHead[3] = {1.0, 1.15, 1.4};
-    int key = (outfit * kWalkPoses + pose) * 3 + bin;
+    int key = poseMeshKey(outfit, pose, bodyScale);
     auto it = poseMeshes_.find(key);
     if (it != poseMeshes_.end()) return it->second;
     engine::MeshHandle h = assets.acquireMesh(
@@ -107,22 +260,31 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
     PhysicsWorld& pw = physics_.physicsWorld();
 
     const auto& agents = sim.agents();
+    // THE NEAR RING (ADR-0538): a walker entity is for the people near the player only -- the brain's own near ring
+    // (CitySim::pedPromoteRadius to come in, pedDemoteRadius to go: ADR-0493's attention), so a person is a walker while
+    // the brain steps them near. The K tier this system was written for went with ADR-0499, and its list became everyone
+    // out on the street island-wide: 8,652 entities, each moved and asked of the ground every step (the island viewer at
+    // 5 fps). Far people are the GPU crowd's to draw (ADR-0495). No player fed (a headless host): everyone, as before.
+    const bool ringed = sim.hasTierCenter();
+    const Vec2 ringCentre = ringed ? sim.tierCenter() : Vec2(0, 0);
+    const Real comeIn2 = sim.pedPromoteRadius * sim.pedPromoteRadius;
+    const Real goOut2 = sim.pedDemoteRadius * sim.pedDemoteRadius;
+    const auto ringD2 = [&](Vec2 p) { return (p - ringCentre).lengthSquared(); };
     // Drop walkers whose agents left the K tier (explicit character removal —
     // physics has no entity-destroy hook; see the onStop note).
     for (std::size_t wi = 0; wi < walkers_.size();) {
         Walker& w = walkers_[wi];
-        // Gone INDOORS (home, work, a cafe), onto a bus, or out of the bubble:
+        // Gone INDOORS (home, work, a cafe), into a car, or out of the near ring:
         // no body on the pavement (CitySim::pedVisible). It gets a fresh one
         // when it steps out again.
-        const bool stale =
-            w.agentId < 0 || w.agentId >= static_cast<int>(agents.size()) ||
-            !sim.pedVisible(w.agentId);
+        const bool known = w.agentId >= 0 && w.agentId < static_cast<int>(agents.size());
+        const bool outOfRing = known && ringed && ringD2(agents[static_cast<std::size_t>(w.agentId)].pos) > goOut2;
+        const bool stale = !known || !sim.pedVisible(w.agentId) || outOfRing;
         if (!stale) { ++wi; continue; }
         if (w.agentId >= 0 && w.agentId < static_cast<int>(agents.size())) {
             const Agent& ga = agents[static_cast<std::size_t>(w.agentId)];
-            const char* why = ga.mode != Agent::Mode::Pedestrian ? "got in a car"
-                              : ga.far()                          ? "left the near tier"
-                              : sim.riding(w.agentId)             ? "boarded a ride"
+            const char* why = outOfRing ? "left the near ring"
+                              : ga.inCar >= 0 ? "got in a car"
                               : ga.indoors                        ? "went indoors"
                                                                   : "stopped (not moving, not indoors?)";
             gone_[w.agentId] = Gone{std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(),
@@ -153,10 +315,11 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
         if (w.agentId >= 0 && w.agentId < static_cast<int>(agents.size()))
             haveWalker_[w.agentId] = 1;
     // (a visible pedestrian is never far: the near list, in the same order -- not all 100k agents every step)
-    for (int i : sim.nearAgents()) {
+    for (int i : sim.streetAgents()) {
         const Agent& a = agents[static_cast<std::size_t>(i)];
         if (!sim.pedVisible(i)) continue;
         if (haveWalker_[i]) continue;
+        if (ringed && ringD2(a.pos) > comeIn2) continue;   // (far: not a walker, ADR-0538)
         if (auto g = gone_.find(i); g != gone_.end()) {
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
             if (now - g->second.at < 1.5) {
@@ -171,37 +334,19 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
             gone_.erase(g);
         }
 
-        Entity e = world.create();
-        // Spawn a little above the ghost's spot; the character settles under
-        // gravity like the player does. Transform.position = capsule CENTRE.
-        Transform t;
-        t.position = Vec3(a.pos.x, kCapsuleHalf + kCapsuleRadius + 0.6, a.pos.y);
-        t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0),
-                                            std::atan2(a.heading.x, a.heading.y));
-        t.scale = Vec3(1, 1, 1);
-        world.add<Transform>(e, t);
-        world.add<PrevTransform>(e, PrevTransform{t});
-
         // A simple articulated person (device ask): head, torso, swinging limbs,
         // outfit picked deterministically per walker. Hue lives in the mesh's
         // vertex colours, so the material stays white.
         int outfit = static_cast<int>((static_cast<uint32_t>(i) * 2654435761u >> 8) %
                                       static_cast<uint32_t>(personOutfitCount()));
-        Renderable r;
-        r.mesh = poseMesh(ctx.assets, outfit, 0, sim.bodyScale(static_cast<int>(i)));
-        r.material.albedo = Vec3(1, 1, 1);
-        r.material.metallic = 0.0f;
-        r.material.roughness = 0.9f;
-        r.material.opacity = 1.0f;
-        world.add<Renderable>(e, r);
-
         // NO CharacterController yet — the body budget below decides who gets
-        // one. An entity without it is drawn and animated but has no capsule.
-
+        // one. An entity without it is drawn and animated but has no capsule. With the GPU crowd it has no entity at
+        // all until it needs one: a posed record (ADR-0528).
         Walker w;
-        w.entity = e;
         w.agentId = i;
         w.outfit = outfit;
+        if (posedOn_) w.posed = true;
+        else makeEntity(w, world, ctx.assets);
         w.facing = a.heading;
         w.blocked.stallSeconds = 1.2;        // walker-scale stall watchdog
         w.blocked.minCommand = 0.5;
@@ -211,9 +356,7 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
 
     // --- THE BODY BUDGET ------------------------------------------------
     // Every K pedestrian now has an entity and is drawn; this decides which of
-    // them also get a Jolt capsule. Nearest-first up to the level's budget,
-    // exactly
-    // the shape CityPhysicsSystem::possessTier uses for its 12 physical cars.
+    // them also get a Jolt capsule. Nearest-first up to the level's budget.
     const int budget = city_.params().maxWalkerBodies;
     if (budget <= 0) {   // unbounded: every K ped keeps a capsule (historical)
         for (Walker& w : walkers_) {
@@ -255,14 +398,15 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
     const int keepRank = static_cast<int>(budget * 1.3);
     for (int rank = 0; rank < static_cast<int>(bodyRank_.size()); ++rank) {
         Walker& w = walkers_[static_cast<std::size_t>(bodyRank_[rank].pos)];
-        if (!world.alive(w.entity)) continue;
-        CharacterController* cc = world.get<CharacterController>(w.entity);
+        if (!w.posed && !world.alive(w.entity)) continue;
+        CharacterController* cc = w.posed ? nullptr : world.get<CharacterController>(w.entity);
         const Real d2 = bodyRank_[rank].d2;
         // Hysteresis in BOTH the rank and the radius: a walker keeps a body it
         // already has until it is clearly outside the set, so a body is never
-        // created and destroyed on alternating steps.
-        const bool wantBody = cc ? (rank < keepRank && d2 < keep2)
-                                 : (rank < budget && d2 < acquire2);
+        // created and destroyed on alternating steps. (`knock` on one with none: given one, ADR-0528.)
+        const bool wantBody = (knockPending_ && w.agentId == knockAgent_) ||
+                              (cc ? (rank < keepRank && d2 < keep2) : (rank < budget && d2 < acquire2));
+        if (wantBody && w.posed) makeEntity(w, world, ctx.assets);   // (a posed record: its entity first, ADR-0528)
         if (wantBody && !cc) {
             CharacterController add;
             add.radius = kCapsuleRadius;
@@ -283,6 +427,18 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
     PhysicsWorld& pw = physics_.physicsWorld();
     Real dt = ctx.clock.fixedStep();
     clockSec_ += dt;
+    ++steps_;
+    // (whether the sim ticked this step: between its ticks the walkers with no capsule are slid along, ADR-0526)
+    // (RT_WALKERS_EVERY_STEP=1: every walker posed whole every step, as before -- the A/B switch)
+    static const bool everyStep = std::getenv("RT_WALKERS_EVERY_STEP") != nullptr;
+    const bool simTicked = everyStep || sim.tickPeriod() <= 0.0 || sim.tickedLastStep();
+    // THE POSED WALKERS' RECORDS are written afresh on each tick (ADR-0528)
+    CityRenderSystem::NearCrowd& nearCrowd = city_.nearCrowd();
+    const bool hadPosed = !nearCrowd.posed.empty();
+    if (simTicked) {
+        nearCrowd.posed.clear();
+        posedAgents_.clear();
+    }
 
     // Vehicle poses + speeds once for all walkers (the knockdown trigger): the
     // REAL vehicles (player's / promoted), plus the ambient planner cars — with
@@ -305,22 +461,19 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         }
         cars.push_back(c);
     });
-    for (int ni : sim.nearAgents()) {   // (the near list: a far car has no body -- see below)
-        const Agent& a = sim.agents()[static_cast<std::size_t>(ni)];
-        if (a.mode != Agent::Mode::Driver || a.released || !a.moving) continue;
-        // FAR CARS CANNOT RUN ANYONE OVER. This was the only place in citysim
-        // that iterated far-tier agents: it gathered every moving driver in the
-        // whole 8 km city, and the knockdown test below is O(walkers x this
-        // list). A car with no body, hundreds of metres away, was being
-        // distance-tested against every walker on screen, every step.
-        if (a.far()) continue;
+    // ...and the city's own cars on a trip (carsNear, city_car.h: the car entities, ADR-0445; a car the player holds is
+    // a Vehicle, above). Only a car on a lane can be on a trip, so only the lane cars are looked at (ADR-0569).
+    std::vector<CarSeen> cityCars;
+    carsNear(world, Vec2(0, 0), -1, cityCars, CarsListed::OnLane);
+    for (const CarSeen& seen : cityCars) {
+        if (!seen.moving) continue;
         engine::DangerCar c;
-        c.pos = a.pos;
-        const Real hl = a.heading.length();
-        c.fwd = hl > 1e-6 ? a.heading * (1.0 / hl) : Vec2(0, 1);
-        c.vel = c.fwd * a.speed;
-        c.halfW = 0.95;
-        c.halfL = sim.isBus(ni) ? 5.7 : 2.35;
+        c.pos = seen.pos;
+        const Real hl = seen.heading.length();
+        c.fwd = hl > 1e-6 ? seen.heading * (1.0 / hl) : Vec2(0, 1);
+        c.vel = c.fwd * seen.speed;
+        c.halfW = seen.width * 0.5;
+        c.halfL = seen.length * 0.5;
         cars.push_back(c);
     }
     // Every person (other walkers + the on-foot player) for 360° SEPARATION —
@@ -339,11 +492,17 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
     });
     Entity nearestToPlayer;
     Real nearestToPlayerD = 1e30;
-    for (const Walker& w : walkers_)
-        if (const Transform* t = world.get<Transform>(w.entity)) {
-            const Real d = (Vec2(t->position.x, t->position.z) - playerXZ).length();
-            if (d < nearestToPlayerD) { nearestToPlayerD = d; nearestToPlayer = w.entity; }
-        }
+    int nearestAgent = -1;
+    for (const Walker& w : walkers_) {
+        const Transform* t = w.posed ? nullptr : world.get<Transform>(w.entity);
+        if (!t && !(w.posed && w.drawnValid)) continue;
+        const Vec2 at = t ? Vec2(t->position.x, t->position.z) : w.drawnLast;   // (a posed walker: where it was drawn)
+        const Real d = (at - playerXZ).length();
+        if (d < nearestToPlayerD) { nearestToPlayerD = d; nearestToPlayer = w.entity; nearestAgent = w.agentId; }
+    }
+    // (`knock` on one with no capsule: it is given one at the next tick, and thrown once it has it, ADR-0528)
+    if (knockPending_) knockAgent_ = nearestAgent;
+    bool thrownNearest = false;
     // THE THROWN GET UP where they landed: the capsule stood over the torso, the walk resumed
     for (const WalkerRagdolls::Up& up : ragdolls_.step(world, pw, dt))
         for (Walker& w : walkers_)
@@ -382,13 +541,42 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         if (boards[k]) boards[k]->transforms.clear();
     }
 
+    moves_.clear();
     for (Walker& w : walkers_) {
+        // A POSED WALKER (ADR-0528): its record written on a tick; between ticks only its pose for the widgets. It gets an
+        // entity when it needs one: on a seat or the grass, on a board, in the player's hands (or the GPU crowd off).
+        if (w.posed && w.agentId >= 0 && w.agentId < static_cast<int>(sim.agents().size())) {
+            const Agent& pg = sim.agents()[static_cast<std::size_t>(w.agentId)];
+            CitySim::RestPose prp;
+            const bool needsEntity = !posedOn_ || (simTicked && (sim.restPose(w.agentId, prp) ||
+                                                                 sim.rideOf(w.agentId) != Ride::None || pg.playerControlled));
+            if (!needsEntity) {
+                if (simTicked) {
+                    const Real wholeDt = w.sinceWhole + dt;
+                    w.sinceWhole = 0;
+                    writePosed(w, ctx.assets, wholeDt, dt, widgetPoses);
+                } else {
+                    w.sinceWhole += dt;
+                    Vec2 hd;
+                    const Vec2 dp = city_.drawnAgentPos(w.agentId, &hd);
+                    widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, pg.pos, -1});
+                }
+                continue;
+            }
+            makeEntity(w, world, ctx.assets);
+        }
         if (!world.alive(w.entity)) continue;
         CharacterController* cc = world.get<CharacterController>(w.entity);
         Transform* t = world.get<Transform>(w.entity);
         if (!t) continue;
         if (w.agentId < 0 || w.agentId >= static_cast<int>(sim.agents().size())) continue;
         const Agent& g = sim.agents()[w.agentId];
+        // BETWEEN THE SIM'S TICKS (ADR-0526): one with no capsule is slid along its plan; with one, a whole step (the
+        // player meets capsules within bodyRadius_ at the engine's 60 Hz)
+        if (!simTicked && (!cc || cc->characterId == engine::INVALID_CHARACTER) && lightStep(w, world, *t, dt, widgetPoses))
+            continue;
+        const Real wholeDt = w.sinceWhole + dt;   // (the seconds this whole step poses: its walk cycle and its watchdog)
+        w.sinceWhole = 0;
 
         // SITTING (the furniture library, M5): the walker is drawn seated on its bench or chair -- hip on the seat,
         // facing out -- and its capsule parks inside the seat, out of everyone's way, until it gets up.
@@ -403,7 +591,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         }
         if (restNow) {
             city_.simMutable().clearAgentTether(w.agentId);
-            const Real gy = rp.kind == CitySim::RestPose::Kind::Seat ? rp.hip - 0.45 : city_.floorAt(w.agentId, rp.pos.x, rp.pos.y);
+            const Real gy = rp.kind == CitySim::RestPose::Kind::Seat ? rp.hip - 0.45 : floorOf(w, rp.pos);
             if (cc && cc->characterId != engine::INVALID_CHARACTER)
                 pw.setCharacterPosition(cc->characterId, Vec3(rp.pos.x, gy + kCapsuleHalf + kCapsuleRadius, rp.pos.y));
             const Quat yaw = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(rp.face.x, rp.face.y));
@@ -440,7 +628,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             w.facing = rp.face;
             if (PrevTransform* pt = world.get<PrevTransform>(w.entity)) pt->value = *t;
             w.haveLast = false;
-            watchDrawn(w, Vec2(t->position.x, t->position.z), 0, dt, sim);
+            watchDrawn(w, Vec2(t->position.x, t->position.z), 0, wholeDt, sim);
             continue;
         }
 
@@ -448,6 +636,13 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         // to separate, nobody to knock down. Just wear the ghost's pose and
         // keep walking — visually identical, and the entire expensive tail of
         // this loop is skipped.
+        // ...and with the GPU crowd, it is a posed record from this tick (ADR-0528): no entity to pose (one riding a board,
+        // or in the player's hands, keeps its own)
+        if (!cc && posedOn_ && simTicked && sim.rideOf(w.agentId) == Ride::None && !g.playerControlled) {
+            dropEntity(w, world);
+            writePosed(w, ctx.assets, wholeDt, dt, widgetPoses);
+            continue;
+        }
         if (!cc || cc->characterId == engine::INVALID_CHARACTER) {
             // NO BODY, NO LEASH. The tether is fed only from down in the
             // physical path below, so a walker that loses its capsule to the
@@ -469,14 +664,22 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
                 w.handoff = L > ease ? w.handoff * ((L - ease) / L) : Vec2(0, 0);
                 dp = dp + w.handoff;
             }
-            t->position = Vec3(dp.x, city_.floorAt(w.agentId, dp.x, dp.y) + kCapsuleHalf + kCapsuleRadius, dp.y);
+            // The renderer draws between the last step's pose and this one (PrevTransform), as for a body below: left
+            // alone, the last step's pose stayed the one the walker spawned with -- a fixed height near the world's
+            // zero, where it was made -- and a walker posed from the plan was drawn somewhere on the line from there,
+            // under the pavement (the trip lab's followed person, walking away from the player, was never seen).
+            if (PrevTransform* pt = world.get<PrevTransform>(w.entity)) pt->value = *t;
+            t->position = Vec3(dp.x, floorOf(w, dp) + kCapsuleHalf + kCapsuleRadius, dp.y);
             if (g.speed > 0.05) w.facing = hd;
             t->orientation = Quat::fromAxisAngle(
                 Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
-            const int pose = walkPoseIndex(w.stride, g.speed, dt);
+            const int pose = walkPoseIndex(w.stride, g.speed, wholeDt);
             if (Renderable* r = world.get<Renderable>(w.entity))
                 r->mesh = poseMesh(ctx.assets, w.outfit, pose, sim.bodyScale(w.agentId));
-            watchDrawn(w, Vec2(t->position.x, t->position.z), 1, dt, sim);
+            watchDrawn(w, Vec2(t->position.x, t->position.z), 1, wholeDt, sim);
+            // ...and where it is DRAWN is where it is: the spectate camera follows it there (a walker past the body
+            // radius was a pose nobody reported, so a followed person walking away from the player lost the camera)
+            widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, g.pos, -1});
             continue;
         }
 
@@ -526,8 +729,10 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             speed = std::min(speed, dodgeTuning.throwCap);
             const Vec3 throwV(away.x * speed * 0.8, 2.0 + 0.15 * speed, away.y * speed * 0.8);
             if (ragdolls_.knock(world, ctx.assets, pw, w.agentId, pos, w.facing,
-                                (kCapsuleHalf + kCapsuleRadius) / engine::BlockBody::kHalfHeight, w.outfit, throwV) >= 0)
+                                (kCapsuleHalf + kCapsuleRadius) / engine::BlockBody::kHalfHeight, w.outfit, throwV) >= 0) {
                 ++knocks_;
+                thrownNearest = thrownNearest || c >= cars.size();
+            }
             w.knock.knock();
             break;
         }
@@ -596,10 +801,45 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
                 desired = Vec3();
             }
         }
-        const Vec2 before(pos.x, pos.z);
-        pw.moveCharacter(cc->characterId, desired, dt);   // zero intent still settles
-        pos = pw.characterPosition(cc->characterId);
-        posXZ = Vec2(pos.x, pos.z);
+        // (the move itself waits for the phase below, with everyone else's: this walker's place among the widgets is kept)
+        CapsuleMove m;
+        m.walker = static_cast<std::size_t>(&w - walkers_.data());
+        m.character = cc->characterId;
+        m.desired = desired;
+        m.from = pos;
+        m.down = down;
+        m.widget = widgetPoses.size();
+        moves_.push_back(m);
+        widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, posXZ, w.facing, g.pos, -1});
+    }
+
+    // THE CAPSULES MOVED, a phase on the job pool (ADR-0562, sim_phase.h). Each walker's capsule slides through the
+    // world on its own: a capsule meets only the fixed world and the bodies that move (no character meets another), and
+    // nothing adds, removes or moves a body meanwhile. One with a dynamic body near it (a ragdoll's block, a crate, the
+    // player's car) would push it -- an impulse added from two threads in either order -- so it is moved after the phase,
+    // in walker order, as before.
+    engine::sim_phase::decide(static_cast<int>(moves_.size()), [&](int i) {
+        CapsuleMove& m = moves_[static_cast<std::size_t>(i)];
+        const Vec3 v = pw.characterVelocity(m.character);
+        const Real reach = 1.0 + (v.length() + m.desired.length()) * dt;   // (its step up and down, and its slide)
+        m.after = pw.dynamicBodyNear(m.from, Vec3(kCapsuleRadius + reach, kCapsuleHalf + kCapsuleRadius + reach, kCapsuleRadius + reach));
+        if (!m.after) pw.moveCharacter(m.character, m.desired, dt);   // zero intent still settles
+    });
+    for (const CapsuleMove& m : moves_)
+        if (m.after) {
+            pw.moveCharacter(m.character, m.desired, dt);
+            ++movedAfter_;
+        }
+    // ...and what each walker makes of where it got to, in walker order
+    for (const CapsuleMove& m : moves_) {
+        Walker& w = walkers_[m.walker];
+        CharacterController* cc = world.get<CharacterController>(w.entity);
+        Transform* t = world.get<Transform>(w.entity);
+        const Agent& g = sim.agents()[static_cast<std::size_t>(w.agentId)];
+        const bool down = m.down;
+        const Vec2 before(m.from.x, m.from.z);
+        Vec3 pos = pw.characterPosition(cc->characterId);
+        Vec2 posXZ(pos.x, pos.z);
         // JITTER TELEMETRY (`walkers?`; Glenn, 2026-10-02: "npcs jittering about at superspeed"): the body's real
         // speed this step, and whether it reversed against the last one -- a twitching body flips every step.
         {
@@ -715,13 +955,30 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         // whatever its planner ghost believes.
         int stateOverride = (down || w.backoff > 0)
                                 ? static_cast<int>(Agent::State::Waiting) : -1;
-        widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{
-            w.agentId, posXZ, w.facing, g.pos, stateOverride});
+        widgetPoses[m.widget] = CityRenderSystem::ExternalAgentPose{w.agentId, posXZ, w.facing, g.pos, stateOverride};
     }
     city_.setExternalPedPoses(std::move(widgetPoses));
-    knockPending_ = false;   // (one throw per request)
+    if (simTicked && (posedOn_ || hadPosed)) ++nearCrowd.posedVersion;   // (this tick's records, for the frame's feed)
+    // (one throw per request: at once on a walker with a capsule; one with none waits for its capsule, ADR-0528)
+    if (knockPending_) {
+        knockWaited_ += dt;
+        if (thrownNearest || knockWaited_ >= kKnockWait) {
+            knockPending_ = false;
+            knockWaited_ = 0;
+            knockAgent_ = -1;
+        }
+    }
     answers_.set("knock?", std::to_string(knocks_) + " thrown so far, " + std::to_string(dodges_) + " got out of the way, " +
                                ragdolls_.describe(pw));
+}
+
+// The answer to `driver?` and `waiting?` when the level has no driving.
+static constexpr const char* kDrivingV2Off = "the driving is off on this level (it runs where the level names citysim.drivingRules)";
+// A control reply is one line: the driving library's text, its lines joined by " | ".
+static std::string oneLine(std::string text) {
+    while (!text.empty() && text.back() == '\n') text.pop_back();
+    for (std::size_t at = text.find('\n'); at != std::string::npos; at = text.find('\n', at)) text.replace(at, 1, " | ");
+    return text;
 }
 
 void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
@@ -737,10 +994,44 @@ void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
             }
             return "ok " + whoResult_;
         });
+    // `driver? <car>` / `driver?`: the same for a car in the new driving model; `waiting?` answers at once.
+    if (ctx.commands != nullptr) {
+        answerDriver_ = ctx.commands->bind("driver?", "CityWalkerSystem", [this](const engine::ControlCommand& cmd) -> std::string {
+            if (!cmd.args.empty()) {
+                driverQuery_ = cmd.args[0];
+                return "ok staged (poll `driver?`)";
+            }
+            return "ok " + driverResult_;
+        });
+        answerWaiting_ = ctx.commands->bind("waiting?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
+            const driving::Driving* d = city_.sim().drivingV2();
+            return "ok " + (d ? oneLine(d->describeWaiting(d->waitReport())) : std::string(kDrivingV2Off));
+        });
+        // `lanegraph?`: the level's road model the sim holds (its people walk and its cars drive on its lane level) -- the
+        // load's own line: what it holds, and whether it came from the cache or was built (and how long that took). Every
+        // lanes level has one, whether or not it drives (ADR-0480).
+        answerLaneGraph_ = ctx.commands->bind("lanegraph?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
+            return "ok " + city_.sim().roadsReport();
+        });
+        // `driving?`: the new model's cars at a glance -- placed, moving, standing, trips, cars put down again, routes
+        // not found, mean speed, tick cost (city_driving.h)
+        answerDriving_ = ctx.commands->bind("driving?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
+            const driving::Driving* d = city_.sim().drivingV2();
+            return "ok " + (d ? city_.sim().drivingHost().describe(*d) : std::string(kDrivingV2Off));
+        });
+    }
 }
 
 void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
-    spawnWalkers(ctx);
+    // WHO IS A WALKER, AND WHO HAS A CAPSULE, is worked out when the sim has ticked (ADR-0526): between its ticks nobody
+    // went indoors, came out or moved (the island ticks at 30 Hz, so this ran twice for every once it could change)
+    const CitySim& sm0 = city_.sim();
+    static const bool everyStep = std::getenv("RT_WALKERS_EVERY_STEP") != nullptr;   // (the A/B switch)
+    // THE POSED WALKERS (ADR-0528): where the GPU crowd is on (or a test asks); RT_WALKERS_AS_ENTITIES=1, the A/B switch:
+    // every near walker an entity, as before
+    static const bool asEntities = std::getenv("RT_WALKERS_AS_ENTITIES") != nullptr;
+    posedOn_ = !asEntities && (forcePosed_ || city_.gpuCrowdOn());
+    if (everyStep || sm0.tickPeriod() <= 0.0 || sm0.tickedLastStep() || steps_ == 0) spawnWalkers(ctx);
     driveWalkers(ctx);
     // `who? <id>`: one agent's whole state, answered every step while asked (poll `who?`); its drawn body too
     {
@@ -752,18 +1043,25 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
                 if (w.agentId == id) {
                     char b[160];
                     std::snprintf(b, sizeof b, " | drawn at %.1f %.1f as %s", w.drawnLast.x, w.drawnLast.y,
-                                  w.drawnPath == 0 ? "resting" : w.drawnPath == 1 ? "posed from the plan" : w.drawnPath == 2 ? "a body" : "?");
+                                  w.drawnPath == 0 ? "resting" : w.drawnPath == 1 ? "posed from the plan" : w.drawnPath == 2 ? "a body"
+                                  : w.drawnPath == 3 ? "posed by the GPU crowd" : "?");
                     r += b;
                 }
             whoResult_ = q + ": " + r;
         }
+    }
+    // `driver? <car>`: the car's driver card, answered every step while asked (poll `driver?`)
+    if (!driverQuery_.empty()) {
+        const driving::Driving* d = city_.sim().drivingV2();
+        driverResult_ = driverQuery_ + ": " +
+                        (d ? oneLine(d->describeCar(driving::CarId(static_cast<uint32_t>(std::atoi(driverQuery_.c_str())))))
+                           : std::string(kDrivingV2Off));
     }
     // The population scan: this step's slice of it (the whole pass spans the 2 s window).
     {
         const CitySim& sm = city_.sim();
         const std::size_t n = sm.agents().size();
         const ActivityCatalog& cat = sm.activityCatalog();
-        const engine::NavGraph& ng = sm.nav();
         PopScan& S = scan_;
         if (S.at.size() != cat.defs.size()) {
             S.at.assign(cat.defs.size(), 0); S.going.assign(cat.defs.size(), 0);
@@ -790,28 +1088,14 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
                 const Real dd = (a.pos - sm.tierCenter()).lengthSquared();
                 if (dd < S.nearD[d]) { S.nearD[d] = dd; S.nearAt[d] = a.pos; }
             }
-            if (!a.moving || a.leg < 0 || a.leg >= static_cast<int>(a.route.links.size())) continue;
-            const int li = a.route.links[static_cast<std::size_t>(a.leg)];
-            if (li < 0 || li >= ng.linkCount() || !ng.links[static_cast<std::size_t>(li)].footpath) continue;
+            // ON A WALKWAY (a park's, the quad's, a paseo's: a walk of the road model's walkways, ADR-0475)
+            if (!CitySim::onRoute(a) || !sm.roads()) continue;
+            const engine::WalkId w = a.route.steps[static_cast<std::size_t>(a.leg)].walk;
+            if (w.index >= sm.roads()->laneLevel.walks.size() ||
+                sm.roads()->laneLevel.walks[w.index].modelWalkway == engine::kNoIndex)
+                continue;
             ++S.onWalks;
             S.studentsOnWalks += sm.isStudent(a) ? 1 : 0;
-            if (S.onWalks == 1 && std::getenv("RT_WALK_DEBUG")) {
-                const engine::NavLink& L0 = ng.links[static_cast<std::size_t>(li)];
-                const int ai = static_cast<int>(i);
-                std::fprintf(stderr, "[walk debug] agent %d at %.1f %.1f link %d leg %d/%zu dist %.2f of %.2f speed %.2f far %d tier %d\n",
-                             ai, a.pos.x, a.pos.y, li, a.leg, a.route.links.size(), a.distOnLeg,
-                             L0.length, a.speed, a.far() ? 1 : 0, static_cast<int>(a.tier));
-                std::fprintf(stderr, "[walk debug]   gap %.2f minGap %.2f bodyLag %.2f tethered %d\n", sm.debugGap(ai), sm.debugMinGap(ai), a.bodyLag, a.tethered ? 1 : 0);
-                std::fprintf(stderr, "[walk debug]   state %d hold %.1f riding %d awaiting %d seatPhase %d playerControlled %d | link %d: %.1f %.1f -> %.1f %.1f (nodes %d -> %d, street nodes < %d); next:",
-                             static_cast<int>(a.state), a.holdTimer, sm.riding(ai) ? 1 : 0,
-                             sm.awaitingRide(ai) ? 1 : 0, a.seatPhase, a.playerControlled ? 1 : 0,
-                             li, L0.footA.x, L0.footA.y, L0.footB.x, L0.footB.y, L0.from, L0.to, ng.streetNodeCount());
-                for (std::size_t q = 1; q < std::min<std::size_t>(5, a.route.links.size()); ++q) {
-                    const engine::NavLink& Lq = ng.links[static_cast<std::size_t>(a.route.links[q])];
-                    std::fprintf(stderr, " [%s %.1f %.1f]", Lq.footpath ? "walk" : "street", Lq.footB.x, Lq.footB.y);
-                }
-                std::fprintf(stderr, "\n");
-            }
         }
         S.next = end;
         if (S.next >= n) {   // the pass is done: it becomes what the telemetry reads, and the next one starts
@@ -834,11 +1118,37 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
             for (int m : se.members) playing += sm.agents()[static_cast<std::size_t>(m)].seatPhase == 2 ? 1 : 0;
         }
         int jogBooked = 0;   // runners on their way: jog spots held
-        for (const CitySim::ActivitySpot& sp : sm.spots()) jogBooked += sp.kind == SpotKind::Jog && sp.occupant >= 0 ? 1 : 0;
-        char b[480];
-        std::snprintf(b, sizeof b, "walkers %zu max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
-                      walkers_.size(), tel_.maxSpeed, tel_.maxAgent, tel_.maxAt.x, tel_.maxAt.y, tel_.reversals,
-                      tel_.steps, tel_.revAt.x, tel_.revAt.y, seated, seatAt.x, seatAt.y, city_.indoorDrawn(), sm.studentCount(),
+        for (const CitySim::ActivitySpot& sp : sm.spots()) jogBooked += sp.kind == SpotKind::Jog && sm.spotBook().holderAt(sp.slot) != engine::SpotBook::kFree ? 1 : 0;
+        // (by distance from the player: within the body radius, the near ring, its leaving radius, and beyond -- ADR-0538)
+        int byRing[4] = {0, 0, 0, 0};
+        if (sm.hasTierCenter())
+            for (const Walker& w : walkers_) {
+                if (w.agentId < 0 || w.agentId >= static_cast<int>(sm.agents().size())) continue;
+                const Real d = (sm.agents()[static_cast<std::size_t>(w.agentId)].pos - sm.tierCenter()).length();
+                ++byRing[d <= bodyRadius_ ? 0 : d <= sm.pedPromoteRadius ? 1 : d <= sm.pedDemoteRadius ? 2 : 3];
+            }
+        // (by what they are doing: walking, on a spot or in a group, or standing -- ADR-0526)
+        int walking = 0, onSpot = 0, standing = 0, posedNow = 0, posedNearest = -1;
+        Real posedNearestD = 1e30;
+        Vec2 posedNearestAt(0, 0);
+        for (const Walker& w : walkers_) {
+            if (w.agentId < 0 || w.agentId >= static_cast<int>(sm.agents().size())) continue;
+            posedNow += w.posed ? 1 : 0;
+            if (w.posed && w.drawnValid && sm.hasTierCenter()) {   // (the nearest posed one: where to look for one)
+                const Real d = (w.drawnLast - sm.tierCenter()).length();
+                if (d < posedNearestD) { posedNearestD = d; posedNearest = w.agentId; posedNearestAt = w.drawnLast; }
+            }
+            const Agent& a = sm.agents()[static_cast<std::size_t>(w.agentId)];
+            if (a.moving) ++walking;
+            else if (sm.usingSpot(w.agentId) || a.session >= 0) ++onSpot;
+            else ++standing;
+        }
+        char b[900];
+        std::snprintf(b, sizeof b, "walkers %zu (%d within %.0f m, %d to %.0f m, %d to %.0f m, %d beyond; %d walking, %d on a spot or in a group, %d standing; %d posed by the GPU crowd, %zu kinds, the nearest agent %d at %.1f %.1f) max %.1f m/s (agent %d at %.0f %.0f) reversals %ld of %ld steps (last at %.0f %.0f) | capsules moved after the phase, a dynamic body near %llu | seated %d (nearest at %.1f %.1f) | indoors drawn %d | students %d | on walks %d (students %d) | jogging %d (booked %d) | games %d (playing %d) gathering %d (%d coming)",
+                      walkers_.size(), byRing[0], bodyRadius_, byRing[1], sm.pedPromoteRadius, byRing[2], sm.pedDemoteRadius,
+                      byRing[3], walking, onSpot, standing, posedNow, city_.nearCrowd().kinds.size(), posedNearest, posedNearestAt.x,
+                      posedNearestAt.y, tel_.maxSpeed, tel_.maxAgent, tel_.maxAt.x, tel_.maxAt.y, tel_.reversals,
+                      tel_.steps, tel_.revAt.x, tel_.revAt.y, static_cast<unsigned long long>(movedAfter_), seated, seatAt.x, seatAt.y, city_.indoorDrawn(), sm.studentCount(),
                       onWalks, studentsOnWalks, joggers, jogBooked, games, playing, gathering, signedUp);
         answers_.set("walkers?", b);
         {   // the flicker watch: the count, the latest few (newest last); old departures forgotten

@@ -1,6 +1,7 @@
 #include "clock.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace engine {
 
@@ -28,25 +29,40 @@ int SimClock::advance(double realDeltaSeconds) {
     stepRequested = false;   // running normally: nothing pending
 
     accumulator += realDeltaSeconds * scale;
+    wantedSeconds += realDeltaSeconds * scale;
 
+    const int cap = stepCap();
     int steps = 0;
-    while (accumulator >= fixedStepSeconds && steps < MAX_STEPS_PER_ADVANCE) {
+    while (accumulator >= fixedStepSeconds && steps < cap) {
         accumulator -= fixedStepSeconds;
         simTime += fixedStepSeconds;
         steps++;
     }
+    steppedSeconds += steps * fixedStepSeconds;
 
-    // Hit the cap with work still pending: drop the backlog rather than carry
-    // lag into the next frame forever.
+    // Hit the cap with whole steps still pending: drop them rather than carry
+    // lag into the next frame forever (the part of a step left is kept: it is
+    // the frame's interpolation).
     backlogDropped = false;
-    if (steps == MAX_STEPS_PER_ADVANCE && accumulator > fixedStepSeconds) {
-        accumulator = 0.0;
+    if (steps == cap && accumulator >= fixedStepSeconds) {
+        accumulator = std::fmod(accumulator, fixedStepSeconds);
         backlogDropped = true;
         backlogDrops++;
     }
 
     alpha = accumulator / fixedStepSeconds;
     return steps;
+}
+
+int SimClock::stepCap() const {
+    const double wanted = std::ceil(static_cast<double>(catchUpLimit) * std::max(1.0, scale));
+    return static_cast<int>(std::min(static_cast<double>(MAX_STEPS_PER_ADVANCE), wanted));
+}
+
+double SimClock::takeDilation() {
+    const double d = wantedSeconds > 0.0 ? steppedSeconds / wantedSeconds : 1.0;
+    wantedSeconds = steppedSeconds = 0.0;
+    return d;
 }
 
 void SimClock::setTimeScale(double newScale) {

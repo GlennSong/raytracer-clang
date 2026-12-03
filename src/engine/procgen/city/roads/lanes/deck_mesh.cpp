@@ -1,9 +1,18 @@
 #include "engine/procgen/city/roads/lanes/deck_mesh.h"
+#include "engine/procgen/city/roads/control_signs.h"            // markingsOnArm: which arms get a stop bar
+#include "engine/procgen/city/roads/lane_turns.h"               // laneLineBetween: the lines between lanes
+#include "engine/procgen/city/roads/lanes/control_plan.h"       // armDirection: the way an arm leaves, where no heading is stated
+#include "engine/procgen/city/roads/lanes/lane_graph_build.h"   // kerbPerpSign: which side of a lane its kerb is
+#include "engine/procgen/city/roads/lanes/lane_level.h"         // drivenLanePoints: where a lane is driven (#304)
+#include "engine/procgen/city/roads/road_model.h"               // builtRoadModel: the model the paint is read off
+#include "engine/bundle/bundle.h"                               // fnv1aStr: paintFactsKey
 #include "engine/mesh_builder.h"
 #include "log.h"
 #include "engine/procgen/city/roads/lanes/polyline_ops.h"
 #include "engine/procgen/city/roads/lanes/geom2d.h"
 #include "engine/procgen/city/rail_track.h"
+#include "rt_math.h"
+#include "../../../../../job_system.h"   // parallelRows: the shared pool (ADR-0288)
 
 #include <algorithm>
 #include <cstdlib>
@@ -66,7 +75,6 @@ void slab(RenderMesh& top, RenderMesh& side, const std::vector<DeckVertex>& vert
         // the front face points the way the shading normal does (as MeshBuilder::emitTri)
         MeshBuilder::triFacing(top, a, b, c, normal);
     };
-    static const float kNoUV[6] = {0, 0, 0, 0, 0, 0};
     for (size_t ti = 0; ti < tris.size(); ++ti) {
         const auto& t = tris[ti]; const DeckVertex& a = verts[static_cast<size_t>(t[0])]; const DeckVertex& b = verts[static_cast<size_t>(t[1])]; const DeckVertex& c = verts[static_cast<size_t>(t[2])];
         const int vi[3] = {t[0], t[1], t[2]};
@@ -302,14 +310,14 @@ bool trackClass(const RoadLabGraph& g, const std::string& cls) {
 bool trackLane(const Result& r, int li) {
     if (li < 0 || li >= static_cast<int>(r.lanes.lanes.size())) return false;
     const Lane& l = r.lanes.lanes[static_cast<size_t>(li)];
-    return !l.isConnector() && l.parent >= 0 && trackClass(r.graph, r.graph.edges[static_cast<size_t>(l.parent)].cls);
+    return !l.isConnector() && l.road() >= 0 && trackClass(r.graph, r.graph.edges[static_cast<size_t>(l.road())].cls);
 }
 
 // A lane's left-normal offset from its parent spine (laneSlots' convention), measured where it starts.
 double laneOffset(const Result& r, const Lane& l) {
-    const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)];
-    if (e.xy.size() < 2 || l.xy.empty()) return 0;
-    return dot(l.xy.front() - e.xy.front(), perp(tangentAtStation(e.xy, e.s, 0.0)));
+    const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())];
+    if (e.xy.size() < 2 || l.xy().empty()) return 0;
+    return dot(l.xy().front() - e.xy.front(), perp(tangentAtStation(e.xy, e.s, 0.0)));
 }
 
 // One closed box of a track kit, standing on the deck: centre `c`, `t` along the track, `hx` half its length
@@ -330,10 +338,10 @@ void trackBox(RenderMesh& m, const Vec2& c, const Vec2& t, double hx, double ht,
 // THE TRACK on one lane: a sleeper every 0.65 m and two rails swept along the lane's centreline at gauge.
 void trackKit(RenderMesh& sleepers, RenderMesh& rails, const Result& r, int li) {
     const Lane& l = r.lanes.lanes[static_cast<size_t>(li)]; const DeckHeight& H = *r.heights;
-    if (l.s.size() < 2 || l.s.back() < 1.0) return;
-    const double len = l.s.back();
+    if (l.s().size() < 2 || l.s().back() < 1.0) return;
+    const double len = l.s().back();
     for (double st = 0.3; st < len; st += 0.65) {
-        const Vec2 p = pointAt(l.xy, l.s, st), t = tangentAtStation(l.xy, l.s, st); const double z = H.deck(li, p);
+        const Vec2 p = pointAt(l.xy(), l.s(), st), t = tangentAtStation(l.xy(), l.s(), st); const double z = H.deck(li, p);
         trackBox(sleepers, p, t, 1.3, 0.13, z - 0.04, z + kSleeperTop, kSleeper, false);
     }
     const int n = std::max(2, static_cast<int>(std::ceil(len / 2.0)) + 1);
@@ -341,8 +349,8 @@ void trackKit(RenderMesh& sleepers, RenderMesh& rails, const Result& r, int li) 
     for (int side = -1; side <= 1; side += 2) {
         std::vector<Vec2> c(static_cast<size_t>(n)), nr(static_cast<size_t>(n)); std::vector<double> z(static_cast<size_t>(n));
         for (int k = 0; k < n; ++k) {
-            const double st = len * k / (n - 1); const Vec2 p = pointAt(l.xy, l.s, st);
-            nr[static_cast<size_t>(k)] = perp(tangentAtStation(l.xy, l.s, st)); c[static_cast<size_t>(k)] = p + nr[static_cast<size_t>(k)] * (half * side);
+            const double st = len * k / (n - 1); const Vec2 p = pointAt(l.xy(), l.s(), st);
+            nr[static_cast<size_t>(k)] = perp(tangentAtStation(l.xy(), l.s(), st)); c[static_cast<size_t>(k)] = p + nr[static_cast<size_t>(k)] * (half * side);
             z[static_cast<size_t>(k)] = H.deck(li, p);
         }
         for (int k = 0; k + 1 < n; ++k) {
@@ -362,7 +370,7 @@ int outerTrack(const Result& r, int ei, int side, double* offOut) {
     int best = -1; double bestOff = 0;
     for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
         const Lane& l = r.lanes.lanes[li];
-        if (l.parent != ei || l.isConnector()) continue;
+        if (l.road() != ei || l.isConnector()) continue;
         const double off = laneOffset(r, l);
         if (off * side <= 0 && !(off == 0 && side > 0)) continue;   // a centred single track serves both sides
         if (best < 0 || off * side > bestOff * side) { best = static_cast<int>(li); bestOff = off; }
@@ -379,7 +387,7 @@ bool footwayClass(const RoadLabGraph& g, const std::string& cls) {
 bool footwayLane(const Result& r, int li) {
     if (li < 0 || li >= static_cast<int>(r.lanes.lanes.size())) return false;
     const Lane& l = r.lanes.lanes[static_cast<size_t>(li)];
-    return !l.isConnector() && l.parent >= 0 && footwayClass(r.graph, r.graph.edges[static_cast<size_t>(l.parent)].cls);
+    return !l.isConnector() && l.road() >= 0 && footwayClass(r.graph, r.graph.edges[static_cast<size_t>(l.road())].cls);
 }
 
 // A STATION STAIR (Glenn, 2026-10-11: "make it accessible"): where a footway crosses a track over its platforms
@@ -408,7 +416,7 @@ std::vector<StationStair> stationStairs(const Result& r) {
         if (!footwayClass(g, f.cls) || f.xy.size() < 2) continue;
         int fl = -1;
         for (size_t li = 0; li < r.lanes.lanes.size(); ++li)
-            if (r.lanes.lanes[li].parent == static_cast<int>(fi) && !r.lanes.lanes[li].isConnector()) { fl = static_cast<int>(li); break; }
+            if (r.lanes.lanes[li].road() == static_cast<int>(fi) && !r.lanes.lanes[li].isConnector()) { fl = static_cast<int>(li); break; }
         if (fl < 0) continue;
         const double hwF = g.hw(f);
         for (size_t ei = 0; ei < g.edges.size(); ++ei) {
@@ -474,9 +482,9 @@ std::vector<StationStair> stationStairs(const Result& r) {
 // end), the lane's width less a hand's breadth each side. The gentle stretches stay the paved ramp under them.
 void footwayStairs(RenderMesh& steps, const Result& r, int li) {
     const Lane& l = r.lanes.lanes[static_cast<size_t>(li)];
-    if (l.s.size() < 2 || l.s.back() < 2.0) return;
-    const double len = l.s.back(), ds = 0.05, hx = std::max(0.5, l.w / 2 - 0.1);
-    auto zAt = [&](double st) { return r.heights->deck(li, pointAt(l.xy, l.s, std::clamp(st, 0.0, len))); };
+    if (l.s().size() < 2 || l.s().back() < 2.0) return;
+    const double len = l.s().back(), ds = 0.05, hx = std::max(0.5, l.width / 2 - 0.1);
+    auto zAt = [&](double st) { return r.heights->deck(li, pointAt(l.xy(), l.s(), std::clamp(st, 0.0, len))); };
     // the steep stretches, on a 1 m grade read
     std::vector<std::pair<double, double>> runs;
     double runFrom = -1;
@@ -502,7 +510,7 @@ void footwayStairs(RenderMesh& steps, const Result& r, int li) {
         for (std::size_t k = 0; k + 1 < edge.size(); ++k) {
             const double s0 = edge[k], s1 = edge[k + 1]; if (s1 - s0 < 0.05) continue;
             const double top = std::max(zAt(s0), zAt(s1)), foot = std::min(zAt(s0), zAt(s1)) - 0.05;
-            const Vec2 c = pointAt(l.xy, l.s, (s0 + s1) / 2), t = tangentAtStation(l.xy, l.s, (s0 + s1) / 2);
+            const Vec2 c = pointAt(l.xy(), l.s(), (s0 + s1) / 2), t = tangentAtStation(l.xy(), l.s(), (s0 + s1) / 2);
             trackBox(steps, c, t, hx, (s1 - s0) / 2, foot, top, kSidewalk);
         }
     }
@@ -702,18 +710,170 @@ void platformKit(RenderMesh& plat, RenderMesh& concrete, RenderMesh& canopy, Ren
     }
 }
 
+// The crossing test's number: two decks within kJunctionSameLevel of each other are one level. (The parallel test's
+// number, kJunctionParallel, is in the header.)
+constexpr double kJunctionSameLevel = 1.0;
+
+
 }  // namespace
+
+LaneLookup::LaneLookup(const Pavement& pavement)
+    : box(laneBoxes(pavement.footprints)), grid(box, pavement.footprints), footprint(prepareAll(pavement.footprints)) {}
+
+int junctionCrossRank(const Result& r, const LaneLookup& look, size_t li, const Vec2& p, const Vec2& t, std::vector<int>* crossEdges,
+                      double parallelCos) {
+    const LaneSet& L = r.lanes; const DeckHeight& H = *r.heights;
+    const Lane& l = L.lanes[li]; if (l.isConnector()) return -1;
+    const double zl = H.deck(static_cast<int>(li), p); int best = -1;
+    for (int ojI : look.grid.at(p)) {
+        const size_t oj = static_cast<size_t>(ojI); const Lane& o = L.lanes[oj];
+        if (oj == li || o.isConnector() || o.road() == l.road() || o.road() < 0 || r.pavement.footprints[oj].empty()) continue;
+        const Box2& b = look.box[oj];
+        if (p.x < b.minX || p.x > b.maxX || p.y < b.minY || p.y > b.maxY || !look.footprint[oj].contains(p)) continue;
+        if (std::fabs(H.deck(static_cast<int>(oj), p) - zl) > kJunctionSameLevel) continue;
+        Projection pr = H.onLane(static_cast<int>(oj), p);
+        if (std::fabs(dot(t, tangentAtStation(o.xy(), o.s(), pr.station))) > parallelCos) continue;
+        best = std::max(best, r.graph.cls(r.graph.edges[static_cast<size_t>(o.road())]).rank);
+        if (crossEdges) crossEdges->push_back(o.road());
+    }
+    return best;
+}
+
+bool paintsJunctionBoxes(const RoadLabGraph& g, const EdgeSpec& e) {
+    // the class's own stated datum (road_graph_spec.h RoadClassSpec::junctionMarkings); a road anchored on another road's
+    // side (a ramp, whatever its class) ends at a gore, which is no arm to mark
+    return g.cls(e).junctionMarkings && !e.isRamp();
+}
+
+std::vector<JunctionArea> junctionAreas(const RoadLabGraph& g) {
+    std::vector<JunctionArea> out;
+    out.reserve(g.junctions.size());
+    // each junction's arms as the one rule reads them (road_model_parts.h ArmMouth): road, mouth, half width and the way
+    // each leaves -- its stated heading, or where the file states none the one measure the layout writes headings by
+    // (control_plan.h armDirection)
+    std::vector<std::vector<ArmMouth>> mouthsOf(g.junctions.size());
+    for (std::size_t j = 0; j < g.junctions.size(); ++j) {
+        const ModelJunction& pj = g.junctions[j];
+        JunctionArea A;
+        for (std::size_t k = 0; k < pj.arms.size(); ++k) {
+            const ModelArm& pa = pj.arms[k];
+            ArmStop a;
+            a.station = pa.station;
+            a.spineIn = pa.spineIn;
+            ArmMouth m;
+            m.mouth = pj.at;
+            if (stated(pa.heading)) m.dir = directionOf(pa.heading);
+            const std::map<std::string, int>::const_iterator ei = g.index.find(pa.road);
+            if (ei != g.index.end()) {
+                a.edge = ei->second;
+                const EdgeSpec& e = g.edges[static_cast<std::size_t>(a.edge)];
+                if (e.xy.size() >= 2) {
+                    m.mouth = pointAt(e.xy, e.s, pa.station);
+                    if (!stated(pa.heading)) m.dir = armDirection(e, pa.station, pa.spineIn);
+                }
+                m.halfWidth = g.hw(e);
+                a.painted = paintsJunctionBoxes(g, e);
+            }
+            m.road = a.edge;
+            A.arms.push_back(a);
+            mouthsOf[j].push_back(m);
+        }
+        out.push_back(std::move(A));
+    }
+    // THE ROOM CAP (road_model_parts.h armRoom): each arm and the arm of the next stated junction facing it along its road
+    // (the nearest arm of another junction on that road, the way the arm leaves, whose spine runs the other way at it)
+    // share what the square rule's stop lines leave over beyond the storage a car needs between them
+    struct OnRoad { double station; bool spineIn; uint32_t junction, arm; };
+    std::map<int, std::vector<OnRoad>> onRoad;
+    for (std::size_t j = 0; j < out.size(); ++j)
+        for (std::size_t k = 0; k < out[j].arms.size(); ++k)
+            if (out[j].arms[k].edge >= 0)
+                onRoad[out[j].arms[k].edge].push_back(OnRoad{out[j].arms[k].station, out[j].arms[k].spineIn, static_cast<uint32_t>(j), static_cast<uint32_t>(k)});
+    auto squareStop = [&](uint32_t j, uint32_t k) { return squareBoxEdgeBack(mouthsOf[j], g.junctions[j].through, k) + kStopLineBack; };
+    for (std::size_t j = 0; j < out.size(); ++j)
+        for (std::size_t k = 0; k < out[j].arms.size(); ++k) {
+            ArmStop& a = out[j].arms[k];
+            if (a.edge < 0) continue;
+            const double away = a.spineIn ? -1.0 : 1.0;
+            const OnRoad* facing = nullptr;
+            for (const OnRoad& o : onRoad[a.edge]) {
+                const double gap = (o.station - a.station) * away;
+                if (o.junction == j || o.spineIn == a.spineIn || !(gap > 0)) continue;
+                if (!facing || gap < (facing->station - a.station) * away) facing = &o;
+            }
+            if (!facing) continue;
+            a.facing = static_cast<int>(facing->junction);
+            mouthsOf[j][k].room = armRoom((facing->station - a.station) * away, squareStop(static_cast<uint32_t>(j), static_cast<uint32_t>(k)),
+                                          squareStop(facing->junction, facing->arm), g.rules.storage);
+        }
+    for (std::size_t j = 0; j < out.size(); ++j) {
+        const ModelJunction& pj = g.junctions[j];
+        JunctionArea& A = out[j];
+        // the one rule (road_model_parts.h boxEdgeBack): back from the mouth by the square rule, or until its kerbs clear
+        // each road crossing it at the angle they meet, within the room; the stop line kStopLineBack further
+        // (stopLineBack is the same sum, for a caller with no box edge to hand)
+        const std::vector<ArmMouth>& mouths = mouthsOf[j];
+        for (std::size_t k = 0; k < A.arms.size(); ++k) {
+            ArmStop& a = A.arms[k];
+            const double away = a.spineIn ? -1.0 : 1.0;   // along the spine, away from the junction
+            a.boxEdge = a.station + away * boxEdgeBack(mouths, pj.through, k);
+            a.stopLine = a.boxEdge + away * kStopLineBack;
+            a.squeeze = a.edge >= 0 ? boxEdgeSqueeze(mouths, pj.through, k) : 0.0;
+        }
+        // its area along each road: its arms' box edges and mouths there, and the stretches stated inside it
+        std::map<int, std::pair<double, double>> along;
+        auto cover = [&](int edge, double lo, double hi) {
+            const std::map<int, std::pair<double, double>>::iterator it = along.find(edge);
+            if (it == along.end()) along[edge] = std::make_pair(std::min(lo, hi), std::max(lo, hi));
+            else it->second = std::make_pair(std::min({it->second.first, lo, hi}), std::max({it->second.second, lo, hi}));
+        };
+        for (const ArmStop& a : A.arms)
+            if (a.edge >= 0) cover(a.edge, a.boxEdge, a.station);
+        for (const ModelStretch& st : pj.inside) {
+            const std::map<std::string, int>::const_iterator ei = g.index.find(st.road);
+            if (ei != g.index.end()) cover(ei->second, st.from, st.to);
+        }
+        for (const std::pair<const int, std::pair<double, double>>& kv : along) A.spans.push_back(JunctionSpan{kv.first, kv.second.first, kv.second.second});
+    }
+    return out;
+}
+
+uint64_t paintFactsKey(const nlohmann::json& spec) {
+    std::string text;
+    if (spec.is_object()) {
+        if (spec.contains("junctions") && spec["junctions"].is_array())
+            for (const nlohmann::json& j : spec["junctions"]) {
+                if (!j.is_object()) continue;
+                text += j.value("id", std::string()) + "|" + j.value("control", std::string()) + "|" +
+                        j.value("arms", nlohmann::json::array()).dump() + "|" + j.value("through", nlohmann::json::array()).dump() + "|";
+            }
+        if (spec.contains("streets") && spec["streets"].is_array())
+            for (nlohmann::json s : spec["streets"]) {
+                if (!s.is_object()) continue;
+                s.erase("name");
+                text += s.dump() + "|";
+            }
+        for (const char* key : {"arms_in_ring", "lane_rules"})
+            if (spec.contains(key)) text += std::string(key) + "|" + spec[key].dump() + "|";
+    }
+    text += "turns|" + std::to_string(laneTurnRules().hash) + "|";
+    const AttachmentKinds& kinds = attachmentKinds();
+    for (const AttachmentKind& k : kinds.kinds)
+        if (k.marking.is_object()) text += k.name + "|" + k.on + "|" + k.marking.dump() + "|";
+    for (const std::string& c : kinds.controlNames) text += c + "|";
+    return bundle::fnv1aStr(text);
+}
 
 std::vector<RailTrack> railTracks(const Result& r) {
     std::vector<RailTrack> out;
     for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
         if (!trackLane(r, static_cast<int>(li))) continue;
-        const Lane& l = r.lanes.lanes[li]; if (l.s.size() < 2) continue;
-        const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)];
+        const Lane& l = r.lanes.lanes[li]; if (l.s().size() < 2) continue;
+        const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())];
         RailTrack t; t.edge = e.id; t.cls = e.cls; t.dir = l.dir >= 0 ? +1 : -1;
-        const double len = l.s.back(); const int n = std::max(2, static_cast<int>(std::ceil(len / 2.0)) + 1);
+        const double len = l.s().back(); const int n = std::max(2, static_cast<int>(std::ceil(len / 2.0)) + 1);
         for (int k = 0; k < n; ++k) {
-            const double st = len * k / (n - 1); const Vec2 p = pointAt(l.xy, l.s, st);
+            const double st = len * k / (n - 1); const Vec2 p = pointAt(l.xy(), l.s(), st);
             t.pts.push_back(world(p, r.heights->deck(static_cast<int>(li), p) + kRailHeadAbove));
         }
         if (t.dir < 0) std::reverse(t.pts.begin(), t.pts.end());
@@ -721,21 +881,21 @@ std::vector<RailTrack> railTracks(const Result& r) {
         for (const PlatformSpec& P : e.platforms)
             for (int side = -1; side <= 1; side += 2) {
                 if (P.side != 0 && P.side != side) continue;
-                if (outerTrack(r, l.parent, side, nullptr) != static_cast<int>(li)) continue;
+                if (outerTrack(r, l.road(), side, nullptr) != static_cast<int>(li)) continue;
                 const Vec2 q = pointAt(e.xy, e.s, std::clamp((P.s0 + P.s1) / 2, 0.0, e.s.back()));
                 RailStop st; st.name = P.name;
-                const double a = project(l.xy, l.s, pointAt(e.xy, e.s, std::clamp(P.s0, 0.0, e.s.back()))).station;
-                const double b = project(l.xy, l.s, pointAt(e.xy, e.s, std::clamp(P.s1, 0.0, e.s.back()))).station;
+                const double a = project(l.xy(), l.s(), pointAt(e.xy, e.s, std::clamp(P.s0, 0.0, e.s.back()))).station;
+                const double b = project(l.xy(), l.s(), pointAt(e.xy, e.s, std::clamp(P.s1, 0.0, e.s.back()))).station;
                 st.s0 = t.dir > 0 ? std::min(a, b) : len - std::max(a, b);
                 st.s1 = t.dir > 0 ? std::max(a, b) : len - std::min(a, b);
                 // The train's left is its body's +x (rail_sim CarPose: cross(up, forward)). The plan's left normal,
                 // perp(), is the OTHER side once plan y is world z -- the doors opened away from the platform
                 // (Glenn, 2026-10-10: "the doors did not slide open for me ... It may have opened on the wrong side").
                 st.side = -side * t.dir;
-                st.top = r.heights->deck(static_cast<int>(li), pointAt(l.xy, l.s, project(l.xy, l.s, q).station)) + kRailHeadAbove + P.h;
+                st.top = r.heights->deck(static_cast<int>(li), pointAt(l.xy(), l.s(), project(l.xy(), l.s(), q).station)) + kRailHeadAbove + P.h;
                 // its night lights: under every other canopy lamp, a little below the fitting
                 {
-                    double off = 0; outerTrack(r, l.parent, side, &off);
+                    double off = 0; outerTrack(r, l.road(), side, &off);
                     const double midLat = off + side * (kPlatformGap + P.w / 2);
                     const std::vector<double> ls = canopyLampStations(std::max(0.0, P.s0), std::min(e.s.back(), P.s1));
                     for (std::size_t k = 0; k < ls.size(); k += 2) {
@@ -759,7 +919,7 @@ std::vector<RailTrack> railTracks(const Result& r) {
     return out;
 }
 
-std::vector<NamedMesh> buildMeshes(const Result& r) {
+std::vector<NamedMesh> buildMeshes(const Result& r, RoadPaint* paint) {
     const RoadLabGraph& g = r.graph; const LaneSet& L = r.lanes; const DeckHeight& H = *r.heights;
     RenderMesh asphalt, concrete, sidewalk, shoulder, median, paintW, paintY, terrain, guardrail, ballast, sleepers, rails, platform;
     RenderMesh canopy, stationSteel, stationLamp;
@@ -779,7 +939,9 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     // the viaduct is pavement in plan but not a continuation of this deck.
     // Every point query below asks "which lanes' footprints contain q": the boxes once, a grid of them, never
     // a bounds() over a footprint's vertices per call (that was a 100 s stall on metro).
-    const std::vector<Box2> laneBox = laneBoxes(r.pavement.footprints); const LaneGrid laneGrid(laneBox, r.pavement.footprints); const std::vector<PreparedSet> footprint = prepareAll(r.pavement.footprints);
+    // (the build's own lookup when it kept one: the same footprints, prepared once)
+    std::shared_ptr<const LaneLookup> ownLook = r.lookup ? r.lookup : std::make_shared<const LaneLookup>(r.pavement);
+    const LaneLookup& look = *ownLook; const std::vector<Box2>& laneBox = look.box; const LaneGrid& laneGrid = look.grid; const std::vector<PreparedSet>& footprint = look.footprint;
     auto sameLevelPavedAt = [&](const Vec2& q, double z) {
         for (int ojI : laneGrid.at(q)) {
             const size_t oj = static_cast<size_t>(ojI); const Box2& bb = laneBox[oj];
@@ -843,17 +1005,27 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     std::vector<std::pair<const char*, std::size_t>> concreteBy;
     auto mark = [&](const char* stage) { if (deckStats) concreteBy.push_back({stage, concrete.indices.size() / 3}); };
     mark("start");
-    for (const Surface& s : r.pavement.decks) {
-        std::vector<std::array<float, 6>> uv(s.tris.size());
-        for (size_t ti = 0; ti < s.tris.size(); ++ti) {
-            const Lane& owner = L.lanes[static_cast<size_t>(s.triOwner[ti])];
-            for (int k = 0; k < 3; ++k) {
-                const DeckVertex& v = s.verts[static_cast<size_t>(s.tris[ti][static_cast<size_t>(k)])]; Projection pr = project(owner.xy, owner.s, v.xy);
-                Vec2 q = pointAt(owner.xy, owner.s, pr.station); Vec2 t = tangentAtStation(owner.xy, owner.s, pr.station);
-                double lateral = cross(t, v.xy - q);
-                uv[ti][static_cast<size_t>(2 * k)] = static_cast<float>(lateral); uv[ti][static_cast<size_t>(2 * k + 1)] = static_cast<float>(pr.station);
-            }
+    // every deck triangle's lane-local UVs on the shared pool (#317 step 2): each triangle writes only its own six floats
+    std::vector<std::vector<std::array<float, 6>>> deckUv(r.pavement.decks.size());
+    std::vector<std::pair<uint32_t, uint32_t>> deckTri;   // (deck, triangle) of every deck triangle
+    for (size_t si = 0; si < r.pavement.decks.size(); ++si) {
+        deckUv[si].resize(r.pavement.decks[si].tris.size());
+        for (size_t ti = 0; ti < r.pavement.decks[si].tris.size(); ++ti) deckTri.emplace_back(static_cast<uint32_t>(si), static_cast<uint32_t>(ti));
+    }
+    parallelRows(static_cast<int>(deckTri.size()), [&](int row) {
+        const Surface& s = r.pavement.decks[deckTri[static_cast<size_t>(row)].first]; const size_t ti = deckTri[static_cast<size_t>(row)].second;
+        std::array<float, 6>& uv = deckUv[deckTri[static_cast<size_t>(row)].first][ti];
+        const Lane& owner = L.lanes[static_cast<size_t>(s.triOwner[ti])];
+        for (int k = 0; k < 3; ++k) {
+            const DeckVertex& v = s.verts[static_cast<size_t>(s.tris[ti][static_cast<size_t>(k)])];
+            const Projection pr = r.heights ? r.heights->onLane(s.triOwner[ti], v.xy) : project(owner.xy(), owner.s(), v.xy);
+            Vec2 q = pointAt(owner.xy(), owner.s(), pr.station); Vec2 t = tangentAtStation(owner.xy(), owner.s(), pr.station);
+            double lateral = cross(t, v.xy - q);
+            uv[static_cast<size_t>(2 * k)] = static_cast<float>(lateral); uv[static_cast<size_t>(2 * k + 1)] = static_cast<float>(pr.station);
         }
+    });
+    for (size_t si = 0; si < r.pavement.decks.size(); ++si) {
+        const Surface& s = r.pavement.decks[si]; const std::vector<std::array<float, 6>>& uv = deckUv[si];
         // a deck all of whose lanes are track is a ballast bed, not asphalt
         bool track = !s.triOwner.empty(), foot = !s.triOwner.empty();
         for (int o : s.triOwner) if (!trackLane(r, o)) { track = false; break; }
@@ -881,21 +1053,21 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     // the roads that carry barriers: freeways and ramps, and any class whose table AUTHORS one (the
     // island's mountain road, ADR-0117) -- streets without are the lot pass's business
     auto barriered = [&](const std::string& cls) {
-        if (cls == "freeway") return true;
         const RoadClassSpec& c = r.graph.classes.count(cls) ? r.graph.classes.at(cls) : r.graph.classes.begin()->second;
+        if (r.graph.classes.count(cls) && c.limitedAccess) return true;   // (its row says so: "limited_access")
         for (const BarrierSpec& b : c.edges) if (b.set && b.kind != BarrierKind::None) return true;
         return false;
     };
     auto isDeckLane = [&](int li) {
         if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
-        if (l.isConnector() || l.parent < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; return e.isRamp() || barriered(e.cls);
+        if (l.isConnector() || l.road() < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())]; return e.isRamp() || barriered(e.cls);
     };
     for (size_t li = 0; li < L.lanes.size(); ++li) {
-        if (!isDeckLane(static_cast<int>(li))) continue; const Lane& l = L.lanes[li]; if (l.s.size() < 2 || l.s.back() < 8) continue;
-        const double slabThick = r.graph.cls(r.graph.edges[static_cast<size_t>(l.parent)]).thick, gw = 0.7, gd = 1.6;
-        int n = std::max(2, static_cast<int>(l.s.back() / 4.0) + 1); bool prevOn = false; Vec2 pp, pn; double pz = 0;
+        if (!isDeckLane(static_cast<int>(li))) continue; const Lane& l = L.lanes[li]; if (l.s().size() < 2 || l.s().back() < 8) continue;
+        const double slabThick = r.graph.cls(r.graph.edges[static_cast<size_t>(l.road())]).thick, gw = 0.7, gd = 1.6;
+        int n = std::max(2, static_cast<int>(l.s().back() / 4.0) + 1); bool prevOn = false; Vec2 pp, pn; double pz = 0;
         for (int k = 0; k < n; ++k) {
-            const double st = l.s.back() * k / (n - 1); const Vec2 p = pointAt(l.xy, l.s, st); const Vec2 nrm = perp(tangentAtStation(l.xy, l.s, st));
+            const double st = l.s().back() * k / (n - 1); const Vec2 p = pointAt(l.xy(), l.s(), st); const Vec2 nrm = perp(tangentAtStation(l.xy(), l.s(), st));
             const double zTop = H.deck(static_cast<int>(li), p), z = zTop - slabThick; const bool on = zTop - groundAt(p) > 1.5;
             if (on && prevOn) {
                 MeshBuilder::emitQuad(concrete, world(pp + pn * gw, pz), world(p + nrm * gw, z), world(p + nrm * gw, z - gd), world(pp + pn * gw, pz - gd), Vec3(static_cast<Real>(nrm.x), 0, static_cast<Real>(nrm.y)), kConcrete);
@@ -935,204 +1107,436 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
         LOG_INFO << "[deck stats] concrete triangles by stage:" << o << "; asphalt " << asphalt.indices.size() / 3
                  << " (" << asphalt.vertices.size() << " verts), hasTerrain " << r.hasTerrain;
     }
-    // Junction boxes: a point on a street lane that lies inside a CROSSING road's lane at the same level
-    // is inside an intersection. Lane paint stops there (lane lines running through a junction read as
-    // a mess), and the spans of it along each street get a zebra crosswalk and a stop bar per approach.
-    // Parallel overlaps (a gore, an aux lane beside its host) and grade-separated overlaps (a street
-    // under a viaduct) are not junctions. Returns the crossing road's rank, or -1.
-    auto inBox = [&](size_t li, const Vec2& p, const Vec2& t) {
-        const Lane& l = L.lanes[li]; if (l.isConnector()) return -1;
-        const double zl = H.deck(static_cast<int>(li), p); int best = -1;
-        for (int ojI : laneGrid.at(p)) {
-            const size_t oj = static_cast<size_t>(ojI); const Lane& o = L.lanes[oj];
-            if (oj == li || o.isConnector() || o.parent == l.parent || o.parent < 0 || r.pavement.footprints[oj].empty()) continue;
-            const Box2& b = laneBox[oj];
-            if (p.x < b.minX || p.x > b.maxX || p.y < b.minY || p.y > b.maxY || !footprint[oj].contains(p)) continue;
-            if (std::fabs(H.deck(static_cast<int>(oj), p) - zl) > 1.0) continue;
-            Projection pr = project(o.xy, o.s, p);
-            if (std::fabs(dot(t, tangentAtStation(o.xy, o.s, pr.station))) > 0.7) continue;
-            best = std::max(best, r.graph.cls(r.graph.edges[static_cast<size_t>(o.parent)]).rank);
-        }
-        return best;
-    };
-    // Crosswalks and stop bars: per street, the parent-station spans where its lanes run through a box.
-    struct Span { double s0, s1; int crossRank; };
-    std::map<int, std::vector<Span>> spans;
-    for (size_t li = 0; li < L.lanes.size(); ++li) {
-        const Lane& l = L.lanes[li]; if (l.isConnector() || l.parent < 0 || l.s.size() < 2) continue;
-        const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; if (e.isRamp() || e.cls == "freeway" || r.graph.cls(e).rank < 1 || trackClass(r.graph, e.cls)) continue;
-        int n = std::max(2, static_cast<int>(l.s.back() / 2.0) + 1); double in0 = -1, inLast = 0; int rankMax = -1;
-        for (int k = 0; k <= n; ++k) {
-            int cr = -1; double st = 0;
-            if (k < n) { double ls = l.s.back() * k / (n - 1); Vec2 p = pointAt(l.xy, l.s, ls); Vec2 t = tangentAtStation(l.xy, l.s, ls); cr = inBox(li, p, t); st = project(e.xy, e.s, p).station; }
-            if (cr >= 0) { if (in0 < 0) { in0 = st; rankMax = cr; } inLast = st; rankMax = std::max(rankMax, cr); }
-            else if (in0 >= 0) { spans[l.parent].push_back({std::min(in0, inLast), std::max(in0, inLast), rankMax}); in0 = -1; }
-        }
-    }
-    std::map<int, std::vector<Span>> boxes;   // parent edge -> merged junction spans
-    for (auto& [pe, raw] : spans) {
-        std::sort(raw.begin(), raw.end(), [](const Span& a, const Span& b) { return a.s0 < b.s0; });
-        std::vector<Span>& merged = boxes[pe];
-        for (const Span& sp : raw) { if (!merged.empty() && sp.s0 <= merged.back().s1 + 12.0 /* a divided road is ONE junction: its carriageways sit a median apart */) { merged.back().s1 = std::max(merged.back().s1, sp.s1); merged.back().crossRank = std::max(merged.back().crossRank, sp.crossRank); } else merged.push_back(sp); }
-    }
-    // a point on a street lane inside one of its road's merged boxes (the median gap of a divided cross road included)
+    // THE STATED JUNCTIONS (junctionAreas, step 9): lane paint stops inside their areas and where a lane runs inside a
+    // crossing road's lane (junctionCrossRank: lane lines running through a junction read as a mess), and each street arm
+    // gets a zebra crosswalk, and the arrows and stop bar the road model states for it.
+    auto inBox = [&](size_t li, const Vec2& p, const Vec2& t) { return junctionCrossRank(r, look, li, p, t); };
+    const std::vector<JunctionArea> areas = junctionAreas(r.graph);
+    std::map<int, std::vector<JunctionSpan>> boxes;   // road -> the stated junctions' areas along it, in station order
+    for (const JunctionArea& A : areas)
+        for (const JunctionSpan& sp : A.spans) boxes[sp.edge].push_back(sp);
+    for (std::pair<const int, std::vector<JunctionSpan>>& kv : boxes)
+        std::sort(kv.second.begin(), kv.second.end(), [](const JunctionSpan& a, const JunctionSpan& b) { return a.s0 < b.s0; });
+    // a point on a street lane inside one of the stated junctions' areas along its road
     auto inSpan = [&](const Lane& l, const Vec2& p) {
-        auto it = boxes.find(l.parent); if (it == boxes.end()) return false;
-        const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; const double st = project(e.xy, e.s, p).station;
-        for (const Span& sp : it->second) if (st >= sp.s0 - 0.5 && st <= sp.s1 + 0.5) return true;
+        auto it = boxes.find(l.road()); if (it == boxes.end()) return false;
+        const double st = H.onRoad(l.road(), p).station;   // (exactly project() on the road's line, by its index: ADR-0498)
+        for (const JunctionSpan& sp : it->second) if (st >= sp.s0 - 0.5 && st <= sp.s1 + 0.5) return true;
         return false;
     };
-    // markings: each lane edge classified by what lies just outside it
+    // ---- WHAT IS PAINTED, DECIDED FROM THE ROAD MODEL (RoadPaint, deck_mesh.h) ------------------------------------------
+    // The three things the paint says about the rules of the road are read off the built road model of this very build
+    // (road_model.h builtRoadModel), never worked out from where the pavement lies:
+    //   - the line between two lanes: lane_turns.h laneLineBetween, the rule the lane level's table is filled from;
+    //   - a stop bar: control_signs.h markingsOnArm, over the arm's stated signs and its junction's stated control;
+    //   - a lane's arrows: the turns the model states from that lane (RoadModel::turns, lane_turns.h turnsAtJunction).
+    // Where the model states nothing, nothing is painted, and `plan.problems` says so once per kind of gap.
+    RoadPaint plan;
+    const RoadModel model = builtRoadModel(r);
+    const LaneTurnRules& turnRules = laneTurnRules();
+    const AttachmentKinds& attachKinds = attachmentKinds();
+    const std::vector<ArmMarkingRule> markingRules = armMarkingRules(attachKinds, &plan.problems);
+    const double solidBefore = g.laneRules.solidBeforeStopLine;
+    if (!g.statesLaneRules)
+        plan.problems.push_back("the road file states no `lane_rules`: no line between lanes is drawn solid before a stop line");
+    const double kerbSign = kerbPerpSign();   // the kerb side of a lane, as a sign on perp(its direction of travel)
+    // each lane's points by the station along its road's spine they were laid beside (the model's: RoadModel::spineStations)
+    std::vector<std::vector<double>> stationOf(L.lanes.size());
     for (size_t li = 0; li < L.lanes.size(); ++li) {
-        const Lane& l = L.lanes[li];
+        const ModelLane& ml = model.lanes[li];
+        if (ml.edge == kNoIndex || ml.curve.count < 2) continue;
+        std::vector<double> st;
+        for (uint32_t k = ml.curve.first; k < ml.curve.end(); ++k) st.push_back(model.spineStations[k]);
+        bool laid = true;
+        for (double s : st) laid = laid && stated(s);
+        if (laid) stationOf[li] = std::move(st);
+    }
+    // a point of a lane's line (its centre line, or one of its edges: laid point for point) beside spine station `s`
+    auto atStation = [&](size_t li, Span<Vec2> pts, double s, Vec2* tangent) {
+        const std::vector<double>& st = stationOf[li];
+        std::size_t k = static_cast<std::size_t>(std::upper_bound(st.begin(), st.end(), s) - st.begin());
+        k = std::min(std::max<std::size_t>(k, 1), st.size() - 1) - 1;
+        const double span = st[k + 1] - st[k];
+        const double f = span > 0 ? std::clamp((s - st[k]) / span, 0.0, 1.0) : 0.0;
+        if (tangent) *tangent = normalize(pts[k + 1] - pts[k]);
+        return pts[k] + (pts[k + 1] - pts[k]) * f;
+    };
+    // a lane's driven line, point for point with its own points (lane_level.h drivenLanePoints: the lane level's line)
+    std::map<size_t, std::vector<Vec2>> drivenOf;
+    auto drivenPoints = [&](size_t li) -> Span<Vec2> {
+        std::map<size_t, std::vector<Vec2>>::iterator it = drivenOf.find(li);
+        if (it == drivenOf.end())
+            it = drivenOf.emplace(li, drivenLanePoints(r.graph, model, static_cast<uint32_t>(li))).first;
+        return Span<Vec2>(it->second.data(), it->second.size());
+    };
+    auto covers = [&](size_t li, double s) {
+        return atOrPast(s, model.lanes[li].spineFrom, kLaneLineStation) && atOrBefore(s, model.lanes[li].spineTo, kLaneLineStation);
+    };
+    // the lanes of each road running each way, the centre-line side first (by the model's slots). From here on a lane's
+    // facts (road, direction, slot, stretch of spine) are read from the model's lane; the builder's lane gives only the
+    // lines to draw along (its centre line and edges).
+    std::map<std::pair<int, int>, std::vector<size_t>> sameWay;
+    size_t connectorLanes = 0;
+    for (size_t li = 0; li < L.lanes.size(); ++li) {
+        const ModelLane& ml = model.lanes[li];
         if (trackLane(r, static_cast<int>(li)) || footwayLane(r, static_cast<int>(li))) continue;   // a track is not painted, nor a path
-        for (int side = 0; side < 2; ++side) {
-            const std::vector<Vec2>& E = side == 0 ? l.left : l.right; std::vector<Vec2> pts; std::vector<double> z; std::vector<int> style;   // 0 edge, 1 lane, 2 centre
-            std::vector<double> Es = stations(E); int n = std::max(2, static_cast<int>(Es.back() / 1.5) + 1);   // (1.5 m: the paint follows a crest)
-            for (int k = 0; k < n; ++k) {
-                double st = Es.back() * k / (n - 1); Vec2 p = pointAt(E, Es, st); Vec2 t = tangentAtStation(E, Es, st); Vec2 nrm = perp(t) * (side == 0 ? 1.0 : -1.0); Vec2 q = p + nrm * 0.3;
-                int sty = (inBox(li, p, t) >= 0 || inSpan(l, p)) ? 3 : 0;   // 3: inside a junction box, no paint
-                for (int ojI : laneGrid.at(q)) {
-                    if (sty != 0) break; const size_t oj = static_cast<size_t>(ojI);
-                    if (oj == li || r.pavement.footprints[oj].empty()) continue; const Box2& b = laneBox[oj];
-                    if (q.x < b.minX || q.x > b.maxX || q.y < b.minY || q.y > b.maxY || !footprint[oj].contains(q)) continue;
-                    const Lane& o = L.lanes[oj]; Projection pr = project(o.xy, o.s, q);
-                    double same = dot(t * static_cast<double>(l.dir), tangentAtStation(o.xy, o.s, pr.station) * static_cast<double>(o.dir)); sty = same > 0 ? 1 : 2;
-                }
-                pts.push_back(p); z.push_back(H.deck(static_cast<int>(li), p) + 0.02); style.push_back(sty);
+        if (!ml.onRoad()) { ++connectorLanes; continue; }
+        if (stationOf[li].empty()) continue;
+        sameWay[std::make_pair(ml.road(), ml.dir)].push_back(li);
+    }
+    for (std::pair<const std::pair<int, int>, std::vector<size_t>>& kv : sameWay)
+        std::stable_sort(kv.second.begin(), kv.second.end(), [&](size_t a, size_t b) { return model.lanes[a].slot < model.lanes[b].slot; });
+    if (connectorLanes > 0)
+        plan.problems.push_back(std::to_string(connectorLanes) + " connector lanes: the road graph states nothing about what lies beside "
+                                "a connector, so no line is painted along one");
+    // along each road: every stated arm's mouth, box edge and stop line there (junctionAreas: the model's ModelArm values)
+    struct ArmAlong { double mouth, boxEdge, stopLine; };
+    std::map<int, std::vector<ArmAlong>> armsAlong;
+    for (const JunctionArea& A : areas)
+        for (const ArmStop& as : A.arms)
+            if (as.edge >= 0) armsAlong[as.edge].push_back(ArmAlong{as.station, as.boxEdge, as.stopLine});
+    // a lane at spine station `s`, as the lines' rule reads it: its kind and the stop line its stretch on its street there
+    // runs to (road_model.h laneSpanEnd). `onStreet`: the station is on one of the lane's stated streets.
+    auto besideAt = [&](size_t li, double s, bool& onStreet) {
+        const ModelLane& ml = model.lanes[li];
+        const double roadLength = g.edges[ml.edge].s.back();
+        LaneBesideLine out;
+        out.kind = ml.kind;
+        onStreet = false;
+        for (const ModelLaneSpan& sp : ml.streets) {
+            if (!atOrPast(s, sp.from, kWrittenStation) || !atOrBefore(s, sp.to, kWrittenStation)) continue;
+            onStreet = true;
+            const LaneSpanEnd met = laneSpanEnd(model, sp, ml.dir > 0 ? 1 : 0);
+            if (met.reaches && met.junction.valid() && met.arm >= 0 && stated(met.stopLine)) {
+                out.runsToStopLine = true;
+                out.stopLine = ml.dir > 0 ? met.stopLine : roadLength - met.stopLine;
             }
-            size_t i = 0;
-            while (i < pts.size()) {
-                size_t j = i; while (j + 1 < pts.size() && style[j + 1] == style[i]) ++j;
-                if (j > i) {
-                    std::vector<Vec2> seg(pts.begin() + static_cast<long>(i), pts.begin() + static_cast<long>(j) + 1); std::vector<double> sz(z.begin() + static_cast<long>(i), z.begin() + static_cast<long>(j) + 1);
-                    if (style[i] == 3) {} else if (style[i] == 1) strip(paintW, seg, sz, 0.06, 3.0, 6.0, kPaintWhite); else if (style[i] == 2) strip(paintY, seg, sz, 0.07, 0, 0, kPaintYellow); else strip(paintW, seg, sz, 0.08, 0, 0, kPaintWhite);
+            break;
+        }
+        return out;
+    };
+    // LINES ALONG THE LANES. Each lane's kerb-side edge is the line between it and the next lane toward the kerb (dashed
+    // where the lane table lets it be crossed, solid where not), or the road's edge line where no lane lies beyond; its
+    // centre-line-side edge is drawn only by the lane nearest the centre line: the centre line of a two-way road with no
+    // median (by its forward lane), else an edge line.
+    struct LineRun { std::vector<Vec2> pts; std::vector<double> z; };
+    std::vector<LineRun> lineRuns;   // one per plan.lines entry: what is drawn for it
+    // each road and way on the shared pool (#317 step 2): its lines into its own lists, gathered in the map's order below
+    std::vector<const std::pair<const std::pair<int, int>, std::vector<size_t>>*> wayList;
+    for (const std::pair<const std::pair<int, int>, std::vector<size_t>>& kv : sameWay) wayList.push_back(&kv);
+    std::vector<std::vector<PaintedLine>> linesOf(wayList.size());
+    std::vector<std::vector<LineRun>> runsOf(wayList.size());
+    parallelRows(static_cast<int>(wayList.size()), [&](int wi) {
+        const std::pair<const std::pair<int, int>, std::vector<size_t>>& kv = *wayList[static_cast<size_t>(wi)];
+        std::vector<PaintedLine>& linesHere = linesOf[static_cast<size_t>(wi)]; std::vector<LineRun>& runsHere = runsOf[static_cast<size_t>(wi)];
+        const int parent = kv.first.first, dir = kv.first.second;
+        const EdgeSpec& e = g.edges[static_cast<size_t>(parent)];
+        const double roadLength = e.s.back();
+        const std::vector<size_t>& lanesHere = kv.second;
+        const std::map<std::pair<int, int>, std::vector<size_t>>::const_iterator otherWay = sameWay.find(std::make_pair(parent, -dir));
+        const std::map<int, std::vector<ArmAlong>>::const_iterator armsHere = armsAlong.find(parent);
+        for (size_t li : lanesHere) {
+            const Lane& l = L.lanes[li];
+            const std::vector<double>& st = stationOf[li];
+            // where it is sampled: every 1.5 m (the paint follows a crest), and exactly where an answer can change -- each
+            // arm's mouth, box edge and stop line, where the solid stretch before a stop line begins, where a lane beside
+            // it begins or ends
+            std::vector<double> cuts;
+            const int n = std::max(2, static_cast<int>((st.back() - st.front()) / 1.5) + 1);
+            for (int k = 0; k < n; ++k) cuts.push_back(st.front() + (st.back() - st.front()) * k / (n - 1));
+            if (armsHere != armsAlong.end())
+                for (const ArmAlong& aa : armsHere->second)
+                    for (double s : {aa.mouth, aa.boxEdge, aa.stopLine, aa.stopLine - solidBefore, aa.stopLine + solidBefore}) cuts.push_back(s);
+            for (size_t lj : lanesHere) { cuts.push_back(model.lanes[lj].spineFrom); cuts.push_back(model.lanes[lj].spineTo); }
+            if (otherWay != sameWay.end())
+                for (size_t lj : otherWay->second) { cuts.push_back(model.lanes[lj].spineFrom); cuts.push_back(model.lanes[lj].spineTo); }
+            std::sort(cuts.begin(), cuts.end());
+            std::vector<double> at;
+            for (double s : cuts)
+                if (atOrPast(s, st.front(), 0.0) && atOrBefore(s, st.back(), 0.0) && (at.empty() || strictlyPast(s, at.back(), kLaneLineStation)))
+                    at.push_back(s);
+            if (at.size() < 2) continue;
+            const bool kerbIsPlanLeft = kerbSign * dir > 0;   // (the builder's edge lists are named by the plan's sides of the spine)
+            for (int side = 0; side < 2; ++side) {            // 0: its kerb-side edge, 1: its centre-line-side edge
+                const std::vector<Vec2>& E = (side == 0) == kerbIsPlanLeft ? l.left : l.right;
+                PaintedLine run;
+                LineRun drawn;
+                bool open = false;
+                auto close = [&]() {
+                    if (open && run.kind != PaintedLineKind::None) {
+                        linesHere.push_back(run);
+                        runsHere.push_back(std::move(drawn));
+                    }
+                    drawn = LineRun();
+                    open = false;
+                };
+                for (size_t k = 0; k + 1 < at.size(); ++k) {
+                    const double mid = 0.5 * (at[k] + at[k + 1]);
+                    Vec2 t;
+                    const Vec2 pm = atStation(li, E, mid, &t);
+                    PaintedLineKind kind = PaintedLineKind::Edge;
+                    int other = -1;
+                    if (inBox(li, pm, t) >= 0 || inSpan(l, pm)) {
+                        kind = PaintedLineKind::None;   // inside a junction: no paint
+                    } else if (side == 0) {
+                        for (size_t lj : lanesHere)
+                            if (model.lanes[lj].slot > model.lanes[li].slot && covers(lj, mid)) { other = static_cast<int>(lj); break; }
+                        if (other >= 0) {
+                            // between an arm's stop line and its mouth the lane table has no lanes side by side: no line
+                            bool pastStopLine = false;
+                            if (armsHere != armsAlong.end())
+                                for (const ArmAlong& aa : armsHere->second)
+                                    pastStopLine = pastStopLine || (atOrPast(mid, std::min(aa.mouth, aa.stopLine), kLaneLineStation) &&
+                                                                    atOrBefore(mid, std::max(aa.mouth, aa.stopLine), kLaneLineStation));
+                            bool mine = false, theirs = false;
+                            const LaneBesideLine offside = besideAt(li, mid, mine);
+                            const LaneBesideLine kerbside = besideAt(static_cast<size_t>(other), mid, theirs);
+                            if (pastStopLine || !mine || !theirs) {
+                                kind = PaintedLineKind::None;   // on no stated street: the table states no line here
+                            } else {
+                                const double u = dir > 0 ? mid : roadLength - mid;
+                                const LaneLine line = laneLineBetween(turnRules, solidBefore, offside, kerbside, u, u);
+                                kind = line.crossFromOffside && line.crossFromKerbside ? PaintedLineKind::Dashed : PaintedLineKind::Solid;
+                            }
+                        }
+                    } else {
+                        bool nearerCentre = false, oncoming = false;
+                        for (size_t lj : lanesHere) nearerCentre = nearerCentre || (model.lanes[lj].slot < model.lanes[li].slot && covers(lj, mid));
+                        if (otherWay != sameWay.end())
+                            for (size_t lj : otherWay->second) oncoming = oncoming || covers(lj, mid);
+                        const bool sharedCentre = oncoming && !(e.lanes.gap > 0);   // no median stated between the two ways
+                        if (nearerCentre) kind = PaintedLineKind::None;             // (that lane's kerb-side edge is this line)
+                        else if (sharedCentre) kind = dir > 0 ? PaintedLineKind::Centre : PaintedLineKind::None;   // drawn once
+                    }
+                    if (open && (kind != run.kind || other != run.other)) close();
+                    if (!open) {
+                        run = PaintedLine();
+                        run.lane = static_cast<int>(li);
+                        run.other = other;
+                        run.kerbSide = side == 0;
+                        run.kind = kind;
+                        run.from = at[k];
+                        const Vec2 p0 = atStation(li, E, at[k], nullptr);
+                        drawn.pts.push_back(p0);
+                        drawn.z.push_back(H.deck(static_cast<int>(li), p0) + 0.02);
+                        open = true;
+                    }
+                    const Vec2 p1 = atStation(li, E, at[k + 1], nullptr);
+                    run.to = at[k + 1];
+                    run.metres += distance(drawn.pts.back(), p1);
+                    drawn.pts.push_back(p1);
+                    drawn.z.push_back(H.deck(static_cast<int>(li), p1) + 0.02);
                 }
-                i = j + 1;
+                close();
             }
         }
+    }, 1);
+    for (size_t wi = 0; wi < wayList.size(); ++wi) {
+        plan.lines.insert(plan.lines.end(), linesOf[wi].begin(), linesOf[wi].end());
+        for (LineRun& d : runsOf[wi]) lineRuns.push_back(std::move(d));
     }
-    for (auto& [pe, merged] : boxes) {
-        const EdgeSpec& e = r.graph.edges[static_cast<size_t>(pe)]; const double Lr = e.s.back(); const int ownRank = r.graph.cls(e).rank;
-        auto paintSide = [&](double sBox, int sign, int crossRank) {   // sign -1: the approach at stations below the box; +1: above
-            const double sw0 = sBox + sign * 1.0, sw1 = sBox + sign * 4.0;
-            if (std::min(sw0, sw1) < 2.0 || std::max(sw0, sw1) > Lr - 2.0) return;   // the road ends in this box: no leg here
+    for (size_t k = 0; k < plan.lines.size(); ++k) {
+        const LineRun& d = lineRuns[k];
+        switch (plan.lines[k].kind) {
+            case PaintedLineKind::Dashed: strip(paintW, d.pts, d.z, 0.06, 3.0, 6.0, kPaintWhite); break;
+            case PaintedLineKind::Solid: strip(paintW, d.pts, d.z, 0.06, 0, 0, kPaintWhite); break;
+            case PaintedLineKind::Centre: strip(paintY, d.pts, d.z, 0.07, 0, 0, kPaintYellow); break;
+            case PaintedLineKind::Edge: strip(paintW, d.pts, d.z, 0.08, 0, 0, kPaintWhite); break;
+            case PaintedLineKind::None: break;
+        }
+    }
+
+    // AT EACH STREET ARM OF EACH STATED JUNCTION: a zebra crosswalk, then -- from the model -- the arrows in the lanes
+    // arriving by it and the markings its control and signs call for.
+    static const std::vector<JunctionSpan> kNoSpans;
+    const std::vector<std::vector<TurnArm>> armLanes = turnArmsOf(model);   // per junction and arm: the lanes arriving by it
+    std::map<std::pair<uint32_t, uint32_t>, std::array<bool, kTurnCount>> turnsFrom;   // (junction, lane) -> the kinds of turn stated
+    for (const ModelTurn& mt : model.turns)
+        turnsFrom[std::make_pair(mt.junction.index, mt.from.index)][static_cast<size_t>(mt.turn)] = true;
+    if (!model.junctions.empty() && !model.armsInRing)
+        plan.problems.push_back("the road file does not state its junctions' arms in their ring, so which turn is which is not stated: "
+                                "no lane arrows are painted");
+    size_t lanesWithoutTurns = 0, noControl = 0;
+    std::set<std::string> unknownControls, unknownShapes;
+    for (size_t j = 0; j < areas.size(); ++j) {
+        const ModelJunction& J = model.junctions[j];
+        bool paintedArm = false;
+        for (size_t a = 0; a < areas[j].arms.size(); ++a) {
+            const ArmStop& arm = areas[j].arms[a];
+            if (!arm.painted || arm.edge < 0) continue;
+            paintedArm = true;
+            const int pe = arm.edge;
+            const EdgeSpec& e = r.graph.edges[static_cast<size_t>(pe)]; if (e.s.size() < 2) continue;
+            const double Lr = e.s.back();
+            const std::map<int, std::vector<JunctionSpan>>::const_iterator onRoad = boxes.find(pe);
+            const std::vector<JunctionSpan>& merged = onRoad == boxes.end() ? kNoSpans : onRoad->second;
+            // sign -1: the approach lies at stations below the box; +1: above. sStop: the arm's stated stop line
+            const double sBox = arm.boxEdge, sStop = arm.stopLine;
+            const int sign = arm.spineIn ? -1 : +1;
+            // THE ZEBRA IS THE MODEL'S CROSSWALK across this arm (road_model.h ModelCrosswalk, ADR-0452): its band. A marked
+            // arm with none stated is one whose road ends inside the box: no leg here.
+            const ModelCrosswalk* crosswalk = model.crosswalkAcross(ModelJunctionId(static_cast<uint32_t>(j)), static_cast<uint32_t>(a));
+            if (!crosswalk || !crosswalk->marked) continue;
+            const double sw0 = crosswalk->nearStation, sw1 = crosswalk->farStation;
             const double stMid = 0.5 * (sw0 + sw1); Vec2 P = pointAt(e.xy, e.s, stMid); Vec2 T = tangentAtStation(e.xy, e.s, stMid); Vec2 N = perp(T);
-            struct LL { int li; double lat, w; bool approaching; }; std::vector<LL> ls;
+            // the paved width at the crosswalk: this road's lanes there
+            struct LL { int li; double lat, w; }; std::vector<LL> ls;
             for (size_t li = 0; li < L.lanes.size(); ++li) {
-                const Lane& l = L.lanes[li]; if (l.parent != pe || l.isConnector() || l.s.size() < 2) continue;
-                Projection pr = project(l.xy, l.s, P); if (pr.station < 1.0 || pr.station > l.s.back() - 1.0 || pr.distance > 30.0) continue;
-                Vec2 c = pointAt(l.xy, l.s, pr.station); double lat = dot(c - P, N);
-                bool towardIncreasing = dot(tangentAtStation(l.xy, l.s, pr.station) * static_cast<double>(l.dir), T) > 0;
-                ls.push_back({static_cast<int>(li), lat, l.w, sign < 0 ? towardIncreasing : !towardIncreasing});
+                const Lane& l = L.lanes[li]; if (l.road() != pe || l.isConnector() || l.s().size() < 2) continue;
+                Projection pr = project(l.xy(), l.s(), P); if (pr.station < 1.0 || pr.station > l.s().back() - 1.0 || pr.distance > 30.0) continue;
+                Vec2 c = pointAt(l.xy(), l.s(), pr.station);
+                ls.push_back({static_cast<int>(li), dot(c - P, N), l.width});
             }
-            if (ls.empty()) return;
+            if (ls.empty()) continue;
             double latMin = 1e9, latMax = -1e9; for (const LL& x : ls) { latMin = std::min(latMin, x.lat - x.w / 2); latMax = std::max(latMax, x.lat + x.w / 2); }
             auto laneAt = [&](double lat) { int best = ls[0].li; double bd = 1e300; for (const LL& x : ls) { double d = std::fabs(x.lat - lat); if (d < bd) { bd = d; best = x.li; } } return best; };
             auto zAt = [&](int li, const Vec2& q) { return H.deck(li, q) + 0.025; };
             // zebra: stripes along the road, 0.5 m on a 1 m pitch, across the paved width
             Vec2 A = pointAt(e.xy, e.s, sw0), B = pointAt(e.xy, e.s, sw1);
+            PaintedZebra zebra;
+            zebra.crosswalk = static_cast<uint32_t>(crosswalk - model.crosswalks.data());
             for (double lat = latMin + 0.55; lat + 0.25 <= latMax - 0.3; lat += 1.0) {
-                int li = laneAt(lat); Vec2 a = A + N * lat, b = B + N * lat;
-                strip(paintW, std::vector<Vec2>{a, b}, std::vector<double>{zAt(li, a), zAt(li, b)}, 0.25, 0, 0, kPaintWhite);
+                int li = laneAt(lat); Vec2 a2 = A + N * lat, b2 = B + N * lat;
+                strip(paintW, std::vector<Vec2>{a2, b2}, std::vector<double>{zAt(li, a2), zAt(li, b2)}, 0.25, 0, 0, kPaintWhite);
+                if (zebra.stripes == 0) zebra.from = P + N * lat;
+                zebra.to = P + N * lat;
+                ++zebra.stripes;
             }
-            // LANE ARROWS (Glenn, 2026-09-25: "lane signs like arrows for where to turn ... they should be
-            // a part of the road"): what each approaching lane may do at this junction, painted in it twice
-            // -- 7 m and 30 m before the stop line. The junction's LEGS are the street edges that leave its
-            // box at this level (a road through it gives two, one ending in it one); each leg's angle from
-            // the approach's heading makes it a left, a straight or a right. The movements go to the lanes
-            // by position, the usual way: the leftmost lane turns left (and goes straight, with a lane
-            // beside it that does too), the rightmost turns right, the middle ones go straight; a turn
-            // pocket turns only. Painted where there is a choice of lanes (two or more approaching). The
-            // glyphs are built in plan coordinates pointing at the real legs, so the world's mirror
-            // (interchange.h) flips them with the roads.
-            {
-                std::vector<const LL*> app;
-                for (const LL& x : ls) if (x.approaching) app.push_back(&x);
-                const double sStop = sBox + sign * 5.2;
-                const Vec2 D = T * static_cast<double>(-sign);   // travel into the box
-                const Vec2 Lft = perp(D);                         // the plan's left of travel
-                // the approach lies at stations on the `sign` side of the box: back from the stop line is +sign
-                if (app.size() >= 2 && std::min(sStop, sStop + sign * 40.0) > 2.0 && std::max(sStop, sStop + sign * 40.0) < Lr - 2.0) {
-                    // the box, from just inside it
-                    const Vec2 C = pointAt(e.xy, e.s, sBox) + D * 6.0;   // 6 m into the box
-                    const double zC = H.deck(ls[0].li, pointAt(e.xy, e.s, sStop));
-                    std::set<int> parents;
-                    for (const Vec2& q : {C, C + D * 12.0, C + Lft * 12.0, C - Lft * 12.0, C + D * 6.0})
-                        for (int ojI : laneGrid.at(q)) { const Lane& o = L.lanes[static_cast<size_t>(ojI)]; if (!o.isConnector() && o.parent >= 0) parents.insert(o.parent); }
-                    bool hasL = false, hasS = false, hasR = false;
-                    for (int pe2 : parents) {
-                        const EdgeSpec& e2 = r.graph.edges[static_cast<size_t>(pe2)];
-                        if (e2.isRamp() || e2.cls == "freeway" || e2.s.size() < 2) continue;
-                        const Projection pr2 = project(e2.xy, e2.s, C);
-                        if (pr2.distance > 25.0) continue;
-                        // at this level (not a viaduct overhead or a road underneath)
-                        int anyLane = -1;
-                        for (size_t lj = 0; lj < L.lanes.size() && anyLane < 0; ++lj) if (L.lanes[lj].parent == pe2) anyLane = static_cast<int>(lj);
-                        if (anyLane < 0 || std::fabs(H.deck(anyLane, pointAt(e2.xy, e2.s, pr2.station)) - zC) > 1.5) continue;
-                        for (int w2 : {-1, +1}) {
-                            const double sLeg = pr2.station + w2 * 30.0;
-                            if (sLeg < 0.0 || sLeg > e2.s.back()) continue;   // the edge ends in this junction that way
-                            const Vec2 V = pointAt(e2.xy, e2.s, sLeg) - C;
-                            if (V.length() < 12.0) continue;
-                            const Vec2 v = V / V.length();
-                            const double a = std::atan2(cross(D, v), dot(D, v)) * 180.0 / 3.14159265358979;
-                            if (std::fabs(a) > 150.0) continue;          // the way it came
-                            if (std::fabs(a) < 35.0) hasS = true; else if (a > 0) hasL = true; else hasR = true;
-                        }
-                    }
-                    // the lanes, plan-left first
-                    std::sort(app.begin(), app.end(), [&](const LL* a, const LL* b) { return dot(N * a->lat, Lft) > dot(N * b->lat, Lft); });
-                    const std::size_t n = app.size();
-                    const std::vector<LaneMoves> moves = assignLaneMoves(n, hasL, hasS, hasR,
-                        L.lanes[static_cast<size_t>(app.front()->li)].kind == "turn", L.lanes[static_cast<size_t>(app.back()->li)].kind == "turn");
-                    for (std::size_t i = 0; i < n; ++i) {
-                        const bool mL = moves[i].left, mS = moves[i].straight, mR = moves[i].right;
-                        if (!mL && !mS && !mR) continue;
-                        // the glyph in its lane's frame: u forward from the tail, v to the plan's left
-                        // the second arrow only where the block is long enough that the next junction's
-                        // arrows (painted back from ITS stop line) don't meet it mid-block
-                        double gap = sign < 0 ? sBox : Lr - sBox;
-                        for (const Span& o : merged) {
-                            if (sign < 0 && o.s1 < sBox - 1.0) gap = std::min(gap, sBox - o.s1);
-                            if (sign > 0 && o.s0 > sBox + 1.0) gap = std::min(gap, o.s0 - sBox);
-                        }
-                        for (double back : {7.0, 30.0}) {
-                            if (back > 10.0 && gap < 110.0) continue;
-                            const double sTail = sStop + sign * (back + 5.0);
-                            const Vec2 base = pointAt(e.xy, e.s, sTail) + N * app[i]->lat;
-                            auto P = [&](double u, double v) { return base + D * u + Lft * v; };
-                            auto Z = [&](const Vec2& q) { return H.deck(app[i]->li, q) + 0.025; };
-                            auto shaft = [&](std::initializer_list<std::pair<double, double>> uv) {
-                                std::vector<Vec2> pts; std::vector<double> z;
-                                for (const auto& [u, v] : uv) { pts.push_back(P(u, v)); z.push_back(Z(pts.back())); }
-                                strip(paintW, pts, z, 0.15, 0, 0, kPaintWhite);
-                            };
-                            auto head = [&](double u, double v, double du, double dv, double len) {   // base centre, pointing (du, dv)
-                                const Vec2 b = P(u, v), dir = D * du + Lft * dv, side = perp(dir) * 0.45, tip = b + dir * len;
-                                MeshBuilder::emitQuad(paintW, world(b - side, Z(b - side)), world(tip, Z(tip)), world(tip, Z(tip)), world(b + side, Z(b + side)), Vec3(0, 1, 0), kPaintWhite);
-                            };
-                            const double turnAt = mS ? 1.6 : 2.4;   // a turn branches low when a straight arrow carries on above it
-                            shaft({{0.0, 0.0}, {mS ? 3.8 : turnAt, 0.0}});
-                            if (mS) head(3.8, 0.0, 1.0, 0.0, 1.2);
-                            for (int t2 : {+1, -1}) {
-                                if ((t2 > 0 && !mL) || (t2 < 0 && !mR)) continue;
-                                shaft({{turnAt, 0.0}, {turnAt + 0.55, 0.22 * t2}, {turnAt + 0.8, 0.5 * t2}});
-                                head(turnAt + 0.8, 0.5 * t2, 0.0, static_cast<double>(t2), 0.95);
-                            }
-                        }
+            plan.zebras.push_back(zebra);
+            // the lanes arriving by this arm, as the model states them (road_model.h turnArmsOf), that the paint has laid
+            std::vector<size_t> arriving;
+            for (const TurnArmLane& tl : armLanes[j][a].arriving)
+                if (!stationOf[tl.lane].empty()) arriving.push_back(tl.lane);
+            // THE MARKINGS ON THE ARRIVING LANES: the rows of road_attachments.json that hold for this arm's stated signs,
+            // its junction's stated control and how many lanes arrive by it (control_signs.h markingsOnArm). No class or
+            // rank is asked, and where each goes is the row's.
+            auto layArrows = [&](const ArmMarkingRule* rule) {
+                // LANE ARROWS (Glenn, 2026-09-25: "lane signs like arrows for where to turn ... they should be a part of the
+                // road"): in each arriving lane, the turns the model states from it at this junction -- straight on, the near
+                // turn (toward the kerb) and the far turn (across the oncoming traffic). The row says when (where there is a
+                // choice of lanes) and where: each tail's distance before the stop line, the room the road must have, and
+                // the block length the tails after the first need. A lane with no stated turn gets none (counted, said once).
+                if (rule->beforeStopLine.empty()) { unknownShapes.insert(rule->draws + std::string(" with no \"before_stop_line\"")); return; }
+                if (!model.armsInRing) return;
+                if (!(std::min(sStop, sStop + sign * rule->needsRoad) > kPaintRoadEndMargin &&
+                      std::max(sStop, sStop + sign * rule->needsRoad) < Lr - kPaintRoadEndMargin))
+                    return;
+                // the tails after the first only where the block is long enough that the next junction's arrows (painted
+                // back from ITS stop line) don't meet them mid-block
+                double gap = sign < 0 ? sBox : Lr - sBox;
+                for (const JunctionSpan& o : merged) {
+                    if (sign < 0 && o.s1 < sBox - 1.0) gap = std::min(gap, sBox - o.s1);
+                    if (sign > 0 && o.s0 > sBox + 1.0) gap = std::min(gap, o.s0 - sBox);
+                }
+                for (size_t li : arriving) {
+                    const std::map<std::pair<uint32_t, uint32_t>, std::array<bool, kTurnCount>>::const_iterator turnsHere =
+                        turnsFrom.find(std::make_pair(static_cast<uint32_t>(j), static_cast<uint32_t>(li)));
+                    if (turnsHere == turnsFrom.end()) { ++lanesWithoutTurns; continue; }
+                    const bool straight = turnsHere->second[static_cast<size_t>(Turn::Straight)];
+                    const bool nearTurn = turnsHere->second[static_cast<size_t>(Turn::NearTurn)];
+                    const bool farTurn = turnsHere->second[static_cast<size_t>(Turn::FarTurn)];
+                    if (!straight && !nearTurn && !farTurn) continue;
+                    for (std::size_t k = 0; k < rule->beforeStopLine.size(); ++k) {
+                        if (k > 0 && gap < rule->repeatNeedsBlock) continue;
+                        const double sTail = sStop + sign * rule->beforeStopLine[k];
+                        if (!covers(li, sTail)) continue;
+                        PaintedArrow arrow;
+                        arrow.junction = static_cast<int>(j);
+                        arrow.arm = static_cast<int>(a);
+                        arrow.lane = static_cast<int>(li);
+                        arrow.straight = straight;
+                        arrow.nearTurn = nearTurn;
+                        arrow.farTurn = farTurn;
+                        arrow.station = sTail;
+                        // ON THE LINE THE LANE IS DRIVEN ALONG (#304, ADR-0457): a kerb lane the parking band overlaps is
+                        // driven in the middle of what the band leaves (drivenLanePoints, ADR-0450), and its arrow is
+                        // painted there, under the cars, not at the lane's own middle under the parked cars' wheels
+                        Vec2 along;
+                        arrow.at = atStation(li, drivenPoints(li), sTail, &along);                        arrow.heading = along * static_cast<double>(model.lanes[li].dir);
+                        plan.arrows.push_back(arrow);
                     }
                 }
+            };
+            for (const ArmMarkingRule* rule : markingsOnArm(J, a, markingRules, arriving.size())) {
+                if (rule->draws == kPaintDrawsTurnArrows) { layArrows(rule); continue; }
+                // A STOP BAR across the arriving lanes at the arm's stop line
+                if (rule->draws != kPaintDrawsBar) { unknownShapes.insert(rule->draws); continue; }
+                if (arriving.empty()) continue;   // nothing arrives by it (the exit of a one-way street)
+                PaintedStopBar bar;
+                bar.junction = static_cast<int>(j);
+                bar.arm = static_cast<int>(a);
+                bar.marking = rule->kind;
+                bar.station = sStop;
+                const Vec2 Q = pointAt(e.xy, e.s, sStop), across = perp(tangentAtStation(e.xy, e.s, sStop));
+                double lo = 1e300, hi = -1e300;
+                size_t loLane = arriving.front(), hiLane = arriving.front();
+                for (size_t li : arriving) {
+                    const double lat = dot(atStation(li, L.lanes[li].xy(), sStop, nullptr) - Q, across), half = model.lanes[li].width / 2;
+                    if (lat - half < lo) { lo = lat - half; loLane = li; }
+                    if (lat + half > hi) { hi = lat + half; hiLane = li; }
+                    bar.lanes.push_back(static_cast<int>(li));
+                }
+                bar.from = Q + across * (lo + 0.15);
+                bar.to = Q + across * (hi - 0.15);
+                bar.fromLane = static_cast<int>(loLane);
+                bar.toLane = static_cast<int>(hiLane);
+                plan.stopBars.push_back(bar);
             }
-            // stop bar across the approaching lanes, a metre before the crosswalk — the minor road stops
-            // for the major one (equal ranks: every approach stops)
-            if (crossRank < ownRank) return;
-            double lo = 1e300, hi = -1e300; for (const LL& x : ls) if (x.approaching) { lo = std::min(lo, x.lat - x.w / 2); hi = std::max(hi, x.lat + x.w / 2); }
-            if (lo < hi) { Vec2 Q = pointAt(e.xy, e.s, sBox + sign * 5.2); Vec2 a = Q + N * (lo + 0.15), b = Q + N * (hi - 0.15);
-                strip(paintW, std::vector<Vec2>{a, b}, std::vector<double>{zAt(laneAt(lo), a), zAt(laneAt(hi), b)}, 0.25, 0, 0, kPaintWhite); }
-        };
-        for (const Span& sp : merged) { paintSide(sp.s0, -1, sp.crossRank); paintSide(sp.s1, +1, sp.crossRank); }
+        }
+        if (!paintedArm) continue;
+        if (J.control.empty()) ++noControl;
+        else if (std::find(attachKinds.controlNames.begin(), attachKinds.controlNames.end(), J.control) == attachKinds.controlNames.end())
+            unknownControls.insert(J.control);
     }
+    if (lanesWithoutTurns > 0)
+        plan.problems.push_back(std::to_string(lanesWithoutTurns) + " lanes arriving at a painted arm have no stated turn: no arrow in them "
+                                "(the road model's problems name each)");
+    if (noControl > 0)
+        plan.problems.push_back(std::to_string(noControl) + " junctions with painted arms state no control: no stop bar at them unless an "
+                                "arm states a sign");
+    for (const std::string& c : unknownControls)
+        plan.problems.push_back("junction control \"" + c + "\" is not one road_attachments.json knows (controls.map): no marking follows from it");
+    for (const std::string& s : unknownShapes)
+        plan.problems.push_back("a marking row draws \"" + s + "\", a shape the paint does not have: not painted");
+    // ...drawn from the list
+    for (const PaintedArrow& arrow : plan.arrows) {
+        // the glyph in its lane's frame: u forward from the tail, v toward the kerb
+        const Vec2 D = arrow.heading, K = perp(D) * kerbSign;
+        auto G = [&](double u, double v) { return arrow.at + D * u + K * v; };
+        auto Z = [&](const Vec2& q) { return H.deck(arrow.lane, q) + 0.025; };
+        auto shaft = [&](std::initializer_list<std::pair<double, double>> uv) {
+            std::vector<Vec2> pts; std::vector<double> z;
+            for (const std::pair<double, double>& p : uv) { pts.push_back(G(p.first, p.second)); z.push_back(Z(pts.back())); }
+            strip(paintW, pts, z, 0.15, 0, 0, kPaintWhite);
+        };
+        auto head = [&](double u, double v, double du, double dv, double len) {   // base centre, pointing (du, dv)
+            const Vec2 b = G(u, v), dir = D * du + K * dv, side = perp(dir) * 0.45, tip = b + dir * len;
+            MeshBuilder::emitQuad(paintW, world(b - side, Z(b - side)), world(tip, Z(tip)), world(tip, Z(tip)), world(b + side, Z(b + side)), Vec3(0, 1, 0), kPaintWhite);
+        };
+        const double turnAt = arrow.straight ? 1.6 : 2.4;   // a turn branches low when a straight arrow carries on above it
+        shaft({{0.0, 0.0}, {arrow.straight ? 3.8 : turnAt, 0.0}});
+        if (arrow.straight) head(3.8, 0.0, 1.0, 0.0, 1.2);
+        for (int toKerb : {+1, -1}) {   // +1: the near turn, toward the kerb; -1: the far turn
+            if ((toKerb > 0 && !arrow.nearTurn) || (toKerb < 0 && !arrow.farTurn)) continue;
+            shaft({{turnAt, 0.0}, {turnAt + 0.55, 0.22 * toKerb}, {turnAt + 0.8, 0.5 * toKerb}});
+            head(turnAt + 0.8, 0.5 * toKerb, 0.0, static_cast<double>(toKerb), 0.95);
+        }
+    }
+    for (const PaintedStopBar& bar : plan.stopBars)
+        strip(paintW, std::vector<Vec2>{bar.from, bar.to}, std::vector<double>{H.deck(bar.fromLane, bar.from) + 0.025, H.deck(bar.toLane, bar.to) + 0.025}, 0.25, 0, 0, kPaintWhite);
+    {
+        double dashed = 0, solid = 0;
+        std::set<int> arrowLanes;
+        for (const PaintedLine& pl : plan.lines) {
+            if (pl.kind == PaintedLineKind::Dashed) dashed += pl.metres;
+            if (pl.kind == PaintedLineKind::Solid) solid += pl.metres;
+        }
+        for (const PaintedArrow& arrow : plan.arrows) arrowLanes.insert(arrow.lane);
+        std::fprintf(stderr, "lanelab: paint from the road model: %zu arrows in %zu lanes, %zu stop bars, lane lines %.0f m dashed and %.0f m solid; "
+                             "%zu things not stated\n", plan.arrows.size(), arrowLanes.size(), plan.stopBars.size(), dashed, solid, plan.problems.size());
+        for (const std::string& p : plan.problems) LOG_WARN << "[paint] " << p;
+    }
+    if (paint) *paint = std::move(plan);
     // terrain
     if (r.hasTerrain) {
         const HeightGrid& G = r.terrain;
@@ -1142,32 +1546,20 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
         MeshBuilder::gridIndices(terrain, G.nx, G.ny, 0); MeshBuilder::recomputeNormals(terrain);
     }
     // PAINT ON THE DRAWN ROAD (Glenn, 2026-11-05: "Street markings are floating above the street ... It has to match the
-    // geometry 1:1 for it to look flush with the surface"): every paint vertex goes onto the road triangle drawn under it
-    // (the one nearest its height, of the asphalt and shoulder -- never a sidewalk's, so an edge line does not climb the
-    // kerb), 2 cm up. The paint was laid on the lanes' height model, which the triangulated surface follows only at its
-    // vertices (#142: 0.3-0.4 m apart across a leaning ramp), and each stripe's two edges took its centre's height, so on
-    // a banked road one edge floated and the other sank.
-    auto onRoad = [&](const Vec2& q, double near, double& out) {
-        auto it = drawnGrid.find(drawnKey(std::lround(std::floor(q.x / kDrawnCell)), std::lround(std::floor(q.y / kDrawnCell))));
-        if (it == drawnGrid.end()) return false;
-        double best = 1.0;
-        bool found = false;
-        for (uint32_t i : it->second) {
-            const Drawn& d = drawn[i];
-            if (!d.road) continue;
-            const double det = cross(d.b - d.a, d.c - d.a); if (std::fabs(det) < 1e-12) continue;
-            const double u = cross(q - d.a, d.c - d.a) / det, v = cross(d.b - d.a, q - d.a) / det;
-            if (u < -1e-9 || v < -1e-9 || u + v > 1 + 1e-9) continue;
-            const double z = d.za + u * (d.zb - d.za) + v * (d.zc - d.za);
-            if (std::fabs(z - near) < best) { best = std::fabs(z - near); out = z; found = true; }
-        }
-        return found;
-    };
-    for (RenderMesh* paint : {&paintW, &paintY})
-        for (Vertex& v : paint->vertices) {
-            double z = 0;
-            if (onRoad(Vec2(v.position.x, v.position.z), v.position.y, z)) v.position.y = static_cast<Real>(z + 0.02);
-        }
+    // geometry 1:1 for it to look flush with the surface"). The paint was laid on the lanes' height model, which the
+    // triangulated surface follows only at its vertices (#142: 0.3-0.4 m apart across a leaning ramp), and each stripe's
+    // two edges took its centre's height, so on a banked road one edge floated and the other sank. So it is DRAPED on
+    // the road triangles drawn under it (of the asphalt and shoulder -- never a sidewalk's, so an edge line does not
+    // climb the kerb), kPaintLift up: cut along their edges, every piece on the plane of the one road triangle it lies
+    // in (#244: lifting only the paint's corners left each paint triangle bridging the folds between them -- sunk over
+    // a crest, floating over a dip -- and a corner just off the road's edge was not moved at all). A paint triangle the
+    // road does not fold under (within kPaintFlush) stays whole. Paint over no road triangle is trimmed. Where roads stack, each piece goes on the road nearest the height it was laid at, within
+    // kPaintReach: the paint does not carry the lane it was laid for (a lane line straddles two lanes' triangles, an
+    // edge line lies on the shoulder's), so the height it was laid at is what says which deck it belongs to.
+    std::vector<std::array<Vec3, 3>> roadTris;
+    for (const Drawn& d : drawn)
+        if (d.road) roadTris.push_back({world(d.a, d.za), world(d.b, d.zb), world(d.c, d.zc)});
+    for (RenderMesh* paint : {&paintW, &paintY}) *paint = MeshBuilder::drapeOnMesh(*paint, roadTris, kPaintLift, kPaintReach, kPaintFlush);
     std::vector<NamedMesh> out;
     auto add = [&](const char* n, RenderMesh& m, const Vec3& c) { if (!m.indices.empty()) out.push_back({n, std::move(m), c}); };
     add("asphalt", asphalt, kAsphalt); add("concrete", concrete, kConcrete); add("guardrail", guardrail, kGuardrail); add("sidewalk", sidewalk, kSidewalk); add("shoulder", shoulder, kShoulder); add("median", median, kMedian);
@@ -1175,19 +1567,6 @@ std::vector<NamedMesh> buildMeshes(const Result& r) {
     add("ballast", ballast, kBallast); add("sleeper", sleepers, kSleeper); add("rail", rails, kRailSteel); add("platform", platform, kPlatform);
     add("canopy", canopy, kCanopySheet); add("station_steel", stationSteel, kStationSteel); add("station_lamp", stationLamp, kStationLamp);
     return out;
-}
-
-std::vector<LaneMoves> assignLaneMoves(std::size_t n, bool hasL, bool hasS, bool hasR, bool leftPocket, bool rightPocket) {
-    std::vector<LaneMoves> m(n);
-    if (n == 1) { m[0] = {hasL, hasS, hasR}; return m; }
-    for (std::size_t i = 0; i < n; ++i) {
-        if (i == 0) { m[i].left = hasL; m[i].straight = hasS && (!leftPocket || !hasL); }                  // leftmost: left (+ straight)
-        else if (i + 1 == n) { m[i].right = hasR; m[i].straight = hasS && (!rightPocket || !hasR); }      // rightmost: right (+ straight)
-        else { m[i].straight = hasS; if (!hasS) { m[i].left = i * 2 < n && hasL; m[i].right = !m[i].left && hasR; } }   // middle
-        // an end lane with nothing its own way still carries on or turns the other (a T's stem: two lanes, left and right)
-        if (!m[i].left && !m[i].straight && !m[i].right) { m[i].straight = hasS; if (!hasS) { m[i].left = hasL && i == 0; m[i].right = hasR && i + 1 == n; } }
-    }
-    return m;
 }
 
 const char* edgeRoleName(EdgeRole role) {
@@ -1208,7 +1587,7 @@ const char* edgeRoleName(EdgeRole role) {
 BarrierSpec barrierFor(const RoadClassSpec& c, EdgeRole role) {
     const BarrierSpec& authored = c.edges[static_cast<size_t>(role)];
     if (authored.set) return authored;   // authored, even when it says none
-    if (c.name != "freeway" && c.name != "ramp") return {};   // streets are the lot pass's business
+    if (!c.defaultBarriers) return {};   // streets are the lot pass's business (the row says which: "default_barriers")
     switch (role) {   // kind, height, offset outboard of the outline, body thickness
         case EdgeRole::Median:   return {BarrierKind::Wall, 1.05, 0.0, 0.4};
         case EdgeRole::VsStreet: return {BarrierKind::Wall, 2.50, 0.0, 0.4};
@@ -1226,7 +1605,7 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
     // meets is a road it carries on into (a mouth, never walled)
     auto isFreewayLane = [&](int li) {
         if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
-        if (l.isConnector() || l.parent < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.parent)]; return e.isRamp() || e.cls == "freeway";
+        if (l.isConnector() || l.road() < 0) return false; const EdgeSpec& e = r.graph.edges[static_cast<size_t>(l.road())]; return e.isRamp() || r.graph.cls(e).limitedAccess;
     };
     // ...and every road whose class AUTHORS a barrier (the island's mountain road, ADR-0117)
     auto authored = [&](const std::string& cls) {
@@ -1237,7 +1616,7 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
     auto isDeckLane = [&](int li) {
         if (isFreewayLane(li)) return true;
         if (li < 0 || li >= static_cast<int>(L.lanes.size())) return false; const Lane& l = L.lanes[static_cast<size_t>(li)];
-        return !l.isConnector() && l.parent >= 0 && authored(r.graph.edges[static_cast<size_t>(l.parent)].cls);
+        return !l.isConnector() && l.road() >= 0 && authored(r.graph.edges[static_cast<size_t>(l.road())].cls);
     };
     auto pavedLaneAt = [&](const Vec2& q, double z, bool deckOnly) {
         for (int ojI : laneGrid.at(q)) {
@@ -1309,7 +1688,9 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
         const size_t n = pts.size();
         // Per point: which deck lane owns it, its height, what the edge faces, and so what to build.
         std::vector<int> lane(n, -1); std::vector<double> z(n, 0.0); std::vector<EdgeRole> role(n, EdgeRole::Seam); std::vector<BarrierSpec> spec(n);
-        for (size_t i = 0; i < n; ++i) {
+        // each point on the shared pool (#317 step 2): it writes only its own lane, height, role and spec
+        parallelRows(static_cast<int>(n), [&](int row) {
+            const size_t i = static_cast<size_t>(row);
             const Vec2 t = normalize(pts[(i + 1) % n] - pts[(i + n - 1) % n]); const Vec2 nrm(t.y, -t.x);
             // the pavement is on one side; "beyond" is the other
             // (in across the shoulder, to its lane: a shoulder is up to a ramp's 2.5 m)
@@ -1318,7 +1699,7 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
                 if ((inLane = deckLaneAt(pts[i] - nrm * in)) >= 0) { sign = -1.0; break; }
                 if ((inLane = deckLaneAt(pts[i] + nrm * in)) >= 0) { sign = +1.0; break; }
             }
-            if (inLane < 0) continue;                                   // no deck lane either side: not our line
+            if (inLane < 0) return;                                     // no deck lane either side: not our line
             lane[i] = inLane; z[i] = r.heights->deck(inLane, pts[i]);
             const Vec2 outward = nrm * -sign;
             // what lies beyond, walking out
@@ -1328,8 +1709,8 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
                 if (hit >= 0 && hit != inLane) { nb = hit; nd = d; break; }
             }
             outLane = nb;
-            const EdgeSpec& me = r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(inLane)].parent)];
-            const EdgeSpec* ne = outLane >= 0 && L.lanes[static_cast<size_t>(outLane)].parent >= 0 ? &r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(outLane)].parent)] : nullptr;
+            const EdgeSpec& me = r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(inLane)].road())];
+            const EdgeSpec* ne = outLane >= 0 && L.lanes[static_cast<size_t>(outLane)].road() >= 0 ? &r.graph.edges[static_cast<size_t>(L.lanes[static_cast<size_t>(outLane)].road())] : nullptr;
             const double hAbove = z[i] - groundAt(pts[i]);
             // A MOUTH IS NOT AN EDGE. The outline is the boundary of the freeway and ramp pavement alone, so it
             // wraps around the END of a ramp where it meets a street — and a barrier laid there seals the exit
@@ -1339,20 +1720,20 @@ std::vector<ParapetRun> parapetRuns(const Result& r, ParapetCensus* census) {
                 for (const Vec2& q : {pts[i], pts[i] + nrm * 0.6, pts[i] - nrm * 0.6}) {
                     const int hit = pavedLaneAt(q, z[i], false);
                     // another road's pavement (not a freeway or ramp, not this road's own lanes): it carries on
-                    if (hit >= 0 && !isFreewayLane(hit) && L.lanes[static_cast<size_t>(hit)].parent != L.lanes[static_cast<size_t>(inLane)].parent) return true;
+                    if (hit >= 0 && !isFreewayLane(hit) && L.lanes[static_cast<size_t>(hit)].road() != L.lanes[static_cast<size_t>(inLane)].road()) return true;
                 }
                 return false;
             }();
             if (onOtherPavement) role[i] = EdgeRole::Seam;
             else if (ne && nd <= 1.2) role[i] = EdgeRole::Seam;
             else if (footwayClass(r.graph, me.cls)) role[i] = stairTop(pts[i]) ? EdgeRole::Seam : hAbove >= 1.0 ? EdgeRole::Elevated : EdgeRole::AtGrade;   // a path: walled where it can be fallen off          // pavement right there: the outline runs through a junction
-            else if (ne && ne->cls == "freeway" && me.cls == "freeway" && ne != &me && nd <= 14.0) role[i] = EdgeRole::Median;
-            else if (ne && ne->cls != "freeway" && !ne->isRamp() && nd <= 32.0) role[i] = EdgeRole::VsStreet;
+            else if (ne && r.graph.cls(*ne).limitedAccess && r.graph.cls(me).limitedAccess && ne != &me && nd <= 14.0) role[i] = EdgeRole::Median;
+            else if (ne && !r.graph.cls(*ne).limitedAccess && !ne->isRamp() && nd <= 32.0) role[i] = EdgeRole::VsStreet;
             else role[i] = hAbove >= 1.5 ? EdgeRole::Elevated : EdgeRole::AtGrade;
             spec[i] = barrierFor(r.graph.cls(me), role[i]);
             if (spec[i].kind != BarrierKind::None && spec[i].minDrop > 0.0 && z[i] - groundAt(pts[i] + outward * 5.0) < spec[i].minDrop)
                 spec[i] = BarrierSpec{};   // nowhere to fall here: no rail
-        }
+        });
         // census over the ring
         for (size_t i = 0; i < n; ++i) {
             const double seg = distance(pts[i], pts[(i + 1) % n]); bandM += seg;

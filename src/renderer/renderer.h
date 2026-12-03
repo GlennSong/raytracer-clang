@@ -4,6 +4,7 @@
 #include "../rt_math.h"
 #include "../handle.h"
 #include "../lens_params.h"
+#include "cascade_fit.h"   // CascadeFit (shadowCascades)
 #include <array>
 #include <vector>
 #include <memory>
@@ -935,6 +936,10 @@ public:
     // The newest occlusion depth the GPU has finished (engine/occlusion.h), or null where the
     // backend has none (the caller then culls by frustum only).
     virtual const OcclusionDepth* occlusionDepth() const { return nullptr; }
+    // THE SUN'S SHADOW BOXES this frame (ADR-0581): the cascades setLights fitted (cascade_fit.h), into `out`, and how
+    // many. RenderSystem keeps a caster the camera does not see, but whose shadow can fall in one, as a shadow-only
+    // draw. 0 (the default): no sun shadows this frame, or a backend that does not say.
+    virtual int shadowCascades(CascadeFit* /*out: 4*/) const { return 0; }
 
     // Per-frame instance buffer capacities (general/shadow/foliage). A big level
     // (8 km city) raises these at load; small levels keep the lean defaults.
@@ -1034,11 +1039,22 @@ public:
         float yOffset = 0.0f;
         float maxDistance = 2000.0f;
         float minDistance = 0.0f;   // stand-ins are for distance: none nearer than this
+        bool castsShadow = false;   // drawn into the shadow cascades too (the near walkers', ADR-0528)
     };
     struct CrowdAgent {   // 32 bytes, as crowd.comp reads it
         uint32_t routeOff = 0, routeLen = 0;
         float dist0 = 0, t0 = 0, speed = 0, side = 0;
         uint32_t kind = 0, live = 0;
+    };
+    // A POSED WALKER (ADR-0528): a near person with no capsule, slid by crowd.comp along the sim's tick from where it
+    // was as the tick began to where it is (its heights and headings both ends), drawn as `kind` (one pose of one
+    // outfit) at `scale`. 48 bytes, as crowd.comp reads it.
+    struct CrowdPosed {
+        float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
+        float yawFrom = 0, yawTo = 0;   // atan2(heading.x, heading.y), as the CPU poses
+        float scale = 1;
+        uint32_t kind = 0;
+        float pad[2] = {0, 0};
     };
     virtual bool supportsGpuCrowd() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
@@ -1054,6 +1070,10 @@ public:
     virtual void setCrowdAgents(const std::vector<CrowdAgent>& /*agents*/, const std::vector<uint32_t>& /*dirty*/,
                                 bool /*all*/) {}
     virtual void setCrowdClock(float /*simSeconds*/) {}
+    // The posed walkers (ADR-0528), all of them each time they change; and how far through the sim's tick the frame is
+    // drawn (0..1, the slide's fraction: tick_slide.h)
+    virtual void setCrowdPosed(const std::vector<CrowdPosed>& /*posed*/) {}
+    virtual void setCrowdPosedClock(float /*tickFraction*/) {}
     virtual uint32_t crowdTravellers() const { return 0; }   // live records last uploaded (telemetry)
     virtual uint32_t crowdDrawn() const { return 0; }        // instances the GPU emitted, a frame or two ago
 
@@ -1119,6 +1139,9 @@ public:
 
     bool ssaoEnabled = true;
     bool ssrEnabled = true;
+    // the ray-traced reflections near the camera (ADR-0376): also need ray queries on the GPU (supportsRayQuery) and
+    // the physical sky; the Debug window's SSR header switches it (ADR-0505)
+    bool rayTracedReflectionsEnabled = true;
     bool reflectionProbesEnabled = true;
 
     // Cinematic sky runtime gates (AND-ed with the level's opt-in params, so a
@@ -1166,6 +1189,11 @@ public:
     // when that bit is set here. Layer 0 (untagged — terrain, sky, props) is
     // always drawn. Runtime-only; never serialized.
     uint32_t hiddenLayers = 0;
+
+    // WHAT THE NEXT DRAWS ARE, for the counts only: the DrawClass number (engine/components.h) of the drawable
+    // RenderSystem is about to submit. The Vulkan shadow statistics (RT_SHADOW_STATS=1) group each cascade's draws,
+    // instances and triangles by it. Never changes what is drawn.
+    uint8_t drawClassHint = 0;
 
     // Debug visualization: 0=normal, 1=AO only, 2=SSR only, 3=depth, 4=normals,
     // 5=shadow, 6=albedo, 7=facing (green=front / red=back), 8=shadow cascades

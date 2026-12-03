@@ -66,6 +66,8 @@ layout(set = 0, binding = 0) uniform Globals {
     vec4  cloudTypeBase;      // each cloud type's base and middle (m; middle <= base: not in this weather): the
     vec4  cloudTypeMid;       //   sun's line crosses each type at its own height (cloudShadow)
     vec4  aerialRange;        // x how far the aerial volume reaches (m: aerial_volume.comp's last slice)
+    vec4  shadowBand;         // x the share of a cascade's depth range, at its far end, blended into the next
+                              //   (cascade_fit.h kCascadeBlendBand, ADR-0582: its casters are culled by the same value)
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

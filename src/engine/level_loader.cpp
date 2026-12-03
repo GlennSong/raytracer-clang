@@ -66,10 +66,12 @@
 #ifdef RT_ROADS_LANES
 #include "procgen/city/roads/lanes/lanes.h"     // the lanes road builder (ADR-0083/0089)
 #include "procgen/city/roads/lanes/deck_mesh.h"
-#include "procgen/city/roads/lanes/road_twin.h"   // the derived road graph: nav, furniture, map
 #include "procgen/city/roads/lanes/block_audit.h"  // sceneBlocks: city blocks straight from the pavement
 #include "procgen/city/roads/lanes/city_producer.h" // the city as a bundle producer (ADR-0084)
+#include "procgen/city/roads/road_model.h"          // the road model's planned layer at load (ADR-0420)
+#include "procgen/city/roads/control_signs.h"       // the signs that follow from its facts (ADR-0424)
 #include "procgen/city/roads/lanes/lots_producer.h" // the lot pass as the second producer (milestone B)
+#include "procgen/city/roads/lanes/road_model_cache.h"   // obtainLevelRoadModel: the level's one road model (ADR-0435)
 #include "bundle/bake.h"
 #endif
 #include "procgen/city/block_grade.h" // grade blocks to their streets (ADR-0075 P2)
@@ -79,11 +81,10 @@
 #include "procgen/city/road_mesh.h"
 #include "procgen/city/street_furniture.h"   // build-time signal/lamp placement
 #include "procgen/city/street_kit.h"  // trafficSignalProto, streetLamp
-#include "procgen/city/street_names.h"  // nameStreets
 #include "procgen/city/street_signs.h"  // street name signs
 #include "text/font.h"                  // signFont
 #include "procgen/city/water_mesh.h"  // buildWaterMesh (ocean/lake surface)
-#include "ai/nav_graph.h"             // buildNavGraph (street furniture plan)
+#include "asset_root.h"               // assetPath: the map's control colours (road_attachments.json)
 #include "procgen/lsystem.h"
 #include "procgen/tree.h"
 #include "procgen/tree_recipe.h"
@@ -93,10 +94,16 @@
 #include "procgen/scatter.h"
 #include "procgen/terrain_field.h"   // HeightField (level ground sampler)
 #include "procgen/proc_model.h"      // ProcModel (script model cache)
+#include "model_spawn.h"             // the dresser, the model's colliders, the surface texture helpers
+#include "prefab_stamp.h"            // a level's shape:"prefab" entity
+#include "prefab_batch.h"            // kerb props: prefab copies in their street cell's batches (#315)
+#include "scripting/prefab_list.h"   // findPrefab
+#include "scripting/model_recipes.h" // obtainModel: a recipe's model.get
 #ifdef RT_ENABLE_SCRIPTING
 #include "scripting/script_vm.h"
 #include "scripting/procgen_bindings.h"
 #include "scripting/vehicle_spec.h"
+#include "scripting/sign_kit_lua.h"   // the sign kit: the control signs' faces and models (ADR-0424)
 #endif
 #include "scripting/street_props_spec.h"   // (plain data: the reader itself needs scripting)
 #include "model_importer.h"
@@ -144,6 +151,131 @@ static uint64_t textureKey(const TextureData& td) {
 static std::string g_levelPath;
 static json g_levelRoot;
 
+// THE CITY SIM'S MARKERS AND ITS RESIDENT WITH THE AGENT BRAIN (components.h CityMarker, CityResident; ADR-0441).
+// `"markers"` is a list, or the name of a file beside the level that holds {"markers": [...]}. A row that cannot be
+// read is left out and named in the log.
+static void readCityMarkers(const json& cs, const std::string& levelPath, CitySimConfig& cfg) {
+    json list;
+    std::string where = "citysim.markers";
+    if (cs.contains("markers") && cs["markers"].is_string()) {
+        const std::string file = cs["markers"].get<std::string>();
+        const std::size_t slash = levelPath.find_last_of('/');
+        const std::string path = slash == std::string::npos ? file : levelPath.substr(0, slash + 1) + file;
+        where = path;
+        std::ifstream in(path);
+        json root;
+        try {
+            in >> root;
+        } catch (const std::exception&) {
+            root = json();
+        }
+        if (root.is_object() && root.contains("markers")) list = root["markers"];
+        else LOG_WARN << "citysim: the markers file " << path << " is missing or holds no \"markers\" list -- no markers";
+    } else if (cs.contains("markers")) {
+        list = cs["markers"];
+    }
+    if (list.is_array())
+        for (const json& row : list) {
+            CityMarker m;
+            m.name = row.is_object() ? row.value("name", std::string()) : std::string();
+            if (m.name.empty()) {
+                LOG_WARN << where << ": a marker with no name -- left out";
+                continue;
+            }
+            m.kind = row.value("kind", std::string());
+            const std::string kerb = row.value("kerb", std::string("along"));
+            if (row.contains("street") && row["street"].is_string() && row.contains("station") && row["station"].is_number() &&
+                (kerb == "along" || kerb == "against")) {
+                m.stated = true;
+                m.street = row["street"].get<std::string>();
+                m.station = row["station"].get<double>();
+                m.dir = kerb == "along" ? 1 : -1;
+            } else if (row.contains("at") && row["at"].is_array() && row["at"].size() == 2 && row["at"][0].is_number() &&
+                       row["at"][1].is_number()) {
+                m.x = row["at"][0].get<double>();
+                m.z = row["at"][1].get<double>();
+            } else {
+                LOG_WARN << where << ": marker " << m.name
+                         << " needs \"street\", \"station\" and \"kerb\" (along|against), or \"at\": [x, z] -- left out";
+                continue;
+            }
+            cfg.markers.push_back(m);
+        }
+    // ONE RESIDENT, as a row of `residents` or as the older single `resident`.
+    const auto readResident = [](const json& r, const std::string& at) {
+        CityResident out;
+        out.name = r.value("name", std::string());
+        out.home = r.value("home", std::string());
+        out.intent = r.value("intent", std::string());
+        if (r.contains("traits") && r["traits"].is_array())
+            for (const json& t : r["traits"])
+                if (t.is_string()) out.traits.push_back(t.get<std::string>());
+        out.drives = r.value("drives", true);
+        if (r.contains("day") && r["day"].is_array())
+            for (const json& stop : r["day"]) {
+                if (!stop.is_object() || !stop.contains("at") || !stop["at"].is_string()) {
+                    LOG_WARN << at << ".day: a stop needs \"at\": a marker's name -- left out";
+                    continue;
+                }
+                CityResident::Stop s;
+                s.at = stop["at"].get<std::string>();
+                s.minutes = stop.value("minutes", 0.0);
+                out.day.push_back(s);
+            }
+        return out;
+    };
+    if (cs.contains("resident") && cs["resident"].is_object()) {
+        // the older form: one person in a household of their own, with one car near home unless "car" is false
+        const json& r = cs["resident"];
+        CityResident one = readResident(r, "citysim.resident");
+        if (one.name.empty()) one.name = "resident";
+        CityHousehold own;
+        own.name = one.name;
+        own.members.push_back(one.name);
+        if (r.value("car", true)) own.cars.push_back(CityHousehold::Car{one.home, std::string()});
+        cfg.residents.push_back(one);
+        cfg.households.push_back(own);
+    }
+    if (cs.contains("residents") && cs["residents"].is_array())
+        for (const json& r : cs["residents"]) {
+            const std::string at = "citysim.residents[" + std::to_string(cfg.residents.size()) + "]";
+            if (!r.is_object() || !r.contains("name") || !r["name"].is_string() || r["name"].get<std::string>().empty()) {
+                LOG_WARN << at << ": a resident needs a \"name\" -- left out";
+                continue;
+            }
+            cfg.residents.push_back(readResident(r, at));
+        }
+    if (cs.contains("households") && cs["households"].is_array())
+        for (const json& h : cs["households"]) {
+            if (!h.is_object()) continue;
+            CityHousehold out;
+            out.name = h.value("name", std::string());
+            if (h.contains("members") && h["members"].is_array())
+                for (const json& m : h["members"])
+                    if (m.is_string()) out.members.push_back(m.get<std::string>());
+            if (h.contains("cars") && h["cars"].is_array())
+                for (const json& c : h["cars"]) {
+                    if (!c.is_object() || !c.contains("near") || !c["near"].is_string()) {
+                        LOG_WARN << "citysim.households: a car needs \"near\": the marker it starts beside -- left out";
+                        continue;
+                    }
+                    out.cars.push_back(CityHousehold::Car{c["near"].get<std::string>(), c.value("space", std::string())});
+                }
+            cfg.households.push_back(out);
+        }
+    // A CROWD MADE FROM THE ROADS (ADR-0446): the file under assets/scripts that says what to make
+    // THE CITY'S OWN HOUSEHOLDS, RUN BY THE BRAIN (ADR-0490): how many of their people
+    cfg.brainPeople = std::max(-1, cs.value("brainPeople", -1));   // (every household, unless the level says: ADR-0499)
+    cfg.drivableSpacesOnly = cs.value("drivableSpacesOnly", false);
+    if (cs.contains("near") && cs["near"].is_object()) {   // the near tier (ADR-0448)
+        const json& n = cs["near"];
+        cfg.near.cap = n.value("cap", 0);
+        cfg.near.enter = n.value("enter", 0.0);
+        cfg.near.leave = std::max(cfg.near.enter, n.value("leave", 0.0));
+        cfg.near.perStep = n.value("per_step", 0);
+    }
+}
+
 
 // parseVec3/parseOrientation and propagateWaterSeaLevel come from
 // level_params.h — one definition for both this loader and the offline
@@ -175,30 +307,6 @@ static RenderMaterial parseMaterial(const json& j) {
     return mat;
 }
 
-// Rewrite a mesh's UVs (and tangent) to a world-planar tiling frame, so a baked
-// tiling texture set repeats at human scale over world-space geometry: v = height
-// up a wall, u = horizontal run; horizontal faces lay it in XZ. The tangent is
-// set along U so a tangent-space normal map resolves correctly. Matches the
-// offline tracer's surfFrame (ADR-0039 Phase B).
-static void applyWorldPlanarUVs(RenderMesh& mesh, double scale) {
-    for (Vertex& vert : mesh.vertices) {
-        const Vec3& p = vert.position;
-        const Vec3& n = vert.normal;
-        double u, v; Vec3 T;
-        if (std::fabs(n.y) > 0.5) {
-            u = p.x * scale; v = p.z * scale; T = Vec3(1, 0, 0);
-        } else {
-            double tx = n.z, tz = -n.x, tl = std::sqrt(tx * tx + tz * tz);
-            if (tl < 1e-6) { tx = 1; tz = 0; tl = 1; }
-            tx /= tl; tz /= tl;
-            u = (p.x * tx + p.z * tz) * scale; v = p.y * scale; T = Vec3(tx, 0, tz);
-        }
-        vert.u = static_cast<float>(u);
-        vert.v = static_cast<float>(v);
-        vert.tangent = T;
-    }
-}
-
 // Surfaces whose geometry bakes its OWN meaningful UVs in the generator —
 // FanTop (centred disc), VentGrille (plate-fitted with a margin), RoofShingle
 // (slope-fitted: u along the eave, v up the slope). A world-planar re-UV would
@@ -207,39 +315,6 @@ static bool surfaceBakesOwnUVs(RenderMaterial::Surface s) {
     return s == RenderMaterial::Surface::FanTop ||
            s == RenderMaterial::Surface::VentGrille ||
            s == RenderMaterial::Surface::RoofShingle;
-}
-
-// One bake+upload per surface, shared across a level load (every brick entity
-// binds the same uploaded set). The cache keys on the surface id.
-using SurfaceTexCache = std::unordered_map<int, std::array<TextureHandle, 4>>;
-static std::array<TextureHandle, 4> bakeSurfaceTextures(
-    Renderer& renderer, RenderMaterial::Surface surf, SurfaceTexCache& cache) {
-    int id = static_cast<int>(surf);
-    auto it = cache.find(id);
-    if (it != cache.end()) return it->second;
-    SurfaceMaps mp = surfaceMaps(surf, 256, 1337u);
-    auto up = [&](const TextureData& td) {
-        return renderer.uploadTexture(td.width, td.height, td.channels, td.pixels.data());
-    };
-    std::array<TextureHandle, 4> h{up(mp.albedo), up(mp.normal), up(mp.mr), up(mp.ao)};
-    cache[id] = h;
-    return h;
-}
-// Bind a baked set onto a material. The surface flag is kept as provenance (so
-// it round-trips through save/load); the shader skips the analytic applySurface
-// when an albedo map is present, so the textures drive the look, not the flag.
-static void bindSurfaceMaps(RenderMaterial& mat, const std::array<TextureHandle, 4>& h) {
-    mat.albedoMap = h[0];
-    mat.normalMap = h[1];
-    mat.metallicRoughnessMap = h[2];
-    mat.aoMap = h[3];
-}
-
-// The surfaces that exist ONLY as baked maps on the mesh's own UVs (the furniture finishes, buildings M4b): the
-// shader has no analytic version, so a script part that names one must be bound its baked set.
-static bool surfaceIsBakedOnMeshUVs(RenderMaterial::Surface s) {
-    return s == RenderMaterial::Surface::WoodGrain || s == RenderMaterial::Surface::Fabric ||
-           s == RenderMaterial::Surface::Marble || s == RenderMaterial::Surface::Carpet;
 }
 
 // A named material library: the level's top-level "materials" table, so entities
@@ -580,9 +655,10 @@ struct LanesPublished {
     // middle of the roads (Glenn, 2026-09-20: "There are trees in the roadways"). The deck IS
     // the footprint, so consumers that run before the RoadDeck components exist read it here.
     RoadDeckField deck;
-    // The city's STREETS. growLotBuildings aims every building's door at the nearest point
-    // on this graph; without it a door keeps whichever way its plan happened to run.
-    engine::RoadGraph nav;
+    // The city's ROADS as the lot pass reads them (the road model's streets and the drawn deck: lots_producer.h
+    // lotRoadInputs, over the level's one road model). Filled only when the lots are grown in place; a load that reads its lots from the bundle
+    // never asks.
+    engine::LotRoadInputs lotRoads;
     // The sidewalk the builder actually PAVED. The lot pass reads LotParams::sidewalkWidth
     // to reach its paved plates out to the band and to walk every door to the pavement; it
     // was only ever filled from a lattice net's look, so on a lane-built city it stayed 0
@@ -595,8 +671,33 @@ struct LanesPublished {
     engine::bundle::LevelInputs inputs;    // the level, for the producers' keys
     std::shared_ptr<engine::bundle::Bundle> bundle;   // the level's city bundle, obtained on the first lanelab entity
     std::string bundleStatus;
+    // THE LEVEL'S ROAD MODEL (ADR-0435), obtained once a load by lanesLevelRoads below: what the loader publishes as
+    // LevelRoadModel and what the lot pass grown in place reads.
+    engine::roads::lanes::LevelBuiltRoads roads;
+    bool roadsObtained = false;
 };
 static LanesPublished g_lanes;
+
+// The level's road model, made on first asking in a load by the one function that makes it (road_model_cache.h): read
+// from its cache or built. Says once what it found.
+static const engine::roads::lanes::LevelBuiltRoads& lanesLevelRoads() {
+    if (g_lanes.roadsObtained) return g_lanes.roads;
+    g_lanes.roadsObtained = true;
+    g_lanes.roads = engine::roads::lanes::obtainLevelRoadModel(g_lanes.inputs, engine::roads::lanes::levelRoadModelCacheDir());
+    for (const std::string& n : g_lanes.roads.notes) LOG_WARN << "[roads] road model: " << n;
+    std::string checked;
+    for (const engine::roads::lanes::VehicleSize& v : g_lanes.roads.vehicles.vehicles) {
+        char b[128];
+        std::snprintf(b, sizeof b, "%s%s %.2f m / %.2f m / %.2f m", checked.empty() ? "" : ", ", v.tag.c_str(), v.turningRadius, v.width, v.length);
+        checked += b;
+    }
+    if (!checked.empty())
+        LOG_INFO << "[roads] road model: turns checked for (tag, tightest turning radius / width / length) " << checked;
+    const std::string line = engine::roads::lanes::describeLevelRoadModel(g_lanes.roads);
+    if (g_lanes.roads.model) LOG_INFO << "[roads] road model, lane level: " << line;
+    else LOG_WARN << "[roads] road model: " << line;
+    return g_lanes.roads;
+}
 
 #endif
 
@@ -637,12 +738,12 @@ static ColliderSurface colliderSurfaceForRoadMaterial(const std::string& name) {
 // Both spellings of a lane-built city — shape:"lanelab" and shape:"road" with
 // `"builder": "lanes"` — come through this one function (docs/road-module-plan.md).
 static void publishCityProducts(const roads::RoadBuilder& b, const roads::RoadBuildInput& in,
-                                const roads::RoadProducts& built, World& world) {
-    // A builder that owns its road graph is one that paved the whole city; a mesher
-    // carves the ground it was given and publishes nothing. That is the test, not the
-    // entity's shape and not a build flag (ADR-0085's hazard).
-    if (!b.ownsNavGraph()) return;
-    ++g_lanes.ordinal;                  // a city was loaded: the late nav-graph fallback keys off this
+                                const roads::RoadProducts& built, const RoadDeckField* drawnDeck, World& world) {
+    (void)drawnDeck;   // (the street map was made over it, ADR-0425; it went with #306)
+    // A builder that paves the whole city publishes it; a mesher carves the ground it was given and publishes nothing.
+    // That is the test, not the entity's shape and not a build flag (ADR-0085's hazard).
+    if (!b.pavesCity()) return;
+    ++g_lanes.ordinal;                  // a city was loaded
     // The ground the builder MADE, for the lot pass and the building pads when the level
     // has no terrain of its own (a lab level: the builder's grid IS the ground).
     const roads::GroundPlan gp = b.ground(in);
@@ -660,16 +761,52 @@ static void publishCityProducts(const roads::RoadBuilder& b, const roads::RoadBu
         LOG_INFO << "[roads] " << g_lanes.blocks.size() << " city blocks from " << built.holes.size()
                  << " pavement holes";
     }
-    // The ONE derived road graph: nav, traffic, furniture, street signs, the city map. The
-    // lattice's is re-derived downstream from every RoadEntity in the world by the same
-    // function, and only when nothing published one.
-    bool have = false; world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph&) { have = true; });
-    if (have) return;
-    engine::LevelRoadGraph lrg; lrg.graph = b.navGraph(in);
-    if (lrg.graph.edges.empty()) return;
-    LOG_INFO << "[roads] unified road graph from the " << b.name() << " builder's twin: "
-             << lrg.graph.nodes.size() << " nodes, " << lrg.graph.edges.size() << " edges";
-    world.add<engine::LevelRoadGraph>(world.create(), std::move(lrg));
+    // THE CITY'S ROAD MODEL AND ITS STREET MAP, from the graph the bake was built from (cityEntities + loadCityGraph).
+    // (The old driving's own second laying of the lanes went with it: ADR-0461.)
+    {
+        using namespace engine::roads::lanes;
+        std::size_t cityNumber = 0;   // this city's place among the level's lane-built cities (and in its road model)
+        for (const CityEntity& e : cityEntities(in.level)) {
+            const std::size_t cityOfLevel = cityNumber++;
+            if (e.entityIndex != in.entityIndex) continue;
+            try {
+                RoadLabGraph g = loadCityGraph(e);
+                // THE ROAD MODEL (ADR-0420, ADR-0435): this city's part of the level's one road model, made once a load by the
+                // one function that makes it (lanesLevelRoads: obtainLevelRoadModel) and published here as one city of the
+                // level's one LevelRoadModel, in the order the level lists its cities. The first city's is the built model
+                // (lanes, turns, the lane level the driving reads) when its road file states enough; else the planned layer.
+                engine::LevelRoadModel* models = nullptr;
+                world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) { if (!models) models = &m; });
+                if (!models) models = &world.add<engine::LevelRoadModel>(world.create(), engine::LevelRoadModel{});
+                const LevelBuiltRoads& levelRoads = lanesLevelRoads();
+                std::shared_ptr<engine::RoadModel> model = cityOfLevel < levelRoads.cities.size() ? levelRoads.cities[cityOfLevel] : nullptr;                if (!model) throw std::runtime_error("the level's road model has no city " + std::to_string(cityOfLevel));
+                if (cityOfLevel == 0) models->laneLevelReport = describeLevelRoadModel(levelRoads);
+                std::size_t named = 0;
+                for (std::size_t s = 0; s < model->streets.size(); ++s) named += engine::streetName(*model, engine::ModelStreetId(static_cast<uint32_t>(s))).empty() ? 0 : 1;
+                LOG_INFO << "[roads] road model (" << (model->built ? "built" : "planned layer") << "): " << model->junctions.size() << " junctions, " << model->streets.size()
+                         << " streets, " << named << " of them named";
+                // What the road file does not state or states wrongly (ADR-0427: a file whose junctions' arms are not marked as
+                // listed in their ring, and the like): said once here, since only the lane level refuses such a file.
+                if (!model->problems.empty()) {
+                    constexpr std::size_t kProblemsShown = 8;
+                    LOG_WARN << "[roads] the road model of city " << models->cities.size() << " has " << model->problems.size()
+                             << " problem" << (model->problems.size() == 1 ? "" : "s") << ":";
+                    for (std::size_t i = 0; i < model->problems.size() && i < kProblemsShown; ++i)
+                        LOG_WARN << "[roads]   " << model->problems[i];
+                    if (model->problems.size() > kProblemsShown)
+                        LOG_WARN << "[roads]   and " << (model->problems.size() - kProblemsShown) << " more";
+                }
+                models->cities.push_back(std::move(model));
+                // (The street map made from the model and the drawn deck, ADR-0425, went with #306. Its signals: the stated controls, read by the furniture and the driving; a file stating none lights
+                // nothing)
+                if (!models->controlsStated())
+                    LOG_WARN << "[roads] " << e.graphPath << " states no junction's control: no junction is lit. State them once: "
+                             << "city_plan controls " << e.graphPath << " rules/lab.lua --layout --write --controls-only";
+            } catch (const std::exception& ex) {
+                LOG_WARN << "[roads] road model: " << ex.what();
+            }
+        }
+    }
 }
 #endif
 
@@ -733,8 +870,8 @@ static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
                            int index, const HeightField& drapeGround, int entityIndex = -1) {
     const json roadBlock = ent.contains("road") ? ent["road"] : json::object();
     // The entity's RoadEntity carries the look the builder's products are drawn with (its sidewalk and curb,
-    // copied from the builder's bands below). Its graph stays empty: a lane-built city's road graph is the
-    // twin in its bundle, published as LevelRoadGraph. (Roads drawn as nodes in the level, and the old
+    // copied from the builder's bands below). Its graph stays empty: a lane-built city's streets are its road model's,
+    // and every reader asks that model (the street map made from it, ADR-0425, went with #306). (Roads drawn as nodes in the level, and the old
     // grower's "generate" recipe, retired with ADR-0267.)
     RoadEntity net;
     if (roadBlock.contains("nodes") || roadBlock.contains("generate"))
@@ -795,7 +932,10 @@ static void loadRoadEntity(const json& ent, World& world, AssetManager& assets,
     if (!deck.empty()) world.add<RoadDeck>(e, RoadDeck{std::move(deck)});
     if (!built.rails.empty()) world.add<RailTracks>(e, RailTracks{built.rails});
 #ifdef RT_ROADS_LANES
-    publishCityProducts(builder, buildIn, built, world);
+    {
+        const RoadDeck* drawn = world.get<RoadDeck>(e);
+        publishCityProducts(builder, buildIn, built, drawn ? &drawn->field : nullptr, world);
+    }
 #endif
 }
 
@@ -857,7 +997,10 @@ static void loadLanesEntity(const json& ent, World& world, AssetManager& assets,
         world.add<RailTracks>(doc, RailTracks{built.rails});
     }
     world.add<RoadEntity>(doc, net);      // an empty graph, but its LOOK is the city's
-    publishCityProducts(b, in, built, world);
+    {
+        const RoadDeck* drawn = world.get<RoadDeck>(doc);
+        publishCityProducts(b, in, built, drawn ? &drawn->field : nullptr, world);
+    }
     LOG_INFO << "[lanelab] e" << index << ": " << built.meshes.size() << " cell meshes, " << tris
              << " triangles, loaded in "
              << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
@@ -1052,6 +1195,8 @@ static bool runScriptModel(const json& ent, const std::string& levelDir,
     ScriptVM vm;
     openProcgenLibrary(vm);
     openModuleLoader(vm, makeModuleSource(levelDir, &g_loadedScriptFiles));
+    openModelFiles(vm, makeModelFileSource(levelDir));
+    openModelStore(vm, [levelDir](const std::string& name, std::string* why) { return obtainModel(name, levelDir, why); });
     vm.setGlobalNumber("seed", ent.value("seed", 0.0));
     if (ent.contains("opts")) setRecipeArgs(vm, ent["opts"].dump());
     if (ground != nullptr) setGlobalHeightField(vm, "ground", *ground);
@@ -1218,54 +1363,36 @@ static void loadScriptEntity(const json& ent, const std::string& levelDir,
     }
     const ProcModel& model = *modelPtr;
     const std::string key = "script:" + std::to_string(index);
-    auto upload = [&](const TextureData& td) -> TextureHandle {
-        return renderer.uploadTexture(td.width, td.height, td.channels, td.pixels.data());
-    };
-
     // Optional world placement: recipe geometry is authored around the origin, so
     // an entity `position` [x,y,z] offsets the whole spawned model. A planet recipe
     // uses it to sit the body in front of the scene-view camera (which starts at a
     // fixed eye) instead of enclosing it. Parts are the render path; recipes that
     // also emit instances/colliders would need the same offset (none do today).
     Vec3 spawnOffset = ent.contains("position") ? parseVec3(ent["position"]) : Vec3(0, 0, 0);
-    SurfaceTexCache scriptSurfTex;   // the baked sets this model's parts bind (one bake per surface)
+    // What a mesh is made of, for the renderer (model_spawn.h): the model's parts and every used piece's parts go
+    // through this, so a part looks the same placed once or many times.
+    ModelDresser dresser(renderer, assets);
+    auto dress = [&](const ProcMaterial& made, const RenderMesh& mesh, const std::string& meshKey, RenderMaterial& out) -> MeshHandle {
+        return dresser.dress(made, mesh, meshKey, out);
+    };
 
     for (std::size_t i = 0; i < model.parts.size(); ++i) {
         const ProcPart& part = model.parts[i];
-        if (part.mesh.vertices.empty()) continue;
+        // The full level only: a model's lower levels of detail are picked by distance once a model is drawn as one
+        // thing (the prefab's drawing, #191 step 7); separate part entities would each switch at their own distance.
+        if (part.mesh.vertices.empty() || part.level != 0) continue;
         Entity e = world.create();
-        Transform t;                          // recipe geometry is world-space
-        t.position = spawnOffset;
+        // The part's entity sits at the node the part hangs on. The root's frame is no move and no turn, so a flat
+        // model's geometry stays world-space. (A textured part's tiling is laid in its node's space, so the pattern
+        // stays with the piece.)
+        const ProcFrame at = model.nodeFrame(part.node);
+        Transform t;
+        t.position = spawnOffset + at.position;
+        t.orientation = at.rotation;
         world.add<Transform>(e, t);
         world.add<PrevTransform>(e, PrevTransform{t});
         Renderable r;
-        r.material.albedo = Vec3(1, 1, 1);    // hue carried in vertex colour
-        r.material.metallic = part.material.metallic;
-        r.material.roughness = part.material.roughness;
-        r.material.opacity = part.material.opacity;
-        r.material.emission = part.material.emission;
-        if (part.material.twoSided)
-            r.material.flags |= RenderMaterial::FLAG_TWO_SIDED;
-        // Analytic surface library (renderer.h Surface): an id evaluated in-shader
-        // from the mesh's own UVs — e.g. RoadMarkings paints lane lines from the
-        // road-local u/v baked onto the carriageway. Independent of texture maps,
-        // so it rides whether or not the part is `textured`.
-        if (part.material.surface != 0)
-            r.material.setSurface(static_cast<RenderMaterial::Surface>(part.material.surface));
-        if (!part.material.textured && surfaceIsBakedOnMeshUVs(r.material.surface()))
-            bindSurfaceMaps(r.material, bakeSurfaceTextures(renderer, r.material.surface(), scriptSurfTex));
-        if (part.material.textured) {
-            RenderMesh tiled = part.mesh;
-            double tile = part.material.tile > 1e-6 ? part.material.tile : 1.0;
-            applyWorldPlanarUVs(tiled, 1.0 / tile);
-            r.mesh = assets.acquireMesh(tiled, key + ":part" + std::to_string(i));
-            if (!part.material.albedo.pixels.empty())
-                r.material.albedoMap = upload(part.material.albedo);
-            if (!part.material.normal.pixels.empty())
-                r.material.normalMap = upload(part.material.normal);
-        } else {
-            r.mesh = assets.acquireMesh(part.mesh, key + ":part" + std::to_string(i));
-        }
+        r.mesh = dress(model.materialOf(part), part.mesh, key + ":part" + std::to_string(i), r.material);
         world.add<Renderable>(e, r);
         // Optional axial spin (procedural-planet-plan): an `angularVelocity`
         // [x,y,z] (axis · rad/s) on the entity makes MotionSystem rotate each part
@@ -1278,25 +1405,21 @@ static void loadScriptEntity(const json& ent, const std::string& levelDir,
         }
     }
 
-    for (std::size_t gi = 0; gi < model.instances.size(); ++gi) {
-        const ProcInstanceGroup& cg = model.instances[gi];
-        if (cg.proto.vertices.empty() || cg.transforms.empty()) continue;
+    // Used pieces (proc_model.h ProcUse): each part of a piece is one instanced draw, placed at every copy. A piece
+    // of one mesh on its root is the instance group this grew from.
+    const std::vector<ProcDrawnPiece> drawn = drawnPieces(model);
+    for (std::size_t gi = 0; gi < drawn.size(); ++gi) {
+        const ProcDrawnPiece& d = drawn[gi];
+        if (d.part->mesh.vertices.empty() || d.transforms.empty()) continue;
         InstanceGroup g;
-        g.mesh = assets.acquireMesh(cg.proto, key + ":inst" + std::to_string(gi));
-        g.material.albedo = Vec3(1, 1, 1);
-        g.material.metallic = cg.metallic;
-        g.material.roughness = cg.roughness;
-        if (cg.alphaFoliage) {
-            g.material.albedoMap = upload(leafTexture(128));
-            g.material.flags |= RenderMaterial::FLAG_ALPHA_TEST;
-        }
-        g.transforms = cg.transforms;
+        g.mesh = dress(d.piece->materialOf(*d.part), d.part->mesh, key + ":inst" + std::to_string(gi), g.material);
+        g.transforms = d.transforms;
         Vec3 centroid(0, 0, 0);
-        for (const Mat4& tr : cg.transforms)
+        for (const Mat4& tr : g.transforms)
             centroid = centroid + Vec3(tr.m[0][3], tr.m[1][3], tr.m[2][3]);
-        centroid = centroid / static_cast<Real>(cg.transforms.size());
+        centroid = centroid / static_cast<Real>(g.transforms.size());
         Real spread = 0;
-        for (const Mat4& tr : cg.transforms)
+        for (const Mat4& tr : g.transforms)
             spread = std::max(spread,
                               (Vec3(tr.m[0][3], tr.m[1][3], tr.m[2][3]) - centroid).length());
         BoundingSphere mb = assets.meshBounds(g.mesh);
@@ -1305,106 +1428,9 @@ static void loadScriptEntity(const json& ent, const std::string& levelDir,
         world.add<InstanceGroup>(world.create(), g);
     }
 
-    // Physics colliders (ADR-0042): procgen scenery is static world geometry, so
-    // collision follows the actual generated mesh. Each ProcCollider becomes the
-    // same Collider/MeshCollider + RigidBody the hand-authored loaders build —
-    // exact triangle meshes for shells/terrain/roads, primitives where the shape
-    // truly is one. (The offline path tracer has no physics and ignores these.)
-    auto appendTris = [](MeshCollider& mc, const RenderMesh& rm, const Mat4* xf) {
-        for (std::size_t i = 0; i + 2 < rm.indices.size(); i += 3) {
-            Vec3 a = rm.vertices[rm.indices[i]].position;
-            Vec3 b = rm.vertices[rm.indices[i + 1]].position;
-            Vec3 c = rm.vertices[rm.indices[i + 2]].position;
-            if (xf) { a = xf->transformPoint(a); b = xf->transformPoint(b); c = xf->transformPoint(c); }
-            if (cross(b - a, c - a).length() < 1e-5) continue;   // skip slivers
-            uint32_t base = static_cast<uint32_t>(mc.vertices.size());
-            mc.vertices.push_back(a); mc.vertices.push_back(b); mc.vertices.push_back(c);
-            mc.indices.push_back(base); mc.indices.push_back(base + 1); mc.indices.push_back(base + 2);
-        }
-    };
-    auto spawnMeshCollider = [&](MeshCollider&& mc) {
-        if (mc.indices.empty()) return;
-        Entity e = world.create();
-        Transform t;
-        world.add<Transform>(e, t);
-        world.add<PrevTransform>(e, PrevTransform{t});
-        world.add<MeshCollider>(e, std::move(mc));
-    };
-    auto spawnPrimitive = [&](ColliderShape shape, const Vec3& center, Real yaw,
-                              const ProcCollider& src) {
-        Entity e = world.create();
-        Transform t;
-        t.position = center;
-        if (std::abs(yaw) > 1e-9) t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), yaw);
-        world.add<Transform>(e, t);
-        world.add<PrevTransform>(e, PrevTransform{t});
-        Collider c;
-        c.shape = shape;
-        c.halfExtent = src.halfExtent;
-        c.radius = src.radius;
-        c.halfHeight = src.halfHeight;
-        c.friction = src.friction;
-        world.add<Collider>(e, c);
-        RigidBody rb;
-        rb.motion = src.dynamic ? BodyMotion::Dynamic : BodyMotion::Static;
-        world.add<RigidBody>(e, rb);
-    };
-    // Static triangle-mesh colliders are MERGED by friction into one body each:
-    // a city is hundreds of solids (every building, plinth, lawn, the terrain, the
-    // roads), and one static mesh body per surface keeps the physics broadphase
-    // cheap (a few bodies, each with its own BVH) instead of hundreds of bodies.
-    // Primitives (a round tower, a lamp post) stay per-entity — there are few.
-    std::vector<std::pair<Real, MeshCollider>> meshBuckets;
-    auto bucketFor = [&](Real friction) -> MeshCollider& {
-        for (auto& b : meshBuckets)
-            if (std::abs(b.first - friction) < 1e-4) return b.second;
-        meshBuckets.emplace_back(friction, MeshCollider{});
-        meshBuckets.back().second.friction = friction;
-        return meshBuckets.back().second;
-    };
-    for (const ProcCollider& pc : model.colliders) {
-        switch (pc.kind) {
-            case ProcCollider::Kind::Mesh:
-                appendTris(bucketFor(pc.friction), pc.mesh, nullptr); break;
-            case ProcCollider::Kind::Box:
-                spawnPrimitive(ColliderShape::Box, pc.center, pc.yaw, pc); break;
-            case ProcCollider::Kind::Sphere:
-                spawnPrimitive(ColliderShape::Sphere, pc.center, 0, pc); break;
-            case ProcCollider::Kind::Capsule:
-                spawnPrimitive(ColliderShape::Capsule, pc.center, 0, pc); break;
-        }
-    }
-
-    // Instanced colliders: stamp a collider at each placement (a lamp per verge).
-    // Mesh stamps merge into the friction buckets; primitives are one body each.
-    for (const ProcInstanceGroup& cg : model.instances) {
-        if (cg.collision == InstanceCollision::None || cg.transforms.empty()) continue;
-        if (cg.collision == InstanceCollision::Mesh) {
-            const RenderMesh& proto =
-                cg.collisionProto.vertices.empty() ? cg.proto : cg.collisionProto;
-            MeshCollider& mc = bucketFor(cg.colliderFriction);
-            for (const Mat4& xf : cg.transforms) appendTris(mc, proto, &xf);
-            continue;
-        }
-        ColliderShape shape = cg.collision == InstanceCollision::Box ? ColliderShape::Box
-                            : cg.collision == InstanceCollision::Sphere ? ColliderShape::Sphere
-                                                                        : ColliderShape::Capsule;
-        ProcCollider tmpl;
-        tmpl.halfExtent = cg.colliderHalfExtent;
-        tmpl.radius = cg.colliderRadius;
-        tmpl.halfHeight = cg.colliderHalfHeight;
-        tmpl.friction = cg.colliderFriction;
-        // The proto stands on its origin, so lift the collider centre to wrap a
-        // prop sitting on the ground rather than sinking it half-under.
-        Real lift = shape == ColliderShape::Box ? cg.colliderHalfExtent.y
-                  : shape == ColliderShape::Sphere ? cg.colliderRadius
-                                                   : cg.colliderHalfHeight + cg.colliderRadius;
-        for (const Mat4& xf : cg.transforms) {
-            Vec3 pos(xf.m[0][3], xf.m[1][3], xf.m[2][3]);
-            spawnPrimitive(shape, pos + Vec3(0, lift, 0), 0, tmpl);
-        }
-    }
-    for (auto& b : meshBuckets) spawnMeshCollider(std::move(b.second));
+    // Physics colliders (ADR-0042): the model's collision shapes and its used pieces', as static world geometry
+    // (model_spawn.h, shared with a stamped prefab).
+    spawnModelColliders(world, model);
 #else
     (void)ent; (void)levelDir; (void)world; (void)renderer; (void)assets; (void)index;
     LOG_WARN << "script entity skipped (scripting disabled in this build)";
@@ -1425,6 +1451,7 @@ static void loadEntities(const json& entities, const json& root, World& world,
     int entityIndex = -1;
     int scriptIndex = 0;
     int roadIndex = 0;
+    ModelDresser prefabDresser(renderer, assets);   // one for the load: a material's maps go up once for every stamped prefab
     for (auto& ent : entities) {
         ++entityIndex;
         // Hero parametric tree: a collidable, textured object (not scatter).
@@ -1453,6 +1480,66 @@ static void loadEntities(const json& entities, const json& root, World& world,
         // the same shape:"script" the offline tracer renders, now in the viewer.
         // An on-terrain recipe was pre-run (for terrain grading) and is spawned
         // from the cache; others run now, with the level ground injected.
+        // A stamped prefab (#191 step 7): { "shape": "prefab", "prefab": "crane", "position": [...] }. One entity of
+        // a line in prefabs.lua: a model instance, the pieces that draw it and its collision bodies
+        // (prefab_stamp.h). The entity itself is the document entity: it carries the SourceSpec the editor saves.
+        if (ent.value("shape", std::string()) == "prefab") {
+#ifdef RT_ENABLE_SCRIPTING
+            // "prefab": "<name>" is a line in prefabs.lua. "prefab": { "recipe": "<script>", "args": {...},
+            // "physics": "static" | "none", "script": "<behaviour>" } is a model straight from a recipe, for one
+            // still being written (the editor's model studio): no line in either list yet.
+            const json what = ent.contains("prefab") ? ent["prefab"] : json();
+            Transform at;
+            if (ent.contains("position")) at.position = parseVec3(ent["position"]);
+            at.orientation = parseOrientation(ent);
+            std::string why;
+            Prefab prefab;
+            bool found = false;
+            std::string modelName;
+            if (what.is_object()) {
+                prefab.recipe = what.value("recipe", std::string());
+                prefab.name = prefab.recipe;
+                if (what.contains("args") && what["args"].is_object()) prefab.recipeArgs = what["args"].dump();
+                prefab.body = what.value("physics", std::string("static")) == "none" ? Prefab::Body::None : Prefab::Body::Static;
+                prefab.script = what.value("script", std::string());
+                found = !prefab.recipe.empty();
+                if (!found) why = "\"prefab\": { ... } needs a `recipe`";
+                modelName = recipeModelName(prefab.recipe, prefab.recipeArgs);
+            } else {
+                found = findPrefab(what.is_string() ? what.get<std::string>() : std::string(), prefab, levelDir, &why);
+                modelName = prefab.model;
+                // (the list itself is watched, found or not: a line with a mistake in it can be mended and tried again)
+                const std::string list = resolveScriptPath("prefabs.lua", levelDir);
+                if (!list.empty() && std::find(g_loadedScriptFiles.begin(), g_loadedScriptFiles.end(), list) == g_loadedScriptFiles.end())
+                    g_loadedScriptFiles.push_back(list);
+            }
+            const Entity stamped = found ? stampPrefab(world, &prefabDresser, prefab, at, levelDir, &why) : Entity();
+            // What it was built from is watched, so an edit to its recipe (or to a library the recipe requires)
+            // reloads the level, and a recipe that failed can be fixed and tried again.
+            if (found) {
+                for (const std::string& path : modelSourceFiles(modelName, levelDir))
+                    if (std::find(g_loadedScriptFiles.begin(), g_loadedScriptFiles.end(), path) == g_loadedScriptFiles.end())
+                        g_loadedScriptFiles.push_back(path);
+                if (!prefab.script.empty()) {
+                    const std::string behaviour = resolveScriptPath(prefab.script, levelDir);
+                    if (!behaviour.empty() && std::find(g_loadedScriptFiles.begin(), g_loadedScriptFiles.end(), behaviour) == g_loadedScriptFiles.end())
+                        g_loadedScriptFiles.push_back(behaviour);
+                }
+            }
+            if (!stamped.valid()) {
+                LOG_ERROR << "prefab entity '" << ent.value("name", std::string()) << "': " << why;
+                continue;
+            }
+            // (stamped all the same: a recipe with a mistake in it, shown as it last built)
+            if (!why.empty()) LOG_ERROR << "prefab entity '" << ent.value("name", std::string()) << "': " << why << " (showing the last one that built)";
+            SourceSpec spec = buildSourceSpec(ent, "prefab");
+            spec.recipe = what.dump();   // the writer gives it back as "prefab": <the same>
+            world.add<SourceSpec>(stamped, spec);
+#else
+            LOG_WARN << "prefab entity skipped (scripting disabled in this build)";
+#endif
+            continue;
+        }
         if (ent.value("shape", std::string()) == "script") {
             const ProcModel* pre = nullptr;
             if (scriptCache != nullptr)
@@ -3691,7 +3778,7 @@ static GrownLots growCityLots(
     // A warm load grows nothing, so the books are resolved (for the watch list) but never parsed.
     for (const std::string& p : engine::cityGrowScriptFiles(levelDir)) g_loadedScriptFiles.push_back(p);
     engine::CityGrowInputs gin;
-    gin.citysim = cs.is_object() ? cs : json::object();
+    gin.citysim = engine::LotCitysim::of(cs);   // (the fields the lots key hashes: the bake grows the same city, ADR-0457)
     gin.levelDir = levelDir;
     gin.padGround = ground;
     gin.nets = &nets;
@@ -3700,11 +3787,11 @@ static GrownLots growCityLots(
     gin.enterableAt = enterableAt;
 #ifdef RT_ROADS_LANES
     if (!g_lanes.blocks.empty()) {
-        // The lanes builder paved the whole city: its pavement's holes are the blocks, its twin is
-        // the streets, its kerb band is the pavement a door walks out to.
+        // The lanes builder paved the whole city: its pavement's holes are the blocks, the road model's
+        // streets are what a door faces, its kerb band is the pavement a door walks out to.
         gin.blocks = &g_lanes.blocks;
         gin.water = &g_lanes.water;
-        gin.streets = &g_lanes.nav;
+        gin.roads = &g_lanes.lotRoads;
         gin.pavedSidewalk = g_lanes.pavedSidewalk;
         engine::NetLotResult r; bool fromBundle = false;
         const auto tl = std::chrono::steady_clock::now();
@@ -3750,8 +3837,26 @@ static GrownLots growCityLots(
         }
         if (!fromBundle) {
             r = engine::NetLotResult(); g.cellParts.clear(); g.bundle.reset();
+            // the roads the grow reads: the level's PLANNED road model's streets (the lots grow before the built model
+            // is assembled, ADR-0476) and the drawn deck (gin.roads points at it)
+            std::vector<std::string> notes;
+            g_lanes.lotRoads = engine::roads::lanes::lotRoadInputs(engine::roads::lanes::levelPlannedRoadModels(g_lanes.inputs, &notes), g_lanes.deck);
+            for (const std::string& n : notes) LOG_WARN << "[lanelab] the level's road model: " << n;
             r = engine::growCity(gin);
             LOG_INFO << "[lanelab] grown in place in " << since(tl) << " s";
+        }
+        // THE LOTS' PATHS, STATED ON THE ROAD MODEL OF THE CITY THEY GROW ON (ADR-0476): the model the loader publishes,
+        // once a load
+        {
+            const std::vector<std::shared_ptr<engine::RoadModel>>& cities = lanesLevelRoads().cities;
+            const int c = engine::roads::lanes::lotsCity(cities);
+            if (c < 0 || !cities[static_cast<std::size_t>(c)] || cities[static_cast<std::size_t>(c)]->walkways.empty()) {
+                const std::vector<engine::WalkwayProblem> faults = engine::roads::lanes::stateLotWalkways(cities, r.lots);
+                LOG_INFO << "[lanelab] the lots' paths stated as walkways of city " << c << "'s road model: "
+                         << (c >= 0 && cities[static_cast<std::size_t>(c)] ? cities[static_cast<std::size_t>(c)]->walkways.size() : 0);
+                if (!faults.empty())
+                    LOG_WARN << "[lanelab] " << faults.size() << " path faults: " << engine::roads::lanes::describeWalkwayProblems(faults);
+            }
         }
         g.lots = std::move(r.lots); g.plan = std::move(r.plan); g.parts = std::move(r.parts); g.flatParts = std::move(r.flatParts); g.gradeFlatten = std::move(r.gradeFlatten); g.grown = true;
         return g;
@@ -3774,12 +3879,398 @@ static GrownLots growCityLots(
 // (`citymap <path> [layers]`), and written at load for RT_CITY_SVG (all
 // layers, or RT_CITY_SVG_LAYERS=roads,sidewalks,...) and RT_FURNITURE_SVG
 // (the furniture-centric preset).
+// ---- THE LEVEL'S ROAD MODEL, AS THE LABELLING READERS READ IT (ADR-0420) -------------------------------------------------
+// The junctions to sign: every junction of every city's road model, with its named arms (road_model.h namedArmsAt).
+static std::vector<engine::SignCorner> signCornersOf(const engine::LevelRoadModel* level) {
+    std::vector<engine::SignCorner> out;
+#ifdef RT_ROADS_LANES
+    if (!level) return out;
+    for (std::size_t c = 0; c < level->cities.size(); ++c) {
+        if (!level->cities[c]) continue;
+        const engine::RoadModel& m = *level->cities[c];
+        for (std::size_t j = 0; j < m.junctions.size(); ++j) {
+            engine::SignCorner corner;
+            corner.city = static_cast<int>(c);
+            corner.junction = static_cast<int>(j);
+            for (const engine::NamedArm& a : engine::namedArmsAt(m, engine::ModelJunctionId(static_cast<uint32_t>(j))))
+                corner.arms.push_back({a.arm, a.point, a.dir, m.streets[a.street.index].section.travelWidth() * 0.5, a.name});
+            if (!corner.arms.empty()) out.push_back(std::move(corner));
+        }
+    }
+#else
+    (void)level;
+#endif
+    return out;
+}
+// Each blade of each sign, attached to the junction arm it names (the attachment kind the data gives the name signs).
+static void attachSignBlades(engine::LevelRoadModel* level, const std::vector<engine::StreetSignPost>& posts) {
+#ifdef RT_ROADS_LANES
+    if (!level) return;
+    const std::string kind = engine::attachmentKinds().use("name_sign");
+    int refused = 0;
+    std::string why;
+    for (const engine::StreetSignPost& post : posts) {
+        if (post.city < 0 || static_cast<std::size_t>(post.city) >= level->cities.size() || !level->cities[static_cast<std::size_t>(post.city)])
+            continue;
+        engine::RoadModel& m = *level->cities[static_cast<std::size_t>(post.city)];
+        for (const engine::StreetSignBlade& b : post.blades) {
+            engine::ModelAttachment a;
+            a.kind = kind;
+            a.junction = engine::ModelJunctionId(static_cast<uint32_t>(post.junction));
+            a.arm = b.arm;
+            a.text = b.name;
+            a.at = Vec2(post.base.x, post.base.z);
+            if (!engine::attach(m, a, &why)) ++refused;
+        }
+    }
+    if (refused) LOG_WARN << "[signs] " << refused << " sign blades not attached to the road model: " << why;
+#else
+    (void)level;
+    (void)posts;
+#endif
+}
+// A model arm's key (street_furniture.h packFurnitureArm) back to its city, junction and arm.
+static engine::LevelRoadModel::Place unpackArm(int64_t k) {
+    engine::LevelRoadModel::Place a;
+    a.city = static_cast<int>(k >> 40);
+    a.junction = static_cast<int>((k >> 16) & 0xFFFFFF);
+    a.arm = static_cast<int>(k & 0xFFFF);
+    return a;
+}
+// Each signal pole and its head attached to the arm it governs, each lamp to the street it lights (ADR-0421): the street it
+// was planted along.
+static void attachFurniture(engine::LevelRoadModel* level, const engine::StreetFurniturePlan& plan) {
+#ifdef RT_ROADS_LANES
+    if (!level) return;
+    const engine::AttachmentKinds& kinds = engine::attachmentKinds();
+    int poles = 0, lamps = 0, refused = 0, untiedLamps = 0;
+    std::string why;
+    for (const engine::SignalSpot& s : plan.signals) {
+        if (s.arm < 0) continue;
+        const engine::LevelRoadModel::Place a = unpackArm(s.arm);
+        if (a.city < 0 || static_cast<std::size_t>(a.city) >= level->cities.size() || !level->cities[static_cast<std::size_t>(a.city)]) continue;
+        engine::RoadModel& m = *level->cities[static_cast<std::size_t>(a.city)];
+        for (const char* role : {"signal_pole", "signal_head"}) {
+            engine::ModelAttachment at;
+            at.kind = kinds.use(role);
+            at.junction = engine::ModelJunctionId(static_cast<uint32_t>(a.junction));
+            at.arm = a.arm;
+            at.at = Vec2(s.base.x, s.base.z);
+            if (!engine::attach(m, at, &why)) ++refused;
+        }
+        ++poles;
+    }
+    for (std::size_t i = 0; i < plan.lampBases.size(); ++i) {
+        const Vec3& b = plan.lampBases[i];
+        const engine::LampStreet L = i < plan.lampStreets.size() ? plan.lampStreets[i] : engine::LampStreet{};
+        if (L.street < 0 || L.city < 0 || static_cast<std::size_t>(L.city) >= level->cities.size() ||
+            !level->cities[static_cast<std::size_t>(L.city)]) {
+            ++untiedLamps;
+            continue;
+        }
+        engine::ModelAttachment at;
+        at.kind = kinds.use("street_lamp");
+        at.street = engine::ModelStreetId(static_cast<uint32_t>(L.street));
+        at.at = Vec2(b.x, b.z);
+        if (engine::attach(*level->cities[static_cast<std::size_t>(L.city)], at, &why)) ++lamps;
+        else ++refused;
+    }
+    LOG_INFO << "[furniture] attached to the road model: " << poles << " signal poles and their heads (to their arms), "
+             << lamps << " lamps (to their streets; " << untiedLamps << " lamps on no street)";
+    if (refused) LOG_WARN << "[furniture] " << refused << " attachments refused: " << why;
+#else
+    (void)level; (void)plan;
+#endif
+}
+#ifdef RT_ROADS_LANES
+// THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): each city's, placed by the `sign` rows of
+// assets/data/road_attachments.json over its road model (control_signs.h), clear of the drawn carriageway and of what
+// stands already (the signal poles).
+struct CityControlSigns {
+    int city = -1;
+    engine::ControlSignPlan plan;
+};
+static std::vector<CityControlSigns> planControlSignsOf(const engine::LevelRoadModel* level,
+                                                        const std::function<Real(const Vec2&)>& carriagewayDepth,
+                                                        const std::vector<Vec2>& standing) {
+    std::vector<CityControlSigns> out;
+    if (!level) return out;
+    std::vector<std::string> problems;
+    const std::vector<engine::ControlSignRule> rules = engine::controlSignRules(engine::attachmentKinds(), &problems);
+    for (const std::string& p : problems) LOG_WARN << "[signs] " << p;
+    if (rules.empty()) return out;
+    std::map<std::string, int> placed, refused;
+    std::vector<std::string> notes;
+    for (std::size_t c = 0; c < level->cities.size(); ++c) {
+        if (!level->cities[c]) continue;
+        CityControlSigns cs;
+        cs.city = static_cast<int>(c);
+        cs.plan = engine::placeControlSigns(*level->cities[c], rules, carriagewayDepth, standing);
+        for (const std::pair<const std::string, int>& kv : cs.plan.placed) placed[kv.first] += kv.second;
+        for (const std::pair<const std::string, int>& kv : cs.plan.refused) refused[kv.first] += kv.second;
+        notes.insert(notes.end(), cs.plan.notes.begin(), cs.plan.notes.end());
+        out.push_back(std::move(cs));
+    }
+    std::string said;
+    for (const engine::ControlSignRule& r : rules)
+        said += (said.empty() ? "" : ", ") + std::to_string(placed[r.kind]) + " " + r.kind + " (" + std::to_string(refused[r.kind]) + " not placed)";
+    LOG_INFO << "[signs] the signs that follow from the road's facts (ADR-0424): " << said;
+    for (std::size_t i = 0; i < notes.size() && i < 12; ++i) LOG_INFO << "[signs]   not placed: " << notes[i];
+    return out;
+}
+// WHAT GIVES WAY TO THEM (the placement policy's priority: law and safety first): a lamp, street tree or kerb prop whose
+// foot is within a sign's keeps_clear is not planted.
+static void clearRoomForSigns(engine::StreetFurniturePlan& plan, const std::vector<CityControlSigns>& signs) {
+    auto nearSign = [&](const Vec3& p) {
+        for (const CityControlSigns& cs : signs)
+            for (const engine::PlacedSign& s : cs.plan.signs)
+                if ((Vec2(p.x, p.z) - s.at).length() < s.keepsClear) return true;
+        return false;
+    };
+    std::size_t lamps = 0;
+    for (std::size_t i = plan.lampBases.size(); i-- > 0;)
+        if (nearSign(plan.lampBases[i])) {
+            plan.lampBases.erase(plan.lampBases.begin() + static_cast<std::ptrdiff_t>(i));
+            if (i < plan.lampHeads.size()) plan.lampHeads.erase(plan.lampHeads.begin() + static_cast<std::ptrdiff_t>(i));
+            if (i < plan.lampStreets.size()) plan.lampStreets.erase(plan.lampStreets.begin() + static_cast<std::ptrdiff_t>(i));
+            ++lamps;
+        }
+    const std::size_t trees = plan.trees.size(), props = plan.props.size();
+    plan.trees.erase(std::remove_if(plan.trees.begin(), plan.trees.end(), [&](const engine::StreetTree& t) { return nearSign(t.base); }),
+                     plan.trees.end());
+    plan.props.erase(std::remove_if(plan.props.begin(), plan.props.end(), [&](const engine::KerbProp& k) { return nearSign(k.base); }),
+                     plan.props.end());
+    if (lamps || trees != plan.trees.size() || props != plan.props.size())
+        LOG_INFO << "[signs] gave the signs room: " << lamps << " lamps, " << (trees - plan.trees.size()) << " street trees, "
+                 << (props - plan.props.size()) << " kerb props not planted";
+}
+// Each sign attached to the arm it stands at.
+static void attachControlSigns(engine::LevelRoadModel* level, const std::vector<CityControlSigns>& signs) {
+    if (!level) return;
+    int refused = 0;
+    std::string why;
+    for (const CityControlSigns& cs : signs) {
+        if (cs.city < 0 || static_cast<std::size_t>(cs.city) >= level->cities.size() || !level->cities[static_cast<std::size_t>(cs.city)]) continue;
+        engine::RoadModel& m = *level->cities[static_cast<std::size_t>(cs.city)];
+        for (const engine::PlacedSign& s : cs.plan.signs) {
+            engine::ModelAttachment a;
+            a.kind = s.kind;
+            a.junction = engine::ModelJunctionId(static_cast<uint32_t>(s.junction));
+            a.arm = s.arm;
+            a.at = s.at;
+            if (!engine::attach(m, a, &why)) ++refused;
+        }
+    }
+    if (refused) LOG_WARN << "[signs] " << refused << " signs not attached to the road model: " << why;
+}
+// RT_SIGN_DUMP=<file>: every sign placed (its kind, junction, arm, where, which way it faces, its look) and every one not.
+static void dumpControlSigns(const engine::LevelRoadModel* level, const std::vector<CityControlSigns>& signs, const char* path) {
+    nlohmann::json d;
+    d["signs"] = nlohmann::json::array();
+    d["not_placed"] = nlohmann::json::array();
+    for (const CityControlSigns& cs : signs) {
+        for (const engine::PlacedSign& s : cs.plan.signs) {
+            const engine::ModelJunction* J = level ? level->junctionAt(cs.city, s.junction) : nullptr;
+            d["signs"].push_back({{"city", cs.city}, {"kind", s.kind}, {"junction", J ? J->id : std::string()},
+                                  {"control", J ? J->control : std::string()}, {"arm", s.arm},
+                                  {"road", J ? J->arms[static_cast<std::size_t>(s.arm)].road : std::string()},
+                                  {"at", {s.at.x, s.at.y}}, {"face", {s.face.x, s.face.y}}, {"reader", s.reader}, {"look", s.look}});
+        }
+        for (const std::string& n : cs.plan.notes) d["not_placed"].push_back(n);
+    }
+    std::ofstream(path) << d.dump(1) << "\n";
+}
+#endif
+#if defined(RT_ROADS_LANES) && defined(RT_ENABLE_SCRIPTING)
+// DRAWN BY THE SIGN KIT (sign_kit.h): one request per distinct look, built once (faces into atlas pages, the models from
+// the catalogue), each part instanced at every sign of that look, a group per part per 280 m cell. Each sign's model frame
+// (x the reader's right, y up, z toward the reader) is turned so z is its face's way, its post's foot on `ground`.
+static void drawControlSigns(World& world, Renderer& renderer, AssetManager& assets, const std::vector<CityControlSigns>& signs,
+                             const std::function<Real(Real, Real)>& ground, const std::string& levelDir, double drawDistance,
+                             const std::function<void(InstanceGroup&, Real)>& groupBounds) {
+    std::vector<std::string> lookKeys;
+    std::vector<nlohmann::json> requests;
+    std::vector<std::vector<Mat4>> placed;   // per look: each sign's transform
+    for (const CityControlSigns& cs : signs)
+        for (const engine::PlacedSign& s : cs.plan.signs) {
+            const std::string key = s.look.dump();
+            std::size_t i = std::find(lookKeys.begin(), lookKeys.end(), key) - lookKeys.begin();
+            if (i == lookKeys.size()) {
+                lookKeys.push_back(key);
+                requests.push_back(s.look);
+                placed.emplace_back();
+            }
+            const Real y = ground ? ground(s.at.x, s.at.y) : Real(0);
+            placed[i].push_back(Mat4::translate(s.at.x, y, s.at.y) * Mat4::rotateY(std::atan2(s.face.x, s.face.y)));
+        }
+    if (requests.empty()) return;
+    const engine::Font* font = engine::signFont();
+    if (!font) { LOG_WARN << "[signs] no sign font: the control signs are not drawn"; return; }
+    engine::SignKit kit;
+    std::string err;
+    engine::SignKitBuild build;
+    if (!kit.load("signs_us.lua", levelDir, &err) || !kit.build(requests, *font, build, &err)) {
+        LOG_WARN << "[signs] the sign kit: " << err << " -- the control signs are not drawn";
+        return;
+    }
+    std::vector<TextureHandle> pages;
+    for (const engine::TextImage& pg : build.pages) pages.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
+    constexpr Real kCell = 280.0;
+    std::size_t groups = 0;
+    for (std::size_t i = 0; i < requests.size() && i < build.models.size(); ++i) {
+        std::map<std::pair<int, int>, std::vector<Mat4>> cells;
+        for (const Mat4& m : placed[i])
+            cells[{static_cast<int>(std::floor(m.m[0][3] / kCell)), static_cast<int>(std::floor(m.m[2][3] / kCell))}].push_back(m);
+        const engine::SignModel& model = build.models[i];
+        for (std::size_t p = 0; p < model.parts.size(); ++p) {
+            const engine::SignModelPart& part = model.parts[p];
+            if (part.mesh.vertices.empty()) continue;
+            const MeshHandle mesh = assets.acquireMesh(part.mesh, "roads:controlsign:" + std::to_string(i) + ":" + std::to_string(p));
+            for (const std::pair<const std::pair<int, int>, std::vector<Mat4>>& cell : cells) {
+                InstanceGroup g;
+                g.mesh = mesh;
+                g.material.albedo = Vec3(1, 1, 1);   // the colour rides the verts (the kit paints them), the face the page
+                g.material.metallic = part.material.metallic;
+                g.material.roughness = part.material.roughness;
+                if (part.page >= 0 && static_cast<std::size_t>(part.page) < pages.size())
+                    g.material.albedoMap = pages[static_cast<std::size_t>(part.page)];
+                g.transforms = cell.second;
+                groupBounds(g, 4.0);
+                g.drawDistance = drawDistance;
+                g.drawClass = engine::DrawClass::Furniture;
+                world.add<InstanceGroup>(world.create(), g);
+                ++groups;
+            }
+        }
+    }
+    LOG_INFO << "[signs] drawn by the sign kit: " << requests.size() << " looks, " << build.pages.size() << " atlas page(s), "
+             << groups << " instance groups";
+}
+#endif
+// How many named streets the level has: distinct names, city by city (a name is a run of the model's streets).
+static std::size_t namedStreetCount(const engine::LevelRoadModel* level) {
+    std::size_t n = 0;
+#ifdef RT_ROADS_LANES
+    if (level)
+        for (const std::shared_ptr<engine::RoadModel>& m : level->cities) {
+            if (!m) continue;
+            std::set<std::string> names;
+            for (std::size_t s = 0; s < m->streets.size(); ++s) {
+                const std::string name = engine::streetName(*m, engine::ModelStreetId(static_cast<uint32_t>(s)));
+                if (!name.empty()) names.insert(name);
+            }
+            n += names.size();
+        }
+#else
+    (void)level;
+#endif
+    return n;
+}
+// Every named street as JSON: {"streets": [{"city", "id", "name", "line": [[x, z], ...]}]}.
+static nlohmann::json namedStreetsJson(const engine::LevelRoadModel* level) {
+    nlohmann::json d;
+    d["streets"] = nlohmann::json::array();
+#ifdef RT_ROADS_LANES
+    if (level)
+        for (std::size_t c = 0; c < level->cities.size(); ++c) {
+            if (!level->cities[c]) continue;
+            const engine::RoadModel& m = *level->cities[c];
+            for (std::size_t s = 0; s < m.streets.size(); ++s) {
+                const std::string name = engine::streetName(m, engine::ModelStreetId(static_cast<uint32_t>(s)));
+                if (name.empty()) continue;
+                nlohmann::json line = nlohmann::json::array();
+                for (const Vec2& q : m.centreLine(m.streets[s].line)) line.push_back({q.x, q.y});
+                d["streets"].push_back({{"city", c}, {"id", m.streets[s].id}, {"name", name}, {"line", line}});
+            }
+        }
+#else
+    (void)level;
+#endif
+    return d;
+}
+// The map's streets and junctions: copied from the level's road model (numbers only).
+static void mapStreetsOf(const engine::LevelRoadModel* level, engine::CityMapData& map) {
+#ifdef RT_ROADS_LANES
+    if (!level) return;
+    for (const std::shared_ptr<engine::RoadModel>& mp : level->cities) {
+        if (!mp) continue;
+        const engine::RoadModel& m = *mp;
+        for (std::size_t s = 0; s < m.streets.size(); ++s) {
+            const engine::ModelStreet& S = m.streets[s];
+            engine::CityMapData::Street ms;
+            ms.line = m.centreLine(S.line);
+            ms.width = S.section.travelWidth();
+            ms.klass = S.section.klass;
+            ms.track = S.section.track;
+            ms.footway = S.section.footway;
+            ms.name = engine::streetName(m, engine::ModelStreetId(static_cast<uint32_t>(s)));
+            map.streets.push_back(std::move(ms));
+        }
+        for (const engine::ModelJunction& J : m.junctions) map.junctions.push_back(J.at);
+    }
+#else
+    (void)level;
+    (void)map;
+#endif
+}
+
 static std::shared_ptr<engine::CityMapData> assembleCityMap(
-        World& world, const engine::RoadGraph& combined, const engine::NavGraph& nav,
-        const engine::StreetFurniturePlan& plan, double hubRadius) {
+        World& world, const engine::StreetFurniturePlan& plan, double hubRadius) {
     auto m = std::make_shared<engine::CityMapData>();
-    m->roads = combined;
-    m->nav = nav;
+    {
+        const engine::LevelRoadModel* roadModel = nullptr;
+        world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& rm) { if (!roadModel) roadModel = &rm; });
+        mapStreetsOf(roadModel, *m);
+        // Each model junction LIT by its stated control (junctionLit, ADR-0421: what the city does, drawn), in
+        // mapStreetsOf's order (city by city)
+        m->junctionLit.assign(m->junctions.size(), 0);
+#ifdef RT_ROADS_LANES
+        if (roadModel) {
+            std::size_t i = 0;
+            for (const std::shared_ptr<engine::RoadModel>& mp : roadModel->cities) {
+                if (!mp) continue;
+                for (const engine::ModelJunction& J : mp->junctions) {
+                    if (i < m->junctionLit.size()) m->junctionLit[i] = engine::junctionLit(J) ? 1 : 0;
+                    ++i;
+                }
+            }
+        }
+#endif
+#ifdef RT_ROADS_LANES
+        // EACH JUNCTION'S CONTROL (ADR-0422), as the road file states it -- or, for a comparison picture only,
+        // RT_MAP_JUNCTION_CONTROLS=<json>: a list of {id, policy} (`city_plan controls ... --compare-json`), drawn in its
+        // place. Colours: road_attachments.json controls.map. The map alone reads them.
+        if (roadModel && roadModel->controlsStated()) {
+            std::map<std::string, std::string> shown;
+            if (const char* over = std::getenv("RT_MAP_JUNCTION_CONTROLS")) {
+                std::ifstream in(over);
+                nlohmann::json list;
+                try { in >> list; } catch (const std::exception&) { list = nlohmann::json::array(); }
+                for (const nlohmann::json& e : list)
+                    if (e.contains("id") && e.contains("policy")) shown[e["id"].get<std::string>()] = e["policy"].get<std::string>();
+                m->controlsFrom = "under the placement policy, " + std::filesystem::path(over).filename().string();
+            } else {
+                m->controlsFrom = "as the road file states them";
+            }
+            for (const std::shared_ptr<engine::RoadModel>& mp : roadModel->cities) {
+                if (!mp) continue;
+                for (const engine::ModelJunction& J : mp->junctions) {
+                    const std::map<std::string, std::string>::const_iterator it = shown.find(J.id);
+                    m->junctionControl.push_back(std::getenv("RT_MAP_JUNCTION_CONTROLS") ? (it == shown.end() ? std::string("(no policy match)") : it->second)
+                                                                                        : J.control);
+                }
+            }
+            nlohmann::json kinds;
+            std::ifstream kf(engine::assetPath("assets/data/road_attachments.json"));
+            try { kf >> kinds; } catch (const std::exception&) { kinds = nlohmann::json(); }
+            if (kinds.contains("controls") && kinds["controls"].contains("map")) {
+                const nlohmann::json& colours = kinds["controls"]["map"];
+                for (nlohmann::json::const_iterator kc = colours.begin(); kc != colours.end(); ++kc)
+                    if (kc.value().is_string() && kc.key().rfind('_', 0) != 0) m->controlColours.emplace_back(kc.key(), kc.value().get<std::string>());
+            }
+        }
+#endif
+    }
     m->furniture = plan;
     m->hubRadius = hubRadius;
     world.each<engine::RoadBandDebug>([&](Entity, engine::RoadBandDebug& b) {
@@ -4013,6 +4504,43 @@ void writeElevationMaps(const std::string& prefix, double half, double cell,
 }
 }  // namespace
 
+// THE SHOP SIGN BOARDS of a set, lettered into atlas pages and merged per 200 m cell (storefronts stage 2): the shops'
+// fascias, and the adverts on the bus shelters (ADR-0575). `glow`: how bright they light at night; `cellNo` counts the
+// cells made, across sets.
+static engine::ShopSignAtlas placeShopSignSet(World& world, Renderer& renderer, AssetManager& assets,
+                                              const std::vector<engine::ShopSign>& set, const engine::Font& face,
+                                              const engine::Font* tube, double glow, int& cellNo) {
+    if (set.empty()) return engine::ShopSignAtlas{};
+    engine::ShopSignAtlas atlas = engine::buildShopSignAtlas(face, set, 2048, tube);
+    const engine::ShopSignMeshes sm = engine::buildShopSignMeshes(set, atlas);
+    std::vector<TextureHandle> pages, glows;
+    for (const engine::TextImage& pg : atlas.pages) pages.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
+    for (const engine::TextImage& pg : atlas.glow) glows.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
+    for (const engine::ShopSignMeshes::Cell& c : sm.cells) {
+        if (c.mesh.vertices.empty()) continue;
+        InstanceGroup g;
+        g.mesh = assets.acquireMesh(c.mesh, "city:shopsigns:" + std::to_string(cellNo++));
+        g.material.albedo = Vec3(1, 1, 1);
+        g.material.roughness = 0.6f;
+        g.material.albedoMap = pages[static_cast<std::size_t>(c.page)];
+        // LIT AT NIGHT (stage 3): the lettering glows in its trade's colour and the dark board hardly at all; NightGlow
+        // ramps it in through dusk
+        g.material.emissiveMap = glows.empty() ? pages[static_cast<std::size_t>(c.page)] : glows[static_cast<std::size_t>(c.page)];
+        g.material.flags |= RenderMaterial::FLAG_TWO_SIDED;
+        g.transforms.push_back(Mat4());
+        g.boundsCenter = c.centre;
+        g.boundsRadius = c.radius + 1.0;
+        g.drawDistance = glows.empty() ? 220.0 : 320.0;   // (neon carries down a street at night)
+        g.drawClass = engine::DrawClass::Furniture;
+        const Entity signs = world.create();
+        world.add<InstanceGroup>(signs, g);
+        engine::NightGlow ng{Vec3(1.0, 1.0, 1.0) * glow};
+        ng.nits = engine::lightGlowNits("sign");
+        world.add<engine::NightGlow>(signs, ng);
+    }
+    return atlas;
+}
+
 bool LevelLoader::load(const std::string& path,
                        World& world, Renderer& renderer, RenderView& view,
                        AssetManager& assets, bool editorMode) {
@@ -4128,7 +4656,6 @@ bool LevelLoader::load(const std::string& path,
                                                                    engine::roads::lanes::kMinBlockWidth, &g_lanes.water);
             g_lanes.deck = cp.deck;
             g_lanes.deck.buildIndex();      // queried by the scatter, below, and by the poke report
-            g_lanes.nav = cp.lotNav;        // the streets a door faces, at the lot clearance widths (the sim routes on cp.nav)
             g_lanes.pavedSidewalk = cp.bands.sidewalkWidth;   // the band a door walks to
             LOG_INFO << "[lanelab] " << g_lanes.blocks.size() << " city blocks published for the terrain pre-pass";
             sharedEroded = engine::roads::lanes::laneErodedBase(root, grid, sharedEroded, &g_lanes.deck);
@@ -5677,30 +6204,6 @@ bool LevelLoader::load(const std::string& path,
         // A lab level has no terrain entity: the lanelab grid is the ground the lots grade
         // on and the building pads sample (published by loadLanesEntity).
         if (!entityGround && g_lanes.ground) entityGround = g_lanes.ground;
-        // The ONE derived road graph (§10) for a lab level: the lane lab's twin, sampled the way
-        // every road entity is, so the city map (`citymap`), street furniture and the citysim nav
-        // read the lab's streets through the same component as any other level's. Only when the
-        // level published none of its own.
-        // ONLY for a level that actually loaded a lanelab entity: this walks every RoadEntity in the
-        // world, so without the ordinal test it also fires on a plain shape:"road" level that published
-        // no graph of its own — handing it street furniture and a city map it does not have on a build
-        // with the hook off. agent_lab and small_town caught this.
-        if (g_lanes.ordinal > 0) {
-            bool have = false; world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph&) { have = true; });
-            if (!have) {
-                engine::LevelRoadGraph lrg;
-                world.each<engine::RoadEntity>([&](Entity, engine::RoadEntity& net) {
-                    engine::RoadGraph g = engine::navRoadGraph(net, entityGround);
-                    const int base = static_cast<int>(lrg.graph.nodes.size());
-                    for (const engine::RoadNode& n : g.nodes) lrg.graph.nodes.push_back(n);
-                    for (engine::RoadEdge e : g.edges) { e.a += base; e.b += base; lrg.graph.edges.push_back(e); }
-                });
-                if (!lrg.graph.edges.empty()) {
-                    LOG_INFO << "[lanelab] unified road graph from the road twin: " << lrg.graph.nodes.size() << " nodes, " << lrg.graph.edges.size() << " edges";
-                    world.add<engine::LevelRoadGraph>(world.create(), std::move(lrg));
-                }
-            }
-        }
 #endif
     // (2e: the corridor document entity carries no mesh — the freeway IS the
     // road entity's mesh, built from the baked graph by the one mesher.)
@@ -5828,24 +6331,16 @@ bool LevelLoader::load(const std::string& path,
         cfg.sceneryRadius = cs.value("sceneryRadius", cfg.sceneryRadius);
         cfg.maxWalkerBodies = cs.value("maxWalkerBodies", cfg.maxWalkerBodies);
         cfg.pedPromoteRadius = cs.value("pedPromoteRadius", cfg.pedPromoteRadius);
-        cfg.taxiFraction = cs.value("taxiFraction", cfg.taxiFraction);
-        cfg.hailChance = cs.value("hailChance", cfg.hailChance);
-        cfg.hailMinMetres = cs.value("hailMinMetres", cfg.hailMinMetres);
-        cfg.busRoutes = cs.value("busRoutes", cfg.busRoutes);
-        cfg.busStops = cs.value("busStops", cfg.busStops);
-        cfg.buses = cs.value("buses", cfg.buses);
-        cfg.busMaxWalk = cs.value("busMaxWalk", cfg.busMaxWalk);
-        if (cs.contains("busService") && cs["busService"].is_array() && cs["busService"].size() == 2) {
-            cfg.busServiceStart = cs["busService"][0].get<float>();
-            cfg.busServiceEnd = cs["busService"][1].get<float>();
-        }
-        cfg.physicalCars = cs.value("physicalCars", cfg.physicalCars);
+        cfg.drivingRules = cs.value("drivingRules", cfg.drivingRules);
+        cfg.levelPath = g_levelPath;
+        // (The old buses' and cabs' keys -- busRoutes, busStops, buses, busMaxWalk, busService, busCommuteShare,
+        // taxiFraction, hailChance, hailMinMetres -- are no longer read: ADR-0460; nor the old driving's -- driving,
+        // driverRole, driverRoleShare, realLanes, physicalCars: ADR-0461. A level that still sets them loads as before;
+        // nothing reads them.)
         cfg.pedDemoteRadius = cs.value("pedDemoteRadius", cfg.pedDemoteRadius);
         cfg.localHz = cs.value("localHz", cfg.localHz);
         cfg.adaptiveRate = cs.value("adaptiveRate", cfg.adaptiveRate);
         cfg.carsPerLaneKm = cs.value("carsPerLaneKm", cfg.carsPerLaneKm);
-        cfg.longCommuteShare = cs.value("longCommuteShare", cfg.longCommuteShare);
-        cfg.busCommuteShare = cs.value("busCommuteShare", cfg.busCommuteShare);
         cfg.pedsPerKm = cs.value("pedsPerKm", cfg.pedsPerKm);
         cfg.maxAmbient = cs.value("maxAmbient", cfg.maxAmbient);
         cfg.nearTarget = cs.value("nearTarget", cfg.nearTarget);
@@ -5898,13 +6393,16 @@ bool LevelLoader::load(const std::string& path,
         cfg.lampLightRange = cs.value("lampLightRange", cfg.lampLightRange);
         cfg.lampGlowDistance = cs.value("lampGlowDistance", cfg.lampGlowDistance);
         cfg.startHour = cs.value("startHour", cfg.startHour);
-        cfg.perceptionReliability =
-            cs.value("perceptionReliability", cfg.perceptionReliability);
+        // (`longCommuteShare` and `perceptionReliability`, the old driving's drivers' cross-town jobs and the cars'
+        // perception misses, went with ADR-0463; ignored if a level still sets them)
         cfg.debugWidgets = cs.value("debugWidgets", cfg.debugWidgets);
         cfg.tieredAgents = cs.value("tiered", cfg.tieredAgents);
         cfg.dormantAgents = cs.value("dormancy", cfg.dormantAgents);
         cfg.showPlan = cs.value("showPlan", false);
-        cfg.wander = cs.value("wander", cfg.wander);
+        cfg.schedule = cs.value("schedule", cfg.schedule);
+        // (`homeNear`, the lab person's home, went with the old driving: it moved the first resident with an old car,
+        // ADR-0462; ignored if a level still sets it)
+        readCityMarkers(cs, g_levelPath, cfg);
         cfg.ambientBus = cs.value("ambientBus", cfg.ambientBus);
         // Scripted goal tables (ADR-0064): `"agents": "agents.lua"` names a
         // goal-table script; its TEXT rides the config so the citysim bridge
@@ -6163,8 +6661,7 @@ bool LevelLoader::load(const std::string& path,
             int lotTreesOnRoad = 0;
             std::map<std::string, int> tradePlaces;   // the shop units that became places, by trade
             std::vector<engine::ShopSign> shopSigns;   // ...and the boards that name them
-            int depotYards = 0, depotBays = 0;          // the bus depots' bays, to the buses
-            int surfaceLots = 0, surfaceStalls = 0;     // the big boxes' and malls' parking lots, to the drivers
+            int depotYards = 0, depotBays = 0;          // the bus depots' yards (built and drawn; no bus parks there)
             int fuelStops = 0;                            // the gas stations' pump sides (ADR-0357)
             struct OpenSpot { Vec3 at; Vec2 n; int place; };
             std::vector<OpenSpot> openSpots;            // ...and the OPEN signs in their windows
@@ -6250,44 +6747,73 @@ bool LevelLoader::load(const std::string& path,
                 engine::ensureFurnitureLibraryLoaded();
 #endif
                 const engine::FurnitureLibrary& flib = engine::FurnitureLibrary::global();
-                std::map<std::pair<long, long>, std::vector<engine::PlacedPiece>> cells;
+                std::map<std::string, int> unnamed;
+                // THE PREFABS a lot places (OutdoorPiece::prefab; #315, ADR-0524): each a copy in the batches of the
+                // 256 m ground tile it stands on (prefab_batch.h). A tile's copies are solid only while the player is
+                // near it (PrefabBatches::bodiesWithin), so a city's thousands cost no bodies far away.
+                // (RT_PREFAB_TILE=<metres>: the A/B for the tile's size. Smaller tiles are more draw groups, which the
+                // renderer walks every pass; larger ones are bigger bodies near the player.)
+                const double prefabTile = std::getenv("RT_PREFAB_TILE") ? std::max(64.0, std::atof(std::getenv("RT_PREFAB_TILE"))) : 256.0;
+                std::map<std::pair<long, long>, Entity> prefabTiles;
+                std::map<std::string, std::pair<bool, engine::Prefab>> prefabLines;
+                const std::shared_ptr<ModelDresser> outdoorDresser = std::make_shared<ModelDresser>(renderer, assets);
+                std::size_t prefabsStood = 0;
                 auto place = [&](const engine::OutdoorPiece& op) {
                     const Real fy = op.draped ? (dressingGround ? dressingGround(op.at.x, op.at.y) : Real(0)) + op.y : op.y;
-                    engine::PlacedPiece pp;
-                    pp.piece = op.piece;
-                    pp.variant = op.variant;
-                    pp.xform = engine::outdoorPieceXform(op, fy);
-                    cells[{static_cast<long>(std::floor(op.at.x / 160.0)), static_cast<long>(std::floor(op.at.y / 160.0))}]
-                        .push_back(pp);
+                    if (!op.prefab.empty()) {
+#ifdef RT_ENABLE_SCRIPTING
+                        std::map<std::string, std::pair<bool, engine::Prefab>>::iterator line = prefabLines.find(op.prefab);
+                        if (line == prefabLines.end()) {
+                            std::pair<bool, engine::Prefab> found;
+                            std::string why;
+                            found.first = engine::findPrefab(op.prefab, found.second, levelDir, &why);
+                            if (!found.first) LOG_WARN << "[furniture] a lot's prefab '" << op.prefab << "': " << why << " (none are stood)";
+                            // drawn as far as the kit's outdoor furniture was (150 m), or twice that for a structure
+                            // (a stand of bleachers): without this a bench's far shape is drawn at any distance, and
+                            // the island has thirteen thousand
+                            const Real reach = found.second.drawClass == "structure" ? Real(300) : Real(150);
+                            found.second.drawDistance = found.second.drawDistance > 0 ? std::min(found.second.drawDistance, reach) : reach;
+                            line = prefabLines.emplace(op.prefab, std::move(found)).first;
+                        }
+                        if (!line->second.first) return;
+                        const std::pair<long, long> tile{static_cast<long>(std::floor(op.at.x / prefabTile)), static_cast<long>(std::floor(op.at.y / prefabTile))};
+                        std::map<std::pair<long, long>, Entity>::iterator holder = prefabTiles.find(tile);
+                        if (holder == prefabTiles.end()) {
+                            const Entity e = world.create();
+                            engine::PrefabBatches held;
+                            held.dresser = outdoorDresser;
+                            held.bodiesWithin = 60;
+                            world.add<engine::PrefabBatches>(e, std::move(held));
+                            holder = prefabTiles.emplace(tile, e).first;
+                        }
+                        Transform at;
+                        at.position = Vec3(op.at.x, fy, op.at.y);
+                        at.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), op.yaw);
+                        std::string why;
+                        if (engine::batchPrefab(world, holder->second, outdoorDresser.get(), line->second.second, at, levelDir, &why) != engine::kNoBatchCopy) ++prefabsStood;
+                        else LOG_WARN << "[furniture] a lot's prefab '" << op.prefab << "': " << why;
+#endif
+                        return;
+                    }
+                    // (a kit piece open_lots.lua names no prefab for: nothing stands there)
+                    ++unnamed[engine::furniturePieceName(static_cast<engine::Piece>(op.piece))];
                 };
                 for (const engine::LotBuilding& lb : grown.lots)
                     for (const engine::OutdoorPiece& op : lb.furniture) place(op);
                 for (const engine::OutdoorPiece& op : beachFurniture) place(op);   // (the beach's loungers)
-                engine::FurnitureDrawCache outdoorDraw;
-                std::size_t pieces = 0, seats = 0;
-                for (const auto& [cell, list] : cells) {
-                    std::vector<Entity> made;
-                    engine::spawnFurnitureGroups(world, assets, &renderer, outdoorDraw, list, Vec3(0.80, 0.78, 0.75), 150.0, made);
-                    engine::Interactables set;
-                    for (const engine::PlacedPiece& pp : list)
-                        if (flib.interactive(static_cast<engine::Piece>(pp.piece)))
-                            set.pieces.push_back({pp.piece, engine::interactXform(flib.find(static_cast<engine::Piece>(pp.piece)), pp.xform, pp.variant), 0, -1, pp.variant});
-                    if (!set.pieces.empty()) {
-                        set.refreshBounds();
-                        seats += set.pieces.size();
-                        Entity ie = world.create();
-                        world.add<engine::Interactables>(ie, std::move(set));
+                for (const std::pair<const std::string, int>& u : unnamed)
+                    LOG_WARN << "[furniture] " << u.second << " '" << u.first << "' a lot placed outdoors have no prefab in open_lots.lua `furniture`: not stood";
+                if (prefabsStood > 0) {
+                    Vec3 first;
+                    if (const engine::PrefabBatches* b = world.get<engine::PrefabBatches>(prefabTiles.begin()->second))
+                        if (!b->copies.empty()) first = b->copies.front().at.position;
+                    engine::BatchCount all;
+                    for (const std::pair<const std::pair<long, long>, Entity>& t : prefabTiles) {
+                        const engine::BatchCount one = engine::countBatches(world, t.second);
+                        all.groups += one.groups; all.transforms += one.transforms;
                     }
-                    pieces += list.size();
-                }
-                if (pieces > 0) {
-                    Mat4 m0 = cells.begin()->second.front().xform;
-                    for (const auto& [cell, list] : cells)   // a café terrace if there is one: the newest kind
-                        for (const engine::PlacedPiece& pp : list)
-                            if (pp.piece == static_cast<uint8_t>(engine::Piece::BistroTable)) m0 = pp.xform;
-                    LOG_INFO << "[furniture] outdoor: " << pieces << " pieces (" << seats << " to sit on) in "
-                             << cells.size() << " cells; one at " << static_cast<int>(m0.m[0][3]) << " "
-                             << static_cast<int>(m0.m[1][3]) << " " << static_cast<int>(m0.m[2][3]);
+                    LOG_INFO << "[furniture] outdoor prefabs: " << prefabsStood << " copies in " << prefabTiles.size()
+                             << " ground tiles (" << all.groups << " groups, " << all.transforms << " transforms); one at " << first.x << " " << first.y << " " << first.z;
                 }
             }
             {   // THE GROWN LOTS by recipe, boxed (ADR-0359): what `frame lot` and `lots?` find
@@ -6475,25 +7001,15 @@ bool LevelLoader::load(const std::string& path,
                     world.add<engine::FuelStop>(fe, {ar.center, ar.axis, ar.halfL, ar.halfW});
                     ++fuelStops;
                 }
-                if (lb.type == "depot" && lb.recipe != "gas_station") {
-                    engine::CitySimConfig::GarageSpec gs;
-                    const bool carPark = lb.recipe == "car_park";
-                    gs.buses = !carPark;
-                    for (const engine::LotBuilding::Area& ar : lb.areas) {
-                        if (ar.kind == (carPark ? "car_gate" : "bus_gate")) { gs.px = ar.center.x; gs.pz = ar.center.y; gs.ox = ar.axis.x; gs.oz = ar.axis.y; }
-                        if (ar.kind != (carPark ? "car_bay" : "bus_bay")) continue;
-                        const Real gy0 = dressingGround ? dressingGround(ar.center.x, ar.center.y) : lb.groundY;
-                        gs.stalls.push_back({ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, gy0 + 0.05});
-                    }
-                    if (!gs.stalls.empty() && carPark) {
-                        ++surfaceLots;
-                        surfaceStalls += static_cast<int>(gs.stalls.size());
-                        cfg.garages.push_back(std::move(gs));
-                    } else if (!gs.stalls.empty()) {
+                // (a bus depot's yard, an open lot's car park, a garage's decks and a big box's parking lot are built and
+                // drawn, but nobody parks in them: their stalls were the old driving's bays, gone with ADR-0460 and
+                // ADR-0462; the new driving parks in the road model's kerb spaces)
+                if (lb.type == "depot" && lb.recipe != "gas_station" && lb.recipe != "car_park") {
+                    int bays = 0;
+                    for (const engine::LotBuilding::Area& ar : lb.areas) bays += ar.kind == "bus_bay" ? 1 : 0;
+                    if (bays > 0) {
                         ++depotYards;
-                        depotBays += static_cast<int>(gs.stalls.size());
-                        LOG_INFO << "[citylots] bus depot at " << lb.site.x << " " << lb.site.y << ": " << gs.stalls.size() << " bays";
-                        cfg.garages.push_back(std::move(gs));
+                        depotBays += bays;
                     }
                 }
                 if (lb.type != "green" && lb.type != "depot") {
@@ -6514,41 +7030,12 @@ bool LevelLoader::load(const std::string& path,
                         p.hasEntrance = true;
                         p.ex = static_cast<float>(d0.foot.x + d0.normal.x * 1.5);
                         p.ez = static_cast<float>(d0.foot.y + d0.normal.y * 1.5);
+                        p.frontage = d0.frontage;   // where it fronts, as the lot pass recorded it (ADR-0474)
                         break;
                     }
-                    for (const engine::LotBuilding::Walk& k : lb.walks)
-                        cfg.footpaths.push_back({k.a.x, k.a.y, k.b.x, k.b.y, k.streetEnds ? k.width : -k.width});
+                    // (its paths are the road model's walkways now, stated when the lots were read: ADR-0476)
                     for (const engine::LotBuilding::SitSpot& sp : lb.sitSpots)
-                        cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip});
-                    for (const engine::BuildingUnit& u : lb.units) {   // a garage's portal and stalls, for the drivers
-                        Vec2 pat, pout;
-                        if (!u.params.parkingDecks || u.plan.size() < 3 || !engine::garagePortalOf(u.plan, u.params, pat, pout))
-                            continue;
-                        engine::CitySimConfig::GarageSpec gs;
-                        gs.px = pat.x; gs.pz = pat.y; gs.ox = pout.x; gs.oz = pout.y;
-                        for (const engine::ParkingStall& st : engine::garageStallsOf(u.plan, u.params))
-                            gs.stalls.push_back({st.at.x, st.at.y, st.face.x, st.face.y, u.baseY + st.y});
-                        cfg.garages.push_back(std::move(gs));
-                    }
-                    // A BIG BOX'S OR A MALL'S PARKING LOT, for the drivers: its stalls as sculptParking striped them,
-                    // entered from the middle of its street edge (a garage at ground level, to the citysim)
-                    for (const engine::OpenSpace& o : lb.open) {
-                        if (o.kind != engine::OpenKind::Parking || lb.units.empty()) continue;
-                        const Vec3 fd3 = lb.units.front().params.faceDir;
-                        Vec2 fd(fd3.x, fd3.z);
-                        // a lot BEHIND the building faces the other way (its street is the back one)
-                        if (dot(centroid(o.poly) - centroid(lb.units.front().plan), fd) < 0) fd = fd * -1.0;
-                        Vec2 pat, pout;
-                        const std::vector<engine::ParkingStall> st = engine::surfaceStallsOf(o.poly, fd, &pat, &pout);
-                        if (st.empty()) continue;
-                        const Real y = lb.paveY != 0 ? lb.paveY : lb.units.front().baseY;
-                        engine::CitySimConfig::GarageSpec gs;
-                        gs.px = pat.x; gs.pz = pat.y; gs.ox = pout.x; gs.oz = pout.y;
-                        for (const engine::ParkingStall& sp : st) gs.stalls.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, y + 0.03});
-                        cfg.garages.push_back(std::move(gs));
-                        ++surfaceLots;
-                        surfaceStalls += static_cast<int>(st.size());
-                    }
+                        cfg.sitSpots.push_back({sp.at.x, sp.at.y, sp.face.x, sp.face.y, sp.hip, true, {}});
                     for (const engine::LotBuilding::Area& ar : lb.areas)
                         cfg.activityAreas.push_back({ar.kind, ar.center.x, ar.center.y, ar.axis.x, ar.axis.y, ar.halfL, ar.halfW});
                     // A PLAYGROUND (an open lot's, the swings and the frames): where the children play (activities.lua
@@ -6916,7 +7403,6 @@ bool LevelLoader::load(const std::string& path,
                      << treesNoPad << " planted with no pad to test, "
                      << lotTreesOnRoad << " kept off the drawn road";
             if (depotYards) LOG_INFO << "[citylots] " << depotYards << " bus depots, " << depotBays << " bus bays";
-            if (surfaceLots) LOG_INFO << "[citylots] " << surfaceLots << " parking lots, " << surfaceStalls << " stalls for the drivers";
             if (fuelStops) LOG_INFO << "[citylots] " << fuelStops << " fuel stops at the gas stations";
             if (!tradePlaces.empty()) {
                 std::string line;
@@ -6934,40 +7420,7 @@ bool LevelLoader::load(const std::string& path,
                     ((sg.style != 0 && engine::neonFont()) ? neonSigns : boardSigns).push_back(sg);
                 int cellNo = 0;
                 auto place = [&](const std::vector<engine::ShopSign>& set, const engine::Font& face, const engine::Font* tube,
-                                 double glow) {
-                    if (set.empty()) return engine::ShopSignAtlas{};
-                    engine::ShopSignAtlas atlas = engine::buildShopSignAtlas(face, set, 2048, tube);
-                    const engine::ShopSignMeshes sm = engine::buildShopSignMeshes(set, atlas);
-                    std::vector<TextureHandle> pages, glows;
-                    for (const engine::TextImage& pg : atlas.pages)
-                        pages.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
-                    for (const engine::TextImage& pg : atlas.glow)
-                        glows.push_back(renderer.uploadTexture(pg.w, pg.h, 4, pg.rgba.data()));
-                    for (const engine::ShopSignMeshes::Cell& c : sm.cells) {
-                        if (c.mesh.vertices.empty()) continue;
-                        InstanceGroup g;
-                        g.mesh = assets.acquireMesh(c.mesh, "city:shopsigns:" + std::to_string(cellNo++));
-                        g.material.albedo = Vec3(1, 1, 1);
-                        g.material.roughness = 0.6f;
-                        g.material.albedoMap = pages[static_cast<std::size_t>(c.page)];
-                        // LIT AT NIGHT (stage 3): the lettering glows in its trade's colour and the dark board hardly
-                        // at all; NightGlow ramps it in through dusk
-                        g.material.emissiveMap = glows.empty() ? pages[static_cast<std::size_t>(c.page)]
-                                                               : glows[static_cast<std::size_t>(c.page)];
-                        g.material.flags |= RenderMaterial::FLAG_TWO_SIDED;
-                        g.transforms.push_back(Mat4());
-                        g.boundsCenter = c.centre;
-                        g.boundsRadius = c.radius + 1.0;
-                        g.drawDistance = glows.empty() ? 220.0 : 320.0;   // (neon carries down a street at night)
-                        g.drawClass = engine::DrawClass::Furniture;
-                        const Entity signs = world.create();
-                        world.add<InstanceGroup>(signs, g);
-                        engine::NightGlow ng{Vec3(1.0, 1.0, 1.0) * glow};
-                        ng.nits = engine::lightGlowNits("sign");
-                        world.add<engine::NightGlow>(signs, ng);
-                    }
-                    return atlas;
-                };
+                                 double glow) { return placeShopSignSet(world, renderer, assets, set, face, tube, glow, cellNo); };
                 const engine::ShopSignAtlas atlas = place(boardSigns, *font, nullptr, 1.1);   // (2.2 washed the colours to white)
                 const engine::ShopSignAtlas neon = neonSigns.empty() ? engine::ShopSignAtlas{}
                                                                      : place(neonSigns, *engine::neonFont(), engine::tubeFont(), 2.4);
@@ -7074,6 +7527,9 @@ bool LevelLoader::load(const std::string& path,
                                   hp[2], hp[3], hp[4], hp[5], hp[6], hp[7]);
                     LOG_INFO << fin;
                 }
+                if (root.contains("citysim") && root["citysim"].is_object())
+                    cityB.prefabSwaps = root["citysim"].value("prefabSwaps", std::string());
+                    cityB.prefabDoors = root["citysim"].value("prefabDoors", std::string());
                 world.add<engine::CityBuildings>(world.create(),
                                                 std::move(cityB));
             }
@@ -7601,20 +8057,14 @@ bool LevelLoader::load(const std::string& path,
     // STREET FURNITURE at BUILD time (device: "place the stop lights when we
     // build the city instead of during the simulation ... the simulation
     // should use it but it shouldn't be responsible for where they are").
-    // Plan every signal pole + street lamp from the roads' deterministic nav
-    // graph (the same one the citysim bridge will derive), spawn them as city
+    // Plan every signal pole + street lamp from the level's street map (the
+    // one the city sim routes on: LevelRoadModel::streetMap, ADR-0425), spawn them as city
     // geometry, and publish a StreetFurniture component: the sim animates the
     // lenses and reacts to phases, but never invents a pole.
     if (root.contains("citysim") &&
         root["citysim"].value("streetFurniture", true)) {
-        engine::RoadGraph combined;
         std::function<Real(Real, Real)> furnGround;
-        // §10: furniture plans on THE unified graph (class filters keep
-        // lamps/signals off the corridor); ground is the level's own sampler
-        // (the entity no longer stores one).
-        world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) {
-            if (combined.nodes.empty()) combined = g.graph;
-        });
+        // ground is the level's own sampler (the entity no longer stores one).
         // The CARVED sampler, not levelGround: furniture grounded against the
         // NATURAL field floated over road fills and sank into cuts on every
         // graded hillside — poles must stand on the same surface the road and
@@ -7669,24 +8119,54 @@ bool LevelLoader::load(const std::string& path,
                 };
             }
         }
-        if (!combined.edges.empty()) {
-            const engine::NavGraph nav = engine::buildNavGraph(combined);
+        // THE LEVEL'S ROAD MODEL (ADR-0421; #306: the street map it was planned on went): the poles one per arriving arm of
+        // a lit junction (its stated control), lamps and trees along the streets' kerbs, clear of the junctions, a
+        // street's planting by its stated run.
+        engine::LevelRoadModel* furnitureModel = nullptr;
+        world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) { if (!furnitureModel) furnitureModel = &m; });
+        std::vector<engine::FurnitureCity> furnitureCities;
+        if (furnitureModel)
+            for (std::size_t c = 0; c < furnitureModel->cities.size(); ++c)
+                if (furnitureModel->cities[c]) furnitureCities.push_back({furnitureModel->cities[c].get(), static_cast<int>(c)});
+        if (!furnitureCities.empty()) {
+            const bool modelFurniture = furnitureModel && furnitureModel->controlsStated();
             // THE KERB PROPS THAT ARE DATA (street_props.lua, ADR-0354): the hydrants and their kind, and the bodies
             // of what the planner places
             engine::StreetPropsSpec streetProps;
 #ifdef RT_ENABLE_SCRIPTING
             {
                 std::string err;
-                if (!engine::loadStreetProps(levelDir, streetProps, &err)) LOG_WARN << "[street] " << err;
+                // (a kind whose mesh() fails is left out and the others kept: still said, so it is never silently gone)
+                if (!engine::loadStreetProps(levelDir, streetProps, &err) || !err.empty()) LOG_WARN << "[street] " << err;
                 if (const std::string sp = resolveScriptPath("street_props.lua", levelDir); !sp.empty())
                     g_loadedScriptFiles.push_back(sp);
             }
+#endif
+            // THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): stop, give-way, do-not-enter and one-way signs, in a
+            // level that asks for them (citysim.controlSigns; agent_lab first) and whose road file states its controls.
+            // Placed with the furniture, after the signal poles and before what gives way to them.
+            const bool controlSignsWanted = modelFurniture && root.contains("citysim") && root["citysim"].is_object() &&
+                                            root["citysim"].value("controlSigns", false);
+#ifdef RT_ROADS_LANES
+            std::vector<CityControlSigns> controlSigns;
 #endif
             const engine::StreetFurniturePlan fplan =
                 [&] {
                     engine::StreetFurnitureParams fp;
                     for (const engine::StreetPropKind& k : streetProps.kinds)
-                        fp.kerbKinds.push_back({k.every, k.verge, k.junction, k.mainOnly});
+                        fp.kerbKinds.push_back({k.every, k.verge, k.junction, k.mainOnly, k.atBusStops, k.minPavement, k.minPavementRegional});
+                    fp.controlsStated = modelFurniture;
+#ifdef RT_ROADS_LANES
+                    if (modelFurniture) {
+                        const engine::LevelRoadModel* rm = furnitureModel;
+                        fp.streetRun = [rm](int city, int street) -> uint64_t {
+                            engine::LevelRoadModel::Place s;
+                            s.city = city;
+                            s.street = street;
+                            return rm->runKey(s);
+                        };
+                    }
+#endif
                     world.each<engine::RoadEntity>(
                         [&](Entity, engine::RoadEntity& net) {
                             fp.sidewalkWidth = std::max(
@@ -7762,7 +8242,7 @@ bool LevelLoader::load(const std::string& path,
                             return c;
                         };
                     }
-                    engine::StreetFurniturePlan planned = engine::planStreetFurniture(nav, furnGround, fp);
+                    engine::StreetFurniturePlan planned = engine::planStreetFurniture(furnitureCities, furnGround, fp);
                     // A STREET TREE GROWS CLEAR OF WHAT IS DRAWN OVER IT (Glenn, 2026-10-15: "a tree going through the
                     // elevated train deck"): the planter keeps a trunk off the carriageway, but a 15 m palm on the
                     // sidewalk under a track or a viaduct grew up through the deck. A pit with anything drawn over its
@@ -7777,6 +8257,24 @@ bool LevelLoader::load(const std::string& path,
                         if (planned.trees.size() != before)
                             LOG_INFO << "[furniture] " << (before - planned.trees.size()) << " street trees left out under decks and tracks";
                     }
+#ifdef RT_ROADS_LANES
+                    // the control signs: off the drawn asphalt (the deck, and the kerb line round the junctions' corners),
+                    // clear of the signal poles; then the lamps, trees and kerb props in their room give way
+                    if (controlSignsWanted) {
+                        const engine::RoadDeckField* deck = fp.deck;
+                        std::shared_ptr<const engine::KerbLine> kerb;
+                        if (fp.kerbLoops) kerb = std::make_shared<const engine::KerbLine>(fp.kerbLoops);
+                        const std::function<Real(const Vec2&)> depth = [deck, kerb](const Vec2& p) -> Real {
+                            Real d = deck ? static_cast<Real>(deck->depthInside(p.x, p.y)) : Real(0);
+                            if (kerb) d = std::max(d, kerb->depth(p));
+                            return d;
+                        };
+                        std::vector<Vec2> standing;
+                        for (const engine::SignalSpot& s : planned.signals) standing.push_back(Vec2(s.base.x, s.base.z));
+                        controlSigns = planControlSignsOf(furnitureModel, depth, standing);
+                        clearRoomForSigns(planned, controlSigns);
+                    }
+#endif
                     return planned;
                 }();
             if (!fplan.unpoledApproaches.empty()) {
@@ -7788,7 +8286,6 @@ bool LevelLoader::load(const std::string& path,
                          << " signalled approaches have no pole (both corners in asphalt):" << at;
             }
             engine::StreetFurniture sf;
-            sf.navLinkCount = nav.linkCount();
             sf.lampHeads = fplan.lampHeads;
             for (const engine::StreetTree& st : fplan.trees) sf.streetTrees.push_back(st.base);
             // ONE POLE PER APPROACH: a signalled link whose pole would stand within 2.5 m of one already placed,
@@ -7797,7 +8294,13 @@ bool LevelLoader::load(const std::string& path,
             // island). Its lens then lights on the shared head; only one post is drawn.
             std::vector<char> sharedPole;
             for (const engine::SignalSpot& s : fplan.signals) {
-                engine::StreetFurniture::Signal sig{s.base, s.face, s.link, false};
+                engine::StreetFurniture::Signal sig;
+                sig.base = s.base;
+                sig.face = s.face;
+                // the arm attachFurniture attaches its head to, below (ADR-0456 lights it by it)
+                sig.city = s.city;
+                sig.junction = s.junction;
+                sig.arm = s.armIndex;
                 bool shared = false;
                 for (const auto& o : sf.signalPoles) {
                     const Vec3 d = o.base - s.base;
@@ -7812,11 +8315,50 @@ bool LevelLoader::load(const std::string& path,
                 sf.signalPoles.push_back(sig);
                 sharedPole.push_back(shared ? 1 : 0);
             }
+            if (modelFurniture) attachFurniture(furnitureModel, fplan);
+#ifdef RT_ROADS_LANES
+            if (controlSignsWanted) {
+                attachControlSigns(furnitureModel, controlSigns);
+                if (const char* dumpPath = std::getenv("RT_SIGN_DUMP")) dumpControlSigns(furnitureModel, controlSigns, dumpPath);
+            }
+#endif
+            // RT_FURNITURE_DUMP=<file>: which junctions are lit and which have poles (by id), the poles, lamps and trees --
+            // what a before-and-after comparison reads (ADR-0421)
+            if (const char* dumpPath = std::getenv("RT_FURNITURE_DUMP")) {
+                nlohmann::json d;
+                auto junctionId = [&](int c, int j) -> std::string {
+                    if (!furnitureModel || c < 0 || j < 0 || static_cast<std::size_t>(c) >= furnitureModel->cities.size()) return std::string();
+#ifdef RT_ROADS_LANES
+                    const engine::ModelJunction* J = furnitureModel->junctionAt(c, j);
+                    return J ? std::to_string(c) + ":" + J->id : std::string();
+#else
+                    return std::string();
+#endif
+                };
+                d["lit_junctions"] = nlohmann::json::array();
+#ifdef RT_ROADS_LANES
+                for (const engine::FurnitureCity& fc : furnitureCities)
+                    for (std::size_t j = 0; j < fc.model->junctions.size(); ++j)
+                        if (engine::junctionLit(fc.model->junctions[j])) {
+                            const Vec2 at = fc.model->junctions[j].at;
+                            d["lit_junctions"].push_back({{"at", {at.x, at.y}}, {"junction", junctionId(fc.city, static_cast<int>(j))}});
+                        }
+#endif
+                d["poles"] = nlohmann::json::array();
+                for (const engine::StreetFurniture::Signal& s : sf.signalPoles)
+                    d["poles"].push_back({{"at", {s.base.x, s.base.z}}, {"face", {s.face.x, s.face.z}}, {"arm", s.arm},
+                                          {"shared", s.shared}, {"junction", junctionId(s.city, s.junction)}});
+                d["lamps"] = fplan.lampBases.size();
+                d["trees"] = fplan.trees.size();
+                d["unpoled_approaches"] = fplan.unpoledApproaches.size();
+                d["unarmed_approaches"] = fplan.unarmedApproaches;
+                std::ofstream(dumpPath) << d.dump(1) << "\n";
+            }
             {
                 const double hubRadius =
                     root.contains("citysim") && root["citysim"].is_object()
                         ? root["citysim"].value("hubRadius", 220.0) : 220.0;
-                engine::CityMap map{assembleCityMap(world, combined, nav, fplan, hubRadius)};
+                engine::CityMap map{assembleCityMap(world, fplan, hubRadius)};
                 std::vector<const engine::RoadDeckField*> decks;
                 world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { decks.push_back(&d.field); });
                 if (const char* svgPath = std::getenv("RT_CITY_SVG")) {
@@ -7926,20 +8468,17 @@ bool LevelLoader::load(const std::string& path,
                 }
             }
             // STREET NAME SIGNS (Glenn, 2026-09-19: "It would be nice to have
-            // in world signs for streets"). The streets are named from the
-            // same unified graph; a post at a kerb corner of every junction
-            // carries a blade per street, lettered into a shared atlas
-            // (street_signs.h). Blades merge per cell and atlas page.
+            // in world signs for streets"). The streets' names and the junctions
+            // they meet at are the level's road model's (ADR-0420: the road file
+            // states them); a post at a kerb corner of every junction where two
+            // named streets meet carries a blade per street, lettered into a
+            // shared atlas (street_signs.h), and each blade is ATTACHED to the
+            // junction arm it names. Blades merge per cell and atlas page. Where
+            // a post stands keeps clear of the carriageways as drawn (`combined`).
             {
-                auto naming = std::make_shared<engine::StreetNaming>(engine::nameStreets(combined));
-                engine::StreetDirectory dir;
-                dir.naming = naming;
-                for (const engine::Street& st : naming->streets) {
-                    std::vector<Vec2> line;
-                    for (int n : st.nodes)
-                        if (n >= 0 && n < static_cast<int>(combined.nodes.size())) line.push_back(combined.nodes[static_cast<std::size_t>(n)].pos);
-                    dir.lines.push_back(std::move(line));
-                }
+                engine::LevelRoadModel* roadModel = nullptr;
+                world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) { if (!roadModel) roadModel = &m; });
+                const std::vector<engine::SignCorner> corners = signCornersOf(roadModel);
                 const engine::Font* font = engine::signFont();
                 const bool wantSigns = root["citysim"].value("streetSigns", true);
                 if (wantSigns && !font)
@@ -7951,9 +8490,20 @@ bool LevelLoader::load(const std::string& path,
                     });
                     std::vector<Vec3> avoid;
                     for (const engine::SignalSpot& s : fplan.signals) avoid.push_back(s.base);
+#ifdef RT_ROADS_LANES
+                    // ...and the control signs, placed first (law and safety, ADR-0424)
+                    for (const CityControlSigns& cs : controlSigns)
+                        for (const engine::PlacedSign& s : cs.plan.signs) avoid.push_back(Vec3(s.at.x, 0, s.at.y));
+#endif
+                    std::vector<engine::SignCarriageway> carriageways;
+                    for (const engine::FurnitureCity& fc : furnitureCities) {
+                        const std::vector<engine::SignCarriageway> one = engine::carriagewaysOf(*fc.model);
+                        carriageways.insert(carriageways.end(), one.begin(), one.end());
+                    }
                     const std::vector<engine::StreetSignPost> posts =
-                        engine::planStreetSigns(combined, *naming, furnGround, sp, avoid);
-                    const engine::SignAtlas atlas = engine::buildSignAtlas(*font, *naming, posts, sp);
+                        engine::planStreetSigns(corners, carriageways, furnGround, sp, avoid);
+                    attachSignBlades(roadModel, posts);
+                    const engine::SignAtlas atlas = engine::buildSignAtlas(*font, posts, sp);
                     const engine::StreetSignMeshes sm = engine::buildStreetSignMeshes(posts, atlas, sp);
                     std::vector<TextureHandle> pages;
                     for (const engine::TextImage& pg : atlas.pages)
@@ -8002,15 +8552,36 @@ bool LevelLoader::load(const std::string& path,
                         condensed += b.xScale < 0.999f ? 1 : 0;
                         minCap = std::min(minCap, b.capPx);
                     }
-                    dir.signPosts = static_cast<int>(posts.size());
-                    LOG_INFO << "[signs] " << naming->streets.size() << " named streets, "
+                    LOG_INFO << "[signs] " << namedStreetCount(roadModel) << " named streets, "
                              << posts.size() << " sign posts, " << atlas.blades.size()
                              << " blades on " << atlas.pages.size() << " atlas page(s); "
                              << abbreviated << " abbreviated, " << condensed
                              << " condensed, smallest capitals " << minCap << " px";
+                    // RT_STREET_DUMP=<file>: every named street (its name and centre line) and every sign post (where,
+                    // and the names on its blades), as JSON -- what a before-and-after comparison of names reads
+                    if (const char* dumpPath = std::getenv("RT_STREET_DUMP")) {
+                        nlohmann::json d = namedStreetsJson(roadModel);
+                        for (const engine::StreetSignPost& post : posts) {
+                            nlohmann::json names = nlohmann::json::array();
+                            for (const engine::StreetSignBlade& b : post.blades) names.push_back(b.name);
+                            std::string junction;   // the model junction it signs
+#ifdef RT_ROADS_LANES
+                            if (const engine::ModelJunction* J = roadModel ? roadModel->junctionAt(post.city, post.junction) : nullptr)
+                                junction = J->id;
+#endif
+                            d["posts"].push_back({{"at", {post.base.x, post.base.z}}, {"names", names},
+                                                  {"city", post.city}, {"junction", junction}});
+                        }
+                        std::ofstream(dumpPath) << d.dump(1) << "\n";
+                    }
                 }
-                world.add<engine::StreetDirectory>(world.create(), std::move(dir));
             }
+#if defined(RT_ROADS_LANES) && defined(RT_ENABLE_SCRIPTING)
+            // THE CONTROL SIGNS DRAWN (ADR-0424), as far off as the name signs
+            if (controlSignsWanted)
+                drawControlSigns(world, renderer, assets, controlSigns, furnGround, levelDir,
+                                 root["citysim"].value("streetSignDistance", 260.0), groupBounds);
+#endif
             // KERB LIFE (the city's next ten #3): street trees in their pits, litter bins, bike racks, news boxes --
             // instanced in 280 m cells like the lamps. The trees are the lot pass's street-tree kit (growTree, three
             // varieties), bark and leaves as two groups a cell.
@@ -8167,33 +8738,40 @@ bool LevelLoader::load(const std::string& path,
                     groupBounds(g, 1.0);
                     world.add<InstanceGroup>(world.create(), g);
                 }
-                // THE KINDS: the planner's own three, then street_props.lua's (ADR-0354), each its mesh, its material,
-                // and the box it stands in as a body (a car knocks the light ones loose)
+                // THE KINDS: the planner's own three, then street_props.lua's (ADR-0354). Each is drawn as a PREFAB
+                // (#315, ADR-0523): a copy in the batches of the street cell it stands in (prefab_batch.h), so a bin's
+                // flap swings and a bus stop's bench is a bench. What a car meets is still the box the entry gives
+                // (below), streamed round the player; a piece knocked loose takes its copy out of the batch.
                 const std::size_t nKinds = 3 + streetProps.kinds.size();
-                std::vector<engine::RenderMesh> kindMesh = {engine::litterBinProto(), engine::bikeRackProto(), engine::newsBoxesProto()};
                 std::vector<std::string> kindName = {"bin", "bike_rack", "news_boxes"};
-                for (const engine::StreetPropKind& k : streetProps.kinds) { kindMesh.push_back(*k.mesh); kindName.push_back(k.name); }
-                std::vector<MeshHandle> propMesh;
-                std::vector<RenderMaterial> propMat;
+                for (const engine::StreetPropKind& k : streetProps.kinds) kindName.push_back(k.name);
+                std::vector<engine::StreetPropCollider> kindBody(nKinds);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    auto it = streetProps.legacy.find(kindName[k]);
+                    if (it != streetProps.legacy.end()) kindBody[k] = it->second;
+                }
+                for (std::size_t k = 3; k < nKinds; ++k) kindBody[k] = streetProps.kinds[k - 3].collider;
+                std::vector<engine::Prefab> kindPrefab(nKinds);
+                std::vector<std::shared_ptr<const engine::ProcModel>> kindModel(nKinds);
+                const std::shared_ptr<ModelDresser> kerbDresser = std::make_shared<ModelDresser>(renderer, assets);
                 for (std::size_t k = 0; k < nKinds; ++k) {
-                    propMesh.push_back(assets.acquireMesh(kindMesh[k], "city:kerb:" + kindName[k]));
-                    RenderMaterial m;
-                    m.albedo = Vec3(1, 1, 1);
-                    m.metallic = k == 1 ? 0.6f : 0.2f;
-                    m.roughness = 0.5f;
-                    propMat.push_back(m);
+                    std::string why = "street_props.lua gives it no `prefab`";
+                    if (!kindBody[k].prefab.empty() && engine::findPrefab(kindBody[k].prefab, kindPrefab[k], levelDir, &why))
+                        kindModel[k] = engine::obtainModel(kindPrefab[k].model, levelDir, &why);
+                    if (kindModel[k] == nullptr) {
+                        LOG_WARN << "[furniture] kerb prop '" << kindName[k] << "': " << why << " (none are drawn)";
+                        continue;
+                    }
+                    // (its body is the street's own box, below -- or, a kind that gives none (the bus shelter, ADR-0575), its
+                    // model's own shapes, made bodies near the player as any batch copy's are: bodiesWithin)
+                    if (kindBody[k].half.y > 0) kindPrefab[k].body = engine::Prefab::Body::None;
+                    const Real reach = kerbDist * 0.5;
+                    kindPrefab[k].drawDistance = kindPrefab[k].drawDistance > 0 ? std::min(kindPrefab[k].drawDistance, reach) : reach;
                 }
-                std::map<std::pair<int, int>, std::vector<std::vector<Mat4>>> propCells;
-                std::vector<int> nProp(nKinds, 0);
-                for (const engine::KerbProp& kp : fplan.props) {
-                    if (kp.kind >= nKinds) continue;
-                    // the prototype's +Z out to the pavement: a yaw about +Y takes +Z to (sin, cos)
-                    const Real yaw = std::atan2(kp.toPavement.x, kp.toPavement.y);
-                    auto& cell = propCells[cellOf(kp.base)];
-                    if (cell.empty()) cell.resize(nKinds);
-                    cell[kp.kind].push_back(Mat4::trs(kp.base, Quat::fromAxisAngle(Vec3(0, 1, 0), yaw), Vec3(1, 1, 1)));
-                    ++nProp[kp.kind];
-                }
+                RenderMaterial looseMat;   // a piece knocked loose: its model as one mesh, its paint on its vertices
+                looseMat.albedo = Vec3(1, 1, 1);
+                looseMat.metallic = 0.2f;
+                looseMat.roughness = 0.5f;
                 // THE BODIES (ADR-0354): every kerb piece, tree trunk and lamp post a static shape the car meets,
                 // streamed round the player with the forests' (NatureColliderSystem); the pieces with a breaking speed
                 // are knocked loose
@@ -8201,22 +8779,16 @@ bool LevelLoader::load(const std::string& path,
                 streetBodies.knockPush = streetProps.knockPush;
                 streetBodies.knockUp = streetProps.knockUp;
                 streetBodies.knockUpPerSpeed = streetProps.knockUpPerSpeed;
-                std::vector<engine::StreetPropCollider> kindBody(nKinds);
-                for (std::size_t k = 0; k < 3; ++k) {
-                    auto it = streetProps.legacy.find(kindName[k]);
-                    if (it != streetProps.legacy.end()) kindBody[k] = it->second;
-                }
-                for (std::size_t k = 3; k < nKinds; ++k) kindBody[k] = streetProps.kinds[k - 3].collider;
                 std::vector<int> pieceKindOf(nKinds, -1);
                 for (std::size_t k = 0; k < nKinds; ++k) {
-                    if (kindBody[k].breaksAt <= 0 || kindBody[k].half.y <= 0) continue;
-                    // the loose body's mesh: the prototype re-centred on its box
-                    engine::RenderMesh centred = kindMesh[k];
+                    if (kindModel[k] == nullptr || kindBody[k].breaksAt <= 0 || kindBody[k].half.y <= 0) continue;
+                    // the loose body's mesh: the model as one mesh, re-centred on its box
+                    engine::RenderMesh centred = engine::flattenModel(*kindModel[k]);
                     for (engine::Vertex& v : centred.vertices) v.position.y -= kindBody[k].half.y;
                     engine::NatureColliders::PieceKind pk;
                     pk.name = kindName[k];
                     pk.mesh = assets.acquireMesh(centred, "city:kerb:loose:" + kindName[k]);
-                    pk.material = propMat[k];
+                    pk.material = looseMat;
                     pk.breaksAt = kindBody[k].breaksAt;
                     pk.mass = kindBody[k].mass;
                     if (k >= 3) {
@@ -8227,37 +8799,144 @@ bool LevelLoader::load(const std::string& path,
                     pieceKindOf[k] = static_cast<int>(streetBodies.pieceKinds.size());
                     streetBodies.pieceKinds.push_back(pk);
                 }
-                for (auto& [key, byKind] : propCells)
-                    for (std::size_t k = 0; k < nKinds; ++k) {
-                        if (byKind[k].empty()) continue;
-                        InstanceGroup g;
-                        g.mesh = propMesh[k];
-                        g.material = propMat[k];
-                        // the bodies: a box standing where each one stands, turned as it is
-                        std::vector<engine::NatureCollider> shapes;
-                        if (kindBody[k].half.y > 0)
-                            for (const Mat4& m : byKind[k]) {
-                                engine::NatureCollider c;
-                                c.centre = m.transformPoint(Vec3(0, kindBody[k].half.y, 0));
-                                const Vec3 ax = m.transformPoint(Vec3(1, 0, 0)) - m.transformPoint(Vec3(0, 0, 0));
-                                c.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(-ax.z, ax.x));
-                                c.half = kindBody[k].half;
-                                shapes.push_back(c);
-                            }
-                        g.transforms = std::move(byKind[k]);
-                        g.drawDistance = kerbDist * 0.5;
-                        g.drawClass = engine::DrawClass::Furniture;
-                        groupBounds(g, 1.5);
-                        const Entity ge = world.create();
-                        world.add<InstanceGroup>(ge, g);
-                        for (std::size_t i = 0; i < shapes.size(); ++i) {
-                            if (pieceKindOf[k] >= 0) {
-                                shapes[i].piece = static_cast<int>(streetBodies.pieces.size());
-                                streetBodies.pieces.push_back({pieceKindOf[k], ge, i, false});
-                            }
-                            streetBodies.add(shapes[i]);
-                        }
+                // The copies are held by the kilometre (four street cells a side). A prefab is several things to draw
+                // (a news box is six parts and a far shape) where the old prop was one, and the renderer walks every
+                // group several times a frame: held by the 280 m cell the island's kerb props were 4,026 groups and
+                // cost a millisecond of drawing; by the kilometre they are a few hundred. Each copy is still culled
+                // by its own distance.
+                auto holderCell = [&](const Vec3& b) {
+                    const std::pair<int, int> c = cellOf(b);
+                    return std::make_pair(static_cast<int>(std::floor(c.first / 4.0)), static_cast<int>(std::floor(c.second / 4.0)));
+                };
+                std::map<std::pair<int, int>, Entity> cellHolder;
+                std::vector<int> nProp(nKinds, 0);
+                // (each prop's batch copy: its holder and number, for the seats below to name, ADR-0576)
+                std::vector<std::pair<Entity, uint32_t>> propCopy(fplan.props.size(), {Entity(), engine::kNoBatchCopy});
+                for (std::size_t pi = 0; pi < fplan.props.size(); ++pi) {
+                    const engine::KerbProp& kp = fplan.props[pi];
+                    if (kp.kind >= nKinds || kindModel[kp.kind] == nullptr) continue;
+                    const std::size_t k = kp.kind;
+                    // the model's +Z out to the pavement: a yaw about +Y takes +Z to (sin, cos)
+                    const Real yaw = std::atan2(kp.toPavement.x, kp.toPavement.y);
+                    Transform at;
+                    at.position = kp.base;
+                    at.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), yaw);
+                    std::map<std::pair<int, int>, Entity>::iterator cell = cellHolder.find(holderCell(kp.base));
+                    if (cell == cellHolder.end()) {
+                        const Entity holder = world.create();
+                        engine::PrefabBatches held;
+                        held.dresser = kerbDresser;
+                        held.bodiesWithin = 60;   // (the copies with bodies of their own: solid near the player, as a tile's)
+                        world.add<engine::PrefabBatches>(holder, std::move(held));
+                        cell = cellHolder.emplace(holderCell(kp.base), holder).first;
                     }
+                    std::string why;
+                    const uint32_t copy = engine::batchPrefab(world, cell->second, kerbDresser.get(), kindPrefab[k], at, levelDir, &why);
+                    if (copy == engine::kNoBatchCopy) continue;
+                    propCopy[pi] = {cell->second, copy};
+                    ++nProp[k];
+                    if (kindBody[k].half.y <= 0) continue;
+                    // the body: a box standing where it stands, turned as it is
+                    const Mat4 m = Mat4::trs(kp.base, at.orientation, Vec3(1, 1, 1));
+                    engine::NatureCollider c;
+                    c.centre = m.transformPoint(Vec3(0, kindBody[k].half.y, 0));
+                    const Vec3 ax = m.transformPoint(Vec3(1, 0, 0)) - m.transformPoint(Vec3(0, 0, 0));
+                    c.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(-ax.z, ax.x));
+                    c.half = kindBody[k].half;
+                    if (pieceKindOf[k] >= 0) {
+                        c.piece = static_cast<int>(streetBodies.pieces.size());
+                        engine::NatureColliders::Piece piece;
+                        piece.kind = pieceKindOf[k];
+                        piece.holder = cell->second;
+                        piece.copy = copy;
+                        streetBodies.pieces.push_back(piece);
+                    }
+                    streetBodies.add(c);
+                }
+                // THE SEATS AND THE TIMETABLES OF THE STOPS (ADR-0575): every seat marker of a kerb prop's model is a place
+                // the city's people sit (its sit spots, as a fountain's rim; who is on it is the spot book's, ADR-0576),
+                // and a stop's "timetable" marker is where the lines calling there are written
+                std::vector<engine::ShopSign> posterSigns;   // (the shelters' adverts, ADR-0575)
+                world.each<CitySimConfig>([&](Entity, CitySimConfig& cfg) {
+                    for (std::size_t pi = 0; pi < fplan.props.size(); ++pi) {
+                        const engine::KerbProp& kp = fplan.props[pi];
+                        if (kp.kind >= nKinds || kindModel[kp.kind] == nullptr) continue;
+                        const engine::ProcModel& pm = *kindModel[kp.kind];
+                        // (the copy's seats by their markers: which of its uses sits there, ADR-0576)
+                        const engine::PrefabBatches* held = propCopy[pi].second != engine::kNoBatchCopy
+                                                                ? world.get<engine::PrefabBatches>(propCopy[pi].first)
+                                                                : nullptr;
+                        auto seatUse = [&](const std::string& marker) {
+                            if (held == nullptr || propCopy[pi].second >= held->copies.size()) return -1;
+                            const std::vector<engine::PrefabUse>& uses = held->copies[propCopy[pi].second].uses;
+                            for (std::size_t u = 0; u < uses.size(); ++u)
+                                if (uses[u].sit && uses[u].at == marker) return static_cast<int>(u);
+                            return -1;
+                        };
+                        const Real yaw = std::atan2(kp.toPavement.x, kp.toPavement.y);
+                        const Mat4 at = Mat4::trs(kp.base, Quat::fromAxisAngle(Vec3(0, 1, 0), yaw), Vec3(1, 1, 1));
+                        // (a prop solid by its own shapes: its walls and posts that stand on the ground, a point every
+                        // 0.8 m along each, for the walkers to step round -- not a seat, which they sit on)
+                        if (kindPrefab[kp.kind].body != engine::Prefab::Body::None)
+                            for (const engine::ProcCollider& c : pm.colliders) {
+                                if (c.kind != engine::ProcCollider::Kind::Box || c.node != 0) continue;
+                                if (c.center.y - c.halfExtent.y > 0.3 || c.halfExtent.y * 2 < 1.0) continue;
+                                const Vec3 ax = c.rotation.rotate(Vec3(c.halfExtent.x, 0, 0)), az = c.rotation.rotate(Vec3(0, 0, c.halfExtent.z));
+                                const bool alongX = c.halfExtent.x >= c.halfExtent.z;
+                                const Vec3 axis = alongX ? ax : az;
+                                const int n = std::max(1, static_cast<int>(std::ceil(axis.length() * 2 / 0.8)));
+                                for (int i = 0; i <= n; ++i) {
+                                    const Vec3 local = c.center + axis * (-1.0 + 2.0 * i / n);
+                                    const Vec3 w = at.transformPoint(Vec3(local.x, 0, local.z));
+                                    cfg.propObstacles.push_back({w.x, w.z});
+                                }
+                            }
+                        for (const engine::ProcNode& node : pm.nodes)
+                            for (const engine::ProcMarker& mk : node.markers) {
+                                engine::ProcFrame f;
+                                if (!pm.markerFrame(mk.name, f)) continue;
+                                if (mk.role == "seat") {
+                                    const Vec3 p = at.transformPoint(f.position);
+                                    const Vec3 face = at.transformPoint(f.point(Vec3(0, 0, 1))) - p;
+                                    const Vec2 fh(face.x, face.z);
+                                    if (fh.lengthSquared() < 1e-8) continue;
+                                    const Vec2 fn = fh * (1.0 / fh.length());
+                                    // (the hip where the marker is in the world: the model stands on the pavement, which
+                                    // is above the terrain, ADR-0576)
+                                    cfg.sitSpots.push_back({p.x, p.z, fn.x, fn.y, p.y, false,
+                                                            kp.kind >= 3 ? streetProps.kinds[kp.kind - 3].seatTags : std::string(),
+                                                            propCopy[pi].first, propCopy[pi].second, seatUse(mk.name)});
+                                } else if (mk.role == "poster") {
+                                    // AN ADVERT (ADR-0575): a business of the town's kind, by the shop signs' own names
+                                    // and boards, lettered across the poster facing out of its face
+                                    const Vec3 c = at.transformPoint(f.position);
+                                    const Vec3 n = at.transformPoint(f.point(Vec3(0, 0, 1))) - c;
+                                    const uint32_t seed = engine::hashPair(static_cast<uint32_t>(std::lround(c.x * 10.0)),
+                                                                           static_cast<uint32_t>(std::lround(c.z * 10.0)));
+                                    engine::ShopSign sg;
+                                    sg.trade = static_cast<uint8_t>(seed % static_cast<uint32_t>(std::max(1, engine::tradeCount())));
+                                    sg.text = engine::shopName(sg.trade, seed);
+                                    sg.centre = c;
+                                    sg.n = n;
+                                    sg.up = Vec3(0, 1, 0);
+                                    sg.right = cross(n * -1.0, sg.up);
+                                    sg.width = mk.size > 0 ? mk.size : 1.0;
+                                    sg.height = 0.42;
+                                    posterSigns.push_back(sg);
+                                } else if (mk.name == "timetable" && !kp.lines.empty()) {
+                                    CitySimConfig::StopTimetable tt;
+                                    tt.at = at * f.matrix();
+                                    tt.lines = kp.lines;
+                                    cfg.stopTimetables.push_back(std::move(tt));
+                                }
+                            }
+                    }
+                });
+                if (const engine::Font* font = engine::signFont(); font && !posterSigns.empty()) {
+                    int posterCells = 100000;   // (their meshes' names past the shop signs' cells)
+                    const engine::ShopSignAtlas pa = placeShopSignSet(world, renderer, assets, posterSigns, *font, nullptr, 1.1, posterCells);
+                    LOG_INFO << "[signs] " << posterSigns.size() << " adverts on the bus shelters, " << pa.pages.size() << " atlas page(s)";
+                }
                 // the trunks and the lamp posts: they stop the car
                 if (streetProps.trunkRadius > 0)
                     for (const engine::StreetTree& st : fplan.trees) {
@@ -8295,16 +8974,28 @@ bool LevelLoader::load(const std::string& path,
                         for (auto c : streetBodies.shapes) { if (c.piece >= 0) c.piece += pieceBase; into->add(c); }
                     }
                 }
+                {   // (what the kerb props cost to draw: the groups, which the renderer walks every frame)
+                    engine::BatchCount all;
+                    for (const std::pair<const std::pair<int, int>, Entity>& ch : cellHolder) {
+                        const engine::BatchCount one = engine::countBatches(world, ch.second);
+                        all.copies += one.copies; all.groups += one.groups; all.transforms += one.transforms;
+                    }
+                    LOG_INFO << "[furniture] kerb props as prefab copies: " << all.copies << " copies in " << cellHolder.size() << " holders (a kilometre each), "
+                             << all.groups << " groups, " << all.transforms << " transforms";
+                }
                 std::string census;
                 for (std::size_t k = 0; k < nKinds; ++k) census += ", " + std::to_string(nProp[k]) + " " + kindName[k];
-                for (const engine::KerbProp& kp : fplan.props)   // (where to find the first of a data kind)
-                    if (kp.kind == engine::KerbProp::kFirstDataKind) {
+                {   // (where to find the first of each kind, to go and look at one)
+                    std::vector<char> said(nKinds, 0);
+                    for (const engine::KerbProp& kp : fplan.props) {
+                        if (kp.kind >= nKinds || said[kp.kind]) continue;
+                        said[kp.kind] = 1;
                         char at[160];
                         std::snprintf(at, sizeof at, " (the first %s at %.1f %.1f %.1f, the pavement toward %.2f %.2f)", kindName[kp.kind].c_str(),
                               kp.base.x, kp.base.y, kp.base.z, kp.toPavement.x, kp.toPavement.y);
                         census += at;
-                        break;
                     }
+                }
                 census += "; " + std::to_string(nBodies) + " bodies, " + std::to_string(nPieces) + " breakable";
                 LOG_INFO << "[furniture] kerb life: " << fplan.trees.size() << " street trees" << census;
             }
@@ -8363,18 +9054,16 @@ bool LevelLoader::load(const std::string& path,
                         }
                     LOG_INFO << "[furniture] signal heads within 1.5 m of another head: " << crowded << " of " << heads.size() << at;
                 }
-                // RT_SIGNAL_NEAR=x,z,r: every pole within r of (x, z) -- base, facing, its link's ends, width, lanes
+                // RT_SIGNAL_NEAR=x,z,r: every pole within r of (x, z) -- base, facing, its junction and arm
                 if (const char* q = std::getenv("RT_SIGNAL_NEAR")) {
                     double qx = 0, qz = 0, qr = 40;
                     std::sscanf(q, "%lf,%lf,%lf", &qx, &qz, &qr);
                     for (std::size_t i = 0; i < sf.signalPoles.size(); ++i) {
                         const auto& P = sf.signalPoles[i];
                         if ((P.base.x - qx) * (P.base.x - qx) + (P.base.z - qz) * (P.base.z - qz) > qr * qr) continue;
-                        const auto& L = nav.links[static_cast<std::size_t>(P.link)];
                         LOG_INFO << "[signal near] pole " << i << (sharedPole[i] ? " (shared)" : "") << " base " << P.base.x << " "
-                                 << P.base.y << " " << P.base.z << " face " << P.face.x << " " << P.face.z << " | link " << P.link
-                                 << " " << nav.nodes[L.from].x << "," << nav.nodes[L.from].y << " -> " << nav.nodes[L.to].x << ","
-                                 << nav.nodes[L.to].y << " width " << L.width << " lanes " << L.lanes << " layer " << L.layer;
+                                 << P.base.y << " " << P.base.z << " face " << P.face.x << " " << P.face.z << " | city " << P.city
+                                 << " junction " << P.junction << " arm " << P.arm;
                     }
                 }
             }

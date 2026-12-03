@@ -13,7 +13,7 @@ class FlyCameraController;
 // RIDING (ADR-0243; Glenn, 2026-10-24: "How general of a thing should this component be made where we are going from
 // one relative space to worldspace and back again? I suppose cars, trains, buses would use this. ... ships and dare I
 // say it some kind of spaceship"). A rider is a Passenger: a point in a CARRIER's own frame. The system that owns the
-// vehicle -- the bus and the car (CityPlayerTransitSystem), the train (TrainSystem), the driver's seat (VehicleSystem)
+// vehicle -- the train (TrainSystem), the driver's seat (VehicleSystem)
 // -- keeps the rules that are its own (who boards where, the aisle, the gangways, the seats, the doors) and hands the rest here:
 //
 //  rideStep()     each fixed step, after the owner set Passenger::carrier / local / sitting / eyeAbove: the capsule
@@ -29,6 +29,11 @@ class FlyCameraController;
 // collision in the carrier's frame (the carrier publishing its interior, the rider colliding in local space);
 // nothing here assumes the carrier's up is the world's.
 
+
+// A RIDER's EYE over where it stands or sits: standing, over the floor; seated, over the seat's hip point (a bus's or
+// a train's upright seat). One pair for every owner (the train, the bus: ADR-0486).
+constexpr Real kRiderStandingEye = 1.62;
+constexpr Real kRiderSeatedEye = 0.74;
 
 // A rider at `local` in `carrier`: its eye, `eyeAbove` over that point along the carrier's own up, and its capsule's
 // centre (upright, kEyeAboveCentre under the eye: player/body_rules.h).

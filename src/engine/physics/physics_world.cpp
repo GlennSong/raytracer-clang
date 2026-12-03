@@ -3,6 +3,7 @@
 #include "jolt_job_adapter.h"
 #include "../../job_system.h"
 #include "../clock.h"   // kDefaultFixedStep
+#include "../../sim_phase.h"   // a character moved inside a decide (ADR-0562)
 
 #include <Jolt/Jolt.h>
 
@@ -10,6 +11,7 @@
 #include <Jolt/Core/JobSystemSingleThreaded.h>
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -19,6 +21,8 @@
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/CollideShape.h>
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
+#include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -305,10 +309,31 @@ private:
     std::atomic<std::size_t> ignoredCount{0};
 };
 
+// A CHARACTER MOVED INSIDE A DECIDE (ADR-0562, sim_phase.h) pushes no body: an impulse added to one body from two
+// threads lands in either order, and a run would follow the threads. The decide's caller moves a character that has a
+// dynamic body near it after the phase instead (dynamicBodyNear), so this only holds the line.
+struct DecideContacts final : JPH::CharacterContactListener {
+    static void hold(JPH::CharacterContactSettings& s) {
+        if (engine::sim_phase::deciding()) s.mCanReceiveImpulses = false;
+    }
+    void OnContactAdded(const JPH::CharacterVirtual*, const JPH::BodyID&, const JPH::SubShapeID&, JPH::RVec3Arg, JPH::Vec3Arg,
+                        JPH::CharacterContactSettings& s) override { hold(s); }
+    void OnContactPersisted(const JPH::CharacterVirtual*, const JPH::BodyID&, const JPH::SubShapeID&, JPH::RVec3Arg, JPH::Vec3Arg,
+                            JPH::CharacterContactSettings& s) override { hold(s); }
+};
+
+// A character's move works in its own thread's scratch memory: the world's is one LIFO stack, which two threads
+// moving characters at once would tear (ADR-0562).
+JPH::TempAllocator& characterScratch() {
+    thread_local JPH::TempAllocatorImplWithMallocFallback scratch(1024 * 1024);
+    return scratch;
+}
+
 struct PhysicsWorld::Impl {
     // Declared before physicsSystem so they outlive it (members destruct in
     // reverse order — physicsSystem references these interfaces).
     JPH::TempAllocatorImpl tempAllocator{10 * 1024 * 1024};
+    DecideContacts decideContacts;
     // Either a JoltJobAdapter over our pool, or a JobSystemSingleThreaded; chosen
     // in initialize() once we know whether a pool was supplied.
     std::unique_ptr<JPH::JobSystem> jobSystem;
@@ -640,6 +665,7 @@ CharacterId PhysicsWorld::addCharacter(Real halfHeight, Real radius,
     ch.controller = new JPH::CharacterVirtual(settings, toJoltR(position),
                                               JPH::Quat::sIdentity(),
                                               &impl->physicsSystem);
+    ch.controller->SetListener(&impl->decideContacts);
     impl->characters.push_back(std::move(ch));
     return static_cast<CharacterId>(impl->characters.size() - 1);
 }
@@ -706,7 +732,7 @@ void PhysicsWorld::moveCharacter(CharacterId id, const Vec3& velocity, Real dt) 
                        impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(
                            Layers::MOVING),
                        impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING),
-                       {}, {}, impl->tempAllocator);
+                       {}, {}, characterScratch());
 }
 
 void PhysicsWorld::moveCharacterFree(CharacterId id, const Vec3& velocity, Real dt) {
@@ -722,7 +748,7 @@ void PhysicsWorld::moveCharacterFree(CharacterId id, const Vec3& velocity, Real 
     ch->ExtendedUpdate(static_cast<float>(dt), JPH::Vec3::sZero(), settings,
                        impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
                        impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING),
-                       {}, {}, impl->tempAllocator);
+                       {}, {}, characterScratch());
 }
 
 bool PhysicsWorld::jumpCharacter(CharacterId id, Real speed) {
@@ -813,6 +839,17 @@ bool PhysicsWorld::setCharacterHeight(CharacterId id, Real halfHeight,
     return true;
 }
 
+bool PhysicsWorld::dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) const {
+    if (!impl) return false;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
+    impl->physicsSystem.GetBroadPhaseQuery().CollideAABox(JPH::AABox(toJolt(centre - halfExtent), toJolt(centre + halfExtent)), hits,
+                                                          impl->physicsSystem.GetDefaultBroadPhaseLayerFilter(Layers::MOVING),
+                                                          impl->physicsSystem.GetDefaultLayerFilter(Layers::MOVING));
+    for (const JPH::BodyID& id : hits.mHits)
+        if (impl->bodies().GetMotionType(id) == JPH::EMotionType::Dynamic) return true;
+    return false;
+}
+
 Vec3 PhysicsWorld::characterPosition(CharacterId id) const {
     if (!impl || id >= impl->characters.size()) return Vec3();
     const JPH::CharacterVirtual* ch = impl->characters[id].controller.GetPtr();
@@ -833,13 +870,16 @@ bool PhysicsWorld::castRay(const Vec3& origin, const Vec3& dirAndLength,
     return true;
 }
 
-bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& out) const {
+bool PhysicsWorld::castRayHit(const Vec3& origin, const Vec3& dirAndLength, RayHit& out, PhysicsBodyId ignore) const {
     if (!impl) return false;
     JPH::RRayCast ray{JPH::RVec3(origin.x, origin.y, origin.z),
                       JPH::Vec3(static_cast<float>(dirAndLength.x), static_cast<float>(dirAndLength.y),
                                 static_cast<float>(dirAndLength.z))};
     JPH::RayCastResult hit;
-    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit)) return false;
+    // a filter, not a re-cast from the far side: a convex body is solid to a ray that starts inside it
+    // (an invalid id matches no body)
+    const JPH::IgnoreSingleBodyFilter skip{JPH::BodyID(ignore)};
+    if (!impl->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit, {}, {}, skip)) return false;
     const JPH::RVec3 p = ray.GetPointOnRay(hit.mFraction);
     out.point = Vec3(p.GetX(), p.GetY(), p.GetZ());
     out.body = hit.mBodyID.GetIndexAndSequenceNumber();
@@ -874,6 +914,89 @@ uint8_t PhysicsWorld::bodySurface(PhysicsBodyId id) const {
     const JPH::BodyID b(id);
     if (!impl->bodies().IsAdded(b)) return 0;
     return static_cast<uint8_t>(impl->bodies().GetUserData(b) & 0xFF);
+}
+
+// (the one sweep both ask: every hit, or the nearest)
+namespace {
+class SkipSorted final : public JPH::BodyFilter {
+public:
+    explicit SkipSorted(const std::vector<PhysicsBodyId>& ids) : ids_(ids) {}
+    bool ShouldCollide(const JPH::BodyID& id) const override {
+        return !std::binary_search(ids_.begin(), ids_.end(), id.GetIndexAndSequenceNumber());
+    }
+    bool ShouldCollideLocked(const JPH::Body& b) const override { return ShouldCollide(b.GetID()); }
+
+private:
+    const std::vector<PhysicsBodyId>& ids_;
+};
+}  // namespace
+
+void PhysicsWorld::sweepBoxAll(const Vec3& halfExtent, const Vec3& from, const Quat& orientation, const Vec3& motion,
+                               const std::vector<PhysicsBodyId>& ignore, std::vector<SweepHit>& out) const {
+    if (!impl) return;
+    const std::size_t first = out.size();
+    const JPH::BoxShape box(JPH::Vec3(static_cast<float>(halfExtent.x), static_cast<float>(halfExtent.y),
+                                      static_cast<float>(halfExtent.z)));
+    const JPH::Quat q(static_cast<float>(orientation.x), static_cast<float>(orientation.y),
+                      static_cast<float>(orientation.z), static_cast<float>(orientation.w));
+    const JPH::RMat44 start = JPH::RMat44::sRotationTranslation(q, JPH::RVec3(from.x, from.y, from.z));
+    const JPH::Vec3 dir(static_cast<float>(motion.x), static_cast<float>(motion.y), static_cast<float>(motion.z));
+    const JPH::RShapeCast cast = JPH::RShapeCast::sFromWorldTransform(&box, JPH::Vec3::sReplicate(1.0f), start, dir);
+    JPH::ShapeCastSettings settings;
+    settings.mReturnDeepestPoint = true;   // (something already in the box at the start is met at fraction 0)
+    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> hits;
+    const JPH::SpecifiedBroadPhaseLayerFilter moving(BroadPhaseLayers::MOVING);
+    const JPH::SpecifiedObjectLayerFilter movingObjects(Layers::MOVING);
+    const SkipSorted skip(ignore);
+    impl->physicsSystem.GetNarrowPhaseQuery().CastShape(cast, settings, JPH::RVec3::sZero(), hits, moving, movingObjects,
+                                                        skip);
+    for (const JPH::ShapeCastResult& h : hits.mHits) {
+        SweepHit s;
+        s.fraction = static_cast<Real>(h.mFraction);
+        const JPH::Vec3 p = h.mContactPointOn2;
+        s.point = Vec3(p.GetX(), p.GetY(), p.GetZ());
+        s.body = h.mBodyID2.GetIndexAndSequenceNumber();
+        const JPH::Vec3 v = impl->bodies().GetLinearVelocity(h.mBodyID2);
+        s.velocity = Vec3(v.GetX(), v.GetY(), v.GetZ());
+        out.push_back(s);
+    }
+    // ...and the characters: a capsule is in the box's way when its middle comes within the box's half width and its
+    // own radius of the line the box's middle runs along (measured in the box's turn), between the start and the end
+    const Real length = motion.length();
+    if (length > 0) {
+        const Quat inv = orientation.conjugate();
+        const Vec3 axis = inv.rotate(motion) * (1 / length);
+        for (const Impl::Character& ch : impl->characters) {
+            if (!ch.controller) continue;
+            const JPH::RVec3 cp = ch.controller->GetPosition();
+            const Vec3 local = inv.rotate(Vec3(cp.GetX(), cp.GetY(), cp.GetZ()) - from);
+            const Real along = local.x * axis.x + local.y * axis.y + local.z * axis.z;
+            const Vec3 across = local - axis * along;
+            const Real reach = static_cast<Real>(ch.radius);
+            if (std::fabs(across.x) > halfExtent.x + reach) continue;
+            if (std::fabs(across.y) > halfExtent.y + static_cast<Real>(ch.halfHeight) + reach) continue;
+            const Real front = along - halfExtent.z - reach;
+            if (along + halfExtent.z + reach < 0 || front > length) continue;
+            SweepHit s;
+            s.fraction = std::max(Real(0), front / length);
+            s.point = Vec3(cp.GetX(), cp.GetY(), cp.GetZ());
+            const JPH::Vec3 v = ch.controller->GetLinearVelocity();
+            s.velocity = Vec3(v.GetX(), v.GetY(), v.GetZ());
+            s.character = true;
+            out.push_back(s);
+        }
+    }
+    std::sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(),
+              [](const SweepHit& a, const SweepHit& b) { return a.fraction < b.fraction; });
+}
+
+bool PhysicsWorld::sweepBox(const Vec3& halfExtent, const Vec3& from, const Quat& orientation, const Vec3& motion,
+                            const std::vector<PhysicsBodyId>& ignore, SweepHit& out) const {
+    std::vector<SweepHit> all;
+    sweepBoxAll(halfExtent, from, orientation, motion, ignore, all);
+    if (all.empty()) return false;
+    out = all.front();
+    return true;
 }
 
 Vec3 PhysicsWorld::characterVelocity(CharacterId id) const {
@@ -1025,6 +1148,62 @@ Real PhysicsWorld::launchAccel(const VehicleConfig& config, Real friction, Real 
         if (w.vehicleVelocity(car).length() >= toSpeed) return toSpeed / (i * dt);
     }
     return 0;
+}
+
+PhysicsWorld::CarMeasures PhysicsWorld::measureCar(const VehicleConfig& config, Real friction) {
+    constexpr Real kLaunchTo = 10.0, kBrakeFrom = 15.0;   // m/s (launchAccel's own 10)
+    CarMeasures out;
+    PhysicsWorld w;
+    if (!w.initialize()) return out;
+    w.addBox(Vec3(3000, 1, 3000), Vec3(0, -1, 0), Quat::identity(), BodyMotion::Static, 0.0, friction);
+    w.optimizeBroadPhase();
+    const VehicleId car = w.addVehicle(config, Vec3(0, spawnHeight(config), 0), Quat::identity());
+    if (car == INVALID_VEHICLE) return out;
+    const Real dt = kDefaultFixedStep;
+    const int perSecond = static_cast<int>(std::lround(1.0 / dt));
+    // standing: four seconds held on the brake, the springs' bounce died away
+    for (int i = 0; i < perSecond * 4; ++i) {
+        w.setVehicleInput(car, 0, 0, 1);
+        w.update(dt);
+    }
+    out.restHeight = w.vehiclePosition(car).y;
+    // pulling away at full throttle
+    for (int i = 1; i <= perSecond * 15; ++i) {
+        w.setVehicleInput(car, 1.0, 0, 0);
+        w.update(dt);
+        if (w.vehicleVelocity(car).length() >= kLaunchTo) {
+            out.launch = kLaunchTo / (i * dt);
+            break;
+        }
+    }
+    // braking from 15 m/s with the full pedal
+    w.setVehicleMotion(car, w.vehicleOrientation(car).rotate(Vec3(0, 0, kBrakeFrom)));
+    for (int i = 1; i <= perSecond * 15; ++i) {
+        w.setVehicleInput(car, 0, 0, 1.0);
+        w.update(dt);
+        if (w.vehicleVelocity(car).length() < 0.1) {
+            out.brake = kBrakeFrom / (i * dt);
+            break;
+        }
+    }
+    return out;
+}
+
+void PhysicsWorld::setVehicleMotion(VehicleId id, const Vec3& velocity) {
+    if (!impl || id >= impl->vehicles.size()) return;
+    Impl::Vehicle& v = impl->vehicles[id];
+    if (v.body.IsInvalid() || !v.constraint) return;
+    JPH::BodyInterface& bi = impl->bodies();
+    bi.SetLinearVelocity(v.body, JPH::Vec3(static_cast<float>(velocity.x), static_cast<float>(velocity.y),
+                                           static_cast<float>(velocity.z)));
+    bi.SetAngularVelocity(v.body, JPH::Vec3::sZero());
+    const JPH::Vec3 fwd = bi.GetRotation(v.body).RotateAxisZ();
+    const float forward = fwd.GetX() * static_cast<float>(velocity.x) + fwd.GetY() * static_cast<float>(velocity.y) +
+                          fwd.GetZ() * static_cast<float>(velocity.z);
+    for (JPH::Wheel* w : v.constraint->GetWheels()) {
+        const float r = w->GetSettings()->mRadius;
+        if (r > 0) w->SetAngularVelocity(forward / r);
+    }
 }
 
 PhysicsWorld::VehicleId PhysicsWorld::addVehicle(const VehicleConfig& cfg,

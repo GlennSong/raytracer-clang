@@ -2,6 +2,7 @@
 #define RAYTRACER_ENGINE_PROCGEN_CITY_POLYGON_H
 
 #include "../../../rt_math.h"   // Real
+#include <cstdint>
 #include <vector>
 
 namespace engine {
@@ -41,8 +42,21 @@ inline Vec2 normalize(const Vec2& v) {
 // right normal (e.y, -e.x) is the outward one — what every skirt/step emitter
 // uses); see inset(), which wants the inward direction explicitly.
 inline Vec2 perp(const Vec2& v) { return {-v.y, v.x}; }
+// The KERB side of travel along `dir`. Named for the maths, not the road: in world x/z (y up) (dir.y, -dir.x)
+// points to the driver's LEFT -- traffic keeps left, UK/Japan style (Glenn, 2026-10-02: "I want to keep it that
+// way"). Lanes fill this half of a two-way road, and a bus stop's kerb is on this side.
+inline Vec2 rightOf(const Vec2& dir) { return {dir.y, -dir.x}; }
 inline Real distance(const Vec2& a, const Vec2& b) { return (a - b).length(); }
 inline Vec2 lerp(const Vec2& a, const Vec2& b, Real t) { return a + (b - a) * t; }
+// Two plan points are the same place within the tolerance: the DISTANCE between them is no more than `eps` (a circle,
+// as every same-point check in the road code measures it -- `distance(a, b) < tolerance` -- so moving one of those to
+// this changes nothing but the name). NOT each coordinate on its own, which is what the Vec3 approxEqual in rt_math.h
+// asks. Pass a named tolerance (rt_math.h kSamePoint, kWrittenStation). The same point is always the same (infinite
+// coordinates too); a NaN coordinate: false.
+inline bool approxEqual(const Vec2& a, const Vec2& b, Real eps) {
+    const Real dx = comparedDifference(a.x, b.x), dy = comparedDifference(a.y, b.y);
+    return std::sqrt(dx * dx + dy * dy) <= eps;
+}
 
 using Poly2 = std::vector<Vec2>;
 
@@ -51,11 +65,22 @@ Real signedArea(const Poly2& poly);
 inline Real area(const Poly2& poly) { return std::abs(signedArea(poly)); }
 inline bool isCCW(const Poly2& poly) { return signedArea(poly) > 0; }
 void ensureCCW(Poly2& poly);           // reverse in place if wound CW
+// AN OUTLINE'S OWN NUMBER (#317 step 6, ADR-0503): a hash of the ring itself, its corners rounded to the centimetre, read
+// counter-clockwise from its lowest corner (least x, then least y). The same ring gives the same number wherever it sits
+// in a list, whichever corner it starts at and whichever way it is wound; move any corner a centimetre and it changes.
+// It is what a block's and a lot's dice are seeded from, so an edit elsewhere leaves them alone.
+uint32_t outlineKey(const Poly2& poly);
+// ...and the ring turned (not reversed) to start at that same lowest corner, so whatever walks it from its first corner
+// (the parcel walk) walks every copy of it the same way.
+void startAtLowestCorner(Poly2& poly);
 
 Vec2 centroid(const Poly2& poly);      // area centroid (falls back to vertex mean)
 Real perimeter(const Poly2& poly);
 void bounds(const Poly2& poly, Vec2& lo, Vec2& hi);
 bool pointInPolygon(const Poly2& poly, const Vec2& p);   // ray-cast, edge-inclusive-ish
+// A point inside `poly` (by pointInPolygon): its centroid when that is inside, else the middle of the widest stretch
+// inside along the horizontal line through the centroid (a C- or L-shaped ring's centroid can lie outside it).
+Vec2 interiorPoint(const Poly2& poly);
 
 // Oriented minimum-area bounding box, aligned to a convex-hull edge (the optimal
 // rectangle is always edge-aligned). axis[0]/axis[1] are unit and perpendicular;

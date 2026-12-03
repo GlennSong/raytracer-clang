@@ -16,6 +16,15 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Threads back the JobSystem (and the offline tracer that now uses it).
 find_package(Threads REQUIRED)
 
+# THE SAME NUMBERS ON EVERY MACHINE (#102, #166, #206): every seed must grow the same city on Linux and macOS, and a car
+# must climb the same ledge. Apple's clang contracts a*b+c into one fused multiply-add on arm64 by default; x86-64's
+# baseline has no FMA, so there the expression rounds twice. Contraction off makes arm64 round like x86 (and changes
+# nothing on x86). Jolt's own switch for the same (CROSS_PLATFORM_DETERMINISTIC) is set with the physics below.
+option(RT_DETERMINISTIC_FP "Round floating point the same on every platform (no FMA contraction)" ON)
+if(RT_DETERMINISTIC_FP AND (CMAKE_CXX_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
+    add_compile_options(-ffp-contract=off)
+endif()
+
 # On Windows the UCRT headers gate M_PI (and the other M_* math constants)
 # behind _USE_MATH_DEFINES. clang targets the MSVC runtime here, so define it
 # project-wide before any translation unit includes <cmath>. No-op elsewhere.
@@ -43,6 +52,7 @@ add_library(engine_core STATIC
     src/curve.cpp
     src/log.cpp
     src/job_system.cpp
+    src/sim_phase.cpp
     src/renderer/settings.cpp
     src/renderer/light_clusters.cpp
     src/renderer/probe_grid.cpp
@@ -61,11 +71,14 @@ add_library(engine_core STATIC
     src/engine/components.cpp
     src/engine/application.cpp
     src/engine/application_commands.cpp
+    src/engine/application_report.cpp
     src/engine/state_stack.cpp
     src/engine/states/playing_state.cpp
     src/engine/states/debug_overlay_state.cpp
+    src/engine/states/field_report_state.cpp
     src/engine/states/editor_state.cpp
     src/engine/screenshot.cpp
+    src/engine/field_report.cpp
     src/engine/mesh_shapes.cpp
     src/engine/mesh_words.cpp
     src/engine/mesh_surfaces.cpp
@@ -100,6 +113,9 @@ add_library(engine_core STATIC
     src/engine/procgen/height_pyramid.cpp
     src/engine/procgen/lsystem.cpp
     src/engine/procgen/skeleton.cpp
+    src/engine/procgen/proc_model.cpp
+    src/engine/procgen/model_file.cpp
+    src/engine/procgen/model_store.cpp
     src/engine/procgen/tree.cpp
     src/engine/procgen/tree_recipe.cpp
     src/engine/procgen/tree_lods.cpp
@@ -182,7 +198,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_network.cpp
     src/engine/procgen/city/street_kit.cpp
     src/engine/procgen/city/street_furniture.cpp
-    src/engine/procgen/city/street_names.cpp     # streets as named chains (tools/city_street_names.py, in C++)
+    src/engine/procgen/city/street_names.cpp     # the planner's street-name generator (ADR-0420)
     src/engine/procgen/city/street_signs.cpp     # street name signs: plan, lettered atlas, meshes
     src/engine/text/font.cpp                     # TrueType text into images (stb_truetype)
     src/engine/ui/ui_text.cpp                    # the game UI's words: glyph atlases as UI quads (ADR-0250)
@@ -200,6 +216,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/roads/road_entity.cpp
     src/engine/procgen/city/roads/road_builder.cpp
     src/engine/procgen/city/roads/ground_grid.cpp
+    src/engine/procgen/city/roads/lane_graph.cpp   # the driving model's road data (design 5.2, #236)
     src/engine/procgen/city/road_semantics.cpp
     src/engine/procgen/city/road_rules.cpp
     src/engine/procgen/city/road_offset.cpp
@@ -209,12 +226,17 @@ add_library(engine_core STATIC
     src/engine/procgen/city/city_lots.cpp
     src/engine/procgen/city/structure_set.cpp
     src/engine/procgen/city/block_grade.cpp
-    src/engine/ai/nav_graph.cpp
-    src/engine/ai/pathfind.cpp
     src/engine/asset_root.cpp
     src/engine/script_assets.cpp
     src/engine/script_watch.cpp
     src/engine/level_loader.cpp
+    src/engine/model_spawn.cpp      # a model into the world: materials and collision shapes (#191)
+    src/engine/prefab_stamp.cpp     # a prefab stamped as one entity (#191)
+    src/engine/prefab_batch.cpp     # copies of a prefab drawn in shared groups, no entity each (#315)
+    src/engine/spot_book.cpp        # who is using which spot a body takes: the city's people and the player (ADR-0576)
+    src/engine/model_motion.cpp     # a model instance's moving nodes (#191)
+    src/engine/model_inspect.cpp    # a stamped model described: its tree as data (#191)
+    src/engine/model_overlay.cpp    # a stamped model's shapes, markers and joints as debug lines (#191)
     src/engine/drawn_road.cpp
     src/engine/level_params.cpp
     src/engine/level_writer.cpp
@@ -271,7 +293,11 @@ add_library(engine_core STATIC
     src/engine/systems/door_system.cpp
     src/engine/systems/ladder_system.cpp
     src/engine/systems/elevator_system.cpp
+    src/engine/systems/model_motion_system.cpp   # moves model instances and their kinematic bodies (#191)
+    src/engine/systems/model_overlay_system.cpp  # draws them when asked (#191)
     src/engine/systems/interaction_system.cpp
+    src/engine/systems/prefab_use_system.cpp     # stamped prefabs offer their uses to the broker (#191 step 9)
+    src/engine/prefab_use.cpp                    # what a person can do to a stamped prefab
     src/engine/systems/interact_broker_system.cpp
     src/engine/systems/tool_cycle_system.cpp
     src/engine/systems/beacon_light_system.cpp
@@ -293,6 +319,15 @@ add_library(engine_core STATIC
     # the core is what lets a plain engine app carry none of the city's code.
 )
 target_include_directories(engine_core SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/third_party)
+# Developer tools in the game itself (field reports: F9, engine/field_report.h). ON for every build we run; a
+# shipped build turns it OFF and the key, the box and the issue filer are compiled out.
+option(RT_DEV_TOOLS "Build the in-game developer tools (F9 field reports)" ON)
+if(RT_DEV_TOOLS)
+    target_compile_definitions(engine_core PUBLIC RT_DEV_TOOLS=1)
+endif()
+# the report's issue filer (tools/file_report.py) is found in the source tree when the viewer runs elsewhere
+set_source_files_properties(src/engine/application_report.cpp PROPERTIES
+                            COMPILE_DEFINITIONS RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # Build identity (ADR-0084): `git describe` at configure time into a generated header, so logs, the
 # `info` control verb and bundle manifests can say which engine built what. Content keys, not this
 # string, decide whether a bundle is current — a stale describe after commits is only cosmetic.
@@ -324,6 +359,29 @@ add_library(meshopt_codecs STATIC
 )
 target_include_directories(meshopt_codecs SYSTEM PUBLIC ${CMAKE_SOURCE_DIR}/third_party/meshoptimizer/src)
 target_link_libraries(engine_core PUBLIC meshopt_codecs)
+
+# Manifold (Apache-2.0, third_party/manifold, v3.5.5): exact booleans on closed meshes, behind the engine's own words
+# MeshBuilder::boolean / mesh.union, mesh.subtract, mesh.intersect (#191 step 3). Only engine/mesh_boolean.cpp includes
+# it. Built static, single-threaded, without its 2-D cross sections, tests or bindings; in a function so the switches
+# it reads do not leak into the rest of this build.
+if(NOT EXISTS "${CMAKE_SOURCE_DIR}/third_party/manifold/CMakeLists.txt" AND Git_FOUND)
+    execute_process(COMMAND ${GIT_EXECUTABLE} submodule update --init -- third_party/manifold
+                    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+function(rt_add_manifold)
+    set(BUILD_SHARED_LIBS OFF)
+    set(MANIFOLD_CROSS_SECTION OFF)
+    set(MANIFOLD_TEST OFF)
+    set(MANIFOLD_PAR OFF)
+    set(MANIFOLD_PYBIND OFF)
+    set(MANIFOLD_CBIND OFF)
+    set(MANIFOLD_JSBIND OFF)
+    set(MANIFOLD_DEBUG OFF)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/third_party/manifold ${CMAKE_BINARY_DIR}/manifold EXCLUDE_FROM_ALL)
+endfunction()
+rt_add_manifold()
+target_sources(engine_core PRIVATE src/engine/mesh_boolean.cpp)
+target_link_libraries(engine_core PRIVATE manifold)
 
 # Dear ImGui (ADR-0011): core + ImGuizmo compile inside engine_core (the
 # panels/gizmos live there); platform backends (GLFW/Metal) attach per host.
@@ -439,13 +497,17 @@ if(RT_ENABLE_SCRIPTING)
     target_sources(engine_core PRIVATE
         src/engine/scripting/script_vm.cpp
         src/engine/scripting/script_modules.cpp
+        src/engine/scripting/model_recipes.cpp
+        src/engine/scripting/prefab_list.cpp
         src/engine/scripting/procgen_bindings.cpp
         src/engine/scripting/gameplay_bindings.cpp
         src/engine/scripting/script_system.cpp
         src/engine/scripting/lua_json.cpp
         src/engine/scripting/vehicle_spec.cpp
+        src/engine/scripting/fleet_lua.cpp      # a level's fleet as the engine reads it: slots, sizes, what the roads are checked against (ADR-0435)
         src/engine/scripting/carry_items.cpp
         src/engine/scripting/trades_lua.cpp
+        src/engine/scripting/open_lots_lua.cpp
         src/engine/scripting/lights_lua.cpp
         src/engine/scripting/clouds_lua.cpp
         src/engine/scripting/street_props_spec.cpp
@@ -460,6 +522,117 @@ if(RT_ENABLE_SCRIPTING)
 endif()
 
 # ============================================================
+# driving — the driving model, rebuilt as its own library (#234,
+# docs/driving-model-design.md section 3). It is given a lane graph (and, as the
+# tasks after #234 land, a rule set and vehicle classes), is told "start this
+# trip", steps the traffic and reports events. Links engine_core ONLY and
+# includes nothing from citysim, the renderer, the entity world, the physics
+# wrapper or Lua; citysim links `driving` (the arrow goes one way: citysim ->
+# driving -> engine_core). driving_tests checks the includes of every file in
+# src/apps/driving and fails if one reaches past that line.
+# ============================================================
+add_library(driving STATIC
+    src/apps/driving/act.cpp             # speeding up, following and stopping: the move step's formulas (#253)
+    src/apps/driving/announce.cpp        # the board: who will be on which crossing point, and when (#262)
+    src/apps/driving/conflict.cpp        # who goes first where two cars' paths meet: the one resolver (#263)
+    src/apps/driving/decide.cpp         # rules' answers combined into one decision, with its reasons (#252)
+    src/apps/driving/driving.cpp
+    src/apps/driving/give_way.cpp        # judging the gaps a driver gives way by at junctions; patience (#262)
+    src/apps/driving/junction_plan.cpp   # each driver's plan for the junctions ahead: connector, waiting points (#260)
+    src/apps/driving/measure.cpp         # the plan's measurements table, counted while the tick runs (#257)
+    src/apps/driving/contact.cpp         # body against body on the plan: the one test (measurements, crashes)
+    src/apps/driving/notice.cpp         # facts: what a driver can notice, registered by name (#251)
+    src/apps/driving/right_of_way.cpp    # who gives way to whom at every junction, worked out at load (#260)
+    src/apps/driving/road_rules.cpp      # the graph's regulation kinds bound to the rule set's devices (#251)
+    src/apps/driving/room.cpp            # room beyond a junction, asked for and granted one car at a time (#264)
+    src/apps/driving/things.cpp          # what is in a driver's way, whatever it is, and going round it (ADR-0451)
+    src/apps/driving/lane_change.cpp     # lane changes: the lane the route needs, MOBIL's safe gap, the move (sitting 5)
+    src/apps/driving/route.cpp           # a vehicle class bound to the road for the one router (roads/route.h, ADR-0467)
+    src/apps/driving/signal_programme.cpp   # the traffic lights' clock: programmes, yellow, a pure function of time (#261)
+    src/apps/driving/rule_set.cpp
+    src/apps/driving/trace.cpp           # each car's recent decisions, and the driver card (#256)
+    src/apps/driving/traffic_state.cpp   # each car's record and each path's cars in order (#249)
+    src/apps/driving/trip_places.cpp     # where trips can begin and end, for a host that sends cars anywhere (#255)
+    src/apps/driving/vehicle_class.cpp
+    src/apps/driving/wait_graph.cpp      # who is waiting for whom, and its loops (#256)
+)
+target_compile_options(driving PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(driving PUBLIC engine_core)
+if(RT_ENABLE_SCRIPTING)
+    # The one place the driving library meets Lua: the rule-set reader (#250). Lua comes through engine_core.
+    target_sources(driving PRIVATE src/apps/driving/scripting/lua_table_reader.cpp   # what the readers share
+                                   src/apps/driving/scripting/rule_set_lua.cpp
+                                   src/apps/driving/scripting/rules_lua.cpp          # + the rules, compiled (#252)
+                                   src/apps/driving/scripting/vehicle_class_lua.cpp)   # + the vehicles' driving blocks (#248)
+endif()
+
+# The driving library's own headless tests: engine_core + driving, never citysim.
+add_executable(driving_tests tests/main.cpp tests/test_driving.cpp tests/test_driving_rules.cpp
+    tests/test_driving_vehicles.cpp tests/test_driving_traffic.cpp tests/test_driving_notice.cpp
+    tests/test_driving_decide.cpp tests/test_driving_route.cpp
+    tests/test_driving_tick.cpp     # the three-step tick: speed, following, stopping, arriving (#253)
+    tests/test_driving_trace.cpp    # the decision trace, the driver card and the wait-for graph (#256)
+    tests/test_driving_measure.cpp  # the measurements table's arithmetic, breaches staged by hand (#257)
+    tests/test_driving_trip_places.cpp   # where trips begin and end; routes with no lane change; default limits (#255)
+    tests/test_driving_junctions.cpp     # who gives way to whom at load, and each driver's junction plan (#260)
+    tests/test_driving_give_way.cpp      # announcing, and giving way at junctions, on synthetic roads (#262)
+    tests/test_driving_conflict.cpp      # the one conflict resolver's guarantees: order, consistent, answers, no rings (#263)
+    tests/test_driving_control_plan.cpp  # the lab's placement policy on the synthetic grid, and the table from it (#240)
+    tests/driving_test_roads.cpp)  # small realistic road networks for the driving tests (#254)
+target_include_directories(driving_tests PRIVATE src tests)
+target_compile_options(driving_tests PRIVATE -Wall -Wextra)
+target_compile_definitions(driving_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+target_link_libraries(driving_tests PRIVATE engine_core driving)
+add_test(NAME driving_tests COMMAND driving_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+
+# ============================================================
+# brain — the agent brain's core (docs/agent-brain-design.md, ADR-0440): each
+# person's record (intent, plan, doing, what they have), the machine that moves
+# them from state to state as assets/scripts/brain.lua says, and the trip
+# planner it plans with. It meets the world only through the interfaces in
+# brain_skills.h, so it is tested with stand-in skills and is not yet wired
+# into the crowd. It includes nothing from the city sim (city_sim.h), the
+# renderer, the entity world or the physics wrapper; brain_tests checks the
+# includes of every file in src/apps/citysim/brain. The arrows go one way:
+# citysim -> brain -> driving -> engine_core.
+# The trip planner (trip_plan.cpp, with its Lua reader) is compiled HERE, once,
+# and citysim gets it by linking brain: the brain plans with the same planner
+# the one-agent lab uses, not a copy.
+# ============================================================
+add_library(brain STATIC
+    src/apps/citysim/trip_plan.cpp             # the trip planner: every way of travelling priced leg by leg (ADR-0415)
+    src/apps/citysim/brain/brain.cpp           # the machine: events in, each person moved from state to state
+    src/apps/citysim/brain/brain_table.cpp     # the states and transitions, checked and compiled from the data
+    src/apps/citysim/brain/brain_states.cpp    # what each state does, registered under its name
+    src/apps/citysim/brain/brain_planner.cpp   # the plan layer: the trip planner asked, the answer in fixed legs
+    src/apps/citysim/brain/brain_driving.cpp   # the drive skill and the road questions, over the driving library
+)
+target_compile_options(brain PRIVATE -Wall -Wextra -Wpedantic)
+target_include_directories(brain PRIVATE src)
+target_link_libraries(brain PUBLIC engine_core driving)
+if(RT_ENABLE_SCRIPTING)
+    target_sources(brain PRIVATE src/apps/citysim/brain/scripting/brain_lua.cpp   # brain.lua
+                                 src/apps/citysim/scripting/travel_lua.cpp)       # travel.lua
+endif()
+
+# The brain's own headless tests: engine_core + driving + brain, never citysim. Its own program, so the test that
+# counts allocations can replace the global operator new without touching any other suite. They run on the shipped
+# brain.lua, so they are built only with the scripting layer.
+if(RT_ENABLE_SCRIPTING)
+    add_executable(brain_tests tests/main.cpp
+        tests/brain_fakes.cpp          # stand-in world and skills: deterministic, by the clock
+        tests/test_brain_table.cpp     # the record's size; the data's honesty; the shipped brain.lua and travel.lua
+        tests/test_brain_trip.cpp      # one person's trips: plan, states and times; interruptions; far and near
+        tests/test_brain_scale.cpp     # 1,000 people: the same hash twice; no allocation in a transition
+        tests/test_brain_driving.cpp)  # the real drive skill over the driving library
+    target_include_directories(brain_tests PRIVATE src tests)
+    target_compile_options(brain_tests PRIVATE -Wall -Wextra)
+    target_compile_definitions(brain_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(brain_tests PRIVATE engine_core driving brain)
+    add_test(NAME brain_tests COMMAND brain_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
+
+# ============================================================
 # citysim — the living-world APPLICATION library (ADR-0060…0066). The agent
 # city sim, traffic, places, and its render bridge: an application built ON the
 # engine, not part of it. Links engine_core (the only arrow — citysim depends on
@@ -470,33 +643,38 @@ endif()
 # host alongside Jolt, exactly as engine_core keeps Jolt systems out).
 # ============================================================
 add_library(citysim STATIC
-    src/apps/citysim/traffic_signal.cpp
-    src/apps/citysim/traffic_rules.cpp
+    src/apps/citysim/control_policy_file.cpp   # the shared control placement policy, read from its files (ADR-0422)
     src/apps/citysim/city_goals.cpp
     src/apps/citysim/city_roles.cpp
     src/apps/citysim/activities.cpp
-    src/apps/citysim/city_transit.cpp   # carrying people: the shared ride primitive
-    src/apps/citysim/city_dispatch.cpp   # hailing a ride: the matching policy
-    src/apps/citysim/city_bus.cpp   # fixed-loop transit: derived routes and stops
     src/apps/citysim/rail_sim.cpp   # trains on the road builder's tracks: lines, timetable, carriage poses
     src/apps/citysim/city_rail_riders.cpp   # people taking the train: stations on the streets, who is where
     src/apps/citysim/station_boards.cpp   # the stations' names on their platforms
     src/apps/citysim/station_entrance.cpp   # the pavilion over each station's way in
     src/apps/citysim/rail_board.cpp   # a platform's departure board: next trains, minutes away
-    src/apps/citysim/bus_stop_props.cpp   # the pole, sign and bench you can see
     src/apps/citysim/city_map_raster.cpp  # the map tool's picture: the city SVG, rasterized (nanosvg)
     src/apps/citysim/places.cpp          # places layer: buildings → routable POIs (ADR-0066)
     src/apps/citysim/place_kinds.cpp     # what kind each place is, its tags, a home's dwellings (places.lua)
     src/apps/citysim/households.cpp      # ages, life stages, households in the dwellings (people.lua)
     src/apps/citysim/relationships.cpp   # surface-level social graph (ADR-0066)
     src/apps/citysim/city_sim.cpp
+    src/apps/citysim/city_walk_points.cpp   # the sim's walk points: places on the road model's walks (the street map's nodes were)
+    src/apps/citysim/city_driving.cpp   # the drivers handed to the new driving model (v2, #255)
+    src/apps/citysim/city_buses.cpp   # the people on the buses (ADR-0484)
+    src/apps/citysim/city_bus_cabin.cpp   # the bus's rules for a rider (ADR-0486)
+    src/apps/citysim/city_car.cpp       # a household's car as one entity: its components (ADR-0444)
+    src/apps/citysim/city_poses.cpp     # where the city's bodies are each fixed step: cars and walkers (ADR-0454)
     src/apps/citysim/city_render.cpp
     src/apps/citysim/city_spectate.cpp   # spectate camera: cycle + follow NPCs (headless-safe)
+    # (trip_plan.cpp, the trip planner, is compiled in the `brain` library above, which citysim links)
+    src/apps/citysim/city_brain.cpp      # the resident with the agent brain: the world, walking and driving for real (ADR-0441)
+    src/apps/citysim/city_brain_system.cpp   # ...seen and told: brain?, goto, the markers and the plan drawn
+    src/apps/citysim/brain_people.cpp    # the brain's people from the city's own households (ADR-0490)
     src/apps/citysim/city_traffic_audio.cpp   # ambient traffic engine note (voice pool)
     src/apps/citysim/city_meshes.cpp
 )
 target_compile_options(citysim PRIVATE -Wall -Wextra -Wpedantic)
-target_link_libraries(citysim PUBLIC engine_core)
+target_link_libraries(citysim PUBLIC engine_core driving brain)   # driving: the new driving model (citysim.driving = "v2"); brain: the trip planner
 if(RT_ENABLE_SCRIPTING)
     # The citysim-specific Lua readers (moved out of engine_core): they turn Lua
     # goal/fleet tables into citysim types, so they belong to the app, not the core.
@@ -506,7 +684,7 @@ if(RT_ENABLE_SCRIPTING)
         src/apps/citysim/scripting/roles_lua.cpp
         src/apps/citysim/scripting/place_kinds_lua.cpp
         src/apps/citysim/scripting/people_lua.cpp
-        src/apps/citysim/scripting/signals_lua.cpp
+        # (travel_lua.cpp, travel.lua's reader, is compiled in the `brain` library with the planner it reads for)
         src/apps/citysim/scripting/vehicle_body.cpp
     )
 endif()
@@ -555,6 +733,7 @@ if(RT_BUILD_ROADS_LANES)
             src/engine/procgen/city/roads/lanes/terrain_recipe.cpp
             src/engine/procgen/city/roads/lanes/polyline_ops.cpp
             src/engine/procgen/city/roads/lanes/lane_expand.cpp
+            src/engine/procgen/city/roads/lanes/walk_lanes.cpp   # the walks for people on foot, from the drawn pavement (ADR-0465)
             src/engine/procgen/city/roads/lanes/vertical_profile.cpp
             src/engine/procgen/city/roads/lanes/road_design.cpp
             src/engine/procgen/city/roads/lanes/deck_height.cpp
@@ -563,11 +742,25 @@ if(RT_BUILD_ROADS_LANES)
             src/engine/procgen/city/roads/lanes/lanes.cpp
             src/engine/procgen/city/roads/lanes/deck_mesh.cpp
             src/engine/procgen/city/roads/lanes/lanes_export.cpp
-            src/engine/procgen/city/roads/lanes/road_twin.cpp
             src/engine/procgen/city/roads/lanes/block_audit.cpp
             src/engine/procgen/city/roads/lanes/interchange.cpp
             src/engine/procgen/city/roads/lanes/city_producer.cpp
             src/engine/procgen/city/roads/lanes/lots_producer.cpp
+            src/engine/procgen/city/roads/lanes/lane_graph_build.cpp   # the lane graph from the built lanes (#237)
+            src/engine/procgen/city/roads/lanes/lane_graph_connect.cpp   # the paths through its junctions (#238)
+            src/engine/procgen/city/roads/lanes/lane_graph_crossings.cpp   # where they cross, join and split (#239)
+            src/engine/procgen/city/roads/lanes/swept_body.cpp   # the ground a long body covers along a path (#284)
+            src/engine/procgen/city/roads/lanes/lane_level.cpp   # the lane graph as a table built from the road model (ADR-0426)
+            src/engine/procgen/city/roads/lanes/road_model_cache.cpp   # a level's built road model saved and read back (ADR-0429)
+            src/engine/procgen/city/roads/lanes/control_plan.cpp   # every junction's control and every road's limit, planned (#240)
+            src/engine/procgen/city/roads/lanes/road_layout.cpp   # the road file's junctions and streets, with ids (ADR-0417)
+            src/engine/procgen/city/roads/road_model.cpp   # the one road model, assembled from a build (ADR-0417)
+            src/engine/procgen/city/roads/route.cpp   # the one route-finder over the lane level, cars and walkers (ADR-0467)
+            src/engine/procgen/city/roads/bus_planner.cpp   # a town's bus lines laid over the road model (ADR-0482)
+            src/engine/procgen/city/roads/road_problem.cpp   # a problem the road build found, as a record (ADR-0438)
+            src/engine/procgen/city/roads/vehicle_size.cpp   # the body a road is checked against per vehicle tag (ADR-0435)
+            src/engine/procgen/city/roads/lane_turns.cpp   # which turns a junction offers, which lane takes each (ADR-0426)
+            src/engine/procgen/city/roads/control_signs.cpp   # the signs that follow from its facts (ADR-0424)
             src/engine/procgen/city/roads/lanes_builder.cpp
         )
         target_link_libraries(engine_core PRIVATE Clipper2 CDT::CDT)
@@ -580,7 +773,10 @@ if(RT_BUILD_ROADS_LANES)
         target_compile_options(lanes_tool PRIVATE -Wall -Wextra)
         target_link_libraries(lanes_tool PRIVATE engine_core citysim)
 
-        add_executable(lanes_tests tests/main.cpp tests/test_lanes.cpp)
+        add_executable(lanes_tests tests/main.cpp tests/test_lanes.cpp
+            tests/test_control_plan.cpp   # every junction's control and every road's limit, planned and carried (#240)
+            tests/test_road_model.cpp     # the road file's layout and the one road model (ADR-0417)
+            tests/test_road_paint.cpp)    # the road paint is read off the road model (ADR-0431)
         target_include_directories(lanes_tests PRIVATE src tests)
         target_compile_options(lanes_tests PRIVATE -Wall -Wextra)
         target_compile_definitions(lanes_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
@@ -605,6 +801,22 @@ target_include_directories(rt_erode PRIVATE src)
 add_executable(rt_bake tools/rt_bake.cpp)
 target_link_libraries(rt_bake PRIVATE engine_core Threads::Threads)
 target_include_directories(rt_bake PRIVATE src)
+
+# The sign kit (ahead of #241): US road signs as data (assets/scripts/signs_us.lua over sign_kit.lua), faces drawn
+# into the road-sign atlas (ADR-0110), models from the mesh words. sign_tool writes the gallery (out/signlab);
+# sign_tests: every sign builds, passes the mesh audit, is deterministic, and a sign written only in Lua builds.
+if(RT_ENABLE_SCRIPTING)
+    target_sources(engine_core PRIVATE src/engine/procgen/world/sign_kit.cpp src/engine/scripting/sign_kit_lua.cpp)
+    add_executable(sign_tool tools/sign_tool.cpp)
+    target_include_directories(sign_tool PRIVATE src)
+    target_compile_options(sign_tool PRIVATE -Wall -Wextra)
+    target_link_libraries(sign_tool PRIVATE engine_core)
+    add_executable(sign_tests tests/main.cpp tests/test_sign_kit.cpp)
+    target_include_directories(sign_tests PRIVATE src tests)
+    target_compile_options(sign_tests PRIVATE -Wall -Wextra)
+    target_link_libraries(sign_tests PRIVATE engine_core)
+    add_test(NAME sign_tests COMMAND sign_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+endif()
 
 # ============================================================
 # Audio (ADR-0069) — miniaudio, a single-header C submodule pinned at a
@@ -723,13 +935,16 @@ target_link_libraries(raytracer PRIVATE engine_core)
 add_executable(run_tests
     tests/main.cpp
     tests/test_bundle.cpp
+    tests/test_lane_graph.cpp
     tests/test_lot_cache.cpp
     tests/test_math.cpp
+    tests/test_tolerance_literals.cpp
     tests/test_slot_map.cpp
     tests/test_sparse_set.cpp
     tests/test_world.cpp
     tests/test_clock.cpp
     tests/test_control_channel.cpp
+    tests/test_field_report.cpp
     tests/test_weather_cycle.cpp
     tests/test_cloud_map.cpp
     tests/test_weather_sim.cpp
@@ -759,6 +974,7 @@ add_executable(run_tests
     tests/test_undo.cpp
     tests/test_hierarchy.cpp
     tests/test_job_system.cpp
+    tests/test_sim_phase.cpp
     tests/test_frustum.cpp
     tests/test_day_night.cpp
     tests/test_sky_chart.cpp
@@ -806,7 +1022,6 @@ add_executable(run_tests
     tests/test_regrade.cpp
     tests/test_earthwork.cpp
     tests/test_winding.cpp
-    tests/test_sim_rate_ab.cpp
     tests/test_city_stages.cpp
     tests/test_road_semantics.cpp
     tests/test_road_layers.cpp
@@ -817,8 +1032,9 @@ add_executable(run_tests
     tests/test_road_rules.cpp
     tests/test_road_weld.cpp
     tests/test_road_spec.cpp
-    tests/test_idm.cpp
     tests/test_street_furniture.cpp
+    tests/test_bus_lines.cpp
+    tests/test_bus_ride.cpp
     tests/test_street_signs.cpp
     tests/test_editable_curve.cpp
     tests/test_curve.cpp
@@ -829,45 +1045,32 @@ add_executable(run_tests
     tests/test_height_pyramid.cpp
     tests/test_residency.cpp
     tests/test_terrain_async.cpp
-    tests/test_nav_graph.cpp
-    tests/test_pathfind.cpp
     tests/test_perception.cpp
     tests/test_agent_memory.cpp
     tests/test_state_machine.cpp
     tests/test_cascade_fit.cpp
     tests/test_fall_respawn.cpp
-    tests/test_traffic_signal.cpp
-    tests/test_traffic_rules.cpp
     tests/test_city_sim.cpp
     tests/test_city_goals.cpp
-    tests/test_city_transit.cpp
-    tests/test_city_dispatch.cpp
-    tests/test_city_taxi.cpp
-    tests/test_city_bus.cpp
     tests/test_rail_sim.cpp
     tests/test_rail_riders.cpp
     tests/test_island_rail.cpp
-    tests/test_city_signals.cpp
     tests/test_city_perception.cpp
     tests/test_driver_agent.cpp
     tests/test_lane_follow.cpp
     tests/test_traffic_sense.cpp
-    tests/test_city_steering.cpp
-    tests/test_city_driver_fsm.cpp
     tests/test_city_fleet.cpp
     tests/test_city_drive.cpp
     tests/test_city_render.cpp
     tests/test_city_parking.cpp
     tests/test_city_deck_height.cpp
-    tests/test_car_lamps.cpp
     tests/test_city_possess.cpp
     tests/test_city_flow.cpp
     tests/test_city_spectate.cpp
+    tests/test_trip_plan.cpp
     tests/test_places.cpp
     tests/test_screen_project.cpp
     tests/test_relationships.cpp
-    tests/test_tier_v.cpp
-    tests/test_sim_scale.cpp
     tests/test_city_lots.cpp
     tests/test_site_plan.cpp
     tests/test_core_plan.cpp
@@ -900,13 +1103,27 @@ target_compile_definitions(run_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
 if(RT_ENABLE_SCRIPTING)
     target_sources(run_tests PRIVATE
         tests/test_script_vm.cpp
+        tests/test_mesh_lua_words.cpp
+        tests/test_model_nodes.cpp      # a model's tree of nodes: the record, Lua, the bake and the loader (#191)
+        tests/test_model_markers.cpp    # a model's markers and its table of materials (#191)
+        tests/test_model_uses.cpp       # one model placed inside another, stored once (#191)
+        tests/test_model_motion.cpp     # how a node may move, poses, and the rig tables (#191)
+        tests/test_model_levels.cpp     # a model's levels of detail (#191)
+        tests/test_mesh_shape.cpp       # triangle shape and left-against-right measures (#191)
+        tests/test_model_shapes.cpp     # a model's collision shapes on its nodes (#191)
+        tests/test_model_file.cpp       # a model written to a glTF file and read back (#191)
+        tests/test_model_store.cpp      # the model store and the list of named models (#191)
+        tests/test_prefab.cpp           # the prefab list, a model's draws by distance, stamping one entity (#191)
+        tests/test_prefab_use.cpp       # what a person can do to a stamped prefab: uses read, written and done (#191)
+        tests/test_openings.cpp         # openings.lua: a hole through a wall with a frame and a pane (#191)
         tests/test_script_modules.cpp
         tests/test_script_system.cpp
         tests/test_gun_script.cpp
         tests/test_flora.cpp
         tests/test_agent_goals.cpp
         tests/test_vehicle_body.cpp
-        tests/test_interaction.cpp)
+        tests/test_interaction.cpp
+        tests/test_spot_book.cpp)
     # Lets the gun test read the actual shipped assets/scripts/gun.lua.
     target_compile_definitions(run_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 endif()
@@ -930,6 +1147,12 @@ add_test(NAME unit_tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 add_executable(level_tests
     tests/main.cpp
     tests/test_levels_playable.cpp
+    tests/test_traffic_lab_v2.cpp   # the traffic lab driven by the new model; a v1 level's state unchanged (#255, #235)
+    tests/test_brain_lab.cpp        # one resident with the agent brain makes a whole trip between markers (ADR-0441)
+    tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
+    tests/test_island_brain.cpp     # the brain runs every household of island_8_nature, far by attention (ADR-0496)
+    tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
+    tests/test_walk_join_levels.cpp # where a place joins the walks: the street map's look-ups beside the one query (ADR-0468)
     # Drives the real LevelLoader, which needs a Renderer. NullRenderer
     # satisfies Renderer::create() without a GPU (exactly one create() is linked
     # per target, and this target links no backend).
@@ -1020,6 +1243,7 @@ if(RT_ENABLE_PHYSICS)
     set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
     set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
     set(DOUBLE_PRECISION OFF CACHE BOOL "" FORCE)
+    set(CROSS_PLATFORM_DETERMINISTIC ${RT_DETERMINISTIC_FP} CACHE BOOL "" FORCE)   # (RT_DETERMINISTIC_FP, above)
     add_subdirectory(third_party/JoltPhysics/Build ${CMAKE_BINARY_DIR}/jolt)
 
     # Jolt.cmake does `target_compile_options(Jolt PUBLIC -pthread)` on every
@@ -1065,10 +1289,11 @@ if(RT_ENABLE_PHYSICS)
         src/engine/systems/motion_audio_system.cpp   # the player's moves, heard: wind, grapple, canopy, boards
         src/apps/citysim/city_physics.cpp   # kinematic colliders for AI cars (needs Jolt)
         src/apps/citysim/city_vehicles.cpp  # NPC cars as real engine Vehicles (ADR-0062)
+        src/apps/citysim/city_near.cpp      # the near tier's car: the new driving's intent carried out by Jolt (ADR-0447)
         src/apps/citysim/city_walkers.cpp   # NPC walkers as physics characters (ADR-0062)
         src/apps/citysim/walker_ragdolls.cpp   # the few walkers knocked flying, as ragdolls
-        src/apps/citysim/city_player_transit.cpp  # the player's passenger seat on a bus or cab
         src/apps/citysim/train_system.cpp   # trains drawn, and the player aboard one
+        src/apps/citysim/city_bus_ride.cpp   # the player aboard a bus (ADR-0486)
         src/apps/citysim/city_map_tool.cpp  # the map: tool slot 3, drawn with the game UI layer
         src/apps/citysim/city_possess.cpp   # the control channel's avatar (ADR-0079)
     )
@@ -1089,8 +1314,11 @@ if(RT_ENABLE_PHYSICS)
         tests/test_vehicle_drivetrain.cpp
         tests/test_offroad_course.cpp
         tests/test_physics_system.cpp
-        tests/test_city_phys_tier.cpp
-        tests/test_city_ride.cpp
+        tests/test_prefab_physics.cpp   # a stamped crane's boom stops a falling box (#191 step 7)
+        tests/test_prefab_motion_physics.cpp   # a crane's boom, swung, sweeps a box off a post (#191 step 8)
+        tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
+        tests/test_near_tier.cpp        # a physics car carrying out the new driving, against a lane car (ADR-0447)
+        tests/test_bus_ride_level.cpp   # river_town: the player walks onto a bus, rides it, walks off (ADR-0486)
         tests/test_city_map.cpp
         tests/test_building_collider.cpp
         tests/test_building_interior.cpp
@@ -1103,7 +1331,11 @@ if(RT_ENABLE_PHYSICS)
         src/engine/rope_line.cpp
         src/engine/riding.cpp
         src/apps/citysim/city_physics.cpp
-        src/apps/citysim/city_player_transit.cpp
+        src/apps/citysim/city_near.cpp           # the near tier's test bed (ADR-0447)
+        src/apps/citysim/city_walkers.cpp        # the walkers, a near LOD (ADR-0538)
+        src/apps/citysim/walker_ragdolls.cpp     # ...which a walker knocked flying becomes
+        src/apps/citysim/city_bus_ride.cpp       # the player aboard a bus (ADR-0486)
+        src/engine/systems/vehicle_system.cpp    # ...which drives its cars through the real VehicleSystem
         src/apps/citysim/city_map_tool.cpp
         src/engine/systems/player_system.cpp
         src/engine/player/player_body.cpp
@@ -1119,7 +1351,7 @@ if(RT_ENABLE_PHYSICS)
     # city it drives has no cars at all to collide with.
     target_compile_definitions(physics_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
     target_link_libraries(physics_tests PRIVATE citysim engine_core Jolt Threads::Threads)
-    add_test(NAME physics_tests COMMAND physics_tests)
+    add_test(NAME physics_tests COMMAND physics_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})   # levels name their road graphs relative to the repo
 
     # The audible physics demo (see the demos block above for the rationale).
     if(RT_BUILD_DEMOS AND RT_ENABLE_AUDIO AND NOT EMSCRIPTEN)
@@ -1544,6 +1776,7 @@ if(Qt6_FOUND)
         src/editor_app/property_inspector.cpp
         src/editor_app/bake_dialog.cpp
         src/editor_app/level_cache_panel.cpp
+        src/editor_app/model_studio.cpp      # the model studio: a script pane whose model the viewport shows (#191)
         src/game/arena_state.cpp
     )
     target_compile_options(editor_app PRIVATE -Wall -Wextra -Wpedantic)
@@ -1792,3 +2025,11 @@ endif()
 add_executable(rt_trees tools/rt_trees.cpp)
 target_link_libraries(rt_trees PRIVATE engine_core Threads::Threads)
 target_include_directories(rt_trees PRIVATE src)
+
+# rt_model_sheet (#191 step 1): one Lua recipe -> four path-traced views in one PNG, with its size, counts and audit
+if(RT_ENABLE_SCRIPTING)
+    add_executable(rt_model_sheet tools/rt_model_sheet.cpp ${CORE_SOURCES})
+    target_link_libraries(rt_model_sheet PRIVATE engine_core Threads::Threads)
+    target_include_directories(rt_model_sheet PRIVATE src)
+    target_compile_options(rt_model_sheet PRIVATE -Wall -Wextra)
+endif()

@@ -193,13 +193,14 @@ TrainBodyMesh buildTrainCarriage(const TrainBodySpec& sp) {
 
     // SEATS
     const Real seatY = F + 0.45;
-    auto seatAt = [&](Real x, Real z, int facing) {   // facing +1: looks toward +z
+    auto seatAt = [&](Real x, Real z, int facing, int row, int along) {   // facing +1: looks toward +z
         MeshBuilder::emitBox(m, {x - 0.23, F + 0.38, z - 0.24}, {x + 0.23, seatY, z + 0.24}, kSeat);
         MeshBuilder::emitBox(m, {x - 0.23, F + 0.05, z - 0.04}, {x + 0.23, F + 0.38, z + 0.04}, kSeatFrame);
         const Real bz = z - facing * 0.26;
         MeshBuilder::emitBox(m, {x - 0.23, seatY, bz - 0.05}, {x + 0.23, seatY + 0.68, bz + 0.05}, kSeat);
         out.seats.push_back(Vec3(x, seatY, z));
         out.seatYaw.push_back(facing > 0 ? 0.0 : 3.14159265358979);
+        out.seatRows.push_back({row, along});
     };
     if (!longitudinal) {
         // transverse pairs either side of the aisle, in bays facing each other, between the vestibules
@@ -207,9 +208,9 @@ TrainBodyMesh buildTrainCarriage(const TrainBodySpec& sp) {
         int row = 0;
         for (Real z = zA + 0.35; z <= zB - 0.35; z += 0.95, ++row) {
             const int facing = (row % 2 == 0) ? +1 : -1;
-            for (int s = -1; s <= 1; s += 2) {
-                seatAt(s * (out.aisleHalf + 0.26), z, facing);
-                seatAt(s * (out.aisleHalf + 0.76), z, facing);
+            for (int s = -1; s <= 1; s += 2) {   // (a pair, aisle then window: a row of two, ADR-0577)
+                seatAt(s * (out.aisleHalf + 0.26), z, facing, row * 2 + (s > 0 ? 1 : 0), 0);
+                seatAt(s * (out.aisleHalf + 0.76), z, facing, row * 2 + (s > 0 ? 1 : 0), 1);
             }
         }
         // luggage racks over the seats
@@ -228,9 +229,11 @@ TrainBodyMesh buildTrainCarriage(const TrainBodySpec& sp) {
                 MeshBuilder::emitBox(m, {std::min(xin, xw), F + 0.36, z0}, {std::max(xin, xw), seatY, z1}, kSeat);
                 MeshBuilder::emitBox(m, {std::min(xin, xw), F + 0.05, z0 + 0.1}, {std::max(xin, xw), F + 0.36, z1 - 0.1}, kSeatFrame);
                 MeshBuilder::emitBox(m, {s > 0 ? hw - t - 0.08 : -hw + t, seatY, z0}, {s > 0 ? hw - t : -hw + t + 0.08, wb0 + 0.1, z1}, kSeat);
+                int along = 0;
                 for (Real z = z0 + 0.3; z <= z1 - 0.3; z += 0.55) {
                     out.seats.push_back(Vec3(s * (hw - t - 0.28), seatY, z));
                     out.seatYaw.push_back(s > 0 ? -1.5707963267949 : 1.5707963267949);   // facing across the car
+                    out.seatRows.push_back({static_cast<int>(k) + (s > 0 ? 1 : 0), along++});   // (a wall bench: one row)
                 }
             }
         }

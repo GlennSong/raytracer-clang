@@ -1,7 +1,8 @@
 #include "../src/apps/citysim/city_sim.h"
 #include "../src/apps/citysim/rail_sim.h"
+#include "../src/apps/citysim/station_entrance.h"
 #include "test_framework.h"
-#include "city_test_util.h"
+#include "model_scene.h"
 
 #include <algorithm>
 #include <cmath>
@@ -15,9 +16,11 @@ using namespace citysim;
 
 namespace {
 
-// two grid towns, 1.3 km apart centre to centre, merged into one graph with nothing between them
-NavGraph twoTowns() {
-    RoadGraph g;
+// two grid towns, 1.3 km apart centre to centre, merged into one road file with nothing between them, built as a level's
+// roads are and walked on the street map made from the model (model_scene.h, #306 piece 6 W2)
+const citytest::ModelScene& twoTowns() {
+    static RoadGraph g;
+    if (!g.nodes.empty()) return citytest::graphScene("two_towns", g);
     for (int k = -1; k <= 1; k += 2) {
         citytest::GridCityParams p;
         p.center = Vec2(0, 650.0 * k);
@@ -30,12 +33,12 @@ NavGraph twoTowns() {
         for (const RoadNode& n : t.nodes) map.push_back(g.addNode(n.pos));
         for (const RoadEdge& e : t.edges) g.addEdge(map[static_cast<std::size_t>(e.a)], map[static_cast<std::size_t>(e.b)], e.width, e.klass);
     }
-    return buildNavGraph(g);
+    return citytest::graphScene("two_towns", g);
 }
 
 // rail_sim's test oval (two tracks, one each way; straights at z = +-200), its stations given ways in at the near
 // edge of each town
-std::vector<RailTrack> ovalWithWaysIn(const NavGraph& nav) {
+std::vector<RailTrack> ovalWithWaysIn(const WalkPointMap& nav) {
     auto nearestNode = [&](Vec2 p) {
         Vec2 best = nav.nodes.front();
         for (const Vec2& n : nav.nodes)
@@ -81,10 +84,12 @@ std::vector<RailTrack> ovalWithWaysIn(const NavGraph& nav) {
 }  // namespace
 
 TEST_CASE(rail_riders_pin_each_station_to_its_town) {
-    const NavGraph nav = twoTowns();
+    CitySim host;   // (the two towns' walk points: the sim sets them out on the model's walks)
+    twoTowns().build(host, 1, 1);
+    const WalkPointMap& nav = host.walkPoints();
     RailSim rail;
     rail.build(ovalWithWaysIn(nav), trainKindNamed("intercity"), 2);
-    RailRiders rr;
+    TrainRiders rr;
     rr.build(&rail, nav);
     CHECK(rr.active());
     CHECK(rr.stations().size() == 2);
@@ -101,15 +106,12 @@ TEST_CASE(rail_riders_pin_each_station_to_its_town) {
         if (nav.nodes[static_cast<std::size_t>(i)].y < -900 && a < 0 && rr.networkOf(i) == c.network) a = i;
         if (nav.nodes[static_cast<std::size_t>(i)].y > 900 && b < 0 && rr.networkOf(i) == h.network) b = i;
     }
-    RailTrip t;
     Real secs = 0;
     CHECK(a >= 0 && b >= 0);
-    CHECK(rr.plan(a, nav.nodes[static_cast<std::size_t>(a)], b, nav.nodes[static_cast<std::size_t>(b)], t, &secs));
-    CHECK(rr.stations()[static_cast<std::size_t>(t.from)].name == "Central");
-    CHECK(rr.stations()[static_cast<std::size_t>(t.to)].name == "Harbour");
+    CHECK(rr.doorToDoor(a, nav.nodes[static_cast<std::size_t>(a)], b, nav.nodes[static_cast<std::size_t>(b)], &secs));
     CHECK(secs > 0 && secs < 1800);   // door to door: the walks at both ends, the ways in and out, the wait, the ride
     // within one town: no train
-    CHECK(!rr.plan(a, nav.nodes[static_cast<std::size_t>(a)], c.accessNode, c.access, t));
+    CHECK(!rr.doorToDoor(a, nav.nodes[static_cast<std::size_t>(a)], c.accessNode, c.access));
     // a platform spot stands on the platform: beside the track, at its height
     Vec2 pos, face;
     Real top = 0;
@@ -120,62 +122,116 @@ TEST_CASE(rail_riders_pin_each_station_to_its_town) {
     CHECK(std::fabs(top - 1.05) < 1e-9);
 }
 
-TEST_CASE(people_sent_to_the_other_town_go_by_train_and_arrive) {
-    const NavGraph nav = twoTowns();
+// A RIDE, CARRIED (the one-brain plan step 4f): the rail lines priced in the transit timetable -- each stop waited for at
+// its station's way in, the way in its access, a headway from the line's trains -- and one person carried from the
+// Central way in to the Harbour one: in along the footway (not drawn), standing on the platform at its height, aboard the
+// first train of the line to stand there with its doors open, off at Harbour and out on the street at its way in. The
+// two reports come in order: boarded, then got off.
+TEST_CASE(train_riders_carry_a_rider_between_two_ways_in) {
+    CitySim host;
+    twoTowns().build(host, 1, 1);
+    const WalkPointMap& nav = host.walkPoints();
     RailSim rail;
     rail.build(ovalWithWaysIn(nav), trainKindNamed("intercity"), 2);
-    CitySim sim;
-    sim.build(nav, 0, 120, 17);
-    sim.setRail(&rail);
-    CHECK(sim.railRiders().active());
-
-    const RailRiders& rr = sim.railRiders();
-    std::vector<int> startNet(sim.agents().size(), -1);
-    for (std::size_t i = 0; i < sim.agents().size(); ++i) {
-        const Vec2 p = sim.agents()[i].pos;
-        startNet[i] = p.y < 0 ? 0 : 1;
+    TrainRiders rr;
+    rr.build(&rail, nav);
+    CHECK(rr.active());
+    if (!rr.active()) return;
+    TransitTimetable tt;
+    rr.addTimetable(tt);
+    CHECK(tt.lines.size() == 2u);   // one each way round the oval
+    if (tt.lines.size() != 2u) return;
+    for (const TransitTimetable::Line& l : tt.lines) {
+        CHECK(l.network == "rail" && l.loop && l.stops.size() == 2u && l.headwaySeconds > 60);
+        for (const TransitTimetable::Stop& st : l.stops) CHECK(st.accessSeconds >= 20 && st.toNextSeconds > 30);
     }
-    // a dozen from each town to the middle of the other; what happens after is the sim's own
-    int sent = 0;
-    for (std::size_t i = 0; i < sim.agents().size() && sent < 24; ++i)
-        if (sim.sendAgentByTrain(static_cast<int>(i), Vec2(0, startNet[i] == 0 ? 650.0 : -650.0))) ++sent;
-    std::printf("    [rail] sent %d by train\n", sent);
-    CHECK(sent >= 12);
-    // within a town, no train
-    CHECK(!sim.sendAgentByTrain(23, sim.agents()[23].pos + Vec2(150, 0)));
-    long waitedOnPlatform = 0, rodeFar = 0, arrivedOtherTown = 0;
-    std::vector<char> seenWait(sim.agents().size(), 0), seenRide(sim.agents().size(), 0), seenArrive(sim.agents().size(), 0);
-    std::vector<Vec2> boardedAt(sim.agents().size(), Vec2(0, 0));
-    for (int tick = 0; tick < 60000; ++tick) {
-        rail.step(0.05);
-        sim.step(0.05, 0.05);
-        for (std::size_t i = 0; i < sim.agents().size(); ++i) {
-            const int ai = static_cast<int>(i);
-            const RailTrip* t = rr.tripOf(ai);
-            const Vec2 p = sim.agents()[i].pos;
-            if (t && t->phase == RailTrip::Phase::Waiting && !seenWait[i]) {
-                seenWait[i] = 1; ++waitedOnPlatform;
-                CHECK(sim.pedVisible(ai));   // seen on the platform
-            }
-            if (t && t->phase == RailTrip::Phase::Aboard) {
-                CHECK(!sim.pedVisible(ai));  // not on foot while aboard
-                if (!seenRide[i]) { seenRide[i] = 1; boardedAt[i] = p; }
-                else if (std::hypot(p.x - boardedAt[i].x, p.y - boardedAt[i].y) > 300 && seenRide[i] == 1) { seenRide[i] = 2; ++rodeFar; }
-            }
-            // off the train and out on the other town's street
-            if (!t && seenRide[i] && !seenArrive[i] && (p.y < 0 ? 0 : 1) != startNet[i] && std::fabs(p.y) > 240) {
-                seenArrive[i] = 1; ++arrivedOtherTown;
-            }
+    // the line and its stops: Central (way in at the south town) to Harbour
+    const int line = tt.lines[0].source;
+    int board = -1, alight = -1;
+    const std::vector<RailStop>& stops = rail.lines()[static_cast<std::size_t>(line)].stops;
+    for (std::size_t k = 0; k < stops.size(); ++k) (stops[k].name == "Central" ? board : alight) = static_cast<int>(k);
+    CHECK(board >= 0 && alight >= 0);
+    std::vector<Agent> agents(3);
+    const int who = 2;
+    CHECK(rr.wait(who, line, board, alight));
+    CHECK(rr.riding(who) && rr.rideOf(who)->phase == TrainRide::Phase::Entering);
+    std::vector<RideEvent> events;
+    bool sawPlatform = false, hidden = false;
+    Real platformTop = -1;
+    for (int t = 0; t < 60 * 60 * 10 && rr.riding(who); ++t) {   // 10 minutes at 60 Hz at most
+        rail.step(1.0 / 60.0);
+        for (const RideEvent& e : rr.tick(1.0 / 60.0, agents)) events.push_back(e);
+        const TrainRide* r = rr.rideOf(who);
+        if (r && r->phase == TrainRide::Phase::Entering) hidden = hidden || agents[who].indoors;
+        if (r && r->phase == TrainRide::Phase::Waiting) { sawPlatform = !agents[who].indoors; platformTop = r->top; }
+    }
+    CHECK(hidden && sawPlatform && std::fabs(platformTop - 1.05) < 1e-9);
+    CHECK(!rr.riding(who));
+    CHECK(events.size() == 2u);
+    if (events.size() == 2u) CHECK(events[0].agent == who && events[0].boarded && events[0].train && !events[1].boarded);
+    const RailStation& harbour = rr.stations()[0].name == "Harbour" ? rr.stations()[0] : rr.stations()[1];
+    CHECK((agents[who].pos - harbour.access).length() < 1e-9 && !agents[who].indoors);
+    CHECK(rr.counts().waits == 1u && rr.counts().boardings == 1u && rr.counts().alightings == 1u);
+}
+
+// THE STATION ENTRANCE (Glenn, 2026-10-13: station buildings). A pavilion over a station's way in: the roof 3.6 m
+// over the ground with the name board on it facing the street, the walls and machines solid, and a line of ticket
+// gates across the way up with passages a walker fits through -- on a slope, every piece standing on its own ground.
+// (Moved from test_city_bus.cpp with ADR-0460.)
+TEST_CASE(a_station_entrance_stands_over_its_way_in) {
+    citysim::StationEntrance e;
+    e.name = "Saltwood";
+    e.cls = "rail";
+    e.foot = Vec3(100, 5, 200);
+    e.along = Vec3(0, 0, 1);
+    auto slope = [](double, double z) { return 5.0 + (z - 200.0) * 0.05; };   // rising 5% toward the platforms
+    const citysim::EntranceMeshes m = citysim::stationEntranceMeshes(e, slope);
+    CHECK(!m.body.indices.empty() && !m.glass.indices.empty() && !m.collider.indices.empty());
+    // the roof over the highest column's ground (z 7: 5.35) by 3.6 m; nothing in the collider above head height but
+    // the columns
+    double top = -1e9, colTop = -1e9;
+    for (const engine::Vertex& v : m.body.vertices) top = std::max(top, static_cast<double>(v.position.y));
+    for (const engine::Vertex& v : m.collider.vertices) colTop = std::max(colTop, static_cast<double>(v.position.y));
+    CHECK(top > 5.35 + 3.6 && top < 5.35 + 4.2);
+    CHECK(std::fabs(colTop - (5.35 + 3.6)) < 0.05);
+    // the gate line (z 4.4-5.9): the collider's boxes (24 vertices each), and the runs of floor across the line at
+    // knee height that a 0.6 m capsule fits through
+    struct Box { Vec3 lo, hi; };
+    std::vector<Box> boxes;
+    for (std::size_t i = 0; i + 24 <= m.collider.vertices.size(); i += 24) {
+        Box b{Vec3(1e9, 1e9, 1e9), Vec3(-1e9, -1e9, -1e9)};
+        for (std::size_t k = i; k < i + 24; ++k) {
+            const Vec3 q = m.collider.vertices[k].position;
+            b.lo = Vec3(std::min(b.lo.x, q.x), std::min(b.lo.y, q.y), std::min(b.lo.z, q.z));
+            b.hi = Vec3(std::max(b.hi.x, q.x), std::max(b.hi.y, q.y), std::max(b.hi.z, q.z));
+        }
+        boxes.push_back(b);
+    }
+    const double zg = 205.1, yg = slope(100, zg) + 0.6;
+    int passages = 0;
+    bool wasBlocked = true;
+    for (double x = 96.2; x < 103.8; x += 0.05) {
+        bool blocked = false;
+        for (const Box& b : boxes)
+            blocked = blocked || (x + 0.3 > b.lo.x && x - 0.3 < b.hi.x && zg > b.lo.z && zg < b.hi.z && yg > b.lo.y && yg < b.hi.y);
+        if (!blocked && wasBlocked) ++passages;
+        wasBlocked = blocked;
+    }
+    CHECK(passages >= 4);
+    // EVERY FACE OUTWARD (Glenn: "the geometry for the turnstyles ... have their normals inverted"): the engine's front
+    // face is clockwise seen from the normal's side, so each triangle (a, b, c) has cross(c - a, b - a) along its normal
+    int inward = 0, tris = 0;
+    for (const engine::RenderMesh* mm : {&m.body, &m.glass}) {
+        for (std::size_t i = 0; i + 2 < mm->indices.size(); i += 3) {
+            const engine::Vertex& a = mm->vertices[mm->indices[i]];
+            const Vec3 b = mm->vertices[mm->indices[i + 1]].position, c = mm->vertices[mm->indices[i + 2]].position;
+            ++tris;
+            if (engine::dot(engine::cross(c - a.position, b - a.position), a.normal) < 0) ++inward;
         }
     }
-    const RailRiders::Stats& st = rr.stats;
-    std::printf("    [rail] planned %ld entered %ld boarded %ld set down %ld gave up %ld | waited %ld rode >300 m %ld "
-                "arrived %ld\n", st.planned, st.entered, st.boarded, st.setDown, st.gaveUp, waitedOnPlatform, rodeFar,
-                arrivedOtherTown);
-    CHECK(st.planned > 0);          // trips into the other town chose the train
-    CHECK(waitedOnPlatform > 0);    // walked to the station and in
-    CHECK(st.boarded > 0);          // a train stopped and took them
-    CHECK(rodeFar > 0);             // and carried them, not just flagged them
-    CHECK(st.setDown > 0);          // and let them off
-    CHECK(arrivedOtherTown > 0);    // in the other town, on its streets
+    CHECK(tris > 100);
+    CHECK(inward == 0);
+    // the board on the roof, facing back toward the street (-along)
+    CHECK(m.board.m[2][2] < -0.99);
+    CHECK(m.board.m[1][3] > 5.0 + 3.6 - 1.7);
 }

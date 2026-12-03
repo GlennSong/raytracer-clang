@@ -149,6 +149,17 @@ std::string PeopleCatalog::describe() const {
     return o.str();
 }
 
+std::string BrainPeopleRules::describe() const {
+    std::ostringstream o;
+    for (const HomeCars& h : cars) {
+        o << "cars " << h.home << " most=" << h.mostDwellings;
+        for (const std::pair<int, double>& c : h.cars) o << " " << c.first << "=" << c.second;
+        o << "\n";
+    }
+    o << "parking " << parkingReach << " " << parkingLookedAt << " " << parkingResidentsShare << "\n";
+    return o.str();
+}
+
 PeopleCatalog defaultPeopleCatalog() {
     PeopleCatalog c;
     c.stages = {{"child", false, true, false, "child"},

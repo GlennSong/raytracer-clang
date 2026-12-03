@@ -4,15 +4,19 @@
 #include "engine/procgen/city/roads/lanes/block_audit.h"
 #include "engine/procgen/city/roads/lanes/deck_mesh.h"
 #include "engine/procgen/city/roads/lanes/lots_producer.h"
-#include "engine/procgen/city/roads/lanes/road_twin.h"
+#include "engine/procgen/city/roads/lanes/road_layout.h"   // stripLayoutText: the road model's layout keys nothing
+#include "engine/procgen/city/roads/lanes/road_model_cache.h"   // saveLevelRoadModelFrom: the road model from this build (ADR-0506)
 #include "engine/procgen/city/roads/road_builder.h"   // roadBuilderName: lanes is the default
 #include "engine/procgen/terrain_field.h"
 #include "log.h"
+#include "../../../../../job_system.h"   // bothAtOnce: the blocks and deck field beside the meshes (ADR-0288)
 
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,7 +26,7 @@ namespace engine {
 namespace roads::lanes {
 
 const char* const kRailBuildTag = "2026-10-13.2";   // station steel and track boxes from the mesh library; history: git log -G kRailBuildTag
-const char* const kLanesBuildTag = "2026-11-06.1";   // rails outside the shoulder, paint on the road surface, 2.5 m country shoulders (ADR-0325/0327); history: git log -G kLanesBuildTag
+const char* const kLanesBuildTag = "2026-11-29.1";   // 2026-11-29.1 kerb returns take one level from the stated junction (ADR-0568: corner kerbs round at hill junctions the file says meet on one level; river_town's car corner faults 145 -> 129, the island's 146 -> 145; five river_town corner walks lost, #358); 2026-11-20.5 the sidewalk closed again after the opening (ADR-0479: two real pieces the opening parted at a neck under 2 cm are one again, so corners keep their walks); .4 the sidewalk, shoulder and median layers opened by 1 cm (ADR-0479: slivers and spikes under a millimetre wide, the booleans' rounding, were slabbed with kerb faces standing in carriageways; convex layer corners bevel by under a centimetre on every lanes level); .3 the bands mitred at a kink (ADR-0472: where the file states two road ends meet -- a carry-on, a junction's point or node -- at one level, each road's asphalt, shoulder and sidewalk run on to the bisector on the outside of the bend instead of stopping square; the pavement and the corner walks there move on every lanes level, and lot blocks beside those kinks shift); .2 the box edge at the angle the arms meet (ADR-0471: at sharp-angled junctions each arm's box edge, crosswalk and stop line stand back until its kerbs clear the crossing road, within the room to the next junction; the paint, the junction areas and every corner walk there move on every lanes level); .1 the design stage asks the one at-grade test for an open end (ADR-0470: a street ending under the freeway's band comes down to its ground; traffic_lab's 16 spokes move up to 0.9 cm, river_town's and agent_lab's 24 up to 86 cm on 10 of them); (not bumped for #304, ADR-0457: turn arrows on a lane's driven line move only a banded lane's, and no shipped road file paints arrows in one: locals, the one class with a band, have one lane each way and no pockets); .4 a ramp is laid over its whole stated length, not to the last whole metre (ADR-0434: river_town's and agent_lab's four loop ramps grow 0.08 to 0.21 m; their streets written again); which arms are marked is the class's stated datum and the arrows' layout a data row (no shipped road moves); .3 a sidewalk starts outside the shoulder (ADR-0433: moves the pavement only where a class has both a shoulder and a sidewalk; no shipped road file has one); .2 one road half width: half the travel width, exact, where it was read back off the float lane bands (ADR-0432; pavement and stop lines move by rounding only); .1 the paint's lane lines, stop bars and arrows are read off the road model (ADR-0431), and what it reads keys the city; history: git log -G kLanesBuildTag
 //   // .2: the lot pass keeps its clearance-width graph (roads/lotnav)
 //   // .1: the nav twin carries travel-lane widths (cars in the lane centre)
 //   // .3: hidden slab sides dropped, straight runs merged, layer boundaries oriented   // 2026-09-24.1: deck meshes welded, undersides only where a deck stands clear of the ground (ADR-0095)   // .2: slab sides only where they rise above the ground outside   // .1: the terrain is clamped under every deck VERTEX, not by centreline reach   // .2/.3: ramp ends (elevated or at-grade runs) welded to the road they merge into (nav twin)   // .4: one-way carriageways and ramps; the nav gets a deck's travel width   // .5: blocks are the holes of the pavement WITH its sidewalks
@@ -39,10 +43,12 @@ std::string terrainFileOf(const nlohmann::json& spec, const std::string& baseDir
     std::string f = spec["terrain"]["file"].get<std::string>(); if (f.empty() || f[0] == '/') return f; return baseDir + "/" + f;
 }
 
-// Does a graph spec use a track class: the built-in "rail" or one its own class table marks "track"?
+// Does a graph spec use a track class: one the road class table marks "track", or one its own class table does?
 bool graphHasTrack(const nlohmann::json& spec) {
     if (!spec.is_object() || !spec.contains("edges")) return false;
-    std::set<std::string> track{"rail", "light_rail"};   // the built-in track classes (road_graph_spec.cpp)
+    std::set<std::string> track;
+    for (const std::pair<const std::string, RoadClassSpec>& row : roadClasses())
+        if (row.second.track) track.insert(row.first);   // the table's track rows (assets/data/road_classes.json)
     if (spec.contains("classes") && spec["classes"].is_object())
         for (auto it = spec["classes"].begin(); it != spec["classes"].end(); ++it)
             if (it.value().is_object() && it.value().value("track", false)) track.insert(it.key());
@@ -52,6 +58,17 @@ bool graphHasTrack(const nlohmann::json& spec) {
 }
 
 double secondsSince(const std::chrono::steady_clock::time_point& t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+
+// A file's bytes and its modification time (seconds, as fnv1aFile records it); false when it cannot be read.
+bool readWholeFile(const std::string& path, std::string& bytes, int64_t* mtime) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    std::error_code ec;
+    const std::filesystem::file_time_type t = std::filesystem::last_write_time(path, ec);
+    *mtime = ec ? 0 : static_cast<int64_t>(std::chrono::duration_cast<std::chrono::seconds>(t.time_since_epoch()).count());
+    return true;
+}
 
 class CityProducer final : public bundle::BundleProducer {
 public:
@@ -63,19 +80,42 @@ public:
         bundle::ProducerIdentity id; id.tag = kLanesBuildTag;
         uint64_t k = bundle::fnv1aStr(std::string(kCityProducerName) + "|" + std::to_string(kCityFormatVersion) + "|" + kLanesBuildTag + "|real" + std::to_string(sizeof(Real)));
         const double cell = cityRenderCell(in.level); k = bundle::fnv1a(&cell, sizeof(cell), k);
+        // THE ROAD CLASS TABLE's bytes (assets/data/road_classes.json, ADR-0438): every road is built from its rows, so
+        // editing one re-bakes the city. (While the table was C++ only the lanes tag could say it had changed.)
+        { const uint64_t classes = roadClassTableHash(); k = bundle::fnv1a(&classes, sizeof(classes), k); }
         for (const CityEntity& e : cityEntities(in.level)) {
             k = bundle::fnv1aStr("entity" + std::to_string(e.ordinal), k);
-            if (e.inlineGraph) { k = bundle::fnv1aStr(e.block.dump(), k); continue; }
+            // (what the paint reads of the layout and of the data tables keys the city too: deck_mesh.h paintFactsKey, ADR-0431)
+            if (e.inlineGraph) {
+                k = bundle::fnv1aStr(keyedRoadFileText(e.block.dump()), k);
+                const uint64_t painted = paintFactsKey(e.block);
+                k = bundle::fnv1a(&painted, sizeof(painted), k);
+                continue;
+            }
             // The level's sidewalk override is built into the city (loadCityGraph), so it keys it: without it,
             // a level sharing the graph handed its city forward (bake.cpp's donor search matches this key) --
             // metro_lanes' 5-6 m sidewalks got the lab metro's narrower ones, one hole more, and 2 buildings.
             // Hashed only when present, so a level without one keeps its key.
             if (e.block.contains("sidewalks")) k = bundle::fnv1aStr("sidewalks" + e.block["sidewalks"].dump(), k);
+            // The graph file's bytes WITHOUT THE ROAD MODEL'S JUNCTIONS AND STREETS (road_layout.h keyedRoadFileText:
+            // the junctions list, the streets list, the divided pairs), then WHAT THE PAINT READS OF THEM (deck_mesh.h
+            // paintFactsKey, ADR-0431: the controls, the arms' signs, streets and order, the lane rules, and the turn
+            // and marking tables) -- so writing a control or a sign re-bakes the city, and a street's name or a
+            // junction's points still does not.
             bundle::InputFile f; f.path = e.graphPath; uint64_t fk = bundle::kFnvOffset;
-            if (bundle::fnv1aFile(e.graphPath, fk, &f.bytes, &f.mtime)) { f.fnv = fk; k = bundle::fnv1a(&fk, sizeof(fk), k); }
+            std::string bytes;
+            if (readWholeFile(e.graphPath, bytes, &f.mtime)) {
+                const std::string keyed = keyedRoadFileText(bytes);
+                fk = bundle::fnv1a(keyed.data(), keyed.size(), fk);
+                f.bytes = keyed.size(); f.fnv = fk; k = bundle::fnv1a(&fk, sizeof(fk), k);
+            }
             else k = bundle::fnv1aStr("missing:" + e.graphPath, k);
             id.inputs.push_back(f);
             std::ifstream gf(e.graphPath); nlohmann::json spec; try { gf >> spec; } catch (const std::exception&) { spec = nlohmann::json(); }
+            {
+                const uint64_t painted = paintFactsKey(spec);
+                k = bundle::fnv1a(&painted, sizeof(painted), k);
+            }
             // A graph with TRACK classes keys the rail tag too, so the track kit can change without re-baking every
             // road-only level (their key stays what it was)
             if (graphHasTrack(spec)) k = bundle::fnv1aStr(std::string("rail|") + kRailBuildTag, k);
@@ -107,8 +147,27 @@ public:
             if (!report(e.ordinal, 0.80, "meshes", summary(*result).substr(0, summary(*result).find('\n')))) { rep.ok = false; rep.error = "cancelled"; return rep; }
             const auto tp = std::chrono::steady_clock::now();
             static const bool check = std::getenv("RT_CITY_CHECK") != nullptr;   // rt_bake --check: run the invariant sweep into the report
-            CityProducts p = cityProductsFromResult(*result, cell, check);
+            // THE LEVEL'S ROAD MODEL FROM THIS VERY BUILD (ADR-0506), beside the meshes (both only read the build), saved
+            // where obtainLevelRoadModel reads it: the lots bake after this asked for it and, finding none after a road
+            // edit, built the whole road again (about three minutes on the island) to log the paths that do not land;
+            // the first load does the same
+            CityProducts p;
+            LevelBuiltRoads m;
+            double modelSeconds = 0;
+            const bool first = e.ordinal == ents.front().ordinal;
+            bothAtOnce([&] {
+                if (!first) return;
+                const auto tm = std::chrono::steady_clock::now();
+                m = saveLevelRoadModelFrom(in, *result, levelRoadModelCacheDir());
+                modelSeconds = secondsSince(tm);
+            }, [&] { p = cityProductsFromResult(*result, cell, check); });
             const double packSeconds = secondsSince(tp);
+            if (first) {
+                rep.timings["e" + std::to_string(e.ordinal) + ".roadModel"] = modelSeconds;
+                for (const std::string& n : m.notes) LOG_WARN << "[city] the road model: " << n;
+                if (!m.error.empty()) LOG_WARN << "[city] the road model is not saved: " << m.error;
+                else if (m.saved) LOG_INFO << "[city] the road model saved (" << m.path << ") in " << modelSeconds << " s";
+            }
             if (!report(e.ordinal, 0.95, "write", std::to_string(p.cells.size()) + " cell meshes")) { rep.ok = false; rep.error = "cancelled"; return rep; }
             writeCityProducts(out, e.ordinal, p);
             const nlohmann::json stageTimes = p.report.value("timings", nlohmann::json::object());   // a named object: items() on a temporary iterates nothing
@@ -208,15 +267,12 @@ RoadLabGraph loadCityGraph(const CityEntity& e) {
 // the sidewalk — because this answers "am I on the road", and a car on the pavement edge is not.
 // No junction pads: a lane city has no separate pad surface, its ribbons simply overlap, and each
 // edge's profile is defined right through the node.
-static RoadDeckField deckFromResult(const Result& r) {
+RoadDeckField deckFromResult(const Result& r) {
     RoadDeckField d;
     d.spines.reserve(r.graph.edges.size());
     for (std::size_t ei = 0; ei < r.graph.edges.size(); ++ei) {
         const EdgeSpec& e = r.graph.edges[ei];
         if (e.xy.size() < 2 || e.z.size() != e.xy.size()) continue;
-        const auto it = r.graph.classes.find(e.cls);
-        const double shoulder = it != r.graph.classes.end() ? it->second.shoulder : 0.0;
-        const double lanes = std::max(1, e.laneCount()) * e.lanes.w + e.lanes.gap;
         UnionSpine s;
         s.points = e.xy;
         // THE HEIGHT THE PAVEMENT WAS DRAWN AT, not the height this edge alone wanted.
@@ -228,7 +284,7 @@ static RoadDeckField deckFromResult(const Result& r) {
         s.yAbs.reserve(e.xy.size());
         for (std::size_t k = 0; k < e.xy.size(); ++k)
             s.yAbs.push_back(r.heights ? r.heights->deckRoad(static_cast<int>(ei), e.xy[k]) : e.z[k]);
-        s.halfWidth = lanes * 0.5 + shoulder;
+        s.halfWidth = r.graph.carriagewayHalfWidth(e);
         // AND ACROSS IT (ADR-0223): each lane is drawn at its own blend toward the roads it meets, so the pavement
         // tilts and the centreline alone missed its edges by up to 0.8 m (cars sunk or floating, the ground finish
         // standing over the low edge: metro's grass blobs). The same blend, at each carriageway edge.
@@ -243,8 +299,9 @@ static RoadDeckField deckFromResult(const Result& r) {
                 s.yRight[k] = r.heights->deckRoad(static_cast<int>(ei), e.xy[k] - left * s.halfWidth);
             }
         }
-        s.klass = classOf(e);
-        if (it != r.graph.classes.end()) s.use = it->second.track ? UnionSpine::Use::Track : it->second.footway ? UnionSpine::Use::Footway : UnionSpine::Use::Road;
+        s.klass = classOf(r.graph, e);
+        const RoadClassSpec& cls = r.graph.cls(e);   // (every edge's class is in the table: fromJson refuses one that is not)
+        s.use = cls.track ? UnionSpine::Use::Track : cls.footway ? UnionSpine::Use::Footway : UnionSpine::Use::Road;
         s.authoredDeck = e.isRamp() || s.klass == RoadClass::Freeway;
         // A road that bridges is a LAYER above the one it crosses, which is how a 2-D height
         // query tells them apart (RoadDeckField::heightAt). The build already measured it.
@@ -292,20 +349,27 @@ static CurbBandAudit bandsFromResult(const Result& r) {
 }
 
 CityProducts cityProductsFromResult(const Result& r, double renderCell, bool withInvariants) {
-    CityProducts p; p.cell = renderCell; const auto t0 = std::chrono::steady_clock::now();
+    CityProducts p; p.cell = renderCell;
     if (r.hasTerrain) { p.hasTerrain = true; p.ground.x0 = r.terrain.x0; p.ground.y0 = r.terrain.y0; p.ground.res = r.terrain.res; p.ground.nx = r.terrain.nx; p.ground.ny = r.terrain.ny; p.ground.z = r.terrain.z; }
-    p.twin = roadTwin(r);
-    HeightField ground;
-    if (p.hasTerrain) { auto grid = std::make_shared<HeightGrid>(r.terrain); ground = [grid](double x, double z) { return grid->sample(x, z); }; }
-    p.nav = navRoadGraph(roadTwin(r, 60.0, false, /*forNav=*/true), ground ? ground : HeightField());   // lanes at their painted centres
-    p.lotNav = navRoadGraph(p.twin, ground ? ground : HeightField());   // the lot pass's clearance widths, as before
-    p.holes = pavementHoles(r, 2000.0);
-    p.deck = deckFromResult(r);
-    p.rails = railTracks(r);
-    p.bands = bandsFromResult(r);
-    const double tTwin = secondsSince(t0); const auto t1 = std::chrono::steady_clock::now();
+    // THE BLOCKS, THE DECK FIELD, THE RAILS AND THE KERB LINE BESIDE THE MESHES (#317 step 2): one task on the shared pool
+    // while this thread builds the meshes. Both only read the build, and each writes its own fields of `p`; the holes are
+    // one island-wide polygon union (a minute on the island) that cannot be split without changing it.
+    double tHolesAndDeck = 0, tMeshes = 0;
     size_t triangles = 0, bytes = 0; nlohmann::json materials = nlohmann::json::array();
-    std::vector<NamedMesh> named = buildMeshes(r); const double tMeshes = secondsSince(t1); const auto t2 = std::chrono::steady_clock::now();
+    std::vector<NamedMesh> named;
+    bothAtOnce([&r, &p, &tHolesAndDeck] {
+        const auto tb = std::chrono::steady_clock::now();
+        p.holes = pavementHoles(r, 2000.0);
+        p.deck = deckFromResult(r);
+        p.rails = railTracks(r);
+        p.bands = bandsFromResult(r);
+        tHolesAndDeck = secondsSince(tb);
+    }, [&r, &named, &tMeshes] {
+        const auto t1 = std::chrono::steady_clock::now();
+        named = buildMeshes(r);
+        tMeshes = secondsSince(t1);
+    });
+    const auto t2 = std::chrono::steady_clock::now();
     for (const NamedMesh& nm : named) {
         if (nm.mesh.vertices.empty()) continue;
         const bool paint = nm.name.rfind("paint", 0) == 0; const bool terrain = nm.name == "terrain";
@@ -328,10 +392,10 @@ CityProducts cityProductsFromResult(const Result& r, double renderCell, bool wit
     const double tPack = secondsSince(t2); const auto t3 = std::chrono::steady_clock::now();
     nlohmann::json inv = nlohmann::json::array();
     if (withInvariants) for (const Check& c : invariants(r)) inv.push_back({{"name", c.name}, {"ok", c.ok}, {"detail", c.detail}});
-    std::map<std::string, double> timings = r.timings; timings["twin"] = tTwin; timings["meshes"] = tMeshes; timings["pack"] = tPack; if (withInvariants) timings["invariants"] = secondsSince(t3);
+    std::map<std::string, double> timings = r.timings; timings["holes_and_deck"] = tHolesAndDeck; timings["meshes"] = tMeshes; timings["pack"] = tPack; if (withInvariants) timings["invariants"] = secondsSince(t3);
     p.report = {{"summary", summary(r)}, {"invariants", inv}, {"checked", withInvariants}, {"timings", timings}, {"seconds", r.seconds}, {"lanes", r.lanes.lanes.size()}, {"triangles", triangles},
-                {"meshBytes", bytes}, {"materials", materials}, {"cells", p.cells.size()}, {"holes", p.holes.size()}, {"deckSpines", p.deck.spines.size()}, {"kerbLoops", p.bands.loops.size()}, {"twinNodes", p.twin.graph.nodes.size()}, {"twinEdges", p.twin.graph.edges.size()},
-                {"navNodes", p.nav.nodes.size()}, {"navEdges", p.nav.edges.size()}, {"railTracks", p.rails.size()}, {"hasTerrain", p.hasTerrain}};
+                {"meshBytes", bytes}, {"materials", materials}, {"cells", p.cells.size()}, {"holes", p.holes.size()}, {"deckSpines", p.deck.spines.size()}, {"kerbLoops", p.bands.loops.size()},
+                {"railTracks", p.rails.size()}, {"hasTerrain", p.hasTerrain}};
     return p;
 }
 
@@ -339,9 +403,6 @@ void writeCityProducts(bundle::BundleWriter& w, int ordinal, const CityProducts&
     const std::string pre = citySectionPrefix(ordinal);
     w.addJson(pre + "meta", nlohmann::json{{"format", kCityFormatVersion}, {"tag", kLanesBuildTag}, {"hasTerrain", p.hasTerrain}, {"cell", p.cell}});
     if (p.hasTerrain) { BinWriter b; bundle::putHeightGrid(b, p.ground); w.add(pre + "ground", b.bytes); }
-    { BinWriter b; bundle::putRoadEntity(b, p.twin); w.add(pre + "roads/twin", b.bytes); }
-    { BinWriter b; bundle::putRoadGraph(b, p.nav); w.add(pre + "roads/nav", b.bytes); }
-    { BinWriter b; bundle::putRoadGraph(b, p.lotNav); w.add(pre + "roads/lotnav", b.bytes); }
     { BinWriter b; bundle::putRings(b, p.holes); w.add(pre + "blocks/holes", b.bytes); }
     { BinWriter b; bundle::putDeckField(b, p.deck); w.add(pre + "roads/deck", b.bytes); }
     { BinWriter b; bundle::putCurbBands(b, p.bands); w.add(pre + "roads/bands", b.bytes); }
@@ -368,9 +429,9 @@ bool readCityProducts(const bundle::Bundle& b, int ordinal, CityProducts& p, std
     auto section = [&](const std::string& name, bundle::Bundle::View& v) { v = b.section(pre + name); return !v.empty(); };
     bundle::Bundle::View v;
     if (p.hasTerrain) { if (!section("ground", v)) return fail("ground: missing"); BinReader r(v.data, v.size); if (!bundle::getHeightGrid(r, p.ground)) return fail("ground: unreadable"); }
-    if (!section("roads/twin", v)) return fail("roads/twin: missing"); { BinReader r(v.data, v.size); if (!bundle::getRoadEntity(r, p.twin)) return fail("roads/twin: unreadable"); }
-    if (!section("roads/nav", v)) return fail("roads/nav: missing"); { BinReader r(v.data, v.size); if (!bundle::getRoadGraph(r, p.nav)) return fail("roads/nav: unreadable"); }
-    if (!section("roads/lotnav", v)) return fail("roads/lotnav: missing"); { BinReader r(v.data, v.size); if (!bundle::getRoadGraph(r, p.lotNav)) return fail("roads/lotnav: unreadable"); }
+    // (roads/nav, roads/twin and roads/lotnav -- the old copies of the road graph for routing and for the lot pass -- are
+    // in bundles baked before ADR-0425 and ADR-0430 and are not read: the street map and the lot pass's roads are made
+    // from the road model at load and at bake. A bundle baked since does not hold them.)
     if (!section("blocks/holes", v)) return fail("blocks/holes: missing"); { BinReader r(v.data, v.size); if (!bundle::getRings(r, p.holes)) return fail("blocks/holes: unreadable"); }
     // The deck and the kerb line (2026-09-20): a bundle baked before they existed has neither,
     // and the tag bump that introduced them means one cannot be loaded — so a missing section

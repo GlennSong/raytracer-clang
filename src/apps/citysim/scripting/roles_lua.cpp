@@ -82,6 +82,7 @@ bool loadRoleCatalog(ScriptVM& vm, citysim::RoleCatalog& out, std::string* err) 
         if (!lua_istable(L, -1)) { lua_settop(L, base); return fail(err, "roles." + name + ": no `day`"); }
         const int dt = lua_gettop(L);
         d.commute = flag(L, dt, "commute", true);
+        d.roam = flag(L, dt, "roam", false);
         d.outingPause = num(L, dt, "outing_pause", d.outingPause);
         { const std::string om = str(L, dt, "outings"); if (!om.empty()) d.outingMenu = om; }
         d.workBeforeBreak = num(L, dt, "work_before_break", 0);
@@ -166,6 +167,22 @@ bool loadRoleCatalog(ScriptVM& vm, citysim::RoleCatalog& out, std::string* err) 
             }
         }
         lua_pop(L, 1);   // staff
+        // commute = { nearby = s, other_town = s, falloff_m = m, most_m = m } (ADR-0573)
+        lua_getfield(L, t, "commute");
+        if (lua_istable(L, -1)) {
+            const int ct = lua_gettop(L);
+            citysim::CommuteSpec& c = r.commute;
+            c.given = true;
+            c.nearby = num(L, ct, "nearby", 0);
+            c.otherTown = num(L, ct, "other_town", 0);
+            c.falloffM = num(L, ct, "falloff_m", 0);
+            c.mostM = num(L, ct, "most_m", c.mostM);
+            if (c.nearby < 0 || c.nearby > 1 || c.otherTown < 0 || c.otherTown > 1 || c.falloffM < 0 || c.mostM <= 0) {
+                lua_settop(L, base);
+                return fail(err, "roles." + name + ".commute: shares 0..1, falloff_m 0 or more, most_m above 0");
+            }
+        }
+        lua_pop(L, 1);   // commute
         // side_job = { share = s, places = { kinds }, start = { lo, hi }, finish = { lo, hi }, nights = n, reach = m }
         lua_getfield(L, t, "side_job");
         if (lua_istable(L, -1)) {

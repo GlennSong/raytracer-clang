@@ -37,6 +37,7 @@ constexpr uint32_t kCampus = 1;   // on a university campus: its quad, its court
 constexpr uint32_t kPark = 2;     // in a park
 constexpr uint32_t kSports = 4;   // at the sports field
 constexpr uint32_t kBeach = 8;    // on the beach (a lounger, a towel: the furniture library's "beach" tag)
+constexpr uint32_t kTransit = 16; // at a bus stop: its shelter's bench (street_props.lua `seat_tags`, ADR-0575)
 }  // namespace spot_tag
 uint32_t spotTagFromName(const std::string& name);   // 0 for an unknown name
 
@@ -45,6 +46,7 @@ uint32_t spotTagFromName(const std::string& name);   // 0 for an unknown name
 struct ActivityQuery {
     uint32_t kinds = 1u;   // spotKindBit(SpotKind::Sit)
     uint32_t tags = 0;
+    uint32_t exclude = 0;  // ...and NONE of these (ADR-0575: a bench pick passes the bus stops' seats over)
     double minDist = 0, maxDist = 600;
     int nearest = 6;
 };
@@ -102,6 +104,7 @@ struct ActivityDef {
     std::string name;
     std::vector<std::string> sites;   // site kinds it happens at (any of)
     uint32_t tags = 0;                // spot tags the site must carry (spot sites only)
+    uint32_t exclude = 0;             // ...and spot tags it must not (activities.lua `exclude`, ADR-0575)
     double hourLo = 0, hourHi = 24;   // when it is offered (a band that may wrap midnight)
     double minutesLo = 0, minutesHi = 0;   // how long; 0 = the site kind's own (a coffee, a meal)
     double distLo = 0, distHi = 650;  // straight-line band from where the agent stands (m)

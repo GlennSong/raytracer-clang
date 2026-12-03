@@ -158,6 +158,44 @@ recompiling, and lets one generative vocabulary serve every procgen project.
   (`spawnDocumentEntity`) carrying its recipe; the render/instance entities are
   runtime companions regenerated from it.
 
+### Model file names (convention; read and written by `engine/procgen/model_file.h`, #191 step 6)
+
+A model made outside the engine (a glTF file from Blender) says what its pieces are by their NAMES. These are this
+engine's own conventions (Glenn, 2026-11-19: "let's come up with our own conventions and use those"), not another
+engine's. Names are lower case with underscores. A model made by a recipe is written out the same way
+(`rt_model_sheet RECIPE.lua --glb model.glb`), so it opens in Blender as the tree it is and reads back as the model
+it was.
+
+- **A node:** every object that is not one of the kinds below. Its name is the node's name, and the file's parenting
+  is the model's tree. Its mesh is the node's parts, one material slot each.
+  - A scale on the object is put into its mesh when the file is read: a node has a position and a turn, no scale.
+  - A custom property `motion` says how the node may move: `{ kind = "turn" | "slide", axis = {x, y, z}, min, max }`,
+    degrees for a turn and metres for a slide; no `min` and `max` is a turn with no end.
+- **The root: one top object named `root`.** It is the model's own space. A file with no such object has its top
+  objects hang on a root of the model's own. Its custom property `levels` lists the distance each level of detail is
+  drawn from.
+- **A collision shape: `col_<kind>_<name>`.** The object is not drawn; it becomes one of the model's collision
+  shapes, named `<name>`, on the node it is under. `<kind>` says which simple solid it is, so a box stays a box and
+  is not treated as a mesh:
+  - `col_box_cabin`: the object's own box (its size and turn);
+  - `col_sphere_`, `col_capsule_`: the sphere or capsule that fits it (a capsule's length along the object's own y);
+  - `col_hull_`: the convex hull of its points;
+  - `col_mesh_`: its triangles as they are (static things only).
+- **A level of detail: `<name>_lod<N>`.** `body_lod1` is the next simpler mesh of the node `body`, `body_lod2` the
+  one after. The node's own mesh is level 0. The object is not a node.
+- **A marker: an empty** (an object with no mesh) **with nothing under it.** Its name is the marker's name and its
+  position and turn are the marker's. Custom properties: `role` (seat, lamp, hook; without one the role is `point`)
+  and `size` in metres.
+  - An empty that has children, or a `motion`, or the custom property `node = true`, is a node: a joint that carries
+    no mesh of its own.
+- **A copy of a used piece: an object with the custom property `use`** (a number). Every object with the same number
+  is a copy of one piece, placed where the object is; the first of them holds the piece (its mesh and everything
+  under it), and the others share its meshes. Four wheels are four objects with `use = 1`.
+- **A material's custom properties:** `tile` (metres a repeat of its maps), `surface`, `alpha_foliage`, and
+  `emission` when it is brighter than a glTF material can say.
+
+The same names mean the same things in a model built by a Lua recipe.
+
 ## Playable Scenes (Engine Rule)
 
 This is a game engine: a level is a world you move through, not a diorama you fly
@@ -236,19 +274,128 @@ existing code under this rule is #172.
   - It is a LAW of the engine (the physics step, gravity): ONE named constant in one header, used everywhere.
   - A bare literal in the middle of logic is none of these and is a bug in waiting.
 - **Where data lives.**
-  - Tunable tables and recipes: Lua under `assets/scripts/` (roles.lua, activities.lua, vehicles.lua, signals.lua),
+  - Tunable tables and recipes: Lua under `assets/scripts/` (roles.lua, activities.lua, vehicles.lua, rules/lab.lua),
     read at load by a small reader in the owning module.
   - Authored, per-level or generated data: JSON (levels, road graphs) or a bake.
   - A C++ copy exists only as the fallback when the file is absent, and a test keeps it EQUAL to the file
-    (`roles_lua_is_the_built_in_role_catalog`, `signals_lua_is_the_built_in_signal_timing`). Prefer no copy at all.
+    (`roles_lua_is_the_built_in_role_catalog`). Prefer no copy at all.
 - **Behaviour is composed, not hard-coded.** C++ exposes verbs (actions, events, queries) as an API; data composes
   them into behaviour, as the goal tables do (ADR-0064: states and transitions in Lua, executed by C++). Per-tick Lua
   is for the few (a possessed agent, a scripted scene), not the 100k crowd; the crowd runs C++ over tables the
-  scripts declared at load. Where gameplay code lives in general is #124.
+  scripts declared at load. Where gameplay code lives in general is #124, and the rule for it is Game Logic In
+  Scripts, below.
 - **Hot loops may compile data.** Turning Lua tables into flat C++ structs at load for speed is fine; the source of
   truth is still the data, and nothing in the hot loop names a kind.
 - **Reviews check it.** A review flags any new kind-specific branch, magic number or C++-only table, and the change
   either moves it to data or says in its ADR why it cannot.
+
+## Game Logic In Scripts (Engine Rule)
+
+Glenn (2026-11-17): "we should be more data driven where possible and maybe even script driven so that we don't bake a
+ton of game logic into the C++ engine. This way we could use lua to tune and script aspects of the game faster. It
+maybe less performant, but hopefully the harder parts are in C++ and are performant to make up for it."
+
+The C++ engine provides MECHANISMS (fast, general, hard to get right). Lua decides what the game DOES with them, so it
+can be tuned and scripted without a rebuild.
+
+- **C++:**
+  - hot loops over thousands of things;
+  - physics, rendering, routing, perception sweeps;
+  - generation algorithms;
+  - the brain's machine and the rule evaluator;
+  - file and asset formats.
+- **Lua:**
+  - what exists, and its numbers (Kinds Are Data);
+  - rules and decisions (what a driver does about something in its way, when a person drives or walks);
+  - behaviour as states and transitions;
+  - scenarios, missions, level scripting, recipes.
+- **The test.** Would someone tuning or designing the game want to change this without recompiling? Then it is Lua.
+  Does it run every tick for thousands of things? Then C++ runs tables that Lua declared at load. Per-tick Lua is for
+  the few: a possessed agent, a scripted scene, a mission.
+- **The agent brain is the exception that proves the line.** Brain STATES and what they DO may be defined in Lua,
+  composed from a brain API of verbs: go to, walk, drive, take or leave a car, wait for an event, start a timer, use a
+  spot, look for a place of a kind, and so on.
+  - The Lua runs only when something happens to that person: entering or leaving a state, an event, a timer ending.
+    It never runs every tick.
+  - The per-tick work, the skills and the clock, stays C++. People change state every few minutes, so a 100k crowd
+    calls Lua a few hundred times a second.
+  - DIRECTORS use the same verbs. The player possessing someone, Laya deciding for a character and a mission script
+    are one API, not separate paths (One Model Per Concept).
+  - Not built yet: #305. Today a state's actions are C++ functions
+    registered under its name (brain_states.cpp).
+- **New C++ exposes verbs and queries** that scripts compose, not finished behaviour.
+- **Measure before moving logic back into C++.** If Lua shows in a profile, first compile its tables into flat C++
+  data at load (Kinds Are Data allows it).
+- **Hot reload where the system allows it,** as building uses do (ADR-0259).
+- **Reviews check it.** A review flags game logic written in C++ that the test puts in Lua, and the change either
+  moves it or says in its ADR why it cannot.
+
+## One Model Per Concept (Engine Rule)
+
+Glenn (2026-11-17): "The idea is to build a source of truth for every concept. There should only ever be an agent
+brain, a mesh builder, a physics model, one ECS, etc. Unless there's a good reason to have a different way of doing
+something, most systems should have one model especially when it comes to defining procedural generation and the
+city's systems. ... This way we don't have strange disagreements, double allocations of memory, and other weird
+issues."
+
+Every concept the engine has (roads, people's decisions, meshes, bodies in the world, entities, vehicles, places,
+buildings, signals, weather, ...) has ONE model: one place its facts are stated or derived, one set of types, one
+allocation of its state. Everything else asks that model.
+
+- **The ones we have.**
+  - ONE agent brain: `src/apps/citysim/brain/`. Every person decides through it.
+  - ONE mesh builder: the mesh library, ADR-0173 (`MeshBuilder`).
+  - ONE physics model: Jolt, behind `PhysicsWorld`. Ropes, cars, ragdolls and boxes are all Jolt bodies.
+  - ONE ECS: `engine::World`. A thing in the world is one entity, and changing what it is means adding or removing
+    components, never a second object beside it. The ghost car was the anti-model.
+  - ONE road model: `src/engine/procgen/city/roads/` (below).
+  - ONE renderer.
+  - ONE set of math helpers (`rt_math.h`, `hash.h`, `polygon.h`, `polyline.h`; see Engineering Ethos).
+  - ONE data source per table: Lua or JSON, with no C++ copy (see Kinds Are Data).
+  When you find a second one, it goes on the duplicate-systems list as a bug. Do not build on either half.
+- **What counts as a second model.**
+  - A type that holds the same facts as another.
+  - A private table or derivation of facts the model owns, "for now" or "for speed".
+  - A copy that computes something of its own.
+  - A second allocation of the same state, kept in step by hand.
+  - A parallel path that does the same job a worse way.
+  - Test fixtures that build their own version of a concept.
+- **What is not a second model.**
+  - Several implementations behind ONE interface where the platform demands it. The renderer is one, with Metal,
+    Vulkan and WebGPU backends and their shaders.
+  - A value copied FROM the model onto the model's own element for speed, holding nothing of its own, never
+    computing, and never forming a structure of its own (no second graph, list or index of the same things).
+  - A deliberate exception with a good reason, written down in an ADR before it is built.
+- **A fact the model lacks is added to the model first,** as the first piece of the task, before anything reads it.
+- **Reports and reviews check it.** Every helper's report says which concepts its change touched, and confirms it
+  made no second model of any of them. A review checks the diff for it before commit. A change that breaks this rule
+  is not committed.
+
+### The road model (the worked example)
+
+Seven descriptions of the same roads (the plan, the road file, the built lanes, the routing twin, the lot twin, the
+lane match, the lane graph) were consolidated into ONE road model over 2026-11-13..16 (ADR-0417..0438, docs/road-model-
+design.md), at a cost of about 2.4 billion tokens. Two days later a helper began a new one, crosswalks worked out
+inside the driving library and the sim, without noticing. Glenn (2026-11-17): "We just consolidated all roads to one
+model. Making another new one is unacceptable."
+
+- **Road facts live in `src/engine/procgen/city/roads/` and nowhere else.** A road fact is anything about where the
+  roads are or what is on them: junctions, arms, streets, lanes, kerbs, pavements, crosswalks, stop lines, parking,
+  controls, signs, ramps, heights, which lane crosses what. Everything else ASKS the model through its query
+  functions (`armAt`, `streetOf`, `controlAt`, `drivenLine`, ...); it never works a road fact out for itself from
+  geometry, positions, angles or distances.
+- **A fact the model lacks is added to the model first.** Check `RoadModel::notStated`: if what you need is listed
+  there, stating it (from the road file, or derived ONCE in one function inside the model) is the first piece of
+  your task, before any reader uses it. Never a private derivation "for now".
+- **No second graph of the roads.** A copy of a model fact for speed is a value attached to the model's own element
+  (by its id), never a structure with its own nodes, links or topology. (The street map, the last such second graph,
+  was deleted with #306: people route on the model itself.)
+- **No new road structure outside the model.** No table mapping one road id to another, no "which crosswalk/arm/kerb
+  is this" test, no merging streets by position, in apps, tests or tools. Test fixtures build roads through the
+  model too.
+- **Every helper's report lists any road fact its change computes outside `roads/`** (expected: none), and every
+  reader of any road fact it added. A review checks the diff for it before commit; a change that breaks this rule is
+  not committed.
 
 ## Engineering Ethos (Engine Rule)
 
@@ -279,7 +426,8 @@ demo, not a screenshot prop. Build it to be used by everything that comes after.
   soft bodies, so the rope belongs on Jolt (#118); and several separate 3D
   meshing tools once grew up side by side when there should have been one (the
   mesh library, ADR-0173, is the one). When you find a duplicate, add it to the
-  duplicate-systems sweep (#117) instead of building on either half.
+  duplicate-systems sweep (#117) instead of building on either half. The rule
+  this serves is One Model Per Concept, above.
 - **The math is shared; look before you write a helper** (#184, ADR-0316..0321).
   A dozen kinds of small helper had each been written five to twenty-five times.
   Before writing one, look in:
@@ -371,6 +519,26 @@ follow along and review.
   - **soak** — running the simulation for a long time to catch rare bugs.
   - When a new term like these is load-bearing in an explanation, gloss it in a
     few words rather than assuming the reader knows it.
+- **Documents too: plans, ADRs, issues and docs pages are written for Glenn,
+  not for specialists.** (Glenn, 2026-11-11, on the driving plan: "I don't know
+  what the Krauss safe speed is ... The jargon makes it impossible to understand
+  intuitively what is being said.") A plan that borrows from a field (traffic
+  engineering, rendering, physics) will be full of that field's names. Rules:
+  - **Say what a thing does before what it's called.** "A speed limit on each
+    car: never so fast that it couldn't stop if the car ahead braked as hard as
+    it can" — then, if the name matters for looking it up, "(the Krauss safe
+    speed)". Never the name alone.
+  - **Every acronym and borrowed name is explained where it first appears** in
+    that document (IDM, MOBIL, HCM, SUMO...). A document read on its own must
+    make sense without the sources.
+  - **A long document opens with a short glossary** of the terms it keeps
+    using, in plain words.
+  - **Prefer the everyday word** over the field's: "the gap between cars", not
+    "headway"; "how fast a queue empties at a green", not "saturation flow".
+    Keep the field's term only where we'll need it to read the sources, and
+    then gloss it.
+  - **The test:** could Glenn explain each sentence back without looking
+    anything up? If not, rewrite it.
 - **Edit source files with the Edit / Write tools, never with shell or Python
   string-replacement.** The editor tools show a reviewable diff, fail safely
   when the target text is missing or ambiguous, and let the harness track file
@@ -451,6 +619,51 @@ Two git behaviours that make this look worse than it is: `git branch -d` tests "
 on an older one; and a checkout is blocked by a locally-modified file the target branch
 deletes — save that file aside and restore it after, never stash-and-forget.
 
+## Helpers (Agent Rule)
+
+A helper is a sub-agent the main session hands a task to. Glenn, 2026-11-14, on starting a fresh helper
+for every step: "It's like hiring and firing a complete engineer each time you want a new feature."
+
+**Keep the helper that knows the code.**
+- One long-lived helper per area of the code (roads, driving, the city-building code). Its next task,
+  a fix to its own work, and review comments on it all go to that same helper. Never restart a helper
+  whose next task is related to what it was just doing.
+- Replace it only when its memory has been compressed too often to trust.
+- Each area has a short orientation page in `docs/` (what each file holds, who reads what, the rules
+  that apply), written by the helper that knows it, so a new helper starts warm.
+- A reviewer is the exception: it starts fresh on purpose, because the author defends its own code.
+
+**Run independent work in parallel.**
+- Only when the pieces are independent: no file edited by two helpers. Shared core files (the road
+  model, the lane graph headers) have one owner at a time.
+- Only one helper at a time may make a change that forces levels to re-bake.
+- At most two code-writing helpers at once. Reviewers only read and do not count.
+
+**Where each one works.**
+- The area's helper works in Glenn's folder, on the one working branch.
+- A parallel helper gets a temporary work tree, `.claude/worktrees/tmp-<task>`, on a local branch
+  `tmp/<task>` cut from the working branch's latest commit, with its own build folder on disk. This
+  is the one exception to "one working branch". The branch is never pushed.
+- A helper in a work tree changes nothing outside it, pushes nothing, and stops only its own
+  processes. It bakes only the small test scene and the levels its task names.
+
+**Review, then merge.**
+- A fresh reviewer reads each helper's change on its own. The main session builds it and runs the
+  tests itself before merging.
+- Merges go into the working branch one at a time. After each, the other work trees take the new
+  state before their own review.
+- Pinned test values (state hashes) are retaken once, in Glenn's folder after the merge, never in a
+  work tree.
+- A failed review blocks the merge, except for a problem Glenn has already agreed to defer; that is
+  written into the commit.
+- When two changes collide, the helper that owns the area resolves it and it is reviewed again.
+
+**Afterwards.** The work tree, its branch, its build folder and its bakes are deleted straight after
+the merge. Glenn is told when a parallel helper starts (what, where) and when it is merged.
+
+**Keep tasks short.** Split a big step into pieces of about an hour. Iterate on a small test scene
+that builds in seconds; run the full levels once at the end.
+
 ## Coding Standards
 
 ### Naming Conventions
@@ -486,6 +699,8 @@ Name variables by what they represent, not what type they are.
 - Keep functions short and focused.
 - No comments that restate the code. Comment only when the *why* is non-obvious.
 - Const-correct: mark parameters and methods `const` where appropriate.
+- Compare two computed numbers with `approxEqual`, `atOrBefore`, `atOrPast`, `strictlyBefore` or `strictlyPast` (`src/rt_math.h`) and a named tolerance (`kSamePoint`, `kWrittenStation`, or one named once beside its reason); a bare tolerance (`< 1e-6`) or an exact `<=`/`==` between two computed distances is a bug, and where two numbers are meant to be the same thing, keep one value or a flag instead of comparing them.
+- A test holds one part of that: no bare small number written with an exponent in road or driving files that are not on its list (`tolerance_literals` in `run_tests`).
 
 ### Build
 - Makefile with clang++, C++17 standard.

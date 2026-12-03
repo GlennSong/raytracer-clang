@@ -1,8 +1,13 @@
 #include "engine/procgen/city/roads/lanes/lanes.h"
+#include "engine/procgen/city/roads/lanes/deck_mesh.h"   // LaneLookup: the lane footprints, prepared once
+#include "engine/procgen/city/roads/lanes/lane_graph_build.h"   // kJunctionParallelForGraph: a ramp end along a street
 #include "engine/procgen/city/roads/lanes/polyline_ops.h"
 #include "engine/procgen/city/roads/lanes/road_design.h"
+#include "engine/procgen/city/roads/lanes/road_layout.h"   // deriveLayout: the junctions of a file that states none
 #include "engine/procgen/city/roads/lanes/vertical_profile.h"
+#include "engine/procgen/city/roads/lanes/walk_lanes.h"   // layWalks: the walks for people on foot (ADR-0465)
 #include "engine/procgen/city/rail_track.h"   // kPlatformGap: piers keep off the platforms
+#include "../../../../../job_system.h"   // parallelRows: the shared pool (ADR-0288)
 
 #include <algorithm>
 #include <chrono>
@@ -18,6 +23,126 @@ namespace roads::lanes {
 
 namespace {
 double secondsSince(const std::chrono::steady_clock::time_point& t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); }
+}
+
+std::string describe(const RampLandingFault& f) {
+    char at[64];
+    std::snprintf(at, sizeof at, " at (%.1f, %.1f)", f.at.x, f.at.y);
+    return "ramp " + f.ramp + ": " + f.what + at + (f.declared ? "" : " (planned before the landing rule: a warning)");
+}
+
+std::vector<RampLandingFault> checkRampLandings(const RoadLabGraph& g) {
+    std::vector<RampLandingFault> out;
+    // the ramp's own way at one end: over its first or last few metres (its traffic runs along its spine)
+    constexpr double kEndRun = 6.0;
+    auto wayAt = [](const EdgeSpec& e, int end, std::size_t i) {
+        const std::size_t n = e.xy.size();
+        std::size_t a = i, b = i;
+        if (end == 1) { while (a > 0 && distance(e.xy[a], e.xy[i]) < kEndRun) --a; }
+        else { while (b + 1 < n && distance(e.xy[b], e.xy[i]) < kEndRun) ++b; }
+        return normalize(e.xy[b] - e.xy[a]);
+    };
+    for (const EdgeSpec& e : g.edges) {
+        if (!e.isRamp() || e.xy.size() < 2 || e.lanes.back > 0) continue;   // a two-way "ramp" is a road
+        const RampLanding& L = e.landing;
+        auto fault = [&](const std::string& street, const std::string& what, const Vec2& at) { out.push_back({e.id, street, what, at, L.declared}); };
+        bool landed = !L.declared;
+        for (int end = 0; end < 2; ++end) {
+            const RampAnchor& a = end == 0 ? e.from : e.to;
+            if (a.edge.empty()) continue;
+            const EdgeSpec* host = g.find(a.edge);
+            if (!host || host->xy.size() < 2 || !g.cls(*host).carriesCars()) continue;
+            const bool landing = L.declared && a.edge == L.street;
+            landed = landed || landing;
+            if (a.set) {
+                // a lane of its own beside a host lane: it must run that lane's way
+                const int ai = e.anchorIdx[end];
+                if (ai < 0) continue;
+                const std::size_t i = static_cast<std::size_t>(ai);
+                const LaneSlot slot = anchorSlot(g, *host, a.side);
+                const Projection pr = project(host->xy, host->s, e.xy[i]);
+                const Vec2 laneWay = tangentAt(host->xy, pr.segment) * static_cast<double>(slot.dir);
+                const std::string cw = slot.dir > 0 ? "forward" : "backward";
+                if (dot(wayAt(e, end, i), laneWay) < 0)
+                    fault(host->id, std::string(end == 1 ? "joins " : "leaves ") + host->id + "'s " + cw + " carriageway, which runs against it", e.xy[i]);
+                if (landing && L.joins != "merge") fault(host->id, "planned to meet " + host->id + " at a junction, but it is anchored beside a lane", e.xy[i]);
+                if (landing && !L.carriageway.empty() && L.carriageway != cw)
+                    fault(host->id, "planned for " + host->id + "'s " + L.carriageway + " carriageway, but anchored beside its " + cw + " lanes", e.xy[i]);
+                // beside the offside lane, its lane of its own lies by the centre line: only a one-way road has room there
+                // (ADR-0413); on a two-way road it would stand in the carriageway coming the other way
+                if (a.side == "left" && host->lanes.back > 0)
+                    fault(host->id, "anchored beside " + host->id + "'s offside lane, where its lane of its own would stand in the carriageway coming the other way", e.xy[i]);
+                continue;
+            }
+            // a bare end: where it meets the street, and which way it is going there
+            const std::size_t i = end == 0 ? 0 : e.xy.size() - 1;
+            const Vec2 p = e.xy[i];
+            const Projection pr = project(host->xy, host->s, p);
+            if (pr.distance > g.hw(*host)) continue;   // not on it: it meets its height only
+            const Vec2 tH = tangentAt(host->xy, pr.segment);
+            const Vec2 way = wayAt(e, end, i);
+            if (landing && L.joins == "merge") fault(host->id, "planned to merge into " + host->id + ", but it has no lane of its own there", p);
+            if (std::fabs(dot(way, tH)) < kJunctionParallelForGraph) continue;   // at an angle: an arm of a junction there
+            // along the street: on which of its carriageways? (plan coordinates: forward lanes lie on the spine's right)
+            const double offset = dot(p - pointAt(host->xy, host->s, pr.station), perp(tH));
+            if (std::fabs(offset) < host->lanes.w / 2) { fault(host->id, std::string(end == 1 ? "ends" : "starts") + " along " + host->id + "'s centre line", p); continue; }
+            const bool forwardSide = offset < 0;
+            if ((forwardSide ? host->lanes.fwd : host->lanes.back) < 1 || dot(way, tH * (forwardSide ? 1.0 : -1.0)) < 0)
+                fault(host->id, std::string(end == 1 ? "ends" : "starts") + " along " + host->id + "'s " + (forwardSide ? "forward" : "backward") + " carriageway, which runs against it", p);
+        }
+        if (!L.declared) continue;
+        if (!landed) fault(L.street, "planned to land on " + L.street + ", but neither of its ends is on it", e.xy.back());
+        // THE CROSSING AS PLANNED: over the street, deck to deck, with its clearance (once the heights are made)
+        if (L.crossingKind == "over") {
+            const EdgeSpec* under = g.find(L.crossingStreet);
+            if (!under) { fault(L.crossingStreet, "planned to cross over " + L.crossingStreet + ", which is not in the graph", L.crossingAt); continue; }
+            if (e.z.size() != e.xy.size() || under->z.size() != under->xy.size()) continue;
+            const double gap = projectZ(e, L.crossingAt) - projectZ(*under, L.crossingAt);
+            if (gap < L.clearance - 0.05) {
+                char b[160];
+                std::snprintf(b, sizeof b, "passes over %s %.2f m above it, planned %.2f m", under->id.c_str(), gap, L.clearance);
+                fault(under->id, b, L.crossingAt);
+            }
+        } else if (L.crossingKind != "none" && !L.crossingKind.empty()) {
+            fault(L.crossingStreet, "planned crossing of kind \"" + L.crossingKind + "\": only \"over\" or \"none\" is built", L.crossingAt);
+        } else if (L.joins == "merge") {
+            // planned to cross nothing: its own path, lane of its own and all, never crosses the street it merges into
+            if (const EdgeSpec* host = g.find(L.street))
+                for (const Vec2& x : crossings(e.xy, host->xy)) fault(host->id, "crosses " + host->id + " at grade, planned to cross nothing", x);
+        }
+    }
+    return out;
+}
+
+std::string describe(const FrontageFault& f) {
+    char at[64];
+    std::snprintf(at, sizeof at, " at (%.1f, %.1f)", f.at.x, f.at.y);
+    return "frontage road " + f.road + ": " + f.what + at;
+}
+
+std::vector<FrontageFault> checkFrontageRoads(const RoadLabGraph& g) {
+    std::vector<FrontageFault> out;
+    for (const EdgeSpec& e : g.edges) {
+        if (e.frontageOf.empty() || e.xy.size() < 2) continue;
+        const Vec2 mid = pointAt(e.xy, e.s, e.s.back() / 2);
+        const EdgeSpec* cw = g.find(e.frontageOf);
+        if (!cw || cw->xy.size() < 2) { out.push_back({e.id, "planned beside " + e.frontageOf + ", which is not in the graph", mid}); continue; }
+        if (!e.lanes.oneWay()) { out.push_back({e.id, "planned one-way beside " + cw->id + ", but it has lanes both ways (or none)", mid}); continue; }
+        if (!cw->lanes.oneWay()) { out.push_back({e.id, "planned beside " + cw->id + ", which is not a one-way carriageway", mid}); continue; }
+        // its traffic's way and the carriageway's, where they are beside each other: at its middle and a quarter in from each end
+        for (double u : {0.25, 0.5, 0.75}) {
+            const double st = e.s.back() * u;
+            const Vec2 p = pointAt(e.xy, e.s, st);
+            const Vec2 way = tangentAtStation(e.xy, e.s, st) * (e.lanes.fwd > 0 ? 1.0 : -1.0);
+            const Projection pr = project(cw->xy, cw->s, p);
+            const Vec2 cwWay = tangentAt(cw->xy, pr.segment) * (cw->lanes.fwd > 0 ? 1.0 : -1.0);
+            if (dot(way, cwWay) < 0.5) {
+                out.push_back({e.id, "planned to run the way " + cw->id + " runs, but its lanes run against it (or across it) here", p});
+                break;
+            }
+        }
+    }
+    return out;
 }
 
 nlohmann::json designedGraph(const nlohmann::json& spec, const std::string& baseDir, DesignReport* report) {
@@ -55,6 +180,27 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
     };
     (void)cum;
     auto t0 = std::chrono::steady_clock::now(); auto t1 = t0;
+    // 0. THE JUNCTIONS ARE STATED (step 9, ADR-0428): a file that states none has its layout derived here, once, before
+    // anything is built (road_layout.h deriveLayout, as the one-off layout tool would write it); the builder after this
+    // reads only the stated junctions -- it never groups one of its own
+    if (!graph.listsJunctions) {
+        const RoadLayout laid = deriveLayout(graph, LayoutSource::Inferred);
+        graph.junctions = laid.junctions;
+        graph.listsJunctions = true;
+        graph.armsInRing = laid.armsInRing;
+        if (!graph.listsStreets) { graph.streets = laid.streets; graph.listsStreets = true; }
+        else {
+            // the file's own streets stay: each arm's street is the one of that id among them (none: no such id)
+            std::map<std::string, uint32_t> own;
+            for (std::size_t i = 0; i < graph.streets.size(); ++i) own[graph.streets[i].id] = static_cast<uint32_t>(i);
+            for (ModelJunction& J : graph.junctions)
+                for (ModelArm& a : J.arms) {
+                    const std::map<std::string, uint32_t>::const_iterator it = a.street.valid() ? own.find(laid.streets[a.street.index].id) : own.end();
+                    a.street = it == own.end() ? ModelStreetId() : ModelStreetId(it->second);
+                }
+        }
+        if (!graph.listsDivided) { graph.divided = laid.divided; graph.listsDivided = !laid.divided.empty(); }
+    }
     auto rp = std::make_unique<Result>(); Result& r = *rp; r.graph = std::move(graph); RoadLabGraph& g = r.graph; const Rules& R = g.rules;
     std::array<double, 4> bounds = g.bounds(); HeightField terrain = makeTerrain(g.terrain, bounds); r.hasTerrain = g.terrain.type != "flat";
     // 1. lanes (ramps compose from anchors)
@@ -62,7 +208,7 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
     // 2. profiles: through roads, agree at nodes and crossings (iterated), then ramps, then connector ends
     { const DesignReport dr = designRoads(g, terrain); r.nodeMismatchBefore = dr.nodeMismatchBefore; r.nodeMismatchAfter = dr.nodeMismatchAfter; r.nodeMismatchWhere = dr.nodeMismatchWhere; r.undeclaredCrossings = dr.undeclared; }
     for (Lane& l : r.lanes.lanes) if (l.isConnector()) {
-        l.z0 = laneHeightAt(r.lanes.lanes[static_cast<size_t>(l.srcLane)], g, l.xy.front()); l.z1 = laneHeightAt(r.lanes.lanes[static_cast<size_t>(l.dstLane)], g, l.xy.back());
+        l.z0 = laneHeightAt(r.lanes.lanes[static_cast<size_t>(l.srcLane)], g, l.xy().front()); l.z1 = laneHeightAt(r.lanes.lanes[static_cast<size_t>(l.dstLane)], g, l.xy().back());
     }
     // LANELAB_DUMP_EDGE=<id>[,<id>...]: an edge's solved profile against its ground, every 50 m (why a road floats)
     if (const char* dumpId = std::getenv("LANELAB_DUMP_EDGE"))
@@ -75,6 +221,20 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
                 for (std::size_t i = 0; i < e.s.size(); ++i)
                     if (e.s[i] >= next) { std::fprintf(stderr, "[dump]   %7.0f %8.2f %8.2f  (%+.1f)  at (%.0f, %.0f)\n", e.s[i], e.z[i], e.t[i], e.z[i] - e.t[i], e.xy[i].x, e.xy[i].y); next += step; }
             }
+    // THE RAMPS' LANDINGS (#282): a planned one that does not land as planned is refused; the rest warn
+    {
+        std::string refused;
+        for (const FrontageFault& f : checkFrontageRoads(g)) refused += (refused.empty() ? "" : "; ") + describe(f);   // (ADR-0413)
+        for (const RampLandingFault& f : checkRampLandings(g)) {
+            if (f.declared) refused += (refused.empty() ? "" : "; ") + describe(f);
+            else r.rampLandings.push_back(f);
+        }
+        if (!refused.empty()) throw std::runtime_error("lanes: refused: " + refused);
+        if (!r.rampLandings.empty()) {
+            std::fprintf(stderr, "lanelab: %zu ramp ends land on a street's centre line or its carriageway coming the other way "
+                         "(not re-planned since the landing rule, #282), e.g. %s\n", r.rampLandings.size(), describe(r.rampLandings.front()).c_str());
+        }
+    }
     r.timings["profiles"] = secondsSince(t1); t1 = std::chrono::steady_clock::now(); stage(2, "footprints", 0.0);
     // 3. footprints, closing, layers; 4. arrangement and surfaces
     r.heights = std::make_unique<DeckHeight>(g, r.lanes);
@@ -88,17 +248,28 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
     // A pier never stands on another road (Glenn: "the pillars that hold up the freeway intersect with
     // the road"): its 2.6 m footprint is tested against every OTHER road's pavement; a blocked station
     // slides along the span, up to half a bay either way, and a bay with no clear station gets no pier.
+    // (7, moved up: the lane footprints prepared for point tests, once -- the piers ask them too. Nothing after this changes
+    // a footprint.)
+    {
+        const auto tj = std::chrono::steady_clock::now();
+        r.lookup = std::make_shared<const LaneLookup>(r.pavement);
+        r.timings["lane lookup"] = secondsSince(tj);
+    }
+    // each lane's first footprint polygon's box, once (it was measured again for every lane at every pier station)
+    std::vector<Box2> firstBox(r.lanes.lanes.size());
+    for (size_t li = 0; li < r.lanes.lanes.size(); ++li)
+        if (!r.pavement.footprints[li].empty()) firstBox[li] = ::engine::roads::lanes::bounds(r.pavement.footprints[li][0]);
     auto onOtherRoad = [&](const EdgeSpec& own, const Vec2& p) {
         const int ownIdx = g.index.at(own.id);
         for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
-            const Lane& l = r.lanes.lanes[li]; if (l.parent == ownIdx || r.pavement.footprints[li].empty()) continue;
-            const PolySet& fp = r.pavement.footprints[li]; const Box2 b = ::engine::roads::lanes::bounds(fp[0]);
+            const Lane& l = r.lanes.lanes[li]; if (l.road() == ownIdx || r.pavement.footprints[li].empty()) continue;
+            const PreparedSet& fp = r.lookup->footprint[li]; const Box2& b = firstBox[li];
             // the pier's square (2.6 m, deck_mesh.cpp) and 1.5 m of clearance round it -- the other road's
             // shoulder is not in its lane footprints, and a pier tested at its centre +-1.5 m stood half on the
             // island pass's edge line: a car driving the pass pulled up against it
             constexpr double kReach = 1.3 + 1.5;
             if (p.x < b.minX - kReach || p.x > b.maxX + kReach || p.y < b.minY - kReach || p.y > b.maxY + kReach) continue;
-            for (double dx : {-kReach, 0.0, kReach}) for (double dy : {-kReach, 0.0, kReach}) if (contains(fp, p + Vec2(dx, dy))) return true;
+            for (double dx : {-kReach, 0.0, kReach}) for (double dy : {-kReach, 0.0, kReach}) if (fp.contains(p + Vec2(dx, dy))) return true;
         }
         // ...nor on a station's platforms: the track's footprint stops at its rails, the platforms stand beyond it
         for (const EdgeSpec& t : g.edges) {
@@ -111,7 +282,14 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
         return false;
     };
     int piersMoved = 0, piersDropped = 0;
-    for (const EdgeSpec* e : g.paved()) {
+    // each paved road's piers on the shared pool (#317 step 2): a road reads only the built pavement, and its piers,
+    // counts and length on structure are its own, gathered in road order below
+    struct RoadPiers { std::vector<Pier> piers; int moved = 0, dropped = 0; double onStruct = 0; };
+    const std::vector<const EdgeSpec*> pavedRoads = g.paved();
+    std::vector<RoadPiers> piersOf(pavedRoads.size());
+    parallelRows(static_cast<int>(pavedRoads.size()), [&](int row) {
+        const EdgeSpec* e = pavedRoads[static_cast<size_t>(row)]; RoadPiers& out = piersOf[static_cast<size_t>(row)];
+        int& piersMoved = out.moved; int& piersDropped = out.dropped;
         double onStruct = 0, next = 0; const RoadClassSpec& c = g.cls(*e);
         for (size_t i = 0; i < e->s.size(); ++i) {
             // structure is judged and the pier topped from the DECK the road actually gets (partner blends can
@@ -126,13 +304,19 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
                         const size_t kk = static_cast<size_t>(k); if (r.heights->deckRoad(static_cast<int>(g.index.at(e->id)), e->xy[kk]) - e->t[kk] <= R.bridgeH) continue; if (!onOtherRoad(*e, e->xy[kk])) { at = kk; ok = true; ++piersMoved; break; } }
                 }
             }
-            if (ok) r.piers.push_back({g.index.at(e->id), e->xy[at], e->t[at] - 1.0, r.heights->deckRoad(static_cast<int>(g.index.at(e->id)), e->xy[at]) - c.thick}); else ++piersDropped;
+            if (ok) out.piers.push_back({g.index.at(e->id), e->xy[at], e->t[at] - 1.0, r.heights->deckRoad(static_cast<int>(g.index.at(e->id)), e->xy[at]) - c.thick}); else ++piersDropped;
             next = e->s[i] + R.pierSpacing;
         }
-        r.bridgeLen[e->id] = onStruct;
+        out.onStruct = onStruct;
+    }, 1);   // (one road a task: a viaduct has hundreds of piers, a street none)
+    for (size_t k = 0; k < pavedRoads.size(); ++k) {
+        const RoadPiers& rp2 = piersOf[k];
+        r.piers.insert(r.piers.end(), rp2.piers.begin(), rp2.piers.end());
+        piersMoved += rp2.moved; piersDropped += rp2.dropped;
+        r.bridgeLen[pavedRoads[k]->id] = rp2.onStruct;
     }
     if (piersMoved || piersDropped) std::fprintf(stderr, "lanelab: piers moved off roads %d, bays left without a pier %d\n", piersMoved, piersDropped);
-    r.adjacent = adjacency(r.lanes);
+    r.adjacent = adjacency(r.lanes, r.heights.get());
     // 6. terrain
     if (r.hasTerrain) {
         const auto tb = std::chrono::steady_clock::now();
@@ -145,7 +329,16 @@ std::unique_ptr<Result> build(RoadLabGraph graph, const BuildOptions& opts) {
         terrainVsDeck(r.pavement.decks, r.terrain, r.conform);
         r.timings["terrain.vsDeck"] = secondsSince(tv);
     }
-    r.timings["terrain"] = secondsSince(t1); r.seconds = secondsSince(t0); stage(4, "done", 1.0);
+    r.timings["terrain"] = secondsSince(t1);
+    // 7. the lane footprints prepared for point tests, once, for the mesher and the lane level: made before the piers (above)
+    // 8. the walks for people on foot (ADR-0465): laid into the same centre lines, from the drawn pavement; nothing is drawn
+    // from them (walk_lanes.h)
+    {
+        const auto tw = std::chrono::steady_clock::now();
+        layWalks(r);
+        r.timings["walks"] = secondsSince(tw);
+    }
+    r.seconds = secondsSince(t0); stage(4, "done", 1.0);
     return rp;
 }
 
@@ -257,7 +450,7 @@ std::vector<Check> invariants(const Result& r) {
             if (frac < 0.60) {
                 ++bad;
                 if (bad <= 8) {
-                    const Lane& l = r.lanes.lanes[li]; const Vec2 mid = pointAt(l.xy, l.s, l.s.back() * 0.5);
+                    const Lane& l = r.lanes.lanes[li]; const Vec2 mid = pointAt(l.xy(), l.s(), l.s().back() * 0.5);
                     // who owns the triangles inside this lane's footprint?
                     std::map<int, double> by;
                     for (const Surface& s : r.pavement.decks) for (size_t ti = 0; ti < s.tris.size(); ++ti) {
@@ -298,7 +491,7 @@ std::vector<Check> invariants(const Result& r) {
     d.str(""); bool dove = true;
     for (const EdgeSpec& e : g.edges) for (const auto& kv : e.anchorLanes) {
         int li = r.lanes.find(kv.second); if (li < 0) { dove = false; d << " " << e.id << " missing lane " << kv.second; continue; }
-        const Lane& l = r.lanes.lanes[static_cast<size_t>(li)]; double dist = project(l.xy, l.s, kv.first == "to" ? e.xy.back() : e.xy.front()).distance;
+        const Lane& l = r.lanes.lanes[static_cast<size_t>(li)]; double dist = project(l.xy(), l.s(), kv.first == "to" ? e.xy.back() : e.xy.front()).distance;
         if (dist > 0.05) { dove = false; d << " " << e.id << " " << kv.first << " " << kv.second << ": " << dist << " m off"; }
     }
     add("ramps dovetail into their hosts' outer lanes", dove, dove ? "every anchored ramp end sits on the host lane's centreline" : d.str());
@@ -320,6 +513,12 @@ std::vector<Check> invariants(const Result& r) {
     add("multilane roads have derived lane adjacency", adj, std::to_string(r.adjacent.size()) + " adjacent pairs" + (adj ? "" : ", none found for" + d.str()));
     if (r.hasTerrain) { d.str(""); d << r.conform.above << " of " << r.conform.samples << " samples above by > 1 cm, max excess " << r.conform.maxExcess << " m"; add("no terrain above any deck (> 1 cm)", r.conform.above == 0, d.str()); }
     out.push_back(cover);
+    {   // the ramps' landings (#282): a planned one that did not land as planned never gets here (build() refused it)
+        d.str("");
+        d << r.rampLandings.size() << " ramp ends land on a street's centre line or its carriageway coming the other way, none planned (warnings)";
+        for (std::size_t i = 0; i < r.rampLandings.size() && i < 6; ++i) d << (i ? "; " : ": ") << describe(r.rampLandings[i]);
+        add("ramps land on the carriageway going their way", true, d.str());
+    }
     // Structure clearance: where two lanes are purely grade-separated (never same-level anywhere they
     // overlap), the smaller deck-to-deck gap must leave under_clearance below the upper slab and its girders
     // (Glenn: "roads that go underneath collide with the bottom of the freeway's undercarriage"). Pairs that
@@ -359,9 +558,9 @@ std::vector<Check> invariants(const Result& r) {
     {
         int bad = 0; std::ostringstream dq; double worst = 0;
         for (size_t li = 0; li < r.lanes.lanes.size(); ++li) {
-            const Lane& l = r.lanes.lanes[li]; if (l.isConnector() || l.s.size() < 2) continue;
-            for (double st = 2.0; st < l.s.back() - 2.0; st += 6.0) {
-                const Vec2 p = pointAt(l.xy, l.s, st); const double d = std::fabs(r.heights->deck(static_cast<int>(li), p) - r.heights->own(static_cast<int>(li), p));
+            const Lane& l = r.lanes.lanes[li]; if (l.isConnector() || l.s().size() < 2) continue;
+            for (double st = 2.0; st < l.s().back() - 2.0; st += 6.0) {
+                const Vec2 p = pointAt(l.xy(), l.s(), st); const double d = std::fabs(r.heights->deck(static_cast<int>(li), p) - r.heights->own(static_cast<int>(li), p));
                 if (d <= 2.5) continue; ++bad; if (d > worst) worst = d; if (bad <= 6) dq << " " << l.id << " " << std::fixed << std::setprecision(2) << d << " m at (" << static_cast<int>(p.x) << ", " << static_cast<int>(p.y) << ")"; break;
             }
         }

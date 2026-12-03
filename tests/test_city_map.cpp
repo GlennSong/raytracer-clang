@@ -7,6 +7,7 @@
 #include "../src/engine/mesh_uploader.h"
 #include "../src/engine/procgen/city/roads/road_entity.h"
 #include "../src/engine/world.h"
+#include "test_world_roads.h"   // a test world's road model, from its road entities
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -67,15 +68,11 @@ bool sameColour(const Renderer::UiQuad& q, const float* c) {
 
 TEST_CASE(city_map_tool_draws_you_facing_the_way_you_look) {
     World world;
-    world.add<RoadEntity>(world.create(), mapGrid());
+    testmap::addRoads(world, mapGrid());
     CityRenderParams params;
     params.cars = 12;
     params.pedestrians = 0;
     params.seed = 7;
-    params.wander = true;
-    params.busRoutes = 1;
-    params.busStops = 8;
-    params.buses = 2;
     params.vehicleScript = readAsset("vehicles.lua");
     CityRenderSystem city(params);
     StubUploader uploader;
@@ -128,22 +125,5 @@ TEST_CASE(city_map_tool_draws_you_facing_the_way_you_look) {
     map.showAt(-5000, 180, 1.0);
     CHECK(you(cx, cy, fx, fy));
     CHECK(cx <= p.x1 && cx >= p.x1 - 20.0f);
-
-    // Stops and buses: at a zoom that shows the whole grid, a dot per stop
-    // and a square per bus inside the panel.
-    map.showAt(180, 180, 0.6);
-    const auto quads = map.composeFrame(world, W, H);
-    int inside = 0;
-    for (const auto& q : quads) {
-        const float mx = (q.x[0] + q.x[2]) * 0.5f, my = (q.y[0] + q.y[2]) * 0.5f;
-        if (mx >= p.x0 && mx <= p.x1 && my >= p.y0 && my <= p.y1) ++inside;
-    }
-    int stops = 0;
-    for (int r = 0; r < city.sim().buses().routeCount(); ++r)
-        stops += static_cast<int>(city.sim().buses().route(r).stops.size());
-    std::printf("    [map] %zu quads (%d inside the panel); %d stops, %d buses\n", quads.size(),
-                inside, stops, params.buses);
-    CHECK(stops > 0);
-    // frame + paper + >= 2 per stop + 2 per bus + 2 for you + legend
-    CHECK(static_cast<int>(quads.size()) >= 2 + 2 * stops + 2 * params.buses + 2);
 }
+

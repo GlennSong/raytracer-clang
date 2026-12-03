@@ -20,7 +20,7 @@ so Claude Code sessions get these as first-class tools.
 | "Any settings knob" | `set` / `get`, `render save` | viewer |
 | "Show me the AO buffer" | `view` (+ wireframe) | viewer |
 | "Where's the frame time going?" | `ledger` summary / CSV capture | viewer |
-| "Give me an avatar" | `possess` car/walker + `drive_to`/`walk_to` | play mode, city levels |
+| "Give me an avatar" | `possess walker` + `walk_to` | play mode, city levels |
 
 ## The socket
 
@@ -116,22 +116,20 @@ render <apply|save>               # push ssao./ssr./shadow./bloom./tonemap.op/
                                   # save also persists settings.json
 view <0-8> [wire0-2]              # debug views (AO/SSR/depth/...) + wireframe
 ledger <start <csv>|stop|summary> # ADR-0077 frame ledger, remotely
-possess <car|walker> [x z]        # ADR-0079 avatar: spawn an AI sedan on the
-                                  # nearest lane / commandeer a pedestrian;
+possess walker [x z]              # ADR-0079 avatar: commandeer a pedestrian;
                                   # the chase camera follows it
-drive_to <x> <z>                  # route + drive there (pursuit + sensing)
 walk_to <x> <z>                   # sidewalk route (walker)
-possess?                          # state: driving/walking/arrived/stuck/
-                                  # no-route + pos/speed/remaining/lat/lead
-possess_stop | release            # brake and hold / detach brain + camera
+board [x z] | alight              # into / out of a household's car
+possess?                          # state: walking/arrived/no-route
+                                  # + pos/speed/remaining
+possess_stop | release            # stand still / detach brain + camera
 ```
 
-Possession is PLAY-mode only (edit mode has no nav graph or physics) and
-performs transient play acts only — nothing it spawns carries a SourceSpec or
-can reach the level document (ADR-0079). The possessed car ignores traffic
-signals (v1); sensing keeps it from rear-ending traffic. `stuck` cycles with
-a brake-hold/retry — persistent stuck is the director's cue to `drive_to`
-somewhere reachable or `release`.
+Possession is PLAY-mode only (edit mode has no nav graph) and performs
+transient play acts only — nothing it does can reach the level document
+(ADR-0079). Its own car (a sedan spawned on the street map's lanes and
+steered there, `possess car` and `drive_to`) and the bus ride went with the
+old driving (ADR-0459).
 
 Try it by hand against a running viewer:
 
@@ -203,6 +201,35 @@ them. In Lua: `events.publish(name, fields)` (delivered at the frame's queued
 dispatch), `local id = events.on(name, function(fields) ... end)`,
 `events.off(id)`; a script's subscriptions go with its entity.
 
+## Stamped models and the editor's model studio (#191)
+
+A stamped prefab's model can be read and moved from the channel, in the viewer or the editor:
+
+- `models?` lists the stamped models in the world, numbered.
+- `model? [n]` gives one's tree as JSON: each node under its parent with its placement and motion, and its parts,
+  used pieces, markers and collision shapes, each with the script line that made it.
+- `model_set <node> <value> [speed] [n]` moves a moving node (degrees for a turn, metres for a slide).
+
+The Qt editor adds the model studio's own verbs (it registers them, so a plain viewer does not list them):
+
+- `studio?` says what the studio shows: the script, its arguments, unsaved edits, the status line and whether it
+  is an error, the model's numbers, what was last picked and its script line.
+- `studio_open <script>`, `studio_args <a Lua table | none>`, `studio_pick <piece>`.
+- `studio_prefab <name | none>` views a prefab from `prefabs.lua` (its model's script in the pane, the prefab in
+  the viewport as a level would place it); `none` goes back to the open script's model alone.
+- `studio_prefab_set <part>[.<key>] <value | none>` changes the viewed prefab as the Inspector's form does,
+  rewriting its entry in `prefabs.lua`: `model crane`, `physics.body static`, `physics.friction 0.6`,
+  `draw.class structure`, `draw.distance 400`, `script crane_swing.lua`. `none` leaves an optional one unsaid.
+- `play [here]` and `stop` start and end a playtest of the open level, as the toolbar's buttons do.
+
+In the engine (the viewer has them too): `prefabs?` lists the names in `prefabs.lua`, `prefab? <name>` gives one as
+JSON (its model and how that is built, physics, draw, script, and its line in the list), and
+`model_overlay [shapes] [markers] [joints] | all | off` draws over every stamped model its collision shapes, its
+markers and its joints as lines.
+
+The editor contains the engine, so it is one program with one socket: a tool attached to it has the engine's verbs
+and the studio's together.
+
 ## The MCP server
 
 `tools/viewer-mcp.py` — standard library only, registered in the repo-root
@@ -223,7 +250,25 @@ Written by hand are only the composites, which do more than send one line:
 `viewer_status`, `launch_viewer`, `screenshot` (frames a pose, waits for the
 PNG), `teleport` (stages, then reads `teleport?`), `planner_stats` (the log
 scrape), `render_params` (several `set`s and `render apply`), and
-`viewer_command` (a raw protocol line).
+`viewer_command` (a raw protocol line), and the two that need no viewer:
+`reports` (the field reports Glenn made with F9: the newest, or one by id with
+its note, facts and the shot's path) and `file_report` (one as a GitHub issue;
+public, so only when he asks).
+
+## Field reports (ADR-0393)
+
+F9 in a dev build (`RT_DEV_TOOLS`, on by default; `bind.report` rebinds it)
+dumps the frame, asks the table's own questions in-process (`where?`, `aim?`,
+`lot?` at the crosshair, `ground?` there, `vehicle?`, `daynight?`, `weather?`,
+`bundle?`, `mem?` ...), then freezes the world under a note box. Save writes
+`<report.folder>/<time>/` (default `~/Pictures/Raytracer/reports/`): `shot.png`,
+`report.json` (the facts by verb, the teleport line) and `note.md` (the note,
+the teleport line, the facts as a list -- also the issue's body). "File a
+GitHub issue" runs `tools/file_report.py` on the folder in the background: the
+shot is committed to the `issue-shots` branch with git plumbing (a private
+index; the working tree is never touched) and linked from an issue labelled
+`field-report`; the issue's URL lands in `issue.txt`. `report [note]` on the
+socket makes one without the box. `aim?` is the crosshair's answer on its own.
 
 Instances: every tool takes an optional `instance` (socket basename
 substring); default is the newest live viewer — which is how an agent attaches

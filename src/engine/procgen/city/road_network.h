@@ -4,6 +4,7 @@
 #include "polygon.h"
 #include "road_spec.h"          // RoadSpec — the band table RoadEdge::spec indexes
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace engine {
@@ -21,6 +22,36 @@ namespace engine {
 // appended members fall through to sensible defaults in older code; DesignRules gives the
 // real classes parameters — ADR-0052.)
 enum class RoadClass : uint8_t { Freeway, Arterial, Collector, Local, Ramp, Alley };
+// A class's name in data ("freeway", "ramp", "arterial", "collector", "local", "alley"), and back: false when the
+// name is none of them (travel.lua names the classes a drive is told apart by, ADR-0416).
+const char* roadClassName(RoadClass k);
+bool parseRoadClass(const std::string& name, RoadClass& out);
+// A CLASS'S SPEED, m/s, for a trip's estimate (the trip planner, a bus line's time): freeway ~100 km/h, arterial ~58,
+// collector 12, local and alley 8, ramp 10.
+Real classSpeed(RoadClass klass);
+// WHAT A BUILDING MAY FRONT -- THE ONE RULE (Glenn, 2026-09-29: "buildings shouldn't face a freeway as a road since
+// that's not an accessible road"): a door, its walk and a plaza's mouths reach for city streets, never a freeway or a
+// ramp, nor a street carried over the ground on a bridge (`overGround`). Asked by the lot pass when it faces a door
+// (city_lots.cpp LotRoads::mayFront) and by the road model when it is asked where a door fronts the road
+// (roads/road_model.h RoadModel::frontageAt, ADR-0439), so a door is answered the street it was built facing.
+// Since ADR-0515 the road says so itself: its class's `frontage` (road_classes.json: "none" for a freeway, a ramp and a
+// mountain pass), not a list of engine classes here.
+inline bool buildingMayFront(bool frontage, bool overGround) { return frontage && !overGround; }
+// WHERE A PLACE SAYS IT FRONTS (ADR-0474): written once, when the lot pass builds the place, so a reader asks the road
+// model from it with no search (RoadModel::frontageOn, then walkJoinOn). Either a street of the road model by its id,
+// the station (metres along that street's centre line) level with the place and the kerb it is on (`dir` +1: the kerb
+// of the traffic running along the centre line; -1: against it); or a walkway by its id and the metres along it (no
+// walkway is made yet: a later piece). Neither: it says nothing (no street a building may front, or the nearest such
+// road is a stretch inside a junction), and a reader asks by position instead (RoadModel::walkJoinNear).
+struct StatedFrontage {
+    std::string street;
+    Real station = 0;
+    int dir = 1;
+    std::string walkway;
+    Real along = 0;
+    bool onStreet() const { return !street.empty(); }
+    bool onWalkway() const { return !walkway.empty(); }
+};
 
 // What MEETS at a node — not how many edges (roads-v2.2 semantic layer,
 // issue #17). Auto = unclassified; classifyRoadGraph (road_semantics.h)
@@ -45,16 +76,17 @@ inline bool isGore(JunctionKind k) {
 
 // Per-edge ACCESS bits (semantic layer): derived once by classifyRoadGraph
 // and STORED, so consumers stop re-deriving "freeway-ness" with their own
-// class checks. kWalkable mirrors RoadEdge::walkable this round (the bool
-// stays for nav/pathfind compat until a later cleanup).
+// class checks. Whether pedestrians travel along an edge or a link, and
+// whether a link is a footpath, are NOT bits here: each has one home, the
+// bool `walkable` (RoadEdge). (Bits 1 and 16
+// once repeated them and nothing read them: ADR-0438. The bits left keep
+// their values.)
 namespace road_access {
-constexpr uint8_t kWalkable   = 1;   // pedestrians travel along it
 constexpr uint8_t kFrontage   = 2;   // lots/parking/sidewalk band may front it
 constexpr uint8_t kCrossable  = 4;   // may host a zebra crossing
 constexpr uint8_t kSignalable = 8;   // counts as a signal approach
-constexpr uint8_t kFootpath   = 16;  // a FOOTPATH (a park's or the quad's walk): pedestrians only, never a vehicle
 constexpr uint8_t kAllStreet =
-    kWalkable | kFrontage | kCrossable | kSignalable;
+    kFrontage | kCrossable | kSignalable;
 }  // namespace road_access
 
 struct RoadNode {
@@ -101,7 +133,7 @@ struct RoadEdge {
     // Roads-v2 S8: may pedestrians travel along this edge? Baked from the
     // edge's RoadSpec band list (any Sidewalk band => true) where a spec is
     // known; edges without specs keep the permissive default and rely on the
-    // class rule (pathfind's onFoot skip of Freeway/Ramp) as the backstop.
+    // class rule (no walking on a Freeway or a Ramp) as the backstop.
     bool walkable = true;
     // Semantic layer: access bits (road_access::k*), derived by
     // classifyRoadGraph from class/spec/elevation/neighbours and stored.
@@ -136,7 +168,6 @@ struct RoadGraph {
     // Add a node, snapping to an existing one within `tol` (keeps the graph clean).
     int addNode(const Vec2& p, Real tol = 0.5);
     void addEdge(int a, int b, Real width = 8, RoadClass klass = RoadClass::Local);
-    Real edgeWidth(int edgeIndex) const { return edges[edgeIndex].width; }
 };
 
 // DANGLING ENDS become T junctions (device: "can we properly join those
@@ -166,25 +197,6 @@ struct DanglingJoin {
     Real pulledBack = 0;
 };
 std::vector<DanglingJoin> joinDanglingEnds(RoadGraph& g, Real sidewalk);
-
-// A curved road centreline (the arc a ring/roundabout follows). Curves are the
-// source of truth; a curve is SAMPLED into the planar graph as a fine polyline
-// with a bounded chord error, so the planar pipeline (planarize/blocks/parcels)
-// stays segment-based while the road reads as a true curve and lots line the arc.
-// Straight roads are just ordinary edges. (Future: cubic-spline artist roads.)
-struct RoadArc {
-    Vec2 center;
-    Real radius = 0;
-    Real a0 = 0, a1 = 0;        // swept from a0 to a1 (radians, signed)
-    Vec2 at(Real t) const;      // point on the arc, t in [0,1]
-    Real length() const { return std::abs(a1 - a0) * radius; }
-};
-// Sample `arc` from node n0 (at a0) to n1 (at a1) into a chain of edges with
-// intermediate nodes, keeping the chord error <= maxErr (so the polyline is
-// indistinguishable from the true curve). The endpoints stay n0/n1 so spokes
-// attach to them. `minSegs` is a floor for tiny arcs.
-void sampleArc(RoadGraph& g, int n0, int n1, const RoadArc& arc, Real width,
-               RoadClass klass, Real maxErr = 0.15, int minSegs = 1);
 
 // Extract the minimal interior faces (city blocks) of an already-planar graph via
 // a half-edge DCEL "next clockwise" traversal, discarding the unbounded outer

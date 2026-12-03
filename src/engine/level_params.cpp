@@ -432,7 +432,7 @@ std::shared_ptr<const std::function<double(double, double)>> erodedForTerrain(co
     return nullptr;
 }
 
-void readLotGrowParams(const json& cityJson, LotParams& lots) {
+void readLotGrowParams(const LotCitysim& cityJson, LotParams& lots) {
     lots.seed = cityJson.value("seed", 1u) ^ 0x10c5u;
     lots.buildChance = cityJson.value("buildChance", 0.9);
     // ROAD MARGIN — sidewalk only, no road-half term (measured 2026-08-16).
@@ -463,6 +463,16 @@ void readLotGrowParams(const json& cityJson, LotParams& lots) {
     lots.wholeBlocks = cityJson.value("wholeBlocks", lots.wholeBlocks);
     lots.recipe = cityJson.value("recipe", lots.recipe);
     lots.recipeCoreness = cityJson.value("coreness", lots.recipeCoreness);
+    // (block by block: "recipeAt": [ { "at": [x, z], "recipe": "hospital", "whole": true }, ... ])
+    if (cityJson.contains("recipeAt") && cityJson.at("recipeAt").is_array())
+        for (const json& r : cityJson.at("recipeAt")) {
+            if (!r.is_object() || !r.contains("at") || !r.at("at").is_array() || r.at("at").size() < 2) continue;
+            LotParams::RecipeAt named;
+            named.at = Vec2(r.at("at")[0].get<double>(), r.at("at")[1].get<double>());
+            named.recipe = r.value("recipe", std::string());
+            named.whole = r.value("whole", true);
+            if (!named.recipe.empty()) lots.recipeAt.push_back(named);
+        }
     lots.recipeStairs = stairPlaceOf(cityJson.value("stairs", std::string()));
     lots.recipeLifts = liftBanksOf(cityJson.value("lifts", std::string()));
     // Level-authored parcel grain ("parcel", 8km-city P3): piedmont-scale metros
@@ -494,8 +504,8 @@ void readLotGrowParams(const json& cityJson, LotParams& lots) {
     // the city's districts; the nets' own are not merged in, or a recipe would
     // silently outvote the author. `road_products_probe <level>` prints what a
     // recipe planned in exactly this form, to copy across.
-    if (cityJson.contains("districts") && cityJson["districts"].is_object()) {
-        const auto& dj = cityJson["districts"];
+    if (cityJson.at("districts").is_object()) {
+        const json& dj = cityJson.at("districts");
         lots.hubRadius = dj.value("hubRadius", lots.hubRadius);
         if (dj.contains("hubs") && dj["hubs"].is_array()) {
             auto kindOf = [](const std::string& n) {
@@ -603,8 +613,8 @@ void readLotGrowParams(const json& cityJson, LotParams& lots) {
             }
         }
     }
-    if (cityJson.contains("parcel") && cityJson["parcel"].is_object()) {
-        const auto& pj = cityJson["parcel"];
+    if (cityJson.at("parcel").is_object()) {
+        const json& pj = cityJson.at("parcel");
         lots.parcelTargetArea = pj.value("targetArea", lots.parcelTargetArea);
         lots.parcelMinArea = pj.value("minArea", lots.parcelMinArea);
         lots.parcelMinEdge = pj.value("minEdge", lots.parcelMinEdge);

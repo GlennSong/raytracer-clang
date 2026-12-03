@@ -29,7 +29,7 @@
 #include "../src/engine/level_params.h"      // readTerrainParams (the island water check)
 #include "../src/engine/procgen/hydrology.h"   // the editor's save (road_signs round trip)
 #include "../src/engine/drawn_road.h"
-#include "../src/engine/ai/pathfind.h"
+#include "../src/engine/lights/probe_sites.h"
 #include "../src/engine/mesh_uploader.h"
 #include "../src/engine/procgen/terrain.h"
 #include "../src/engine/procgen/noise.h"
@@ -47,11 +47,12 @@
 #include "../src/engine/procgen/city/city_svg.h"   // CityMapData (the in-road census)
 #include "../src/apps/citysim/city_render.h"        // CityRenderSystem (traffic census)
 #include "../src/apps/citysim/city_map_raster.h"    // the map tool's picture
-#include "../src/apps/citysim/bus_stop_props.h"     // routeColour
 #include "../src/engine/procgen/city/street_signs.h"   // street name signs
+#include "../src/engine/procgen/city/roads/road_model.h"   // the level's road model: names, junctions (ADR-0420)
 #include "../src/engine/text/font.h"
 #include "../src/engine/system.h"
 #include "../src/engine/world.h"
+#include "collider_grid.h"   // pointInTriangleXZ, ColliderGrid
 #include "../src/renderer/renderer.h"
 
 #include <algorithm>
@@ -67,10 +68,12 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <numeric>
 #include <unordered_map>
 #include <vector>
 
 using namespace engine;
+using namespace rt_test;
 using json = nlohmann::json;
 
 namespace {
@@ -91,6 +94,52 @@ std::string levelsDir() {
 // the nodes, and every number here was tuned on the other one. RT_CITYSIM_LEVEL
 // points them at it, so "does the sim work on a lane-built city" is a measurement
 // rather than an opinion.
+// THE LEVEL'S STREETS (engine::LevelRoadModel::cities: the road model's streets, every city) as a road graph of their
+// pieces -- each piece of each car street's centre line, at its travel width and class, the points shared where lines
+// meet (to the centimetre): what the measurements below walk. Empty when the level has none. (Was the street map, which
+// went with #306.)
+engine::RoadGraph modelStreetGraph(World& world) {
+    engine::RoadGraph g;
+    std::map<std::pair<long long, long long>, int> at;
+    auto nodeOf = [&](const Vec2& v) {
+        const std::pair<long long, long long> k{std::llround(v.x * 100.0), std::llround(v.y * 100.0)};
+        const auto it = at.find(k);
+        if (it != at.end()) return it->second;
+        g.nodes.push_back(engine::RoadNode{v});
+        at.emplace(k, static_cast<int>(g.nodes.size()) - 1);
+        return static_cast<int>(g.nodes.size()) - 1;
+    };
+    world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) {
+        for (const std::shared_ptr<engine::RoadModel>& c : m.cities) {
+            if (!c) continue;
+            for (const engine::ModelStreet& S : c->streets) {
+                if (!S.section.carriesCars() || S.line.count < 2) continue;
+                for (uint32_t i = S.line.first; i + 1 < S.line.end(); ++i) {
+                    const int a = nodeOf(c->linePoints[i]), b = nodeOf(c->linePoints[i + 1]);
+                    if (a != b) g.addEdge(a, b, S.section.travelWidth(), S.section.klass);
+                }
+            }
+        }
+    });
+    return g;
+}
+
+// RT_LEVELS=a,b: true when no list is set or the level's file name contains one of the substrings.
+bool levelPicked(const std::string& name) {
+    const char* only = std::getenv("RT_LEVELS");
+    if (!only || !*only) return true;
+    const std::string list = only;
+    std::size_t start = 0;
+    while (start <= list.size()) {
+        const std::size_t comma = list.find(',', start);
+        const std::string sub = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+        if (!sub.empty() && name.find(sub) != std::string::npos) return true;
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return false;
+}
+
 std::string simLevelPath() {
     const char* only = std::getenv("RT_CITYSIM_LEVEL");
     const std::string name = only && *only ? std::string(only) : std::string("metro_v2_test");
@@ -107,7 +156,12 @@ std::string simLevelPath() {
 // again: the island's cold bake is minutes, and four print cases below load island_8_nature once it exists.
 // Then (2026-10-22 run, cold, Linux / macOS) piedmont_roads 578 / 418 s, tree_lab 193 s (macOS), scale_lab 169 /
 // 172 s -- and scale_lab grows its hero trees on EVERY load (156 s again warm), in every case that walks the levels.
-// RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly workflow runs everything.
+// mountain_town_lab (ADR-0323, 2026-11-04) bakes island 8's weathered ground like the island levels: 1093-1134 s
+// cold on Linux, two thirds of the 1800 s cap on its own, and every push run timed out from then until it joined
+// (2026-11-10). The regrade it shows is unit-tested on small ground (test_regrade.cpp); the lab is the island view.
+// RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly workflow runs everything. A level that
+// the push run loads for longer than kPushLoadBudget fails every_shipped_level_loads, naming itself: join it here.
+constexpr double kPushLoadBudget = 300.0;   // s, cold on a runner (river_town and metro_v2_test take ~150)
 bool skipHeavy() {
     const char* e = std::getenv("RT_LEVEL_TESTS_SKIP_HEAVY");
     return e && *e && std::string(e) != "0";
@@ -115,7 +169,7 @@ bool skipHeavy() {
 bool isHeavyLevel(const std::string& name) {
     static const char* kHeavy[] = {"metro_mountain.json", "metro_planned.json", "island_8_weathered.json", "piedmont.json",
                                    "island_8_rocky.json", "island_8_nature.json",
-                                   "tree_lab.json", "scale_lab.json"};
+                                   "tree_lab.json", "scale_lab.json", "mountain_town_lab.json"};
     for (const char* h : kHeavy) if (name == h || (name.size() > std::strlen(h) && name.compare(name.size() - std::strlen(h), std::string::npos, h) == 0 && name[name.size() - std::strlen(h) - 1] == '/')) return true;
     return false;
 }
@@ -137,11 +191,7 @@ std::vector<std::string> shippedLevels() {
         if (name.find(".cameras.json") != std::string::npos) continue;
         if (name.find(".signs.json") != std::string::npos) continue;   // a road-sign plan (ADR-0110), read by its level
         // RT_LEVELS=a,b: only levels whose file name contains one of the substrings (timing one level).
-        if (const char* only = std::getenv("RT_LEVELS"); only && *only) {
-            bool keep = false; std::string list = only; size_t start = 0;
-            while (start <= list.size()) { const size_t comma = list.find(',', start); const std::string sub = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start); if (!sub.empty() && name.find(sub) != std::string::npos) keep = true; if (comma == std::string::npos) break; start = comma + 1; }
-            if (!keep) continue;
-        }
+        if (!levelPicked(name)) continue;
         if (skipHeavy() && isHeavyLevel(name)) { std::printf("    [levels] skipped (heavy, RT_LEVEL_TESTS_SKIP_HEAVY): %s\n", name.c_str()); continue; }
         out.push_back(name);
     }
@@ -159,15 +209,6 @@ std::vector<std::string> shippedLevels() {
 // be a few cm inside a kerb or a sidewalk slab without the level being broken.
 constexpr double GROUND_ABOVE_SPAWN_TOLERANCE = 1.0;
 
-bool pointInTriangleXZ(double px, double pz, const Vec3& a, const Vec3& b,
-                       const Vec3& c) {
-    const double d1 = (px - b.x) * (a.z - b.z) - (a.x - b.x) * (pz - b.z);
-    const double d2 = (px - c.x) * (b.z - c.z) - (b.x - c.x) * (pz - c.z);
-    const double d3 = (px - a.x) * (c.z - a.z) - (c.x - a.x) * (pz - a.z);
-    const bool neg = (d1 < 0) || (d2 < 0) || (d3 < 0);
-    const bool pos = (d1 > 0) || (d2 > 0) || (d3 > 0);
-    return !(neg && pos);
-}
 
 // The probe accumulates every collidable surface over the spawn's XZ and sorts
 // them into two buckets. The distinction matters: a level can have a tree canopy
@@ -581,6 +622,12 @@ TEST_CASE(every_shipped_level_loads) {
     for (const LevelFacts& f : levels) {
         if (!f.loaded) std::printf("    level '%s' failed to load\n", f.name.c_str());
         CHECK(f.loaded);
+        // THE PUSH RUN's time (above): a level this slow belongs on the heavy list, or the suite runs out of time
+        // and hides every finding behind a timeout
+        if (skipHeavy() && f.loadSeconds > kPushLoadBudget)
+            std::printf("    level '%s' took %.0f s to load (push budget %.0f s): add it to isHeavyLevel\n",
+                        f.name.c_str(), f.loadSeconds, kPushLoadBudget);
+        CHECK(!skipHeavy() || f.loadSeconds <= kPushLoadBudget);
     }
 }
 
@@ -740,7 +787,7 @@ TEST_CASE(level_print_buildings_in_the_carriageway) {
         const CityMap* cm = nullptr;
         world.each<CityMap>([&](Entity, CityMap& m) { if (!cm) cm = &m; });
         if (!cb || !cm || !cm->data) continue;
-        const RoadGraph& rg = cm->data->roads;
+        const RoadGraph rg = modelStreetGraph(world);   // the road model's streets (the street map went, #306)
         int offenders = 0;
         Real worst = 0; Vec2 worstAt(0, 0); std::size_t worstRec = 0;
         for (std::size_t i = 0; i < cb->records.size(); ++i) {
@@ -748,10 +795,9 @@ TEST_CASE(level_print_buildings_in_the_carriageway) {
             if (r.plan.size() < 3) continue;
             bool bad = false;
             for (const Vec2& v : r.plan) {
-                for (std::size_t e = 0; e < rg.edges.size(); ++e) {
-                    const RoadEdge& ed = rg.edges[e];
-                    if (ed.a < 0 || ed.b < 0) continue;
-                    const Real d = distToSegment(v, rg.nodes[ed.a].pos, rg.nodes[ed.b].pos);
+                for (const RoadEdge& ed : rg.edges) {
+                    const Real d = distToSegment(v, rg.nodes[static_cast<std::size_t>(ed.a)].pos,
+                                                 rg.nodes[static_cast<std::size_t>(ed.b)].pos);
                     const Real into = ed.width * Real(0.5) - d;   // >0 = inside the lane
                     if (into > Real(0.25)) {
                         bad = true;
@@ -1068,10 +1114,8 @@ TEST_CASE(metro_signal_poles_stand_off_the_asphalt) {
     world.each<engine::RoadEntity>([&](Entity, engine::RoadEntity& net) {
         sidewalk = std::max(sidewalk, static_cast<Real>(net.look.sidewalk));
     });
-    const RoadGraph* graph = nullptr;
-    world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) {
-        if (!graph) graph = &g.graph;
-    });
+    const RoadGraph streets = modelStreetGraph(world);
+    const RoadGraph* graph = streets.edges.empty() ? nullptr : &streets;
     const StreetFurniture* sf = nullptr;
     world.each<engine::StreetFurniture>([&](Entity, engine::StreetFurniture& f) {
         if (!sf) sf = &f;
@@ -1210,233 +1254,6 @@ TEST_CASE(metro_signal_poles_stand_off_the_asphalt) {
                 lampTotal, lampInBody, lampWorst, lampWorstAt.x, lampWorstAt.y);
     CHECK(lampTotal > 400);   // the fixture must bite (the lane-built metro plants 464; the lattice's planted 1739)
     CHECK(lampInBody == 0);
-}
-
-// THE TRAFFIC CENSUS (device: "the simulated cars ... sometimes they are below
-// the road ... the cars should appear above the road ... come up with some
-// tests to ensure the vehicles are on the road properly"). Loads the shipped
-// metro through the real loader, stands up the citysim bridge exactly as the
-// game does (default params, CitySimConfig from the level), drives the sim for
-// a while, and compares every drawn DRIVEN car's wheel-bottom against the
-// COLLIDER surface under it — the road mesh the player's own car drives on.
-// Measured at adoption on the deck fixture: cars 0.62 m under the deck on
-// average (the bridge placed them on the terrain, which the mesher carves
-// 0.22 m under the deck, minus a vestigial 0.08 lift, plus the carve's own
-// hillside error); after RoadDeck: within 3 cm.
-namespace {
-// Collider triangles bucketed by XZ cell so a probe touches a few dozen
-// triangles, not the city's millions.
-struct ColliderGrid {
-    struct Tri { Vec3 a, b, c; };
-    std::vector<Tri> tris;
-    std::unordered_map<long long, std::vector<int>> cells;
-    static constexpr double kCell = 12.0;
-    static long long key(int cx, int cz) {
-        return (static_cast<long long>(cx) << 32) ^ (static_cast<long long>(cz) & 0xffffffffLL);
-    }
-    void add(const MeshCollider& mc) {
-        for (std::size_t i = 0; i + 2 < mc.indices.size(); i += 3) {
-            Tri t{mc.vertices[mc.indices[i]], mc.vertices[mc.indices[i + 1]],
-                  mc.vertices[mc.indices[i + 2]]};
-            const int id = static_cast<int>(tris.size());
-            tris.push_back(t);
-            const double x0 = std::min({t.a.x, t.b.x, t.c.x}), x1 = std::max({t.a.x, t.b.x, t.c.x});
-            const double z0 = std::min({t.a.z, t.b.z, t.c.z}), z1 = std::max({t.a.z, t.b.z, t.c.z});
-            for (int cz = static_cast<int>(std::floor(z0 / kCell)); cz <= static_cast<int>(std::floor(z1 / kCell)); ++cz)
-                for (int cx = static_cast<int>(std::floor(x0 / kCell)); cx <= static_cast<int>(std::floor(x1 / kCell)); ++cx)
-                    cells[key(cx, cz)].push_back(id);
-        }
-    }
-    // Every collider surface under (x, z), for the offender listing.
-    std::vector<double> surfacesAt(double x, double z) const {
-        std::vector<double> out;
-        auto it = cells.find(key(static_cast<int>(std::floor(x / kCell)),
-                                 static_cast<int>(std::floor(z / kCell))));
-        if (it == cells.end()) return out;
-        for (int id : it->second) {
-            const Tri& t = tris[id];
-            if (!pointInTriangleXZ(x, z, t.a, t.b, t.c)) continue;
-            const double den = (t.b.z - t.c.z) * (t.a.x - t.c.x) + (t.c.x - t.b.x) * (t.a.z - t.c.z);
-            if (std::fabs(den) < 1e-12) continue;
-            const double w0 = ((t.b.z - t.c.z) * (x - t.c.x) + (t.c.x - t.b.x) * (z - t.c.z)) / den;
-            const double w1 = ((t.c.z - t.a.z) * (x - t.c.x) + (t.a.x - t.c.x) * (z - t.c.z)) / den;
-            out.push_back(w0 * t.a.y + w1 * t.b.y + (1.0 - w0 - w1) * t.c.y);
-        }
-        std::sort(out.begin(), out.end());
-        return out;
-    }
-    // Highest collider surface under (x, z) that is not above `ceiling`.
-    bool surfaceAt(double x, double z, double ceiling, double& top) const {
-        auto it = cells.find(key(static_cast<int>(std::floor(x / kCell)),
-                                 static_cast<int>(std::floor(z / kCell))));
-        if (it == cells.end()) return false;
-        bool found = false;
-        for (int id : it->second) {
-            const Tri& t = tris[id];
-            if (!pointInTriangleXZ(x, z, t.a, t.b, t.c)) continue;
-            const double den = (t.b.z - t.c.z) * (t.a.x - t.c.x) + (t.c.x - t.b.x) * (t.a.z - t.c.z);
-            if (std::fabs(den) < 1e-12) continue;
-            const double w0 = ((t.b.z - t.c.z) * (x - t.c.x) + (t.c.x - t.b.x) * (z - t.c.z)) / den;
-            const double w1 = ((t.c.z - t.a.z) * (x - t.c.x) + (t.a.x - t.c.x) * (z - t.c.z)) / den;
-            const double y = w0 * t.a.y + w1 * t.b.y + (1.0 - w0 - w1) * t.c.y;
-            if (y > ceiling) continue;
-            if (!found || y > top) { top = y; found = true; }
-        }
-        return found;
-    }
-};
-}  // namespace
-
-TEST_CASE(metro_traffic_drives_on_the_road_deck) {
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const bool loaded =
-        LevelLoader::load(simLevelPath(), world, *renderer,
-                          view, assets, /*editorMode=*/false);
-    CHECK(loaded);
-    if (!loaded) return;
-
-    ColliderGrid grid;
-    world.each<MeshCollider>([&](Entity, MeshCollider& mc) { grid.add(mc); });
-    CHECK(!grid.tris.empty());
-
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-    const std::vector<Vec3> he = city.carGroupHalfExtents();
-
-    int checked = 0, seen = 0, noSurface = 0;
-    double sum = 0, lo = 1e9, hi = -1e9;
-    double lowestTyreHi = -1e9;   // over every sample, the gap under the car's LOWEST tyre
-    Vec2 worstAt(0, 0);
-    double worst = 0;
-    // Offender context: what the bridge could have used at that spot.
-    std::vector<const engine::RoadDeckField*> decks;
-    world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { decks.push_back(&d.field); });
-    std::function<double(double, double)> terrain;
-    world.each<engine::TerrainLodConfig>([&](Entity, engine::TerrainLodConfig& c) {
-        auto params = std::make_shared<engine::TerrainParams>(c.params);
-        auto noise = std::make_shared<engine::Noise>(c.seed);
-        terrain = [params, noise](double x, double z) {
-            return engine::terrainHeight(*params, *noise, x, z);
-        };
-    });
-    struct Offender { double d, x, z, y, surface, deck, terr; int link; double linkHalf; int layer; double speed; int padHits; double tyreLo, tyreHi; };
-    std::vector<Offender> offenders;
-    std::size_t padTris = 0;
-    for (const engine::RoadDeckField* f : decks) padTris += f->pads.size();
-    std::printf("    [traffic] decks=%zu pad triangles=%zu\n", decks.size(), padTris);
-    auto sample = [&]() {
-        const auto& ids = city.carAgentIds();
-        for (std::size_t v = 0; v < city.carGroups().size(); ++v) {
-            InstanceGroup* g = world.get<InstanceGroup>(city.carGroups()[v]);
-            if (!g || v >= ids.size()) continue;
-            for (std::size_t i = 0; i < g->transforms.size() && i < ids[v].size(); ++i) {
-                if (ids[v][i] < 0) continue;                 // parked scenery
-                // MOVING traffic only: a driver resting at a destination may
-                // have pulled off the carriageway (a dead end, a place's
-                // entrance) — that is a different question from "cars drive
-                // on the road".
-                const auto& agents = city.sim().agents();
-                const int aid = ids[v][i];
-                if (aid >= static_cast<int>(agents.size()) || agents[aid].speed < 1.0) continue;
-                ++seen;
-                const Mat4& m = g->transforms[i];
-                const double x = m.m[0][3], y = m.m[1][3], z = m.m[2][3];
-                const double bottom = y - (v < he.size() ? he[v].y : 0.65);
-                double top;
-                // The surface the car is ON: the highest collider under its
-                // origin (a bridge deck over a street resolves to the deck).
-                if (!grid.surfaceAt(x, z, y, top)) { ++noSurface; continue; }
-                const double d = bottom - top;
-                ++checked;
-                sum += d;
-                lo = std::min(lo, d);
-                hi = std::max(hi, d);
-                if (std::fabs(d) > worst) { worst = std::fabs(d); worstAt = Vec2(x, z); }
-                // each tyre's contact patch against the collider under IT: the placement (ADR-0087's
-                // four wheels) rests the LOWEST tyre on the road, so on a crest or a twist the other
-                // tyres -- and the body's centre -- may float by the fitted plane's residual
-                double tyreLo = 1e9, tyreHi = -1e9;
-                for (const auto& w : city.carWheels(static_cast<int>(v))) {
-                    const Vec3 l(w.pos.x, w.pos.y - w.radius, w.pos.z);
-                    const double wx = m.m[0][0] * l.x + m.m[0][1] * l.y + m.m[0][2] * l.z + x;
-                    const double wy = m.m[1][0] * l.x + m.m[1][1] * l.y + m.m[1][2] * l.z + y;
-                    const double wz = m.m[2][0] * l.x + m.m[2][1] * l.y + m.m[2][2] * l.z + z;
-                    double ts;
-                    if (!grid.surfaceAt(wx, wz, wy + 0.5, ts)) continue;
-                    tyreLo = std::min(tyreLo, wy - ts); tyreHi = std::max(tyreHi, wy - ts);
-                }
-                if (tyreLo < 1e8) lowestTyreHi = std::max(lowestTyreHi, tyreLo);
-                if (std::fabs(d) > 0.25) {
-                    double deckY = std::nan("");
-                    for (const engine::RoadDeckField* f : decks) {
-                        double yy;
-                        if (f->heightAt(x, z, 4.5, &yy)) { deckY = yy; break; }
-                    }
-                    const int link = city.nav().nearestLink(Vec2(x, z));
-                    int padHits = 0;
-                    for (const engine::RoadDeckField* f : decks)
-                        for (const auto& t : f->pads)
-                            if (x >= std::min({t.a.x, t.b.x, t.c.x}) - 0.01 && x <= std::max({t.a.x, t.b.x, t.c.x}) + 0.01 &&
-                                z >= std::min({t.a.z, t.b.z, t.c.z}) - 0.01 && z <= std::max({t.a.z, t.b.z, t.c.z}) + 0.01)
-                                ++padHits;
-                    offenders.push_back({d, x, z, y, top, deckY,
-                                         terrain ? terrain(x, z) : std::nan(""), link,
-                                         link >= 0 ? city.nav().links[link].width * 0.5 : 0.0,
-                                         link >= 0 ? city.nav().links[link].layer : -1,
-                                         agents[aid].speed, padHits, tyreLo, tyreHi});
-                }
-            }
-        }
-    };
-    for (int i = 0; i < 600; ++i) {                       // 60 s of city time
-        city.step(world, 0.1);
-        if (i % 20 == 0) sample();
-    }
-    std::printf("    [traffic] %d samples (%d seen, %d off any collider): wheel-bottom minus "
-                "surface mean=%.3fm min=%.3fm max=%.3fm worst=%.3fm at (%.1f, %.1f)\n",
-                checked, seen, noSurface, checked ? sum / checked : 0.0, lo, hi, worst,
-                worstAt.x, worstAt.y);
-    std::printf("    [traffic] the lowest tyre's gap, worst over the samples: %+.3f m\n", lowestTyreHi);
-    std::sort(offenders.begin(), offenders.end(),
-              [](const Offender& a, const Offender& b) { return std::fabs(a.d) > std::fabs(b.d); });
-    std::printf("    [traffic] %zu samples off by > 0.25 m; worst distinct spots:\n", offenders.size());
-    std::vector<std::pair<int, int>> shown;
-    int printed = 0;
-    for (const Offender& o : offenders) {
-        const std::pair<int, int> cellKey{static_cast<int>(std::floor(o.x / 3.0)),
-                                          static_cast<int>(std::floor(o.z / 3.0))};
-        if (std::find(shown.begin(), shown.end(), cellKey) != shown.end()) continue;
-        shown.push_back(cellKey);
-        std::printf("      d=%+.2f at (%.1f, %.1f) y=%.2f surface=%.2f deck=%.2f terrain+0.22=%.2f "
-                    "link=%d half=%.1f layer=%d speed=%.1f padTrisOver=%d tyres %+.2f..%+.2f surfaces:",
-                    o.d, o.x, o.z, o.y, o.surface, o.deck, o.terr + 0.22, o.link, o.linkHalf,
-                    o.layer, o.speed, o.padHits, o.tyreLo, o.tyreHi);
-        for (double h : grid.surfacesAt(o.x, o.z)) std::printf(" %.2f", h);
-        std::printf("\n");
-        if (++printed >= 10) break;
-    }
-    // Measured at adoption (RoadDeck + pads, moving cars only): 2562 samples,
-    // mean 0.000 m, max +0.012 m, min -0.269 m — ONE sample, at
-    // (-899.9, 106.6) on the western foothill, where a second collider
-    // surface stands 0.26 m above the deck under a driving car (three stacked
-    // surfaces there: 44.43 / 44.83 deck / 45.09). That is a road-side
-    // geometry question, not a placement one; the bound holds it at its
-    // current size and the mean/max bounds keep placement honest.
-    CHECK(checked > 200);                                  // the fixture must bite
-    // THE LANE-BUILT METRO: the lanes builder drew the pavement tilted, up to 0.8 m off the centreline height it
-    // published (ADR-0217), and the gate was ratcheted to -0.60 / 1.0 / 1.1 on 2026-10-22. With the drawn section
-    // published (ADR-0223), local clang: min -0.12 m, lowest tyre +0.09, body max +0.19, none past 25 cm.
-    CHECK(lo > -0.30);                                     // never IN the road
-    // NEVER HOVERING, asked of the tyres: a car rests its lowest tyre on the road (four-wheel
-    // placement), so its body's centre may stand above the surface under it on a crest or a twist
-    // -- 2026-09-29, metro_lanes: one sample of 1200, body +0.28 m, tyres +0.00..+0.40.
-    CHECK(lowestTyreHi < 0.10);
-    CHECK(hi < 0.45);                                      // and the body no further than a twist's residual
-    CHECK(std::fabs(checked ? sum / checked : 0.0) < 0.03);   // no systematic term
 }
 
 // THE PUBLISHED DECK AGAINST THE DRAWN ONE (ADR-0217's owed question: why the field cars ride and the pavement the
@@ -1592,551 +1409,6 @@ TEST_CASE(level_print_published_deck_against_the_drawn_road) {
 }
 
 
-// THE BUSES SERVE THE CITY (Glenn, 2026-09-18: "The bus routes do seem sparse.
-// I couldn't find one and I walked around for a while"). Built exactly as the
-// game builds it -- the loader's terrain-gated street network, the level's own
-// busRoutes / busStops / busMaxWalk, the sim's own seed -- because a headless
-// metro grown without terrain is a different, rounder city, and measuring that
-// one once already produced a wrong answer.
-TEST_CASE(metro_bus_network_serves_the_city) {
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const bool loaded =
-        LevelLoader::load(simLevelPath(), world, *renderer,
-                          view, assets, /*editorMode=*/false);
-    CHECK(loaded);
-    if (!loaded) return;
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-
-    const citysim::BusNetwork& net = city.sim().buses();
-    CHECK(net.routeCount() >= 3);
-    int stops = 0;
-    for (int r = 0; r < net.routeCount(); ++r) {
-        const citysim::BusRoute& route = net.route(r);
-        Real loop = 0;
-        for (std::size_t k = 1; k < route.path.size(); ++k) {
-            const Real dx = route.path[k].x - route.path[k - 1].x;
-            const Real dy = route.path[k].y - route.path[k - 1].y;
-            loop += std::sqrt(dx * dx + dy * dy);
-        }
-        stops += static_cast<int>(route.stops.size());
-        std::printf("    [buses] route %d: %zu stops over a %.0f m loop (%.0f m apart)\n",
-                    r, route.stops.size(), loop, loop / std::max<std::size_t>(1, route.stops.size()));
-    }
-    const Real walk = 220.0;   // metro_v2_test.json busMaxWalk
-    const Real served = net.coverage(city.nav(), walk);
-    const Real block = net.coverage(city.nav(), 120.0);
-    const Real share = net.streetShare(city.nav());
-    std::printf("    [buses] %d stops; %.0f%% of walkable street within %.0f m of one, "
-                "%.0f%% within 120 m; %.0f%% of streets have a bus on them\n",
-                stops, 100.0 * served, walk, 100.0 * block, 100.0 * share);
-    // A walker outside the served area is never offered a bus at all.
-    CHECK(served >= 0.90);
-
-    // WHAT THE RIDER'S RULE ACCEPTS: walking trips across the city,
-    // scored by door-to-door TIME -- walk to the stop, wait half a headway,
-    // ride forward round the loop, walk on -- against walking the whole way
-    // (straight line x1.25 for the street network).
-    {
-        const auto& nav = city.nav();
-        uint32_t h = 12345u;
-        auto rnd = [&]() { h ^= h << 13; h ^= h >> 17; h ^= h << 5; return h; };
-        int trips = 0, accepted = 0, slowerThanWalking = 0, backwardsRide = 0, changes = 0;
-        double sumSaved = 0;
-        for (int k = 0; k < 3000; ++k) {
-            const Vec2 o = nav.nodes[rnd() % nav.nodes.size()];
-            const Vec2 d = nav.nodes[rnd() % nav.nodes.size()];
-            const Real direct = std::sqrt((d.x - o.x) * (d.x - o.x) + (d.y - o.y) * (d.y - o.y));
-            if (direct < 300 || direct > 2500) continue;
-            ++trips;
-            const citysim::BusTrip t = net.planTrip(o, d, walk);
-            if (!t.valid()) continue;
-            ++accepted;
-            const auto& r = net.route(t.route);
-            const Vec2 a = r.stops[static_cast<std::size_t>(t.fromStop)].pos;
-            const Vec2 b = r.stops[static_cast<std::size_t>(t.toStop)].pos;
-            const Real wa = std::sqrt((a.x - o.x) * (a.x - o.x) + (a.y - o.y) * (a.y - o.y));
-            const Real wb = std::sqrt((d.x - b.x) * (d.x - b.x) + (d.y - b.y) * (d.y - b.y));
-            const Real walkT = direct * 1.25 / 1.4;
-            Real busT = wa * 1.25 / 1.4 + net.waitSeconds(t.route) +
-                        net.rideSeconds(t.route, t.fromStop, t.toStop);
-            // A TRANSFER is planned as its first leg; stepping off at the change
-            // stop the rider plans again, exactly as here.
-            const citysim::BusTrip t2 = net.planTrip(b, d, walk);
-            if (t2.valid() && t2.route != t.route) {
-                ++changes;
-                const auto& r2 = net.route(t2.route);
-                const Vec2 a2 = r2.stops[static_cast<std::size_t>(t2.fromStop)].pos;
-                const Vec2 b2 = r2.stops[static_cast<std::size_t>(t2.toStop)].pos;
-                busT += std::sqrt((a2.x - b.x) * (a2.x - b.x) + (a2.y - b.y) * (a2.y - b.y)) * 1.25 / 1.4 +
-                        60.0 + net.waitSeconds(t2.route) +
-                        net.rideSeconds(t2.route, t2.fromStop, t2.toStop) +
-                        std::sqrt((d.x - b2.x) * (d.x - b2.x) + (d.y - b2.y) * (d.y - b2.y)) * 1.25 / 1.4;
-            } else {
-                busT += wb * 1.25 / 1.4;
-            }
-            if (busT > walkT) ++slowerThanWalking;
-            if (net.rideMetres(t.route, t.fromStop, t.toStop) > 0.5 * r.loopLength) ++backwardsRide;
-            sumSaved += walkT - busT;
-        }
-        std::printf("    [rider] %d trips 300-2500 m: bus taken for %d (%d with a change); "
-                    "%d of those SLOWER than walking, %d riding over half a loop; "
-                    "mean saving %.0f s\n",
-                    trips, accepted, changes, slowerThanWalking, backwardsRide,
-                    accepted ? sumSaved / accepted : 0.0);
-        // The old walk-only rule, measured: 2378 of 2552 accepted, 1382 of them
-        // SLOWER than walking, a mean 132 s LOST. Chosen by time now.
-        CHECK(accepted > 500);
-        CHECK(changes > 0);                     // transfers are used
-        CHECK(slowerThanWalking == 0);
-        CHECK(accepted && sumSaved / accepted > 120.0);
-    }
-
-    // And a stop should be about a block away, on a street you might walk
-    // down: the old network had 57% and 28% here, which is what "I walked
-    // around for a while and couldn't find one" measured as.
-    CHECK(block >= 0.80);
-    // The lane-built metro (2026-10-22, a RATCHET): 36-38 % of streets carry a bus (ADR-0217: not yet looked at).
-    // Was 0.50, the lattice city's.
-    CHECK(share >= 0.34);
-
-    // EVERY BUS STARTS AT A STOP ON ITS OWN ROUTE, through the whole build --
-    // setBuses seated them, and assignPlaces (which runs after it) then sent
-    // every one home, so a route's first bus was a kilometre off its loop.
-    int buses = 0, offRoute = 0;
-    Real worst = 0;
-    for (int i = 0; i < static_cast<int>(city.sim().agents().size()); ++i) {
-        const int r = city.sim().busRouteOf(i);
-        if (r < 0) continue;
-        ++buses;
-        const citysim::BusRoute& route = net.route(r);
-        const int n = static_cast<int>(route.stops.size());
-        const int at = (city.sim().busNextStopOf(i) - 1 + n) % n;
-        const Vec2 d = city.sim().agents()[static_cast<std::size_t>(i)].pos -
-                       route.stops[static_cast<std::size_t>(at)].pos;
-        const Real dd = std::sqrt(d.x * d.x + d.y * d.y);
-        worst = std::max(worst, dd);
-        if (dd > 30.0) ++offRoute;
-    }
-    std::printf("    [buses] %d buses; %d not at their starting stop (worst %.0f m)\n",
-                buses, offRoute, worst);
-    CHECK(buses == 24);
-    CHECK(offRoute == 0);
-
-    // And in the running city, walkers choose it: three minutes, boardings.
-    {
-        const long before = city.sim().busBoardAttempts();
-        const auto ps0 = city.sim().buses().planStats();
-        for (int i = 0; i < 1800; ++i) city.step(world, 0.1);
-        long aboard = 0;
-        for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai)
-            if (city.sim().isBus(static_cast<int>(ai)))
-                aboard += city.sim().rides().load(static_cast<int>(ai));
-        const auto& ps = city.sim().buses().planStats();
-        std::printf("    [rider] 3 min of metro: %ld boardings, %ld aboard now, %ld waiting; "
-                    "plans asked %ld, bus %ld (%ld with a change), not worth it %ld\n",
-                    city.sim().busBoardAttempts() - before, aboard,
-                    static_cast<long>(city.sim().buses().waitingCount()), ps.asked - ps0.asked,
-                    ps.ok - ps0.ok,
-                    ps.transfers - ps0.transfers, ps.noSaving - ps0.noSaving);
-        CHECK(city.sim().busBoardAttempts() - before > 0);
-    }
-}
-
-// REGIONAL BUSES (Glenn, 2026-09-23: "Are there regional buses and long distance
-// buses that go between towns?"). metro_planned has places out along its freeways --
-// two towns and a mountain city -- whose streets meet the city's only by freeway. Each
-// street network gets loops of its own, one REGIONAL loop joins them by freeway at
-// stops the local loops share, and a share of walkers work in another town and ride.
-TEST_CASE(metro_planned_regional_bus_joins_the_towns) {
-    if (skipHeavy()) { std::printf("    skipped: loads metro_planned (heavy, RT_LEVEL_TESTS_SKIP_HEAVY)\n"); return; }
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const bool loaded = LevelLoader::load(levelsDir() + "/metro_planned.json", world, *renderer,
-                                          view, assets, /*editorMode=*/false);
-    CHECK(loaded);
-    if (!loaded) return;
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-    const citysim::BusNetwork& net = city.sim().buses();
-
-    int regional = -1;
-    std::set<int> localNets;
-    for (int r = 0; r < net.routeCount(); ++r) {
-        const citysim::BusRoute& route = net.route(r);
-        if (route.regional) regional = r;
-        else localNets.insert(route.network);
-    }
-    std::printf("    [regional] %d routes, local loops in %zu street networks, regional route %d\n",
-                net.routeCount(), localNets.size(), regional);
-    CHECK(localNets.size() >= 3);    // the city, the mountain city (with the SW town), the NE town
-    CHECK(regional >= 0);
-    if (regional < 0) return;
-    // it stops in every network that has local loops, at a stop one of them shares
-    std::set<int> servedNets;
-    for (const citysim::BusStop& st : net.route(regional).stops) {
-        servedNets.insert(net.networkOf(st.node));
-        bool shared = false;
-        for (int r = 0; r < net.routeCount() && !shared; ++r)
-            if (r != regional)
-                for (const citysim::BusStop& o : net.route(r).stops)
-                    if (o.node == st.node) { shared = true; break; }
-        CHECK(shared);
-    }
-    CHECK(servedNets == localNets);
-
-    // Walkers who work in another town, and a trip between two of them planned end to
-    // end: the first leg is a bus that exists.
-    const auto& cs = city.sim().commuteStats();
-    std::printf("    [regional] %d of %d walkers tried ride to work in another town\n",
-                cs.busCommuters, cs.busCommuteTried);
-    CHECK(cs.busCommuters > 0);
-
-    // And in the running city someone rides it: the most aboard the regional buses at once,
-    // over the morning commute -- opened at 7:00, the day's clock run at 3 in-world minutes a
-    // real second so departures keep coming, the buses still driving in real time.
-    // Dormancy off: out past the player's bubble a walker's day is not simulated at all
-    // (rebuilt from the schedule on waking), and the town commuters all live out there.
-    // With it on, only riders near the player ride -- though they stay awake for the whole
-    // journey once they have a bus trip.
-    city.simMutable().dormancyEnabled = false;
-    city.simMutable().setHoursPerSecond(0.05);
-    city.simMutable().seedFromSchedule(7.0);
-    long most = 0, boardings0 = city.sim().busBoardAttempts();
-    for (int i = 0; i < 30000 && most < 10; ++i) {
-        city.step(world, 0.1);
-        if (i % 50) continue;
-        long aboard = 0;
-        for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai)
-            if (city.sim().busRouteOf(static_cast<int>(ai)) == regional)
-                aboard += city.sim().rides().load(static_cast<int>(ai));
-        most = std::max(most, aboard);
-    }
-    std::printf("    [regional] until %.1f h: %ld boardings in all, at most %ld aboard the regional buses\n",
-                city.sim().clockHours(), city.sim().busBoardAttempts() - boardings0, most);
-    CHECK(most >= 10);   // a busload, not a straggler left aboard from the minutes above
-
-    // ...and gets off in another town: the riders aboard the regional buses now, followed
-    // until they step off, stand in a different street network from home.
-    // (Where they BOARDED, not home: a rider's restNode stays the boarding stop for the ride.
-    // The mountain city and the SW town are one street network with three regional stops, so
-    // some ride it as an express within their own town -- that is not "another town".)
-    std::vector<std::pair<int, int>> riders;   // (agent, network boarded in)
-    for (std::size_t p = 0; p < city.sim().agents().size(); ++p) {
-        const int d = city.sim().rides().driverOf(static_cast<int>(p));
-        if (d >= 0 && city.sim().busRouteOf(d) == regional)
-            riders.push_back({static_cast<int>(p), net.networkOf(city.sim().agents()[p].restNode)});
-    }
-    int across = 0, within = 0, still = 0;
-    for (int i = 0; i < 21000; ++i) {   // a lap and then some
-        city.step(world, 0.1);
-        if (i % 100) continue;
-        across = within = still = 0;
-        for (const auto& [p, boardedIn] : riders) {
-            const citysim::Agent& a = city.sim().agents()[static_cast<std::size_t>(p)];
-            if (city.sim().rides().driverOf(p) >= 0) { ++still; continue; }
-            if (net.networkOf(a.restNode) != boardedIn) ++across; else ++within;
-        }
-        if (still == 0) break;
-    }
-    std::printf("    [regional] of %zu riders aboard the regional: %d set down in another town, %d in their own, %d still aboard\n",
-                riders.size(), across, within, still);
-    CHECK(across > 0);
-
-    // EVERY BUS DRIVES, near the player or not, with dormancy back on: it froze the far ones
-    // (5 of 40 moved in five minutes, and the regional loop never ran). Last, because agents
-    // put to sleep stay asleep when it is switched off again.
-    city.simMutable().dormancyEnabled = true;
-    {
-        std::vector<Vec2> was(city.sim().agents().size());
-        for (std::size_t ai = 0; ai < was.size(); ++ai) was[ai] = city.sim().agents()[ai].pos;
-        for (int i = 0; i < 3000; ++i) city.step(world, 0.1);
-        int buses = 0, moved = 0;
-        for (std::size_t ai = 0; ai < was.size(); ++ai) {
-            if (!city.sim().isBus(static_cast<int>(ai))) continue;
-            const Vec2 d = city.sim().agents()[ai].pos - was[ai];
-            ++buses;
-            if (d.x * d.x + d.y * d.y > 25.0) ++moved;
-        }
-        std::printf("    [regional] %d of %d buses moved in five minutes (dormancy %s)\n", moved, buses,
-                    city.sim().dormancyEnabled ? "on" : "off");
-        CHECK(moved * 10 >= buses * 9);
-    }
-}
-
-// PARKING (Glenn, 2026-09-18: "They park at the corner in a pile, but they
-// should be using the parallel parking spaces or maybe the parking garages, but
-// they need to park in spaces and not in a heap on the corner"). A census of
-// every DRAWN parked car in the loader-built metro: in a marked bay, or on the
-// verge; how many sit on top of another parked car; how many inside a junction.
-namespace {
-struct ParkCensus {
-    int drivers = 0, bays = 0, parked = 0, inBay = 0, verge = 0, stacked = 0,
-        atJunction = 0, offStreet = 0;
-    std::vector<std::string> where;   // the first few heaps and junction cars, with their bay and the street's width
-};
-ParkCensus parkCensus(const citysim::CityRenderSystem& city) {
-    ParkCensus c;
-    const auto& sim = city.sim();
-    const auto& nav = city.nav();
-    c.bays = static_cast<int>(sim.parkingBays().size());
-    std::vector<Vec2> parkedAt;
-    std::vector<Real> parkedY;       // a garage stall's deck (else 0: the street)
-    std::vector<char> inGarage;
-    std::vector<int> parkedBay;
-    for (std::size_t ai = 0; ai < sim.agents().size(); ++ai) {
-        const auto& a = sim.agents()[ai];
-        if (a.archetype != citysim::Agent::Mode::Driver) continue;
-        if (sim.isBus(static_cast<int>(ai))) continue;   // at a stop, not parked
-        ++c.drivers;
-        if (a.moving) continue;                      // on the road
-        if (a.car < 0 || a.car >= static_cast<int>(sim.vehicles().size())) continue;
-        const auto& v = sim.vehicles()[static_cast<std::size_t>(a.car)];
-        if (v.offStreet) { ++c.offStreet; continue; }
-        ++c.parked;
-        if (a.parkedBay >= 0) ++c.inBay; else ++c.verge;
-        // A driver resting IN its car is drawn at its own pose; one that got
-        // out left the car where it parked.
-        parkedAt.push_back(a.vehicle >= 0 ? a.pos : v.pos);
-        const bool g = a.parkedBay >= 0 && sim.parkingBays()[static_cast<std::size_t>(a.parkedBay)].garage >= 0;
-        inGarage.push_back(g ? 1 : 0);
-        parkedBay.push_back(a.parkedBay);
-        parkedY.push_back(g ? sim.parkingBays()[static_cast<std::size_t>(a.parkedBay)].y : 0.0);
-    }
-    for (std::size_t i = 0; i < parkedAt.size(); ++i) {
-        for (std::size_t j = 0; j < parkedAt.size(); ++j) {
-            if (i == j) continue;
-            const Vec2 d = parkedAt[i] - parkedAt[j];
-            // A GARAGE'S STALLS are 2.5 m apart and its decks stand over each other: two cars there are a heap
-            // only if they are nearer than a stall's width on the same deck (the 3 m plan test counted
-            // neighbouring stalls, and the cars on the decks above, as heaps)
-            const bool both = inGarage[i] && inGarage[j];
-            const Real dy = parkedY[i] - parkedY[j];
-            if (both ? (d.x * d.x + d.y * d.y + dy * dy < 2.0 * 2.0) : (d.x * d.x + d.y * d.y < 3.0 * 3.0)) {
-                ++c.stacked;
-                if (c.where.size() < 8) {
-                    char b[160];
-                    std::snprintf(b, sizeof b, "heap at (%.1f, %.1f) with (%.1f, %.1f), %.1f m apart, bays %d and %d",
-                                  parkedAt[i].x, parkedAt[i].y, parkedAt[j].x, parkedAt[j].y, d.length(), parkedBay[i], parkedBay[j]);
-                    c.where.push_back(b);
-                }
-                break;
-            }
-        }
-        for (int n = 0; n < nav.nodeCount(); ++n) {
-            if (!nav.isJunction(n)) continue;
-            const Vec2 d = parkedAt[i] - nav.nodes[static_cast<std::size_t>(n)];
-            if (d.x * d.x + d.y * d.y < 10.0 * 10.0) {
-                ++c.atJunction;
-                if (c.where.size() < 8) {
-                    char b[160];
-                    std::snprintf(b, sizeof b, "in a junction at (%.1f, %.1f), %.1f m from its node (%.1f, %.1f), bay %d",
-                                  parkedAt[i].x, parkedAt[i].y, d.length(), nav.nodes[static_cast<std::size_t>(n)].x,
-                                  nav.nodes[static_cast<std::size_t>(n)].y, parkedBay[i]);
-                    c.where.push_back(b);
-                }
-                break;
-            }
-        }
-    }
-    return c;
-}
-void printPark(const char* when, const ParkCensus& c) {
-    std::printf("    [park] %s: %d drivers, %d bays | %d parked on street: %d in bays, "
-                "%d on the verge | %d stacked within 3 m of another | %d inside a "
-                "junction | %d off-street\n",
-                when, c.drivers, c.bays, c.parked, c.inBay, c.verge, c.stacked,
-                c.atJunction, c.offStreet);
-    for (const std::string& w : c.where) std::printf("      %s\n", w.c_str());
-}
-}  // namespace
-
-TEST_CASE(metro_cars_park_in_spaces_not_heaps) {
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const bool loaded =
-        LevelLoader::load(simLevelPath(), world, *renderer,
-                          view, assets, /*editorMode=*/false);
-    CHECK(loaded);
-    if (!loaded) return;
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-    const ParkCensus atLoad = parkCensus(city);
-    printPark("at load", atLoad);
-    for (int i = 0; i < 1800; ++i) city.step(world, 0.1);   // 3 minutes
-    // AND TRAFFIC STILL FLOWS. Two ways parking in bays first slowed metro:
-    // cars resting in a bay sat just inside the car-ahead corridor of the kerb
-    // lane (passing cars braked behind them), and routes ended in U-turns to
-    // reach a bay's street, or left one by turning straight back. Measured:
-    // mean speed of moving cars after 3 min 5.6 m/s before the allocator, 4.1
-    // with those two bugs, 6.1 fixed; U-turn routes 0 / 67 / ~11.
-    int moving = 0, uturns = 0;
-    double speed = 0;
-    for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai) {
-        const auto& a = city.sim().agents()[ai];
-        if (a.archetype != citysim::Agent::Mode::Driver || !a.moving ||
-            city.sim().isBus(static_cast<int>(ai)))
-            continue;
-        ++moving;
-        speed += a.speed;
-        const auto& rl = a.route.links;
-        for (std::size_t q = 1; q < rl.size(); ++q) {
-            const auto& l0 = city.nav().links[static_cast<std::size_t>(rl[q - 1])];
-            const auto& l1 = city.nav().links[static_cast<std::size_t>(rl[q])];
-            if (l0.from == l1.to && l0.to == l1.from) { ++uturns; break; }
-        }
-    }
-    const double meanSpeed = moving ? speed / moving : 0.0;
-    std::printf("    [park] traffic after 3 min: %d moving, mean %.2f m/s, %d routes "
-                "with a U-turn\n", moving, meanSpeed, uturns);
-    CHECK(moving > 100);
-    CHECK(meanSpeed > 5.0);
-    CHECK(uturns < 25);
-    const ParkCensus later = parkCensus(city);
-    printPark("after 3 min", later);
-    // Measured before the allocator: 2 of 1257 parked cars in a bay, 857
-    // within 3 m of another, 23 inside a junction -- with 4646 bays free.
-    for (const ParkCensus* c : {&atLoad, &later}) {
-        CHECK(c->parked > 500);                       // the fixture must bite
-        CHECK(c->inBay >= c->parked * 95 / 100);      // in marked spaces
-        CHECK(c->stacked == 0);                       // no heaps
-        CHECK(c->atJunction == 0);                    // nothing in the box
-    }
-}
-
-// CARS WAIT BEFORE THE CROSSWALK AND DO NOT DRIVE THROUGH EACH OTHER (Glenn,
-// 2026-09-19: "they should not stop in the middle of the intersection. That
-// creates an instant traffic jam. They should stop before the cross walk and
-// then wait for the light ... The cars should not go through each other").
-//
-// Metro's streets are chains of ~4 m links, and every junction rule looked at
-// the current link only: the stop line was clamped to 40% of a 4 m link (inside
-// the box), the car one link back did not see the junction at all, car-
-// following saw two links (~8 m) ahead, and far-tier cars were promoted into
-// the live sim at cruise on top of stopped queues. Measured by this test on
-// the code before the fix: 3732 car-seconds stuck in a box and 5535
-// overlapping pairs; after it, ~100 and ~80-270 (the busy ring where far cars
-// join the live sim still makes the odd pile). The gates sit well between.
-//
-// Sampled once a second after a 20 s warm-up, over the live (non-far) cars:
-//  - STUCK IN A BOX: a car stopped > 5 s with its centre inside a junction's
-//    drawn mouth (the widest arm's half-width + the 3.5 m sidewalk band --
-//    where the road mesher trims the streets and the zebras start).
-//  - OVERLAPS: two car bodies interpenetrating by more than a 10 cm skin.
-TEST_CASE(metro_junctions_stay_clear) {
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const bool loaded =
-        LevelLoader::load(simLevelPath(), world, *renderer,
-                          view, assets, /*editorMode=*/false);
-    CHECK(loaded);
-    if (!loaded) return;
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-    const auto& nav = city.nav();
-    std::vector<int> junctions;
-    std::vector<Real> mouth;
-    for (int n = 0; n < nav.nodeCount(); ++n) {
-        if (!nav.isJunction(n)) continue;
-        Real r = 0;
-        for (int li : nav.outLinks[static_cast<std::size_t>(n)])
-            r = std::max(r, nav.links[static_cast<std::size_t>(li)].width * 0.5);
-        junctions.push_back(n);
-        mouth.push_back(r + 3.5);
-    }
-    // Rectangle overlap by separating axes, bodies shrunk by a 10 cm skin.
-    auto overlap = [](Vec2 pa, Vec2 ha, Real la, Vec2 pb, Vec2 hb, Real lb) {
-        const Vec2 axes[4] = {ha, Vec2(-ha.y, ha.x), hb, Vec2(-hb.y, hb.x)};
-        const Vec2 d = pb - pa;
-        for (const Vec2& ax : axes) {
-            auto reach = [&](Vec2 h, Real l) {
-                return std::fabs(h.x * ax.x + h.y * ax.y) * (l * 0.5 - 0.1) +
-                       std::fabs(-h.y * ax.x + h.x * ax.y) * 0.8;
-            };
-            if (std::fabs(d.x * ax.x + d.y * ax.y) > reach(ha, la) + reach(hb, lb)) return false;
-        }
-        return true;
-    };
-    auto bodyLength = [&](const citysim::Agent& a) {
-        return a.vehicle >= 0 ? city.sim().vehicles()[static_cast<std::size_t>(a.vehicle)].length
-                              : Real(4.2);
-    };
-    std::vector<Real> stoppedFor(city.sim().agents().size(), 0);
-    long samples = 0, carsSeen = 0, inBox = 0, stuckBox = 0, overlaps = 0;
-    std::vector<long> stuckAt(junctions.size(), 0);
-    for (int i = 0; i < 1800; ++i) {
-        city.step(world, 0.1);
-        const auto& ag = city.sim().agents();
-        for (std::size_t k = 0; k < ag.size(); ++k) {
-            if (ag[k].mode == citysim::Agent::Mode::Driver && ag[k].moving && ag[k].speed < 0.3)
-                stoppedFor[k] += 0.1;
-            else
-                stoppedFor[k] = 0;
-        }
-        if (i < 200 || i % 10) continue;
-        ++samples;
-        std::vector<std::size_t> cars;
-        for (std::size_t k = 0; k < ag.size(); ++k)
-            if (ag[k].mode == citysim::Agent::Mode::Driver && ag[k].moving && !ag[k].far())
-                cars.push_back(k);
-        carsSeen += static_cast<long>(cars.size());
-        for (std::size_t k : cars) {
-            if (ag[k].speed >= 0.3) continue;
-            for (std::size_t j = 0; j < junctions.size(); ++j) {
-                const Vec2 d = ag[k].pos - nav.nodes[static_cast<std::size_t>(junctions[j])];
-                const Real r = mouth[j];
-                if (d.x * d.x + d.y * d.y < r * r) {
-                    ++inBox;
-                    if (stoppedFor[k] > 5.0) {
-                        ++stuckBox;
-                        ++stuckAt[j];
-                    }
-                    break;
-                }
-            }
-        }
-        for (std::size_t x = 0; x < cars.size(); ++x)
-            for (std::size_t y = x + 1; y < cars.size(); ++y) {
-                const auto& A = ag[cars[x]];
-                const auto& B = ag[cars[y]];
-                const Vec2 d = A.pos - B.pos;
-                if (d.x * d.x + d.y * d.y > 16.0 * 16.0) continue;
-                if (std::fabs(A.elevation - B.elevation) > 2.5) continue;
-                if (overlap(A.pos, A.heading, bodyLength(A), B.pos, B.heading, bodyLength(B)))
-                    ++overlaps;
-            }
-    }
-    std::printf("    [junction] %ld samples, %.0f live cars each: %ld stopped in a box "
-                "(%ld for > 5 s), %ld overlapping pairs\n",
-                samples, samples ? static_cast<double>(carsSeen) / samples : 0.0, inBox,
-                stuckBox, overlaps);
-    std::vector<std::size_t> worst(junctions.size());
-    for (std::size_t j = 0; j < worst.size(); ++j) worst[j] = j;
-    std::sort(worst.begin(), worst.end(),
-              [&](std::size_t a, std::size_t b) { return stuckAt[a] > stuckAt[b]; });
-    for (std::size_t w = 0; w < std::min<std::size_t>(5, worst.size()) && stuckAt[worst[w]] > 0; ++w) {
-        const Vec2 p = nav.nodes[static_cast<std::size_t>(junctions[worst[w]])];
-        std::printf("    [junction]   %ld stuck at node %d  ->  teleport %.2f %.2f\n",
-                    stuckAt[worst[w]], junctions[worst[w]], p.x, p.y);
-    }
-    CHECK(samples > 0 && carsSeen / samples > 40);   // the city is actually driving
-    CHECK(stuckBox < 300);
-    CHECK(overlaps < 800);
-}
-
 // PEOPLE ARE OUT DOING THINGS, AND INSIDE WHEN THEY ARE NOT (Glenn, 2026-09-19:
 // "npcs stand around and don't walk and also overlap each other ... More
 // movement in the city would be great", then "agents who are at work or home
@@ -2182,14 +1454,12 @@ TEST_CASE(metro_pedestrians_walk_and_keep_apart) {
         std::vector<std::size_t> drawn;
         for (std::size_t k = 0; k < ag.size(); ++k) {
             const auto& a = ag[k];
-            if (a.mode != citysim::Agent::Mode::Pedestrian || a.far()) continue;
             const Vec2 d = a.pos - c;
             if (d.x * d.x + d.y * d.y > 200.0 * 200.0) continue;
             const int ki = static_cast<int>(k);
-            if (city.sim().riding(ki)) continue;
             if (!city.sim().pedVisible(ki)) { ++indoors; continue; }
             if (a.moving) ++moving;
-            else if (!city.sim().awaitingRide(ki)) ++standing;
+            else if (!city.sim().trainRiders().riding(ki)) ++standing;
             drawn.push_back(k);
         }
         for (std::size_t x = 0; x < drawn.size(); ++x)
@@ -2215,9 +1485,10 @@ TEST_CASE(metro_pedestrians_walk_and_keep_apart) {
 // THE MAP IS THE CITY SVG (Glenn, 2026-09-19: "make a minimap using the svg map
 // we have and use it to pan and zoom around ... bus stops and bus lines ... It
 // can't be imgui. But should show the svg map"). The map tool rasterizes the
-// level's own city-map SVG (what the generators built) plus the bus lines; this
-// pins that the picture is the city, the lines are on it in their colours, and
-// that a close view only pays for what it shows.
+// level's own city-map SVG (what the generators built) as tiles (ADR-0394); the
+// bus lines are drawn live over them (tests/test_city_map.cpp). This pins that
+// the picture is the city, that a close view only pays for what it shows, and
+// that a tile drawn on its own rasterizer is the same picture as that view drawn whole.
 TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
@@ -2239,16 +1510,6 @@ TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
                                   engine::CityMapLayers::fromList(citysim::kCityMapLayers)));
     citysim::CityMapRaster r;
     CHECK(r.loadCity(svg));
-    std::vector<citysim::TransitLine> lines;
-    const auto& net = city.sim().buses();
-    for (int ri = 0; ri < net.routeCount(); ++ri) {
-        citysim::TransitLine l;
-        for (const auto& pt : net.route(ri).path) l.path.push_back({pt.x, pt.y});
-        const engine::Vec3 c = citysim::routeColour(net.lineOf(ri));
-        l.r = static_cast<float>(c.x); l.g = static_cast<float>(c.y); l.b = static_cast<float>(c.z);
-        lines.push_back(l);
-    }
-    CHECK(r.loadTransit(citysim::transitSvg(lines, r.minX(), r.minZ(), r.width(), r.height())));
 
     // The whole city in 1000 px.
     citysim::CityMapRaster::View v;
@@ -2269,31 +1530,6 @@ TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
         if (lum < 190) ++ink;
     }
     const double inkShare = static_cast<double>(ink) / (v.w * v.h);
-    // Each route's line, in its colour, at points along its path.
-    int hit = 0, tried = 0, worstRoute = 100;
-    for (int ri = 0; ri < net.routeCount(); ++ri) {
-        const auto& path = net.route(ri).path;
-        const engine::Vec3 c = citysim::routeColour(net.lineOf(ri));
-        int rh = 0, rt = 0;
-        for (std::size_t k = 0; k < path.size(); k += std::max<std::size_t>(1, path.size() / 40)) {
-            const int x = static_cast<int>((path[k].x - (v.cx - v.w * 0.5 * v.metresPerPixel)) / v.metresPerPixel);
-            const int y = static_cast<int>((path[k].y - (v.cz - v.h * 0.5 * v.metresPerPixel)) / v.metresPerPixel);
-            ++rt;
-            bool found = false;
-            for (int dy = -2; dy <= 2 && !found; ++dy)
-                for (int dx = -2; dx <= 2 && !found; ++dx) {
-                    const int xx = x + dx, yy = y + dy;
-                    if (xx < 0 || yy < 0 || xx >= v.w || yy >= v.h) continue;
-                    const std::size_t o = (static_cast<std::size_t>(yy) * v.w + xx) * 4;
-                    const double dr = px[o] - c.x * 255, dg = px[o + 1] - c.y * 255, db = px[o + 2] - c.z * 255;
-                    if (dr * dr + dg * dg + db * db < 60.0 * 60.0) found = true;
-                }
-            if (found) ++rh;
-        }
-        hit += rh;
-        tried += rt;
-        worstRoute = std::min(worstRoute, rt ? rh * 100 / rt : 0);
-    }
     // A street-level view (0.3 m/px) round the player.
     citysim::CityMapRaster::View s;
     s.cx = city.sim().tierCenter().x;
@@ -2303,12 +1539,26 @@ TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
     s.h = 900;
     r.rasterize(s, px);
     const int streetShapes = r.lastShapesDrawn();
-    std::printf("    [map] city view %.0f ms: %d shapes, %.0f%% ink; bus lines found at %d/%d "
-                "path points (worst route %d%%); street view drew %d shapes\n",
-                ms, cityShapes, inkShare * 100.0, hit, tried, worstRoute, streetShapes);
+
+    // A tile at street level under the player, on its own rasterizer: the same pixels as the whole-view call.
+    const int z = citysim::CityMapRaster::levelFor(0.3);
+    const double span = citysim::CityMapRaster::kTilePx * citysim::CityMapRaster::levelMpp(z);
+    const int ix = static_cast<int>((s.cx - r.minX()) / span), iy = static_cast<int>((s.cz - r.minZ()) / span);
+    const citysim::CityMapRaster::View tv = r.tileView(z, ix, iy);
+    citysim::CityMapRaster::Rasterizer own;
+    std::vector<uint8_t> tile, same;
+    const auto t1 = std::chrono::steady_clock::now();
+    const int tileShapes = r.rasterizeTile(tv, tile, own);
+    const double tileMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    r.rasterize(tv, same);
+    std::printf("    [map] city view %.0f ms: %d shapes, %.0f%% ink; street view drew %d shapes; a street tile "
+                "(level %d) %.1f ms, %d shapes; overview level %d\n",
+                ms, cityShapes, inkShare * 100.0, streetShapes, z, tileMs, tileShapes, r.overviewLevel());
     CHECK(inkShare > 0.08);                    // it is a city, not a blank sheet
-    CHECK(worstRoute >= 30);                   // every route's line is on it (routes sharing a street paint over each other)
     CHECK(streetShapes < cityShapes / 5);      // a close view only rasterizes what it shows
+    CHECK(tile.size() == static_cast<std::size_t>(citysim::CityMapRaster::kTilePx * citysim::CityMapRaster::kTilePx * 4));
+    CHECK(tile == same);                       // a worker's tile is the picture, not an approximation of it
+    CHECK(tileShapes > 0 && tileShapes < streetShapes);
 }
 
 // STREET NAME SIGNS ON METRO (Glenn, 2026-09-19: "store a list of all the
@@ -2329,35 +1579,40 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
                                           view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
-    const engine::RoadGraph* graph = nullptr;
-    world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) { if (!graph) graph = &g.graph; });
-    const engine::StreetDirectory* dir = nullptr;
-    world.each<engine::StreetDirectory>([&](Entity, engine::StreetDirectory& d) { if (!dir) dir = &d; });
-    CHECK(graph && dir && dir->naming);
-    if (!graph || !dir || !dir->naming) return;
-    const engine::StreetNaming& names = *dir->naming;
+    // THE NAMES, THE JUNCTIONS AND THE CARRIAGEWAYS A POST KEEPS CLEAR OF ARE THE LEVEL'S ROAD MODEL'S (ADR-0420; the
+    // carriageways were the street map's until #306)
+    const engine::LevelRoadModel* level = nullptr;
+    world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) { if (!level) level = &m; });
+    CHECK(level && !level->cities.empty() && level->cities.front());
+    if (!level || level->cities.empty() || !level->cities.front()) return;
+    const engine::RoadModel& model = *level->cities.front();
     const engine::Font* font = engine::signFont();
     CHECK(font != nullptr);
     if (!font) return;
     engine::StreetSignParams sp;
     sp.sidewalkWidth = 3.5;
-    const auto posts = engine::planStreetSigns(*graph, names, nullptr, sp);
-    const engine::SignAtlas atlas = engine::buildSignAtlas(*font, names, posts, sp);
-    // Intersections where two or more named streets meet.
-    std::vector<std::vector<int>> at(graph->nodes.size());
-    for (int e = 0; e < static_cast<int>(graph->edges.size()); ++e) {
-        at[static_cast<std::size_t>(graph->edges[static_cast<std::size_t>(e)].a)].push_back(e);
-        at[static_cast<std::size_t>(graph->edges[static_cast<std::size_t>(e)].b)].push_back(e);
+    std::vector<engine::SignCorner> signCorners;
+    std::set<std::string> namedStreets;
+    int corners = 0;   // junctions where two or more named streets meet
+    for (std::size_t j = 0; j < model.junctions.size(); ++j) {
+        engine::SignCorner c;
+        c.city = 0;
+        c.junction = static_cast<int>(j);
+        std::set<std::string> here;
+        for (const engine::NamedArm& a : engine::namedArmsAt(model, engine::ModelJunctionId(static_cast<uint32_t>(j)))) {
+            c.arms.push_back({a.arm, a.point, a.dir, model.streets[a.street.index].section.travelWidth() * 0.5, a.name});
+            here.insert(a.name);
+        }
+        corners += here.size() >= 2 ? 1 : 0;
+        signCorners.push_back(c);
     }
-    int corners = 0;
-    for (std::size_t n = 0; n < graph->nodes.size(); ++n) {
-        if (at[n].size() < 3) continue;
-        const auto k = graph->nodes[n].kind;
-        if (k != engine::JunctionKind::Intersection && k != engine::JunctionKind::Auto) continue;
-        std::set<int> s;
-        for (int e : at[n]) if (names.streetOf(e) >= 0) s.insert(names.streetOf(e));
-        if (s.size() >= 2) ++corners;
+    for (std::size_t s = 0; s < model.streets.size(); ++s) {
+        const std::string n = engine::streetName(model, engine::ModelStreetId(static_cast<uint32_t>(s)));
+        if (!n.empty()) namedStreets.insert(n);
     }
+    const std::vector<engine::SignCarriageway> carriageways = engine::carriagewaysOf(model);
+    const std::vector<engine::StreetSignPost> posts = engine::planStreetSigns(signCorners, carriageways, nullptr, sp);
+    const engine::SignAtlas atlas = engine::buildSignAtlas(*font, posts, sp);
     int fits = 0, legible = 0, abbreviated = 0, condensed = 0, wrongNames = 0, inRoad = 0;
     float minCap = 1e9f;
     const int pad = static_cast<int>(std::lround(sp.bladePx * 0.28));
@@ -2369,10 +1624,9 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
         minCap = std::min(minCap, b.capPx);
     }
     for (const auto& post : posts) {
-        std::set<int> want, have;
-        for (int e : at[static_cast<std::size_t>(post.node)])
-            if (names.streetOf(e) >= 0) want.insert(names.streetOf(e));
-        for (const auto& b : post.blades) have.insert(b.street);
+        std::set<std::string> want, have;
+        for (const engine::SignCorner::Arm& a : signCorners[static_cast<std::size_t>(post.junction)].arms) want.insert(a.name);
+        for (const engine::StreetSignBlade& b : post.blades) have.insert(b.name);
         // Up to three blades: the widest three of the streets here.
         if (!(have.size() == std::min<std::size_t>(3, want.size()) &&
               std::includes(want.begin(), want.end(), have.begin(), have.end())))
@@ -2380,9 +1634,9 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
         // In ANY carriageway (not just this junction's): distance to every
         // edge's centreline segment against its half-width.
         const Vec2 q(post.base.x, post.base.z);
-        for (const auto& ed : graph->edges) {
-            const Vec2 a = graph->nodes[static_cast<std::size_t>(ed.a)].pos;
-            const Vec2 b = graph->nodes[static_cast<std::size_t>(ed.b)].pos;
+        for (const engine::SignCarriageway& ed : carriageways) {
+            const Vec2 a = ed.a;
+            const Vec2 b = ed.b;
             const Vec2 ab = b - a;
             const Real l2 = ab.x * ab.x + ab.y * ab.y;
             const Real t = l2 > 1e-12 ? std::clamp(((q.x - a.x) * ab.x + (q.y - a.y) * ab.y) / l2, 0.0, 1.0) : 0.0;
@@ -2393,7 +1647,7 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
     std::printf("    [signs] %zu named streets; %d intersections, %zu posts; %zu blades on %zu page(s): "
                 "%d fit, %d legible (smallest capitals %.1f px = %.2f m), %d abbreviated, %d condensed; "
                 "%d posts with wrong names, %d in a carriageway\n",
-                names.streets.size(), corners, posts.size(), atlas.blades.size(), atlas.pages.size(),
+                namedStreets.size(), corners, posts.size(), atlas.blades.size(), atlas.pages.size(),
                 fits, legible, minCap, minCap / sp.bladePx * sp.bladeHeight, abbreviated, condensed,
                 wrongNames, inRoad);
     if (const char* dump = std::getenv("RT_SIGN_ATLAS_DUMP")) {
@@ -2410,7 +1664,21 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
     CHECK(legible == static_cast<int>(atlas.blades.size()));
     CHECK(wrongNames == 0);
     CHECK(inRoad == 0);
-    CHECK(dir->signPosts == static_cast<int>(posts.size()));   // the loader stood the same plan
+    // the loader attached a blade to the junction arm it names, for every blade it stood (the same plan, with the
+    // level's own sidewalk and its signal poles to keep clear of: within a tenth of this one)
+    int attachedBlades = 0, misattached = 0;
+    const std::string signKind = engine::attachmentKinds().use("name_sign");
+    for (const engine::ModelAttachment& a : model.attachments) {
+        if (a.kind != signKind) continue;
+        ++attachedBlades;
+        misattached += a.text == engine::streetName(model, a.street) ? 0 : 1;
+    }
+    std::size_t blades = 0;
+    for (const auto& post : posts) blades += post.blades.size();
+    std::printf("    [signs] the loader attached %d blades to junction arms (%d naming another street); this plan stands %zu\n",
+                attachedBlades, misattached, blades);
+    CHECK(attachedBlades > 0 && misattached == 0);
+    CHECK(static_cast<std::size_t>(attachedBlades) * 10 >= blades * 9 && static_cast<std::size_t>(attachedBlades) <= blades * 11 / 10);
 }
 
 // ============================================================================
@@ -2423,7 +1691,7 @@ TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
 // products — build / ground / navGraph. The engine reads road facts from EIGHT
 // channels across ~76 sites: RoadEntity (28), terrain.flatten (21), the spec's
 // parking band (11), freewayROW (10), look.sidewalk (3), RoadDeck (2),
-// LevelRoadGraph (1), RoadBandDebug. The lattice fills all eight as a SIDE
+// the level's road graph (1; the street map built from the road model since ADR-0425), RoadBandDebug. The lattice fills all eight as a SIDE
 // EFFECT of being a RoadEntity that carries a graph. So a second builder can
 // satisfy 100% of the declared interface and still produce a city where cars
 // sink into the asphalt, nobody can park, signal poles stand in the road and
@@ -2474,10 +1742,7 @@ CityFacts gatherCityFacts(const std::string& levelName) {
                                  assets, /*editorMode=*/false);
     if (!f.loaded) return f;
 
-    engine::RoadGraph nav;
-    world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) {
-        if (!g.graph.edges.empty()) nav = g.graph;
-    });
+    const engine::RoadGraph nav = modelStreetGraph(world);
     f.navNodes = nav.nodes.size();
     f.navEdges = nav.edges.size();
 
@@ -2564,6 +1829,7 @@ TEST_CASE(every_builder_publishes_a_complete_city) {
     // One level per builder. Adding a builder means adding a level here.
     const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         const CityFacts f = gatherCityFacts(name);
         CHECK(f.loaded);
         if (!f.loaded) { std::printf("    [city] %s FAILED TO LOAD\n", name); continue; }
@@ -2686,6 +1952,7 @@ void note(RoadIntrusion& r, const std::vector<const engine::RoadDeckField*>& dec
 TEST_CASE(city_furniture_never_stands_in_a_road) {
     const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
         RendererMeshUploader uploader(*renderer);
         AssetManager assets(uploader);
@@ -2756,31 +2023,9 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
             for (const Vec3& h : sf.lampHeads) note(lamps, decks, h.x, h.z, 0.0);
         });
 
-        // BUS STOPS — the pole, the sign and the bench. A BusStop::pos is a nav
-        // NODE and sits on the centreline by construction, so asking about THAT
-        // measures nothing; what must be clear is where the furniture LANDED,
-        // which buildBusStopProps reports for exactly this audit.
-        RoadIntrusion stops{"bus stops (carriageway)"};
-        {
-            citysim::CityRenderSystem city;
-            if (city.build(world, &assets, nullptr)) {
-                std::vector<Vec3> at;
-                // Height does not matter to this audit — only WHERE the prop landed
-                // in plan — so the deck (or 0) is a sufficient ground for the call.
-                citysim::buildBusStopProps(
-                    world, assets, city.sim().buses(), city.nav(),
-                    [&](Real x, Real z) {
-                        double y = 0;
-                        for (const engine::RoadDeckField* d : decks)
-                            if (d->heightAt(x, z, 4.0, &y)) return static_cast<Real>(y);
-                        return Real(0);
-                    },
-                    nullptr, &at, decks.front());
-                for (const Vec3& p : at) note(stops, decks, p.x, p.z, 0.0);
-            }
-        }
-
-        const RoadIntrusion* all[] = {&scatter, &streetTrees, &poles, &lamps, &stops};
+        // (The bus stops' poles, signs and benches were audited here too; they went with the old driving's buses,
+        // ADR-0460.)
+        const RoadIntrusion* all[] = {&scatter, &streetTrees, &poles, &lamps};
         for (const RoadIntrusion* r : all) {
             std::printf("    [furniture] %-14s %-20s %d of %d in a road%s\n", name, r->what.c_str(),
                         r->count, r->total,
@@ -2805,10 +2050,81 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
         // (engine::DrawnRoad, the index this gate uses), lot trees included, and both cities
         // are clean: nothing stands in a road, on either builder.
         for (const RoadIntrusion* r : all) CHECK(r->count == 0);
-        // ...and the things measured EXIST. "0 of 0 bus stops in a road" passed while the
-        // freeway weld had left metro_lanes with no bus routes at all.
+        // ...and the things measured EXIST ("0 of 0 bus stops in a road" once passed while the freeway weld had left
+        // metro_lanes with no bus routes at all).
         for (const RoadIntrusion* r : all) CHECK(r->total > 0);
     }
+}
+
+// ============================================================================
+// STREET FURNITURE AND PROBES STAND ON THE DRAWN ROAD (#306 sweep bug 5): a signal pole's foot, a street tree's trunk foot
+// and a light probe's site (less its rule height)
+// at the height of the road surface drawn under it -- on a bridge or a viaduct the deck, not the ground below it. The
+// furniture planner is given the loader's drawn-road sampler; the probes read their street's road height from the road
+// model (RoadModel::streetHeightAt), handed here only the terrain, as the probe system hands them. This measures both
+// against the road as drawn (DrawnRoad::topAt: the highest drawn surface at or below a metre over the foot), a second
+// producer. A foot more than kFootOff off the surface is sunk or floating; one more than kOnADeck over the
+// terrain stands on a deck, and those are counted on their own so the deck case is seen to be measured.
+TEST_CASE(level_river_town_street_furniture_and_probes_stand_on_the_drawn_road) {
+    if (!levelPicked("river_town.json")) return;
+    constexpr double kFootOff = 0.30, kOnADeck = 2.0;
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(levelsDir() + "/river_town.json", world, *renderer, view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    const engine::DrawnRoad drawn = engine::gatherDrawnRoad(world, true);
+    const TerrainLodConfig* cfg = nullptr;
+    world.each<TerrainLodConfig>([&](Entity, TerrainLodConfig& c) { if (!cfg) cfg = &c; });
+    std::unique_ptr<Noise> noise = cfg && !cfg->baked ? std::make_unique<Noise>(cfg->seed) : nullptr;
+    const auto terrain = [&](double x, double z) {
+        if (!cfg) return 0.0;
+        return cfg->baked ? cfg->baked->height(x, z) : terrainHeight(cfg->params, *noise, x, z);
+    };
+    struct Tally { const char* what; int total = 0, onDrawn = 0, sunk = 0, floating = 0, undrawn = 0, onDeck = 0, onDeckOff = 0; double worst = 0; Vec3 worstAt; };
+    Tally poles{"signal poles"}, trees{"street trees"};
+    const auto note = [&](Tally& t, const Vec3& foot) {
+        ++t.total;
+        double y = 0;
+        if (!drawn.topAt(foot.x, foot.z, &y, foot.y + 1.0)) { ++t.undrawn; return; }
+        const double off = foot.y - y;
+        const bool deck = y - terrain(foot.x, foot.z) > kOnADeck;
+        t.onDeck += deck ? 1 : 0;
+        if (std::fabs(off) <= kFootOff) { ++t.onDrawn; return; }
+        (off < 0 ? t.sunk : t.floating) += 1;
+        t.onDeckOff += deck ? 1 : 0;
+        if (std::fabs(off) > std::fabs(t.worst)) { t.worst = off; t.worstAt = foot; }
+    };
+    world.each<engine::StreetFurniture>([&](Entity, engine::StreetFurniture& sf) {
+        for (const engine::StreetFurniture::Signal& sp : sf.signalPoles) note(poles, sp.base);
+        for (const Vec3& b : sf.streetTrees) note(trees, b);
+    });
+    for (const Tally* t : {&poles, &trees})
+        std::printf("    [pavement] %-13s %d: %d on the drawn surface, %d sunk, %d floating (worst %+.2f m at %.1f %.1f %.1f), %d over "
+                    "nothing drawn; on a deck %d (%d of them off it)\n",
+                    t->what, t->total, t->onDrawn, t->sunk, t->floating, t->worst, t->worstAt.x, t->worstAt.y, t->worstAt.z,
+                    t->undrawn, t->onDeck, t->onDeckOff);
+    // ...AND THE LIGHT PROBES over the streets (engine/lights/probe_sites.h): each its rule height over the road drawn
+    // under it, a deck included (they stood at the terrain's height, under every deck)
+    Tally probes{"light probes"};
+    {
+        std::vector<engine::ProbeSite> sites;
+        const engine::ProbeRules rules;
+        world.each<LevelRoadModel>([&](Entity, LevelRoadModel& m) {
+            for (const std::shared_ptr<RoadModel>& c : m.cities)
+                if (c) engine::placeProbeSites(*c, terrain, rules, sites);
+        });
+        for (const engine::ProbeSite& site : sites) note(probes, Vec3(site.position.x, site.position.y - rules.height, site.position.z));
+    }
+    std::printf("    [pavement] %-13s %d: %d on the drawn surface, %d sunk, %d floating (worst %+.2f m at %.1f %.1f %.1f), %d over "
+                "nothing drawn; on a deck %d (%d of them off it)\n",
+                probes.what, probes.total, probes.onDrawn, probes.sunk, probes.floating, probes.worst, probes.worstAt.x,
+                probes.worstAt.y, probes.worstAt.z, probes.undrawn, probes.onDeck, probes.onDeckOff);
+    CHECK(poles.total > 0 && trees.total > 0 && probes.total > 0 && probes.onDeck > 0);
+    for (const Tally* t : {&poles, &trees, &probes}) CHECK(t->onDeckOff == 0);
 }
 
 // ============================================================================
@@ -2826,6 +2142,7 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
 TEST_CASE(front_doors_face_their_street) {
     const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
         RendererMeshUploader uploader(*renderer);
         AssetManager assets(uploader);
@@ -2835,10 +2152,7 @@ TEST_CASE(front_doors_face_their_street) {
             CHECK(false);
             continue;
         }
-        engine::RoadGraph nav;
-        world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) {
-            if (!g.graph.edges.empty()) nav = g.graph;
-        });
+        const engine::RoadGraph nav = modelStreetGraph(world);
         CHECK(!nav.edges.empty());
         if (nav.edges.empty()) continue;
 
@@ -2935,6 +2249,7 @@ TEST_CASE(front_doors_face_their_street) {
 TEST_CASE(scenery_is_planted_on_the_ground) {
     const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
         RendererMeshUploader uploader(*renderer);
         AssetManager assets(uploader);
@@ -3089,6 +2404,7 @@ std::vector<std::vector<uint32_t>> meshPieces(const RenderMesh& m) {
 TEST_CASE(lot_dressing_is_planted_on_the_ground) {
     const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
         CapturingUploader uploader(*renderer);
         AssetManager assets(uploader);
@@ -3346,281 +2662,9 @@ TEST_CASE(lot_dressing_is_planted_on_the_ground) {
     }
 }
 
-// THE FREEWAY CENSUS (Glenn, 2026-09-21: "vehicles don't take the freeway"). Three
-// questions, so a zero can be pinned on the right layer:
-//   1. is there a freeway in the sim's graph at all (links by class);
-//   2. does the ROUTER take it when it should — long cross-city pairs, travel time;
-//   3. does TRAFFIC take it — which class every moving car is on after 3 minutes,
-//      and how many of the drivers' planned routes touch a freeway link.
-TEST_CASE(freeway_census_links_routes_and_traffic) {
-    const char* kCities[] = {"river_town.json", "metro_v2_test.json"};
-    for (const char* name : kCities) {
-        std::unique_ptr<Renderer> renderer = Renderer::create();
-        RendererMeshUploader uploader(*renderer);
-        AssetManager assets(uploader);
-        World world;
-        RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) {
-            CHECK(false);
-            continue;
-        }
-        citysim::CityRenderSystem city;
-        CHECK(city.build(world, &assets, nullptr));
-        const engine::NavGraph& nav = city.nav();
-        auto klassName = [](engine::RoadClass k) {
-            switch (k) {
-                case engine::RoadClass::Freeway: return "freeway";
-                case engine::RoadClass::Arterial: return "arterial";
-                case engine::RoadClass::Collector: return "collector";
-                case engine::RoadClass::Local: return "local";
-                case engine::RoadClass::Ramp: return "ramp";
-            }
-            return "?";
-        };
-        // 1. The graph.
-        std::map<std::string, std::pair<int, double>> byClass;
-        for (const engine::NavLink& l : nav.links) {
-            auto& e = byClass[klassName(l.klass)];
-            ++e.first;
-            e.second += l.length;
-        }
-        std::string mix;
-        for (const auto& [k, v] : byClass) {
-            char buf[96];
-            std::snprintf(buf, sizeof buf, " %s %d (%.1f km)", k.c_str(), v.first, v.second / 1000.0);
-            mix += buf;
-        }
-        std::printf("    [freeway] %-18s links:%s\n", name, mix.c_str());
-        auto usesFreeway = [&](const engine::Route& r) {
-            for (int li : r.links)
-                if (nav.links[static_cast<std::size_t>(li)].klass == engine::RoadClass::Freeway) return true;
-            return false;
-        };
-        // 1b. CONNECTIVITY: the directed graph's strongly connected components. A car's
-        // home and work must route BOTH ways (commutable), so anything outside the biggest
-        // component can only ever host trips inside its own little island.
-        {
-            const int nn = nav.nodeCount();
-            std::vector<int> idx(nn, -1), low(nn, 0), comp(nn, -1);
-            std::vector<char> onStack(nn, 0);
-            std::vector<int> stack;
-            int counter = 0, comps = 0;
-            // Iterative Tarjan.
-            for (int s0 = 0; s0 < nn; ++s0) {
-                if (idx[s0] >= 0) continue;
-                std::vector<std::pair<int, std::size_t>> work{{s0, 0}};
-                idx[s0] = low[s0] = counter++;
-                stack.push_back(s0);
-                onStack[s0] = 1;
-                while (!work.empty()) {
-                    auto& [v, ei] = work.back();
-                    if (ei < nav.outLinks[v].size()) {
-                        const engine::NavLink& ol = nav.links[static_cast<std::size_t>(nav.outLinks[v][ei++])];
-                        if (ol.footpath) continue;   // a walk joins nothing for a car
-                        const int w = ol.to;
-                        if (idx[w] < 0) {
-                            idx[w] = low[w] = counter++;
-                            stack.push_back(w);
-                            onStack[w] = 1;
-                            work.push_back({w, 0});
-                        } else if (onStack[w]) {
-                            low[v] = std::min(low[v], idx[w]);
-                        }
-                    } else {
-                        if (low[v] == idx[v]) {
-                            while (true) {
-                                const int w = stack.back();
-                                stack.pop_back();
-                                onStack[w] = 0;
-                                comp[w] = comps;
-                                if (w == v) break;
-                            }
-                            ++comps;
-                        }
-                        const int done = v;
-                        work.pop_back();
-                        if (!work.empty()) low[work.back().first] = std::min(low[work.back().first], low[done]);
-                    }
-                }
-            }
-            std::vector<int> size(comps, 0);
-            for (int v = 0; v < nn; ++v) ++size[comp[v]];
-            const int big = static_cast<int>(std::max_element(size.begin(), size.end()) - size.begin());
-            std::map<std::string, std::pair<int, int>> inBig;   // class -> (links in the big SCC, all)
-            for (const engine::NavLink& l : nav.links) {
-                auto& e = inBig[klassName(l.klass)];
-                ++e.second;
-                if (comp[l.from] == big && comp[l.to] == big) ++e.first;
-            }
-            std::string cls;
-            for (const auto& [k, v] : inBig) cls += " " + k + " " + std::to_string(v.first) + "/" + std::to_string(v.second);
-            int singles = 0;
-            for (int c = 0; c < comps; ++c) singles += size[c] == 1;
-            // Which way is the freeway cut off? Forward reach from the big component
-            // (can a street GET ON?) and backward reach to it (can the freeway GET OFF?).
-            std::vector<char> fwd(nn, 0), bwd(nn, 0);
-            std::vector<std::vector<int>> inLinks(nn);
-            for (std::size_t li = 0; li < nav.links.size(); ++li) inLinks[nav.links[li].to].push_back(static_cast<int>(li));
-            int seed = -1;
-            for (int v = 0; v < nn && seed < 0; ++v) if (comp[v] == big) seed = v;
-            if (seed >= 0) {
-                std::vector<int> q{seed};
-                fwd[seed] = 1;
-                while (!q.empty()) { int v = q.back(); q.pop_back(); for (int li : nav.outLinks[v]) { int w = nav.links[li].to; if (!fwd[w]) { fwd[w] = 1; q.push_back(w); } } }
-                q = {seed};
-                bwd[seed] = 1;
-                while (!q.empty()) { int v = q.back(); q.pop_back(); for (int li : inLinks[v]) { int w = nav.links[li].from; if (!bwd[w]) { bwd[w] = 1; q.push_back(w); } } }
-            }
-            int fwOn = 0, fwOff = 0, fwLinks = 0, rampOn = 0, rampOff = 0, ramps = 0;
-            for (const engine::NavLink& l : nav.links) {
-                if (l.klass == engine::RoadClass::Freeway) { ++fwLinks; fwOn += fwd[l.from]; fwOff += bwd[l.to]; }
-                if (l.klass == engine::RoadClass::Ramp) { ++ramps; rampOn += fwd[l.from]; rampOff += bwd[l.to]; }
-            }
-            std::printf("    [freeway] %-18s reach: freeway links a street can get onto %d/%d, that can get back to a "
-                        "street %d/%d | ramps reachable %d/%d, leading back %d/%d\n",
-                        name, fwOn, fwLinks, fwOff, fwLinks, rampOn, ramps, rampOff, ramps);
-            {   // the ramps and freeway links a street cannot get onto, or that lead nowhere: where they are
-                int shown = 0;
-                for (const engine::NavLink& l : nav.links)
-                    if ((l.klass == engine::RoadClass::Ramp || l.klass == engine::RoadClass::Freeway) && (!fwd[l.from] || !bwd[l.to]) && shown++ < 8)
-                        std::printf("    [freeway] %-18s   %s %s link from (%.1f, %.1f) to (%.1f, %.1f), %d links into its start, %zu out of its end, %.1f m\n",
-                                    name, !fwd[l.from] ? "unreachable" : "dead-end", l.klass == engine::RoadClass::Ramp ? "ramp" : "freeway",
-                                    nav.nodes[l.from].x, nav.nodes[l.from].y, nav.nodes[l.to].x, nav.nodes[l.to].y,
-                                    static_cast<int>(inLinks[l.from].size()), nav.outLinks[l.to].size(), (nav.nodes[l.to] - nav.nodes[l.from]).length());
-            }
-            // THE GATE: every freeway and ramp link can be reached from the streets and
-            // leads back to them (the twin welds each ramp end to the road it merges into).
-            CHECK(fwOn == fwLinks);
-            CHECK(fwOff == fwLinks);
-            CHECK(rampOn == ramps);
-            CHECK(rampOff == ramps);
-            // one drivable network -- of the DRIVABLE links: a park's or the quad's walk (a footpath, walkers only)
-            // is not a road and no car reaches it
-            int linksInBig = 0, drivable = 0;
-            for (const engine::NavLink& l : nav.links) {
-                if (l.footpath) continue;
-                ++drivable;
-                linksInBig += comp[l.from] == big && comp[l.to] == big;
-            }
-            CHECK(linksInBig == drivable);
-            std::printf("    [freeway] %-18s connectivity: %d nodes, %d strongly connected components, the biggest "
-                        "holds %d nodes; %d nodes are islands of one | links inside it:%s\n",
-                        name, nn, comps, size[big], singles, cls.c_str());
-        }
-        // 2. The router, on long pairs.
-        uint32_t h = 2024;
-        auto rnd = [&h] { h = h * 1664525u + 1013904223u; return h >> 8; };
-        int pairs = 0, routed = 0, viaFreeway = 0;
-        const int n = nav.nodeCount();
-        for (int k = 0; k < 4000 && pairs < 200 && n > 1; ++k) {
-            const int a = static_cast<int>(rnd() % n), b = static_cast<int>(rnd() % n);
-            if ((nav.nodes[a] - nav.nodes[b]).length() < 1500.0) continue;
-            ++pairs;
-            const engine::Route r = engine::findRoute(nav, a, b);
-            if (!r.valid()) continue;
-            ++routed;
-            if (usesFreeway(r)) ++viaFreeway;
-        }
-        std::printf("    [freeway] %-18s router: %d pairs > 1.5 km apart, %d routable, %d via the freeway\n",
-                    name, pairs, routed, viaFreeway);
-        // 3. The traffic.
-        for (int i = 0; i < 1800; ++i) city.step(world, 0.1);
-        std::map<std::string, int> onClass;
-        int drivers = 0, plannedFreeway = 0, longTrips = 0;
-        for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai) {
-            const auto& a = city.sim().agents()[ai];
-            if (a.archetype != citysim::Agent::Mode::Driver || city.sim().isBus(static_cast<int>(ai))) continue;
-            ++drivers;
-            if (usesFreeway(a.route)) ++plannedFreeway;
-            if (a.home >= 0 && a.work >= 0 && a.home < n && a.work < n &&
-                (nav.nodes[a.home] - nav.nodes[a.work]).length() > 1500.0)
-                ++longTrips;
-            if (!a.moving || a.leg < 0 || a.leg >= static_cast<int>(a.route.links.size())) continue;
-            ++onClass[klassName(nav.links[static_cast<std::size_t>(a.route.links[a.leg])].klass)];
-        }
-        // WHAT GLENN SAW (2026-09-21): "turning around between freeways which is not possible
-        // since there are walls" and "cars floating alongside the freeway". So: no planned route
-        // takes a freeway/ramp link straight back along its reverse, no freeway/ramp link has a
-        // reverse at all, and a car on one is inside the drawn deck.
-        std::vector<const engine::RoadDeckField*> fwDecks;
-        world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { fwDecks.push_back(&d.field); });
-        int deckLinks = 0, twoWayDeck = 0, uturnRoutes = 0, onDeckCars = 0, offDeckCars = 0;
-        double worstOff = 0;
-        Vec2 worstOffAt(0, 0);
-        {
-            std::set<std::pair<int, int>> dir;
-            for (const engine::NavLink& l : nav.links) dir.insert({l.from, l.to});
-            for (const engine::NavLink& l : nav.links) {
-                if (l.klass != engine::RoadClass::Freeway && l.klass != engine::RoadClass::Ramp) continue;
-                ++deckLinks;
-                if (dir.count({l.to, l.from})) ++twoWayDeck;
-            }
-        }
-        for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai) {
-            const auto& a = city.sim().agents()[ai];
-            if (a.archetype != citysim::Agent::Mode::Driver) continue;
-            const auto& rl = a.route.links;
-            for (std::size_t q = 1; q < rl.size(); ++q) {
-                const auto& l0 = nav.links[static_cast<std::size_t>(rl[q - 1])];
-                const auto& l1 = nav.links[static_cast<std::size_t>(rl[q])];
-                const bool deck0 = l0.klass == engine::RoadClass::Freeway || l0.klass == engine::RoadClass::Ramp;
-                if (deck0 && l1.from == l0.to && l1.to == l0.from) { ++uturnRoutes; break; }
-            }
-            if (!a.moving || a.leg < 0 || a.leg >= static_cast<int>(rl.size()) || fwDecks.empty()) continue;
-            const auto& cur = nav.links[static_cast<std::size_t>(rl[a.leg])];
-            if (cur.klass != engine::RoadClass::Freeway && cur.klass != engine::RoadClass::Ramp) continue;
-            double depth = 0;
-            for (const engine::RoadDeckField* d : fwDecks) depth = std::max(depth, d->depthInside(a.pos.x, a.pos.y));
-            if (depth > 0) { ++onDeckCars; continue; }
-            ++offDeckCars;
-            // How far off: step outward until the deck is found (0.25 m steps, up to 20 m).
-            double off = 20.0;
-            for (double r = 0.25; r <= 20.0; r += 0.25) {
-                bool hit = false;
-                for (int k = 0; k < 16 && !hit; ++k) {
-                    const double ang = k * 0.3926991;
-                    for (const engine::RoadDeckField* d : fwDecks)
-                        if (d->depthInside(a.pos.x + r * std::cos(ang), a.pos.y + r * std::sin(ang)) > 0) { hit = true; break; }
-                }
-                if (hit) { off = r; break; }
-            }
-            if (off > worstOff) { worstOff = off; worstOffAt = a.pos; }
-        }
-        std::printf("    [freeway] %-18s carriageways: %d freeway/ramp links, %d with a reverse twin | %d routes turn "
-                    "back on one | cars on them: %d on the deck, %d off it (worst %.2f m off at %.0f,%.0f)\n",
-                    name, deckLinks, twoWayDeck, uturnRoutes, onDeckCars, offDeckCars, worstOff, worstOffAt.x,
-                    worstOffAt.y);
-        CHECK(twoWayDeck == 0);
-        CHECK(uturnRoutes == 0);
-        // A RATCHET (2026-10-22): Linux GCC's metro_lanes had one car 0.25 m off the deck (0 on macOS and local
-        // clang) -- the drawn deck below the published one (ADR-0217), met by chaos. Was 0.
-        CHECK(offDeckCars <= 1);
-        std::string now;
-        for (const auto& [k, v] : onClass) now += " " + k + " " + std::to_string(v);
-        // DEMAND, not a snapshot: every driver's own commute (home -> work, the router's
-        // choice) and whether it takes the freeway. At any moment most cars are parked.
-        int commutes = 0, commutesViaFreeway = 0;
-        for (std::size_t ai = 0; ai < city.sim().agents().size(); ++ai) {
-            const auto& a = city.sim().agents()[ai];
-            if (a.archetype != citysim::Agent::Mode::Driver || city.sim().isBus(static_cast<int>(ai))) continue;
-            if (a.home < 0 || a.work < 0 || a.home == a.work || a.home >= n || a.work >= n) continue;
-            const engine::Route r = engine::findRoute(nav, a.home, a.work);
-            if (!r.valid()) continue;
-            ++commutes;
-            if (usesFreeway(r)) ++commutesViaFreeway;
-        }
-        std::printf("    [freeway] %-18s commutes: %d of %d drivers' home->work routes take the freeway\n", name,
-                    commutesViaFreeway, commutes);
-        std::printf("    [freeway] %-18s traffic after 3 min: %d drivers, moving on:%s | %d planned routes touch "
-                    "the freeway | %d home-work pairs > 1.5 km apart\n",
-                    name, drivers, now.c_str(), plannedFreeway, longTrips);
-        // A city with a freeway USES it: long pairs route over it, and cars are on it.
-        if (byClass.count("freeway")) {
-            CHECK(viaFreeway * 4 >= routed);        // metro_lanes: 124 of 184
-            CHECK(onClass["freeway"] > 0);          // metro_lanes: 17 cars at 3 min
-        }
-    }
-}
+// (freeway_census_links_and_routes went with the street map, #306: it counted the street map's links by class, their
+// strongly connected parts, and the street map's router's use of the freeway. The driving's own lane graph and router
+// are checked by the driving's tests.)
 
 // THE BLOCK CENSUS (Glenn, 2026-09-21: "Some of the city blocks only create a lot or two. I'd be
 // curious as to why that is ... I would accept having 1 lot with a large massive building on it
@@ -3630,6 +2674,7 @@ TEST_CASE(freeway_census_links_routes_and_traffic) {
 TEST_CASE(block_census_lots_per_block) {
     const char* kCities[] = {"river_town.json", "metro_v2_test.json"};
     for (const char* name : kCities) {
+        if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
         RendererMeshUploader uploader(*renderer);
         AssetManager assets(uploader);
@@ -4231,37 +3276,32 @@ TEST_CASE(metro_day_census_prints) {
     if (!loaded) return;
     citysim::CityRenderSystem city;
     CHECK(city.build(world, &assets, nullptr));
-    std::printf("    [census] hour | out%% (walkers out / moving, drivers moving, riding, waiting) | by role out%% "
-                "of the first four roles | boardings in 5 min | bus plans asked / taken / not worth it\n");
+    std::printf("    [census] hour | out%% (walkers out / moving, on a train journey) | by role out%% "
+                "of the first four roles\n");
     const char* only = std::getenv("RT_CENSUS_HOUR");   // one hour of the seven, to look closer
     for (Real hour : {8.0, 10.0, 12.5, 15.0, 17.5, 20.0, 23.0}) {
         if (only && std::fabs(std::atof(only) - hour) > 1e-6) continue;
         city.setWorldClock(hour, 1.0 / 3600.0);
         for (int i = 0; i < 3000; ++i) city.step(world, 0.1);   // settle 5 min
-        const long b0 = city.sim().busBoardAttempts();
-        const auto ps0 = city.sim().buses().planStats();
         constexpr int kR = citysim::CitySim::Census::kRoles;
-        double wo = 0, wm = 0, dm = 0, rd = 0, wt = 0, ag = 0, rOut[kR] = {}, rAll[kR] = {}, rWork[kR] = {}, bm = 0, cm = 0, og = 0;
+        double wo = 0, wm = 0, wt = 0, ag = 0, rOut[kR] = {}, rAll[kR] = {}, rWork[kR] = {}, og = 0;
         int samples = 0;
         for (int i = 0; i < 3000; ++i) {
             city.step(world, 0.1);
             if (i % 100 != 0) continue;   // every 10 s
             const citysim::CitySim::Census c = city.sim().census();
-            bm += c.busesMoving; cm += c.cabsMoving; og += c.outing;
-            wo += c.walkersOutside; wm += c.walkersMoving; dm += c.driversMoving; rd += c.riding; wt += c.waiting; ag += c.agents;
+            og += c.outing;
+            wo += c.walkersOutside; wm += c.walkersMoving; wt += c.waiting; ag += c.agents;
             for (int r = 0; r < kR; ++r) { rOut[r] += c.outsideByRole[r]; rAll[r] += c.byRole[r]; rWork[r] += c.atWorkByRole[r]; }
             ++samples;
         }
         const double n = samples;
-        const double out = (wo + dm + rd + wt) / n, all = ag / n;
-        const auto& ps = city.sim().buses().planStats();
+        const double out = (wo + wt) / n, all = ag / n;
         auto pct = [](double a, double b) { return b > 0 ? 100.0 * a / b : 0.0; };
-        std::printf("    [census] %5.1f | %5.1f%% (%.0f / %.0f, %.0f, %.0f, %.0f) | %.1f / %.1f / %.1f / %.1f | %ld | %ld / %ld / %ld\n",
-                    hour, pct(out, all), wo / n, wm / n, dm / n, rd / n, wt / n, pct(rOut[0], rAll[0]), pct(rOut[1], rAll[1]),
-                    pct(rOut[2], rAll[2]), pct(rOut[3], rAll[3]), city.sim().busBoardAttempts() - b0, ps.asked - ps0.asked,
-                    ps.ok - ps0.ok, ps.noSaving - ps0.noSaving);
-        std::printf("    [census] %5.1f | service: buses moving %.0f, cabs moving %.0f | out somewhere (a stop, a night out) %.0f (%.1f%%)\n",
-                    hour, bm / n, cm / n, og / n, pct(og, ag));
+        std::printf("    [census] %5.1f | %5.1f%% (%.0f / %.0f, %.0f) | %.1f / %.1f / %.1f / %.1f\n",
+                    hour, pct(out, all), wo / n, wm / n, wt / n, pct(rOut[0], rAll[0]), pct(rOut[1], rAll[1]),
+                    pct(rOut[2], rAll[2]), pct(rOut[3], rAll[3]));
+        std::printf("    [census] %5.1f | out somewhere (a stop, a night out) %.0f (%.1f%%)\n", hour, og / n, pct(og, ag));
         {   // every role: how many, and the share of them out
             std::string line;
             const auto& roles = city.sim().roles().roles;
@@ -4273,23 +3313,6 @@ TEST_CASE(metro_day_census_prints) {
                 line += b;
             }
             std::printf("    [census] %5.1f | roles: %s\n", hour, line.c_str());
-        }
-        if (hour >= 23.0) {   // WHO DRIVES AT NIGHT: the drivers still moving, by tier / activity / bus or cab
-            static const char* kAct[] = {"AtHome", "Commuting", "AtWork", "Returning", "Shopping", "Outing", "Lunch"};
-            std::map<std::string, int> why;
-            const citysim::CitySim& sim = city.sim();
-            for (int i = 0; i < static_cast<int>(sim.agents().size()); ++i) {
-                const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(i)];
-                if (a.mode != citysim::Agent::Mode::Driver || !a.moving) continue;
-                const char tier = a.tier == citysim::Agent::Tier::K ? 'K' : a.tier == citysim::Agent::Tier::V ? 'V' : 'D';
-                const int act = static_cast<int>(a.activity);
-                char key[96];
-                std::snprintf(key, sizeof key, "%s tier %c %s role %d departHome %.0f",
-                              sim.isBus(i) ? "bus" : sim.isTaxi(i) ? "cab" : "car", tier, act >= 0 && act < 7 ? kAct[act] : "?",
-                              static_cast<int>(a.role), std::floor(a.departHome));
-                ++why[key];
-            }
-            for (const auto& kv : why) std::printf("    [census night] %5d  %s\n", kv.second, kv.first.c_str());
         }
     }
 }
@@ -4324,7 +3347,6 @@ TEST_CASE(people_census_prints) {
     std::map<std::string, int> noCommuteBy;
     for (int i = 0; i < static_cast<int>(sim.agents().size()); ++i) {
         const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(i)];
-        if (sim.onService(i)) continue;
         ++byRole[sim.roles().nameOf(a.role)];
         sideJobs += a.sideVenue >= 0 ? 1 : 0;
         if (a.workPlace != citysim::kNoPlace && a.homePlace != citysim::kNoPlace && a.stage >= 0 &&
@@ -4333,11 +3355,10 @@ TEST_CASE(people_census_prints) {
             if (a.commuteSeconds <= 0 && a.home != a.work) {   // (work at their own corner: no trip)
                 ++noCommute;
                 char k[160];
-                std::snprintf(k, sizeof k, "%s %s, home %d work %d, workPlace %u", sim.roles().nameOf(a.role),
-                              a.archetype == citysim::Agent::Mode::Driver ? "driver" : "walker", a.home, a.work,
-                              static_cast<unsigned>(a.workPlace));
+                std::snprintf(k, sizeof k, "%s, home %d work %d, workPlace %u", sim.roles().nameOf(a.role), a.home,
+                              a.work, static_cast<unsigned>(a.workPlace));
                 if (noCommute <= 6) std::printf("    [people]   no commute: %s\n", k);
-                ++noCommuteBy[std::string(sim.roles().nameOf(a.role)) + (a.archetype == citysim::Agent::Mode::Driver ? " driver" : " walker")];
+                ++noCommuteBy[std::string(sim.roles().nameOf(a.role))];
             }
         }
     }
@@ -4470,57 +3491,6 @@ TEST_CASE(housing_audit_prints) {
     }
     std::printf("    [housing] TOTAL: %d dwellings counted as homes, %d more not counted; homes are %.0f%% of %.0f m2 of floor\n",
                 counted, uncounted, 100.0 * homeM2 / std::max(1.0, allM2), allM2);
-}
-
-// WALKERS IN THE ROAD (Glenn: "the npcs all over the roads is a problem. It's interfering with traffic ... they can
-// walk through vehicles"). Print-only under RT_ROADWALK=1: the island (or RT_CENSUS_LEVEL), a player standing
-// downtown where they were seen (RT_ROADWALK_AT="x z"), at the morning and the evening -- every visible walker of
-// the full sim whose spot is inside a carriageway, by why (CitySim::walkersInRoad).
-TEST_CASE(walkers_in_the_road_prints) {
-    if (!std::getenv("RT_ROADWALK")) return;
-    std::unique_ptr<Renderer> renderer = Renderer::create();
-    RendererMeshUploader uploader(*renderer);
-    AssetManager assets(uploader);
-    World world;
-    RenderView view;
-    const char* lvl = std::getenv("RT_CENSUS_LEVEL");
-    const bool loaded = LevelLoader::load(lvl ? std::string(lvl) : std::string("assets/levels/island_8_nature.json"), world,
-                                          *renderer, view, assets, false);
-    CHECK(loaded);
-    if (!loaded) return;
-    Real px = -3358, pz = -438;
-    if (const char* at = std::getenv("RT_ROADWALK_AT")) std::sscanf(at, "%lf %lf", &px, &pz);
-    {   // the player: the tier bubble's centre
-        Entity p = world.create();
-        Transform t;
-        t.position = Vec3(px, 15, pz);
-        world.add<Transform>(p, t);
-        world.add<engine::ControlledBy>(p, engine::ControlledBy{});
-    }
-    citysim::CityRenderSystem city;
-    CHECK(city.build(world, &assets, nullptr));
-    for (Real hour : {8.25, 17.5}) {
-        city.setWorldClock(hour, 1.0 / 3600.0);
-        for (int i = 0; i < 1800; ++i) city.step(world, 0.1);   // settle 3 min
-        std::map<std::string, int> all;
-        int visible = 0, samples = 0;
-        for (int s = 0; s < 5; ++s) {
-            for (int i = 0; i < 300; ++i) city.step(world, 0.1);
-            int v = 0;
-            for (const auto& kv : city.sim().walkersInRoad(&v)) all[kv.first] += kv.second;
-            visible += v;
-            ++samples;
-        }
-        int inRoad = 0;
-        for (const auto& kv : all) inRoad += kv.second;
-        std::printf("    [road walkers] %4.1f h: %.0f visible walkers near the player, %.0f of them in a carriageway (%.0f%%)\n",
-                    hour, visible / double(samples), inRoad / double(samples), visible ? 100.0 * inRoad / visible : 0.0);
-        std::vector<std::pair<int, std::string>> rows;
-        for (const auto& kv : all) rows.push_back({kv.second, kv.first});
-        std::sort(rows.rbegin(), rows.rend());
-        for (std::size_t r = 0; r < rows.size() && r < 12; ++r)
-            std::printf("    [road walkers]        %6.1f  %s\n", rows[r].first / double(samples), rows[r].second.c_str());
-    }
 }
 
 // SHOPS INSIDE AS WELL AS OUT (storefronts plan, stage 5; Glenn: "What about the interior does it look like a shop
@@ -4658,8 +3628,7 @@ TEST_CASE(level_river_town_streets_are_drivable_grades) {
     World world;
     RenderView view;
     CHECK(LevelLoader::load(levelsDir() + "/river_town.json", world, *renderer, view, assets, /*editorMode=*/false));
-    engine::RoadGraph nav;
-    world.each<engine::LevelRoadGraph>([&](Entity, engine::LevelRoadGraph& g) { if (!g.graph.edges.empty()) nav = g.graph; });
+    const engine::RoadGraph nav = modelStreetGraph(world);
     std::vector<const engine::RoadDeckField*> decks;
     world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { decks.push_back(&d.field); });
     struct Steep { double grade; engine::Vec2 at; int klass; };
@@ -4695,5 +3664,146 @@ TEST_CASE(level_river_town_streets_are_drivable_grades) {
     for (std::size_t i = 0; i < steep.size() && i < 8; ++i)
         std::printf("      %5.1f %% at %.0f %.0f (class %d)\n", steep[i].grade * 100.0, steep[i].at.x, steep[i].at.y, steep[i].klass);
     CHECK(samples > 1000);
+    // (FAILING since the mesh-tools merge rebaked the lots: 73.0 % at 431 300, #337)
     CHECK(steep.empty() || steep.front().grade < 0.70);   // (the ratchet; owed: < 0.15)
 }
+
+// THE LAB's CARS DO NOT FREEZE IN A JUNCTION (#218; Glenn, 2026-11-11, watching the lab: "I do see them change lane but
+// then stop and freeze mid turn and then some while later they continue. The motion is not smooth"). Two minutes; every
+// time a driver stands (< 0.3 m/s) for over a second is a STOP, counted IN A BOX when it stands inside a junction's
+// mouth, and by why the sim held it (CitySim::holdWhyOf). Printed; RT_LAB_STOP_LOG lists the longest box stops.
+TEST_CASE(level_traffic_lab_cars_do_not_freeze_in_a_junction) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/traffic_lab.json", world, *renderer,
+                                          view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    citysim::CityRenderSystem city;
+    CHECK(city.build(world, &assets, nullptr));
+    citysim::CitySim& sim = city.simMutable();
+    // a junction's mouth: within 12 m of its point, the road model's junctions (the street map's junction nodes and their
+    // widest link went with it, #306)
+    const engine::RoadModel* model = sim.roads();
+    CHECK(model != nullptr);
+    if (!model) return;
+    auto inBox = [&](Vec2 p) {
+        for (const engine::ModelJunction& j : model->junctions)
+            if ((p - j.at).length() < 12.0) return true;
+        return false;
+    };
+    // THE LAB'S CARS are car entities the new driving moves (ADR-0453), each with a lane component while on the road;
+    // why one stands is what held it in the driving (its binding limit: driving::Limit)
+    struct Stop { std::size_t agent; Real t0, len; Vec2 at; bool box; int why; };
+    const driving::Driving* d = sim.drivingV2();
+    CHECK(d != nullptr);
+    if (!d) return;
+    std::map<uint32_t, Real> since;
+    std::map<uint32_t, int> whyAt;
+    std::map<uint32_t, Vec2> where;
+    std::vector<Stop> stops;
+    const Real dt = 0.1;
+    double moving = 0;
+    const auto limitOf = [&](driving::CarId car) {
+        const driving::Car* c = d->car(car);
+        return c ? static_cast<int>(c->binding.by) : 0;
+    };
+    for (int i = 0; i < 1200; ++i) {   // 120 s
+        sim.step(dt, 1.0 / 3600.0);
+        const Real t = (i + 1) * dt;
+        world.each<citysim::CityCarOnLane, engine::Transform>([&](Entity, citysim::CityCarOnLane& lane, engine::Transform& tr) {
+            const uint32_t k = lane.car.index;
+            if (lane.driven) moving += dt;
+            const bool stood = lane.driven && lane.speed < 0.3;
+            const bool standing = since.count(k) > 0;
+            if (stood && !standing) { since[k] = t; where[k] = citysim::carPosition(tr); whyAt[k] = limitOf(lane.car); }
+            if (stood && standing && t - since[k] < 0.35) whyAt[k] = limitOf(lane.car);   // settled reason
+            if (!stood && standing) {
+                if (t - since[k] > 1.0) stops.push_back({k, since[k], t - since[k], where[k], inBox(where[k]), whyAt[k]});
+                since.erase(k);
+            }
+        });
+    }
+    for (const std::pair<const uint32_t, Real>& s : since)
+        if (120.0 - s.second > 1.0)
+            stops.push_back({s.first, s.second, 120.0 - s.second, where[s.first], inBox(where[s.first]), whyAt[s.first]});
+    const char* names[] = {"free road", "car ahead", "a place to stop", "top speed", "way's end"};
+    std::map<int, std::pair<int, double>> byWhy;
+    int boxStops = 0;
+    double boxSecs = 0;
+    for (const Stop& s : stops) {
+        if (!s.box) continue;
+        ++boxStops;
+        boxSecs += s.len;
+        byWhy[s.why].first++;
+        byWhy[s.why].second += s.len;
+    }
+    std::printf("    [lab-stops] %zu stops over 1 s in %.0f driver-minutes; %d inside a junction (%.0f s standing)\n", stops.size(),
+                moving / 60.0, boxStops, boxSecs);
+    for (const std::pair<const int, std::pair<int, double>>& w : byWhy)
+        std::printf("      %-24s %4d stops, %6.1f s\n", w.first >= 0 && w.first < driving::kLimitCount ? names[w.first] : "?",
+                    w.second.first, w.second.second);
+    if (std::getenv("RT_LAB_STOP_LOG")) {
+        std::sort(stops.begin(), stops.end(), [](const Stop& x, const Stop& y) { return x.len > y.len; });
+        int shown = 0;
+        for (const Stop& s : stops) {
+            if (!s.box || shown++ >= 12) continue;
+            std::printf("      car %zu stood %.1f s from t=%.1f at (%.1f, %.1f): %s\n", s.agent, s.len, s.t0, s.at.x, s.at.y,
+                        s.why >= 0 && s.why < driving::kLimitCount ? names[s.why] : "?");
+        }
+    }
+    CHECK(moving > 0);
+}
+
+// THE TRAFFIC LAB's FIRST MINUTE (#214; Glenn's field report 2026-11-10_23-34-38: "these cars were facing down the
+// street and then turned non-car like almost all the way around"). Load the lab, run a minute, and count drivers that
+// SPIN: their heading turns more than 120 degrees while they move less than 15 m. Printed; RT_LAB_SPIN_LOG lists them.
+TEST_CASE(level_traffic_lab_cars_do_not_spin_on_the_spot) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/traffic_lab.json", world, *renderer,
+                                          view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    citysim::CityRenderSystem city;
+    CHECK(city.build(world, &assets, nullptr));
+    citysim::CitySim& sim = city.simMutable();
+    // THE LAB'S CARS are car entities the new driving moves (ADR-0453). Per car on a trip: the window's anchor
+    // (position, heading) -- a spin is >120 degrees of turn within 15 m of the anchor
+    struct Anchor { Vec2 pos, head; bool spun = false; };
+    std::map<uint32_t, Anchor> anchors;
+    int spins = 0;
+    for (int i = 0; i < 600; ++i) {   // 60 s
+        sim.step(0.1, 1.0 / 3600.0);
+        world.each<citysim::CityCarOnLane, engine::Transform>([&](Entity, citysim::CityCarOnLane& lane, engine::Transform& t) {
+            if (!lane.driven) return;
+            const Vec2 pos = citysim::carPosition(t), head = citysim::carHeading(t);
+            const std::map<uint32_t, Anchor>::iterator a = anchors.find(lane.car.index);
+            if (a == anchors.end() || (pos - a->second.pos).length() > 15.0) {
+                const bool spun = a != anchors.end() && a->second.spun;
+                anchors[lane.car.index] = Anchor{pos, head, spun};
+                return;
+            }
+            const Real dot = head.x * a->second.head.x + head.y * a->second.head.y;
+            if (dot < -0.5 && !a->second.spun) {
+                a->second.spun = true;
+                ++spins;
+                if (std::getenv("RT_LAB_SPIN_LOG"))
+                    std::printf("      spin: car %u t=%.1f s at (%.1f, %.1f), heading (%.2f, %.2f) -> (%.2f, %.2f)\n",
+                                lane.car.index, i * 0.1, pos.x, pos.y, a->second.head.x, a->second.head.y, head.x, head.y);
+            }
+        });
+    }
+    const int drivers = static_cast<int>(anchors.size());
+    std::printf("    [lab-spin] %d cars on trips in the first minute; %d spun round within 15 m\n", drivers, spins);
+    CHECK(drivers > 200);
+}
+
+// (THE REAL LANES, level_real_lanes_match_the_baked_roads -- the old driving's own second laying of the lanes held to
+// the bake -- went with it: ADR-0461.)

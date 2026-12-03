@@ -16,7 +16,9 @@
 #include "../engine/systems/door_system.h"
 #include "../engine/systems/ladder_system.h"
 #include "../engine/systems/elevator_system.h"
+#include "../engine/systems/model_motion_system.h"
 #include "../engine/systems/interaction_system.h"
+#include "../engine/systems/prefab_use_system.h"
 #include "../engine/systems/interact_broker_system.h"
 #include "../engine/systems/tool_cycle_system.h"
 #include "../engine/systems/beacon_light_system.h"
@@ -24,17 +26,20 @@
 #include "../engine/systems/residency_system.h"
 #include "../engine/systems/grass_system.h"
 #include "../engine/systems/flashlight_system.h"
+#include "../engine/systems/model_overlay_system.h"
 #include "../engine/systems/watch_system.h"
 #include "../engine/systems/nature_collider_system.h"
 #include "../apps/citysim/city_render.h"
 #include "../apps/citysim/city_spectate.h"
+#include "../apps/citysim/city_brain_system.h"
 #include "../apps/citysim/city_traffic_audio.h"
 #ifdef RT_ENABLE_PHYSICS
 #include "../apps/citysim/city_physics.h"
 #include "../apps/citysim/city_vehicles.h"
+#include "../apps/citysim/city_near.h"
 #include "../apps/citysim/city_walkers.h"
-#include "../apps/citysim/city_player_transit.h"
 #include "../apps/citysim/train_system.h"
+#include "../apps/citysim/city_bus_ride.h"
 #include "../apps/citysim/city_map_tool.h"
 #include "../apps/citysim/city_possess.h"
 #endif
@@ -176,10 +181,19 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     // The gun is a Lua ScriptBehaviour on the player (gun.lua, ADR-0024; the one gun since ADR-0283);
     // ScriptSystem drives it. The script is attached in onEnter, once the player
     // entity exists. A build without scripting has no gun.
-    addSystem<ScriptSystem>().setMuzzleCheck([&physSys](const Vec3& from, const Vec3& to) {
+    ScriptSystem& scripts = addSystem<ScriptSystem>();
+    scripts.setMuzzleCheck([&physSys](const Vec3& from, const Vec3& to) {
         const Vec3 d = to - from;
         Vec3 hit;
         return d.lengthSquared() > 1e-8 && physSys.physicsWorld().castRay(from, d * 1.05, hit);
+    });
+    // A behaviour may `require` a library beside it (a prefab's script: model_moves.lua). Found as a recipe's
+    // modules are, and watched once read, so an edit to the library reloads a watched level too.
+    scripts.setModuleSource([this, find = makeModuleSource(std::filesystem::path(levelFile).parent_path().string())](
+                                const std::string& name, std::string& source, std::string& resolvedPath) {
+        if (!find(name, source, resolvedPath)) return false;
+        watch.add(resolvedPath);
+        return true;
     });
 #endif
 #endif
@@ -192,7 +206,10 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     // agents and follows one (drive/walk their life with ring + cone lit). Reads
     // poses + drives ctx.view.camera only — no physics — so it sits OUTSIDE the
     // Jolt block, after CameraSystem/PlayerSystem so its override wins the frame.
-    addSystem<citysim::CitySpectateSystem>(citySys);
+    auto& spectateSys = addSystem<citysim::CitySpectateSystem>(citySys);
+    // The resident with the agent brain (ADR-0441), on a level that states markers: `brain?`, `goto <marker>`,
+    // `brain trait|day|follow`, `markers?`; draws the markers and the plan and has spectate follow the person.
+    addSystem<citysim::CityBrainSystem>(citySys, spectateSys);
     // Ambient traffic's engine note (the citysim adapter over
     // engine::engineSoundFor — VehicleSystem voices the physical cars against
     // the same core). Reads agent poses + drives voices only, so it sits
@@ -209,24 +226,27 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     // player). Walkers are physics characters (CityWalkerSystem) — their plant is
     // trivially controllable, so bodies-follow-planner works for them everywhere.
     citySys.setPedsExternallyOwned(true);
-    addSystem<citysim::CityPhysicsSystem>(citySys, physSys);   // car proxies + poles
+    auto& carBoxes = addSystem<citysim::CityPhysicsSystem>(citySys, physSys);   // car proxies + poles
     addSystem<citysim::CityVehicleSystem>(citySys);            // commandeer promotion
     addSystem<citysim::CityWalkerSystem>(citySys, physSys);    // spawn + drive walkers
     // The player IS a person in third person (ADR-0064, ADR-0254): the jointed body posed for what it does --
     // walking in the crowd's stride, climbing, swimming, flying, sat in a seat, limp. After PlayerSystem so the
     // capsule pose it reads is already this tick's.
     addSystem<PlayerBodySystem>();
-    // The passenger seat: `ride bus|taxi|any` / `ride off` (city_player_transit).
-    addSystem<citysim::CityPlayerTransitSystem>(citySys, physSys, camSys.flyController());
     addSystem<citysim::TrainSystem>(physSys, camSys.flyController(), &citySys);   // trains on the level's tracks, and the player aboard
+    addSystem<citysim::BusRideSystem>(citySys, physSys, camSys.flyController());   // the player on a bus (ADR-0486)
     // The map: tool slot 3 (city_map_tool) -- the city SVG through the game UI
     // layer; drag pans, the wheel zooms, C centres on you.
     addSystem<citysim::CityMapToolSystem>(citySys, camSys.flyController());
-    // The control channel's avatar (ADR-0079): consumes possess.cmd one-shots,
-    // produces AgentDriver commands. AFTER CityWalkerSystem (commandeered
-    // pedestrians already have bodies), BEFORE VehicleSystem (same-tick command
-    // consumption) — and after PlayerSystem, so its chase-camera write wins.
-    addSystem<citysim::CityPossessSystem>(citySys, physSys);
+    // The control channel's avatar (ADR-0079): a walker a director takes over (its own car driver went with the old
+    // driving, ADR-0459). AFTER CityWalkerSystem (commandeered pedestrians already have bodies) and after
+    // PlayerSystem, so its chase-camera write wins.
+    addSystem<citysim::CityPossessSystem>(citySys);
+    // The near tier's cars (ADR-0447): the new driving's intent turned into pedals and wheel for a car physics carries,
+    // and where it really is written back into the driving before each of its ticks. BEFORE VehicleSystem, which
+    // consumes the command the same step.
+    // (a car switched into physics loses its kinematic box at once: ADR-0449)
+    addSystem<citysim::CityNearSystem>(citySys, physSys).useBoxes(&carBoxes);
     addSystem<VehicleSystem>(physSys, camSys);   // drives real cars: player + promoted
     addSystem<CarrySystem>(physSys);             // carry loose things, and put them in a car's trunk (ADR-0358)
     addSystem<FlashlightSystem>();               // the light (L / D-pad up): its beam, staged in render() before RenderSystem
@@ -248,6 +268,8 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<DoorSystem>();  // visual double-acting leaves (ADR-0080)
     addSystem<LadderSystem>(&physSys);  // roof ladders + vehicles' ladders: climb; fire escapes' colliders (engine/ladder.h)
     addSystem<ElevatorSystem>(&physSys);  // kinematic cabs + hoistway doors (skyscrapers v2 M5/M6)
+    addSystem<ModelMotionSystem>(&physSys);  // stamped prefabs' moving nodes: pieces and kinematic bodies follow (#191 step 8)
+    addSystem<PrefabUseSystem>(&physSys);         // open, switch on, sit: what a stamped prefab offers (#191 step 9)
     addSystem<InteractionSystem>();       // sit / lie on furniture (the furniture library, M1)
     // THE INTERACTION BROKER owns E: AFTER every provider (transit, the lifts, furniture) so a frame's offers are
     // all in when it picks the focus (engine/interact_broker.h).
@@ -269,6 +291,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<LightSystem>();   // picks the frame's lights from everything that gives off light (ADR-0362)
     addSystem<ProbeSystem>();   // the reflection probes along the streets, and which to capture (ADR-0374)
     addSystem<RenderSystem>();
+    addSystem<ModelOverlaySystem>();   // stamped models' shapes, markers and joints, when asked (#191)
     addSystem<DebugDrawSystem>();   // ctx.debug lines on top of the scene (ADR-0067)
     // After the camera systems so the listener follows this frame's view.
     auto& audioSys = addSystem<AudioSystem>();   // AudioSource/PlaySound -> AudioEngine (ADR-0069)
@@ -378,10 +401,17 @@ void ArenaState::update(FrameContext& ctx) {
                 window, arenaRenderer, levelFile, makeEditorState, bridge));
             return;
         }
-        if (watch.tick())
-            ctx.transition.replaceWith(std::make_unique<ArenaState>(
-                window, arenaRenderer, levelFile, makeEditorState, bridge));
+        if (watch.tick()) ctx.transition.replaceWith(reloaded(ctx));
     }
+}
+
+std::unique_ptr<ArenaState> ArenaState::reloaded(FrameContext& ctx) const {
+    std::unique_ptr<ArenaState> next = std::make_unique<ArenaState>(window, arenaRenderer, levelFile, makeEditorState, bridge);
+    ctx.world.each<Transform, ControlledBy>([&](Entity, Transform& t, ControlledBy&) {
+        next->keepPlace_ = true;
+        next->keptPlace_ = t.position;
+    });
+    return next;
 }
 
 void ArenaState::onEnter(FrameContext& ctx) {
@@ -441,6 +471,13 @@ void ArenaState::onEnter(FrameContext& ctx) {
     // document's spawn. The position rides the settings the editor camera
     // already persists on state exit (flyEye*), and the facing carries over
     // for free — the play camera restores flyYaw/Pitch.
+    if (keepPlace_) {
+        // (a body's own place, so only a hand's width of lift: what it stood on may have changed shape)
+        ctx.world.each<Transform, ControlledBy>([&](Entity e, Transform& t, ControlledBy&) {
+            t.position = keptPlace_ + Vec3(0, 0.1, 0);
+            if (PrevTransform* prev = ctx.world.get<PrevTransform>(e)) prev->value = t;
+        });
+    }
     if (fromHere_) {
         // Drop the capsule in from a little above the eye rather than placing its
         // base exactly at the camera point: the eye sits in open (renderable)
