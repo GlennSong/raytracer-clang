@@ -19,6 +19,7 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
         return false;
     }
     req.traits = ask.traits;
+    req.weather = world_.weatherAt(ask.from);   // (at setting out, where they set out: ADR-0610)
     for (int way = 0; way < static_cast<int>(travel_.modes.size()); ++way)
         if ((ask.ruledOut >> way) & 1u) req.ruledOut.push_back(way);
     // THE HOUSEHOLD'S CAR: where it stands now, whether it is free now, and the space near the door it would be left

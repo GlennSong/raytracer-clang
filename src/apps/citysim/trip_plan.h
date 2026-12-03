@@ -80,6 +80,10 @@ struct TravelMode {
     // reached and left by the cheapest way on foot the person has (walking, or a board for someone who has one).
     int access = -1;
     Real weight = 1.0;           // how much the person minds a minute of it (1 = a plain minute)
+    // ...and by the weather it is made in (travel.lua `weather = { overcast = 1.1, storm = 1.8 }`, ADR-0610): the weight
+    // times this, by engine::WeatherKind (clear, fair, overcast, storm); 1 where the table says nothing
+    Real weatherWeight[4] = {1, 1, 1, 1};
+    Real weightIn(int weather) const { return weight * (weather >= 0 && weather < 4 ? weatherWeight[weather] : 1); }
     engine::Vec3 colour{1, 1, 1};   // its colour when a plan is drawn
 };
 
@@ -180,6 +184,7 @@ struct TripRequest {
     std::vector<OwnedVehicle> vehicles;
     std::vector<int> ruledOut;   // rows not to use this time (a leg of it could not be done: the caller re-plans)
     uint32_t traits = 0;         // what the person has: bit i for TravelCatalog::traits[i]
+    int weather = 1;             // the weather it sets out in (engine::WeatherKind: 0 clear, 1 fair, 2 overcast, 3 storm)
     int maxLegs = kMaxPlanLegs;  // a way needing more legs than this is refused (never more than kMaxPlanLegs)
 };
 

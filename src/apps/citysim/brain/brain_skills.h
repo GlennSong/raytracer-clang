@@ -88,6 +88,9 @@ public:
     virtual BrainTime now() const = 0;
     // Where a place is, in plan. False: the world does not know it.
     virtual bool positionOf(PlaceRef place, Vec2& out) const = 0;
+    // THE WEATHER a trip sets out in (ADR-0610): the sim's own weather state (engine::WeatherKind as an int: 0 clear,
+    // 1 fair, 2 overcast, 3 storm), the same everywhere. A world with none: fair.
+    virtual int weatherAt(Vec2 at) const { (void)at; return 1; }
     // Where a person's body is, when one exists (a near person). False: none, and the brain works it out from the plan.
     virtual bool bodyPosition(AgentId who, Vec2& out) const = 0;
 

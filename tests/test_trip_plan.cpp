@@ -390,3 +390,38 @@ TEST_CASE(trip_plan_bus_journey_changes_lines_where_two_meet) {
         CHECK(std::fabs(one.rides[0].seconds - r.rideSeconds) < 1e-6 && std::fabs(one.estimate - r.estimate) < 1e-6);
     }
 }
+
+// IN THE WEATHER (ADR-0610): the same trip in fair weather walks and in a storm takes the bus -- a minute on foot minded
+// 1.8 times in a storm, a minute of the ride 0.95 times (travel.lua's `weather`), the walk to the stop walking's.
+TEST_CASE(trip_plan_a_storm_sends_a_walk_onto_the_bus) {
+    const Street& s = longStreet();
+    TransitTimetable tt;
+    TransitTimetable::Line line;
+    line.network = "bus";
+    line.source = 0;
+    line.headwaySeconds = 480;
+    for (const Real x : {200.0, 800.0, 1400.0, 1900.0}) line.stops.push_back(TransitTimetable::Stop{Vec2(x, -6), 100.0, 0});
+    tt.lines = {line};
+    TripNetwork nav = s.net();
+    nav.transit = &tt;
+    TravelCatalog cat = walkAndCar();
+    cat.modes[0].weatherWeight[3] = 1.8;   // walking, in a storm
+    TravelMode bus;
+    bus.name = "bus";
+    bus.transit = "bus";
+    bus.speed = 0;
+    bus.weatherWeight[3] = 0.95;
+    cat.modes.push_back(bus);
+    // at the stop at 200 m, to a door at 700 m: walk 500 m (6 min); or wait 4, ride to 800 m, walk back 100 m
+    TripRequest r;
+    r.from = Vec2(200, -6);
+    r.to = Vec2(700, -6);
+    r.weather = 1;
+    const TripPlan fair = planTrip(nav, cat, r);
+    CHECK(fair.valid() && fair.choice()->mode == 0);
+    r.weather = 3;
+    const TripPlan storm = planTrip(nav, cat, r);
+    std::printf("    fair: %s\n    storm: %s\n", fair.reason.c_str(), storm.reason.c_str());
+    CHECK(storm.valid() && storm.choice()->mode == 2);
+    CHECK(near(storm.options[0].weighted, 1.8 * storm.options[0].minutes, 1e-9));
+}

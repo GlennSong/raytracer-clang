@@ -90,6 +90,12 @@ TEST_CASE(level_island_bus_study) {
     citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr);
     if (!bp) return;
+    // (RT_STUDY_WEATHER=storm, overcast, clear: the sim's weather forced for the run, ADR-0610; else fair)
+    if (const char* w = std::getenv("RT_STUDY_WEATHER")) {
+        const std::string ws = w;
+        sim.setWeather(ws == "clear" ? 0 : ws == "overcast" ? 2 : ws == "storm" ? 3 : 1);
+    }
+    std::printf("    [study] the weather: %d (0 clear, 1 fair, 2 overcast, 3 storm)\n", sim.weather());
     std::vector<Seen> seen;
     bp->watchPlans([&](Vec2 from, Vec2 to, const std::string& reason) { seen.push_back({from, to, reason}); });
     const int minutes = std::getenv("RT_STUDY_MINUTES") ? std::atoi(std::getenv("RT_STUDY_MINUTES")) : 20;

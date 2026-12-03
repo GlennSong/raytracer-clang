@@ -27575,3 +27575,60 @@ So every spot a body takes has one occupancy record, for the city's people and t
 **Not yet:**
 - Outdoor kerb machines (a vending machine on a street) take no people: the city's outdoor people use sit spots only.
 - People inside now also stand at fridges, cupboards and lockers, wherever the planner's draw puts them. This has not been looked at in the viewer.
+
+## ADR-0610 — The weather prices the way: walking costs more in a storm, and the bus, the train and the car look better (2026-12-02)
+
+**What it does:** a person choosing how to get somewhere now minds the weather. A minute on foot counts for more under a grey sky and much more in a storm. A minute on a skateboard or scooter counts for more again. A minute in a car, on a bus or on a train is as in fair weather, or a little less in a storm. So in rain the bus, the train and the car win trips that walking wins on a fine day. Glenn (2026-12-02): "If it's cold or raining, a bus is more pleasant than walking."
+
+**Words:**
+- *The weather a trip sets out in:* the sim's own weather state, `CitySim::weather()`: an `engine::WeatherKind` (clear, fair, overcast, storm).
+  - Each frame, the city's step copies it from the sky's state (`WeatherNow::kind`, published by DayNightSystem beside the wind, new) into the sim before the sim's tick. A test sets it (`setWeather`).
+  - It is written only between ticks and read during them. So every plan in a tick reads one value, at 1 thread or 24.
+  - The planner reads it when the trip is planned, which is when it sets out (`brain::World::weatherAt`, from the person's place). It is one value for the island: the weather sim's cloud cover differs by place, but the state does not.
+- *Weather weights* (travel.lua `weather = { overcast = x, storm = x }` on a way's row): the way's weight times x in that weather (`TravelMode::weightIn`). A weather not named counts 1. A name that is not a weather is refused.
+
+**What the weather sim gives, and what it does not:**
+- It gives a state (clear, fair, overcast, storm) and its wind.
+- It has no rain intensity and no temperature yet ("rain and sound to come", weather_cycle.h). So a storm stands for rain here, and cold is not priced.
+- When rain or a temperature is simulated, they belong in this same table, as more keys.
+
+**The weights** (travel.lua) [~ estimates, none measured]:
+
+| way | overcast | storm |
+|---|---|---|
+| walk | 1.1 | 1.8 |
+| skateboard, scooter | 1.15 | 2.2 |
+| car | 1 | 0.95 |
+| bus, train | 1 | 0.95 |
+
+- Fair and clear weather keep every weight as it was.
+- The walks to a stop, to a station or to the car are walking's, so a storm prices those too. The bus wins a trip in the rain only where its ride is a good part of it.
+
+**Where it is read** (C++, one place each):
+- `TripRequest::weather`, set by `brain::TripPlanner` from `World::weatherAt`.
+- The planner's four weighings use `weightIn(req.weather)`: a leg's weighted minutes, a transit way's least bound, the cheapest way on foot to a vehicle, and the walk the "no quicker" bound is measured against.
+
+**Measured** (`level_island_bus_study`: the island, every household on the brain, 20 minutes from 07:30, every plan watched):
+
+| plans | fair (as before) | storm (`RT_STUDY_WEATHER=storm`) |
+|---|---|---|
+| all | 38,100 | 38,140 |
+| bus | 746 | 3,435 (4.6 times) |
+| train | 3,680 | 4,317 |
+| car | 2,489 | 3,397 |
+| walk | 26,113 | 22,499 |
+| skateboard | 2,655 | 2,301 |
+| scooter | 1,876 | 1,627 |
+
+- In a storm the bus is possible on 10,876 trips (4,732 in fair weather) and "no quicker" on 25,375 (31,516).
+- The fair column is the bus study's run before this change. Fair weights are unchanged, and the hashes below say the fair runs are the same.
+
+**1-vs-N:** river_town is the same at 1, 4 and 24 threads: state 0x8da1f14007bf9fe5, drawn 0xdf29071268a2534d, unchanged. The tests run in fair weather: no WeatherNow, the sim's default.
+
+**No re-pins:** river_town's crowd and far cases pass, near_tier's driving hash is unchanged (0x4e4475a04782eb31), and river_town's 3 bus cases pass.
+
+**Tests:**
+- New: `trip_plan_a_storm_sends_a_walk_onto_the_bus`. The same trip, from a stop to a door 500 m on, walks in fair weather (walk 6.1 min against the bus's 7.0) and takes the bus in a storm (walk weighted 1.8, ride 0.95).
+- Unit tests 1590/1590.
+
+**Next:** rain and temperature are issue #377. The weather sim gives a state and its wind; when it gives a rain intensity and a temperature, they become keys of this same table (a minute on foot minded more as the rain grows heavier or the air colder), read the same way at setting out.

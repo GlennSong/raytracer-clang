@@ -56,6 +56,7 @@ struct WeatherTargets {
 struct WeatherNow {
     WeatherTargets live;
     bool active = false;
+    WeatherKind kind = WeatherKind::Fair;   // the state it is in or easing to (the city's travel choice reads it, ADR-0610)
 };
 
 // The state's targets, from the weather data (clouds.lua; sky/cloud_book.cpp)

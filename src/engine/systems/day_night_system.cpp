@@ -524,6 +524,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         WeatherNow now;
         now.live = weatherActive ? weather.live() : weatherTargets(WeatherKind::Fair);
         now.active = weatherActive;
+        now.kind = weatherActive ? weather.state : WeatherKind::Fair;
         if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) *wn = now;
         else ctx.world.add<WeatherNow>(windEntity_, now);
         ctx.renderer.windDir[0] = static_cast<float>(wind.dir.x);

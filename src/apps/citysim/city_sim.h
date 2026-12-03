@@ -425,6 +425,11 @@ public:
     // made the travel window 12.5x too wide and launched roughly three quarters
     // of the population onto the road at load.
     void setHoursPerSecond(Real h) { hoursPerSecond_ = h; }
+    // THE WEATHER the city's trips set out in (ADR-0610): the sim's own state, an engine::WeatherKind as an int (0 clear,
+    // 1 fair, 2 overcast, 3 storm). Set between ticks -- the city's step copies the sky's weather in (WeatherNow), a test
+    // sets it -- and only read during one, so a plan made in a tick reads one value, whatever the threads.
+    void setWeather(int kind) { weather_ = kind < 0 ? 0 : kind > 3 ? 3 : kind; }
+    int weather() const { return weather_; }
     // The clock's hour now (the level's start hour, at load).
     void setClock(Real hours) {
         clockHours_ = std::fmod(hours, Real(24));
@@ -1319,6 +1324,7 @@ public:
 private:
     std::vector<SeatSpot> seats_;
     std::shared_ptr<engine::SpotBook> book_ = std::make_shared<engine::SpotBook>();
+    int weather_ = 1;   // (fair until told: setWeather)
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };
     std::vector<Loop> loops_;
     std::vector<ActivityArea> areas_;

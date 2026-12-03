@@ -750,6 +750,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
 
     BrainTime now() const override { return im.now(); }
     bool positionOf(PlaceRef place, Vec2& out) const override { return im.positionOf(place, out); }
+    int weatherAt(Vec2) const override { return im.sim.weather(); }   // (the sim's own, one for the island: ADR-0610)
     uint32_t carClass(CarRef car) const override { return im.classOf(car); }
     bool stopPlace(uint32_t line, uint32_t stop, PlaceRef& out) const override {
         if (line >= im.transit().lines.size() || stop >= im.transit().lines[line].stops.size()) return false;
