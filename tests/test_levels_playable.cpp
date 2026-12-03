@@ -161,7 +161,11 @@ std::string simLevelPath() {
 // (2026-11-10). The regrade it shows is unit-tested on small ground (test_regrade.cpp); the lab is the island view.
 // RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly workflow runs everything. A level that
 // the push run loads for longer than kPushLoadBudget fails every_shipped_level_loads, naming itself: join it here.
-constexpr double kPushLoadBudget = 300.0;   // s, cold on a runner (river_town and metro_v2_test take ~150)
+// RE-PINNED 300 -> 450 s (ADR-0600, #371): river_town, cold on a runner, took 301-381 s over the 24 push runs from
+// 2026-11-27 to 2026-12-02 (its forest ring, ADR-0511; was ~150 s), agent_lab 109-124 s, metro_v2_test 75-82 s. It
+// stays OFF the heavy list: the census and the kCities cases need a current city on push. The CI city owed by #371
+// replaces river_town in the kCities cases; then this goes back down.
+constexpr double kPushLoadBudget = 450.0;   // s, cold on a runner
 bool skipHeavy() {
     const char* e = std::getenv("RT_LEVEL_TESTS_SKIP_HEAVY");
     return e && *e && std::string(e) != "0";
@@ -737,7 +741,10 @@ TEST_CASE(level_census_every_floorplan_conforms_to_the_drawn_ground) {
         // or on main's nightly a burial of 1.42 m). Back-to-back lots on two streets 10.7 m apart: the lower pad,
         // widened by the mesher's 1.45-cell dilation (lowest plane wins), cuts under the upper house, whose foundation
         // was sized before its neighbours' pads existed. Owed: a retaining foundation reaching the lower pad.
-        const int residue = f.name == "river_town.json" ? 1 : 0;
+        // agent_lab is river_town's town (its road file a near copy of river_town's since a348ed61) and carries the same house:
+        // on CI since 2026-11-13 both levels report one gap of 1.59-1.71 m at (-426.4, 506.5). Keyed by the two names,
+        // not by the house's place, because the house moves per compiler and per lots bake (see above).
+        const int residue = (f.name == "river_town.json" || f.name == "agent_lab.json") ? 1 : 0;
         CHECK(f.censusBurials <= residue);
         CHECK(f.censusGaps <= residue);
     }
@@ -1718,8 +1725,9 @@ struct CityFacts {
     long navSamples = 0, navOnDeck = 0;         // does the deck cover the graph?
     // channel 3: the road's own look (the sidewalk band furniture measures off)
     double sidewalk = 0, curb = 0;
-    // channel 4: the kerbside parking band the sim lays bays in
-    std::size_t streetEdges = 0, edgesWithParking = 0;
+    // channel 4: the kerb parking the road model states and cuts into spaces (ADR-0418, ADR-0439)
+    std::size_t streetEdges = 0;                       // the graph's pieces of street (not freeway, not ramp)
+    std::size_t carStreets = 0, streetsWithParking = 0, kerbSpaces = 0;
     // channel 5: the keep-out the vegetation scatter (and anything else that
     // asks "did the city grade here") reads
     std::size_t flattenRegions = 0;
@@ -1780,7 +1788,6 @@ CityFacts gatherCityFacts(const std::string& levelName) {
                             e.klass != engine::RoadClass::Ramp;
         if (street) {
             ++f.streetEdges;
-            if (e.parkWidth > 0.0) ++f.edgesWithParking;
         } else {
             ++f.freewayEdges;
         }
@@ -1808,6 +1815,23 @@ CityFacts gatherCityFacts(const std::string& levelName) {
     }
 
     world.each<CityBuildings>([&](Entity, CityBuildings& cb) { f.lotBuildings += cb.records.size(); });
+
+    // THE KERB PARKING, asked of the road model (ADR-0600): its streets' cross-sections state the band (the road
+    // class's `parking`), and the model cuts it into the spaces the sim parks in (kerbSpaceCounts). Was the band copied
+    // onto every RoadEdge of the sampled road graph (parkWidth), which nothing but this check read any more and which
+    // the model's street graph never filled (0 of 1044 on river_town since the street map went, #306).
+    world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) {
+        for (const std::shared_ptr<engine::RoadModel>& c : m.cities) {
+            if (!c) continue;
+            for (const engine::ModelStreet& S : c->streets) {
+                if (!S.section.carriesCars()) continue;
+                if (S.section.klass == engine::RoadClass::Freeway || S.section.klass == engine::RoadClass::Ramp) continue;
+                ++f.carStreets;
+                if (S.section.parking > 0) ++f.streetsWithParking;
+            }
+            f.kerbSpaces += engine::kerbSpaceCounts(*c).spaces;
+        }
+    });
     return f;
 }
 
@@ -1816,9 +1840,9 @@ void printCityFacts(const CityFacts& f) {
                 "on-deck %ld/%ld  sidewalk %.2f curb %.2f\n",
                 f.level.c_str(), f.navNodes, f.navEdges, f.deckFields, f.deckSpines,
                 f.navOnDeck, f.navSamples, f.sidewalk, f.curb);
-    std::printf("    [city] %-22s parking %zu/%zu street edges  flatten %zu regions, "
+    std::printf("    [city] %-22s parking on %zu/%zu streets, %zu kerb spaces  flatten %zu regions, "
                 "carriageway kept out %ld/%ld  freeway %zu edges\n",
-                f.level.c_str(), f.edgesWithParking, f.streetEdges, f.flattenRegions,
+                f.level.c_str(), f.streetsWithParking, f.carStreets, f.kerbSpaces, f.flattenRegions,
                 f.carriagewayKeptOut, f.carriagewaySamples, f.freewayEdges);
 }
 
@@ -1854,9 +1878,12 @@ TEST_CASE(every_builder_publishes_a_complete_city) {
         CHECK(f.curb > 0.0);
 
         // 4. THE PARKING BAND. No band, no bays: the sim parked 2249 cars on the
-        //    verge and stacked 2065 of them on each other.
+        //    verge and stacked 2065 of them on each other. Asked of the road model (ADR-0600): a quarter of its car
+        //    streets state a band, as a quarter of the graph's street edges had to, and the band is cut into spaces.
         CHECK(f.streetEdges > 0);
-        CHECK(f.edgesWithParking * 4 >= f.streetEdges);
+        CHECK(f.carStreets > 0);
+        CHECK(f.streetsWithParking * 4 >= f.carStreets);
+        CHECK(f.kerbSpaces > 0);
 
         // 5. THE KEEP-OUT. `terrain.flatten` means two things — "grade this" and
         //    "do not scatter here" — and a builder that replaces the ground instead

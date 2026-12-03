@@ -27632,3 +27632,37 @@ So every spot a body takes has one occupancy record, for the city's people and t
 - Unit tests 1590/1590.
 
 **Next:** rain and temperature are issue #377. The weather sim gives a state and its wind; when it gives a rain intensity and a temperature, they become keys of this same table (a minute on foot minded more as the rain grows heavier or the air colder), read the same way at setting out.
+
+## ADR-0600 — Push CI made honest again: one name per type in `engine`, level_tests split in two, kerb parking read from the road model, the load budget and the census residue re-pinned (2026-12-02, #371)
+
+**Words used here:**
+- *Push CI*: the "Build & Test" GitHub workflow that runs on every push, with the heavy levels left out (`RT_LEVEL_TESTS_SKIP_HEAVY=1`).
+- *Kerb parking band*: the strip along a kerb where cars park. The road model states it on each street's cross-section (`ModelSection::parking`, from the road class's `parking` in assets/data/road_classes.json, ADR-0418) and cuts it into spaces (`kerbSpaceCounts`, ADR-0439).
+- *Census residue*: the number of known faults a census case lets through while the fix is owed.
+- *One-definition rule (ODR)*: C++ allows a type name to mean only one thing across the whole program. When two files each define a different `engine::Section`, the compiler does not notice, and the linker may keep one type's generated code (a vector's destructor, say) for both.
+
+**Context.** Push CI had been red since 2026-11-12, and two failures hid most of the others:
+- On Linux, unit_tests aborted in `the_complex_is_a_mass_of_its_cells` (`free(): invalid pointer`) on every run, so no unit case after it ran. The cause was an ODR break. `engine::Section` was both the building toolkit's outline (section.h, holding vectors) and, since c9792897 (2026-11-11), the lane graph's section (roads/lane_graph.h, holding two ranges). GCC's link kept the wrong `vector<Section>` code for the test's slices. clang (macOS, local builds) happened to link it the other way. Reproduced on a local GCC 16 Release build; gdb showed `~Slice -> vector<Section> -> ~Edge -> free`. A scan of the headers found one more pair of the same kind: `engine::Transform`, both the entity component (components.h) and the mass stack's transform (mass_stack.h, since 2026-10-15).
+- level_tests hit ctest's 1800 s cap on both platforms on every run from 2026-11-25. It stopped in `level_traffic_lab_v2_the_signal_heads_show_the_new_drivings_lamps`, so 22 later cases (brain_lab, river_town_crowd, island_brain, bus_study, walk_join) never ran.
+
+Three of the red cases that did run measured things a later design had replaced:
+- `every_builder_publishes_a_complete_city` counted kerb parking on `RoadEdge::parkWidth`. That field was a copy of the band, made when the old sampled road graph was built (`sampleNetGraph`, road_entity.cpp). Since the street map went (#306), the test's graph is the road model's streets, which never fill it. The test read 0 of 1044 on river_town, and nothing else in the engine read the field.
+- `level_census_every_floorplan_conforms_to_the_drawn_ground` allowed river_town its one known house gap by name. agent_lab, whose road file is a near copy of river_town's, carries the same house: one gap of 1.59-1.71 m at (-426.4, 506.5) on every run since 2026-11-13.
+- `every_shipped_level_loads` held each level to 300 s cold on a runner. Since river_town took the island's forest (ADR-0511), it loads in 301-381 s there.
+
+**Decision.**
+- Each type name in `engine` means one type. The lane graph's struct is `LaneSection`, and the mass stack's is `StackTransform`; each carries a comment saying why. Nothing baked changes: the lane graph cache writes a LaneSection field by field, as before.
+- level_tests is two ctest entries, split by source file. A case now records its file (`__FILE__`), and `RT_TEST_FILE=<substring>` runs only the cases from matching files (`!<substring>` runs the others):
+  - `level_tests_levels` runs test_levels_playable.cpp: the shipped levels loaded once, about 800 s cold on a runner, and the cities' cases;
+  - `level_tests_labs` runs the rest.
+  - Each keeps the 1800 s cap. The nightly still runs the binary whole.
+- The parking check asks the road model:
+  - at least a quarter of its car streets (not freeway, not ramp) state a parking band (the old ratio, per street now, not per graph edge);
+  - and the band is cut into at least one space.
+- `RoadEdge::parkOffset` and `parkWidth` are deleted, with the code that filled them (road_entity.cpp `epark`, road_network.cpp's stub bridge). `roadSpecParkingBand` stays: the road model and the lane layout use it.
+- The census lets agent_lab have the same one gap as river_town, keyed by the two level names. It is not keyed by the house's position, because the house moves per compiler and per lots bake.
+- `kPushLoadBudget` goes from 300 s to 450 s. river_town stays off the heavy list, because the census and the kCities cases need a current city on push. A small CI city (owed, #371) is to replace river_town in those cases; the budget then comes back down.
+
+**Not changed:** no generated output. RoadEdge was never written into a bake, and the lane graph cache's bytes are unchanged, so no tag moves.
+
+**Owed:** a small CI city (ci_town, ADR-0601) to take river_town's and metro_v2_test's place in the push cases. metro_v2_test's road file predates the stated lane rules (ADR-0426/0427), so it publishes no road model. Its cases stay red until they move.

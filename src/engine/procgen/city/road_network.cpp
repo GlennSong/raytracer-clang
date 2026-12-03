@@ -254,12 +254,10 @@ std::vector<DanglingJoin> joinDanglingEnds(RoadGraph& g, Real sidewalk) {
         second.a = N;
         second.b = oldB;
         g.edges.push_back(second);
-        // Bridge the gap with the stub's own class and width (no parking on the stub).
+        // Bridge the gap with the stub's own class and width.
         RoadEdge bridge = endEdge;
         bridge.a = E;
         bridge.b = N;
-        bridge.parkOffset = 0;
-        bridge.parkWidth = 0;
         g.edges.push_back(bridge);
         joins.push_back({P, bestQ, bestD, endEdge.klass, second.klass});
     }

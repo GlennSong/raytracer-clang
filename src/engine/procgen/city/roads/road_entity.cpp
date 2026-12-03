@@ -80,20 +80,6 @@ RoadGraph sampleNetGraph(const RoadEntity& road, double minTurnRadius) {
         const RoadSpec sp = roadNetEdgeSpec(road, ei);
         return sp.hasSidewalk(-1) || sp.hasSidewalk(1);
     };
-    // Kerbside PARKING band, resolved here so nav/sim never need the spec table.
-    // Right-hand side (+1): a two-way street is symmetric, so one number serves
-    // both directed links.
-    auto epark = [&](int ei, Real& off, Real& w) {
-        const RoadSpec sp = roadNetEdgeSpec(road, ei);
-        double o = 0, bw = 0;
-        if (roadSpecParkingBand(sp, +1, o, bw)) {
-            off = static_cast<Real>(o);
-            w = static_cast<Real>(bw);
-        } else {
-            off = 0; w = 0;
-        }
-    };
-
     RoadGraph g;
     g.nodes.resize(n);
     for (int i = 0; i < n; ++i) {
@@ -184,8 +170,6 @@ RoadGraph sampleNetGraph(const RoadEntity& road, double minTurnRadius) {
             ea = cg.nodes[a].elev; eb = cg.nodes[b].elev;
             arc = stations(poly);   // (polyline.h)
         }
-        Real parkOff = 0, parkW = 0;
-        epark(ei, parkOff, parkW);
         int prev = a;
         for (std::size_t s = 1; s + 1 < poly.size(); ++s) {     // interior -> new nodes
             int idx = static_cast<int>(g.nodes.size());
@@ -200,7 +184,6 @@ RoadGraph sampleNetGraph(const RoadEntity& road, double minTurnRadius) {
             ge.spec = e.spec;                    // roads-v2: band model rides the graph
             ge.oneWay = e.oneWay;                // a carriageway stays one-way (a -> b is travel)
             ge.walkable = ewalk(ei);
-            ge.parkOffset = parkOff; ge.parkWidth = parkW;
             g.edges.push_back(ge);
             prev = idx;
         }
@@ -208,7 +191,6 @@ RoadGraph sampleNetGraph(const RoadEntity& road, double minTurnRadius) {
         geLast.spec = e.spec;
         geLast.oneWay = e.oneWay;
         geLast.walkable = ewalk(ei);
-        geLast.parkOffset = parkOff; geLast.parkWidth = parkW;
         g.edges.push_back(geLast);               // last -> shared node b
     }
     // The sampled graph carries the spec table too, so a consumer holding only
