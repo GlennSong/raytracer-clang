@@ -28106,6 +28106,24 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 - The sea state map bakes in 50–67 ms on a worker.
 - **Shots:** `~/Pictures/Raytracer/sea/A_base_*.png` and `A_new_*.png` (fair beach, fair mountainside; storm windward and lee, beach and open). In the storm the windward sea has whitecaps, wind lanes and big surf, while the lee shore's sea is calm with a small surf.
 
+**Since then (2026-12-03, after review): whitecaps on the crests, lanes without a lattice.** Looking at the windward storm shot, the coordinator found three problems:
+- the caps and streaks sat on a visible grid receding to the horizon;
+- the caps were evenly spread round dots;
+- the overlay read 18.7 ms where the base read 9.4 ms.
+
+Fixed:
+- **The caps break on the long wave trains' crests**, the very crests the normals draw. One train helper, `seaTrain`, gives the normals and the caps the same phase, heading, crest bend and wave-group patch.
+  - Most break on a group's big crests.
+  - The foam rises just before a crest and spreads and thins behind it until the next one: e^(−3.5·age), with a coarser, sparser lace as it ages.
+  - Nothing jumps where the cycle wraps: the threshold's spread term is 0 at the crest from either side. A first cut keyed on the raw age drew hard crest-line edges.
+  - Their shape is a domain-warped fbm sheared against the wind's frame, plus a finer noise. It comes out ragged, stretched downwind, with no lattice line-up.
+  - The 9 m cell hash (the grid, and the dots) is gone.
+- **The streak lanes** come from two octaves of noise across the wind, bent by a slow warp, widened to the pixel (`fwidth`). Their dashes are an fbm on a sheared domain, so no row of value-noise cells lines up across the lanes.
+- **Both were prototyped offline** by emulating the shader's hash, value noise and fbm in numpy (bit-exact float hashing), rendered as top-down 300 m tiles before building.
+- **The overlay's 18.7 ms** is the whole frame's time, which here is CPU-bound and varies from run to run (68–131 fps between runs at the same pose). RT_GPU_TIMES at that pose reads 5.31 ms GPU total.
+- **Cost:** the crest-tied caps run two train phases plus one fbm. The storm's windward open sea is 5.88 ms GPU total against the first cut's 5.45 (+0.4 ms); fair weather is unchanged.
+- **Shots:** `~/Pictures/Raytracer/sea/F_island_storm_*.png` against `A_new_storm_*.png`.
+
 ## ADR-0622 — The `buses?` answer is written when somebody asks, not every bake (2026-12-03, #364)
 
 **Why:** CityRenderSystem::syncGroups, the bake of what the city draws, ran on the frame's last two fixed steps and cost ~1.2 ms a bake at the tower view. Its largest part was the `buses?` answer (ADR-0485): a line of text for every bus, sorted and joined into one string, 0.38 ms a bake, written whether anybody was asking or not.

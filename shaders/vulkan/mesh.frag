@@ -309,6 +309,26 @@ float seaWind() { return gSeaWind >= 0.0 ? gSeaWind : g.wind2.w; }
 // how rough: as authored at a moderate 6 m/s over an open sea; a calm's a third, a gale's over twice; a young sea
 // (short fetch: a bay, the lee of the island) down to a third of that
 float seaRoughness() { return clamp(seaWind() / 6.0, 0.35, 2.3) * mix(0.3, 1.0, sqrt(clamp(gSeaDev, 0.0, 1.0))); }
+// THE SEA'S WAVE TRAINS (the normals' four; surfaceReliefWater): heading as authored about the first's, wavelength (m),
+// slope amplitude, phase speed (m/s). seaTrain gives train i's phase at P, turned to the island's wind, with its
+// low-frequency crest bend, and its wave-group patch (0.45..1) -- the whitecaps ride the same crests (ADR-0621)
+const vec3 kSeaTrainDirLen[4] = vec3[4](vec3(0.980, 0.199, 58.0), vec3(0.845, 0.535, 47.0), vec3(0.827, -0.562, 21.0),
+                                        vec3(0.399, 0.917, 8.5));
+const float kSeaTrainAmp[4] = float[4](0.115, 0.100, 0.075, 0.080);
+const float kSeaTrainSpeed[4] = float[4](6.5, 5.8, 3.8, 2.1);
+float seaTrain(int i, vec2 P, float t, out vec2 d, out float k, out float ampPatch) {
+    const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));
+    const vec2 a0 = vec2(0.980, 0.199);
+    const vec2 rot = vec2(dot(wd, a0), a0.x * wd.y - a0.y * wd.x);   // cos, sin of the turn from a0 to the wind
+    d = vec2(kSeaTrainDirLen[i].x * rot.x - kSeaTrainDirLen[i].y * rot.y, kSeaTrainDirLen[i].x * rot.y + kSeaTrainDirLen[i].y * rot.x);
+    k = 6.2831853 / kSeaTrainDirLen[i].z;
+    // slow amplitude patches: wave GROUPS, not an infinite even train
+    ampPatch = 0.45 + 0.55 * vnoise2(P.x * 0.013 + float(i) * 7.31, P.y * 0.013 - float(i) * 3.17);
+    // low-frequency phase warp bends the crest lines so no train reads as a ruled grating to the horizon
+    const float warpF = 0.008 + 0.014 * float(i);
+    const float warp = (2.8 + 1.6 * float(i)) * vnoise2(P.x * warpF - float(i) * 5.7, P.y * warpF + float(i) * 2.9);
+    return dot(P, d) * k - t * kSeaTrainSpeed[i] * k + warp;
+}
 vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     depth = max(depth, 0.0);   // (signed in the mesh: negative on a land corner)
     vec3 deep    = base;
@@ -328,31 +348,37 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     const float U = seaWind(), dev = clamp(gSeaDev, 0.0, 1.0);
     const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));   // (the island's heading: a heading varying by place shears
                                                               //  any pattern laid along it, far from the origin)
-    // WHITECAPS THAT LIVE (ADR-0621): a crest breaks white, and the patch it leaves spreads and thins over seconds,
-    // drifting downwind -- instead of noise thresholded on and off. The sea is cut into 9 m cells (carried with the
-    // wind); each cycle of a few seconds a cell may break -- the likelier the stronger the wind over a developed sea
-    // (ADR-0337's few at a moderate breeze, none in a calm, many in a gale) -- and its patch then grows from its centre
-    // as it fades, broken up by lace that coarsens as the foam ages.
+    // WHITECAPS THAT LIVE (ADR-0621): they break on the crests of the long wave trains -- most on the big crests of
+    // a wave group -- and the foam each leaves behind spreads and thins until the next crest comes: `age`, the share
+    // of a wave period since this point's last crest. Their shape is noise stretched downwind and carried with the
+    // water, so they come out ragged and streaky, never round; how much of a crest breaks grows with the wind
+    // (ADR-0337's few at a moderate breeze, none in a calm, many in a gale) over a developed sea.
     if (farOff < 1.0) {
         const float capWind = clamp((U - 2.5) / 3.5, 0.0, 2.5) * smoothstep(0.15, 0.6, dev);
         if (capWind > 0.0) {
-            const vec2 q = (worldPos.xz - wd * (time * 1.2)) / 9.0;
-            const vec2 cell = floor(q);
-            const float h0 = hash21(cell.x, cell.y);
-            const float cyc = time / 5.5 + h0;
-            const float age = fract(cyc), n = floor(cyc);
-            const float born = step(hash21(cell.x + n * 17.0, cell.y - n * 3.0), 0.12 * capWind);
-            if (born > 0.0) {
-                const vec2 ctr = vec2(0.5) + (vec2(hash21(cell.y, cell.x + 1.7), hash21(cell.x - 2.3, cell.y)) - 0.5) * 0.16;
-                const float r = length(fract(q) - ctr);
-                const float radius = 0.14 + 0.30 * age;
-                const float lace = vnoise2(worldPos.x * (0.9 / (1.0 + 2.0 * age)) + n * 3.1, worldPos.z * (0.9 / (1.0 + 2.0 * age)) - h0 * 9.0);
-                float capF = (1.0 - smoothstep(radius * 0.55, radius, r)) * smoothstep(0.0, 0.05, age) * exp(-3.2 * age);
-                capF *= mix(1.0, smoothstep(0.25 + 0.4 * age, 0.6 + 0.3 * age, lace), smoothstep(0.0, 0.3, age));
-                capF *= clamp(depth / 8.0, 0.0, 1.0) * 0.7 * (1.0 - farOff);
-                c = mix(c, vec3(0.85, 0.92, 0.95), capF);
-                gSeaFoam = max(gSeaFoam, capF * 0.6);
+            const float a = dot(worldPos.xz, wd) - time * 1.2, x = dot(worldPos.xz, vec2(-wd.y, wd.x));
+            // (warped, and sheared against the wind's frame, so no row of the noise's lattice lines up)
+            const float wa = a + 6.0 * (vnoise2(a * 0.02 + 3.0, x * 0.05) - 0.5), wx = x + 4.0 * (vnoise2(a * 0.03, x * 0.03 + 7.0) - 0.5);
+            const float rag = fbm2(wa * 0.06 + wx * 0.017, wx * 0.13 - wa * 0.011);
+            const float fine = vnoise2(wa * 0.35 + wx * 0.11, wx * 0.5 - wa * 0.07);
+            float capF = 0.0;
+            for (int i = 0; i < 2; ++i) {
+                vec2 d;
+                float k, grp;
+                const float ph = seaTrain(i, worldPos.xz, time, d, k, grp);
+                const float age = fract((1.5707963 - ph) / 6.2831853);   // (the phase falls with time: crests pass)
+                // the foam rises just before the crest and thins behind it; `spread` 0 at the crest from either side,
+                // so nothing jumps where the cycle wraps
+                const float fall = 1.0 - smoothstep(0.80, 1.0, age);
+                const float life = max(exp(-3.5 * age) * fall, smoothstep(0.88, 1.0, age));
+                const float spread = age * fall;
+                const float thr = 0.74 - 0.12 * capWind * grp + 0.22 * spread;   // breaks easier in a gale and a big group
+                const float lace = smoothstep(thr, thr + 0.22 + 0.1 * spread, rag + 0.18 * (grp - 0.7) + 0.12 * (fine - 0.5));
+                capF = max(capF, lace * life);
             }
+            capF *= clamp(depth / 8.0, 0.0, 1.0) * 0.75 * (1.0 - farOff);
+            c = mix(c, vec3(0.85, 0.92, 0.95), capF);
+            gSeaFoam = max(gSeaFoam, capF * 0.6);
         }
         // FOAM STREAKS (ADR-0621): in a strong wind (past ~8 m/s, Beaufort 5, clear by 14) the foam is drawn out into
         // lanes along the wind -- nearly straight, roughly parallel, a few metres to tens apart, each broken into dashes
@@ -361,12 +387,17 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
                               smoothstep(20.0, 60.0, shore);
         if (streakW > 0.0) {
             const float a = dot(worldPos.xz, wd), x = dot(worldPos.xz, vec2(-wd.y, wd.x));
-            // across the wind: lanes from noise varying fast across and barely along (so the lanes stay straight)
-            const float sn = vnoise2(x * 0.11, a * 0.0025 - time * 0.01);
-            const float lane = smoothstep(0.86, 0.97, 1.0 - abs(2.0 * sn - 1.0));
-            // along it: dashes 5-20 m, carried downwind with the water, and whole stretches without
-            const float dash = smoothstep(0.45, 0.70, vnoise2(a * 0.09 - time * 0.35, x * 0.35));
-            const float patches = smoothstep(0.40, 0.80, vnoise2(a * 0.004 + 4.1, x * 0.012 - 2.7));
+            // across the wind: lanes from two octaves of noise varying fast across and slowly along (so their spacing is
+            // irregular), bent by a slow warp (so they wander and no two run parallel for long), widened to the pixel
+            const float bend = 22.0 * vnoise2(a * 0.0028 + 1.3, x * 0.004 - 0.7) + 7.0 * vnoise2(a * 0.009 + 5.0, x * 0.012 + 3.1);
+            const float xb = x + bend;
+            const float sn = 0.65 * vnoise2(xb * 0.09, a * 0.002 - 0.3) + 0.35 * vnoise2(xb * 0.23 + 11.0, a * 0.005 + 2.0);
+            const float ridge = 1.0 - abs(2.0 * sn - 1.0);
+            const float lane = smoothstep(0.90 - fwidth(ridge), 0.985, ridge);
+            // along it: dashes of every length, carried downwind -- an fbm on a sheared domain, so its lattice never lines
+            // up into rows across the lanes -- and whole stretches without
+            const float dash = smoothstep(0.40, 0.62, fbm2(a * 0.035 - time * 0.25 + xb * 0.023, xb * 0.19 + a * 0.006));
+            const float patches = smoothstep(0.35, 0.75, fbm2(a * 0.003 + 4.1, x * 0.009 - 2.7));
             const float streak = lane * dash * patches * streakW * 0.35;
             c = mix(c, vec3(0.86, 0.92, 0.95), streak);
             gSeaFoam = max(gSeaFoam, streak * 0.6);
@@ -726,19 +757,9 @@ void surfaceReliefWater(vec3 worldPos, vec2 meshUV, float time, vec3 cameraPos,
     // Shallows damp the swell so the waterline doesn't wobble the beach.
     float depthFade = 0.15 + 0.85 * clamp(meshUV.x / 6.0, 0.0, 1.0);
     float slopeX = 0.0, slopeZ = 0.0, crest = 0.0;
-    const vec3 trainDirLen[4] = vec3[4](   // dir.x, dir.z, wavelength (m)
-        vec3( 0.980,  0.199, 58.0),
-        vec3( 0.845,  0.535, 47.0),
-        vec3( 0.827, -0.562, 21.0),
-        vec3( 0.399,  0.917,  8.5));
-    const float trainAmp[4]   = float[4](0.115, 0.100, 0.075, 0.080);
-    // THE SEA STATE (ADR-0337): the trains' heading the wind's, their height growing with its speed (as authored at a
-    // moderate 6 m/s; a calm's a third, a gale's over twice)
-    const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));
-    const vec2 a0 = vec2(0.980, 0.199);
-    const vec2 seaRot = vec2(dot(wd, a0), a0.x * wd.y - a0.y * wd.x);   // cos, sin of the turn from a0 to the wind
-    const float seaState = seaRoughness();   // (the sea's state here, ADR-0621)
-    const float trainSpeed[4] = float[4](6.5, 5.8, 3.8, 2.1);
+    // THE SEA STATE (ADR-0337, ADR-0621): the trains' heading the wind's (seaTrain), their height the sea's roughness
+    // here (as authored at a moderate 6 m/s over an open sea; a calm's a third, a gale's over twice)
+    const float seaState = seaRoughness();
     // Each train fades once its wavelength drops toward the pixel footprint —
     // otherwise the short chop aliases into a corduroy grating at distance.
     float dist = length(cameraPos - worldPos);
@@ -746,20 +767,11 @@ void surfaceReliefWater(vec3 worldPos, vec2 meshUV, float time, vec3 cameraPos,
     for (int i = 0; i < 4; ++i) {
         float fade = exp(-dist * trainFade[i]);
         if (fade < 0.02) continue;
-        // (turned to the weather's wind: the trains were authored about the first's heading, 0.98/0.199 -- ADR-0337)
-        vec2 d = vec2(trainDirLen[i].x * seaRot.x - trainDirLen[i].y * seaRot.y, trainDirLen[i].x * seaRot.y + trainDirLen[i].y * seaRot.x);
-        float k = 6.2831853 / trainDirLen[i].z;
-        // slow amplitude patches: wave GROUPS, not an infinite even train
-        float ampPatch = 0.45 + 0.55 * vnoise2(wx * 0.013 + float(i) * 7.31,
-                                            wz * 0.013 - float(i) * 3.17);
-        // low-frequency phase warp bends the crest lines so no train reads as
-        // a ruled grating stretching to the horizon (short trains bend more)
-        float warpF = 0.008 + 0.014 * float(i);
-        float warp = (2.8 + 1.6 * float(i)) * vnoise2(wx * warpF - float(i) * 5.7,
-                                                      wz * warpF + float(i) * 2.9);
-        float ph = dot(P, d) * k - wt * trainSpeed[i] * k + warp;
+        vec2 d;
+        float k, ampPatch;
+        float ph = seaTrain(i, P, wt, d, k, ampPatch);
         float s = sin(ph), cph = cos(ph);
-        float w = trainAmp[i] * ampPatch * fade * seaState;
+        float w = kSeaTrainAmp[i] * ampPatch * fade * seaState;
         float slope = w * cph * (0.55 + 0.45 * (s * 0.5 + 0.5));  // sharpened crests
         slopeX += d.x * slope;
         slopeZ += d.y * slope;
