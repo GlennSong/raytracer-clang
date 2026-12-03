@@ -325,6 +325,10 @@ public:
 
     // `brain? <who>`: the machine's line for a resident, with each place it names said in words.
     std::string describe(int who = 0) const;
+    // A WATCH ON THE PLANNER (a study: the bus ridership one): every plan as it is made, in order -- where from, where
+    // to, the planner's reason (each way's minutes or why not, then the choice). Null: none.
+    using PlanWatch = std::function<void(engine::Vec2 from, engine::Vec2 to, const std::string& reason)>;
+    void watchPlans(PlanWatch watch);
     // A resident's plan as "walk>space s75 along 3, car>space s223 against 2, walk>work", and the name of the state
     // they are in.
     std::string planText(int who = 0) const;

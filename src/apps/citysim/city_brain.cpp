@@ -219,6 +219,7 @@ struct CityBrain::Impl {
         std::vector<brain::Transition> trace; // every state they entered
     };
     std::vector<Person> people;
+    CityBrain::PlanWatch planWatch;   // (a study's: watchPlans)
 
     CityBrainCounts counts;
     CityBrainCost cost;
@@ -734,6 +735,10 @@ struct CityBrain::Impl::NotingPlanner : brain::Planner {
         im.cost.worstPlanMs = std::max(im.cost.worstPlanMs, note.ms);
         ++im.cost.plans;
         if (ask.agent < im.people.size()) im.people[ask.agent].reason = note.ok ? note.reason : note.error;
+        if (im.planWatch) {
+            Vec2 to;
+            if (im.positionOf(ask.to, to)) im.planWatch(ask.from, to, note.ok ? note.reason : note.error);
+        }
         inner.noted(ask, note);
     }
 };
@@ -2834,6 +2839,8 @@ std::string CityBrain::traceText(int who) const {
         s += (s.empty() ? "" : " ") + im.table.states[t.state].name + "@" + std::to_string(t.at);
     return s;
 }
+
+void CityBrain::watchPlans(PlanWatch watch) { impl_->planWatch = std::move(watch); }
 
 std::string CityBrain::describe(int who) const {
     const Impl& im = *impl_;
