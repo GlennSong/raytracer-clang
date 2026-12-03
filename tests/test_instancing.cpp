@@ -273,6 +273,59 @@ TEST_CASE(a_car_behind_a_wall_is_tested_on_its_own_and_hidden) {
     CHECK(drawn.size() == 2);
 }
 
+TEST_CASE(a_group_laid_out_by_area_tests_only_the_runs_it_may_draw) {
+    // ADR-0587: the city's car groups hold a model's cars across the island; laid out area by area, each run of members
+    // carries its own sphere (InstanceGroup::runs), and only the members of runs that may be drawn are tested. What is
+    // drawn is what testing every member draws.
+    InstanceGroup g;
+    auto area = [&](Real x, Real z) {
+        const uint32_t b = static_cast<uint32_t>(g.transforms.size());
+        for (int i = 0; i < 5; ++i) g.transforms.push_back(Mat4::translate(x + i * 3.0, 0, z - i * 2.0));
+        InstanceGroup::Run r;
+        r.begin = b;
+        r.end = static_cast<uint32_t>(g.transforms.size());
+        r.centre = Vec3(x + 6.0, 0, z - 4.0);
+        r.radius = 20.0;
+        g.runs.push_back(r);
+    };
+    area(0, -40);      // ahead: in view
+    area(0, 400);      // behind the camera
+    area(900, -900);   // far off, past the draw distance
+    g.transforms.push_back(Mat4::translate(2, 0, -30));   // (one no run holds: always tested)
+    Mat4 view = Mat4::lookAt(Vec3(0, 2, 0), Vec3(0, 2, -1), Vec3(0, 1, 0));
+    Mat4 proj = Mat4::perspective(degreesToRadians(60), 1.0, 0.1, 2000.0);
+    const Frustum f = Frustum::fromViewProjection(proj * view);
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges));
+    CHECK(ranges.size() == 2);   // the run ahead, and the member past the runs
+    if (ranges.size() == 2) {
+        CHECK(ranges[0].first == 0 && ranges[0].second == 5);
+        CHECK(ranges[1].first == 15 && ranges[1].second == 16);
+    }
+    std::vector<Mat4> left, byRuns, every;
+    for (const auto& rg : ranges) left.insert(left.end(), g.transforms.begin() + rg.first, g.transforms.begin() + rg.second);
+    frustumCullInstances(left, f, Vec3(0, 0.7, 0), 2.4, Vec3(0, 2, 0), 1000.0, byRuns);
+    frustumCullInstances(g.transforms, f, Vec3(0, 0.7, 0), 2.4, Vec3(0, 2, 0), 1000.0, every);
+    CHECK(byRuns.size() == every.size());
+    for (std::size_t i = 0; i < std::min(byRuns.size(), every.size()); ++i) CHECK_APPROX(byRuns[i].m[0][3], every[i].m[0][3], 1e-12);
+    // a run wholly nearer than the minimum distance (a farther form's) is passed over too
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 200.0, nullptr, 0, ranges));
+    CHECK(ranges.size() == 1 && ranges[0].first == 15);
+    // the blend takes the same ranges: members outside them are never blended
+    g.ids.clear();
+    for (std::size_t i = 0; i < g.transforms.size(); ++i) g.ids.push_back(i + 1);
+    g.prevTransforms = g.transforms;
+    g.prevIds = g.ids;
+    std::unordered_map<uint64_t, std::size_t> prevById;
+    std::vector<Mat4> blended;
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges));
+    blendLikelyMembers(g, 0.5, Vec3(0, 0.7, 0), 2.4, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, prevById, blended, &ranges);
+    CHECK(blended.size() == every.size());
+    // no runs: the group is tested member by member, as before
+    g.runs.clear();
+    CHECK(!groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges) && ranges.empty());
+}
+
 TEST_CASE(draw_policy_resolves_distance_by_class) {
     // The whole point of DrawClass: the distance for a class is stated ONCE and
     // every drawable of that class inherits it, while a site that computed its

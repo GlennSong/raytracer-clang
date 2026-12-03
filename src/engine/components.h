@@ -312,6 +312,17 @@ struct InstanceGroup {
         transforms.push_back(m);
         ids.push_back(id);
     }
+    // ITS MEMBERS AREA BY AREA (ADR-0587; the city's car groups, each a model's cars across the whole island): when its
+    // owner lays the members out an area at a time, each area's run of members -- [begin, end) of `transforms` -- and
+    // the sphere round them, so the renderer passes over a run whose sphere it cannot see, as it does a whole group by
+    // `boundsCenter`. Empty: the group is tested member by member inside its one sphere. The owner keeps it right
+    // whenever it changes `transforms` (the renderer ignores runs past the members' end).
+    struct Run {
+        uint32_t begin = 0, end = 0;
+        Vec3 centre;
+        Real radius = 0;
+    };
+    std::vector<Run> runs;
 };
 
 // A GRASS FIELD around the camera (GrassSystem, the flora plan): clumps of geometry blades

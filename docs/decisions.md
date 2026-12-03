@@ -27968,3 +27968,33 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 **The weather step's cost:** one more pass over the grid per sub-step (the rain and the drying beside the cloud's update), and one pass at each handover for the land means. These are small beside the 30 pressure sweeps a sub-step already makes. Not measured apart.
 
 **Not yet** (#377's plan, steps 2–7, each its own ADR): the rain map from above, wetness and drying, materials by porosity, puddles, people getting wet, drops and sound. Snow, umbrellas and sheltering are later.
+
+## ADR-0587 — The island's car groups and parking outlines are laid out area by area, so the renderer passes over the areas it cannot see (2026-12-03, #364)
+
+**Words:**
+- *Run*: a stretch of a group's members that stand in one 500 m square of the island, with the sphere round them (`InstanceGroup::runs`).
+- *Standing prefix* (ADR-0569): the first members of each car model's group, its parked cars, kept from bake to bake while none of them changes.
+
+**Why:** each car model has one group per form (near body, glass, cabin, mid, far), and each holds that model's cars across the whole island. A group's one sphere spans the island and rejects nothing, so every member was tested every frame: at the tower view 140 groups and 45,522 members, 1.09 ms. The parking spaces' outlines are one ground-paint group of 18,464 across the island, every member tested too (0.19 ms). #364 put the car groups at ~1.7 ms; the measured cost was 1.09 ms.
+
+**What happens:**
+- **The standing cars are put in area order** when the prefix is baked anew (city_render.cpp `sortByArea`), in 500 m squares. Within an area they keep the world's order. Their glass and cabin groups follow, since they are filled from the body group in its order, and the mid and far forms copy the near group's runs with its members.
+- **Each area's run gets its sphere** (`areaRuns`, worked out only when the prefix is baked anew, then kept). The cars after the prefix, those on a lane or with somebody at the wheel, are one more run, measured every bake.
+- **The renderer tests the runs before the members** (render_system `groupRunsToTest`): a run past the draw distance, wholly nearer than the minimum distance, or neither seen nor in the shadows' reach is passed over. Only the members of the runs left are blended (`blendLikelyMembers` takes the ranges) and culled one by one. Members past the last run's end are always tested.
+- **The parking outlines are laid out the same way**, once, where they are filled (`layOutByArea`).
+- No new index: the members stay in their own groups, and the runs are part of the group. `RT_NO_GROUP_RUNS=1` tests every member (the A/B).
+- `RT_GROUP_STATS` now also counts the entity walk by draw class (the entities visited and drawn), for #364's item 2.
+
+**Checks:**
+- `a_group_laid_out_by_area_tests_only_the_runs_it_may_draw` (unit): of three areas, only the one in view and the member past the runs are left; what is drawn is what testing every member draws; a run wholly nearer than the minimum distance is passed over; the blend takes the same ranges; a group with no runs is tested member by member.
+- `level_river_town_parallel_is_repeatable`: the state hash 8da1f14007bf9fe5 at 1, 4 and 24 threads, before and after. The drawn hash is the same at every thread count but changed (df29071268a2534d -> 4c267ae6f24dcd09): it hashes each group's members in order, and the standing cars and outlines are now in area order. No standing car missed, no kept prefix unlike a bake anew.
+- `near_tier_walkers_are_repeatable`: 897fcec871a0548b before and after. `near_tier_in_the_crowd_follows_the_player` (red, #373): the same five checks fail with the same numbers before and after, and its kept-prefix check holds.
+- traffic_lab_v2's parking check compared the outlines with the model's spaces in order; it now compares them with no order (sorted), since the outlines are in area order.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 116e67e8 against it, 150 s each, medians):
+
+| Spot | instance groups (ms) | car members tested | with RT_NO_GROUP_RUNS=1 |
+|---|---|---|---|
+| Tower view | 3.53 -> 2.81 | 45,522 -> ~6,650 (plus ~5,300 runs) | 3.49 |
+| Carrcombe | 3.03 -> 2.42 | | 3.10 |
+

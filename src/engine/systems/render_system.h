@@ -54,9 +54,18 @@ bool castsShadow(const RenderMaterial& m);
 // first tested there -- its draw distances, then the frustum or (with `fitCount` cascades) the shadows' reach -- and only
 // one that may pass is blended into `out`. frustumCullInstances then tests the blended poses exactly, as before: what
 // it keeps is what it kept from every member blended. `prevById`: the caller's scratch.
+// `ranges` (ADR-0587): only the members in these [begin, end) runs of g.transforms, in order (null: every member).
 void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
                         const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
-                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out);
+                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out,
+                        const std::vector<std::pair<uint32_t, uint32_t>>* ranges = nullptr);
+
+// THE AREAS A GROUP'S RUNS LEAVE TO BE TESTED (ADR-0587, InstanceGroup::runs): each run whose sphere may be drawn --
+// within `maxDistance` (0: any), not wholly nearer than `minDistance` (0: none), and seen by the camera or (with
+// `fitCount` cascades) in the shadows' reach -- as its [begin, end) in `out`, in order; members past the last run's
+// end are always left in. False (and `out` empty): the group has no runs, test every member.
+bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3& cameraPos, Real maxDistance, Real minDistance,
+                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out);
 
 // THE OCCLUSION TEST, MEMBER BY MEMBER (ADR-0585; Glenn: "A lot of them should be occluded?"): a group is tested for
 // occlusion by its one sphere, and the city's car groups span the island, so none was ever hidden. Each member the camera
@@ -113,6 +122,7 @@ private:
     // a moving group's instances between their last step and this one (InstanceGroup::ids), and the lookup by id when
     // the order changed between bakes
     std::vector<Mat4> lerpScratch_;
+    std::vector<std::pair<uint32_t, uint32_t>> runRanges_;   // (a group's runs left to test, ADR-0587)
     std::unordered_map<uint64_t, std::size_t> prevById_;
     DrawIndex drawIndex_;   // static drawables by world cell (draw_index.h)
     // THE TIER CROSSFADE (ADR-0226): a lodCell drawable whose distance test flips while it is on screen fades over

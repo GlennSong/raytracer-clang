@@ -107,8 +107,35 @@ constexpr Real kHeadlightDusk = 19.0;
 const Vec3 kNavTint(0.18, 0.32, 0.55);    // faint blue: the road/lane graph
 const Vec3 kConeTint(0.55, 0.36, 0.10);   // dim amber: the sensing wedge
 
+// THE STANDING CARS BY AREA (ADR-0587): a model's group holds its cars across the island, and its one sphere rejects
+// none of them, so every member was tested a frame (45,000 at the tower view). The prefix is laid out area by area
+// (sortByArea, when it is baked anew), and each area's run of it gets its own sphere (InstanceGroup::runs); the cars
+// after it, on a lane or at a wheel, are one more run. kAreaM: an area's side -- big enough that a model has a few
+// runs, not a run a car (the far form draws to 1,500 m: about 20 areas in a view).
+constexpr Real kAreaM = 500.0;
+int64_t areaOf(const Mat4& m) {
+    const int64_t ax = static_cast<int64_t>(std::floor(m.m[0][3] / kAreaM)), az = static_cast<int64_t>(std::floor(m.m[2][3] / kAreaM));
+    return (ax << 32) ^ (az & 0xffffffff);
+}
+// ...one model's standing cars put in area order, the three lists together; within an area they keep their order
+void sortByArea(std::vector<Mat4>& xf, std::vector<uint64_t>& ids, std::vector<int>& keys) {
+    std::vector<uint32_t> order(xf.size());
+    for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return areaOf(xf[a]) < areaOf(xf[b]); });
+    std::vector<Mat4> x2;
+    std::vector<uint64_t> i2;
+    std::vector<int> k2;
+    x2.reserve(xf.size()); i2.reserve(ids.size()); k2.reserve(keys.size());
+    for (uint32_t o : order) {
+        x2.push_back(xf[o]);
+        if (o < ids.size()) i2.push_back(ids[o]);
+        if (o < keys.size()) k2.push_back(keys[o]);
+    }
+    xf.swap(x2); ids.swap(i2); keys.swap(k2);
+}
 void refreshBounds(InstanceGroup* g) {
     if (!g) return;
+    g->runs.clear();   // (one sphere: not laid out by area)
     if (g->transforms.empty()) { g->boundsRadius = 0; return; }
     Vec3 c(0, 0, 0);
     for (const Mat4& t : g->transforms) c = c + translationOf(t);
@@ -119,6 +146,47 @@ void refreshBounds(InstanceGroup* g) {
     g->boundsCenter = c;
     g->boundsRadius = r + 5.0;
 }
+
+// ...the sphere round members [b, e), padded as refreshBounds pads
+InstanceGroup::Run runOf(const InstanceGroup& g, uint32_t b, uint32_t e) {
+    InstanceGroup::Run r;
+    r.begin = b;
+    r.end = e;
+    Vec3 c(0, 0, 0);
+    for (uint32_t i = b; i < e; ++i) c = c + translationOf(g.transforms[i]);
+    c = c / static_cast<Real>(std::max<uint32_t>(1, e - b));
+    Real rad = 0;
+    for (uint32_t i = b; i < e; ++i) rad = std::max(rad, (translationOf(g.transforms[i]) - c).length());
+    r.centre = c;
+    r.radius = rad + 5.0;
+    return r;
+}
+// ...a group's runs: its prefix's areas (worked out again only when the prefix was baked anew, `prefixAnew`; else kept),
+// then the rest as one
+void areaRuns(InstanceGroup* g, std::size_t kept, bool prefixAnew) {
+    const uint32_t n = static_cast<uint32_t>(g->transforms.size()), k = static_cast<uint32_t>(std::min<std::size_t>(kept, n));
+    if (prefixAnew) {
+        g->runs.clear();
+        for (uint32_t b = 0; b < k;) {
+            const int64_t a = areaOf(g->transforms[b]);
+            uint32_t e = b + 1;
+            while (e < k && areaOf(g->transforms[e]) == a) ++e;
+            g->runs.push_back(runOf(*g, b, e));
+            b = e;
+        }
+    } else {
+        while (!g->runs.empty() && g->runs.back().end > k) g->runs.pop_back();   // (the rest's run, last bake's)
+    }
+    if (n > k) g->runs.push_back(runOf(*g, k, n));
+}
+
+// ...a static group laid out by area once, where it is filled (the parking spaces' outlines: one ground-paint group of
+// 18,464 across the island, every member tested a frame)
+void layOutByArea(InstanceGroup& g) {
+    std::stable_sort(g.transforms.begin(), g.transforms.end(), [](const Mat4& a, const Mat4& b) { return areaOf(a) < areaOf(b); });
+    areaRuns(&g, g.transforms.size(), true);
+}
+
 
 }  // namespace
 
@@ -1480,6 +1548,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 }
         }
         refreshBounds(&g);
+        layOutByArea(g);   // (area by area: the renderer passes over the areas it cannot see, ADR-0587)
         world.add<InstanceGroup>(parkBayGroup_, g);
     }
 
@@ -2309,6 +2378,7 @@ void CityRenderSystem::copyDistantBodies(World& world) {
             }
             to->boundsCenter = near->boundsCenter;
             to->boundsRadius = near->boundsRadius;
+            to->runs = near->runs;   // (the same members, area by area, ADR-0587)
             // THE CHECK (a test's, setCheckKeptCars): a distant form is the near group's instances, bit for bit
             if (checkKept_) {
                 bool same = to->transforms.size() == near->transforms.size() && to->ids == near->ids &&
@@ -2523,6 +2593,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         std::vector<std::vector<uint64_t>> ids(models);
         std::vector<std::vector<int>> keys(models);
         bakeStanding(&xf, &ids, &keys, &kept_.offLane);
+        for (std::size_t v = 0; v < models; ++v) sortByArea(xf[v], ids[v], keys[v]);   // (area by area, ADR-0587)
         for (std::size_t v = 0; v < models; ++v) {
             carAgentIds_[v] = keys[v];
             if (!cars[v]) continue;
@@ -2550,6 +2621,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
             std::vector<std::vector<int>> keys(models);
             bakeStanding(&xf, &ids, &keys, nullptr);
             for (std::size_t v = 0; v < models; ++v) {
+                sortByArea(xf[v], ids[v], keys[v]);
                 if (!cars[v]) continue;
                 bool same = xf[v].size() == kept_.standing[v] && keys[v] == carAgentIds_[v];
                 for (std::size_t i = 0; same && i < xf[v].size(); ++i)
@@ -2590,9 +2662,10 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
 // The bounds of a group whose first `kept` instances are the standing cars' prefix (sphere `centre`, `radius`; -1:
 // none): the sphere round the prefix's and the rest's, padded as refreshBounds pads (ADR-0569)
 namespace {
-void keptBounds(InstanceGroup* g, std::size_t kept, Vec3 centre, Real radius) {
+void keptBounds(InstanceGroup* g, std::size_t kept, Vec3 centre, Real radius, bool prefixAnew) {
     if (!g) return;
     if (kept == 0 || radius < 0) { refreshBounds(g); return; }
+    areaRuns(g, kept, prefixAnew);
     Vec3 c(0, 0, 0);
     const std::size_t n = g->transforms.size();
     for (std::size_t i = kept; i < n; ++i) c = c + translationOf(g->transforms[i]);
@@ -2739,7 +2812,7 @@ void CityRenderSystem::syncGroups(World& world) {
     farDrawn_ = 0;
 
     for (std::size_t v = 0; v < cars.size(); ++v)
-        if (v < kept_.standing.size()) keptBounds(cars[v], kept_.standing[v], kept_.centre[v], kept_.radius[v]);
+        if (v < kept_.standing.size()) keptBounds(cars[v], kept_.standing[v], kept_.centre[v], kept_.radius[v], kept_.rebuilt);
         else refreshBounds(cars[v]);
     refreshBounds(ped);
     refreshBounds(pedSeated);
@@ -2836,9 +2909,9 @@ void CityRenderSystem::syncGroups(World& world) {
             }
             const Vec3 kc = v < kept_.centre.size() ? kept_.centre[v] : Vec3(0, 0, 0);
             const Real kr = v < kept_.radius.size() ? kept_.radius[v] : Real(-1);
-            keptBounds(clear, kept_.clear[v], kc, kr);
-            keptBounds(opaque, kept_.opaque[v], kc, kr);
-            keptBounds(cabin, kept_.cabin[v], kc, kr);
+            keptBounds(clear, kept_.clear[v], kc, kr, anew);
+            keptBounds(opaque, kept_.opaque[v], kc, kr, anew);
+            keptBounds(cabin, kept_.cabin[v], kc, kr, anew);
             const bool hasDriver = carHasDriver_[v] != 0;
             InstanceGroup* rider = v < carRiderGroups_.size() && carRiderGroups_[v].valid() ? world.get<InstanceGroup>(carRiderGroups_[v]) : nullptr;
             if (rider) rider->beginStep();

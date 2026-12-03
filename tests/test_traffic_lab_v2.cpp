@@ -1527,22 +1527,30 @@ TEST_CASE(level_traffic_lab_v2_one_road_model_is_published_and_driven_on) {
     const engine::InstanceGroup* outlines = lc.world.get<engine::InstanceGroup>(lc.city.parkBayGroup());
     CHECK(outlines != nullptr);
     if (outlines) CHECK(outlines->transforms.size() == 1080u);
+    // (the outlines are laid out area by area for the renderer, ADR-0587: compared with the spaces in no order)
     std::size_t counted = 0;
     int offItsSpace = 0, noKerbLane = 0;
+    std::vector<std::pair<engine::Real, engine::Real>> want, got;
     for (std::size_t s = 0; s < model.streets.size(); ++s)
         for (const engine::KerbSpace& space : model.kerbSpacesOf(engine::ModelStreetId(static_cast<uint32_t>(s)))) {
             engine::KerbSpacePose pose;
             CHECK(model.kerbSpacePose(space, pose));
             noKerbLane += model.kerbLaneBeside(space).valid() ? 0 : 1;
-            if (outlines && counted < outlines->transforms.size()) {
-                const Vec3 drawn = outlines->transforms[counted].transformPoint(Vec3(0, 0, 0));
-                offItsSpace += engine::approxEqual(static_cast<engine::Real>(drawn.x), pose.at.x, engine::kSamePoint) &&
-                                       engine::approxEqual(static_cast<engine::Real>(drawn.z), pose.at.y, engine::kSamePoint)
-                                   ? 0
-                                   : 1;
-            }
+            want.push_back({pose.at.x, pose.at.y});
             ++counted;
         }
+    if (outlines)
+        for (const Mat4& m : outlines->transforms) {
+            const Vec3 drawn = m.transformPoint(Vec3(0, 0, 0));
+            got.push_back({static_cast<engine::Real>(drawn.x), static_cast<engine::Real>(drawn.z)});
+        }
+    std::sort(want.begin(), want.end());
+    std::sort(got.begin(), got.end());
+    for (std::size_t i = 0; i < want.size(); ++i)
+        offItsSpace += i < got.size() && engine::approxEqual(got[i].first, want[i].first, engine::kSamePoint) &&
+                               engine::approxEqual(got[i].second, want[i].second, engine::kSamePoint)
+                           ? 0
+                           : 1;
     CHECK(counted == 1080u && offItsSpace == 0 && noKerbLane == 0);
     std::printf("    [lab-v2] kerb parking: %u spaces on %u streets (%u state a band) along %.1f m of kerb, %zu outlines painted\n",
                 spaces.spaces, spaces.streets, spaces.streetsWithBand, static_cast<double>(spaces.kerbMetres),

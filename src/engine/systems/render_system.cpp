@@ -57,7 +57,8 @@ bool castsShadow(const RenderMaterial& m) {
 
 void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
                         const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
-                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out) {
+                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out,
+                        const std::vector<std::pair<uint32_t, uint32_t>>* ranges) {
     // (m) how far the pre-blend test is widened: the blended centre worked out two ways differs only by rounding, and a
     // member on the edge must reach the exact test, not be dropped before it
     constexpr Real kBlendSlack = 0.01;
@@ -65,7 +66,9 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
     bool mapped = false;
     const Real maxD = maxDistance > 0 ? maxDistance + kBlendSlack : 0.0;
     const Real minD = minDistance > 0 ? std::max<Real>(0.0, minDistance - kBlendSlack) : 0.0;
-    for (std::size_t i = 0; i < g.transforms.size(); ++i) {
+    const std::vector<std::pair<uint32_t, uint32_t>> all = {{0u, static_cast<uint32_t>(g.transforms.size())}};
+    for (const std::pair<uint32_t, uint32_t>& range : ranges ? *ranges : all)
+    for (std::size_t i = range.first; i < range.second && i < g.transforms.size(); ++i) {
         const Mat4* from = nullptr;
         if (i < g.prevIds.size() && g.prevIds[i] == g.ids[i]) {
             from = &g.prevTransforms[i];
@@ -104,6 +107,28 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
             for (int c = 0; c < 4; ++c)
                 blended.m[r][c] = from->m[r][c] + (blended.m[r][c] - from->m[r][c]) * alpha;
     }
+}
+
+bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3& cameraPos, Real maxDistance, Real minDistance,
+                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out) {
+    out.clear();
+    if (g.runs.empty()) return false;
+    const uint32_t n = static_cast<uint32_t>(g.transforms.size());
+    uint32_t covered = 0;
+    for (const InstanceGroup::Run& r : g.runs) {
+        if (r.begin >= n) continue;
+        const uint32_t end = std::min(r.end, n);
+        covered = std::max(covered, end);
+        const Real d = (r.centre - cameraPos).length();
+        if (maxDistance > 0 && d - r.radius > maxDistance) continue;
+        if (minDistance > 0 && d + r.radius < minDistance) continue;   // (all of it nearer: a nearer form draws it)
+        if (!frustum.containsSphere(r.centre, r.radius) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, r.centre, r.radius)))
+            continue;
+        if (!out.empty() && out.back().second == r.begin) out.back().second = end;   // (runs side by side: one range)
+        else out.push_back({r.begin, end});
+    }
+    if (covered < n) out.push_back({covered, n});   // (members no run holds: tested one by one)
+    return true;
 }
 
 std::vector<Mat4> frustumCullInstances(const std::vector<Mat4>& transforms,
@@ -253,12 +278,14 @@ void RenderSystem::render(FrameContext& ctx) {
     static double encEntMs = 0, encGrpMs = 0;
     static long encEnt = 0, encEntDrawn = 0, encGrp = 0, encGrpIn = 0, encInst = 0, encInstDrawn = 0, encFrames = 0, encFading = 0;
     static long encShadowOnly = 0, encInstShadow = 0;   // out of view, drawn shadow-only (ADR-0581): entities, instances
+    static long encRuns = 0, encRunMembers = 0;   // groups laid out by area (ADR-0587): their runs, and the members left
     // RT_GROUP_STATS=1 (with RT_DUMP_STATS): the group walk by draw class -- groups visited, empty, instances past the
     // group tests, all members, ms. Its own switch: a clock read round every group costs ~1 ms of the walk it measures
     static const bool grpStats = encStats && std::getenv("RT_GROUP_STATS") != nullptr;
     static long grpN[static_cast<int>(DrawClass::Count)] = {}, grpEmpty[static_cast<int>(DrawClass::Count)] = {};
     static long grpInst[static_cast<int>(DrawClass::Count)] = {}, grpAll[static_cast<int>(DrawClass::Count)] = {};
     static double grpMs[static_cast<int>(DrawClass::Count)] = {};
+    static long entN[static_cast<int>(DrawClass::Count)] = {}, entDrawn[static_cast<int>(DrawClass::Count)] = {};   // (the entities)
     static double rayStaticMs = 0, rayMoverMs = 0;
     static long rayStaticPicks = 0;
     const auto encT0 = std::chrono::steady_clock::now();
@@ -269,6 +296,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // 0, the first entity a level makes, and skipping that hid every lab's ground in play since 28fc0763)
             if (ctx.view.activeCameraEntity.valid() && entityIndex == ctx.view.activeCameraEntity.index) return;
             ++encEnt;
+            if (grpStats) ++entN[static_cast<int>(r.drawClass)];
             ctx.renderer.drawClassHint = static_cast<uint8_t>(r.drawClass);
             if (audit) {
                 BoundingSphere ab = ctx.renderer.getMeshBounds(r.mesh);
@@ -361,6 +389,7 @@ void RenderSystem::render(FrameContext& ctx) {
                         if (shadowOnly) m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                         ctx.renderer.drawMesh(r.mesh, model, m);
                         ++encEntDrawn;
+                        if (grpStats) ++entDrawn[static_cast<int>(r.drawClass)];
                         ++encFading;
                         return;
                     }
@@ -375,6 +404,7 @@ void RenderSystem::render(FrameContext& ctx) {
             }
             ctx.renderer.drawMesh(r.mesh, model, r.material);
             ++encEntDrawn;
+            if (grpStats) ++entDrawn[static_cast<int>(r.drawClass)];
         };
 
     // Instanced groups (static scatter — the forest). Cheap coarse reject on the
@@ -424,10 +454,24 @@ void RenderSystem::render(FrameContext& ctx) {
                                            ? g.minDistance : 0.0;
             const Real minDist = farHalfInside > 0 ? 0.0 : g.minDistance;
             static const bool noLerp = std::getenv("RT_NO_INSTANCE_LERP") != nullptr;   // the A/B: as baked
+            // ITS AREAS (ADR-0587): a group laid out area by area is tested a run at a time first, and only the members
+            // of the runs that may be drawn go on (RT_NO_GROUP_RUNS=1: every member, the A/B)
+            static const bool noRuns = std::getenv("RT_NO_GROUP_RUNS") != nullptr;
+            const bool byRuns = !noRuns && groupRunsToTest(g, frustum, cam.position, drawDist, minDist, shadowFits,
+                                                           groupShadows ? shadowFitCount : 0, runRanges_);
+            if (byRuns) {
+                encRuns += static_cast<long>(g.runs.size());
+                for (const std::pair<uint32_t, uint32_t>& rg : runRanges_) encRunMembers += static_cast<long>(rg.second - rg.first);
+            }
             if (!noLerp && !g.ids.empty() && g.ids.size() == g.transforms.size() && !g.prevTransforms.empty() &&
                 g.prevIds.size() == g.prevTransforms.size() && alpha < 1.0) {
                 blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, minDist, shadowFits,
-                                   groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_);
+                                   groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_, byRuns ? &runRanges_ : nullptr);
+                drawn = &lerpScratch_;
+            } else if (byRuns) {
+                lerpScratch_.clear();
+                for (const std::pair<uint32_t, uint32_t>& rg : runRanges_)
+                    lerpScratch_.insert(lerpScratch_.end(), g.transforms.begin() + rg.first, g.transforms.begin() + rg.second);
                 drawn = &lerpScratch_;
             }
             frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, minDist,
@@ -702,6 +746,13 @@ void RenderSystem::render(FrameContext& ctx) {
                          encShadowOnly / 120, encInstShadow / 120, encLightsMs / 120, encRefreshMs / 120, encProbesMs / 120,
                          encRaysMs / 120);
             for (int c = 0; c < static_cast<int>(DrawClass::Count); ++c) {
+                if (entN[c] == 0) continue;
+                const char* name = drawClassName(static_cast<DrawClass>(c));
+                std::fprintf(stderr, "[encode]   entities of class %s: %ld visited a frame, %ld drawn\n",
+                             name ? name : (c == 0 ? "unset" : "unlimited"), entN[c] / 120, entDrawn[c] / 120);
+                entN[c] = entDrawn[c] = 0;
+            }
+            for (int c = 0; c < static_cast<int>(DrawClass::Count); ++c) {
                 if (grpN[c] == 0) continue;
                 const char* name = drawClassName(static_cast<DrawClass>(c));
                 std::fprintf(stderr, "[encode]   groups of class %s: %ld visited a frame (%ld empty), %ld members (%ld past the "
@@ -718,7 +769,10 @@ void RenderSystem::render(FrameContext& ctx) {
             encLightsMs = encRefreshMs = encProbesMs = encRaysMs = 0;
             encEntMs = encGrpMs = 0;
             encEnt = encEntDrawn = encGrp = encGrpIn = encInst = encInstDrawn = encFrames = encFading = 0;
+            if (encRuns) std::fprintf(stderr, "[encode]   groups laid out by area: %ld runs a frame, %ld of their members left to test\n",
+                                      encRuns / 120, encRunMembers / 120);
             encShadowOnly = encInstShadow = 0;
+            encRuns = encRunMembers = 0;
         }
     }
     // RT_OCC_STATS=1: what the occlusion test saved, every 120 frames
