@@ -142,7 +142,7 @@ bool levelPicked(const std::string& name) {
 
 std::string simLevelPath() {
     const char* only = std::getenv("RT_CITYSIM_LEVEL");
-    const std::string name = only && *only ? std::string(only) : std::string("metro_v2_test");
+    const std::string name = only && *only ? std::string(only) : std::string("ci_town");   // the push CI's city (ADR-0601); was metro_v2_test
     return levelsDir() + "/" + name + (name.size() > 5 && name.compare(name.size() - 5, 5, ".json") == 0
                                            ? "" : ".json");
 }
@@ -700,11 +700,11 @@ TEST_CASE(every_shipped_level_spawns_outside_every_building) {
 // whose aperture opens outward onto clear ground from a real wall, and the
 // spawn is authored AT that door (the door foot is printed so re-authoring
 // is a copy-paste).
-TEST_CASE(metro_spawn_building_has_a_walkable_door) {
-    bool sawMetro = false;
+TEST_CASE(ci_town_spawn_building_has_a_walkable_door) {
+    bool sawTown = false;
     for (const LevelFacts& f : allLevels()) {
-        if (f.name != "metro_v2_test.json" || !f.loaded) continue;
-        sawMetro = true;
+        if (f.name != "ci_town.json" || !f.loaded) continue;
+        sawTown = true;
         std::printf("    [doors] enterable doors=%d outsideOk=%d insideOk=%d "
                     "spawn->door=%.2f m; door foot (%.2f, %.2f) n (%.2f, %.2f)\n",
                     f.enterableDoors, f.enterableDoorsOutsideOk,
@@ -718,7 +718,7 @@ TEST_CASE(metro_spawn_building_has_a_walkable_door) {
         // deliberately). Re-author player.position when this trips.
         CHECK(f.spawnToEnterableDoor < 3.5);
     }
-    CHECK(sawMetro);
+    CHECK(sawTown);
 }
 
 // THE GATE (floorplan-conformance round): every building's floorplan meets
@@ -1019,7 +1019,7 @@ TEST_CASE(level_print_tower_cores) {
     }
 }
 
-TEST_CASE(metro_ground_probes_adhere_between_the_seams) {
+TEST_CASE(ci_town_ground_probes_adhere_between_the_seams) {
     setenv("RT_GROUND_PROBES", "1", 1);
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
@@ -1059,7 +1059,7 @@ TEST_CASE(metro_ground_probes_adhere_between_the_seams) {
 // T-junction the device reported as a cliff (-877,-423). The gate is therefore
 // "no worse than today", to be tightened toward zero as the earthwork lands;
 // it must not be loosened.
-TEST_CASE(metro_road_decks_are_never_poked_by_the_drawn_terrain) {
+TEST_CASE(ci_town_road_decks_are_never_poked_by_the_drawn_terrain) {
     setenv("RT_POKE_REPORT", "1", 1);
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
@@ -1105,7 +1105,7 @@ TEST_CASE(metro_road_decks_are_never_poked_by_the_drawn_terrain) {
 // compound pad that also owns the asphalt between them. The nav graph fuses
 // only within NavBuildParams::junctionMergeRadius (7 m) — so a pole planned
 // for the connector of a mesher-merged pair stands in the pad's middle.
-TEST_CASE(metro_signal_poles_stand_off_the_asphalt) {
+TEST_CASE(ci_town_signal_poles_stand_off_the_asphalt) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
@@ -1436,7 +1436,7 @@ TEST_CASE(level_print_published_deck_against_the_drawn_road) {
 //  - STANDING OUTSIDE: drawn (pedVisible) but not moving and not waiting for a
 //    bus -- the idle crowd.
 //  - OVERLAPS: two drawn walkers closer than 0.45 m (bodies are 0.5 m wide).
-TEST_CASE(metro_pedestrians_walk_and_keep_apart) {
+TEST_CASE(ci_town_pedestrians_walk_and_keep_apart) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
@@ -1496,7 +1496,7 @@ TEST_CASE(metro_pedestrians_walk_and_keep_apart) {
 // bus lines are drawn live over them (tests/test_city_map.cpp). This pins that
 // the picture is the city, that a close view only pays for what it shows, and
 // that a tile drawn on its own rasterizer is the same picture as that view drawn whole.
-TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
+TEST_CASE(ci_town_map_shows_the_city_and_its_bus_lines) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
@@ -1562,7 +1562,10 @@ TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
                 "(level %d) %.1f ms, %d shapes; overview level %d\n",
                 ms, cityShapes, inkShare * 100.0, streetShapes, z, tileMs, tileShapes, r.overviewLevel());
     CHECK(inkShare > 0.08);                    // it is a city, not a blank sheet
-    CHECK(streetShapes < cityShapes / 5);      // a close view only rasterizes what it shows
+    // a close view only rasterizes what it shows. RE-PINNED cityShapes / 5 -> / 2 (ADR-0601): on the 1.9 km metro the
+    // 420 x 270 m street view drew under a fifth of the city's shapes; on ci_town (1 km) it is a tenth of the town's
+    // area and stands downtown, and draws 253 of 723 (35%).
+    CHECK(streetShapes < cityShapes / 2);
     CHECK(tile.size() == static_cast<std::size_t>(citysim::CityMapRaster::kTilePx * citysim::CityMapRaster::kTilePx * 4));
     CHECK(tile == same);                       // a worker's tile is the picture, not an approximation of it
     CHECK(tileShapes > 0 && tileShapes < streetShapes);
@@ -1576,7 +1579,7 @@ TEST_CASE(metro_map_shows_the_city_and_its_bus_lines) {
 // fits its blade and its capitals are no smaller than 40% of the blade, every
 // post names exactly the streets that meet at its junction, and no post
 // stands in a carriageway.
-TEST_CASE(metro_street_signs_fit_and_name_their_corners) {
+TEST_CASE(ci_town_street_signs_fit_and_name_their_corners) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
@@ -1851,7 +1854,7 @@ void printCityFacts(const CityFacts& f) {
 // Every shipped city, whichever builder paved it, publishes what the engine reads.
 TEST_CASE(every_builder_publishes_a_complete_city) {
     // One level per builder. Adding a builder means adding a level here.
-    const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json", "river_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         const CityFacts f = gatherCityFacts(name);
@@ -1977,7 +1980,7 @@ void note(RoadIntrusion& r, const std::vector<const engine::RoadDeckField*>& dec
 }  // namespace
 
 TEST_CASE(city_furniture_never_stands_in_a_road) {
-    const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json", "river_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2167,7 +2170,7 @@ TEST_CASE(level_river_town_street_furniture_and_probes_stand_on_the_drawn_road) 
 // ============================================================================
 
 TEST_CASE(front_doors_face_their_street) {
-    const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json", "river_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2274,7 +2277,7 @@ TEST_CASE(front_doors_face_their_street) {
 // ============================================================================
 
 TEST_CASE(scenery_is_planted_on_the_ground) {
-    const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json", "river_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2429,7 +2432,7 @@ std::vector<std::vector<uint32_t>> meshPieces(const RenderMesh& m) {
 }  // namespace
 
 TEST_CASE(lot_dressing_is_planted_on_the_ground) {
-    const char* kCities[] = {"metro_v2_test.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json", "river_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2671,10 +2674,8 @@ TEST_CASE(lot_dressing_is_planted_on_the_ground) {
         }
         CHECK(foliage.pieces > 0);
         CHECK(path.pieces > 0);
-        // A RATCHET (2026-10-22): metro_v2_test floats 0 (Linux GCC), 1 (local clang: a park flower bed at (8.6,
-        // 500.5), 0.57 m over a steep bank) or 3 (macOS, worst 0.63 m) -- park dressing is DRAPED vertex by vertex
-        // (gy = 0, kDrapedPartBase) and on a steep bank the drape and the drawn mesh part. Was 0; owed.
-        CHECK(foliage.floating <= (std::string(name) == "metro_v2_test.json" ? 3 : 0));
+        // (The ratchet of 3 for metro_v2_test's park beds on a steep bank went with it, ADR-0601: ci_town floats 0.)
+        CHECK(foliage.floating <= 0);
         CHECK(path.floating == 0);
         // Walks, alleys and park paths: never under the grass.
         CHECK(path.buried - static_cast<int>(buriedPlateAt.size()) == 0);
@@ -2699,7 +2700,7 @@ TEST_CASE(lot_dressing_is_planted_on_the_ground) {
 // laid, how many buildings stand, and what share of the block they cover — so a thin block names
 // itself with its size and shape.
 TEST_CASE(block_census_lots_per_block) {
-    const char* kCities[] = {"river_town.json", "metro_v2_test.json"};
+    const char* kCities[] = {"river_town.json", "ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2929,7 +2930,7 @@ TEST_CASE(level_print_roads_under_the_water) {
 // height with the DRAWN ground half a metre past it. Printed, not gated, until the grading is fixed:
 // counts, the worst gaps and where to stand.
 TEST_CASE(level_print_road_edges_meet_the_ground) {
-    const char* kCities[] = {"river_town.json", "metro_v2_test.json", "island_8_nature.json"};
+    const char* kCities[] = {"river_town.json", "ci_town.json", "island_8_nature.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3135,7 +3136,7 @@ TEST_CASE(level_print_road_edges_meet_the_ground) {
 // OUTERMOST tread against what is really there: the drawn terrain (finest leaf tile) or a paved plate /
 // sidewalk collider at most 0.5 m over the step's bottom, whichever is higher. Printed, not gated.
 TEST_CASE(level_print_entrance_steps_meet_the_ground) {
-    const char* kCities[] = {"river_town.json", "metro_v2_test.json", "island_8_nature.json"};
+    const char* kCities[] = {"river_town.json", "ci_town.json", "island_8_nature.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3190,7 +3191,7 @@ TEST_CASE(level_print_entrance_steps_meet_the_ground) {
 // lot remains there"). Every building whose plan comes within 5 m of a freeway or ramp carriageway edge (at-grade
 // or not), nearest first. Printed, not gated.
 TEST_CASE(level_print_buildings_by_the_freeway) {
-    const char* kCities[] = {"metro_v2_test.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json", "island_8_nature.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3240,7 +3241,7 @@ TEST_CASE(level_print_buildings_by_the_freeway) {
 // above the ground storey, from the records' params), their tallest, and how many of them kept a door
 // (enterable = the core fit every tier). Printed, not gated.
 TEST_CASE(level_print_skyline_by_recipe) {
-    const char* kCities[] = {"metro_v2_test.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json", "island_8_nature.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3290,7 +3291,7 @@ TEST_CASE(level_print_skyline_by_recipe) {
 // the day? Shop? Jog?"). Print-only under RT_CENSUS=1: metro seeded at seven hours of the day, each run five minutes
 // to settle and five measured at REAL pace (trips are real seconds, stays are game hours: a fast clock would distort
 // the very thing measured) -- who is out, who is moving, who rides, who waits, what the bus planner said.
-TEST_CASE(metro_day_census_prints) {
+TEST_CASE(ci_town_day_census_prints) {
     if (!std::getenv("RT_CENSUS")) return;
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);

@@ -1,0 +1,38 @@
+{
+  "_comment": "CI TOWN (ADR-0601, #371): the push CI's city. Small and gentle so it loads in under a minute cold on a GitHub runner, and current: grown by today's planner (`city_plan scene`), its road file laid with lane rules, arm order, junction points and controls (`lanes_tool layout`), its bus lines laid by `lanes_tool buslines`. It has signals, lamps, kerb parking, bus lines, households and an enterable building at the spawn: everything the metro_* cases and the kCities lists measure. No freeway (freeway radius 0), no erosion, no sea in view. Built into assets/lanelab/planned/ci_town_lanelab.json; the level's terrain and water blocks come from `city_plan level-world` on this brief.",
+  "name": "ci_town",
+  "center": [0.0, 0.0],
+  "size": 1000.0,
+  "relief": 12.0,
+  "seed": 371,
+  "core": { "angle": 8.0, "arterialEvery": 3, "block": [90.0, 62.0], "radius": 200.0 },
+  "midtown": { "block": [140.0, 96.0], "radius": 360.0, "warp": 10.0 },
+  "outskirts": { "curvature": 10.0, "margin": 60.0, "ringSpacing": 140.0, "spokes": 6, "streetSpacing": 95.0 },
+  "freeway": { "radials": 0, "radius": 0.0, "wobble": 0.0 },
+  "roads": { "arterial": 22.0, "collector": 16.0, "freeway": 30.0, "local": 12.0, "sidewalk": 5.0 },
+  "world": {
+    "_comment": "A gentle rolling shelf, tilted a little east, no mountains, no erosion bake: the ground costs seconds, not minutes.",
+    "base": {
+      "cdlod": { "worldHalf": 800 },
+      "erode": false,
+      "heightScale": 3.0,
+      "material": { "albedo": [1.0, 1.0, 1.0], "roughness": 1.0 },
+      "noiseScale": 0.003,
+      "octaves": 4,
+      "resolution": 400,
+      "seed": 371,
+      "size": 1600,
+      "tiltX": -0.004,
+      "warp": 0.2,
+      "groundCover": {
+        "beachHeight": 3, "dirt": [0.12, 0.085, 0.05], "dirtPatches": 0.15, "grass": [0.055, 0.085, 0.018],
+        "grassDry": [0.1, 0.1, 0.04], "mountainHeight": 300, "rock": [0.15, 0.14, 0.12], "rockSlopeDeg": 42,
+        "seed": 5, "snowHeight": 720, "uplandHeight": 90
+      }
+    },
+    "grid": 560,
+    "land": { "maxSlope": 0.25, "minHeight": 2.0 },
+    "reliefFade": [480, 540],
+    "seaLevel": -30.0
+  }
+}

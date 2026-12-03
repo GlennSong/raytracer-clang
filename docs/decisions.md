@@ -27666,3 +27666,43 @@ Three of the red cases that did run measured things a later design had replaced:
 **Not changed:** no generated output. RoadEdge was never written into a bake, and the lane graph cache's bytes are unchanged, so no tag moves.
 
 **Owed:** a small CI city (ci_town, ADR-0601) to take river_town's and metro_v2_test's place in the push cases. metro_v2_test's road file predates the stated lane rules (ADR-0426/0427), so it publishes no road model. Its cases stay red until they move.
+
+## ADR-0601 — ci_town: a small current city for push CI, in place of metro_v2_test (2026-12-02, #371)
+
+**Words used here:**
+- *Push CI*: the "Build & Test" workflow run on every push, heavy levels left out.
+- *The metro cases*: the level_tests cases that load `simLevelPath()` (pedestrians, signal poles, the map, street signs, ground probes, deck pokes, the spawn's door, the day census), and the `kCities` lists that hold one city per builder.
+- *Stated road file*: a road file that states its junctions and streets, junction points, lane rules, arm order, controls and bus lines, as the road model has required since ADR-0426/0427. Without these, a level gets no lane level.
+
+**Context.** The metro cases ran on metro_v2_test. Its road file was planned on 2026-10-29 (ADR-0266) and never re-laid with the stated facts. So since 2026-11-14 it publishes no road model, which means no signals, no lamps, no street trees and no city sim. About ten push cases were red for that reason alone. river_town is current, but it loads in 301-381 s cold on a runner.
+
+**Decision.**
+- **A new level, ci_town**, grown by today's pipeline from a brief:
+  1. Brief: `assets/city_plans/ci_town.json`. 1000 m across, relief 12, seed 371, no freeway, a gentle world with no erosion bake and no sea in view.
+  2. `city_plan scene` writes the road file, `assets/lanelab/planned/ci_town_lanelab.json` (173 edges, 71 blocks).
+  3. `city_plan controls ... rules/lab.lua --layout --write` plans the controls: 83 junctions; 15 signals, 23 all-way stops, 44 stops, 1 give way.
+  4. `lanes_tool layout --write --names --nodes --lane-rules 20 --arm-order` lays the layout.
+  5. `lanes_tool buslines assets/levels/ci_town.json --write` lays 3 bus lines (8, 6 and 7 stops; 97.5% of sidewalk streets within 220 m of a stop).
+  6. `city_plan level-world` writes the level's terrain and water blocks.
+- **The level** `assets/levels/ci_town.json`:
+  - citysim settings from metro_v2_test, with river_town's agent brain and driving keys;
+  - bus lines from the road file;
+  - the spawn 1.5 m out from an enterable door at (16.45, 53.25).
+- **What it measures locally:**
+  - load: 15.6 s cold, 5.8 s warm;
+  - 230 enterable doors, all walkable from both sides;
+  - 57 signal poles and 820 lamps, none in a carriageway;
+  - parking on 83 of 161 streets, 602 kerb spaces;
+  - 1948 street trees;
+  - about 300 walkers moving and 1170 indoors within 200 m;
+  - 2 buried plates;
+  - 0 floating hedges.
+- **The move:**
+  - `simLevelPath()` defaults to ci_town;
+  - the eight `metro_*` cases are renamed `ci_town_*`;
+  - every `kCities` list names ci_town where it named metro_v2_test.
+- **One re-pin:** the map's close view must draw under half of the city's shapes, not under a fifth. On a 1 km town the 420 x 270 m street view covers a tenth of the area and stands downtown, and draws 253 of 723 (35%).
+- **One ratchet dropped:** the foliage allowance of 3 that existed only for metro_v2_test's park beds. ci_town floats 0.
+- **Not changed:** metro_v2_test's files stay as Glenn's. It is still a shipped level and still loads in every_shipped_level_loads.
+
+**Owed:** river_town leaves the kCities cases once the census has a second current city with lot buildings. Then `kPushLoadBudget` (ADR-0600) comes back down.
