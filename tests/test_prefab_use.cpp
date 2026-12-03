@@ -832,3 +832,46 @@ TEST_CASE(a_prefab_is_a_piece_the_floor_planner_can_place) {
         for (const FurnStep& st : kitchen->steps) asked = asked || st.pick.piece == dish;
     CHECK(asked);
 }
+
+// A PLACE TO STAND AND USE SOMETHING (ADR-0579): a vending machine's "front" (role "stand") is a spot of its copy in
+// the spot book. The copy lists it as a place to stand; the planner puts a standing person there; the player standing
+// on it books it, and a machine someone else stands at is not offered and its use is refused.
+TEST_CASE(a_vending_machines_front_is_a_spot_someone_stands_at) {
+    World world;
+    ModelStore store;
+    Prefab vending;
+    CHECK(findPrefab("vending_machine", vending));
+    const Entity holder = world.create();
+    Transform at;
+    const uint32_t copy = batchPrefab(world, holder, nullptr, vending, at, std::string(), nullptr, &store);
+    CHECK(copy == 0);
+    std::vector<BatchSpot> spots;
+    batchSpots(world, holder, spots);
+    int stand = 0;
+    uint32_t standUse = 0;
+    for (const BatchSpot& sp : spots)
+        if (sp.pose == 2) { ++stand; standUse = sp.use; }
+    CHECK(stand == 1 && standUse == kUseSpot);
+    // the planner: one person in, standing at the machine
+    const Interactables none;
+    OccupantPlan plan;
+    plan.people = 1;
+    std::vector<BatchSpot> list = spots;
+    const std::vector<Occupant> occ = planOccupants(none, FurnitureLibrary::global(), plan, &list);
+    CHECK(occ.size() == 1 && occ[0].pose == Occupant::Pose::Stand);
+    // booked by one of the city's people: off the list for anyone else, and the machine in use near its flap
+    SpotBook book;
+    const SpotKey front{SpotGroup{holder, copy}, kUseSpot};
+    CHECK(book.book(front, 4));
+    std::vector<BatchSpot> others;
+    batchSpots(world, holder, others, &book, SpotBook::kPlayer);
+    CHECK(others.size() == spots.size() - 1);
+    Vec3 flap;
+    Quat q;
+    CHECK(batchCopyMarker(world.get<PrefabBatches>(holder)->copies[copy], "flap", flap, q));
+    CHECK(machineInUseNear(world, book, holder, copy, flap, 1.5, SpotBook::kPlayer));
+    CHECK(!machineInUseNear(world, book, holder, copy, flap, 1.5, 4));   // (theirs: not in use to them)
+    book.release(front, 4);
+    CHECK(!machineInUseNear(world, book, holder, copy, flap, 1.5, SpotBook::kPlayer));
+    releaseBatches(world, holder);
+}

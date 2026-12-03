@@ -42,7 +42,7 @@ kit.put(m, m, c)
 kit.far_box(m, m, part, { W, H, W }, { 0, H / 2, 0 }, col, far)
 m:shape("body", { box = { W, H, W }, pos = { 0, H / 2, 0 } })
 m:marker("controls", { pos = { W * 0.22, H - 0.07, W / 2 + 0.03 }, role = "press" })
-m:marker("front", { pos = { 0, 0, W / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, W / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 
 -- THE DRUM: a steel tub open toward the door, with three paddles so its turning shows
 local drum = m:node("drum", { pos = { 0, CY, 0 }, motion = { turn = { 0, 0, 1 } } })

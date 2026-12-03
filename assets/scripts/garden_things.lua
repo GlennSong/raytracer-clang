@@ -97,7 +97,7 @@ elseif a.kind == "bbq" then
   kit.far_box(m, m, "paint", { 2 * R * 0.8, 0.4, 2 * R * 0.8 }, { 0, Y, 0 }, IRON, far)
   m:shape("bowl", { capsule = { radius = R, height = 0.02 }, pos = { 0, Y, 0 } })
   m:marker("smoke", { pos = { 0, Y + 0.25, 0 } })
-  m:marker("front", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "stand" })
+  m:marker("front", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "use" })
   local lid = m:node("lid", { pos = { 0, Y + 0.002, -R }, motion = { turn = { -1, 0, 0 }, min = 0, max = 80 } })
   local k = kit.maker()
   local dome = half(0, 90); dome[#dome][1] = 0

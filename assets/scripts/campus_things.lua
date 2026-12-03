@@ -57,7 +57,7 @@ elseif a.kind == "notice_board" then
   c.mesh("wood", mesh.translate(mesh.rotate_x(mesh.box{ 1.9, 0.03, 0.3 }, 0.45), { 0, 2.16, 0.11 }), wood * 0.7)
   c.mesh("wood", mesh.translate(mesh.rotate_x(mesh.box{ 1.9, 0.03, 0.3 }, -0.45), { 0, 2.16, -0.11 }), wood * 0.7)
   m:shape("board", { box = { 1.6, 2.2, 0.12 }, pos = { 0, 1.1, 0 } })
-  m:marker("read", { pos = { 0, 0, 0.8 }, turn = { 0, 180, 0 }, role = "stand" })
+  m:marker("read", { pos = { 0, 0, 0.8 }, turn = { 0, 180, 0 }, role = "use" })
 elseif a.kind == "stone_bench" then
   for _, x in ipairs{ -0.7, 0.7 } do c.box("stone", V(x, 0.2, 0), V(0.28, 0.4, 0.46), 0.02, STONE * 0.92, 1) end
   c.box("stone", V(0, 0.45, 0), V(1.9, 0.1, 0.52), 0.02, STONE, 1)

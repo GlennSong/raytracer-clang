@@ -55,6 +55,6 @@ end
 kit.put(m, m, c)
 kit.far_box(m, m, "paint", { W, H, D }, { 0, H / 2, 0 }, col, far)
 m:shape("body", { box = { W, H, D }, pos = { 0, H / 2, 0 } })
-m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 m:marker("lamp", { pos = { 0, H * 0.7, D / 2 + 0.05 }, role = "lamp" })
 return m

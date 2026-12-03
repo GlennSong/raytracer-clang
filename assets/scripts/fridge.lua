@@ -75,5 +75,5 @@ local function door(name, y0, y1, bins)
 end
 door("freezer_door", FOOT, FOOT + FZ, 0)
 door("fridge_door", FOOT + FZ, H, 3)
-m:marker("front", { pos = { 0, 0, D / 2 + 0.7 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.7 }, turn = { 0, 180, 0 }, role = "use" })
 return m

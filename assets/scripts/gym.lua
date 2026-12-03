@@ -204,7 +204,7 @@ else
   c.box("screen", V(0, 1.22, 0.739), V(WIDE, 0.14, 0.001), 0.0, V(0.1, 0.35, 0.5), 1)
   kit.put(m, m, c)
   kit.far_box(m, m, "paint", { WIDE + 0.2, 0.2, LEN + 0.2 }, { 0, 0.1, 0 }, DARK, far)
-  m:marker("stand", { pos = { 0, 0.2, 0 }, role = "stand" })
+  m:marker("stand", { pos = { 0, 0.2, 0 }, role = "use" })
   local deck = m:node("deck", { pos = { 0, 0.08, -0.75 }, motion = { turn = { -1, 0, 0 }, min = 0, max = 8 } })
   local d = kit.maker()
   d.box("paint", V(0, 0.05, LEN / 2), V(WIDE + 0.16, 0.1, LEN), 0.012, DARK, 1)

@@ -142,6 +142,8 @@ void batchCollisionTriangles(const PrefabBatches& batches, bool moving, std::vec
 // place has inside on these, with the furniture kit's spots; nothing here decides who is where.
 //   pose 0 sit: `at` is the hip on the seat, facing the way the seat faces (the seated body's own origin)
 //   pose 1 lie: `at` is a standing body's middle, turned onto its back, its head at the marker
+//   pose 2 stand (ADR-0579): `at` is a standing body's middle over a "use" marker (at a machine), facing as it faces;
+//          `use` is kUseSpot + its place among the model's use markers (spot_book.h)
 struct BatchSpot {
     uint32_t copy = 0, use = 0;
     uint8_t pose = 0;

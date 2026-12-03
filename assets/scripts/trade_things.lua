@@ -148,7 +148,7 @@ elseif a.kind == "deck_oven" then
     n:shape("door_" .. i, { box = { W - 0.08, h, 0.03 }, pos = { 0, h / 2, 0.015 } })
     n:marker("door_" .. i, { pos = { 0, h - 0.03, 0.07 }, role = "hold" })
   end
-  m:marker("front", { pos = { 0, 0, D / 2 + 0.9 }, turn = { 0, 180, 0 }, role = "stand" })
+  m:marker("front", { pos = { 0, 0, D / 2 + 0.9 }, turn = { 0, 180, 0 }, role = "use" })
 else
   c.box("paint", V(0, 0.04, 0), V(0.3, 0.08, 0.34), 0.02, kit.paint.red, 2)
   c.box("paint", V(0, 0.2, -0.12), V(0.06, 0.26, 0.05), 0.012, kit.paint.red, 2)                     -- the pillar the dial is on

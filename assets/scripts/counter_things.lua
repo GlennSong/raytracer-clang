@@ -95,5 +95,5 @@ else
   kit.put(m, wand, w)
   wand:marker("steam", { pos = { 0, -0.2, 0.1 } })
 end
-m:marker("front", { pos = { 0, -0.9, 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, -0.9, 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 return m

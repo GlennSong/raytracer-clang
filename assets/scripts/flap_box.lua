@@ -90,5 +90,5 @@ else
   flap:shape("flap", { box = { W, fh, 0.02 }, pos = { 0, fh / 2, 0.008 } })
   flap:marker("handle", { pos = { 0, fh - 0.03, 0.045 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, 0.75 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, 0.75 }, turn = { 0, 180, 0 }, role = "use" })
 return m

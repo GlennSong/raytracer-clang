@@ -32,7 +32,7 @@ m:shape("back", { box = { W, H, T * 2 }, pos = { 0, FOOT + H / 2, -D / 2 + T } }
 m:shape("top", { box = { W, T * 2, D }, pos = { 0, FOOT + H, 0 } })
 m:shape("bottom", { box = { W, math.max(FOOT, T * 2), D }, pos = { 0, FOOT > 0.2 and FOOT or FOOT / 2, 0 } })
 for _, x in ipairs{ -W / 2, W / 2 } do m:shape("side_" .. (x < 0 and "left" or "right"), { box = { T * 2, H, D }, pos = { x, FOOT + H / 2, 0 } }) end
-m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 for i = 1, C do
   for j = 1, R do
     local name = string.format("%d_%d", i, j)

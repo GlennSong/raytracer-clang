@@ -40,7 +40,7 @@ m:shape("left", { box = { T, H, D }, pos = { -W / 2 - T / 2, H / 2, 0 } })
 m:shape("right", { box = { T, H, D }, pos = { W / 2 + T / 2, H / 2, 0 } })
 m:shape("foot", { box = { W, FOOT, D }, pos = { 0, FOOT / 2, 0 } })
 m:shape("top", { box = { W, TOP, D }, pos = { 0, H - TOP / 2, 0 } })
-m:marker("front", { pos = { 0, 0, D / 2 + 0.7 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.7 }, turn = { 0, 180, 0 }, role = "use" })
 m:marker("lamp", { pos = { 0, H - TOP, 0 }, role = "lamp" })
 
 -- THE STOCK: a bottle and a can, each in a few colours, in rows on every shelf

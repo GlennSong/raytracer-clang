@@ -80,5 +80,5 @@ else
   kit.far_box(m, flag, "fabric", { FW, FH, 0.01 }, { FW / 2, FH / 2, 0 }, col, far)
   flag:marker("flag", { pos = { FW / 2, FH / 2, 0 } })
 end
-m:marker("front", { pos = { 0, 0, 1.0 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, 1.0 }, turn = { 0, 180, 0 }, role = "use" })
 return m

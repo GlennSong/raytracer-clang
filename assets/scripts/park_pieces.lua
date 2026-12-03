@@ -58,7 +58,7 @@ elseif a.kind == "drinking_fountain" then
   m:shape("pedestal", { capsule = { radius = 0.14, height = 0.7 }, pos = { 0, 0.48, 0 } })
   m:marker("button", { pos = { -0.22, 0.87, 0 }, role = "press" })
   m:marker("water", { pos = { 0.06, 1.02, 0 }, turn = { 0, 0, 100 } })
-  m:marker("drink", { pos = { -0.1, 0, 0.5 }, turn = { 0, 180, 0 }, role = "stand" })
+  m:marker("drink", { pos = { -0.1, 0, 0.5 }, turn = { 0, 180, 0 }, role = "use" })
   kit.far_box(m, m, "ceramic", { 0.3, 0.95, 0.3 }, { 0, 0.475, 0 }, STONE, far)
 else
   local hoops = math.max(2, math.floor(L / 0.6))

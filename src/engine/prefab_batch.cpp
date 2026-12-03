@@ -321,6 +321,28 @@ void batchSpots(World& world, Entity holder, std::vector<BatchSpot>& out, const 
             }
             out.push_back(spot);
         }
+        // ...and the places to stand and use it (ADR-0579: role "use" markers, numbered after the uses)
+        if (c.model != nullptr) {
+            std::vector<std::string> stands;
+            useMarkersOf(*c.model, stands);
+            for (std::size_t k = 0; k < stands.size(); ++k) {
+                const uint32_t spotNo = kUseSpot + static_cast<uint32_t>(k);
+                if (book != nullptr && book->takenByOther(SpotKey{SpotGroup{holder, static_cast<uint32_t>(ci)}, spotNo}, me)) continue;
+                Vec3 at;
+                Quat turn;
+                if (!batchCopyMarker(c, stands[k], at, turn)) continue;
+                Vec3 facing = turn.rotate(Vec3(0, 0, 1));
+                facing.y = 0;
+                facing = facing.lengthSquared() > 1e-8 ? normalize(facing) : Vec3(0, 0, 1);
+                BatchSpot spot;
+                spot.copy = static_cast<uint32_t>(ci);
+                spot.use = spotNo;
+                spot.unit = c.unit;
+                spot.pose = 2;   // (a standing body, built about its middle 0.9 m over its feet)
+                spot.at = Mat4::translate(at.x, at.y + Real(0.9), at.z) * Mat4::rotateY(std::atan2(facing.x, facing.z));
+                out.push_back(spot);
+            }
+        }
     }
 }
 

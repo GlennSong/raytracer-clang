@@ -44,5 +44,5 @@ kit.put(m, board, b)
 kit.far_box(m, board, "hard", { W, H, 0.02 }, { 0, 0, 0 }, V(0.96, 0.96, 0.95), far)
 board:shape("board", { box = { W, H, 0.03 }, pos = { 0, 0, 0 } })
 board:marker("write", { pos = { 0, 0, 0.01 }, role = "screen", size = H })
-m:marker("stand", { pos = { 0, 0, 0.7 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("stand", { pos = { 0, 0, 0.7 }, turn = { 0, 180, 0 }, role = "use" })
 return m

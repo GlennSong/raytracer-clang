@@ -102,7 +102,7 @@ else
   m:shape("side", { box = { 0.02, H, S }, pos = { S / 2 - 0.01, 0.1 + H / 2, 0 } })
   m:marker("valve", { pos = { 0, 1.1, -S / 2 + 0.08 }, role = "hold" })
   m:marker("spray", { pos = { 0, 2.0, -S / 2 + 0.34 } })
-  m:marker("stand", { pos = { 0, 0.1, 0 }, role = "stand" })
+  m:marker("stand", { pos = { 0, 0.1, 0 }, role = "use" })
   local door = m:node("door", { pos = { -S / 2 + 0.01, 0.1, S / 2 - 0.02 }, motion = { turn = { 0, -1, 0 }, min = 0, max = 95 } })
   local k = kit.maker()
   local w = S - 0.05
@@ -113,5 +113,5 @@ else
   door:shape("door", { box = { w, H, 0.02 }, pos = { w / 2 + 0.01, H / 2, 0 } })
   door:marker("handle", { pos = { w - 0.06, 1.05, 0.04 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "use" })
 return m

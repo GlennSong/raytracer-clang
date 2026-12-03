@@ -81,5 +81,5 @@ else
   rack:shape("top", { hull = mesh.lathe{ profile = { { 0, 0 }, { R, 0 }, { R, 0.04 }, { 0, 0.04 } }, segments = 12 }, friction = 1.0 })
   rack:marker("on_top", { pos = { 0, 0.04, 0 }, role = "stand" })
 end
-m:marker("front", { pos = { 0, 0, 1.2 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, 1.2 }, turn = { 0, 180, 0 }, role = "use" })
 return m

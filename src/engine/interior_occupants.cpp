@@ -136,7 +136,7 @@ std::vector<Occupant> planOccupants(const Interactables& set, const FurnitureLib
     auto takeSpot = [&](uint32_t si) {
         BatchSpot& spot = (*prefabSpots)[si];
         Occupant o;
-        o.pose = spot.pose == 1 ? Occupant::Pose::Lie : Occupant::Pose::Sit;
+        o.pose = spot.pose == 1 ? Occupant::Pose::Lie : spot.pose == 2 ? Occupant::Pose::Stand : Occupant::Pose::Sit;
         o.at = spot.at;
         o.batchSpot = static_cast<int>(si);
         spot.taken = true;

@@ -48,5 +48,5 @@ kit.put(m, m, c)
 local H = 0.08 + R * UH
 kit.far_box(m, m, "paint", { W, H, D }, { 0, H / 2, 0 }, shells[1], far)
 m:shape("body", { box = { W, H, D }, pos = { 0, H / 2, 0 } })
-m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 return m

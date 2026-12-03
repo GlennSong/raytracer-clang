@@ -27538,3 +27538,40 @@ So every spot a body takes has one occupancy record, for the city's people and t
 **Not yet:**
 - Passengers in household cars (none ride today).
 - Buildings' "use" spots that are not furniture verbs (a vending machine, an ATM) are booked only if they are prefab sit or lie uses. A prefab use that is not a body spot is still its own state.
+
+## ADR-0579 — A place to stand and use something is a spot in the spot book: a machine someone stands at is in use (2026-12-02)
+
+**What it does:** the place in front of a vending machine, an ATM, a fridge or a cabinet is now a spot in the spot book (ADR-0576..0578), like a seat. A building's people can be put standing there. The player standing on one has it. A machine someone else stands at is not offered to the player, and its use is refused. Glenn (2026-12-02): "any kind of interactable object should know if it's in use or not by player or agent."
+
+**Words:**
+- *Use spot:* a model marker with the new role `"use"`: where a person stands to use the thing.
+  - Each is a spot of its copy's group (the same group as the copy's seats), numbered after the uses: `kUseSpot` (0x10000) + its place among the model's use markers, in the model's order (`useMarkersOf`).
+- *Stand marker:* the old role `"stand"`, which the models used for two things. It is now kept only for places to pass or wait (a door's either side, a turnstile, a lift, a barrier, the escalator's ends, the playground's places), which are nobody's to hold.
+  - 27 markers in 26 recipes moved to `"use"`. These include the front of the vending machine, the kiosk (the ATM), the fridge and display fridge, the chest freezer, the cupboard, the drawer cabinet, the lockers, the washer, the capsule machines, the kitchen appliances, the counters, the flap box, the spinner rack, the wardrobe, the street stands, the trade stalls and the garden things. Also: the bathroom's front and stand, the lectern's `read`, the lecture boards' `teach`, the whiteboard's `stand`, the gym's `stand`, the standing desk's `work`, the DJ's place and the park drinking fountain.
+  - No C++ read the `"stand"` role, so moving them changes nothing else.
+- *In use:* someone other than you stands at one of the copy's use spots within 1.5 m of the use's marker (`machineInUseNear`, `kMachineReach`).
+
+**What changed:**
+- `batchSpots` lists a copy's use spots as pose 2 (stand) at the marker: a standing body's middle 0.9 m over it, facing as the marker faces. Like any spot, it is skipped if someone else has it.
+- The indoor planner (`planOccupants`) takes a pose-2 prefab spot as a place to stand, as it takes a lab bench, and draws a standing person there. city_render books it for the place's people, as their seats (ADR-0578).
+  - `setBatchUseOn` ignores a use spot's number, because it is not a use.
+- **The player:** `syncPlayerSpots` books the use spot under the player's feet when they are on foot, within 0.45 m of it on its level, and nobody else has it. It lets it go when they step off, sit, get in a vehicle or are moved.
+- **PrefabUseSystem:** a non-seat use (open, pull, press) whose machine someone else stands at is not offered, and E on it does nothing. This applies to copies in batches and stamped copies.
+
+**Not:** a use spot is not object state. A machine's flap open or a lamp on is still its use's on-flag (ADR-0578).
+
+**Tests:**
+- New: `a_vending_machines_front_is_a_spot_someone_stands_at`:
+  - the copy lists one use spot, numbered `kUseSpot`;
+  - the planner puts one person standing there;
+  - booked by an agent, the spot is off the player's list and the machine is in use near its flap, but not in use to the agent who stands there;
+  - once released, the machine is free.
+- Prefab cases 10/10; unit tests 1588/1588 before the new case.
+
+**1-vs-N:** river_town is the same at 1, 4 and 24 threads: state 0x8da1f14007bf9fe5, drawn 0xdf29071268a2534d, unchanged. Nobody indoors is drawn in the headless runs.
+
+**No re-pins:** river_town's crowd and far cases pass, near_tier's driving hash is unchanged (0x4e4475a04782eb31), and the 3 bus-ride cases pass.
+
+**Not yet:**
+- Outdoor kerb machines (a vending machine on a street) take no people: the city's outdoor people use sit spots only.
+- People inside now also stand at fridges, cupboards and lockers, wherever the planner's draw puts them. This has not been looked at in the viewer.

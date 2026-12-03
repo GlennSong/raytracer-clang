@@ -38,7 +38,7 @@ elseif a.kind == "dj_deck" then
   for i = 0, 5 do c.turned("metal", V(-0.1 + (i % 3) * 0.1, H + 0.045, -0.12 + math.floor(i / 3) * 0.1), { { 0, 0 }, { 0.014, 0 }, { 0.012, 0.02 }, { 0, 0.02 } }, kit.CHROME, 1, 8) end
   kit.put(m, m, c)
   m:shape("booth", { box = { W, H, D }, pos = { 0, H / 2, 0 } })
-  m:marker("dj", { pos = { 0, 0, -D / 2 - 0.5 }, role = "stand" })
+  m:marker("dj", { pos = { 0, 0, -D / 2 - 0.5 }, role = "use" })
   m:marker("sound", { pos = { 0, H, 0 } })
   for i, x in ipairs{ -0.45, 0.45 } do
     local base = kit.maker()

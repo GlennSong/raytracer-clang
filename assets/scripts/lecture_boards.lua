@@ -25,7 +25,7 @@ c.box("paint", V(0, FOOT + BH, 0.005), V(W, 2 * BH, 0.01), 0.0, kit.WHITE * 0.85
 kit.put(m, m, c)
 kit.far_box(m, m, "paint", { W, 2 * BH, 0.02 }, { 0, FOOT + BH, 0.02 }, slate, far)
 m:shape("frame", { box = { W + 0.16, TOP, 0.14 }, pos = { 0, TOP / 2, 0.05 } })
-m:marker("teach", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("teach", { pos = { 0, 0, 0.9 }, turn = { 0, 180, 0 }, role = "use" })
 local function board(name, y, z, lo, hi)
   local n = m:node("board_" .. name, { pos = { 0, y, z }, motion = { slide = { 0, 1, 0 }, min = lo, max = hi } })
   local k = kit.maker()

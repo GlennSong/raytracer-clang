@@ -142,5 +142,5 @@ else
   lid:shape("lid", { box = { 0.26, 0.06, 0.26 }, pos = { 0, 0.03, 0.125 } })
   lid:marker("lid", { pos = { 0, 0.03, 0.26 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, 0.8 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, 0.8 }, turn = { 0, 180, 0 }, role = "use" })
 return m

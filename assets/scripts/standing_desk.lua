@@ -63,5 +63,5 @@ top:marker("surface", { pos = { 0, 0.72, 0 } })
 for _, side in ipairs{ { "left", -1 }, { "right", 1 } } do
   top:marker("slot_" .. side[1], { pos = { side[2] * (W / 2 - 0.3), 0.72, 0.05 }, role = "slot", size = 0.4 })
 end
-m:marker("work", { pos = { 0, 0, D / 2 + 0.45 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("work", { pos = { 0, 0, D / 2 + 0.45 }, turn = { 0, 180, 0 }, role = "use" })
 return m

@@ -44,5 +44,5 @@ for i, side in ipairs{ -1, 1 } do
   door:shape("door_" .. i, { box = { w, h, 0.022 }, pos = { cx, h / 2, 0 } })
   door:marker("pull_" .. i, { pos = { -side * (w - 0.03), h / 2, 0.03 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, D / 2 + 0.8 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.8 }, turn = { 0, 180, 0 }, role = "use" })
 return m

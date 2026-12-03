@@ -28,6 +28,9 @@ namespace engine {
 
 namespace {
 
+// A USE'S MACHINE IN USE (ADR-0579): a use spot of the copy this near the use's marker, held by someone else
+constexpr Real kMachineReach = 1.5;
+
 // Where someone sitting at a seat marker is: the eye above it, looking the way the marker faces, and the floor in
 // front of it to stand up on.
 bool seatAt(World& world, Entity instance, const std::string& marker, bool lying, Seated& out) {
@@ -447,8 +450,15 @@ void PrefabUseSystem::update(FrameContext& ctx) {
     if (commanded && cmd.entity.valid() && ctx.world.alive(cmd.entity)) {
         if (const PrefabUses* uses = ctx.world.get<PrefabUses>(cmd.entity); uses != nullptr && cmd.key < uses->uses.size()) {
             const PrefabUse use = uses->uses[static_cast<std::size_t>(cmd.key)].use;
-            // (a seat one of the city's people has is not theirs to take, ADR-0576)
+            // (a seat one of the city's people has is not theirs to take, ADR-0576; nor a machine someone stands at, ADR-0579)
             if ((use.sit || use.lie) && heldByOther(prefabUseSpot(ctx.world, cmd.entity, static_cast<uint32_t>(cmd.key)))) return;
+            if (!(use.sit || use.lie) && book != nullptr) {
+                Vec3 at;
+                Quat turn;
+                if (modelMarkerWorld(ctx.world, cmd.entity, use.at, at, turn) &&
+                    machineInUseNear(ctx.world, *book, cmd.entity, at, kMachineReach, SpotBook::kPlayer))
+                    return;
+            }
             const bool done = doPrefabUse(ctx.world, cmd.entity, static_cast<std::size_t>(cmd.key));
             if (done && (use.sit || use.lie)) {
                 Seated seat;
@@ -480,6 +490,10 @@ void PrefabUseSystem::update(FrameContext& ctx) {
             if ((uses.uses[i].use.sit || uses.uses[i].use.lie) && heldByOther(prefabUseSpot(ctx.world, e, static_cast<uint32_t>(i)))) continue;
             if (!prefabUseOffered(uses, i)) continue;
             if (!modelMarkerWorld(ctx.world, e, uses.uses[i].use.at, at, turn)) continue;
+            // (a machine someone else stands at: not offered, ADR-0579)
+            if (!(uses.uses[i].use.sit || uses.uses[i].use.lie) && book != nullptr &&
+                machineInUseNear(ctx.world, *book, e, at, kMachineReach, SpotBook::kPlayer))
+                continue;
             if (std::hypot(at.x - feet.x, at.z - feet.z) > REACH || at.y < feet.y - 0.5 || at.y > feet.y + 2.6) continue;
             near.push_back(Near{e, i, at});
         }
@@ -514,6 +528,9 @@ void PrefabUseSystem::update(FrameContext& ctx) {
                     heldByOther(SpotKey{SpotGroup{holder, static_cast<uint32_t>(ci)}, static_cast<uint32_t>(i)}))
                     continue;   // (someone is on it: the spot book's, ADR-0578)
                 if (!prefabUseOffered(as, i) || !batchCopyMarker(c, as.uses[i].use.at, at, turn)) continue;
+                if (!(as.uses[i].use.sit || as.uses[i].use.lie) && book != nullptr &&
+                    machineInUseNear(ctx.world, *book, holder, static_cast<uint32_t>(ci), at, kMachineReach, SpotBook::kPlayer))
+                    continue;   // (a machine someone else stands at: not offered, ADR-0579)
                 if (std::hypot(at.x - feet.x, at.z - feet.z) > REACH || at.y < feet.y - 0.5 || at.y > feet.y + 2.6) continue;
                 batchNear.push_back(BatchNear{holder, static_cast<uint32_t>(ci), i, at, prefabUseWord(as.uses[i]), c.prefab,
                                               as.uses[i].use.sit || as.uses[i].use.lie});

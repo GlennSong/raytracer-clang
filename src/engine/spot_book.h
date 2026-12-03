@@ -21,11 +21,13 @@
 // ordered by key, so reading it is the same on every run; it is written only outside the sim's parallel phases.
 
 #include "../handle.h"
+#include "../rt_math.h"
 #include "world.h"
 
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace engine {
@@ -125,6 +127,23 @@ void syncPlayerSpots(World& world, Entity player);
 // A prefab's use as a spot: a copy drawn in a batch (or awake from one: BatchAwake) is its holder and copy number,
 // a stamped prefab its entity.
 SpotKey prefabUseSpot(World& world, Entity prefab, uint32_t use);
+SpotGroup prefabGroup(World& world, Entity prefab);
+
+// A PLACE TO STAND AND USE SOMETHING (ADR-0579): a model's marker with role "use" -- in front of a vending machine,
+// an ATM, a fridge, a cabinet -- is a spot of its copy's group too, numbered after the uses: kUseSpot + its place
+// among the model's use markers, in the model's order. Whoever stands on one has it: one of a building's people
+// put there, or the player (on foot, within kUseReach of it). (A marker with role "stand" is a place to pass or wait
+// -- a door's either side, a turnstile's, a playground's -- and is nobody's to hold.)
+constexpr uint32_t kUseSpot = 0x10000;
+constexpr Real kUseReach = 0.45;
+struct ProcModel;
+// The model's use markers' names, in its order.
+void useMarkersOf(const ProcModel& model, std::vector<std::string>& names);
+// Whether anyone but `me` stands at one of a stamped prefab's (or awake copy's) use spots within `reach` of `point`
+// (a use's marker): the machine is in use.
+bool machineInUseNear(World& world, const SpotBook& book, Entity prefab, const Vec3& point, Real reach, int32_t me);
+// ...the same for copy `copy` of batch holder `holder`, asleep.
+bool machineInUseNear(World& world, const SpotBook& book, Entity holder, uint32_t copy, const Vec3& point, Real reach, int32_t me);
 
 }  // namespace engine
 

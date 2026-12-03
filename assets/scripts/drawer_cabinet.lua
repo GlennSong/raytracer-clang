@@ -54,5 +54,5 @@ for i = 1, count do
   drawer:shape("drawer_" .. i, { box = { W - 2 * T - 0.01, ih, id }, pos = { 0, ih / 2 + 0.008, -id / 2 } })
   drawer:marker("handle_" .. i, { pos = { 0, DH - math.min(0.06, DH * 0.3), 0.03 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, D / 2 + 0.5 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.5 }, turn = { 0, 180, 0 }, role = "use" })
 return m

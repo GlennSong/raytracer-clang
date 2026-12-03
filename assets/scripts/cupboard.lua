@@ -65,5 +65,5 @@ for i = 1, doors do
   door:shape("door_" .. i, { box = { DW, DH, 0.02 }, pos = { (x0 + x1) / 2, DH / 2, 0.01 } })
   door:marker("handle_" .. i, { pos = { hx, hy, 0.04 }, role = "hold" })
 end
-m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "stand" })
+m:marker("front", { pos = { 0, 0, D / 2 + 0.6 }, turn = { 0, 180, 0 }, role = "use" })
 return m
