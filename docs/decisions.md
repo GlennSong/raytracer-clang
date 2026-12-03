@@ -28014,3 +28014,28 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 
 **Measured** (as ADR-0587): the draw index's refresh 0.79 -> 0.27 ms at the tower view, 0.78 -> 0.26 at Carrcombe.
 
+## ADR-0589 — Three systems stop doing every frame what changes only when something does: the camera's lot count, the traffic sound's car list, the grass's tile scan (2026-12-03, #364)
+
+**Why:** #364 found CameraSystem::update at a flat 1 ms, grass at 0.85 ms and traffic audio at 0.8 ms in update(). The causes:
+- **The camera** counted every lot site of the city into a map, by recipe name, every frame, for the `lots?` answer, and then threw the count away unless somebody had asked in the last 5 s.
+- **Traffic audio** listed every car near the ear, the island's ~16,000 standing ones included (each looked up for its lane, its vehicle, whether it is anywhere), then skipped every one not on a lane: a standing car's engine is off.
+- **Grass**, with the camera still and every tile built, still asked every tile's distance and ground span of the camera every frame (the drop), then every tile round the camera again (the scan), and found what it had found the frame before.
+
+**What happens:**
+- **The camera** counts the lots only while somebody is asking (`answers_.secondsSinceAsked() < 5`). The answer is what it was.
+- **Traffic audio** asks `carsNear` for the cars on a lane only (`CarsListed::OnLane`): the same cars are heard.
+- **Grass** passes over the drop and the scan while it is still: the camera within a quarter metre of where it last scanned, no result arriving, nothing wanted at that scan, the same fields and generation. Any of those changing scans as before.
+
+**Checks:** the hash cases of ADR-0587 (the camera and audio changes were in that build; the grass change is render-side only). The grass's own log (`RT_GRASS_LOG=1`) shows no bare tiles.
+
+**Measured** (as ADR-0587, the per-system update times; under 0.05 ms the stats line does not print the system at all):
+
+| | Tower view | Carrcombe |
+|---|---|---|
+| CameraSystem | 1.03 -> under 0.05 ms | 1.03 -> under 0.05 ms |
+| Traffic audio | 0.58 -> under 0.05 ms | 0.58 -> under 0.05 ms |
+| Grass | 0.85 -> 0.005 ms | 0.85 -> under 0.05 ms |
+
+**ADR-0587 to 0589 together** (fps, noisy, the sim's step is most of the tower's frame): the tower view 31.5 -> 36.9 fps, Carrcombe 42.7 -> 62.1 fps.
+
+**Left (#364):** the entity walk (1.58 ms at the tower, 5,632 visited for ~417 drawn); the rays' hand-over (1.49 ms at the tower); CityRenderSystem::syncGroups (~8% of the tower's main thread, its own section timers ~1 ms a bake); command recording (1.94 ms) last.

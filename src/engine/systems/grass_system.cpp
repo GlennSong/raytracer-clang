@@ -265,6 +265,14 @@ void GrassSystem::update(FrameContext& ctx) {
     }
 
     mark(window_.commitMs);
+    // STILL (ADR-0589): the drop and the scan below ask every tile's distance and ground of the camera, ~0.8 ms a frame
+    // on the island -- and with the camera where it last scanned, nothing arriving and nothing wanted then, they find
+    // what they found. Passed over until the camera moves a quarter metre, a result arrives or the fields change.
+    const bool still = !first_ && scanned_ && done.empty() && scanWantedNone_ && scannedGeneration_ == generation_ &&
+                       scannedFields_ == fields.size() && (cam - scannedCam_).length() < 0.25;
+    struct Want { double priority, nearest; Key key; int ring; };
+    std::vector<Want> want;
+    if (!still) {
     // 2. DROP what left its layer's band (a little hysteresis)
     for (auto it = tiles_.begin(); it != tiles_.end();) {
         const int layer = std::get<0>(it->first);
@@ -288,8 +296,6 @@ void GrassSystem::update(FrameContext& ctx) {
         }
 
     // 3. START what is wanted, nearest first (now or kLookAhead from now): tiles missing, or in the wrong ring
-    struct Want { double priority, nearest; Key key; int ring; };
-    std::vector<Want> want;
     for (int layer = 0; layer < nLayers; ++layer) {
         const Layer& L = layers[layer];
         if (!L.on) continue;
@@ -308,6 +314,12 @@ void GrassSystem::update(FrameContext& ctx) {
             }
     }
     std::sort(want.begin(), want.end(), [](const Want& a, const Want& b) { return a.priority < b.priority; });
+    scanned_ = true;
+    scannedCam_ = cam;
+    scanWantedNone_ = want.empty();
+    scannedGeneration_ = generation_;
+    scannedFields_ = fields.size();
+    }   // (!still)
     mark(window_.scanMs);
     // RT_GRASS_LOG=1: once a second, the tiles that should be drawn and have nothing yet (bare ground where grass
     // belongs: a pop when they arrive), the nearest of them, and the tile-seconds bare over the run

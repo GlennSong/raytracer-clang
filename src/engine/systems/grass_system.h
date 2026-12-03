@@ -66,6 +66,11 @@ private:
     std::map<std::pair<int, int>, std::pair<float, float>> span_;   // the ground's range per coarse cell: tiles' 3D distance
     Vec3 lastCam_{0, 0, 0}, camVel_{0, 0, 0};       // the camera's velocity, for the look-ahead
     bool haveLastCam_ = false;
+    // (where the drop and scan last ran, and whether they wanted nothing then: still, they are passed over, ADR-0589)
+    bool scanned_ = false, scanWantedNone_ = false;
+    Vec3 scannedCam_{0, 0, 0};
+    std::size_t scannedFields_ = 0;
+    uint64_t scannedGeneration_ = 0;
     void drop(World& world, Tile& t);
 };
 

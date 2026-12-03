@@ -220,13 +220,14 @@ void CameraSystem::update(FrameContext& ctx) {
         answers_.set("frame?", b);
     }
     frameStaged_.clear();
-    // `lots?`: every recipe the city grew, with how many (the names `frame lot` takes)
-    {
+    // `lots?`: every recipe the city grew, with how many (the names `frame lot` takes) -- counted only while somebody
+    // is asking (ADR-0589: it was counted every frame, every lot site into a map, whether asked or not)
+    if (answers_.secondsSinceAsked() < 5.0) {
         std::map<std::string, int> count;
         ctx.world.each<LotSites>([&](Entity, LotSites& ls) { for (const LotSites::Site& s : ls.sites) ++count[s.recipe]; });
         std::string out;
         for (const auto& [r, n] : count) out += (out.empty() ? "" : " ") + r + "=" + std::to_string(n);
-        if (!out.empty() && answers_.secondsSinceAsked() < 5.0) answers_.set("lots?", out);
+        if (!out.empty()) answers_.set("lots?", out);
     }
 
     if (posePending_) {

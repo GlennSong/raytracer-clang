@@ -21,9 +21,10 @@ void CityTrafficAudioSystem::update(engine::FrameContext& ctx) {
 
     std::vector<engine::EngineVoicePool::Engine> heard;
     // THE CITY'S CARS NEAR THE EAR (carsNear, ADR-0445): the car entities on the road. One the player holds has an
-    // engine::Vehicle and is VehicleSystem's: carsNear leaves it out. One car, one engine.
+    // engine::Vehicle and is VehicleSystem's: carsNear leaves it out. One car, one engine. Only the cars on a lane are
+    // asked for (ADR-0589): the island's 16,000 standing cars, engines off, were each looked at every frame.
     std::vector<CarSeen> cars;
-    carsNear(ctx.world, Vec2(ear.x, ear.z), kAudibleRange + 20.0, cars);
+    carsNear(ctx.world, Vec2(ear.x, ear.z), kAudibleRange + 20.0, cars, CarsListed::OnLane);
     for (const CarSeen& c : cars) {
         if (!c.onRoad) continue;   // standing in its space: its engine is off
         const Vec3 pos(c.pos.x, city_.surfaceY(c.pos), c.pos.y);
