@@ -27750,3 +27750,45 @@ Three of the red cases that did run measured things a later design had replaced:
 A lot tree's light level is itself about 11,500 triangles, nearly what it stands in for. A first version that swapped only the forest's trees changed nothing at these spots: the trees there are the towns' lot trees.
 
 **Next:** lot trees get the forest's crossed-card impostors as their far half (approved as the next step), and `impostorCasts` turns on for them. The forest half is not yet measured on a forest view.
+
+## ADR-0585 — The island stops drawing what is too far to see: draw distances by class, lot pads as ground paint, each car tested for occlusion (2026-12-02)
+
+**Words:**
+- *Draw class* (`DrawClass`): what a drawable is -- structure, scenery, furniture, ground paint, sim body (cars, buses, trains), effect -- so one table says how far each kind draws (`DrawPolicy`, a level's `render.drawDistances`). A class not in the table, or a level with no table, draws at any distance.
+- *Occlusion test*: a drawable whose box lies wholly behind what a recent frame drew (the reduced depth, engine/occlusion.h) is not drawn; it may still cast its shadow (shadow-only).
+
+**Why:** from the mountainside spot (teleport -1000 1500) the island drew things kilometres away that are a few pixels or less across, because the island had no draw-distance table at all:
+- 3,724 parked cars' far stand-ins past 3 km (2.5 M triangles);
+- about 630 lot pads -- the draped plaza and path pieces of the lots, each its own draw, with no draw class;
+- 944 small unclassed draws in all past 3 km.
+
+And Glenn asked of the cars: "A lot of them should be occluded?" They were never tested. The occlusion test looks at a group's one sphere, and a car group's sphere spans the island.
+
+**What happens:**
+- **The island's table** (data: `island_8_nature.json` `render.drawDistances`, approved by Glenn): sim bodies 1,500 m, ground paint 500 m, furniture and effects 600 m. Structure, scenery, terrain and roads stay unlimited, for the skyline.
+  - An explicit distance still wins: the near car bodies keep 50 and 150 m, so the table ends only the far stand-in.
+  - The draw index already skips whole cells past their members' reach.
+  - The level is written by `city_plan island-cities`, which re-plans the island from itself. It now carries the nature level's `render` block over, as it does its grass and lighting, so a re-plan keeps the table.
+- **Lot pads are ground paint** (`level_loader`, the pad's `drawClass`). They are draped flat on the ground and end at 500 m.
+- **Each sim body is tested for occlusion on its own** (`occlusionCullMembers`, render_system.h). After the frustum cull, each car the camera sees is tested by its own box; a hidden one is drawn shadow-only. No new structure: the occlusion depth RenderSystem already reads. `RT_OCC_STATS` counts them.
+- **Not done: the terrain's level of detail by 3D distance.** At the mountainside the camera stands on the slope, so its height adds nothing. A per-node height breaks the rule that neighbouring terrain nodes differ by at most one level (a shared edge must have one distance). The mountainside's terrain cost is per pixel instead: its cover and normal maps cost about 7.7 ms across a full-screen slope. That is its own item.
+
+**Checks:**
+- `a_car_behind_a_wall_is_tested_on_its_own_and_hidden` (unit): members behind a stand-in wall leave the drawn list for the shadow-only one, the rest keep their order; one straddling the wall stays; with no shadow list the hidden are dropped;
+- the cull and instance cases;
+- nothing here runs in the sim (the table is read by RenderSystem and the draw index alone).
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, base 12770b84 + ADR-0584 against this, 150 s each, medians):
+
+| Spot | fps | GPU (ms) | triangles | draws | cars hidden one by one |
+|---|---|---|---|---|---|
+| Mountainside | 23.3 → 23.9 | 41.2 → 40.7 | 9.5 → 6.7 M | 1,387 → 878 | 0 of 0 |
+| Saltwood start | 34.0 → 38.7 | 11.3 → 10.7 | 13.3 → 10.0 M | 946 → 924 | 1,027 of 1,097 |
+| Carrcombe | 37.4 → 45.5 | 11.1 → 9.5 | 16.4 → 11.1 M | 782 → 752 | 316 of 362 |
+| Coldwell | 47.7 → 47.8 | 10.6 → 9.7 | 11.9 → 10.6 M | 866 → 753 | 247 of 273 |
+| Tower view | 28.0 → 29.8 | 13.3 → 12.9 | 13.0 → 9.9 M | 797 → 778 | 1,037 of 1,106 |
+
+- **In the towns,** nine in ten of the cars the camera's view takes in are behind buildings, and are now not drawn: Saltwood +4.7 fps, Carrcombe +8.
+- **At the mountainside** the draws fall by a third and the triangles by 2.8 M, but the frame barely moves. Its cost is the terrain's shading across a full-screen slope and the sea, per pixel, not what is far away.
+
+**Left:** the terrain material's per-pixel cost on large slopes; the sea's 1.4 M-triangle transparent mesh; road paint drawn as structure (unlimited) where it could be ground paint.

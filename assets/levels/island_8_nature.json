@@ -5710,6 +5710,14 @@
    -439.58125797554817
   ]
  },
+ "render": {
+  "drawDistances": {
+   "effect": 600.0,
+   "furniture": 600.0,
+   "groundPaint": 500.0,
+   "simBody": 1500.0
+  }
+ },
  "terrain": {
   "cdlod": {
    "baked": true,

@@ -186,6 +186,7 @@ void RenderSystem::render(FrameContext& ctx) {
     const double occSlack = occ ? (cam.position - occ->eye).length() + 0.25 : 0.0;
     static const bool occStats = std::getenv("RT_OCC_STATS") != nullptr;
     long occTested = 0, occCulled = 0, grpTested = 0, grpCulled = 0;
+    long memberOccTested = 0, memberOccHidden = 0;   // the sim's bodies one by one (ADR-0585)
 
     // RT_DUMP_DRAWS=1: one-shot draw audit — every Renderable's bounds and the
     // cull verdict, printed once around frame ~60. The tool that ends "the mesh
@@ -431,6 +432,15 @@ void RenderSystem::render(FrameContext& ctx) {
             }
             frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, minDist,
                                  shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr, farHalfInside);
+            // the sim's bodies, each tested for occlusion by its own box (their groups span the island, ADR-0585)
+            if (occ && !hidden && g.drawClass == DrawClass::SimBody && !instanceScratch_.empty()) {
+                const std::size_t before = instanceScratch_.size();
+                occlusionCullMembers(instanceScratch_, mb.center, mb.radius,
+                                     [&](const Vec3& lo, const Vec3& hi) { return occludedBox(*occ, lo, hi, occSlack); },
+                                     groupShadows ? &shadowScratch_ : nullptr);
+                memberOccTested += static_cast<long>(before);
+                memberOccHidden += static_cast<long>(before - instanceScratch_.size());
+            }
             encInstDrawn += static_cast<long>(instanceScratch_.size());
             RenderMaterial shadowOnly = g.material;
             shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
@@ -713,12 +723,14 @@ void RenderSystem::render(FrameContext& ctx) {
     }
     // RT_OCC_STATS=1: what the occlusion test saved, every 120 frames
     if (occStats) {
-        static long frames = 0, t = 0, c = 0, gt = 0, gc = 0, used = 0;
+        static long frames = 0, t = 0, c = 0, gt = 0, gc = 0, used = 0, mt = 0, mh = 0;
         t += occTested; c += occCulled; gt += grpTested; gc += grpCulled; used += occ ? 1 : 0;
+        mt += memberOccTested; mh += memberOccHidden;
         if (++frames % 120 == 0) {
-            std::fprintf(stderr, "[occlusion] %ld/120 frames used it; entities %ld/%ld culled, groups %ld/%ld culled (per frame)\n",
-                         used, c / 120, t / 120, gc / 120, gt / 120);
-            t = c = gt = gc = used = 0;
+            std::fprintf(stderr, "[occlusion] %ld/120 frames used it; entities %ld/%ld culled, groups %ld/%ld culled, the sim's bodies "
+                         "%ld/%ld culled one by one (per frame)\n",
+                         used, c / 120, t / 120, gc / 120, gt / 120, mh / 120, mt / 120);
+            t = c = gt = gc = used = mt = mh = 0;
         }
     }
 }

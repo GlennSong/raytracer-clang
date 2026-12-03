@@ -58,6 +58,28 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
                         const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
                         std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out);
 
+// THE OCCLUSION TEST, MEMBER BY MEMBER (ADR-0585; Glenn: "A lot of them should be occluded?"): a group is tested for
+// occlusion by its one sphere, and the city's car groups span the island, so none was ever hidden. Each member the camera
+// sees (`drawn`, frustumCullInstances' list) is tested by its own box (`hidden(lo, hi)`: occludedBox on the recent depth):
+// a hidden one leaves `drawn` -- for `shadowOut` (drawn shadow-only: its shadow may still fall where the camera sees),
+// or for nothing. The rest keep their order.
+template <typename Hidden>
+void occlusionCullMembers(std::vector<Mat4>& drawn, const Vec3& meshCenter, Real meshRadius, Hidden&& hidden,
+                          std::vector<Mat4>* shadowOut) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        const Vec3 c = instanceCentre(drawn[i], meshCenter);
+        const Real r = meshRadius * instanceScale(drawn[i]);
+        if (hidden(c - Vec3(r, r, r), c + Vec3(r, r, r))) {
+            if (shadowOut) shadowOut->push_back(drawn[i]);
+            continue;
+        }
+        if (kept != i) drawn[kept] = drawn[i];
+        ++kept;
+    }
+    drawn.resize(kept);
+}
+
 // The tier crossfade's dither (FLAG_LOD_BAND, ADR-0226): `m` drawn at `share` of its pixels, uniformly over a
 // drawable `dist` metres away -- coming in, or going out on the complementary pixels.
 void tierFadeBand(RenderMaterial& m, double dist, float share, bool coming);

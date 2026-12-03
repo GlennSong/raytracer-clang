@@ -249,6 +249,30 @@ TEST_CASE(a_moving_group_draws_the_same_when_only_its_likely_members_are_blended
     CHECK(kept > 100);   // (the cases draw something)
 }
 
+TEST_CASE(a_car_behind_a_wall_is_tested_on_its_own_and_hidden) {
+    // ADR-0585: the sim's bodies are tested for occlusion member by member (their groups' spheres span the island, so
+    // the group test never hid one). Here a "wall" hides everything with x < 0: the members behind it leave the drawn
+    // list for the shadow-only one, the rest stay drawn and in their order; with no shadow list they are just dropped.
+    std::vector<Mat4> drawn = {Mat4::translate(-10, 0, -30), Mat4::translate(5, 0, -30), Mat4::translate(-3, 0, -50),
+                               Mat4::translate(12, 0, -40)};
+    const std::vector<Mat4> all = drawn;
+    auto behindWall = [](const Vec3&, const Vec3& hi) { return hi.x < 0.0; };   // (box wholly at x < 0)
+    std::vector<Mat4> shadowOnly;
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, &shadowOnly);
+    CHECK(drawn.size() == 2);
+    CHECK(shadowOnly.size() == 2);
+    if (drawn.size() == 2) { CHECK_APPROX(drawn[0].m[0][3], 5.0, 1e-9); CHECK_APPROX(drawn[1].m[0][3], 12.0, 1e-9); }
+    if (shadowOnly.size() == 2) { CHECK_APPROX(shadowOnly[0].m[0][3], -10.0, 1e-9); CHECK_APPROX(shadowOnly[1].m[0][3], -3.0, 1e-9); }
+    // a member straddling the wall (its box reaches x >= 0) is not hidden: the test is conservative
+    drawn = {Mat4::translate(-1, 0, -30)};
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, nullptr);
+    CHECK(drawn.size() == 1);
+    // no shadow list: the hidden ones are simply not drawn
+    drawn = all;
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, nullptr);
+    CHECK(drawn.size() == 2);
+}
+
 TEST_CASE(draw_policy_resolves_distance_by_class) {
     // The whole point of DrawClass: the distance for a class is stated ONCE and
     // every drawable of that class inherits it, while a site that computed its

@@ -7316,6 +7316,9 @@ bool LevelLoader::load(const std::string& path,
                         r.material.albedo = lb.color;
                         r.material.roughness = 1.0f;
                         r.renderLayer = engine::LayerBuildings;   // debug layer toggle
+                        // ground paint: draped flat on the ground, drawn to the level's groundPaint distance (ADR-0585;
+                        // the island's ~630 pads past 3 km were each a draw a few pixels across, with no class at all)
+                        r.drawClass = engine::DrawClass::GroundPaint;
                         world.add<Renderable>(e, r);
                         // A park's plaza and walking paths: the dressing gate reads them as Path.
                         if (lb.type == "park" && !lb.padMesh.vertices.empty())
