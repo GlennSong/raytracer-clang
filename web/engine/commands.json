@@ -438,6 +438,12 @@
   "usage": "ragdoll"
  },
  {
+  "name": "rain",
+  "owner": "engine",
+  "summary": "Hold the rain at the camera at so many mm an hour (the rain map and what reads it, ADR-0612), or off to let the weather say again.",
+  "usage": "rain <mm/h>|off"
+ },
+ {
   "name": "recipes?",
   "owner": "engine",
   "summary": "The level's buildings counted by architect recipe, each with its tallest one's place and height.",
@@ -590,8 +596,8 @@
  {
   "name": "view",
   "owner": "engine",
-  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone; plus wireframe.",
-  "usage": "view <0-10> [wire 0-2]"
+  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange covered, grey dry); plus wireframe.",
+  "usage": "view <0-11> [wire 0-2]"
  },
  {
   "name": "waiting?",
