@@ -47,6 +47,33 @@ float sampleCascade(int slice, vec3 worldPos, vec3 N) {
     return s / 9.0;
 }
 
+// UNDER THE OPEN SKY (ADR-0612, #377 step 2): 1 where the rain reaches a point -- it is the first thing the rain map,
+// drawn from straight above, sees there (to the depth bias) -- 0 under a roof, an awning, a shelter or a canopy. Outside
+// the map's square, or while it is dry (the map not kept), 1: open. The steps after (wetness, puddles, people getting
+// wet) read this. Read off the surface along its normal `N` (as the shadows' normal bias): a roof or an awning reads
+// the air just over it, not its own depth. A WALL (steep: |N.y| under ~0.3) can't be judged by the depth at its own
+// point -- seen from above it is edge-on -- so it reads the air outside it, pushed out level along its normal by a
+// few of the map's texels (at least 0.6 m): is the sky open outside this wall? A facade under the open sky is open,
+// one under an eave or an awning covered. (How wet a wall gets, the rain driven on it, is step 3's.) Filtered 3x3 as
+// the shadows are (PCF), so a roof's edge reads as a straight soft line, not the texels' steps.
+float rainOpen(vec3 worldPos, vec3 N) {
+    if (g.rainMap.x < 0.5) return 1.0;
+    const float size = float(textureSize(shadowMap, 0).x);
+    const float texelM = 2.0 / (abs(g.rainVP[0][0]) * size);   // (rainVP's x scale: 1 / the half-width)
+    vec3 p = worldPos + N * 0.25;
+    const float steep = 1.0 - smoothstep(0.3, 0.5, abs(N.y));
+    if (steep > 0.0 && dot(N.xz, N.xz) > 1e-4) p.xz += normalize(N.xz) * (steep * max(0.6, 4.0 * texelM));
+    vec4 clip = g.rainVP * vec4(p, 1.0);
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
+    float s = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x)
+            s += texture(shadowMap, vec4(uv + vec2(float(x), float(y)) / size, g.rainMap.w, ndc.z - g.rainMap.z));
+    return s / 9.0;
+}
+
 // TERRAIN HORIZON: mountain shadows at landscape scale (see
 // engine/procgen/terrain_horizon.h). sin(horizon elevation) toward the
 // slot-0 light over the world square; the light below it is behind the

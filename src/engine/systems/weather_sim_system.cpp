@@ -109,6 +109,14 @@ void WeatherSimSystem::publish(FrameContext& ctx) {
 }
 
 void WeatherSimSystem::update(FrameContext& ctx) {
+    // THE RAIN AT THE CAMERA for the rain map (ADR-0612): the last handed-over field's, where the camera stands
+    {
+        float rain = 0.0f;
+        ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
+            if (f.sim && f.sim->ready()) rain = f.sim->rainAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+        });
+        ctx.renderer.rainAtCamera = ctx.renderer.rainForce >= 0.0f ? ctx.renderer.rainForce : rain;
+    }
     if (!ctx.view.lighting.volumetricClouds.enabled) return;
     // (begun again on a new terrain, once the worker is home -- the step in flight belongs to the old grid)
     if (begun_ && !stepping_ && terrainKeyOf(ctx) != terrainKey_) {

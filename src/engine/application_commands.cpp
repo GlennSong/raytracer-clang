@@ -270,16 +270,17 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-10> [wire 0-2]",
+    commandTable.add("view", "view <0-11> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
-                     "9 roughness (what reflects), 10 environment reflection alone; plus wireframe.",
+                     "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
+                     "covered, grey dry); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 10)
-            return "err usage: view <0-10> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
-                   "8=cascades 9=roughness 10=environment reflection)";
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 11)
+            return "err usage: view <0-11> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+                   "8=cascades 9=roughness 10=environment reflection 11=rain map)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);
@@ -419,6 +420,18 @@ void Application::registerSkyVerbs() {
         r.state = w;
         r.now = cmd.args.size() > 1 && cmd.args[1] == "now";
         return publishRequest(eventBus, r, "weather", r.now ? "ok weather set" : "ok weather staged");
+    });
+
+    commandTable.add("rain", "rain <mm/h>|off",
+                     "Hold the rain at the camera at so many mm an hour (the rain map and what reads it, ADR-0612), or off to "
+                     "let the weather say again.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: rain <mm/h>|off";
+        if (cmd.args[0] == "off") { rendererPtr->rainForce = -1.0f; return "ok rain off (the weather's)"; }
+        if (!num(cmd.args[0], v) || v < 0) return "err usage: rain <mm/h>|off";
+        rendererPtr->rainForce = static_cast<float>(v);
+        return "ok rain held";
     });
 
     commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]",

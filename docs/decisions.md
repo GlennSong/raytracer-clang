@@ -27965,7 +27965,10 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
   - it still walks in a 0.5 mm/h shower.
 - Unit tests 1596/1596.
 
-**The weather step's cost:** one more pass over the grid per sub-step (the rain and the drying beside the cloud's update), and one pass at each handover for the land means. These are small beside the 30 pressure sweeps a sub-step already makes. Not measured apart.
+**The weather step's cost:** one more pass over the grid per sub-step (the rain and the drying beside the cloud's update), and one pass at each handover for the land means. These are small beside the 30 pressure sweeps a sub-step already makes.
+- Measured afterwards (2026-12-03, `weather_sim_a_step_costs`): a 10-minute step of the 256² grid takes about 256 ms with the rain and 249 ms with its lines taken out, so about +7 ms (+3%).
+- This is on the weather sim's worker, not the frame.
+- The numbers are noisy: another build was running at the time.
 
 **Not yet** (#377's plan, steps 2–7, each its own ADR): the rain map from above, wetness and drying, materials by porosity, puddles, people getting wet, drops and sound. Snow, umbrellas and sheltering are later.
 
@@ -28142,3 +28145,63 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 **Measured** (as ADR-0622): the entity walk 1.58 -> 1.47 ms at the tower view, 1.37 -> 1.29 at Carrcombe.
 
 **Profiled, left (item 2):** at the tower view the walk visits 3,994 structure entities to draw 320, 698 unclassed ones (on the index's short list, visited every frame) to draw 9, and 435 lot pads (ground paint) to draw none.
+
+## ADR-0612 — The rain map: what the rain reaches, drawn from straight above with the shadow machinery (step 2 of #377) (2026-12-03)
+
+**What it does:** while it rains where the camera is, the renderer keeps one picture of the world drawn from straight above, round the camera: a rain map. Where the map sees a point, the rain reaches it. Under a roof, an awning, a bus shelter or a tree's canopy, it stays dry. Every later step of the rain plan reads this one answer: wetness (step 3), puddles (5) and people getting wet (6). While it is dry the map is not drawn and nothing reads it.
+
+**Words:**
+- *Rain map:* the shadow depth array's one extra layer (`RAIN_LAYER`, after the four cascades). It is drawn by the same shadow pipelines, from an orthographic box looking straight down (`computeRainFit`, cascade_fit.h):
+  - 160 m each way round the camera, 2048² (about 16 cm a texel);
+  - its eye 600 m over the camera, reaching 600 m under it.
+- *Under the open sky* (`rainOpen(worldPos, N)`, lighting_common.glsl): 1 where a point is the first thing the rain map saw there, to 0.3 m of depth; 0 under cover. Outside the map's square, or while it is dry, it is 1 (open). It reads the shadow array 3x3 (PCF, as the cascades do), so a roof's edge is a straight soft line, not the texels' steps.
+  - *Off the surface:* it reads 0.25 m out along the normal (as the shadows' normal bias), so a roof reads the air just over it, not its own depth. The normal is the surface's own (`geomN`), not the normal-mapped one: a brick's relief scattered a wall's push outward into speckle.
+  - *A wall* (steep: |N.y| under 0.3, blended out by 0.5) can't be judged at its own point: seen from above it is edge-on, and the first try (0.25 m out) striped facades orange and blue. It reads the air outside it instead, pushed out level along its normal by max(0.6 m, 4 texels), at the same height. The question is "is the sky open outside this wall?": a facade under the open sky is open, one under an eave or an awning covered. How wet a wall gets (the rain the wind drives on it) is step 3's.
+- *A step:* the map's centre snaps to a 16 m grid. It is drawn again only when the camera has moved onto another grid point, or when the rain has just begun. Between draws it is left as it is: no pass at all.
+
+**What covers:** what stands still.
+- The ground, buildings and their roofs and awnings, scenery (trees, with their alpha-cut leaves), furniture and prefabs (a shelter's roof).
+- Not the sim's moving bodies (cars, buses, trains), walkers, ground paint, overlays or grass: a car passing would leave a dry patch where the map was last drawn.
+- Each draw whose sphere meets the square goes in whole (no per-member cull; it is drawn rarely).
+
+**Where it is:**
+- vulkan_renderer.cpp: the shadow image has one more layer, with its own view and framebuffer.
+- `buildShadowDraws` makes the rain list, only on a frame it is drawn.
+- `recordShadowPass` draws it, or skips it, after the cascades. The cascades and the rain share one depth-list recorder (`recordShadowList`, split out of `recordShadowPass`).
+- `setLights` makes the fit and fills the globals (`rainVP`, `rainMap`: on, mm/h, the depth bias, the layer).
+- The rain at the camera reaches the renderer as `Renderer::rainAtCamera`. WeatherSimSystem sets it each frame from the weather's field at the camera (ADR-0611).
+- `rain <mm/h>|off` holds it for shots and tests (`Renderer::rainForce`).
+- Debug view 11 (`view 11`): blue where the rain reaches, orange under cover, grey while it is dry.
+
+**Tests:**
+- `rain_fit_looks_straight_down_round_the_camera_on_a_grid` (new):
+  - the centre snaps to the 16 m grid;
+  - two cameras within a step get the same box, and one a step on gets the next;
+  - the camera's ground is the map's middle;
+  - a roof is nearer the eye than the ground under it;
+  - the map's +y is north;
+  - a sphere 150 m off is in the box and one 200 m off is not.
+- Unit tests: `rain_fit` 1/1, `weather_sim` 6/6. The command list (web/engine/commands.json) gains `rain`, and `view` gains 11.
+
+**Measured** (island_8_nature, the viewer with RT_GPU_TIMES=1 and RT_VSYNC=0, at the bus shelter (-3929.5 14.6 -503, pitch -12, yaw -20), still; medians of 120-frame windows):
+
+| | shadow stage (GPU ms) | the cascades' sum |
+|---|---|---|
+| dry (`rain 0`) | 2.53 | 2.53 |
+| raining (`rain 3`), the map kept | 2.52 | 2.53 |
+| raining, the map drawn every frame (`RT_RAIN_EVERY_FRAME=1`) | 3.40 | 2.59 |
+
+- **Dry, it costs nothing:** there is no pass, no draw list and no read.
+- **Raining, between draws, it costs nothing:** the map is kept as it is.
+- **One draw of the map costs about 0.8 ms of GPU.** It is drawn when the rain begins and again only when the camera moves a 16 m step: about one frame in a hundred at walking pace, more often from a car.
+- The scene stage does not change: debug view 11 is the map's only reader so far.
+- The earlier 2 fps and 16 fps on the overlay were not the pass: they were teleport frames (streaming at the new place) and another viewer running at the same time.
+
+**Seen** (`view 11` with `rain 3`; ~/Pictures/Raytracer/rain/):
+- `rainmap_bus_shelter_v2.png`: under the shelter roof the ground, the back panel and the bench are covered. The roof's edge on the ground is a straight soft line, no longer the texels' steps (the first try, `rainmap_bus_shelter.png`, read one texel unfiltered).
+- `rainmap_street_trees_v2.png`: under the trees, dappled covered patches where the leaves are. The facades now read open; only the window bays recessed under the floor above read covered. In the first try (`rainmap_street_trees.png`) they read orange striped with blue.
+- `rainmap_street_eaves_v2.png`: the street's facades read open. The near building's wall reads covered under its deep cornice, while the pilasters standing out from it read open. The first try's speckle there, the normal map, is gone (`rainmap_street_eaves.png`).
+- `rainmap_awning.png` and `rainmap_awning_normal.png`: a shop awning over a pavement covers the ground under it (taken before the wall fix).
+- Seen in passing: people standing under the shelter read blue in view 11. They are not in the map (they move), and whether a person is under cover is step 6's question, to be answered from the map at their head, not from their own surface.
+
+**Not yet** (#377's plan, steps 3–7): wetness and drying that read the map, then materials by porosity, puddles, people getting wet, drops and sound.

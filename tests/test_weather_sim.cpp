@@ -9,7 +9,9 @@
 #include "../src/engine/scripting/clouds_lua.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 
 using namespace engine;
 
@@ -182,4 +184,21 @@ TEST_CASE(air_temperature_follows_the_hour_the_season_the_cloud_and_the_height) 
     CHECK(feelsLikeC(20.0f, 15.0f) == 20.0f);                       // warm air: no chill
     CHECK(feelsLikeC(0.0f, 10.0f) < -5.0f);                         // 0 C in a 36 km/h wind feels like about -6
     CHECK(feelsLikeC(0.0f, 1.0f) == 0.0f);                          // ...still air: no chill
+}
+
+// THE WEATHER STEP'S COST (ADR-0611): a sub-step of the island-sized grid, timed (printed; the rain's part is its one
+// more pass beside the cloud's)
+TEST_CASE(weather_sim_a_step_costs) {
+    WeatherSim s;
+    s.init(madeWorld(), 0.0, 256);
+    WeatherSimInputs in = fairAfternoon();
+    in.weather.rainRate = 10.0f;
+    in.weather.rainCover = 0.6f;
+    s.settle(in, 1800.0);
+    in.dt = 600.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int k = 0; k < 10; ++k) s.step(in);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 10.0;
+    std::printf("    [weather] a 10-minute step of the 256^2 grid: %.2f ms\n", ms);
+    CHECK(ms > 0.0);
 }

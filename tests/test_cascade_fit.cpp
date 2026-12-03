@@ -230,3 +230,25 @@ TEST_CASE(the_widest_cascade_box_holds_the_others) {
     CHECK(taken > 1000);
     CHECK(outside > 1000);
 }
+
+// THE RAIN MAP'S BOX (ADR-0612): straight down round the camera, its centre on a 16 m grid -- the same box for every
+// camera within a step (drawn again only when it moves one), the camera's ground in the middle of the map, a roof above
+// it nearer the eye than the ground, and the map's +y north (-z)
+TEST_CASE(rain_fit_looks_straight_down_round_the_camera_on_a_grid) {
+    Vec3 a, b, c;
+    const CascadeFit f1 = computeRainFit(Vec3(103.0, 20.0, -55.0), 160.0, 16.0, 600.0, 600.0, &a);
+    computeRainFit(Vec3(100.0, 25.0, -50.0), 160.0, 16.0, 600.0, 600.0, &b);
+    computeRainFit(Vec3(121.0, 20.0, -55.0), 160.0, 16.0, 600.0, 600.0, &c);
+    CHECK(std::fabs(a.x - 96.0) < 1e-9 && std::fabs(a.z + 48.0) < 1e-9);
+    CHECK(std::fabs(b.x - a.x) < 1e-9 && std::fabs(b.z - a.z) < 1e-9);   // (within a step: the same square)
+    CHECK(std::fabs(c.x - 128.0) < 1e-9);                                 // (a step on: the next)
+    auto ndc = [&](const Vec3& p) { return f1.viewProj.transformPoint(p); };   // (orthographic: w is 1)
+    const Vec3 ground = ndc(Vec3(96.0, 0.0, -48.0)), roof = ndc(Vec3(96.0, 30.0, -48.0)), north = ndc(Vec3(96.0, 0.0, -100.0));
+    CHECK(std::fabs(ground.x) < 1e-6 && std::fabs(ground.y) < 1e-6);
+    CHECK(roof.z < ground.z);   // (the roof nearer the eye above: the first thing the rain meets)
+    CHECK(ground.z > 0.0 && ground.z < 1.0);
+    CHECK(north.y > 0.0);
+    Vec3 p;
+    CHECK(sphereInCascadeBox(f1, Vec3(96.0 + 150.0, 0.0, -48.0), 5.0, p));
+    CHECK(!sphereInCascadeBox(f1, Vec3(96.0 + 200.0, 0.0, -48.0), 5.0, p));
+}

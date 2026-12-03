@@ -1629,6 +1629,11 @@ void main() {
             tint = tints[clamp(ci, 0, 3)];
         }
         outColor = vec4(tint, 1.0);
+    } else if (dbg == 11) {
+        // THE RAIN MAP (ADR-0612): blue where the rain reaches, orange under cover; grey while it is dry (no map). Read with
+        // the surface's own normal (geomN), not the normal-mapped one: a brick's relief would scatter a wall's push outward
+        if (g.rainMap.x < 0.5) outColor = vec4(vec3(0.5), 1.0);
+        else outColor = vec4(mix(vec3(1.0, 0.45, 0.05), vec3(0.1, 0.35, 1.0), rainOpen(inWorldPos, geomN)), 1.0);
     } else if (dbg == 10) {
         // the environment reflection alone (the probe's, or the sky's): what every surface takes from its surroundings
         outColor = vec4(envSpecular * ambientShadow * g.cameraPosition.w, 1.0);

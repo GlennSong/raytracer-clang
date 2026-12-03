@@ -1188,6 +1188,11 @@ public:
     float windSpeed = 6.0f;
     float windGust = 0.35f;
     float windDrift[2] = {0.0f, 0.0f};   // m: how far the air has gone (Wind::drift): the gust patches' offset
+    // THE RAIN AT THE CAMERA (ADR-0612, #377 step 2): set each frame by WeatherSimSystem from the weather's field -- mm an
+    // hour falling where the camera is. Above 0 the rain map is kept (drawn top-down round the camera, again only when
+    // the camera has moved a step); at 0 its pass is skipped and nothing reads it.
+    float rainAtCamera = 0.0f;
+    float rainForce = -1.0f;   // >= 0: held at that (the `rain` command: shots, tests); < 0 the weather's
 
     // Resolution scale for the screen-space effect buffers (SSAO + SSR), a
     // fraction of the framebuffer. These effects are low/medium frequency, so

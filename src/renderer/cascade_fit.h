@@ -144,6 +144,33 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
     return cc;
 }
 
+// THE RAIN MAP'S BOX (ADR-0612, #377 step 2): the shadow-map machinery pointed straight down -- a square `radius` each
+// way round the camera, its centre snapped to a `step` grid (so the map is drawn again only when the camera has moved
+// a step, and nothing in it shimmers between), its eye `above` metres over the camera looking down, reaching `below`
+// metres under it. What it sees first from the sky is what the rain reaches; under a roof, an awning or a canopy a point
+// is covered. No receivers' slab: every depth reads it. `snapped` (out) is the grid point, to know when it moved.
+inline CascadeFit computeRainFit(const Vec3& cameraEye, Real radius, Real step, Real above, Real below, Vec3* snapped = nullptr) {
+    const Real s = std::max<Real>(step, 1e-3);
+    const Vec3 centre(std::round(cameraEye.x / s) * s, cameraEye.y, std::round(cameraEye.z / s) * s);
+    const Vec3 eye = centre + Vec3(0, above, 0);
+    // (looking down -y, its up the world's -z: the map's +y is north, as a top-down map reads)
+    const Mat4 lightView = Mat4::lookAt(eye, centre, Vec3(0, 0, -1));
+    const Mat4 lightProj = Mat4::orthographic(radius * 2.0, 1.0, 0.1, above + below);
+    CascadeFit f;
+    f.viewProj = lightProj * lightView;
+    f.lightView = lightView;
+    f.center = centre;
+    f.radius = radius;
+    f.splitFar = 0;
+    f.farDepth = above + below;
+    f.slab = false;
+    f.eye = cameraEye;
+    f.forward = Vec3(0, -1, 0);
+    f.toSun = Vec3(0, 1, 0);
+    if (snapped) *snapped = centre;
+    return f;
+}
+
 // THE CASCADE'S REACH (ADR-0580, ADR-0581): a sphere can throw a shadow into the cascade when it lies within the box's
 // sides as the sun sees them, at any height toward the sun (the shadow pass clamps a caster past the light's near end
 // onto it), and not wholly past the box's far end (there it could only write the empty depth). The box's x and y run
