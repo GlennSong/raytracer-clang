@@ -27,6 +27,8 @@ WeatherSimInputs inputsNow(FrameContext& ctx) {
         in.weather.inversion = now.live.inversion;
         in.weather.convection = now.live.convection;
         in.weather.lift = now.live.lift;
+        in.weather.rainRate = now.live.rainRate;
+        in.weather.rainCover = now.live.rainCover;
     });
     const double hours = ctx.view.lighting.clockHours >= 0.0f ? ctx.view.lighting.clockHours : 14.0;
     in.sunUp = static_cast<float>(std::sin((hours - 6.0) * PI / 12.0));
@@ -78,6 +80,23 @@ void WeatherSimSystem::begin(FrameContext& ctx) {
 }
 
 void WeatherSimSystem::publish(FrameContext& ctx) {
+    // THE ISLAND'S RAIN AND WARMTH ON THE WHOLE (ADR-0611): the means over the simulation's land, onto the weather now
+    if (snapshot_ && snapshot_->ready()) {
+        const WeatherSim& s = *snapshot_;
+        ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {
+            double rain = 0.0, warm = 0.0;
+            std::size_t n = 0;
+            for (std::size_t k = 0; k < s.land().size(); ++k) {
+                if (s.land()[k] < 0.5f) continue;
+                rain += s.rain()[k];
+                warm += temperatureHereC(now.air, s.cover()[k], s.height()[k]);
+                ++n;
+            }
+            now.rainMmH = n ? static_cast<float>(rain / n) : 0.0f;
+            now.temperatureC = n ? static_cast<float>(warm / n) : now.air.meanC + now.air.swingC;
+            now.meansIn = n > 0;
+        });
+    }
     WeatherField f;
     f.sim = std::move(snapshot_);
     f.version = ++version_;

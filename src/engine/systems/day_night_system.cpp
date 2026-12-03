@@ -525,7 +525,16 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         now.live = weatherActive ? weather.live() : weatherTargets(WeatherKind::Fair);
         now.active = weatherActive;
         now.kind = weatherActive ? weather.state : WeatherKind::Fair;
-        if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) *wn = now;
+        now.air = airTemperature(climate_, cycle.dayOfYear, cycle.latitudeDeg, cycle.timeOfDay * 24.0);   // (ADR-0611)
+        now.temperatureC = now.air.meanC + now.air.swingC;   // (until the simulation's means are in)
+        if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) {
+            if (wn->meansIn) {   // (the simulation's means, WeatherSimSystem's: kept)
+                now.rainMmH = wn->rainMmH;
+                now.temperatureC = wn->temperatureC;
+                now.meansIn = true;
+            }
+            *wn = now;
+        }
         else ctx.world.add<WeatherNow>(windEntity_, now);
         ctx.renderer.windDir[0] = static_cast<float>(wind.dir.x);
         ctx.renderer.windDir[1] = static_cast<float>(wind.dir.z);

@@ -8127,6 +8127,9 @@ bool LevelLoader::load(const std::string& path,
             odds("winter", dc.climate.winter);
             dc.climate.prevailingFromDeg = cj.value("prevailingFrom", dc.climate.prevailingFromDeg);
             dc.climate.windScale = cj.value("windScale", dc.climate.windScale);
+            dc.climate.summerMeanC = cj.value("summerMeanC", dc.climate.summerMeanC);   // (the air's warmth, ADR-0611)
+            dc.climate.winterMeanC = cj.value("winterMeanC", dc.climate.winterMeanC);
+            dc.climate.dayRangeC = cj.value("dayRangeC", dc.climate.dayRangeC);
         }
         world.add<DayNightConfig>(world.create(), dc);
     }

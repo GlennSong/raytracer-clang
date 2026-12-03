@@ -49,6 +49,14 @@ struct WeatherTargets {
     // THE SIMULATION's air (ADR-0390, sky/weather_sim.h): the humidity the sea gives it, the inversion's height (m),
     // how strongly sunlit land convects, and the large-scale lift (a front)
     float humidity = 0.80f, inversion = 2000.0f, convection = 1.0f, lift = 0.0f;
+    // THE RAIN (ADR-0611, sky/weather_sim.h): mm an hour where the simulation's cloud is whole, and the cloud a cell
+    // must have before any falls (fair's: none)
+    float rainRate = 0.0f, rainCover = 0.8f;
+};
+
+// THE AIR TEMPERATURE's hour (ADR-0611; airTemperature below)
+struct AirTemperature {
+    float meanC = 15.0f, swingC = 0.0f;
 };
 
 // THE WEATHER NOW, for the systems that follow it (WeatherSimSystem; rain and sound to come): DayNightSystem publishes
@@ -56,7 +64,13 @@ struct WeatherTargets {
 struct WeatherNow {
     WeatherTargets live;
     bool active = false;
-    WeatherKind kind = WeatherKind::Fair;   // the state it is in or easing to (the city's travel choice reads it, ADR-0610)
+    WeatherKind kind = WeatherKind::Fair;   // the state it is in or easing to
+    // THE AIR (ADR-0611): the hour's temperature (where it is: temperatureHereC with the simulation's cloud and the
+    // ground's height), and the island's rain and temperature on the whole -- the means over the simulation's land,
+    // WeatherSimSystem's (0 rain, the sea-level temperature, before it has stepped)
+    AirTemperature air;
+    float rainMmH = 0.0f, temperatureC = 15.0f;
+    bool meansIn = false;   // (the simulation has put its means in)
 };
 
 // The state's targets, from the weather data (clouds.lua; sky/cloud_book.cpp)
@@ -106,7 +120,35 @@ struct WeatherClimate {
     float winter[4] = {36.0f, 50.0f, 24.0f, 10.0f};
     float prevailingFromDeg = 225.0f;
     float windScale = 1.0f;
+    // THE AIR'S WARMTH (ADR-0611): the day's mean at sea level in midsummer and in midwinter (blended by the day of the
+    // year as the odds are), and the day's swing from its coolest, near dawn, to its warmest, mid-afternoon, under a
+    // clear sky. A level's climate sets them ("summerMeanC", "winterMeanC", "dayRangeC"). [~ estimates: a mild coast]
+    float summerMeanC = 22.0f, winterMeanC = 10.0f, dayRangeC = 8.0f;
 };
+
+// THE AIR TEMPERATURE (ADR-0611): the hour's, from the climate, the day of the year, the latitude and the hour --
+// `meanC` the day's mean at sea level, `swingC` the hour's way from it under a clear sky (+ in the afternoon, - before
+// dawn). Where it is: cloud holds the swing back (a grey day stays near the mean, a cloudy night does not cool), and
+// the air is 6.5 degrees cooler a kilometre up (the standard lapse rate). Feels like: the wind chills cold air (the
+// North American wind chill index, Environment Canada, for air at 10 C or under and wind over 4.8 km/h).
+inline AirTemperature airTemperature(const WeatherClimate& c, int dayOfYear, double latitudeDeg, double hours) {
+    const double w = 0.5 + 0.5 * std::cos((dayOfYear - 15) * 6.283185307179586 / 365.25);   // 1 midwinter (north)
+    const double wint = latitudeDeg < 0.0 ? 1.0 - w : w;
+    AirTemperature a;
+    a.meanC = static_cast<float>(c.summerMeanC + (c.winterMeanC - c.summerMeanC) * wint);
+    a.swingC = static_cast<float>(0.5 * c.dayRangeC * std::cos((hours - 15.0) * 6.283185307179586 / 24.0));
+    return a;
+}
+inline float temperatureHereC(const AirTemperature& a, float cloud, float heightM) {
+    const float held = 1.0f - 0.6f * std::clamp(cloud, 0.0f, 1.0f);
+    return a.meanC + a.swingC * held - 0.0065f * std::max(0.0f, heightM);
+}
+inline float feelsLikeC(float airC, float windMs) {
+    const float kmh = windMs * 3.6f;
+    if (airC > 10.0f || kmh <= 4.8f) return airC;
+    const float v = std::pow(kmh, 0.16f);
+    return 13.12f + 0.6215f * airC - 11.37f * v + 0.3965f * airC * v;
+}
 
 // The state a DAY opens with: the seed, the year and the day picked through the climate's odds for that day
 inline WeatherKind weatherForDay(uint32_t seed, int dayOfYear, int year, const WeatherClimate& c, double latitudeDeg) {
@@ -153,6 +195,7 @@ struct WeatherCycle {
     float typeLo = 0.47f, typeHi = 0.75f;
     float windSpeed = 6.0f, windGust = 0.35f;
     float humidity = 0.80f, inversion = 2000.0f, convection = 1.0f, lift = 0.0f;
+    float rainRate = 0.0f, rainCover = 0.8f;
 
     bool autoMode = false;
     double sinceStepHours = 0.0;   // in-world hours since the last auto roll
@@ -181,6 +224,8 @@ struct WeatherCycle {
         inversion += (t.inversion - inversion) * a;
         convection += (t.convection - convection) * a;
         lift += (t.lift - lift) * a;
+        rainRate += (t.rainRate - rainRate) * a;
+        rainCover += (t.rainCover - rainCover) * a;
     }
     // the live values as targets (WeatherNow)
     WeatherTargets live() const {
@@ -189,6 +234,7 @@ struct WeatherCycle {
         t.ambientScale = ambientScale; t.shadowSoften = shadowSoften; t.typeLo = typeLo; t.typeHi = typeHi;
         t.windSpeed = windSpeed; t.windGust = windGust;
         t.humidity = humidity; t.inversion = inversion; t.convection = convection; t.lift = lift;
+        t.rainRate = rainRate; t.rainCover = rainCover;
         return t;
     }
 
@@ -210,6 +256,8 @@ struct WeatherCycle {
         inversion = t.inversion;
         convection = t.convection;
         lift = t.lift;
+        rainRate = t.rainRate;
+        rainCover = t.rainCover;
     }
 
     // Advance the auto clock by in-world hours. At each kAutoHours boundary:

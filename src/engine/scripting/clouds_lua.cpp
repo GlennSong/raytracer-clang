@@ -86,11 +86,12 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         if (!lua_istable(L, -1)) return fail(std::string("weathers.") + names[k] + " is missing");
         const int t = lua_gettop(L);
         WeatherTargets& w = book.weathers[static_cast<std::size_t>(k)];
-        const char* keys[12] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
-                                "humidity", "inversion", "convection", "lift"};
-        float* fields[12] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
-                             &w.windSpeed, &w.windGust, &w.humidity, &w.inversion, &w.convection, &w.lift};
-        for (int f = 0; f < 12; ++f) {
+        const char* keys[14] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
+                                "humidity", "inversion", "convection", "lift", "rain", "rain_cover"};
+        float* fields[14] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
+                             &w.windSpeed, &w.windGust, &w.humidity, &w.inversion, &w.convection, &w.lift,
+                             &w.rainRate, &w.rainCover};
+        for (int f = 0; f < 14; ++f) {
             lua_getfield(L, t, keys[f]);
             if (!lua_isnumber(L, -1)) return fail(std::string("weathers.") + names[k] + "." + keys[f] + " is not a number");
             *fields[f] = static_cast<float>(lua_tonumber(L, -1));
@@ -102,6 +103,8 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         w.typeLo = range[0];
         w.typeHi = range[1];
         if (w.coverage < 0.0f || w.coverage > 1.0f) return fail(std::string("weathers.") + names[k] + ".coverage: 0..1");
+        if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f))
+            return fail(std::string("weathers.") + names[k] + ": rain >= 0, 0 < rain_cover < 1");
         lua_pop(L, 1);
     }
     lua_pop(L, 1);

@@ -304,7 +304,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
     Real footPerMetre = std::numeric_limits<Real>::infinity();   // weighted minutes a metre, at best
     for (const TravelMode& fm : cat.modes)
         if (!fm.roads && !fm.isTransit() && !fm.ownVehicle && has(fm) && fm.speed > 0)
-            footPerMetre = std::min(footPerMetre, fm.weightIn(req.weather) / (fm.speed * 60.0));
+            footPerMetre = std::min(footPerMetre, fm.weightIn(req.rainMmH, req.feelsLikeC) / (fm.speed * 60.0));
     TransitJourney sharedJourney;   // (the transit ways' journey with changes, ADR-0574)
     bool journeyDone = false;
     for (std::size_t i = 0; i < cat.modes.size(); ++i) {
@@ -337,7 +337,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
                 if (fm.roads || fm.isTransit() || fm.ownVehicle || !has(fm) || ruledOut(static_cast<int>(f))) continue;
                 TripLeg l;
                 if (!planLeg(nav, cat, static_cast<int>(f), a, b, l) || tooLong(fm, l)) continue;
-                const Real weighted = l.minutes * fm.weightIn(req.weather);
+                const Real weighted = l.minutes * fm.weightIn(req.rainMmH, req.feelsLikeC);
                 if (best.mode < 0 || weighted < bestWeighted) {
                     best = std::move(l);
                     bestWeighted = weighted;
@@ -406,7 +406,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
                     const std::vector<TransitTimetable::Stop>& st = tt->lines[static_cast<std::size_t>(r.line)].stops;
                     const TravelMode& rm = cat.modes[static_cast<std::size_t>(rowFor(r.line))];
                     bound += (st[static_cast<std::size_t>(r.board)].wait - prev).length() * footPerMetre +
-                             (rm.startMinutes + r.seconds / 60.0 + rm.endMinutes) * rm.weightIn(req.weather);
+                             (rm.startMinutes + r.seconds / 60.0 + rm.endMinutes) * rm.weightIn(req.rainMmH, req.feelsLikeC);
                     prev = st[static_cast<std::size_t>(r.alight)].wait;
                 }
                 bound += (req.to - prev).length() * footPerMetre;
@@ -466,7 +466,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
         if (o.possible) {
             for (const TripLeg& l : o.legs) {
                 o.minutes += l.minutes;
-                o.weighted += l.minutes * cat.modes[static_cast<std::size_t>(l.mode)].weightIn(req.weather);
+                o.weighted += l.minutes * cat.modes[static_cast<std::size_t>(l.mode)].weightIn(req.rainMmH, req.feelsLikeC);
             }
             bestSoFar = std::min(bestSoFar, o.weighted);
         } else {

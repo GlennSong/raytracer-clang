@@ -1,4 +1,5 @@
 #include "city_sim.h"
+#include "../../engine/sky/weather_sim.h"   // the weather's field (ADR-0611)
 #include "../../sim_phase.h"   // the guard on shared mutators (ADR-0560)
 #include "city_car.h"
 #include "city_brain.h"     // kerbSpacesOffered, kKerbLaneEndMargin: where a household's car stands (ADR-0573)
@@ -3672,6 +3673,22 @@ Vec2 CitySim::loopPoint(int loop, Real s, Vec2* tangent) const {
     const Real t = seg > 1e-9 ? (s - L.cum[k]) / seg : 0;
     if (tangent) *tangent = seg > 1e-9 ? (b - a) * (1.0 / seg) : Vec2(1, 0);
     return a + (b - a) * t;
+}
+
+CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {
+    WeatherHere h;
+    const Weather& w = weather_;
+    if (w.field && w.field->ready()) {
+        float u = 0, v = 0;
+        w.field->windAt(at.x, at.y, u, v);
+        h.rainMmH = w.field->rainAt(at.x, at.y);
+        const float air = engine::temperatureHereC(w.air, w.field->coverAt(at.x, at.y), w.field->heightAt(at.x, at.y));
+        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v));
+    } else {
+        h.rainMmH = w.rainMmH;
+        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs);
+    }
+    return h;
 }
 
 void CitySim::releaseSeat(Agent& a) {

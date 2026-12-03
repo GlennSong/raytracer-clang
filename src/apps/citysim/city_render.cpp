@@ -1,5 +1,6 @@
 #include "city_render.h"
 #include "../../engine/weather_cycle.h"   // WeatherNow: the weather the trips set out in (ADR-0610)
+#include "../../engine/sky/weather_sim.h"   // the weather's field (ADR-0611)
 #include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
 #include "../../sim_phase.h"   // the sim's thread cap (ADR-0560), the bake's phases (ADR-0561)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
@@ -3204,10 +3205,20 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
 
 void CityRenderSystem::step(World& world, Real dt) {
     if (!built_) return;
-    // THE WEATHER the trips set out in (ADR-0610): the sky's state, copied into the sim's own before its tick
-    world.each<engine::WeatherNow>([&](Entity, engine::WeatherNow& now) {
-        if (now.active) sim_.setWeather(static_cast<int>(now.kind));
-    });
+    // THE WEATHER the trips set out in (ADR-0610, ADR-0611): the sky's state, the hour's air and the simulation's last
+    // field, copied into the sim's own before its tick (unless a test holds its own)
+    if (!sim_.weatherHeld()) {
+        CitySim::Weather w = sim_.weather();
+        bool any = false;
+        world.each<engine::WeatherNow>([&](Entity, engine::WeatherNow& now) {
+            if (!now.active) return;
+            w.kind = static_cast<int>(now.kind);
+            w.air = now.air;
+            any = true;
+        });
+        world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
+        if (any) sim_.setWeather(std::move(w));
+    }
     stepIndoors(world, dt);
     // THE PLAYER AT A CAR'S WHEEL (ADR-0578): the driver's seat of the car they are in is theirs in the spot book (the
     // car is the group, its driver's seat spot 0) -- a household's, taken with its driver put out, or any other; let

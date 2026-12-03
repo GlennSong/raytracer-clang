@@ -27830,6 +27830,48 @@ And Glenn asked of the cars: "A lot of them should be occluded?" They were never
 
 **Left:** street trees could take the same cards if a street view ever shows their shadow cost. The CPU side of these frames is what limits them now.
 
+## ADR-0611 — It rains out of the simulated clouds, the air has a temperature, and a trip minds the rain and the cold where it sets out (step 1 of #377) (2026-12-03)
+
+**What it does:**
+- The weather simulation (ADR-0390) now rains. Where its cloud is thick and the air saturated, rain falls at the weather's rate. The rain takes its water out of the air, so a shower thins downwind.
+- The air has a temperature by the hour: from the season, the latitude and the time of day, held back under cloud, and colder with height. The wind chills cold air.
+- A person choosing how to go minds the rain falling and the cold they feel where and when they set out. Walking costs more in rain and in cold; the bus, the train and the car cost a little less. This replaces ADR-0610's island-wide storm weights.
+- Glenn (2026-12-02): "If it's cold or raining, a bus is more pleasant than walking." This is step 1 of the rain plan on #377. Steps 2 to 7 (the rain map, wetness, materials, puddles, people getting wet, drops and sound) follow, each with its own ADR.
+
+**Words:**
+- *Rain* (`WeatherSim::rainAt`, the field `rain()`): mm an hour falling, on the simulation's grid (256 cells a side over the island).
+  - A cell rains when its cloud is past the weather's `rain_cover` (clouds.lua) in saturated air: `rain rate × smoothstep(rain_cover, 1, cloud) × smoothstep(-0.02, 0.05, saturation)`.
+  - It dries the air: humidity falls by 0.02 an hour per mm an hour [~].
+  - The rates [~ estimates, set against the AMS glossary's bands: light 1, moderate 2.5–7.6, heavy over 7.6 mm/h]: storm 10 mm/h from a cover of 0.6, overcast 1.5 from 0.75, fair and clear none.
+- *Air temperature* (weather_cycle.h): one formula, worked out where it is asked, not a stepped field.
+  - `airTemperature(climate, day, latitude, hour)` gives the day's mean at sea level, blended from midsummer to midwinter as the weather's odds are. The level's climate sets them: `summerMeanC` 22, `winterMeanC` 10 [~ a mild coast].
+  - It also gives the hour's swing: half the day's range (`dayRangeC` 8) times a cosine peaking at 15:00 and lowest at 03:00.
+  - `temperatureHereC(air, cloud, height)`: the swing held back by up to 60% under cloud (a grey day stays near the mean; a cloudy night does not cool), less 6.5 C a kilometre up (the standard lapse rate).
+  - `feelsLikeC(air, wind)`: the North American wind chill index (Environment Canada) for air at 10 C or under and wind over 4.8 km/h; else the air's own.
+- *The weather a trip sets out in* (`CitySim::weatherAt(place)`): the rain falling there and how cold it feels there. It is read from the sim's own copy (`CitySim::Weather`): the sky's state, the hour's air, and the simulation's last field.
+  - The city's step copies them in before each tick, from `WeatherNow` and `WeatherField`. A test holds its own (`holdWeather`).
+  - The copy is written only between ticks and read during them, so every plan in a tick reads the same weather, at 1 thread or 24.
+  - With no field (no simulation running, as in the tests), it is the same everywhere: the given rain and wind, the air's own temperature. Its default is dry, 15 C and still.
+
+**Published** (`WeatherNow`, beside `kind`):
+- `air`: the hour's mean and swing (DayNightSystem).
+- `rainMmH` and `temperatureC`: the island's means over the simulation's land (WeatherSimSystem, at each handover; `meansIn` once it has).
+- The weather sim takes the weather's `rain` and `rain_cover` as inputs, eased between states like its humidity.
+
+**The travel choice** (travel.lua, data):
+
+| way | rain | cold |
+|---|---|---|
+| walk | ×(1 + 0.15 per mm/h), at most 2.5 | ×(1 + 0.03 per degree it feels under 12 C), at most 1.6 |
+| skateboard, scooter | ×(1 + 0.25 per mm/h), at most 3.0 | ×(1 + 0.04 per degree), at most 1.8 |
+| car, bus, train | ×(1 − 0.01 per mm/h), down to 0.95 | ×(1 − 0.005 per degree), down to 0.95 |
+
+- Light rain (1 mm/h) makes walking 1.15; moderate (4) 1.6; heavy (10) 2.5. At 2 C walking is 1.3.
+- The walks to a stop and from a car are walking's.
+- In dry, mild weather (no rain, feels 12 C or more) every factor is exactly 1, so fair-weather plans are byte for byte as before.
+- `TravelMode::weightIn(rain, feels)` is read at the planner's four weighings. `brain::World::weatherAt` gives the planner the weather; `TripRequest` carries it.
+- **Deleted:** ADR-0610's `weather = { overcast, storm }` weights and `TravelMode::weatherWeight`. A row that still says `weather` is refused with a pointer to `rain` and `cold`.
+
 ## ADR-0620 — The sea reaches the horizon: rings round the camera, fine near and coarse far, reading one sea map per pixel (2026-12-03, #380)
 
 **Words:**
@@ -27884,3 +27926,45 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 - **Discarding the land cells costs nothing measurable:** at the beach, the sea pass's share of the scene is within noise (3.17 → 3.31 ms).
 - **The horizon:** the old edge, a sand-coloured strip of sea bed and then brown haze at ±10 km, is gone. The sea meets the sky's haze. The river mouth and the surf read as before. Shots: `~/Pictures/Raytracer/sea/base2_*.png`, `sea2_*.png`.
 - **The mountainside's frame is still the terrain's shading** (#379), not the sea.
+
+**Measured** (`level_island_bus_study`: the island, every household on the brain, 20 minutes from 07:30, every plan watched; the weather held everywhere: fair is dry, 15 C and still; the rainy cold morning is 4 mm/h, 3 C and wind 8 m/s, which feels like −2.4 C):
+
+| plans | fair | rainy, cold |
+|---|---|---|
+| all | 38,100 | 37,990 |
+| bus | 746 | 5,263 (7.1 times) |
+| train | 3,680 | 4,350 |
+| car | 2,489 | 3,603 |
+| walk | 26,113 | 20,689 |
+| skateboard | 2,655 | 2,071 |
+| scooter | 1,876 | 1,462 |
+
+- The bus is possible on 12,845 trips (4,732 fair) and "no quicker" on 23,291 (31,516).
+- Between towns: bus 345 (239 fair), train 901 (1,037), car 293 (285).
+- **The fair run is byte for byte the run before this change**: every count the same.
+
+**1-vs-N** (the tests run with no weather simulation, so dry, 15 C and still): the same at 1, 4 and 24 threads, and unchanged.
+- river_town: state 0x8da1f14007bf9fe5, drawn 0xdf29071268a2534d.
+- The island: 0x724fda9392ab37f3, drawn 0x455abba4f7d85e87.
+
+**No re-pins:**
+- river_town's crowd and far cases and its 3 bus cases pass, and near_tier's driving hash is unchanged (0x4e4475a04782eb31).
+- near_tier's crowd case holds its weather fair (`holdWeather`, was `setWeather(1)`, #371).
+
+**Tests:**
+- `weather_sim_rains_out_of_thick_cloud_and_not_on_a_fair_day` (new): no rain anywhere on a fair afternoon. A storm rains 7.8 mm/h over the land against none over the sea upwind, never more than its 10, and leaves the air drier than the same storm with no rain.
+- `air_temperature_follows_the_hour_the_season_the_cloud_and_the_height` (new):
+  - ±4 C at 15:00 and 03:00;
+  - summer more than 10 C over winter, and the south's seasons flipped;
+  - a cloudy night between a clear one and the mean;
+  - 6.5 C colder a kilometre up;
+  - wind chill only in cold air: 0 C in 10 m/s feels like −7 C.
+- `trip_plan_rain_and_cold_send_a_walk_onto_the_bus` (was the storm case):
+  - the same trip walks when fair;
+  - it takes the bus in 4 mm/h (walking weighted exactly 1.6) and on a −8 C morning (1.6, the most);
+  - it still walks in a 0.5 mm/h shower.
+- Unit tests 1596/1596.
+
+**The weather step's cost:** one more pass over the grid per sub-step (the rain and the drying beside the cloud's update), and one pass at each handover for the land means. These are small beside the 30 pressure sweeps a sub-step already makes. Not measured apart.
+
+**Not yet** (#377's plan, steps 2–7, each its own ADR): the rain map from above, wetness and drying, materials by porosity, puddles, people getting wet, drops and sound. Snow, umbrellas and sheltering are later.

@@ -20,6 +20,9 @@ constexpr double kLiftMoisture = 0.30;     // how much a unit of lift brings the
 constexpr double kSaturation = 0.91;       // the humidity (with the lift's help) a cloud forms past
 constexpr double kCondense = 600.0;        // s: a cloud forms...
 constexpr double kEvaporate = 1500.0;      // ...and goes, slower: carried downwind meanwhile (the plumes)
+// THE RAIN (ADR-0611): how fast falling rain dries the air, per mm an hour (a heavy shower of ~10 mm/h takes a fifth
+// of the humidity's headroom an hour) [~ estimate]
+constexpr double kRainDry = 0.02 / 3600.0;
 constexpr int kPressureSweeps = 30;        // pressure sweeps a sub-step (warm-started; red-black SOR)
 constexpr double kOverRelax = 1.9;         // the over-relaxation (1: plain Gauss-Seidel)
 }  // namespace
@@ -49,6 +52,7 @@ void WeatherSim::init(const HeightRaster& terrain, double seaLevel, int n) {
     c_.assign(count, 0.0f);
     lift_.assign(count, 0.0f);
     conv_.assign(count, 0.0f);
+    r_.assign(count, 0.0f);
     p_.assign(count, 0.0f);
     div_.assign(count, 0.0f);
     tmp_.assign(count, 0.0f);
@@ -182,6 +186,10 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
         const double want = smoothstep(0.0, 0.12, sat) * (1.0 - above);
         const double tau = want > c_[k] ? kCondense : kEvaporate;
         c_[k] += static_cast<float>((want - c_[k]) * std::min(1.0, dt / tau));
+        // THE RAIN out of it: thick cloud past the weather's cover, in saturated air; the falling rain dries the air
+        const double thick = smoothstep(static_cast<double>(w.rainCover), 1.0, static_cast<double>(c_[k]));
+        r_[k] = static_cast<float>(w.rainRate * thick * smoothstep(-0.02, 0.05, sat));
+        q_[k] = static_cast<float>(std::max(0.0, q_[k] - r_[k] * kRainDry * dt));
     }
     advect(c_, u_, v_, dt, tmp_);
 }

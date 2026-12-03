@@ -21,6 +21,7 @@
 #include "city_buses.h"           // the people on the buses (ADR-0484)
 #include "city_poses.h"           // where the city's bodies are each fixed step (ADR-0454)
 #include "../../engine/spot_book.h"  // who is using which spot: the city's people and the player (ADR-0576)
+#include "../../engine/weather_cycle.h"   // AirTemperature (ADR-0611)
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,8 @@ struct CityResident;   // ...a resident with the agent brain
 struct CityHousehold;  // ...and the residents who share a household's cars (ADR-0443)
 class World;           // world.h: the entities, the households' cars among them (ADR-0444)
 }  // namespace engine
+
+namespace engine { class WeatherSim; }   // (the weather's field the trips read, ADR-0611)
 
 namespace citysim {
 
@@ -425,11 +428,27 @@ public:
     // made the travel window 12.5x too wide and launched roughly three quarters
     // of the population onto the road at load.
     void setHoursPerSecond(Real h) { hoursPerSecond_ = h; }
-    // THE WEATHER the city's trips set out in (ADR-0610): the sim's own state, an engine::WeatherKind as an int (0 clear,
-    // 1 fair, 2 overcast, 3 storm). Set between ticks -- the city's step copies the sky's weather in (WeatherNow), a test
-    // sets it -- and only read during one, so a plan made in a tick reads one value, whatever the threads.
-    void setWeather(int kind) { weather_ = kind < 0 ? 0 : kind > 3 ? 3 : kind; }
-    int weather() const { return weather_; }
+    // THE WEATHER the city's trips set out in (ADR-0610, ADR-0611): the sim's own copy -- the sky's state, the hour's air
+    // and the simulation's last field (its rain, cloud, wind and ground by place). Set between ticks -- the city's step
+    // copies the sky's in (WeatherNow, WeatherField) unless a test holds its own -- and only read during one, so a plan
+    // made in a tick reads one weather, whatever the threads. With no field (no simulation: the tests) it is the same
+    // everywhere: `rainMmH` and `windMs` as given, the air's own temperature.
+    struct Weather {
+        int kind = 1;                     // engine::WeatherKind: 0 clear, 1 fair, 2 overcast, 3 storm
+        engine::AirTemperature air;       // the hour's (a fair default: 15 C, no swing)
+        std::shared_ptr<const engine::WeatherSim> field;
+        float rainMmH = 0.0f, windMs = 0.0f;
+    };
+    struct WeatherHere {
+        float rainMmH = 0.0f, feelsLikeC = 15.0f;
+    };
+    void setWeather(Weather w) { weather_ = std::move(w); }
+    // hold the weather as set (a test's): the sky's is not copied in
+    void holdWeather(Weather w) { weather_ = std::move(w); weatherHeld_ = true; }
+    bool weatherHeld() const { return weatherHeld_; }
+    const Weather& weather() const { return weather_; }
+    // the rain falling and how cold it feels at `at` (the wind chilling cold air)
+    WeatherHere weatherAt(engine::Vec2 at) const;
     // The clock's hour now (the level's start hour, at load).
     void setClock(Real hours) {
         clockHours_ = std::fmod(hours, Real(24));
@@ -1324,7 +1343,8 @@ public:
 private:
     std::vector<SeatSpot> seats_;
     std::shared_ptr<engine::SpotBook> book_ = std::make_shared<engine::SpotBook>();
-    int weather_ = 1;   // (fair until told: setWeather)
+    Weather weather_;   // (fair until told: setWeather)
+    bool weatherHeld_ = false;
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };
     std::vector<Loop> loops_;
     std::vector<ActivityArea> areas_;

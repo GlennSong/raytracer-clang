@@ -121,3 +121,65 @@ TEST_CASE(weather_sim_places_the_maps_clouds_over_the_land) {
     CHECK(island > 0.15);
     CHECK(seaUpwind < 0.03);
 }
+
+// THE RAIN (ADR-0611): none on a fair afternoon; a stormy one rains where its cloud is thick, more over the land than
+// the clear sea upwind, and nowhere more than the weather's rate; the rain dries the air it falls from.
+TEST_CASE(weather_sim_rains_out_of_thick_cloud_and_not_on_a_fair_day) {
+    WeatherSim fair, storm, stormDry;
+    fair.init(madeWorld(), 0.0, 128);
+    fair.settle(fairAfternoon());
+    float most = 0.0f;
+    for (float r : fair.rain()) most = std::max(most, r);
+    CHECK(most == 0.0f);
+    WeatherSimInputs in = fairAfternoon();
+    in.weather.humidity = 0.95f;
+    in.weather.lift = 0.20f;
+    in.weather.convection = 1.6f;
+    in.weather.inversion = 9000.0f;
+    in.weather.rainRate = 10.0f;
+    in.weather.rainCover = 0.6f;
+    storm.init(madeWorld(), 0.0, 128);
+    storm.settle(in);
+    WeatherSimInputs noRain = in;
+    noRain.weather.rainRate = 0.0f;
+    stormDry.init(madeWorld(), 0.0, 128);
+    stormDry.settle(noRain);
+    double rainLand = 0, rainSea = 0, q = 0, qDry = 0;
+    int nLand = 0, nSea = 0;
+    float wettest = 0.0f;
+    for (int j = 0; j < storm.size(); ++j)
+        for (int i = 0; i < storm.size(); ++i) {
+            const double x = storm.originX() + (i + 0.5) * storm.cellSize(), z = storm.originZ() + (j + 0.5) * storm.cellSize();
+            const std::size_t k = static_cast<std::size_t>(j) * storm.size() + i;
+            wettest = std::max(wettest, storm.rain()[k]);
+            q += storm.humidity()[k];
+            qDry += stormDry.humidity()[k];
+            if (std::hypot(x, z) < 10000.0) { rainLand += storm.rain()[k]; ++nLand; }
+            if (x < -20000.0 && std::fabs(z) < 8000.0) { rainSea += storm.rain()[k]; ++nSea; }
+        }
+    std::printf("    [rain] storm: land %.2f mm/h, sea upwind %.2f, wettest %.2f; humidity %.4f against %.4f without rain\n",
+                rainLand / std::max(1, nLand), rainSea / std::max(1, nSea), wettest, q, qDry);
+    CHECK(rainLand / std::max(1, nLand) > 0.5);
+    CHECK(rainLand / std::max(1, nLand) > rainSea / std::max(1, nSea));
+    CHECK(wettest <= 10.0f + 1e-4f);
+    CHECK(q < qDry);   // (rain takes its water out of the air)
+}
+
+// THE AIR TEMPERATURE (ADR-0611; weather_cycle.h): warmer in the afternoon than before dawn and in summer than winter;
+// a cloudy night cooler than the mean by less than a clear one; 6.5 C colder a kilometre up; the wind chilling only cold
+// air.
+TEST_CASE(air_temperature_follows_the_hour_the_season_the_cloud_and_the_height) {
+    const WeatherClimate c;   // summer 22, winter 10, a day's range of 8
+    const AirTemperature afternoon = airTemperature(c, 196, 40.0, 15.0), dawn = airTemperature(c, 196, 40.0, 3.0);
+    const AirTemperature winter = airTemperature(c, 15, 40.0, 15.0), south = airTemperature(c, 15, -35.0, 15.0);
+    CHECK(afternoon.meanC + afternoon.swingC > dawn.meanC + dawn.swingC);
+    CHECK(std::fabs(afternoon.swingC - 4.0f) < 1e-4f && std::fabs(dawn.swingC + 4.0f) < 1e-4f);
+    CHECK(afternoon.meanC > winter.meanC + 10.0f);
+    CHECK(south.meanC > winter.meanC + 10.0f);   // (January is the south's summer)
+    const float clearNight = temperatureHereC(dawn, 0.0f, 0.0f), cloudyNight = temperatureHereC(dawn, 1.0f, 0.0f);
+    CHECK(cloudyNight > clearNight && cloudyNight < dawn.meanC);
+    CHECK(std::fabs(temperatureHereC(afternoon, 0.0f, 1000.0f) - (temperatureHereC(afternoon, 0.0f, 0.0f) - 6.5f)) < 1e-3f);
+    CHECK(feelsLikeC(20.0f, 15.0f) == 20.0f);                       // warm air: no chill
+    CHECK(feelsLikeC(0.0f, 10.0f) < -5.0f);                         // 0 C in a 36 km/h wind feels like about -6
+    CHECK(feelsLikeC(0.0f, 1.0f) == 0.0f);                          // ...still air: no chill
+}

@@ -391,9 +391,11 @@ TEST_CASE(trip_plan_bus_journey_changes_lines_where_two_meet) {
     }
 }
 
-// IN THE WEATHER (ADR-0610): the same trip in fair weather walks and in a storm takes the bus -- a minute on foot minded
-// 1.8 times in a storm, a minute of the ride 0.95 times (travel.lua's `weather`), the walk to the stop walking's.
-TEST_CASE(trip_plan_a_storm_sends_a_walk_onto_the_bus) {
+// IN THE RAIN AND THE COLD (ADR-0611): the same trip in fair weather walks and in rain takes the bus -- a minute on foot
+// minded more per mm an hour of rain and per degree it feels under 12 C, a minute of the ride a little less (travel.lua's
+// `rain` and `cold`), the walk to the stop walking's; and a cold dry morning sends it too, and a light shower alone does
+// not.
+TEST_CASE(trip_plan_rain_and_cold_send_a_walk_onto_the_bus) {
     const Street& s = longStreet();
     TransitTimetable tt;
     TransitTimetable::Line line;
@@ -405,23 +407,33 @@ TEST_CASE(trip_plan_a_storm_sends_a_walk_onto_the_bus) {
     TripNetwork nav = s.net();
     nav.transit = &tt;
     TravelCatalog cat = walkAndCar();
-    cat.modes[0].weatherWeight[3] = 1.8;   // walking, in a storm
+    cat.modes[0].rainPerMmH = 0.15;   // walking, in the rain...
+    cat.modes[0].rainMost = 2.5;
+    cat.modes[0].coldBelowC = 12;     // ...and in the cold
+    cat.modes[0].coldPerDegree = 0.03;
+    cat.modes[0].coldMost = 1.6;
     TravelMode bus;
     bus.name = "bus";
     bus.transit = "bus";
     bus.speed = 0;
-    bus.weatherWeight[3] = 0.95;
+    bus.rainPerMmH = -0.01;
+    bus.rainMost = 0.95;
     cat.modes.push_back(bus);
     // at the stop at 200 m, to a door at 700 m: walk 500 m (6 min); or wait 4, ride to 800 m, walk back 100 m
     TripRequest r;
     r.from = Vec2(200, -6);
     r.to = Vec2(700, -6);
-    r.weather = 1;
     const TripPlan fair = planTrip(nav, cat, r);
     CHECK(fair.valid() && fair.choice()->mode == 0);
-    r.weather = 3;
-    const TripPlan storm = planTrip(nav, cat, r);
-    std::printf("    fair: %s\n    storm: %s\n", fair.reason.c_str(), storm.reason.c_str());
-    CHECK(storm.valid() && storm.choice()->mode == 2);
-    CHECK(near(storm.options[0].weighted, 1.8 * storm.options[0].minutes, 1e-9));
+    r.rainMmH = 4;   // moderate rain: walking minded 1.6 times
+    const TripPlan rain = planTrip(nav, cat, r);
+    std::printf("    fair: %s\n    rain: %s\n", fair.reason.c_str(), rain.reason.c_str());
+    CHECK(rain.valid() && rain.choice()->mode == 2);
+    CHECK(near(rain.options[0].weighted, 1.6 * rain.options[0].minutes, 1e-9));
+    r.rainMmH = 0.5;   // a light shower: walking minded 1.075 times, not enough
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.rainMmH = 0;
+    r.feelsLikeC = -8;   // a bitter morning: 20 degrees under 12, minded 1.6 times (the most)
+    const TripPlan cold = planTrip(nav, cat, r);
+    CHECK(cold.choice()->mode == 2 && near(cold.options[0].weighted, 1.6 * cold.options[0].minutes, 1e-9));
 }

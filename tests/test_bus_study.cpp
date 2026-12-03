@@ -92,12 +92,18 @@ TEST_CASE(level_island_bus_study) {
     citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr);
     if (!bp) return;
-    // (RT_STUDY_WEATHER=storm, overcast, clear: the sim's weather forced for the run, ADR-0610; else fair)
-    if (const char* w = std::getenv("RT_STUDY_WEATHER")) {
-        const std::string ws = w;
-        sim.setWeather(ws == "clear" ? 0 : ws == "overcast" ? 2 : ws == "storm" ? 3 : 1);
+    // (the weather held for the run, ADR-0611: RT_STUDY_RAIN mm an hour and RT_STUDY_TEMP C everywhere, the wind
+    // RT_STUDY_WIND m/s; left out: fair -- dry, 15 C, still)
+    {
+        citysim::CitySim::Weather w;
+        if (const char* r = std::getenv("RT_STUDY_RAIN")) w.rainMmH = static_cast<float>(std::atof(r));
+        if (const char* t = std::getenv("RT_STUDY_TEMP")) w.air.meanC = static_cast<float>(std::atof(t));
+        if (const char* v = std::getenv("RT_STUDY_WIND")) w.windMs = static_cast<float>(std::atof(v));
+        sim.holdWeather(w);
+        const citysim::CitySim::WeatherHere here = sim.weatherAt(Vec2(-4057.9, -439.6));   // (Saltwood)
+        std::printf("    [study] the weather: rain %.1f mm/h, %.1f C, wind %.1f m/s: feels like %.1f C\n", w.rainMmH, w.air.meanC,
+                    w.windMs, here.feelsLikeC);
     }
-    std::printf("    [study] the weather: %d (0 clear, 1 fair, 2 overcast, 3 storm)\n", sim.weather());
     std::vector<Seen> seen;
     bp->watchPlans([&](Vec2 from, Vec2 to, const std::string& reason) { seen.push_back({from, to, reason}); });
     const int minutes = std::getenv("RT_STUDY_MINUTES") ? std::atoi(std::getenv("RT_STUDY_MINUTES")) : 20;
