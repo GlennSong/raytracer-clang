@@ -22,6 +22,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <algorithm>
 #include <unordered_map>
 #include <vector>
 
@@ -151,7 +153,42 @@ private:
     struct Slot {
         int32_t where = -2;   // -2 nowhere, -1 the dynamic list, else a cell
         int32_t pos = -1;
+        uint64_t stamp = 0;   // what it was filed by (stampOf): the same again, it is where it was (ADR-0588)
     };
+    // WHAT A DRAWABLE WAS FILED BY (ADR-0588): its pose, mesh, class and distances, hashed. The refresh re-files a slice
+    // of 4,000 entities and 4,000 groups a frame, and nearly all of them have not moved: one whose stamp is the one it
+    // was filed by is passed over (no bounds, no box, no cell lookup). A word at a time: a multiply and a rotate each (a
+    // byte at a time cost as much as the filing it saves).
+    static uint64_t stampBytes(uint64_t h, const void* p, std::size_t n) {
+        const unsigned char* b = static_cast<const unsigned char*>(p);
+        for (std::size_t k = 0; k < n; k += 8) {
+            uint64_t w = 0;
+            std::memcpy(&w, b + k, std::min<std::size_t>(8, n - k));
+            h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 29;
+        }
+        return h;
+    }
+    static uint64_t stampOf(const Transform& t, const Renderable& r) {
+        uint64_t h = 14695981039346656037ull;
+        const Real f[] = {t.position.x, t.position.y, t.position.z, t.orientation.x, t.orientation.y, t.orientation.z,
+                          t.orientation.w, t.scale.x, t.scale.y, t.scale.z, r.drawDistance, r.lodCell, r.lodAnchorReach};
+        h = stampBytes(h, f, sizeof f);
+        const uint32_t u[] = {r.mesh.index, static_cast<uint32_t>(r.drawClass), r.lodAnchored ? 1u : 0u};
+        h = stampBytes(h, u, sizeof u);
+        return h ? h : 1;
+    }
+    static uint64_t stampOf(const InstanceGroup& g) {
+        uint64_t h = 14695981039346656037ull;
+        const Real f[] = {g.boundsCenter.x, g.boundsCenter.y, g.boundsCenter.z, g.boundsRadius, g.drawDistance};
+        h = stampBytes(h, f, sizeof f);
+        const uint32_t u[] = {static_cast<uint32_t>(g.drawClass)};
+        h = stampBytes(h, u, sizeof u);
+        return h ? h : 1;
+    }
+    static bool filedAsIs(const std::vector<Slot>& slots, uint32_t i, uint64_t stamp) {
+        return i < slots.size() && slots[i].where != -2 && slots[i].stamp == stamp;
+    }
 
     int cellFor(const Vec3& p) {
         const int64_t cx = static_cast<int64_t>(std::floor(p.x / kCell)), cz = static_cast<int64_t>(std::floor(p.z / kCell));
@@ -197,7 +234,9 @@ private:
         const Transform* t = tPool.get(i);
         const Renderable* r = rPool.get(i);
         if (!t || !r) { removeFrom(eSlot_, i, true); return; }
-        if (!isStatic(r->drawClass)) { placeIn(eSlot_, i, -1, true); return; }
+        const uint64_t stamp = stampOf(*t, *r);
+        if (filedAsIs(eSlot_, i, stamp)) return;
+        if (!isStatic(r->drawClass)) { placeIn(eSlot_, i, -1, true); eSlot_[i].stamp = stamp; return; }
         const BoundingSphere b = renderer.getMeshBounds(r->mesh);
         Vec3 lo, hi;
         transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
@@ -205,16 +244,20 @@ private:
         grow(cells_[static_cast<std::size_t>(c)], lo, hi);
         note(cells_[static_cast<std::size_t>(c)], r->drawDistance, r->drawClass, std::max(r->lodCell, r->lodAnchored ? r->lodAnchorReach : Real(0)));
         placeIn(eSlot_, i, c, true);
+        eSlot_[i].stamp = stamp;
     }
     void classifyGroup(uint32_t i, SparseSet<InstanceGroup>& gPool) {
         const InstanceGroup* g = gPool.get(i);
         if (!g) { removeFrom(gSlot_, i, false); return; }
-        if (!isStatic(g->drawClass)) { placeIn(gSlot_, i, -1, false); return; }
+        if (!isStatic(g->drawClass)) { placeIn(gSlot_, i, -1, false); return; }   // (a mover's bounds change every bake)
+        const uint64_t stamp = stampOf(*g);
+        if (filedAsIs(gSlot_, i, stamp)) return;
         const Vec3 r(g->boundsRadius, g->boundsRadius, g->boundsRadius);
         const int c = cellFor(g->boundsCenter);
         grow(cells_[static_cast<std::size_t>(c)], g->boundsCenter - r, g->boundsCenter + r);
         note(cells_[static_cast<std::size_t>(c)], g->drawDistance, g->drawClass);
         placeIn(gSlot_, i, c, false);
+        gSlot_[i].stamp = stamp;
     }
 
     std::unordered_map<int64_t, int> cellOf_;

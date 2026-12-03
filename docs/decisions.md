@@ -27998,3 +27998,19 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 | Tower view | 3.53 -> 2.81 | 45,522 -> ~6,650 (plus ~5,300 runs) | 3.49 |
 | Carrcombe | 3.03 -> 2.42 | | 3.10 |
 
+## ADR-0588 — The draw index passes over a drawable that has not moved since it was filed (2026-12-03, #364)
+
+**Words:**
+- *Stamp*: a hash of what a drawable was filed by -- its pose, mesh, draw class and distances -- kept in its slot of the draw index.
+
+**Why:** the draw index (ADR-0583's) re-files a slice of 4,000 entities and 4,000 groups every frame, so that a static thing that moves reaches its new cell within a few frames. Nearly all of them have not moved, and each was filed again all the same: its mesh bounds, its world box, the cell lookup. 0.79 ms a frame at the tower view.
+
+**What happens:**
+- **Each slot keeps its stamp** (draw_index.h `Slot::stamp`, `stampOf`). A drawable whose stamp is the one it was filed by, and which is still filed, is passed over. A moved, re-meshed, reclassed or re-distanced one has another stamp and is filed again as before. A mover's group (a sim body) goes to the short list as before, without a stamp: its bounds change every bake.
+- **The stamp is cheap**: the fields mixed a 64-bit word at a time. A first version hashed them a byte at a time, which cost what it saved (0.79 -> 0.76 ms).
+- Not caught: a mesh re-uploaded with new bounds under the same handle keeps its old cell box until it moves.
+
+**Checks:** the instancing, cull and group unit cases; the hash cases of ADR-0587 (this change was in the same build).
+
+**Measured** (as ADR-0587): the draw index's refresh 0.79 -> 0.27 ms at the tower view, 0.78 -> 0.26 at Carrcombe.
+
