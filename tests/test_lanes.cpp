@@ -1836,7 +1836,7 @@ void checkLaneGraph(const std::string& name, const LaneGraphKnown& known = LaneG
     // start and end); neighbours side by side; a short section reported
     int badShare = 0, badNeighbours = 0;
     for (uint32_t s = 0; s < G.sections.size(); ++s) {
-        const Section& sec = G.sections[s];
+        const LaneSection& sec = G.sections[s];
         const SectionSource& ss = lg.sectionSources[s];
         const EdgeSpec& e = r.graph.edges[static_cast<std::size_t>(ss.edge)];
         std::vector<Vec2> starts, ends;
@@ -2886,7 +2886,7 @@ uint32_t addTestPath(LaneGraph& g, std::vector<std::vector<PathId>>& next, PathK
 }
 // Puts a lane in a section of its own.
 void ownSection(LaneGraph& g, uint32_t lane) {
-    Section s;
+    LaneSection s;
     s.lanes = Range{static_cast<uint32_t>(g.sectionLanes.size()), 1};
     s.lines = Range{static_cast<uint32_t>(g.laneLines.size()), 0};
     g.paths[lane].section = SectionId(static_cast<uint32_t>(g.sections.size()));
@@ -2939,7 +2939,7 @@ HandGraph handGraph(const std::vector<double>& bearings, const std::vector<uint3
     std::vector<Vec2> ends;
     for (int side = 0; side < 2; ++side)
         for (const HandLeg& leg : side == 0 ? arriving : leaving) {
-            Section sec;
+            LaneSection sec;
             sec.lanes.first = static_cast<uint32_t>(g.sectionLanes.size());
             sec.lines.first = static_cast<uint32_t>(g.laneLines.size());
             for (std::size_t k = 0; k < leg.lanes.size(); ++k) {

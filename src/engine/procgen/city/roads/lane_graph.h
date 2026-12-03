@@ -156,7 +156,10 @@ struct LaneLine {
 };
 
 // LANES SIDE BY SIDE with the same start and end, so "the lane to my kerb side" is one lane all the way along.
-struct Section {
+// (LaneSection, not Section: engine::Section is the building toolkit's outline (section.h). Two types of one name in
+// one namespace broke the one-definition rule; with GCC the linker kept one type's vector code for both, and
+// the_complex_is_a_mass_of_its_cells freed a building Section with the lane graph's code. ADR-0600, #371.)
+struct LaneSection {
     Range lanes;                   // into LaneGraph::sectionLanes, offside to kerb
     Range lines;                   // into LaneGraph::laneLines: one fewer than lanes, line i between lane i and i + 1
 };
@@ -300,7 +303,7 @@ struct LaneGraph {
     std::vector<std::string> vehicleTagNames;
 
     std::vector<Path> paths;
-    std::vector<Section> sections;
+    std::vector<LaneSection> sections;
     std::vector<Junction> junctions;
     std::vector<CrossingPoint> crossings;   // junction by junction (those on no junction last), then by (a, other side,
                                             // other, aFrom)
@@ -365,7 +368,7 @@ struct LaneGraph {
 };
 
 bool operator==(const Path& a, const Path& b);
-bool operator==(const Section& a, const Section& b);
+bool operator==(const LaneSection& a, const LaneSection& b);
 bool operator==(const CrossingPoint& a, const CrossingPoint& b);
 bool operator==(const Crosswalk& a, const Crosswalk& b);
 bool operator==(const Track& a, const Track& b);

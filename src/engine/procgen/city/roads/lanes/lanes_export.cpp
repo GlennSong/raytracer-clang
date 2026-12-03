@@ -195,7 +195,7 @@ bool writeLaneGraphSvg(const RoadModel& model, const std::string& path, const La
     f << "</g>\n";
     // where each section starts: a tick across its lanes
     f << "<g id='section-starts' stroke='#333' stroke-width='" << kGraphSvgTickStroke << "'>\n";
-    for (const Section& s : g.sections) {
+    for (const LaneSection& s : g.sections) {
         if (s.lanes.count == 0 || s.lanes.end() > g.sectionLanes.size()) continue;
         const PathId first = g.sectionLanes[s.lanes.first], last = g.sectionLanes[s.lanes.end() - 1];
         const Vec2 n = perp(g.directionAt(first, 0));

@@ -17,6 +17,7 @@
 struct TestCase {
     std::string name;
     std::function<void()> fn;
+    std::string file;   // the source file the case is in (__FILE__): RT_TEST_FILE picks by it
 };
 
 inline std::vector<TestCase>& testRegistry() {
@@ -35,14 +36,14 @@ inline int& currentCaseFailedChecks() {
 }
 
 struct TestRegistrar {
-    TestRegistrar(const std::string& name, std::function<void()> fn) {
-        testRegistry().push_back({name, std::move(fn)});
+    TestRegistrar(const std::string& name, std::function<void()> fn, const char* file = "") {
+        testRegistry().push_back({name, std::move(fn), file ? file : ""});
     }
 };
 
 #define TEST_CASE(name)                                                       \
     static void name();                                                       \
-    static TestRegistrar registrar_##name(#name, name);                       \
+    static TestRegistrar registrar_##name(#name, name, __FILE__);             \
     static void name()
 
 #define CHECK(cond)                                                           \
@@ -74,8 +75,15 @@ inline int runAllTests() {
     // RT_TEST_FILTER=<substring> runs only the cases whose name contains it.
     // The whole suite takes minutes; iterating on one measurement should not.
     const char* filter = std::getenv("RT_TEST_FILTER");
+    // RT_TEST_FILE=<substring> runs only the cases whose source file's path contains it; RT_TEST_FILE=!<substring>
+    // only the others. How ctest splits one binary into entries that each fit its timeout (ADR-0600: level_tests).
+    const char* fileFilter = std::getenv("RT_TEST_FILE");
+    const bool fileExclude = fileFilter && fileFilter[0] == '!';
+    const std::string fileSub = fileFilter ? std::string(fileExclude ? fileFilter + 1 : fileFilter) : std::string();
     for (auto& testCase : testRegistry()) {
         if (filter && *filter && testCase.name.find(filter) == std::string::npos)
+            continue;
+        if (!fileSub.empty() && (testCase.file.find(fileSub) != std::string::npos) == fileExclude)
             continue;
         ++totalCases;
         currentCaseFailedChecks() = 0;

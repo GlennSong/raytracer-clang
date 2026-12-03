@@ -1164,10 +1164,15 @@ target_link_libraries(level_tests PRIVATE citysim engine_core)
 # Reads assets/levels + assets/scripts from the source tree, like the game does.
 target_compile_definitions(level_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # from the repo: the tests read assets/ by relative path (street names, the sign font, places)
-add_test(NAME level_tests COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-# Loading every shipped city is minutes of procgen; the default 1500s ctest
-# timeout is generous but not obviously enough on a cold CI runner.
-set_tests_properties(level_tests PROPERTIES TIMEOUT 1800)
+# TWO ENTRIES, split by source file (ADR-0600, #371): run whole, the push run hit the 1800 s cap on every run from
+# 2026-11-25 to 2026-12-02 on both platforms, stopping in traffic_lab_v2 with 22 cases never run. The levels half holds
+# every case of test_levels_playable.cpp (the shipped levels loaded ONCE, ~800 s cold on a runner, and the cities'
+# cases); the labs half the rest (traffic_lab_v2, brain_lab, river_town_crowd, island_brain, bus_study, walk_join).
+# The nightly runs the binary whole. Loading every shipped city is minutes of procgen: the cap stays 1800 s each.
+add_test(NAME level_tests_levels COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(level_tests_levels PROPERTIES TIMEOUT 1800 ENVIRONMENT "RT_TEST_FILE=test_levels_playable")
+add_test(NAME level_tests_labs COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(level_tests_labs PROPERTIES TIMEOUT 1800 ENVIRONMENT "RT_TEST_FILE=!test_levels_playable")
 
 # ============================================================
 # Headless demos (tools/): small programs that show the engine systems in

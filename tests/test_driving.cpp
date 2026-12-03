@@ -28,7 +28,7 @@ engine::RoadModel twoLanes() {
     engine::RoadModel m;   // the road model the driving is handed: its lane table laid by hand, nothing stated on it
     engine::LaneGraph& g = m.laneLevel;
     g.vehicleTagNames = {kTestTag};
-    engine::Section s;
+    engine::LaneSection s;
     s.lanes.count = 2;
     s.lines.count = 1;
     for (uint32_t i = 0; i < 2; ++i) {

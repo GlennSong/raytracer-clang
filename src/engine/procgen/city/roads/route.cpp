@@ -18,7 +18,7 @@ using engine::LaneGraph;
 using engine::Path;
 using engine::PathId;
 using engine::PathKind;
-using engine::Section;
+using engine::LaneSection;
 using engine::SectionId;
 
 constexpr Real kForever = std::numeric_limits<Real>::infinity();
@@ -37,7 +37,7 @@ bool inSoundSection(const LaneGraph& g, PathId lane) {
     if (!knownPath(g, lane)) return false;
     const Path& p = g.paths[lane.index];
     if (p.kind != PathKind::Lane || !p.section.valid() || p.section.index >= g.sections.size()) return false;
-    const Section& s = g.sections[p.section.index];
+    const LaneSection& s = g.sections[p.section.index];
     return inRange(s.lanes, g.sectionLanes.size()) && p.indexInSection < s.lanes.count &&
            g.sectionLanes[s.lanes.first + p.indexInSection] == lane;
 }
@@ -48,7 +48,7 @@ bool inSoundSection(const LaneGraph& g, PathId lane) {
 PathId sidestep(const LaneGraph& g, PathId lane, bool towardKerb) {
     if (!inSoundSection(g, lane)) return PathId();
     const Path& p = g.paths[lane.index];
-    const Section& s = g.sections[p.section.index];
+    const LaneSection& s = g.sections[p.section.index];
     if (!inRange(s.lines, g.laneLines.size()) || s.lines.count + 1 != s.lanes.count) return PathId();
     const uint32_t k = p.indexInSection;
     if (towardKerb) {
@@ -380,7 +380,7 @@ RouteBounds studyRoads(const engine::RoadModel& model) {
             b.widestGap = std::max(b.widestGap, engine::distance(end, roads.points[c.first]));
         });
     }
-    for (const Section& s : roads.sections) {
+    for (const LaneSection& s : roads.sections) {
         if (!inRange(s.lanes, roads.sectionLanes.size())) continue;
         for (uint32_t k = 1; k < s.lanes.count; ++k) {
             const PathId a = roads.sectionLanes[s.lanes.first + k - 1];
@@ -422,7 +422,7 @@ Route findRoute(const engine::RoadModel& model, const RouteBounds& bounds, const
     uint32_t startSlot = 0;
     const bool startInSection = inSoundSection(roads, from.path);
     if (startInSection) {
-        const Section& s = roads.sections[startPath.section.index];
+        const LaneSection& s = roads.sections[startPath.section.index];
         for (uint32_t k = 0; k < s.lanes.count; ++k) startNodes.push_back(roads.sectionLanes[s.lanes.first + k]);
         startSlot = startPath.indexInSection;
     } else {
@@ -461,7 +461,7 @@ Route findRoute(const engine::RoadModel& model, const RouteBounds& bounds, const
         if (sectionSeconds) {
             for (uint32_t s = 0; s < sectionSeconds->size() && s < roads.sections.size(); ++s) {
                 const Real secs = (*sectionSeconds)[s];
-                const Section& sec = roads.sections[s];
+                const LaneSection& sec = roads.sections[s];
                 if (!(secs > 0) || !inRange(sec.lanes, roads.sectionLanes.size())) continue;
                 for (uint32_t k = 0; k < sec.lanes.count; ++k) {
                     const PathId l = roads.sectionLanes[sec.lanes.first + k];
@@ -597,7 +597,7 @@ Route findRoute(const engine::RoadModel& model, const RouteBounds& bounds, const
         RouteLeg& leg = r.legs[i];
         leg.firstLane = static_cast<uint32_t>(r.lanes.size());
         if (leg.section.valid()) {
-            const Section& s = roads.sections[leg.section.index];
+            const LaneSection& s = roads.sections[leg.section.index];
             for (uint32_t k = 0; k < s.lanes.count; ++k) {
                 RouteLane rl;
                 rl.lane = roads.sectionLanes[s.lanes.first + k];

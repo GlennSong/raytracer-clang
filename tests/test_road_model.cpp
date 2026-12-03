@@ -1250,7 +1250,7 @@ TEST_CASE(road_model_12_the_lane_level_is_a_table_built_from_the_model) {
     // the lines before a stop line are solid within the stated stretch, and may be crossed further back
     {
         uint32_t solid = 0, open = 0;
-        for (const Section& s : G.sections)
+        for (const LaneSection& s : G.sections)
             for (uint32_t k = s.lines.first; k < s.lines.end(); ++k) (G.laneLines[k].crossFromOffside ? open : solid)++;
         CHECK(solid > 0 && open > 0);
     }

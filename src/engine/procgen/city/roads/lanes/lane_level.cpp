@@ -670,7 +670,7 @@ LaneGraphBuild buildLaneLevel(const Result& r, RoadModel& model, const LaneGraph
                 return sa != sb ? sa < sb : pieces[a].lane < pieces[b].lane;
             });
             const SectionId sid(static_cast<uint32_t>(G.sections.size()));
-            Section sec;
+            LaneSection sec;
             sec.lanes.first = static_cast<uint32_t>(G.sectionLanes.size());
             sec.lines.first = static_cast<uint32_t>(G.laneLines.size());
             for (std::size_t k = 0; k < in.size(); ++k) {

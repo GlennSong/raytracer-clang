@@ -69,7 +69,7 @@ Path makePath(LaneGraph& g, const TestRoadSpec& spec, PathKind kind, const std::
 SectionId addSection(engine::RoadModel& m, const TestRoadSpec& spec, const Vec2& start, const Vec2& end, const Vec2& kerb) {
     LaneGraph& g = m.laneLevel;
     const SectionId id(static_cast<uint32_t>(g.sections.size()));
-    engine::Section s;
+    engine::LaneSection s;
     uint32_t street = engine::kNoIndex;
     s.lanes.first = static_cast<uint32_t>(g.sectionLanes.size());
     s.lanes.count = spec.lanesEachWay;
@@ -240,7 +240,7 @@ Heading farTurnFrom(Heading h, driving::DrivesOn drivesOn) { return opposite(nea
 engine::PathId TestRoads::laneOf(SectionId s, uint32_t k) const {
     const LaneGraph& graph = model.laneLevel;
     if (!s.valid() || s.index >= graph.sections.size()) return PathId();
-    const engine::Section& sec = graph.sections[s.index];
+    const engine::LaneSection& sec = graph.sections[s.index];
     return k < sec.lanes.count ? graph.sectionLanes[sec.lanes.first + k] : PathId();
 }
 
@@ -378,7 +378,7 @@ TestRoads mergeRoads(bool joiningLaneFirst, bool stated, const TestRoadSpec& spe
     // One lane in a section of its own, along `pts`, on a street of its own that posts the spec's limit.
     const auto addLane = [&](const std::vector<Vec2>& pts) {
         const SectionId id(static_cast<uint32_t>(g.sections.size()));
-        engine::Section sec;
+        engine::LaneSection sec;
         sec.lanes.first = static_cast<uint32_t>(g.sectionLanes.size());
         sec.lanes.count = 1;
         sec.lines.first = static_cast<uint32_t>(g.laneLines.size());

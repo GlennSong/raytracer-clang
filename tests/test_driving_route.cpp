@@ -94,7 +94,7 @@ engine::PathId addIsolatedLane(engine::RoadModel& m) {
     p.section = sid;
     p.next.first = static_cast<uint32_t>(g.nextPaths.size());
     g.paths.push_back(p);
-    engine::Section s;
+    engine::LaneSection s;
     s.lanes.first = static_cast<uint32_t>(g.sectionLanes.size());
     s.lanes.count = 1;
     s.lines.first = static_cast<uint32_t>(g.laneLines.size());
@@ -319,7 +319,7 @@ TEST_CASE(route_lane_changes_table_for_a_far_turn) {
 
         // A line that may not be crossed from the kerb side in the last section before the turn: there the kerb-side
         // lane cannot finish; before it, it can still change.
-        const engine::Section& sec = t.model.laneLevel.sections[t.sectionLeaving(1, 1, Heading::East).index];
+        const engine::LaneSection& sec = t.model.laneLevel.sections[t.sectionLeaving(1, 1, Heading::East).index];
         t.model.laneLevel.laneLines[sec.lines.first].crossFromKerbside = false;
         checkValid(t.model.laneLevel, "one solid line");
         const Route solid = route(t, at(start, 10), to);
@@ -436,7 +436,7 @@ TEST_CASE(route_class_tags_and_turning_radius) {
     // A street open only to another tag: the test car goes round it.
     const engine::SectionId closed = before.legs[2].section;
     t.model.laneLevel.vehicleTagNames.push_back("test_other");
-    const engine::Section& sec = t.model.laneLevel.sections[closed.index];
+    const engine::LaneSection& sec = t.model.laneLevel.sections[closed.index];
     for (uint32_t k = 0; k < sec.lanes.count; ++k) t.model.laneLevel.paths[t.model.laneLevel.sectionLanes[sec.lanes.first + k].index].vehicleTags = 2;
     checkValid(t.model.laneLevel, "one street closed");
     const Route round = route(t, from, to);
@@ -559,7 +559,7 @@ TEST_CASE(route_no_route_plain_reason_and_in_driving) {
     CHECK(routeHash(other) == keptHash);
     TestRoads slowed = t;
     const engine::SectionId first = kept->legs.size() > 1 ? kept->legs[1].section : kept->legs[0].section;
-    const engine::Section& sec = slowed.model.laneLevel.sections[first.index];
+    const engine::LaneSection& sec = slowed.model.laneLevel.sections[first.index];
     // (the limit is the street's: stated once, on the road model)
     slowed.model.streets[slowed.model.laneLevel.paths[slowed.model.laneLevel.sectionLanes[sec.lanes.first].index].street].speedLimit = 1;
     Driving d2(&slowed.model);
