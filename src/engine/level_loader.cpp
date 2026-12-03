@@ -5210,11 +5210,11 @@ bool LevelLoader::load(const std::string& path,
         // rebuild flatten = base + fresh roads without double-applying or leaving ghosts.
         world.each<TerrainLodConfig>(
             [&](Entity, TerrainLodConfig& c) { c.baseFlatten = baseFlatten; });
-        // Water surface (ocean / lake): a flat plane at seaLevel emitted only where
-        // the NATURAL terrain floor dips below it. Drawn with the Water surface
-        // shader (waves + depth-graded colour + shoreline foam baked into UV,
-        // animated on windTime; low roughness + <1 opacity for SSR reflection and
-        // fresnel). Uses levelGround (the un-carved floor) so it fills real basins.
+        // THE SEA (ADR-0620): one bake of the water over the region (the sea map: depth, shore distance and which cells
+        // are wet, where the NATURAL terrain floor dips below the sea), drawn as rings that follow the camera out to the
+        // horizon -- fine near, coarse far -- which read the map per pixel. The map's cells are also the swimmer's Sea
+        // and where the rivers stop. Shaded by the Water surface (waves + depth-graded colour + shoreline foam,
+        // animated on windTime; low roughness + <1 opacity for SSR reflection and fresnel).
         std::vector<std::vector<Vec2>> seaCells;   // the ocean's cells: the rivers stop at them
         if (root["terrain"].contains("water") || root.contains("water")) {
             const json& w = root.contains("water") ? root["water"]
@@ -5244,8 +5244,8 @@ bool LevelLoader::load(const std::string& path,
                     return hyp->onShelf(x, z) ? std::min(h, terrainHeight(*wet, *dn, x, z)) : h;
                 };
             }
-            RenderMesh wmesh = engine::buildWaterMesh(waterFloor, wp);
-            seaCells = engine::waterMeshCells(waterFloor, wp);
+            const engine::SeaMap seaMap = engine::buildSeaMap(waterFloor, wp);
+            seaCells = engine::seaMapCells(seaMap);
             if (!seaCells.empty()) {   // where the sea is, for whatever needs to know (the surf you hear, #65)
                 std::vector<std::array<double, 4>> boxes;
                 for (const auto& cell : seaCells) {
@@ -5265,7 +5265,11 @@ bool LevelLoader::load(const std::string& path,
                 if (!boxes.empty()) world.add<Sea>(world.create(), std::move(sea));
                 std::fprintf(stderr, "[water] %zu sea cells, %zu of them open sea\n", boxes.size(), openCount);
             }
-            if (!wmesh.vertices.empty()) {
+            if (!seaCells.empty()) {
+                const engine::SeaRingParams rp = readSeaRingParams(w);
+                RenderMesh wmesh = engine::seaRings(rp, wp.seaLevel, &seaMap);
+                std::fprintf(stderr, "[water] sea rings: %d rings, %zu triangles, reaching %.0f m; sea map %d x %d at %.0f m\n",
+                             rp.levels(), wmesh.indices.size() / 3, rp.halfWidth(rp.levels() - 1), seaMap.nx, seaMap.nz, seaMap.cell);
                 Entity we = world.create();
                 world.add<Transform>(we, Transform{});
                 world.add<PrevTransform>(we, PrevTransform{Transform{}});
@@ -5278,6 +5282,16 @@ bool LevelLoader::load(const std::string& path,
                 wr.material.roughness = static_cast<float>(w.value("roughness", 0.06));
                 wr.material.opacity = static_cast<float>(w.value("opacity", 0.72));
                 wr.material.setSurface(RenderMaterial::Surface::Water);
+                // the rings move with the camera (mesh.vert), and read the sea map per pixel (mesh.frag)
+                wr.material.flags |= RenderMaterial::FLAG_CAMERA_GRID;
+                wr.material.gridCell = static_cast<float>(rp.cell);
+                wr.material.gridCells = static_cast<float>(rp.ringCells());
+                wr.material.gridLevels = static_cast<float>(rp.levels());
+                const std::vector<float> texels = engine::seaMapTexels(seaMap);
+                wr.material.aoMap = renderer.uploadTextureHDR(seaMap.nx + 1, seaMap.nz + 1, 4, texels.data());
+                wr.material.waterMapOrigin[0] = static_cast<float>(seaMap.lo.x - 0.5 * seaMap.cell);
+                wr.material.waterMapOrigin[1] = static_cast<float>(seaMap.lo.y - 0.5 * seaMap.cell);
+                wr.material.waterMapCell = static_cast<float>(seaMap.cell);
                 wr.mesh = assets.acquireMesh(wmesh, "water");
                 world.add<Renderable>(we, wr);
             }

@@ -10067,6 +10067,10 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
     } else if (material.flags & RenderMaterial::FLAG_LOD_BAND) {   // [3]: the LOD band (ADR-0129)
         f[12] = material.lodIn0; f[13] = material.lodIn1; f[14] = material.lodOut0; f[15] = material.lodOut1;
     }
+    if (material.flags & RenderMaterial::FLAG_CAMERA_GRID) {   // [2].yzw the rings, [3].xyz the sea map's window (ADR-0620)
+        f[9] = material.gridCell; f[10] = material.gridCells; f[11] = material.gridLevels;
+        f[12] = material.waterMapOrigin[0]; f[13] = material.waterMapOrigin[1]; f[14] = material.waterMapCell;
+    }
     item.push.albedoMetallic[0] = static_cast<float>(material.albedo.x);
     item.push.albedoMetallic[1] = static_cast<float>(material.albedo.y);
     item.push.albedoMetallic[2] = static_cast<float>(material.albedo.z);

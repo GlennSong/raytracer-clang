@@ -646,4 +646,14 @@ WaterMeshParams readWaterParams(const json& w) {
     return wp;
 }
 
+SeaRingParams readSeaRingParams(const json& w) {
+    SeaRingParams r;
+    if (!w.contains("rings") || !w["rings"].is_object()) return r;
+    const json& j = w["rings"];
+    r.cell = j.value("cell", r.cell);
+    r.cells = j.value("cells", r.cells);
+    r.reach = j.value("reach", r.reach);
+    return r;
+}
+
 }  // namespace engine

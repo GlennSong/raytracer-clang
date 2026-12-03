@@ -178,6 +178,16 @@ struct RenderMaterial {
     // forest on its materials; read by the shadow pass (castsInCascade, fadesInInCascade below).
     static constexpr uint32_t FLAG_SHADOW_NEAR_HALF = 1u << 29;
     static constexpr uint32_t FLAG_SHADOW_FAR_HALF = 1u << 30;
+    // FLAG_CAMERA_GRID (bit 31, ADR-0620): a mesh laid about the origin that moves with the camera -- the sea's rings.
+    // Each vertex moves by the camera's x and z floored to its own step: the cell of the coarsest ring it belongs to
+    // (rings of gridCells half-width cells of gridCell metres, doubling, gridLevels of them; engine seaRingSnap is
+    // the same rule), so every vertex stays on its ring's world grid. Past the far plane it is held on it, so the
+    // sea reaches the haze. A Water material with it reads its sea map in the AO slot (waterMapOrigin, waterMapCell:
+    // a texel's centre on each map corner). Vulkan; Metal and WebGPU draw the rings unmoved, with the u/v baked at rest.
+    static constexpr uint32_t FLAG_CAMERA_GRID = 1u << 31;
+    float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
+    float waterMapOrigin[2] = {0.0f, 0.0f};
+    float waterMapCell = 0.0f;
     // ...the rule: does a draw with `flags` go into cascade `cascade` of `count`, and does its fade-in band hold there
     static bool castsInCascade(uint32_t flags, int cascade, int count) {
         return !(flags & FLAG_SHADOW_NEAR_HALF) || count < 2 || cascade < count - 1;

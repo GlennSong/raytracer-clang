@@ -27829,3 +27829,58 @@ And Glenn asked of the cars: "A lot of them should be occluded?" They were never
 - **The frame rate does not move.** At these spots the GPU finishes in under 6 ms of a 20 ms frame, so the frame is set by the CPU. The saving is GPU headroom, not frames, until the CPU side is cut.
 
 **Left:** street trees could take the same cards if a street view ever shows their shadow cost. The CPU side of these frames is what limits them now.
+
+## ADR-0620 — The sea reaches the horizon: rings round the camera, fine near and coarse far, reading one sea map per pixel (2026-12-03, #380)
+
+**Words:**
+- *Sea map*: one bake of the water over the level's water region. Per corner of its grid (20 m on the island) it holds the depth below sea level and the signed shore distance (metres from the waterline, + out to sea), and per cell whether the cell is water. It is the old sea grid's numbers, kept as a picture instead of as vertices.
+- *Rings* (a *geometry clipmap*, after Losasso and Hoppe 2004): squares of triangles nested round the camera, each ring's cells twice the size of the one inside it. Near the camera the cells are 8 m; the outermost ring's are 8 km.
+- *Snapping*: the rings move with the camera in whole cells, never by a fraction of one, so a vertex always sits on a fixed world grid.
+- *T-junction*: a vertex of one triangle lying in the middle of another triangle's edge. The rasterizer can leave pixel-wide cracks there.
+
+**Why:** the island's sea was one transparent mesh of about 1.4 M triangles: a 20 m grid over the whole ±10 km region, every cell with a corner below sea level. And it stopped at the region's edge, ±10 km, where the camera saw the sky's ground colour below the horizon beyond (#380, seen in the ADR-0585 A/B).
+
+**What happens:**
+- **One bake** (`buildSeaMap`, water_mesh.cpp): the same depth, chamfered and blurred shore distance and wet-cell rule as before, pulled out of the grid mesher. Everything reads it:
+  - the sea's cells (`seaMapCells`), so the swimmer's `Sea`, the surf sound and the rivers' clip are cell for cell what they were;
+  - the grid mesh (`buildWaterMesh`), now kept only for pools and the offline tracer's scene, which need a finite mesh;
+  - the rings' texture (`seaMapTexels`: one RGBA half-float texture, r depth, g shore distance, b the cell is water).
+- **The rings** (`seaRings`): 11 rings, about 18 k triangles, reaching 131 km. Ring 0 is 32 x 32 cells of 8 m. Each further ring is the square annulus out to twice the half-width, in cells twice as big. Along the edge where a ring meets the finer one inside it, each of its cells fans to the finer ring's midpoint, so every edge is shared whole by the triangles either side: no T-junctions. Tuning is data, the level's `water.rings` {`cell`, `cells`, `reach`}; the defaults serve every level.
+- **Moving with the camera** (`FLAG_CAMERA_GRID`, bit 31, mesh.vert): the mesh sits about the origin. Each vertex moves by the camera's x and z floored to its own step: the cell of the coarsest ring it belongs to (`seaRingSnap` is the same rule on the CPU). So each ring snaps on its own grid. Where a fine ring's outer row meets the coarser ring, that row only stretches or shrinks by up to one cell; it never folds over or opens a gap.
+- **Past the far plane** (35 km on the island) the vertex shader holds the rings on it. With reverse-Z the far plane is depth 0, which the depth test (greater-or-equal, cleared to 0) passes. So the sea runs on to 131 km and meets the haze instead of ending in a line. The far plane did not move. Every later pass reads depth 0 as sky. SSR and the ray-traced reflections start nothing there, which is right that far out: the water's own Fresnel sky reflection, in mesh.frag, still shades it. The haze (the aerial-perspective volume, 120 km) reads the fragment's true world distance, not the depth.
+- **The look reads the map per pixel** (mesh.frag): a Water material with the flag carries the map in its AO slot and its window in the push features. Depth and shore distance are sampled bilinearly, with texel centres on the corners. A cell that is not water is discarded, which is exactly the cells the old grid left out, so coverage under the coast is unchanged. Past the map's edge the edge runs on: an island's open sea continues, and a land-locked level's dry edge stays dry. The waves, foam, surf, depth colour, glints and Fresnel are the same code, fed the same numbers. They are computed per pixel from world position, so nothing the mesh does can make them swim.
+- **Deleted:** the viewer's sea grid mesh, `waterMeshCells` (now `seaMapCells` on the map) and the per-vertex bake as the viewer's sea.
+
+**Not changed:**
+- **Sim, physics, swimming:** the `Sea` component, `UnderwaterSystem::surfaceAt`, buoyancy and the surf audio read the map's cells, built by the same rule. No mesh is read by the sim. Past the region the `Sea` still says dry (nobody can get there); the rings draw open sea there.
+- **Rivers and lakes** keep their own polygon mesh (Surface::River, ADR-0099) and its clip against the sea cells. They meet the sea where they did.
+- **Shadows and the rays' near scene:** water was never in either (opacity < 1); it only receives.
+
+**Owed (#382):** Metal and WebGPU. They draw the rings unmoved about the origin, with depth and shore baked into each vertex's u/v at rest. That is a working but coarse sea: right near the island's centre, with blocky shore foam far off. They need the vertex move, the far-plane hold and the per-pixel map.
+
+**Checks:**
+- `sea_rings_cover_their_square_with_no_gap_overlap_or_t_junction`: the triangle count; every triangle the grid's winding; areas summing to the square; every edge met by its twin except the outer square's;
+- `sea_rings_stay_whole_and_on_their_grids_as_the_camera_moves`: six camera positions, no triangle turned over, the area still the square, every vertex on its ring's world grid, nothing moving within a cell;
+- `the_sea_map_is_the_one_bake_of_cells_mesh_and_texture`: the wet rule, cells, grid mesh, texels and the rings' rest u/v all agree;
+- the winding audit's `buildWaterMesh`.
+
+**The far sea costs less than it would have.** Drawn to the horizon, the far sea covers what used to be cheap haze, and the sea's shading was computing terms there that had already faded to nothing. In the first A/B, the 3 km-high view cost +3 ms. Now:
+- the chop mottling and the whitecaps (their noise) fade out over 2.5–4 km and are not computed past it;
+- the shore foam's band noise is computed only within 13 m of the waterline (it ran on every sea pixel);
+- the sun's sparkle (30 cm cells) fades over 1.5–3 km and is skipped past it.
+
+A far sea pixel went from six noise sums to one. Wave trains and micro-ripple already skipped themselves by distance.
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, RT_VSYNC=0, base 116e67e8 against this patch alone on it, medians of 120-frame windows over 40 s; another helper's tests and a Blender render shared the CPU):
+
+| Spot | camera | GPU scene (ms) | GPU total (ms) | fps | triangles | draws |
+|---|---|---|---|---|---|---|
+| Mountainside | -1000 905 1500, -6, 0 | 29.46 → 29.37 | 31.63 → 31.31 | 28.9 → 29.0 | 8.00 → 6.66 M | 1,457 → 1,456 |
+| Beach | -1000 2.5 -6130, -4, 0 | 3.17 → 3.31 | 5.40 → 5.32 | 58.2 → 57.9 | 2.63 → 1.29 M | 161 → 158 |
+| High over the old edge | -1000 3000 -4000, -22, 0 | 4.78 → 4.26 | 6.01 → 5.40 | 94.8 → 92.5 | 4.65 → 3.31 M | 548 = 548 |
+| River mouth | -5770 330 870, -35, 45 | 6.40 → 6.18 | 7.71 → 7.25 | 66.6 → 66.0 | 6.77 → 5.43 M | 1,133 = 1,133 |
+
+- 1.34 M fewer triangles in every view; the sea is 18,048 of them.
+- **Discarding the land cells costs nothing measurable:** at the beach, the sea pass's share of the scene is within noise (3.17 → 3.31 ms).
+- **The horizon:** the old edge, a sand-coloured strip of sea bed and then brown haze at ±10 km, is gone. The sea meets the sky's haze. The river mouth and the surf read as before. Shots: `~/Pictures/Raytracer/sea/base2_*.png`, `sea2_*.png`.
+- **The mountainside's frame is still the terrain's shading** (#379), not the sea.

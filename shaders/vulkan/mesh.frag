@@ -310,18 +310,25 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     vec3 c = t < 0.5 ? mix(shallow, mid, t * 2.0) : mix(mid, deep, (t - 0.5) * 2.0);
     // Two-scale mottling, each drifting at its own rate (slow macro banding +
     // finer chop shading — a fixed single octave read as repetitive texture).
+    // FAR OFF (ADR-0620: the sea now reaches the horizon, so most of a wide view is far water) the fine terms are
+    // smaller than a pixel: the chop shading and the whitecaps fade out by 4 km and are not computed past it, where
+    // they were already averaging to their mean
+    const float farOff = smoothstep(2500.0, 4000.0, distance(worldPos, g.cameraPosition.xyz));
     float m1 = fbm2(worldPos.x * 0.011 + time * 0.006, worldPos.z * 0.011 - time * 0.002);
-    float m2 = fbm2(worldPos.x * 0.055 - time * 0.010, worldPos.z * 0.055 + time * 0.004);
+    float m2 = farOff < 1.0 ? mix(fbm2(worldPos.x * 0.055 - time * 0.010, worldPos.z * 0.055 + time * 0.004), 0.47, farOff) : 0.47;
     c *= 0.88 + 0.12 * m1 + 0.07 * m2;
     // Sparse whitecap flecks in open water, advecting with the wind.
-    float cap = fbm2(worldPos.x * 0.09 + time * 0.05, worldPos.z * 0.09 - time * 0.03) *
-                (0.55 + 0.45 * fbm2(worldPos.x * 0.021 - time * 0.013, worldPos.z * 0.021));
-    // (whitecaps with the wind, ADR-0337: few at a moderate breeze, as before, none in a calm, many in a gale)
-    float capMask = smoothstep(0.60, 0.78, cap) * clamp(depth / 8.0, 0.0, 1.0) * 0.30 * clamp((g.wind2.w - 2.5) / 3.5, 0.0, 2.5);
-    c = mix(c, vec3(0.85, 0.92, 0.95), capMask);
-    // Lapping shoreline foam: a narrow washing edge plus patchy streaks.
-    float band = 6.0 + 4.5 * fbm2(worldPos.x * 0.05, worldPos.z * 0.05) +
-                 2.5 * sin(time * 0.8 + 6.2831853 * fbm2(worldPos.x * 0.02, worldPos.z * 0.02));
+    if (farOff < 1.0) {
+        float cap = fbm2(worldPos.x * 0.09 + time * 0.05, worldPos.z * 0.09 - time * 0.03) *
+                    (0.55 + 0.45 * fbm2(worldPos.x * 0.021 - time * 0.013, worldPos.z * 0.021));
+        // (whitecaps with the wind, ADR-0337: few at a moderate breeze, as before, none in a calm, many in a gale)
+        float capMask = smoothstep(0.60, 0.78, cap) * clamp(depth / 8.0, 0.0, 1.0) * 0.30 * clamp((g.wind2.w - 2.5) / 3.5, 0.0, 2.5);
+        c = mix(c, vec3(0.85, 0.92, 0.95), capMask * (1.0 - farOff));
+    }
+    // Lapping shoreline foam: a narrow washing edge plus patchy streaks (the band is never wider than 13 m: worked
+    // out only where it can reach).
+    float band = shore > 0.001 && shore < 13.0 ? 6.0 + 4.5 * fbm2(worldPos.x * 0.05, worldPos.z * 0.05) +
+                 2.5 * sin(time * 0.8 + 6.2831853 * fbm2(worldPos.x * 0.02, worldPos.z * 0.02)) : 0.0;
     if (shore > 0.001 && shore < band) {
         float u = 1.0 - shore / band;
         float pattern = fbm2(worldPos.x * 0.35 + time * 0.22, worldPos.z * 0.35 - time * 0.13);
@@ -950,6 +957,21 @@ void main() {
         }
     }
     uint texFlags = pc.surfaceFlags.z;
+    // THE SEA MAP (ADR-0620): the sea's rings (FLAG_CAMERA_GRID, bit 31) carry no depth of their own -- they move with
+    // the camera -- so a Water material with them reads its depth and shore distance (r, g) per pixel from the map in
+    // its AO slot, by world position (features[3].xy the corner (0,0) texel's centre less half a cell, .z the cell),
+    // bilinear over the corners; and b, whether this cell is water at all, by cell: a land cell is not drawn, exactly
+    // the cells the sea's old grid skipped. Past the map's edge, the edge runs on (the open sea stays sea, a dry
+    // edge stays dry).
+    vec2 meshUV = inTexcoord;
+    if (pc.surfaceFlags.x == 12u && (pc.surfaceFlags.y & (1u << 31)) != 0u && (texFlags & 8u) != 0u) {
+        const vec2 size = vec2(textureSize(aoMap, 0));
+        const vec2 t = clamp((inWorldPos.xz - pc.features[3].xy) / pc.features[3].z, vec2(0.5), size - 0.5);
+        const vec4 cell = texelFetch(aoMap, ivec2(clamp(floor(t - 0.5), vec2(0.0), size - 1.0)), 0);
+        if (cell.b < 0.5) discard;
+        meshUV = textureLod(aoMap, t / size, 0.0).rg;
+        texFlags &= ~8u;   // (the slot is the map, not an occlusion)
+    }
     float ao = 1.0;
     // the surface's normal: the vertices', or on the CDLOD ground (FLAG_TERRAIN, bit 25) far off, its normal map's
     const vec3 geomN = (pc.surfaceFlags.y & (1u << 25)) != 0u ? terrainMapNormal(inWorldPos, normalize(inWorldNormal))
@@ -996,7 +1018,7 @@ void main() {
     // and the composite below adds the Fresnel sky reflection and the sun's sparkle.
     const bool isWater = river || pc.surfaceFlags.x == 12u;
     float waterDepth = 0.0, waterFoam = 0.0, waterAbsorb = 0.6;
-    if (pc.surfaceFlags.x == 12u) waterDepth = max(inTexcoord.x, 0.0);   // the sea's baked depth (m)
+    if (pc.surfaceFlags.x == 12u) waterDepth = max(meshUV.x, 0.0);   // the sea's depth (m): baked, or its map's
     float riverSpeed = 0.0, riverFade = 1.0, flowBlend = 0.0;
     vec2 flowA = vec2(0.0), flowB = vec2(0.0);
     if (river) {
@@ -1341,14 +1363,14 @@ void main() {
         if ((rawFlags & 1u) != 0u) albedo = applyCheckerboard(albedo, inWorldPos);
         uint surfaceId = pc.surfaceFlags.x;
         if (surfaceId != 0u)
-            albedo = applySurface(surfaceId, albedo, inWorldPos, N, inTexcoord, g.wind1.w);
+            albedo = applySurface(surfaceId, albedo, inWorldPos, N, meshUV, g.wind1.w);
     }
     if (pc.surfaceFlags.x == 12u) waterFoam = gSeaFoam;   // (the sea's foam and surf: opaque, matte, unglinting)
     // Procedural relief for surfaces with no baked normal/roughness map (road,
     // terrain, water); mirrors the applySurfaceRelief seam in surfaces.metal.
     // (Runs regardless of the albedo gate above, exactly like Metal — the
     // relief ids never carry baked maps.)
-    applySurfaceRelief(pc.surfaceFlags.x, inWorldPos, inTexcoord, g.wind1.w,
+    applySurfaceRelief(pc.surfaceFlags.x, inWorldPos, meshUV, g.wind1.w,
                        g.cameraPosition.xyz, N, roughness);
     if (pc.surfaceFlags.x == 12u) roughness = mix(roughness, 0.6, gSeaFoam);
     // SPECULAR ANTI-ALIASING (Kaplanyan & Hoffman, "Stable Specular Highlights", 2016; ADR-0377): a bumpy surface's
@@ -1555,7 +1577,9 @@ void main() {
             color = (F * prefiltered + (1.0 - F) * aw * color) / max(waterA, 1e-4);
             // SPARKLE: the sun caught by facets smaller than the ripple normal -- a jittered normal
             // per ~30 cm cell, re-rolled a few times a second, with a very tight highlight.
-            for (int i = 0; i < min(g.counts.x, 32); ++i) {
+            // (a 30 cm cell is far below a pixel past a few km: faded out over 1.5-3 km and not worked out past it)
+            const float glintNear = 1.0 - smoothstep(1500.0, 3000.0, distance(inWorldPos, g.cameraPosition.xyz));
+            for (int i = 0; i < min(g.counts.x, 32) && glintNear > 0.0; ++i) {
                 if (int(g.lights[i].typeRange.x) != 1) continue;   // the sun
                 vec3 L = normalize(g.lights[i].directionInner.xyz);
                 vec2 cell = floor(inWorldPos.xz * 3.3);
@@ -1566,7 +1590,7 @@ void main() {
                 vec2 local = fract(inWorldPos.xz * 3.3) - vec2(featHash(vec3(cell, 7.0)), featHash(vec3(cell, 9.0)));
                 float dot2 = 1.0 - smoothstep(0.06, 0.14, length(local - round(local)));
                 float glint = pow(max(dot(reflect(-L, Nj), V), 0.0), 900.0) * dot2 * (1.0 - waterFoam);
-                color += g.lights[i].colorOuter.rgb * g.lights[i].positionIntensity.w * glint * 4.0 * sunVis;
+                color += g.lights[i].colorOuter.rgb * g.lights[i].positionIntensity.w * glint * 4.0 * sunVis * glintNear;
                 break;
             }
         }

@@ -79,6 +79,8 @@ void readLotGrowParams(const LotCitysim& cityJson, LotParams& lots);
 
 // A "water" block ({seaLevel, region | lo/hi, cell, foamBand}).
 WaterMeshParams readWaterParams(const nlohmann::json& w);
+// The sea's rings (ADR-0620): the water block's "rings" {cell, cells, reach}; defaults when absent.
+SeaRingParams readSeaRingParams(const nlohmann::json& w);
 
 }  // namespace engine
 

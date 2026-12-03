@@ -131,6 +131,20 @@ void main() {
         }
     }
     vec4 world = M * vec4(inPosition, 1.0);
+    // FLAG_CAMERA_GRID (bit 31, ADR-0620): the sea's rings, laid about the origin, move with the camera -- each vertex
+    // by the camera's x and z floored to ITS step, the cell of the coarsest ring it belongs to (features[2].yzw: ring
+    // 0's cell, its half-width in cells, the rings; engine seaRingSnap is the same rule). So every vertex stays on its
+    // own ring's world grid, and where a fine ring's outer row meets a coarser ring it only stretches or shrinks by a
+    // cell, never folds or opens.
+    const bool cameraGrid = (pc.surfaceFlags.y & (1u << 31)) != 0u;
+    if (cameraGrid) {
+        const float cell = pc.features[2].y, half0 = pc.features[2].z * cell;
+        const int levels = int(pc.features[2].w + 0.5);
+        const float d = max(abs(inPosition.x), abs(inPosition.z)) + 0.5 * cell;
+        float step = cell;
+        for (int k = 0; k < levels - 1 && d >= half0 * exp2(float(k)); ++k) step *= 2.0;
+        world.xz += floor(g.cameraPosition.xz / step) * step;
+    }
     vec3 normal = kPackedVertex ? octDecode(inNormal.xy) : inNormal.xyz;
     vec3 tangent = kPackedVertex ? octDecode(inTangent.xy) : inTangent.xyz;
     // GRASS CARDS (FLAG_GRASS with FLAG_ALPHA_TEST, not clutter; ADR-0329): one quad, turned about its planted
@@ -226,4 +240,8 @@ void main() {
     if (lampGain > 0.0) outColor = lampColor * (2.0 + lampGain);   // (a lit vehicle lamp: see mesh.frag)
     if ((pc.surfaceFlags.y & (1u << 24)) != 0u) outColor = vec3(inColor.r);   // (an impostor's shade; g carries its cell)
     gl_Position = g.viewProjection * world;
+    // ...and past the far plane the rings are held ON it (reverse-Z: the far plane is depth 0, which the depth test
+    // passes and every later pass reads as sky), so the sea runs on into the haze instead of ending in a line; the
+    // haze itself reads the true distance (outWorldPos)
+    if (cameraGrid && gl_Position.w > 0.0) gl_Position.z = max(gl_Position.z, 0.0);
 }
