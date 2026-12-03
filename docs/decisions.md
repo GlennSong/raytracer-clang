@@ -28102,3 +28102,13 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 - The mountainside's +1.2 ms is within its noise: 6 windows, the terrain's shading.
 - The sea state map bakes in 50–67 ms on a worker.
 - **Shots:** `~/Pictures/Raytracer/sea/A_base_*.png` and `A_new_*.png` (fair beach, fair mountainside; storm windward and lee, beach and open). In the storm the windward sea has whitecaps, wind lanes and big surf, while the lee shore's sea is calm with a small surf.
+
+## ADR-0622 — The `buses?` answer is written when somebody asks, not every bake (2026-12-03, #364)
+
+**Why:** CityRenderSystem::syncGroups, the bake of what the city draws, ran on the frame's last two fixed steps and cost ~1.2 ms a bake at the tower view. Its largest part was the `buses?` answer (ADR-0485): a line of text for every bus, sorted and joined into one string, 0.38 ms a bake, written whether anybody was asking or not.
+
+**What happens:** the answer is written every bake while somebody has asked one of the system's questions in the last 5 s, else once in 30 bakes, so a first question finds it at most about a second old. The bus boards themselves are drawn every bake as before. No test reads the answer.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 556ed29c against it, 150 s each, medians): the bake's lamps-and-boards section (car lamps, the distant forms' copy, bus boards, bus doors) 0.58 -> 0.36 ms a bake at the tower view, 0.60 -> 0.38 at Carrcombe.
+
+**Profiled, left:** the rest of the bake at the tower view, a bake: the parked cars' bake (syncCarEntities) 0.27-0.45 ms, the signal heads 0.27 ms (already a parallel phase), the distant forms' copy 0.11 ms.

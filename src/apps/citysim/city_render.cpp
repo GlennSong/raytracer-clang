@@ -2171,8 +2171,10 @@ void CityRenderSystem::syncBusDoors(World& world) {
 }
 
 void CityRenderSystem::syncBusBoards(World& world) {
-    // `buses?` (ADR-0485): every bus, its line and stop and where it is, and the riders' counts
-    if (sim_.buses().any()) {
+    // `buses?` (ADR-0485): every bus, its line and stop and where it is, and the riders' counts -- written every bake
+    // while somebody is asking, else once in 30 bakes (ADR-0622: a line of text a bus, sorted and joined, every bake,
+    // was 0.38 ms of each; a first question finds it at most a second old)
+    if (sim_.buses().any() && (answers_.secondsSinceAsked() < 5.0 || ++busesAnswerBakes_ % 30 == 0)) {
         std::vector<std::pair<uint32_t, std::string>> rows;
         world.each<CityBusRuns, CityCarBody, engine::Transform>([&](Entity e, CityBusRuns& runs, CityCarBody& body, engine::Transform& t) {
             char b[192];

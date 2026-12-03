@@ -647,6 +647,7 @@ private:
     std::string groundQuery_;          // `ground? x z [r]`, until update answers it
     std::string groundResult_ = "none";
     engine::ControlAnswers answers_;   // traffic? opensigns? findplace? pin? jitter?
+    uint32_t busesAnswerBakes_ = 0;    // (bakes since `buses?` was last written while nobody asked, ADR-0622)
     engine::ControlCommands::Binding answerGround_;
     engine::Entity signalGroups_[kLensColourCount];   // the lit arrow lenses, by LensColour
     engine::Entity signalPostGroup_;   // the static pole+arm+head assemblies
