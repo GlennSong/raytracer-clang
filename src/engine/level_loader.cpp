@@ -5297,7 +5297,12 @@ bool LevelLoader::load(const std::string& path,
                 wr.mesh = assets.acquireMesh(wmesh, "water");
                 world.add<Renderable>(we, wr);
                 // ...and its state, place by place, from the weather's wind (SeaStateSystem, ADR-0621)
-                world.add<engine::SeaSurface>(we, engine::SeaSurface{seaMapPtr, readSeaStateParams(w)});
+                engine::SeaSurface surface{seaMapPtr, readSeaStateParams(w)};
+                surface.clearColor[0] = static_cast<float>(wr.material.albedo.x);
+                surface.clearColor[1] = static_cast<float>(wr.material.albedo.y);
+                surface.clearColor[2] = static_cast<float>(wr.material.albedo.z);
+                readSeaWeatherColors(w, surface);
+                world.add<engine::SeaSurface>(we, surface);
             }
         }
         // RIVERS AND LAKES (procgen/hydrology.h, ADR-0099): the network the terrain drains into,

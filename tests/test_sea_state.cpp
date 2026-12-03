@@ -4,6 +4,7 @@
 #include "test_framework.h"
 #include "../src/engine/procgen/sea_state.h"
 
+#include <algorithm>
 #include <cmath>
 
 using namespace engine;
@@ -63,4 +64,24 @@ TEST_CASE(the_surf_period_follows_the_wind) {
     CHECK(surfPeriod(3.0, p) < surfPeriod(6.0, p));
     CHECK(surfPeriod(0.0, p) == p.surfPeriodMin);
     CHECK(surfPeriod(100.0, p) == p.surfPeriodMax);
+}
+
+// THE SEA'S BODY COLOUR BY THE SKY (ADR-0630): the sun's blue under a fair sky, the grey-green under an overcast, near
+// black in a storm, blended over the cover and the rain
+TEST_CASE(the_sea_takes_the_colour_of_its_sky) {
+    SeaSurface s;
+    float c[3];
+    seaBodyColor(s, 0.2f, 0.0f, c);                             // fair: the level's own
+    for (int k = 0; k < 3; ++k) CHECK_APPROX(c[k], s.clearColor[k], 1e-6f);
+    seaBodyColor(s, 0.95f, 1.5f, c);                            // overcast, its drizzle well short of a storm's
+    for (int k = 0; k < 3; ++k) CHECK_APPROX(c[k], s.overcastColor[k], 1e-6f);
+    seaBodyColor(s, 1.0f, 10.0f, c);                            // a storm
+    for (int k = 0; k < 3; ++k) CHECK_APPROX(c[k], s.stormColor[k], 1e-6f);
+    float mid[3];
+    seaBodyColor(s, 0.65f, 0.0f, mid);                          // between: a blend, inside the two
+    for (int k = 0; k < 3; ++k)
+        CHECK(mid[k] >= std::min(s.clearColor[k], s.overcastColor[k]) - 1e-6f && mid[k] <= std::max(s.clearColor[k], s.overcastColor[k]) + 1e-6f);
+    // the storm the darkest
+    const float lum = 0.2126f * c[0] + 0.7152f * c[1] + 0.0722f * c[2];
+    CHECK(lum < 0.2126f * s.overcastColor[0] + 0.7152f * s.overcastColor[1] + 0.0722f * s.overcastColor[2]);
 }

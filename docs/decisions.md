@@ -28223,3 +28223,24 @@ Fixed:
 - Seen in passing: people standing under the shelter read blue in view 11. They are not in the map (they move), and whether a person is under cover is step 6's question, to be answered from the map at their head, not from their own surface.
 
 **Not yet** (#377's plan, steps 3–7): wetness and drying that read the map, then materials by porosity, puddles, people getting wet, drops and sound.
+
+## ADR-0630 — The sea takes the colour of its sky: blue in sun, grey-green under an overcast, near black in a storm (2026-12-03, #380)
+
+**What it does:** the deep water's body colour follows the weather. It is the level's water colour under a fair sky, a grey-green under an overcast and near black in a storm, blending as the weather eases from one to the next. Before, it was the level's one colour in every weather, so a storm's sea stayed holiday blue.
+
+**Words:**
+- *Body colour*: the colour of the water itself, which the depth grading (shallow teal to deep), the foam and the sky's reflection sit on. The reflection already followed the sky; the water's own colour did not.
+- *WeatherNow*: the weather's eased state, what the sky draws (weather_cycle.h). The sea reads its cloud cover (`live.coverage`) and its rain where the cloud is whole (`live.rainRate`). It doesn't do a second weather lookup.
+
+**What happens:**
+- `seaBodyColor` (procgen/sea_state.h) blends three colours. The storm weight is smoothstep(3, 9 mm/h) of the rain rate. The overcast weight is smoothstep(0.45, 0.85) of the cloud cover, times one minus the storm weight. The clear weight is the rest.
+- **The colours are data** in the level's `water.weatherColors`: `overcast` and `storm` as [r g b], with `overcastCover` and `stormRain` as [lo hi]. Clear is the level's `water.color`. Defaults:
+  - overcast (0.022, 0.034, 0.030): a little darker than the island's clear (0.012, 0.05, 0.08), the blue taken out and the green kept;
+  - storm (0.006, 0.009, 0.010).
+- **It tints the whole palette, not only the deep water.** The sea's depth grading puts most of its colour in its own constants (the teal of the shallows and the mid-depths), not in the material's colour. A first cut that changed only the albedo left a storm's sea holiday blue. So SeaStateSystem hands the shader the weather's colour divided by the level's, per channel (`seaTint`, features[1].xyz for the sea's rings, which have no top layer), and surfWater multiplies the graded colour by it before the foam. The foam stays white.
+- The material's albedo stays the level's colour, so the blend never feeds on itself.
+- With no weather (WeatherNow inactive), the sea is the level's colour, as before.
+
+**Checks:** `the_sea_takes_the_colour_of_its_sky`: fair gives the level's own colour, overcast (cover 0.95, a 1.5 mm/h drizzle) the overcast colour, a storm the storm colour; a blend lies between its ends; the storm is the darkest.
+
+**Shots:** `~/Pictures/Raytracer/sea/F_island_{fair,overcast,storm}_windward_open.png`, the same pose (-5700 80 2660, pitch -12, yaw 245) under `weather fair|overcast|storm now`: a blue-teal sea, then grey-green, then near black. The sky's own clouds lag the switch, and that is the cloud map's (CloudMapSystem), not the sea's. GPU cost: none measurable (one multiply).

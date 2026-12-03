@@ -14,7 +14,9 @@ namespace engine {
 //   material (seaSurfPhase). Integrated, not time / period: a period that changes would otherwise jump every crest;
 // - the STATE MAP (procgen/sea_state.h): the wind over each part of the sea, how far it has blown over open water and
 //   how developed the sea is -- baked on a worker from the weather's simulated wind (WeatherField) when it moves on,
-//   or from the one wind when there is no simulation and that wind turns, and put in the sea material's emissive slot.
+//   or from the one wind when there is no simulation and that wind turns, and put in the sea material's emissive slot;
+// - the BODY COLOUR (ADR-0630): the deep water's tint by the sky -- blue in sun, grey-green overcast, near black in a
+//   storm -- from WeatherNow, into the sea material's albedo.
 class SeaStateSystem : public System {
 public:
     void update(FrameContext& ctx) override;

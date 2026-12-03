@@ -345,6 +345,9 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     float m1 = fbm2(worldPos.x * 0.011 + time * 0.006, worldPos.z * 0.011 - time * 0.002);
     float m2 = farOff < 1.0 ? mix(fbm2(worldPos.x * 0.055 - time * 0.010, worldPos.z * 0.055 + time * 0.004), 0.47, farOff) : 0.47;
     c *= 0.88 + 0.12 * m1 + 0.07 * m2;
+    // THE SKY'S COLOUR IN IT (ADR-0630): the weather's tint over the whole palette, grey-green overcast, near black in a
+    // storm (SeaStateSystem: features[1].xyz with the sea's rings, which have no top layer)
+    if ((pc.surfaceFlags.y & (1u << 31)) != 0u) c *= pc.features[1].xyz;
     const float U = seaWind(), dev = clamp(gSeaDev, 0.0, 1.0);
     const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));   // (the island's heading: a heading varying by place shears
                                                               //  any pattern laid along it, far from the origin)

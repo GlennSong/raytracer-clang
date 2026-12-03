@@ -671,4 +671,17 @@ SeaStateParams readSeaStateParams(const json& w) {
     return p;
 }
 
+void readSeaWeatherColors(const json& w, SeaSurface& s) {
+    if (!w.contains("weatherColors") || !w["weatherColors"].is_object()) return;
+    const json& j = w["weatherColors"];
+    auto read = [&j](const char* key, float* out, std::size_t n) {
+        if (!j.contains(key) || !j[key].is_array() || j[key].size() != n) return;
+        for (std::size_t k = 0; k < n; ++k) out[k] = j[key][k].get<float>();
+    };
+    read("overcast", s.overcastColor, 3);
+    read("storm", s.stormColor, 3);
+    read("overcastCover", s.overcastCover, 2);
+    read("stormRain", s.stormRain, 2);
+}
+
 }  // namespace engine

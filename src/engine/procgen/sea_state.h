@@ -54,7 +54,18 @@ std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const 
 struct SeaSurface {
     std::shared_ptr<const SeaMap> map;
     SeaStateParams params;
+    // THE SEA'S BODY COLOUR BY THE SKY (ADR-0630): the deep water's tint in sun (the level's water colour), under an
+    // overcast (grey-green: the grey sky in it, the green of the water's own) and in a storm (near black), blended by
+    // the weather now (WeatherNow): how much of the sky is cloud, and how hard it rains
+    float clearColor[3] = {0.05f, 0.14f, 0.22f};
+    float overcastColor[3] = {0.022f, 0.034f, 0.030f};
+    float stormColor[3] = {0.006f, 0.009f, 0.010f};
+    float overcastCover[2] = {0.45f, 0.85f};   // the cloud cover the overcast tint comes in over
+    float stormRain[2] = {3.0f, 9.0f};         // ...and the rain (mm an hour) the storm's does
 };
+
+// The body colour for the weather: `cover` the sky's cloud (0..1), `rainMmH` the rain falling
+void seaBodyColor(const SeaSurface& s, float cover, float rainMmH, float out[3]);
 
 }  // namespace engine
 

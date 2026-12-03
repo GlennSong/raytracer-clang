@@ -2,6 +2,7 @@
 
 #include "../components.h"
 #include "../sky/weather_sim.h"
+#include "../weather_cycle.h"   // WeatherNow
 #include "../../log.h"
 #include <algorithm>
 #include <chrono>
@@ -40,6 +41,24 @@ void SeaStateSystem::update(FrameContext& ctx) {
     else phase_ += std::clamp(ctx.frameDelta, 0.0, 0.25) / period;
     phase_ = std::fmod(phase_, 256.0);   // (each crest's noise is seeded by its count: 256 of them before one repeats)
     sea->material.seaSurfPhase = static_cast<float>(phase_);
+
+    // THE BODY COLOUR BY THE SKY (ADR-0630): the weather now, as the sky has it (WeatherNow's eased state: its cloud
+    // cover and its rain where the cloud is whole) -- not a second weather lookup
+    {
+        float cover = 0.22f, rain = 0.0f;
+        bool any = false;
+        ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {
+            if (!now.active) return;
+            cover = now.live.coverage;
+            rain = now.live.rainRate;
+            any = true;
+        });
+        float col[3] = {surface->clearColor[0], surface->clearColor[1], surface->clearColor[2]};
+        if (any) seaBodyColor(*surface, cover, rain, col);
+        // the level's colour stays the albedo; the weather's rides as a tint over the whole of the water's palette (the
+        // depth grading's teal shallows are mostly their own constants, and would stay holiday blue under a storm)
+        for (int k = 0; k < 3; ++k) sea->material.seaTint[k] = col[k] / std::max(surface->clearColor[k], 1e-4f);
+    }
 
     // THE STATE MAP: handed over when baked
     sinceBake_ += ctx.frameDelta;

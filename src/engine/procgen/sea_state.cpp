@@ -61,4 +61,15 @@ std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const 
     return out;
 }
 
+void seaBodyColor(const SeaSurface& s, float cover, float rainMmH, float out[3]) {
+    auto smooth = [](float a, float b, float x) {
+        const float t = std::clamp((x - a) / std::max(b - a, 1e-6f), 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    };
+    const float storm = smooth(s.stormRain[0], s.stormRain[1], rainMmH);
+    const float overcast = smooth(s.overcastCover[0], s.overcastCover[1], cover) * (1.0f - storm);
+    const float clear = 1.0f - storm - overcast;
+    for (int k = 0; k < 3; ++k) out[k] = clear * s.clearColor[k] + overcast * s.overcastColor[k] + storm * s.stormColor[k];
+}
+
 }  // namespace engine
