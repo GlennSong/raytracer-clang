@@ -28039,3 +28039,66 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 **ADR-0587 to 0589 together** (fps, noisy, the sim's step is most of the tower's frame): the tower view 31.5 -> 36.9 fps, Carrcombe 42.7 -> 62.1 fps.
 
 **Left (#364):** the entity walk (1.58 ms at the tower, 5,632 visited for ~417 drawn); the rays' hand-over (1.49 ms at the tower); CityRenderSystem::syncGroups (~8% of the tower's main thread, its own section timers ~1 ms a bake); command recording (1.94 ms) last.
+
+## ADR-0621 — The sea is as rough as its wind and its fetch make it: local wind, calm lees and bays, surf from the sea state, wind streaks, foam that lingers (2026-12-03, #380)
+
+**What it does:**
+- **The wind over each part of the sea** sets how rough that water is: the weather simulation's wind there (`WeatherSim::windAt`, ADR-0390/0611), not one wind for the whole sea.
+- **Sheltered water is calmer.** A bay, or the sea in the lee of the island, is gentler than the sea the wind brings in from the open ocean.
+- **The surf follows the sea state.** Breakers keep the island's one rhythm. Their spacing, how deep they break and how white they are come from the sea where they break. A windward beach rolls big; a lee shore barely laps.
+- **Foam streaks** lie along the wind in a strong wind.
+- **Foam lingers.** After a crest breaks, its foam spreads and thins over seconds, both on the beach and in the open sea's whitecaps, instead of switching off.
+- Glenn approved the work (2026-12-03).
+
+**Words:**
+- *Fetch*: how far the wind has blown over open water to reach a place. It is measured upwind to the first land on the sea map; with no land within `maxFetch` (20 km) it is the open ocean, unlimited.
+- *Development*: how far the sea has grown toward the sea that wind would raise given unlimited room, a *fully developed sea* (Pierson & Moskowitz 1964). How it grows with fetch is JONSWAP's measured law (Hasselmann et al. 1973): gH/U² = 0.0016 (gF/U²)^½, up to the fully developed 0.2433. At 6 m/s the sea is 60% grown after 30 km and full after 85 km.
+- *Sea state map*: a 256² texture over the sea map's square. Per texel: the wind's speed, the development, the fetch, and the breakers' spacing.
+- *Whitecap*: a wave crest breaking white in open water.
+
+**What happens:**
+- **The bake** (procgen/sea_state.h: `seaFetch`, `seaDevelopment`, `bakeSeaState`): for each texel, the local wind, then a march upwind in 50 m steps along that wind through the sea map's wet cells. It is pure and testable.
+- **SeaStateSystem** (after CloudMapSystem):
+  - It re-bakes on a worker when the weather's field hands over (at most every 10 s). With no simulation, it bakes from the one wind, again when that wind turns 10° or changes by 1 m/s.
+  - It puts the map in the sea material's emissive slot, which the sea's shader reads as its state.
+  - The sea entity carries a `SeaSurface`: the shared sea map and the bake's numbers (the level's `water.state`).
+- **The surf's rhythm is the island's, integrated.** The breakers' period comes from the island's wind (`surfPeriod`: 8 s at 6 m/s, growing as the square root of the wind, 5 to 14 s). The system advances the phase each frame and hands it to the shader in features[3].w.
+  - Why one rhythm: a period that varied by place would shear the crests further every minute, because time multiplies the difference.
+  - Why integrated: a period that changed while time/period was still read would jump every crest at once.
+  - Spacing may vary by place. It is static in time, so it doesn't shear.
+- **The shader** (mesh.frag):
+  - *Roughness* (`seaRoughness`): the wave trains' height, as authored at 6 m/s over an open sea, clamped 0.35–2.3 by the local wind, then times 0.3–1 by the development. It drives the wave normals and the surf.
+  - *Directions* stay the island's wind's. A heading that varied by place would bend any pattern laid along it by the distance from the origin, kilometres here.
+  - *Whitecaps* are cells of 9 m carried downwind. In each 5.5 s cycle a cell may break. The odds grow with the wind (none below 2.5 m/s) over a developed sea, as ADR-0337's were. A broken cell's patch grows from its centre while it fades (e^(−3.2·age)), and is broken into lace that coarsens as it ages. These replace the two noise sums the caps were thresholded from.
+  - *Streaks*: lanes along the wind, nearly straight, from noise that varies fast across the wind and barely along it. Each lane is broken into 5–20 m dashes carried downwind, in patches. They fade in between 8 and 14 m/s (Beaufort 5 to 7), scaled by the development, and only in open water (over 4 m deep, 60 m off the shore). A first cut stretched 2D noise twenty to one, which drew wavy wires.
+  - *Surf*:
+    - breakers break in water up to 4·√roughness m deep (4 m as authored at 6 m/s, 1 to 7 m), and are as white as the roughness makes them;
+    - their spacing comes from the map;
+    - behind each crest, the foam it broke into lingers through most of the cycle: e^(−2.5·age), in lace that coarsens and thins, seeded by the crest that left it.
+
+**Not changed:**
+- The sea's colour (step B) and its height (step C, vertex waves shared with the swimmer).
+- The rivers.
+- The sim: nothing in the sim reads the state map.
+- With no state map (pools, the offline tracer's scene, Metal/WebGPU), the sea reads the one wind, a developed sea, 24 m spacing and 8 s breakers, as before.
+
+**Checks:**
+- `the_sea_develops_with_its_fetch_as_jonswap_has_it`: 0.595 at 6 m/s over 30 km; full when unlimited; growing with fetch; slower in a gale;
+- `the_fetch_runs_upwind_to_the_land_and_the_lee_is_calmer`: an offshore wind 1 km out has 1 km of fetch; an onshore one has the open ocean's; the lee near the shore is less developed than farther out; the onshore sea is developed everywhere; the wind and the spacing are in the map;
+- `the_surf_period_follows_the_wind`: 8 s as authored, longer in a gale, clamped.
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, RT_VSYNC=0, HEAD f4cdd695 against this patch alone, medians of 120-frame windows over 25 s; storm set by `weather storm now`):
+
+| Spot | camera | GPU scene (ms) | GPU total (ms) |
+|---|---|---|---|
+| Beach, fair | -1000 2.5 -6130, -4, 0 | 3.44 → 3.18 | 5.47 → 4.92 |
+| Mountainside, fair | -1000 905 1500, -6, 0 | 29.39 → 30.59 | 31.38 → 32.66 |
+| Windward beach, storm | -5700 25 2660, -14, 245 | 3.05 → 3.44 | 5.07 → 5.46 |
+| Lee beach, storm | 5790 25 -2700, -14, 65 | 3.20 → 3.59 | 5.20 → 5.61 |
+| Windward open sea, storm | -5700 80 2660, -12, 245 | 3.19 → 3.56 | 5.07 → 5.45 |
+| Lee open sea, storm | 5790 80 -2700, -12, 65 | 2.93 → 3.19 | 4.88 → 5.12 |
+
+- In a storm the whitecap cells and the streaks cost ~0.3–0.4 ms of a full screen of sea. In fair weather (no streaks, few caps) the sea is no dearer: the caps' two noise sums are gone.
+- The mountainside's +1.2 ms is within its noise: 6 windows, the terrain's shading.
+- The sea state map bakes in 50–67 ms on a worker.
+- **Shots:** `~/Pictures/Raytracer/sea/A_base_*.png` and `A_new_*.png` (fair beach, fair mountainside; storm windward and lee, beach and open). In the storm the windward sea has whitecaps, wind lanes and big surf, while the lee shore's sea is calm with a small surf.

@@ -1,0 +1,61 @@
+#ifndef RAYTRACER_ENGINE_PROCGEN_SEA_STATE_H
+#define RAYTRACER_ENGINE_PROCGEN_SEA_STATE_H
+
+// THE SEA STATE (ADR-0621): how rough the sea is, place by place, from the wind over it and how far that wind has
+// blown over open water to get there.
+// - The FETCH: the distance upwind to the nearest land (the sea map's dry cells), marched against the local wind.
+//   Past `maxFetch` with no land, the open ocean: unlimited.
+// - The DEVELOPMENT: how far the sea has grown toward the sea that wind would raise given all the room it wants (a
+//   "fully developed" sea, Pierson & Moskowitz 1964). The fetch-limited growth is JONSWAP's (Hasselmann et al. 1973):
+//   gH/U^2 = 0.0016 (gF/U^2)^(1/2), up to the fully developed 0.2433. So a bay, or the sea in the lee of the island,
+//   is calmer than the sea the wind has crossed an ocean to reach.
+// Pure: baked on a worker (SeaStateSystem) whenever the weather's wind field moves on, and read by the sea's shader.
+
+#include "city/water_mesh.h"   // SeaMap
+
+#include <functional>
+#include <memory>
+#include <vector>
+
+namespace engine {
+
+struct SeaStateParams {
+    int size = 256;              // texels a side over the sea map's square
+    double maxFetch = 20000.0;   // m: no land within this far upwind is the open ocean (unlimited fetch)
+    double fetchStep = 50.0;     // m, the march's step upwind
+    // THE SURF (the breakers' rhythm, one for the whole sea: a period varying by place would shear the crests as the
+    // hours went on): its period at the reference wind, and how it grows with the wind
+    double refWind = 6.0;        // m/s: the wind the sea's look was authored at
+    double surfPeriod = 8.0;     // s at the reference wind
+    double surfPeriodMin = 5.0, surfPeriodMax = 14.0;
+    double surfSpacingPerSecond = 3.0;   // m of breaker spacing a second of period (24 m at the authored 8 s)
+};
+
+// The wind at a world point, m/s, where the air goes (u along +x, v along +z)
+using WindField = std::function<void(double x, double z, float& u, float& v)>;
+
+// JONSWAP's development toward a fully developed sea, 0..1, for wind `u` m/s over `fetch` metres (< 0: unlimited)
+float seaDevelopment(double u, double fetch);
+// The fetch at (x, z), metres upwind to the map's land along the wind (dirX, dirZ unit, where the air goes); < 0 when
+// there is none within maxFetch (the open ocean)
+double seaFetch(const SeaMap& map, double x, double z, double dirX, double dirZ, const SeaStateParams& p);
+// The breakers' period for the sea's wind `u` m/s: the reference period, growing as the square root of the wind
+// (a fully developed sea's peak period grows as the wind; the surf's is damped by the shelf), clamped
+double surfPeriod(double u, const SeaStateParams& p);
+
+// The map: size x size texels over the sea map's texture square (its corner texels' square: origin lo - cell/2,
+// (nx + 1) x (nz + 1) cells), rgba floats: r the wind's speed (m/s), g the development (0..1), b the fetch (km, 1e3
+// for the open ocean), a the breakers' spacing there (m: surfSpacingPerSecond x the period the wind there would set --
+// a spacing may vary by place, the rhythm may not).
+std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const SeaStateParams& p);
+
+// THE SEA, on its entity (the level loader's): the map it was drawn from and how its state is baked. SeaStateSystem
+// bakes the state map from it and the weather's wind, and puts it in the sea material's emissive slot.
+struct SeaSurface {
+    std::shared_ptr<const SeaMap> map;
+    SeaStateParams params;
+};
+
+}  // namespace engine
+
+#endif

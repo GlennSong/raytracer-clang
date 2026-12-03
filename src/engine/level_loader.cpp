@@ -5244,7 +5244,9 @@ bool LevelLoader::load(const std::string& path,
                     return hyp->onShelf(x, z) ? std::min(h, terrainHeight(*wet, *dn, x, z)) : h;
                 };
             }
-            const engine::SeaMap seaMap = engine::buildSeaMap(waterFloor, wp);
+            const std::shared_ptr<const engine::SeaMap> seaMapPtr =
+                std::make_shared<const engine::SeaMap>(engine::buildSeaMap(waterFloor, wp));
+            const engine::SeaMap& seaMap = *seaMapPtr;
             seaCells = engine::seaMapCells(seaMap);
             if (!seaCells.empty()) {   // where the sea is, for whatever needs to know (the surf you hear, #65)
                 std::vector<std::array<double, 4>> boxes;
@@ -5294,6 +5296,8 @@ bool LevelLoader::load(const std::string& path,
                 wr.material.waterMapCell = static_cast<float>(seaMap.cell);
                 wr.mesh = assets.acquireMesh(wmesh, "water");
                 world.add<Renderable>(we, wr);
+                // ...and its state, place by place, from the weather's wind (SeaStateSystem, ADR-0621)
+                world.add<engine::SeaSurface>(we, engine::SeaSurface{seaMapPtr, readSeaStateParams(w)});
             }
         }
         // RIVERS AND LAKES (procgen/hydrology.h, ADR-0099): the network the terrain drains into,

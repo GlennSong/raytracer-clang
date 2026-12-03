@@ -301,6 +301,14 @@ vec3 surfTerrain(vec3 base, vec3 worldPos) {
 // Colour only — the animated wave normals live in surfaceReliefWater below.
 // Ported from surface_water.metal; `time` is g.wind1.w (seconds).
 float gSeaFoam = 0.0;   // surfWater's foam (0..1), for the water composite: foam is opaque and matte
+// THE SEA STATE HERE (ADR-0621; the sea's state map, main sets them): the wind over this water (m/s), how developed
+// the sea is (0..1: the fetch's share of a fully developed sea), the breakers' spacing (m), and the surf's phase in
+// cycles (the island's rhythm, SeaStateSystem). Without a map: the one wind, a developed sea, 24 m, 8 s a breaker.
+float gSeaWind = -1.0, gSeaDev = 1.0, gSurfSpacing = 24.0, gSurfPhase = -1.0;
+float seaWind() { return gSeaWind >= 0.0 ? gSeaWind : g.wind2.w; }
+// how rough: as authored at a moderate 6 m/s over an open sea; a calm's a third, a gale's over twice; a young sea
+// (short fetch: a bay, the lee of the island) down to a third of that
+float seaRoughness() { return clamp(seaWind() / 6.0, 0.35, 2.3) * mix(0.3, 1.0, sqrt(clamp(gSeaDev, 0.0, 1.0))); }
 vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     depth = max(depth, 0.0);   // (signed in the mesh: negative on a land corner)
     vec3 deep    = base;
@@ -317,13 +325,52 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     float m1 = fbm2(worldPos.x * 0.011 + time * 0.006, worldPos.z * 0.011 - time * 0.002);
     float m2 = farOff < 1.0 ? mix(fbm2(worldPos.x * 0.055 - time * 0.010, worldPos.z * 0.055 + time * 0.004), 0.47, farOff) : 0.47;
     c *= 0.88 + 0.12 * m1 + 0.07 * m2;
-    // Sparse whitecap flecks in open water, advecting with the wind.
+    const float U = seaWind(), dev = clamp(gSeaDev, 0.0, 1.0);
+    const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));   // (the island's heading: a heading varying by place shears
+                                                              //  any pattern laid along it, far from the origin)
+    // WHITECAPS THAT LIVE (ADR-0621): a crest breaks white, and the patch it leaves spreads and thins over seconds,
+    // drifting downwind -- instead of noise thresholded on and off. The sea is cut into 9 m cells (carried with the
+    // wind); each cycle of a few seconds a cell may break -- the likelier the stronger the wind over a developed sea
+    // (ADR-0337's few at a moderate breeze, none in a calm, many in a gale) -- and its patch then grows from its centre
+    // as it fades, broken up by lace that coarsens as the foam ages.
     if (farOff < 1.0) {
-        float cap = fbm2(worldPos.x * 0.09 + time * 0.05, worldPos.z * 0.09 - time * 0.03) *
-                    (0.55 + 0.45 * fbm2(worldPos.x * 0.021 - time * 0.013, worldPos.z * 0.021));
-        // (whitecaps with the wind, ADR-0337: few at a moderate breeze, as before, none in a calm, many in a gale)
-        float capMask = smoothstep(0.60, 0.78, cap) * clamp(depth / 8.0, 0.0, 1.0) * 0.30 * clamp((g.wind2.w - 2.5) / 3.5, 0.0, 2.5);
-        c = mix(c, vec3(0.85, 0.92, 0.95), capMask * (1.0 - farOff));
+        const float capWind = clamp((U - 2.5) / 3.5, 0.0, 2.5) * smoothstep(0.15, 0.6, dev);
+        if (capWind > 0.0) {
+            const vec2 q = (worldPos.xz - wd * (time * 1.2)) / 9.0;
+            const vec2 cell = floor(q);
+            const float h0 = hash21(cell.x, cell.y);
+            const float cyc = time / 5.5 + h0;
+            const float age = fract(cyc), n = floor(cyc);
+            const float born = step(hash21(cell.x + n * 17.0, cell.y - n * 3.0), 0.12 * capWind);
+            if (born > 0.0) {
+                const vec2 ctr = vec2(0.5) + (vec2(hash21(cell.y, cell.x + 1.7), hash21(cell.x - 2.3, cell.y)) - 0.5) * 0.16;
+                const float r = length(fract(q) - ctr);
+                const float radius = 0.14 + 0.30 * age;
+                const float lace = vnoise2(worldPos.x * (0.9 / (1.0 + 2.0 * age)) + n * 3.1, worldPos.z * (0.9 / (1.0 + 2.0 * age)) - h0 * 9.0);
+                float capF = (1.0 - smoothstep(radius * 0.55, radius, r)) * smoothstep(0.0, 0.05, age) * exp(-3.2 * age);
+                capF *= mix(1.0, smoothstep(0.25 + 0.4 * age, 0.6 + 0.3 * age, lace), smoothstep(0.0, 0.3, age));
+                capF *= clamp(depth / 8.0, 0.0, 1.0) * 0.7 * (1.0 - farOff);
+                c = mix(c, vec3(0.85, 0.92, 0.95), capF);
+                gSeaFoam = max(gSeaFoam, capF * 0.6);
+            }
+        }
+        // FOAM STREAKS (ADR-0621): in a strong wind (past ~8 m/s, Beaufort 5, clear by 14) the foam is drawn out into
+        // lanes along the wind -- nearly straight, roughly parallel, a few metres to tens apart, each broken into dashes
+        // and patchy -- out where the water is open (not in the surf, which has its own foam)
+        const float streakW = smoothstep(8.0, 14.0, U) * dev * (1.0 - farOff) * smoothstep(1.5, 4.0, depth) *
+                              smoothstep(20.0, 60.0, shore);
+        if (streakW > 0.0) {
+            const float a = dot(worldPos.xz, wd), x = dot(worldPos.xz, vec2(-wd.y, wd.x));
+            // across the wind: lanes from noise varying fast across and barely along (so the lanes stay straight)
+            const float sn = vnoise2(x * 0.11, a * 0.0025 - time * 0.01);
+            const float lane = smoothstep(0.86, 0.97, 1.0 - abs(2.0 * sn - 1.0));
+            // along it: dashes 5-20 m, carried downwind with the water, and whole stretches without
+            const float dash = smoothstep(0.45, 0.70, vnoise2(a * 0.09 - time * 0.35, x * 0.35));
+            const float patches = smoothstep(0.40, 0.80, vnoise2(a * 0.004 + 4.1, x * 0.012 - 2.7));
+            const float streak = lane * dash * patches * streakW * 0.35;
+            c = mix(c, vec3(0.86, 0.92, 0.95), streak);
+            gSeaFoam = max(gSeaFoam, streak * 0.6);
+        }
     }
     // Lapping shoreline foam: a narrow washing edge plus patchy streaks (the band is never wider than 13 m: worked
     // out only where it can reach).
@@ -339,25 +386,41 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
         gSeaFoam = max(gSeaFoam, clamp(f, 0.0, 1.0));
     }
     // THE SURF (ADR-0330; #187, the reference's white lines along the beach): breakers rolling in to the waterline
-    // on the shore distance -- a crest every ~24 m, one every ~8 s, each a sharp white front with a foam trail
-    // behind it that thins to lace. They break only where the water is shallow enough (under ~3.5 m), so a steep
-    // shore gets one line at its foot and a long shelf several; each crest is broken along the shore by its own
-    // noise (a wave's id seeds it), so no two sets match and no line runs unbroken. A pool's band is 0.
-    if (shore > 1.0 && shore < 110.0 && depth < 4.0) {
+    // on the shore distance, each a sharp white front with foam behind it. They break only where the water is shallow
+    // enough, so a steep shore gets one line at its foot and a long shelf several; each crest is broken along the
+    // shore by its own noise (a wave's id seeds it), so no two sets match and no line runs unbroken. A pool's band is 0.
+    // FROM THE SEA STATE (ADR-0621): the rhythm is the island's (the period its wind sets, gSurfPhase); the spacing,
+    // the height (how deep they break: ~4 m of water at the authored 6 m/s, deeper in a gale) and the whiteness are
+    // the sea's here -- a windward beach the open ocean feeds rolls big, a lee shore or a bay barely laps.
+    // THE FOAM LINGERS (ADR-0621): after a crest passes, the foam it broke into stays, spreading into coarser lace and
+    // thinning, through most of the time to the next.
+    const float rough = seaRoughness();
+    const float breakDepth = clamp(4.0 * sqrt(rough), 1.0, 7.0);
+    if (shore > 1.0 && shore < 110.0 && depth < breakDepth) {
         float warp = 9.0 * fbm2(worldPos.x * 0.004 + 3.1, worldPos.z * 0.004 - 1.7);   // crests not quite the contours
-        float ph = (shore + warp) / 24.0 + time / 8.0 + 0.5;
+        const float cyc = gSurfPhase >= 0.0 ? gSurfPhase : time / 8.0;
+        float ph = (shore + warp) / max(gSurfSpacing, 4.0) + cyc + 0.5;
         float id = floor(ph), w = fract(ph) - 0.5;   // w: 0 at the crest, < 0 shoreward of it, > 0 the trail behind
         // (the front widens to the pixel's footprint: far off it neither aliases nor thins to nothing)
         float fw = fwidth(ph);
         float front = smoothstep(-0.05 - fw, 0.0, w) * exp(-max(w, 0.0) * 6.0 / (1.0 + 6.0 * fw));
         float along = fbm2(worldPos.x * 0.018 + id * 7.13, worldPos.z * 0.018 - id * 3.71) *
                       (0.6 + 0.6 * fbm2(worldPos.x * 0.003 - 4.2, worldPos.z * 0.003 + 2.6));   // (and calmer stretches)
-        float lace = fbm2(worldPos.x * 0.45 + time * 0.05, worldPos.z * 0.45 - id * 1.3);
-        float zone = (1.0 - smoothstep(2.0, 4.0, depth)) * smoothstep(1.0, 3.0, shore);
+        float zone = (1.0 - smoothstep(0.5 * breakDepth, breakDepth, depth)) * smoothstep(1.0, 3.0, shore);
+        float lace = fbm2(worldPos.x * 0.45 + cyc * 0.4, worldPos.z * 0.45 - id * 1.3);
         float surf = front * smoothstep(0.38, 0.62, along) * (0.45 + 0.75 * lace) * zone;
+        // ...the foam the last crest left: `age` its cycles since it passed (0 just behind it), seeded by that crest
+        const float age = fract(ph - 0.5), last = floor(ph - 0.5);
+        const float alongLast = last == id ? along : fbm2(worldPos.x * 0.018 + last * 7.13, worldPos.z * 0.018 - last * 3.71) *
+                                                     (0.6 + 0.6 * fbm2(worldPos.x * 0.003 - 4.2, worldPos.z * 0.003 + 2.6));
+        const float sc = 0.45 / (1.0 + 2.0 * age);   // the lace coarsens as the bubbles spread
+        const float old = fbm2(worldPos.x * sc + last * 2.9, worldPos.z * sc - last * 1.7);
+        const float linger = exp(-2.5 * age) * smoothstep(0.40 + 0.30 * age, 0.60 + 0.30 * age, old) *
+                             smoothstep(0.30, 0.55, alongLast) * zone * 0.75;
+        surf = max(surf, linger);
         // the broken water left behind: a faint wash over the whole surf zone, thicker nearer the beach
         surf = max(surf, zone * (1.0 - smoothstep(0.0, 1.5, depth)) * 0.35 * smoothstep(0.5, 0.8, lace));
-        surf = clamp(surf, 0.0, 1.0);
+        surf = clamp(surf * clamp(0.35 + 0.65 * rough, 0.2, 1.3), 0.0, 1.0);
         c = mix(c, vec3(0.90, 0.94, 0.96), surf);
         gSeaFoam = max(gSeaFoam, surf);
     }
@@ -674,7 +737,7 @@ void surfaceReliefWater(vec3 worldPos, vec2 meshUV, float time, vec3 cameraPos,
     const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));
     const vec2 a0 = vec2(0.980, 0.199);
     const vec2 seaRot = vec2(dot(wd, a0), a0.x * wd.y - a0.y * wd.x);   // cos, sin of the turn from a0 to the wind
-    const float seaState = clamp(g.wind2.w / 6.0, 0.35, 2.3);
+    const float seaState = seaRoughness();   // (the sea's state here, ADR-0621)
     const float trainSpeed[4] = float[4](6.5, 5.8, 3.8, 2.1);
     // Each train fades once its wavelength drops toward the pixel footprint —
     // otherwise the short chop aliases into a corduroy grating at distance.
@@ -971,6 +1034,16 @@ void main() {
         if (cell.b < 0.5) discard;
         meshUV = textureLod(aoMap, t / size, 0.0).rg;
         texFlags &= ~8u;   // (the slot is the map, not an occlusion)
+        // ...and THE SEA STATE (ADR-0621) in the emissive slot, over the same square: the wind here, how developed the
+        // sea is, the breakers' spacing; the surf's phase in features[3].w
+        if ((texFlags & 16u) != 0u) {
+            const vec4 st = textureLod(emissiveMap, t / size, 0.0);
+            gSeaWind = st.r;
+            gSeaDev = st.g;
+            gSurfSpacing = st.a;
+            texFlags &= ~16u;
+        }
+        gSurfPhase = pc.features[3].w;
     }
     float ao = 1.0;
     // the surface's normal: the vertices', or on the CDLOD ground (FLAG_TERRAIN, bit 25) far off, its normal map's

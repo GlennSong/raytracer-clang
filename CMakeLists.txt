@@ -205,6 +205,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_mesh.cpp
     src/engine/procgen/city/triangulate.cpp
     src/engine/procgen/city/water_mesh.cpp
+    src/engine/procgen/sea_state.cpp
     src/engine/procgen/city/terrain_route.cpp
     src/engine/procgen/world/island_world.cpp
     src/engine/procgen/world/settlements.cpp   # the kinds of place on an island (settlements.lua)
@@ -274,6 +275,7 @@ add_library(engine_core STATIC
     src/engine/systems/light_system.cpp
     src/engine/systems/probe_system.cpp
     src/engine/systems/cloud_map_system.cpp
+    src/engine/systems/sea_state_system.cpp
     src/engine/systems/weather_sim_system.cpp
     src/engine/lights/light_kinds.cpp
     src/engine/lights/light_picker.cpp
@@ -1002,6 +1004,7 @@ add_executable(run_tests
     tests/test_noise.cpp
     tests/test_terrain.cpp
     tests/test_sea_rings.cpp
+    tests/test_sea_state.cpp
     tests/test_lsystem.cpp
     tests/test_tree.cpp
     tests/test_rock.cpp

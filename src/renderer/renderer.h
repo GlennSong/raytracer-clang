@@ -188,6 +188,8 @@ struct RenderMaterial {
     float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
     float waterMapOrigin[2] = {0.0f, 0.0f};
     float waterMapCell = 0.0f;
+    // ...and the surf's phase, in breaker cycles (SeaStateSystem, ADR-0621); its STATE MAP rides the emissive slot
+    float seaSurfPhase = 0.0f;
     // ...the rule: does a draw with `flags` go into cascade `cascade` of `count`, and does its fade-in band hold there
     static bool castsInCascade(uint32_t flags, int cascade, int count) {
         return !(flags & FLAG_SHADOW_NEAR_HALF) || count < 2 || cascade < count - 1;

@@ -656,4 +656,19 @@ SeaRingParams readSeaRingParams(const json& w) {
     return r;
 }
 
+SeaStateParams readSeaStateParams(const json& w) {
+    SeaStateParams p;
+    if (!w.contains("state") || !w["state"].is_object()) return p;
+    const json& j = w["state"];
+    p.size = j.value("size", p.size);
+    p.maxFetch = j.value("maxFetch", p.maxFetch);
+    p.fetchStep = j.value("fetchStep", p.fetchStep);
+    p.refWind = j.value("refWind", p.refWind);
+    p.surfPeriod = j.value("surfPeriod", p.surfPeriod);
+    p.surfPeriodMin = j.value("surfPeriodMin", p.surfPeriodMin);
+    p.surfPeriodMax = j.value("surfPeriodMax", p.surfPeriodMax);
+    p.surfSpacingPerSecond = j.value("surfSpacingPerSecond", p.surfSpacingPerSecond);
+    return p;
+}
+
 }  // namespace engine
