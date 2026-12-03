@@ -75,16 +75,31 @@ inline int runAllTests() {
     // RT_TEST_FILTER=<substring> runs only the cases whose name contains it.
     // The whole suite takes minutes; iterating on one measurement should not.
     const char* filter = std::getenv("RT_TEST_FILTER");
-    // RT_TEST_FILE=<substring> runs only the cases whose source file's path contains it; RT_TEST_FILE=!<substring>
-    // only the others. How ctest splits one binary into entries that each fit its timeout (ADR-0600: level_tests).
+    // RT_TEST_FILE=<sub>[,<sub>...] runs only the cases whose source file's path contains one of them;
+    // RT_TEST_FILE=!<sub>[,<sub>...] only the others. How ctest splits one binary into entries that each fit its
+    // timeout (ADR-0600: level_tests).
     const char* fileFilter = std::getenv("RT_TEST_FILE");
     const bool fileExclude = fileFilter && fileFilter[0] == '!';
-    const std::string fileSub = fileFilter ? std::string(fileExclude ? fileFilter + 1 : fileFilter) : std::string();
+    std::vector<std::string> fileSubs;
+    if (fileFilter) {
+        const std::string list = fileExclude ? fileFilter + 1 : fileFilter;
+        std::size_t start = 0;
+        while (start <= list.size()) {
+            const std::size_t comma = list.find(',', start);
+            const std::string sub = list.substr(start, comma == std::string::npos ? std::string::npos : comma - start);
+            if (!sub.empty()) fileSubs.push_back(sub);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+        }
+    }
     for (auto& testCase : testRegistry()) {
         if (filter && *filter && testCase.name.find(filter) == std::string::npos)
             continue;
-        if (!fileSub.empty() && (testCase.file.find(fileSub) != std::string::npos) == fileExclude)
-            continue;
+        if (!fileSubs.empty()) {
+            bool inList = false;
+            for (const std::string& sub : fileSubs) inList = inList || testCase.file.find(sub) != std::string::npos;
+            if (inList == fileExclude) continue;
+        }
         ++totalCases;
         currentCaseFailedChecks() = 0;
         std::printf("[ RUN  ] %s\n", testCase.name.c_str());

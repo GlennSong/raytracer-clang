@@ -16,6 +16,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "level_heavy.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/citysim/trip_plan.h"
 
@@ -80,6 +81,7 @@ std::map<std::string, Way> parseReason(const std::string& reason, std::string& c
 }  // namespace
 
 TEST_CASE(level_island_bus_study) {
+    if (leveltests::skippedAsHeavy("island_8_nature.json")) return;   // a heavy level: nightly only (ADR-0600)
     crowdtest::LoadedCrowd lc("island_8_nature.json", [](CitySimConfig& c) {
         c.brainPeople = -1;
         c.startHour = 7.5f;

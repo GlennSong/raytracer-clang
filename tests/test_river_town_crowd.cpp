@@ -18,6 +18,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "level_heavy.h"
 #include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/driving/measure.h"
@@ -58,6 +59,7 @@ double residentMb() {
 }  // namespace
 
 TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
+    if (leveltests::nightlyOnly("level_river_town_crowd_drives_on_the_new_driving")) return;   // too long for push (ADR-0600)
     const double mb0 = residentMb();
     crowdtest::LoadedCrowd lc("river_town.json");
     CHECK(lc.ok);
@@ -688,6 +690,7 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
 // are visited only then. The same day goes on: they set out, arrive, and get to work inside their shift, nobody at a
 // shut place; people come near and go far as the attention allows; nothing errs; and the brain costs less a tick.
 TEST_CASE(level_river_town_far_people_keep_their_day) {
+    if (leveltests::nightlyOnly("level_river_town_far_people_keep_their_day")) return;   // too long for push (ADR-0600)
     crowdtest::LoadedCrowd lc(std::getenv("RT_FAR_LEVEL") ? std::getenv("RT_FAR_LEVEL") : "river_town.json");
     CHECK(lc.ok);
     if (!lc.ok) return;
@@ -866,6 +869,7 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
 // does not drive yet are. The brain runs every household all the same: they walk (and would ride), nobody has a car,
 // and their role's day goes on -- out, to work inside their shift, home.
 TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
+    if (leveltests::nightlyOnly("level_river_town_without_the_driving_the_brain_still_runs_everyone")) return;   // too long for push (ADR-0600)
     crowdtest::LoadedCrowd lc("river_town.json", [](engine::CitySimConfig& c) { c.drivingRules.clear(); });
     CHECK(lc.ok);
     if (!lc.ok) return;
@@ -956,6 +960,7 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
 // the same state hash every time. Any parallel phase that writes shared state outside its apply, or lets thread timing
 // pick an order, shows here. (RT_REPEAT_MINUTES sets another length.)
 TEST_CASE(level_river_town_parallel_is_repeatable) {
+    if (leveltests::nightlyOnly("level_river_town_parallel_is_repeatable")) return;   // too long for push (ADR-0600)
     const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 3;
     const auto runOnce = [minutes](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);

@@ -18,6 +18,7 @@
 // Colliders are CPU-side components, which is exactly what the rule is about.
 
 #include "test_framework.h"
+#include "level_heavy.h"   // the push run's heavy-level rule (ADR-0600)
 
 #include <nlohmann/json.hpp>
 
@@ -149,34 +150,14 @@ std::string simLevelPath() {
 
 // Every shipped level, sorted so a failure names the same file run to run.
 // `*.json.cameras.json` sidecars are camera bookmarks, and `*.signs.json` sign plans: not levels.
-// THE HEAVY LEVELS: over a minute each to build cold on a CI runner (measured on the 2026-09-26 macOS run:
-// metro_mountain 366 s, metro_planned 323 s, island_8_weathered 168 s, island_8_saltwood 159 s, piedmont 99 s --
-// with them the gate never finished inside ctest's 30 minutes, so CI was red on a timeout, not on a finding).
-// island_8_rocky (tracked 2026-10-19) and island_8_nature (2026-10-21) joined them when the push runs timed out
-// again: the island's cold bake is minutes, and four print cases below load island_8_nature once it exists.
-// Then (2026-10-22 run, cold, Linux / macOS) piedmont_roads 578 / 418 s, tree_lab 193 s (macOS), scale_lab 169 /
-// 172 s -- and scale_lab grows its hero trees on EVERY load (156 s again warm), in every case that walks the levels.
-// mountain_town_lab (ADR-0323, 2026-11-04) bakes island 8's weathered ground like the island levels: 1093-1134 s
-// cold on Linux, two thirds of the 1800 s cap on its own, and every push run timed out from then until it joined
-// (2026-11-10). The regrade it shows is unit-tested on small ground (test_regrade.cpp); the lab is the island view.
-// RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly workflow runs everything. A level that
-// the push run loads for longer than kPushLoadBudget fails every_shipped_level_loads, naming itself: join it here.
+// THE HEAVY LEVELS and the push run's rule for them: tests/level_heavy.h (one list for every level_tests file).
+using leveltests::isHeavyLevel;
+using leveltests::skipHeavy;
 // RE-PINNED 300 -> 450 s (ADR-0600, #371): river_town, cold on a runner, took 301-381 s over the 24 push runs from
 // 2026-11-27 to 2026-12-02 (its forest ring, ADR-0511; was ~150 s), agent_lab 109-124 s, metro_v2_test 75-82 s. It
 // stays OFF the heavy list: the census and the kCities cases need a current city on push. The CI city owed by #371
 // replaces river_town in the kCities cases; then this goes back down.
 constexpr double kPushLoadBudget = 450.0;   // s, cold on a runner
-bool skipHeavy() {
-    const char* e = std::getenv("RT_LEVEL_TESTS_SKIP_HEAVY");
-    return e && *e && std::string(e) != "0";
-}
-bool isHeavyLevel(const std::string& name) {
-    static const char* kHeavy[] = {"metro_mountain.json", "metro_planned.json", "island_8_weathered.json", "piedmont.json",
-                                   "island_8_rocky.json", "island_8_nature.json",
-                                   "tree_lab.json", "scale_lab.json", "mountain_town_lab.json"};
-    for (const char* h : kHeavy) if (name == h || (name.size() > std::strlen(h) && name.compare(name.size() - std::strlen(h), std::string::npos, h) == 0 && name[name.size() - std::strlen(h) - 1] == '/')) return true;
-    return false;
-}
 
 std::vector<std::string> shippedLevels() {
     std::vector<std::string> out;

@@ -15,6 +15,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "level_heavy.h"
 #include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
 
@@ -48,6 +49,7 @@ double residentMbIsland() {
 }  // namespace
 
 TEST_CASE(level_island_brain_runs_every_household) {
+    if (leveltests::skippedAsHeavy("island_8_nature.json")) return;   // a heavy level: nightly only (ADR-0600)
     const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     crowdtest::LoadedCrowd lc("island_8_nature.json", [](CitySimConfig& c) { c.brainPeople = -1; });
     const double loadS = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -241,6 +243,7 @@ TEST_CASE(level_island_brain_runs_every_household) {
 // whole planning queue at work -- three times over, on 1 thread, the default cap (8) and 24, with the same state hash.
 // (RT_REPEAT_MINUTES sets another length.)
 TEST_CASE(level_island_parallel_is_repeatable) {
+    if (leveltests::skippedAsHeavy("island_8_nature.json")) return;   // a heavy level: nightly only (ADR-0600)
     const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 1;
     const auto runOnce = [minutes](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);

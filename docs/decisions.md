@@ -27706,3 +27706,19 @@ Three of the red cases that did run measured things a later design had replaced:
 - **Not changed:** metro_v2_test's files stay as Glenn's. It is still a shipped level and still loads in every_shipped_level_loads.
 
 **Owed:** river_town leaves the kCities cases once the census has a second current city with lot buildings. Then `kPushLoadBudget` (ADR-0600) comes back down.
+
+**ADR-0600 addendum (2026-12-02, #371): one heavy rule, the crowd cases nightly-only, the nightly split.**
+- **The push run after the split (cc5a4328):**
+  - level_tests_levels took 1604 s, inside the 1800 s cap;
+  - level_tests_labs timed out at 1800 s on both platforms, inside `level_river_town_crowd_drives_on_the_new_driving`.
+- **That case is slow, not hung.** It simulates 30 minutes of river_town's day and runs 7 min 07 s on 24 cores (it passes). On a runner it would take about 30-40 min, and its file has three more long cases. Also, island_brain and bus_study load island_8_nature, a heavy level, and nothing skipped them on push.
+- **One rule:** `tests/level_heavy.h` now holds the heavy list and `skipHeavy` (moved out of test_levels_playable.cpp). It adds `skippedAsHeavy(level)` for a case that loads one level by name, and `nightlyOnly(what)` for a case too long for push whatever it loads.
+  - island_brain's two cases and bus_study return at once on push (island_8_nature is heavy).
+  - **river_town's four crowd cases are nightly-only:** crowd_drives, far_people, without_the_driving and parallel_is_repeatable.
+  - Push keeps the unit-level 1-vs-N hash cases in run_tests.
+- **ctest:** two entries. `level_tests_levels` runs test_levels_playable.cpp; `level_tests_labs` runs the rest. `RT_TEST_FILE` takes a comma list.
+- **The nightly** (levels-nightly.yml) runs three jobs of up to 360 min each, with no skip:
+  - the levels walk;
+  - the river_town crowd file;
+  - labs and island.
+  Run as one 180-minute job, no nightly from 2026-11-27 to 2026-12-02 finished; those checked were cancelled inside every_shipped_level_loads. So the cases above would otherwise run nowhere. The nightly runs on main, so it sees this after the next merge.
