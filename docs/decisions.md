@@ -28112,3 +28112,23 @@ A far sea pixel went from six noise sums to one. Wave trains and micro-ripple al
 **Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 556ed29c against it, 150 s each, medians): the bake's lamps-and-boards section (car lamps, the distant forms' copy, bus boards, bus doors) 0.58 -> 0.36 ms a bake at the tower view, 0.60 -> 0.38 at Carrcombe.
 
 **Profiled, left:** the rest of the bake at the tower view, a bake: the parked cars' bake (syncCarEntities) 0.27-0.45 ms, the signal heads 0.27 ms (already a parallel phase), the distant forms' copy 0.11 ms.
+
+## ADR-0623 — The rays' near scene is handed over in its two halves: the static one resolved again only when it is picked again (2026-12-03, #364)
+
+**Words:**
+- *The rays' near scene* (ADR-0376, ADR-0583): the instances a reflection ray may hit, nearest first -- the static world near the camera, picked again every 5 m or 60 frames, and the movers (the city's cars), every frame.
+- *Resolving* an instance: the backend finds its mesh's buffers, their device addresses and its material's row for the rays' hit shading.
+
+**Why:** every frame the engine merged the two halves into one list -- 15,800 instances at the tower view, each a mesh handle, a matrix and a whole material -- and the backend resolved every one again, two device-address queries each. The static half had not changed since its pick. 1.59 ms a frame at the tower view.
+
+**What happens:**
+- **The engine hands over both halves as they are** (`Renderer::setRayScene`): the static half with a revision, bumped at each pick, and the movers.
+- **The backend keeps the static half resolved** (vulkan_renderer.cpp: `rtStatic`, its rows and distances in step) and resolves it again only when the revision changes; the movers are resolved every call. It merges the two by distance into the list RtScene builds from, nearest first as before (a static instance ahead of a mover at the same distance, as the engine merged them), each instance's custom index its row's.
+- **A removed mesh leaves the kept half too** (`removeMesh`), as it leaves the merged list.
+- `setRayInstances` and the engine's merged `rayList_` are gone.
+
+**Checks:** the viewer at the tower view and Carrcombe draws the reflections as before (the A/B's runs); the backend's instance counts are on the RT_DUMP_STATS `[rt] near scene` line.
+
+**Measured** (as ADR-0622): the rays' near scene 1.59 -> 0.78 ms a frame at the tower view, 0.59 -> 0.53 at Carrcombe (fewer static instances there). The backend's share of the main thread's samples 4.4% -> 2.5% at the tower view.
+
+**Left:** the merged list and its rows are still written whole each frame (16k instances, ~2.5 MB), and the rows uploaded whole; and memcpy is still 4-7% of the main thread's samples, mostly not here.

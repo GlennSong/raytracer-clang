@@ -136,7 +136,7 @@ private:
     Vec3 rayEye_{1e30, 0, 0};
     uint64_t rayFrame_ = 0;
     std::vector<std::pair<Real, Renderer::RayInstance>> rayNear_, rayMoving_;   // static, moving: each nearest first
-    std::vector<Renderer::RayInstance> rayList_;   // the probe board's slots last handed to the renderer (ADR-0374)
+    uint64_t rayStaticRevision_ = 0;   // (bumped at each static pick: the backend resolves the static half again, ADR-0623)
     std::chrono::steady_clock::time_point lastRender_;
 };
 

@@ -481,6 +481,14 @@ struct VulkanRenderer::Impl {
     };
     static_assert(sizeof(RtInstGpu) == 64, "rt_reflect.comp's RtInst");
     std::vector<RtInstGpu> rtRows;
+    // THE STATIC HALF, RESOLVED (ADR-0623): kept from one static pick to the next -- its instances, rows and distances in
+    // step -- and merged with the movers into rtInstances / rtRows each frame
+    std::vector<RtScene::Instance> rtStatic, rtMovers;
+    std::vector<RtInstGpu> rtStaticRows, rtMoverRows;
+    std::vector<Real> rtStaticDist, rtMoverDist;
+    uint64_t rtStaticRevision = ~0ull;
+    // (one instance's buffers, transform and hit-shading row; false: its mesh is gone or empty)
+    bool resolveRay(const Renderer::RayInstance& r, RtScene::Instance& in, RtInstGpu& row);
     bool raysFrame = false;   // the rays run this frame (raysThisFrame, asked once at the globals' upload)
     std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> rtRowBuf{};
     std::array<VmaAllocation, MAX_FRAMES_IN_FLIGHT> rtRowAlloc{};
@@ -9101,6 +9109,19 @@ void VulkanRenderer::removeMesh(MeshHandle handle) {
     // (its rows keep their custom indices: the instance leaves the list, its row stays unread until the next hand-over)
     impl->rtInstances.erase(std::remove_if(impl->rtInstances.begin(), impl->rtInstances.end(),
                                            [&](const RtScene::Instance& in) { return in.key == rtKey; }), impl->rtInstances.end());
+    {   // ...and from the kept static half, its rows and distances in step
+        std::size_t k = 0;
+        for (std::size_t i = 0; i < impl->rtStatic.size(); ++i) {
+            if (impl->rtStatic[i].key == rtKey) continue;
+            impl->rtStatic[k] = impl->rtStatic[i];
+            impl->rtStaticRows[k] = impl->rtStaticRows[i];
+            impl->rtStaticDist[k] = impl->rtStaticDist[i];
+            ++k;
+        }
+        impl->rtStatic.resize(k);
+        impl->rtStaticRows.resize(k);
+        impl->rtStaticDist.resize(k);
+    }
     impl->meshes.erase(handle);
 }
 
@@ -9228,7 +9249,38 @@ bool VulkanRenderer::supportsRayQuery() const { return impl->rayQuery; }
 
 // THE NEAR SCENE FOR RAYS (ADR-0376): the engine's near instances, their meshes' buffers resolved now (a mesh removed
 // before the frame records is simply not there). The budget is set at the first call, from what is free then.
-void VulkanRenderer::setRayInstances(const std::vector<RayInstance>& nearestFirst, float memoryShare, const float rules[3]) {
+bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::Instance& in, RtInstGpu& row) {
+    GpuMesh* m = meshes.get(r.mesh);
+    if (!m || m->indexCount == 0) return false;
+    in = RtScene::Instance{};
+    in.key = (static_cast<uint64_t>(r.mesh.generation) << 32) | r.mesh.index;
+    in.vertexBuffer = m->vertexBuffer;
+    in.indexBuffer = m->indexBuffer;
+    in.vertexCount = static_cast<uint32_t>(m->vertexCount);
+    in.indexCount = m->indexCount;
+    in.stride = m->packed ? 32u : 56u;
+    for (int rr = 0; rr < 3; ++rr)
+        for (int col = 0; col < 4; ++col) in.transform[rr * 4 + col] = static_cast<float>(r.transform.m[rr][col]);
+    row = RtInstGpu{};
+    const RenderMaterial& mat = r.material;
+    row.albedoRough[0] = static_cast<float>(mat.albedo.x); row.albedoRough[1] = static_cast<float>(mat.albedo.y);
+    row.albedoRough[2] = static_cast<float>(mat.albedo.z); row.albedoRough[3] = mat.roughness;
+    row.emissionMetal[0] = static_cast<float>(mat.emission.x); row.emissionMetal[1] = static_cast<float>(mat.emission.y);
+    row.emissionMetal[2] = static_cast<float>(mat.emission.z); row.emissionMetal[3] = mat.metallic;
+    VkBufferDeviceAddressInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
+    ai.buffer = m->vertexBuffer;
+    row.vertices = vkGetBufferDeviceAddress(device, &ai);
+    ai.buffer = m->indexBuffer;
+    row.indices = vkGetBufferDeviceAddress(device, &ai);
+    row.strideWords = m->packed ? 8u : 14u;
+    row.packed = m->packed ? 1u : 0u;
+    row.flags = mat.flags;
+    return true;
+}
+
+void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst,
+                                 float memoryShare, const float rules[3]) {
     if (!impl->rayQuery) return;
     if (!impl->rt.ready()) {
         VkDeviceSize freeBytes = 0;
@@ -9251,39 +9303,45 @@ void VulkanRenderer::setRayInstances(const std::vector<RayInstance>& nearestFirs
                  << freeBytes / 1048576.0 << " MB free)";
     }
     for (int k = 0; k < 3; ++k) impl->rtRules[k] = rules[k];
-    impl->rtInstances.clear();
-    impl->rtInstances.reserve(nearestFirst.size());
-    impl->rtRows.clear();
-    for (const RayInstance& r : nearestFirst) {
-        GpuMesh* m = impl->meshes.get(r.mesh);
-        if (!m || m->indexCount == 0) continue;
-        RtScene::Instance in;
-        in.key = (static_cast<uint64_t>(r.mesh.generation) << 32) | r.mesh.index;
-        in.vertexBuffer = m->vertexBuffer;
-        in.indexBuffer = m->indexBuffer;
-        in.vertexCount = static_cast<uint32_t>(m->vertexCount);
-        in.indexCount = m->indexCount;
-        in.stride = m->packed ? 32u : 56u;
-        for (int row = 0; row < 3; ++row)
-            for (int col = 0; col < 4; ++col) in.transform[row * 4 + col] = static_cast<float>(r.transform.m[row][col]);
-        in.custom = static_cast<uint32_t>(impl->rtInstances.size());
-        impl->rtInstances.push_back(in);
-        Impl::RtInstGpu row{};
-        const RenderMaterial& mat = r.material;
-        row.albedoRough[0] = static_cast<float>(mat.albedo.x); row.albedoRough[1] = static_cast<float>(mat.albedo.y);
-        row.albedoRough[2] = static_cast<float>(mat.albedo.z); row.albedoRough[3] = mat.roughness;
-        row.emissionMetal[0] = static_cast<float>(mat.emission.x); row.emissionMetal[1] = static_cast<float>(mat.emission.y);
-        row.emissionMetal[2] = static_cast<float>(mat.emission.z); row.emissionMetal[3] = mat.metallic;
-        VkBufferDeviceAddressInfo ai{};
-        ai.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
-        ai.buffer = m->vertexBuffer;
-        row.vertices = vkGetBufferDeviceAddress(impl->device, &ai);
-        ai.buffer = m->indexBuffer;
-        row.indices = vkGetBufferDeviceAddress(impl->device, &ai);
-        row.strideWords = m->packed ? 8u : 14u;
-        row.packed = m->packed ? 1u : 0u;
-        row.flags = mat.flags;
-        impl->rtRows.push_back(row);
+    // the static half again only when it was picked again; the movers every call
+    const auto resolveAll = [&](const RayNear& from, std::vector<RtScene::Instance>& ins, std::vector<Impl::RtInstGpu>& rows,
+                                std::vector<Real>& dist) {
+        ins.clear();
+        rows.clear();
+        dist.clear();
+        ins.reserve(from.size());
+        rows.reserve(from.size());
+        dist.reserve(from.size());
+        for (const std::pair<Real, RayInstance>& r : from) {
+            RtScene::Instance in;
+            Impl::RtInstGpu row;
+            if (!impl->resolveRay(r.second, in, row)) continue;
+            ins.push_back(in);
+            rows.push_back(row);
+            dist.push_back(r.first);
+        }
+    };
+    if (staticRevision != impl->rtStaticRevision) {
+        impl->rtStaticRevision = staticRevision;
+        resolveAll(staticNearestFirst, impl->rtStatic, impl->rtStaticRows, impl->rtStaticDist);
+    }
+    resolveAll(moversNearestFirst, impl->rtMovers, impl->rtMoverRows, impl->rtMoverDist);
+    // ...merged nearest first (a static instance ahead of a mover at the same distance, as the engine merged them), each
+    // instance's custom index its row's
+    const std::size_t ns = impl->rtStatic.size(), nm = impl->rtMovers.size();
+    impl->rtInstances.resize(ns + nm);
+    impl->rtRows.resize(ns + nm);
+    std::size_t a = 0, b = 0;
+    for (std::size_t k = 0; k < ns + nm; ++k) {
+        const bool fromStatic = b >= nm || (a < ns && !(impl->rtMoverDist[b] < impl->rtStaticDist[a]));
+        if (fromStatic) {
+            impl->rtInstances[k] = impl->rtStatic[a];
+            impl->rtRows[k] = impl->rtStaticRows[a++];
+        } else {
+            impl->rtInstances[k] = impl->rtMovers[b];
+            impl->rtRows[k] = impl->rtMoverRows[b++];
+        }
+        impl->rtInstances[k].custom = static_cast<uint32_t>(k);
     }
 }
 

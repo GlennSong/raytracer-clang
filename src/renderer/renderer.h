@@ -1050,7 +1050,12 @@ public:
         RenderMaterial material;   // what the rays' hit shading lights it as
     };
     virtual bool supportsRayQuery() const { return false; }
-    virtual void setRayInstances(const std::vector<RayInstance>& /*nearestFirst*/, float /*memoryShare*/, const float /*rules*/[3]) {}
+    // ...handed over in its two halves (ADR-0623), each nearest first with its distance: the static world, resolved again
+    // only when `staticRevision` changes (it is picked again every 5 m or 60 frames; its 15,000 instances were copied
+    // and resolved every frame), and the movers, every frame. The backend merges them by distance.
+    using RayNear = std::vector<std::pair<Real, RayInstance>>;
+    virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
+                             float /*memoryShare*/, const float /*rules*/[3]) {}
 
     // THE GPU CROWD (the 100k plan's mid-range band on compute): far travellers placed by a compute shader from their
     // route and clock -- see shaders/vulkan/crowd.comp. The caller keeps the data; a backend copies what changed.

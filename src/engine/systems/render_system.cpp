@@ -713,17 +713,13 @@ void RenderSystem::render(FrameContext& ctx) {
         }
         rayMoverMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt1).count();
         if (staticDue || movers) {
-            // nearest first: the two sorted lists merged (the static one was copied whole and sorted again with the movers
-            // every frame -- 15,760 instances at the tower view, 3.4 ms)
-            rayList_.clear();
-            const std::size_t nm = movers ? rayMoving_.size() : 0;
-            std::size_t a = 0, b = 0;
-            while (a < rayNear_.size() || b < nm) {
-                const bool fromStatic = b >= nm || (a < rayNear_.size() && !nearer(rayMoving_[b], rayNear_[a]));
-                rayList_.push_back(fromStatic ? rayNear_[a++].second : rayMoving_[b++].second);
-            }
+            // THE TWO HALVES HANDED OVER AS THEY ARE (ADR-0623): the static one with a revision the backend resolves it
+            // again by (only at a pick), the movers every frame; the backend merges them nearest first. (They were merged
+            // here into one list, copied whole and resolved whole every frame: 15,800 instances at the tower view.)
+            if (staticDue) ++rayStaticRevision_;
+            static const std::vector<std::pair<Real, Renderer::RayInstance>> kNone;
             const float rayRules[3] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness)};
-            ctx.renderer.setRayInstances(rayList_, static_cast<float>(rules.memoryShare), rayRules);
+            ctx.renderer.setRayScene(rayNear_, rayStaticRevision_, movers ? rayMoving_ : kNone, static_cast<float>(rules.memoryShare), rayRules);
         }
     }
 
