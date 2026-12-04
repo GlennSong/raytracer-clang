@@ -132,6 +132,17 @@ TerrainParams readTerrainParams(const json& t) {
             I.cliffFromDeg = c.value("from", 0.0); I.cliffToDeg = c.value("to", 0.0); I.cliffHeight = c.value("height", 0.0);
         }
         I.plainHeight = il.value("plainHeight", I.plainHeight); I.shelfDepth = il.value("shelfDepth", I.shelfDepth);
+        if (il.contains("seabed") && il["seabed"].is_object()) {   // ADR-0631
+            const json& sb = il["seabed"];
+            TerrainParams::Island::Seabed& S = I.seabed;
+            S.on = sb.value("on", true);
+            S.shelfWidth = sb.value("shelfWidth", S.shelfWidth); S.slopeWidth = sb.value("slopeWidth", S.slopeWidth);
+            S.oceanDepth = sb.value("oceanDepth", S.oceanDepth); S.faceSoft = sb.value("faceSoft", S.faceSoft);
+            S.bars = sb.value("bars", S.bars); S.barFirst = sb.value("barFirst", S.barFirst); S.barGrowth = sb.value("barGrowth", S.barGrowth);
+            S.barHeight = sb.value("barHeight", S.barHeight); S.barWidth = sb.value("barWidth", S.barWidth); S.barBreak = sb.value("barBreak", S.barBreak);
+            S.reefCover = sb.value("reefCover", S.reefCover); S.reefScale = sb.value("reefScale", S.reefScale);
+            S.reefTop = sb.value("reefTop", S.reefTop); S.reefFrom = sb.value("reefFrom", S.reefFrom); S.reefTo = sb.value("reefTo", S.reefTo);
+        }
     }
     if (t.contains("range") && t["range"].is_object()) {
         const auto& r = t["range"];
@@ -171,6 +182,11 @@ TerrainParams readTerrainParams(const json& t) {
             gp.heathScale = hj.value("scale", gp.heathScale);
         }
         if (t.value("erode", false)) gp.maps = weatheredMapsFor(t);   // ADR-0128: nullptr unless weathered
+        if (p.island.on && p.island.seabed.on) {   // ADR-0631: the seabed's reefs are rock
+            const auto tp = std::make_shared<const TerrainParams>(p);
+            const auto tn = std::make_shared<const Noise>(t.value("seed", 0u));   // (the terrain's own noise: its block's seed)
+            gp.seabedReef = [tp, tn](double x, double z) { return seabedReefAt(*tp, *tn, x, z); };
+        }
         if (t.contains("trails") && t["trails"].is_array())                 // ADR-0134: the hiking trails
             gp.trails = std::make_shared<const TrailNetwork>(TrailNetwork::fromJson(t["trails"]));
         if (t.contains("settled") && t["settled"].is_array()) {             // ADR-0313: a beach town's ground, not sand

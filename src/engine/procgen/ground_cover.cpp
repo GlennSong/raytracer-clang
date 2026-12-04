@@ -87,6 +87,12 @@ Cover GroundCover::at(double x, double z, double height, double normalUp, double
                    high * smoothstep(0.25, 0.65, 1.0 - ms.soil + 0.15 * jag))
         : std::max(smoothstep(-0.15, 0.15, (slope + 7.0 * jag - p_.rockSlopeDeg) / 10.0), 0.55 * high);
     const double sandRaw = sea && !(p_.settled && p_.settled->covers(x, z)) ? 1.0 - smoothstep(-0.12, 0.12, (h + 1.2 * jag - p_.beachHeight) / p_.beachHeight) : 0.0;
+    // THE SEABED'S LOOK (ADR-0631): rock on the reefs; deeper down the sand gathers silt (the dirt layer)
+    double reefRock = 0.0, silt = 0.0;
+    if (sea && h < 0.0 && p_.seabedReef) {
+        reefRock = std::clamp(p_.seabedReef(x, z) * 1.6 + 0.2 * jag, 0.0, 1.0);
+        silt = 0.75 * smoothstep(-8.0, -25.0, h + 3.0 * jag);
+    }
     const double patch = noise_.fbm2(x * 0.045 + 7.0, z * 0.045 - 3.0, 3) * 0.5 + 0.5 + 0.18 * fine;
     const double dryUp = smoothstep(p_.uplandHeight, p_.mountainHeight, h);
     const double dirtRaw = std::clamp(smoothstep(0.66 - 0.4 * p_.dirtPatches, 0.74 - 0.4 * p_.dirtPatches, patch) *
@@ -96,6 +102,7 @@ Cover GroundCover::at(double x, double z, double height, double normalUp, double
     double dirtAll = mapped ? std::max({dirtRaw, smoothstep(0.2, 0.5, ms.scree + 0.15 * jag),
                                         0.8 * ms.wet * dryUp * smoothstep(8.0, 20.0, slope)})
                             : dirtRaw;
+    if (silt > 0.0) dirtAll = std::max(dirtAll, silt);
     if (p_.forest) dirtAll = std::max(dirtAll, p_.forest->litter * forestCanopy(*p_.forest, p_.seaLevel, p_.maps.get(), x, z, height, slope) + 0.1 * fine);
     if (p_.trails) {   // the path: worn earth a metre and a half wide, its edge ragged with the grass
         const double d = p_.trails->distance(x, z, 3.0);
@@ -104,8 +111,8 @@ Cover GroundCover::at(double x, double z, double height, double normalUp, double
     Cover c;
     double rem = 1.0;
     c.snow = snowRaw * rem; rem -= c.snow;
-    c.rock = rockRaw * rem; rem -= c.rock;
-    c.sand = sandRaw * rem; rem -= c.sand;
+    c.rock = std::max(rockRaw, reefRock) * rem; rem -= c.rock;
+    c.sand = sandRaw * (1.0 - silt) * rem; rem -= c.sand;
     c.dirt = dirtAll * rem; rem -= c.dirt;
     c.grass = std::max(0.0, rem);
     // biome: the band the point stands in (the sea floor counts as sea)

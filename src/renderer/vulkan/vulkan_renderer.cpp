@@ -10222,6 +10222,7 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
         f[9] = material.gridCell; f[10] = material.gridCells; f[11] = material.gridLevels;
         f[12] = material.waterMapOrigin[0]; f[13] = material.waterMapOrigin[1]; f[14] = material.waterMapCell;
         f[15] = material.seaSurfPhase;   // (ADR-0621)
+        f[8] = material.waterOuterCell;  // ([2].x: no normal map on the sea; ADR-0631)
         f[4] = material.seaTint[0]; f[5] = material.seaTint[1]; f[6] = material.seaTint[2];   // ([1].xyz: no top layer on the sea; ADR-0630)
     }
     item.push.albedoMetallic[0] = static_cast<float>(material.albedo.x);

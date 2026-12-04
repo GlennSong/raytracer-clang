@@ -5244,8 +5244,25 @@ bool LevelLoader::load(const std::string& path,
                     return hyp->onShelf(x, z) ? std::min(h, terrainHeight(*wet, *dn, x, z)) : h;
                 };
             }
-            const std::shared_ptr<const engine::SeaMap> seaMapPtr =
-                std::make_shared<const engine::SeaMap>(engine::buildSeaMap(waterFloor, wp));
+            engine::SeaMap fineMap = engine::buildSeaMap(waterFloor, wp);
+            // THE OPEN OCEAN BEYOND (ADR-0631): with a real seabed, the same floor (terrainBaseHeight, the one seabed)
+            // on a coarse square past the region, so the sea's depth runs on out there rather than its edge's
+            if ((terrainParams.island.on && terrainParams.island.seabed.on) || w.contains("outer")) {
+                const json outerJ = w.value("outer", json::object());
+                engine::WaterMeshParams wo = wp;
+                const double half = outerJ.value("halfWidth", 60000.0);
+                const Vec2 mid((wp.lo.x + wp.hi.x) * 0.5, (wp.lo.y + wp.hi.y) * 0.5);
+                wo.lo = Vec2(mid.x - half, mid.y - half);
+                wo.hi = Vec2(mid.x + half, mid.y + half);
+                wo.cell = outerJ.value("cell", 200.0);
+                wo.extent = nullptr;
+                const auto baseTp = std::make_shared<TerrainParams>(terrainParams);
+                const auto baseN = std::make_shared<Noise>(root["terrain"].value("seed", 0u));
+                const HeightField baseFloor = [baseTp, baseN](double x, double z) { return terrainBaseHeight(*baseTp, *baseN, x, z); };
+                fineMap.outer = std::make_shared<const engine::SeaMap>(engine::buildSeaMap(baseFloor, wo));
+                std::fprintf(stderr, "[water] the open ocean beyond: %d x %d at %.0f m\n", fineMap.outer->nx, fineMap.outer->nz, wo.cell);
+            }
+            const std::shared_ptr<const engine::SeaMap> seaMapPtr = std::make_shared<const engine::SeaMap>(std::move(fineMap));
             const engine::SeaMap& seaMap = *seaMapPtr;
             seaCells = engine::seaMapCells(seaMap);
             if (!seaCells.empty()) {   // where the sea is, for whatever needs to know (the surf you hear, #65)
@@ -5294,6 +5311,11 @@ bool LevelLoader::load(const std::string& path,
                 wr.material.waterMapOrigin[0] = static_cast<float>(seaMap.lo.x - 0.5 * seaMap.cell);
                 wr.material.waterMapOrigin[1] = static_cast<float>(seaMap.lo.y - 0.5 * seaMap.cell);
                 wr.material.waterMapCell = static_cast<float>(seaMap.cell);
+                if (seaMap.outer) {   // ...and the coarse map beyond it, centred on it (ADR-0631)
+                    const std::vector<float> ot = engine::seaMapTexels(*seaMap.outer);
+                    wr.material.metallicRoughnessMap = renderer.uploadTextureHDR(seaMap.outer->nx + 1, seaMap.outer->nz + 1, 4, ot.data());
+                    wr.material.waterOuterCell = static_cast<float>(seaMap.outer->cell);
+                }
                 wr.mesh = assets.acquireMesh(wmesh, "water");
                 world.add<Renderable>(we, wr);
                 // ...and its state, place by place, from the weather's wind (SeaStateSystem, ADR-0621)

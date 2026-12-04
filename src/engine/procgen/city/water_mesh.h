@@ -6,6 +6,7 @@
 #include "../../mesh_builder.h"   // RenderMesh, MeshBuilder, Vec3
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace engine {
@@ -39,8 +40,18 @@ struct SeaMap {
     double cell = 10.0;
     int nx = 0, nz = 0;
     std::vector<float> depth, shore;   // per corner, row-major, (nx + 1) a row
+    // ...and the distance out to sea from the waterline, not capped at the surf's band (up to kOffshoreCap): where a bar
+    // or a reef far out breaks the waves, the breakers' crests are laid along it (ADR-0631)
+    std::vector<float> offshore;
+    static constexpr float kOffshoreCap = 4000.0f;
     std::vector<uint8_t> wet;          // per cell, row-major, nx a row
+    // THE OPEN OCEAN BEYOND (ADR-0631): a coarse map of the same seabed over a wider square, read past this one's edge
+    // (its depth, its shore distance) instead of this map's edge running on -- the deep ocean floor out to the horizon
+    std::shared_ptr<const SeaMap> outer;
     bool empty() const { return nx <= 0 || nz <= 0; }
+    bool covers(double x, double z) const {
+        return x >= lo.x && z >= lo.y && x <= lo.x + nx * cell && z <= lo.y + nz * cell;
+    }
     float depthAt(int i, int j) const { return depth[static_cast<std::size_t>(j) * (nx + 1) + i]; }
     float shoreAt(int i, int j) const { return shore[static_cast<std::size_t>(j) * (nx + 1) + i]; }
     bool wetAt(int i, int j) const { return wet[static_cast<std::size_t>(j) * nx + i] != 0; }
@@ -52,7 +63,8 @@ SeaMap buildSeaMap(const HeightField& floor, const WaterMeshParams& p);
 
 // The sea map as one RGBA texture of (nx+1) x (nz+1) texels: r the depth and g the shore distance at texel (i, j)'s
 // corner; b 1 when cell (i, j) is water (the cell whose low corner it is; the last row and column copy their
-// neighbour). The shader samples r and g bilinearly, texel centres on the corners, and fetches b by cell.
+// neighbour); a the distance offshore, uncapped (ADR-0631). The shader samples r, g and a bilinearly, texel centres on
+// the corners, and fetches b by cell.
 std::vector<float> seaMapTexels(const SeaMap& m);
 
 // The map's wet cells as a grid mesh, a vertex per corner (u depth, v shore): pools and the offline tracer's scene.

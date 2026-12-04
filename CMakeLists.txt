@@ -1005,6 +1005,7 @@ add_executable(run_tests
     tests/test_terrain.cpp
     tests/test_sea_rings.cpp
     tests/test_sea_state.cpp
+    tests/test_seabed.cpp
     tests/test_lsystem.cpp
     tests/test_tree.cpp
     tests/test_rock.cpp

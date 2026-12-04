@@ -32,8 +32,12 @@ float cornerLerp(const SeaMap& m, const std::vector<float>& v, double x, double 
 }
 }  // namespace
 
-float SeaMap::depthAt(double x, double z) const { return cornerLerp(*this, depth, x, z); }
-float SeaMap::shoreAt(double x, double z) const { return cornerLerp(*this, shore, x, z); }
+float SeaMap::depthAt(double x, double z) const {
+    return outer && !covers(x, z) ? outer->depthAt(x, z) : cornerLerp(*this, depth, x, z);
+}
+float SeaMap::shoreAt(double x, double z) const {
+    return outer && !covers(x, z) ? outer->shoreAt(x, z) : cornerLerp(*this, shore, x, z);
+}
 
 SeaMap buildSeaMap(const HeightField& floor, const WaterMeshParams& p) {
     SeaMap m;
@@ -80,12 +84,14 @@ SeaMap buildSeaMap(const HeightField& floor, const WaterMeshParams& p) {
     const std::size_t corners = static_cast<std::size_t>(nx + 1) * (nz + 1);
     m.depth.resize(corners);
     m.shore.resize(corners);
+    m.offshore.resize(corners);
     for (int j = 0; j <= nz; ++j)
         for (int i = 0; i <= nx; ++i) {
             const std::size_t a = static_cast<std::size_t>(j) * n + i, o = static_cast<std::size_t>(j) * (nx + 1) + i;
             const float k = std::clamp((std::fabs(sd[a]) - c) / c, 0.0f, 1.0f);
             m.depth[o] = depth[a];   // (signed: the shader clamps it, and it crosses 0 with the shore distance)
             m.shore[o] = sd[a] + (soft[a] - sd[a]) * k;
+            m.offshore[o] = depth[a] > 0.0f ? std::min(off[a], SeaMap::kOffshoreCap) : 0.0f;
         }
     const HeightField& ground = p.extent ? p.extent : floor;
     m.wet.assign(static_cast<std::size_t>(nx) * nz, 0);
@@ -106,7 +112,7 @@ std::vector<float> seaMapTexels(const SeaMap& m) {
             px[0] = m.depthAt(i, j);
             px[1] = m.shoreAt(i, j);
             px[2] = m.wetAt(std::min(i, m.nx - 1), std::min(j, m.nz - 1)) ? 1.0f : 0.0f;
-            px[3] = 1.0f;
+            px[3] = m.offshore.empty() ? 0.0f : m.offshore[static_cast<std::size_t>(j) * w + i];
         }
     return t;
 }

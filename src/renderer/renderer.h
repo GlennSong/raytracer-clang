@@ -188,6 +188,8 @@ struct RenderMaterial {
     float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
     float waterMapOrigin[2] = {0.0f, 0.0f};
     float waterMapCell = 0.0f;
+    // ...and the open ocean's coarse map beyond it (ADR-0631) in the metallic-roughness slot, centred on the fine one: its cell
+    float waterOuterCell = 0.0f;
     // ...and the surf's phase, in breaker cycles (SeaStateSystem, ADR-0621); its STATE MAP rides the emissive slot
     float seaSurfPhase = 0.0f;
     // ...and the body colour's tint by the sky (ADR-0630): the weather's colour over the level's own, per channel

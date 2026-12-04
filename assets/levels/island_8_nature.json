@@ -6080,7 +6080,13 @@
    },
    "plainHeight": 12,
    "radius": 5044.0,
-   "shelfDepth": 45
+   "shelfDepth": 45,
+   "seabed": {
+    "barHeight": 2.0,
+    "barWidth": 25.0,
+    "reefCover": 0.12,
+    "reefScale": 0.003
+   }
   },
   "material": {
    "albedo": [

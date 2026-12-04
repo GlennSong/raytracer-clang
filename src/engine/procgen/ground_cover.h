@@ -18,6 +18,7 @@
 #include "city/polygon.h"   // Vec2 (the settled ground's outlines)
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -75,6 +76,9 @@ struct GroundCoverParams {
     // LEVELLED GROUND (the terrain block's "regrade" outlines, ADR-0323): the maps' scree, washed gravel and thin soil are
     // the ground's as it was before a town's patch was levelled; on it the cover reads plain soil
     std::shared_ptr<const SettledGround> levelled;
+    // THE SEABED'S REEFS (ADR-0631, terrain.h seabedReefAt): 0..1 at a point -- rock on the reefs, and, with it, silt
+    // darkening the sand as the floor deepens. Unset: the sea floor is sand, as before.
+    std::function<double(double, double)> seabedReef;
 };
 
 struct Cover {

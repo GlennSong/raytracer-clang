@@ -28265,3 +28265,52 @@ Fixed:
 The two walks together: 4.33 -> 3.99 ms at the tower view, 3.69 -> 2.81 ms at Carrcombe. At the tower view the entity walk itself does not move: the visits saved are paid for by the more cells tested.
 
 **Left (item 2):** the 698 unclassed drawables on the index's short list, visited every frame (9 drawn at the tower view); classifying them is their owners' job (a draw class per kind).
+
+## ADR-0631 — The island stands on a real seabed: a beach's shelf, the continental slope, the ocean floor, sandbars and reefs (2026-12-03, #380)
+
+**What it does:** past the coast, the island's ground is a real sea floor instead of one flat shelf 45 m down. It has:
+- a beach that deepens the way beaches do;
+- a shelf out to about 1.5 km;
+- the continental slope down to an ocean floor 3 km deep, which runs on past the old ±10 km edge;
+- sandbars along the coast and reefs on the shelf.
+
+The waves break over the bars and reefs as well as at the shore, and the floor looks the part: sand in the shallows, rock on the reefs, silt deeper down. The land is exactly as it was. Glenn approved it (2026-12-03).
+
+**Words:**
+- *Shelf*: the shallow floor fringing a coast, here 0 to `shelfDepth` (45 m) over `shelfWidth`. *Continental slope*: the steeper drop from the shelf's edge to the ocean floor (`oceanDepth`, 3 km) over `slopeWidth` (8 km).
+- *Dean's profile* (Dean 1991, the equilibrium beach): depth grows as the distance offshore to the power 2/3, so a beach shoals quickly at the waterline and flattens out to sea. Here it is softened at the face (`faceSoft`, 60 m) so the beach face isn't a cliff.
+- *Sandbar*: a low ridge of sand parallel to the coast, where the surf breaks first. Here there are `bars` of them, the first `barFirst` (120 m) out and each next `barGrowth` (1.9) times as far, `barHeight` (2 m) high and `barWidth` (25 m) wide, broken along the shore. A bar has to outgrow the beach's own slope to leave a trough behind it. At 1.4 m by 35 m it was only a bump on the slope and broke nothing.
+- *Reef*: a patch of rock on the shelf rising to `reefTop` below the surface. Here the reefs are the upper tail of a warped fbm, over `reefCover` (12%) of the shelf between `reefFrom` and `reefTo` offshore, their edges broken by a finer noise. The cut for that share is the noise's quantile (its value is about 0.5 ± 0.07). The first cut used ridged noise, which drew winding worms across the shelf in the lab, not reefs.
+- *Offshore distance* (`islandOffshore`): metres out from the coast. The island's land field couldn't give it, because it saturates at the open sea's −0.12 a few hundred metres out (the peninsula's lobe sets it there).
+
+**What happens:**
+- **One seabed: terrainBaseHeight's sea branch** (terrain.cpp `seabedHeight`), when the level's `terrain.island.seabed` block is present. The terrain mesh, the baked pyramid, the colliders, the sea map, the swimmer's water and the shading all read that one function. All the numbers are data in that block; the defaults are above.
+- **The land does not move.** Only the branch for land ≤ 0 changes, so every point above the sea is bit for bit what it was. The coast, the beaches and the lots stay put.
+- **The rivers' mouths** keep their carved shelf channels (hydrology onShelf, ADR-0114). The carve comes after the base height, so a channel cuts through the bars.
+- **The open ocean beyond** (`SeaMap::outer`): the sea map gains a coarse twin, 200 m cells out to ±60 km, sampled from the same terrainBaseHeight. Past the fine map's edge the shader and the CPU read it, rather than running the edge texel on. It is drawn from the metallic-roughness slot, its cell in features[2].x. On by default with a seabed; `water.outer` {cell, halfWidth} tunes it.
+- **Breaking over the bars and reefs:**
+  - the sea map's alpha now holds the distance offshore uncapped (to 4 km; the shore distance stops at the surf's 120 m band);
+  - the surf breaks wherever the water is shallower than its breaking depth (ADR-0621), and lays its crests along that distance;
+  - a bar or a reef far out gets its own lines of white water.
+- **The floor's look** (ground_cover.cpp): with a seabed, the reefs are rock (`seabedReefAt`), and below about 8 m the sand gathers silt, the dirt layer, by 25 m.
+- **Harbours are not here.** Deep water to moor in is dredged by the harbour itself, as earthwork when it is placed (#383). The base terrain can't depend on the towns, because the towns are planned from it.
+
+**The rebake:** the ground's cache key hashes the terrain block (ADR-0113), so a level gets the seabed, and rebakes, only when its JSON gains `island.seabed`. No code tag is bumped.
+- island_8_nature gains it in this commit: one rebake, which I pre-bake with rt_bake.
+- The island planner (island_world.cpp `islandTerrainBlock`) now writes the same block, so a re-plan keeps it.
+- Tuned first on a lab level, island_8's shape without towns, forest or weathering. It was for tuning only and is not committed.
+- Other island levels (island_8_rocky, island_8_weathered) are untouched until re-planned.
+
+**Not changed:** levels without `island.seabed`; the land; the rivers; the sim (the swimmer reads the same sea cells).
+
+**Checks:**
+- `the_seabed_leaves_the_land_exactly_as_it_was`: on and off, every land point of island_8 on a 97 m grid is bit for bit the same, the open sea is deeper, and no sea point stands above the water.
+- `the_seabed_is_a_shelf_a_slope_and_an_ocean_with_bars_and_reefs`: out from the windward coast, the beach face, the shelf edge, the ocean floor (also at 40 km), a bar near the first or second, and reefs on the shelf.
+
+**Measured:** the seabed adds no per-pixel work beyond the surf's own, which now also runs where bars and reefs make the water shallow enough far from the shore. Island numbers follow the rebake.
+
+**Shots** (the lab, `~/Pictures/Raytracer/sea/`):
+- `F_island_fair_shelf_above.png` is the old flat shelf;
+- `L_lab_*` shows the first reefs, winding worms;
+- `L2_lab_*` shows the patch reefs and the bars, with breakers over them in a storm (`L2_lab_storm_shelf_above.png`);
+- `L2_lab_fair_edge_high.png` shows the ocean floor past ±10 km, no edge.

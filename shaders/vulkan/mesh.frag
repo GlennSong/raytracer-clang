@@ -305,6 +305,7 @@ float gSeaFoam = 0.0;   // surfWater's foam (0..1), for the water composite: foa
 // the sea is (0..1: the fetch's share of a fully developed sea), the breakers' spacing (m), and the surf's phase in
 // cycles (the island's rhythm, SeaStateSystem). Without a map: the one wind, a developed sea, 24 m, 8 s a breaker.
 float gSeaWind = -1.0, gSeaDev = 1.0, gSurfSpacing = 24.0, gSurfPhase = -1.0;
+float gSeaOffshore = -1.0;   // the distance out from the waterline, uncapped (the sea map's a; ADR-0631); < 0: the shore's
 float seaWind() { return gSeaWind >= 0.0 ? gSeaWind : g.wind2.w; }
 // how rough: as authored at a moderate 6 m/s over an open sea; a calm's a third, a gale's over twice; a young sea
 // (short fetch: a bay, the lee of the island) down to a third of that
@@ -386,8 +387,10 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
         // FOAM STREAKS (ADR-0621): in a strong wind (past ~8 m/s, Beaufort 5, clear by 14) the foam is drawn out into
         // lanes along the wind -- nearly straight, roughly parallel, a few metres to tens apart, each broken into dashes
         // and patchy -- out where the water is open (not in the surf, which has its own foam)
-        const float streakW = smoothstep(8.0, 14.0, U) * dev * (1.0 - farOff) * smoothstep(1.5, 4.0, depth) *
-                              smoothstep(20.0, 60.0, shore);
+        // (the lanes are a metre or two wide: past ~600 m they are thinner than a pixel and only alias into a
+        // crosshatch of lines receding to the horizon, so they are gone by 1 km)
+        const float streakW = smoothstep(8.0, 14.0, U) * dev * (1.0 - smoothstep(350.0, 1000.0, distance(worldPos, g.cameraPosition.xyz))) *
+                              smoothstep(1.5, 4.0, depth) * smoothstep(20.0, 60.0, shore);
         if (streakW > 0.0) {
             const float a = dot(worldPos.xz, wd), x = dot(worldPos.xz, vec2(-wd.y, wd.x));
             // across the wind: lanes from two octaves of noise varying fast across and slowly along (so their spacing is
@@ -430,10 +433,14 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     // thinning, through most of the time to the next.
     const float rough = seaRoughness();
     const float breakDepth = clamp(4.0 * sqrt(rough), 1.0, 7.0);
-    if (shore > 1.0 && shore < 110.0 && depth < breakDepth) {
+    // OVER THE BARS AND REEFS (ADR-0631): the waves break wherever the water is shallow enough, not only at the shore --
+    // a sandbar or a reef far out gets its own lines of white water, their crests laid along the distance offshore
+    // (the uncapped one: the shore distance stops at the surf's band)
+    const float outward = gSeaOffshore >= 0.0 && shore > 100.0 ? max(shore, gSeaOffshore) : shore;
+    if (shore > 1.0 && outward < 3500.0 && depth < breakDepth) {
         float warp = 9.0 * fbm2(worldPos.x * 0.004 + 3.1, worldPos.z * 0.004 - 1.7);   // crests not quite the contours
         const float cyc = gSurfPhase >= 0.0 ? gSurfPhase : time / 8.0;
-        float ph = (shore + warp) / max(gSurfSpacing, 4.0) + cyc + 0.5;
+        float ph = (outward + warp) / max(gSurfSpacing, 4.0) + cyc + 0.5;
         float id = floor(ph), w = fract(ph) - 0.5;   // w: 0 at the crest, < 0 shoreward of it, > 0 the trail behind
         // (the front widens to the pixel's footprint: far off it neither aliases nor thins to nothing)
         float fw = fwidth(ph);
@@ -1044,11 +1051,26 @@ void main() {
     vec2 meshUV = inTexcoord;
     if (pc.surfaceFlags.x == 12u && (pc.surfaceFlags.y & (1u << 31)) != 0u && (texFlags & 8u) != 0u) {
         const vec2 size = vec2(textureSize(aoMap, 0));
-        const vec2 t = clamp((inWorldPos.xz - pc.features[3].xy) / pc.features[3].z, vec2(0.5), size - 0.5);
-        const vec4 cell = texelFetch(aoMap, ivec2(clamp(floor(t - 0.5), vec2(0.0), size - 1.0)), 0);
-        if (cell.b < 0.5) discard;
-        meshUV = textureLod(aoMap, t / size, 0.0).rg;
-        texFlags &= ~8u;   // (the slot is the map, not an occlusion)
+        const vec2 tRaw = (inWorldPos.xz - pc.features[3].xy) / pc.features[3].z;
+        const vec2 t = clamp(tRaw, vec2(0.5), size - 0.5);
+        // THE OPEN OCEAN BEYOND (ADR-0631): past the map's edge, its coarse twin over a wider square (the
+        // metallic-roughness slot, features[2].x its cell), centred on it -- the deep floor's depth, not the edge's
+        const bool beyond = (texFlags & 2u) != 0u && pc.features[2].x > 0.0 && (any(lessThan(tRaw, vec2(0.5))) || any(greaterThan(tRaw, size - 0.5)));
+        if (beyond) {
+            const vec2 osize = vec2(textureSize(metallicRoughnessMap, 0));
+            const vec2 oorigin = pc.features[3].xy + size * pc.features[3].z * 0.5 - osize * pc.features[2].x * 0.5;
+            const vec2 to = clamp((inWorldPos.xz - oorigin) / pc.features[2].x, vec2(0.5), osize - 0.5);
+            const vec4 om = textureLod(metallicRoughnessMap, to / osize, 0.0);
+            meshUV = om.rg;
+            gSeaOffshore = om.a;
+        } else {
+            const vec4 cell = texelFetch(aoMap, ivec2(clamp(floor(t - 0.5), vec2(0.0), size - 1.0)), 0);
+            if (cell.b < 0.5) discard;
+            const vec4 fm = textureLod(aoMap, t / size, 0.0);
+            meshUV = fm.rg;
+            gSeaOffshore = fm.a;
+        }
+        texFlags &= ~10u;   // (the slots are the maps, not an occlusion or a metallic-roughness)
         // ...and THE SEA STATE (ADR-0621) in the emissive slot, over the same square: the wind here, how developed the
         // sea is, the breakers' spacing; the surf's phase in features[3].w
         if ((texFlags & 16u) != 0u) {
