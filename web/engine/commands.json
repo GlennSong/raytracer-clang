@@ -636,6 +636,12 @@
   "usage": "weather?"
  },
  {
+  "name": "wet",
+  "owner": "engine",
+  "summary": "Hold the ground's wetness at the camera, 0 dry .. 1 soaked (the wet shading, ADR-0613/0614), or off to let the weather say again.",
+  "usage": "wet <0-1>|off"
+ },
+ {
   "name": "where?",
   "owner": "engine",
   "summary": "The viewpoint as x y z pitch yaw, the format teleport takes.",
