@@ -156,6 +156,46 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
     lua_pop(L, 1);
     if (!unit(w.metal) || !unit(w.glass) || !unit(w.paint) || !unit(w.foliage) || !unit(w.grass))
         return fail("classes: 0..1");
+    // THE RAIN AS SEEN (ADR-0633): the drops by mm an hour, and the wind's carry
+    lua_getfield(L, root, "rain");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        RainLook& r = book.rain;
+        r.carry = static_cast<float>(numField(L, t, "carry", r.carry));
+        r.carryMaxMs = static_cast<float>(numField(L, t, "carry_max_ms", r.carryMaxMs));
+        r.slantMax = static_cast<float>(numField(L, t, "slant_max", r.slantMax));
+        r.endJitter = static_cast<float>(numField(L, t, "end_jitter", r.endJitter));
+        if (!unit(r.carry) || r.carryMaxMs < 0.0f || !(r.slantMax >= 0.0f && r.slantMax <= 3.0f) || !unit(r.endJitter))
+            return fail("rain: carry, end_jitter 0..1, carry_max_ms >= 0, slant_max 0..3");
+        lua_getfield(L, t, "drops");
+        if (lua_istable(L, -1)) {
+            const int dt = lua_gettop(L);
+            r.drops.clear();
+            const int n = static_cast<int>(lua_rawlen(L, dt));
+            for (int i = 1; i <= n; ++i) {
+                lua_rawgeti(L, dt, i);
+                if (!lua_istable(L, -1)) return fail("rain.drops: a list of {mm_h = .., ...}");
+                const int e = lua_gettop(L);
+                RainDrops d;
+                d.mmH = static_cast<float>(numField(L, e, "mm_h", -1.0));
+                d.fallMs = static_cast<float>(numField(L, e, "fall_ms", d.fallMs));
+                d.size = static_cast<float>(numField(L, e, "size", d.size));
+                d.length = static_cast<float>(numField(L, e, "length", d.length));
+                d.bright = static_cast<float>(numField(L, e, "bright", d.bright));
+                d.density = static_cast<float>(numField(L, e, "density", d.density));
+                d.aloft = static_cast<float>(numField(L, e, "aloft", d.aloft));
+                lua_pop(L, 1);
+                if (!(d.mmH >= 0.0f) || (!r.drops.empty() && d.mmH <= r.drops.back().mmH))
+                    return fail("rain.drops: mm_h from 0, ascending");
+                if (!(d.fallMs > 0.5f) || !(d.size > 0.0f) || !(d.length > 0.0f) || !(d.bright >= 0.0f && d.bright <= 2.0f) ||
+                    !unit(d.density) || d.aloft < 0.0f)
+                    return fail("rain.drops: fall_ms above 0.5, size and length above 0, bright 0..2, density 0..1, aloft >= 0");
+                r.drops.push_back(d);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
     book.loaded = true;
     out = book;
     return true;

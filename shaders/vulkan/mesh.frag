@@ -593,8 +593,8 @@ void main() {
 #ifdef PROBE_CAPTURE
         discard;   // (no probe sees the rain)
 #else
-        float a = rainSheet(inWorldPos, inInstanceOrigin);   // (its origin: the ring's centre, RainSystem)
-        if (a > 0.004) a *= rainOpen(inWorldPos, vec3(0.0, 1.0, 0.0));
+        // (its origin: the ring's centre, RainSystem; under the open sky only, each streak ending at its own height)
+        float a = rainSheet(inWorldPos, inInstanceOrigin);
         if (a <= 0.004) discard;
         a *= uintBitsToFloat(pc.surfaceFlags.w);
         const vec3 view = inWorldPos - g.cameraPosition.xyz;
@@ -1158,6 +1158,16 @@ void main() {
             // but not toward the face's: a paving's bevels and joints stay, the grout darker and holding water
             N = normalize(mix(N, nBeforeRelief, film * (1.0 - g.wetFilm.w * por)));   // (a porous one keeps part of it)
             wetFilm = film;
+            // SPLASH MARKS (ADR-0633): where the rain strikes any wet ground out under the open sky (the film is there
+            // only where the rain map lets the rain reach), each drop leaves a tiny ring -- the puddles' rings, smaller
+            // and fainter -- within 25 m while it rains (past that, under a pixel)
+            if (film > 0.05 && geomN.y > 0.7 && g.rainMap.y > 0.0 && g.rainParts.x > 0.0) {
+                const float near = 1.0 - smoothstep(15.0, 25.0, distance(inWorldPos, g.cameraPosition.xyz));
+                if (near > 0.0) {
+                    const vec2 tilt = rainRingsSized(inWorldPos.xz, 0.07) * (0.6 * film * near);
+                    if (tilt != vec2(0.0)) N = normalize(vec3(N.x - tilt.x, N.y, N.z - tilt.y));
+                }
+            }
             // PUDDLES (ADR-0615, #377 step 5): standing water, once the ground is soaked past `puddles.x`, where it pools
             // -- a paving's dips (slow noise, `dip_m` across, growing to `cover` of the flat ground as the wetness rises)
             // and a carriageway's gutters (the camber's share beside each kerb, mu 1 and 3) -- on the surfaces that hold

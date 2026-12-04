@@ -84,6 +84,11 @@ layout(set = 0, binding = 0) uniform Globals {
     vec4  puddle[6];          //   which surfaces hold them (by surface id), their share of the cover
     vec4  puddles3;           //   x the shore's width (in the dips' noise), y the wet rim's darkening
     vec4  people;             // PEOPLE WET (ADR-0616): x their clothes' porosity, y the film's roughness on them
+    vec4  rainDrops;          // THE FALLING RAIN (ADR-0633, RainSystem from wetness.lua): x how far it has fallen (m,
+                              //   the frame's clock), y the far streaks' length, z their brightness, w the share streaked
+    vec4  rainWind;           //   xy the drops' slope (the wind's carry over their fall: m across per m down, world x, z),
+                              //   z the slant at most, w the far streaks' end height above the ground (a distance share)
+    vec4  rainParts;          //   which parts are drawn (the RT_RAIN_* switches): x the splash marks, y the far veil
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

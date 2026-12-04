@@ -99,4 +99,25 @@ return {
     by_surface = { asphalt = 0.5, roadmarkings = 0.5, pavement = 0.7, concrete = 0.6, cobblestone = 1.0 },   -- (a road's
                    -- camber sheds most of its water to the gutters: patchy pools on it, not a lake)
   },
+  -- THE RAIN AS SEEN (ADR-0633): how the falling rain looks by how hard it rains -- a drizzle's drops are small, slow
+  -- and faint, a downpour's big, fast and bright -- read once a frame at the rain at the camera (sky/wetness.h
+  -- rainDropsAt: linear between the points, held at the ends) for the near drops (RainSystem) and the far rain's
+  -- sheets (rain.glsl) alike.
+  --   drops        by mm_h, ascending: fall_ms the drops' speed (m/s) [terminal speeds: ~4 m/s for 0.5 mm drizzle
+  --                drops, ~6.5 for 1.5 mm, ~9 for 3-4 mm downpour drops: Gunn & Kinzer 1949]; size x the near drops'
+  --                size; length, bright x the far streaks' length and brightness; density the share of the far rain's
+  --                cells holding a streak; aloft the near drops kept in the air round the camera
+  --   carry        a falling drop is carried sideways at this share of the wind's speed...
+  --   carry_max_ms ...at most this; slant_max the far streaks' slant at most (m across per m down)
+  --   end_jitter   a far streak ends at its own height above whatever is under it, up to this share of its distance
+  rain = {
+    drops = {
+      -- (bright 1.7x the first cut's: the after shots' far rain read too faint against the old -- coordinator, 2026-12-04)
+      { mm_h = 0.5, fall_ms = 3.8, size = 0.55, length = 0.45, bright = 0.70, density = 0.05, aloft = 180 },
+      { mm_h = 2.0, fall_ms = 5.0, size = 0.70, length = 0.60, bright = 1.00, density = 0.14, aloft = 420 },
+      { mm_h = 8.0, fall_ms = 6.8, size = 0.90, length = 0.85, bright = 1.36, density = 0.33, aloft = 850 },
+      { mm_h = 40.0, fall_ms = 8.8, size = 1.15, length = 1.15, bright = 1.70, density = 0.60, aloft = 1500 },
+    },
+    carry = 0.8, carry_max_ms = 12.0, slant_max = 1.2, end_jitter = 0.15,
+  },
 }

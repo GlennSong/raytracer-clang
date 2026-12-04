@@ -258,6 +258,9 @@ struct GlobalsUBO {
     float    puddle[24];         //   which surfaces hold them, by id
     float    puddles3[4];        //   x the shore's width, y the wet rim's darkening
     float    people[4];          // PEOPLE WET (ADR-0616): x their clothes' porosity, y the film's roughness on them
+    float    rainDrops[4];       // THE FALLING RAIN (ADR-0633): fallen m, the far streaks' length, brightness, density
+    float    rainWind[4];        //   the drops' slope (x z), the slant at most, the streaks' end height share
+    float    rainParts[4];       //   which parts are drawn: x the splash marks, y the far veil
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -10668,6 +10671,9 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.puddle, wetLook.puddle, sizeof(wetLook.puddle));
         impl->cpuGlobals.puddles3[0] = wetLook.puddleEdge;
         impl->cpuGlobals.puddles3[1] = wetLook.puddleRim;
+        std::memcpy(impl->cpuGlobals.rainDrops, rainDrops, sizeof(rainDrops));
+        std::memcpy(impl->cpuGlobals.rainWind, rainWind, sizeof(rainWind));
+        std::memcpy(impl->cpuGlobals.rainParts, rainParts, sizeof(rainParts));
         impl->cpuGlobals.people[0] = wetLook.clothes;
         impl->cpuGlobals.people[1] = wetLook.clothesFilmRoughness;
         impl->cpuGlobals.wetFilm[2] = wetLook.porousFilmRoughness;

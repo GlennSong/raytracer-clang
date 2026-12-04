@@ -144,7 +144,7 @@ void ParticleSystem::spend(FrameContext& ctx, Real dt) {
             const ParticleEffect& E = book.at(fx);
             Vec3 ball;   // the effect's own up and spread, besides the emitter's velocity
             do ball = Vec3(u(pool_.rng()), u(pool_.rng()), u(pool_.rng())); while (ball.lengthSquared() > 1.0);
-            pool_.emit(fx, at, em.velocity + Vec3(0, E.up, 0) + ball * E.spread, 1.0 + 0.25 * u(pool_.rng()),
+            pool_.emit(fx, at, em.velocity + Vec3(0, E.up, 0) + ball * E.spread, em.size * (1.0 + 0.25 * u(pool_.rng())),
                        em.ceiling, em.relative ? em.entityVelocity : Vec3());
         }
     });

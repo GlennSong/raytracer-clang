@@ -15,6 +15,8 @@ struct WetBook {
     Renderer::WetLook look;
     // people (ADR-0616): mm of rain that soaks a person through, hours to dry indoors and outdoors
     float personSoakMm = 1.5f, personDryIndoorsH = 0.75f, personDryOutdoorsH = 2.0f;
+    // the falling rain's look by how hard it rains (ADR-0633: `rain`)
+    RainLook rain;
     bool loaded = false;
 };
 

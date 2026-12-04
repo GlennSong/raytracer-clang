@@ -163,3 +163,40 @@ TEST_CASE(a_wet_value_on_the_bottom_row_moves_no_bounds_and_no_ray_transform) {
     for (int i = 0; i < 12; ++i) same = same && r0[i] == r1[i];
     CHECK(same);
 }
+
+TEST_CASE(the_rain_looks_as_hard_as_it_rains) {
+    // ADR-0633: wetness.lua's `rain` -- the drops by how hard it rains, one curve read for the near drops and the far
+    // rain alike (rainDropsAt: linear between the data's points, held at the ends)
+    WetBook book;
+    std::string err;
+    CHECK(loadWetnessSource(loadScriptCode("wetness.lua", ""), book, &err));
+    const RainLook& r = book.rain;
+    CHECK(r.drops.size() >= 2);
+    const RainDrops drizzle = rainDropsAt(r, 1.5f), moderate = rainDropsAt(r, 7.0f), downpour = rainDropsAt(r, 40.0f);
+    std::printf("    [rain look] 1.5 mm/h: fall %.1f m/s, size %.2f, length %.2f, bright %.2f, density %.2f, %0.f aloft\n",
+                drizzle.fallMs, drizzle.size, drizzle.length, drizzle.bright, drizzle.density, drizzle.aloft);
+    std::printf("    [rain look] 7 mm/h:   fall %.1f m/s, size %.2f, length %.2f, bright %.2f, density %.2f, %0.f aloft\n",
+                moderate.fallMs, moderate.size, moderate.length, moderate.bright, moderate.density, moderate.aloft);
+    std::printf("    [rain look] 40 mm/h:  fall %.1f m/s, size %.2f, length %.2f, bright %.2f, density %.2f, %0.f aloft\n",
+                downpour.fallMs, downpour.size, downpour.length, downpour.bright, downpour.density, downpour.aloft);
+    // a drizzle, a moderate rain and a downpour each look their own: slower, smaller, shorter, fainter, fewer
+    for (const auto& [lo, hi] : {std::pair{drizzle, moderate}, std::pair{moderate, downpour}}) {
+        CHECK(lo.fallMs < hi.fallMs && lo.size < hi.size && lo.length < hi.length);
+        CHECK(lo.bright < hi.bright && lo.density < hi.density && lo.aloft < hi.aloft);
+    }
+    CHECK(downpour.density > 2.5f * drizzle.density);   // (a downpour's far rain several times as thick)
+    // between two points: linear; past the ends: held; dry: nothing aloft
+    const RainDrops& a = r.drops[0];
+    const RainDrops& b = r.drops[1];
+    const RainDrops mid = rainDropsAt(r, 0.5f * (a.mmH + b.mmH));
+    CHECK_APPROX(mid.fallMs, 0.5f * (a.fallMs + b.fallMs), 1e-4f);
+    CHECK_APPROX(rainDropsAt(r, 500.0f).fallMs, r.drops.back().fallMs, 1e-6f);
+    CHECK(rainDropsAt(r, 0.0f).aloft == 0.0f);
+    // the wind: carried at a share of it, a slant the far rain may take at a 10+ m/s wind (Glenn: it should lean)
+    CHECK(r.carry > 0.0f && r.carryMaxMs >= 10.0f && r.slantMax >= 1.0f);
+    // a curve out of order, or a drop out of range, does not read
+    WetBook bad;
+    CHECK(!loadWetnessSource("return { porosity = {}, rain = { drops = { { mm_h = 5 }, { mm_h = 2 } } } }", bad, &err));
+    CHECK(!loadWetnessSource("return { porosity = {}, rain = { drops = { { mm_h = 5, bright = 3 } } } }", bad, &err));
+}
+

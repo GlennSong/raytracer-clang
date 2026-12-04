@@ -28879,3 +28879,63 @@ The one bake anew of the run came at the load, before either window.
 - **Not GI: the dimming as you turn at night.** A 360 at street_a, 21:30, swings the adapted exposure 2,166-6,611 with the view, and the same way with GI on, off or without these looks (within 3-7%). It is the eye's adaptation (ADR-0368), not the probes.
 
 **Left:** the puddles and the film in the bounce; the textured materials' own maps at a hit.
+
+## ADR-0633 — The rain looks as hard as it rains: a drizzle's fine slow drops to a downpour's, four staggered sheets with no hem, one slant for near and far, splash marks on wet ground (#377, after ADR-0618) (2026-12-04)
+
+**What it does:** Glenn watched ADR-0618's rain at 40 mm/h: "cool but looks a bit fake". He gave four notes:
+- the far streaks ended along a line, as if painted on a plane;
+- rain should splash wherever it hits the ground;
+- a drizzle should not look like a storm;
+- the wind should lean the rain.
+This ADR answers all four. It also fixes two faults Glenn saw while watching: the far rain stood still in shots, and it leaned the other way from the near drops.
+
+**Words:**
+- *Rain sheet*: one of the open cylinders round the camera whose streaks the shader draws (rain.glsl, ADR-0618).
+- *Hem*: the line where a sheet meets the ground, along which all its streaks ended.
+- *Terminal speed*: how fast a falling drop settles to falling. About 4 m/s for a drizzle's 0.5 mm drops and about 9 m/s for a downpour's 3–4 mm drops (Gunn & Kinzer 1949).
+
+**What happens:**
+- **The rain by how hard it rains is data** (wetness.lua `rain.drops`). Each point, by mm/h, gives:
+  - the drops' fall speed, size, streak length and brightness;
+  - the share of far cells streaked;
+  - how many near drops are in the air.
+  `rainDropsAt` (sky/wetness.h) only reads between the points. RainSystem reads it once a frame at the rain at the camera, for the near drops (fall, size, count) and for the far sheets through the renderer (`rainDrops`). One curve, no C++ copy.
+- **No hem.**
+  - Four rings (4, 7, 12, 22 m) instead of three. Six fainter ones cost more and read thinner.
+  - Each streak ends at its own height above whatever is under it (the ground, an awning, a roof: the rain map). The streak's rain-map read is lowered by up to `end_jitter` × its distance. This is done only below the camera's height + 2 m, where the ground can be; higher up it is the same single read as before.
+- **One slant for near and far.**
+  - RainSystem gives the shader the near drops' own slope: the wind's carry (`carry` × the wind, at most `carry_max_ms`) over the fall speed. The sheets shear the world along that path: a point is moved back up its drop's path to the camera's height, so every streak leans as its drop falls, the same way as the drops round the camera, up to `slant_max`.
+  - The old shear leaned by the ring's own angle and had the wrong sign, so the far rain leaned the other way.
+  - The sheets now fall on the frame's clock: the distance fallen at the drops' speed, accumulated by RainSystem. The wind clock, which RT_WIND_TIME pins for shots, no longer freezes them.
+- **Splash marks** on every wet open-sky surface that faces up, within 25 m: the puddles' rings, smaller (7 cm) and fainter (`rainRingsSized`), carried by the wet film. Covered ground has no film, so no marks. The near splash particles now land mostly at the player's feet (60 % within 6 m), with the cap at 24 a frame.
+- **The far veil** (the 22 m ring's faint grey) no longer reads the rain map. Read there, it was most of the first cut's extra cost.
+- **Pricing:** `rainparts sheets|ends|marks|veil on|off` (or RT_RAIN_<PART>=0) turns one part off to price it.
+
+**Checks:**
+- `the_rain_looks_as_hard_as_it_rains`:
+  - 1.5, 7 and 40 mm/h each slower, smaller, shorter, fainter and sparser than the next;
+  - a downpour's far rain several times a drizzle's;
+  - linear between points, held at the ends;
+  - a slant past 1 at a 10+ m/s wind;
+  - out-of-order or out-of-range data refused.
+- Unchanged: rain_beds, particles, wetness.
+
+**Measured:** island_8_nature, the bus shelter's street pose; storm, 11:00 held, `wet 1`, the sim paused after a 45 s settle; GPU "scene" medians:
+
+| | rain 0 | 40 mm/h |
+|---|---|---|
+| this ADR | 9.92 ms | 10.52 ms (+0.60) |
+| sheets off (`rainparts`) | | 10.07 ms (the sheets: 0.45) |
+| splash marks off | | 10.43 ms (0.09) |
+| ragged ends off / veil off | | 10.52 ms (nothing measurable) |
+| ADR-0618's build (19b676c2), same pose | 3.96 ms | 4.05 ms (+0.09) |
+
+- The rain costs +0.60 ms at 40 mm/h, under the ~1.0 ms set for it. The first cut of this ADR (six rings, the veil's rain-map read) cost +1.62 ms.
+- (The two builds' baselines differ by the work merged between them; compare each build's own rise.)
+
+**Shots:** before/after pairs at the same pose, before on the left: ~/Pictures/Raytracer/rain/realism/rain_{street,shelter}_{1.5,7,40}mmh_before_after.jpg. The after's far rain is 1.7x the first cut's brightness (the first cut read too faint against the old).
+
+**Owed:**
+- The night's lamp tint on the streaks.
+- Metal (no sheet path).
+- The roof bed's one timbre.

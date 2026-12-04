@@ -9,6 +9,10 @@
 #include "../world.h"
 #include "../../proc_rng.h"
 #include "../../log.h"
+#include "../sky/wetness.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/wetness_lua.h"   // wetness.lua `rain`: the drops by how hard it rains
+#endif
 
 #include <chrono>
 
@@ -21,25 +25,51 @@ namespace engine {
 
 namespace {
 constexpr double kAhead = 3.0;          // m: the near drops' box sits this far ahead of the camera (the view is ahead)
-const Vec3 kBoxHalf(7.0, 4.0, 7.0);     // m: where they start, round that point...
-constexpr double kBoxAbove = 5.0;       // ...this far over the camera: 1-9 m up
+const Vec3 kBoxHalf(7.0, 4.0, 7.0);     // m: where they start, round that point (the height: by their fall, update)
 // THE SHEETS: the far rain's cylinders round the camera (radius, m), from kSheetBelow under it to kSheetAbove over it
-constexpr double kSheetRadius[RainSystem::kSheets] = {5.0, 11.0, 24.0};
+// (four, staggered: one ring's ground line is a hem; each streak ending at its own height above the ground under it
+//  (rain.glsl) reads as rain falling through the air, ADR-0633. Six fainter rings cost more and read thinner.)
+constexpr double kSheetRadius[RainSystem::kSheets] = {4.0, 7.0, 12.0, 22.0};
+constexpr double kNearSplash = 6.0;     // m: most splashes land this close (the ground at the player's feet)
+constexpr double kNearShare = 0.6;
 constexpr double kSheetBelow = 12.0, kSheetAbove = 28.0;
 constexpr int kSheetSegments = 48;
 constexpr double kRayAbove = 30.0;      // m: a splash's ray starts this far over the camera and looks 70 m down
 constexpr double kRayDown = 70.0;
 }  // namespace
 
-double RainSystem::dropsAloft(double mmH) {
-    return mmH <= 0.0 ? 0.0 : std::min(1600.0, 700.0 * std::sqrt(mmH / 10.0));
+const RainLook& RainSystem::look() {
+#ifdef RT_ENABLE_SCRIPTING
+    return wetBook().rain;
+#else
+    static const RainLook none;   // (no wetness.lua: rainDropsAt's defaults)
+    return none;
+#endif
 }
 
 double RainSystem::splashesPerSecond(double mmH) {
-    return mmH <= 0.0 ? 0.0 : std::min(560.0, 250.0 * std::sqrt(mmH / 10.0));
+    return mmH <= 0.0 ? 0.0 : std::min(700.0, 250.0 * std::sqrt(mmH / 10.0));
 }
 
 void RainSystem::onStart(FrameContext& ctx) {
+    // THE PARTS, priced one by one (ADR-0633): `rainparts <sheets|ends|marks|veil> on|off`, or RT_RAIN_<PART>=0 at start
+    auto on = [](const char* name) { const char* e = std::getenv(name); return !(e && std::strcmp(e, "0") == 0); };
+    sheetsOn_ = on("RT_RAIN_SHEETS");
+    endsOn_ = on("RT_RAIN_ENDS");
+    marksOn_ = on("RT_RAIN_MARKS");
+    veilOn_ = on("RT_RAIN_VEIL");
+    if (ctx.commands != nullptr)
+        partsCmd_ = ctx.commands->bind("rainparts", "RainSystem", [this](const ControlCommand& cmd) -> std::string {
+            if (cmd.args.size() == 2 && (cmd.args[1] == "on" || cmd.args[1] == "off")) {
+                const bool v = cmd.args[1] == "on";
+                bool* part = cmd.args[0] == "sheets" ? &sheetsOn_ : cmd.args[0] == "ends" ? &endsOn_
+                           : cmd.args[0] == "marks" ? &marksOn_ : cmd.args[0] == "veil" ? &veilOn_ : nullptr;
+                if (part) { *part = v; return "ok " + cmd.args[0] + " " + cmd.args[1]; }
+            }
+            return std::string("err usage: rainparts sheets|ends|marks|veil on|off (now sheets ") + (sheetsOn_ ? "on" : "off") +
+                   ", ends " + (endsOn_ ? "on" : "off") + ", marks " + (marksOn_ ? "on" : "off") + ", veil " +
+                   (veilOn_ ? "on" : "off") + ")";
+        });
     emitter_ = ctx.world.create();
     ctx.world.add<Transform>(emitter_, Transform{});
     ParticleEmitter em;
@@ -132,17 +162,41 @@ void RainSystem::update(FrameContext& ctx) {
     const ParticleBook& book = ParticleBook::global();
     const int fx = book.find("rain");
     const double life = fx >= 0 ? 0.5 * (book.at(fx).lifeMin + book.at(fx).lifeMax) : 0.0;
-    // the wind carries them: half the wind's speed at the street (a drop is heavy), at most 6 m/s across
-    const double ws = std::min(6.0, 0.5 * static_cast<double>(ctx.renderer.windSpeed));
+    // HOW THIS RAIN LOOKS (wetness.lua `rain`, read once here for the near drops and the far sheets alike): a drizzle's
+    // drops small, slow and faint, a downpour's big, fast and bright
+    const RainLook& lk = look();
+    const RainDrops drops = rainDropsAt(lk, static_cast<float>(seen));
+    // the wind carries a falling drop at its share of the wind's speed, up to the most
+    const double ws = std::min(static_cast<double>(lk.carryMaxMs), lk.carry * static_cast<double>(ctx.renderer.windSpeed));
     const Vec3 drift(ctx.renderer.windDir[0] * ws, 0.0, ctx.renderer.windDir[1] * ws);
+    aloft_ = seen > 0.0 ? drops.aloft : 0.0;
     if (em && et) {
         Vec3 fwd = cam.target - cam.position;
         fwd.y = 0.0;
         fwd = fwd.lengthSquared() > 1e-9 ? normalize(fwd) : Vec3(0, 0, -1);
-        et->position = cam.position + fwd * kAhead + Vec3(0.0, kBoxAbove, 0.0) - drift * (0.5 * life);
-        em->velocity = Vec3(drift.x, -kDropFall, drift.z);
-        em->rate = life > 0.0 ? dropsAloft(seen) / life : 0.0;
+        // where they start: from 1 m over the camera up half their fall, so the air from below the camera's feet to
+        // over its head is full of them whatever their speed (a drizzle's fall in a drop's life is a third of a storm's)
+        const double fall = drops.fallMs * life;
+        em->halfExtent = Vec3(kBoxHalf.x, 0.25 * fall, kBoxHalf.z);
+        et->position = cam.position + fwd * kAhead + Vec3(0.0, 1.0 + 0.25 * fall, 0.0) - drift * (0.5 * life);
+        em->velocity = Vec3(drift.x, -drops.fallMs, drift.z);
+        em->size = drops.size;
+        em->rate = life > 0.0 ? aloft_ / life : 0.0;
     }
+    // ...and the far rain's sheets read the same, through the renderer (rain.glsl)
+    // ONE RULE FOR BOTH (Glenn: the far streaks leaned the other way from the drops round him): the far rain falls the
+    // distance the drops fall, on the frame's clock (not the wind clock, which RT_WIND_TIME pins for shots), and
+    // slants along the very path they fly -- the carry over the fall, the same vector and sign
+    fallM_ = std::fmod(fallM_ + drops.fallMs * dt, 65536.0);
+    const double fallMs = std::max(0.5f, drops.fallMs);
+    const float rd[4] = {static_cast<float>(fallM_), drops.length, drops.bright, seen > 0.0 ? drops.density : 0.0f};
+    // (the parts, each off alone to price it: `rainparts`)
+    const float rw[4] = {static_cast<float>(drift.x / fallMs), static_cast<float>(drift.z / fallMs), lk.slantMax,
+                         endsOn_ ? lk.endJitter : 0.0f};
+    ctx.renderer.rainParts[0] = marksOn_ ? 1.0f : 0.0f;
+    ctx.renderer.rainParts[1] = veilOn_ ? 1.0f : 0.0f;
+    std::copy(rd, rd + 4, ctx.renderer.rainDrops);
+    std::copy(rw, rw + 4, ctx.renderer.rainWind);
 
     // THE SHEETS: centred on the camera, drawn while it rains (the shader draws the streaks, rain.glsl)
     for (int s = 0; s < kSheets; ++s) {
@@ -153,7 +207,7 @@ void RainSystem::update(FrameContext& ctx) {
         const double r = kSheetRadius[s];
         g->boundsCenter = cam.position;
         g->boundsRadius = r + kSheetAbove + kSheetBelow;
-        if (seen <= 0.0) continue;
+        if (seen <= 0.0 || !sheetsOn_) continue;
         Mat4 t;
         t.m[0][0] = r;
         t.m[1][1] = kSheetAbove + kSheetBelow;
@@ -173,11 +227,12 @@ void RainSystem::update(FrameContext& ctx) {
         ProcUniform<double> u01(0.0, 1.0);
         splashDue_ += splashesPerSecond(seen) * dt;
         const std::chrono::steady_clock::time_point r0 = std::chrono::steady_clock::now();
-        int budget = 16;   // (a long frame doesn't cast a hundred rays: the splashes owed past this are dropped)
+        int budget = 24;   // (a long frame doesn't cast a hundred rays: the splashes owed past this are dropped)
         while (splashDue_ >= 1.0) {
             splashDue_ -= 1.0;
             if (budget-- <= 0) { splashDue_ = 0.0; break; }
-            const double r = kSplashRing * std::sqrt(u01(rng)), a = TAU * u01(rng);
+            // most of them at the player's feet, where one is seen (evenly over the ring, few landed near)
+            const double r = (u01(rng) < kNearShare ? kNearSplash : kSplashRing) * std::sqrt(u01(rng)), a = TAU * u01(rng);
             const Vec3 from(cam.position.x + r * std::cos(a), cam.position.y + kRayAbove, cam.position.z + r * std::sin(a));
             Vec3 hit;
             ++stats_.rays;
@@ -202,7 +257,7 @@ void RainSystem::update(FrameContext& ctx) {
         stats_.ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         if (++stats_.frames >= 600) {
             const double n = stats_.frames;
-            LOG_INFO << "[stats] rain at " << rain << " mm/h: " << dropsAloft(seen) << " drops aloft, " << stats_.rays / n
+            LOG_INFO << "[stats] rain at " << rain << " mm/h: " << aloft_ << " drops aloft, " << stats_.rays / n
                      << " splash rays a frame costing " << stats_.rayMs / n << " ms, the rain system " << stats_.ms / n
                      << " ms a frame";
             stats_ = Stats{};

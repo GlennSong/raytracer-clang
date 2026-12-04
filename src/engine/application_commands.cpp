@@ -719,6 +719,10 @@ void Application::registerPlayerVerbs() {
     commandTable.add("vehicle_fuel", "vehicle_fuel <litres>",
                      "Set the tank of the car the player drives (0: empty, the engine dies; ADR-0357).",
                      unanswered("a VehicleSystem: play mode"));
+    commandTable.add("rainparts", "rainparts sheets|ends|marks|veil on|off",
+                     "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end "
+                     "heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
+                     unanswered("a RainSystem: play mode"));
     commandTable.add("carry_spawn", "carry_spawn [name]",
                      "Put a carry_items.lua thing (box, crate, ...) down in front of the player, to pick up and stow (ADR-0358).",
                      unanswered("a CarrySystem: play mode"));

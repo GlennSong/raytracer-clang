@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 namespace engine {
 
@@ -50,6 +51,52 @@ inline float personWetAfter(float wet, float rainMmH, bool inside, bool covered,
     if (inside) return static_cast<float>(std::max(0.0, wet - dtS / (std::max(0.01f, r.dryIndoorsH) * 3600.0)));
     if (covered || rainMmH <= 0.0f) return static_cast<float>(std::max(0.0, wet - dtS / (std::max(0.01f, r.dryOutdoorsH) * 3600.0)));
     return static_cast<float>(std::min(1.0, wet + rainMmH * dtS / (std::max(0.05f, r.soakMm) * 3600.0)));
+}
+
+// HOW THE RAIN LOOKS BY HOW HARD IT RAINS (ADR-0633; wetness.lua `rain`): a drizzle is fine, slow, faint drops, a
+// downpour big fast bright ones. The curve is the data's points, by mm an hour; this only reads it, linearly between
+// them (held at the ends). RainSystem reads it once a frame at the rain at the camera, for the near drops, and hands the
+// same values to the renderer for the far rain's sheets (rain.glsl) -- one curve, read once.
+struct RainDrops {
+    float mmH = 0.0f;
+    float fallMs = 8.0f;     // m/s: how fast the drops fall (a drop's terminal speed: ~4 for a drizzle's, ~9 a downpour's)
+    float size = 1.0f;       // x the near drops' size (particles.lua `rain`)
+    float length = 1.0f;     // x the far streaks' length (the eye's blur of a fall)
+    float bright = 1.0f;     // x the far streaks' brightness
+    float density = 0.5f;    // the share of the far rain's cells holding a streak
+    float aloft = 1600.0f;   // near drops kept in the air round the camera
+};
+struct RainLook {
+    std::vector<RainDrops> drops;   // by mm/h, ascending
+    float carry = 0.8f;             // the share of the wind's speed a falling drop is carried at...
+    float carryMaxMs = 12.0f;       // ...at most this (m/s)
+    float slantMax = 1.2f;          // the far streaks' slant at most (m across per m down: 1.2 is ~50 degrees)
+    float endJitter = 0.15f;        // a far streak ends up to this share of its distance above the ground under it
+};
+inline RainDrops rainDropsAt(const RainLook& look, float mmH) {
+    RainDrops out;
+    if (look.drops.empty()) return out;
+    if (mmH <= look.drops.front().mmH) { out = look.drops.front(); }
+    else if (mmH >= look.drops.back().mmH) { out = look.drops.back(); }
+    else {
+        for (std::size_t i = 1; i < look.drops.size(); ++i) {
+            const RainDrops& a = look.drops[i - 1];
+            const RainDrops& b = look.drops[i];
+            if (mmH > b.mmH) continue;
+            const float t = (mmH - a.mmH) / std::max(1e-6f, b.mmH - a.mmH);
+            auto lerp = [t](float x, float y) { return x + (y - x) * t; };
+            out.fallMs = lerp(a.fallMs, b.fallMs);
+            out.size = lerp(a.size, b.size);
+            out.length = lerp(a.length, b.length);
+            out.bright = lerp(a.bright, b.bright);
+            out.density = lerp(a.density, b.density);
+            out.aloft = lerp(a.aloft, b.aloft);
+            break;
+        }
+    }
+    out.mmH = mmH;
+    if (mmH <= 0.0f) out.aloft = 0.0f;
+    return out;
 }
 
 }  // namespace engine

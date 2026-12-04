@@ -153,6 +153,7 @@ struct ParticleEmitter {
     Real ahead = 0;
     bool relative = false;
     Vec3 entityVelocity;
+    Real size = 1;             // x the effect's sizes (the rain's drops by how hard it rains, ADR-0633)
     Real due = 0;              // emission owed between frames (ParticleSystem's)
 };
 

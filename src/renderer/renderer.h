@@ -1244,6 +1244,16 @@ public:
     // THE WAVE CLOCK the shaders drew the last frame with (s: the globals' wind1.w -- the sway, the sea's whitecaps), set
     // by the backend each frame, so the CPU can read what was drawn (the spray off a breaking whitecap, ADR-0619)
     float windClock = 0.0f;
+    // THE FALLING RAIN'S LOOK this frame (ADR-0633), set by RainSystem from wetness.lua's `rain` at the rain at the
+    // camera: x how far the rain has fallen (m, on the frame's clock: the far streaks fall with the near drops), y the
+    // far streaks' length, z their brightness, w the share of cells streaked; and rainWind: xy the drops' slope, the
+    // wind's carry over their fall (m across per m down, world x and z: the near drops' own path), z the slant at most,
+    // w how high above the ground under it a far streak may end (a share of its distance)
+    float rainDrops[4] = {0.0f, 1.0f, 1.0f, 0.5f};
+    float rainWind[4] = {0.0f, 0.0f, 1.2f, 0.15f};
+    // which parts of it are drawn (RainSystem: the RT_RAIN_* switches, to price each): x the splash marks on wet ground,
+    // y the far veil (1 drawn, 0 not)
+    float rainParts[4] = {1.0f, 1.0f, 0.0f, 0.0f};
     float rainForce = -1.0f;   // >= 0: held at that (the `rain` command: shots, tests); < 0 the weather's
     // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's, set each
     // frame by WeatherSimSystem), 0 dry .. 1 soaked; the rain map is kept while it is above 0, and the shading reads

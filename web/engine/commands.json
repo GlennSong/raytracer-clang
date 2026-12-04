@@ -444,6 +444,12 @@
   "usage": "rain <mm/h>|off"
  },
  {
+  "name": "rainparts",
+  "owner": "engine",
+  "summary": "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
+  "usage": "rainparts sheets|ends|marks|veil on|off"
+ },
+ {
   "name": "recipes?",
   "owner": "engine",
   "summary": "The level's buildings counted by architect recipe, each with its tallest one's place and height.",
