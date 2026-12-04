@@ -10252,6 +10252,7 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
     } else if (material.flags & RenderMaterial::FLAG_LOD_BAND) {   // [3]: the LOD band (ADR-0129)
         f[12] = material.lodIn0; f[13] = material.lodIn1; f[14] = material.lodOut0; f[15] = material.lodOut1;
     }
+    if (material.surface() == RenderMaterial::Surface::TerrainLayers) f[11] = material.seaLevelOver;   // [2].w (ADR-0631)
     if (material.flags & RenderMaterial::FLAG_CAMERA_GRID) {   // [2].yzw the rings, [3].xyz the sea map's window (ADR-0620)
         f[9] = material.gridCell; f[10] = material.gridCells; f[11] = material.gridLevels;
         f[12] = material.waterMapOrigin[0]; f[13] = material.waterMapOrigin[1]; f[14] = material.waterMapCell;

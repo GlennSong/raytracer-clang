@@ -1799,6 +1799,7 @@ static bool applyGroundLayers(RenderMaterial& m, const TerrainParams& p, Rendere
     m.roughness = 0.95f;
     m.metallic = 0.0f;
     m.setSurface(RenderMaterial::Surface::TerrainLayers);
+    m.seaLevelOver = static_cast<float>(p.seaLevel);   // (-1e30 with no sea: nothing is under it)
     return true;
 }
 

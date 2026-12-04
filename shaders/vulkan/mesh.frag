@@ -437,7 +437,9 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     // a sandbar or a reef far out gets its own lines of white water, their crests laid along the distance offshore
     // (the uncapped one: the shore distance stops at the surf's band)
     const float outward = gSeaOffshore >= 0.0 && shore > 100.0 ? max(shore, gSeaOffshore) : shore;
-    if (shore > 1.0 && outward < 3500.0 && depth < breakDepth) {
+    // (far out, only a sea rough enough breaks on a bar or a reef: a calm laps the beach and leaves the reefs be)
+    const float offshoreBreak = smoothstep(0.6, 1.0, rough);
+    if (shore > 1.0 && outward < 3500.0 && depth < breakDepth && (shore < 110.0 || offshoreBreak > 0.0)) {
         float warp = 9.0 * fbm2(worldPos.x * 0.004 + 3.1, worldPos.z * 0.004 - 1.7);   // crests not quite the contours
         const float cyc = gSurfPhase >= 0.0 ? gSurfPhase : time / 8.0;
         float ph = (outward + warp) / max(gSurfSpacing, 4.0) + cyc + 0.5;
@@ -459,8 +461,10 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
         const float linger = exp(-2.5 * age) * smoothstep(0.40 + 0.30 * age, 0.60 + 0.30 * age, old) *
                              smoothstep(0.30, 0.55, alongLast) * zone * 0.75;
         surf = max(surf, linger);
-        // the broken water left behind: a faint wash over the whole surf zone, thicker nearer the beach
-        surf = max(surf, zone * (1.0 - smoothstep(0.0, 1.5, depth)) * 0.35 * smoothstep(0.5, 0.8, lace));
+        // the broken water left behind: a faint wash over the whole surf zone, thicker nearer the beach (the beach's
+        // own: a reef a kilometre out under 1.5 m of water is not awash)
+        surf = max(surf, zone * (1.0 - smoothstep(0.0, 1.5, depth)) * 0.35 * smoothstep(0.5, 0.8, lace) * (1.0 - smoothstep(60.0, 110.0, shore)));
+        if (shore >= 110.0) surf *= offshoreBreak;
         surf = clamp(surf * clamp(0.35 + 0.65 * rough, 0.2, 1.3), 0.0, 1.0);
         c = mix(c, vec3(0.90, 0.94, 0.96), surf);
         gSeaFoam = max(gSeaFoam, surf);
@@ -988,6 +992,9 @@ float impostorSelfShadow(vec3 front, vec3 Lw, float lod) {
     return lit;
 }
 
+const float SEA_ABSORB = 0.6;                          // the sea's absorption (/m): its opacity by depth
+const float SEA_HIDDEN = log(255.0) / SEA_ABSORB + 3.0;  // ground deeper than this under the sea is out of sight
+
 void main() {
     // FLAG_LOD_BAND (bit 19, ADR-0129): drawn only inside a distance band, dithered at its edges, so a
     // near model and its far impostor crossfade per pixel (features[3] = in0, in1, out0, out1)
@@ -1005,6 +1012,17 @@ void main() {
         if (b.y > b.x && smoothstep(b.x, b.y, d) <= 1.0 - thr) discard;
         if (b.w > b.z && 1.0 - smoothstep(b.z, b.w, d) <= thr) discard;
     }
+#ifndef PROBE_CAPTURE
+    // THE GROUND UNDER THE SEA (ADR-0631 follow-up): the sea absorbs SEA_ABSORB a metre, so under SEA_HIDDEN of water
+    // (ln 255 / 0.6 = 9.2 m, and 3 m for a storm's trough) it passes under 1/255 of the floor: the floor there is
+    // drawn dark instead of shaded layer by layer. Shading the whole seabed under an opaque sea cost ~4 ms of a sea
+    // view. A camera at or under the water (a swimmer) sees it all.
+    if (pc.surfaceFlags.x == 19u && inWorldPos.y < pc.features[2].w - SEA_HIDDEN && g.cameraPosition.y > pc.features[2].w + 5.0) {
+        outColor = vec4(0.0, 0.0, 0.0, 1.0);
+        outNormal = gbufEncode(normalize(inWorldNormal), 1.0, 0.0);
+        return;
+    }
+#endif
     // FLAG_EMISSIVE_VERTEX_TINT (32): the vertex colour tints the emission, not the albedo.
     const bool emissiveTint = (pc.surfaceFlags.y & 32u) != 0u;
     vec3 albedo = pc.albedoMetallic.rgb * (emissiveTint ? vec3(1.0) : inColor);
@@ -1065,8 +1083,13 @@ void main() {
             gSeaOffshore = om.a;
         } else {
             const vec4 cell = texelFetch(aoMap, ivec2(clamp(floor(t - 0.5), vec2(0.0), size - 1.0)), 0);
-            if (cell.b < 0.5) discard;
             const vec4 fm = textureLod(aoMap, t / size, 0.0);
+            // A CELL THE MAP CALLS DRY is left out only where the ground is clearly above the water (the depth,
+            // bilinear, under -0.5 m) or clearly below it (over 1 m: a river's channel cut near its mouth, the river's
+            // own water). Between, the sea is drawn and the terrain's depth test cuts the waterline where the ground
+            // really meets it -- cutting by the 20 m cell drew the shore as a staircase wherever the drawn ground dips
+            // under the sea inside a cell whose corners stand above it (ADR-0631)
+            if (cell.b < 0.5 && (fm.r < -0.5 || fm.r > 1.0)) discard;
             meshUV = fm.rg;
             gSeaOffshore = fm.a;
         }
@@ -1127,7 +1150,7 @@ void main() {
     // WATER, both kinds (rivers/lakes id 20, the sea id 12): depth drives how much of the bed shows,
     // and the composite below adds the Fresnel sky reflection and the sun's sparkle.
     const bool isWater = river || pc.surfaceFlags.x == 12u;
-    float waterDepth = 0.0, waterFoam = 0.0, waterAbsorb = 0.6;
+    float waterDepth = 0.0, waterFoam = 0.0, waterAbsorb = SEA_ABSORB;
     if (pc.surfaceFlags.x == 12u) waterDepth = max(meshUV.x, 0.0);   // the sea's depth (m): baked, or its map's
     float riverSpeed = 0.0, riverFade = 1.0, flowBlend = 0.0;
     vec2 flowA = vec2(0.0), flowB = vec2(0.0);
