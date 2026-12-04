@@ -3382,11 +3382,12 @@ void CityRenderSystem::step(World& world, Real dt) {
     const CitySim::PhaseTimes ph0 = sim_.phaseTimes();
     // THE FIXED STEP'S BILL, BY PART (the 30 fps breakdown): the sim on the steps it ticked and on the others, the
     // car poses, and inside the ticks the crowd's tick, the driving and the brain
-    static double tickSimMs = 0, otherSimMs = 0, posesMs = 0, crowdMs = 0, drivingMs = 0, brainMs = 0;
+    static double tickSimMs = 0, otherSimMs = 0, posesMs = 0, crowdMs = 0, drivingMs = 0, brainMs = 0, wetMs = 0;
     static int tickSteps = 0, otherSteps = 0;
     const double crowd0 = sim_.phaseTimes().total;
     const double driving0 = sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs;
     const double brain0 = sim_.brain() ? sim_.brain()->cost().ms : 0.0;
+    const double wet0 = sim_.wetnessMs();
     auto t0 = std::chrono::steady_clock::now();
     sim_.step(dt, params_.hoursPerSecond);
     auto tSim = std::chrono::steady_clock::now();
@@ -3400,14 +3401,16 @@ void CityRenderSystem::step(World& world, Real dt) {
         crowdMs += (sim_.phaseTimes().total - crowd0) / 1000.0;
         drivingMs += sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs - driving0;
         brainMs += (sim_.brain() ? sim_.brain()->cost().ms : 0.0) - brain0;
+        wetMs += sim_.wetnessMs() - wet0;
         if (tickSteps + otherSteps >= 600) {
             const double n = tickSteps + otherSteps, tn = std::max(1, tickSteps);
             LOG_INFO << "[stats] fixed-step parts (ms a step, over " << n << " steps): the sim on its " << tickSteps << " ticks "
                      << tickSimMs / tn << " (the crowd's tick " << crowdMs / tn << ", the driving " << drivingMs / tn
-                     << ", the brain " << brainMs / tn << ", the rest " << (tickSimMs - crowdMs - drivingMs - brainMs) / tn
+                     << ", the brain " << brainMs / tn << ", people getting wet " << wetMs / tn << " (" << sim_.wetPeopleCount()
+                     << " wet), the rest " << (tickSimMs - crowdMs - drivingMs - brainMs - wetMs) / tn
                      << "), on its " << otherSteps << " other steps " << otherSimMs / std::max(1, otherSteps)
                      << "; car poses " << posesMs / n;
-            tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = 0;
+            tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = wetMs = 0;
             tickSteps = otherSteps = 0;
         }
     }
@@ -3645,19 +3648,37 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
     };
     if (all) for (int i = 0; i < static_cast<int>(agents.size()); ++i) refresh(i);
     else for (int i : crowdChanges_) if (i >= 0 && i < static_cast<int>(agents.size())) refresh(i);
-    // HOW WET THE FAR PEOPLE ARE (ADR-0616): a record is written when its trip changes; its wetness is brought up to
-    // date every couple of the city's seconds where it has drifted by a sixteenth or more
-    if (sim_.seconds() - crowdWetSynced_ > 2.0) {
-        crowdWetSynced_ = sim_.seconds();
-        for (std::size_t slot = 0; slot < crowdRec_.size(); ++slot) {
+    // HOW WET THE FAR PEOPLE ARE (ADR-0616/0617): a record is written when its trip changes; its wetness is brought up
+    // to date a slice of the records a frame (all of them every 120 frames, in slot order), each rewritten only if its
+    // 8-bit wetness changed -- no frame pays for the whole crowd at once (it was a 3.8 ms spike every two seconds)
+    {
+        static const bool timeIt = std::getenv("RT_DUMP_STATS") != nullptr;
+        const auto w0 = std::chrono::steady_clock::now();
+        const std::size_t total = crowdRec_.size();
+        const std::size_t slice = (total + 119) / 120;
+        std::size_t rewritten = 0;
+        for (std::size_t k = 0; k < slice && total > 0; ++k) {
+            const std::size_t slot = crowdWetCursor_++ % total;
             engine::Renderer::CrowdAgent& r = crowdRec_[slot];
             const int owner = crowdOwner_[slot];
             if (!(r.live & 1u) || owner < 0 || owner >= static_cast<int>(agents.size())) continue;
             const uint32_t want = static_cast<uint32_t>(std::lround(std::clamp(agents[static_cast<std::size_t>(owner)].wet, 0.0f, 1.0f) * 255.0f));
-            const uint32_t have = (r.live >> 8) & 255u;
-            if ((want > have ? want - have : have - want) < 16u && !(want == 0 && have != 0)) continue;
+            if (want == ((r.live >> 8) & 255u)) continue;
             r.live = 1u | (want << 8);
             crowdDirtySlots_.push_back(static_cast<uint32_t>(slot));
+            ++rewritten;
+        }
+        if (timeIt) {
+            static double ms = 0;
+            static std::size_t frames = 0, written = 0;
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+            written += rewritten;
+            if (++frames == 600) {
+                LOG_INFO << "[stats] far people's wetness re-sync " << ms / frames << " ms a frame, " << static_cast<double>(written) / frames
+                         << " records rewritten a frame (a slice of " << slice << " of " << total << ")";
+                ms = 0;
+                frames = written = 0;
+            }
         }
     }
     // the arena: compacted when its garbage outweighs what is live (every record's route re-laid, every record sent)

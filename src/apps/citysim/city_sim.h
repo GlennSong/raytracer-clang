@@ -468,6 +468,8 @@ public:
     }
     // is it raining anywhere the sim's people are (the weather's rate, or any cell of its field)
     bool rainingAnywhere() const;
+    double wetnessMs() const { return wetnessMs_; }   // stepWetness's time so far, ms (RT_DUMP_STATS, ADR-0617)
+    std::size_t wetPeopleCount() const { return wetPeople_.size(); }
     // The clock's hour now (the level's start hour, at load).
     void setClock(Real hours) {
         clockHours_ = std::fmod(hours, Real(24));
@@ -1369,6 +1371,8 @@ private:
     mutable const void* rainFieldSeen_ = nullptr;         // (rainingAnywhere: the field last looked at, and its answer)
     mutable bool rainFieldAny_ = false;
     std::vector<uint8_t> outsideScratch_;
+    std::vector<int> wetPeople_, wetScratch_;   // (the wet, by agent index, in order: who dries though not outside)
+    double wetnessMs_ = 0;                      // (stepWetness's time, summed: RT_DUMP_STATS, ADR-0617)
     void stepWetness(Real dt);
     bool weatherHeld_ = false;
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };

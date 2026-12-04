@@ -28588,3 +28588,27 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 
 - Soaked: +0.5 ms of shading (the wet block and the puddles) and +0.9 ms of reflections (wet surfaces smooth enough to trace): the wet look itself. The people's look and the cover query do not show. Dry, none of it runs.
 - **Not measured: the CPU.** The shots' overlays read 93 fps for the clear dry pair and 39 for the storm with rain held at the same spot, a gap the GPU does not explain. It is CPU-side or the overlay's own noise (teleports, exposure). Suspects: the city's 1,500 people soaking, and every trip's rain pricing under 40 mm/h held. An RT_DUMP_STATS run (the frame and the city's step, rain held against not) is owed before a CPU cost is stated.
+
+## ADR-0617 — People getting wet costs a slice, not a sweep: only who can change is stepped, the far crowd's wetness is brought up to date a slice a frame (#377, after ADR-0616) (2026-12-04)
+
+**What it does:** ADR-0616's wetness walked all of the city's ~115,000 people every tick while anyone was wet, and brought the far crowd's records up to date all at once every two seconds. Now:
+- `CitySim::stepWetness` steps only who can change: the people out on the street (they may be rained on) and the people still wet (they dry). A dry person indoors, or dry and out of the rain, is never visited. It reads the rain where a person stands, not `weatherAt`'s wind and warmth too. The people still wet are kept in agent order (`wetPeople_`), so the result is the same at any thread count.
+- The far crowd's wetness is brought up to date a slice a frame (all its records every 120 frames, in slot order), and a record is rewritten only when its 8-bit wetness changed.
+- Both are timed under their own names in RT_DUMP_STATS: "people getting wet" in the fixed step's parts (out of "the rest"), and "far people's wetness re-sync", a line every 600 frames.
+
+**Measured** (island_8_nature, the people_soaked spot in third person, a storm deck, 11:00 held, RT_DUMP_STATS; about 2.5 minutes each):
+
+| part | storm, dry | storm, `rain 40`, `wet 1` |
+|---|---|---|
+| people getting wet | 0 (nobody wet) | 0.063-0.065 ms a tick (1,426-1,484 wet) |
+| the far crowd's re-sync | 0.004 ms a frame | 0.012 ms a frame (0.09 records rewritten a frame) |
+| the rest of a tick | 1.05 ms | 1.18-1.20 ms |
+| the driving, a tick | 0.51 ms | 1.80-1.90 ms |
+| GPU crowd travellers | 6,800-10,000 | 18,700-19,200 |
+| group sync, a fixed step | 0.50 ms | 1.35-1.56 ms |
+| RenderSystem | 3.7 ms | 4.2-4.6 ms |
+
+- ADR-0616's first cut cost about +1.2 ms a tick in "the rest" and a re-sync spike every two seconds; the wetness now costs 0.065 ms a tick with everyone out on the street soaked (below the 0.3 ms that would have put it on SimPhase) and the re-sync no spike.
+- **What still grows under 40 mm/h held everywhere is the trips, not the wetness:** the trip choice (ADR-0611) prices a walk in heavy rain up to 2.5x, so more people drive or ride: 2.5x the travellers, 3.5x the driving, more cars to bake into groups (group sync 3x, its spikes over 3 ms 23 -> 98 in the window) and to draw. That is the city's answer to a downpour, at a rate no weather state makes (a storm rains 10 mm/h). The group bakes' spikes are there when dry too and grow with the cars: they are syncGroups' (#364), not the rain's.
+
+**Tests:** the wetness cases give the same numbers as before (39 of 39 soaked, 28.60 -> 9.10 an hour after); the 1-vs-N cases byte-identical at 1, 4 and 24 threads (river_town 8da1f14007bf9fe5, the island f463cdd7afaa175d).

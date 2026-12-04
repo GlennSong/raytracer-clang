@@ -3694,24 +3694,40 @@ bool CitySim::rainingAnywhere() const {
 void CitySim::stepWetness(Real dt) {
     const bool raining = rainingAnywhere();
     if (dt <= 0 || (!raining && !anyWet_)) return;
-    outsideScratch_.assign(agents_.size(), 0);
-    for (int i : street_) if (i >= 0 && i < static_cast<int>(agents_.size())) outsideScratch_[static_cast<std::size_t>(i)] = 1;
-    bool any = false;
-    for (std::size_t i = 0; i < agents_.size(); ++i) {
-        Agent& a = agents_[i];
-        if (!outsideScratch_[i]) {
-            if (a.wet > 0.0f) a.wet = engine::personWetAfter(a.wet, 0.0f, true, false, dt, personWet_);
-        } else {
-            // under cover: a shelter's bench (the stop's own seats, ADR-0575), or the rain map's say near the camera
-            const bool bench = a.tripSeat >= 0 && a.seatPhase == 2 && a.tripSeat < static_cast<int>(seats_.size()) &&
-                               (seats_[static_cast<std::size_t>(a.tripSeat)].tags & spot_tag::kTransit) != 0;
-            const bool covered = bench || std::binary_search(covered_.begin(), covered_.end(), a.uid);
-            const float rain = raining && !covered ? weatherAt(a.pos).rainMmH : 0.0f;
-            a.wet = engine::personWetAfter(a.wet, rain, false, covered, dt, personWet_);
-        }
-        any = any || a.wet > 0.0f;
+    const auto t0 = std::chrono::steady_clock::now();
+    // ONLY WHO CAN CHANGE (ADR-0617): the street's people (they may be rained on) and whoever is still wet (they dry);
+    // a dry person indoors, or dry and out of the rain, stays exactly 0 -- not one of the city's 100k is visited for it
+    if (outsideScratch_.size() != agents_.size()) outsideScratch_.assign(agents_.size(), 0);
+    const auto rainAt = [&](engine::Vec2 p) {   // (the rain only: weatherAt's wind and warmth are not wanted here)
+        const engine::WeatherSim* f = weather_.field.get();
+        return f && f->ready() ? f->rainAt(p.x, p.y) : weather_.rainMmH;
+    };
+    wetScratch_.clear();
+    for (int i : street_) {
+        if (i < 0 || i >= static_cast<int>(agents_.size())) continue;
+        outsideScratch_[static_cast<std::size_t>(i)] = 1;
+        Agent& a = agents_[static_cast<std::size_t>(i)];
+        // under cover: a shelter's bench (the stop's own seats, ADR-0575), or the rain map's say near the camera
+        const bool bench = a.tripSeat >= 0 && a.seatPhase == 2 && a.tripSeat < static_cast<int>(seats_.size()) &&
+                           (seats_[static_cast<std::size_t>(a.tripSeat)].tags & spot_tag::kTransit) != 0;
+        const bool covered = bench || std::binary_search(covered_.begin(), covered_.end(), a.uid);
+        const float rain = raining && !covered ? rainAt(a.pos) : 0.0f;
+        if (a.wet <= 0.0f && rain <= 0.0f) continue;   // (dry and out of the rain: stays 0)
+        a.wet = engine::personWetAfter(a.wet, rain, false, covered, dt, personWet_);
+        if (a.wet > 0.0f) wetScratch_.push_back(i);
     }
-    anyWet_ = any;
+    for (int i : wetPeople_) {   // (last tick's wet who are not out on the street now: indoors or riding, drying)
+        if (i < 0 || i >= static_cast<int>(agents_.size()) || outsideScratch_[static_cast<std::size_t>(i)]) continue;
+        Agent& a = agents_[static_cast<std::size_t>(i)];
+        a.wet = engine::personWetAfter(a.wet, 0.0f, true, false, dt, personWet_);
+        if (a.wet > 0.0f) wetScratch_.push_back(i);
+    }
+    for (int i : street_) if (i >= 0 && i < static_cast<int>(agents_.size())) outsideScratch_[static_cast<std::size_t>(i)] = 0;
+    std::sort(wetScratch_.begin(), wetScratch_.end());   // (one entry each, in index order: the same at any thread count)
+    wetScratch_.erase(std::unique(wetScratch_.begin(), wetScratch_.end()), wetScratch_.end());
+    wetPeople_.swap(wetScratch_);
+    anyWet_ = !wetPeople_.empty();
+    wetnessMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 }
 
 CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {

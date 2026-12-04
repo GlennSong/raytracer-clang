@@ -488,7 +488,7 @@ private:
     void tieSignalHeads(engine::World& world);
     Real groundAt(Real x, Real z) const;
     void exchangeCover(engine::FrameContext& ctx);   // who is under cover, from the rain map (ADR-0616)
-    double crowdWetSynced_ = -1e9;   // (the far records' wetness last brought up to date, the city's seconds)
+    std::size_t crowdWetCursor_ = 0;   // (where the far records' wetness re-sync goes on from, ADR-0617)
     float rainHeld_ = -1.0f;         // the `rain` command's rate while it holds the rain (-1: not), ADR-0616
     // A deck car's height: the drawn deck it is on (RoadDeckField::heightNear, within 3 m of its link's
     // lerped height `refY`, so never the street under it or the freeway over it), else `refY` itself.
