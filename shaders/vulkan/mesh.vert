@@ -27,6 +27,8 @@ vec3 octDecode(vec2 e) {
 }
 
 #include "hash.glsl"
+#define SEA_INLINE
+#include "sea_waves.glsl"   // THE SEA'S HEIGHT: the one wave function the CPU runs too (ADR-0632)
 
 // Must match the block layout in mesh.frag and GlobalsUBO in vulkan_renderer.cpp.
 struct Light {
@@ -66,6 +68,12 @@ layout(push_constant) uniform Push {
     float morphStart;      // FLAG_GRASS: the fade band (terrain.vert: its morph band)
     float morphEnd;
 } pc;
+
+// The material's maps (set 1), for the sea's rings: the sea map (AO slot), its open-ocean twin (metallic-roughness)
+// and the sea state map (emissive) -- the waves' height comes from them here (ADR-0632)
+layout(set = 1, binding = 1) uniform sampler2D seaOuterMap;
+layout(set = 1, binding = 3) uniform sampler2D seaMap;
+layout(set = 1, binding = 4) uniform sampler2D seaStateMap;
 
 layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec3 outWorldNormal;
@@ -146,6 +154,33 @@ void main() {
         world.xz += floor(g.cameraPosition.xz / step) * step;
     }
     vec3 normal = kPackedVertex ? octDecode(inNormal.xy) : inNormal.xyz;
+    // THE SEA'S WAVES (ADR-0632): a ring vertex of the sea (surface 12) rises and falls by the shared wave function --
+    // the open sea's height from the state map, carried into the depth here (shoaling, then breaking), the clock and
+    // heading as the CPU's -- so the drawn surface is the one a swimmer rides. Past about a kilometre the waves are
+    // too small to see and the rings too coarse to carry them: they fade flat (the sim keeps them; nobody sees it).
+    if (cameraGrid && pc.surfaceFlags.x == 12u && (pc.surfaceFlags.z & 24u) == 24u) {
+        const vec2 size = vec2(textureSize(seaMap, 0));
+        const vec2 tRaw = (world.xz - pc.features[3].xy) / pc.features[3].z;
+        const vec2 t = clamp(tRaw, vec2(0.5), size - 0.5);
+        float depth;
+        const bool beyond = (pc.surfaceFlags.z & 2u) != 0u && pc.features[2].x > 0.0 &&
+                            (any(lessThan(tRaw, vec2(0.5))) || any(greaterThan(tRaw, size - 0.5)));
+        if (beyond) {
+            const vec2 osize = vec2(textureSize(seaOuterMap, 0));
+            const vec2 oorigin = pc.features[3].xy + size * pc.features[3].z * 0.5 - osize * pc.features[2].x * 0.5;
+            depth = textureLod(seaOuterMap, clamp((world.xz - oorigin) / pc.features[2].x, vec2(0.5), osize - 0.5) / osize, 0.0).r;
+        } else {
+            depth = textureLod(seaMap, t / size, 0.0).r;
+        }
+        const float open = textureLod(seaStateMap, t / size, 0.0).b;
+        const float fade = 1.0 - smoothstep(700.0, 1400.0, distance(world.xz, g.cameraPosition.xz));
+        const float amp = seaWaveAmp(open, depth) * fade;
+        if (amp > 0.0) {
+            const vec3 h = seaWaves(world.xz, pc.features[1].w, normalize(g.wind1.xz + vec2(1e-5, 0.0)), amp);
+            world.y += h.x;
+            normal = normalize(vec3(-h.y, 1.0, -h.z));
+        }
+    }
     vec3 tangent = kPackedVertex ? octDecode(inTangent.xy) : inTangent.xyz;
     // GRASS CARDS (FLAG_GRASS with FLAG_ALPHA_TEST, not clutter; ADR-0329): one quad, turned about its planted
     // origin's vertical to face the camera -- three crossed quads read as six-pointed stars from above. Half of

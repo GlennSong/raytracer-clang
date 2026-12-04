@@ -84,7 +84,7 @@ std::vector<std::vector<Vec2>> seaMapCells(const SeaMap& m);
 // camera's position floored to the cell of the coarsest ring it belongs to (seaRingSnap), so every vertex stays on
 // its own ring's world grid.
 struct SeaRingParams {
-    double cell = 8.0;       // ring 0's cell (m)
+    double cell = 2.0;       // ring 0's cell (m): fine enough near the camera to carry the 21 m wave train (ADR-0632)
     int cells = 16;          // ring 0's half-width in its cells (even, at least 4: ringCells)
     double reach = 120000;   // the outer ring's half-width at least (m): past the far plane, into the haze
     int levels() const;                  // how many rings

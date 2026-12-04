@@ -22,13 +22,23 @@ constexpr int kOldTexFrames = 4;               // past the frames in flight
 constexpr float kTurnDegrees = 10.0f, kSpeedStep = 1.0f;   // the one wind: rebaked when it turns or freshens this much
 }  // namespace
 
+namespace {
+// the wave clock wraps (a float's seconds stay fine): one jump every 2.3 hours
+constexpr double kWaveClockWrap = 8192.0;
+}  // namespace
+
+void SeaStateSystem::onStart(FrameContext& ctx) {
+    if (ctx.commands != nullptr)
+        seaCmd_ = ctx.commands->bind("sea?", "SeaStateSystem", [this](const ControlCommand&) -> std::string { return seaAnswer_; });
+}
+
 void SeaStateSystem::update(FrameContext& ctx) {
     if (oldTexFrames_ > 0 && --oldTexFrames_ == 0 && oldTex_.valid()) {
         ctx.renderer.removeTexture(oldTex_);
         oldTex_ = {};
     }
     Renderable* sea = nullptr;
-    const SeaSurface* surface = nullptr;
+    SeaSurface* surface = nullptr;
     ctx.world.each<SeaSurface>([&](Entity e, SeaSurface& s) {
         if (Renderable* r = ctx.world.get<Renderable>(e)) { sea = r; surface = &s; }
     });
@@ -41,6 +51,35 @@ void SeaStateSystem::update(FrameContext& ctx) {
     else phase_ += std::clamp(ctx.frameDelta, 0.0, 0.25) / period;
     phase_ = std::fmod(phase_, 256.0);   // (each crest's noise is seeded by its count: 256 of them before one repeats)
     sea->material.seaSurfPhase = static_cast<float>(phase_);
+
+    // THE WAVES (ADR-0632): the clock is the sim's (deterministic: the CPU's height is read in the fixed steps), the
+    // heading the island's wind
+    surface->waveTime = std::fmod(pinnedWindTime() >= 0.0 ? pinnedWindTime() : ctx.clock.simulatedTime(), kWaveClockWrap);
+    {
+        const float l = std::max(std::hypot(ctx.renderer.windDir[0], ctx.renderer.windDir[1]), 1e-6f);
+        surface->windX = ctx.renderer.windDir[0] / l;
+        surface->windZ = ctx.renderer.windDir[1] / l;
+    }
+    sea->material.seaWaveTime = static_cast<float>(surface->waveTime);
+    // `sea?`: the CPU's height under the camera, and the one the last frame drew there (the occlusion depth's centre
+    // tile -- the farthest depth over 16 pixels: look straight down from a few metres for a fair comparison)
+    {
+        const Vec3 eye = ctx.view.camera.position;
+        const SeaWavePoint w = seaSurfaceWaveAt(*surface, eye.x, eye.z);
+        char buf[256];
+        double drawn = std::nan("");
+        if (const OcclusionDepth* o = ctx.renderer.occlusionDepth(); o && o->valid && o->width > 0 && o->height > 0) {
+            const int ix = o->width / 2, iy = o->height / 2;
+            const double d = o->depth[static_cast<std::size_t>(iy) * o->width + ix];
+            const double nx = (ix + 0.5) / o->width * 2.0 - 1.0, ny = (iy + 0.5) / o->height * 2.0 - 1.0;
+            const Mat4 inv = o->viewProj.inverse();
+            const Vec3 p = inv.transformPoint(Vec3(nx, ny, d));
+            drawn = p.y;
+        }
+        std::snprintf(buf, sizeof buf, "ok cpu=%.3f drawn=%.3f at %.1f %.1f sea %.2f slope %.4f %.4f state %s", surface->map->level + w.height,
+                      drawn, eye.x, eye.z, surface->map->level, w.slopeX, w.slopeZ, surface->state ? "in" : "none");
+        seaAnswer_ = buf;
+    }
 
     // THE BODY COLOUR BY THE SKY (ADR-0630): the weather now, as the sky has it (WeatherNow's eased state: its cloud
     // cover and its rain where the cloud is whole) -- not a second weather lookup
@@ -63,10 +102,11 @@ void SeaStateSystem::update(FrameContext& ctx) {
     // THE STATE MAP: handed over when baked
     sinceBake_ += ctx.frameDelta;
     if (baking_ && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        const std::vector<float> texels = pending_.get();
+        const std::shared_ptr<const std::vector<float>> texels = pending_.get();
         baking_ = false;
-        if (!texels.empty()) {
-            const TextureHandle t = ctx.renderer.uploadTextureHDR(p.size, p.size, 4, texels.data());
+        if (texels && !texels->empty()) {
+            surface->state = texels;   // (the CPU's copy: the sim reads the waves from the very texels drawn)
+            const TextureHandle t = ctx.renderer.uploadTextureHDR(p.size, p.size, 4, texels->data());
             if (t.valid()) {
                 sea->material.emissiveMap = t;
                 if (oldTex_.valid()) ctx.renderer.removeTexture(oldTex_);
@@ -102,7 +142,7 @@ void SeaStateSystem::update(FrameContext& ctx) {
     const std::shared_ptr<const SeaMap> map = surface->map;
     pending_ = std::async(std::launch::async, [map, wind, p] {
         const auto t0 = std::chrono::steady_clock::now();
-        std::vector<float> texels = bakeSeaState(*map, wind, p);
+        auto texels = std::make_shared<const std::vector<float>>(bakeSeaState(*map, wind, p));
         LOG_INFO << "[sea] the sea state baked in "
                  << std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() << " ms";
         return texels;

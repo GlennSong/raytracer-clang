@@ -53,7 +53,8 @@ TEST_CASE(the_fetch_runs_upwind_to_the_land_and_the_lee_is_calmer) {
     CHECK(at(off, 17, 1) < 0.5f);
     CHECK(at(on, 17, 1) == 1.0f && at(on, 30, 1) == 1.0f);
     CHECK_APPROX(at(off, 30, 0), 8.0f, 1e-4f);                 // the wind's speed
-    CHECK(at(on, 30, 2) == 1e3f);                              // the open ocean's fetch
+    CHECK_APPROX(at(on, 30, 2), static_cast<float>(seaWaveHeight(8.0, 1.0, p)), 1e-5f);   // the open sea's wave height (ADR-0632)
+    CHECK(at(off, 17, 2) < at(off, 30, 2));                    // ...lower in the lee
     CHECK_APPROX(at(off, 30, 3), static_cast<float>(3.0 * surfPeriod(8.0, p)), 1e-3f);   // the breakers' spacing
 }
 

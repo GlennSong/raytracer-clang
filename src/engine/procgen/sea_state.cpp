@@ -1,4 +1,5 @@
 #include "sea_state.h"
+#include "../sea_waves.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,6 +33,18 @@ double seaFetch(const SeaMap& map, double x, double z, double dirX, double dirZ,
     return -1.0;
 }
 
+double seaWaveHeight(double u, double dev, const SeaStateParams& p) {
+    const std::vector<double>& w = p.waveWind;
+    const std::vector<double>& h = p.waveHeight;
+    if (w.empty() || w.size() != h.size()) return 0.0;
+    double open = h.back();
+    if (u <= w.front()) open = h.front();
+    else
+        for (std::size_t i = 1; i < w.size(); ++i)
+            if (u <= w[i]) { open = h[i - 1] + (h[i] - h[i - 1]) * (u - w[i - 1]) / std::max(w[i] - w[i - 1], 1e-9); break; }
+    return open * std::clamp(dev, 0.0, 1.0) * p.heightScale;
+}
+
 double surfPeriod(double u, const SeaStateParams& p) {
     const double k = std::sqrt(std::max(u, 0.0) / std::max(p.refWind, 0.1));
     return std::clamp(p.surfPeriod * k, p.surfPeriodMin, p.surfPeriodMax);
@@ -55,7 +68,7 @@ std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const 
             float* px = &out[(static_cast<std::size_t>(j) * n + i) * 4];
             px[0] = static_cast<float>(s);
             px[1] = seaDevelopment(s, f);
-            px[2] = f < 0.0 ? 1e3f : static_cast<float>(f / 1000.0);
+            px[2] = static_cast<float>(seaWaveHeight(s, px[1], p));
             px[3] = static_cast<float>(p.surfSpacingPerSecond * surfPeriod(s, p));
         }
     return out;
@@ -70,6 +83,28 @@ void seaBodyColor(const SeaSurface& s, float cover, float rainMmH, float out[3])
     const float overcast = smooth(s.overcastCover[0], s.overcastCover[1], cover) * (1.0f - storm);
     const float clear = 1.0f - storm - overcast;
     for (int k = 0; k < 3; ++k) out[k] = clear * s.clearColor[k] + overcast * s.overcastColor[k] + storm * s.stormColor[k];
+}
+
+SeaWavePoint seaSurfaceWaveAt(const SeaSurface& s, double x, double z) {
+    SeaWavePoint out;
+    if (!s.map || !s.state || s.state->empty() || s.map->empty()) return out;
+    const SeaMap& m = *s.map;
+    const int n = s.params.size;
+    if (static_cast<int>(s.state->size()) < n * n * 4) return out;
+    // the state map over the sea map's texture square, bilinear with texel centres as the GPU samples it (clamped)
+    const double ox = m.lo.x - 0.5 * m.cell, oz = m.lo.y - 0.5 * m.cell;
+    const double fx = std::clamp((x - ox) / ((m.nx + 1) * m.cell) * n - 0.5, 0.0, n - 1.0);
+    const double fz = std::clamp((z - oz) / ((m.nz + 1) * m.cell) * n - 0.5, 0.0, n - 1.0);
+    const int i = std::min(static_cast<int>(fx), n - 2), j = std::min(static_cast<int>(fz), n - 2);
+    const double tx = fx - i, tz = fz - j;
+    auto at = [&](int a, int b) { return (*s.state)[(static_cast<std::size_t>(b) * n + a) * 4 + 2]; };
+    const double open = (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - tz) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * tz;
+    const float amp = seaWaveAmp(static_cast<float>(open), m.depthAt(x, z));
+    const SeaWaveSample w = seaWaveAt(x, z, s.waveTime, s.windX, s.windZ, amp);
+    out.height = w.height;
+    out.slopeX = w.slopeX;
+    out.slopeZ = w.slopeZ;
+    return out;
 }
 
 }  // namespace engine

@@ -684,6 +684,13 @@ SeaStateParams readSeaStateParams(const json& w) {
     p.surfPeriodMin = j.value("surfPeriodMin", p.surfPeriodMin);
     p.surfPeriodMax = j.value("surfPeriodMax", p.surfPeriodMax);
     p.surfSpacingPerSecond = j.value("surfSpacingPerSecond", p.surfSpacingPerSecond);
+    // the waves' height by the wind (ADR-0632): two arrays the same length, and a multiplier
+    if (j.contains("waveWind") && j.contains("waveHeight") && j["waveWind"].is_array() && j["waveHeight"].is_array() &&
+        j["waveWind"].size() == j["waveHeight"].size() && !j["waveWind"].empty()) {
+        p.waveWind = j["waveWind"].get<std::vector<double>>();
+        p.waveHeight = j["waveHeight"].get<std::vector<double>>();
+    }
+    p.heightScale = j.value("heightScale", p.heightScale);
     return p;
 }
 

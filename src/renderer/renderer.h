@@ -194,6 +194,8 @@ struct RenderMaterial {
     float seaSurfPhase = 0.0f;
     // ...and the body colour's tint by the sky (ADR-0630): the weather's colour over the level's own, per channel
     float seaTint[3] = {1.0f, 1.0f, 1.0f};
+    // ...and the wave clock (s, wrapped; ADR-0632): the sim's time, the same the CPU's sea height reads
+    float seaWaveTime = 0.0f;
     // THE GROUND UNDER THE SEA (TerrainLayers only, ADR-0631 follow-up): the sea's level, or -1e30 for no sea. Ground
     // deep enough under it that the sea above is opaque is filled dark, not shaded layer by layer.
     float seaLevelOver = -1e30f;

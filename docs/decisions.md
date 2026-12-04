@@ -28428,3 +28428,50 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 - **A puddle's shore is crisp** (`edge` in the dips' noise, plus a pixel's own width) with a darker wet **rim** just outside it (`rim` 0.35, its roughness the film's), along the gutters too.
 - **Inside a puddle** the floor is darker (`darken` 0.55 -> 0.4) and the water reflects 3% head-on (`reflect`), so the pavement's puddles show from above.
 - Reshot at the same poses (clouds off, 11:00 held): `puddles_grazing_raining_v2`, `puddles_gutter_soaked_v2`, `puddles_grazing_drying_0.9_v2`. The road's reflections are blurred and broken except in the puddles and gutters; the pavement's puddles are crisp dark pools with rings.
+
+## ADR-0632 — The sea rises and falls: real wave height, one wave function shared by the drawn sea and the swimmer (2026-12-03, #380)
+
+**What it does:** the sea's surface now moves up and down with its waves. It is nearly glassy in a calm, about a metre from trough to crest in a moderate breeze over open water, and 3–4 m in a storm, much less in a sheltered bay or the lee of the island. Swimmers, the camera's "am I under water", the splash, and later boats ride exactly the surface that is drawn: one wave function, the same text, runs on the GPU and the CPU. Glenn (2026-12-03): "we should be able to have both calm and rough waters"; and boats (canoes, speedboats, moored at harbours) are coming.
+
+**Words:**
+- *Vertex displacement*: moving the mesh's own vertices (here up and down), rather than only bending the lighting's normals as before.
+- *Shared text*: shaders/vulkan/sea_waves.glsl is written in the subset that GLSL and C++ share (floats, vec2/vec3 construction, + − ×, dot, sin, cos, pow, min, max, clamp). mesh.vert includes it. engine/sea_waves.h includes the same file through a few C++ stand-ins for those types and functions.
+- *Shoaling* (Green's law): a wave's height grows as the water shallows, as the depth to the −1/4, here from 30 m in, at most ×1.6.
+- *Breaking cap*: a wave can't stand taller than 0.78 of the water under it (the breaker index). Past that it has broken, and what's left is the surf's foam.
+- *Wave clock*: the sim's time (`SimClock::simulatedTime`), wrapped every 8192 s.
+
+**What happens:**
+- **The function** (`seaWaves`): the normals' three long trains (58, 47, 21 m) as plain sines, turned to the island's wind. Heights are 0.24, 0.18 and 0.08 m at amp 1, about a metre trough to crest. It returns the height and its slope. Plain sines, not Gerstner waves, so the CPU reads a height at (x, z) directly, with no inverse of a sideways shift. The 8.5 m chop stays normals only.
+- **The height by the wind is data** (the level's `water.state`):
+  - `waveWind` / `waveHeight`: metres trough to crest of a fully developed sea at each wind, 0 / 0.05 / 0.4 / 1.0 / 1.9 / 3.2 / 4.0 / 4.5 m at 0 / 2 / 4 / 6 / 10 / 16 / 22 / 30 m/s;
+  - times the development (the fetch: ADR-0621);
+  - times `heightScale`.
+  The sea state map's b channel now carries that height (it held the fetch, which nothing drew).
+- **On the GPU** (mesh.vert):
+  - a sea ring vertex (FLAG_CAMERA_GRID, surface 12) reads the depth (the sea map, or the open ocean's beyond it) and the open sea's height (the state map) at its snapped position, and goes up by `seaWaves(…, seaWaveAmp(height, depth))`;
+  - its normal is the slope;
+  - the material's maps are visible to the vertex stage now (the material set's bindings, vertex and fragment);
+  - the clock rides features[1].w (`seaWaveTime`).
+  - Ring 0's cell is 2 m (it was 8), so the 21 m train has 10 vertices a wave: 13 rings, about 21 k triangles.
+  - Past 0.7–1.4 km the displacement fades flat: the waves are below a pixel and the rings too coarse to carry them. The per-ring snapping (ADR-0620) keeps every vertex on a fixed world lattice, so displaced waves don't swim.
+- **On the CPU** (`seaSurfaceWaveAt`, procgen/sea_state.h):
+  - the same height from the same inputs: the state map's texels kept by SeaStateSystem (the very ones uploaded), sampled bilinearly as the GPU samples them; the sea map's depth; the clock; the heading;
+  - `UnderwaterSystem::surfaceAt` adds it to the sea's level, for the sea only (not pools, lakes or rivers). Swimming, the camera's underwater test and the splash read it.
+  - It returns the slope too, and costs a few sines: a hull can sample several points for its pitch and roll.
+  - The CPU doesn't fade with distance; it can't depend on the camera. A boat a kilometre off bobs on a sea drawn flat, which is invisible at that range.
+- **`sea?`** (control channel) answers the CPU's height under the camera and the one the last frame drew at the screen's centre (the occlusion depth's centre tile, unprojected). **tools/sea_wave_probe.py** uses it: storm, sim paused, the camera 8 m over open water looking straight down at four points, the two within 3 cm. It needs a GPU.
+
+**Determinism:** the clock is the sim's. The state map arrives from a worker, so a sea height read before the first bake is flat. Only the player (swimming, footsteps, gear) reads the sea's height; the citysim's agents don't, so the 1-vs-N hash cases don't see it.
+
+**Not changed:** the waves' look (normals, foam, surf: ADR-0621), the rivers, lakes and pools, Metal and WebGPU (#382: they draw the rings flat).
+
+**Checks:**
+- `the_shared_wave_text_matches_its_reference`: the shared text, run in floats on the CPU, against the three trains written out again in doubles at four points and times, and its slope against its own finite differences. A change to the C++ stand-ins that bent the text would show here.
+- `waves_shoal_and_break_in_the_shallows`;
+- `the_waves_height_follows_the_wind_as_data`: glassy, a metre, 3–4 m, a bay less, linear between, the scale;
+- `a_swimmer_rides_the_drawn_sea`: flat before a state map, the shared function's height and slope with one, inside the waves' reach, 0 on the beach;
+- the sea_rings, sea state and seabed cases.
+
+**Measured** (island, GPU per frame, the seabed alone (`B2_island`) → with the waves (`C_island`), same poses and weather): fair windward open 7.85 → 7.71 ms, fair low 6.75 → 6.73, storm windward open 9.07 → 8.77, storm shelf low 8.56 → 8.28, storm low 7.40 → 7.29, calm low 7.17 → 8.01 (the one outlier, within the run's spread). The 2 m ring 0, the displacement and the vertex-stage map reads cost nothing measurable. With the floor fill (ADR-0631's follow-up), `C3_island`: fair windward open 5.47 ms, storm 6.56, fair low 3.72, storm low 4.36. **`sea?`** in a storm, the sim paused, at three points: cpu 0.131 / drawn 0.129 m, −1.431 / −1.440, −0.050 / −0.051, all within 1 cm.
+
+**Shots** (`~/Pictures/Raytracer/sea/`): `C3_island_{calm,fair,storm}_low.png`, the same pose 6 m up in a calm, a breeze and a storm; `C_island_storm_lee_low.png`, a storm in the island's lee; `C3_island_probe_*.png`, straight down over the probe's points.

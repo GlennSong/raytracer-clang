@@ -31,7 +31,8 @@ std::vector<std::pair<double, double>> moved(const RenderMesh& m, const SeaRingP
 }  // namespace
 
 TEST_CASE(sea_rings_cover_their_square_with_no_gap_overlap_or_t_junction) {
-    const SeaRingParams r;   // 8 m, 16 half-width cells, 120 km
+    SeaRingParams r;   // 8 m, 16 half-width cells, 120 km (the first default; it is 2 m since ADR-0632)
+    r.cell = 8.0;
     CHECK(r.levels() == 11);
     CHECK_APPROX(r.halfWidth(r.levels() - 1), 131072.0, 1e-6);
     const RenderMesh m = seaRings(r, 0.0, nullptr);

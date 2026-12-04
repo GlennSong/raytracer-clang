@@ -29,6 +29,12 @@ struct SeaStateParams {
     double surfPeriod = 8.0;     // s at the reference wind
     double surfPeriodMin = 5.0, surfPeriodMax = 14.0;
     double surfSpacingPerSecond = 3.0;   // m of breaker spacing a second of period (24 m at the authored 8 s)
+    // THE WAVES' HEIGHT (ADR-0632; Glenn: "both calm and rough waters"): metres trough to crest of a fully developed
+    // sea in a wind of waveWind[i] m/s, between them linearly -- glassy in a calm, about a metre in a moderate breeze,
+    // 3-4 m in a storm -- times the development (a bay, a lee: less), times heightScale. Data: tune it, not the code.
+    std::vector<double> waveWind{0.0, 2.0, 4.0, 6.0, 10.0, 16.0, 22.0, 30.0};
+    std::vector<double> waveHeight{0.0, 0.05, 0.4, 1.0, 1.9, 3.2, 4.0, 4.5};
+    double heightScale = 1.0;
 };
 
 // The wind at a world point, m/s, where the air goes (u along +x, v along +z)
@@ -42,10 +48,12 @@ double seaFetch(const SeaMap& map, double x, double z, double dirX, double dirZ,
 // The breakers' period for the sea's wind `u` m/s: the reference period, growing as the square root of the wind
 // (a fully developed sea's peak period grows as the wind; the surf's is damped by the shelf), clamped
 double surfPeriod(double u, const SeaStateParams& p);
+// The open sea's wave height, metres trough to crest, for wind `u` m/s at development `dev` (the waveHeight curve)
+double seaWaveHeight(double u, double dev, const SeaStateParams& p);
 
 // The map: size x size texels over the sea map's texture square (its corner texels' square: origin lo - cell/2,
-// (nx + 1) x (nz + 1) cells), rgba floats: r the wind's speed (m/s), g the development (0..1), b the fetch (km, 1e3
-// for the open ocean), a the breakers' spacing there (m: surfSpacingPerSecond x the period the wind there would set --
+// (nx + 1) x (nz + 1) cells), rgba floats: r the wind's speed (m/s), g the development (0..1), b the open sea's wave
+// height there (m trough to crest, seaWaveHeight; ADR-0632), a the breakers' spacing there (m: surfSpacingPerSecond x the period the wind there would set --
 // a spacing may vary by place, the rhythm may not).
 std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const SeaStateParams& p);
 
@@ -54,6 +62,12 @@ std::vector<float> bakeSeaState(const SeaMap& map, const WindField& wind, const 
 struct SeaSurface {
     std::shared_ptr<const SeaMap> map;
     SeaStateParams params;
+    // THE WAVES AS DRAWN (ADR-0632; SeaStateSystem keeps them): the state map's texels (size x size rgba, over the sea
+    // map's texture square), the wave clock (s, wrapped) and the island's wind heading -- what the sim reads the
+    // drawn sea's height from (seaSurfaceWaveAt)
+    std::shared_ptr<const std::vector<float>> state;
+    double waveTime = 0.0;
+    float windX = 1.0f, windZ = 0.0f;
     // THE SEA'S BODY COLOUR BY THE SKY (ADR-0630): the deep water's tint in sun (the level's water colour), under an
     // overcast (grey-green: the grey sky in it, the green of the water's own) and in a storm (near black), blended by
     // the weather now (WeatherNow): how much of the sky is cloud, and how hard it rains
@@ -66,6 +80,15 @@ struct SeaSurface {
 
 // The body colour for the weather: `cover` the sky's cloud (0..1), `rainMmH` the rain falling
 void seaBodyColor(const SeaSurface& s, float cover, float rainMmH, float out[3]);
+
+// THE SEA'S HEIGHT AT A POINT, as drawn (ADR-0632): the wave height above the still sea and its slope at (x, z), the
+// open sea's height from the state map (bilinear, as the GPU reads it), carried into the depth there (the sea map's),
+// through the one wave function the GPU runs (sea_waves.glsl). No state map yet: flat. Cheap enough to call at
+// several points of a hull.
+struct SeaWavePoint {
+    float height = 0.0f, slopeX = 0.0f, slopeZ = 0.0f;
+};
+SeaWavePoint seaSurfaceWaveAt(const SeaSurface& s, double x, double z);
 
 }  // namespace engine
 

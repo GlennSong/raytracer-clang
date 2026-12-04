@@ -134,6 +134,10 @@ void Application::registerCameraVerbs() {
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
                      "(stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
                      unanswered("a CloudMapSystem: a level with volumetric clouds and clouds.lua"));
+    commandTable.add("sea?", "sea?",
+                     "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one "
+                     "the last frame drew at the screen's centre -- tools/sea_wave_probe.py checks they agree.",
+                     unanswered("a SeaStateSystem: a level with a sea"));
     commandTable.add("report", "report [note]",
                      "Make a field report as F9 does (field_report.h), without the note box: the shot, the facts and "
                      "this note, saved to the reports folder once the frame lands. Read the log for the folder.",
