@@ -40,7 +40,8 @@ layout(push_constant) uniform Push {
     float hysteresis;   // how much of what a tile held stays (0.97: ~30 updates to settle)
     float maxDist;      // a ray's reach (m)
     float glow;         // how much of a hit's own glow (a lit window, a lamp's head) the probes take (1; RT_GI_NO_GLOW=1: 0)
-    float pad0, pad1, pad2;
+    float fresh;        // 1: every probe gathered afresh, reading none of their old light (after a probe debug view)
+    float pad1, pad2;
 } pc;
 
 const int RAYS = 64;
@@ -136,7 +137,14 @@ void main() {
             float cov;
             vec3 probes = giIrradiance(hit.P, hit.N, -dir, cov);
             hit.emission *= pc.glow;
-            rad = rtShade(hit, dir, mix(rtSkyFill(hit), probes, cov) * g.ambient.rgb);
+            // (debug views 15 and 16, #384: what the probes gather with a hit's own bounce left out -- 15 -- or every hit
+            // a neutral grey -- 16 -- shown as view 12 is: a leak through the bounce, or a hit's colour, by elimination)
+            if (g.counts.w == 16) hit.albedo = vec3(0.7);
+            // (a fresh gathering -- pc.fresh, after a debug view that changes what the probes gather -- reads none of
+            // their old light: a debug colour would otherwise ride on in the bounce, fading only as slowly as a closed
+            // room's bounces do)
+            vec3 fill = g.counts.w == 15 ? vec3(0.0) : mix(rtSkyFill(hit), probes, pc.fresh > 0.5 ? 0.0 : cov);
+            rad = rtShade(hit, dir, fill * g.ambient.rgb);
         }
     } else {
         dist = pc.maxDist;

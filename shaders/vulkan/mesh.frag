@@ -1624,7 +1624,7 @@ void main() {
         // the surface's own normal (geomN), not the normal-mapped one: a brick's relief would scatter a wall's push outward
         if (g.rainMap.x < 0.5) outColor = vec4(vec3(0.5), 1.0);
         else outColor = vec4(mix(vec3(1.0, 0.45, 0.05), vec3(0.1, 0.35, 1.0), rainOpen(inWorldPos, geomN)), 1.0);
-    } else if (dbg == 12) {
+    } else if (dbg == 12 || dbg == 15 || dbg == 16) {
         // THE LIGHT PROBES' LIGHT (ADR-0627): what the probes give this surface (albedo 1), pre-exposed; black past them
         outColor = vec4(giSeen * giSeenCoverage * g.ambient.rgb * g.cameraPosition.w, 1.0);
     } else if (dbg == 13) {

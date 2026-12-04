@@ -28688,3 +28688,18 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 **Cost:** nothing measurable expected: one lookup moved, not added; the fill is a branch on a flag. Not measured on its own.
 
 **Left:** the blue cast in shop interiors (#384, re-scoped, the suspects above); the shopfront's glass as a filter in the ray scene (lower priority, on #384: it would trim the 2-5% of open sky near the front); GI stays off by default and Vulkan only (ADR-0627).
+
+**Correction (later the same day):** in the current build, the store has no blue cast. The cast reported under **Result** above came from my own debug view 14, not from the lighting.
+- View 14 writes pure blue into the probes' stored light. In a closed white room the probes feed back on each other with a gain of about 0.85, so that colour took about 30 s per e-fold to fade. The back and deep readings above were taken right after an earlier pose's view 14 in the same store. Their "GI on" colours, before the fix and after, carried that blue.
+- Clean runs (a fresh viewer that never entered view 14 before reading; island_8_nature, 14:00 clear, sim paused, each view settled 60 s) give the probes' light alone, sRGB:
+  - Back wall: view 12 (51, 46, 41); with the hits' fill as it was before this ADR, (51, 45, 40).
+  - Deep wall: (57, 50, 43); with the old fill, (55, 50, 46).
+  - The old and new fill are the same within noise: inside the store the probes' coverage is about 1.
+  - The walls' probe light is warm. The warmth comes from the store's own surface colours: with every hit grey, the back wall reads (42, 44, 49), the daylight coming in. With the hits' bounce left out it reads (43, 43, 41), so the bounce shows no sign of leaking light through the walls.
+- #384's first shot came from an earlier GI build (in the base0564 worktree, before ADR-0627's back-face and lamp fixes). The 2-5% of open sky through the shopfront is real but small. #384 is closed; reopen it if a cast is seen again.
+- The fill rule above still stands: one rule for the rooms' sky, and reflection hits indoors no longer take the open sky.
+
+**Debug views made harmless:** a debug view that changes what the probes gather (14; and 15, the probes with each hit's bounce left out, and 16, every hit grey -- both shown as view 12 is) no longer leaves its colour behind.
+- On entering one, leaving one, or moving between them, every probe is gathered afresh once: hysteresis 0 for one full pass (about 9 frames).
+- That pass reads none of the probes' old light (push constant `fresh`), so a debug colour cannot carry on in the bounce.
+- Checked: back wall, view 12 before view 14 (53, 47, 42), after it (50, 45, 40).

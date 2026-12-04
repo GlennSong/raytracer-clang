@@ -525,6 +525,11 @@ struct VulkanRenderer::Impl {
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
     uint32_t giCursor = 0, giFrameNo = 0;
+    // (the debug views that change what the probes gather, 14-16, ADR-0628: on entering or leaving one -- or moving
+    // between them -- every probe is gathered afresh once, reading none of the probes' old light, so no debug colour
+    // stays in the light after it)
+    int giDebugGather = 0;
+    uint32_t giFreshLeft = 0;
     VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout giLayout = VK_NULL_HANDLE;
     VkPipeline giPipe = VK_NULL_HANDLE;
@@ -9932,12 +9937,19 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
     imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
     const uint32_t count = static_cast<uint32_t>(std::min(giSet.probesPerFrame, giProbes));
+    const int debugGather = (debugViewFrame >= 14 && debugViewFrame <= 16) ? debugViewFrame : 0;
+    if (debugGather != giDebugGather) {
+        giDebugGather = debugGather;
+        giFreshLeft = static_cast<uint32_t>(giProbes);
+    }
+    const bool fresh = giFreshLeft > 0;
+    giFreshLeft -= std::min(giFreshLeft, count);
     static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
-    struct { uint32_t first, total; float hysteresis, reach, glow, pad[3]; } push{giCursor % static_cast<uint32_t>(giProbes),
+    struct { uint32_t first, total; float hysteresis, reach, glow, fresh, pad[2]; } push{giCursor % static_cast<uint32_t>(giProbes),
                                                                                   static_cast<uint32_t>(giProbes),
-                                                                                  static_cast<float>(giSet.hysteresis),
+                                                                                  fresh ? 0.0f : static_cast<float>(giSet.hysteresis),
                                                                                   static_cast<float>(giSet.rayReach), noGlow ? 0.0f : 1.0f,
-                                                                                  {0.0f, 0.0f, 0.0f}};
+                                                                                  fresh ? 1.0f : 0.0f, {0.0f, 0.0f}};
     const uint32_t frameSlot = 0;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
