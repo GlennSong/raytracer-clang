@@ -126,6 +126,14 @@ TEST_CASE(wetness_lua_reads_and_refuses_what_is_wrong) {
     CHECK(book.look.film[static_cast<int>(RenderMaterial::Surface::TerrainLayers)] < 0.5f);
     CHECK(book.look.film[static_cast<int>(RenderMaterial::Surface::Asphalt)] == 1.0f);
     CHECK(!loadWetnessSource("return { porosity = {}, film = { lawn = 0.5 } }", bad, &err));
+    // puddles (ADR-0615): the streets and pavements hold them, the lawns and walls do not; a bad table is refused
+    CHECK(book.look.puddle[static_cast<int>(RenderMaterial::Surface::RoadMarkings)] > 0.0f);
+    CHECK(book.look.puddle[static_cast<int>(RenderMaterial::Surface::Pavement)] > 0.0f);
+    CHECK(book.look.puddle[static_cast<int>(RenderMaterial::Surface::TerrainLayers)] == 0.0f);
+    CHECK(book.look.puddle[static_cast<int>(RenderMaterial::Surface::Brick)] == 0.0f);
+    CHECK(book.look.puddleStart > 0.5f && book.look.puddleStart < 1.0f);
+    CHECK(!loadWetnessSource("return { porosity = {}, puddles = { start = 1.0 } }", bad, &err));
+    CHECK(!loadWetnessSource("return { porosity = {}, puddles = { by_surface = { lawn = 1 } } }", bad, &err));
     CHECK(!loadWetnessSource("return { porosity = { brick = 1.5 } }", bad, &err));
     CHECK(!loadWetnessSource("return { porosity = { granite = 0.5 } }", bad, &err));
     CHECK(!loadWetnessSource("return { soak_mm = 0, porosity = {} }", bad, &err));

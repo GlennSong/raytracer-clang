@@ -28385,3 +28385,31 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 - **The haze:** the film reflects as water does, 2% head-on instead of a dielectric's 4%, so a steep look shows the darkening, the sky mostly at grazing angles.
 - **The lighting:** the first pair was shot while the weather was still easing from sun to overcast, so the whole scene changed between the shots. Reshot with clouds off and the clock held, in the order dry, soaked, dry: the near paving's mean is 84 dry, 59 soaked, 90 dry again (the two dry shots differ by ~5, the exposure settling). `street_dry_v2`, `street_soaked_v2`, `street_dry_v2_after`.
 - **The frame time:** the overlay's 22 against 49 ms were the frames after the camera's jump to the pose. At the pose, held: the frame 16.2-18.2 ms dry and 16.5-18.2 soaked (CPU-bound: the city sim's step), the GPU 9.9 against 11.1 ms (RT_DUMP_STATS, RT_GPU_TIMES).
+
+## ADR-0615 — Puddles: standing water in the gutters and the dips once the ground is soaked, mirrors with rain rings (step 5 of #377) (2026-12-03)
+
+**What it does:** once the ground is soaked (ADR-0613), water stands where it pools: along a street's gutters beside each kerb, and in the low spots of pavements, plazas and lots. A puddle is a flat mirror of water. The floor shows darker through it, the existing reflections (SSR, the probes, the rays) show the street in it, and while it rains, rings spread on it. As the ground dries the puddles shrink back into the gutters and the dips, then go. Under a roof, where the rain map (ADR-0612) says no rain reached, there are none.
+
+**Words:**
+- *Level:* `smoothstep(start, 1, wetness) × the surface's share` (wetness.lua `puddles`): 0 until the ground is soaked past `start` (0.8), full when soaked.
+- *Dips:* slow noise over the ground, `dip_m` (5 m) across. A point is under water where the noise passes a threshold that falls as the level rises, to about `cover` (0.3) of a paving's flat ground at the most [~ the threshold is tuned to the look, not measured].
+- *Gutters:* on a carriageway (its mesh's mu runs 1 at one kerb to 3 at the other), a band beside each kerb as wide as `gutter` (0.12) of the half-width × the level, its width varying along the street by noise. The camber sends water there first.
+- *Rings:* each 0.5 m cell starts one ring at a random moment, `ripple` (0.6) a second per m² per mm/h of rain at the camera; a ring grows to `ripple_m` (0.18 m) and fades in 0.7 s; two offset grids, so rings overlap.
+
+**Which surfaces:** wetness.lua `puddles.by_surface`: the carriageway and asphalt 1, cobbles 1, pavement 0.7, concrete 0.6; none on lawns, soil, roofs or walls. Only flat ground (the face's normal within ~15° of up).
+
+**The shading** (mesh.frag, inside the wet block of ADR-0614, after the film): the albedo × mix(1, `darken` 0.55, puddle), the roughness toward 0.03, the normal toward the face's tilted by the rings, and the reflectance water's (2%, ADR-0614's follow-up). A dry frame runs none of it, and a soaked one only where a surface can hold a puddle.
+
+**Not stored:** no puddle state anywhere. Everything is worked out per pixel from the one wetness (ADR-0613), the rain map and the rain at the camera, so puddles appear and dry with the ground, and a teleport finds the place's own.
+
+**The data** (wetness.lua `puddles`, checked by scripting/wetness_lua.cpp): start, cover, dip_m, gutter, darken, ripple, ripple_m, by_surface.
+
+**Measured** (island_8_nature, RT_GPU_TIMES, a street at -3588 13.9 -1462 looking along it, clouds off, the clock held, raining 4 mm/h): puddles on (`wet 1`) against just under them (`wet 0.79`): scene 5.85 against 5.83 ms, total 8.9 both. About 0.05 ms: the block runs only on the surfaces that hold puddles, once soaked.
+
+**Seen** (~/Pictures/Raytracer/rain/wet/, clouds off, 11:00 held):
+- `puddles_grazing_dry` / `puddles_grazing_raining` (soaked, 4 mm/h) / `puddles_grazing_drying_0.9`: the street mirrors the buildings and cars, rings spread over the water, and the pavement's dips stand dark. At 0.9 the pavement's puddles have shrunk to spots.
+- `puddles_gutter_soaked`: from above, the pavement's puddles read dark (2% reflectance head-on: real puddles look dark from above too).
+
+**Not good yet (for review):**
+- On a soaked carriageway the film (ADR-0614) already makes a mirror, so the gutters' puddles barely stand out from it. The film may want to stay rougher on asphalt, so that standing water reads as the smooth part.
+- The pavement's puddles have soft edges (a 0.03 band of the noise), so from above they read more as stains than as water. Crisper edges and a faint rim are the next things to try.

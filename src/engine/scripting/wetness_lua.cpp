@@ -88,6 +88,38 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         }
     }
     lua_pop(L, 1);
+    // the puddles (ADR-0615)
+    lua_getfield(L, root, "puddles");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        w.puddleStart = static_cast<float>(numField(L, t, "start", w.puddleStart));
+        w.puddleCover = static_cast<float>(numField(L, t, "cover", w.puddleCover));
+        w.puddleDipM = static_cast<float>(numField(L, t, "dip_m", w.puddleDipM));
+        w.puddleGutter = static_cast<float>(numField(L, t, "gutter", w.puddleGutter));
+        w.puddleDarken = static_cast<float>(numField(L, t, "darken", w.puddleDarken));
+        w.ripple = static_cast<float>(numField(L, t, "ripple", w.ripple));
+        w.rippleM = static_cast<float>(numField(L, t, "ripple_m", w.rippleM));
+        if (!(w.puddleStart >= 0.0f && w.puddleStart < 1.0f) || !unit(w.puddleCover) || !(w.puddleDipM > 0.0f) ||
+            !unit(w.puddleGutter) || !unit(w.puddleDarken) || w.ripple < 0.0f || !(w.rippleM > 0.0f))
+            return fail("puddles: start 0..1 below 1, cover/gutter/darken 0..1, dip_m and ripple_m above 0, ripple >= 0");
+        lua_getfield(L, t, "by_surface");
+        if (lua_istable(L, -1)) {
+            const int bs = lua_gettop(L);
+            lua_pushnil(L);
+            while (lua_next(L, bs) != 0) {
+                if (lua_type(L, -2) != LUA_TSTRING || !lua_isnumber(L, -1)) return fail("puddles.by_surface: name = number");
+                const std::string name = lua_tostring(L, -2);
+                const float v = static_cast<float>(lua_tonumber(L, -1));
+                lua_pop(L, 1);
+                const RenderMaterial::Surface s = surfaceFromName(name);
+                if (!unit(v) || s == RenderMaterial::Surface::None)
+                    return fail("puddles.by_surface." + name + ": a surface that exists, 0..1");
+                w.puddle[static_cast<uint32_t>(s)] = v;
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "classes");
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);

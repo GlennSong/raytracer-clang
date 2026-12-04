@@ -1215,6 +1215,13 @@ public:
         // by surface id, and for grass and foliage
         float film[24] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
         float filmGrass = 0.3f, filmFoliage = 0.6f;
+        // PUDDLES (ADR-0615): from `puddleStart` wetness to soaked they grow to `puddleCover` of a paving's flat ground
+        // (its dips, `puddleDipM` across) and the `puddleGutter` share of a carriageway beside each kerb; `puddleDarken`
+        // the floor seen through; rain rings, `ripple` a second per m^2 per mm/h, `rippleM` across; which surfaces hold
+        // them, by id (0: none)
+        float puddleStart = 0.8f, puddleCover = 0.3f, puddleDipM = 5.0f, puddleGutter = 0.12f, puddleDarken = 0.55f;
+        float ripple = 0.6f, rippleM = 0.18f;
+        float puddle[24] = {};
     } wetLook;
 
     // Resolution scale for the screen-space effect buffers (SSAO + SSR), a

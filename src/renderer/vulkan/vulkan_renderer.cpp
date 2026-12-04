@@ -236,6 +236,9 @@ struct GlobalsUBO {
     float    porosity[24];
     float    film[24];           // ...the film's share by surface id
     float    wetFilm[4];         // ...x grass's, y foliage's
+    float    puddles[4];         // PUDDLES (ADR-0615): x start, y cover, z 1 / dip size, w the gutter's share
+    float    puddles2[4];        //   x the floor's darkening, y rings a second per m^2 per mm/h, z a ring's radius
+    float    puddle[24];         //   which surfaces hold them, by id
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -10161,6 +10164,11 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.film, wetLook.film, sizeof(wetLook.film));
         impl->cpuGlobals.wetFilm[0] = wetLook.filmGrass;
         impl->cpuGlobals.wetFilm[1] = wetLook.filmFoliage;
+        const float pz[8] = {wetLook.puddleStart, wetLook.puddleCover, 1.0f / std::max(0.1f, wetLook.puddleDipM),
+                             wetLook.puddleGutter, wetLook.puddleDarken, wetLook.ripple, wetLook.rippleM, 0.0f};
+        std::memcpy(impl->cpuGlobals.puddles, pz, 4 * sizeof(float));
+        std::memcpy(impl->cpuGlobals.puddles2, pz + 4, 4 * sizeof(float));
+        std::memcpy(impl->cpuGlobals.puddle, wetLook.puddle, sizeof(wetLook.puddle));
         if (impl->rainOn) {
             Vec3 centre;
             const CascadeFit fit = computeRainFit(impl->camPos, Impl::kRainRadius, Impl::kRainStep, Impl::kRainAbove, Impl::kRainBelow, &centre);

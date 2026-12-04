@@ -65,4 +65,18 @@ return {
   -- the share of the film a surface keeps on top (absent: all of it). Soil soaks the water in and grass blades break
   -- it up, so a lawn darkens but does not turn into a mirror (the first shots, 2026-12-03: a soaked lawn read as a pond)
   film = { terrain = 0.1, grass = 0.3, foliage = 0.6, carpet = 0.0, fabric = 0.0 },
+  -- PUDDLES (ADR-0615, step 5): standing water where it pools, once the ground is soaked; they shrink as it dries.
+  --   start         the wetness puddles begin at; at 1 they are as big as they get
+  --   cover         the share of a paving's flat ground under water at the most, in its dips (the noise below)
+  --   dip_m         the dips' size, metres (a pavement's sags, a lot's low spots)
+  --   gutter        the share of a carriageway's half-width beside the kerb the water runs to (the camber)
+  --   darken        a puddle's floor seen through it, x (wet and in shade under the water)
+  --   ripple        rings a second per square metre per mm an hour of rain falling on a puddle [~]
+  --   ripple_m      a ring's radius as it fades, metres
+  --   by_surface    which surfaces hold puddles, the share of `cover` each gets (absent: none)
+  puddles = {
+    start = 0.8, cover = 0.3, dip_m = 5.0, gutter = 0.12, darken = 0.55,
+    ripple = 0.6, ripple_m = 0.18,
+    by_surface = { asphalt = 1.0, roadmarkings = 1.0, pavement = 0.7, concrete = 0.6, cobblestone = 1.0 },
+  },
 }

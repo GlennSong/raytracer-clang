@@ -1513,6 +1513,53 @@ void main() {
             // but not toward the face's: a paving's bevels and joints stay, the grout darker and holding water
             N = normalize(mix(N, nBeforeRelief, film));
             wetFilm = film;
+            // PUDDLES (ADR-0615, #377 step 5): standing water, once the ground is soaked past `puddles.x`, where it pools
+            // -- a paving's dips (slow noise, `dip_m` across, growing to `cover` of the flat ground as the wetness rises)
+            // and a carriageway's gutters (the camber's share beside each kerb, mu 1 and 3) -- on the surfaces that hold
+            // it (`puddle`, by id), only flat ground. A puddle is a flat mirror of water: the floor darkened under it,
+            // the roughness water's, the normal the face's (the reflections show the street in it); rings while it
+            // rains (the rain at the camera). As the ground dries they shrink back into the dips and the gutters.
+            if (wet > g.puddles.x && sid < 24u && geomN.y > 0.96) {
+                const float share = g.puddle[sid >> 2u][sid & 3u];
+                if (share > 0.0) {
+                    const float level = smoothstep(g.puddles.x, 1.0, wet) * share;
+                    const float pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
+                    const float t = 0.85 - 1.2 * level * g.puddles.y;   // (the dips past t: ~`cover` of the ground at the most)
+                    float p = smoothstep(t, t + 0.03, pool);
+                    if (sid == 11u && meshUV.x >= 1.0 && meshUV.x <= 3.0) {
+                        const float e = min(meshUV.x - 1.0, 3.0 - meshUV.x);   // 0 at a kerb, 1 at the crown
+                        const float along = vnoise2(inWorldPos.x * 0.35 + 3.0, inWorldPos.z * 0.35 - 7.0);
+                        p = max(p, 1.0 - smoothstep(0.0, max(1e-3, g.puddles.w * level * (0.4 + 0.8 * along)), e));
+                    }
+                    p *= smoothstep(0.96, 0.99, geomN.y);
+                    if (p > 0.0) {
+                        vec3 np = geomN;
+                        // rings: a cell of 0.5 m starts one at a random moment, `ripple` a second per m^2 per mm/h
+                        const float rate = g.puddles2.y * g.rainMap.y * 0.25;   // rings a second a cell
+                        if (rate > 0.0) {
+                            const float life = 0.7;
+                            for (int layer = 0; layer < 2; ++layer) {
+                                const vec2 q = inWorldPos.xz / 0.5 + float(layer) * vec2(0.37, 0.71);
+                                const vec2 cell = floor(q);
+                                const float h = hash21(cell.x + 13.0 * float(layer), cell.y);
+                                const float age = fract(g.wind1.w * rate + h) / rate;   // s since this cell's last ring
+                                if (age < life) {
+                                    const vec2 c = cell + 0.2 + 0.6 * vec2(hash21(cell.y, cell.x + 5.0), hash21(cell.x - 3.0, cell.y));
+                                    const vec2 d = (q - c) * 0.5;
+                                    const float r = length(d), rad = g.puddles2.z * age / life;
+                                    const float ring = exp(-pow((r - rad) / 0.012, 2.0)) * (1.0 - age / life);
+                                    np.xz -= (r > 1e-4 ? d / r : vec2(0.0)) * ring * 0.35;
+                                }
+                            }
+                            np = normalize(np);
+                        }
+                        albedo *= mix(1.0, g.puddles2.x, p);
+                        roughness = mix(roughness, 0.03, p);
+                        N = normalize(mix(N, np, p));
+                        wetFilm = max(wetFilm, p);
+                    }
+                }
+            }
         }
     }
     // SPECULAR ANTI-ALIASING (Kaplanyan & Hoffman, "Stable Specular Highlights", 2016; ADR-0377): a bumpy surface's
