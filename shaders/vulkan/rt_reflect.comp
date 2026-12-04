@@ -27,7 +27,7 @@ layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D rtRaw;   // rgb 
 #include "rt_hit.glsl"
 
 layout(push_constant) uniform Push {
-    vec4 rules;   // x near, y fade, z max roughness
+    vec4 rules;   // x near, y fade, z max roughness, w what a hit takes of the scene pass's look (rtHitLook, ADR-0640)
 } pc;
 
 vec3 reconstructWorld(vec2 uv, float depth) {
@@ -36,6 +36,7 @@ vec3 reconstructWorld(vec2 uv, float depth) {
 }
 
 void main() {
+    rtHitLook = uint(pc.rules.w);
     ivec2 size = imageSize(rtRaw);
     ivec2 px = ivec2(gl_GlobalInvocationID.xy);
     if (px.x >= size.x || px.y >= size.y) return;

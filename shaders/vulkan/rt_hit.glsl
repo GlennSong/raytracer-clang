@@ -7,6 +7,20 @@
 
 layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
 
+// (a hit has no screen footprint: the ground's layers and the procedural surfaces are read at their averages)
+#ifndef TERRAIN_NO_DERIVATIVES
+#define TERRAIN_NO_DERIVATIVES
+#endif
+#define SURF_NO_DERIVATIVES
+#include "terrain_albedo.glsl"
+#include "surfaces.glsl"
+
+// WHAT A HIT TAKES OF THE SCENE PASS'S LOOK (ADR-0640; the caller sets it, as lightMinDist): bit 1 its procedural
+// surface's colour (surfaces.glsl: brick red, asphalt grey), 2 the wet's darkening (lighting_common's one rule), 4 the
+// lights round the camera by the world grid. All on unless an A/B (RT_GI_HIT_SURFACES=0, RT_GI_HIT_WET=0,
+// RT_GI_HIT_WORLD_LIGHTS=0) turns one off.
+uint rtHitLook = 7u;
+
 // one per top-level instance (its custom index): the mesh's buffers and the instance's material
 struct RtInst {
     vec4 albedoRough;     // rgb albedo, a roughness
@@ -24,6 +38,11 @@ layout(std430, set = 1, binding = RT_INSTS_BINDING) readonly buffer RtInsts { Rt
 vec3 rtVertexPos(Words vb, uint stride, uint v) {
     uint b = v * stride;
     return vec3(uintBitsToFloat(vb.w[b]), uintBitsToFloat(vb.w[b + 1]), uintBitsToFloat(vb.w[b + 2]));
+}
+// ...its texture coordinates (the packed vertex's at bytes 20-27, the full one's at 36-43)
+vec2 rtVertexUV(Words vb, uint stride, uint packed, uint v) {
+    uint b = v * stride + (packed != 0u ? 5u : 9u);
+    return vec2(uintBitsToFloat(vb.w[b]), uintBitsToFloat(vb.w[b + 1]));
 }
 vec3 rtVertexColor(Words vb, uint stride, uint packed, uint v) {
     uint b = v * stride;
@@ -71,6 +90,25 @@ RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
     s.metallic = clamp(I.emissionMetal.a, 0.0, 1.0);
     s.rough = clamp(I.albedoRough.a, 0.04, 1.0);
     s.indoor = (I.flags & (1u << 28)) != 0u;
+    // ITS PROCEDURAL SURFACE (ADR-0640): what mesh.frag paints by the surface id -- the road's markings by its road-local
+    // coordinates, read off the triangle as mesh.frag's are; water and the terrain's grain stay the scene pass's
+    const uint sid = (I.flags >> 8u) & 0xFFu;
+    if ((rtHitLook & 1u) != 0u && sid >= 1u && sid <= 11u) {
+        vec2 uv = vec2(0.0);
+        if (sid == 11u) uv = rtVertexUV(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
+                             rtVertexUV(vb, I.strideWords, I.packed, i1) * bc.x + rtVertexUV(vb, I.strideWords, I.packed, i2) * bc.y;
+        s.albedo = surfaceAlbedo(sid, s.albedo, s.P, s.N, uv);
+    }
+    // ...AND THE WET (ADR-0640: lighting_common's one rule): out under the open sky while the ground is wet, darkened as
+    // the scene pass darkens it (not the film, the puddles or a person's wetness: a bounce is diffuse, ADR-0640)
+    if ((rtHitLook & 2u) != 0u && g.wet.x > 0.0 && !s.indoor && sid != 12u && sid != 20u) {
+        const float wet = g.wet.x * rainOpen(s.P, s.N);
+        if (wet > 0.001) {
+            float por, keep;
+            wetPorosity(sid, I.flags, s.metallic, s.rough, por, keep);
+            s.albedo *= mix(1.0, g.wet.y, wetSoak(wet, por));
+        }
+    }
     return s;
 }
 
@@ -90,7 +128,9 @@ vec3 rtShade(RtSurface s, vec3 dir, vec3 indirect) {
         sunShadow = vec3(rtSunVisible(s.P, s.N, normalize(g.lights[0].directionInner.xyz)) *
                          cloudShadow(s.P, normalize(g.lights[0].directionInner.xyz)));   // (ADR-0387)
     lightMinDist = 0.3;   // (a lamp head's size: a ray's hit is lit from no nearer, the reflections' and the probes' alike)
+    lightWorldFirst = (rtHitLook & 4u) != 0u;   // (the lamps round the camera, whatever way it faces: ADR-0640)
     vec3 direct = evaluateLighting(s.P, s.N, Vh, s.albedo, s.metallic, s.rough, f0, sunShadow, 0.0);
     lightMinDist = 0.0;
+    lightWorldFirst = false;
     return direct + s.albedo * (1.0 - s.metallic) * indirect + s.emission;
 }

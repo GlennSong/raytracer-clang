@@ -28837,3 +28837,45 @@ The one bake anew of the run came at the load, before either window.
   - `draw_index_keeps_every_member_listed_once_through_churn`: 400 frames of drawables made, gone and given another mesh in the same slot.
   - Both pass. With the generation taken out of the stamp they fail: 1, then 24 members filed wrong.
 - The same walk after the fix: all 37,825 index lines for the big structures near the store show a visible cell, and the store draws whole.
+
+## ADR-0640 — A ray's hit takes the scene pass's look: its surface's colour, the wet, and the lamps round the camera (2026-12-04, ADR-0627 follow-ups)
+
+**Words:**
+- *A ray's hit*: where a light probe's ray (gi_update.comp, ADR-0627) or a reflection ray (rt_reflect.comp, ADR-0376) meets the near scene, shaded by rt_hit.glsl.
+- *Froxels*: the camera's light grid (ADR-0361/0364). Each cell of the view holds the lights that reach it; a point the camera does not see has none, and falls back to the frame's first 32 lights.
+- *The procedural surfaces*: what mesh.frag paints by a material's surface id: brick, concrete, stucco, roof tiles, shingles, corrugated sheet, asphalt, paving, cobbles, wood, and the road's markings.
+- *Porosity*: how much water a surface's pores take (wetness.lua), darkening it.
+
+**Why:** Glenn's notes on the light probes.
+- A lamp behind the camera did not light its probes: probe hits off the camera's view took the first 32 lights.
+- Wet ground did not darken in the bounce.
+- The bounce off red brick was not red: a hit took its material's flat colour, not mesh.frag's brick.
+
+**What happens:**
+- **The lights round the camera in world boxes.**
+  - cluster_bin.comp gains a world mode. It uses the same light list, the same sphere-against-box test, the same 64-light cap and the same list format as the froxels, so there is no second light-gathering code.
+  - It bins every point and spot light into a grid of 16 x 6 x 16 boxes of 8 m round the camera (+-64 m across, +-24 m up), on the boxes' own lattice. The grid is written after the froxels' cells, behind an 8-word header.
+  - `worldLightCellAt()` (globals.glsl) reads it. evaluateLighting asks it first when `lightWorldFirst` is set, which rtShade sets for every hit.
+  - The scene pass keeps its froxels. Lights binned on the CPU (RT_GPU_CLUSTERS=0) leave the header zero, and the hits fall back as before.
+- **One wet rule.** The porosity pick (by surface id, else grass, foliage, glass, metal, paint) and the soak's darkening move out of mesh.frag into `wetPorosity()` and `wetSoak()` (lighting_common.glsl). mesh.frag and the hits both call them.
+  - A hit out under the open sky (rainOpen) on wet ground darkens as the scene pass darkens it.
+  - The film, the puddles (they need a pixel's footprint) and a person's wetness are left out of the bounce, which is diffuse.
+- **The surfaces shared.** applySurface's ids 1-11 move whole into surfaces.glsl with `surfaceAlbedo()`. mesh.frag calls it, and so does a hit.
+  - The hit reads the road's own coordinates off its triangle for the markings (id 11).
+  - `SURF_NO_DERIVATIVES` (as TERRAIN_NO_DERIVATIVES does for the ground) fades each surface's fine detail, the flecks and cracks, as far road's is faded. A bounce takes the average colour.
+  - Water and the terrain's grain stay the scene pass's own.
+- **The switches.**
+  - `overlay hitlook on|off`, live: the three together in the probes' bounce and the reflections; off is as before this ADR. It is the before/after in one viewer.
+  - RT_GI_HIT_SURFACES=0, RT_GI_HIT_WET=0, RT_GI_HIT_WORLD_LIGHTS=0 turn one off for good.
+  - Both ray shaders take the switches through push constants.
+- `daynight?` also reports the adapted exposure (`exposure=`).
+
+**Checks:**
+- **The move out of mesh.frag is pixel-neutral.** Two builds were compared at a pinned clock, wind time and camera, with GI and the hit looks off: mesh.frag's shaders as moved, against the same text with the two moves undone. Below the skyline, at street_a by day, at night and wet, A against B differs no more than B against itself: 0.07-0.34% of pixels against 0.35% by day, all pairs at or under 0.4% by more than 8 levels. The rest is moving people, cars and clouds.
+- **Cost.** Saltwood, light probe update, hitlook off -> on: day dry 0.148 -> 0.158 ms, day wet 0.150 -> 0.164, night 0.157 -> 0.180, about 0.35 ns a ray. The GI total stays within its 1.5 ms budget.
+- **The look.** Glenn's before/after are in ~/Pictures/Raytracer/gi/adr0640_*.jpg.
+  - By day, little changes.
+  - By night the street round the camera is lit by its lamps in the bounce, the near pavement and road brighter. The exposure adapts to that, so the far brick facades read darker in the same frame.
+- **Not GI: the dimming as you turn at night.** A 360 at street_a, 21:30, swings the adapted exposure 2,166-6,611 with the view, and the same way with GI on, off or without these looks (within 3-7%). It is the eye's adaptation (ADR-0368), not the probes.
+
+**Left:** the puddles and the film in the bounce; the textured materials' own maps at a hit.

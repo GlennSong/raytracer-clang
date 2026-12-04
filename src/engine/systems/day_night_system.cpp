@@ -426,13 +426,13 @@ void DayNightSystem::publishStatus(FrameContext& ctx, bool active) {
         ctx.world.each<GameClock>([&](Entity e, GameClock& c) { holder = e; c.hour = cycle.timeOfDay * 24.0; });
         if (!holder.valid()) ctx.world.add<GameClock>(ctx.world.create(), GameClock{cycle.timeOfDay * 24.0});
     }
-    char buf[384];
+    char buf[448];
     const DayNightState st = cycle.evaluate();
     std::snprintf(buf, sizeof(buf),
                   "hour=%.4f tod=%.6f dayMinutes=%.2f sunrise=%.3f sunset=%.3f "
                   "daylight=%.3f latitude=%.1f dayOfYear=%d year=%d sunY=%.3f "
                   "moonAge=%.2f moonIllum=%.3f moonY=%.3f moonX=%.3f moonZ=%.3f "
-                  "moonDisc=%.2f stars=%.3f pollution=%.2f ridge=%.3f behind=%.2f phase=%s paused=%d active=%d",
+                  "moonDisc=%.2f stars=%.3f pollution=%.2f ridge=%.3f behind=%.2f phase=%s paused=%d active=%d exposure=%.6g",
                   cycle.timeOfDay * 24.0, cycle.timeOfDay, cycle.dayMinutes,
                   cycle.sunriseHour(), cycle.sunsetHour(), cycle.daylightFraction(),
                   cycle.latitudeDeg, cycle.dayOfYear, cycle.year,
@@ -441,7 +441,7 @@ void DayNightSystem::publishStatus(FrameContext& ctx, bool active) {
                   st.moonDiscIntensity, stars_ ? st.starVisibility : 0.0f,
                   ctx.view.lighting.sky.lightPollution, ridgeAtCamera_, lightBehindRidge_,
                   DayNightCycle::phaseName(st.moonAgeDays),
-                  cycle.paused ? 1 : 0, active ? 1 : 0);
+                  cycle.paused ? 1 : 0, active ? 1 : 0, static_cast<double>(autoExposure_));
     status_ = buf;
 }
 

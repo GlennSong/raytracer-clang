@@ -19,7 +19,6 @@
 #include "globals.glsl"
 #include "lighting_common.glsl"
 #include "gi_common.glsl"
-#include "terrain_albedo.glsl"
 
 layout(local_size_x = 64) in;
 
@@ -41,7 +40,8 @@ layout(push_constant) uniform Push {
     float maxDist;      // a ray's reach (m)
     float glow;         // how much of a hit's own glow (a lit window, a lamp's head) the probes take (1; RT_GI_NO_GLOW=1: 0)
     float fresh;        // 1: every probe gathered afresh, reading none of their old light (after a probe debug view)
-    float pad1, pad2;
+    float hitLook;      // what a hit takes of the scene pass's look (rt_hit.glsl's rtHitLook bits, ADR-0640)
+    float pad2;
 } pc;
 
 const int RAYS = 64;
@@ -90,6 +90,7 @@ void copyBorder(bool irr, ivec2 corner, int T, int lane) {
 }
 
 void main() {
+    rtHitLook = uint(pc.hitLook);
     uint linear = (pc.first + gl_WorkGroupID.x) % max(pc.total, 1u);
     int lane = int(gl_LocalInvocationIndex);
     // which cascade, and where in its box

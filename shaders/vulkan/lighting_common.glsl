@@ -52,6 +52,21 @@ float sampleCascade(int slice, vec3 worldPos, vec3 N) {
     return s / 9.0;
 }
 
+// HOW A SURFACE TAKES THE WET (ADR-0613/0614; one rule since ADR-0640, the scene pass's and the rays' hits'): its
+// porosity -- how much water its pores take, darkening it -- and the share of the film it keeps on top, by its surface
+// id (wetness.lua's table), else grass, foliage, glass, metal, or paint and plastic. `rawFlags`: its RenderMaterial flags.
+void wetPorosity(uint sid, uint rawFlags, float metallic, float roughness, out float por, out float keep) {
+    keep = 1.0;
+    if (sid != 0u && sid < 24u) { por = g.porosity[sid >> 2u][sid & 3u]; keep = g.film[sid >> 2u][sid & 3u]; }
+    else if ((rawFlags & (1u << 17)) != 0u) { por = g.wetLook.w; keep = g.wetFilm.x; }           // grass
+    else if ((rawFlags & ((1u << 22) | 2u)) != 0u) { por = g.wetClass.w; keep = g.wetFilm.y; }   // foliage
+    else if (metallic > 0.85 && roughness < 0.1) por = g.wetClass.y;                    // glass
+    else if (metallic > 0.5) por = g.wetClass.x;                                        // metal
+    else por = g.wetClass.z;                                                            // paint, plastic
+}
+// ...and how soaked it is at wetness `wet` (0..1): its albedo goes toward g.wet.y by this
+float wetSoak(float wet, float por) { return smoothstep(0.0, g.wet.z, wet) * por; }
+
 // UNDER THE OPEN SKY (ADR-0612, #377 step 2): 1 where the rain reaches a point -- it is the first thing the rain map,
 // drawn from straight above, sees there (to the depth bias) -- 0 under a roof, an awning, a shelter or a canopy. Outside
 // the map's square, or while it is dry (the map not kept), 1: open. The steps after (wetness, puddles, people getting
@@ -179,6 +194,10 @@ float roomLightInside(Light light, vec3 worldPos) {
     return 1.0 - smoothstep(0.02, 0.12, out_);
 }
 
+// THE LIGHTS ROUND THE CAMERA FIRST (ADR-0640): set by a caller shading a ray's hit (rt_hit.glsl's rtShade) -- the world
+// boxes' lists before the froxels', so a lamp behind the camera lights what the rays and the light probes reach
+bool lightWorldFirst = false;
+
 // THE ROOM'S BOUNCE (Glenn, 2026-11-08: "lights in the interior at night are too dim"): a room's light reaches the
 // ceiling and the walls beside it mostly off the floor and the other walls -- in a pale room about as much again as
 // it gives directly. Each room light's irradiance at a distance softened by the room's height (the bounce comes from
@@ -255,7 +274,8 @@ vec3 evaluateLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
 
     int count = min(g.counts.x, 32);
     uint off, n;
-    if (clusterCellAt(worldPos, off, n)) {
+    // (a ray's hit or a light probe reads the lights in the world boxes round the camera first, ADR-0640: lightWorldFirst)
+    if ((lightWorldFirst && worldLightCellAt(worldPos, off, n)) || clusterCellAt(worldPos, off, n)) {
         for (int i = 0; i < count; ++i)
             if (int(g.lights[i].typeRange.x) == 1)
                 directLight += shadeLight(g.lights[i], worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow);

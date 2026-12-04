@@ -200,9 +200,10 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|master|agents|cones|nav|plan|brain> <on|off>",
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|master|agents|cones|nav|plan|brain> <on|off>",
                      "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
-                     "probes' light on surfaces (gi), or a city sim layer "
+                     "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
+                     "colour, the wet, the lamps round the camera; ADR-0640), or a city sim layer "
                      "(brain: the agent brain's markers, plan line, panel and names; the / key).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 2) return "err usage: overlay <name> <on|off>";
@@ -225,6 +226,8 @@ void Application::registerCameraVerbs() {
         }
         // the light probes' light on surfaces (ADR-0627): off, the sky's as without them; the probes go on gathering
         if (what == "gi") { rendererPtr->giSurfaces = on; return "ok gi"; }
+        // ...and what a ray's hit takes of the scene pass's look (ADR-0640): off, the hits as before it
+        if (what == "hitlook") { rendererPtr->rayHitLook = on; return "ok hitlook"; }
         // ...and the streamed interiors' room lights (lights.lua `rooms`), the same way: a LightPoolRequest
         if (what == "roomlights") {
             LightPoolRequest r;

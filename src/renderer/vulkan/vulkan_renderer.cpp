@@ -108,6 +108,23 @@ struct GpuVertexPacked {
 };
 static_assert(sizeof(GpuVertexPacked) == 32, "the standard vertex is 32 bytes");
 
+// THE LIGHTS' WORLD GRID (ADR-0640): boxes of kWorldLightSide m round the camera -- kWorldLightX x kWorldLightY x
+// kWorldLightX of them, +-64 m across and +-24 m up -- binned after the froxels by cluster_bin.comp, behind an 8-word
+// header (globals.glsl worldLightCellAt), for the points the rays and the light probes reach
+constexpr int kWorldLightX = 16, kWorldLightY = 6;
+constexpr float kWorldLightSide = 8.0f;
+constexpr uint32_t kWorldLightHeader = 8, kWorldLightCells = kWorldLightX * kWorldLightY * kWorldLightX;
+
+// WHAT A RAY'S HIT TAKES OF THE SCENE PASS'S LOOK (ADR-0640; rt_hit.glsl's rtHitLook): 1 its procedural surface's colour,
+// 2 the wet's darkening, 4 the lights round the camera by the world grid. All on; the A/B switches turn one off.
+static uint32_t rtHitLookBits() {
+    static const uint32_t bits = [] {
+        const auto off = [](const char* name) { const char* e = std::getenv(name); return e && e[0] == '0'; };
+        return (off("RT_GI_HIT_SURFACES") ? 0u : 1u) | (off("RT_GI_HIT_WET") ? 0u : 2u) | (off("RT_GI_HIT_WORLD_LIGHTS") ? 0u : 4u);
+    }();
+    return bits;
+}
+
 // Unit vector -> octahedral snorm16 pair: engine::octEncode (engine/vertex_pack.h), shared with the bundle's
 // compact meshes so a bake stores exactly what is uploaded (ADR-0224).
 using engine::octEncode;
@@ -528,6 +545,7 @@ struct VulkanRenderer::Impl {
     // (the debug views that change what the probes gather, 14-16, ADR-0628: on entering or leaving one -- or moving
     // between them -- every probe is gathered afresh once, reading none of the probes' old light, so no debug colour
     // stays in the light after it)
+    bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
     int giDebugGather = 0;
     uint32_t giFreshLeft = 0;
     VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
@@ -4280,10 +4298,12 @@ bool VulkanRenderer::Impl::createGlobalsBuffers() {
             return false;
         vkMapMemory(device, globalsMemory[i], 0, globalsStride * kGlobalsSlots, 0, &globalsMapped[i]);
         const VkDeviceSize sizes[3] = {kClusterMaxLights * sizeof(GpuLight),
-                                       static_cast<VkDeviceSize>(ClusterGrid{}.cells()) * sizeof(uint32_t),
+                                       (static_cast<VkDeviceSize>(ClusterGrid{}.cells()) + kWorldLightHeader + kWorldLightCells) * sizeof(uint32_t),
                                        kClusterMaxIndices * sizeof(uint32_t)};
         for (int k = 0; k < 3; ++k) {
             if (!createBuffer(sizes[k], VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        // (the cells with room for the world grid's header and boxes after them, ADR-0640: left zero when the lights are
+        // binned on the CPU, so worldLightCellAt reads "not written")
                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                               clusterBuf[k][i], clusterMem[k][i]))
                 return false;
@@ -4294,8 +4314,9 @@ bool VulkanRenderer::Impl::createGlobalsBuffers() {
     // the GPU's own lists (ADR-0364): device-local, written by cluster_bin.comp
     static const bool gpuWanted = [] { const char* e = std::getenv("RT_GPU_CLUSTERS"); return !(e && std::string(e) == "0"); }();
     if (gpuWanted) {
-        const VkDeviceSize binSizes[2] = {static_cast<VkDeviceSize>(ClusterGrid{}.cells()) * sizeof(uint32_t),
-                                          static_cast<VkDeviceSize>(ClusterGrid{}.cells()) * 64u * sizeof(uint32_t)};
+        // (and after the froxels, the world grid's header and boxes, ADR-0640: binned by the same shader)
+        const VkDeviceSize binCells = static_cast<VkDeviceSize>(ClusterGrid{}.cells()) + kWorldLightHeader + kWorldLightCells;
+        const VkDeviceSize binSizes[2] = {binCells * sizeof(uint32_t), binCells * 64u * sizeof(uint32_t)};
         bool ok = true;
         for (int i = 0; i < MAX_FRAMES_IN_FLIGHT && ok; ++i)
             for (int k = 0; k < 2 && ok; ++k) {
@@ -4355,7 +4376,7 @@ bool VulkanRenderer::Impl::createBinPipeline() {
         }
         vkUpdateDescriptorSets(device, 3, w, 0, nullptr);
     }
-    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
     VkPipelineLayoutCreateInfo pl{};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pl.setLayoutCount = 1;
@@ -4388,7 +4409,7 @@ void VulkanRenderer::Impl::recordClusterBin(VkCommandBuffer cmd) {
     toCompute.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0, 1, &toCompute, 0, nullptr, 0, nullptr);
-    struct Push { float view[3][4]; int32_t grid[4]; float depth[4]; } push{};
+    struct Push { float view[3][4]; int32_t grid[4]; float depth[4]; float world[4]; int32_t worldGrid[4]; } push{};
     for (int r = 0; r < 3; ++r)
         for (int c = 0; c < 4; ++c) push.view[r][c] = static_cast<float>(camView.m[r][c]);
     push.grid[0] = clusterGrid.tilesX;
@@ -4399,7 +4420,7 @@ void VulkanRenderer::Impl::recordClusterBin(VkCommandBuffer cmd) {
     push.depth[1] = clusterGrid.zFar;
     push.depth[2] = camTanHalfY * camAspect;
     push.depth[3] = camTanHalfY;
-    static_assert(sizeof(Push) == 80, "cluster_bin.comp's push constants");
+    static_assert(sizeof(Push) == 112, "cluster_bin.comp's push constants");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, binPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, binLayout, 0, 1, &binSets[currentFrame], 0, nullptr);
     vkCmdPushConstants(cmd, binLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
@@ -4409,6 +4430,21 @@ void VulkanRenderer::Impl::recordClusterBin(VkCommandBuffer cmd) {
     toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
     toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     // (read by the scene pass, and by the probes' relight and the reflection rays, compute both: evaluateLighting)
+    // ...and the WORLD GRID's (ADR-0640): the same lights into boxes round the camera, its corner on the boxes' own
+    // lattice (so a box does not slide as the camera moves), after the froxels' cells and the grid's header
+    if (clusterGrid.cells() <= ClusterGrid{}.cells()) {
+        const float cam[3] = {cpuGlobals.cameraPosition[0], cpuGlobals.cameraPosition[1], cpuGlobals.cameraPosition[2]};
+        const int half[3] = {kWorldLightX / 2, kWorldLightY / 2, kWorldLightX / 2};
+        for (int k = 0; k < 3; ++k)
+            push.world[k] = (std::floor(cam[k] / kWorldLightSide) - static_cast<float>(half[k])) * kWorldLightSide;
+        push.world[3] = kWorldLightSide;
+        push.worldGrid[0] = kWorldLightX;
+        push.worldGrid[1] = kWorldLightY;
+        push.worldGrid[2] = kWorldLightX;
+        push.worldGrid[3] = static_cast<int32_t>(clusterGrid.cells() + kWorldLightHeader);
+        vkCmdPushConstants(cmd, binLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+        vkCmdDispatch(cmd, kWorldLightCells, 1, 1);
+    }
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 1, &toRead, 0, nullptr, 0, nullptr);
@@ -9948,11 +9984,11 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     const bool fresh = giFreshLeft > 0;
     giFreshLeft -= std::min(giFreshLeft, count);
     static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
-    struct { uint32_t first, total; float hysteresis, reach, glow, fresh, pad[2]; } push{giCursor % static_cast<uint32_t>(giProbes),
+    struct { uint32_t first, total; float hysteresis, reach, glow, fresh, hitLook, pad; } push{giCursor % static_cast<uint32_t>(giProbes),
                                                                                   static_cast<uint32_t>(giProbes),
                                                                                   fresh ? 0.0f : static_cast<float>(giSet.hysteresis),
                                                                                   static_cast<float>(giSet.rayReach), noGlow ? 0.0f : 1.0f,
-                                                                                  fresh ? 1.0f : 0.0f, {0.0f, 0.0f}};
+                                                                                  fresh ? 1.0f : 0.0f, static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u), 0.0f};
     const uint32_t frameSlot = 0;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
@@ -10077,7 +10113,7 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
         imageBarrier(rtOutImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS, CS);
     }
     const uint32_t frameSlot = 0;
-    const float push[4] = {rtRules[0], rtRules[1], rtRules[2], 0.0f};
+    const float push[4] = {rtRules[0], rtRules[1], rtRules[2], static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u)};
     auto run = [&](VkPipeline p, uint32_t w0, uint32_t h0) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
@@ -11227,6 +11263,7 @@ void VulkanRenderer::endFrame() {
     // DOF runs only with a real aperture (pinhole = perfectly sharp → no pass).
     impl->dofEnabledFrame = dofEnabled && impl->dofAperture > 0.0f;
     // Wind sway (FLAG_WIND vegetation) — same constants as the Metal backend; the
+    impl->rayHitLookFrame = rayHitLook;   // (what a ray's hit takes of the scene pass's look: `overlay hitlook`)
     // vertex shader applies it per-instance from the model matrix base.
     float windTime = std::chrono::duration<float>(
                          std::chrono::steady_clock::now() - impl->windStart).count();

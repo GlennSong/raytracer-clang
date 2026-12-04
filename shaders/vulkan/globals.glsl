@@ -122,6 +122,28 @@ layout(set = 0, binding = 3) uniform sampler2D brdfLut;       // split-sum BRDF 
 layout(set = 0, binding = 4) uniform sampler2D terrainHorizonMap;   // mountain shadows
 layout(set = 0, binding = 5) uniform sampler2D terrainNormalMap;    // the ground's slope per texel (ADR-0205)
 layout(set = 0, binding = 6) uniform sampler2D terrainCoverMap;     // its cover weights per texel (ADR-0208)
+// THE LIGHTS ROUND THE CAMERA IN WORLD BOXES (ADR-0640): the same lights binned (cluster_bin.comp's world mode) into a grid
+// of boxes round the camera -- every lamp in a box whatever way the camera faces -- written after the froxels' cells
+// with an 8-word header (its low corner, a box's side, the boxes along each axis, 1: written). For the points a ray's hit
+// or a light probe reaches, which the camera may not see. False past the grid, or when it is not binned (the lights
+// binned on the CPU, RT_GPU_CLUSTERS=0): the caller then asks the froxels, then takes the frame's 32.
+bool worldLightCellAt(vec3 worldPos, out uint off, out uint n) {
+    off = 0u;
+    n = 0u;
+    if (g.clusterGrid.w == 0) return false;
+    const uint h = uint(g.clusterGrid.x * g.clusterGrid.y * g.clusterGrid.z);
+    if (clusterCells[h + 7u] != 1u) return false;
+    const vec3 lo = vec3(uintBitsToFloat(clusterCells[h]), uintBitsToFloat(clusterCells[h + 1u]), uintBitsToFloat(clusterCells[h + 2u]));
+    const float side = uintBitsToFloat(clusterCells[h + 3u]);
+    const ivec3 dims = ivec3(clusterCells[h + 4u], clusterCells[h + 5u], clusterCells[h + 6u]);
+    const ivec3 c = ivec3(floor((worldPos - lo) / side));
+    if (side <= 0.0 || any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, dims))) return false;
+    const uint oc = clusterCells[h + 8u + uint((c.z * dims.y + c.y) * dims.x + c.x)];
+    off = oc & 0xFFFFFFu;
+    n = oc >> 24;
+    return true;
+}
+
 layout(set = 0, binding = 7) uniform sampler2D terrainMacroMap;     // its convexity, wetness, rock tone, hardness (ADR-0208, -0209)
 layout(set = 0, binding = 18) uniform sampler2D cloudShadowMap;     // the clouds' weather map (ADR-0386, -0387)
 

@@ -1,0 +1,200 @@
+// THE PROCEDURAL SURFACES (ADR-0640): what mesh.frag paints on a material by its surface id -- brick, concrete, stucco,
+// roof tiles, shingles, corrugated sheet, asphalt, paving, cobbles, wood and the road's markings -- moved whole out of
+// mesh.frag, so the rays' hits (rt_hit.glsl: the reflections and the light probes) take the same colours: the bounce off
+// red brick is red. Needs terrain_albedo.glsl's noise first. The includer may #define SURF_NO_DERIVATIVES (a compute
+// pass: no screen footprint): each surface's fine detail (flecks, cracks) is then faded as far road's is -- what a ray
+// hit's diffuse bounce wants is the surface's average.
+const float SURFACES_PI = 3.14159265;   // (mesh.frag's SURF_PI)
+#ifdef SURF_NO_DERIVATIVES
+#define SURF_FWIDTH(x) (0.5)
+#else
+#define SURF_FWIDTH(x) fwidth(x)
+#endif
+float tile1(float x, float m) { return x - m * floor(x / m); }
+vec2 surfUV(vec3 p, vec3 n) {
+    if (abs(n.y) > 0.5) return vec2(p.x, p.z);
+    vec2 t = vec2(n.z, -n.x);
+    float tl = length(t);
+    t = tl < 1e-6 ? vec2(1.0, 0.0) : t / tl;
+    return vec2(p.x * t.x + p.z * t.y, p.y);
+}
+vec3 surfBrick(vec3 base, float u, float v) {
+    const float courseH = 0.075, brickL = 0.20, mortar = 0.011;
+    float row = floor(v / courseH);
+    float off = (mod(abs(row), 2.0) < 1.0) ? 0.0 : brickL * 0.5;
+    float uu = u + off, col = floor(uu / brickL);
+    float fy = v - row * courseH, fx = uu - col * brickL;
+    float joint = min(min(fy, courseH - fy), min(fx, brickL - fx));
+    float h = hash21(col, row), h2 = hash21(col * 1.7 + 3.1, row * 0.9 + 5.7);
+    float shade = 0.74 + 0.46 * h;
+    if (h2 < 0.12) shade *= 0.6;
+    shade *= 0.94 + 0.12 * (fx / brickL);
+    float t = clamp((joint - mortar) / 0.004, 0.0, 1.0);
+    return mix(vec3(0.30, 0.29, 0.27), base * shade, t);
+}
+vec3 surfConcrete(vec3 base, float u, float v) {
+    float n = fbm2(u * 0.6, v * 0.6), fine = vnoise2(u * 9.0, v * 9.0);
+    float shade = 0.84 + 0.22 * n + 0.06 * (fine - 0.5);
+    float gu = tile1(u, 3.0); gu = min(gu, 3.0 - gu);
+    float gv = tile1(v, 3.0); gv = min(gv, 3.0 - gv);
+    float jt = smoothstep(0.015, 0.04, min(gu, gv));
+    return base * shade * (0.74 + 0.26 * jt);
+}
+vec3 surfStucco(vec3 base, float u, float v) {
+    float n = fbm2(u * 3.0, v * 3.0), fine = vnoise2(u * 22.0, v * 22.0);
+    return base * (0.90 + 0.12 * (n - 0.5) + 0.10 * (fine - 0.5));
+}
+vec3 surfRoofTile(vec3 base, float u, float v) {
+    const float tileW = 0.18, rowH = 0.32;
+    float row = floor(v / rowH);
+    float off = (mod(abs(row), 2.0) < 1.0) ? 0.0 : tileW * 0.5;
+    float uu = u + off, col = floor(uu / tileW);
+    float fx = uu - col * tileW, fy = v - row * rowH;
+    float curve = sin(SURFACES_PI * (fx / tileW));
+    float valley = smoothstep(0.0, 0.02, min(fx, tileW - fx));
+    float lap = smoothstep(0.0, 0.05, fy);
+    float h = hash21(col, row);
+    return base * ((0.55 + 0.5 * curve) * (0.85 + 0.30 * h) * valley * (0.6 + 0.4 * lap));
+}
+vec3 surfShingle(vec3 base, float u, float v) {
+    const float tabW = 0.30, rowH = 0.14;
+    float row = floor(v / rowH);
+    float off = (mod(abs(row), 2.0) < 1.0) ? 0.0 : tabW * 0.5;
+    float uu = u + off, col = floor(uu / tabW);
+    float fx = uu - col * tabW, fy = v - row * rowH;
+    float h = hash21(col, row);
+    float key = smoothstep(0.0, 0.012, min(fx, tabW - fx));
+    float shadow = smoothstep(0.0, 0.03, fy);
+    return base * (0.82 + 0.32 * h) * (0.55 + 0.45 * key) * (0.5 + 0.5 * shadow);
+}
+vec3 surfCorrugated(vec3 base, float u, float v) {
+    const float ribW = 0.12;
+    float rib = cos(2.0 * SURFACES_PI * u / ribW);
+    float shade = 0.72 + 0.28 * rib;
+    float rust = fbm2(u * 1.5, v * 0.6);
+    float rmask = clamp((rust - 0.62) / 0.18, 0.0, 1.0) * 0.45;
+    return base * shade * (1.0 - rmask) + vec3(0.40, 0.22, 0.12) * rmask;
+}
+vec3 surfAsphalt(vec3 base, float u, float v) {
+    // ASPHALT (ADR-0378; Glenn: "the roads probably also need some kind of asphalt texture"): the binder's dark field
+    // with its broad blotches; the AGGREGATE showing through it, light stone flecks a few centimetres across; a REPAIR
+    // here and there, a fresher black with a hard edge; and thin dark CRACK seams. The fine terms fade with distance
+    // (fwidth: what a pixel covers) so far road settles to its average instead of shimmering.
+    float px = max(SURF_FWIDTH(u), SURF_FWIDTH(v));
+    float fine = clamp(1.0 - px * 25.0, 0.0, 1.0);     // the flecks: gone by ~4 cm a pixel
+    float mid = clamp(1.0 - px * 4.0, 0.0, 1.0);       // the cracks: gone by ~25 cm a pixel
+    float spk = vnoise2(u * 30.0, v * 30.0), blotch = fbm2(u * 0.4, v * 0.4);
+    float shade = 0.86 + 0.20 * (spk - 0.5) * fine + 0.10 * (blotch - 0.5);
+    float stones = smoothstep(0.70, 0.88, vnoise2(u * 55.0 + 3.1, v * 55.0 - 1.7)) * fine;
+    shade *= 1.0 + 1.6 * stones;
+    float patchN = fbm2(u * 0.12 + 7.3, v * 0.12 - 2.9);
+    shade *= mix(1.0, 0.80, smoothstep(0.66, 0.67, patchN));
+    float seam = abs(fbm2(u * 0.7 + 1.1, v * 0.7 + 4.2) - 0.5);
+    float crack = (1.0 - smoothstep(0.0, 0.010 + px * 0.5, seam)) * smoothstep(0.35, 0.65, fbm2(u * 0.2 - 3.0, v * 0.2 + 1.0));
+    shade *= 1.0 - 0.45 * crack * mid;
+    // (x1.6: the bundle's 0.085 is fresh-laid black; a city's roads are a weathered grey, ~0.13)
+    return base * clamp(shade * 1.6, 0.8, 3.0);
+}
+vec3 surfPavement(vec3 base, float u, float v) {
+    const float slab = 1.2;
+    float su = tile1(u, slab), sv = tile1(v, slab);
+    float joint = min(min(su, slab - su), min(sv, slab - sv));
+    float h = hash21(floor(u / slab), floor(v / slab));
+    float spk = vnoise2(u * 26.0, v * 26.0);
+    float shade = 0.90 + 0.12 * (h - 0.5) + 0.06 * (spk - 0.5);
+    float jt = smoothstep(0.02, 0.05, joint);
+    return base * shade * (0.6 + 0.4 * jt);
+}
+vec3 surfCobble(vec3 base, float u, float v) {
+    const float cell = 0.18;
+    float cu = u / cell, cv = v / cell, iu = floor(cu), iv = floor(cv);
+    float best = 1e9, bh = 0.0;
+    for (int dj = -1; dj <= 1; ++dj)
+        for (int di = -1; di <= 1; ++di) {
+            float ci = iu + float(di), cj = iv + float(dj);
+            float jx = hash21(ci, cj), jy = hash21(ci + 5.2, cj + 1.7);
+            float px = ci + 0.5 + (jx - 0.5) * 0.7, py = cj + 0.5 + (jy - 0.5) * 0.7;
+            float dx = cu - px, dy = cv - py, dd = dx * dx + dy * dy;
+            if (dd < best) { best = dd; bh = hash21(ci + 9.1, cj + 4.3); }
+        }
+    float stone = smoothstep(0.0, 0.12, 0.62 - sqrt(best));
+    return mix(vec3(0.32, 0.30, 0.27), base * (0.7 + 0.6 * bh), stone);
+}
+vec3 surfWood(vec3 base, float u, float v) {
+    const float boardH = 0.18;
+    float row = floor(v / boardH), fy = v - row * boardH;
+    float h = hash21(row, 3.0), grain = vnoise2(u * 40.0, row * 9.0 + v * 2.0);
+    float shadow = smoothstep(0.0, 0.02, fy);
+    return base * (0.85 + 0.20 * h + 0.12 * (grain - 0.5)) * (0.55 + 0.45 * shadow);
+}
+vec3 surfRoadMarkings(vec3 base, float mu, float mv, float wu, float wv) {
+    // One surface id covers the welded road, split by road-local mu: the
+    // sidewalk/curb band (mu in [0,1]) wears concrete pavement, the carriageway
+    // (mu in [1,3]) asphalt grain under the lane paint. wu/wv = the world-planar
+    // UV the other surfaces tile by. Mirrors scene.cpp / WGSL / Metal.
+    if (mu < 0.98) {
+        // Sidewalk band: concrete grain + scoring joints that FOLLOW the curb
+        // (slab tops bake u = -(metres along the kerb loop)). Curb faces (u = 0)
+        // stay plain. Mirrors scene.cpp / WGSL / Metal.
+        float spk = vnoise2(wu * 26.0, wv * 26.0);
+        vec3 c = base * (0.92 + 0.10 * (spk - 0.5));
+        float su = -mu;
+        if (su > 0.02) {
+            float t = tile1(su, 1.5);
+            float jd = min(t, 1.5 - t);
+            c = c * (0.68 + 0.32 * smoothstep(0.02, 0.06, jd));
+        }
+        return c;
+    }
+    vec3 deck = surfAsphalt(base, wu, wv);              // grained asphalt deck
+    // Dashed lane DIVIDER strip (u = 4, v = raw arc-length): one thin strip per
+    // internal same-direction lane boundary on multilane roads; 3 m of white
+    // paint every 7.5 m. Mirrors scene.cpp / WGSL / Metal.
+    if (mu > 3.5)
+        return (fract(mv / 7.5) < 0.4) ? vec3(0.86, 0.86, 0.83) : deck;
+    float lat = mu - 2.0;
+    float yL = 1.0 - smoothstep(0.013, 0.019, abs(lat - 0.030));
+    float yR = 1.0 - smoothstep(0.013, 0.019, abs(lat + 0.030));
+    float y  = max(yL, yR);
+    float wL = 1.0 - smoothstep(0.016, 0.022, abs(lat - 0.86));
+    float wR = 1.0 - smoothstep(0.016, 0.022, abs(lat + 0.86));
+    float w  = max(wL, wR);
+    // The centreline ENDS before a crosswalk (device: the double yellow cut
+    // through the zebra bars): the band ends at mv ~3.6, so the yellow fades in
+    // just past it. Without crosswalks mv is a large sentinel (full-length line).
+    y *= smoothstep(4.0, 4.8, mv);
+    vec3 c = mix(deck, vec3(0.82, 0.68, 0.13), y);
+    c = mix(c, vec3(0.86, 0.86, 0.83), w);
+    // Zebra crosswalk painted into the road texture (ADR-0062): mv = metres PAST
+    // the junction mouth (baked by the road mesher), so the band sits set back on
+    // the approach, not in the intersection. Bars run across the carriageway (mu).
+    // Mirror of the Metal path (shaders/metal/common.metal) for backend parity.
+    // Only the carriageway (mu in [~1,3]) — the raised sidewalk/curb shares this
+    // surface but carries a 0..1 UV, so gate on mu > 1.05 to keep paint off the curb.
+    float cwEdge = smoothstep(0.5, 0.8, mv) * (1.0 - smoothstep(3.3, 3.6, mv));
+    float bars = step(0.5, fract((mu - 1.0) * 4.0));
+    c = mix(c, vec3(0.90, 0.90, 0.88), cwEdge * bars * step(1.05, mu));
+    return c;
+}
+
+// A SURFACE'S COLOUR by its id (1..11; any other: `base`), on a point with normal `n`; `meshUV` the road's road-local
+// coordinates (id 11). mesh.frag's applySurface and the rays' hits both call it.
+vec3 surfaceAlbedo(uint id, vec3 base, vec3 worldPos, vec3 n, vec2 meshUV) {
+    vec2 uv = surfUV(worldPos, n);
+    vec3 c;
+    switch (id) {
+        case 1u:  c = surfBrick(base, uv.x, uv.y); break;
+        case 2u:  c = surfConcrete(base, uv.x, uv.y); break;
+        case 3u:  c = surfStucco(base, uv.x, uv.y); break;
+        case 4u:  c = surfRoofTile(base, uv.x, uv.y); break;
+        case 5u:  c = surfShingle(base, uv.x, uv.y); break;
+        case 6u:  c = surfCorrugated(base, uv.x, uv.y); break;
+        case 7u:  c = surfAsphalt(base, uv.x, uv.y); break;
+        case 8u:  c = surfPavement(base, uv.x, uv.y); break;
+        case 9u:  c = surfCobble(base, uv.x, uv.y); break;
+        case 10u: c = surfWood(base, uv.x, uv.y); break;
+        case 11u: c = surfRoadMarkings(base, meshUV.x, meshUV.y, uv.x, uv.y); break;
+        default:  return base;
+    }
+    return clamp(c, 0.0, 1.0);
+}
