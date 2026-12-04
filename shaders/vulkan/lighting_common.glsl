@@ -241,9 +241,12 @@ vec3 shadeLight(Light light, vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float m
 // point's froxel; a point the camera does not see (a probe texel behind it, a ray's hit off screen) has no froxel and
 // takes the 32 instead -- the sun and the first 31 published. (Until 2026-11-09 the probes and the rays always took the
 // 32, so a car's headlamps and the player's torch, published after the street's lamps, never showed in a reflection.)
-// `indoor`: a room's surface, which takes its lights' bounce too (roomBounce).
+// `roomBounceShare`: how much of its room lights' guessed bounce (roomBounce) a surface takes -- 0 outdoors, 1 for a
+// room's surface, and (1 - the light probes' coverage) for a room's surface the probes reach (ADR-0628): there the
+// probes carry the bounce they gather, and the guess gives way to it.
 vec3 evaluateLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
-                      float metallic, float roughness, vec3 f0, vec3 sunShadow, bool indoor) {
+                      float metallic, float roughness, vec3 f0, vec3 sunShadow, float roomBounceShare) {
+    const bool indoor = roomBounceShare > 0.0;
     vec3 directLight = vec3(0.0);
     vec3 bounce = vec3(0.0);
     float a = max(roughness * roughness, 0.002);
@@ -261,11 +264,11 @@ vec3 evaluateLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
             directLight += shadeLight(light, worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow);
             if (indoor) bounce += roomBounce(light, worldPos);
         }
-        return directLight + bounce * albedo * (1.0 - metallic) / PI;
+        return directLight + bounce * (roomBounceShare * (1.0 - metallic) / PI) * albedo;
     }
     for (int i = 0; i < count; ++i) {
         directLight += shadeLight(g.lights[i], worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow);
         if (indoor) bounce += roomBounce(g.lights[i], worldPos);
     }
-    return directLight + bounce * albedo * (1.0 - metallic) / PI;
+    return directLight + bounce * (roomBounceShare * (1.0 - metallic) / PI) * albedo;
 }

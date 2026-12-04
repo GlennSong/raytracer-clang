@@ -45,6 +45,7 @@ struct RtSurface {
     vec3 P, N, albedo, emission;
     float metallic, rough;
     bool back;   // the ray met the face's back (a probe inside geometry sees mostly these)
+    bool indoor; // a room's surface (RenderMaterial::FLAG_INDOOR): its fill is the rooms' sky, not the open sky's
 };
 RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
     RtInst I = inst[id];
@@ -69,7 +70,14 @@ RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
     s.emission = I.emissionMetal.rgb * ((I.flags & 32u) != 0u ? tint : vec3(1.0)) * (skyIsPhysical() ? g.skyPhysical3.z : 1.0);
     s.metallic = clamp(I.emissionMetal.a, 0.0, 1.0);
     s.rough = clamp(I.albedoRough.a, 0.04, 1.0);
+    s.indoor = (I.flags & (1u << 28)) != 0u;
     return s;
+}
+
+// THE SKY'S FILL at a hit, before the light probes' (ADR-0628): the open sky's light outdoors, the rooms' indoors
+vec3 rtSkyFill(RtSurface s) {
+    if (!skyIsPhysical()) return g.skyHorizon.rgb * 0.5;
+    return s.indoor ? indoorSkyFill() : skyIrradianceSH(s.N);
 }
 
 // ...lit: the frame's lights (the sun's shadow by a ray), `indirect` (E / pi at the hit, ambient-scaled by the caller)
@@ -82,7 +90,7 @@ vec3 rtShade(RtSurface s, vec3 dir, vec3 indirect) {
         sunShadow = vec3(rtSunVisible(s.P, s.N, normalize(g.lights[0].directionInner.xyz)) *
                          cloudShadow(s.P, normalize(g.lights[0].directionInner.xyz)));   // (ADR-0387)
     lightMinDist = 0.3;   // (a lamp head's size: a ray's hit is lit from no nearer, the reflections' and the probes' alike)
-    vec3 direct = evaluateLighting(s.P, s.N, Vh, s.albedo, s.metallic, s.rough, f0, sunShadow, false);
+    vec3 direct = evaluateLighting(s.P, s.N, Vh, s.albedo, s.metallic, s.rough, f0, sunShadow, 0.0);
     lightMinDist = 0.0;
     return direct + s.albedo * (1.0 - s.metallic) * indirect + s.emission;
 }

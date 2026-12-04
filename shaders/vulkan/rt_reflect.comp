@@ -62,8 +62,7 @@ void main() {
                                     rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
                                     rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true), R);
         // the sky's light by the harmonics on what it does not take directly
-        vec3 sky = skyIsPhysical() ? skyIrradianceSH(hit.N) : g.skyHorizon.rgb * 0.5;
-        col = rtShade(hit, R, sky * g.ambient.rgb);
+        col = rtShade(hit, R, rtSkyFill(hit) * g.ambient.rgb);
         // the air between (the hit is near: a little haze at most)
         col *= exp(-0.00002 * rayQueryGetIntersectionTEXT(q, true));
     } else {

@@ -1469,8 +1469,14 @@ void main() {
     vec3 directShadow  = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis;
     vec3 ambientShadow = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w);
 
+    // THE LIGHT PROBES' light here (ADR-0627), looked up before the lights: a room's surface they reach takes their
+    // gathered bounce in place of its lights' guessed one (roomBounce, ADR-0628). Only with the physical sky, as below.
+    const bool indoorSurface = (pc.surfaceFlags.y & (1u << 28)) != 0u;   // RenderMaterial::FLAG_INDOOR (ADR-0377)
+    float giCoverage = 0.0;
+    const vec3 giE = (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) ? giIrradiance(inWorldPos, N, V, giCoverage)
+                                                                             : vec3(0.0);
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
-                                   (pc.surfaceFlags.y & (1u << 28)) != 0u);
+                                   indoorSurface ? 1.0 - giCoverage : 0.0);
 
     // GRASS TRANSMISSION (FLAG_GRASS), the cheap stand-in for subsurface scattering: sunlight
     // through thin blades. Strongest looking toward the sun (the backlit glow of a field at
@@ -1535,20 +1541,17 @@ void main() {
         // THE LIGHT PROBES' (ADR-0627, gi_common.glsl): where a box of probes holds this point, the light that reaches
         // it from round about -- the sunlit wall opposite, the lamp's pool, the room's floor -- in place of the open
         // sky's; fading to the sky's at the coarse box's edge
-        float giCoverage = 0.0;
-        vec3 giE = giSurfacesUse() ? giIrradiance(inWorldPos, N, V, giCoverage) : vec3(0.0);
+        // (looked up above, before the lights)
         giSeen = giE;
         giSeenCoverage = giCoverage;
         prefiltered = g.skySH[1].w < 0.5 ? mix(skyViewRadiance(R), irradiance, roughness)
                                          : textureLod(skyCubeTex, R, roughness * 5.0).rgb;
         // ...or the street's, where a reflection probe holds this surface (ADR-0373)
-        const bool indoor = (pc.surfaceFlags.y & (1u << 28)) != 0u;   // RenderMaterial::FLAG_INDOOR (ADR-0377)
-        if (indoor) {
+        if (indoorSurface) {
             // INDOORS the walls stand between a room and the street: no street probe, no open sky. The sky reaches
             // a room only through its windows -- a dim, neutral share of the day's light (the room's own glow and
             // its lamps do the rest), and the same for what its surfaces reflect, until a floor's own probes do
-            float daylight = dot(skyIrradianceSH(vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722));
-            irradiance = vec3(daylight * 0.30);
+            irradiance = indoorSkyFill();
             irradiance = mix(irradiance, giE, giCoverage);   // (the probes in the room, where they reach: ADR-0627)
             // ...and what it reflects is the storey's own probe, where the camera's floor has them (ADR-0380)
             prefiltered = probeReflection(inWorldPos, R, roughness, irradiance, true);
@@ -1627,6 +1630,10 @@ void main() {
     } else if (dbg == 13) {
         // ...and where they reach: green inside the boxes, fading to red at the coarse one's edge, black past it
         outColor = vec4(giSeenCoverage > 0.0 ? mix(vec3(1.0, 0.1, 0.1), vec3(0.1, 1.0, 0.2), giSeenCoverage) : vec3(0.0), 1.0);
+    } else if (dbg == 14) {
+        // ...and what their rays met (gi_update.comp, ADR-0628): blue surfaces, red the open sky above, green the open
+        // sky sideways, unexposed -- the colour is the shares; black past the probes
+        outColor = vec4(giSeen * giSeenCoverage, 1.0);
     } else if (dbg == 10) {
         // the environment reflection alone (the probe's, or the sky's): what every surface takes from its surroundings
         outColor = vec4(envSpecular * ambientShadow * g.cameraPosition.w, 1.0);

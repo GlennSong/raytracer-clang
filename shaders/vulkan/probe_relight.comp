@@ -52,13 +52,13 @@ void main() {
             sv *= terrainShadow(P, normalize(g.lights[0].directionInner.xyz));
             sv *= cloudShadow(P, normalize(g.lights[0].directionInner.xyz));   // (ADR-0387)
         }
-        vec3 direct = evaluateLighting(P, N, V, albedo, metallic, roughness, f0, vec3(sv), indoorTexel);
+        vec3 direct = evaluateLighting(P, N, V, albedo, metallic, roughness, f0, vec3(sv), indoorTexel ? 1.0 : 0.0);
         vec3 F = fresnelSchlickRoughness(NdotV, f0, roughness);
         vec3 kd = (1.0 - F) * (1.0 - metallic);
         vec3 irr = skyIsPhysical() ? skyIrradianceSH(N) : g.skyHorizon.rgb * 0.5;
         vec3 spec = skyIsPhysical() ? textureLod(skyCubeTex, reflect(-V, N), roughness * 5.0).rgb : vec3(0.0);
         if (indoorTexel && skyIsPhysical()) {
-            irr = vec3(dot(skyIrradianceSH(vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722)) * 0.30);
+            irr = indoorSkyFill();
             spec = irr;
         }
         col = direct + kd * albedo * irr * g.ambient.rgb + spec * F + em.rgb;

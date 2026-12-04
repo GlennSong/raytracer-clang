@@ -28657,3 +28657,34 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 - Gusts do not swirl the drops.
 - The roof bed has one timbre (a tin awning and a tiled roof sound alike).
 - The sky in the shots: `weather storm now` with `clouds on` and full coverage still left river_town's sky mostly blue, so the shots show rain under a clear sky.
+
+## ADR-0628 — Indoors is lit by indoors: the probes carry a room's bounce, and every ray's hit in a room takes the rooms' sky (2026-12-04, #384)
+
+(It does not cure the blue cast in shop interiors that started it: see **Result**. #384 now tracks that cast.)
+
+**Words:**
+- *roomBounce* (lighting_common.glsl, 2026-11-08): a guess at the light a room's walls and floor throw back from its lamps -- each room light at half strength, softened by the room's height, kept to its room's box -- added to every indoor surface.
+- *The rooms' sky* (ADR-0377): what an indoor surface takes in place of the open sky's light -- a dim, neutral 30% of the day's light, since the sky reaches a room only through its windows.
+- *Coverage*: how far a point is inside the light probes' boxes (ADR-0627): 1 inside, fading to 0 at the coarse box's edge.
+- *Fill*: the light a surface takes from round about before the probes are counted -- the sky's, the open one outdoors or the rooms' indoors.
+
+**Why:** with the light probes on, the inside of Manoa Market (a supermarket with a glass shopfront) was lit blue: its white walls took a blue-violet cast that the probes off did not have (#384). And roomBounce, a guess, added a room's bounce on top of the probes, which now gather the real one.
+
+**What we found (one viewer, island_8_nature, 14:00 clear, the sim paused, debug view 14 settled 45 s):**
+- The probes' rays inside the store meet the store's own surfaces: 98% just inside the front, 96% looking out through the shopfront, 90% at the back (the rest of that frame is mostly the coolers' glass, which the view cannot read), 100% deeper in. Nothing leaks through its ceiling or walls; the shopfront lets in 2-5% open sky near the front only.
+- So the glass is not the cause. The next suspect was the fill: every ray's hit, a room's ceiling and walls among them, took the OPEN sky's harmonics as its fill (ADR-0627: `mix(skyIrradianceSH(N), probes, coverage)`) wherever coverage was under 1, and the reflection rays the open sky on every indoor hit. That is wrong whatever the cast's cause, and is fixed here -- but it is not the cause (**Result**).
+- The walls are white (albedo view: 229, 226, 217). Back wall, GI off: (77, 75, 73); GI on before this ADR: (73, 69, 98).
+
+**What happens:**
+- **One rule for the rooms' sky:** `indoorSkyFill()` in sky_physical.glsl, beside `skyIrradianceSH`. mesh.frag's indoor branch and probe_relight.comp each had a hand copy of it; both now call it.
+- **A ray's hit knows it is indoors:** `RtSurface.indoor` is the hit material's FLAG_INDOOR (bit 28, already in its row's flags), and `rtSkyFill(hit)` (rt_hit.glsl) gives the rooms' sky indoors and the open sky outdoors. The light probes' hits and ground ray (gi_update.comp) and the reflection rays' hits (rt_reflect.comp) take their fill from it.
+- **The probes carry a room's bounce:** mesh.frag looks the probes up before the light loop (it did after), and `evaluateLighting` takes a `roomBounceShare` in place of its `indoor` flag: 1 - coverage on a room's surface, 0 outdoors, 1 in the street probes' relight of a room. Where the probes hold a room, roomBounce gives way to them; past their boxes (a detached camera, a far room) and with GI off it is as before. The probes' hits take no roomBounce (share 0): their bounce is the probes'.
+- **Debug view 14** (`view 14`): what the light probes' rays met, in place of their light -- blue a surface or the ground, red nothing going up, green nothing going sideways, black a back face -- shown unexposed, so a surface's colour is the shares of its light by where it came from. Give it ~45 s to settle (each probe is renewed every ~9 frames at 0.97).
+
+**Result** (the same viewer, poses and settling, before and after; sRGB):
+- Back wall, GI on: (73, 69, 98) before, (72, 68, 92) after; GI off (77, 75, 73) both. Deep wall, GI on: (52, 48, 67) before, (53, 48, 64) after; GI off (70, 69, 66). The probes' light alone (view 12) on the deep wall: (33, 29, 36) before, (33, 29, 35) after. The rays' shares do not move (96-100% surfaces).
+- Inside the store the probes' coverage is about 1, so the fill only ever had the (1 - coverage) share: the cast comes from what lights the store's surfaces as the rays see them, or from those surfaces' colour. Suspects, for #384: a leak through the probes' own bounce (a hit on the store's wall reads probes from earlier frames, and the coarse 7.5 m box's cells span the facade, its outdoor probes sky-lit -- Chebyshev visibility can fail at a thin wall); a hit's colour (its material's albedo and vertex tint, not mesh.frag's procedural surface: the store's deep-blue fridge frames, shelving and counter trim would bleed at full strength); the room lights' own colour; sunlight through the shopfront onto the blue fittings. The test: a debug view of a hit's direct light and its bounce apart, or hits reading the fine box alone.
+
+**Cost:** nothing measurable expected: one lookup moved, not added; the fill is a branch on a flag. Not measured on its own.
+
+**Left:** the blue cast in shop interiors (#384, re-scoped, the suspects above); the shopfront's glass as a filter in the ray scene (lower priority, on #384: it would trim the 2-5% of open sky near the front); GI stays off by default and Vulkan only (ADR-0627).

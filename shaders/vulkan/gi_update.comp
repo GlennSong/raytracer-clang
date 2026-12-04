@@ -120,12 +120,14 @@ void main() {
     while (rayQueryProceedEXT(q)) {}
     vec3 rad;
     float dist;
+    bool backHit = false;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         dist = rayQueryGetIntersectionTEXT(q, true);
         RtSurface hit = rtSurfaceAt(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),
                                     rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
                                     rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true), dir);
         if (hit.back) {
+            backHit = true;
             atomicAdd(sBack, 1);
             rad = vec3(0.0);
             dist *= 0.2;                                    // (a back face: the probe sees into geometry, near)
@@ -133,9 +135,8 @@ void main() {
             // its indirect light: the probes' (last frames'), the sky's past them
             float cov;
             vec3 probes = giIrradiance(hit.P, hit.N, -dir, cov);
-            vec3 skyE = skyIsPhysical() ? skyIrradianceSH(hit.N) : g.skyHorizon.rgb * 0.5;
             hit.emission *= pc.glow;
-            rad = rtShade(hit, dir, mix(skyE, probes, cov) * g.ambient.rgb);
+            rad = rtShade(hit, dir, mix(rtSkyFill(hit), probes, cov) * g.ambient.rgb);
         }
     } else {
         dist = pc.maxDist;
@@ -165,8 +166,8 @@ void main() {
                 gnd.metallic = 0.0;
                 gnd.rough = 0.95;
                 gnd.back = false;
-                vec3 skyE = skyIsPhysical() ? skyIrradianceSH(gnd.N) : g.skyHorizon.rgb * 0.5;
-                rad = rtShade(gnd, dir, skyE * g.ambient.rgb);
+                gnd.indoor = false;
+                rad = rtShade(gnd, dir, rtSkyFill(gnd) * g.ambient.rgb);
                 dist = t;
             }
         }
@@ -176,11 +177,20 @@ void main() {
         rad = vec3(0.0);
         dist = 0.05;
     }
+    // THE MISSES VIEW (debug view 14, ADR-0628): what the probe's rays met, in place of their light -- blue a surface
+    // or the ground, red nothing going up (out through a roof or a ceiling), green nothing going sideways (out through
+    // a wall, a shopfront's glass, an open door); black a back face. A surface reads the shares of its light by where
+    // it came from.
+    const bool debugMisses = g.counts.w == 14;
+    if (debugMisses && !underground && !backHit) {
+        const bool missed = dist >= pc.maxDist;
+        rad = !missed ? vec3(0.0, 0.0, 1.0) : (dir.y > 0.35 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
+    }
     // (a ray's light kept under 16 times the screen's white: a hit beside a lamp -- its own housing a hand's width
     // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare)
     float lum = dot(rad, vec3(0.2126, 0.7152, 0.0722));
     float cap = 16.0 / max(g.cameraPosition.w, 1e-8);
-    if (lum > cap) rad *= cap / lum;
+    if (lum > cap && !debugMisses) rad *= cap / lum;
     if (any(isnan(rad)) || any(isinf(rad))) rad = vec3(0.0);
     sDir[lane] = dir;
     sRad[lane] = rad;

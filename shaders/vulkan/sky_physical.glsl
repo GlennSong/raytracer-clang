@@ -22,6 +22,15 @@ vec3 skyIrradianceSH(vec3 d) {
                g.skySH[7].rgb * (1.092548 * d.x * d.z) + g.skySH[8].rgb * (0.546274 * (d.x * d.x - d.y * d.y)), vec3(0.0));
 }
 
+// THE ROOMS' SKY (ADR-0377, one rule since ADR-0628): a surface inside a building (FLAG_INDOOR) never takes the open
+// sky's light -- the walls stand between it and the sky, which reaches a room only through its windows: a dim, neutral
+// share of the day's light (the room's lamps and glow do the rest). The scene pass, the street probes' relight, and
+// every ray's hit (the reflections', the light probes') take it alike: until ADR-0628 a ray's hit on a room's ceiling
+// took the open sky's blue fill, and the light probes carried it bounce after bounce through a whole store.
+vec3 indoorSkyFill() {
+    return vec3(dot(skyIrradianceSH(vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722)) * 0.30);
+}
+
 // the transmittance from the camera toward a direction with cosine-zenith mu (0 into the ground)
 vec3 skyTransmittanceToward(float mu) {
     float rg = g.skyPhysical.x;
