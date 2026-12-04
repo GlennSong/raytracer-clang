@@ -37,6 +37,9 @@ public:
     bool supportsProbeCapture() const override { return true; }
     void setReflectionProbes(const std::vector<ReflectionProbe>& probes) override;
     bool supportsRayQuery() const override;
+    void setGlobalIllumination(const GiSettings& settings) override;
+    bool giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const override;
+    void setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) override;
     void setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst, float memoryShare,
                      const float rules[3]) override;
     void beginProbeFace(uint32_t probe, int face, const Vec3& eye) override;

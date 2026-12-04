@@ -1058,11 +1058,41 @@ public:
         Mat4 transform;
         RenderMaterial material;   // what the rays' hit shading lights it as
     };
+    // A ray instance's transform as the acceleration structure takes it: its top three rows, 3x4. The bottom row
+    // (data: a lamp mask, a person's wetness) is never part of it.
+    static void rayTransformRows(const Mat4& m, float out[12]) {
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) out[r * 4 + c] = static_cast<float>(m.m[r][c]);
+    }
     virtual bool supportsRayQuery() const { return false; }
     // ...handed over in its two halves (ADR-0623), each nearest first with its distance: the static world, resolved again
     // only when `staticRevision` changes (it is picked again every 5 m or 60 frames; its 15,000 instances were copied
     // and resolved every frame), and the movers, every frame. The backend merges them by distance.
     using RayNear = std::vector<std::pair<Real, RayInstance>>;
+    // THE LIGHT PROBES (ADR-0627; shaders/vulkan/gi_common.glsl): boxes of probes round the camera, each gathering the
+    // light that reaches it by rays against the near scene, a few a frame, which surfaces take as their indirect light
+    // in place of the sky's alone. A level's `render.gi` block (level_params); off without it, and on backends without
+    // ray queries (Metal) -- the sky's light then, as before.
+    struct GiSettings {
+        bool on = false;
+        Real spacing[2] = {2.5, 7.5};                 // metres between probes, the fine box and the coarse one
+        int counts[2][3] = {{24, 8, 24}, {24, 8, 24}};   // probes along x, y (up), z
+        int probesPerFrame = 1024;                    // updated a frame (each 64 rays)
+        Real hysteresis = 0.97;                       // how much of what a probe held stays at an update
+        Real rayReach = 200.0;                        // metres a probe's ray may go
+        Real normalBias = 0.6, viewBias = 0.3;        // metres a surface's sample point moves off it, and toward the eye
+                                                      // (about a quarter of the fine spacing: DDGI's proportion)
+        Real fadeProbes = 2.0;                        // the coarse box's edge fades to the sky over this many probes
+    };
+    virtual void setGlobalIllumination(const GiSettings& /*settings*/) {}
+    // THE GROUND UNDER THE PROBES (ADR-0627): the terrain is not in the near scene, so a probe's ray that goes down and
+    // meets nothing lands on the ground there -- its height per probe column, which the engine samples (the one ground
+    // rule, terrain_ground.h). giGroundColumns: the columns box `box` wants round `camera` (the first one's x, z, the
+    // spacing, how many along x and z); false when the probes are off. setGiGround: their heights, x fastest.
+    virtual bool giGroundColumns(int /*box*/, const Vec3& /*camera*/, double& /*x0*/, double& /*z0*/, double& /*spacing*/, int& /*nx*/,
+                                 int& /*nz*/) const { return false; }
+    virtual void setGiGround(int /*box*/, double /*x0*/, double /*z0*/, double /*spacing*/, int /*nx*/, int /*nz*/,
+                             const std::vector<float>& /*heights*/) {}
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
                              float /*memoryShare*/, const float /*rules*/[3]) {}
 
@@ -1271,6 +1301,9 @@ public:
     // Debug visualization: 0=normal, 1=AO only, 2=SSR only, 3=depth, 4=normals,
     // 5=shadow, 6=albedo, 7=facing (green=front / red=back), 8=shadow cascades
     int debugView = 0;
+    // THE LIGHT PROBES' LIGHT ON SURFACES, live (ADR-0627; `overlay gi on|off`): off, surfaces take the sky's light as
+    // without them, while the probes go on gathering -- the A/B in one viewer, the same moon and clouds either way
+    bool giSurfaces = true;
 
     // Wireframe: 0=off, 1=wireframe only, 2=wireframe overlaid on the shaded image
     int wireframe = 0;

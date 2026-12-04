@@ -28483,3 +28483,48 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 **What happens:** the stand-ins are `DrawClass::Structure` where they are made (level_loader, the HLOD proxies; and the old Living City box of a place), so the draw index files them in the cells they stand in, and the walk visits them only with a cell it can see.
 
 **Measured** (the viewer, island_8_nature, buildings' settings.json, GI off, base0564 at c9d6681d before and after, 120 s each, medians): entities visited a frame 3,750 -> 3,356 at the tower view, 2,831 -> 2,481 at Carrcombe; the unclassed visited 665 -> 219; the entity walk 1.52 -> 1.47 ms and 1.21 -> 1.17 ms (a stand-in was cheap to pass over: the gain is mostly the visits).
+
+## ADR-0627 — Light probes round the camera, gathered by rays: a surface's shady side is lit by what is round it (2026-12-04, #384)
+
+**Words:**
+- *Light probe*: a point that records the light arriving from every direction. Here a grid of them in two boxes round the camera -- 24 x 8 x 24 probes 2.5 m apart, and 24 x 8 x 24 at 7.5 m -- each box scrolling with the camera a probe at a time (a probe keeps its slot, and what it gathered, while the camera moves).
+- *Irradiance* (here E / pi): the cosine-weighted mean of the light arriving round a normal; what a surface's diffuse indirect light is (mesh.frag's `irradiance`, until now the sky's alone, its nine harmonics).
+- *The near scene*: the reflection rays' acceleration structure (ADR-0376, rt_scene.h): the structure, furniture and cars within 150 m.
+- *DDGI*: dynamic diffuse global illumination (Majercik et al., 2019): probes updated by rays every frame, with a distance record per probe so light does not leak through walls. This is that scheme.
+
+**Why:** Glenn chose global illumination as the next realism step. A surface's indirect light was the open sky's everywhere: the shady side of a street lit as if nothing stood across it, a room lit by a flat stand-in, no lamp's light bouncing off the pavement onto a wall.
+
+**What happens:**
+- **The update** (gi_update.comp): a share of the probes each frame (1,024 of 9,216: the whole set every ~9 frames), a workgroup a probe, 64 rays each in directions turned every frame, against the near scene -- the same top level the reflections use, no second scene.
+  - A hit is shaded as a reflection's hit is (rt_hit.glsl, now shared by both): its material, the frame's lights, the sun with a shadow ray and the clouds' shadow; its own indirect light is the probes' (last frames'), so bounces build up frame by frame.
+  - A ray going down that meets nothing lands on THE GROUND: the terrain is not in the near scene, so its height under each probe column is sampled by the engine (terrain_ground.h, the one ground rule, now also the footsteps') and handed to the renderer (Renderer::giGroundColumns / setGiGround); the ray meets that plane and takes the ground's own colour -- its layers by the cover map and its macro shading, moved whole out of mesh.frag into terrain_albedo.glsl, shared -- lit as a hit is.
+  - A miss otherwise is the sky's radiance that way.
+  - Each probe's tiles: irradiance on an 8 x 8 octahedral tile (6 x 6 inside a one-texel border), distance (mean and mean square) on 16 x 16, blended with what they held (hysteresis 0.97). A ray's light is held under 16 times the screen's white, and a lamp is measured from no nearer than 0.3 m at a hit (a hit on a lamp's own housing flooded its probe at night).
+  - A probe whose rays mostly meet back faces is inside geometry, and one under the ground is underground: both are dead, and surfaces leave them out.
+- **The surfaces** (mesh.frag, gi_common.glsl): the eight probes round a point in the finest box holding it, weighted by distance, by which side of the surface each is on, and by whether its rays could reach the point (Chebyshev's bound on its distance tile: no light through walls), the point moved 0.6 m off the surface and 0.3 m toward the eye first. That light replaces the sky's where the boxes reach, fading to the sky's over the coarse box's last two probes. Indoors it replaces the flat stand-in where the boxes reach; a room outside them keeps it (a detached camera can leave a resident interior outside the boxes).
+- **The coarse box blends four probes** (its nearest layer of them), not eight: far off, the eight-probe blend over every lit pixel was most of the cost.
+- **Data:** a level's `render.gi` block (spacing, counts, probes a frame, hysteresis, reach, biases); off without one, so no level changes until its data says so -- island_8_nature has none yet: turning it on there is Glenn's call once he has seen the shots. `RT_GI=0` turns it off, `RT_GI=1` on with the defaults (the A/B and the shots).
+- **Live switches, for A/Bs in one viewer:** `overlay gi on|off` (the surfaces take the probes' light or the sky's; the probes go on gathering, so turning back is instant), `overlay roomlights on|off` (the streamed interiors' room lights: a `LightPoolRequest`, which turns any lights.lua pool off where LightSystem sets the budgets), with `overlay lamplights` as before; `RT_GI_NO_GLOW=1` (the probes ignore the glows they hit). `view 12` shows the probes' light, `view 13` where they reach.
+- **Vulkan only:** the probes need ray queries; on a backend without them (Metal, or a GPU without ray queries) setGlobalIllumination keeps them off and surfaces take the sky's light as before.
+- **The near scene is built for the probes too**, now that they need it with the reflection rays off; `RT_GPU_TIMES` times its build and the probes' update apart (`[gi]`).
+
+**Checks:**
+- The diagnostic shots at Carrcombe: view 12 shows the road lit by the sky, the sunlit street's warm bounce on the building opposite; at night the lamps' bounce on the facades beside them, no blotches.
+- A first version's ground was dark: its back-face test read the cross of a clockwise-wound triangle as its outward normal (the engine's front faces wind clockwise: mesh_builder.h), so every front face counted as a back face. Fixed in rt_hit.glsl; the reflections, which only turn the normal toward the ray, were never affected.
+
+**Measured** (the viewer, island_8_nature, GPU ms a frame, GI on against off, medians; RT_GPU_TIMES):
+- Saltwood start, with the four-probe coarse blend: 6.57 -> 7.91 ms, **+1.34 ms** (the scene pass 3.99 -> 5.12; the near scene's build 0.15; the probes' update 0.15). Under the 1.5 ms aimed for (with the eight-probe blend it was +1.58).
+- With the eight-probe blend, before that change: the tower view 8.68 -> 8.86, Carrcombe 6.33 -> 7.47 (the build 0.17-0.25, the update 0.13-0.22).
+
+**At night** (Carrcombe's street, 21:30: ONE viewer, the sim paused, the clock held, the weather clear, GI toggled live with `overlay gi`; the mean of the screen's walls and road, 0-255, GI off -> on):
+
+| Lights | Walls | Road |
+|---|---|---|
+| All | 51.7 -> 59.0 (+7.3) | 39.7 -> 36.6 (-3.1) |
+| Street lamps off | 42.2 -> 47.4 (+5.2) | 15.2 -> 10.9 (-4.2) |
+| Room lights off | 51.4 -> 56.5 (+5.1) | 39.8 -> 38.2 (-1.5) |
+| Both off | 41.2 -> 45.9 (+4.6) | 15.2 -> 11.9 (-3.3) |
+
+The probes add a modest bounce to the facades -- the lamps' share of it ~3, the room lights' ~2, the moonlit sky's and the windows' the rest -- and darken the street a little: between its walls a road sees less sky than the sky's harmonics assume. (An earlier finding, walls 52 -> 90 with GI on, came from two separate viewers whose moon, clouds and exposure differed: WITHDRAWN.) (Each pair is GI off and on 3 s apart under the eye's auto-exposure, which may have followed a little of the difference; the light meter alone, RT_EXPOSURE=meter, cannot hold a night frame -- it exposes by the ground's illuminance and left this street white -- so the pairs stand with that caveat.)
+
+**Left:** the sky through shopfront glass inside a store (#384: glass is out of the near scene, so probes inside see the open sky -- glass as a filter in the ray scene, or the indoor fallback); the procedural surfaces' colour at a ray's hit (a hit takes its material's albedo and vertex tint, not mesh.frag's asphalt or brick: shared like the ground's, if the bounce off them proves too bright); the wet ground's darkening in the bounce (one shared wet rule for mesh.frag and the probes, with the rain helper); roomBounce, to be replaced indoors (ADR-0628); the probes' night light comes from the frame's first 32 lights and the camera's froxels, so a lamp behind the camera lights its probes only if it is among the first 32.

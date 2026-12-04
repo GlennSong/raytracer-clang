@@ -18,6 +18,10 @@ int64_t cellOf(Real v) { return static_cast<int64_t>(std::floor(v / LightSystem:
 
 void LightSystem::onStart(FrameContext& ctx) {
     onLampLights_ = ctx.events.listen<LampLightsRequest>([this](const LampLightsRequest& r) { lampLights_ = r.on; });
+    onLightPool_ = ctx.events.listen<LightPoolRequest>([this](const LightPoolRequest& r) {
+        if (r.on) poolsOff_.erase(r.pool);
+        else poolsOff_.insert(r.pool);
+    });
 }
 
 // The street's and the stations' lamps into the grid, again whenever their count changes (a level, a streamed tile).
@@ -92,6 +96,8 @@ void LightSystem::render(FrameContext& ctx) {
         }
     });
     if (streetPool >= 0 && !lampLights_) pools[static_cast<std::size_t>(streetPool)].count = 0;
+    for (const std::string& off : poolsOff_)   // (the pools switched off: LightPoolRequest)
+        if (const int k = book.pool(off); k >= 0) pools[static_cast<std::size_t>(k)].count = 0;
     const float dusk = static_cast<float>(duskRamp(ctx.view.lighting.solarElevation));
 
     // the rooms and the cabs first: the lights reach the renderer in this order, and the first 31 are the ones its

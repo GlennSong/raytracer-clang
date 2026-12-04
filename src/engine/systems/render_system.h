@@ -5,6 +5,7 @@
 #include "../event_bus.h"
 #include "../properties.h"
 #include "draw_index.h"
+#include "../terrain_ground.h"
 
 #include <chrono>
 #include <cstdint>
@@ -105,6 +106,16 @@ struct LampLightsRequest {
 inline void describeProperties(LampLightsRequest& r, PropertyVisitor& v) {
     v.field(FieldMeta("on"), r.on);
 }
+// A LIGHT POOL ON OR OFF (lights.lua `pools`: street, rooms, beacons, cabins...), live -- the lights of that pool are
+// not published while it is off (their fittings stay lit). For A/Bs: `overlay roomlights off` (ADR-0627's night test).
+struct LightPoolRequest {
+    std::string pool;
+    bool on = true;
+};
+inline void describeProperties(LightPoolRequest& r, PropertyVisitor& v) {
+    v.field(FieldMeta("pool"), r.pool);
+    v.field(FieldMeta("on"), r.on);
+}
 
 class RenderSystem : public System {
 public:
@@ -136,7 +147,10 @@ private:
     Vec3 rayEye_{1e30, 0, 0};
     uint64_t rayFrame_ = 0;
     std::vector<std::pair<Real, Renderer::RayInstance>> rayNear_, rayMoving_;   // static, moving: each nearest first
-    uint64_t rayStaticRevision_ = 0;   // (bumped at each static pick: the backend resolves the static half again, ADR-0623)
+    uint64_t rayStaticRevision_ = 0;
+    // the light probes' ground (ADR-0627): what each box's columns were last sampled for, and the ground rule's state
+    double giGroundSent_[2][5] = {};
+    TerrainGround giGround_;   // (bumped at each static pick: the backend resolves the static half again, ADR-0623)
     std::chrono::steady_clock::time_point lastRender_;
 };
 

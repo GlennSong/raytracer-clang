@@ -13,10 +13,15 @@ float visibilitySmithGGX(float NdotV, float NdotL, float a2) {
 vec3 fresnelSchlickVec(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
+// The nearest a lamp's light is measured from (m): 0 for the scene's own surfaces; a ray's hit (rt_hit.glsl) sets it to
+// a lamp head's size, so a hit a hand's width from a bulb -- its own housing -- is not lit as if the bulb were a point
+// there (ADR-0627: the light probes gathered those 1/d^2 blow-ups into white blotches at night)
+float lightMinDist = 0.0;
 float distanceAttenuation(float dist, float range) {
     float ratio2 = (dist * dist) / max(range * range, 1e-4);
     float window = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
-    return window * window / max(dist * dist, 1e-4);
+    float d = max(dist, lightMinDist);
+    return window * window / max(d * d, 1e-4);
 }
 
 // Roughness-aware Fresnel for the ambient/IBL term.

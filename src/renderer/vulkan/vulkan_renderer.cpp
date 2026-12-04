@@ -507,6 +507,58 @@ struct VulkanRenderer::Impl {
     uint64_t rtStaticRevision = ~0ull;
     // (one instance's buffers, transform and hit-shading row; false: its mesh is gone or empty)
     bool resolveRay(const Renderer::RayInstance& r, RtScene::Instance& in, RtInstGpu& row);
+    // the hit-shading rows uploaded for this frame's slot (by the first pass that wants them: the probes or the rays)
+    uint64_t rtRowsUploadedFrame = ~0ull;
+    bool uploadRtRows(int f);
+    // THE LIGHT PROBES (ADR-0627; shaders/vulkan/gi_common.glsl): their two atlases (irradiance, distance), their state
+    // (the header gi_common's GiState reads -- the boxes, written each frame -- and a row a storage slot), the update
+    // pass (gi_update.comp) and its set; set 0 bindings 20-22 for every shader that lights a surface. Off: a one-probe
+    // stand-in the shaders never read (giParams.x 0).
+    Renderer::GiSettings giSet;
+    VkImage giIrrImage = VK_NULL_HANDLE, giDistImage = VK_NULL_HANDLE;
+    VkDeviceMemory giIrrMemory = VK_NULL_HANDLE, giDistMemory = VK_NULL_HANDLE;
+    VkImageView giIrrView = VK_NULL_HANDLE, giDistView = VK_NULL_HANDLE;
+    VkBuffer giStateBuf = VK_NULL_HANDLE;
+    VkDeviceMemory giStateMem = VK_NULL_HANDLE;
+    int giProbes = 0, giPerRow = 1, giRows = 1;
+    bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
+    bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
+    uint32_t giCursor = 0, giFrameNo = 0;
+    VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout giLayout = VK_NULL_HANDLE;
+    VkPipeline giPipe = VK_NULL_HANDLE;
+    VkDescriptorPool giPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> giSets{};
+    bool giPipeFailed = false;
+    struct GiHeader {   // gi_common.glsl's GiState before its ground and slots (std430: vec4s and ivec4s)
+        float origin[2][4];
+        int32_t counts[2][4];
+        float params[4];
+        int32_t atlas[4];
+        float ground[2][4];   // each box's ground columns: x, z of the first, the spacing, how many along x (0: none)
+    };
+    static constexpr int kGiGroundMax = 64 * 64;   // a box's ground heights (gi_common.glsl giGroundH)
+    float giGroundInfo[2][4] = {};                  // (as last handed over: setGiGround)
+    std::vector<float> giGroundH[2];
+    bool giGroundDirty[2] = {false, false};
+    // the terrain's layer textures (grass, dirt, sand, rock: the TerrainLayers material's slots), as last drawn, for the
+    // probes' rays that land on the ground (terrain_albedo.glsl)
+    std::array<TextureHandle, 4> giTerrainTex{};
+    // the box's first probe's grid index along axis k for a camera at `cam` (the one rule: the header, the ground's columns)
+    double giBoxFirst(int box, double cam, int k) const {
+        return std::floor(cam / giSet.spacing[box]) - giSet.counts[box][k] / 2;
+    }
+    bool createGiResources();
+    void destroyGiResources();
+    void writeGlobalGi(int frame);
+    bool ensureGiPipeline();
+    void recordGi(VkCommandBuffer cmd);
+    // RT_GPU_TIMES: the near scene's build and the probes' update, timed apart (ADR-0627: the top level is built for
+    // the probes now even when the reflection rays are off)
+    std::array<VkQueryPool, MAX_FRAMES_IN_FLIGHT> giTimePool{};
+    std::array<bool, MAX_FRAMES_IN_FLIGHT> giTimeWritten{};
+    double giSceneMs = 0, giUpdateMs = 0;
+    int giTimeFrames = 0;
     bool raysFrame = false;   // the rays run this frame (raysThisFrame, asked once at the globals' upload)
     std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> rtRowBuf{};
     std::array<VmaAllocation, MAX_FRAMES_IN_FLIGHT> rtRowAlloc{};
@@ -4116,7 +4168,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 19> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 22> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -4166,6 +4218,15 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
     bindings[18].binding = 18;
     bindings[18].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[18].descriptorCount = 1;
+    // the light probes (ADR-0627): their state (20), their irradiance and distance atlases (21, 22)
+    bindings[19].binding = 20;
+    bindings[19].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    bindings[19].descriptorCount = 1;
+    for (uint32_t k = 20; k < 22; ++k) {
+        bindings[k].binding = k + 1;
+        bindings[k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[k].descriptorCount = 1;
+    }
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -4374,9 +4435,9 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     sizes[0].descriptorCount = MAX_FRAMES_IN_FLIGHT;
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
-    sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 4;
+    sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 5;   // (+ the light probes' state, ADR-0627)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
-    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 14;   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
+    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 16;   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -4390,6 +4451,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSets() {
+    if (!createGiResources()) return false;   // (the light probes' stand-in: set 0's bindings 20-22 hold something, ADR-0627)
     std::array<VkDescriptorSetLayout, MAX_FRAMES_IN_FLIGHT> layouts;
     layouts.fill(descriptorSetLayout);
     VkDescriptorSetAllocateInfo alloc{};
@@ -4472,6 +4534,7 @@ bool VulkanRenderer::Impl::createDescriptorSets() {
     }
     // Binding 2 (env) is written after createMaterialResources, once the default
     // texture exists (see initialize()).
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) writeGlobalGi(i);   // (the light probes, ADR-0627)
     return true;
 }
 
@@ -9010,6 +9073,14 @@ void VulkanRenderer::shutdown() {
     if (impl->rtPool) vkDestroyDescriptorPool(impl->device, impl->rtPool, nullptr);
     if (impl->rtSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->rtSetLayout, nullptr);
     impl->rtPipe = VK_NULL_HANDLE; impl->rtLayout = VK_NULL_HANDLE; impl->rtPool = VK_NULL_HANDLE; impl->rtSetLayout = VK_NULL_HANDLE;
+    // the light probes (ADR-0627)
+    impl->destroyGiResources();
+    if (impl->giPipe) vkDestroyPipeline(impl->device, impl->giPipe, nullptr);
+    if (impl->giLayout) vkDestroyPipelineLayout(impl->device, impl->giLayout, nullptr);
+    if (impl->giPool) vkDestroyDescriptorPool(impl->device, impl->giPool, nullptr);
+    if (impl->giSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->giSetLayout, nullptr);
+    for (VkQueryPool& q : impl->giTimePool) if (q) { vkDestroyQueryPool(impl->device, q, nullptr); q = VK_NULL_HANDLE; }
+    impl->giPipe = VK_NULL_HANDLE; impl->giLayout = VK_NULL_HANDLE; impl->giPool = VK_NULL_HANDLE; impl->giSetLayout = VK_NULL_HANDLE;
     if (impl->allocator) { vmaDestroyAllocator(impl->allocator); impl->allocator = nullptr; }
     vkDestroyDevice(impl->device, nullptr);
     impl->device = VK_NULL_HANDLE;
@@ -9431,9 +9502,35 @@ void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t sta
 
 void VulkanRenderer::Impl::recordRayScene(VkCommandBuffer cmd) {
     // (the rays reflect only under the physical sky -- raysThisFrame -- so without it the structures are not built)
-    if (!rayQuery || !rtReflectFrame || !rt.ready() || cpuGlobals.counts[2] != 2) return;
+    // (...or for the light probes: ADR-0627)
+    if (!rayQuery || !(rtReflectFrame || giSet.on) || !rt.ready() || cpuGlobals.counts[2] != 2) {
+        recordGi(cmd);   // (no near scene this frame: the probes' resources made ready, nothing gathered)
+        return;
+    }
     // (a mesh removed since the engine handed the list over has left it: removeMesh)
+    const int tf = currentFrame;
+    if (giTimePool[tf]) {
+        if (giTimeWritten[tf]) {   // (this slot's last frame has finished: its fence was waited)
+            uint64_t t[4] = {};
+            if (vkGetQueryPoolResults(device, giTimePool[tf], 0, 3, sizeof(t), t, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+                giSceneMs += (t[1] - t[0]) * gpuTickNs * 1e-6;
+                giUpdateMs += (t[2] - t[1]) * gpuTickNs * 1e-6;
+                if (++giTimeFrames == 120) {
+                    LOG_INFO << "[gi] ms per frame on the GPU: the near scene's build " << giSceneMs / 120 << ", the light probes' update "
+                             << giUpdateMs / 120 << " (" << (giSet.on ? std::min(giSet.probesPerFrame, giProbes) : 0) << " probes of " << giProbes << ")";
+                    giSceneMs = giUpdateMs = 0;
+                    giTimeFrames = 0;
+                }
+            }
+        }
+        vkCmdResetQueryPool(cmd, giTimePool[tf], 0, 3);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, giTimePool[tf], 0);
+        giTimeWritten[tf] = true;
+    }
     rt.record(cmd, currentFrame, frameCounter, rtInstances);
+    if (giTimePool[tf]) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, giTimePool[tf], 1);
+    recordGi(cmd);
+    if (giTimePool[tf]) vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, giTimePool[tf], 2);
     static const bool log = std::getenv("RT_DUMP_STATS") != nullptr;
     if (log && frameCounter >= rtLogged + 300) {
         rtLogged = frameCounter;
@@ -9536,12 +9633,12 @@ bool VulkanRenderer::Impl::raysThisFrame() {
     return false;
 }
 
-void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
-    // (as decided at the upload; the top level gone since -- its build failed -- leaves this frame unreflected near)
-    if (!raysFrame || !rt.hasTopLevel()) return;
-    const int f = currentFrame;
-    // this frame's hit-shading rows
+// THE HIT-SHADING ROWS for this frame's slot (rt_hit.glsl's RtInsts), uploaded once a frame by whichever pass wants them
+// first -- the light probes' update (before the scene pass) or the reflection rays (after it)
+bool VulkanRenderer::Impl::uploadRtRows(int f) {
+    if (rtRowsUploadedFrame == frameCounter) return rtRowBuf[f] != VK_NULL_HANDLE;
     const VkDeviceSize bytes = rtRows.size() * sizeof(RtInstGpu);
+    if (bytes == 0) return false;
     if (rtRowCap[f] < bytes) {
         if (rtRowBuf[f]) vmaDestroyBuffer(allocator, rtRowBuf[f], rtRowAlloc[f]);   // (this slot's last frame has finished)
         rtRowBuf[f] = VK_NULL_HANDLE;
@@ -9554,12 +9651,336 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
         ai.usage = VMA_MEMORY_USAGE_AUTO;
         ai.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
         VmaAllocationInfo got{};
-        if (vmaCreateBuffer(allocator, &bi, &ai, &rtRowBuf[f], &rtRowAlloc[f], &got) != VK_SUCCESS) return;
+        if (vmaCreateBuffer(allocator, &bi, &ai, &rtRowBuf[f], &rtRowAlloc[f], &got) != VK_SUCCESS) return false;
         rtRowMapped[f] = got.pMappedData;
         rtRowCap[f] = bi.size;
     }
     std::memcpy(rtRowMapped[f], rtRows.data(), static_cast<std::size_t>(bytes));
     vmaFlushAllocation(allocator, rtRowAlloc[f], 0, bytes);
+    rtRowsUploadedFrame = frameCounter;
+    return true;
+}
+
+// ---- THE LIGHT PROBES (ADR-0627) ----
+
+void VulkanRenderer::Impl::destroyGiResources() {
+    if (giIrrView) vkDestroyImageView(device, giIrrView, nullptr);
+    if (giDistView) vkDestroyImageView(device, giDistView, nullptr);
+    if (giIrrImage) vkDestroyImage(device, giIrrImage, nullptr);
+    if (giDistImage) vkDestroyImage(device, giDistImage, nullptr);
+    if (giIrrMemory) vkFreeMemory(device, giIrrMemory, nullptr);
+    if (giDistMemory) vkFreeMemory(device, giDistMemory, nullptr);
+    if (giStateBuf) vkDestroyBuffer(device, giStateBuf, nullptr);
+    if (giStateMem) vkFreeMemory(device, giStateMem, nullptr);
+    giIrrView = giDistView = VK_NULL_HANDLE;
+    giIrrImage = giDistImage = VK_NULL_HANDLE;
+    giIrrMemory = giDistMemory = giStateMem = VK_NULL_HANDLE;
+    giStateBuf = VK_NULL_HANDLE;
+}
+
+// the atlases (a tile a probe: 8 x 8 irradiance, 16 x 16 distance, 128 probes to an atlas row) and the state buffer,
+// for the settings' probes -- or one probe's worth when off, so set 0's bindings always hold something
+bool VulkanRenderer::Impl::createGiResources() {
+    destroyGiResources();
+    int probes = 1;
+    if (giSet.on) {
+        probes = 0;
+        for (int c = 0; c < 2; ++c) probes += giSet.counts[c][0] * giSet.counts[c][1] * giSet.counts[c][2];
+    }
+    giProbes = probes;
+    giPerRow = std::min(probes, 128);
+    giRows = (probes + giPerRow - 1) / giPerRow;
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (!createColorTarget(static_cast<uint32_t>(giPerRow * 8), static_cast<uint32_t>(giRows * 8), VK_FORMAT_R16G16B16A16_SFLOAT, use,
+                           giIrrImage, giIrrMemory, giIrrView) ||
+        !createColorTarget(static_cast<uint32_t>(giPerRow * 16), static_cast<uint32_t>(giRows * 16), VK_FORMAT_R16G16_SFLOAT, use,
+                           giDistImage, giDistMemory, giDistView))
+        return false;
+    const VkDeviceSize bytes = sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float) + static_cast<VkDeviceSize>(probes) * 16;
+    giGroundDirty[0] = giGroundDirty[1] = !giGroundH[0].empty() || !giGroundH[1].empty();
+    if (!createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
+                      giStateBuf, giStateMem))
+        return false;
+    giFresh = true;
+    giCursor = 0;
+    return true;
+}
+
+// set 0's bindings 20-22 in one frame's set
+void VulkanRenderer::Impl::writeGlobalGi(int frame) {
+    if (!giStateBuf || !giIrrView || !giDistView || !brdfLutSampler) return;
+    VkDescriptorBufferInfo state{giStateBuf, 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo irr{brdfLutSampler, giIrrView, VK_IMAGE_LAYOUT_GENERAL};    // (clamp + linear)
+    VkDescriptorImageInfo dist{brdfLutSampler, giDistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[3]{};
+    for (int k = 0; k < 3; ++k) {
+        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[k].dstSet = descriptorSets[frame];
+        w[k].dstBinding = static_cast<uint32_t>(20 + k);
+        w[k].descriptorCount = 1;
+        w[k].descriptorType = k == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    }
+    w[0].pBufferInfo = &state;
+    w[1].pImageInfo = &irr;
+    w[2].pImageInfo = &dist;
+    vkUpdateDescriptorSets(device, 3, w, 0, nullptr);
+}
+
+// gi_update.comp's pipeline: set 0 the frame's, set 1 the near scene (0), the hit rows (1), the two atlases (2, 3)
+bool VulkanRenderer::Impl::ensureGiPipeline() {
+    if (giPipe) return true;
+    if (giPipeFailed) return false;
+    giPipeFailed = true;
+    VkDescriptorSetLayoutBinding b[8]{};   // (+ 4..7 the terrain's layer textures: rays landing on the ground)
+    const VkDescriptorType types[8] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+    for (int k = 0; k < 8; ++k) {
+        b[k].binding = static_cast<uint32_t>(k);
+        b[k].descriptorType = types[k];
+        b[k].descriptorCount = 1;
+        b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 8;
+    li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &giSetLayout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * MAX_FRAMES_IN_FLIGHT}};
+    VkDescriptorPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pi.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pi.poolSizeCount = 4;
+    pi.pPoolSizes = sz;
+    if (vkCreateDescriptorPool(device, &pi, nullptr, &giPool) != VK_SUCCESS) return false;
+    for (int f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f) {
+        VkDescriptorSetAllocateInfo a{};
+        a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        a.descriptorPool = giPool;
+        a.descriptorSetCount = 1;
+        a.pSetLayouts = &giSetLayout;
+        if (vkAllocateDescriptorSets(device, &a, &giSets[f]) != VK_SUCCESS) return false;
+    }
+    const VkDescriptorSetLayout sls[2] = {descriptorSetLayout, giSetLayout};
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
+    VkPipelineLayoutCreateInfo pl{};
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = 2;
+    pl.pSetLayouts = sls;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(device, &pl, nullptr, &giLayout) != VK_SUCCESS) return false;
+    VkShaderModule mod = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/gi_update.comp.spv");
+    if (!mod) return false;
+    VkComputePipelineCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.layout = giLayout;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &giPipe);
+    vkDestroyShaderModule(device, mod, nullptr);
+    if (r != VK_SUCCESS) return false;
+    giPipeFailed = false;
+    LOG_INFO << "[gi] the light probes' update ready (gi_update.comp)";
+    return true;
+}
+
+// This frame's probes: new resources cleared first; then the boxes placed round the camera (the header), and this
+// frame's share of the probes gathered against the near scene just built. Called after the near scene's build, before
+// the scene pass reads the atlases.
+void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
+    if (!giStateBuf || !giIrrImage || !giDistImage) return;
+    const VkPipelineStageFlags CS = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, FS = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    auto imageBarrier = [&](VkImage image, VkImageLayout from, VkAccessFlags src, VkAccessFlags dst, VkPipelineStageFlags srcStage,
+                            VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier ib{};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib.srcAccessMask = src;
+        ib.dstAccessMask = dst;
+        ib.oldLayout = from;
+        ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = image;
+        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    };
+    auto bufferBarrier = [&](VkAccessFlags src, VkAccessFlags dst, VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+        VkBufferMemoryBarrier bb{};
+        bb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        bb.srcAccessMask = src;
+        bb.dstAccessMask = dst;
+        bb.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        bb.buffer = giStateBuf;
+        bb.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 1, &bb, 0, nullptr);
+    };
+    if (giFresh) {   // cleared, and every slot marked unfilled (-1.0: no probe's grid index, not live)
+        const VkPipelineStageFlags TX = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TX);
+        imageBarrier(giDistImage, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TX);
+        const VkClearColorValue zero{};
+        const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdClearColorImage(cmd, giIrrImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        vkCmdClearColorImage(cmd, giDistImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        vkCmdFillBuffer(cmd, giStateBuf, 0, VK_WHOLE_SIZE, 0xBF800000u);
+        const VkAccessFlags RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
+        imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
+        bufferBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
+        giFresh = false;
+    }
+    if (!giSet.on || !rt.hasTopLevel() || !uploadRtRows(currentFrame) || !ensureGiPipeline()) return;
+    // THE BOXES round the camera: each one's first probe's grid index (the camera's own, less half the box), and the
+    // header gi_common reads
+    GiHeader h{};
+    const double cam[3] = {cpuGlobals.cameraPosition[0], cpuGlobals.cameraPosition[1], cpuGlobals.cameraPosition[2]};
+    int first = 0;
+    for (int c = 0; c < 2; ++c) {
+        const double sp = giSet.spacing[c];
+        for (int k = 0; k < 3; ++k) {
+            h.origin[c][k] = static_cast<float>(giBoxFirst(c, cam[k], k));
+            h.counts[c][k] = giSet.counts[c][k];
+        }
+        for (int k = 0; k < 4; ++k) h.ground[c][k] = giGroundInfo[c][k];
+        h.origin[c][3] = static_cast<float>(sp);
+        h.counts[c][3] = first;
+        first += giSet.counts[c][0] * giSet.counts[c][1] * giSet.counts[c][2];
+    }
+    h.params[0] = giSurfacesFrame ? 1.0f : 2.0f;   // (2: gathering, the surfaces not using them -- `overlay gi off`)
+    h.params[1] = static_cast<float>(giSet.fadeProbes);
+    h.params[2] = static_cast<float>(giSet.normalBias);
+    h.params[3] = static_cast<float>(giSet.viewBias);
+    h.atlas[0] = giPerRow;
+    h.atlas[1] = giRows;
+    h.atlas[2] = static_cast<int32_t>(++giFrameNo);
+    h.atlas[3] = giProbes;
+    // (last frame's reads of the header -- the scene pass's -- before this write)
+    bufferBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS | FS, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    vkCmdUpdateBuffer(cmd, giStateBuf, 0, sizeof(GiHeader), &h);
+    for (int c = 0; c < 2; ++c)   // (a box's ground, when the engine handed new columns over)
+        if (giGroundDirty[c] && !giGroundH[c].empty()) {
+            vkCmdUpdateBuffer(cmd, giStateBuf, sizeof(GiHeader) + static_cast<VkDeviceSize>(c) * kGiGroundMax * sizeof(float),
+                              giGroundH[c].size() * sizeof(float), giGroundH[c].data());
+            giGroundDirty[c] = false;
+        }
+    bufferBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, CS | FS);
+    // ...this frame's share of the probes
+    const int f = currentFrame;
+    VkAccelerationStructureKHR tl = rt.topLevel();
+    VkWriteDescriptorSetAccelerationStructureKHR asw{};
+    asw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+    asw.accelerationStructureCount = 1;
+    asw.pAccelerationStructures = &tl;
+    VkDescriptorBufferInfo rows{rtRowBuf[f], 0, VK_WHOLE_SIZE};
+    VkDescriptorImageInfo irr{VK_NULL_HANDLE, giIrrView, VK_IMAGE_LAYOUT_GENERAL}, dist{VK_NULL_HANDLE, giDistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorImageInfo layer[4];
+    for (int k = 0; k < 4; ++k) {   // (the terrain's layers as last drawn; the default texture before any)
+        const GpuTexture* t = giTerrainTex[k].valid() ? textures.get(giTerrainTex[k]) : nullptr;
+        layer[k] = {textureSampler, t && t->view ? t->view : defaultTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    }
+    VkWriteDescriptorSet w[8]{};
+    const VkDescriptorType types[8] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
+    for (int k = 0; k < 8; ++k) {
+        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[k].dstSet = giSets[f];
+        w[k].dstBinding = static_cast<uint32_t>(k);
+        w[k].descriptorCount = 1;
+        w[k].descriptorType = types[k];
+        if (k >= 4) w[k].pImageInfo = &layer[k - 4];
+    }
+    w[0].pNext = &asw;
+    w[1].pBufferInfo = &rows;
+    w[2].pImageInfo = &irr;
+    w[3].pImageInfo = &dist;
+    vkUpdateDescriptorSets(device, 8, w, 0, nullptr);
+    const VkAccessFlags RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    // (last frame's reads of the atlases -- the scene pass's -- before this frame's writes)
+    imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
+    imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
+    const uint32_t count = static_cast<uint32_t>(std::min(giSet.probesPerFrame, giProbes));
+    static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
+    struct { uint32_t first, total; float hysteresis, reach, glow, pad[3]; } push{giCursor % static_cast<uint32_t>(giProbes),
+                                                                                  static_cast<uint32_t>(giProbes),
+                                                                                  static_cast<float>(giSet.hysteresis),
+                                                                                  static_cast<float>(giSet.rayReach), noGlow ? 0.0f : 1.0f,
+                                                                                  {0.0f, 0.0f, 0.0f}};
+    const uint32_t frameSlot = 0;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 1, 1, &giSets[f], 0, nullptr);
+    vkCmdPushConstants(cmd, giLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, count, 1, 1);
+    giCursor = (giCursor + count) % static_cast<uint32_t>(giProbes);
+    // ...read by the scene pass (and the next frame's update)
+    imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
+    imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
+    bufferBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
+}
+
+bool VulkanRenderer::giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const {
+    if (!impl->giSet.on || box < 0 || box > 1) return false;
+    spacing = impl->giSet.spacing[box];
+    nx = impl->giSet.counts[box][0];
+    nz = impl->giSet.counts[box][2];
+    x0 = impl->giBoxFirst(box, camera.x, 0) * spacing;
+    z0 = impl->giBoxFirst(box, camera.z, 2) * spacing;
+    return nx * nz <= Impl::kGiGroundMax;
+}
+
+void VulkanRenderer::setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) {
+    if (box < 0 || box > 1 || nx * nz > Impl::kGiGroundMax || static_cast<int>(heights.size()) != nx * nz) return;
+    impl->giGroundInfo[box][0] = static_cast<float>(x0);
+    impl->giGroundInfo[box][1] = static_cast<float>(z0);
+    impl->giGroundInfo[box][2] = static_cast<float>(spacing);
+    impl->giGroundInfo[box][3] = static_cast<float>(nx);
+    impl->giGroundH[box] = heights;
+    impl->giGroundDirty[box] = true;
+}
+
+void VulkanRenderer::setGlobalIllumination(const GiSettings& settings) {
+    if (!impl->device) return;
+    GiSettings s = settings;
+    if (!impl->rayQuery) s.on = false;   // (no ray queries: the sky's light, as before)
+    vkDeviceWaitIdle(impl->device);
+    impl->giSet = s;
+    if (!impl->createGiResources()) {
+        LOG_WARN << "[gi] the light probes' resources could not be made: off";
+        impl->giSet.on = false;
+        impl->createGiResources();
+    }
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) impl->writeGlobalGi(i);
+    if (impl->giSet.on) {
+        if (std::getenv("RT_GPU_TIMES"))
+            for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
+                if (!impl->giTimePool[i]) {
+                    VkQueryPoolCreateInfo q{};
+                    q.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+                    q.queryType = VK_QUERY_TYPE_TIMESTAMP;
+                    q.queryCount = 3;
+                    if (vkCreateQueryPool(impl->device, &q, nullptr, &impl->giTimePool[i]) != VK_SUCCESS) impl->giTimePool[i] = VK_NULL_HANDLE;
+                }
+        LOG_INFO << "[gi] light probes on: " << impl->giProbes << " probes (" << s.counts[0][0] << "x" << s.counts[0][1] << "x" << s.counts[0][2]
+                 << " at " << s.spacing[0] << " m, " << s.counts[1][0] << "x" << s.counts[1][1] << "x" << s.counts[1][2] << " at "
+                 << s.spacing[1] << " m), " << std::min(s.probesPerFrame, impl->giProbes) << " a frame";
+    }
+}
+
+void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
+    // (as decided at the upload; the top level gone since -- its build failed -- leaves this frame unreflected near)
+    if (!raysFrame || !rt.hasTopLevel()) return;
+    const int f = currentFrame;
+    if (!uploadRtRows(f)) return;
     // its set: the views of this frame (the targets are recreated on a resize), the near scene as it is now
     VkDescriptorImageInfo img[9]{};
     img[0] = {gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
@@ -10235,6 +10656,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
 
 void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
                               const RenderMaterial& material) {
+    if (material.surface() == RenderMaterial::Surface::TerrainLayers)   // (the light probes' ground, ADR-0627)
+        impl->giTerrainTex = {material.albedoMap, material.metallicRoughnessMap, material.normalMap, material.aoMap};
     DrawItem item;
     item.mesh = handle;
     item.drawClass = drawClassHint;
@@ -10751,6 +11174,7 @@ void VulkanRenderer::endFrame() {
     impl->cloudStepsFrame = cloudStepsOverride;
     impl->lensEnabledFrame = lensEffectsEnabled;
     impl->debugViewFrame = debugView;
+    impl->giSurfacesFrame = giSurfaces;   // (the light probes' light on surfaces this frame: `overlay gi`)
     // Carry the debug-view selector into the globals UBO (the unused counts.w) so
     // the lit pass can write debug content (shadow/albedo/facing/cascades/depth)
     // into the HDR target; composite shows those raw. Buffer views (AO/SSR/

@@ -1,0 +1,88 @@
+// A RAY'S HIT IN THE NEAR SCENE, SHADED (ADR-0376; shared since ADR-0627 by the reflection rays, rt_reflect.comp, and
+// the light probes' rays, gi_update.comp): the surface's own triangle -- its vertex colour and material, its geometric
+// normal -- lit by the frame's lights as the scene pass lights a surface (evaluateLighting), the sun's shadow by a ray
+// through the same scene and the clouds', and its indirect light from `indirect` (the sky's harmonics, or the probes').
+// The includer #defines RT_SCENE_BINDING and RT_INSTS_BINDING (set 1) before including this: the top level and the
+// instances' rows are declared here.
+
+layout(buffer_reference, std430, buffer_reference_align = 4) readonly buffer Words { uint w[]; };
+
+// one per top-level instance (its custom index): the mesh's buffers and the instance's material
+struct RtInst {
+    vec4 albedoRough;     // rgb albedo, a roughness
+    vec4 emissionMetal;   // rgb emission, a metallic
+    uvec2 vertices;       // device addresses
+    uvec2 indices;
+    uint strideWords;     // 8: the 32-byte packed vertex, 14: the 56-byte full one
+    uint packed;
+    uint flags;           // RenderMaterial flags (32: emission tinted by the vertex colour)
+    uint pad;
+};
+layout(set = 1, binding = RT_SCENE_BINDING) uniform accelerationStructureEXT nearScene;
+layout(std430, set = 1, binding = RT_INSTS_BINDING) readonly buffer RtInsts { RtInst inst[]; };
+
+vec3 rtVertexPos(Words vb, uint stride, uint v) {
+    uint b = v * stride;
+    return vec3(uintBitsToFloat(vb.w[b]), uintBitsToFloat(vb.w[b + 1]), uintBitsToFloat(vb.w[b + 2]));
+}
+vec3 rtVertexColor(Words vb, uint stride, uint packed, uint v) {
+    uint b = v * stride;
+    if (packed != 0u) return unpackUnorm4x8(vb.w[b + 7]).rgb;   // byte 28: unorm8 tint
+    return vec3(uintBitsToFloat(vb.w[b + 11]), uintBitsToFloat(vb.w[b + 12]), uintBitsToFloat(vb.w[b + 13]));
+}
+
+// is the sun hidden from p? (any hit in the near scene; beyond it, the cascades' word is not available here)
+float rtSunVisible(vec3 p, vec3 n, vec3 toSun) {
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
+                          p + n * 0.05, 0.01, toSun, 2000.0);
+    while (rayQueryProceedEXT(q)) {}
+    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+// The hit's surface: where it is, its normal toward the ray, its albedo, material and glow
+struct RtSurface {
+    vec3 P, N, albedo, emission;
+    float metallic, rough;
+    bool back;   // the ray met the face's back (a probe inside geometry sees mostly these)
+};
+RtSurface rtSurfaceAt(int id, int prim, vec2 bc, mat4x3 o2w, vec3 dir) {
+    RtInst I = inst[id];
+    Words ib = Words(I.indices);
+    Words vb = Words(I.vertices);
+    uint i0 = ib.w[prim * 3], i1 = ib.w[prim * 3 + 1], i2 = ib.w[prim * 3 + 2];
+    vec3 p0 = rtVertexPos(vb, I.strideWords, i0), p1 = rtVertexPos(vb, I.strideWords, i1), p2 = rtVertexPos(vb, I.strideWords, i2);
+    vec3 w0 = o2w * vec4(p0, 1.0), w1 = o2w * vec4(p1, 1.0), w2 = o2w * vec4(p2, 1.0);
+    RtSurface s;
+    s.P = w0 * (1.0 - bc.x - bc.y) + w1 * bc.x + w2 * bc.y;
+    // (the engine's front faces wind clockwise seen from their normal's side, MeshBuilder::emitQuad: this cross points
+    // INTO the surface, so a ray meeting the front runs along it -- dot > 0 -- and one meeting the back against it)
+    s.N = normalize(cross(w1 - w0, w2 - w0));
+    s.back = dot(s.N, dir) < 0.0;
+    if (dot(s.N, dir) > 0.0) s.N = -s.N;                       // the face the ray met
+    vec3 tint = rtVertexColor(vb, I.strideWords, I.packed, i0) * (1.0 - bc.x - bc.y) +
+                rtVertexColor(vb, I.strideWords, I.packed, i1) * bc.x + rtVertexColor(vb, I.strideWords, I.packed, i2) * bc.y;
+    s.albedo = I.albedoRough.rgb * tint;
+    // (in the physical sky's units, as the scene pass draws a glow: without the glows' scale, 0.004, every lit
+    // window in a reflection was ~250x the window itself -- Glenn, 2026-11-08: "the nighttime reflections of other
+    // buildings still seems really bright")
+    s.emission = I.emissionMetal.rgb * ((I.flags & 32u) != 0u ? tint : vec3(1.0)) * (skyIsPhysical() ? g.skyPhysical3.z : 1.0);
+    s.metallic = clamp(I.emissionMetal.a, 0.0, 1.0);
+    s.rough = clamp(I.albedoRough.a, 0.04, 1.0);
+    return s;
+}
+
+// ...lit: the frame's lights (the sun's shadow by a ray), `indirect` (E / pi at the hit, ambient-scaled by the caller)
+// on its diffuse part, and its glow
+vec3 rtShade(RtSurface s, vec3 dir, vec3 indirect) {
+    vec3 Vh = -dir;
+    vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
+    vec3 sunShadow = vec3(1.0);
+    if (g.counts.x > 0 && int(g.lights[0].typeRange.x) == 1 && dot(s.N, g.lights[0].directionInner.xyz) > 0.0)
+        sunShadow = vec3(rtSunVisible(s.P, s.N, normalize(g.lights[0].directionInner.xyz)) *
+                         cloudShadow(s.P, normalize(g.lights[0].directionInner.xyz)));   // (ADR-0387)
+    lightMinDist = 0.3;   // (a lamp head's size: a ray's hit is lit from no nearer, the reflections' and the probes' alike)
+    vec3 direct = evaluateLighting(s.P, s.N, Vh, s.albedo, s.metallic, s.rough, f0, sunShadow, false);
+    lightMinDist = 0.0;
+    return direct + s.albedo * (1.0 - s.metallic) * indirect + s.emission;
+}

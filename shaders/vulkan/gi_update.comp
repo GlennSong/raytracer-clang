@@ -1,0 +1,228 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// THE LIGHT PROBES' UPDATE (ADR-0627; gi_common.glsl says what they are): a workgroup a probe, a thread a ray. This
+// frame's share of the probes (pc.first .. + the dispatch's groups, round the whole set) each cast 64 rays into the
+// near scene (the reflection rays' top level, rt_hit.glsl), in directions turned anew every frame:
+// - a hit is shaded as a reflection's hit is (the frame's lights, the sun's shadow ray) with the probes' own light as
+//   its indirect part -- last frames', so the bounces build up frame by frame;
+// - a miss is the sky's radiance that way.
+// Then the probe's tiles: each irradiance texel the cosine-weighted mean of the rays round its direction, each
+// distance texel the rays' mean distance and its square, both blended with what the tile held (`hysteresis`), and the
+// border copied for the filter. A probe whose rays mostly meet back faces is inside geometry: marked dead, the
+// surfaces leave it out. A probe new to its slot (the box scrolled) starts afresh.
+#define GI_STATE_WRITABLE
+#define TERRAIN_NO_DERIVATIVES
+#include "sky_common.glsl"
+#include "globals.glsl"
+#include "lighting_common.glsl"
+#include "gi_common.glsl"
+#include "terrain_albedo.glsl"
+
+layout(local_size_x = 64) in;
+
+#define RT_SCENE_BINDING 0
+#define RT_INSTS_BINDING 1
+#include "rt_hit.glsl"
+layout(set = 1, binding = 2, rgba16f) uniform coherent image2D irrAtlas;    // rgb E / pi
+layout(set = 1, binding = 3, rg16f) uniform coherent image2D distAtlas;     // r mean distance, g mean square
+// the terrain's layers (grass, dirt, sand, rock), for a ray that lands on the ground (terrain_albedo.glsl)
+layout(set = 1, binding = 4) uniform sampler2D grassTex;
+layout(set = 1, binding = 5) uniform sampler2D dirtTex;
+layout(set = 1, binding = 6) uniform sampler2D sandTex;
+layout(set = 1, binding = 7) uniform sampler2D rockTex;
+
+layout(push_constant) uniform Push {
+    uint first;         // this frame's first probe, in the round of all of them
+    uint total;         // probes in all
+    float hysteresis;   // how much of what a tile held stays (0.97: ~30 updates to settle)
+    float maxDist;      // a ray's reach (m)
+    float glow;         // how much of a hit's own glow (a lit window, a lamp's head) the probes take (1; RT_GI_NO_GLOW=1: 0)
+    float pad0, pad1, pad2;
+} pc;
+
+const int RAYS = 64;
+shared vec3 sDir[RAYS];
+shared vec3 sRad[RAYS];
+shared float sDist[RAYS];
+shared int sBack;
+
+// the frame's turn of the ray pattern (a rotation from a hash of the frame number)
+mat3 frameTurn(uint f) {
+    uint h = f * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    float a = float(h & 0xFFFFu) / 65536.0 * 6.2831853, b = float(h >> 16u) / 65536.0 * 2.0 - 1.0;
+    vec3 axis = normalize(vec3(cos(a) * sqrt(1.0 - b * b), b, sin(a) * sqrt(1.0 - b * b)));
+    float ang = float((h * 2654435761u) & 0xFFFFu) / 65536.0 * 6.2831853;
+    float c = cos(ang), s = sin(ang), t = 1.0 - c;
+    vec3 u = axis;
+    return mat3(t * u.x * u.x + c, t * u.x * u.y + s * u.z, t * u.x * u.z - s * u.y,
+                t * u.x * u.y - s * u.z, t * u.y * u.y + c, t * u.y * u.z + s * u.x,
+                t * u.x * u.z + s * u.y, t * u.y * u.z - s * u.x, t * u.z * u.z + c);
+}
+// the i-th of n directions spread evenly over the sphere (the spherical Fibonacci set)
+vec3 fibonacciDir(int i, int n) {
+    float phi = 2.0 * 3.14159265 * fract(float(i) * 0.61803398875);
+    float y = 1.0 - (2.0 * float(i) + 1.0) / float(n);
+    float r = sqrt(max(0.0, 1.0 - y * y));
+    return vec3(cos(phi) * r, y, sin(phi) * r);
+}
+
+void copyBorder(bool irr, ivec2 corner, int T, int lane) {
+    // a tile's border from its inside, mirrored as the octahedron folds (each edge's neighbour across the fold)
+    for (int k = lane; k < 4 * T; k += RAYS) {
+        int side = k / T, i = k % T;
+        ivec2 dst, src;
+        if (side == 0) { dst = ivec2(i, 0);         src = ivec2(T - 1 - i, 1); }
+        else if (side == 1) { dst = ivec2(i, T - 1); src = ivec2(T - 1 - i, T - 2); }
+        else if (side == 2) { dst = ivec2(0, i);     src = ivec2(1, T - 1 - i); }
+        else { dst = ivec2(T - 1, i);                src = ivec2(T - 2, T - 1 - i); }
+        if (i == 0 || i == T - 1) {   // the corners: the opposite inner corner
+            ivec2 c = dst;
+            src = ivec2(c.x == 0 ? T - 2 : 1, c.y == 0 ? T - 2 : 1);
+        }
+        if (irr) imageStore(irrAtlas, corner + dst, imageLoad(irrAtlas, corner + src));
+        else imageStore(distAtlas, corner + dst, imageLoad(distAtlas, corner + src));
+    }
+}
+
+void main() {
+    uint linear = (pc.first + gl_WorkGroupID.x) % max(pc.total, 1u);
+    int lane = int(gl_LocalInvocationIndex);
+    // which cascade, and where in its box
+    int c = 0;
+    int local = int(linear);
+    for (; c < GI_CASCADES - 1; ++c) {
+        int n = giCounts[c].x * giCounts[c].y * giCounts[c].z;
+        if (local < n) break;
+        local -= n;
+    }
+    ivec3 n = giCounts[c].xyz;
+    ivec3 i3 = ivec3(local % n.x, (local / n.x) % n.y, local / (n.x * n.y));
+    ivec3 gi = ivec3(giOrigin[c].xyz) + i3;             // the probe's grid index
+    int slot = giSlot(c, gi);
+    vec3 probeP = vec3(gi) * giOrigin[c].w;
+    bool fresh = any(notEqual(ivec3(giSlotData[slot].xyz), gi)) || giSlotData[slot].w < 0.0;
+
+    // ITS RAYS
+    if (lane == 0) sBack = 0;
+    barrier();
+    // (a probe under the ground -- the terrain is not in the near scene, so its rays would see the sky through it -- is
+    // dead, as one inside a building is)
+    float groundHere;
+    const bool hasGround = giGroundAt(c, probeP.xz, groundHere);
+    const bool underground = hasGround && probeP.y < groundHere - 0.05;
+    vec3 dir = normalize(frameTurn(uint(giAtlas.z)) * fibonacciDir(lane, RAYS));
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsOpaqueEXT, 0xFF, probeP, 0.02, dir, pc.maxDist);
+    while (rayQueryProceedEXT(q)) {}
+    vec3 rad;
+    float dist;
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        dist = rayQueryGetIntersectionTEXT(q, true);
+        RtSurface hit = rtSurfaceAt(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),
+                                    rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
+                                    rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true), dir);
+        if (hit.back) {
+            atomicAdd(sBack, 1);
+            rad = vec3(0.0);
+            dist *= 0.2;                                    // (a back face: the probe sees into geometry, near)
+        } else {
+            // its indirect light: the probes' (last frames'), the sky's past them
+            float cov;
+            vec3 probes = giIrradiance(hit.P, hit.N, -dir, cov);
+            vec3 skyE = skyIsPhysical() ? skyIrradianceSH(hit.N) : g.skyHorizon.rgb * 0.5;
+            hit.emission *= pc.glow;
+            rad = rtShade(hit, dir, mix(skyE, probes, cov) * g.ambient.rgb);
+        }
+    } else {
+        dist = pc.maxDist;
+        rad = skyIsPhysical() ? skyViewRadiance(dir) : mix(g.skyHorizon.rgb, g.skyZenith.rgb, clamp(dir.y, 0.0, 1.0));
+        // THE GROUND (ADR-0627): going down and meeting nothing in the near scene, the ray lands on the terrain -- the
+        // plane at the ground's height under the probe, then once more at the height where it landed (a slope) -- and
+        // takes the ground's own colour (terrain_albedo.glsl: its layers by the cover map, its macro shading), lit as a
+        // hit is: the sun with a shadow ray through the near scene, the sky's light
+        if (hasGround && dir.y < -0.02 && !underground) {
+            float t = (groundHere - probeP.y) / dir.y;
+            float h2;
+            if (giGroundAt(c, (probeP + dir * t).xz, h2)) t = (h2 - probeP.y) / dir.y;
+            if (t > 0.0 && t < pc.maxDist) {
+                RtSurface gnd;
+                gnd.P = probeP + dir * t;
+                float hx0, hx1, hz0, hz1;
+                const float e = giGround[c].z;
+                giGroundAt(c, gnd.P.xz - vec2(e, 0.0), hx0); giGroundAt(c, gnd.P.xz + vec2(e, 0.0), hx1);
+                giGroundAt(c, gnd.P.xz - vec2(0.0, e), hz0); giGroundAt(c, gnd.P.xz + vec2(0.0, e), hz1);
+                gnd.N = normalize(vec3(-(hx1 - hx0) / (2.0 * e), 1.0, -(hz1 - hz0) / (2.0 * e)));
+                vec4 cover, macro;
+                if (!terrainMapsAt(gnd.P, cover, macro)) cover = vec4(1.0, 0.0, 0.0, 0.0);   // (no maps: the grass layer)
+                gRockTone = macro.z;
+                gMacro = macro;
+                gnd.albedo = terrainMacroShade(terrainLayers(grassTex, dirtTex, sandTex, rockTex, cover.rgb, cover.a, gnd.P, gnd.N), macro);
+                gnd.emission = vec3(0.0);
+                gnd.metallic = 0.0;
+                gnd.rough = 0.95;
+                gnd.back = false;
+                vec3 skyE = skyIsPhysical() ? skyIrradianceSH(gnd.N) : g.skyHorizon.rgb * 0.5;
+                rad = rtShade(gnd, dir, skyE * g.ambient.rgb);
+                dist = t;
+            }
+        }
+    }
+    if (underground) {
+        atomicAdd(sBack, 1);
+        rad = vec3(0.0);
+        dist = 0.05;
+    }
+    // (a ray's light kept under 16 times the screen's white: a hit beside a lamp -- its own housing a hand's width
+    // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare)
+    float lum = dot(rad, vec3(0.2126, 0.7152, 0.0722));
+    float cap = 16.0 / max(g.cameraPosition.w, 1e-8);
+    if (lum > cap) rad *= cap / lum;
+    if (any(isnan(rad)) || any(isinf(rad))) rad = vec3(0.0);
+    sDir[lane] = dir;
+    sRad[lane] = rad;
+    sDist[lane] = dist;
+    barrier();
+
+    // ITS TILES
+    float keep = fresh ? 0.0 : pc.hysteresis;
+    ivec2 irrCorner = giTileCorner(slot, GI_IRR_TILE), distCorner = giTileCorner(slot, GI_DIST_TILE);
+    if (lane < GI_IRR_IN * GI_IRR_IN) {
+        ivec2 t = ivec2(lane % GI_IRR_IN, lane / GI_IRR_IN);
+        vec3 tdir = giOctDecode((vec2(t) + 0.5) / float(GI_IRR_IN) * 2.0 - 1.0);
+        vec3 sum = vec3(0.0);
+        float wsum = 0.0;
+        for (int r = 0; r < RAYS; ++r) {
+            float w = max(dot(tdir, sDir[r]), 0.0);
+            sum += sRad[r] * w;
+            wsum += w;
+        }
+        vec3 e = wsum > 1e-4 ? sum / wsum : vec3(0.0);
+        ivec2 at = irrCorner + t + 1;
+        vec3 old = imageLoad(irrAtlas, at).rgb;
+        imageStore(irrAtlas, at, vec4(mix(e, old, keep), 1.0));
+    }
+    for (int k = lane; k < GI_DIST_IN * GI_DIST_IN; k += RAYS) {
+        ivec2 t = ivec2(k % GI_DIST_IN, k / GI_DIST_IN);
+        vec3 tdir = giOctDecode((vec2(t) + 0.5) / float(GI_DIST_IN) * 2.0 - 1.0);
+        float m1 = 0.0, m2 = 0.0, wsum = 0.0;
+        for (int r = 0; r < RAYS; ++r) {
+            float w = pow(max(dot(tdir, sDir[r]), 0.0), 50.0);
+            m1 += sDist[r] * w;
+            m2 += sDist[r] * sDist[r] * w;
+            wsum += w;
+        }
+        ivec2 at = distCorner + t + 1;
+        vec2 old = imageLoad(distAtlas, at).rg;
+        vec2 m = wsum > 1e-6 ? vec2(m1, m2) / wsum : old;
+        imageStore(distAtlas, at, vec4(mix(m, old, keep), 0.0, 0.0));
+    }
+    memoryBarrierImage();
+    barrier();
+    copyBorder(true, irrCorner, GI_IRR_TILE, lane);
+    copyBorder(false, distCorner, GI_DIST_TILE, lane);
+    if (lane == 0) giSlotData[slot] = vec4(vec3(gi), sBack > RAYS / 4 ? 0.0 : 1.0);   // (inside geometry: dead)
+}

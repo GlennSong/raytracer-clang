@@ -9336,6 +9336,30 @@ bool LevelLoader::load(const std::string& path,
             world.add<DrawPolicy>(world.create(), p);
         }
     }
+    // "render.gi": the light probes (ADR-0627): on with the block, off without it (a level loaded after one that had
+    // them does not keep them). Each key optional; the defaults are Renderer::GiSettings'.
+    {
+        Renderer::GiSettings gi;
+        if (root.contains("render") && root["render"].is_object() && root["render"].contains("gi") && root["render"]["gi"].is_object()) {
+            const auto& j = root["render"]["gi"];
+            gi.on = j.value("on", true);
+            if (j.contains("spacing") && j["spacing"].is_array() && j["spacing"].size() == 2)
+                for (int c = 0; c < 2; ++c) gi.spacing[c] = j["spacing"][c].get<Real>();
+            if (j.contains("counts") && j["counts"].is_array() && j["counts"].size() == 2)
+                for (int c = 0; c < 2; ++c)
+                    if (j["counts"][c].is_array() && j["counts"][c].size() == 3)
+                        for (int k = 0; k < 3; ++k) gi.counts[c][k] = std::clamp(j["counts"][c][k].get<int>(), 2, 64);
+            gi.probesPerFrame = std::max(1, j.value("probesPerFrame", gi.probesPerFrame));
+            gi.hysteresis = std::clamp(j.value("hysteresis", gi.hysteresis), 0.0, 0.995);
+            gi.rayReach = j.value("rayReach", gi.rayReach);
+            gi.normalBias = j.value("normalBias", gi.normalBias);
+            gi.viewBias = j.value("viewBias", gi.viewBias);
+            gi.fadeProbes = j.value("fadeProbes", gi.fadeProbes);
+        }
+        // (RT_GI=0: off, the A/B; RT_GI=1: on with the defaults where the level has no block -- shots before the data)
+        if (const char* e = std::getenv("RT_GI")) gi.on = std::string(e) == "1" ? true : gi.on && std::string(e) != "0";
+        renderer.setGlobalIllumination(gi);
+    }
 
     // Report drawables that never declared a content class. They resolve to
     // unlimited (the old default), so this is not an error — it is the thing

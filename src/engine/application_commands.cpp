@@ -200,8 +200,9 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain> <on|off>",
-                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer "
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|master|agents|cones|nav|plan|brain> <on|off>",
+                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
+                     "probes' light on surfaces (gi), or a city sim layer "
                      "(brain: the agent brain's markers, plan line, panel and names; the / key).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 2) return "err usage: overlay <name> <on|off>";
@@ -221,6 +222,15 @@ void Application::registerCameraVerbs() {
             LampLightsRequest r;
             r.on = on;
             return publishRequest(eventBus, r, "overlay lamplights", "ok lamplights");
+        }
+        // the light probes' light on surfaces (ADR-0627): off, the sky's as without them; the probes go on gathering
+        if (what == "gi") { rendererPtr->giSurfaces = on; return "ok gi"; }
+        // ...and the streamed interiors' room lights (lights.lua `rooms`), the same way: a LightPoolRequest
+        if (what == "roomlights") {
+            LightPoolRequest r;
+            r.pool = "rooms";
+            r.on = on;
+            return publishRequest(eventBus, r, "overlay roomlights", "ok roomlights");
         }
         // The city sim's debug layers: a CityLayerRequest for CityRenderSystem,
         // the same one the web build's panel (rt_web_city) sends.
@@ -274,17 +284,17 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-11> [wire 0-2]",
+    commandTable.add("view", "view <0-13> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
-                     "covered, grey dry); plus wireframe.",
+                     "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 11)
-            return "err usage: view <0-11> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
-                   "8=cascades 9=roughness 10=environment reflection 11=rain map)";
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 13)
+            return "err usage: view <0-13> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+                   "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);

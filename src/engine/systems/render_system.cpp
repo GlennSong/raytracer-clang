@@ -1,4 +1,6 @@
 #include "render_system.h"
+#include "../terrain_ground.h"
+#include "../asset_manager.h"
 #include "../components.h"
 #include "../../profile.h"
 #include "../occlusion.h"
@@ -623,6 +625,26 @@ void RenderSystem::render(FrameContext& ctx) {
                 capMs = 0;
                 capFaces = 0;
             }
+        }
+    }
+
+    // THE GROUND UNDER THE LIGHT PROBES (ADR-0627): each box's probe columns' ground heights, sampled anew when the box
+    // has moved a column (terrain_ground.h: the one ground rule); the renderer lands the probes' downward rays on them
+    {
+        const TerrainLodConfig* tcfg = nullptr;
+        ctx.world.each<TerrainLodConfig>([&](Entity, TerrainLodConfig& c) { if (!tcfg) tcfg = &c; });
+        for (int box = 0; box < 2 && tcfg; ++box) {
+            double x0, z0, sp;
+            int nx, nz;
+            if (!ctx.renderer.giGroundColumns(box, cam.position, x0, z0, sp, nx, nz)) continue;
+            const double key[5] = {x0, z0, sp, static_cast<double>(nx), static_cast<double>(nz)};
+            if (std::equal(key, key + 5, giGroundSent_[box])) continue;
+            std::copy(key, key + 5, giGroundSent_[box]);
+            std::vector<float> h(static_cast<std::size_t>(nx * nz));
+            for (int j = 0; j < nz; ++j)
+                for (int i = 0; i < nx; ++i)
+                    h[static_cast<std::size_t>(j * nx + i)] = static_cast<float>(giGround_.at(*tcfg, x0 + i * sp, z0 + j * sp));
+            ctx.renderer.setGiGround(box, x0, z0, sp, nx, nz, h);
         }
     }
 
