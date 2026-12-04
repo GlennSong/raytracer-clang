@@ -85,20 +85,50 @@ void seaBodyColor(const SeaSurface& s, float cover, float rainMmH, float out[3])
     for (int k = 0; k < 3; ++k) out[k] = clear * s.clearColor[k] + overcast * s.overcastColor[k] + storm * s.stormColor[k];
 }
 
-SeaWavePoint seaSurfaceWaveAt(const SeaSurface& s, double x, double z) {
-    SeaWavePoint out;
-    if (!s.map || !s.state || s.state->empty() || s.map->empty()) return out;
+namespace {
+bool haveState(const SeaSurface& s) {
+    return s.map && s.state && !s.map->empty() &&
+           static_cast<int>(s.state->size()) >= s.params.size * s.params.size * 4 && s.params.size >= 2;
+}
+// channel `c` of the state map at (x, z): over the sea map's texture square, bilinear with texel centres as the GPU
+// samples it (clamped)
+double stateAt(const SeaSurface& s, double x, double z, int c) {
     const SeaMap& m = *s.map;
     const int n = s.params.size;
-    if (static_cast<int>(s.state->size()) < n * n * 4) return out;
-    // the state map over the sea map's texture square, bilinear with texel centres as the GPU samples it (clamped)
     const double ox = m.lo.x - 0.5 * m.cell, oz = m.lo.y - 0.5 * m.cell;
     const double fx = std::clamp((x - ox) / ((m.nx + 1) * m.cell) * n - 0.5, 0.0, n - 1.0);
     const double fz = std::clamp((z - oz) / ((m.nz + 1) * m.cell) * n - 0.5, 0.0, n - 1.0);
     const int i = std::min(static_cast<int>(fx), n - 2), j = std::min(static_cast<int>(fz), n - 2);
     const double tx = fx - i, tz = fz - j;
-    auto at = [&](int a, int b) { return (*s.state)[(static_cast<std::size_t>(b) * n + a) * 4 + 2]; };
-    const double open = (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - tz) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * tz;
+    auto at = [&](int a, int b) { return (*s.state)[(static_cast<std::size_t>(b) * n + a) * 4 + static_cast<std::size_t>(c)]; };
+    return (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - tz) + (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * tz;
+}
+}  // namespace
+
+float seaWhitecapAt(const SeaSurface& s, double x, double z, float clock, float windDirX, float windDirZ,
+                    float windMs) {
+    if (!s.map || s.map->empty()) return 0.0f;
+    // the wind and the development where the GPU reads them: the state map's r and g, or with none the one wind over a
+    // developed sea (mesh.frag seaWind / gSeaDev)
+    float u = windMs, dev = 1.0f;
+    if (haveState(s)) {
+        u = static_cast<float>(stateAt(s, x, z, 0));
+        dev = static_cast<float>(stateAt(s, x, z, 1));
+    }
+    // the heading as the GPU's: normalize(wind1.xz + (1e-5, 0))
+    const float hx = windDirX + 1e-5f, hz = windDirZ, hl = std::sqrt(hx * hx + hz * hz);
+    if (hl <= 0.0f) return 0.0f;
+    const float cap = glsl::seaWhitecap(glsl::vec2(static_cast<float>(x), static_cast<float>(z)), clock,
+                                        glsl::vec2(hx / hl, hz / hl), u, std::clamp(dev, 0.0f, 1.0f));
+    const double depth = s.map->depthAt(x, z);
+    return cap * static_cast<float>(std::clamp(depth / 8.0, 0.0, 1.0)) * 0.75f;   // (surfWater's fade in the shallows)
+}
+
+SeaWavePoint seaSurfaceWaveAt(const SeaSurface& s, double x, double z) {
+    SeaWavePoint out;
+    if (!haveState(s)) return out;
+    const SeaMap& m = *s.map;
+    const double open = stateAt(s, x, z, 2);
     const float amp = seaWaveAmp(static_cast<float>(open), m.depthAt(x, z));
     const SeaWaveSample w = seaWaveAt(x, z, s.waveTime, s.windX, s.windZ, amp);
     out.height = w.height;

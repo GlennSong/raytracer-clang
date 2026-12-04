@@ -90,6 +90,13 @@ struct SeaWavePoint {
 };
 SeaWavePoint seaSurfaceWaveAt(const SeaSurface& s, double x, double z);
 
+// HOW WHITE THE SEA IS AT A POINT, as drawn (ADR-0619): its whitecap breaking there (0..1) -- the shared text the GPU
+// draws them with (sea_caps.glsl seaWhitecap), the wind and the development from the state map (bilinear, as the GPU
+// reads them; with none, `windMs` over a developed sea), faded in the shallows as drawn. `clock` is the GPU's wave
+// clock (Renderer::windClock, wind1.w); `windDirX/Z` the island's heading (Renderer::windDir). The spray rises where
+// this is high (SeaSpraySystem).
+float seaWhitecapAt(const SeaSurface& s, double x, double z, float clock, float windDirX, float windDirZ, float windMs);
+
 }  // namespace engine
 
 #endif

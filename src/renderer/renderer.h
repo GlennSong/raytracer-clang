@@ -1241,6 +1241,9 @@ public:
     // hour falling where the camera is. Above 0 the rain map is kept (drawn top-down round the camera, again only when
     // the camera has moved a step); at 0 its pass is skipped and nothing reads it.
     float rainAtCamera = 0.0f;
+    // THE WAVE CLOCK the shaders drew the last frame with (s: the globals' wind1.w -- the sway, the sea's whitecaps), set
+    // by the backend each frame, so the CPU can read what was drawn (the spray off a breaking whitecap, ADR-0619)
+    float windClock = 0.0f;
     float rainForce = -1.0f;   // >= 0: held at that (the `rain` command: shots, tests); < 0 the weather's
     // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's, set each
     // frame by WeatherSimSystem), 0 dry .. 1 soaked; the rain map is kept while it is above 0, and the shading reads

@@ -1,4 +1,4 @@
-// THE RAIN, drawn (ADR-0618). Included by mesh.frag after globals.glsl and terrain_albedo.glsl (hash21).
+// THE RAIN, drawn (ADR-0618; the rings ADR-0619). Included by mesh.frag after globals.glsl and terrain_albedo.glsl (hash21).
 //
 // THE RAIN SHEET: the far rain, as streaks on a few cylinders round the camera (RainSystem keeps them centred on it,
 // radii ~5, 11 and 24 m) instead of thousands of particles. A pixel of a sheet is a point on a ring at distance d from
@@ -51,4 +51,29 @@ float rainSheet(vec3 p, vec3 centre) {
     const float bright = 0.6 + 0.8 * step(0.93, hash21(row + 0.75, colW));
     const float a = across * along * bright * (0.16 * (1.0 - smoothstep(6.0, 40.0, d)) + 0.05);
     return clamp(a + veil * (1.0 - a), 0.0, 1.0);
+}
+
+// RAIN RINGS (ADR-0615's puddle rings, shared with open water by ADR-0619): drops striking standing water, as the tilt
+// they give its normal (subtract it from the normal's x and z). The surface is cut into 0.5 m cells, two layers offset;
+// each cell starts a ring at its own moment, `ripple` rings a second per m^2 per mm/h (wetness.lua: puddles2.y), at the
+// rain falling at the camera; a ring grows to `ring_m` (puddles2.z) over 0.7 s and fades. (0, 0) when it is dry.
+vec2 rainRings(vec2 xz) {
+    const float rate = g.puddles2.y * g.rainMap.y * 0.25;   // rings a second a cell
+    if (rate <= 0.0) return vec2(0.0);
+    const float life = 0.7;
+    vec2 tilt = vec2(0.0);
+    for (int layer = 0; layer < 2; ++layer) {
+        const vec2 q = xz / 0.5 + float(layer) * vec2(0.37, 0.71);
+        const vec2 cell = floor(q);
+        const float h = hash21(cell.x + 13.0 * float(layer), cell.y);
+        const float age = fract(g.wind1.w * rate + h) / rate;   // s since this cell's last ring
+        if (age < life) {
+            const vec2 c = cell + 0.2 + 0.6 * vec2(hash21(cell.y, cell.x + 5.0), hash21(cell.x - 3.0, cell.y));
+            const vec2 d = (q - c) * 0.5;
+            const float r = length(d), rad = g.puddles2.z * age / life;
+            const float ring = exp(-pow((r - rad) / 0.012, 2.0)) * (1.0 - age / life);
+            tilt += (r > 1e-4 ? d / r : vec2(0.0)) * ring * 0.35;
+        }
+    }
+    return tilt;
 }

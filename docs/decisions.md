@@ -28703,3 +28703,63 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 - On entering one, leaving one, or moving between them, every probe is gathered afresh once: hysteresis 0 for one full pass (about 9 frames).
 - That pass reads none of the probes' old light (push constant `fresh`), so a debug colour cannot carry on in the bounce.
 - Checked: back wall, view 12 before view 14 (53, 47, 42), after it (50, 45, 40).
+
+## ADR-0619 — Rain rings on open water, and spray torn off the whitecaps: one ring function, the whitecaps shared with the CPU (step 7 of #377, after ADR-0618) (2026-12-04)
+
+**What it does:**
+- **Rings on the sea.** While it rains, drops strike the sea, rivers and lakes as they strike the puddles: rings spreading and fading. It is the puddles' own ring function (ADR-0615), not a second one.
+- **Spray off the whitecaps.** In a strong wind, the crest of a breaking whitecap is torn off as white spray and carried downwind. The spray rises exactly where the shader draws a cap breaking, because the CPU now runs the very text the GPU draws the whitecaps with.
+
+**Words:**
+- *Shared text*: a shader file written in the subset GLSL and C++ share, so the GPU and the CPU run the same lines (ADR-0632's sea_waves.glsl was the first). The CPU includes them through `src/engine/glsl_shared.h`, which holds the few stand-ins for GLSL they use (vec2, vec3, floor, fract, smoothstep, floatBitsToUint...).
+- *Whitecap*: a wave crest breaking white in open water (ADR-0621). Here they break on the crests of the sea's two long wave trains, cut into lace by noise carried downwind, more of them the stronger the wind over a developed sea.
+
+**What happens:**
+- **One ring function** (`rainRings` in shaders/vulkan/rain.glsl, beside the rain sheets): moved whole from the puddle code. Two layers of 0.5 m cells, each starting a ring at its own moment, `ripple` rings a second per m² per mm/h (wetness.lua). It returns the tilt the rings give a normal.
+  - The puddles call it as before (the same rings).
+  - Open water calls it after its own relief: within 60 m (past that a ring is under a pixel), masked by the rain map (none under a pier), and none on the foam.
+- **The whitecaps, shared** (shaders/vulkan/sea_caps.glsl): moved whole from mesh.frag.
+  - The sea's wave trains' headings, wavelengths and speeds (`seaTrainDirLen`, `seaTrainSpeed`), their heading turned to the wind (`seaTrainDir`), their wave groups (`seaTrainGroup`) and phases (`seaTrainPhase`).
+  - The whitecap test itself (`seaWhitecap`).
+  - Arrays and out parameters became small functions, so both languages read them.
+  - mesh.frag's `seaTrain` (the normals' four trains) and its whitecaps now call these; the normals' slope amplitudes stay in mesh.frag.
+- **The noise, shared** (shaders/vulkan/noise2.glsl): `hash21`, `vnoise2` and `fbm2`, moved whole from terrain_albedo.glsl, which now includes it. The whitecaps' lace is made of this noise, so the CPU needs the same noise, not an equivalent. Metal keeps its own copy in common.metal, as before.
+- **Which time the whitecaps are at:** the shaders' wave clock (the globals' wind1.w) is the renderer's own. `Renderer::windClock` now carries the value the last frame drew with, set by the backend each frame.
+- **`seaWhitecapAt`** (procgen/sea_state.h): how white the sea is at a point, as drawn. It reads the wind and the development from the state map, bilinear as the GPU samples it (with no map, the one wind over a developed sea). It runs the shared `seaWhitecap` with the wind clock and the island's heading, and fades it in the shallows as surfWater does. The state map's bilinear read is one helper now, used by `seaSurfaceWaveAt` too.
+- **SeaSpraySystem** (src/engine/systems/sea_spray_system.cpp):
+  - Each frame it asks 24 points of sea round the camera how white they are: a 90 m disc centred 30 m ahead, where the view is.
+  - Where a cap is breaking hard (whiter than 0.35) and the wind at the camera is 7–14 m/s or more (Beaufort 4 to 7; a stronger wind makes spray likelier), it sets off a `sea_spray` burst (particles.lua): white wisps rising off the wave's surface there (`seaSurfaceWaveAt`) and blown downwind.
+  - At most 2 bursts a frame. A level without a sea, or a breeze, costs nothing.
+
+**Checks:**
+- `the_whitecaps_the_cpu_reads_are_the_drawn_ones`:
+  - `hash21` against the GPU hash worked out by hand from its constants;
+  - the trains' headings stay unit;
+  - the share of the sea white: none in a calm (2 m/s) or over a young sea, 0.3 % in a breeze, 5 % in a gale;
+  - `seaWhitecapAt` equals the shared function at 400 points of deep water, and is 0 on the beach.
+- The sea cases (42) and the shared wave text's are unchanged.
+
+**Looks as before, as a test:** the whitecaps moved into shared text must draw the same picture. The same sea pose was taken from two builds of one side worktree: the tip before this change (cb0d1523), and the same tip with only this change. Settings: island_8_nature, open sea at (-6400, 25, 2950), pitch -35, the frame full of whitecaps; RT_WIND_TIME=1000 (the wave clock and the waves pinned), the sim paused, `weather storm now`, 11:00 held, `rain 0`, `wet 0`, RT_SEA_SPRAY=0, 40 s to settle.
+- The difference is at most 1 of 255 on a channel; the mean is 0.0000.
+- 0.004 % of the pixels differ at all, none by more than 2: rounding.
+- Shots: ~/Pictures/Raytracer/adr0619_caps_before.png, adr0619_caps_after.png.
+
+**Measured** (island_8_nature, buildings, RT_GPU_TIMES, RT_VSYNC=0, RT_DUMP_STATS; `weather storm now`, 11:00 held, `wet 1`; GPU "scene" medians of 25 s; nothing else running):
+
+| pose | `rain 0` | `rain 40` |
+|---|---|---|
+| low over open sea (-6400, 4, 2950), pitch -22: the water near, rings on it | 13.25 ms | 13.64 ms (+0.39) |
+| on the horizon (6 m up, pitch -6): sky and far sea | 5.58 ms | 6.09 ms (+0.51) |
+
+- The rise is the whole rain: rings, sheets, drops and splashes together. On the horizon there are few rings, so most of its +0.51 ms is the sheets over a wide sky, more than ADR-0618's +0.2 ms over a street. Thinning the far ring over open sky is a follow-up.
+- SeaSpraySystem: under 0.05 ms a frame. (The per-system table lists only systems over 0.05 ms, and it never appeared.) ParticleSystem 0.13-0.16 ms with the spray and the near drops.
+- Shots: ~/Pictures/Raytracer/adr0619_sea_rain40.png (40 mm/h on a storm sea, low: streaks, rings near the camera, the caps) and adr0619_sea_spray.png (the storm sea dry: spray lifting off the breaking caps, downwind).
+- The sky stayed blue under `weather storm now` here (as on river_town in ADR-0618); the island's storm deck came in at the bus shelter in the city.
+
+**Owed:**
+- Metal: no rings on water, no shared whitecaps (its common.metal noise is its own).
+- Spray off the surf's breakers on a beach (only open-water caps throw it).
+- Spray in the rain map (it is not open_sky: spray under a pier shows).
+- The sheets over wide open sky (+0.5 ms on the sea's horizon): thin the far ring there.
+
+**Also here:** ADR-0618's storm shots, taken after it was pushed: ~/Pictures/Raytracer/adr0618_island_storm_street.png (the island_8 bus shelter, the storm deck, `rain 40`, `wet 1`: slanted streaks, the wet road, none under the shelter) and adr0618_island_storm_player.png (the player in third person beside a ring-line bus).

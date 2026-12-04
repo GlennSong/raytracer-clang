@@ -95,4 +95,12 @@ particles = {
     fade_in = 0.0, fade_out = 0.4, stretch = 0.02, open_sky = true,
     count = 4, speed = 0, up = 1.0, spread = 0.6, jitter = 0.03,
   },
+  -- SPRAY OFF THE WHITECAPS (ADR-0619; SeaSpraySystem sets it off where a cap breaks hard in a strong wind): white
+  -- wisps torn off the crest and carried downwind (the burst's direction), falling back slowly, gone in a second or two
+  sea_spray = {
+    gravity = 1.5, drag = 1.2, life = {0.8, 1.6},
+    shape = "puff", colour = {0.90, 0.93, 0.95}, glow = {0.10, 0.10, 0.11}, size = {0.3, 1.4}, alpha = 0.4,
+    fade_in = 0.1, fade_out = 0.6,
+    count = 6, speed = 3.0, up = 1.5, spread = 1.0, jitter = 0.6,
+  },
 }

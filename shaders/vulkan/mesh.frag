@@ -105,7 +105,8 @@ const float SURF_PI = 3.14159265;
 // reshuffle once relative to the old sin hash; statistics are unchanged.
 // (the noise helpers and the ground's layers live in terrain_albedo.glsl, shared with the light probes' rays, ADR-0627)
 #include "terrain_albedo.glsl"
-#include "rain.glsl"   // the far rain's sheets (ADR-0618)
+#include "rain.glsl"   // the far rain's sheets (ADR-0618) and the rings on standing water (ADR-0619)
+#include "sea_caps.glsl"   // the sea's wave trains' phases and its whitecaps: shared text the CPU runs too (ADR-0619)
 float tile1(float x, float m) { return x - m * floor(x / m); }
 vec2 surfUV(vec3 p, vec3 n) {
     if (abs(n.y) > 0.5) return vec2(p.x, p.z);
@@ -296,25 +297,17 @@ float seaWind() { return gSeaWind >= 0.0 ? gSeaWind : g.wind2.w; }
 // how rough: as authored at a moderate 6 m/s over an open sea; a calm's a third, a gale's over twice; a young sea
 // (short fetch: a bay, the lee of the island) down to a third of that
 float seaRoughness() { return clamp(seaWind() / 6.0, 0.35, 2.3) * mix(0.3, 1.0, sqrt(clamp(gSeaDev, 0.0, 1.0))); }
-// THE SEA'S WAVE TRAINS (the normals' four; surfaceReliefWater): heading as authored about the first's, wavelength (m),
-// slope amplitude, phase speed (m/s). seaTrain gives train i's phase at P, turned to the island's wind, with its
-// low-frequency crest bend, and its wave-group patch (0.45..1) -- the whitecaps ride the same crests (ADR-0621)
-const vec3 kSeaTrainDirLen[4] = vec3[4](vec3(0.980, 0.199, 58.0), vec3(0.845, 0.535, 47.0), vec3(0.827, -0.562, 21.0),
-                                        vec3(0.399, 0.917, 8.5));
+// THE SEA'S WAVE TRAINS (the normals' four; surfaceReliefWater): their headings, wavelengths, speeds, groups and
+// phases are shared text the CPU runs too (sea_caps.glsl, ADR-0619: the whitecaps ride the same crests, and the
+// spray rises from them); their slope amplitudes are the normals' alone. seaTrain gives train i's phase at P, turned
+// to the island's wind, its heading and wavenumber, and its wave-group patch (0.45..1).
 const float kSeaTrainAmp[4] = float[4](0.115, 0.100, 0.075, 0.080);
-const float kSeaTrainSpeed[4] = float[4](6.5, 5.8, 3.8, 2.1);
 float seaTrain(int i, vec2 P, float t, out vec2 d, out float k, out float ampPatch) {
     const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));
-    const vec2 a0 = vec2(0.980, 0.199);
-    const vec2 rot = vec2(dot(wd, a0), a0.x * wd.y - a0.y * wd.x);   // cos, sin of the turn from a0 to the wind
-    d = vec2(kSeaTrainDirLen[i].x * rot.x - kSeaTrainDirLen[i].y * rot.y, kSeaTrainDirLen[i].x * rot.y + kSeaTrainDirLen[i].y * rot.x);
-    k = 6.2831853 / kSeaTrainDirLen[i].z;
-    // slow amplitude patches: wave GROUPS, not an infinite even train
-    ampPatch = 0.45 + 0.55 * vnoise2(P.x * 0.013 + float(i) * 7.31, P.y * 0.013 - float(i) * 3.17);
-    // low-frequency phase warp bends the crest lines so no train reads as a ruled grating to the horizon
-    const float warpF = 0.008 + 0.014 * float(i);
-    const float warp = (2.8 + 1.6 * float(i)) * vnoise2(P.x * warpF - float(i) * 5.7, P.y * warpF + float(i) * 2.9);
-    return dot(P, d) * k - t * kSeaTrainSpeed[i] * k + warp;
+    d = seaTrainDir(i, wd);
+    k = 6.2831853 / seaTrainDirLen(i).z;
+    ampPatch = seaTrainGroup(i, P);
+    return seaTrainPhase(i, P, t, wd);
 }
 vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     depth = max(depth, 0.0);   // (signed in the mesh: negative on a land corner)
@@ -338,34 +331,11 @@ vec3 surfWater(vec3 base, float depth, float shore, vec3 worldPos, float time) {
     const float U = seaWind(), dev = clamp(gSeaDev, 0.0, 1.0);
     const vec2 wd = normalize(g.wind1.xz + vec2(1e-5, 0.0));   // (the island's heading: a heading varying by place shears
                                                               //  any pattern laid along it, far from the origin)
-    // WHITECAPS THAT LIVE (ADR-0621): they break on the crests of the long wave trains -- most on the big crests of
-    // a wave group -- and the foam each leaves behind spreads and thins until the next crest comes: `age`, the share
-    // of a wave period since this point's last crest. Their shape is noise stretched downwind and carried with the
-    // water, so they come out ragged and streaky, never round; how much of a crest breaks grows with the wind
-    // (ADR-0337's few at a moderate breeze, none in a calm, many in a gale) over a developed sea.
+    // WHITECAPS THAT LIVE (ADR-0621): the crests of the long trains breaking white, by the wind over a developed sea --
+    // shared text the CPU runs too (sea_caps.glsl seaWhitecap, ADR-0619: the spray rises where they break)
     if (farOff < 1.0) {
-        const float capWind = clamp((U - 2.5) / 3.5, 0.0, 2.5) * smoothstep(0.15, 0.6, dev);
-        if (capWind > 0.0) {
-            const float a = dot(worldPos.xz, wd) - time * 1.2, x = dot(worldPos.xz, vec2(-wd.y, wd.x));
-            // (warped, and sheared against the wind's frame, so no row of the noise's lattice lines up)
-            const float wa = a + 6.0 * (vnoise2(a * 0.02 + 3.0, x * 0.05) - 0.5), wx = x + 4.0 * (vnoise2(a * 0.03, x * 0.03 + 7.0) - 0.5);
-            const float rag = fbm2(wa * 0.06 + wx * 0.017, wx * 0.13 - wa * 0.011);
-            const float fine = vnoise2(wa * 0.35 + wx * 0.11, wx * 0.5 - wa * 0.07);
-            float capF = 0.0;
-            for (int i = 0; i < 2; ++i) {
-                vec2 d;
-                float k, grp;
-                const float ph = seaTrain(i, worldPos.xz, time, d, k, grp);
-                const float age = fract((1.5707963 - ph) / 6.2831853);   // (the phase falls with time: crests pass)
-                // the foam rises just before the crest and thins behind it; `spread` 0 at the crest from either side,
-                // so nothing jumps where the cycle wraps
-                const float fall = 1.0 - smoothstep(0.80, 1.0, age);
-                const float life = max(exp(-3.5 * age) * fall, smoothstep(0.88, 1.0, age));
-                const float spread = age * fall;
-                const float thr = 0.74 - 0.12 * capWind * grp + 0.22 * spread;   // breaks easier in a gale and a big group
-                const float lace = smoothstep(thr, thr + 0.22 + 0.1 * spread, rag + 0.18 * (grp - 0.7) + 0.12 * (fine - 0.5));
-                capF = max(capF, lace * life);
-            }
+        float capF = seaWhitecap(worldPos.xz, time, wd, U, dev);
+        if (capF > 0.0) {
             capF *= clamp(depth / 8.0, 0.0, 1.0) * 0.75 * (1.0 - farOff);
             c = mix(c, vec3(0.85, 0.92, 0.95), capF);
             gSeaFoam = max(gSeaFoam, capF * 0.6);
@@ -1314,6 +1284,18 @@ void main() {
     applySurfaceRelief(pc.surfaceFlags.x, inWorldPos, meshUV, g.wind1.w,
                        g.cameraPosition.xyz, N, roughness);
     if (pc.surfaceFlags.x == 12u) roughness = mix(roughness, 0.6, gSeaFoam);
+    // RAIN ON OPEN WATER (ADR-0619): the sea, a river and a lake take the puddles' rings (rain.glsl) while it rains --
+    // within 60 m (past it a ring is under a pixel), under the open sky only (none under a pier), none on the foam
+    if (isWater && g.rainMap.y > 0.0) {
+        const float near = 1.0 - smoothstep(30.0, 60.0, distance(inWorldPos, g.cameraPosition.xyz));
+        if (near > 0.0) {
+            const vec2 tilt = rainRings(inWorldPos.xz) * near * (1.0 - gSeaFoam);
+            if (tilt != vec2(0.0)) {
+                const float open = rainOpen(inWorldPos, vec3(0.0, 1.0, 0.0));
+                N = normalize(vec3(N.x - tilt.x * open, N.y, N.z - tilt.y * open));
+            }
+        }
+    }
     // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's), where the
     // rain map says the rain reached this point (a roof, an awning, a canopy keeps it dry), read with the material's
     // POROSITY (wetness.lua): water fills a porous surface's pores first -- it darkens and smooths -- then a film
@@ -1389,25 +1371,9 @@ void main() {
                     roughness = mix(roughness, min(roughness, g.wetLook.x), rim);
                     if (p > 0.0) {
                         vec3 np = geomN;
-                        // rings: a cell of 0.5 m starts one at a random moment, `ripple` a second per m^2 per mm/h
-                        const float rate = g.puddles2.y * g.rainMap.y * 0.25;   // rings a second a cell
-                        if (rate > 0.0) {
-                            const float life = 0.7;
-                            for (int layer = 0; layer < 2; ++layer) {
-                                const vec2 q = inWorldPos.xz / 0.5 + float(layer) * vec2(0.37, 0.71);
-                                const vec2 cell = floor(q);
-                                const float h = hash21(cell.x + 13.0 * float(layer), cell.y);
-                                const float age = fract(g.wind1.w * rate + h) / rate;   // s since this cell's last ring
-                                if (age < life) {
-                                    const vec2 c = cell + 0.2 + 0.6 * vec2(hash21(cell.y, cell.x + 5.0), hash21(cell.x - 3.0, cell.y));
-                                    const vec2 d = (q - c) * 0.5;
-                                    const float r = length(d), rad = g.puddles2.z * age / life;
-                                    const float ring = exp(-pow((r - rad) / 0.012, 2.0)) * (1.0 - age / life);
-                                    np.xz -= (r > 1e-4 ? d / r : vec2(0.0)) * ring * 0.35;
-                                }
-                            }
-                            np = normalize(np);
-                        }
+                        // rings while it rains (rain.glsl: the puddles' and the sea's one function, ADR-0619)
+                        const vec2 tilt = rainRings(inWorldPos.xz);
+                        if (tilt != vec2(0.0)) np = normalize(vec3(np.x - tilt.x, np.y, np.z - tilt.y));
                         albedo *= mix(1.0, g.puddles2.x, p);
                         roughness = mix(roughness, 0.03, p);
                         N = normalize(mix(N, np, p));

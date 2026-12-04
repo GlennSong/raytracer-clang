@@ -11233,6 +11233,7 @@ void VulkanRenderer::endFrame() {
     // RT_WIND_TIME=<s> pins it (the cloud lab, tools/cloud_lab.py: every run's clouds stand in the same place)
     static const float kPinnedWind = [] { const char* e = std::getenv("RT_WIND_TIME"); return e ? static_cast<float>(std::atof(e)) : -1.0f; }();
     if (kPinnedWind >= 0.0f) windTime = kPinnedWind;
+    windClock = windTime;   // (what the CPU reads the drawn whitecaps by: the spray, ADR-0619)
     // THE WEATHER'S WIND (ADR-0337; Renderer::windDir/Speed/Gust, set by DayNightSystem): wind1 xz where the air goes,
     // y how squally; wind2 xy how far the air has gone, z the sway's amplitude -- 0.12 at a moderate 6 m/s, as it
     // was, growing with the speed -- and w the speed itself (the sea's wave trains, mesh.frag; the sway's beat)

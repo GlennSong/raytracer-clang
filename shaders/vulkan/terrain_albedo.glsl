@@ -16,25 +16,8 @@
 #define TERRAIN_PIXEL(wp) length(fwidth(wp))
 #endif
 
-float hash21(float a, float b) {
-    uint h = floatBitsToUint(a) * 0x85EBCA6Bu ^ floatBitsToUint(b) * 0xC2B2AE35u;
-    h = (h ^ (h >> 13)) * 0x27D4EB2Du;
-    h ^= h >> 15;
-    return float(h >> 8) * (1.0 / 16777216.0);
-}
-float vnoise2(float x, float y) {
-    float xi = floor(x), yi = floor(y), xf = x - xi, yf = y - yi;
-    float a = hash21(xi, yi), b = hash21(xi + 1.0, yi);
-    float c = hash21(xi, yi + 1.0), d = hash21(xi + 1.0, yi + 1.0);
-    float ux = xf * xf * (3.0 - 2.0 * xf), uy = yf * yf * (3.0 - 2.0 * yf);
-    return a * (1.0 - ux) * (1.0 - uy) + b * ux * (1.0 - uy) +
-           c * (1.0 - ux) * uy + d * ux * uy;
-}
-float fbm2(float x, float y) {
-    float v = 0.0, amp = 0.5, f = 1.0;
-    for (int i = 0; i < 4; ++i) { v += amp * vnoise2(x * f, y * f); f *= 2.0; amp *= 0.5; }
-    return v;
-}
+// (the value noise -- hash21, vnoise2, fbm2 -- is shared text the CPU runs too: noise2.glsl, ADR-0619)
+#include "noise2.glsl"
 // TERRAIN LAYERS (Surface::TerrainLayers, id 19; procgen/ground_layers.h): the vertex colour
 // carries the ground-cover weights (r grass, g dirt, b sand, rock the rest) and the material's
 // four texture slots the layers (rgb gamma-encoded, a height). Each layer is sampled world-planar
