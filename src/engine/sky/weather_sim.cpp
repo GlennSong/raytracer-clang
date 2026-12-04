@@ -54,6 +54,7 @@ void WeatherSim::init(const HeightRaster& terrain, double seaLevel, int n) {
     conv_.assign(count, 0.0f);
     r_.assign(count, 0.0f);
     w_.assign(count, 0.0f);
+    pud_.assign(count, 0.0f);
     p_.assign(count, 0.0f);
     div_.assign(count, 0.0f);
     tmp_.assign(count, 0.0f);
@@ -91,6 +92,13 @@ void WeatherSim::settle(const WeatherSimInputs& in, double seconds) {
     WeatherSimInputs s = in;
     s.dt = seconds;
     step(s);
+}
+
+void WeatherSim::settleAir(const WeatherSimInputs& in, double seconds) {
+    const std::vector<float> wet = w_, puddles = pud_;
+    settle(in, seconds);
+    w_ = wet;
+    pud_ = puddles;
 }
 
 void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
@@ -193,12 +201,13 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
         q_[k] = static_cast<float>(std::max(0.0, q_[k] - r_[k] * kRainDry * dt));
         // THE GROUND'S WETNESS (ADR-0613): the rain fills it; sun through the cloud, wind and warmth in dry air
         // empty it. Dry ground in no rain is left alone (0 stays 0: fair weather costs nothing and changes nothing).
-        if (r_[k] > 0.0f || w_[k] > 0.0f) {
+        if (r_[k] > 0.0f || w_[k] > 0.0f || pud_[k] > 0.0f) {
             const float sunlight = static_cast<float>(day) * (1.0f - 0.7f * c_[k]);
             const float wind = std::sqrt(u_[k] * u_[k] + v_[k] * v_[k]);
             const float airC = temperatureHereC(in.air, c_[k], h_[k]);
             const float e = evaporationMmH(in.drying, sunlight, wind, airC, q_[k]);
             w_[k] = wetnessAfter(w_[k], r_[k], e, dt, in.drying);
+            pud_[k] = puddleAfter(pud_[k], w_[k], r_[k], e, dt, in.drying);
         }
     }
     advect(c_, u_, v_, dt, tmp_);

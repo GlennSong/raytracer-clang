@@ -6,6 +6,10 @@
 #include "../vehicle_lamps.h"   // duskRamp: night glow shares the lamp boundary
 #include "../lights/light_kinds.h"   // lightBook: the glows' emission scale (ADR-0369)
 #include "../sky/cloud_book.h"   // cloudBook: the deck's span comes from its types (the clouds panel)
+#include "../sky/wetness.h"      // rainHazePerM: the air thick with rain (ADR-0634)
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/wetness_lua.h"   // wetness.lua `rain`
+#endif
 
 #include "../../log.h"
 
@@ -525,6 +529,7 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         now.live = weatherActive ? weather.live() : weatherTargets(WeatherKind::Fair);
         now.active = weatherActive;
         now.kind = weatherActive ? weather.state : WeatherKind::Fair;
+        now.snaps = weather.snaps;
         now.air = airTemperature(climate_, cycle.dayOfYear, cycle.latitudeDeg, cycle.timeOfDay * 24.0);   // (ADR-0611)
         now.temperatureC = now.air.meanC + now.air.swingC;   // (until the simulation's means are in)
         if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) {
@@ -751,6 +756,19 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     f.rayleighHeight = static_cast<float>(a.rayleighHeight);
     f.mieScatter = static_cast<float>(a.mieScatter);
     f.mieExtinction = static_cast<float>(a.mieExtinction);
+    {   // THE AIR THICK WITH RAIN (ADR-0634): the falling drops scatter the light grey and take the far view with it --
+        // their extinction (wetness.lua `rain` haze, by the rain at the camera) added to the air's grey haze, so the
+        // aerial perspective (ADR-0370) fades the far streets and towers into grey as hard as it rains. No second fog.
+#ifdef RT_ENABLE_SCRIPTING
+        const RainLook& rl = wetBook().rain;
+#else
+        static const RainLook rl;
+#endif
+        const float haze = rainHazePerM(rl, std::max(0.0f, ctx.renderer.rainAtCamera));
+        f.mieScatter += haze;
+        f.mieExtinction += haze;
+        rainHaze_ = haze;
+    }
     f.mieHeight = static_cast<float>(a.mieHeight);
     f.mieG = static_cast<float>(a.mieG);
     f.ozone = a.ozoneAbsorb;

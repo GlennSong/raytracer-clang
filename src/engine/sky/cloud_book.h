@@ -32,6 +32,9 @@ struct CloudBook {
     float rebuildMetres = 8000.0f;          // the camera's drift in the air that rebakes the map
     // THE WEATHERS (ADR-0388): each state's targets, by WeatherKind (clear, fair, overcast, storm)
     std::array<WeatherTargets, 4> weathers{};
+    // WHERE IT RAINS, A CLOSED BASE (ADR-0634; clouds.lua `rain_base`): the map lays a solid deck where the
+    // simulation's rain passes `from` mm/h, whole by `full` (0: off)
+    float rainBaseFromMmH = 0.5f, rainBaseFullMmH = 3.0f;
     bool loaded = false;                    // false: clouds.lua was not read (the built-in cumulus everywhere)
 };
 

@@ -62,10 +62,16 @@ return {
                  humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75 },
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
+    -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain
+    --  falls from, where it convects the towers -- Glenn: "gray skies and heavy with clouds" when it rains hard)
     storm = { coverage = 0.92, density = 1.00, scale = 1.60, sun = 0.28, ambient = 1.45, shadow_soften = 0.85,
-              types = { 0.60, 1.00 }, wind = 16.0, gust = 0.70,
+              types = { 0.00, 1.00 }, wind = 16.0, gust = 0.70,
               humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6 },
   },
+  -- WHERE IT RAINS, A CLOSED BASE (ADR-0634): rain falls from a solid deck, not from between puffs -- where the
+  -- simulation rains past { from, full } mm/h the map lays one closed low mass (nimbostratus where the air is steady,
+  -- cumulonimbus where it convects)
+  rain_base = { 0.5, 3.0 },
   types = {
     { name = "stratus", base = 500, top = 1100, profile = { 0.00, 0.20, 0.55, 1.00 }, density = 0.70, erosion = 0.40,
       anvil = 0.0, radius = { 4000, 12000 }, aspect = 2.2, low = 0.7 },

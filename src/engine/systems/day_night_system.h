@@ -104,7 +104,11 @@ public:
     void render(FrameContext& ctx) override;
     void onStop(FrameContext& ctx) override;
 
+    // the rain's extinction (per m) added to the air's haze this frame (ADR-0634): 0 dry
+    float rainHaze() const { return rainHaze_; }
+
 private:
+    float rainHaze_ = 0.0f;
     void applyLighting(FrameContext& ctx);  // sun + sky colors from the cycle
     void applyClouds(FrameContext& ctx);     // cloud params + drift phase
 

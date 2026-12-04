@@ -56,6 +56,9 @@ public:
     void step(const WeatherSimInputs& in);
     // Begin from the weather's steady state for these inputs: run it long enough (hours) that the fields have settled
     void settle(const WeatherSimInputs& in, double seconds = 4.0 * 3600.0);
+    // ...the air only (ADR-0634: a snap): the clouds, the humidity, the rain falling settle to the new state's, but the
+    // ground keeps the water it had -- hours of settling must not soak the street at once (it wets as the rain falls)
+    void settleAir(const WeatherSimInputs& in, double seconds = 4.0 * 3600.0);
 
     bool ready() const { return n_ > 0; }
     int size() const { return n_; }
@@ -69,6 +72,7 @@ public:
     float liftAt(double x, double z) const { return sample(lift_, x, z); }
     float rainAt(double x, double z) const { return sample(r_, x, z); }         // mm an hour (ADR-0611)
     float wetAt(double x, double z) const { return sample(w_, x, z); }          // the ground's wetness, 0..1 (ADR-0613)
+    float puddleAt(double x, double z) const { return sample(pud_, x, z); }       // its puddles' fill, 0..1 (ADR-0634)
     float heightAt(double x, double z) const { return sample(h_, x, z); }       // ground above the sea, m
     void windAt(double x, double z, float& u, float& v) const { u = sample(u_, x, z); v = sample(v_, x, z); }
     bool landAt(double x, double z) const { return sample(land_, x, z) > 0.5f; }
@@ -102,6 +106,7 @@ private:
     std::vector<float> conv_;   // the convective share of the lift, 0..1
     std::vector<float> r_;      // the rain falling, mm an hour (ADR-0611)
     std::vector<float> w_;      // the ground's wetness, 0 dry .. 1 soaked (ADR-0613)
+    std::vector<float> pud_;    // its puddles, 0 none .. 1 as big as they get: filled after it is soaked (ADR-0634)
     std::vector<float> p_, div_, tmp_, tmp2_, uOld_;
 };
 

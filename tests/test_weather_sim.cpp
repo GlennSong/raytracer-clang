@@ -202,3 +202,61 @@ TEST_CASE(weather_sim_a_step_costs) {
     std::printf("    [weather] a 10-minute step of the 256^2 grid: %.2f ms\n", ms);
     CHECK(ms > 0.0);
 }
+
+// A SNAP SETTLES THE FIELD AFRESH (ADR-0634; #377): `weather storm now` used to leave the simulation drifting from a
+// fair sky toward the storm's for hours of weather time -- a blue sky and dry streets "in a storm". Now the system
+// settles the field again from the storm's inputs, as at the start: the same steady state a storm settled from scratch
+// reaches, from a field that was fair.
+TEST_CASE(weather_sim_a_snap_to_a_storm_settles_the_field_afresh) {
+    WeatherSimInputs storm = fairAfternoon();
+    storm.weather.humidity = 0.95f;
+    storm.weather.lift = 0.20f;
+    storm.weather.convection = 1.6f;
+    storm.weather.inversion = 9000.0f;
+    storm.weather.rainRate = 10.0f;
+    storm.weather.rainCover = 0.6f;
+    auto landRainAndCover = [](const WeatherSim& s, double& rain, double& cover) {
+        rain = cover = 0.0;
+        int n = 0;
+        for (int j = 0; j < s.size(); ++j)
+            for (int i = 0; i < s.size(); ++i) {
+                const double x = s.originX() + (i + 0.5) * s.cellSize(), z = s.originZ() + (j + 0.5) * s.cellSize();
+                if (std::hypot(x, z) >= 10000.0) continue;
+                const std::size_t k = static_cast<std::size_t>(j) * s.size() + i;
+                rain += s.rain()[k];
+                cover += s.cover()[k];
+                ++n;
+            }
+        rain /= std::max(1, n);
+        cover /= std::max(1, n);
+    };
+    // a fair afternoon, settled; then the storm's inputs for ten minutes of weather (as the drift was): partway there
+    WeatherSim drifting;
+    drifting.init(madeWorld(), 0.0, 128);
+    drifting.settle(fairAfternoon());
+    WeatherSim snapped = drifting;
+    WeatherSimInputs tenMinutes = storm;
+    tenMinutes.dt = 600.0;
+    drifting.step(tenMinutes);
+    // ...against the same fair field settled afresh from the storm's inputs (what a snap does now), and a storm settled
+    // from nothing
+    snapped.settleAir(storm);
+    WeatherSim fresh;
+    fresh.init(madeWorld(), 0.0, 128);
+    fresh.settle(storm);
+    double rD, cD, rS, cS, rF, cF;
+    landRainAndCover(drifting, rD, cD);
+    landRainAndCover(snapped, rS, cS);
+    landRainAndCover(fresh, rF, cF);
+    std::printf("    [snap] over the land: drifting 10 min rain %.2f mm/h cover %.2f; settled afresh %.2f, %.2f; a fresh "
+                "storm %.2f, %.2f\n", rD, cD, rS, cS, rF, cF);
+    CHECK(rS > 0.5);                                   // it rains, at once
+    CHECK(rS > 1.5 * rD + 0.1);                        // ...clearly more than the drift had brought
+    CHECK(cS > cD + 0.1);                              // under the storm's thicker cloud
+    CHECK(std::fabs(rS - rF) < 0.25 * rF + 0.05);     // the storm's own steady state, whatever it settled from
+    CHECK(std::fabs(cS - cF) < 0.1);
+    // ...and the ground keeps its water: hours of settling do not soak the street at once (it wets as the rain falls)
+    float wettest = 0.0f;
+    for (float w : snapped.wet()) wettest = std::max(wettest, w);
+    CHECK(wettest == 0.0f);
+}

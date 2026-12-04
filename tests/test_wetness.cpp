@@ -194,9 +194,63 @@ TEST_CASE(the_rain_looks_as_hard_as_it_rains) {
     CHECK(rainDropsAt(r, 0.0f).aloft == 0.0f);
     // the wind: carried at a share of it, a slant the far rain may take at a 10+ m/s wind (Glenn: it should lean)
     CHECK(r.carry > 0.0f && r.carryMaxMs >= 10.0f && r.slantMax >= 1.0f);
+    // THE AIR THICK WITH RAIN (ADR-0634): the drops' extinction by the rate -- visibility (3.9 / it) about 12 km in a
+    // drizzle, 1-2 km in a downpour [rain's extinction law, ~0.25 R^0.63 /km]; none dry
+    const float vis1 = 3.9f / rainHazePerM(r, 1.5f), vis40 = 3.9f / rainHazePerM(r, 40.0f);
+    std::printf("    [rain look] visibility in the rain: %.1f km at 1.5 mm/h, %.1f km at 40\n", vis1 / 1000.0f, vis40 / 1000.0f);
+    CHECK(vis1 > 8000.0f && vis1 < 20000.0f);
+    CHECK(vis40 > 1000.0f && vis40 < 2500.0f);
+    CHECK(rainHazePerM(r, 0.0f) == 0.0f);
     // a curve out of order, or a drop out of range, does not read
     WetBook bad;
     CHECK(!loadWetnessSource("return { porosity = {}, rain = { drops = { { mm_h = 5 }, { mm_h = 2 } } } }", bad, &err));
     CHECK(!loadWetnessSource("return { porosity = {}, rain = { drops = { { mm_h = 5, bright = 3 } } } }", bad, &err));
 }
 
+TEST_CASE(a_storm_builds_and_the_ground_wets_in_stages) {
+    // ADR-0634 (Glenn: "the rain and wetness should increase over time instead of suddenly popping in as wet"): a storm's
+    // rain builds over the onset -- a drizzle first -- and eases off at once; the ground wets before its puddles fill,
+    // and they fill slower than it did; they dry after it
+    WetBook book;
+    std::string err;
+    CHECK(loadWetnessSource(loadScriptCode("wetness.lua", ""), book, &err));
+    const RainLook& r = book.rain;
+    float rain = 0.0f;
+    const float storm = 40.0f;
+    rain = rainOnsetAfter(rain, storm, 30.0, r);
+    const float at30 = rain;
+    for (int s = 30; s < 120; ++s) rain = rainOnsetAfter(rain, storm, 1.0, r);
+    const float at120 = rain;
+    for (int s = 120; s < 600; ++s) rain = rainOnsetAfter(rain, storm, 1.0, r);
+    std::printf("    [onset] a storm's rain: %.1f mm/h after 30 s, %.1f after 2 min, %.1f after 10 min (onset %.0f s)\n",
+                at30, at120, rain, r.onsetS);
+    CHECK(at30 < 0.2f * storm);    // a drizzle first
+    CHECK(at120 > at30 && at120 < storm);
+    CHECK(rain == storm);          // then the downpour
+    CHECK(rainOnsetAfter(storm, 2.0f, 0.1, r) == 2.0f);   // easing off: at once
+    // the ground under that storm, minute by minute: soaked first, the puddles after, filling slower
+    const WetDrying& d = book.drying;
+    float wet = 0.0f, puddle = 0.0f, fed = 0.0f;
+    int wetAt = -1, puddleStart = -1, puddleFull = -1;
+    for (int s = 0; s < 3600; ++s) {
+        fed = rainOnsetAfter(fed, storm, 1.0, r);
+        wet = wetnessAfter(wet, fed, 0.05f, 1.0, d);
+        puddle = puddleAfter(puddle, wet, fed, 0.05f, 1.0, d);
+        if (wetAt < 0 && wet >= 0.99f) wetAt = s;
+        if (puddleStart < 0 && puddle > 0.01f) puddleStart = s;
+        if (puddleFull < 0 && puddle >= 0.99f) puddleFull = s;
+    }
+    std::printf("    [stages] soaked after %d s, puddles from %d s, full after %d s\n", wetAt, puddleStart, puddleFull);
+    CHECK(wetAt > 0 && puddleStart >= wetAt - 60);   // the puddles once it is (nearly) soaked, not before
+    CHECK(puddleFull > 0 && puddleFull - puddleStart > wetAt);   // ...filling slower than the film came
+    // and drying: the film goes first, the puddles after
+    int dryAt = -1, puddleGone = -1;
+    for (int s = 0; s < 48 * 3600 && (dryAt < 0 || puddleGone < 0); s += 10) {
+        wet = wetnessAfter(wet, 0.0f, 0.6f, 10.0, d);
+        puddle = puddleAfter(puddle, wet, 0.0f, 0.6f, 10.0, d);
+        if (dryAt < 0 && wet <= 0.01f) dryAt = s;
+        if (puddleGone < 0 && puddle <= 0.01f) puddleGone = s;
+    }
+    std::printf("    [stages] dry after %d s, the puddles gone after %d s\n", dryAt, puddleGone);
+    CHECK(puddleGone > dryAt);
+}

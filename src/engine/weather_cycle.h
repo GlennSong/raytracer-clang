@@ -71,6 +71,9 @@ struct WeatherNow {
     AirTemperature air;
     float rainMmH = 0.0f, temperatureC = 15.0f;
     bool meansIn = false;   // (the simulation has put its means in)
+    // how many times the weather has been SNAPPED to a state (`weather storm now`, a level's restore): the simulation
+    // settles its field afresh when this changes (ADR-0634), rather than drifting toward the new state for hours
+    uint32_t snaps = 0;
 };
 
 // The state's targets, from the weather data (clouds.lua; sky/cloud_book.cpp)
@@ -184,6 +187,7 @@ inline WeatherKind weatherForDay(uint32_t seed, int dayOfYear) {
 
 struct WeatherCycle {
     WeatherKind state = WeatherKind::Fair;
+    uint32_t snaps = 0;   // snap()s so far (WeatherNow::snaps: the simulation re-settles on a change, ADR-0634)
 
     // Live (eased) values — what the renderer shows THIS frame.
     float coverage = 0.22f;
@@ -241,6 +245,7 @@ struct WeatherCycle {
     // Jump straight to the state's targets (state restore at level start —
     // yesterday's storm shouldn't fade in from today's clear boot).
     void snap() {
+        ++snaps;
         const WeatherTargets t = weatherTargets(state);
         coverage = t.coverage;
         density  = t.density;

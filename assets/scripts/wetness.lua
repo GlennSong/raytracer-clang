@@ -81,7 +81,10 @@ return {
   --   film_roughness   ...and the sheen on them soaked through (no mirror: cloth and hair break the film up)
   people = { soak_mm = 1.5, dry_indoors_h = 0.75, dry_outdoors_h = 2.0, clothes = 0.8, film_roughness = 0.35 },
   -- PUDDLES (ADR-0615, step 5): standing water where it pools, once the ground is soaked; they shrink as it dries.
-  --   start         the wetness puddles begin at; at 1 they are as big as they get
+  --   start         the wetness puddles begin at (soaked: none before)
+  --   fill_mm       mm more rain, past soaked, to fill them (ADR-0634): the runoff a soaked surface can no longer
+  --                 hold fills the dips and gutters, later and slower than the film; they dry over their own depth
+  --                 [~ a pavement's dips and a gutter: a few mm]
   --   cover         the share of a paving's flat ground under water at the most, in its dips (the noise below)
   --   dip_m         the dips' size, metres (a pavement's sags, a lot's low spots)
   --   gutter        the share of a carriageway's half-width beside the kerb the water runs to (the camber)
@@ -91,7 +94,7 @@ return {
   --   ripple_m      a ring's radius as it fades, metres
   --   by_surface    which surfaces hold puddles, the share of `cover` each gets (absent: none)
   puddles = {
-    start = 0.8, cover = 0.3, dip_m = 5.0, gutter = 0.12, darken = 0.4,
+    start = 0.8, fill_mm = 4.0, cover = 0.3, dip_m = 5.0, gutter = 0.12, darken = 0.4,
     ripple = 0.6, ripple_m = 0.18,
     reflect = 0.03,   -- a puddle's reflectance head-on (water's 0.02, and the floor's own sheen under it) [~]
     edge = 0.006,     -- the shore's width, in the dips' noise: a crisp edge
@@ -110,6 +113,11 @@ return {
   --   carry        a falling drop is carried sideways at this share of the wind's speed...
   --   carry_max_ms ...at most this; slant_max the far streaks' slant at most (m across per m down)
   --   end_jitter   a far streak ends at its own height above whatever is under it, up to this share of its distance
+  --   haze_per_km, haze_power   the air thick with rain (ADR-0634): the drops' extinction, per km, at
+  --                haze_per_km x (mm/h)^haze_power, added to the air's grey haze -- far buildings fade into grey as hard
+  --                as it rains [~0.25 R^0.63 /km, visibility 3.9 / it: ~12 km in a drizzle, ~1.5 km at 40 mm/h]
+  --   onset_s      a storm builds: the rain rises to a heavier rate over this many seconds of weather (it eases off
+  --                at once); the `rain <mm/h>` command (shots, tests) is instant
   rain = {
     drops = {
       -- (bright 1.7x the first cut's: the after shots' far rain read too faint against the old -- coordinator, 2026-12-04)
@@ -119,5 +127,7 @@ return {
       { mm_h = 40.0, fall_ms = 8.8, size = 1.15, length = 1.15, bright = 1.70, density = 0.60, aloft = 1500 },
     },
     carry = 0.8, carry_max_ms = 12.0, slant_max = 1.2, end_jitter = 0.15,
+    haze_per_km = 0.25, haze_power = 0.63,
+    onset_s = 300,   -- a storm builds (ADR-0634): its rain rises to the new rate over 5 minutes -- drizzle, then downpour
   },
 }

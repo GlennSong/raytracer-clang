@@ -28939,3 +28939,49 @@ This ADR answers all four. It also fixes two faults Glenn saw while watching: th
 - The night's lamp tint on the streaks.
 - Metal (no sheet path).
 - The roof bed's one timbre.
+
+## ADR-0634 — A storm looks like one and comes on like one: grey closed skies where it rains, the far city hazed by the rain, the rain building and the ground wetting in stages (#377) (2026-12-04)
+
+**What it does:** Glenn's notes on the storm:
+- "grey, heavy skies": a downpour fell from a blue sky with cumulus;
+- the far city should fade in the rain;
+- "the rain and wetness should increase over time instead of suddenly popping in as wet".
+
+**Words:**
+- *Snap*: `weather storm now`, a level's restore: the weather set to a state at once, not eased.
+- *Settle*: running the weather simulation for hours of weather time so its fields reach the steady state for their inputs (ADR-0390).
+- *Mie haze*: the air's grey haze (particles and drops scattering every colour alike). The aerial perspective thins the far view by it (ADR-0370).
+- *Nimbostratus*: the closed grey deck steady rain falls from.
+
+**What happens:**
+- **A snap settles the sky** (#377's follow-up). WeatherCycle counts its snaps onto WeatherNow. When WeatherSimSystem sees a new count, it settles its field afresh from the new state's inputs on its worker: about 18 s on the island (it runs 4 h of weather; the frame rate is unaffected).
+  - It settles the AIR only (`WeatherSim::settleAir`): the clouds, the humidity and the rain falling. The ground keeps its water, because hours of settling would soak the street at once.
+  - A level's first settle still includes the ground (it starts in its weather). Its own restore snap is recorded first, so it never settles twice.
+- **Where it rains, a closed base.**
+  - The storm state's cloud types span the whole axis ({0, 1}; they were cumulus to cumulonimbus only).
+  - Where the simulation rains past clouds.lua `rain_base` {0.5, 3.0} mm/h, the cloud map lays one closed low mass: the stratus slot (a nimbostratus base) where the air is steady, a cumulonimbus where it convects.
+- **The rain builds.** WeatherSimSystem feeds the simulation a rain rate that rises toward the weather's over wetness.lua `rain.onset_s` (300 s of weather) and falls at once. A storm starts as a drizzle, for snaps and natural changes alike. The `rain <mm/h>` test hook stays instant.
+- **The ground wets in stages:**
+  - First the drops' marks: below 0.6 wetness, flat ground within 40 m darkens mark by mark (about 5 cm, each at its own threshold), the marks joining into an even wet by 0.6.
+  - Then the film (ADR-0614).
+  - Then the puddles, from their own slower fill in the simulation. Only the runoff past 0.9 wetness fills them, against wetness.lua `puddles.fill_mm` (4 mm), and they dry over their own depth. The shader reads that fill (Renderer::puddleAtCamera), not the wetness.
+  - Nothing in play sets the wetness directly: only the `wet` test hook does.
+- **The air thick with rain.** The drops' extinction, wetness.lua `rain.haze_per_km` × (mm/h)^`haze_power` (0.25 R^0.63 per km, the measured law), is added to the physical sky's Mie scatter and extinction in DayNightSystem. The aerial perspective then greys the far city as hard as it rains: visibility (3.9 ÷ the extinction) is about 12 km at 1.5 mm/h and 1.5 km at 40. No second fog.
+
+**Checks:**
+- `weather_sim_a_snap_to_a_storm_settles_the_field_afresh`: a fair field settled afresh rains like a fresh storm (7.83 mm/h, cover 0.90, against 4.18 and 0.75 after ten minutes' drift), and its ground stays dry.
+- `a_storm_builds_and_the_ground_wets_in_stages`:
+  - 4 mm/h after 30 s, 16 after 2 min, the full rate after 5;
+  - soaked at 178 s, puddles from 180 s, full at 557 s (40 mm/h);
+  - dry at 3560 s, the puddles gone at 23750 s.
+- The rain look case's visibility: 12.1 km at 1.5 mm/h, 1.5 km at 40.
+- Unchanged: weather_sim, cloud.
+
+**Measured:** the snap's air-only settle: ~18 s on the island's worker (render-perf helper's measure: frame rate unaffected, 46-59 fps through it). The rain look's visibility: 12.1 km at 1.5 mm/h, 1.5 km at 40.
+
+**Shots:** ~/Pictures/Raytracer/rain/realism/storm_onset_sequence.jpg (the street, dry -> +30 s -> 2 min -> 5 min after `weather storm now`, nothing forced), ~/Pictures/Raytracer/rain/realism/storm_onset_paving.jpg (the paving and kerb from standing height, the same times), ~/Pictures/Raytracer/rain/realism/storm_haze_dry_vs_40.jpg (the storm with no rain at the camera against 40 mm/h: the rain's haze); the grey sky against the old blue in the before/after pairs (ADR-0633's).
+
+**Owed:**
+- The puddles' stage in a shot (the +25 min street shot had parked cars over the gutter; the stage is shown by its test).
+- Haze for the non-physical sky.
+- The `rain` hook's own cloud (ADR-0636).

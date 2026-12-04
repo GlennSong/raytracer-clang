@@ -1260,6 +1260,8 @@ public:
     // it with each material's porosity (`wetLook`, wetness.lua). At 0 the wet shading is skipped.
     float wetAtCamera = 0.0f;
     float wetForce = -1.0f;    // >= 0: held at that (the `wet` command: shots, tests); < 0 the weather's
+    // ...and its puddles' fill (ADR-0634: filled later and slower than the film, the weather's), 0..1
+    float puddleAtCamera = 0.0f;
     struct WetLook {
         float darken = 0.45f;         // a soaked, fully porous surface's albedo, x (water in the pores: darker)
         float soakedAt = 0.6f;        // the wetness the pores are full at (they fill first)

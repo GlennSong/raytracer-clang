@@ -1140,7 +1140,19 @@ void main() {
         roughness = clamp(mix(roughness, min(roughness, g.people.y), film), 0.04, 1.0);
     }
     if (g.wet.x > 0.0 && (pc.surfaceFlags.y & (1u << 28)) == 0u && pc.surfaceFlags.x != 12u && pc.surfaceFlags.x != 20u) {
-        const float wet = g.wet.x * rainOpen(inWorldPos, geomN);
+        float wet = g.wet.x * rainOpen(inWorldPos, geomN);
+        // THE FIRST DROPS IN SPOTS (ADR-0634; Glenn: the wet should come in over time, not pop): a shower's first drops
+        // darken flat ground mark by mark (a drop's ~5 cm mark, each wet once the wetness passes its own threshold),
+        // the marks joining into an even wet by 0.6; walls and the far ground (past 20-40 m) wet evenly
+        if (wet > 0.001 && wet < 0.6 && geomN.y > 0.5) {
+            const float dd = distance(inWorldPos, g.cameraPosition.xyz);
+            if (dd < 40.0) {
+                const vec2 mc = floor(inWorldPos.xz * 18.0);
+                const float th = 0.55 * hash21(mc.x, mc.y);
+                const float spot = smoothstep(th, th + 0.06, wet);
+                wet = mix(mix(spot, wet, smoothstep(0.1, 0.6, wet)), wet, smoothstep(20.0, 40.0, dd));
+            }
+        }
         if (wet > 0.001) {
             const uint sid = pc.surfaceFlags.x;
             float por, keep;   // the porosity, and the share of the film it keeps on top (lighting_common: the one rule)
@@ -1177,7 +1189,8 @@ void main() {
             if (wet > g.puddles.x && sid < 24u && geomN.y > 0.96) {
                 const float share = g.puddle[sid >> 2u][sid & 3u];
                 if (share > 0.0) {
-                    const float level = smoothstep(g.puddles.x, 1.0, wet) * share;
+                    // (how full: the weather's own puddle fill, later and slower than the film -- ADR-0634)
+                    const float level = g.rainParts.z * share;
                     const float pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
                     // (the dips past t: about `cover` of the ground at the most -- the noise is ~0.5 +- 0.1, so 0.30 of it
                     //  lies past 0.55 and 0.07 past 0.65; none at all before the level rises)

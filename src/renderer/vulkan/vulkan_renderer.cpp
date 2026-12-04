@@ -10674,6 +10674,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.rainDrops, rainDrops, sizeof(rainDrops));
         std::memcpy(impl->cpuGlobals.rainWind, rainWind, sizeof(rainWind));
         std::memcpy(impl->cpuGlobals.rainParts, rainParts, sizeof(rainParts));
+        impl->cpuGlobals.rainParts[2] = impl->rainOn ? std::clamp(puddleAtCamera, 0.0f, 1.0f) : 0.0f;   // (ADR-0634)
         impl->cpuGlobals.people[0] = wetLook.clothes;
         impl->cpuGlobals.people[1] = wetLook.clothesFilmRoughness;
         impl->cpuGlobals.wetFilm[2] = wetLook.porousFilmRoughness;

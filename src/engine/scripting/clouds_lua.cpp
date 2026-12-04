@@ -108,6 +108,18 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
+    // WHERE IT RAINS, A CLOSED BASE (ADR-0634): { from_mm_h, full_mm_h } (optional: the defaults stand)
+    {
+        float rb[2] = {book.rainBaseFromMmH, book.rainBaseFullMmH};
+        lua_getfield(L, root, "rain_base");
+        const bool given = lua_istable(L, -1);
+        lua_pop(L, 1);
+        if (given) {
+            if (!numbers(L, root, "rain_base", rb, 2) || rb[0] < 0.0f || rb[1] <= rb[0]) return fail("rain_base: { from_mm_h, full_mm_h }, from < full");
+            book.rainBaseFromMmH = rb[0];
+            book.rainBaseFullMmH = rb[1];
+        }
+    }
     book.loaded = true;
     out = std::move(book);
     return true;

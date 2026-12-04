@@ -93,8 +93,12 @@ void WeatherSimSystem::begin(FrameContext& ctx) {
     sim_.init(terrain, sea, kGrid);
     LOG_INFO << "[weather] simulation over " << terrain.extent / 1000.0 << " km, " << kGrid << "^2 cells of "
              << sim_.cellSize() << " m" << (sea > -1e29 ? ", with its sea" : ", no sea");
-    // settled before the first handover
+    // settled before the first handover (from the weather now: any snap so far is in it; the level starts in its
+    // weather's rain, no onset)
     const WeatherSimInputs in = inputsNow(ctx);
+    rainFed_ = in.weather.rainRate;
+    ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) { snapsSeen_ = now.snaps; });
+    resettleOwed_ = false;
     pending_ = std::async(std::launch::async, [sim = std::move(sim_), in]() mutable {
         const auto t0 = std::chrono::steady_clock::now();
         sim.settle(in);
@@ -141,14 +145,18 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     // THE RAIN AND THE WETNESS AT THE CAMERA for the rain map and the wet shading (ADR-0612/0613): the last
     // handed-over field's, where the camera stands; and how materials look wet (wetness.lua, ADR-0614)
     {
-        float rain = 0.0f, wet = 0.0f;
+        float rain = 0.0f, wet = 0.0f, puddle = 0.0f;
         ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
             if (!f.sim || !f.sim->ready()) return;
             rain = f.sim->rainAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
             wet = f.sim->wetAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+            puddle = f.sim->puddleAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
         });
         ctx.renderer.rainAtCamera = ctx.renderer.rainForce >= 0.0f ? ctx.renderer.rainForce : rain;
         ctx.renderer.wetAtCamera = ctx.renderer.wetForce >= 0.0f ? ctx.renderer.wetForce : wet;
+        // the puddles' own, slower fill (ADR-0634); held by the `wet` test hook as it was (from the wetness)
+        ctx.renderer.puddleAtCamera = ctx.renderer.wetForce >= 0.0f
+                                          ? std::clamp((ctx.renderer.wetForce - 0.8f) / 0.2f, 0.0f, 1.0f) : puddle;
         if (!lookGiven_) {
             ctx.renderer.wetLook = wetLook();
             lookGiven_ = true;
@@ -182,9 +190,29 @@ void WeatherSimSystem::update(FrameContext& ctx) {
         gathered_ = 0.0;
     }
     if (!begun_) begin(ctx);
+    // THE WEATHER SNAPPED (`weather storm now`, ADR-0634; #377): the field settles afresh from the new state's inputs,
+    // as it did at the start -- the sky, the cloud deck and the rain are the storm's within a settle (seconds), not the
+    // hours its humidity would take to drift there
+    ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {
+        if (now.snaps != snapsSeen_) {
+            snapsSeen_ = now.snaps;
+            resettleOwed_ = true;
+        }
+    });
     // the weather's time: the day's clock where it runs, real time where it is held
     const double perSecond = ctx.view.lighting.clockHoursPerSecond > 0.0f ? ctx.view.lighting.clockHoursPerSecond * 3600.0 : 1.0;
     gathered_ += std::clamp(ctx.frameDelta, 0.0, 0.25) * perSecond;
+    // THE RAIN BUILDING (ADR-0634): the rate fed rises toward the weather's over the onset, in the weather's time
+    if (rainFed_ >= 0.0f) {
+#ifdef RT_ENABLE_SCRIPTING
+        const RainLook& rl = wetBook().rain;
+#else
+        static const RainLook rl;
+#endif
+        float target = rainFed_;
+        ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) { target = now.live.rainRate; });
+        rainFed_ = rainOnsetAfter(rainFed_, target, std::clamp(ctx.frameDelta, 0.0, 0.25) * perSecond, rl);
+    }
     if (stepping_ && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         Stepped done = pending_.get();
         sim_ = std::move(done.sim);
@@ -192,8 +220,26 @@ void WeatherSimSystem::update(FrameContext& ctx) {
         stepping_ = false;
         publish(ctx);
     }
+    if (!stepping_ && sim_.ready() && resettleOwed_) {
+        resettleOwed_ = false;
+        gathered_ = 0.0;
+        WeatherSimInputs in = inputsNow(ctx);
+        // (the clouds settle to the new state's at once; its rain builds from what falls now -- a storm starts as a
+        //  drizzle, ADR-0634)
+        if (rainFed_ >= 0.0f) in.weather.rainRate = rainFed_;
+        pending_ = std::async(std::launch::async, [sim = std::move(sim_), in]() mutable {
+            const auto t0 = std::chrono::steady_clock::now();
+            sim.settleAir(in);   // (the air only: the ground keeps its water and wets as the rain falls)
+            LOG_INFO << "[weather] settled afresh on a snap in "
+                     << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
+            std::shared_ptr<const WeatherSim> snapshot = std::make_shared<const WeatherSim>(sim);
+            return Stepped{std::move(sim), std::move(snapshot)};
+        });
+        stepping_ = true;
+    }
     if (!stepping_ && sim_.ready() && gathered_ >= kStepEvery) {
         WeatherSimInputs in = inputsNow(ctx);
+        if (rainFed_ >= 0.0f) in.weather.rainRate = rainFed_;   // (the rain building, ADR-0634)
         in.dt = std::min(gathered_, 3600.0);   // (an hour at most at once: a long stall does not leap the sky)
         gathered_ = 0.0;
         pending_ = std::async(std::launch::async, [sim = std::move(sim_), in]() mutable {

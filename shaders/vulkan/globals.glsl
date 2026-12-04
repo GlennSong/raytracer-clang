@@ -88,7 +88,8 @@ layout(set = 0, binding = 0) uniform Globals {
                               //   the frame's clock), y the far streaks' length, z their brightness, w the share streaked
     vec4  rainWind;           //   xy the drops' slope (the wind's carry over their fall: m across per m down, world x, z),
                               //   z the slant at most, w the far streaks' end height above the ground (a distance share)
-    vec4  rainParts;          //   which parts are drawn (the RT_RAIN_* switches): x the splash marks, y the far veil
+    vec4  rainParts;          //   which parts are drawn (the RT_RAIN_* switches): x the splash marks, y the far veil;
+                              //   z the puddles' fill at the camera (ADR-0634: later and slower than the film)
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

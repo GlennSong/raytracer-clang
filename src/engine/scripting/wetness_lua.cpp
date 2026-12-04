@@ -111,6 +111,8 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);
         w.puddleStart = static_cast<float>(numField(L, t, "start", w.puddleStart));
+        d.puddleFillMm = static_cast<float>(numField(L, t, "fill_mm", d.puddleFillMm));
+        if (!(d.puddleFillMm > 0.0f)) return fail("puddles.fill_mm: above 0");
         w.puddleCover = static_cast<float>(numField(L, t, "cover", w.puddleCover));
         w.puddleDipM = static_cast<float>(numField(L, t, "dip_m", w.puddleDipM));
         w.puddleGutter = static_cast<float>(numField(L, t, "gutter", w.puddleGutter));
@@ -165,6 +167,12 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         r.carryMaxMs = static_cast<float>(numField(L, t, "carry_max_ms", r.carryMaxMs));
         r.slantMax = static_cast<float>(numField(L, t, "slant_max", r.slantMax));
         r.endJitter = static_cast<float>(numField(L, t, "end_jitter", r.endJitter));
+        r.hazePerKm = static_cast<float>(numField(L, t, "haze_per_km", r.hazePerKm));
+        r.hazePower = static_cast<float>(numField(L, t, "haze_power", r.hazePower));
+        r.onsetS = static_cast<float>(numField(L, t, "onset_s", r.onsetS));
+        if (!(r.onsetS >= 0.0f)) return fail("rain.onset_s: >= 0");
+        if (r.hazePerKm < 0.0f || !(r.hazePower > 0.0f && r.hazePower <= 2.0f))
+            return fail("rain: haze_per_km >= 0, haze_power 0..2");
         if (!unit(r.carry) || r.carryMaxMs < 0.0f || !(r.slantMax >= 0.0f && r.slantMax <= 3.0f) || !unit(r.endJitter))
             return fail("rain: carry, end_jitter 0..1, carry_max_ms >= 0, slant_max 0..3");
         lua_getfield(L, t, "drops");

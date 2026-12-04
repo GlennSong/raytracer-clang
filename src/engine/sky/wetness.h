@@ -20,6 +20,9 @@ struct WetDrying {
     float windPerMs = 0.15f;   // ...times 1 + this per m/s of wind
     float sun = 2.0f;          // ...times 1 + this in full sun (under a clear sky at noon)
     float doublePerC = 10.0f;  // ...doubling every this many degrees warmer (the water's vapour pressure)
+    // PUDDLES FILL LATER AND SLOWER (ADR-0634): the water past a soaked surface's runs into its dips and gutters --
+    // mm more of rain to fill them (wetness.lua puddles `fill_mm`), drying as the surface does but from deeper water
+    float puddleFillMm = 4.0f;
 };
 
 // mm an hour evaporating: in `sunlight` 0..1 (the sun's height x the sky's clearness), wind m/s, air C, relative
@@ -30,6 +33,15 @@ inline float evaporationMmH(const WetDrying& d, float sunlight, float windMs, fl
     const float warmth = std::exp2((airC - 15.0f) / std::max(1.0f, d.doublePerC));
     return d.baseMmH * dryAir * (1.0f + d.windPerMs * std::max(0.0f, windMs)) *
            (1.0f + d.sun * std::clamp(sunlight, 0.0f, 1.0f)) * warmth;
+}
+
+// the puddles `dtS` seconds on (ADR-0634), 0 none .. 1 as big as they get: only the rain a soaked surface can no
+// longer hold fills them (the wetness's last share: the rain beyond the film runs off into the dips), the air takes them
+// back over their own depth -- so they come after the film and go after it
+inline float puddleAfter(float puddle, float wet, float rainMmH, float evaporation, double dtS, const WetDrying& d) {
+    const double runoff = static_cast<double>(rainMmH) * std::clamp((wet - 0.9f) / 0.1f, 0.0f, 1.0f);
+    const double perHour = (runoff - evaporation) / std::max(0.05f, d.puddleFillMm);
+    return static_cast<float>(std::clamp(puddle + perHour * dtS / 3600.0, 0.0, 1.0));
 }
 
 // the wetness `dtS` seconds on: the rain fills what the surface holds, the air takes it back, 0..1
@@ -72,7 +84,24 @@ struct RainLook {
     float carryMaxMs = 12.0f;       // ...at most this (m/s)
     float slantMax = 1.2f;          // the far streaks' slant at most (m across per m down: 1.2 is ~50 degrees)
     float endJitter = 0.15f;        // a far streak ends up to this share of its distance above the ground under it
+    // THE AIR THICK WITH RAIN (ADR-0634): the falling drops' extinction, per km, at `hazePerKm` x (mm/h)^hazePower
+    // [rain's extinction law: ~0.25 R^0.63 /km, visibility 3.9 / it -- ~12 km in a drizzle, ~1.5 km at 40 mm/h]
+    float hazePerKm = 0.25f, hazePower = 0.63f;
+    // A STORM BUILDS (ADR-0634; Glenn: "the rain and wetness should increase over time"): the rain falling rises to a
+    // new, heavier rate over this many seconds of weather -- a drizzle first, then the downpour; it eases off at once
+    float onsetS = 300.0f;
 };
+// the rain rate `dtS` seconds on, rising toward `target` over the onset (at the target's rate a second / onsetS),
+// falling to it at once
+inline float rainOnsetAfter(float now, float target, double dtS, const RainLook& look) {
+    if (target <= now) return target;
+    return static_cast<float>(std::min<double>(target, now + target * dtS / std::max(1.0f, look.onsetS)));
+}
+// the rain's extinction (per m) at `mmH`: added to the air's grey (Mie) scattering and extinction, so the far streets
+// and towers fade into grey as hard as it rains (DayNightSystem; the aerial perspective, ADR-0370)
+inline float rainHazePerM(const RainLook& look, float mmH) {
+    return mmH > 0.0f ? 1e-3f * look.hazePerKm * std::pow(mmH, look.hazePower) : 0.0f;
+}
 inline RainDrops rainDropsAt(const RainLook& look, float mmH) {
     RainDrops out;
     if (look.drops.empty()) return out;
