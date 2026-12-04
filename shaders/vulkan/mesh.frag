@@ -45,6 +45,7 @@ layout(location = 5) flat in vec3 inInstanceOrigin;   // per-instance variation 
 layout(location = 6) in vec3 inUvBlend;   // FLAG_UV_BLEND (bit 23): a second UV and its weight
 layout(location = 7) flat in vec4 inImpA;   // FLAG_IMPOSTOR_VIEWS (bit 24): the tree's centre and yaw; FLAG_GRASS: its ground's normal xz
 layout(location = 8) flat in vec4 inImpB;   // ...its window half extents Rb, Hh and its block's corner in the atlas
+layout(location = 9) flat in float inWet;   // how wet a person is (ADR-0616): mesh.vert, from the instance's bottom row
 
 layout(location = 0) out vec4 outColor;
 #ifdef PROBE_CAPTURE
@@ -1299,6 +1300,15 @@ void main() {
     // (it runs off), and soil and grass little (it soaks in, the blades break it). Not the sea or a river (water
     // already), not indoors. Dry (g.wet.x 0): none of this runs.
     float wetFilm = 0.0, wetPuddle = 0.0;   // (the film's and a puddle's share here: their reflectance is water's, below)
+    // A PERSON GETTING WET (ADR-0616): their clothes and hair darken as the water soaks in and take a sheen once
+    // soaked through -- their one wetness (the sim's), the clothes' porosity and the film's roughness on them
+    // (wetness.lua `people`). Indoors or dry: 0, nothing runs.
+    if (inWet > 0.001) {
+        const float soak = smoothstep(0.0, 0.7, inWet) * g.people.x;
+        albedo *= mix(1.0, g.wet.y, soak);
+        const float film = smoothstep(0.5, 1.0, inWet);
+        roughness = clamp(mix(roughness, min(roughness, g.people.y), film), 0.04, 1.0);
+    }
     if (g.wet.x > 0.0 && (pc.surfaceFlags.y & (1u << 28)) == 0u && pc.surfaceFlags.x != 12u && pc.surfaceFlags.x != 20u) {
         const float wet = g.wet.x * rainOpen(inWorldPos, geomN);
         if (wet > 0.001) {
@@ -1334,7 +1344,10 @@ void main() {
                 if (share > 0.0) {
                     const float level = smoothstep(g.puddles.x, 1.0, wet) * share;
                     const float pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
-                    const float t = 0.85 - 1.2 * level * g.puddles.y;   // (the dips past t: ~`cover` of the ground at the most)
+                    // (the dips past t: about `cover` of the ground at the most -- the noise is ~0.5 +- 0.1, so 0.30 of it
+                    //  lies past 0.55 and 0.07 past 0.65; none at all before the level rises)
+                    const float lc = level * g.puddles.y;
+                    const float t = lc > 0.0 ? 0.70 - 0.5 * lc : 2.0;
                     // (a crisp shore, and the wet RIM just outside it: darker, where the water has just been)
                     const float edge = max(1e-4, fwidth(pool) + g.puddles3.x);
                     float p = smoothstep(t, t + edge, pool);

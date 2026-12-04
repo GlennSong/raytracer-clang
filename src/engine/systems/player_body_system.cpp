@@ -408,7 +408,11 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
             if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
             continue;
         }
-        if (Renderable* r = world.get<Renderable>(parts_[i])) r->mesh = b.mesh;
+        if (Renderable* r = world.get<Renderable>(parts_[i])) {
+            r->mesh = b.mesh;
+            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+            r->instanceWet = wet ? wet->wet : 0.0f;
+        }
         place(i, b.position, b.orientation, b.scale);
         if (firstShow || snap)
             if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);

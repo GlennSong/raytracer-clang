@@ -376,9 +376,12 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         const std::array<PartTransform, BlockBody::kParts> blocks = poseBlocks(arm);
         const PartTransform& upperBlock = blocks[static_cast<std::size_t>(upperArm)];
         const PartTransform& lowerBlock = blocks[static_cast<std::size_t>(BlockBody::lower(k))];
-        if (Renderable* r = world.get<Renderable>(parts_[k]))
+        if (Renderable* r = world.get<Renderable>(parts_[k])) {
             r->mesh = arms_.limb(ctx.assets, k, foldOf(upperBlock.orientation, lowerBlock.orientation),
                                  BodyMeshes::kFirstPersonGirth);
+            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+            r->instanceWet = wet ? wet->wet : 0.0f;
+        }
         place(k, jointOf(upperArm, upperBlock, bodyScale), upperBlock.orientation, Vec3(bodyScale, bodyScale, bodyScale));
         const Vec3 hand = solved.end;
         const Vec3 along = solved.lowerDir;   // the forearm, toward the hand

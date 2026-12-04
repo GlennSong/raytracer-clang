@@ -304,3 +304,64 @@ TEST_CASE(population_read_from_the_cache_is_the_population_decided) {
     CHECK(E.populationCache().hit && E.populationCache().mismatches == 0);
     std::filesystem::remove_all(dir);
 }
+
+// PEOPLE GETTING WET (ADR-0616): in rain, the people out on the street soak, one the rain map says is under cover does
+// not, and nobody indoors does; when it stops they dry. On a fair day nobody's wetness moves from 0, and the city does
+// exactly what it does without the wetness at all.
+TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
+    const citytest::ModelScene& scene = town();
+    CitySim fair, wet;
+    scene.build(fair, 40, 4242);
+    scene.build(wet, 40, 4242);
+    CitySim::Weather rain;
+    rain.rainMmH = 6.0f;
+    wet.holdWeather(rain);
+    for (int i = 0; i < 600; ++i) {   // a minute of keeping everyone walking first
+        citytest::keepEveryoneWalking(fair, i / 600);
+        citytest::keepEveryoneWalking(wet, i / 600);
+        fair.step(0.1, 0.3);
+        wet.step(0.1, 0.3);
+    }
+    // ten minutes of 6 mm/h on whoever walks; one walker is under cover near the camera the whole time
+    AgentId sheltered = kNoAgent;
+    for (int i : wet.streetAgents()) { sheltered = wet.agents()[static_cast<std::size_t>(i)].uid; break; }
+    for (int i = 0; i < 6000; ++i) {
+        citytest::keepEveryoneWalking(fair, 1);
+        citytest::keepEveryoneWalking(wet, 1);
+        wet.setCovered({sheltered});
+        fair.step(0.1, 0.3);
+        wet.step(0.1, 0.3);
+    }
+    int soaked = 0, outside = 0;
+    float shelteredWet = -1.0f;
+    for (int i : wet.streetAgents()) {
+        const Agent& a = wet.agents()[static_cast<std::size_t>(i)];
+        ++outside;
+        if (a.uid == sheltered) shelteredWet = a.wet;
+        else if (a.wet > 0.5f) ++soaked;
+    }
+    std::printf("    [wet] after ten minutes of 6 mm/h: %d of %d out on the street over half soaked; the sheltered one %.3f\n",
+                soaked, outside, shelteredWet);
+    CHECK(outside > 5);
+    CHECK(soaked >= outside - 2);   // (a walker who just stepped out of a door is still drying from inside)
+    CHECK(shelteredWet == 0.0f);
+    // the fair city: everyone dry, and the same city as the rainy one in every other way (no plan reads the wetness)
+    bool allDry = true, same = fair.agents().size() == wet.agents().size();
+    for (std::size_t i = 0; i < fair.agents().size(); ++i) {
+        allDry = allDry && fair.agents()[i].wet == 0.0f;
+        if (same && (fair.agents()[i].pos.x != wet.agents()[i].pos.x || fair.agents()[i].pos.y != wet.agents()[i].pos.y)) same = false;
+    }
+    CHECK(allDry);
+    CHECK(same);
+    // the rain stops: an hour out of it and they are drier
+    double before = 0, after = 0;
+    for (const Agent& a : wet.agents()) before += a.wet;
+    wet.holdWeather(CitySim::Weather{});
+    for (int i = 0; i < 7200; ++i) {
+        citytest::keepEveryoneWalking(wet, 1);
+        wet.step(0.5, 0.3);
+    }
+    for (const Agent& a : wet.agents()) after += a.wet;
+    std::printf("    [wet] an hour after the rain: total wetness %.2f -> %.2f\n", before, after);
+    CHECK(after < 0.7 * before);
+}

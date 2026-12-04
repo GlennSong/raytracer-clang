@@ -401,6 +401,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 }
             }
             if (r.instanceData != 0.0f) model.m[3][0] = r.instanceData;   // (after the culls: data, not geometry)
+            if (r.instanceWet != 0.0f) model.m[3][2] = r.instanceWet;     // (a person's wetness, ADR-0616)
             if (shadowOnly) {
                 RenderMaterial m = r.material;
                 m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
@@ -689,7 +690,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 const BoundingSphere mb = ctx.renderer.getMeshBounds(g.mesh);
                 const Real dd = resolveDistance(g.drawDistance, g.drawClass);
                 for (const Mat4& m : g.transforms) {
-                    const Real c = (m.transformPoint(mb.center) - eye).length();
+                    const Real c = (instanceCentre(m, mb.center) - eye).length();   // (affine: a car's lamp mask rides the row)
                     if ((dd > 0 && c > dd) || (g.minDistance > 0 && c < g.minDistance)) continue;
                     const Real d = std::max<Real>(0.0, c - mb.radius);
                     if (d <= near) out.emplace_back(d, Renderer::RayInstance{g.mesh, m, g.material});

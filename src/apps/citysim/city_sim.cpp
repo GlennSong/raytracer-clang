@@ -2820,6 +2820,7 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
         a.tickFromHeading = a.heading;
     }
     stepTick(simDt, hoursPerSecond);
+    stepWetness(simDt);   // (ADR-0616: serially, after the tick's phases; no plan reads it)
     // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
     // each is into its agent); with none handed over it ticks an empty world.
     if (drivingV2_) {
@@ -3673,6 +3674,44 @@ Vec2 CitySim::loopPoint(int loop, Real s, Vec2* tangent) const {
     const Real t = seg > 1e-9 ? (s - L.cum[k]) / seg : 0;
     if (tangent) *tangent = seg > 1e-9 ? (b - a) * (1.0 / seg) : Vec2(1, 0);
     return a + (b - a) * t;
+}
+
+bool CitySim::rainingAnywhere() const {
+    if (weather_.rainMmH > 0.0f) return true;
+    const engine::WeatherSim* f = weather_.field.get();
+    if (!f || !f->ready()) return false;
+    if (f != rainFieldSeen_) {   // (a new field is handed over every 30 weather-seconds: looked over once)
+        rainFieldSeen_ = f;
+        rainFieldAny_ = false;
+        for (float r : f->rain()) if (r > 0.0f) { rainFieldAny_ = true; break; }
+    }
+    return rainFieldAny_;
+}
+
+// PEOPLE GETTING WET (ADR-0616): out on the street in the rain and not under cover, a person soaks at the rain falling
+// where they are against `soakMm`; out of it they dry, faster indoors (or riding) than outside. Serially, after the
+// tick: the same at 1 thread or 24. On a fair day with nobody wet it does nothing at all.
+void CitySim::stepWetness(Real dt) {
+    const bool raining = rainingAnywhere();
+    if (dt <= 0 || (!raining && !anyWet_)) return;
+    outsideScratch_.assign(agents_.size(), 0);
+    for (int i : street_) if (i >= 0 && i < static_cast<int>(agents_.size())) outsideScratch_[static_cast<std::size_t>(i)] = 1;
+    bool any = false;
+    for (std::size_t i = 0; i < agents_.size(); ++i) {
+        Agent& a = agents_[i];
+        if (!outsideScratch_[i]) {
+            if (a.wet > 0.0f) a.wet = engine::personWetAfter(a.wet, 0.0f, true, false, dt, personWet_);
+        } else {
+            // under cover: a shelter's bench (the stop's own seats, ADR-0575), or the rain map's say near the camera
+            const bool bench = a.tripSeat >= 0 && a.seatPhase == 2 && a.tripSeat < static_cast<int>(seats_.size()) &&
+                               (seats_[static_cast<std::size_t>(a.tripSeat)].tags & spot_tag::kTransit) != 0;
+            const bool covered = bench || std::binary_search(covered_.begin(), covered_.end(), a.uid);
+            const float rain = raining && !covered ? weatherAt(a.pos).rainMmH : 0.0f;
+            a.wet = engine::personWetAfter(a.wet, rain, false, covered, dt, personWet_);
+        }
+        any = any || a.wet > 0.0f;
+    }
+    anyWet_ = any;
 }
 
 CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {

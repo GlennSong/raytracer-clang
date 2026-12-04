@@ -82,6 +82,8 @@ public:
     void setCrowdClock(float simSeconds) override;
     void setCrowdPosed(const std::vector<CrowdPosed>& posed) override;
     void setCrowdPosedClock(float tickFraction) override;
+    void queryRainCover(const std::vector<RainQuery>& nearestFirst) override;   // (ADR-0616)
+    std::vector<RainAnswer> rainCoverAnswers() override;
     uint32_t crowdTravellers() const override;
     uint32_t crowdDrawn() const override;
 

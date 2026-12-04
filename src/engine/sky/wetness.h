@@ -37,6 +37,21 @@ inline float wetnessAfter(float wet, float rainMmH, float evaporation, double dt
     return static_cast<float>(std::clamp(wet + perHour * dtS / 3600.0, 0.0, 1.0));
 }
 
+// A PERSON'S WETNESS (ADR-0616): the one rule for the city's people (CitySim::stepWetness) and the player
+// (WeatherSimSystem). Out in the rain and not covered, they soak at the rain against `soakMm`; out of it they dry --
+// within the hour indoors or riding, slower outside.
+struct PersonWetRules {
+    float soakMm = 1.5f;        // mm of rain that soaks someone through
+    float dryIndoorsH = 0.75f;  // hours to dry indoors (or riding)
+    float dryOutdoorsH = 2.0f;  // ...and outdoors out of the rain
+};
+// `inside`: indoors or riding; `covered`: out of doors but under a roof, an awning, a shelter or a tree
+inline float personWetAfter(float wet, float rainMmH, bool inside, bool covered, double dtS, const PersonWetRules& r) {
+    if (inside) return static_cast<float>(std::max(0.0, wet - dtS / (std::max(0.01f, r.dryIndoorsH) * 3600.0)));
+    if (covered || rainMmH <= 0.0f) return static_cast<float>(std::max(0.0, wet - dtS / (std::max(0.01f, r.dryOutdoorsH) * 3600.0)));
+    return static_cast<float>(std::min(1.0, wet + rainMmH * dtS / (std::max(0.05f, r.soakMm) * 3600.0)));
+}
+
 }  // namespace engine
 
 #endif

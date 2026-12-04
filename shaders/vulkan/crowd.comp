@@ -17,7 +17,7 @@ struct Agent {
     float speed;     // m/s
     float side;      // metres off the link's centreline, to its right (x = dir.y, z = -dir.x)
     uint kind;       // which mesh / material (Kinds, Cmds)
-    uint live;
+    uint live;       // bit 0; bits 8..15 how wet the person is, 0..255 (ADR-0616)
 };
 struct Kind {
     uint base;       // this kind's first instance row
@@ -44,7 +44,7 @@ struct Posed {       // 48 bytes: Renderer::CrowdPosed
     float yawFrom, yawTo;           // atan2(heading.x, heading.y), both ends
     float scale;
     uint kind;
-    float pad0, pad1;
+    float pad0, pad1;   // pad0: how wet (ADR-0616)
 };
 layout(std430, binding = 6) readonly buffer PosedWalkers { Posed P[]; };
 
@@ -82,7 +82,7 @@ void posed(uint j) {
     const vec3 rt = vec3(fw.z, 0.0, -fw.x);
     I[o] = vec4(rt * r.scale, 0.0);
     I[o + 1u] = vec4(0.0, r.scale, 0.0, 0.0);
-    I[o + 2u] = vec4(fw * r.scale, 0.0);
+    I[o + 2u] = vec4(fw * r.scale, r.pad0);   // (the bottom row's z: how wet, ADR-0616)
     I[o + 3u] = vec4(p, 1.0);
 }
 
@@ -93,7 +93,7 @@ void main() {
         return;
     }
     const Agent a = A[i];
-    if (a.live == 0u || a.routeLen == 0u) return;
+    if ((a.live & 1u) == 0u || a.routeLen == 0u) return;
     const float d = a.dist0 + a.speed * max(pc.camNow.w - a.t0, 0.0);
     const uint last = a.routeOff + a.routeLen - 1u;
     const uint lastLink = R[last].x;
@@ -127,6 +127,6 @@ void main() {
     const vec3 rt = vec3(fw.z, 0.0, -fw.x);
     I[o] = vec4(rt * sc, 0.0);
     I[o + 1u] = vec4(0.0, sc, 0.0, 0.0);
-    I[o + 2u] = vec4(fw * sc, 0.0);
+    I[o + 2u] = vec4(fw * sc, float((a.live >> 8u) & 255u) / 255.0);   // (how wet, ADR-0616)
     I[o + 3u] = vec4(p, 1.0);
 }

@@ -187,6 +187,7 @@ void CityWalkerSystem::writePosed(Walker& w, engine::AssetManager& assets, Real 
     rec.yawTo = static_cast<float>(yawTo);
     rec.scale = static_cast<float>(s);
     rec.kind = nearKind(assets, w.outfit, pose, s);
+    rec.pad[0] = g.wet;   // (how wet: crowd.comp puts it on the instance's bottom row, ADR-0616)
     city_.nearCrowd().posed.push_back(rec);
     posedAgents_.push_back(w.agentId);
     watchDrawn(w, from, 3, wholeDt, sim);
@@ -543,6 +544,9 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
 
     moves_.clear();
     for (Walker& w : walkers_) {
+        // HOW WET THEY ARE (ADR-0616): the person's one value, on the body drawn for them
+        if (w.agentId >= 0 && w.agentId < static_cast<int>(sim.agents().size()))
+            if (Renderable* r = world.get<Renderable>(w.entity)) r->instanceWet = sim.agents()[static_cast<std::size_t>(w.agentId)].wet;
         // A POSED WALKER (ADR-0528): its record written on a tick; between ticks only its pose for the widgets. It gets an
         // entity when it needs one: on a seat or the grass, on a board, in the player's hands (or the GPU crowd off).
         if (w.posed && w.agentId >= 0 && w.agentId < static_cast<int>(sim.agents().size())) {

@@ -8,6 +8,7 @@
 #include "city_walk_points.h"   // the sim's walk points: places on the road model's walks (the street map's nodes were)
 #include "agent_grid.h"
 #include "agent_id.h"
+#include "../../engine/sky/wetness.h"   // PersonWetRules, personWetAfter (ADR-0616)
 #include "activities.h"
 #include "city_goals.h"
 #include "city_roles.h"   // every resident's day comes from its role (RoleCatalog, buildDayTable)
@@ -187,6 +188,10 @@ struct Agent {
     // A SEAT this trip is for (CitySim::seats_, reserved by this agent), -1 for none; and where the agent is in
     // using it: 0 not, 1 walking from the path to it, 2 sitting, 3 walking back to `seatBack` (the path).
     int tripSeat = -1;
+    // HOW WET THEY ARE (ADR-0616, #377 step 6): 0 dry .. 1 soaked through, the one value every way of drawing them reads.
+    // Out in the rain it rises, under cover (indoors, riding, a shelter's bench, a roof the rain map sees over their
+    // head near the camera) it falls (CitySim::stepWetness, serially after each tick). No plan reads it (yet).
+    float wet = 0.0f;
     uint8_t seatPhase = 0;
     engine::Vec2 seatBack{0, 0};
     float loopS = 0;   // running a loop (a Jog spot): how far round it (m)
@@ -449,6 +454,20 @@ public:
     const Weather& weather() const { return weather_; }
     // the rain falling and how cold it feels at `at` (the wind chilling cold air)
     WeatherHere weatherAt(engine::Vec2 at) const;
+    // PEOPLE GETTING WET (ADR-0616): how fast a person soaks and dries (wetness.lua `people`, handed in by the city's step)
+    using PersonWetRules = engine::PersonWetRules;   // (sky/wetness.h: the one rule, the player's too)
+    void setPersonWetRules(const PersonWetRules& r) { personWet_ = r; }
+    const PersonWetRules& personWetRules() const { return personWet_; }
+    // WHO IS UNDER COVER near the camera (the rain map's answer at their heads, read back from the GPU: CityRenderSystem):
+    // set between ticks -- like the weather -- by agent id, and read by each tick's wetness until the next answers
+    // replace it (or an empty one clears it). The input depends on where the camera is, as the near tier does; without
+    // it (headless, no GPU) nobody is.
+    void setCovered(std::vector<AgentId> covered) {
+        covered_ = std::move(covered);
+        std::sort(covered_.begin(), covered_.end());
+    }
+    // is it raining anywhere the sim's people are (the weather's rate, or any cell of its field)
+    bool rainingAnywhere() const;
     // The clock's hour now (the level's start hour, at load).
     void setClock(Real hours) {
         clockHours_ = std::fmod(hours, Real(24));
@@ -1344,6 +1363,13 @@ private:
     std::vector<SeatSpot> seats_;
     std::shared_ptr<engine::SpotBook> book_ = std::make_shared<engine::SpotBook>();
     Weather weather_;   // (fair until told: setWeather)
+    PersonWetRules personWet_;
+    std::vector<AgentId> covered_;                        // (setCovered: sorted, until replaced)
+    bool anyWet_ = false;                                 // (anyone wet: the wetness loop runs while true or it rains)
+    mutable const void* rainFieldSeen_ = nullptr;         // (rainingAnywhere: the field last looked at, and its answer)
+    mutable bool rainFieldAny_ = false;
+    std::vector<uint8_t> outsideScratch_;
+    void stepWetness(Real dt);
     bool weatherHeld_ = false;
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };
     std::vector<Loop> loops_;

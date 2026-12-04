@@ -139,3 +139,27 @@ TEST_CASE(wetness_lua_reads_and_refuses_what_is_wrong) {
     CHECK(!loadWetnessSource("return { soak_mm = 0, porosity = {} }", bad, &err));
     CHECK(!bad.loaded);
 }
+
+// A PERSON'S WETNESS ON THE INSTANCE'S BOTTOM ROW (ADR-0616) is data, never geometry: with it set (and a lamp mask
+// beside it), the instance's centre, scale, world box and the ray-traced scene's 3x4 transform are exactly as without.
+// (The bus board's stretched triangles came from a lamp mask on this row read as a transform.)
+TEST_CASE(a_wet_value_on_the_bottom_row_moves_no_bounds_and_no_ray_transform) {
+    Mat4 clean = Mat4::translate(12.5, 3.0, -40.0) * Mat4::rotateY(0.7) * Mat4::scale(1.2, 1.1, 0.9);
+    Mat4 wet = clean;
+    wet.m[3][2] = 0.85;   // a person, soaked
+    wet.m[3][0] = 3.0;    // ...and a lamp mask beside it (as a car carries)
+    const Vec3 p(0.3, 0.9, -0.2), lo(-0.4, 0.0, -0.3), hi(0.4, 1.8, 0.3);
+    const Vec3 c0 = instanceCentre(clean, p), c1 = instanceCentre(wet, p);
+    CHECK(c0.x == c1.x && c0.y == c1.y && c0.z == c1.z);
+    CHECK(instanceScale(clean) == instanceScale(wet));
+    Vec3 a0, b0, a1, b1;
+    transformedAABB(clean, lo, hi, a0, b0);
+    transformedAABB(wet, lo, hi, a1, b1);
+    CHECK(a0.x == a1.x && a0.y == a1.y && a0.z == a1.z && b0.x == b1.x && b0.y == b1.y && b0.z == b1.z);
+    float r0[12], r1[12];
+    Renderer::rayTransformRows(clean, r0);
+    Renderer::rayTransformRows(wet, r1);
+    bool same = true;
+    for (int i = 0; i < 12; ++i) same = same && r0[i] == r1[i];
+    CHECK(same);
+}

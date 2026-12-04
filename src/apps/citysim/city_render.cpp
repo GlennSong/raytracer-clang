@@ -42,6 +42,9 @@
 #include "../../engine/player/driver_seat.h"         // seatedPose: a rider astride a bike
 #include "../../engine/interior_occupants.h"         // people inside a streamed interior (campus M4)
 #include "../../engine/procgen/furniture_kit.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../../engine/scripting/wetness_lua.h"   // how people soak and dry (ADR-0616)
+#endif
 #include "../../engine/furniture_draw.h"
 #include "../../engine/board_meshes.h"   // the boards the riders ride   // spawnFurnitureGroups: the beach's towels and umbrellas
 #include "../../engine/procgen/city/building_records.h"
@@ -3292,8 +3295,18 @@ void CityRenderSystem::step(World& world, Real dt) {
             any = true;
         });
         world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
+        // (the `rain` command holding the rain, ADR-0616: the city's people get that rain too, the same everywhere --
+        //  a field's own would say otherwise -- for shots and tests; let go, the weather's again)
+        if (rainHeld_ >= 0.0f) { w.field.reset(); w.rainMmH = rainHeld_; any = true; }
+        else if (w.field) w.rainMmH = 0.0f;
         if (any) sim_.setWeather(std::move(w));
     }
+#ifdef RT_ENABLE_SCRIPTING
+    {   // HOW PEOPLE SOAK AND DRY (ADR-0616): wetness.lua's (read once, a copy of three numbers a step)
+        const engine::WetBook& b = engine::wetBook();
+        sim_.setPersonWetRules(CitySim::PersonWetRules{b.personSoakMm, b.personDryIndoorsH, b.personDryOutdoorsH});
+    }
+#endif
     stepIndoors(world, dt);
     // THE PLAYER AT A CAR'S WHEEL (ADR-0578): the driver's seat of the car they are in is theirs in the spot book (the
     // car is the group, its driver's seat spot 0) -- a household's, taken with its driver put out, or any other; let
@@ -3626,12 +3639,27 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         const engine::roads::WalkStep& s0 = a.route.steps[static_cast<std::size_t>(a.leg)];
         r.side = static_cast<float>(dot(a.pos - G.pointAt(s0.walk, cur), Vec2(dir.y, -dir.x)));
         r.kind = kPedKind;
-        r.live = 1;
+        r.live = 1u | (static_cast<uint32_t>(std::lround(std::clamp(a.wet, 0.0f, 1.0f) * 255.0f)) << 8);   // (+ how wet: ADR-0616)
         crowdRec_[static_cast<std::size_t>(slot)] = r;
         crowdDirtySlots_.push_back(static_cast<uint32_t>(slot));
     };
     if (all) for (int i = 0; i < static_cast<int>(agents.size()); ++i) refresh(i);
     else for (int i : crowdChanges_) if (i >= 0 && i < static_cast<int>(agents.size())) refresh(i);
+    // HOW WET THE FAR PEOPLE ARE (ADR-0616): a record is written when its trip changes; its wetness is brought up to
+    // date every couple of the city's seconds where it has drifted by a sixteenth or more
+    if (sim_.seconds() - crowdWetSynced_ > 2.0) {
+        crowdWetSynced_ = sim_.seconds();
+        for (std::size_t slot = 0; slot < crowdRec_.size(); ++slot) {
+            engine::Renderer::CrowdAgent& r = crowdRec_[slot];
+            const int owner = crowdOwner_[slot];
+            if (!(r.live & 1u) || owner < 0 || owner >= static_cast<int>(agents.size())) continue;
+            const uint32_t want = static_cast<uint32_t>(std::lround(std::clamp(agents[static_cast<std::size_t>(owner)].wet, 0.0f, 1.0f) * 255.0f));
+            const uint32_t have = (r.live >> 8) & 255u;
+            if ((want > have ? want - have : have - want) < 16u && !(want == 0 && have != 0)) continue;
+            r.live = 1u | (want << 8);
+            crowdDirtySlots_.push_back(static_cast<uint32_t>(slot));
+        }
+    }
     // the arena: compacted when its garbage outweighs what is live (every record's route re-laid, every record sent)
     bool relaid = false;
     if (crowdGarbage_ > 1000000 && crowdGarbage_ * 2 > crowdArena_.size() / 2) {
@@ -4394,12 +4422,87 @@ bool CityRenderSystem::setWorldClock(Real hour, Real hoursPerSecond) {
     return true;
 }
 
+// WHO IS UNDER COVER (ADR-0616): the rain map's answers for the people asked a frame or two ago, handed to the sim as
+// its cover input for the next tick (serially, here, between ticks: like the weather) -- each kept only if it is for
+// the same person, still within kCoverStale of where they were asked; then the next questions, the street's people
+// nearest the camera first (the cap is the renderer's). While it is dry nothing is asked. The input depends on where
+// the camera is, as the near tier does; headless (no answers) nobody is under cover but by the sim's own rules.
+void CityRenderSystem::exchangeCover(engine::FrameContext& ctx) {
+    rainHeld_ = ctx.renderer.rainForce;   // (the `rain` command's, for the weather copy in step)
+    constexpr Real kCoverStale = 1.5;   // m: an answer for someone since moved further than this is dropped
+    constexpr uint32_t kPlayerCover = 0xFFFFFFFFu;   // (the player's question: not an agent's index)
+    const std::vector<engine::Renderer::RainAnswer> back = ctx.renderer.rainCoverAnswers();
+    const std::vector<Agent>& agents = sim_.agents();
+    // the player (ADR-0616): their Wetness's cover, from the answer at their head (still within kCoverStale of it)
+    engine::Entity player;
+    Vec3 playerAt;
+    ctx.world.each<engine::Transform, engine::CharacterController, engine::ControlledBy>(
+        [&](engine::Entity e, engine::Transform& t, engine::CharacterController&, engine::ControlledBy&) {
+            if (!player.valid()) { player = e; playerAt = t.position; }
+        });
+    engine::Wetness* playerWet = player.valid() ? ctx.world.get<engine::Wetness>(player) : nullptr;
+    if (!back.empty()) {
+        std::vector<AgentId> covered;
+        for (const engine::Renderer::RainAnswer& a : back) {
+            if (a.id == kPlayerCover) {
+                if (playerWet && (Vec2(playerAt.x, playerAt.z) - Vec2(a.x, a.z)).length() <= kCoverStale) playerWet->covered = a.open < 0.5f;
+                continue;
+            }
+            if (a.open >= 0.5f || a.id >= agents.size()) continue;
+            const Agent& g = agents[a.id];
+            if ((g.pos - Vec2(a.x, a.z)).length() > kCoverStale) continue;
+            covered.push_back(g.uid);
+        }
+        // (every half minute of the city's while it rains: how many came back, how many covered, how many people wet)
+        static double lastLog = -1e9;
+        if (sim_.seconds() - lastLog > 30.0) {
+            lastLog = sim_.seconds();
+            int wet = 0, soaked = 0;
+            for (const Agent& g : agents) { wet += g.wet > 0.0f; soaked += g.wet > 0.5f; }
+            LOG_INFO << "[wet] cover: " << covered.size() << " of " << back.size() << " asked are under cover; people wet "
+                     << wet << ", over half soaked " << soaked;
+        }
+        sim_.setCovered(std::move(covered));
+    }
+    if (!(ctx.renderer.rainAtCamera > 0.0f || ctx.renderer.wetAtCamera > 0.0f)) {
+        if (back.empty()) {   // (dry: nothing asked, nobody held covered)
+            sim_.setCovered({});
+            if (playerWet) playerWet->covered = false;
+        }
+        return;
+    }
+    const Vec2 cam(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    constexpr Real kReach = 150.0;   // m: within the rain map's square (160 m each way)
+    std::vector<std::pair<Real, int>> near;
+    for (int i : sim_.streetAgents()) {
+        if (i < 0 || i >= static_cast<int>(agents.size())) continue;
+        const Real d2 = (agents[static_cast<std::size_t>(i)].pos - cam).lengthSquared();
+        if (d2 < kReach * kReach) near.emplace_back(d2, i);
+    }
+    std::vector<engine::Renderer::RainQuery> ask;
+    // (the player first, always asked -- just ABOVE their head: their own body is drawn into the rain map, as the city's
+    //  moving people are not, so a point inside it read as covered by itself)
+    if (player.valid())
+        ask.push_back(engine::Renderer::RainQuery{static_cast<float>(playerAt.x), static_cast<float>(playerAt.y + 1.3),
+                                                  static_cast<float>(playerAt.z), kPlayerCover});
+    const std::size_t n = std::min<std::size_t>(near.size(), engine::Renderer::kRainQueriesMax - ask.size());
+    std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(n), near.end());
+    ask.reserve(ask.size() + n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Agent& g = agents[static_cast<std::size_t>(near[k].second)];
+        ask.push_back(engine::Renderer::RainQuery{static_cast<float>(g.pos.x), static_cast<float>(groundAt(g.pos.x, g.pos.y) + 1.6),
+                                                  static_cast<float>(g.pos.y), static_cast<uint32_t>(near[k].second)});
+    }
+    ctx.renderer.queryRainCover(ask);
+}
+
 void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
     adoptWorldClock(ctx);   // see worldClockHour_: the sky's clock is the city's
     if (!built_) {
         build(ctx.world, &ctx.assets);   // lazy: retry until the level's roads exist
         return;
     }
+    exchangeCover(ctx);   // who is under cover, for this step's tick (ADR-0616)
     // Feed the live player to the sim so AI cars brake for (and hold short of) it,
     // whether the player is on foot or driving. The player is the entity with a
     // CharacterController under host control (PlayerSystem).

@@ -91,6 +91,21 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         }
     }
     lua_pop(L, 1);
+    // people (ADR-0616)
+    lua_getfield(L, root, "people");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        book.personSoakMm = static_cast<float>(numField(L, t, "soak_mm", book.personSoakMm));
+        book.personDryIndoorsH = static_cast<float>(numField(L, t, "dry_indoors_h", book.personDryIndoorsH));
+        book.personDryOutdoorsH = static_cast<float>(numField(L, t, "dry_outdoors_h", book.personDryOutdoorsH));
+        book.look.clothes = static_cast<float>(numField(L, t, "clothes", book.look.clothes));
+        book.look.clothesFilmRoughness = static_cast<float>(numField(L, t, "film_roughness", book.look.clothesFilmRoughness));
+        if (book.look.clothes < 0.0f || book.look.clothes > 1.0f || !(book.look.clothesFilmRoughness >= 0.02f && book.look.clothesFilmRoughness <= 1.0f))
+            return fail("people: clothes 0..1, film_roughness 0.02..1");
+        if (!(book.personSoakMm > 0.0f) || !(book.personDryIndoorsH > 0.0f) || !(book.personDryOutdoorsH > 0.0f))
+            return fail("people: soak_mm, dry_indoors_h, dry_outdoors_h above 0");
+    }
+    lua_pop(L, 1);
     // the puddles (ADR-0615)
     lua_getfield(L, root, "puddles");
     if (lua_istable(L, -1)) {

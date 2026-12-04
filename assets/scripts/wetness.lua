@@ -41,7 +41,8 @@ return {
     film_roughness = 0.07,
     porous_film_roughness = 0.25,   -- ...on a fully porous surface: its film is thin and broken by the grain, so a
                                     -- soaked street's reflections blur and streak; only standing water is a mirror
-    porous_relief = 0.5,            -- the share of a porous surface's fine relief its film leaves (it breaks them up)
+    porous_relief = 0.25,           -- the share of a porous surface's fine relief its film leaves (it breaks them up;
+                                    -- 0.5 sparkled: the coordinator's look at the v2 shots, 2026-12-03)
     wall_film = 0.4,
     porous_smooth = 0.3,
   },
@@ -70,6 +71,15 @@ return {
   -- the share of the film a surface keeps on top (absent: all of it). Soil soaks the water in and grass blades break
   -- it up, so a lawn darkens but does not turn into a mirror (the first shots, 2026-12-03: a soaked lawn read as a pond)
   film = { terrain = 0.1, grass = 0.3, foliage = 0.6, carpet = 0.0, fabric = 0.0 },
+  -- PEOPLE GETTING WET (ADR-0616, step 6): each person's wetness, 0 dry .. 1 soaked through, rises out in the rain (not
+  -- under cover: indoors, riding, a shelter's bench, a roof or tree the rain map sees over their head near the camera)
+  -- and falls out of it.
+  --   soak_mm          mm of rain that soaks someone through [~ a light jacket: about a quarter of an hour of moderate rain]
+  --   dry_indoors_h    hours to dry indoors or riding [~]
+  --   dry_outdoors_h   ...and outside out of the rain [~]
+  --   clothes          how much their clothes and hair darken as they soak (a porosity, as below) [~ cotton, wool]
+  --   film_roughness   ...and the sheen on them soaked through (no mirror: cloth and hair break the film up)
+  people = { soak_mm = 1.5, dry_indoors_h = 0.75, dry_outdoors_h = 2.0, clothes = 0.8, film_roughness = 0.35 },
   -- PUDDLES (ADR-0615, step 5): standing water where it pools, once the ground is soaked; they shrink as it dries.
   --   start         the wetness puddles begin at; at 1 they are as big as they get
   --   cover         the share of a paving's flat ground under water at the most, in its dips (the noise below)
@@ -86,6 +96,7 @@ return {
     reflect = 0.03,   -- a puddle's reflectance head-on (water's 0.02, and the floor's own sheen under it) [~]
     edge = 0.006,     -- the shore's width, in the dips' noise: a crisp edge
     rim = 0.35,       -- the wet band just outside the water, darker by this
-    by_surface = { asphalt = 1.0, roadmarkings = 1.0, pavement = 0.7, concrete = 0.6, cobblestone = 1.0 },
+    by_surface = { asphalt = 0.5, roadmarkings = 0.5, pavement = 0.7, concrete = 0.6, cobblestone = 1.0 },   -- (a road's
+                   -- camber sheds most of its water to the gutters: patchy pools on it, not a lake)
   },
 }

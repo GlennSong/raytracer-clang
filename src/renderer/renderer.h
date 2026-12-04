@@ -1114,7 +1114,7 @@ public:
     struct CrowdAgent {   // 32 bytes, as crowd.comp reads it
         uint32_t routeOff = 0, routeLen = 0;
         float dist0 = 0, t0 = 0, speed = 0, side = 0;
-        uint32_t kind = 0, live = 0;
+        uint32_t kind = 0, live = 0;   // live: bit 0; bits 8..15 how wet, 0..255 (ADR-0616)
     };
     // A POSED WALKER (ADR-0528): a near person with no capsule, slid by crowd.comp along the sim's tick from where it
     // was as the tick began to where it is (its heights and headings both ends), drawn as `kind` (one pose of one
@@ -1124,7 +1124,7 @@ public:
         float yawFrom = 0, yawTo = 0;   // atan2(heading.x, heading.y), as the CPU poses
         float scale = 1;
         uint32_t kind = 0;
-        float pad[2] = {0, 0};
+        float pad[2] = {0, 0};   // [0] how wet (ADR-0616)
     };
     virtual bool supportsGpuCrowd() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
@@ -1257,9 +1257,19 @@ public:
         float puddleStart = 0.8f, puddleCover = 0.3f, puddleDipM = 5.0f, puddleGutter = 0.12f, puddleDarken = 0.55f;
         float ripple = 0.6f, rippleM = 0.18f;
         float puddleReflect = 0.03f, puddleEdge = 0.006f, puddleRim = 0.35f;   // reflectance, shore, the wet rim
-        float porousFilmRoughness = 0.25f, porousRelief = 0.5f;   // a porous surface's film: rougher, its relief kept
+        float porousFilmRoughness = 0.25f, porousRelief = 0.25f;   // a porous surface's film: rougher, its relief kept
+        float clothes = 0.8f, clothesFilmRoughness = 0.35f;   // a person's clothes and hair wet (ADR-0616)
         float puddle[24] = {};
     } wetLook;
+    // WHO IS UNDER COVER (ADR-0616): the rain map asked at points -- the heads of the people nearest the camera, nearest
+    // first, at most kRainQueriesMax a frame -- answered a frame or two later, each with the point it was asked at (so a
+    // reader can tell an answer for someone who has since moved). `open` 1 where the rain reaches, 0 under cover. While
+    // the map is not kept (dry) nothing is asked and nothing comes back.
+    struct RainQuery { float x = 0, y = 0, z = 0; uint32_t id = 0; };
+    struct RainAnswer { float x = 0, y = 0, z = 0; uint32_t id = 0; float open = 1; };
+    static constexpr int kRainQueriesMax = 256;
+    virtual void queryRainCover(const std::vector<RainQuery>& /*nearestFirst*/) {}
+    virtual std::vector<RainAnswer> rainCoverAnswers() { return {}; }   // (the answers back since the last call)
 
     // Resolution scale for the screen-space effect buffers (SSAO + SSR), a
     // fraction of the framebuffer. These effects are low/medium frequency, so

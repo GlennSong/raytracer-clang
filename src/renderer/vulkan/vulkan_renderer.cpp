@@ -240,6 +240,7 @@ struct GlobalsUBO {
     float    puddles2[4];        //   x the floor's darkening, y rings a second per m^2 per mm/h, z a ring's radius
     float    puddle[24];         //   which surfaces hold them, by id
     float    puddles3[4];        //   x the shore's width, y the wet rim's darkening
+    float    people[4];          // PEOPLE WET (ADR-0616): x their clothes' porosity, y the film's roughness on them
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -1366,6 +1367,26 @@ struct VulkanRenderer::Impl {
     bool ensureCrowdPipeline();
     void recordCrowd(VkCommandBuffer cmd);
     void destroyCrowd();
+
+    // ---- WHO IS UNDER COVER (rain_cover.comp, ADR-0616): the rain map asked at the people's heads ----
+    // Each frame slot: the points asked (host-visible, written before recording) and the answers (host-visible, read
+    // when the slot's fence has passed), with the points they were asked at; made the first time anything is asked.
+    std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> rcQueryBuf{}, rcAnswerBuf{};
+    std::array<VkDeviceMemory, MAX_FRAMES_IN_FLIGHT> rcQueryMem{}, rcAnswerMem{};
+    std::array<void*, MAX_FRAMES_IN_FLIGHT> rcQueryMapped{}, rcAnswerMapped{};
+    std::array<std::vector<Renderer::RainQuery>, MAX_FRAMES_IN_FLIGHT> rcSent;   // what this slot asked, last time
+    std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> rcSets{};
+    VkDescriptorSetLayout rcSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool rcPool = VK_NULL_HANDLE;
+    VkPipelineLayout rcLayout = VK_NULL_HANDLE;
+    VkPipeline rcPipe = VK_NULL_HANDLE;
+    bool rcTried = false, rcOk = false;
+    std::vector<Renderer::RainQuery> rcPending;    // queryRainCover's, for the next frame
+    std::vector<Renderer::RainAnswer> rcReady;     // read back, for rainCoverAnswers
+    bool ensureRainCover();
+    void readRainCover();                          // this slot's answers, its fence passed
+    void recordRainCover(VkCommandBuffer cmd);     // after the shadow pass: the map is drawn
+    void destroyRainCover();
     VkDeviceSize meshBytes = 0, meshDataBytes = 0, texBytes = 0;
 
     // ---- memory + uploads (ADR-0094) --------------------------------------------
@@ -7826,6 +7847,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // Cascaded shadow maps first (writes the depth array the lit pass samples).
     gpuMark(cmd, kGpuMarks);
     recordShadowPass(cmd);
+    recordRainCover(cmd);   // who is under cover, from the rain map just drawn (ADR-0616)
     gpuMark(cmd, 1);
     recordProbeCaptures(cmd);   // this frame's reflection-probe faces (ADR-0372: after the shadows, which set 0 samples)
     recordProbeRelight(cmd);    // ...and a few probes relit as the scene is now (ADR-0373)
@@ -8199,6 +8221,7 @@ void VulkanRenderer::Impl::drawFrame() {
     const auto cw0 = GpuClock::now();
     vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
     readLumHistogram();   // (this slot's last measurement, now its fence has passed: ADR-0368)
+    readRainCover();      // (...and who was under cover, ADR-0616)
     if (pendingSkyDescriptors) {   // the sky view's first frame is drawn: every frame's set 0 now samples it (ADR-0367)
         vkDeviceWaitIdle(device);
         updateSkyDescriptors();
@@ -9061,6 +9084,7 @@ void VulkanRenderer::shutdown() {
 
     impl->destroyInstanceBuffers();
     impl->destroyCrowd();
+    impl->destroyRainCover();
     impl->destroyUploads();
     impl->rt.shutdown();
     for (int f = 0; f < MAX_FRAMES_IN_FLIGHT; ++f)
@@ -9414,8 +9438,7 @@ bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::I
     in.vertexCount = static_cast<uint32_t>(m->vertexCount);
     in.indexCount = m->indexCount;
     in.stride = m->packed ? 32u : 56u;
-    for (int rr = 0; rr < 3; ++rr)
-        for (int col = 0; col < 4; ++col) in.transform[rr * 4 + col] = static_cast<float>(r.transform.m[rr][col]);
+    Renderer::rayTransformRows(r.transform, in.transform);   // (the top three rows: the bottom one is data)
     row = RtInstGpu{};
     const RenderMaterial& mat = r.material;
     row.albedoRough[0] = static_cast<float>(mat.albedo.x); row.albedoRough[1] = static_cast<float>(mat.albedo.y);
@@ -10594,6 +10617,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.puddle, wetLook.puddle, sizeof(wetLook.puddle));
         impl->cpuGlobals.puddles3[0] = wetLook.puddleEdge;
         impl->cpuGlobals.puddles3[1] = wetLook.puddleRim;
+        impl->cpuGlobals.people[0] = wetLook.clothes;
+        impl->cpuGlobals.people[1] = wetLook.clothesFilmRoughness;
         impl->cpuGlobals.wetFilm[2] = wetLook.porousFilmRoughness;
         impl->cpuGlobals.wetFilm[3] = wetLook.porousRelief;
         if (impl->rainOn) {
@@ -11333,6 +11358,159 @@ void VulkanRenderer::shutdownDebugUi() {
 // The non-Apple factory. Exactly one Renderer::create() is linked per target.
 std::unique_ptr<Renderer> Renderer::create() {
     return std::make_unique<VulkanRenderer>();
+}
+
+// ---- WHO IS UNDER COVER (ADR-0616) ----
+void VulkanRenderer::queryRainCover(const std::vector<RainQuery>& nearestFirst) {
+    impl->rcPending.assign(nearestFirst.begin(),
+                           nearestFirst.begin() + std::min<std::size_t>(nearestFirst.size(), static_cast<std::size_t>(kRainQueriesMax)));
+}
+
+std::vector<Renderer::RainAnswer> VulkanRenderer::rainCoverAnswers() {
+    std::vector<RainAnswer> out;
+    out.swap(impl->rcReady);
+    return out;
+}
+
+bool VulkanRenderer::Impl::ensureRainCover() {
+    if (rcTried) return rcOk;
+    rcTried = true;
+    const VkDeviceSize qBytes = Renderer::kRainQueriesMax * sizeof(Renderer::RainQuery), aBytes = Renderer::kRainQueriesMax * sizeof(float);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        if (!createBuffer(qBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          rcQueryBuf[i], rcQueryMem[i]) ||
+            !createBuffer(aBytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                          rcAnswerBuf[i], rcAnswerMem[i]))
+            return false;
+        vkMapMemory(device, rcQueryMem[i], 0, qBytes, 0, &rcQueryMapped[i]);
+        vkMapMemory(device, rcAnswerMem[i], 0, aBytes, 0, &rcAnswerMapped[i]);
+    }
+    VkDescriptorSetLayoutBinding b[3]{};
+    for (int k = 0; k < 3; ++k) {
+        b[k].binding = static_cast<uint32_t>(k);
+        b[k].descriptorType = k == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[k].descriptorCount = 1;
+        b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 3;
+    li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &rcSetLayout) != VK_SUCCESS) return false;
+    const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, MAX_FRAMES_IN_FLIGHT},
+                                           {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * MAX_FRAMES_IN_FLIGHT}};
+    VkDescriptorPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pi.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pi.poolSizeCount = 2;
+    pi.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(device, &pi, nullptr, &rcPool) != VK_SUCCESS) return false;
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        VkDescriptorSetAllocateInfo a{};
+        a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        a.descriptorPool = rcPool;
+        a.descriptorSetCount = 1;
+        a.pSetLayouts = &rcSetLayout;
+        if (vkAllocateDescriptorSets(device, &a, &rcSets[i]) != VK_SUCCESS) return false;
+        VkDescriptorImageInfo img{shadowSampler, shadowArrayView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkDescriptorBufferInfo bq{rcQueryBuf[i], 0, VK_WHOLE_SIZE}, ba{rcAnswerBuf[i], 0, VK_WHOLE_SIZE};
+        VkWriteDescriptorSet w[3]{};
+        for (int k = 0; k < 3; ++k) {
+            w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[k].dstSet = rcSets[i];
+            w[k].dstBinding = static_cast<uint32_t>(k);
+            w[k].descriptorCount = 1;
+            w[k].descriptorType = b[k].descriptorType;
+        }
+        w[0].pImageInfo = &img;
+        w[1].pBufferInfo = &bq;
+        w[2].pBufferInfo = &ba;
+        vkUpdateDescriptorSets(device, 3, w, 0, nullptr);
+    }
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 96};
+    VkPipelineLayoutCreateInfo pl{};
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = 1;
+    pl.pSetLayouts = &rcSetLayout;
+    pl.pushConstantRangeCount = 1;
+    pl.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(device, &pl, nullptr, &rcLayout) != VK_SUCCESS) return false;
+    VkShaderModule mod = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/rain_cover.comp.spv");
+    if (!mod) return false;
+    VkComputePipelineCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.layout = rcLayout;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &rcPipe);
+    vkDestroyShaderModule(device, mod, nullptr);
+    rcOk = r == VK_SUCCESS;
+    if (!rcOk) rcPipe = VK_NULL_HANDLE;
+    LOG_INFO("[vulkan] who is under cover: %s", rcOk ? "rain_cover.comp" : "unavailable (the pipeline failed)");
+    return rcOk;
+}
+
+void VulkanRenderer::Impl::readRainCover() {
+    std::vector<Renderer::RainQuery>& sent = rcSent[currentFrame];
+    if (sent.empty() || !rcAnswerMapped[currentFrame]) return;
+    const float* open = static_cast<const float*>(rcAnswerMapped[currentFrame]);
+    for (std::size_t k = 0; k < sent.size(); ++k)
+        rcReady.push_back(Renderer::RainAnswer{sent[k].x, sent[k].y, sent[k].z, sent[k].id, open[k]});
+    if (rcReady.size() > 4u * Renderer::kRainQueriesMax)   // (nobody reading: keep the newest)
+        rcReady.erase(rcReady.begin(), rcReady.end() - 4 * Renderer::kRainQueriesMax);
+    sent.clear();
+}
+
+void VulkanRenderer::Impl::recordRainCover(VkCommandBuffer cmd) {
+    rcSent[currentFrame].clear();
+    if (!rainOn || rcPending.empty() || !ensureRainCover()) { rcPending.clear(); return; }
+    const uint32_t n = static_cast<uint32_t>(rcPending.size());
+    std::memcpy(rcQueryMapped[currentFrame], rcPending.data(), n * sizeof(Renderer::RainQuery));
+    VkMemoryBarrier toRead{};
+    toRead.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    toRead.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT;
+    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                         0, 1, &toRead, 0, nullptr, 0, nullptr);
+    struct Push { float vp[16]; float map[4]; uint32_t counts[4]; } push{};
+    std::memcpy(push.vp, cpuGlobals.rainVP, sizeof(push.vp));
+    std::memcpy(push.map, cpuGlobals.rainMap, sizeof(push.map));
+    push.counts[0] = n;
+    static_assert(sizeof(Push) == 96, "rain_cover.comp's push constants");
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rcPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rcLayout, 0, 1, &rcSets[currentFrame], 0, nullptr);
+    vkCmdPushConstants(cmd, rcLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (n + 63u) / 64u, 1, 1);
+    VkMemoryBarrier toHost{};
+    toHost.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    toHost.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toHost.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &toHost, 0, nullptr, 0, nullptr);
+    rcSent[currentFrame] = std::move(rcPending);
+    rcPending.clear();
+}
+
+void VulkanRenderer::Impl::destroyRainCover() {
+    if (rcPipe) vkDestroyPipeline(device, rcPipe, nullptr);
+    if (rcLayout) vkDestroyPipelineLayout(device, rcLayout, nullptr);
+    if (rcPool) vkDestroyDescriptorPool(device, rcPool, nullptr);
+    if (rcSetLayout) vkDestroyDescriptorSetLayout(device, rcSetLayout, nullptr);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        if (rcQueryBuf[i]) vkDestroyBuffer(device, rcQueryBuf[i], nullptr);
+        if (rcQueryMem[i]) vkFreeMemory(device, rcQueryMem[i], nullptr);
+        if (rcAnswerBuf[i]) vkDestroyBuffer(device, rcAnswerBuf[i], nullptr);
+        if (rcAnswerMem[i]) vkFreeMemory(device, rcAnswerMem[i], nullptr);
+        rcQueryBuf[i] = rcAnswerBuf[i] = VK_NULL_HANDLE;
+        rcQueryMem[i] = rcAnswerMem[i] = VK_NULL_HANDLE;
+        rcSent[i].clear();
+    }
+    rcPipe = VK_NULL_HANDLE;
+    rcLayout = VK_NULL_HANDLE;
+    rcPool = VK_NULL_HANDLE;
+    rcSetLayout = VK_NULL_HANDLE;
+    rcTried = rcOk = false;
 }
 
 }  // namespace engine

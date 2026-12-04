@@ -13,6 +13,8 @@ namespace engine {
 struct WetBook {
     WetDrying drying;
     Renderer::WetLook look;
+    // people (ADR-0616): mm of rain that soaks a person through, hours to dry indoors and outdoors
+    float personSoakMm = 1.5f, personDryIndoorsH = 0.75f, personDryOutdoorsH = 2.0f;
     bool loaded = false;
 };
 

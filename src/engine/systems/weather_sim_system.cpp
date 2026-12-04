@@ -24,6 +24,14 @@ WetDrying wetDrying() {
     return WetDrying{};
 #endif
 }
+PersonWetRules personWetRules() {
+#ifdef RT_ENABLE_SCRIPTING
+    const WetBook& b = wetBook();
+    return PersonWetRules{b.personSoakMm, b.personDryIndoorsH, b.personDryOutdoorsH};
+#else
+    return PersonWetRules{};
+#endif
+}
 Renderer::WetLook wetLook() {
 #ifdef RT_ENABLE_SCRIPTING
     return wetBook().look;
@@ -145,6 +153,27 @@ void WeatherSimSystem::update(FrameContext& ctx) {
             ctx.renderer.wetLook = wetLook();
             lookGiven_ = true;
         }
+        // THE PLAYER GETTING WET (ADR-0616): the people's rule (personWetAfter), on the player's own Wetness -- the rain
+        // where they stand (the `rain` command's when it holds it), dry inside a vehicle or aboard one, covered when the
+        // rain map last said so over their head
+        const PersonWetRules rules = personWetRules();
+        const double dt = std::clamp(ctx.frameDelta, 0.0, 0.25);
+        ctx.world.each<Transform, CharacterController, ControlledBy>(
+            [&](Entity e, Transform& t, CharacterController&, ControlledBy&) {
+                Wetness* w = ctx.world.get<Wetness>(e);
+                if (!w) {
+                    if (rain <= 0.0f && ctx.renderer.rainForce <= 0.0f) return;   // (dry and never wet: nothing to keep)
+                    ctx.world.add<Wetness>(e, Wetness{});
+                    w = ctx.world.get<Wetness>(e);
+                }
+                float here = 0.0f;
+                if (ctx.renderer.rainForce >= 0.0f) here = ctx.renderer.rainForce;
+                else ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
+                    if (f.sim && f.sim->ready()) here = f.sim->rainAt(t.position.x, t.position.z);
+                });
+                const bool inside = ctx.world.has<InVehicle>(e) || ctx.world.has<Passenger>(e);
+                w->wet = personWetAfter(w->wet, here, inside, w->covered, dt, rules);
+            });
     }
     if (!ctx.view.lighting.volumetricClouds.enabled) return;
     // (begun again on a new terrain, once the worker is home -- the step in flight belongs to the old grid)

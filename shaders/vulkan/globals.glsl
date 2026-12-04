@@ -83,6 +83,7 @@ layout(set = 0, binding = 0) uniform Globals {
                               //   w the water's reflectance head-on
     vec4  puddle[6];          //   which surfaces hold them (by surface id), their share of the cover
     vec4  puddles3;           //   x the shore's width (in the dips' noise), y the wet rim's darkening
+    vec4  people;             // PEOPLE WET (ADR-0616): x their clothes' porosity, y the film's roughness on them
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

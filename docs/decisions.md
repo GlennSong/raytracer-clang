@@ -28528,3 +28528,63 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 The probes add a modest bounce to the facades -- the lamps' share of it ~3, the room lights' ~2, the moonlit sky's and the windows' the rest -- and darken the street a little: between its walls a road sees less sky than the sky's harmonics assume. (An earlier finding, walls 52 -> 90 with GI on, came from two separate viewers whose moon, clouds and exposure differed: WITHDRAWN.) (Each pair is GI off and on 3 s apart under the eye's auto-exposure, which may have followed a little of the difference; the light meter alone, RT_EXPOSURE=meter, cannot hold a night frame -- it exposes by the ground's illuminance and left this street white -- so the pairs stand with that caveat.)
 
 **Left:** the sky through shopfront glass inside a store (#384: glass is out of the near scene, so probes inside see the open sky -- glass as a filter in the ray scene, or the indoor fallback); the procedural surfaces' colour at a ray's hit (a hit takes its material's albedo and vertex tint, not mesh.frag's asphalt or brick: shared like the ground's, if the bounce off them proves too bright); the wet ground's darkening in the bounce (one shared wet rule for mesh.frag and the probes, with the rain helper); roomBounce, to be replaced indoors (ADR-0628); the probes' night light comes from the frame's first 32 lights and the camera's froxels, so a lamp behind the camera lights its probes only if it is among the first 32.
+
+## ADR-0616 — People get wet in the rain and dry out of it: one wetness a person, kept by the sim; cover from the rain map near the camera (step 6 of #377) (2026-12-03)
+
+**What it does:** every person in the city, and the player, carries one wetness, 0 dry to 1 soaked through. Out on the street in the rain it rises with the rain falling where they are; indoors, riding, on a shelter's bench, or under a roof, an awning or a tree the rain map sees over their head, it does not. Out of the rain they dry: within the hour indoors, in a couple of hours outside. Every way a person is drawn reads this one value: their clothes and hair darken as they soak and take a sheen soaked through. No plan reads it yet: people do not shelter or hurry (#377's "later").
+
+**Words:**
+- *Wetness* (`Agent::wet`): `soak_mm` (1.5 mm) of rain soaks someone through [~ a light jacket: a quarter of an hour of moderate rain]; drying takes `dry_indoors_h` (0.75) indoors or riding, `dry_outdoors_h` (2) outside out of the rain (wetness.lua `people`, handed to the sim by the city's step).
+- *Out on the street:* the sim's own list of people walking or standing outside this tick (`streetAgents`, ADR-0499). Everyone else (indoors, in a car, on a bus or a train) dries.
+- *Under cover:* on a bus shelter's bench (the stop's own seats, `spot_tag::kTransit`, ADR-0575), anywhere; or covered by the rain map's answer near the camera (below).
+
+**One rule** (`personWetAfter`, sky/wetness.h): the city's people (`CitySim::stepWetness`, on `Agent::wet`) and the player (WeatherSimSystem, on the player's `Wetness` component: the rain where they stand, inside while in a vehicle or aboard one, covered by the rain map's answer at their head) are stepped by the same function and rates.
+
+**Where it is stepped:** `CitySim::stepWetness`, serially after each tick's phases, never inside a decide phase, so it is the same at 1 thread or 24. On a fair day with nobody wet it returns at once (whether it rains anywhere is looked over once a handed-over field). Nothing in a plan or the random draws reads it.
+
+**The cover input, from the GPU** (`rain_cover.comp`, `Renderer::queryRainCover` / `rainCoverAnswers`):
+- Each fixed step the city asks the rain map (ADR-0612) at the player's head first, then at the heads (ground + 1.6 m) of the street's people within 150 m of the camera, nearest first, at most `kRainQueriesMax` (256) in all.
+- The renderer answers a frame or two later, filtered as `rainOpen` is, each answer with the point it was asked at.
+- The city keeps an answer only for the same person still within 1.5 m of that point, and hands the covered ones to the sim by agent id between ticks (`CitySim::setCovered`), as the weather copy is: they hold until the next answers replace them, and are cleared while it is dry.
+- **This input depends on the camera,** as the near tier does: people near it are covered by awnings and trees, people far off only by the sim's own rules. Headless (no GPU, no answers) is the same as nobody covered by the map.
+
+**Tests:**
+- `city_people_get_wet_in_the_rain_and_dry_after` (the grid town, 40 people): after ten minutes of 6 mm/h, 39 of the 39 uncovered walkers are over half soaked and the one held covered is dry; the fair city's people are all exactly 0 and stand exactly where the rainy city's do (no plan reads the wetness); an hour after the rain the total wetness falls 28.6 to 9.1.
+- The 1-vs-N cases, with this in: river_town 8da1f14007bf9fe5 at 1, 4 and 24 threads (the hash before step 6), the island f463cdd7afaa175d at 1, 4 and 24.
+- The viewer (rain held at the camera): `[wet] cover: 4 of 78 asked are under cover` -- the query runs and answers.
+
+**The look** (mesh.frag, before the surfaces' wet block): the albedo × mix(1, `darken`, smoothstep(0, 0.7, wetness) × `people.clothes` 0.8), and the roughness toward `people.film_roughness` (0.35: cloth and hair break the film up, no mirror) once over half soaked. One porosity serves clothes and hair: the people's meshes do not mark their hair apart.
+
+**How the value reaches the drawing:** on the instance's bottom row, third place (`Mat4::m[3][2]`; GLSL `M[2][3]`), as the grass's rank and a car's lamp mask ride the same row.
+- Near bodies and the player's (body and first-person arms): `Renderable::instanceWet`, put on the model by RenderSystem after the culls, as `instanceData` is.
+- Posed walkers: `CrowdPosed::pad[0]`; far records: bits 8..15 of `CrowdAgent::live` (bit 0 stays "live"), brought up to date every two of the city's seconds where they drift by a sixteenth. crowd.comp writes either into the instance's row.
+- mesh.vert reads it off every mesh but grass (whose row is its own) and zeroes it before the transform; it goes to mesh.frag at location 9 (agreed with the sea's work in the same shader).
+
+**The bottom row, checked** (the bus board's stretched triangles came from a lamp mask read off this row as a transform):
+- the shadow passes' vertex shaders zero the row; mesh.vert zeroes the wetness before any use of the matrix (the signal and lamp paths zero their own place);
+- the ray-traced scene's instances are made from the clean Transform and take only the top three rows (`Renderer::rayTransformRows`, now the one place that does it);
+- the Vulkan draw's bounds are affine (`instanceCentre`);
+- **fixed:** `transformedAABB` divided by the bottom row, and the ray scene's instance-group gather placed a group's instance with `transformPoint` (a divide by a car's lamp mask). Both are affine now.
+- `a_wet_value_on_the_bottom_row_moves_no_bounds_and_no_ray_transform`: with a wetness and a lamp mask on the row, the centre, scale, world box and ray rows are exactly as without.
+
+**`rain` holds the city's rain too:** while `rain <mm/h>` holds the rain at the camera, the city's copy of the weather holds the same rate everywhere (no field), so the people and the player soak from it: one rain source, for shots and tests. Let go, the weather's again. (`weather storm now` snaps the sky but not the weather simulation's field, whose humidity takes hours of the weather's time to bring rain: its re-settle on a snap is a follow-up on #377.)
+
+**Seen** (~/Pictures/Raytracer/rain/wet/, a storm deck, 11:00 held, `rain 40`, `wet 1`):
+- `people_dry_v2` / `people_soaked_v2`: the player in third person, dry, then after three minutes of 40 mm/h: the shirt from salmon to a deeper red, the trousers darker. The street shows its grain with patchy pools; the pavement darker with a sheen.
+- The log at the same time: `[wet] cover: 2 of 85 asked are under cover; people wet 1558, over half soaked 1119`.
+- The first try (`people_soaked`, a clear sky) found two faults, both fixed here: the player's cover question was asked inside their own head (their body is drawn into the rain map, as the city's moving people are not), so the map said they were covered by themselves -- it is asked just above the head now; and the puddles' cover was mapped onto the noise far too generously (half of every surface that holds them under water at full wetness): ADR-0615's dips now take about `cover` of the ground, none before the level rises, and the road's share is 0.5 (its camber sheds water to the gutters).
+- Also with this: ADR-0615's `porous_relief` 0.5 -> 0.25 (the coordinator's look at the v2 shots: the asphalt's kept relief sparkled).
+
+**Not yet:** the people choosing to shelter or hurry (#377's later list).
+
+
+**Measured, the GPU** (island_8_nature, RT_GPU_TIMES, RT_VSYNC=0, the people_soaked spot in third person, 11:00 held; medians of 120-frame windows):
+
+| case | shadows | scene | clouds | SSR + rays | total |
+|---|---|---|---|---|---|
+| clear, dry | 2.27 | 7.15 | 0.21 | 0.50 | 10.5 ms |
+| storm, dry | 2.30 | 7.37 | 0.22 | 0.51 | 10.8 ms |
+| storm, `rain 40`, `wet 1` | 2.34 | 7.88 | 0.23 | 1.43 | 12.25 ms |
+
+- Soaked: +0.5 ms of shading (the wet block and the puddles) and +0.9 ms of reflections (wet surfaces smooth enough to trace): the wet look itself. The people's look and the cover query do not show. Dry, none of it runs.
+- **Not measured: the CPU.** The shots' overlays read 93 fps for the clear dry pair and 39 for the storm with rain held at the same spot, a gap the GPU does not explain. It is CPU-side or the overlay's own noise (teleports, exposure). Suspects: the city's 1,500 people soaking, and every trip's rain pricing under 40 mm/h held. An RT_DUMP_STATS run (the frame and the city's step, rain held against not) is owed before a CPU cost is stated.
