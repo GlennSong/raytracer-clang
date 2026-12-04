@@ -1221,6 +1221,8 @@ public:
         // them, by id (0: none)
         float puddleStart = 0.8f, puddleCover = 0.3f, puddleDipM = 5.0f, puddleGutter = 0.12f, puddleDarken = 0.55f;
         float ripple = 0.6f, rippleM = 0.18f;
+        float puddleReflect = 0.03f, puddleEdge = 0.006f, puddleRim = 0.35f;   // reflectance, shore, the wet rim
+        float porousFilmRoughness = 0.25f, porousRelief = 0.5f;   // a porous surface's film: rougher, its relief kept
         float puddle[24] = {};
     } wetLook;
 

@@ -41,13 +41,16 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         w.filmRoughness = static_cast<float>(numField(L, t, "film_roughness", w.filmRoughness));
         w.wallFilm = static_cast<float>(numField(L, t, "wall_film", w.wallFilm));
         w.porousSmooth = static_cast<float>(numField(L, t, "porous_smooth", w.porousSmooth));
+        w.porousFilmRoughness = static_cast<float>(numField(L, t, "porous_film_roughness", w.porousFilmRoughness));
+        w.porousRelief = static_cast<float>(numField(L, t, "porous_relief", w.porousRelief));
     }
     lua_pop(L, 1);
     auto unit = [](float v) { return v >= 0.0f && v <= 1.0f; };
     if (!unit(w.darken) || !(w.soakedAt > 0.0f && w.soakedAt <= 1.0f) || !(w.filmFrom >= 0.0f && w.filmFrom < 1.0f) ||
-        !(w.filmRoughness >= 0.02f && w.filmRoughness <= 1.0f) || !unit(w.wallFilm) || !unit(w.porousSmooth))
-        return fail("look: darken, wall_film, porous_smooth 0..1; soaked_at 0..1 above 0; film_from 0..1 below 1; "
-                    "film_roughness 0.02..1");
+        !(w.filmRoughness >= 0.02f && w.filmRoughness <= 1.0f) || !unit(w.wallFilm) || !unit(w.porousSmooth) ||
+        !(w.porousFilmRoughness >= 0.02f && w.porousFilmRoughness <= 1.0f) || !unit(w.porousRelief))
+        return fail("look: darken, wall_film, porous_smooth, porous_relief 0..1; soaked_at 0..1 above 0; film_from "
+                    "0..1 below 1; film_roughness, porous_film_roughness 0.02..1");
     // by surface name: every surface the levels name (renderer.h surfaceFromName); "terrain" is the natural ground,
     // the plain surface and its layers both
     lua_getfield(L, root, "porosity");
@@ -99,9 +102,15 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         w.puddleDarken = static_cast<float>(numField(L, t, "darken", w.puddleDarken));
         w.ripple = static_cast<float>(numField(L, t, "ripple", w.ripple));
         w.rippleM = static_cast<float>(numField(L, t, "ripple_m", w.rippleM));
+        w.puddleReflect = static_cast<float>(numField(L, t, "reflect", w.puddleReflect));
+        w.puddleEdge = static_cast<float>(numField(L, t, "edge", w.puddleEdge));
+        w.puddleRim = static_cast<float>(numField(L, t, "rim", w.puddleRim));
         if (!(w.puddleStart >= 0.0f && w.puddleStart < 1.0f) || !unit(w.puddleCover) || !(w.puddleDipM > 0.0f) ||
-            !unit(w.puddleGutter) || !unit(w.puddleDarken) || w.ripple < 0.0f || !(w.rippleM > 0.0f))
-            return fail("puddles: start 0..1 below 1, cover/gutter/darken 0..1, dip_m and ripple_m above 0, ripple >= 0");
+            !unit(w.puddleGutter) || !unit(w.puddleDarken) || w.ripple < 0.0f || !(w.rippleM > 0.0f) ||
+            !(w.puddleReflect >= 0.0f && w.puddleReflect <= 0.2f) || !(w.puddleEdge > 0.0f && w.puddleEdge <= 0.2f) ||
+            !unit(w.puddleRim))
+            return fail("puddles: start 0..1 below 1, cover/gutter/darken/rim 0..1, dip_m and ripple_m above 0, ripple "
+                        ">= 0, reflect 0..0.2, edge above 0 to 0.2");
         lua_getfield(L, t, "by_surface");
         if (lua_istable(L, -1)) {
             const int bs = lua_gettop(L);

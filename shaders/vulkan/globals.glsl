@@ -76,11 +76,13 @@ layout(set = 0, binding = 0) uniform Globals {
     vec4  wetClass;           //   porosity with no surface id: x metal, y glass, z paint, w foliage
     vec4  porosity[6];        //   porosity by surface id (RenderMaterial::Surface), 4 a vec4
     vec4  film[6];            //   the film's share by surface id (soil soaks it up)
-    vec4  wetFilm;            //   ...x grass's, y foliage's
+    vec4  wetFilm;            //   ...x grass's, y foliage's; z a porous film's roughness, w the share of relief it keeps
     vec4  puddles;            // PUDDLES (ADR-0615): x the wetness they start at, y the most cover, z 1 / the dips' size,
                               //   w the gutter's share of a carriageway's half-width
-    vec4  puddles2;           //   x the floor's darkening, y rain rings a second per m^2 per mm/h, z a ring's radius
+    vec4  puddles2;           //   x the floor's darkening, y rain rings a second per m^2 per mm/h, z a ring's radius,
+                              //   w the water's reflectance head-on
     vec4  puddle[6];          //   which surfaces hold them (by surface id), their share of the cover
+    vec4  puddles3;           //   x the shore's width (in the dips' noise), y the wet rim's darkening
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

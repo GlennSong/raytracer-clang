@@ -1491,7 +1491,7 @@ void main() {
     // (glass, metal, paint) gets the film from the start, a sheen, and no darkening. A wall keeps less of the film
     // (it runs off), and soil and grass little (it soaks in, the blades break it). Not the sea or a river (water
     // already), not indoors. Dry (g.wet.x 0): none of this runs.
-    float wetFilm = 0.0;   // (the film's share here: its reflectance is water's, below)
+    float wetFilm = 0.0, wetPuddle = 0.0;   // (the film's and a puddle's share here: their reflectance is water's, below)
     if (g.wet.x > 0.0 && (pc.surfaceFlags.y & (1u << 28)) == 0u && pc.surfaceFlags.x != 12u && pc.surfaceFlags.x != 20u) {
         const float wet = g.wet.x * rainOpen(inWorldPos, geomN);
         if (wet > 0.001) {
@@ -1507,11 +1507,14 @@ void main() {
             albedo *= mix(1.0, g.wet.y, soak);
             roughness *= 1.0 - g.wetLook.z * soak;
             const float film = smoothstep(g.wet.w * por, 1.0, wet) * mix(g.wetLook.y, 1.0, smoothstep(0.3, 0.9, geomN.y)) * keep;
-            roughness = clamp(mix(roughness, min(roughness, g.wetLook.x), film), 0.04, 1.0);
+            // (the film's roughness: smooth water on a sealed surface, rougher on a porous one -- thin and broken by the
+            //  grain, so a wet street's reflections blur and streak and only standing water is a mirror)
+            const float filmRough = mix(g.wetLook.x, g.wetFilm.z, por);
+            roughness = clamp(mix(roughness, min(roughness, filmRough), film), 0.04, 1.0);
             // ...and the film fills the surface's fine relief: its normal goes back toward the material's own, before
             // the procedural micro-relief (else a bumpy asphalt under a mirror-smooth film glitters like sequins) --
             // but not toward the face's: a paving's bevels and joints stay, the grout darker and holding water
-            N = normalize(mix(N, nBeforeRelief, film));
+            N = normalize(mix(N, nBeforeRelief, film * (1.0 - g.wetFilm.w * por)));   // (a porous one keeps part of it)
             wetFilm = film;
             // PUDDLES (ADR-0615, #377 step 5): standing water, once the ground is soaked past `puddles.x`, where it pools
             // -- a paving's dips (slow noise, `dip_m` across, growing to `cover` of the flat ground as the wetness rises)
@@ -1525,13 +1528,23 @@ void main() {
                     const float level = smoothstep(g.puddles.x, 1.0, wet) * share;
                     const float pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
                     const float t = 0.85 - 1.2 * level * g.puddles.y;   // (the dips past t: ~`cover` of the ground at the most)
-                    float p = smoothstep(t, t + 0.03, pool);
+                    // (a crisp shore, and the wet RIM just outside it: darker, where the water has just been)
+                    const float edge = max(1e-4, fwidth(pool) + g.puddles3.x);
+                    float p = smoothstep(t, t + edge, pool);
+                    float rim = smoothstep(t - 6.0 * edge, t, pool) * (1.0 - p);
                     if (sid == 11u && meshUV.x >= 1.0 && meshUV.x <= 3.0) {
                         const float e = min(meshUV.x - 1.0, 3.0 - meshUV.x);   // 0 at a kerb, 1 at the crown
                         const float along = vnoise2(inWorldPos.x * 0.35 + 3.0, inWorldPos.z * 0.35 - 7.0);
-                        p = max(p, 1.0 - smoothstep(0.0, max(1e-3, g.puddles.w * level * (0.4 + 0.8 * along)), e));
+                        const float w = g.puddles.w * level * (0.4 + 0.8 * along), ew = max(1e-4, fwidth(e)) * 1.5;
+                        const float pg = w > 0.0 ? 1.0 - smoothstep(w - ew, w, e) : 0.0;
+                        rim = max(rim * (1.0 - pg), (1.0 - pg) * (w > 0.0 ? 1.0 - smoothstep(w, w + 0.04, e) : 0.0));
+                        p = max(p, pg);
                     }
-                    p *= smoothstep(0.96, 0.99, geomN.y);
+                    const float onFlat = smoothstep(0.96, 0.99, geomN.y);   // (flat ground only)
+                    p *= onFlat;
+                    rim *= onFlat;
+                    albedo *= 1.0 - g.puddles3.y * rim;
+                    roughness = mix(roughness, min(roughness, g.wetLook.x), rim);
                     if (p > 0.0) {
                         vec3 np = geomN;
                         // rings: a cell of 0.5 m starts one at a random moment, `ripple` a second per m^2 per mm/h
@@ -1557,6 +1570,7 @@ void main() {
                         roughness = mix(roughness, 0.03, p);
                         N = normalize(mix(N, np, p));
                         wetFilm = max(wetFilm, p);
+                        wetPuddle = p;
                     }
                 }
             }
@@ -1579,6 +1593,7 @@ void main() {
     // a film of water reflects as water does: 2% head-on, not a dielectric's 4% (ADR-0614) -- at a steep look the wet
     // street shows its darkening, the sky in it mostly at grazing angles
     f0 = mix(f0, vec3(0.02), wetFilm * (1.0 - metallic));
+    f0 = mix(f0, vec3(g.puddles2.w), wetPuddle * (1.0 - metallic));   // (a puddle: water over its floor's own sheen)
     // FACADE GLASS REFLECTS LIKE COATED CURTAIN-WALL GLASS (Glenn, 2026-10-16: the towers read dark and "a little
     // more matte rather than shiny"; he chose the 3x look from an A/B). The glass tints (curtainGlassColour,
     // glassGrey) are reflectances of 3-12% for the default pane; real office glass is 15-40%. Scaled here, not in

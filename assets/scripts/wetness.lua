@@ -19,7 +19,9 @@
 --                      Lagarde, "Water drop 2: rendering wet surfaces", 2013]
 --   soaked_at          the wetness the pores are full at: they fill first, then a film forms on top
 --   film_from          the wetness a film of water starts to form at (a sheen); full at 1
---   film_roughness     the film's roughness: smooth water, so the reflections (SSR, the probes) show a wet street
+--   film_roughness     the film's roughness on a sealed surface (glass, paint, metal): smooth water
+--   porous_film_roughness, porous_relief   ...and on a porous one, where the film is thin and broken by the grain:
+--                      rougher, keeping part of the fine relief, so a wet street's reflections blur and streak
 --   wall_film          a wall's share of the film a flat surface gets: the water runs off it
 --   porous_smooth      a soaked porous surface loses this share of its roughness, x its porosity, before any film
 --
@@ -37,6 +39,9 @@ return {
     soaked_at = 0.6,
     film_from = 0.35,
     film_roughness = 0.07,
+    porous_film_roughness = 0.25,   -- ...on a fully porous surface: its film is thin and broken by the grain, so a
+                                    -- soaked street's reflections blur and streak; only standing water is a mirror
+    porous_relief = 0.5,            -- the share of a porous surface's fine relief its film leaves (it breaks them up)
     wall_film = 0.4,
     porous_smooth = 0.3,
   },
@@ -71,12 +76,16 @@ return {
   --   dip_m         the dips' size, metres (a pavement's sags, a lot's low spots)
   --   gutter        the share of a carriageway's half-width beside the kerb the water runs to (the camber)
   --   darken        a puddle's floor seen through it, x (wet and in shade under the water)
+--   reflect, edge, rim   the water's reflectance head-on, the shore's sharpness, the darker wet band round it
   --   ripple        rings a second per square metre per mm an hour of rain falling on a puddle [~]
   --   ripple_m      a ring's radius as it fades, metres
   --   by_surface    which surfaces hold puddles, the share of `cover` each gets (absent: none)
   puddles = {
-    start = 0.8, cover = 0.3, dip_m = 5.0, gutter = 0.12, darken = 0.55,
+    start = 0.8, cover = 0.3, dip_m = 5.0, gutter = 0.12, darken = 0.4,
     ripple = 0.6, ripple_m = 0.18,
+    reflect = 0.03,   -- a puddle's reflectance head-on (water's 0.02, and the floor's own sheen under it) [~]
+    edge = 0.006,     -- the shore's width, in the dips' noise: a crisp edge
+    rim = 0.35,       -- the wet band just outside the water, darker by this
     by_surface = { asphalt = 1.0, roadmarkings = 1.0, pavement = 0.7, concrete = 0.6, cobblestone = 1.0 },
   },
 }

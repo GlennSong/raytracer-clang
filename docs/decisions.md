@@ -28413,3 +28413,9 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 **Not good yet (for review):**
 - On a soaked carriageway the film (ADR-0614) already makes a mirror, so the gutters' puddles barely stand out from it. The film may want to stay rougher on asphalt, so that standing water reads as the smooth part.
 - The pavement's puddles have soft edges (a 0.03 band of the noise), so from above they read more as stains than as water. Crisper edges and a faint rim are the next things to try.
+
+**Follow-up (2026-12-03, from the coordinator's look at the first shots):** the whole soaked road was a perfect mirror, the gutters' puddles did not stand out, and the pavement's puddles were hard to see.
+- **A porous surface's film is rougher** (`porous_film_roughness` 0.25 on a fully porous one, so asphalt's is about 0.2) and keeps half its fine relief (`porous_relief`): a wet street's reflections blur, streak and break up. Only standing water is a mirror. Glass, metal and paint keep the smooth film.
+- **A puddle's shore is crisp** (`edge` in the dips' noise, plus a pixel's own width) with a darker wet **rim** just outside it (`rim` 0.35, its roughness the film's), along the gutters too.
+- **Inside a puddle** the floor is darker (`darken` 0.55 -> 0.4) and the water reflects 3% head-on (`reflect`), so the pavement's puddles show from above.
+- Reshot at the same poses (clouds off, 11:00 held): `puddles_grazing_raining_v2`, `puddles_gutter_soaked_v2`, `puddles_grazing_drying_0.9_v2`. The road's reflections are blurred and broken except in the puddles and gutters; the pavement's puddles are crisp dark pools with rings.
