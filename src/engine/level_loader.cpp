@@ -6546,6 +6546,7 @@ bool LevelLoader::load(const std::string& path,
                     world.add<PrevTransform>(b, PrevTransform{t});
                     Renderable r;
                     r.mesh = assets.acquirePrimitive("box", bs);
+                    r.drawClass = engine::DrawClass::Structure;   // (a building: in the draw index's cells, ADR-0626)
                     r.material.albedo = p.buildingColor;
                     r.material.metallic = 0.0f;
                     r.material.roughness = 0.9f;
@@ -8056,6 +8057,9 @@ bool LevelLoader::load(const std::string& path,
                     const bool glass = std::get<2>(key) == 1;
                     Renderable r;
                     r.renderLayer = engine::LayerBuildings;
+                    // structure: they stand still, so the draw index files them in its cells (ADR-0626; unclassed, all
+                    // 458 at the tower view were on its short list, visited every frame wherever they stood)
+                    r.drawClass = engine::DrawClass::Structure;
                     r.material.albedo = Vec3(1, 1, 1);   // colour rides the verts
                     // Glass proxies are MATTE and dark, not metallic: a metallic box mirrors
                     // the sky — pale by day, and pale at night under the six-fold exposure,

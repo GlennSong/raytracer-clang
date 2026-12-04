@@ -28475,3 +28475,11 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 **Measured** (island, GPU per frame, the seabed alone (`B2_island`) → with the waves (`C_island`), same poses and weather): fair windward open 7.85 → 7.71 ms, fair low 6.75 → 6.73, storm windward open 9.07 → 8.77, storm shelf low 8.56 → 8.28, storm low 7.40 → 7.29, calm low 7.17 → 8.01 (the one outlier, within the run's spread). The 2 m ring 0, the displacement and the vertex-stage map reads cost nothing measurable. With the floor fill (ADR-0631's follow-up), `C3_island`: fair windward open 5.47 ms, storm 6.56, fair low 3.72, storm low 4.36. **`sea?`** in a storm, the sim paused, at three points: cpu 0.131 / drawn 0.129 m, −1.431 / −1.440, −0.050 / −0.051, all within 1 cm.
 
 **Shots** (`~/Pictures/Raytracer/sea/`): `C3_island_{calm,fair,storm}_low.png`, the same pose 6 m up in a calm, a breeze and a storm; `C_island_storm_lee_low.png`, a storm in the island's lee; `C3_island_probe_*.png`, straight down over the probe's points.
+
+## ADR-0626 — The distant buildings' stand-ins are structure: the draw index files them in its cells (2026-12-04, #364)
+
+**Why:** the entity walk (#364 item 2) visited every unclassed drawable every frame, wherever it stood: the draw index keeps them on its short list, since an unclassed thing might move. At the tower view 698 were on it, 9 drawn. Dumped by mesh and class, 458 of them were the distant tier's stand-ins -- the far buildings merged per cell (the lots' HLOD proxies), standing still at the identity transform -- made with no draw class. The rest are bodies that move (walkers, wheels, the player's arms and canopy), which belong on the short list whatever their class.
+
+**What happens:** the stand-ins are `DrawClass::Structure` where they are made (level_loader, the HLOD proxies; and the old Living City box of a place), so the draw index files them in the cells they stand in, and the walk visits them only with a cell it can see.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, GI off, base0564 at c9d6681d before and after, 120 s each, medians): entities visited a frame 3,750 -> 3,356 at the tower view, 2,831 -> 2,481 at Carrcombe; the unclassed visited 665 -> 219; the entity walk 1.52 -> 1.47 ms and 1.21 -> 1.17 ms (a stand-in was cheap to pass over: the gain is mostly the visits).
