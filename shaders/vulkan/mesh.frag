@@ -1483,6 +1483,34 @@ void main() {
     applySurfaceRelief(pc.surfaceFlags.x, inWorldPos, meshUV, g.wind1.w,
                        g.cameraPosition.xyz, N, roughness);
     if (pc.surfaceFlags.x == 12u) roughness = mix(roughness, 0.6, gSeaFoam);
+    // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's), where the
+    // rain map says the rain reached this point (a roof, an awning, a canopy keeps it dry), read with the material's
+    // POROSITY (wetness.lua): water fills a porous surface's pores first -- it darkens and smooths -- then a film
+    // forms on top, smooth enough for the reflections to show the wet street. A surface that takes no water in
+    // (glass, metal, paint) gets the film from the start, a sheen, and no darkening. A wall keeps less of the film
+    // (it runs off), and soil and grass little (it soaks in, the blades break it). Not the sea or a river (water
+    // already), not indoors. Dry (g.wet.x 0): none of this runs.
+    if (g.wet.x > 0.0 && (pc.surfaceFlags.y & (1u << 28)) == 0u && pc.surfaceFlags.x != 12u && pc.surfaceFlags.x != 20u) {
+        const float wet = g.wet.x * rainOpen(inWorldPos, geomN);
+        if (wet > 0.001) {
+            const uint sid = pc.surfaceFlags.x;
+            float por, keep = 1.0;   // the porosity, and the share of the film it keeps on top
+            if (sid != 0u && sid < 24u) { por = g.porosity[sid >> 2u][sid & 3u]; keep = g.film[sid >> 2u][sid & 3u]; }
+            else if ((pc.surfaceFlags.y & (1u << 17)) != 0u) { por = g.wetLook.w; keep = g.wetFilm.x; }           // grass
+            else if ((pc.surfaceFlags.y & ((1u << 22) | 2u)) != 0u) { por = g.wetClass.w; keep = g.wetFilm.y; }   // foliage
+            else if (metallic > 0.85 && roughness < 0.1) por = g.wetClass.y;                    // glass
+            else if (metallic > 0.5) por = g.wetClass.x;                                        // metal
+            else por = g.wetClass.z;                                                            // paint, plastic
+            const float soak = smoothstep(0.0, g.wet.z, wet) * por;
+            albedo *= mix(1.0, g.wet.y, soak);
+            roughness *= 1.0 - g.wetLook.z * soak;
+            const float film = smoothstep(g.wet.w * por, 1.0, wet) * mix(g.wetLook.y, 1.0, smoothstep(0.3, 0.9, geomN.y)) * keep;
+            roughness = clamp(mix(roughness, min(roughness, g.wetLook.x), film), 0.04, 1.0);
+            // ...and the film fills the surface's fine relief: its normal goes back toward the face's (else a bumpy
+            // asphalt under a mirror-smooth film glitters like sequins)
+            N = normalize(mix(N, geomN, film));
+        }
+    }
     // SPECULAR ANTI-ALIASING (Kaplanyan & Hoffman, "Stable Specular Highlights", 2016; ADR-0377): a bumpy surface's
     // normal turns within one pixel, so a narrow highlight lands on this pixel and misses the next -- the glitter
     // Glenn saw on office floors under their ceiling lamps at night. The normal's spread across the pixel widens the

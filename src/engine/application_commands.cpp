@@ -434,6 +434,18 @@ void Application::registerSkyVerbs() {
         return "ok rain held";
     });
 
+    commandTable.add("wet", "wet <0-1>|off",
+                     "Hold the ground's wetness at the camera, 0 dry .. 1 soaked (the wet shading, ADR-0613/0614), or off to "
+                     "let the weather say again.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: wet <0-1>|off";
+        if (cmd.args[0] == "off") { rendererPtr->wetForce = -1.0f; return "ok wet off (the weather's)"; }
+        if (!num(cmd.args[0], v) || v < 0 || v > 1) return "err usage: wet <0-1>|off";
+        rendererPtr->wetForce = static_cast<float>(v);
+        return "ok wet held";
+    });
+
     commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]",
                      "Set the cloud deck live: on or off, coverage, density, scale, wind. Kept with the deck's settings.",
                      [this](const ControlCommand& cmd) -> std::string {

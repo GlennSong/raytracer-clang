@@ -15,10 +15,13 @@
 // - the CLOUD: condensing where lifted moist air saturates, carried downwind (plumes), evaporating where it sinks or
 //   dries; none where the ground stands above the inversion.
 // - the RAIN (ADR-0611): out of the cloud where it is thick (past the weather's `rain_cover`) and the air saturated,
-//   at the weather's rate where it is whole; raining dries the air, so a shower thins downwind.
+//   at the weather's rate where it is whole; raining dries the air, so a shower thins downwind;
+// - the WETNESS of the ground (ADR-0613): filled by the rain, dried by sun, wind and warmth in dry air (wetness.h).
 // Pure: no engine state, stepped by WeatherSimSystem on a worker; read by the weather map (cloud_map.h).
 
 #include "../procgen/terrain_horizon.h"   // HeightRaster
+#include "../weather_cycle.h"             // AirTemperature, temperatureHereC
+#include "wetness.h"                     // WetDrying
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -41,6 +44,8 @@ struct WeatherSimInputs {
     float sunUp = 1.0f;                 // the sun's elevation, its sine (< 0: night)
     double dt = 0.0;                    // the weather's seconds since the last step
     WeatherSimWeather weather;
+    AirTemperature air;                 // the hour's air at sea level (ADR-0611): the drying's warmth (ADR-0613)
+    WetDrying drying;                   // how the ground fills and dries (wetness.lua, ADR-0613)
 };
 
 class WeatherSim {
@@ -63,6 +68,7 @@ public:
     float convectionAt(double x, double z) const { return sample(conv_, x, z); }   // how convective, 0..1
     float liftAt(double x, double z) const { return sample(lift_, x, z); }
     float rainAt(double x, double z) const { return sample(r_, x, z); }         // mm an hour (ADR-0611)
+    float wetAt(double x, double z) const { return sample(w_, x, z); }          // the ground's wetness, 0..1 (ADR-0613)
     float heightAt(double x, double z) const { return sample(h_, x, z); }       // ground above the sea, m
     void windAt(double x, double z, float& u, float& v) const { u = sample(u_, x, z); v = sample(v_, x, z); }
     bool landAt(double x, double z) const { return sample(land_, x, z) > 0.5f; }
@@ -76,6 +82,7 @@ public:
     const std::vector<float>& windU() const { return u_; }
     const std::vector<float>& windV() const { return v_; }
     const std::vector<float>& rain() const { return r_; }
+    const std::vector<float>& wet() const { return w_; }
 
 private:
     float sample(const std::vector<float>& f, double x, double z) const;
@@ -94,6 +101,7 @@ private:
     std::vector<float> lift_;   // the lift, unitless (~0..1 a cumulus's)
     std::vector<float> conv_;   // the convective share of the lift, 0..1
     std::vector<float> r_;      // the rain falling, mm an hour (ADR-0611)
+    std::vector<float> w_;      // the ground's wetness, 0 dry .. 1 soaked (ADR-0613)
     std::vector<float> p_, div_, tmp_, tmp2_, uOld_;
 };
 

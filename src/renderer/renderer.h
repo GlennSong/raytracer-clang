@@ -1197,6 +1197,25 @@ public:
     // the camera has moved a step); at 0 its pass is skipped and nothing reads it.
     float rainAtCamera = 0.0f;
     float rainForce = -1.0f;   // >= 0: held at that (the `rain` command: shots, tests); < 0 the weather's
+    // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's, set each
+    // frame by WeatherSimSystem), 0 dry .. 1 soaked; the rain map is kept while it is above 0, and the shading reads
+    // it with each material's porosity (`wetLook`, wetness.lua). At 0 the wet shading is skipped.
+    float wetAtCamera = 0.0f;
+    float wetForce = -1.0f;    // >= 0: held at that (the `wet` command: shots, tests); < 0 the weather's
+    struct WetLook {
+        float darken = 0.45f;         // a soaked, fully porous surface's albedo, x (water in the pores: darker)
+        float soakedAt = 0.6f;        // the wetness the pores are full at (they fill first)
+        float filmFrom = 0.35f;       // ...and a film of water on top grows from here to soaked
+        float filmRoughness = 0.07f;  // the film's roughness (smooth water: the reflections show it)
+        float wallFilm = 0.4f;        // a wall's share of the film a flat surface gets (the water runs off)
+        float porousSmooth = 0.3f;    // a soaked porous surface's roughness lost before any film (x porosity)
+        float porosity[24] = {};      // by RenderMaterial::Surface id: 0 a sheen only .. 1 soaks and darkens most
+        float metal = 0.0f, glass = 0.0f, paint = 0.1f, foliage = 0.2f, grass = 0.25f;   // ...and with no surface id
+        // how much of the film of water a surface keeps on top (1 all, 0 none: it soaks into soil, grass breaks it up),
+        // by surface id, and for grass and foliage
+        float film[24] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        float filmGrass = 0.3f, filmFoliage = 0.6f;
+    } wetLook;
 
     // Resolution scale for the screen-space effect buffers (SSAO + SSR), a
     // fraction of the framebuffer. These effects are low/medium frequency, so

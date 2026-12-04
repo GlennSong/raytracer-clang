@@ -1,0 +1,121 @@
+#include "wetness_lua.h"
+#include "lua_state.h"     // the Lua C API (scripting-internal)
+#include "lua_helpers.h"   // numField
+#include "script_vm.h"
+#include "../script_assets.h"
+#include "../../log.h"
+#include <mutex>
+
+namespace engine {
+
+bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) {
+    ScriptVM vm;
+    lua_State* L = luaState(vm);
+    auto fail = [&](const std::string& why) { if (err) *err = "wetness.lua: " + why; return false; };
+    if (luaL_loadstring(L, code.c_str()) != LUA_OK || lua_pcall(L, 0, 1, 0) != LUA_OK)
+        return fail(lua_tostring(L, -1) ? lua_tostring(L, -1) : "did not run");
+    if (!lua_istable(L, -1)) return fail("returns no table");
+    const int root = lua_gettop(L);
+    WetBook book;
+    WetDrying& d = book.drying;
+    d.soakMm = static_cast<float>(numField(L, root, "soak_mm", d.soakMm));
+    if (!(d.soakMm > 0.0f)) return fail("soak_mm: above 0");
+    lua_getfield(L, root, "dry");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        d.baseMmH = static_cast<float>(numField(L, t, "base_mm_h", d.baseMmH));
+        d.windPerMs = static_cast<float>(numField(L, t, "wind_per_ms", d.windPerMs));
+        d.sun = static_cast<float>(numField(L, t, "sun", d.sun));
+        d.doublePerC = static_cast<float>(numField(L, t, "double_per_c", d.doublePerC));
+    }
+    lua_pop(L, 1);
+    if (d.baseMmH < 0.0f || d.windPerMs < 0.0f || d.sun < 0.0f || !(d.doublePerC > 0.0f))
+        return fail("dry: base_mm_h, wind_per_ms, sun >= 0, double_per_c above 0");
+    Renderer::WetLook& w = book.look;
+    lua_getfield(L, root, "look");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        w.darken = static_cast<float>(numField(L, t, "darken", w.darken));
+        w.soakedAt = static_cast<float>(numField(L, t, "soaked_at", w.soakedAt));
+        w.filmFrom = static_cast<float>(numField(L, t, "film_from", w.filmFrom));
+        w.filmRoughness = static_cast<float>(numField(L, t, "film_roughness", w.filmRoughness));
+        w.wallFilm = static_cast<float>(numField(L, t, "wall_film", w.wallFilm));
+        w.porousSmooth = static_cast<float>(numField(L, t, "porous_smooth", w.porousSmooth));
+    }
+    lua_pop(L, 1);
+    auto unit = [](float v) { return v >= 0.0f && v <= 1.0f; };
+    if (!unit(w.darken) || !(w.soakedAt > 0.0f && w.soakedAt <= 1.0f) || !(w.filmFrom >= 0.0f && w.filmFrom < 1.0f) ||
+        !(w.filmRoughness >= 0.02f && w.filmRoughness <= 1.0f) || !unit(w.wallFilm) || !unit(w.porousSmooth))
+        return fail("look: darken, wall_film, porous_smooth 0..1; soaked_at 0..1 above 0; film_from 0..1 below 1; "
+                    "film_roughness 0.02..1");
+    // by surface name: every surface the levels name (renderer.h surfaceFromName); "terrain" is the natural ground,
+    // the plain surface and its layers both
+    lua_getfield(L, root, "porosity");
+    if (!lua_istable(L, -1)) return fail("porosity: a table by surface name");
+    const int por = lua_gettop(L);
+    lua_pushnil(L);
+    while (lua_next(L, por) != 0) {
+        if (lua_type(L, -2) != LUA_TSTRING || !lua_isnumber(L, -1)) return fail("porosity: name = number");
+        const std::string name = lua_tostring(L, -2);
+        const float v = static_cast<float>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+        if (!unit(v)) return fail("porosity." + name + ": 0..1");
+        const RenderMaterial::Surface s = surfaceFromName(name);
+        if (s == RenderMaterial::Surface::None) return fail("porosity." + name + ": no such surface");
+        const uint32_t id = static_cast<uint32_t>(s);
+        if (id >= 24u) return fail("porosity." + name + ": surface id past the table");
+        w.porosity[id] = v;
+        if (s == RenderMaterial::Surface::TerrainGround) w.porosity[static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers)] = v;
+    }
+    lua_pop(L, 1);
+    // the film's share by surface name, and for grass and foliage (absent: 1, the whole film)
+    lua_getfield(L, root, "film");
+    if (lua_istable(L, -1)) {
+        const int fil = lua_gettop(L);
+        lua_pushnil(L);
+        while (lua_next(L, fil) != 0) {
+            if (lua_type(L, -2) != LUA_TSTRING || !lua_isnumber(L, -1)) return fail("film: name = number");
+            const std::string name = lua_tostring(L, -2);
+            const float v = static_cast<float>(lua_tonumber(L, -1));
+            lua_pop(L, 1);
+            if (!unit(v)) return fail("film." + name + ": 0..1");
+            if (name == "grass") { w.filmGrass = v; continue; }
+            if (name == "foliage") { w.filmFoliage = v; continue; }
+            const RenderMaterial::Surface s = surfaceFromName(name);
+            if (s == RenderMaterial::Surface::None) return fail("film." + name + ": no such surface (or grass, foliage)");
+            w.film[static_cast<uint32_t>(s)] = v;
+            if (s == RenderMaterial::Surface::TerrainGround) w.film[static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers)] = v;
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, root, "classes");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        w.metal = static_cast<float>(numField(L, t, "metal", w.metal));
+        w.glass = static_cast<float>(numField(L, t, "glass", w.glass));
+        w.paint = static_cast<float>(numField(L, t, "paint", w.paint));
+        w.foliage = static_cast<float>(numField(L, t, "foliage", w.foliage));
+        w.grass = static_cast<float>(numField(L, t, "grass", w.grass));
+    }
+    lua_pop(L, 1);
+    if (!unit(w.metal) || !unit(w.glass) || !unit(w.paint) || !unit(w.foliage) || !unit(w.grass))
+        return fail("classes: 0..1");
+    book.loaded = true;
+    out = book;
+    return true;
+}
+
+const WetBook& wetBook() {
+    static WetBook book;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const std::string code = loadScriptCode("wetness.lua", "");
+        if (code.empty()) { LOG_WARN << "[wetness] no wetness.lua: the defaults stand"; return; }
+        std::string err;
+        if (!loadWetnessSource(code, book, &err)) { LOG_WARN << "[wetness] " << err << " (the defaults stand)"; return; }
+        LOG_INFO << "[wetness] soaked at " << book.drying.soakMm << " mm (wetness.lua)";
+    });
+    return book;
+}
+
+}  // namespace engine

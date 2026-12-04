@@ -70,6 +70,13 @@ layout(set = 0, binding = 0) uniform Globals {
                               //   (cascade_fit.h kCascadeBlendBand, ADR-0582: its casters are culled by the same value)
     mat4  rainVP;             // THE RAIN MAP (ADR-0612): the shadow array's last layer, drawn from straight above round
     vec4  rainMap;            //   the camera; x 1: kept (it rains there), y mm an hour, z the depth bias, w the layer
+    vec4  wet;                // SURFACES WET (ADR-0613/0614): x the ground's wetness at the camera (0: none), y the soaked
+                              //   darkening, z the wetness the pores are full at, w the film's start
+    vec4  wetLook;            //   x the film's roughness, y a wall's share of the film, z the porous smoothing, w grass
+    vec4  wetClass;           //   porosity with no surface id: x metal, y glass, z paint, w foliage
+    vec4  porosity[6];        //   porosity by surface id (RenderMaterial::Surface), 4 a vec4
+    vec4  film[6];            //   the film's share by surface id (soil soaks it up)
+    vec4  wetFilm;            //   ...x grass's, y foliage's
 } g;
 #include "sky_physical.glsl"
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),

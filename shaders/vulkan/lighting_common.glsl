@@ -54,8 +54,8 @@ float sampleCascade(int slice, vec3 worldPos, vec3 N) {
 // the air just over it, not its own depth. A WALL (steep: |N.y| under ~0.3) can't be judged by the depth at its own
 // point -- seen from above it is edge-on -- so it reads the air outside it, pushed out level along its normal by a
 // few of the map's texels (at least 0.6 m): is the sky open outside this wall? A facade under the open sky is open,
-// one under an eave or an awning covered. (How wet a wall gets, the rain driven on it, is step 3's.) Filtered 3x3 as
-// the shadows are (PCF), so a roof's edge reads as a straight soft line, not the texels' steps.
+// one under an eave or an awning covered. (How wet a wall gets, the rain driven on it, is step 3's.) Filtered over
+// 3x3 texels (PCF, as the shadows are), so a roof's edge reads as a straight soft line, not the texels' steps.
 float rainOpen(vec3 worldPos, vec3 N) {
     if (g.rainMap.x < 0.5) return 1.0;
     const float size = float(textureSize(shadowMap, 0).x);
@@ -67,11 +67,11 @@ float rainOpen(vec3 worldPos, vec3 N) {
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = ndc.xy * 0.5 + 0.5;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
-    float s = 0.0;
-    for (int y = -1; y <= 1; ++y)
-        for (int x = -1; x <= 1; ++x)
-            s += texture(shadowMap, vec4(uv + vec2(float(x), float(y)) / size, g.rainMap.w, ndc.z - g.rainMap.z));
-    return s / 9.0;
+    // (4 compare reads 0.75 texel off the point, each the hardware's bilinear 2x2: a 3x3 texel footprint for the
+    //  price of 4, against 9 before -- every wet pixel reads this, ADR-0614)
+    const float o = 0.75 / size, d = ndc.z - g.rainMap.z;
+    return 0.25 * (texture(shadowMap, vec4(uv + vec2(-o, -o), g.rainMap.w, d)) + texture(shadowMap, vec4(uv + vec2(o, -o), g.rainMap.w, d)) +
+                   texture(shadowMap, vec4(uv + vec2(-o, o), g.rainMap.w, d)) + texture(shadowMap, vec4(uv + vec2(o, o), g.rainMap.w, d)));
 }
 
 // TERRAIN HORIZON: mountain shadows at landscape scale (see

@@ -227,6 +227,15 @@ struct GlobalsUBO {
     // point must clear to be the first thing the rain meets, w the layer
     float    rainVP[16];
     float    rainMap[4];
+    // SURFACES WET (ADR-0613/0614): x the ground's wetness at the camera (0: no wet shading), y the soaked darkening,
+    // z the wetness the pores are full at, w the film's start; then the film's roughness, a wall's share of it, the
+    // porous smoothing, grass's porosity; metal's, glass's, paint's, foliage's; and the porosity by surface id
+    float    wet[4];
+    float    wetLook[4];
+    float    wetClass[4];
+    float    porosity[24];
+    float    film[24];           // ...the film's share by surface id
+    float    wetFilm[4];         // ...x grass's, y foliage's
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -10136,10 +10145,22 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
     // ---- THE RAIN MAP (ADR-0612, #377 step 2): straight down round the camera, while it rains there ----
     {
         const bool wasOn = impl->rainOn;
-        impl->rainOn = rainAtCamera > 0.0f;
+        impl->rainOn = rainAtCamera > 0.0f || wetAtCamera > 0.0f;   // (kept while the ground dries, ADR-0613)
         impl->cpuGlobals.rainMap[0] = impl->rainOn ? 1.0f : 0.0f;
         impl->cpuGlobals.rainMap[1] = rainAtCamera;
         impl->cpuGlobals.rainMap[3] = static_cast<float>(Impl::RAIN_LAYER);
+        // the wet shading (ADR-0614): only while there is a map to say what the rain reached
+        const float wetNow = impl->rainOn ? std::clamp(wetAtCamera, 0.0f, 1.0f) : 0.0f;
+        const float wl[12] = {wetNow, wetLook.darken, wetLook.soakedAt, wetLook.filmFrom,
+                              wetLook.filmRoughness, wetLook.wallFilm, wetLook.porousSmooth, wetLook.grass,
+                              wetLook.metal, wetLook.glass, wetLook.paint, wetLook.foliage};
+        std::memcpy(impl->cpuGlobals.wet, wl, 4 * sizeof(float));
+        std::memcpy(impl->cpuGlobals.wetLook, wl + 4, 4 * sizeof(float));
+        std::memcpy(impl->cpuGlobals.wetClass, wl + 8, 4 * sizeof(float));
+        std::memcpy(impl->cpuGlobals.porosity, wetLook.porosity, sizeof(wetLook.porosity));
+        std::memcpy(impl->cpuGlobals.film, wetLook.film, sizeof(wetLook.film));
+        impl->cpuGlobals.wetFilm[0] = wetLook.filmGrass;
+        impl->cpuGlobals.wetFilm[1] = wetLook.filmFoliage;
         if (impl->rainOn) {
             Vec3 centre;
             const CascadeFit fit = computeRainFit(impl->camPos, Impl::kRainRadius, Impl::kRainStep, Impl::kRainAbove, Impl::kRainBelow, &centre);

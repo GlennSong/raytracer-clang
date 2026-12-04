@@ -512,6 +512,7 @@ if(RT_ENABLE_SCRIPTING)
         src/engine/scripting/open_lots_lua.cpp
         src/engine/scripting/lights_lua.cpp
         src/engine/scripting/clouds_lua.cpp
+        src/engine/scripting/wetness_lua.cpp     # how the ground fills, dries and looks wet (ADR-0613/0614)
         src/engine/scripting/street_props_spec.cpp
         src/engine/scripting/furniture_library_lua.cpp
         src/engine/scripting/furniture_models_lua.cpp
@@ -950,6 +951,7 @@ add_executable(run_tests
     tests/test_weather_cycle.cpp
     tests/test_cloud_map.cpp
     tests/test_weather_sim.cpp
+    tests/test_wetness.cpp
     tests/test_editor_home_view.cpp
     tests/test_vehicle_audio.cpp
     tests/test_particles.cpp

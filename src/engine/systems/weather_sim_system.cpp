@@ -1,4 +1,7 @@
 #include "weather_sim_system.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/wetness_lua.h"   // wetness.lua
+#endif
 
 #include "../components.h"     // TerrainLodConfig
 #include "../weather_cycle.h"  // WeatherNow
@@ -13,6 +16,22 @@
 namespace engine {
 
 namespace {
+// how the ground fills and dries, and how materials look wet: wetness.lua's (ADR-0613/0614), the defaults without Lua
+WetDrying wetDrying() {
+#ifdef RT_ENABLE_SCRIPTING
+    return wetBook().drying;
+#else
+    return WetDrying{};
+#endif
+}
+Renderer::WetLook wetLook() {
+#ifdef RT_ENABLE_SCRIPTING
+    return wetBook().look;
+#else
+    return Renderer::WetLook{};
+#endif
+}
+
 // the simulation's inputs now: the Wind, the weather's air, the sun's height by the clock (a sine of the hours from
 // six: up by day, below by night -- the latitude's finer arc is the sky's, not the weather's)
 WeatherSimInputs inputsNow(FrameContext& ctx) {
@@ -29,7 +48,9 @@ WeatherSimInputs inputsNow(FrameContext& ctx) {
         in.weather.lift = now.live.lift;
         in.weather.rainRate = now.live.rainRate;
         in.weather.rainCover = now.live.rainCover;
+        in.air = now.air;   // (the drying's warmth, ADR-0613)
     });
+    in.drying = wetDrying();
     const double hours = ctx.view.lighting.clockHours >= 0.0f ? ctx.view.lighting.clockHours : 14.0;
     in.sunUp = static_cast<float>(std::sin((hours - 6.0) * PI / 12.0));
     return in;
@@ -109,13 +130,21 @@ void WeatherSimSystem::publish(FrameContext& ctx) {
 }
 
 void WeatherSimSystem::update(FrameContext& ctx) {
-    // THE RAIN AT THE CAMERA for the rain map (ADR-0612): the last handed-over field's, where the camera stands
+    // THE RAIN AND THE WETNESS AT THE CAMERA for the rain map and the wet shading (ADR-0612/0613): the last
+    // handed-over field's, where the camera stands; and how materials look wet (wetness.lua, ADR-0614)
     {
-        float rain = 0.0f;
+        float rain = 0.0f, wet = 0.0f;
         ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
-            if (f.sim && f.sim->ready()) rain = f.sim->rainAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+            if (!f.sim || !f.sim->ready()) return;
+            rain = f.sim->rainAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+            wet = f.sim->wetAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
         });
         ctx.renderer.rainAtCamera = ctx.renderer.rainForce >= 0.0f ? ctx.renderer.rainForce : rain;
+        ctx.renderer.wetAtCamera = ctx.renderer.wetForce >= 0.0f ? ctx.renderer.wetForce : wet;
+        if (!lookGiven_) {
+            ctx.renderer.wetLook = wetLook();
+            lookGiven_ = true;
+        }
     }
     if (!ctx.view.lighting.volumetricClouds.enabled) return;
     // (begun again on a new terrain, once the worker is home -- the step in flight belongs to the old grid)

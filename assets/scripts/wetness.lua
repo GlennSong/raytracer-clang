@@ -1,0 +1,68 @@
+-- SURFACES IN THE RAIN (ADR-0613/0614, #377 steps 3-4): how the ground fills with rain and dries, and how each
+-- material looks wet. Read once at start (scripting/wetness_lua.cpp).
+--
+-- The wetness of an area is one number, 0 dry .. 1 soaked, on the weather simulation's grid (WeatherSim::wet): the
+-- rain adds its mm against `soak_mm`, evaporation takes them back. A point the rain map (ADR-0612) sees as covered
+-- stays dry. [~] marks an estimate.
+--
+-- soak_mm            mm of water a surface holds soaked; more runs off [~ a pavement's film and pores, 0.3-1 mm]
+-- dry                the evaporation, mm an hour (Dalton's law: the air's dryness x the wind's mixing):
+--   base_mm_h          in still, dry air at 15 C in the dark [~]
+--   wind_per_ms        x (1 + this per m/s of wind) [~ the bulk transfer's wind term]
+--   sun                x (1 + this in full sun under a clear sky) [~ the sun's heat on a pavement]
+--   double_per_c       doubling every this many degrees warmer [the water's vapour pressure doubles every ~10-11 C]
+--   (so a mild breezy sunny afternoon at 70% humidity dries a soaked street in about an hour; a still humid night
+--   in several; none at or below freezing)
+--
+-- look               the shading (mesh.frag):
+--   darken             a soaked, fully porous surface's albedo is x this (water in the pores darkens it) [~ 0.4-0.6,
+--                      Lagarde, "Water drop 2: rendering wet surfaces", 2013]
+--   soaked_at          the wetness the pores are full at: they fill first, then a film forms on top
+--   film_from          the wetness a film of water starts to form at (a sheen); full at 1
+--   film_roughness     the film's roughness: smooth water, so the reflections (SSR, the probes) show a wet street
+--   wall_film          a wall's share of the film a flat surface gets: the water runs off it
+--   porous_smooth      a soaked porous surface loses this share of its roughness, x its porosity, before any film
+--
+-- porosity           by surface (the material's `surface`, renderer.h surfaceFromName): 0 takes a sheen only
+--                    (glass, metal, paint), 1 soaks and darkens most (dry soil, unglazed brick, rough concrete)
+-- classes            for a material with no surface: metal (metallic), glass, paint (any other plain material),
+--                    foliage (leaf cards), grass (blades)
+-- film               the share of the film of water a surface keeps on top, by surface or grass/foliage: 1 all
+
+return {
+  soak_mm = 0.6,
+  dry = { base_mm_h = 0.32, wind_per_ms = 0.15, sun = 2.0, double_per_c = 10.0 },
+  look = {
+    darken = 0.45,
+    soaked_at = 0.6,
+    film_from = 0.35,
+    film_roughness = 0.07,
+    wall_film = 0.4,
+    porous_smooth = 0.3,
+  },
+  porosity = {
+    brick = 0.85,
+    concrete = 0.75,
+    stucco = 0.6,
+    rooftile = 0.6,
+    shingle = 0.5,
+    corrugated = 0.0,
+    vent = 0.0,
+    utilitypanel = 0.0,
+    fantop = 0.0,
+    asphalt = 0.7,
+    pavement = 0.75,
+    cobblestone = 0.65,
+    wood = 0.45,
+    roadmarkings = 0.6,   -- the carriageway's asphalt under its paint
+    terrain = 0.8,        -- the natural ground and its layers: soil, sand, rock
+    marble = 0.15,
+    carpet = 0.9,
+    woodgrain = 0.3,
+    fabric = 0.9,
+  },
+  classes = { metal = 0.0, glass = 0.0, paint = 0.1, foliage = 0.2, grass = 0.25 },
+  -- the share of the film a surface keeps on top (absent: all of it). Soil soaks the water in and grass blades break
+  -- it up, so a lawn darkens but does not turn into a mirror (the first shots, 2026-12-03: a soaked lawn read as a pond)
+  film = { terrain = 0.1, grass = 0.3, foliage = 0.6, carpet = 0.0, fabric = 0.0 },
+}

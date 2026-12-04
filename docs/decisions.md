@@ -28314,3 +28314,68 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 - `L_lab_*` shows the first reefs, winding worms;
 - `L2_lab_*` shows the patch reefs and the bars, with breakers over them in a storm (`L2_lab_storm_shelf_above.png`);
 - `L2_lab_fair_edge_high.png` shows the ocean floor past ±10 km, no edge.
+
+## ADR-0613 — The ground gets wet in the rain and dries after it: one wetness an area, in the weather simulation (step 3 of #377) (2026-12-03)
+
+**What it does:** while it rains, the ground and everything standing on it gets wetter, soaked within a quarter of an hour of moderate rain. After the rain it dries: in about an hour on a mild, breezy, sunny afternoon, all night on a still humid one, not at all in a frost. Where the rain map (ADR-0612) says a point is covered (under a roof, an awning, a shelter, a canopy), it stays dry. Step 4 (ADR-0614) is how that looks.
+
+**Words:**
+- *Wetness:* one number, 0 dry .. 1 soaked: the water a surface holds as a share of what it holds soaked (`soak_mm`, 0.6 mm [~]). More rain runs off.
+- *Evaporation* (`evaporationMmH`, sky/wetness.h): mm an hour leaving a wet surface. Dalton's law's shape: the air's dryness (1 − relative humidity) × (1 + 0.15 per m/s of wind) × (1 + 2 in full sun) × doubling every 10 C warmer, at 0.32 mm/h for still dry air at 15 C in the dark [~]. None at or below freezing (snow is later).
+- *Sunlight* here: the sun's height (the simulation's `sunUp`) × (1 − 0.7 × the cell's cloud).
+
+**Where it is kept:** one value a cell of the weather simulation (`WeatherSim::wet`, 256² over the island, ~250 m cells), not one an object. Each sub-step a cell is filled by its rain and emptied by its evaporation, in its own air: its humidity, its wind, its cloud, and the hour's air temperature at its height (`temperatureHereC`, ADR-0611; the hour's air now rides `WeatherSimInputs::air`). A dry cell in no rain is left alone, so on a fair day the field stays exactly 0 and nothing else changes. Teleporting, the camera finds the place's own wetness at once.
+
+**How it reaches the screen:**
+- WeatherSimSystem sets `Renderer::wetAtCamera` each frame from the camera's cell (bilinear), beside the rain (ADR-0612).
+- The rain map is kept while the ground is wet, not only while it rains, so a drying street still knows what was covered.
+- `wet <0-1>|off` holds it, for shots and tests (`Renderer::wetForce`).
+
+**The data** (assets/scripts/wetness.lua, read once; scripting/wetness_lua.cpp): `soak_mm` and `dry` = { base_mm_h, wind_per_ms, sun, double_per_c }. Bad values are refused with what is wrong, and the defaults stand.
+
+**Tests** (tests/test_wetness.cpp; the unit suite passes):
+- `wetness_soaks_in_minutes_of_rain_and_dries_by_the_weather`: 3 mm/h soaks it in 12 minutes; a soaked street dries (to 0.05) in 55 minutes on a mild breezy sunny afternoon (18 C, 5 m/s, 65%), in 22 hours on a still humid night (10 C, 1 m/s, 90%), never in a frost; sun, wind, warmth and dry air each hasten it; saturated air dries nothing.
+- `weather_sim_the_ground_wets_in_a_storm_and_dries_after`: a fair day leaves every cell exactly 0; two hours of storm wet the island's land to 0.65 on average, soaked where it pours; three sunny hours after, 0.12.
+- `wetness_lua_reads_and_refuses_what_is_wrong`.
+
+**Cost:** the weather step on its worker thread: one more pass inside the cloud loop, only over wet or raining cells. Nothing on a fair day.
+
+## ADR-0614 — Materials look wet by their porosity: porous ones darken and smooth, the rest take a sheen, and the reflections show it (step 4 of #377) (2026-12-03)
+
+**What it does:** a wet surface looks wet. Brick, concrete, asphalt, pavement and soil darken a lot and lose their roughness as water fills their pores; once soaked, a film of water on top makes them smooth enough that the street reflects (the reflections already there: SSR, the probes, the rays). Grass and leaves darken a little. Glass, metal and paint do not darken: they take the film from the first drops, a sheen. A wall keeps less of the film than a flat surface, since the water runs off it. Under cover nothing changes.
+
+**Words:**
+- *Porosity* (wetness.lua `porosity`, by the material's `surface`; `classes` for a material with none): 0 takes no water in (a sheen only), 1 soaks and darkens most. Brick 0.85, concrete and pavement 0.75, asphalt 0.7, cobbles 0.65, stucco and roof tiles 0.6, wood 0.45, the natural ground 0.8, grass 0.25, foliage 0.2, paint 0.1, marble 0.15, metal and glass 0 [~ estimates, ordered as Lagarde's table].
+- *Soak:* `smoothstep(0, soaked_at, wetness) × porosity`, the pores filling first (full at 0.6).
+- *Film:* `smoothstep(film_from × porosity, 1, wetness)`: a porous surface's film forms once its pores are full (from 0.35), a sealed one's from the start; times `wall_film` (0.4) on a wall, 1 on the flat (by the geometric normal's y); times the surface's share of it (`film`: the natural ground 0.1, grass 0.3, foliage 0.6, carpet and fabric 0, the rest 1). Soil soaks the water in and grass blades break it up: the first shots, with every flat surface keeping the whole film, turned a soaked lawn into a pond.
+
+**The shading** (mesh.frag, after the material's roughness is final, before the specular anti-aliasing; Lagarde, "Water drop 2: rendering wet surfaces", 2013):
+- the albedo × mix(1, `darken` 0.45, soak);
+- the roughness × (1 − `porous_smooth` 0.3 × soak);
+- then toward the film's roughness (`film_roughness` 0.07) by the film, never rougher than it was;
+- and the shading normal back toward the face's by the film: the water fills the fine relief. Without it, bumpy asphalt under a mirror-smooth film glittered like sequins (the first shots); with it, the street mirrors the cars.
+- The wetness at a point is the camera's area's (ADR-0613) × the rain map's `rainOpen` there (ADR-0612). So a covered point stays dry, the edge of a shelter's roof is soft, and a wall under an eave stays dry while the one beside it in the open is wet.
+- Not the sea or a river (already water), not indoors (FLAG_INDOOR), not when dry: the whole block is skipped while `g.wet.x` is 0, which it is unless the ground is wet at the camera.
+- A material with no surface id: grass by FLAG_GRASS, foliage by FLAG_FOLIAGE or an alpha-cut card, glass by metallic > 0.85 at roughness < 0.1 (curtain-wall glass), metal by metallic > 0.5, else paint.
+
+**The rain map's read** (`rainOpen`, ADR-0612) went from 9 compare reads to 4, each 0.75 texel off the point: each is the hardware's bilinear 2x2, so the footprint is still 3x3 texels, and every wet pixel pays it. The shelter's dry patch keeps its soft straight edge.
+
+**The data:** wetness.lua `look`, `porosity`, `classes` (scripting/wetness_lua.cpp checks each: 0..1, a surface that exists, the film's roughness 0.02..1). WeatherSimSystem hands the look to the renderer once (`Renderer::wetLook`); setLights packs it into the globals (`wet`, `wetLook`, `wetClass`, `porosity[6]`, by surface id).
+
+**Measured** (island_8_nature, RT_GPU_TIMES=1, RT_VSYNC=0, a street at -3940 16 -535 looking along it, still; medians of 120-frame windows):
+
+| | scene (GPU ms) | SSR + rays | total |
+|---|---|---|---|
+| dry (`wet 0`) | 6.25 | 0.44 | 9.65 |
+| soaked (`wet 1`) | 6.80 | 1.19 | 11.0 |
+
+- Soaked costs about +0.55 ms of shading (the rain map's read on every outdoor pixel, then the few lines of the look; 9 reads cost +0.7) and +0.75 ms of reflections: the wet surfaces are smooth enough that SSR traces them. That second cost is the wet look itself.
+- Dry, the whole block is skipped: the frame is as before step 3.
+
+**Seen** (~/Pictures/Raytracer/rain/wet/; `wet` held, `rain 0`, overcast at 11:00):
+- `shelter_dry` / `shelter_soaked` / `shelter_drying` (0.4): the pavement darkens, the lawn darkens a little, and the ground under the shelter's roof stays dry, its edge soft. The steel frame and the glass take only a sheen.
+- `street_dry` / `street_soaked`: the wet asphalt mirrors the parked cars; the stucco wall and the pavement darken; the glass towers do not.
+- `brick_street_dry` / `brick_street_soaked` / `brick_street_drying_0.5` / `_0.2`: brick, stucco and pavement darken; the street mirrors the cars; the lawn darkens without turning into a mirror. Drying, the film goes first (at 0.5 the street no longer mirrors) and the darkening last.
+- `cars_dry` / `cars_soaked`: the cars' paint and chrome take a sheen and do not darken; the asphalt mirrors them.
+- The first tries, kept: `street_soaked_glitter` (before the film flattened the normal) and `brick_street_soaked_lawn_too_glossy` (before the film's share by surface).
+- People are not shaded wet yet: step 6.
