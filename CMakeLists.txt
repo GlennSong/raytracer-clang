@@ -1002,6 +1002,7 @@ add_executable(run_tests
     tests/test_lights.cpp
     tests/test_sky_atmosphere.cpp
     tests/test_light_clusters.cpp
+    tests/test_draw_index.cpp
     tests/test_danger_dodge.cpp
     tests/test_mesh_surfaces.cpp
     tests/test_cube_sphere.cpp

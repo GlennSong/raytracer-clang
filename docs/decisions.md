@@ -28802,3 +28802,38 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 | 40 mm/h, after | 8,320 | 0.823 ms | 1.118 ms | 1.90 ms | 0 | 0 |
 
 The one bake anew of the run came at the load, before either window.
+
+## ADR-0641 — A mesh slot given to the next tile is another drawable: the draw index files by the whole handle (2026-12-04, #364)
+
+**Words:**
+- *The draw index* (ADR-0583/0625): the static drawables filed in 70 m cells. A frame visits only the members of the cells it can see.
+- *The filing stamp* (ADR-0588): a hash of what a drawable was filed by: its pose, mesh, class and distances. The refresh passes over a drawable whose stamp has not changed, so it does not recompute its bounds or cell.
+- *A handle*: a mesh's slot number (`index`) and the slot's `generation`, bumped each time the slot is freed and given out again.
+
+**Why:** Glenn, at Manoa Market on island_8_nature, saw "the whole front facade seems to vanish based on how I move", and "a lot of occlusion issues". The store's walls were missing and its stand-in was drawn at 8 m. Through its glass you saw the lawn behind it. The mid-rise above it showed only its window frames and balconies, floating.
+
+**What we found** (a camera walk toward and along the front, a shot a step; the RT_DUMP_DRAWS_NEAR dump below):
+- With the index off (RT_NO_DRAW_INDEX=1), the store's building drew whole. With it on, the merged chunk meshes over the store were visited in 89 of 2,151 frames, and the chunks to its north in every frame.
+- The index's own lines showed why. The store's chunk (box x 4,230..4,518, z -518..-225) was listed in a cell whose box lies at x -4,001..-3,826, 8,112 m from the camera, so that cell was never visible. Five more chunks over the store were filed the same way.
+- The cause: a streamed tile at x -3,900 left, and its merged mesh's slot and its entity's index both went to the next tile at x +4,300. The new tile had the same identity pose and the same mesh index, so with the stamp hashing the mesh's index alone it was "filed as is", in the old tile's cell, for good. Which tiles had been streamed out and back decided what was missing, so it followed where the camera had been.
+
+**What happens:**
+- The stamp hashes the mesh handle whole, index and generation. A reused slot is another drawable, filed by its own box.
+- The same mistake in the tier crossfade (render_system's `tierFade_`, kept per entity index and keyed by the mesh's index) is fixed the same way: a reused slot no longer inherits the old drawable's fade.
+- **Checked and already right:**
+  - the ray scene's static half and its rows (ADR-0623);
+  - the BLAS cache (rt_scene.h, keyed by generation and index, and forgotten on removeMesh);
+  - the groups' stamps (they hash their bounds);
+  - handle equality (it compares both);
+  - the "stood still" check (ADR-0624: a per-entity component, made with the entity);
+  - the car prefix's records (by body id).
+- **Not affected:** one diagnostic key (the reflection rays' near-collection window) uses the mesh index alone. It changes no draw. No shadow-caster cache is keyed by mesh.
+- **A test seam:** `DrawIndex::refreshWith(…, bounds, …)` takes the meshes' bounds from a function (`refresh` passes the renderer's). `faults()` is the index's own check: every filed member is in its cell's list exactly once at its slot's place, in the cell its box's centre falls in, inside that cell's box.
+- **The dump:** RT_DUMP_DRAWS_NEAR=x,z,r[,every] logs, every `every` frames, each drawable whose box comes within r m of (x, z), with its class, mesh and world bounds, and its frustum, occlusion and tier verdicts (`[draw-near]`). For the big structures it also logs where the index files them: their cell, the cell's box, reach and members, whether they are listed, and whether the cell is visible (`[draw-index]`).
+
+**Checks:**
+- tests/test_draw_index.cpp:
+  - `draw_index_files_a_reused_mesh_slot_where_its_new_box_is`: Manoa's case.
+  - `draw_index_keeps_every_member_listed_once_through_churn`: 400 frames of drawables made, gone and given another mesh in the same slot.
+  - Both pass. With the generation taken out of the stamp they fail: 1, then 24 members filed wrong.
+- The same walk after the fix: all 37,825 index lines for the big structures near the store show a visible cell, and the store draws whole.

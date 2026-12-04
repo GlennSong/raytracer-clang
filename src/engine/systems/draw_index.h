@@ -25,6 +25,7 @@
 #include <cstring>
 #include <algorithm>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 namespace engine {
@@ -46,14 +47,20 @@ public:
     // of it can be seen from, and is skipped beyond that (a view down an avenue reaches the horizon; scenery does not)
     void refresh(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, SparseSet<InstanceGroup>* gPool,
                  const Renderer& renderer, const DrawPolicy* policy) {
+        refreshWith(tPool, rPool, gPool, [&renderer](MeshHandle m) { return renderer.getMeshBounds(m); }, policy);
+    }
+    // ...with the meshes' bounds from `bounds(mesh)` (a test's own meshes)
+    template <typename Bounds>
+    void refreshWith(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, SparseSet<InstanceGroup>* gPool, Bounds&& bounds,
+                 const DrawPolicy* policy) {
         policy_ = policy;
         const std::vector<uint32_t>& ents = rPool.entityIndices();
         if (eCount_ < ents.size() * 9 / 10 || ents.size() < kSlice) {
-            for (uint32_t i : ents) classifyEntity(i, tPool, rPool, renderer);
+            for (uint32_t i : ents) classifyEntity(i, tPool, rPool, bounds);
         } else {
             for (std::size_t k = 0; k < kSlice; ++k) {
                 if (eCursor_ >= ents.size()) eCursor_ = 0;
-                classifyEntity(ents[eCursor_++], tPool, rPool, renderer);
+                classifyEntity(ents[eCursor_++], tPool, rPool, bounds);
             }
         }
         if (!gPool) return;
@@ -110,6 +117,53 @@ public:
         for (uint32_t i : drop_) removeFrom(gSlot_, i, false);
     }
 
+    // THE INDEX'S OWN CHECK (a test's): every filed entity is in its cell's list exactly once, at its slot's place; its box,
+    // from `bounds`, lies in its cell's box; and its cell is the one its box's centre falls in. The count of faults.
+    template <typename Bounds>
+    int faults(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, Bounds&& bounds) const {
+        int bad = 0;
+        std::unordered_map<uint32_t, int> seen;
+        for (const Cell& c : cells_)
+            for (uint32_t i : c.ents) ++seen[i];
+        for (uint32_t i = 0; i < eSlot_.size(); ++i) {
+            const Slot& s = eSlot_[i];
+            if (s.where < 0) continue;
+            const Cell& c = cells_[static_cast<std::size_t>(s.where)];
+            if (seen[i] != 1 || s.pos < 0 || static_cast<std::size_t>(s.pos) >= c.ents.size() || c.ents[static_cast<std::size_t>(s.pos)] != i) {
+                ++bad;
+                continue;
+            }
+            const Transform* t = tPool.get(i);
+            const Renderable* r = rPool.get(i);
+            if (!t || !r) continue;   // (gone since: the next walk drops it)
+            const BoundingSphere b = bounds(r->mesh);
+            Vec3 lo, hi;
+            transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
+            const Vec3 m = (lo + hi) * 0.5;
+            const int64_t cx = static_cast<int64_t>(std::floor(m.x / kCell)), cz = static_cast<int64_t>(std::floor(m.z / kCell));
+            const auto it = cellOf_.find((cx << 32) ^ (cz & 0xffffffff));
+            const bool inBox = lo.x >= c.lo.x - 1e-6 && lo.z >= c.lo.z - 1e-6 && hi.x <= c.hi.x + 1e-6 && hi.z <= c.hi.z + 1e-6;
+            if (it == cellOf_.end() || it->second != s.where || !inBox) ++bad;
+        }
+        return bad;
+    }
+
+    // (RT_DUMP_DRAWS_NEAR's index line, #364 follow-up: where entity i is filed -- its cell, the cell's box and reach,
+    // whether it is in the cell's list and the cell in this frame's visible list)
+    std::string explain(uint32_t i, const Vec3& eye) const {
+        char b[512];
+        if (i >= eSlot_.size() || eSlot_[i].where == -2) return "not filed";
+        const Slot& s = eSlot_[i];
+        if (s.where == -1) return "on the short list";
+        const Cell& c = cells_[static_cast<std::size_t>(s.where)];
+        const bool listed = s.pos >= 0 && static_cast<std::size_t>(s.pos) < c.ents.size() && c.ents[static_cast<std::size_t>(s.pos)] == i;
+        const bool vis = std::find(visible_.begin(), visible_.end(), s.where) != visible_.end();
+        const Real dx = std::max({c.lo.x - eye.x, Real(0), eye.x - c.hi.x}), dz = std::max({c.lo.z - eye.z, Real(0), eye.z - c.hi.z});
+        std::snprintf(b, sizeof b, "cell %d box (%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f) reach %.0f%s, %zu members, listed %d, visible %d, eye %.1f m from its box (xz)",
+                      s.where, c.lo.x, c.lo.y, c.lo.z, c.hi.x, c.hi.y, c.hi.z, c.reach, c.unlimited ? " (unlimited)" : "",
+                      c.ents.size(), listed ? 1 : 0, vis ? 1 : 0, std::sqrt(dx * dx + dz * dz));
+        return b;
+    }
     std::size_t cellCount() const { return cells_.size(); }
     std::size_t visibleCells() const { return visible_.size(); }
 
@@ -177,7 +231,10 @@ private:
         const Real f[] = {t.position.x, t.position.y, t.position.z, t.orientation.x, t.orientation.y, t.orientation.z,
                           t.orientation.w, t.scale.x, t.scale.y, t.scale.z, r.drawDistance, r.lodCell, r.lodAnchorReach};
         h = stampBytes(h, f, sizeof f);
-        const uint32_t u[] = {r.mesh.index, static_cast<uint32_t>(r.drawClass), r.lodAnchored ? 1u : 0u};
+        // (the mesh by its handle WHOLE -- index and generation: a streamed building's merged mesh, freed and its slot given
+        // to the next tile's, has the same index and the same identity pose, and with the index alone it was "filed as is"
+        // in the old tile's cell, kilometres off, and never drawn: Manoa Market's walls, 2026-12-04)
+        const uint32_t u[] = {r.mesh.index, r.mesh.generation, static_cast<uint32_t>(r.drawClass), r.lodAnchored ? 1u : 0u};
         h = stampBytes(h, u, sizeof u);
         return h ? h : 1;
     }
@@ -233,14 +290,15 @@ private:
         c.hi = Vec3(std::max(c.hi.x, hi.x), std::max(c.hi.y, hi.y), std::max(c.hi.z, hi.z));
     }
 
-    void classifyEntity(uint32_t i, SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, const Renderer& renderer) {
+    template <typename Bounds>
+    void classifyEntity(uint32_t i, SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, Bounds& bounds) {
         const Transform* t = tPool.get(i);
         const Renderable* r = rPool.get(i);
         if (!t || !r) { removeFrom(eSlot_, i, true); return; }
         const uint64_t stamp = stampOf(*t, *r);
         if (filedAsIs(eSlot_, i, stamp)) return;
         if (!isStatic(r->drawClass)) { placeIn(eSlot_, i, -1, true); eSlot_[i].stamp = stamp; return; }
-        const BoundingSphere b = renderer.getMeshBounds(r->mesh);
+        const BoundingSphere b = bounds(r->mesh);
         Vec3 lo, hi;
         transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
         const int c = cellFor((lo + hi) * 0.5);

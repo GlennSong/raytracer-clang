@@ -139,7 +139,7 @@ private:
     // THE TIER CROSSFADE (ADR-0226): a lodCell drawable whose distance test flips while it is on screen fades over
     // kTierFade instead of popping -- a cell's detail out as its facades come in, a stand-in box out as a streamed
     // tier lands. Per entity index: the fade (0 hidden .. 1 drawn), the mesh it was for, the frame last seen.
-    struct TierFade { float a = 0.0f; uint32_t mesh = ~0u; uint64_t seen = 0; };
+    struct TierFade { float a = 0.0f; uint32_t mesh = ~0u, meshGeneration = 0; uint64_t seen = 0; };
     std::vector<TierFade> tierFade_;
     uint64_t frameNo_ = 0;
     uint64_t probeRevision_ = 0;

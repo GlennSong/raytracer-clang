@@ -11,6 +11,7 @@
 #include <cstring>
 #include <cmath>
 #include <cstdio>
+#include <array>
 #include <cstdlib>
 #include <vector>
 
@@ -221,6 +222,16 @@ void RenderSystem::render(FrameContext& ctx) {
     // exists but nothing shows" mysteries.
     static int auditFrame = std::getenv("RT_DUMP_DRAWS") ? 60 : -1;
     const bool audit = auditFrame >= 0 && --auditFrame == 0;
+    // RT_DUMP_DRAWS_NEAR=x,z,r[,every]: every `every` frames (30), each drawable whose bounds come within r m of (x, z) -- its class,
+    // mesh and world bounds, and every verdict on it (the frustum, the occlusion, the distance tiers) -- one line each:
+    // what drops a draw out depending on the camera (Glenn, Manoa Market: "the whole front facade seems to vanish")
+    static const std::array<double, 4> dumpNear = [] {
+        std::array<double, 4> v{0, 0, -1, 30};
+        if (const char* e = std::getenv("RT_DUMP_DRAWS_NEAR")) std::sscanf(e, "%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]);
+        return v;
+    }();
+    static long dumpFrame = 0;
+    const bool dumpNow = dumpNear[2] > 0 && (++dumpFrame % std::max<long>(1, static_cast<long>(dumpNear[3]))) == 0;
 
     // CONTENT GATES for attribution: hide a whole class of geometry and read the
     // triangle/draw delta off the next [stats] line. `hiddenLayers` was already
@@ -333,6 +344,20 @@ void RenderSystem::render(FrameContext& ctx) {
             // out of view but in the shadows' reach: drawn shadow-only, through the same tests as the rest (ADR-0581)
             CameraCull cull = cameraCullBox(frustum, shadowFits, shadowFitCount, worldMin, worldMax);
             if (cull == CameraCull::ShadowOnly && !castsShadow(r.material)) cull = CameraCull::Skipped;
+            // (a draw whose BOX comes within r of the point: a building's shell or a tile's merged mesh has its centre far off)
+            const Real dumpDx = std::max<Real>({worldMin.x - dumpNear[0], Real(0), dumpNear[0] - worldMax.x});
+            const Real dumpDz = std::max<Real>({worldMin.z - dumpNear[1], Real(0), dumpNear[1] - worldMax.z});
+            const bool dumpThis = dumpNow && dumpDx * dumpDx + dumpDz * dumpDz <= dumpNear[2] * dumpNear[2];
+            if (dumpThis) {
+                const char* cn = drawClassName(r.drawClass);
+                std::fprintf(stderr, "[draw-near] f%ld e%u %s mesh %u local (%.2f,%.2f,%.2f)-(%.2f,%.2f,%.2f) world (%.2f,%.2f,%.2f)-(%.2f,%.2f,%.2f) "
+                             "frustum %s min %.1f draw %.1f anchored %d cell %.0f flags %08x cam (%.2f,%.2f,%.2f)\n",
+                             dumpFrame, entityIndex, cn ? cn : "-", r.mesh.index, bounds.boxMin.x, bounds.boxMin.y, bounds.boxMin.z,
+                             bounds.boxMax.x, bounds.boxMax.y, bounds.boxMax.z, worldMin.x, worldMin.y, worldMin.z, worldMax.x,
+                             worldMax.y, worldMax.z, cull == CameraCull::Skipped ? "OUT" : cull == CameraCull::ShadowOnly ? "shadow-only" : "in",
+                             r.minDistance, resolveDistance(r.drawDistance, r.drawClass), r.lodAnchored ? 1 : 0, r.lodCell,
+                             r.material.flags, cam.position.x, cam.position.y, cam.position.z);
+            }
             if (cull == CameraCull::Skipped) {
                 if (audit)
                     std::fprintf(stderr, "[draw-audit] e%u FRUSTUM-CULLED world "
@@ -352,6 +377,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 ++occTested;
                 if (occludedBox(*occ, worldMin, worldMax, occSlack)) {
                     ++occCulled;
+                    if (dumpThis) std::fprintf(stderr, "[draw-near] f%ld e%u OCCLUDED\n", dumpFrame, entityIndex);
                     // hidden from the camera, but its shadow may fall where the camera sees
                     if (castsShadow(r.material)) {
                         RenderMaterial shadowOnly = r.material;
@@ -376,6 +402,9 @@ void RenderSystem::render(FrameContext& ctx) {
                 if (r.lodAnchored) c = r.lodAnchor;   // one model, one distance: every piece measures to the model's point
                 const Real dist = (c - cam.position).length();
                 const bool want = !(drawDist > 0 && dist > drawDist) && !(r.minDistance > 0 && dist <= r.minDistance);
+                if (dumpThis)
+                    std::fprintf(stderr, "[draw-near] f%ld e%u tier: measured to (%.1f,%.1f,%.1f), %.2f m, %s\n", dumpFrame, entityIndex,
+                                 c.x, c.y, c.z, dist, want ? "wanted" : "NOT WANTED");
                 const bool fades = (r.lodCell > 0 || r.lodAnchored) && tierFades && !(r.material.flags & (RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_GRASS));
                 if (!fades) {
                     if (!want) return;
@@ -383,9 +412,11 @@ void RenderSystem::render(FrameContext& ctx) {
                     if (tierFade_.size() <= entityIndex) tierFade_.resize(entityIndex + 1);
                     TierFade& f = tierFade_[entityIndex];
                     // off screen last frame, or another drawable in this slot: no fade, it is simply what it is now
-                    if (f.mesh != r.mesh.index || f.seen + 1 != frameNo_) f.a = want ? 1.0f : 0.0f;
+                    // (the mesh by its whole handle: a slot freed and given to another tile's mesh is another drawable, ADR-0641)
+                    if (f.mesh != r.mesh.index || f.meshGeneration != r.mesh.generation || f.seen + 1 != frameNo_) f.a = want ? 1.0f : 0.0f;
                     else f.a = std::clamp(f.a + (want ? 1.0f : -1.0f) * fadeStep, 0.0f, 1.0f);
                     f.mesh = r.mesh.index;
+                    f.meshGeneration = r.mesh.generation;
                     f.seen = frameNo_;
                     if (f.a <= 0.0f) return;
                     if (f.a < 1.0f) {
@@ -564,6 +595,21 @@ void RenderSystem::render(FrameContext& ctx) {
         };
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,
                          cellOk, inReach, encT1);
+        // (RT_DUMP_DRAWS_NEAR: the big static drawables near the point, as the index has them -- visited or not)
+        if (dumpNow)
+            ctx.world.each<Transform, Renderable>([&](Entity e, Transform& t, Renderable& r) {
+                if (r.drawClass != DrawClass::Structure) return;
+                const BoundingSphere b = ctx.renderer.getMeshBounds(r.mesh);
+                Vec3 lo, hi;
+                transformedAABB(t.matrix(), b.boxMin, b.boxMax, lo, hi);
+                if (std::max(hi.x - lo.x, hi.z - lo.z) < 60.0) return;
+                const Real dx = std::max<Real>({lo.x - dumpNear[0], Real(0), dumpNear[0] - hi.x});
+                const Real dz = std::max<Real>({lo.z - dumpNear[1], Real(0), dumpNear[1] - hi.z});
+                if (dx * dx + dz * dz > dumpNear[2] * dumpNear[2]) return;
+                std::fprintf(stderr, "[draw-index] f%ld e%u box (%.0f,%.0f)-(%.0f,%.0f) centre cell (%d,%d): %s\n", dumpFrame, e.index, lo.x,
+                             lo.z, hi.x, hi.z, static_cast<int>(std::floor((lo.x + hi.x) * 0.5 / DrawIndex::kCell)),
+                             static_cast<int>(std::floor((lo.z + hi.z) * 0.5 / DrawIndex::kCell)), drawIndex_.explain(e.index, cam.position).c_str());
+            });
     }
     ctx.renderer.drawClassHint = 0;   // (what follows -- terrain, probe faces, debug -- is not the world walk's)
     const std::chrono::steady_clock::time_point encTWalk = std::chrono::steady_clock::now();   // (the walk's end)
