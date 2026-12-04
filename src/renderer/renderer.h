@@ -1342,6 +1342,10 @@ public:
     // THE LIGHT PROBES' LIGHT ON SURFACES, live (ADR-0627; `overlay gi on|off`): off, surfaces take the sky's light as
     // without them, while the probes go on gathering -- the A/B in one viewer, the same moon and clouds either way
     bool giSurfaces = true;
+    // WHAT A RAY'S HIT TAKES OF THE SCENE PASS'S LOOK, live (ADR-0640; `overlay hitlook on|off`): its procedural surface's
+    // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
+    // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)
+    bool rayHitLook = true;
 
     // Wireframe: 0=off, 1=wireframe only, 2=wireframe overlaid on the shaded image
     int wireframe = 0;
@@ -1357,10 +1361,6 @@ public:
     bool dofEnabled = false;
 
     // Bloom
-    // WHAT A RAY'S HIT TAKES OF THE SCENE PASS'S LOOK, live (ADR-0640; `overlay hitlook on|off`): its procedural surface's
-    // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
-    // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)
-    bool rayHitLook = true;
     bool bloomEnabled = true;
     struct BloomParams {
         float threshold = 1.0f;   // scene-referred radiance a pixel must exceed to bloom

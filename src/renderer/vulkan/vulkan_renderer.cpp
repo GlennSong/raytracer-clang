@@ -545,11 +545,11 @@ struct VulkanRenderer::Impl {
     int giProbes = 0, giPerRow = 1, giRows = 1;
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
+    bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
     uint32_t giCursor = 0, giFrameNo = 0;
     // (the debug views that change what the probes gather, 14-16, ADR-0628: on entering or leaving one -- or moving
     // between them -- every probe is gathered afresh once, reading none of the probes' old light, so no debug colour
     // stays in the light after it)
-    bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
     int giDebugGather = 0;
     uint32_t giFreshLeft = 0;
     VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
@@ -4302,13 +4302,13 @@ bool VulkanRenderer::Impl::createGlobalsBuffers() {
                           globalsBuffers[i], globalsMemory[i]))
             return false;
         vkMapMemory(device, globalsMemory[i], 0, globalsStride * kGlobalsSlots, 0, &globalsMapped[i]);
+        // (the cells with room for the world grid's header and boxes after them, ADR-0640: left zero when the lights are
+        // binned on the CPU, so worldLightCellAt reads "not written")
         const VkDeviceSize sizes[3] = {kClusterMaxLights * sizeof(GpuLight),
                                        (static_cast<VkDeviceSize>(ClusterGrid{}.cells()) + kWorldLightHeader + kWorldLightCells) * sizeof(uint32_t),
                                        kClusterMaxIndices * sizeof(uint32_t)};
         for (int k = 0; k < 3; ++k) {
             if (!createBuffer(sizes[k], VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-        // (the cells with room for the world grid's header and boxes after them, ADR-0640: left zero when the lights are
-        // binned on the CPU, so worldLightCellAt reads "not written")
                               VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
                               clusterBuf[k][i], clusterMem[k][i]))
                 return false;
@@ -4430,11 +4430,6 @@ void VulkanRenderer::Impl::recordClusterBin(VkCommandBuffer cmd) {
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, binLayout, 0, 1, &binSets[currentFrame], 0, nullptr);
     vkCmdPushConstants(cmd, binLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, static_cast<uint32_t>(clusterGrid.cells()), 1, 1);
-    VkMemoryBarrier toRead{};
-    toRead.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
-    // (read by the scene pass, and by the probes' relight and the reflection rays, compute both: evaluateLighting)
     // ...and the WORLD GRID's (ADR-0640): the same lights into boxes round the camera, its corner on the boxes' own
     // lattice (so a box does not slide as the camera moves), after the froxels' cells and the grid's header
     if (clusterGrid.cells() <= ClusterGrid{}.cells()) {
@@ -4450,6 +4445,11 @@ void VulkanRenderer::Impl::recordClusterBin(VkCommandBuffer cmd) {
         vkCmdPushConstants(cmd, binLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
         vkCmdDispatch(cmd, kWorldLightCells, 1, 1);
     }
+    VkMemoryBarrier toRead{};
+    toRead.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    toRead.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    toRead.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
+    // (read by the scene pass, and by the probes' relight and the reflection rays, compute both: evaluateLighting)
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                          0, 1, &toRead, 0, nullptr, 0, nullptr);
@@ -11263,6 +11263,7 @@ void VulkanRenderer::endFrame() {
     impl->lensEnabledFrame = lensEffectsEnabled;
     impl->debugViewFrame = debugView;
     impl->giSurfacesFrame = giSurfaces;   // (the light probes' light on surfaces this frame: `overlay gi`)
+    impl->rayHitLookFrame = rayHitLook;   // (what a ray's hit takes of the scene pass's look: `overlay hitlook`)
     // Carry the debug-view selector into the globals UBO (the unused counts.w) so
     // the lit pass can write debug content (shadow/albedo/facing/cascades/depth)
     // into the HDR target; composite shows those raw. Buffer views (AO/SSR/
@@ -11275,7 +11276,6 @@ void VulkanRenderer::endFrame() {
     // DOF runs only with a real aperture (pinhole = perfectly sharp → no pass).
     impl->dofEnabledFrame = dofEnabled && impl->dofAperture > 0.0f;
     // Wind sway (FLAG_WIND vegetation) — same constants as the Metal backend; the
-    impl->rayHitLookFrame = rayHitLook;   // (what a ray's hit takes of the scene pass's look: `overlay hitlook`)
     // vertex shader applies it per-instance from the model matrix base.
     float windTime = std::chrono::duration<float>(
                          std::chrono::steady_clock::now() - impl->windStart).count();
