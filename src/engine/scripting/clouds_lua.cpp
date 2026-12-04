@@ -86,12 +86,12 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         if (!lua_istable(L, -1)) return fail(std::string("weathers.") + names[k] + " is missing");
         const int t = lua_gettop(L);
         WeatherTargets& w = book.weathers[static_cast<std::size_t>(k)];
-        const char* keys[14] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
-                                "humidity", "inversion", "convection", "lift", "rain", "rain_cover"};
-        float* fields[14] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
+        const char* keys[15] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
+                                "humidity", "inversion", "convection", "lift", "rain", "rain_cover", "lightning"};
+        float* fields[15] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
                              &w.windSpeed, &w.windGust, &w.humidity, &w.inversion, &w.convection, &w.lift,
-                             &w.rainRate, &w.rainCover};
-        for (int f = 0; f < 14; ++f) {
+                             &w.rainRate, &w.rainCover, &w.lightningPerMin};
+        for (int f = 0; f < 15; ++f) {
             lua_getfield(L, t, keys[f]);
             if (!lua_isnumber(L, -1)) return fail(std::string("weathers.") + names[k] + "." + keys[f] + " is not a number");
             *fields[f] = static_cast<float>(lua_tonumber(L, -1));
@@ -103,8 +103,8 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         w.typeLo = range[0];
         w.typeHi = range[1];
         if (w.coverage < 0.0f || w.coverage > 1.0f) return fail(std::string("weathers.") + names[k] + ".coverage: 0..1");
-        if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f))
-            return fail(std::string("weathers.") + names[k] + ": rain >= 0, 0 < rain_cover < 1");
+        if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f) || w.lightningPerMin < 0.0f)
+            return fail(std::string("weathers.") + names[k] + ": rain >= 0, 0 < rain_cover < 1, lightning >= 0");
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
@@ -120,6 +120,40 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
             book.rainBaseFullMmH = rb[1];
         }
     }
+    // LIGHTNING (ADR-0635): where a storm's strikes fall, their flash, the bolt's shape (optional: the defaults stand)
+    lua_getfield(L, root, "lightning");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        CloudBook::Lightning& g = book.lightning;
+        g.nearM = static_cast<float>(numField(L, t, "near_m", g.nearM));
+        g.farM = static_cast<float>(numField(L, t, "far_m", g.farM));
+        g.cloudBaseM = static_cast<float>(numField(L, t, "cloud_base_m", g.cloudBaseM));
+        g.flashS = static_cast<float>(numField(L, t, "flash_s", g.flashS));
+        g.gapS = static_cast<float>(numField(L, t, "gap_s", g.gapS));
+        g.candela = static_cast<float>(numField(L, t, "candela", g.candela));
+        g.cloudGlow = static_cast<float>(numField(L, t, "cloud_glow", g.cloudGlow));
+        float rs[2] = {static_cast<float>(g.restrikesMin), static_cast<float>(g.restrikesMax)};
+        if (!numbers(L, t, "restrikes", rs, 2) || rs[0] < 0.0f || rs[1] < rs[0]) return fail("lightning.restrikes: { min, max }");
+        g.restrikesMin = static_cast<int>(rs[0]);
+        g.restrikesMax = static_cast<int>(rs[1]);
+        lua_getfield(L, t, "bolt");
+        if (lua_istable(L, -1)) {
+            const int b = lua_gettop(L);
+            g.segments = static_cast<int>(numField(L, b, "segments", g.segments));
+            g.jag = static_cast<float>(numField(L, b, "jag", g.jag));
+            g.branch = static_cast<float>(numField(L, b, "branch", g.branch));
+            g.branchLength = static_cast<float>(numField(L, b, "branch_length", g.branchLength));
+            g.widthM = static_cast<float>(numField(L, b, "width_m", g.widthM));
+            g.glow = static_cast<float>(numField(L, b, "glow", g.glow));
+        }
+        lua_pop(L, 1);
+        if (!(g.nearM > 0.0f && g.farM > g.nearM) || !(g.cloudBaseM > 0.0f) || !(g.flashS > 0.0f) || g.gapS < 0.0f ||
+            !(g.candela > 0.0f) || g.segments < 2 || g.segments > 200 || g.jag < 0.0f || g.branch < 0.0f || g.branch > 1.0f ||
+            g.branchLength < 0.0f || g.branchLength > 1.0f || !(g.widthM > 0.0f) || g.glow < 0.0f)
+            return fail("lightning: 0 < near_m < far_m, cloud_base_m, flash_s, candela, width_m above 0; segments 2..200; "
+                        "branch, branch_length 0..1; jag, gap_s, glow >= 0");
+    }
+    lua_pop(L, 1);
     book.loaded = true;
     out = std::move(book);
     return true;

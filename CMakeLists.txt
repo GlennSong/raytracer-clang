@@ -307,6 +307,7 @@ add_library(engine_core STATIC
     src/engine/particles.cpp                    # dust, smoke, bubbles, streaks, sparks, splashes: the simulation
     src/engine/systems/particle_system.cpp      # ...drawn as camera-facing quads, and what sets them off
     src/engine/systems/sea_spray_system.cpp     # spray torn off the whitecaps in a strong wind (ADR-0619)
+    src/engine/systems/lightning_system.cpp     # a storm's lightning and thunder (ADR-0635)
     src/engine/systems/terrain_lod_system.cpp
     src/engine/systems/residency_system.cpp
     src/engine/systems/grass_system.cpp

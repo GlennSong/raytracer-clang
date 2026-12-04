@@ -129,7 +129,8 @@ void LightSystem::render(FrameContext& ctx) {
             }
     }
     // the other channels
-    for (LightChannel ch : {LightChannel::Beacons, LightChannel::Traffic, LightChannel::Vehicles, LightChannel::Tool, LightChannel::Prefabs}) {
+    for (LightChannel ch : {LightChannel::Beacons, LightChannel::Traffic, LightChannel::Vehicles, LightChannel::Tool, LightChannel::Prefabs,
+                            LightChannel::Weather}) {
         const std::vector<LightCandidate>& list = board.channel(ch);
         cands_.insert(cands_.end(), list.begin(), list.end());
     }

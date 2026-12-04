@@ -723,6 +723,10 @@ void Application::registerPlayerVerbs() {
                      "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end "
                      "heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
                      unanswered("a RainSystem: play mode"));
+    commandTable.add("lightning", "lightning now [distance m] [hold] | release",
+                     "A storm's lightning strike at once (ADR-0635): ahead of the camera at that distance (else anywhere in the "
+                     "storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
+                     unanswered("a LightningSystem: play mode"));
     commandTable.add("carry_spawn", "carry_spawn [name]",
                      "Put a carry_items.lua thing (box, crate, ...) down in front of the player, to pick up and stow (ADR-0358).",
                      unanswered("a CarrySystem: play mode"));

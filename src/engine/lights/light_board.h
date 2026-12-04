@@ -29,7 +29,8 @@ struct LightCandidate {
 
 // The producers, one channel each (Traffic: city cars' head and tail lamps, CityRenderSystem) (static emitters -- street lamps, station lamps -- are read by LightSystem itself).
 // (Prefabs: the lamps of stamped prefabs that are switched on, PrefabUseSystem)
-enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, Prefabs, Count };
+// (Weather: a storm's lightning flash, LightningSystem, ADR-0635)
+enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, Prefabs, Weather, Count };
 
 struct LightBoard {
     std::array<std::vector<LightCandidate>, static_cast<std::size_t>(LightChannel::Count)> channels;

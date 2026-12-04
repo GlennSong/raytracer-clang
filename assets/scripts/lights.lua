@@ -113,6 +113,10 @@ return {
     -- level's range, the intensity scaled to keep the pool's edge, and the flash)
     beacon = { candela = 100, type = "point", color = { 1.0, 0.06, 0.03 }, intensity = 64, range = 10,
                dusk = true, pool = "beacons" },
+    -- A LIGHTNING STROKE (ADR-0635; LightningSystem): the flash over the strike, at the storm cloud's base. 1 cd here:
+    -- each strike's own light (clouds.lua `lightning.candela`, by the stroke's rise and fall) is its scale. Blue-white;
+    -- its reach is the storm's (km). No pool: a flash is always lit.
+    lightning = { candela = 1, type = "point", color = { 0.82, 0.86, 1.0 }, intensity = 1, range = 16000 },
   },
 
   pools = {

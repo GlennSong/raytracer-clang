@@ -93,6 +93,10 @@ enum class RainSurface : uint8_t { Open = 0, Roof, Drips };
 // patter on a roof or an awning over your head. Drips: what is left after the rain -- sparse drops off the eaves into
 // puddles. `heavy` 0..1, a drizzle to a downpour: how dense the drops are (Drips ignores it). ~6 s.
 std::vector<float> rain(RainSurface surface, double heavy, uint32_t sampleRate = 48000, uint32_t seed = 1);
+// THUNDER (ADR-0635): one clap, a one-shot. `near` (a strike within a kilometre or two): the channel's tearing crack, a
+// boom and the rumble rolling after; far: no crack, the rumble alone, rising slowly and darker (the air takes the top
+// off over kilometres). Measured against two recordings (CREDITS.md), each nearly all under 500 Hz. ~5-7 s.
+std::vector<float> thunder(bool near, uint32_t sampleRate = 48000, uint32_t seed = 1);
 // Heard from UNDER the water (river or sea): deep bubbling, muffled -- nothing above ~900 Hz. Glenn: "works good
 // for underwater".
 std::vector<float> underwaterRiver(uint32_t sampleRate = 48000, uint32_t seed = 1);

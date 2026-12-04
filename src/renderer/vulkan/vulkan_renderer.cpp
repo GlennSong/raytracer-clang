@@ -287,6 +287,7 @@ struct CloudUniformsGPU {
     float typeHeights[4][4];        // x base, y top (m; top <= base: the deck's span)
     float mapRect[4];               // x originX, y originZ, z 1 / extent, w 1: the map places the clouds
     float shape[4];                 // x the shape noise's frequency against noiseScale, yz the cirrus's sweep
+    float flash[4];                 // a lightning flash in the cloud (ADR-0635): xyz where, w its light, pre-exposed
 };
 
 // Per-draw push constants for the forward pass (120 <= 128 B).
@@ -1061,6 +1062,7 @@ struct VulkanRenderer::Impl {
     VkPipeline meshPipelineCulled = VK_NULL_HANDLE;    // back-face culled (the default)
     VkPipeline wirePipeline = VK_NULL_HANDLE;          // VK_POLYGON_MODE_LINE debug view
     VkPipeline transparentPipeline = VK_NULL_HANDLE;   // alpha blend, no depth write
+    float flashFrame[4] = {0, 0, 0, 0};   // this frame's lightning flash for the cloud pass (Renderer::lightningFlash)
     // WATER (Surface::Water / River): alpha blended like the transparent variant, but it WRITES
     // depth and the normal G-buffer -- the surface is what SSR must reflect from (mountains in a
     // still lake), and nothing needs to show through water except its own bed, drawn already.
@@ -8540,6 +8542,8 @@ void VulkanRenderer::Impl::drawFrame() {
             cu.skyAmbient[k] = (cpuGlobals.skyZenith[k] + cpuGlobals.skyHorizon[k]) *
                                0.5f * cp.ambient * preExposure();
         cu.skyAmbient[3] = cpuGlobals.wind1[3];   // windTime drives the drift
+        cu.flash[0] = flashFrame[0]; cu.flash[1] = flashFrame[1]; cu.flash[2] = flashFrame[2];
+        cu.flash[3] = flashFrame[3] * preExposure();   // (ADR-0635: 0 between strikes)
         cu.layer[0] = cp.bottom;
         cu.layer[1] = cp.top;    // z planetRadius, w domainMode stay 0 (SLAB)
         int steps = cloudStepsFrame > 0 ? cloudStepsFrame : cp.steps;
@@ -10674,6 +10678,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.rainDrops, rainDrops, sizeof(rainDrops));
         std::memcpy(impl->cpuGlobals.rainWind, rainWind, sizeof(rainWind));
         std::memcpy(impl->cpuGlobals.rainParts, rainParts, sizeof(rainParts));
+        std::memcpy(impl->flashFrame, lightningFlash, sizeof(lightningFlash));   // (the cloud pass's, ADR-0635)
         impl->cpuGlobals.rainParts[2] = impl->rainOn ? std::clamp(puddleAtCamera, 0.0f, 1.0f) : 0.0f;   // (ADR-0634)
         impl->cpuGlobals.people[0] = wetLook.clothes;
         impl->cpuGlobals.people[1] = wetLook.clothesFilmRoughness;

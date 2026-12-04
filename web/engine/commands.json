@@ -294,6 +294,12 @@
   "usage": "ledger start <csv> | stop | summary"
  },
  {
+  "name": "lightning",
+  "owner": "engine",
+  "summary": "A storm's lightning strike at once (ADR-0635): ahead of the camera at that distance (else anywhere in the storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
+  "usage": "lightning now [distance m] [hold] | release"
+ },
+ {
   "name": "look?",
   "owner": "engine",
   "summary": "What the possessed agent can see: places, people and transit nearby, each with a point walk_to accepts.",

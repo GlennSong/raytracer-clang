@@ -52,6 +52,8 @@ struct WeatherTargets {
     // THE RAIN (ADR-0611, sky/weather_sim.h): mm an hour where the simulation's cloud is whole, and the cloud a cell
     // must have before any falls (fair's: none)
     float rainRate = 0.0f, rainCover = 0.8f;
+    // LIGHTNING (ADR-0635): strikes a minute round the camera (a storm's; none in plain rain)
+    float lightningPerMin = 0.0f;
 };
 
 // THE AIR TEMPERATURE's hour (ADR-0611; airTemperature below)
@@ -200,6 +202,7 @@ struct WeatherCycle {
     float windSpeed = 6.0f, windGust = 0.35f;
     float humidity = 0.80f, inversion = 2000.0f, convection = 1.0f, lift = 0.0f;
     float rainRate = 0.0f, rainCover = 0.8f;
+    float lightningPerMin = 0.0f;
 
     bool autoMode = false;
     double sinceStepHours = 0.0;   // in-world hours since the last auto roll
@@ -230,6 +233,7 @@ struct WeatherCycle {
         lift += (t.lift - lift) * a;
         rainRate += (t.rainRate - rainRate) * a;
         rainCover += (t.rainCover - rainCover) * a;
+        lightningPerMin += (t.lightningPerMin - lightningPerMin) * a;
     }
     // the live values as targets (WeatherNow)
     WeatherTargets live() const {
@@ -239,6 +243,7 @@ struct WeatherCycle {
         t.windSpeed = windSpeed; t.windGust = windGust;
         t.humidity = humidity; t.inversion = inversion; t.convection = convection; t.lift = lift;
         t.rainRate = rainRate; t.rainCover = rainCover;
+        t.lightningPerMin = lightningPerMin;
         return t;
     }
 
@@ -263,6 +268,7 @@ struct WeatherCycle {
         lift = t.lift;
         rainRate = t.rainRate;
         rainCover = t.rainCover;
+        lightningPerMin = t.lightningPerMin;
     }
 
     // Advance the auto clock by in-world hours. At each kAutoHours boundary:

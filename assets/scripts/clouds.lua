@@ -51,27 +51,48 @@ return {
     -- a clear day is a few small puffs at most (Glenn, 2026-09-14: "can we see different weather?"), a light breeze
     clear = { coverage = 0.04, density = 0.25, scale = 0.90, sun = 1.00, ambient = 1.00, shadow_soften = 0.00,
               types = { 0.62, 0.70 }, wind = 3.0, gust = 0.20,
-              humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10, rain = 0.0, rain_cover = 0.9 },
+              humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10, rain = 0.0, rain_cover = 0.9,
+              lightning = 0 },
     -- the everyday sky: a fifth of it under fair-weather cumulus, a little stratocumulus, a moderate breeze
     fair = { coverage = 0.22, density = 0.45, scale = 1.10, sun = 1.00, ambient = 1.05, shadow_soften = 0.08,
              types = { 0.47, 0.75 }, wind = 6.0, gust = 0.35,
-             humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0, rain = 0.0, rain_cover = 0.9 },
+             humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0, rain = 0.0, rain_cover = 0.9,
+             lightning = 0 },
     -- a stratus deck closing over (stratocumulus breaking it), a fresh wind
     overcast = { coverage = 0.90, density = 0.60, scale = 1.90, sun = 0.55, ambient = 1.35, shadow_soften = 0.60,
                  types = { 0.00, 0.40 }, wind = 9.0, gust = 0.40,
-                 humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75 },
+                 humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75,
+                 lightning = 0 },
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
     -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain
     --  falls from, where it convects the towers -- Glenn: "gray skies and heavy with clouds" when it rains hard)
     storm = { coverage = 0.92, density = 1.00, scale = 1.60, sun = 0.28, ambient = 1.45, shadow_soften = 0.85,
               types = { 0.00, 1.00 }, wind = 16.0, gust = 0.70,
-              humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6 },
+              humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6,
+              lightning = 4 },
   },
   -- WHERE IT RAINS, A CLOSED BASE (ADR-0634): rain falls from a solid deck, not from between puffs -- where the
   -- simulation rains past { from, full } mm/h the map lays one closed low mass (nimbostratus where the air is steady,
   -- cumulonimbus where it convects)
   rain_base = { 0.5, 3.0 },
+  -- LIGHTNING (ADR-0635): how a storm's strikes look and sound. A state's `lightning` is strikes a minute round the
+  -- camera [~ a thunderstorm's cloud-to-ground rate within 10 km: a few a minute at its height]; none in plain rain.
+  --   near_m, far_m    where they strike, round the camera (none nearer than near_m)
+  --   cloud_base_m     the bolt's top, over the ground there (the storm cloud's base)
+  --   flash_s          one return stroke's light, seconds; restrikes {min, max} more strokes down the same channel,
+  --                    gap_s apart [~ a flash is 3-4 strokes, 40-60 ms apart]
+  --   candela          the flash's light, cd at its brightest [~ a return stroke's luminous intensity; the `lightning`
+  --                    light kind in lights.lua carries it]; cloud_glow the cloud round the channel lit from inside, x
+  --                    that light (it scatters about the cloud many times)
+  --   bolt             its shape: segments down the channel, jag (a segment's sideways step, a share of its length),
+  --                    branch (a segment's chance to fork), branch_length (a fork's share of what is left below),
+  --                    width_m (the channel's glow across), glow (its emission)
+  lightning = {
+    near_m = 400, far_m = 9000, cloud_base_m = 1200, flash_s = 0.08, restrikes = { 1, 3 }, gap_s = 0.06,
+    candela = 2.0e8, cloud_glow = 30.0,
+    bolt = { segments = 28, jag = 0.35, branch = 0.18, branch_length = 0.35, width_m = 3.0, glow = 60.0 },
+  },
   types = {
     { name = "stratus", base = 500, top = 1100, profile = { 0.00, 0.20, 0.55, 1.00 }, density = 0.70, erosion = 0.40,
       anvil = 0.0, radius = { 4000, 12000 }, aspect = 2.2, low = 0.7 },

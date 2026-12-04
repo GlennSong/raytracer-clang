@@ -37,6 +37,8 @@ layout(set = 0, binding = 0) uniform CloudUniforms {
     vec4 typeHeights[4];       // x base, y top (m; top <= base: the deck's span)
     vec4 mapRect;              // x originX, y originZ, z 1 / extent, w 1: the map places the clouds
     vec4 shape;                // x the shape noise's frequency against noiseScale, yz the cirrus's sweep (x, z)
+    vec4 flash;                // A LIGHTNING FLASH (ADR-0635): xyz where in the cloud its light is (m), w its light
+                               //   (pre-exposed engine units; 0: none) -- the cloud lit from inside, round the channel
 } u;
 
 layout(set = 0, binding = 1) uniform sampler2D sceneDepth;
@@ -509,6 +511,12 @@ void main() {
             // The rectangle rule (source * density * ds) overshoots by the
             // per-step optical depth and stacked into the horizon white wall.
             vec3 lum = sunLight * beer * phase * powder + ambient;
+            // A LIGHTNING FLASH (ADR-0635): the cloud round the channel lit from inside, falling off with the distance
+            // (the light scattered many times over: no shadow march, the falloff is its whole shape)
+            if (u.flash.w > 0.0) {
+                const vec3 df = p - u.flash.xyz;
+                lum += vec3(0.82, 0.86, 1.0) * (u.flash.w / (dot(df, df) + 40000.0));
+            }
             float stepT = exp(-density * stepLen);
             scattered += transmittance * lum * (1.0 - stepT);
             const float wgt = transmittance * (1.0 - stepT);

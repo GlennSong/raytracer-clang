@@ -5,8 +5,10 @@
 
 #include "../src/engine/scripting/clouds_lua.h"
 #include "../src/engine/sky/cloud_map.h"
+#include "../src/engine/sky/lightning.h"
 
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 
@@ -126,4 +128,54 @@ TEST_CASE(cloud_map_bakes_agree_where_they_meet) {
     CloudMapImage d;
     bakeCloudMap(b, in, d);
     CHECK(d.rgba != c.rgba);
+}
+
+// LIGHTNING (ADR-0635; sky/lightning.h, clouds.lua `lightning`): a storm strikes, plain rain does not; how often is the
+// data's; a flash rises fast and is gone in a fraction of a second; thunder takes the distance over 343 m/s; the bolt
+// runs from the cloud base to where it struck, jagged and forking.
+TEST_CASE(a_storm_strikes_and_its_thunder_follows_at_the_speed_of_sound) {
+    CloudBook b;
+    std::string err;
+    CHECK(loadCloudsSource(readCloudsFile(), b, &err));
+    // the rate: the storm's, none in the others
+    CHECK(b.weathers[3].lightningPerMin > 0.0f);
+    for (int k = 0; k < 3; ++k) CHECK(b.weathers[static_cast<std::size_t>(k)].lightningPerMin == 0.0f);
+    const CloudBook::Lightning& L = b.lightning;
+    ProcRng rng(7);
+    // Poisson at the storm's rate: about that many strikes a minute over an hour, and none at 0
+    double t = 0.0;
+    int n = 0;
+    while ((t += lightningWait(b.weathers[3].lightningPerMin, rng)) < 3600.0) ++n;
+    std::printf("    [lightning] %d strikes in an hour at %.1f a minute\n", n, b.weathers[3].lightningPerMin);
+    CHECK(std::fabs(n / 60.0 - b.weathers[3].lightningPerMin) < 0.25 * b.weathers[3].lightningPerMin);
+    CHECK(lightningWait(0.0, rng) > 1e20);
+    // where: in the ring round the camera
+    for (int k = 0; k < 200; ++k) {
+        const LightningStrike s = lightningStrike(L, Vec3(100, 20, -50), 0.0, rng);
+        const double d = std::hypot(s.ground.x - 100.0, s.ground.z + 50.0);
+        CHECK(d >= L.nearM - 1e-6 && d <= L.farM + 1e-6 && std::fabs(d - s.distance) < 1e-6);
+        CHECK(s.strokes >= 1 + L.restrikesMin && s.strokes <= 1 + L.restrikesMax);
+    }
+    // the flash: at its brightest within milliseconds, gone (under 1 %) by its end, nothing before
+    CHECK(lightningFlash(L, 1, -0.01) == 0.0);
+    CHECK(lightningFlash(L, 1, 0.003) > 0.9);
+    CHECK(lightningFlash(L, 3, lightningFlashEnds(L, 3)) < 0.01);
+    // the thunder: 3.43 km, 10 s
+    CHECK(std::fabs(thunderDelay(3430.0) - 10.0) < 1e-9);
+    // the bolt: from the cloud base down to the strike point, jagged, forking (over many seeds), its forks thinner
+    int forks = 0;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        const Vec3 g(500, 10, 800);
+        const LightningBolt bolt = lightningBolt(L, g, 10.0 + L.cloudBaseM, seed);
+        CHECK(static_cast<int>(bolt.a.size()) >= L.segments);
+        CHECK(std::fabs(bolt.a[0].y - (10.0 + L.cloudBaseM)) < 1e-6);                     // from the cloud base
+        const Vec3& end = bolt.b[static_cast<std::size_t>(L.segments - 1)];
+        CHECK((end - g).length() < 1e-6);                                                  // ...to where it struck
+        double side = 0.0;
+        for (int i = 0; i < L.segments; ++i) side = std::max(side, std::hypot(bolt.a[i].x - g.x, bolt.a[i].z - g.z));
+        CHECK(side > 1.0);                                                                 // jagged, not a ruler line
+        for (std::size_t i = static_cast<std::size_t>(L.segments); i < bolt.a.size(); ++i) CHECK(bolt.w[i] < 1.0f);
+        forks += static_cast<int>(bolt.a.size()) - L.segments;
+    }
+    CHECK(forks > 0);
 }

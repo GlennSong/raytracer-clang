@@ -35,6 +35,17 @@ struct CloudBook {
     // WHERE IT RAINS, A CLOSED BASE (ADR-0634; clouds.lua `rain_base`): the map lays a solid deck where the
     // simulation's rain passes `from` mm/h, whole by `full` (0: off)
     float rainBaseFromMmH = 0.5f, rainBaseFullMmH = 3.0f;
+    // LIGHTNING (ADR-0635): where a storm's strikes fall, how they flash and how the bolt is shaped (clouds.lua
+    // `lightning`; the rate is each state's `lightning`)
+    struct Lightning {
+        float nearM = 400.0f, farM = 9000.0f, cloudBaseM = 1200.0f;
+        float flashS = 0.08f, gapS = 0.06f;
+        int restrikesMin = 1, restrikesMax = 3;
+        float candela = 2.0e8f;
+        int segments = 28;
+        float jag = 0.35f, branch = 0.18f, branchLength = 0.35f, widthM = 3.0f, glow = 60.0f;
+        float cloudGlow = 30.0f;   // the cloud lit from inside: x the flash's light at the channel (it scatters about)
+    } lightning;
     bool loaded = false;                    // false: clouds.lua was not read (the built-in cumulus everywhere)
 };
 

@@ -1,5 +1,5 @@
-// RAIN (ADR-0618): the street in the rain, the patter on a roof over your head, the drips after. Pure (parameters,
-// seed) -> PCM like the rest of sfx.h, seamless loops by construction (every drop wraps round the loop, the beds are
+// RAIN (ADR-0618): the street in the rain, the patter on a roof over your head, the drips after; and THUNDER
+// (ADR-0635). Pure (parameters, seed) -> PCM like the rest of sfx.h, seamless loops by construction (every drop wraps round the loop, the beds are
 // circular bands). Tuned against two recordings by their spectra (CREDITS.md): the street's energy spread wide with
 // its middle near 1.8 kHz, the veranda's heaped in 250-1000 Hz with its middle near 1.5 kHz and little above 4 kHz.
 
@@ -113,6 +113,59 @@ std::vector<float> rain(RainSurface surface, double heavy, uint32_t sampleRate, 
     for (size_t i = 0; i < count; ++i) out[i] = static_cast<float>(std::tanh(0.35 * mix[i]));
     normalizeTo(out, 0.6f);
     return out;
+}
+
+std::vector<float> thunder(bool near, uint32_t sampleRate, uint32_t seed) {
+    // A clap is the channel's sound arriving from all along its kilometres, the nearest first: a NEAR strike's opens
+    // with the tearing crack (impulses from the closest metres, broadband), a boom, then the rumble rolling as the
+    // farther stretches arrive; a FAR one's crack has gone in the air, its rumble rises slowly and is darker
+    const double rate = static_cast<double>(sampleRate);
+    const double seconds = near ? 5.5 : 7.0;
+    const auto count = static_cast<size_t>(rate * seconds);
+    ProcRng rng(seed * 2654435761u + (near ? 17u : 29u));
+    ProcUniform<double> uni(-1.0, 1.0), u01(0.0, 1.0);
+    std::vector<double> white(count), white2(count);
+    for (double& w : white) w = uni(rng);
+    for (double& w : white2) w = uni(rng);
+    // the rumble: low noise, rolling -- its loudness a few slow swells (the channel's stretches arriving)
+    std::vector<double> rumble = circBand(white, rate, near ? 30.0 : 25.0, near ? 450.0 : 340.0);
+    std::vector<double> mid = circBand(white2, rate, 250.0, 1500.0);
+    const std::vector<double> roll = circEnvelope(count, rng, 2, 9, 5);
+    std::vector<double> out(count, 0.0);
+    const double rise = near ? 0.03 : 0.7 + 0.4 * u01(rng);     // s: the rumble's swell to its loudest
+    const double decay = near ? 1.6 : 2.4;                       // s: and its fall
+    for (size_t i = 0; i < count; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double env = (t < rise ? std::pow(t / rise, near ? 1.0 : 2.0) : std::exp(-(t - rise) / decay)) *
+                           (1.0 + 0.45 * roll[i] / 2.5) * (1.0 - std::min(1.0, std::max(0.0, (t - seconds + 0.4) / 0.4)));
+        out[i] = env * (rumble[i] + (near ? 0.32 : 0.17) * mid[i]);
+    }
+    if (near) {
+        // the CRACK: a tearing run of impulses over its first ~0.25 s -- each a short broadband burst -- over a BOOM
+        // (a deep thump, ~50 Hz, falling over half a second)
+        const int bursts = 10 + static_cast<int>(8 * u01(rng));
+        for (int k = 0; k < bursts; ++k) {
+            const double at = 0.25 * std::pow(u01(rng), 1.6);
+            const double amp = (0.6 + 0.4 * u01(rng)) * (1.0 - 0.6 * at / 0.25) * 2.2;
+            const auto i0 = static_cast<size_t>(at * rate);
+            const auto len = static_cast<size_t>((0.004 + 0.012 * u01(rng)) * rate);
+            double lpY = 0.0;
+            const double a = 1.0 - std::exp(-TAU * (1200.0 + 2500.0 * u01(rng)) / rate);
+            for (size_t j = 0; j < len && i0 + j < count; ++j) {
+                lpY += a * (uni(rng) - lpY);
+                out[i0 + j] += amp * lpY * std::exp(-static_cast<double>(j) / (0.3 * static_cast<double>(len)));
+            }
+        }
+        const double f0 = 45.0 + 15.0 * u01(rng);
+        for (size_t i = 0; i < count && i < static_cast<size_t>(1.2 * rate); ++i) {
+            const double t = static_cast<double>(i) / rate;
+            out[i] += 1.6 * std::sin(TAU * f0 * t * (1.0 - 0.15 * t)) * std::exp(-t / 0.45) * std::min(1.0, t / 0.006);
+        }
+    }
+    std::vector<float> f(count);
+    for (size_t i = 0; i < count; ++i) f[i] = static_cast<float>(std::tanh(0.45 * out[i]));
+    normalizeTo(f, 0.8f);
+    return f;
 }
 
 }  // namespace sfx

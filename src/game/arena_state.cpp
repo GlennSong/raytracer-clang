@@ -53,6 +53,7 @@
 #include "../engine/systems/debug_draw_system.h"
 #include "../engine/systems/audio_system.h"
 #include "../engine/systems/water_ambience_system.h"
+#include "../engine/systems/lightning_system.h"
 #include "../engine/systems/underwater_system.h"
 #ifdef RT_ENABLE_PHYSICS
 #include "../engine/systems/footstep_system.h"
@@ -309,6 +310,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<ParticleSystem>();           // dust, smoke, bubbles, sparks: requested bursts + emitters, drawn
 #endif
     addSystem<WaterAmbienceSystem>();      // surf along the coast, rivers running (#65)
+    addSystem<LightningSystem>();          // a storm's lightning and thunder (ADR-0635)
     addSystem<CameraPanelSystem>(camSys);
     addSystem<PlanetLabSystem>();     // Debug > Planet Lab (RT_ENABLE_IMGUI)
 }

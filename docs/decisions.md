@@ -28985,3 +28985,50 @@ This ADR answers all four. It also fixes two faults Glenn saw while watching: th
 - The puddles' stage in a shot (the +25 min street shot had parked cars over the gutter; the stage is shown by its test).
 - Haze for the non-physical sky.
 - The `rain` hook's own cloud (ADR-0636).
+
+## ADR-0635 — A storm strikes: lightning that lights the street and the cloud, a bolt to the ground, thunder at the speed of sound (#377) (2026-12-04)
+
+**What it does:** a severe enough storm throws lightning. Each strike flashes: it lights the street and the walls facing it from its side, it lights the cloud from inside round its channel, and its jagged, forking bolt is seen from the cloud base to the ground. Its thunder arrives after the distance ÷ 343 m/s: a near strike's crack against a far one's rumble, quieter the farther. Plain rain has none.
+
+**Words:**
+- *Return stroke*: one discharge down the channel. A flash is a few, 40–60 ms apart (the restrikes).
+- *Candela*: luminous intensity. A lightning stroke's is about 1e8–1e9 cd at its peak.
+
+**What happens:**
+- **Data** (clouds.lua):
+  - each weather state's `lightning`: strikes a minute round the camera, 4 in the storm and none in the others, eased like every other target;
+  - a `lightning` table: where strikes fall (0.4–9 km), the cloud base (1.2 km over the ground there), the stroke's length and the restrikes, the candela, the cloud's glow, and the bolt's shape rules (segments, jag, branch chance, branch length, width, glow).
+- **The rules** (sky/lightning.h, pure, seeded):
+  - Poisson waits at the rate;
+  - strikes even over the ring round the camera;
+  - each stroke rises in about 2 ms and falls over flash_s;
+  - thunder delay = distance / 343;
+  - a jagged forking bolt landing on its strike point.
+- **LightningSystem:**
+  - The flash's light is a `lightning` light (lights.lua, 1 cd × each strike's candela and envelope) on the light board's new Weather channel, so the frame's lights carry it like any other.
+  - The cloud lit from inside: Renderer::lightningFlash and a `flash` term in clouds.frag's march, the light falling off from the channel.
+  - The bolt is emissive camera-facing ribbons, drawn while it flashes.
+  - The thunder: clips queued for distance / 343 s, a crack within 2 km and a rumble beyond, gain ∝ 1/distance.
+  - `lightning now [distance m] [hold] | release` strikes ahead of the camera, for shots and tests.
+- **Thunder sounds** (sfx::thunder): a near clap (a tearing run of broadband impulses, a ~50 Hz boom, a rolling rumble) and a far one (no crack, a slow swell, darker). They are measured against two recordings (CREDITS.md, measure-only):
+  - Jud McCranie's "Thunder crack 2B" (CC BY-SA 4.0): centroid 403 Hz against its 399, voiceprint distance 0.06;
+  - User:Caesar's "Rain and thunder" (public domain): 305 Hz against 274, 0.07.
+
+**Checks:**
+- `a_storm_strikes_and_its_thunder_follows_at_the_speed_of_sound`:
+  - the storm's rate, none in the others;
+  - 239 strikes in an hour at 4 a minute;
+  - the ring;
+  - the flash's rise and end;
+  - 3.43 km → 10 s;
+  - the bolt from the cloud base to the strike point, jagged and forking.
+- `thunder_claps_sound_like_their_references`: three seeds, both claps within 0.15 of their recordings, the near one brighter and at its loudest within 0.3 s.
+
+**Measured:** a flash held at its brightest (`lightning now 900 hold`), 40 mm/h, the street pose: GPU "scene" 10.91 ms against 10.52 without (+0.39: the flash's light and the cloud's glow); between strikes, nothing.
+
+**Shots:** ~/Pictures/Raytracer/rain/realism/lightning_street.png and lightning_haze.png, a flash held: the bolts fell behind the towers in both -- a shot of the bolt in open view is owed.
+
+**Owed:**
+- The flash in the light probes' bounce (probe_relight lights only from the sun: not free).
+- The thunder placed in space (it plays unplaced, by distance).
+- Metal's cloud flash.
