@@ -5717,8 +5717,10 @@ bool VulkanRenderer::Impl::ensureLumPipeline() {
 // The histogram of this frame's scene (after the clouds, before the post), copied out for this slot's next turn
 void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
     lumPre[currentFrame] = 0.0f;
-    // (only the physical sky's exposure reads it: DayNightSystem::applyPhysicalSky)
-    if (!skyPhysicalOn || !hdrView || !ensureLumPipeline()) return;
+    // (only the physical sky's exposure reads it: DayNightSystem::applyPhysicalSky; and not in a debug view, whose
+    // picture is not the scene -- the exposure holds where it was, so a pre-exposed view reads steady and the scene
+    // comes back at its own exposure, not one adapted to the debug colours)
+    if (debugViewFrame != 0 || !skyPhysicalOn || !hdrView || !ensureLumPipeline()) return;
     if (lumBoundHdr != hdrView) {   // (the swapchain's HDR target is new: point the set at it)
         VkDescriptorImageInfo img{brdfLutSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{};
@@ -8447,6 +8449,7 @@ void VulkanRenderer::Impl::drawFrame() {
         face.cameraPosition[3] = 1.0f;
         face.counts[0] = 0;
         face.counts[1] = 0;
+        face.counts[3] = 0;   // (never a debug view: a face captured in one kept its colours as the surface, until recaptured)
         face.clusterGrid[3] = 0;
         std::memcpy(static_cast<uint8_t*>(globalsMapped[currentFrame]) + globalsStride * (c + 1), &face, sizeof(GlobalsUBO));
     }
