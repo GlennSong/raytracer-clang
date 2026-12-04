@@ -49,6 +49,7 @@ struct ParticleEffect {
     Real fadeIn = 0.1;         // fraction of the life spent appearing...
     Real fadeOut = 0.5;        // ...and the last fraction spent going
     Real stretch = 0;          // s: drawn this long along its speed relative to its `ref` (0 = round)
+    bool openSky = false;      // shown only under the open sky (the rain map's): a raindrop, none under a roof (ADR-0618)
     // bursting (requestParticles' defaults)
     int count = 8;
     Real speed = 1;            // m/s along the request's direction
@@ -85,7 +86,7 @@ struct Particle {
 
 class ParticlePool {
 public:
-    static constexpr std::size_t kMax = 4000;   // past this the oldest go first
+    static constexpr std::size_t kMax = 8000;   // past this the oldest go first (a downpour round the camera: ~3500)
 
     explicit ParticlePool(const ParticleBook& book = ParticleBook::global(), uint32_t seed = 0x70617274u)
         : book_(&book), rng_(seed) {}

@@ -91,6 +91,7 @@ std::array<Entity, ParticleSystem::kOpacitySteps>& ParticleSystem::groupsFor(Fra
         g.material.albedoMap = tex;
         g.material.flags |= RenderMaterial::FLAG_ALPHA_FROM_MAP | RenderMaterial::FLAG_TWO_SIDED;
         g.material.emission = E.glow;
+        if (E.openSky) g.material.setSurface(RenderMaterial::Surface::RainDrop);   // (the shader hides it under cover)
         g.drawClass = DrawClass::Effect;
         g.drawDistance = 400.0;
         row[static_cast<std::size_t>(b)] = ctx.world.create();

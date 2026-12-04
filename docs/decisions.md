@@ -28612,3 +28612,48 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 - **What still grows under 40 mm/h held everywhere is the trips, not the wetness:** the trip choice (ADR-0611) prices a walk in heavy rain up to 2.5x, so more people drive or ride: 2.5x the travellers, 3.5x the driving, more cars to bake into groups (group sync 3x, its spikes over 3 ms 23 -> 98 in the window) and to draw. That is the city's answer to a downpour, at a rate no weather state makes (a storm rains 10 mm/h). The group bakes' spikes are there when dry too and grow with the cars: they are syncGroups' (#364), not the rain's.
 
 **Tests:** the wetness cases give the same numbers as before (39 of 39 soaked, 28.60 -> 9.10 an hour after); the 1-vs-N cases byte-identical at 1, 4 and 24 threads (river_town 8da1f14007bf9fe5, the island f463cdd7afaa175d).
+
+## ADR-0618 — The rain falls and is heard: near drops, far rain sheets and splashes round the camera, none under cover, and the street's, the roof's and the drips' sound (step 7 of #377) (2026-12-04)
+
+**What it does:** while rain falls where the camera is (`Renderer::rainAtCamera`, the weather's or the `rain` command's), you see it fall and hear it. One new system, `RainSystem` (src/engine/systems/rain_system.cpp), shows what the weather says and decides nothing about it.
+
+- **Near drops.** One `ParticleEmitter` of the `rain` effect is kept just over the camera: 1-9 m up, 3 m ahead (the view is ahead), and upwind by half a drop's fall, so the slanted drops cross the view. A drop is a thin, faint streak falling at 8 m/s, a raindrop's terminal speed, carried sideways by half the wind (at most 6 m/s). How many are in the air grows as the rain's square root: about 700 at a storm's 10 mm/h, 1,400 at 40 mm/h. (The pool's cap goes 4,000 -> 8,000 so a downpour does not push out the dust and smoke.)
+- **Far rain: the rain sheets.** Particles alone could not fill the view: 3,200 of them read as a light shower, and the pool's CPU grows with every drop. The far rain is three open cylinders round the camera instead (5, 11 and 24 m, from 12 m under it to 28 m over it), a new surface id `RainSheet` (24). The shader draws their streaks (shaders/vulkan/rain.glsl, `rainSheet`):
+  - Each ring is cut into cells, a whole number round it, so the seam behind you is just another cell boundary. Each cell holds a streak or none: more of them the harder it rains.
+  - A streak is long, thin and soft-edged, about 1:60 to 1:140. It falls at 8 m/s and is slanted by the wind. A far ring's cells are wider and taller, so a streak is about a pixel across at any distance, and fainter. The far ring adds a faint grey veil over what is behind it.
+  - **Its own path.** The sheets cover the screen three times over. Lit the scene's way they cost 2.2 ms of GPU, so at the top of mesh.frag's `main()` a sheet pixel takes its own path. Where no streak falls (most of a sheet) it is discarded. Where one does, it is masked by the rain map and shaded by the sky alone: the environment over it and the horizon behind it, plus the material's faint emission. No lights, shadows, probes or reflections run for it.
+  - Two mistakes found on the way, now kept out:
+    - The ring is read round its own centre (the instance origin), not the camera's. RainSystem runs after RenderSystem, so the sheet trails the camera by a frame. Any offset made the distance, and so the column count, change from pixel to pixel everywhere but straight ahead: speckle, with a band of true streaks at the middle of the view.
+    - The wind shears the streaks by the height over the camera, never by the fall itself. The slant changes round the ring, and a shear growing with the clock crushed the columns.
+- **None under cover.** The rain effects are marked `open_sky = true` in particles.lua. Their sprites carry a new surface id, `RainDrop` (23), and the sprite branch of mesh.frag multiplies a drop's opacity by `rainOpen` (the rain map, ADR-0612) at its own pixel; the sheets are masked the same way. So the rain stops exactly at an awning's or an eave's edge, and a room seen through an arch stays dry. No query is asked: the 16-column cover ring first planned for the cover batch would have been ~6 m a column. The id does nothing else (no albedo, no relief, no wetness).
+- **Splashes.** `rain_splash`: a little crown thrown a hand's height and gone in a quarter second. They land on random points within 14 m of the camera. Each point is found by one ray cast down from 30 m above it, so the first thing the rain meets takes the splash: a roof, an awning, the street. Over the sea the splash is held to the water's surface, not its bed. There are 250 a second at 10 mm/h, also growing with the square root and capped at 560 a second and 16 rays a frame. That is a few rays a frame, never one a drop.
+- **Heard.** `sfx::rain` (src/engine/audio/sfx_rain.cpp) makes three seamless looping beds, played unplaced on the ambient bus (the rain is all round):
+  - the street in the rain: near drops ticking, the hiss of the rain further off, a low wash, small bubbles in the puddles. A drizzle's bed and a storm's are crossfaded over 1-20 mm/h.
+  - the patter on a roof over your head: taps ringing the sheet at 280-1800 Hz, heard through it, so little top.
+  - the drips after the rain: plinks into puddles, a few a second.
+  In the open you hear the street. Under cover (the player's `Wetness.covered`, the rain map's answer at their head, ADR-0616) the roof comes up and the street drops to 40 %. In a building or a car (the listener's audio enclosure) you hear the roof only, at 35 %. The drips play while the ground is still wet and the rain has all but stopped. Loudness goes as the rain's square root.
+- **Measured against recordings** (CREDITS.md, measured, not shipped): Extemporalist's "Urban Street on a Rainy Afternoon" (CC0) for the street, ezwa's "Rain on a veranda and thunder" (public domain) for the roof. Spectral centroids by FFT: the street bed 1,780 Hz against the recording's 1,843 Hz; the roof 1,324 Hz against 1,467 Hz. The test (`rain_beds_are_seamless_and_sound_like_their_references`) holds each bed's four-band voiceprint near the recording's. The distances are 0.113 (storm, below 0.15), 0.174 (drizzle, below 0.20) and 0.117 (roof, below 0.15). The roof must also be darker than the street, and the drips must have no wash under them.
+
+**Data, not C++:** the two effects live in particles.lua alone. `the_shipped_particle_book_loads_and_matches_the_builtins` now lets the file add effects the C++ built-ins lack, and checks that the rain's two are `open_sky`. RT_RAIN_DROPS=0 turns the drops, the sheets and the splashes off and leaves the sound, which is the A/B for their cost. RT_DUMP_STATS prints `[stats] rain at X mm/h: N drops aloft, R splash rays a frame costing M ms, the rain system T ms a frame` every 600 frames.
+
+**Measured** (river_town, the street junction at Sequoia Blvd at eye level, the ground held wet (`wet 1`); RT_GPU_TIMES, RT_VSYNC=0, RT_DUMP_STATS; 11:00 held; medians of 25 s after 8 s to settle; one viewer, nothing else on the GPU). The budget was drops plus splashes under ~0.5 ms of GPU at a storm's 10 mm/h, and the sheets under 0.3 ms at 40:
+
+| | rain off | 10 mm/h | 40 mm/h |
+|---|---|---|---|
+| GPU "scene" | 7.28 ms | 7.49 ms | 7.45 ms |
+| near drops aloft | 0 | 700 | 1,400 |
+| splash rays a frame (and their CPU) | 0 | 3.4 (0.026 ms) | 6.9 (0.040 ms) |
+| RainSystem CPU, a frame | 0.003 ms | 0.029 ms | 0.043 ms |
+| ParticleSystem CPU, a frame | -- | 0.10 ms | 0.21 ms |
+
+- Drops, sheets and splashes together cost the GPU +0.2 ms at either rate (the sheets' streak pixels are a few per cent of the screen; the rest is discarded before any lighting). Lit the scene's way, the first sheets cost 2.2 ms.
+- The CPU is the particle pool's: half what 3,200 particles cost (0.41 ms) before the far rain moved to the sheets.
+- Particles only (the first cut, the same junction, the ground dry): GPU +0.01 ms at 10 mm/h, +0.06 at 40, but too sparse to read as heavy rain.
+- Shots: ~/Pictures/Raytracer/adr0618_rain40.png (40 mm/h, the ground wet: long slanted streaks across the junction, the road's reflections) and adr0618_rain40_indoors.png (inside an arcade: the room dry, the rain only through the arches). The sound beds in order (drizzle, storm, roof, drips, 37 s): ~/Pictures/Raytracer/adr0618_rain_tour.wav.
+
+**Owed:**
+- The night: a lamp's tint on the streaks (the sheets read only the sky).
+- Metal: its sprite branch reads no rain map, and it has no sheet path.
+- Gusts do not swirl the drops.
+- The roof bed has one timbre (a tin awning and a tiled roof sound alike).
+- The sky in the shots: `weather storm now` with `clouds on` and full coverage still left river_town's sky mostly blue, so the shots show rain under a clear sky.

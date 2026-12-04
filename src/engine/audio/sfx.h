@@ -85,6 +85,14 @@ std::vector<float> simmer(uint32_t sampleRate = 48000, uint32_t seed = 1, double
 // A SPLASH (#43): `strength` 0..1 from a swimming stroke to jumping in -- a slap on the surface, a spray of
 // droplets falling back, and a gulp of air pulled under. One-shot.
 std::vector<float> splash(double strength, uint32_t sampleRate = 48000, uint32_t seed = 1);
+// RAIN (ADR-0618), seamless loops the caller drives by the rain at the listener. Measured against two references
+// (CREDITS.md): a street in the rain -- broadband, its middle near 1.8 kHz -- and rain on a veranda roof heard from
+// under it -- the 250-1000 Hz taps, its middle near 1.5 kHz, little above 4 kHz.
+enum class RainSurface : uint8_t { Open = 0, Roof, Drips };
+// Open: drops striking the street round you, a hiss of the rain further off, small bubbles in the puddles. Roof: the
+// patter on a roof or an awning over your head. Drips: what is left after the rain -- sparse drops off the eaves into
+// puddles. `heavy` 0..1, a drizzle to a downpour: how dense the drops are (Drips ignores it). ~6 s.
+std::vector<float> rain(RainSurface surface, double heavy, uint32_t sampleRate = 48000, uint32_t seed = 1);
 // Heard from UNDER the water (river or sea): deep bubbling, muffled -- nothing above ~900 Hz. Glenn: "works good
 // for underwater".
 std::vector<float> underwaterRiver(uint32_t sampleRate = 48000, uint32_t seed = 1);

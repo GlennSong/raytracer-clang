@@ -270,6 +270,7 @@ add_library(engine_core STATIC
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
     src/engine/audio/sfx_ground.cpp
     src/engine/audio/sfx_motion.cpp
+    src/engine/audio/sfx_rain.cpp     # rain on the street and the roof, drips after (ADR-0618)
     src/engine/systems/audio_system.cpp
     src/engine/systems/render_system.cpp
     src/engine/systems/light_system.cpp
@@ -1287,6 +1288,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/physics/physics_world.cpp
         src/engine/physics/jolt_job_adapter.cpp
         src/engine/systems/physics_system.cpp
+        src/engine/systems/rain_system.cpp     # the rain seen and heard round the camera (ADR-0618)
         src/engine/systems/player_system.cpp
         src/engine/player/player_body.cpp    # the player's body as a state machine of modes (ADR-0246)
         src/engine/player/player_modes_foot.cpp
@@ -1416,7 +1418,7 @@ function(rt_build_vulkan_shaders)
                     ${VK_SHADER_SRC_DIR}/${shader}
                     -I ${VK_SHADER_SRC_DIR}
                     -o ${VK_SHADER_OUT_DIR}/${shader}.spv
-            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
+            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/rain.glsl
             COMMENT "glslc ${shader} -> ${shader}.spv"
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/${shader}.spv)
@@ -1460,7 +1462,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DPROBE_CAPTURE -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/rain.glsl
         COMMENT "glslc mesh.frag (PROBE_CAPTURE) -> mesh_probe.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv)

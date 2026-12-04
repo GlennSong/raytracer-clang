@@ -9,6 +9,7 @@
 --   size      m across: a number, or {start, end} over the life   alpha     the most it shows (0..1)
 --   fade_in   fraction of the life spent appearing                fade_out  ...and the last fraction going
 --   stretch   s: drawn as a line this long along its speed (0: round)
+--   open_sky  true: shown only where the rain map says the sky is open over it (rain: none falls under a roof)
 --   a burst:  count, speed (m/s along the asked direction), up (m/s), spread (m/s, any way), jitter (m off the point)
 
 particles = {
@@ -77,5 +78,21 @@ particles = {
     gravity = -1.2, drag = 1.2, life = {1.5, 3.0},
     shape = "puff", colour = {0.92, 0.93, 0.95}, glow = {0.18, 0.18, 0.19}, size = {0.25, 1.8}, alpha = 0.6, fade_in = 0.15, fade_out = 0.7,
     count = 1, speed = 0, up = 0.8, spread = 0.3, jitter = 0.15,
+  },
+  -- THE RAIN (ADR-0618; RainSystem keeps it falling round the camera at the rain there): thin streaks at a drop's
+  -- terminal speed (the emitter gives the 8 m/s down), pale and faint, a line along the fall -- under the open sky only
+  -- (the NEAR drops only: the far rain is drawn on sheets round the camera, rain.glsl)
+  rain = {
+    life = 1.6,   -- (falling 8 m/s: 13 m, from over the camera to below its feet)
+    shape = "glow", colour = {0.72, 0.76, 0.82}, glow = {0.04, 0.045, 0.05}, size = 0.008, alpha = 0.32,
+    fade_in = 0.04, fade_out = 0.08, stretch = 0.035, open_sky = true,
+    count = 1, speed = 0, spread = 0.25,
+  },
+  -- a drop striking: a little crown thrown up a hand's height and falling back, gone in a quarter second
+  rain_splash = {
+    gravity = 9.81, drag = 1.5, life = {0.18, 0.3},
+    shape = "glow", colour = {0.85, 0.88, 0.92}, glow = {0.08, 0.085, 0.09}, size = {0.02, 0.012}, alpha = 0.6,
+    fade_in = 0.0, fade_out = 0.4, stretch = 0.02, open_sky = true,
+    count = 4, speed = 0, up = 1.0, spread = 0.6, jitter = 0.03,
   },
 }

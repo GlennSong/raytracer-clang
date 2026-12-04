@@ -283,6 +283,12 @@ struct RenderMaterial {
         // shape kit authors them in metres). WoodGrain: fine long grain with the odd ray fleck, satin; Fabric: a
         // plain weave, matte. Both pale and neutral -- the piece's colour is its vertex tint.
         WoodGrain, Fabric,
+        // RAIN (ADR-0618): a sprite -- a falling drop, a splash -- drawn only where the rain map says the sky is open over
+        // it, so no drop falls under an awning or a roof. Nothing else reads it (no albedo, no relief).
+        RainDrop,
+        // THE RAIN SHEET (ADR-0618): a cylinder round the camera on which the far rain's streaks are drawn (rain.glsl),
+        // under the open sky only. Its opacity is the shader's; nothing else reads it.
+        RainSheet,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -332,6 +338,8 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "carpet") return S::Carpet;
     if (s == "woodgrain" || s == "wood_grain") return S::WoodGrain;
     if (s == "fabric") return S::Fabric;
+    if (s == "rain") return S::RainDrop;
+    if (s == "rain_sheet") return S::RainSheet;
     return S::None;
 }
 
@@ -360,6 +368,8 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::Carpet:          return "carpet";
         case S::WoodGrain:       return "woodgrain";
         case S::Fabric:          return "fabric";
+        case S::RainDrop:        return "rain";
+        case S::RainSheet:       return "rain_sheet";
         default:                 return "";
     }
 }

@@ -45,7 +45,7 @@ bool readParticleBook(ScriptVM& vm, ParticleBook& book, std::string* err) {
     const int all = lua_gettop(L);
     static const std::set<std::string> known = {"gravity", "drag",  "wobble", "life",  "shape", "colour", "glow",
                                                  "size",    "alpha", "fade_in", "fade_out", "stretch", "count",
-                                                 "speed",   "up",    "spread", "jitter"};
+                                                 "speed",   "up",    "spread", "jitter", "open_sky"};
     lua_pushnil(L);
     while (lua_next(L, all) != 0) {
         if (!lua_isstring(L, -2) || !lua_istable(L, -1)) {
@@ -80,6 +80,7 @@ bool readParticleBook(ScriptVM& vm, ParticleBook& book, std::string* err) {
         e.up = numField(L, t, "up", e.up);
         e.spread = numField(L, t, "spread", e.spread);
         e.jitter = numField(L, t, "jitter", e.jitter);
+        e.openSky = boolField(L, t, "open_sky", e.openSky);
         e.colour = vec3Field(L, t, "colour", e.colour);
         e.glow = vec3Field(L, t, "glow", e.glow);
         if (!pairField(L, t, "life", e.lifeMin, e.lifeMax)) { lua_settop(L, base); return fail(err, where + ".life: a number or {min, max}"); }

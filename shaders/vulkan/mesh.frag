@@ -105,6 +105,7 @@ const float SURF_PI = 3.14159265;
 // reshuffle once relative to the old sin hash; statistics are unchanged.
 // (the noise helpers and the ground's layers live in terrain_albedo.glsl, shared with the light probes' rays, ADR-0627)
 #include "terrain_albedo.glsl"
+#include "rain.glsl"   // the far rain's sheets (ADR-0618)
 float tile1(float x, float m) { return x - m * floor(x / m); }
 vec2 surfUV(vec3 p, vec3 n) {
     if (abs(n.y) > 0.5) return vec2(p.x, p.z);
@@ -788,6 +789,27 @@ const float SEA_ABSORB = 0.6;                          // the sea's absorption (
 const float SEA_HIDDEN = log(255.0) / SEA_ABSORB + 3.0;  // ground deeper than this under the sea is out of sight
 
 void main() {
+    // THE RAIN SHEET (surface 24, ADR-0618): the far rain's streaks (rain.glsl) take a path of their own, before any
+    // lighting: where no streak falls (most of a sheet) nothing; where one does, the sky's light on a falling drop --
+    // the sky over it and the horizon behind it, from the environment -- and no lights, shadows, probes or reflections.
+    // Three sheets cover the screen; lit the scene's way they cost 2.2 ms of GPU
+    if (pc.surfaceFlags.x == 24u) {
+#ifdef PROBE_CAPTURE
+        discard;   // (no probe sees the rain)
+#else
+        float a = rainSheet(inWorldPos, inInstanceOrigin);   // (its origin: the ring's centre, RainSystem)
+        if (a > 0.004) a *= rainOpen(inWorldPos, vec3(0.0, 1.0, 0.0));
+        if (a <= 0.004) discard;
+        a *= uintBitsToFloat(pc.surfaceFlags.w);
+        const vec3 view = inWorldPos - g.cameraPosition.xyz;
+        const vec3 behind = normalize(vec3(view.x, 0.05 * length(view.xz) + 1e-3, view.z));
+        const vec3 sky = 0.55 * sampleEnvironment(vec3(0.0, 1.0, 0.0)) + 0.45 * sampleEnvironment(behind);
+        const vec3 shade = (pc.albedoMetallic.rgb * sky + pc.emissionRough.rgb) * g.cameraPosition.w;
+        outColor = vec4(shade * a, a);   // (premultiplied, as the transparent pass blends)
+        outNormal = gbufEncode(vec3(0.0, 1.0, 0.0), 1.0, 0.0);
+        return;
+#endif
+    }
     // FLAG_LOD_BAND (bit 19, ADR-0129): drawn only inside a distance band, dithered at its edges, so a
     // near model and its far impostor crossfade per pixel (features[3] = in0, in1, out0, out1)
     if ((pc.surfaceFlags.y & (1u << 19)) != 0u) {
@@ -1687,6 +1709,9 @@ void main() {
             // A SPRITE (FLAG_ALPHA_FROM_MAP: a particle's puff, a beacon's glow) is not glass: its own lit colour,
             // shaped by its map. Through the glass path below it kept only a reflection and a darkening -- a puff
             // of steam came out a smoky pane (ADR-0239)
+            // A RAINDROP (surface 23, ADR-0618) shows only under the open sky: none falls under an awning or a roof,
+            // and the line where one starts is the rain map's, exact at the eave
+            if (pc.surfaceFlags.x == 23u) opacity *= rainOpen(inWorldPos, vec3(0.0, 1.0, 0.0));
             outColor = vec4(color * opacity, opacity);
         } else if (opacity < 0.999 && g.glassMode.x > 1.5 && !isWater) {
             outColor = vec4(0.0);   // RT_GLASS=none: the pane is not there (the A/B's reference)
