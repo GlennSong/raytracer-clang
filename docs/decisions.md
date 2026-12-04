@@ -28792,4 +28792,13 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
   - The drawn hash is the same at every thread count but changed (4c267ae6f24dcd09 -> a5343d3e6fd1d2c1): it hashes each group's members in order, and a car patched in stands at its area's end, not in the pools' order.
 - The near-tier crowd case: no kept prefix unlike a bake anew. Its five known failures (#373) are unchanged.
 
-**Result:** (the same run after the change: to come)
+**Result** (the same run, spot and settings.json after the change, 150 s each):
+
+| | bakes | mean | p99 | max | bakes of 3 ms or more | prefix baked anew |
+|---|---|---|---|---|---|---|
+| dry, before | 8,944 | 0.719 ms | 3.851 ms | 4.35 ms | 352 | 352 |
+| dry, after | 8,946 | 0.598 ms | 0.853 ms | 1.74 ms | 0 | 0 |
+| 40 mm/h, before | 8,987 | 1.344 ms | 4.072 ms | 4.77 ms | 1,340 | 1,340 |
+| 40 mm/h, after | 8,320 | 0.823 ms | 1.118 ms | 1.90 ms | 0 | 0 |
+
+The one bake anew of the run came at the load, before either window.
