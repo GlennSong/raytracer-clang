@@ -982,14 +982,16 @@ TEST_CASE(level_river_town_parallel_is_repeatable) {
         }
         const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world), drawn = crowdtest::drawnHash(lc.world);
         std::printf("    [repeat] standing cars missed by the poses %llu, kept prefixes unlike a bake anew %llu; passes over every car %llu, "
-                    "over the cars named %llu (%.1f cars a pass); bakes keeping the prefix %llu, anew %llu\n",
+                    "over the cars named %llu (%.1f cars a pass); bakes keeping the prefix %llu (patched %llu), anew %llu\n",
                     static_cast<unsigned long long>(sim.poses().sleepersMissed()), static_cast<unsigned long long>(lc.city.keptMismatches()),
                     static_cast<unsigned long long>(sim.poses().lookCounts().every), static_cast<unsigned long long>(sim.poses().lookCounts().named),
                     static_cast<double>(sim.poses().lookCounts().cars) /
                         static_cast<double>(std::max<uint64_t>(1, sim.poses().lookCounts().every + sim.poses().lookCounts().named)),
-                    static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.anewBakes()));
+                    static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.patchedBakes()),
+                    static_cast<unsigned long long>(lc.city.anewBakes()));
         CHECK(sim.poses().sleepersMissed() == 0u);
         CHECK(lc.city.keptMismatches() == 0u);
+        CHECK(lc.city.patchedBakes() > 0u);   // (#364: cars park and pull out in three minutes, and are patched in)
         std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
                     static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),

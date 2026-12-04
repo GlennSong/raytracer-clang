@@ -28763,3 +28763,33 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 - The sheets over wide open sky (+0.5 ms on the sea's horizon): thin the far ring there.
 
 **Also here:** ADR-0618's storm shots, taken after it was pushed: ~/Pictures/Raytracer/adr0618_island_storm_street.png (the island_8 bus shelter, the storm deck, `rain 40`, `wet 1`: slanted streaks, the wet road, none under the shelter) and adr0618_island_storm_player.png (the player in third person beside a ring-line bus).
+
+## ADR-0629 — One car pulling out from the kerb is patched into the standing cars, not baked anew with all of them (2026-12-04, #364)
+
+**Words:**
+- *The standing cars' prefix* (ADR-0569): each car model's instance group begins with its cars standing off a lane with nobody at the wheel. They are kept from bake to bake, in area order (ADR-0587). The cars on a lane are baked after them every bake.
+- *A bake*: the city's render poses written into the instance groups on the frame's last fixed step (syncGroups).
+- *Baked anew*: the prefix rebuilt from every car in the world: a scan of every car, a sort by area, a push, the bounds.
+
+**Why:** syncGroups spiked to 3 ms and more (#364). Measured at the people_soaked shelter (island_8_nature, storm deck, 11:00 held, third person, RT_VSYNC=0; every bake's time from RT_SYNC_TRACE), 150 s each:
+- dry: 8,944 bakes, mean 0.719 ms, p99 3.851 ms, max 4.35 ms. 352 bakes took 3 ms or more, and all 352 had baked the prefix anew; 352 bakes baked it anew in all.
+- at 40 mm/h: 8,987 bakes, mean 1.344 ms, p99 4.072 ms, max 4.77 ms. 1,340 bakes took 3 ms or more, all of them baked anew; 1,340 anew in all.
+- So every slow bake was a bake anew, and every bake anew was slow.
+- Baking anew 12,146 standing cars: the sort 1.50 ms, the scan 0.67, the push 0.14-0.20, the bounds 0.04. The standing count fell by one each time. One car pulling out from the kerb rebuilt every model's prefix, about 9 times a second in rain.
+
+**What happens:** a car that joins the prefix, leaves it or changes in it is patched into its own model's prefix.
+- The car is found by its instance id in the model its per-body record names. The record (`bakedVersion`) gains `bakedModel`.
+- A car that leaves is erased. One that joins is inserted after the last car of its area, so the prefix stays in area order. One whose pose changed within its area is overwritten. If it moved to another area, or to another model, it is erased and inserted.
+- Each edit is applied by index (`patchPrefix`) to the body group's poses and ids, and to last step's beside them (a standing car does not move: both are its pose), and to the model's keys. The model's runs by area and its prefix sphere are then worked out again.
+- The model's glass, opaque glass and cabin groups, and its mid and far forms, are taken whole from the body group that bake. That costs one model's cars, not all of them.
+- The prefix is still baked anew when the cars' pools change (a car made or gone), when the models do, or when a car is not where its record says.
+- `patchedBakes()` counts the bakes that patched.
+
+**Checks:**
+- The kept-prefix check (`setCheckKeptCars`): within an area, a car patched in stands after the rest, where a bake anew puts it in the pools' order. So the check now asks for the same cars in the same areas, area by area in order, each with its own pose and key.
+- `level_river_town_parallel_is_repeatable`: no kept prefix unlike a bake anew. Prefixes baked anew went 38 -> 2 (36 bakes patched instead), and the case now checks that some were patched.
+  - The state hash is 8da1f14007bf9fe5 at 1, 4 and 24 threads, before and after.
+  - The drawn hash is the same at every thread count but changed (4c267ae6f24dcd09 -> a5343d3e6fd1d2c1): it hashes each group's members in order, and a car patched in stands at its area's end, not in the pools' order.
+- The near-tier crowd case: no kept prefix unlike a bake anew. Its five known failures (#373) are unchanged.
+
+**Result:** (the same run after the change: to come)

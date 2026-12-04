@@ -307,6 +307,7 @@ public:
     uint64_t keptMismatches() const { return keptMismatches_; }
     uint64_t keptBakes() const { return keptBakes_; }     // (bakes that kept the prefix, and that baked it anew)
     uint64_t anewBakes() const { return anewBakes_; }
+    uint64_t patchedBakes() const { return patchedBakes_; }   // (bakes that kept the prefix and patched it, #364)
     int taxiVariant() const { return taxiVariant_; }   // the slot the cabs draw as (-1: the fleet has none)
     engine::Entity carGroup() const { return carGroups_.empty() ? engine::Entity{} : carGroups_[0]; }
     engine::Entity pedGroup() const { return pedGroup_; }
@@ -448,6 +449,14 @@ public:
         return c.wheels.empty() ? nullptr : &c;
     }
 
+    // (one change to a model's standing-car prefix, by index: the same in all its groups, #364; see KeptCars)
+    struct PrefixEdit {                       // one change to a model's prefix, by index: the same in all its groups
+        enum Kind : uint8_t { Erase, Insert, Set } kind = Set;
+        uint32_t at = 0;
+        engine::Mat4 xf;
+        uint64_t id = 0;                      // (the body's instance id; its glass and cabin add 1 and 2)
+        int key = -1;                         // (its carAgentIds_ entry)
+    };
 private:
     static engine::MeshHandle slotOf(const std::vector<engine::MeshHandle>& v, int slot) {
         if (v.empty()) return engine::MeshHandle{};
@@ -524,8 +533,11 @@ private:
     std::vector<std::pair<uint32_t, uint32_t>> onLaneInstances_;   // (model, instance) of each car on a lane this bake
     // THE STANDING CARS' KEPT PREFIX (ADR-0569): each model's body, mid and glass groups begin with the cars standing off
     // a lane with nobody at the wheel, baked once and kept from bake to bake; the rest (the cars on a lane, and the few
-    // off one somebody is at the wheel of) are baked every bake after them. The prefix is baked anew, in the world's
-    // order, when any car in it or wanting to be in it changes (its pose's version, a lane, a driver; made or gone).
+    // off one somebody is at the wheel of) are baked every bake after them. The prefix is kept in area order
+    // (ADR-0587). A car that joins it, leaves it or changes in it is PATCHED in (#364): inserted at the end of its
+    // area's cars, erased, or overwritten in its model's groups alone -- one car pulling out from the kerb no longer
+    // bakes every model's prefix anew (12,000 cars, 2.4 ms, ~9 times a second in rain). It is baked anew, in the world's
+    // order, only when the cars' pools change (made or gone) or the models do.
     struct KeptCars {
         bool valid = false;
         bool rebuilt = false;                 // (this bake baked the prefix anew)
@@ -535,11 +547,18 @@ private:
         std::vector<Vec3> centre;             // per model: the prefix's bounding sphere
         std::vector<Real> radius;             // (-1: no prefix)
         std::vector<uint32_t> bakedVersion;   // by car number: the pose version its kept instance has (0: not kept)
+        std::vector<uint16_t> bakedModel;     // ...and the model whose prefix holds it
+        std::vector<std::vector<PrefixEdit>> edits;   // per model: this bake's edits (the glass groups take them after)
+        std::vector<std::size_t> before;      // per model: the prefix's length before them
         std::vector<engine::Entity> offLane;  // posed off a lane, somebody at the wheel: baked every bake
     };
     KeptCars kept_;
     bool checkKept_ = false;
-    uint64_t keptMismatches_ = 0, keptBakes_ = 0, anewBakes_ = 0;
+    uint64_t keptMismatches_ = 0, keptBakes_ = 0, anewBakes_ = 0, patchedBakes_ = 0;
+    // (RT_DUMP_STATS, #364: this bake's prefix baked anew, in parts -- the scan of every car, the sort by area, the push,
+    // the bounds -- and how many it stood)
+    double anewScanMs_ = 0, anewSortMs_ = 0, anewPushMs_ = 0, anewBoundsMs_ = 0;
+    std::size_t anewStanding_ = 0;
     // (a car stands in the prefix: posed, of a drawn model, off a lane, nobody at its wheel; `v` its model)
     bool keptStanding(const CityCarBody& body, const CityCarLink& link, bool onLane, int& v) const;
     // Set per fixed step: bake the render poses only on the frame's LAST step
