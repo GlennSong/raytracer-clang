@@ -260,3 +260,83 @@ TEST_CASE(weather_sim_a_snap_to_a_storm_settles_the_field_afresh) {
     for (float w : snapped.wet()) wettest = std::max(wettest, w);
     CHECK(wettest == 0.0f);
 }
+
+// RAIN FOLLOWS THE CLOUD OVERHEAD (ADR-0636; Glenn: no downpour under a sunny sky): the cap is a sun shower under thin
+// cloud and grows only under thick; the field never rains past the cloud over a cell; and rain held round a point (the
+// `rain` hook, the Weather panel) brings the cloud it needs, then eases back to the weather's when let go.
+TEST_CASE(weather_sim_rain_follows_the_cloud_overhead) {
+    const RainLook look;
+    CHECK(rainCapByCloud(look, 0.0f) == look.sunShowerMmH);
+    CHECK(rainCapByCloud(look, look.thickFrom) == look.sunShowerMmH);
+    CHECK(rainCapByCloud(look, look.thickFull) == look.heaviestMmH);
+    CHECK(rainCapByCloud(look, 0.6f) < rainCapByCloud(look, 0.75f));
+    CHECK(cloudForRain(look, 0.5f) == 0.0f);                              // a sun shower needs no cloud
+    const float c40 = cloudForRain(look, 40.0f);
+    CHECK(c40 > look.thickFrom && c40 < look.thickFull);
+    CHECK(std::fabs(rainCapByCloud(look, c40) - 40.0f) < 0.1f);          // the inverse
+
+    // a storm's inputs, settled: no cell rains past its cloud's cap
+    WeatherSimInputs storm = fairAfternoon();
+    storm.weather.humidity = 0.95f;
+    storm.weather.lift = 0.20f;
+    storm.weather.convection = 1.6f;
+    storm.weather.inversion = 9000.0f;
+    storm.weather.rainRate = 60.0f;
+    storm.weather.rainCover = 0.3f;   // (rain from thinner cloud than the cap allows: the cap must hold it)
+    WeatherSim s;
+    s.init(madeWorld(), 0.0, 128);
+    s.settle(storm);
+    int over = 0, raining = 0;
+    for (std::size_t k = 0; k < s.rain().size(); ++k) {
+        if (s.rain()[k] > 0.05f) ++raining;
+        if (s.rain()[k] > rainCapByCloud(look, s.cover()[k]) + 1e-3f) ++over;
+    }
+    std::printf("    [cap] %d cells raining, %d past their cloud's cap\n", raining, over);
+    CHECK(raining > 0);
+    CHECK(over == 0);
+
+    // a fair afternoon, then 40 mm/h held round a point: the rain there is 40 and the cloud over it thick enough
+    WeatherSim fair;
+    fair.init(madeWorld(), 0.0, 128);
+    fair.settle(fairAfternoon());
+    // (at the clearest cell within 10 km of the middle: the cloud has to come)
+    double hx = 0.0, hz = 0.0;
+    float clearest = 2.0f;
+    for (int j = 0; j < fair.size(); ++j)
+        for (int i = 0; i < fair.size(); ++i) {
+            const double x = fair.originX() + (i + 0.5) * fair.cellSize(), z = fair.originZ() + (j + 0.5) * fair.cellSize();
+            if (std::hypot(x, z) >= 10000.0) continue;
+            const float c = fair.cover()[static_cast<std::size_t>(j) * fair.size() + i];
+            if (c < clearest) { clearest = c; hx = x; hz = z; }
+        }
+    const float coverBefore = fair.coverAt(hx, hz), rainBefore = fair.rainAt(hx, hz);
+    WeatherSimInputs held = fairAfternoon();
+    held.here.x = hx;
+    held.here.z = hz;
+    held.here.radius = look.hereRadiusM;
+    held.here.rainMmH = 40.0f;
+    held.here.cover = cloudForRain(look, 40.0f);
+    held.here.strength = 1.0f;
+    held.dt = 30.0;   // (one of the system's steps)
+    fair.step(held);
+    const float coverHeld = fair.coverAt(hx, hz), rainHeld = fair.rainAt(hx, hz);
+    const float rainFar = fair.rainAt(hx + 6.0 * look.hereRadiusM, hz);
+    std::printf("    [here] before: rain %.2f cover %.2f; held 40: rain %.2f cover %.2f; 9 km off rain %.2f\n", rainBefore,
+                coverBefore, rainHeld, coverHeld, rainFar);
+    CHECK(rainBefore < 1.0f);
+    CHECK(coverBefore < held.here.cover - 0.1f);                          // (clear enough that the cloud must come)
+    CHECK(std::fabs(rainHeld - 40.0f) < 2.0f);                           // the rain held, from the field
+    CHECK(coverHeld >= held.here.cover - 0.02f);                          // ...under the cloud it needs
+    CHECK(rainFar < 1.0f);                                                // only round the point
+
+    // let go at half strength (easing out): the rain there sits between the weather's and the held
+    held.here.strength = 0.5f;
+    fair.step(held);
+    const float rainHalf = fair.rainAt(hx, hz);
+    held.here.strength = 0.0f;
+    fair.step(held);
+    const float rainGone = fair.rainAt(hx, hz);
+    std::printf("    [here] easing out: half %.2f, let go %.2f\n", rainHalf, rainGone);
+    CHECK(rainHalf > 5.0f && rainHalf < 38.0f);
+    CHECK(rainGone < rainHalf);
+}

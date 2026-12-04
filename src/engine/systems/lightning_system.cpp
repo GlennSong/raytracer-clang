@@ -31,15 +31,11 @@ double groundAt(FrameContext& ctx, double x, double z, double fallback) {
 }  // namespace
 
 void LightningSystem::onStart(FrameContext& ctx) {
-    if (ctx.commands != nullptr)   // `lightning now [distance m]`: a strike at once (shots, tests)
-        cmd_ = ctx.commands->bind("lightning", "LightningSystem", [this](const ControlCommand& cmd) -> std::string {
-            // (`hold`: the flash held at its brightest, its bolt shown, until `lightning release` -- a shot mid-flash)
-            if (!cmd.args.empty() && cmd.args[0] == "release") { hold_ = false; return "ok released"; }
-            if (cmd.args.empty() || cmd.args[0] != "now") return "err usage: lightning now [distance m] [hold] | release";
-            staged_.push_back(cmd.args.size() > 1 && cmd.args[1] != "hold" ? std::atof(cmd.args[1].c_str()) : -1.0);
-            hold_ = cmd.args.back() == "hold";
-            return std::string("ok strike staged") + (hold_ ? ", held" : "");
-        });
+    // a strike asked for (LightningRequest: the Weather panel's button, the console's `lightning`, ADR-0636)
+    onRequest_ = ctx.events.listen<LightningRequest>([this](const LightningRequest& r) {
+        if (r.release) { hold_ = false; return; }
+        staged_.push_back(r);
+    });
     audio_ = ctx.audio.ready();
     if (!audio_) return;
     const uint32_t rate = ctx.audio.sampleRate();
@@ -101,15 +97,21 @@ void LightningSystem::buildBolt(FrameContext& ctx, const LightningStrike& s, dou
     }
 }
 
-void LightningSystem::strike(FrameContext& ctx, double distanceM) {
+void LightningSystem::strike(FrameContext& ctx, double distanceM, double bearingDeg) {
     const CloudBook::Lightning& L = cloudBook().lightning;
     LightningStrike s = lightningStrike(L, ctx.view.camera.position, clock_, rng_);
-    if (distanceM > 0.0) {   // (`lightning now <m>`: at that distance, ahead of the camera within 15 degrees -- in view)
-        Vec3 f = ctx.view.camera.target - ctx.view.camera.position;
-        f.y = 0.0;
-        f = f.lengthSquared() > 1e-9 ? normalize(f) : Vec3(0, 0, -1);
-        ProcUniform<double> u(-1.0, 1.0);
-        const double a = std::atan2(f.z, f.x) + u(rng_) * 0.26;
+    if (distanceM > 0.0) {   // (asked for: at that distance, toward the bearing, else ahead of the camera within 15 degrees)
+        double a = 0.0;
+        if (bearingDeg >= 0.0) {
+            const double b = bearingDeg * 0.017453292519943295;   // (north is -z, east +x)
+            a = std::atan2(-std::cos(b), std::sin(b));
+        } else {
+            Vec3 f = ctx.view.camera.target - ctx.view.camera.position;
+            f.y = 0.0;
+            f = f.lengthSquared() > 1e-9 ? normalize(f) : Vec3(0, 0, -1);
+            ProcUniform<double> u(-1.0, 1.0);
+            a = std::atan2(f.z, f.x) + u(rng_) * 0.26;
+        }
         s.ground = Vec3(ctx.view.camera.position.x + std::cos(a) * distanceM, 0.0, ctx.view.camera.position.z + std::sin(a) * distanceM);
         s.distance = distanceM;
     }
@@ -140,13 +142,16 @@ void LightningSystem::update(FrameContext& ctx) {
     if (perMin > 0.01) {
         if (next_ < 0.0) next_ = clock_ + lightningWait(perMin, rng_);
         if (clock_ >= next_) {
-            strike(ctx, -1.0);
+            strike(ctx, -1.0, -1.0);
             next_ = clock_ + lightningWait(perMin, rng_);
         }
     } else {
         next_ = -1.0;
     }
-    for (double d : staged_) strike(ctx, d);
+    for (const LightningRequest& r : staged_) {
+        strike(ctx, r.distanceM, r.bearingDeg);
+        hold_ = r.hold;
+    }
     staged_.clear();
     // THE FLASH: its light on the board, the cloud lit from inside, the bolt glowing -- while its strokes last
     const CloudBook::Lightning& L = cloudBook().lightning;

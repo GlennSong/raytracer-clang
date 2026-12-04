@@ -7,6 +7,8 @@
 #include "../lights/light_kinds.h"   // lightBook: the glows' emission scale (ADR-0369)
 #include "../sky/cloud_book.h"   // cloudBook: the deck's span comes from its types (the clouds panel)
 #include "../sky/wetness.h"      // rainHazePerM: the air thick with rain (ADR-0634)
+#include "weather_sim_system.h"     // CloudHereRequest, RainHereRequest, WeatherHere (the Weather panel, ADR-0636)
+#include "lightning_system.h"       // LightningRequest (the Weather panel, ADR-0636)
 #ifdef RT_ENABLE_SCRIPTING
 #include "../scripting/wetness_lua.h"   // wetness.lua `rain`
 #endif
@@ -32,6 +34,11 @@ void DayNightSystem::onStart(FrameContext& ctx) {
         weatherPending_ = true;
     });
     onClouds_ = ctx.events.listen<CloudsRequest>([this](const CloudsRequest& r) { cloudRequests_.push_back(r); });
+    onWind_ = ctx.events.listen<WindRequest>([this](const WindRequest& r) {   // (ADR-0636)
+        if (r.off) { windHeldMs_ = windHeldFromDeg_ = -1.0f; return; }
+        if (r.speedMs >= 0.0f) windHeldMs_ = r.speedMs;
+        if (r.fromDeg >= 0.0f) windHeldFromDeg_ = std::fmod(r.fromDeg, 360.0f);
+    });
     if (ctx.commands != nullptr) {
         // The clock as numbers: the sky's hour, the loop length, today's sunrise/sunset, and the city sim's own hour
         // beside it -- with a staged cycle the two must agree (one clock). Two reads a real minute apart MEASURE the
@@ -512,10 +519,12 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         // (the climate's prevailing wind, ADR-0340: it comes FROM that compass bearing, so it goes toward the opposite;
         // north is -z, east +x)
         const double hours = cycle.absoluteDay() * 24.0;
-        const double toward = (climate_.prevailingFromDeg + 180.0) * 0.017453292519943295 +
-                              0.52 * std::sin(hours * 6.283185307 / 26.0) + 0.17 * std::sin(hours * 6.283185307 / 7.3);
+        double toward = (climate_.prevailingFromDeg + 180.0) * 0.017453292519943295 +
+                        0.52 * std::sin(hours * 6.283185307 / 26.0) + 0.17 * std::sin(hours * 6.283185307 / 7.3);
+        if (windHeldFromDeg_ >= 0.0f) toward = (windHeldFromDeg_ + 180.0) * 0.017453292519943295;   // (held, ADR-0636)
         wind.dir = Vec3(std::sin(toward), 0.0, -std::cos(toward));
-        wind.speed = (weatherActive ? weather.windSpeed : 6.0) * climate_.windScale;
+        wind.speed = windHeldMs_ >= 0.0f ? static_cast<double>(windHeldMs_)
+                                         : (weatherActive ? weather.windSpeed : 6.0) * climate_.windScale;
         wind.gust = weatherActive ? weather.windGust : 0.35;
         wind.drift += wind.dir * (wind.speed * ctx.clock.fixedStep());
         if (!ctx.world.alive(windEntity_)) {
@@ -1092,6 +1101,67 @@ void DayNightSystem::drawSkyHud(FrameContext& ctx) {
 }
 #endif
 
+// THE WEATHER PANEL (ADR-0636; Glenn): the weather by hand, every control the same typed request the console's verbs
+// publish (ADR-0253) -- the state (eased or snapped), cloud and rain held round the player (a disc in the simulation's
+// own field: rain past a sun shower brings its cloud), the wind, "Back to the weather" -- and what the weather is doing
+// here, read only, never forced: the rain, the cloud, the ground's wetness and its puddles. A lightning button.
+void DayNightSystem::drawWeatherPanel(FrameContext& ctx) {
+#ifdef RT_ENABLE_IMGUI
+    if (!ImGui::CollapsingHeader("Weather")) return;
+    static const char* kStates[] = {"clear", "fair", "overcast", "storm"};
+    static int pick = 3;
+    ImGui::Text("Now: %s%s", weatherActive ? weatherKindName(weather.state) : "off (the panel's clouds)",
+                weatherActive && weather.autoMode ? " (auto)" : "");
+    ImGui::Combo("State##wx", &pick, kStates, 4);
+    WeatherRequest wr;
+    wr.state = kStates[pick];
+    if (ImGui::Button("Ease to it##wx")) ctx.events.publish(wr);
+    ImGui::SameLine();
+    if (ImGui::Button("Snap to it##wx")) { wr.now = true; ctx.events.publish(wr); }
+    // held here
+    WeatherHere here;
+    ctx.world.each<WeatherHere>([&](Entity, WeatherHere& h) { here = h; });
+    if (here.strength > 0.0f) {
+        const bool held = here.cloud >= 0.0f || here.rain >= 0.0f;
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s: cloud %s, rain %s, within %.0f m%s",
+                           held ? "OVERRIDE ACTIVE" : "Override easing back", here.cloud >= 0.0f ? "held" : "the weather's",
+                           here.rain >= 0.0f ? "held" : "the weather's", here.radius,
+                           held ? "" : " (the weather taking over)");
+    }
+    static float cloudV = 0.9f, rainV = 10.0f;
+    ImGui::SliderFloat("Cloud here##wx", &cloudV, 0.0f, 1.0f, "%.2f");
+    ImGui::SameLine();
+    if (ImGui::Button("Hold##cloud")) { CloudHereRequest r; r.cover = cloudV; ctx.events.publish(r); }
+    ImGui::SliderFloat("Rain here (mm/h)##wx", &rainV, 0.2f, 60.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SameLine();
+    if (ImGui::Button("Hold##rain")) { RainHereRequest r; r.mmH = rainV; ctx.events.publish(r); }
+    ImGui::TextDisabled("(drizzle 1-2, moderate 5-10, a downpour 25+: past a sun shower the cloud thickens with it)");
+    if (ImGui::Button("Back to the weather##wx")) {
+        ctx.events.publish(CloudHereRequest{});
+        ctx.events.publish(RainHereRequest{});
+    }
+    // the wind
+    static float windV = 10.0f, fromV = 270.0f;
+    ImGui::SliderFloat("Wind (m/s)##wx", &windV, 0.0f, 40.0f, "%.0f");
+    ImGui::SliderFloat("From (deg)##wx", &fromV, 0.0f, 359.0f, "%.0f");
+    if (ImGui::Button("Hold the wind##wx")) { WindRequest r; r.speedMs = windV; r.fromDeg = fromV; ctx.events.publish(r); }
+    ImGui::SameLine();
+    if (ImGui::Button("Wind: the weather's##wx")) { WindRequest r; r.off = true; ctx.events.publish(r); }
+    if (windHeldMs_ >= 0.0f || windHeldFromDeg_ >= 0.0f) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "WIND HELD");
+    // what the weather is doing here (read only)
+    float cloudHere = 0.0f;
+    ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
+        if (f.sim && f.sim->ready()) cloudHere = f.sim->coverAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    });
+    ImGui::Separator();
+    ImGui::Text("Here: rain %.1f mm/h  cloud %.2f  wetness %.2f  puddles %.2f", ctx.renderer.rainAtCamera, cloudHere,
+                ctx.renderer.wetAtCamera, ctx.renderer.puddleAtCamera);
+    if (ImGui::Button("Lightning now##wx")) { LightningRequest r; r.distanceM = 1500.0f; ctx.events.publish(r); }
+#else
+    (void)ctx;
+#endif
+}
+
 void DayNightSystem::render(FrameContext& ctx) {
 #ifdef RT_ENABLE_IMGUI
     if (ImGui::GetCurrentContext() == nullptr) return;
@@ -1101,6 +1171,7 @@ void DayNightSystem::render(FrameContext& ctx) {
     if (!ctx.debugOverlayActive) return;
     if (skyHud_) drawSkyHud(ctx);
     ImGui::Begin("Debug");
+    drawWeatherPanel(ctx);   // (ADR-0636: beside the day and the sky)
     if (ImGui::CollapsingHeader("Day / Night")) {
         ImGui::Checkbox("Sky HUD (compass + chart)", &skyHud_);
         bool hdrActive = hdrEnvironmentActive(ctx);

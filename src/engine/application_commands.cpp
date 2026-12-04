@@ -11,7 +11,9 @@
 #include "../sim_phase.h"   // sim threads (ADR-0560)
 #include "event_types.h"
 #include "systems/camera_system.h"   // CameraPoseRequest, CameraDetachRequest
-#include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest
+#include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest, WindRequest
+#include "systems/weather_sim_system.h"   // CloudHereRequest, RainHereRequest (ADR-0636)
+#include "systems/lightning_system.h"   // LightningRequest (ADR-0636)
 #include "systems/player_system.h"   // PersonRequest, LimpRequest
 #include "systems/teleport_pose.h"   // TeleportRequest, TeleportPanelRequest
 #include "systems/render_system.h"   // LampLightsRequest
@@ -442,15 +444,53 @@ void Application::registerSkyVerbs() {
     });
 
     commandTable.add("rain", "rain <mm/h>|off",
-                     "Hold the rain at the camera at so many mm an hour (the rain map and what reads it, ADR-0612), or off to "
-                     "let the weather say again.",
+                     "Hold the rain round the camera at so many mm an hour (ADR-0636: a disc in the weather's own field, so "
+                     "it brings the thick cloud it needs -- no downpour from a blue sky), or off to ease back to the weather's.",
                      [this](const ControlCommand& cmd) -> std::string {
         double v = 0;
         if (cmd.args.empty()) return "err usage: rain <mm/h>|off";
-        if (cmd.args[0] == "off") { rendererPtr->rainForce = -1.0f; return "ok rain off (the weather's)"; }
-        if (!num(cmd.args[0], v) || v < 0) return "err usage: rain <mm/h>|off";
-        rendererPtr->rainForce = static_cast<float>(v);
-        return "ok rain held";
+        RainHereRequest r;
+        if (cmd.args[0] != "off") {
+            if (!num(cmd.args[0], v) || v < 0) return "err usage: rain <mm/h>|off";
+            r.mmH = static_cast<float>(v);
+        }
+        return publishRequest(eventBus, r, "rain", r.mmH < 0.0f ? "ok rain off (back to the weather's)" : "ok rain held");
+    });
+    commandTable.add("cloud", "cloud <0-1>|off",
+                     "Hold the cloud round the camera, 0 clear .. 1 closed (ADR-0636: a disc in the weather's own field), or "
+                     "off to ease back to the weather's.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: cloud <0-1>|off";
+        CloudHereRequest r;
+        if (cmd.args[0] != "off") {
+            if (!num(cmd.args[0], v) || v < 0 || v > 1) return "err usage: cloud <0-1>|off";
+            r.cover = static_cast<float>(v);
+        }
+        return publishRequest(eventBus, r, "cloud", r.cover < 0.0f ? "ok cloud off (back to the weather's)" : "ok cloud held");
+    });
+    commandTable.add("wind", "wind <m/s> [from <deg>] | from <deg> | off",
+                     "Hold the wind's speed and the bearing it comes from (north 0, east 90; ADR-0636), or off to give both back "
+                     "to the weather.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        WindRequest r;
+        if (cmd.args.empty()) return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+        if (cmd.args[0] == "off") r.off = true;
+        else {
+            std::size_t i = 0;
+            double v = 0;
+            if (cmd.args[0] != "from") {
+                if (!num(cmd.args[0], v) || v < 0) return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+                r.speedMs = static_cast<float>(v);
+                i = 1;
+            }
+            if (i < cmd.args.size()) {
+                if (cmd.args[i] != "from" || i + 1 >= cmd.args.size() || !num(cmd.args[i + 1], v) || v < 0)
+                    return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+                r.fromDeg = static_cast<float>(std::fmod(v, 360.0));
+            }
+        }
+        return publishRequest(eventBus, r, "wind", r.off ? "ok wind off (the weather's)" : "ok wind held");
     });
 
     commandTable.add("wet", "wet <0-1>|off",
@@ -723,10 +763,28 @@ void Application::registerPlayerVerbs() {
                      "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end "
                      "heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
                      unanswered("a RainSystem: play mode"));
-    commandTable.add("lightning", "lightning now [distance m] [hold] | release",
-                     "A storm's lightning strike at once (ADR-0635): ahead of the camera at that distance (else anywhere in the "
-                     "storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
-                     unanswered("a LightningSystem: play mode"));
+    commandTable.add("lightning", "lightning now [distance m] [bearing deg] [hold] | release",
+                     "A storm's lightning strike at once (ADR-0635/0636): at that distance toward the compass bearing from the "
+                     "camera (else ahead of it; with no distance, anywhere in the storm's ring), its flash, bolt and thunder; "
+                     "`hold` keeps it at its brightest until `lightning release`.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        LightningRequest r;
+        if (!cmd.args.empty() && cmd.args[0] == "release") {
+            r.release = true;
+            return publishRequest(eventBus, r, "lightning", "ok released");
+        }
+        if (cmd.args.empty() || cmd.args[0] != "now") return "err usage: lightning now [distance m] [bearing deg] [hold] | release";
+        std::vector<double> nums;
+        for (std::size_t i = 1; i < cmd.args.size(); ++i) {
+            double v = 0;
+            if (cmd.args[i] == "hold") r.hold = true;
+            else if (num(cmd.args[i], v)) nums.push_back(v);
+            else return "err usage: lightning now [distance m] [bearing deg] [hold] | release";
+        }
+        if (!nums.empty()) r.distanceM = static_cast<float>(nums[0]);
+        if (nums.size() > 1) r.bearingDeg = static_cast<float>(std::fmod(nums[1], 360.0));
+        return publishRequest(eventBus, r, "lightning", r.hold ? "ok strike staged, held" : "ok strike staged");
+    });
     commandTable.add("carry_spawn", "carry_spawn [name]",
                      "Put a carry_items.lua thing (box, crate, ...) down in front of the player, to pick up and stow (ADR-0358).",
                      unanswered("a CarrySystem: play mode"));

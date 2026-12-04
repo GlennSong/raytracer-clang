@@ -3504,10 +3504,9 @@ void CityRenderSystem::step(World& world, Real dt) {
             any = true;
         });
         world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
-        // (the `rain` command holding the rain, ADR-0616: the city's people get that rain too, the same everywhere --
-        //  a field's own would say otherwise -- for shots and tests; let go, the weather's again)
-        if (rainHeld_ >= 0.0f) { w.field.reset(); w.rainMmH = rainHeld_; any = true; }
-        else if (w.field) w.rainMmH = 0.0f;
+        // (the `rain` command's rain is in the field now, a disc round the camera like the panel's -- ADR-0636: the
+        //  city's people get it from there, as from any rain)
+        if (w.field) w.rainMmH = 0.0f;
         if (any) sim_.setWeather(std::move(w));
     }
 #ifdef RT_ENABLE_SCRIPTING
@@ -4658,7 +4657,6 @@ bool CityRenderSystem::setWorldClock(Real hour, Real hoursPerSecond) {
 // nearest the camera first (the cap is the renderer's). While it is dry nothing is asked. The input depends on where
 // the camera is, as the near tier does; headless (no answers) nobody is under cover but by the sim's own rules.
 void CityRenderSystem::exchangeCover(engine::FrameContext& ctx) {
-    rainHeld_ = ctx.renderer.rainForce;   // (the `rain` command's, for the weather copy in step)
     constexpr Real kCoverStale = 1.5;   // m: an answer for someone since moved further than this is dropped
     constexpr uint32_t kPlayerCover = 0xFFFFFFFFu;   // (the player's question: not an agent's index)
     const std::vector<engine::Renderer::RainAnswer> back = ctx.renderer.rainCoverAnswers();

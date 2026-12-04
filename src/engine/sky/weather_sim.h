@@ -46,6 +46,11 @@ struct WeatherSimInputs {
     WeatherSimWeather weather;
     AirTemperature air;                 // the hour's air at sea level (ADR-0611): the drying's warmth (ADR-0613)
     WetDrying drying;                   // how the ground fills and dries (wetness.lua, ADR-0613)
+    // RAIN FOLLOWS THE CLOUD (ADR-0636): the most a cell's cloud lets fall (wetness.lua's rule)
+    RainLook rainCap;
+    // CLOUD AND RAIN HERE (ADR-0636): a disc round (x, z) where the cover is held up to `cover` and the rain to `rainMmH`
+    // (< 0: the weather's), at `strength` 0..1 (easing back to the weather's when let go)
+    struct Here { double x = 0, z = 0, radius = 1500; float cover = -1.0f, rainMmH = -1.0f, strength = 0.0f; } here;
 };
 
 class WeatherSim {

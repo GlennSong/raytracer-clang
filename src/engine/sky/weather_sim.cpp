@@ -198,6 +198,20 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
         // THE RAIN out of it: thick cloud past the weather's cover, in saturated air; the falling rain dries the air
         const double thick = smoothstep(static_cast<double>(w.rainCover), 1.0, static_cast<double>(c_[k]));
         r_[k] = static_cast<float>(w.rainRate * thick * smoothstep(-0.02, 0.05, sat));
+        // CLOUD AND RAIN HERE (ADR-0636): the panel's or the hooks' disc, the cover held up and the rain held, eased
+        // in at its edge and by its strength (letting go eases it back to the weather's)
+        if (in.here.strength > 0.0f) {
+            const double hx = originX_ + (static_cast<double>(k % static_cast<std::size_t>(n_)) + 0.5) * cell_ - in.here.x;
+            const double hz = originZ_ + (static_cast<double>(k / static_cast<std::size_t>(n_)) + 0.5) * cell_ - in.here.z;
+            const double wgt = in.here.strength * smoothstep(in.here.radius, 0.6 * in.here.radius, std::sqrt(hx * hx + hz * hz));
+            if (wgt > 0.0) {
+                if (in.here.cover >= 0.0f) c_[k] = static_cast<float>(c_[k] + (std::max(c_[k], in.here.cover) - c_[k]) * wgt);
+                if (in.here.rainMmH >= 0.0f) r_[k] = static_cast<float>(r_[k] + (in.here.rainMmH - r_[k]) * wgt);
+            }
+        }
+        // RAIN FOLLOWS THE CLOUD OVERHEAD (ADR-0636): no more than the cloud over the cell lets fall -- a sun shower
+        // under thin cloud, a downpour only under thick
+        r_[k] = std::min(r_[k], rainCapByCloud(in.rainCap, c_[k]));
         q_[k] = static_cast<float>(std::max(0.0, q_[k] - r_[k] * kRainDry * dt));
         // THE GROUND'S WETNESS (ADR-0613): the rain fills it; sun through the cloud, wind and warmth in dry air
         // empty it. Dry ground in no rain is left alone (0 stays 0: fair weather costs nothing and changes nothing).
@@ -211,6 +225,9 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
         }
     }
     advect(c_, u_, v_, dt, tmp_);
+    // (and again under the cloud as the wind has carried it: the rain stays where it fell, the cloud moved on -- the
+    //  field handed over never rains past the cloud over it, ADR-0636)
+    for (std::size_t k = 0; k < r_.size(); ++k) r_[k] = std::min(r_[k], rainCapByCloud(in.rainCap, c_[k]));
 }
 
 }  // namespace engine

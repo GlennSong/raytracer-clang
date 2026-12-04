@@ -3,7 +3,7 @@
 
 #include "../system.h"
 #include "../audio/audio_engine.h"
-#include "../control/control_commands.h"
+#include "../properties.h"
 #include "../sky/lightning.h"
 #include "../../proc_rng.h"
 
@@ -11,6 +11,20 @@
 #include <vector>
 
 namespace engine {
+
+// LightningRequest (ADR-0636: the Weather panel's button and the console's `lightning`): a strike at once -- at
+// `distanceM` (< 0: anywhere in the storm's ring), toward the compass `bearingDeg` from the camera (north 0, east 90;
+// < 0: ahead of it), `hold` keeping its flash at its brightest; `release` lets a held one go
+struct LightningRequest {
+    float distanceM = -1.0f, bearingDeg = -1.0f;
+    bool hold = false, release = false;
+};
+inline void describeProperties(LightningRequest& r, PropertyVisitor& v) {
+    v.field(FieldMeta("distanceM").range(-1, 20000), r.distanceM);
+    v.field(FieldMeta("bearingDeg").range(-1, 360), r.bearingDeg);
+    v.field(FieldMeta("hold"), r.hold);
+    v.field(FieldMeta("release"), r.release);
+}
 
 // LIGHTNING AND THUNDER (ADR-0635): a storm severe enough strikes. The weather's `lightning` (strikes a minute,
 // clouds.lua: the storm's, none in plain rain; eased like every other target) sets how often; each strike falls
@@ -33,7 +47,7 @@ public:
     static constexpr int kVariants = 3;               // thunder variants of each
 
 private:
-    void strike(FrameContext& ctx, double distanceM);
+    void strike(FrameContext& ctx, double distanceM, double bearingDeg);
     void buildBolt(FrameContext& ctx, const LightningStrike& s, double cloudBaseY);
 
     double clock_ = 0.0, next_ = -1.0;
@@ -51,9 +65,9 @@ private:
     std::array<AudioClipHandle, kVariants> nearClips_{}, farClips_{};
     struct Clap { double at; bool near; float gain; int variant; };
     std::vector<Clap> claps_;
-    std::vector<double> staged_;   // `lightning now`'s distances (m; < 0: anywhere)
-    bool hold_ = false;            // `lightning now ... hold`: the flash held at its brightest (shots)
-    ControlCommands::Binding cmd_;
+    std::vector<LightningRequest> staged_;   // strikes asked for (LightningRequest)
+    bool hold_ = false;                      // a held flash (shots)
+    EventBus::Subscription onRequest_;
 };
 
 }  // namespace engine

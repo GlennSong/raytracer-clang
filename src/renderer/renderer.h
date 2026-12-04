@@ -1257,7 +1257,6 @@ public:
     // A LIGHTNING FLASH lighting the clouds from inside (ADR-0635; LightningSystem, this frame): xyz where in the cloud
     // the channel's light is (m), w its light in engine units (cd / kLuxPerUnit, times the cloud's glow); 0: none
     float lightningFlash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    float rainForce = -1.0f;   // >= 0: held at that (the `rain` command: shots, tests); < 0 the weather's
     // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's, set each
     // frame by WeatherSimSystem), 0 dry .. 1 soaked; the rain map is kept while it is above 0, and the shading reads
     // it with each material's porosity (`wetLook`, wetness.lua). At 0 the wet shading is skipped.

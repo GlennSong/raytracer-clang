@@ -129,5 +129,11 @@ return {
     carry = 0.8, carry_max_ms = 12.0, slant_max = 1.2, end_jitter = 0.15,
     haze_per_km = 0.25, haze_power = 0.63,
     onset_s = 300,   -- a storm builds (ADR-0634): its rain rises to the new rate over 5 minutes -- drizzle, then downpour
+    -- RAIN FOLLOWS THE CLOUD OVERHEAD (ADR-0636): under thin or no cloud at most a sun shower; harder needs thick grey
+    -- cloud -- the most rising from sun_shower_mm_h at a cover of thick_cloud[1] to heaviest_mm_h at thick_cloud[2]
+    sun_shower_mm_h = 1.0, thick_cloud = { 0.5, 0.85 }, heaviest_mm_h = 100,
+    -- CLOUD AND RAIN HERE (the Weather panel's and the `cloud` / `rain` hooks'): held over a disc this wide round the
+    -- camera, eased back to the weather's over here_fade_s of weather when let go ("Back to the weather")
+    here_radius_m = 1500, here_fade_s = 120,
   },
 }

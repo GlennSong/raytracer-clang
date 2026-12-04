@@ -90,7 +90,29 @@ struct RainLook {
     // A STORM BUILDS (ADR-0634; Glenn: "the rain and wetness should increase over time"): the rain falling rises to a
     // new, heavier rate over this many seconds of weather -- a drizzle first, then the downpour; it eases off at once
     float onsetS = 300.0f;
+    // RAIN FOLLOWS THE CLOUD OVERHEAD (ADR-0636; Glenn: "heavy rain under a sunny sky looks wrong"): under thin or no
+    // cloud at most a sun shower; harder needs thick grey cloud, the most rising from `sunShowerMmH` at a cover of
+    // `thickFrom` to `heaviestMmH` at `thickFull`
+    float sunShowerMmH = 1.0f, thickFrom = 0.5f, thickFull = 0.85f, heaviestMmH = 100.0f;
+    // CLOUD AND RAIN HERE (ADR-0636: the panel's and the `cloud`/`rain` hooks'): held over a disc this wide round the
+    // camera, eased back to the weather's over `hereFadeS` of weather when let go
+    float hereRadiusM = 1500.0f, hereFadeS = 120.0f;
 };
+// the most rain (mm/h) that can fall under `cover` (0..1) of cloud: a sun shower under thin cloud, a downpour under thick
+inline float rainCapByCloud(const RainLook& look, float cover) {
+    const float t = std::clamp((cover - look.thickFrom) / std::max(1e-3f, look.thickFull - look.thickFrom), 0.0f, 1.0f);
+    return look.sunShowerMmH + (look.heaviestMmH - look.sunShowerMmH) * t * t * (3.0f - 2.0f * t);
+}
+// ...and the cloud `mmH` of rain needs over it: none past a sun shower, else the cover the cap reaches it at
+inline float cloudForRain(const RainLook& look, float mmH) {
+    if (mmH <= look.sunShowerMmH) return 0.0f;
+    float lo = look.thickFrom, hi = look.thickFull;
+    for (int k = 0; k < 24; ++k) {
+        const float mid = 0.5f * (lo + hi);
+        (rainCapByCloud(look, mid) < mmH ? lo : hi) = mid;
+    }
+    return hi;
+}
 // the rain rate `dtS` seconds on, rising toward `target` over the onset (at the target's rate a second / onsetS),
 // falling to it at once
 inline float rainOnsetAfter(float now, float target, double dtS, const RainLook& look) {

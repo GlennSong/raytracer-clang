@@ -95,7 +95,8 @@ void WeatherSimSystem::begin(FrameContext& ctx) {
              << sim_.cellSize() << " m" << (sea > -1e29 ? ", with its sea" : ", no sea");
     // settled before the first handover (from the weather now: any snap so far is in it; the level starts in its
     // weather's rain, no onset)
-    const WeatherSimInputs in = inputsNow(ctx);
+    WeatherSimInputs in = inputsNow(ctx);
+    decorate(ctx, in);
     rainFed_ = in.weather.rainRate;
     ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) { snapsSeen_ = now.snaps; });
     resettleOwed_ = false;
@@ -141,6 +142,32 @@ void WeatherSimSystem::publish(FrameContext& ctx) {
     }
 }
 
+void WeatherSimSystem::onStart(FrameContext& ctx) {
+    // CLOUD AND RAIN HERE (ADR-0636): the panel's and the console's holds
+    onCloud_ = ctx.events.listen<CloudHereRequest>([this](const CloudHereRequest& r) {
+        cloudHere_ = r.cover < 0.0f ? -1.0f : std::clamp(r.cover, 0.0f, 1.0f);
+        stepOwed_ = true;
+    });
+    onRain_ = ctx.events.listen<RainHereRequest>([this](const RainHereRequest& r) {
+        rainHere_ = r.mmH < 0.0f ? -1.0f : r.mmH;
+        stepOwed_ = true;
+    });
+}
+
+// the rain's cap and the hold here, onto a step's inputs (ADR-0636): the disc round the camera, its cover the hold's
+// or the cloud the held rain needs (a downpour brings its deck), whichever is the more
+void WeatherSimSystem::decorate(FrameContext& ctx, WeatherSimInputs& in) const {
+#ifdef RT_ENABLE_SCRIPTING
+    in.rainCap = wetBook().rain;
+#endif
+    in.here.x = ctx.view.camera.position.x;
+    in.here.z = ctx.view.camera.position.z;
+    in.here.radius = in.rainCap.hereRadiusM;
+    in.here.strength = hereStrength_;
+    in.here.rainMmH = lastRain_;
+    in.here.cover = std::max(lastCloud_, lastRain_ >= 0.0f ? cloudForRain(in.rainCap, lastRain_) : -1.0f);
+}
+
 void WeatherSimSystem::update(FrameContext& ctx) {
     // THE RAIN AND THE WETNESS AT THE CAMERA for the rain map and the wet shading (ADR-0612/0613): the last
     // handed-over field's, where the camera stands; and how materials look wet (wetness.lua, ADR-0614)
@@ -152,7 +179,7 @@ void WeatherSimSystem::update(FrameContext& ctx) {
             wet = f.sim->wetAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
             puddle = f.sim->puddleAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
         });
-        ctx.renderer.rainAtCamera = ctx.renderer.rainForce >= 0.0f ? ctx.renderer.rainForce : rain;
+        ctx.renderer.rainAtCamera = rain;   // (the field's, the `rain` hook's disc in it: ADR-0636)
         ctx.renderer.wetAtCamera = ctx.renderer.wetForce >= 0.0f ? ctx.renderer.wetForce : wet;
         // the puddles' own, slower fill (ADR-0634); held by the `wet` test hook as it was (from the wetness)
         ctx.renderer.puddleAtCamera = ctx.renderer.wetForce >= 0.0f
@@ -170,13 +197,12 @@ void WeatherSimSystem::update(FrameContext& ctx) {
             [&](Entity e, Transform& t, CharacterController&, ControlledBy&) {
                 Wetness* w = ctx.world.get<Wetness>(e);
                 if (!w) {
-                    if (rain <= 0.0f && ctx.renderer.rainForce <= 0.0f) return;   // (dry and never wet: nothing to keep)
+                    if (rain <= 0.0f) return;   // (dry and never wet: nothing to keep)
                     ctx.world.add<Wetness>(e, Wetness{});
                     w = ctx.world.get<Wetness>(e);
                 }
                 float here = 0.0f;
-                if (ctx.renderer.rainForce >= 0.0f) here = ctx.renderer.rainForce;
-                else ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
+                ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
                     if (f.sim && f.sim->ready()) here = f.sim->rainAt(t.position.x, t.position.z);
                 });
                 const bool inside = ctx.world.has<InVehicle>(e) || ctx.world.has<Passenger>(e);
@@ -202,6 +228,34 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     // the weather's time: the day's clock where it runs, real time where it is held
     const double perSecond = ctx.view.lighting.clockHoursPerSecond > 0.0f ? ctx.view.lighting.clockHoursPerSecond * 3600.0 : 1.0;
     gathered_ += std::clamp(ctx.frameDelta, 0.0, 0.25) * perSecond;
+    // CLOUD AND RAIN HERE (ADR-0636): a hold takes at once; let go, it eases back to the weather's over the fade
+    {
+#ifdef RT_ENABLE_SCRIPTING
+        const float fade = wetBook().rain.hereFadeS;
+#else
+        const float fade = RainLook{}.hereFadeS;
+#endif
+        if (cloudHere_ >= 0.0f || rainHere_ >= 0.0f) {
+            lastCloud_ = cloudHere_;
+            lastRain_ = rainHere_;
+            hereStrength_ = 1.0f;
+        } else if (hereStrength_ > 0.0f) {
+            hereStrength_ = static_cast<float>(std::max(0.0, hereStrength_ - std::clamp(ctx.frameDelta, 0.0, 0.25) * perSecond / std::max(1.0f, fade)));
+            if (hereStrength_ <= 0.0f) lastCloud_ = lastRain_ = -1.0f;
+        }
+        if (stepOwed_ && !stepping_) {   // (the field shows a new hold within a step, not the next 30 s)
+            gathered_ = std::max(gathered_, kStepEvery);
+            stepOwed_ = false;
+        }
+        WeatherHere status{cloudHere_, rainHere_, hereStrength_, 0.0f};
+#ifdef RT_ENABLE_SCRIPTING
+        status.radius = wetBook().rain.hereRadiusM;
+#endif
+        if (ctx.world.alive(fieldEntity_)) {
+            if (WeatherHere* h = ctx.world.get<WeatherHere>(fieldEntity_)) *h = status;
+            else ctx.world.add<WeatherHere>(fieldEntity_, status);
+        }
+    }
     // THE RAIN BUILDING (ADR-0634): the rate fed rises toward the weather's over the onset, in the weather's time
     if (rainFed_ >= 0.0f) {
 #ifdef RT_ENABLE_SCRIPTING
@@ -224,6 +278,7 @@ void WeatherSimSystem::update(FrameContext& ctx) {
         resettleOwed_ = false;
         gathered_ = 0.0;
         WeatherSimInputs in = inputsNow(ctx);
+        decorate(ctx, in);
         // (the clouds settle to the new state's at once; its rain builds from what falls now -- a storm starts as a
         //  drizzle, ADR-0634)
         if (rainFed_ >= 0.0f) in.weather.rainRate = rainFed_;
@@ -239,6 +294,7 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     }
     if (!stepping_ && sim_.ready() && gathered_ >= kStepEvery) {
         WeatherSimInputs in = inputsNow(ctx);
+        decorate(ctx, in);
         if (rainFed_ >= 0.0f) in.weather.rainRate = rainFed_;   // (the rain building, ADR-0634)
         in.dt = std::min(gathered_, 3600.0);   // (an hour at most at once: a long stall does not leap the sky)
         gathered_ = 0.0;

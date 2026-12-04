@@ -29032,3 +29032,52 @@ This ADR answers all four. It also fixes two faults Glenn saw while watching: th
 - The flash in the light probes' bounce (probe_relight lights only from the sun: not free).
 - The thunder placed in space (it plays unplaced, by distance).
 - Metal's cloud flash.
+
+## ADR-0636 — Rain follows the cloud overhead, and the weather by hand: a Weather panel, the `rain` hook bringing its cloud, "Back to the weather" (#377) (2026-12-04)
+
+**What it does:** no downpour falls from a blue sky. Under thin or no cloud the most that can fall is a sun shower (a light drizzle). Harder rain needs thick grey cloud over it, and the simulation holds every cell to that. Asking for rain by hand (the `rain` command, or the new Weather panel) no longer paints rain onto the camera: it holds the rain over a disc round the camera inside the weather's own field, and the cloud that rain needs comes with it. Letting go ("Back to the weather", or `rain off` / `cloud off`) eases the disc back into the weather's over two minutes of weather, without a pop.
+
+**Words:**
+- *Sun shower*: rain falling while the sun shines, from thin or broken cloud. Light by nature.
+- *The disc* (the hold here): a circle round the camera, 1.5 km by default, where the cloud and the rain are held to what was asked. It fades out over its outer 40% so it has no edge.
+- *Control-bus request* (ADR-0253): a typed message one system listens for. The console verb and the panel's button publish the same one, so there is one path.
+
+**What happens:**
+- **Data** (wetness.lua `rain`):
+  - `sun_shower_mm_h` 1.0: the most rain under thin cloud;
+  - `thick_cloud` {0.5, 0.85}: the cover at which the cap starts to rise, and where it reaches `heaviest_mm_h` (100);
+  - `here_radius_m` 1500 and `here_fade_s` 120: the disc's size and how long letting go takes, in weather seconds.
+- **The rule** (sky/wetness.h, pure): `rainCapByCloud(cover)` gives the most rain a cover allows (a smooth rise between the two thick-cloud covers). `cloudForRain(mm/h)` is its inverse: the cover a rate needs (none for a sun shower).
+- **One place enforces it:** WeatherSim's sub-step caps each cell's rain by the cloud over it, after everything else that sets it (the disc included).
+- **The hold here** (WeatherSimSystem):
+  - CloudHereRequest {cover} and RainHereRequest {mm/h}, < 0 to let go;
+  - each step's inputs carry the disc: centred on the camera, its cover the larger of the cloud asked and the cloud the rain asked needs;
+  - a new hold asks for a step at once, so the field shows it within one step rather than after the next 30 s;
+  - letting go lowers the disc's strength over `here_fade_s`; the cloud and the rain then relax back to the weather's by their own rates;
+  - a WeatherHere component says what is held (the panel's badge).
+- **The wind by hand** (DayNightSystem): WindRequest {speed, from bearing, off}; while held it replaces the weather's speed and the day's slow veer.
+- **Lightning by request:** LightningRequest {distance, bearing, hold, release}; the bearing is new, a strike at a set compass bearing from the camera (for the bolt-in-open-view shot).
+- **The `rainForce` mailbox is gone** (Renderer, WeatherSimSystem, the city's copy of it). The people in the city get the held rain from the field like any other rain. The `wet` hook stays a test hook.
+- **Verbs** (application_commands.cpp; the command page regenerated):
+  - `rain <mm/h>|off` → RainHereRequest;
+  - `cloud <0-1>|off` → CloudHereRequest (new);
+  - `wind <m/s> [from <deg>] | from <deg> | off` → WindRequest (new);
+  - `lightning now [distance m] [bearing deg] [hold] | release` → LightningRequest (it was bound inside LightningSystem; now it is listed and published like the rest).
+- **The Weather panel** (the Debug window, beside Day / Night):
+  - the state (clear, fair, overcast, storm), eased or snapped (WeatherRequest);
+  - cloud here and rain here (drizzle → downpour, a log slider), each with a Hold button;
+  - "Back to the weather" (both let go);
+  - the wind's speed and bearing, held or given back;
+  - read-outs, never forced: rain here, cloud here, wetness, puddle fill;
+  - "OVERRIDE ACTIVE" in amber while a hold is on, "easing back" while it lets go, "WIND HELD";
+  - Lightning now (a strike 1.5 km ahead).
+
+**Checks:**
+- `weather_sim_rain_follows_the_cloud_overhead`:
+  - the cap is a sun shower to thick_cloud[1] and the heaviest at thick_cloud[2], rising between; cloudForRain inverts it;
+  - a storm settled with rain allowed from thin cloud: no cell rains past its cloud's cap;
+  - 40 mm/h held over a fair afternoon: 40 at the point from the field, under at least the cloud it needs, dry 9 km off;
+  - letting go at half strength lands between, and let go it falls further.
+- `control_weather_by_hand_publishes_requests`: each verb's request and its fields, `off`, and bad input refused.
+
+**Shots (owed, on a GPU slot):** `rain 40` over a fair sky (the deck arriving with it), "Back to the weather" easing out, and the bolt in open view (over the harbour, `lightning now <m> <bearing> hold` with the bearing in front of the camera).

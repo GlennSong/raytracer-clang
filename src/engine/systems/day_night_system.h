@@ -59,6 +59,18 @@ inline void describeProperties(WeatherRequest& r, PropertyVisitor& v) {
     v.field(FieldMeta("state").options({"clear", "fair", "overcast", "storm", "auto", "off"}), r.state);
     v.field(FieldMeta("now"), r.now);
 }
+// WindRequest (ADR-0636): the Weather panel's and the console's `wind` -- hold the wind's speed (m/s) and the bearing it
+// comes FROM (degrees, north 0, east 90); either < 0 leaves that one the weather's; `off` lets both go
+struct WindRequest {
+    float speedMs = -1.0f;
+    float fromDeg = -1.0f;
+    bool off = false;
+};
+inline void describeProperties(WindRequest& r, PropertyVisitor& v) {
+    v.field(FieldMeta("speedMs").range(-1, 60), r.speedMs);
+    v.field(FieldMeta("fromDeg").range(-1, 360), r.fromDeg);
+    v.field(FieldMeta("off"), r.off);
+}
 // CloudsRequest: set the cloud deck's knobs live (they are otherwise read at state entry). Each field left below
 // zero is left alone; enabled 0 off, 1 on. The socket's `clouds`; the values persist with the rest of the deck.
 struct CloudsRequest {
@@ -129,7 +141,10 @@ private:
     WeatherRequest weatherRequest_;
     void applyRequests(FrameContext& ctx);
     std::vector<CloudsRequest> cloudRequests_;
-    EventBus::Subscription onDay_, onWeather_, onClouds_;
+    EventBus::Subscription onDay_, onWeather_, onClouds_, onWind_;
+    // the wind held by WindRequest (ADR-0636; < 0: the weather's)
+    float windHeldMs_ = -1.0f, windHeldFromDeg_ = -1.0f;
+    void drawWeatherPanel(FrameContext& ctx);   // the Weather panel (ADR-0636), in the Debug window
     ControlCommands::Binding answerClock_, answerWeather_;
     // THE SKY HUD (device: "sun and moon positions in the sky"): a compass
     // strip with sun/moon markers at their bearings relative to the camera,

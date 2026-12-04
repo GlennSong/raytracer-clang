@@ -171,6 +171,25 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         r.hazePower = static_cast<float>(numField(L, t, "haze_power", r.hazePower));
         r.onsetS = static_cast<float>(numField(L, t, "onset_s", r.onsetS));
         if (!(r.onsetS >= 0.0f)) return fail("rain.onset_s: >= 0");
+        r.sunShowerMmH = static_cast<float>(numField(L, t, "sun_shower_mm_h", r.sunShowerMmH));
+        r.heaviestMmH = static_cast<float>(numField(L, t, "heaviest_mm_h", r.heaviestMmH));
+        r.hereRadiusM = static_cast<float>(numField(L, t, "here_radius_m", r.hereRadiusM));
+        r.hereFadeS = static_cast<float>(numField(L, t, "here_fade_s", r.hereFadeS));
+        lua_getfield(L, t, "thick_cloud");
+        if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            if (lua_isnumber(L, -2) && lua_isnumber(L, -1)) {
+                r.thickFrom = static_cast<float>(lua_tonumber(L, -2));
+                r.thickFull = static_cast<float>(lua_tonumber(L, -1));
+            }
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
+        if (r.sunShowerMmH < 0.0f || !(r.heaviestMmH > r.sunShowerMmH) || !(r.thickFrom >= 0.0f && r.thickFull > r.thickFrom && r.thickFull <= 1.0f) ||
+            !(r.hereRadiusM > 0.0f) || r.hereFadeS < 0.0f)
+            return fail("rain: sun_shower_mm_h >= 0 < heaviest_mm_h, thick_cloud { from, full } within 0..1, from < full, "
+                        "here_radius_m above 0, here_fade_s >= 0");
         if (r.hazePerKm < 0.0f || !(r.hazePower > 0.0f && r.hazePower <= 2.0f))
             return fail("rain: haze_per_km >= 0, haze_power 0..2");
         if (!unit(r.carry) || r.carryMaxMs < 0.0f || !(r.slantMax >= 0.0f && r.slantMax <= 3.0f) || !unit(r.endJitter))

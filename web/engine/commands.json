@@ -90,6 +90,12 @@
   "usage": "clip?"
  },
  {
+  "name": "cloud",
+  "owner": "engine",
+  "summary": "Hold the cloud round the camera, 0 clear .. 1 closed (ADR-0636: a disc in the weather's own field), or off to ease back to the weather's.",
+  "usage": "cloud <0-1>|off"
+ },
+ {
   "name": "cloudmap",
   "owner": "engine",
   "summary": "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type (stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
@@ -296,8 +302,8 @@
  {
   "name": "lightning",
   "owner": "engine",
-  "summary": "A storm's lightning strike at once (ADR-0635): ahead of the camera at that distance (else anywhere in the storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
-  "usage": "lightning now [distance m] [hold] | release"
+  "summary": "A storm's lightning strike at once (ADR-0635/0636): at that distance toward the compass bearing from the camera (else ahead of it; with no distance, anywhere in the storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
+  "usage": "lightning now [distance m] [bearing deg] [hold] | release"
  },
  {
   "name": "look?",
@@ -446,7 +452,7 @@
  {
   "name": "rain",
   "owner": "engine",
-  "summary": "Hold the rain at the camera at so many mm an hour (the rain map and what reads it, ADR-0612), or off to let the weather say again.",
+  "summary": "Hold the rain round the camera at so many mm an hour (ADR-0636: a disc in the weather's own field, so it brings the thick cloud it needs -- no downpour from a blue sky), or off to ease back to the weather's.",
   "usage": "rain <mm/h>|off"
  },
  {
@@ -670,5 +676,11 @@
   "owner": "engine",
   "summary": "With an id, ask about any agent; alone, read the answer (refreshed every step).",
   "usage": "who? [agent id]"
+ },
+ {
+  "name": "wind",
+  "owner": "engine",
+  "summary": "Hold the wind's speed and the bearing it comes from (north 0, east 90; ADR-0636), or off to give both back to the weather.",
+  "usage": "wind <m/s> [from <deg>] | from <deg> | off"
  }
 ]
