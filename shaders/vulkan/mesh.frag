@@ -1480,6 +1480,7 @@ void main() {
     // terrain, water); mirrors the applySurfaceRelief seam in surfaces.metal.
     // (Runs regardless of the albedo gate above, exactly like Metal — the
     // relief ids never carry baked maps.)
+    const vec3 nBeforeRelief = N;   // (the material's own normal, its baked bevels and joints: a film keeps them, ADR-0614)
     applySurfaceRelief(pc.surfaceFlags.x, inWorldPos, meshUV, g.wind1.w,
                        g.cameraPosition.xyz, N, roughness);
     if (pc.surfaceFlags.x == 12u) roughness = mix(roughness, 0.6, gSeaFoam);
@@ -1490,6 +1491,7 @@ void main() {
     // (glass, metal, paint) gets the film from the start, a sheen, and no darkening. A wall keeps less of the film
     // (it runs off), and soil and grass little (it soaks in, the blades break it). Not the sea or a river (water
     // already), not indoors. Dry (g.wet.x 0): none of this runs.
+    float wetFilm = 0.0;   // (the film's share here: its reflectance is water's, below)
     if (g.wet.x > 0.0 && (pc.surfaceFlags.y & (1u << 28)) == 0u && pc.surfaceFlags.x != 12u && pc.surfaceFlags.x != 20u) {
         const float wet = g.wet.x * rainOpen(inWorldPos, geomN);
         if (wet > 0.001) {
@@ -1506,9 +1508,11 @@ void main() {
             roughness *= 1.0 - g.wetLook.z * soak;
             const float film = smoothstep(g.wet.w * por, 1.0, wet) * mix(g.wetLook.y, 1.0, smoothstep(0.3, 0.9, geomN.y)) * keep;
             roughness = clamp(mix(roughness, min(roughness, g.wetLook.x), film), 0.04, 1.0);
-            // ...and the film fills the surface's fine relief: its normal goes back toward the face's (else a bumpy
-            // asphalt under a mirror-smooth film glitters like sequins)
-            N = normalize(mix(N, geomN, film));
+            // ...and the film fills the surface's fine relief: its normal goes back toward the material's own, before
+            // the procedural micro-relief (else a bumpy asphalt under a mirror-smooth film glitters like sequins) --
+            // but not toward the face's: a paving's bevels and joints stay, the grout darker and holding water
+            N = normalize(mix(N, nBeforeRelief, film));
+            wetFilm = film;
         }
     }
     // SPECULAR ANTI-ALIASING (Kaplanyan & Hoffman, "Stable Specular Highlights", 2016; ADR-0377): a bumpy surface's
@@ -1525,6 +1529,9 @@ void main() {
 
     vec3 V = normalize(g.cameraPosition.xyz - inWorldPos);
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
+    // a film of water reflects as water does: 2% head-on, not a dielectric's 4% (ADR-0614) -- at a steep look the wet
+    // street shows its darkening, the sky in it mostly at grazing angles
+    f0 = mix(f0, vec3(0.02), wetFilm * (1.0 - metallic));
     // FACADE GLASS REFLECTS LIKE COATED CURTAIN-WALL GLASS (Glenn, 2026-10-16: the towers read dark and "a little
     // more matte rather than shiny"; he chose the 3x look from an A/B). The glass tints (curtainGlassColour,
     // glassGrey) are reflectances of 3-12% for the default pane; real office glass is 15-40%. Scaled here, not in

@@ -28379,3 +28379,9 @@ The waves break over the bars and reefs as well as at the shore, and the floor l
 - `cars_dry` / `cars_soaked`: the cars' paint and chrome take a sheen and do not darken; the asphalt mirrors them.
 - The first tries, kept: `street_soaked_glitter` (before the film flattened the normal) and `brick_street_soaked_lawn_too_glossy` (before the film's share by surface).
 - People are not shaded wet yet: step 6.
+
+**Follow-up (2026-12-03, from the coordinator's look at the street pair):** soaked paving read lighter and hazier than dry, its tile bevels and grout gone.
+- **The bevels:** the film now evens out only the procedural micro-relief (asphalt's, the terrain's, `applySurfaceRelief`) and keeps the material's own normal: a paving's baked bevels and joints stay, the grout darker. The asphalt still mirrors the cars.
+- **The haze:** the film reflects as water does, 2% head-on instead of a dielectric's 4%, so a steep look shows the darkening, the sky mostly at grazing angles.
+- **The lighting:** the first pair was shot while the weather was still easing from sun to overcast, so the whole scene changed between the shots. Reshot with clouds off and the clock held, in the order dry, soaked, dry: the near paving's mean is 84 dry, 59 soaked, 90 dry again (the two dry shots differ by ~5, the exposure settling). `street_dry_v2`, `street_soaked_v2`, `street_dry_v2_after`.
+- **The frame time:** the overlay's 22 against 49 ms were the frames after the camera's jump to the pose. At the pose, held: the frame 16.2-18.2 ms dry and 16.5-18.2 soaked (CPU-bound: the city sim's step), the GPU 9.9 against 11.1 ms (RT_DUMP_STATS, RT_GPU_TIMES).
