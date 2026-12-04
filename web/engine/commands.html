@@ -32,16 +32,16 @@
   <div class="nav"><a href="index.html">← How the engine works</a> · <a href="spine.html">the spine</a> · <a href="../index.html">scenes</a></div>
   <h1>Control verbs</h1>
   <p class="lede">A running viewer listens on a local socket, and anything that can write a line of text can drive
-    it: a probe script, Claude through the MCP server, or you with <code>nc</code>. These are all 109 things
+    it: a probe script, Claude through the MCP server, or you with <code>nc</code>. These are all 110 things
     it can be told, straight from the engine's command table, where every verb is registered once with its usage
     and what it does.</p>
 
   <div class="tally">
-    <div><b>109</b><span>verbs in all</span></div>
-    <div><b>49</b><span>questions (ending in <code>?</code>)</span></div>
+    <div><b>110</b><span>verbs in all</span></div>
+    <div><b>50</b><span>questions (ending in <code>?</code>)</span></div>
     <div><b>41</b><span>act directly</span></div>
     <div><b>30</b><span>send a typed request</span></div>
-    <div><b>38</b><span>answered by their system</span></div>
+    <div><b>39</b><span>answered by their system</span></div>
   </div>
 
   <h2>How a line gets in</h2>
@@ -90,7 +90,7 @@
   <h2>What a verb looks like</h2>
   <div class="code">
     <div class="hd"><span>The teleport verb: its name, usage and summary, then the handler</span>
-      <a href="https://github.com/GlennSong/raytracer-clang/blob/003c4a187e28c60acb922b0068e79ef20917ee58/src/engine/application_commands.cpp#L632-L648">src/engine/application_commands.cpp</a></div>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/881393354e8a36264bdb6c5f88dccb3c14236ae4/src/engine/application_commands.cpp#L636-L652">src/engine/application_commands.cpp</a></div>
 <pre>commandTable.add(<span class="s">"teleport"</span>, <span class="s">"teleport &lt;x y z [pitch yaw] | x z&gt; | open"</span>,
                  <span class="s">"Move the player (the camera when there is none); `x z` lands on the ground. Read the result with teleport?. `open` unfolds the Teleport panel."</span>,
                  [this](const ControlCommand&amp; cmd) -&gt; std::string {
@@ -264,7 +264,7 @@ printf 'teleport?\n' | nc -U /tmp/raytracer-viewer-*.sock</pre>
     <tr id="v-clip"><td><code>clip &lt;text&gt;</code></td><td>Set the debug UI&#x27;s clipboard.</td><td><span class="kind direct">acts directly</span></td></tr>
     <tr id="v-clip_q"><td><code>clip?</code></td><td>Read the debug UI&#x27;s clipboard.</td><td><span class="kind direct">acts directly</span></td></tr>
   </table>
-  <h2 id="other">Other <span class="count">25</span></h2>
+  <h2 id="other">Other <span class="count">26</span></h2>
   <p>Verbs not yet sorted into a family here (a new one, or one a script added).</p>
   <table class="verbs">
     <tr><th>Usage</th><th>What it does</th><th>How it gets there today</th></tr>
@@ -289,6 +289,7 @@ printf 'teleport?\n' | nc -U /tmp/raytracer-viewer-*.sock</pre>
     <tr id="v-prefabs_q"><td><code>prefabs?</code></td><td>The names in prefabs.lua: every thing a level can place a copy of.</td><td><span class="kind direct">acts directly</span></td></tr>
     <tr id="v-rain"><td><code>rain &lt;mm/h&gt;|off</code></td><td>Hold the rain at the camera at so many mm an hour (the rain map and what reads it, ADR-0612), or off to let the weather say again.</td><td><span class="kind direct">acts directly</span></td></tr>
     <tr id="v-report"><td><code>report [note]</code></td><td>Make a field report as F9 does (field_report.h), without the note box: the shot, the facts and this note, saved to the reports folder once the frame lands. Read the log for the folder.</td><td><span class="kind direct">acts directly</span></td></tr>
+    <tr id="v-sea_q"><td><code>sea?</code></td><td>The sea&#x27;s height under the camera two ways (ADR-0632): the CPU&#x27;s, what a swimmer rides, and the one the last frame drew at the screen&#x27;s centre -- tools/sea_wave_probe.py checks they agree.</td><td><span class="kind answered">a system answers</span></td></tr>
     <tr id="v-vehicle_fuel"><td><code>vehicle_fuel &lt;litres&gt;</code></td><td>Set the tank of the car the player drives (0: empty, the engine dies; ADR-0357).</td><td><span class="kind answered">a system answers</span></td></tr>
     <tr id="v-vehicle_repair"><td><code>vehicle_repair</code></td><td>Repair the car the player drives, else the nearest: every zone whole, the engine running, dents, glass and lamps as built (ADR-0356; a panel that came off stays off).</td><td><span class="kind answered">a system answers</span></td></tr>
     <tr id="v-waiting_q"><td><code>waiting?</code></td><td>Who is waiting for whom in the new driving model: counts, loops, the longest queue and its head.</td><td><span class="kind answered">a system answers</span></td></tr>
@@ -304,7 +305,7 @@ printf 'teleport?\n' | nc -U /tmp/raytracer-viewer-*.sock</pre>
     <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/tests/test_control_channel.cpp">tests/test_control_channel.cpp</a> — the table's tests, and the check that this list matches it</li>
   </ul>
 
-  <footer>Generated by <code>tools/commands_page.py</code> from the command table at commit <code>003c4a18</code>.
+  <footer>Generated by <code>tools/commands_page.py</code> from the command table at commit <code>88139335</code>.
     Drawn from ADR-0078 and ADR-0253 (<a href="https://github.com/GlennSong/raytracer-clang/blob/main/docs/decisions.md">docs/decisions.md</a>).</footer>
 </div>
 </body>

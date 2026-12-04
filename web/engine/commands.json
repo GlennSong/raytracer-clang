@@ -474,6 +474,12 @@
   "usage": "report [note]"
  },
  {
+  "name": "sea?",
+  "owner": "engine",
+  "summary": "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one the last frame drew at the screen's centre -- tools/sea_wave_probe.py checks they agree.",
+  "usage": "sea?"
+ },
+ {
   "name": "set",
   "owner": "engine",
   "summary": "Set any Settings key (the generic knob; `render apply` pushes render keys live).",
