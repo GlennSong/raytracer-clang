@@ -31,7 +31,10 @@ namespace engine {
 
 class DrawIndex {
 public:
-    static constexpr Real kCell = 200.0;          // metres
+    // metres: 70, not 200 (ADR-0625) -- a frame visits every member of a cell it can see, and in a 200 m cell most of
+    // them it cannot (2,213 of the 3,994 buildings' pieces visited at the tower view were out of view and out of the
+    // shadows' reach); the more cells to test cost less than the members passed over
+    static constexpr Real kCell = 70.0;
     static constexpr std::size_t kSlice = 4000;   // re-classified per frame, per pool
 
     static bool isStatic(DrawClass c) {

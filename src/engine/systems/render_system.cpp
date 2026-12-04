@@ -502,7 +502,7 @@ void RenderSystem::render(FrameContext& ctx) {
         };
     // THE DRAW INDEX (Glenn: "see what kind of performance you can eke out"): the island visited ~27,000 entities
     // and ~50,000 instance groups a frame to draw ~340 and ~410 -- 6 ms of encode. Static drawables (terrain,
-    // structure, scenery, furniture, ground paint) live in 200 m cells; a frame tests the cells and visits only
+    // structure, scenery, furniture, ground paint) live in 70 m cells (ADR-0625); a frame tests the cells and visits only
     // the members of the visible ones, plus a short list of the rest (bodies, effects, the unclassed). It keeps
     // itself right without help: each frame re-classifies a slice of the pools (new, moved, gone, reclassed), so
     // anything changes cell within a few frames; a member whose index no longer holds a drawable is dropped.

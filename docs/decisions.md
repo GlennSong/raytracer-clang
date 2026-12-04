@@ -28244,3 +28244,24 @@ Fixed:
 **Checks:** `the_sea_takes_the_colour_of_its_sky`: fair gives the level's own colour, overcast (cover 0.95, a 1.5 mm/h drizzle) the overcast colour, a storm the storm colour; a blend lies between its ends; the storm is the darkest.
 
 **Shots:** `~/Pictures/Raytracer/sea/F_island_{fair,overcast,storm}_windward_open.png`, the same pose (-5700 80 2660, pitch -12, yaw 245) under `weather fair|overcast|storm now`: a blue-teal sea, then grey-green, then near black. The sky's own clouds lag the switch, and that is the cloud map's (CloudMapSystem), not the sea's. GPU cost: none measurable (one multiply).
+
+## ADR-0625 — The draw index's cells are 70 m, not 200 m: a frame passes over fewer drawables it cannot see (2026-12-03, #364)
+
+**Words:**
+- *The draw index* (ADR-0583): the static drawables -- buildings' pieces, scenery, furniture, ground paint, and the static instance groups -- filed by where they stand in square cells; a frame tests each cell's box and visits only the members of the cells it can see or whose shadows can reach what it sees.
+
+**Why:** #364's item 2, the entity walk: at the tower view it visited 5,652 entities a frame to draw ~417. Of the 3,994 buildings' pieces it visited, 2,213 were out of view and out of the shadows' reach: they stood in a 200 m cell the camera could see a corner of. At Carrcombe the lot pads (908 visited, 4 drawn) were the same.
+
+**What happens:** the cell is 70 m on a side (draw_index.h `kCell`). More cells are tested a frame, each a box against the view, and far fewer members are visited for nothing. The groups filed in cells (the lot trees, the furniture) gain the same way.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 583e55dd with the cell size switched for the A/B, 120 s each, medians, ms a frame):
+
+| Cell | Tower: entities visited | entity walk | group walk | Carrcombe: entities visited | entity walk | group walk |
+|---|---|---|---|---|---|---|
+| 200 m | 5,632 | 1.50 | 2.83 | 4,752 | 1.30 | 2.39 |
+| 100 m | 4,224 | 1.48 | 2.56 | 3,475 | 1.16 | 1.90 |
+| 70 m | 3,797 | 1.51 | 2.48 | 2,915 | 1.11 | 1.70 |
+
+The two walks together: 4.33 -> 3.99 ms at the tower view, 3.69 -> 2.81 ms at Carrcombe. At the tower view the entity walk itself does not move: the visits saved are paid for by the more cells tested.
+
+**Left (item 2):** the 698 unclassed drawables on the index's short list, visited every frame (9 drawn at the tower view); classifying them is their owners' job (a draw class per kind).
