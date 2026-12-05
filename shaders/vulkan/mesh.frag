@@ -1144,14 +1144,22 @@ void main() {
         float wet = g.wet.x * rainOpen(inWorldPos, geomN);
         // THE FIRST DROPS IN SPOTS (ADR-0634; Glenn: the wet should come in over time, not pop): a shower's first drops
         // darken flat ground mark by mark (a drop's ~5 cm mark, each wet once the wetness passes its own threshold),
-        // the marks joining into an even wet by 0.6; walls and the far ground (past 20-40 m) wet evenly
+        // the marks joining into an even wet by 0.6; walls and the far ground wet evenly.
+        // (#377 review 10) Each mark ROUND, at its own place in its cell, its edge as wide as the pixel's footprint
+        // (fwidth, worked out here in uniform flow); once a mark is under ~half a pixel the even wet instead, and the
+        // even wet from 10-25 m -- the hard 5.5 cm squares shimmered at driving distances
+        const vec2 dropQ = inWorldPos.xz * 18.0;
+        const float dropFw = max(length(fwidth(dropQ)), 1e-4);
         if (wet > 0.001 && wet < 0.6 && geomN.y > 0.5) {
             const float dd = distance(inWorldPos, g.cameraPosition.xyz);
-            if (dd < 40.0) {
-                const vec2 mc = floor(inWorldPos.xz * 18.0);
+            const float even = max(smoothstep(10.0, 25.0, dd), smoothstep(0.35, 0.8, dropFw));
+            if (even < 1.0) {
+                const vec2 mc = floor(dropQ);
                 const float th = 0.55 * hash21(mc.x, mc.y);
-                const float spot = smoothstep(th, th + 0.06, wet);
-                wet = mix(mix(spot, wet, smoothstep(0.1, 0.6, wet)), wet, smoothstep(20.0, 40.0, dd));
+                const vec2 c = 0.3 + 0.4 * vec2(hash21(mc.y + 3.1, mc.x), hash21(mc.x + 1.7, mc.y));
+                const float disc = 1.0 - smoothstep(0.36 - dropFw, 0.36 + dropFw, length(fract(dropQ) - c));
+                const float spot = disc * smoothstep(th, th + 0.06, wet);
+                wet = mix(mix(spot, wet, smoothstep(0.1, 0.6, wet)), wet, even);
             }
         }
         if (wet > 0.001) {
