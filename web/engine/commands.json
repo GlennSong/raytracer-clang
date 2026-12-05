@@ -246,6 +246,12 @@
   "usage": "info"
  },
  {
+  "name": "input",
+  "owner": "engine",
+  "summary": "Lock the window's keyboard, mouse and gamepads out (a scripted run's view moves only by the control channel; tap and hold still work), or let them in again. RT_INPUT_LOCK=1 starts locked.",
+  "usage": "input lock|unlock"
+ },
+ {
   "name": "interact",
   "owner": "engine",
   "summary": "Furniture interaction: tap or hold the interact key, stand up, or move the focus (Tab).",
