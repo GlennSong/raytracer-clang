@@ -5711,6 +5711,7 @@
   ]
  },
  "render": {
+  "gi": { "on": true, "_comment": "ADR-0627/0640: the light probes, on for the island (Glenn, 2026-12-04)" },
   "drawDistances": {
    "effect": 600.0,
    "furniture": 600.0,
