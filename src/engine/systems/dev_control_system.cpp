@@ -124,6 +124,16 @@ void DevControlSystem::update(FrameContext& ctx) {
 void DevControlSystem::render(FrameContext& ctx) {
 #ifdef RT_ENABLE_IMGUI
     if (ImGui::GetCurrentContext() == nullptr) return;
+    // THE INPUT LOCK'S BADGE (RT_INPUT_LOCK / `input lock`): why the window does not answer the mouse or the keys
+    if (ctx.renderer.inputLockedBadge) {
+        ImGui::SetNextWindowPos(ImVec2(static_cast<float>(ctx.windowWidth) - 12.0f, 44.0f), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.55f);
+        ImGui::Begin("##inputlockbadge", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                                      ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                                                      ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav);
+        ImGui::TextColored(ImVec4(1.0f, 0.55f, 0.25f, 1.0f), "INPUT LOCKED (scripted)");
+        ImGui::End();
+    }
     const bool paused = ctx.clock.paused();
     const double speed = ctx.clock.timeScale();
     const bool offNormal = paused || speed != 1.0;

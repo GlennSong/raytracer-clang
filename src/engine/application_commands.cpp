@@ -710,6 +710,15 @@ void Application::registerPlayerVerbs() {
                      "Where the last teleport landed, or (pending).",
                      unanswered("a TeleportSystem: play mode"));
 
+    commandTable.add("input", "input lock|unlock",
+                     "Lock the window's keyboard, mouse and gamepads out (a scripted run's view moves only by the control "
+                     "channel; tap and hold still work), or let them in again. RT_INPUT_LOCK=1 starts locked.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.empty() || (cmd.args[0] != "lock" && cmd.args[0] != "unlock")) return "err usage: input lock|unlock";
+        inputLocked_ = cmd.args[0] == "lock";
+        return inputLocked_ ? "ok input locked" : "ok input unlocked";
+    });
+
     commandTable.add("tap", "tap <KeyName>",
                      "Press and release a key through the real input path (e.g. tap F).",
                      [this](const ControlCommand& cmd) -> std::string {

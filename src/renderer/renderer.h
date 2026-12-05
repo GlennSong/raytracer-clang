@@ -1345,6 +1345,8 @@ public:
     // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
     // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)
     bool rayHitLook = true;
+    // the input lock is on (Application, RT_INPUT_LOCK / `input lock`): the HUD's corner says so
+    bool inputLockedBadge = false;
 
     // Wireframe: 0=off, 1=wireframe only, 2=wireframe overlaid on the shaded image
     int wireframe = 0;

@@ -61,6 +61,7 @@ Application::Application() {
         pendingHold_ = r.key + " " + std::to_string(r.seconds);
     });
     registerControlCommands();
+    inputLocked_ = std::getenv("RT_INPUT_LOCK") && std::getenv("RT_INPUT_LOCK")[0] == '1';   // (the input lock)
 }
 Application::~Application() = default;
 
@@ -150,7 +151,7 @@ FrameContext Application::makeContext() {
     int winW = 0, winH = 0;
     window->getSize(winW, winH);
     return FrameOwners(worldState, *rendererPtr, *assetManager, view, clock, settingsStore, jobs, eventBus, debugLines,
-                       audioEngine, frameStats, window->getInput(), inputMap, playerInputs, xrState, quit,
+                       audioEngine, frameStats, inputLocked_ ? lockedInput_ : window->getInput(), inputMap, playerInputs, xrState, quit,
                        transitionRequest, &commandTable)
         .context(framebufferWidth, framebufferHeight, winW, winH, frameDelta, interpolation, debugOverlayActive);
 }
@@ -367,7 +368,13 @@ void Application::runFrame() {
             keyClashChecked_ = true;
             for (const std::string& c : inputMap.collisions()) LOG_WARN << "[input] key clash: " << c;
         }
+        rendererPtr->inputLockedBadge = inputLocked_;
         for (const Event& event : window->getEvents()) {
+            // (the input lock: the keys, the mouse and the pads are not heard; the window's own events still are)
+            if (inputLocked_ && (event.type == EventType::KeyPressed || event.type == EventType::KeyReleased ||
+                                 event.type == EventType::MouseButtonPressed || event.type == EventType::MouseButtonReleased ||
+                                 event.type == EventType::MouseMoved || event.type == EventType::MouseScrolled))
+                continue;
             inputMap.processEvent(event);
             playerInputs.routeEvent(event);
             if (event.type == EventType::WindowCloseRequested) quit = true;
@@ -422,7 +429,7 @@ void Application::runFrame() {
             if (xrState.pinchHeld) xrPinchSeconds += frameDelta;
             xrState.pinchHeldSeconds = xrPinchSeconds;
         }
-        playerInputs.updateGamepads(window->getGamepads());
+        if (!inputLocked_) playerInputs.updateGamepads(window->getGamepads());
         inputMap.updateGamepad(window->getGamepads()[0]);
         stateStack.forEachActive([&](AppState& state) { state.update(ctx); });
         stepFieldReport();   // F9 (field_report.h)
