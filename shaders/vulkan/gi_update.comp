@@ -252,5 +252,14 @@ void main() {
     barrier();
     copyBorder(true, irrCorner, GI_IRR_TILE, lane);
     copyBorder(false, distCorner, GI_DIST_TILE, lane);
-    if (lane == 0) giSlotData[slot] = vec4(vec3(gi), sBack > RAYS / 4 ? 0.0 : 1.0);   // (inside geometry: dead)
+    // DEAD OR ALIVE, STICKY (Glenn, 2026-12-05: "the probes are flickering like crazy"): the rays turn every update, so a
+    // probe near a wall saw a quarter of them meet back faces one update and not the next, and flipped dead and alive --
+    // its light dropping out of the lookups and back. Now a live probe dies only past 3/8 of its rays on backs, a dead one
+    // lives again only under 1/8; a probe new to its slot takes the plain quarter
+    if (lane == 0) {
+        const bool wasLive = !fresh && giSlotData[slot].w >= 0.5;
+        const bool wasDead = !fresh && !wasLive;
+        const bool dead = wasLive ? sBack > (RAYS * 3) / 8 : wasDead ? sBack >= RAYS / 8 : sBack > RAYS / 4;
+        giSlotData[slot] = vec4(vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
+    }
 }

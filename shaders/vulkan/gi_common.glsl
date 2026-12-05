@@ -21,6 +21,8 @@
 // distance atlas. Off (the level has no `render.gi` block, or the backend is not Vulkan): giOn() is false and nothing
 // here is read.
 
+#include "int_math.glsl"   // floorMod: the slots wrap negative grid indices too
+
 const int GI_CASCADES = 2;
 const int GI_IRR_TILE = 8, GI_IRR_IN = 6;     // texels a probe's irradiance tile, and inside its border
 const int GI_DIST_TILE = 16, GI_DIST_IN = 14; // ...its distance tile
@@ -82,12 +84,10 @@ vec3 giOctDecode(vec2 p) {
     return normalize(n);
 }
 
-ivec3 giMod(ivec3 a, ivec3 n) { return ((a % n) + n) % n; }
-
 // the storage slot of grid index `gi` in cascade `c` (any index: callers keep to the box)
 int giSlot(int c, ivec3 gi) {
     ivec3 n = giCounts[c].xyz;
-    ivec3 s = giMod(gi, n);
+    ivec3 s = floorMod(gi, n);
     return giCounts[c].w + (s.y * n.z + s.z) * n.x + s.x;
 }
 
