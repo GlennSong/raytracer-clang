@@ -909,3 +909,26 @@ TEST_CASE(splashes_find_the_moving_bodies_tops_near_by) {
     CHECK(car);   // (its roof at 1.5 m)
     pw.shutdown();
 }
+
+// A SPLASH'S RAY FROM THE SKY (#377: on a tower's upper floor the splashes speckled the office's tiles -- the ray
+// started 30 m over the camera, under the roof, and met the floor). From the rain map's top over the eye, the first
+// thing it meets is the roof; out in the open, the street.
+#include "../src/renderer/cascade_fit.h"
+TEST_CASE(a_splash_ray_meets_the_roof_not_the_office_floor) {
+    PhysicsWorld pw;
+    pw.initialize();
+    pw.addBox(Vec3(20, 0.5, 20), Vec3(0, -0.5, 0), Quat(), BodyMotion::Static);       // the street
+    for (int f = 1; f <= 14; ++f)                                                       // a tower's floor slabs, 4 m apart
+        pw.addBox(Vec3(10, 0.15, 10), Vec3(0, f * 4.0, 0), Quat(), BodyMotion::Static);
+    pw.addBox(Vec3(10, 0.3, 10), Vec3(0, 60.0, 0), Quat(), BodyMotion::Static);       // its roof
+    pw.optimizeBroadPhase();
+    const Vec3 eye(1.0, 22.0 + 1.7, 2.0);   // standing on the 5th floor (its slab top at 20.15 m)
+    Vec3 from, down, hit;
+    rainSkyRay(eye, 3.0, 1.0, 40.0, from, down);
+    CHECK(pw.castRay(from, down, hit));
+    CHECK(std::fabs(hit.y - 60.3) < 0.05);   // the roof's top
+    rainSkyRay(eye, 15.0, 15.0, 40.0, from, down);   // (outside the tower: the street)
+    CHECK(pw.castRay(from, down, hit));
+    CHECK(std::fabs(hit.y) < 0.05);
+    pw.shutdown();
+}

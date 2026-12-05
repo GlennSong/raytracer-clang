@@ -147,6 +147,18 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
     return cc;
 }
 
+// THE RAIN MAP'S BOX's size (ADR-0612): a square this far each way round the camera, its grid step, and how far its eye
+// stands over the camera and its reach below -- `above` is "the sky over here": what the rain map sees first from it is
+// what the rain reaches, and the splashes' rays start there too (RainSystem, #377)
+constexpr Real kRainMapRadius = 160.0, kRainMapStep = 16.0, kRainMapAbove = 600.0, kRainMapBelow = 600.0;
+// where a ray down from the sky over (x, z) starts and how far it reaches: from the rain map's top over the camera's eye
+// to `below` under it (a splash's: the first thing it meets is what the rain strikes -- a tower's roof, not the floor
+// of the office the camera stands in)
+inline void rainSkyRay(const Vec3& eye, Real x, Real z, Real below, Vec3& from, Vec3& dirAndLength) {
+    from = Vec3(x, eye.y + kRainMapAbove, z);
+    dirAndLength = Vec3(0.0, -(kRainMapAbove + below), 0.0);
+}
+
 // THE RAIN MAP'S BOX (ADR-0612, #377 step 2): the shadow-map machinery pointed straight down -- a square `radius` each
 // way round the camera, its centre snapped to a `step` grid (so the map is drawn again only when the camera has moved
 // a step, and nothing in it shimmers between), its eye `above` metres over the camera looking down, reaching `below`

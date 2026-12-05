@@ -10,6 +10,7 @@
 #include "../../proc_rng.h"
 #include "../../log.h"
 #include "../sky/wetness.h"
+#include "../../renderer/cascade_fit.h"   // rainSkyRay: the sky over here, the rain map's top (#377)
 #ifdef RT_ENABLE_SCRIPTING
 #include "../scripting/wetness_lua.h"   // wetness.lua `rain`: the drops by how hard it rains
 #endif
@@ -32,8 +33,7 @@ const Vec3 kBoxHalf(7.0, 4.0, 7.0);     // m: where they start, round that point
 constexpr double kSheetRadius[RainSystem::kSheets] = {4.0, 7.0, 12.0, 22.0};
 constexpr double kSheetBelow = 12.0, kSheetAbove = 28.0;
 constexpr int kSheetSegments = 48;
-constexpr double kRayAbove = 30.0;      // m: a splash's ray starts this far over the camera and looks 70 m down
-constexpr double kRayDown = 70.0;
+constexpr double kRayBelow = 40.0;      // m: a splash's ray reaches this far under the camera (from the rain map's top)
 }  // namespace
 
 const RainLook& RainSystem::look() {
@@ -250,10 +250,12 @@ void RainSystem::update(FrameContext& ctx) {
             const double r = nearOne ? lk.splashNearM * std::sqrt(u01(rng))
                                      : std::sqrt(nearArea + u01(rng) * (lk.splashRingM * lk.splashRingM - nearArea));
             const double a = TAU * u01(rng);
-            const Vec3 from(cam.position.x + r * std::cos(a), cam.position.y + kRayAbove, cam.position.z + r * std::sin(a));
-            Vec3 hit;
+            // (from the sky over here, the rain map's top -- not 30 m over the camera, which on a tower's upper floor
+            //  started under its roof and splashed the office floor: #377)
+            Vec3 from, down, hit;
+            rainSkyRay(cam.position, cam.position.x + r * std::cos(a), cam.position.z + r * std::sin(a), kRayBelow, from, down);
             ++stats_.rays;
-            if (!pw.castRay(from, Vec3(0.0, -kRayDown, 0.0), hit)) continue;
+            if (!pw.castRay(from, down, hit)) continue;
             if (sea && hit.y < sea->level && sea->surf(hit.x, hit.z)) hit.y = sea->level;   // on the water, not its bed
             ParticleRequest q;
             q.effect = "rain_splash";

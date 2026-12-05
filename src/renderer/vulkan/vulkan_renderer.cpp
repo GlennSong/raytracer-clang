@@ -1157,7 +1157,8 @@ struct VulkanRenderer::Impl {
     // at the camera; drawn again only when the camera has moved a grid step (or the rain has just begun); never drawn,
     // and never read, while it is dry. What it covers: what stands still -- the ground, buildings, roofs, awnings,
     // shelters, trees and furniture -- not the cars or the people moving through.
-    static constexpr double kRainRadius = 160.0, kRainStep = 16.0, kRainAbove = 600.0, kRainBelow = 600.0;
+    static constexpr double kRainRadius = kRainMapRadius, kRainStep = kRainMapStep, kRainAbove = kRainMapAbove,
+                            kRainBelow = kRainMapBelow;   // (cascade_fit.h: the one box, the splashes' sky too)
     CascadeFit rainFit;
     Vec3 rainCentre;
     bool rainOn = false, rainRedraw = false, rainCleared = false;
