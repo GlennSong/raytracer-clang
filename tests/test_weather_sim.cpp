@@ -12,6 +12,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <string>
 
 using namespace engine;
 
@@ -425,3 +427,39 @@ void closesTheSkyAtAnyHour(WeatherKind kind) {
 TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) { closesTheSkyAtAnyHour(WeatherKind::Storm); }
 // ...and an overcast is a grey sheet by definition (ADR-0637 follow-up), its rain no more than its own drizzle
 TEST_CASE(weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour) { closesTheSkyAtAnyHour(WeatherKind::Overcast); }
+
+// THE MAP BAKES A STORM ABOUT AS FAST AS A FAIR DAY (#385): under a front's deck every square holds the most cells and
+// the bake went from 0.6 s to 4+ s in Glenn's viewer (6.1 s here against 0.3 s); cells that cannot change a texel are
+// now skipped before their noise, their radius, or (a square at a time) their rolls -- the same bytes either way.
+TEST_CASE(cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day) {
+    double ms[2] = {0.0, 0.0};
+    int at = 0;
+    for (WeatherKind kind : {WeatherKind::Fair, WeatherKind::Storm}) {
+        const WeatherTargets t = weatherTargets(kind);
+        WeatherSimInputs s = fairAfternoon();
+        s.sunUp = 0.3f;
+        s.weather.humidity = t.humidity;
+        s.weather.inversion = t.inversion;
+        s.weather.convection = t.convection;
+        s.weather.lift = t.lift;
+        s.weather.rainCover = t.rainCover;
+        s.weather.deck = t.deck;
+        s.weather.rainRate = t.rainRate;
+        auto sim = std::make_shared<WeatherSim>();
+        sim->init(madeWorld(), 0.0, 128);
+        sim->settle(s);
+        CloudMapInputs in;
+        in.typeLo = t.typeLo;
+        in.typeHi = t.typeHi;
+        in.coverage = t.coverage;
+        in.field = sim;
+        in.fieldVersion = 1;
+        in.rainMmH = t.rainRate;
+        CloudMapImage m;
+        const auto t0 = std::chrono::steady_clock::now();
+        bakeCloudMap(cloudBook(), in, m);
+        ms[at++] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    }
+    std::printf("    [bake] %d^2: fair %.0f ms, storm %.0f ms (%.1fx)\n", cloudBook().mapSize, ms[0], ms[1], ms[1] / ms[0]);
+    CHECK(ms[1] < 4.0 * ms[0]);   // (it was 20x)
+}
