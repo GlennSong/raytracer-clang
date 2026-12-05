@@ -45,10 +45,10 @@ float rainSheet(vec3 p, vec3 centre) {
     const float y = (p.y + fallen) / cellH + hash21(colW + layer, 7.3) * 17.0;   // each column's own phase
     const float row = floor(y);
     // past ~16 m the rain is a VEIL as much as streaks: a faint grey over what is behind it, the far rings', under the
-    // open sky only
-    // (no rain-map read: the veil is the far ring's, out over the street; read there, it was most of the rings' cost)
+    // open sky only -- the rain map read where it is laid (#377 review 4: unread, a grey band hung inside stations,
+    // arcades and trains, where the far ring passes through a roofed room); one read a pixel, shared with a streak's
     const float veil = 0.05 * sqrt(clamp(mmH / 40.0, 0.0, 1.5)) * smoothstep(16.0, 21.0, d) * g.rainParts.y;
-    if (hash21(colW + layer, row) > density) return veil;
+    if (hash21(colW + layer, row) > density) return veil > 0.0 ? veil * rainOpen(p, vec3(0.0, 1.0, 0.0)) : 0.0;
     const vec2 f = vec2(fract(x), fract(y));
     const float cx = 0.3 + 0.4 * hash21(colW + 0.5, row + layer);
     const float len = 0.4 + 0.5 * hash21(row, colW + 0.25 + layer);
@@ -63,8 +63,11 @@ float rainSheet(vec3 p, vec3 centre) {
     // ground. Read only where a streak is, and lowered only below the camera's own height + 2 m (where the ground it
     // ends on can be); higher, the plain read (under the open sky only: no streak under an awning)
     const float drop = p.y < g.cameraPosition.y + 2.0 ? g.rainWind.w * d * hash21(row + 0.31, colW + layer) : 0.0;
-    if (a > 0.004) a *= rainOpen(p - vec3(0.0, drop, 0.0), vec3(0.0, 1.0, 0.0));
-    return clamp(a + veil * (1.0 - a), 0.0, 1.0);
+    float open = 1.0;
+    if (a > 0.004) open = rainOpen(p - vec3(0.0, drop, 0.0), vec3(0.0, 1.0, 0.0));
+    else if (veil > 0.0) open = rainOpen(p, vec3(0.0, 1.0, 0.0));
+    a *= open;
+    return clamp(a + veil * open * (1.0 - a), 0.0, 1.0);
 }
 
 // RAIN RINGS (ADR-0615's puddle rings, shared with open water by ADR-0619): drops striking standing water, as the tilt

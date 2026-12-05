@@ -153,7 +153,13 @@ void RainSystem::update(FrameContext& ctx) {
     const double rain = under ? 0.0 : std::max(0.0f, ctx.renderer.rainAtCamera);
     // RT_RAIN_DROPS=0: no drops, no sheets and no splashes (the sound stays) -- the A/B for what they cost
     static const bool shown = !(std::getenv("RT_RAIN_DROPS") && std::strcmp(std::getenv("RT_RAIN_DROPS"), "0") == 0);
-    const double seen = shown ? rain : 0.0;
+    // IN A BUILDING, A TRAIN, A CAR (#377 review 5): no drops, sheets or splashes in there -- the moving bodies are not
+    // in the rain map, so nothing else hid them -- by the rule the sound keeps (the listener's enclosure), eased over a
+    // quarter second so a door is not a cut
+    const bool enclosed = ctx.audio.listenerEnclosure() != 0;
+    outside_ += ((enclosed ? 0.0 : 1.0) - outside_) * (1.0 - std::exp(-dt / 0.25));
+    if (outside_ < 0.01) outside_ = 0.0;
+    const double seen = shown && outside_ > 0.0 ? rain : 0.0;
     const auto& cam = ctx.view.camera;
 
     // THE DROPS: the emitter over the camera, a little ahead, upwind by half their fall so they cross the view
@@ -181,7 +187,7 @@ void RainSystem::update(FrameContext& ctx) {
         et->position = cam.position + fwd * kAhead + Vec3(0.0, 1.0 + 0.25 * fall, 0.0) - drift * (0.5 * life);
         em->velocity = Vec3(drift.x, -drops.fallMs, drift.z);
         em->size = drops.size;
-        em->rate = life > 0.0 ? aloft_ / life : 0.0;
+        em->rate = life > 0.0 ? outside_ * aloft_ / life : 0.0;
     }
     // ...and the far rain's sheets read the same, through the renderer (rain.glsl)
     // ONE RULE FOR BOTH (Glenn: the far streaks leaned the other way from the drops round him): the far rain falls the
@@ -189,7 +195,8 @@ void RainSystem::update(FrameContext& ctx) {
     // slants along the very path they fly -- the carry over the fall, the same vector and sign
     fallM_ = std::fmod(fallM_ + drops.fallMs * dt, 65536.0);
     const double fallMs = std::max(0.5f, drops.fallMs);
-    const float rd[4] = {static_cast<float>(fallM_), drops.length, drops.bright, seen > 0.0 ? drops.density : 0.0f};
+    const float rd[4] = {static_cast<float>(fallM_), drops.length, drops.bright,
+                         seen > 0.0 ? drops.density * static_cast<float>(outside_) : 0.0f};
     // (the parts, each off alone to price it: `rainparts`)
     const float rw[4] = {static_cast<float>(drift.x / fallMs), static_cast<float>(drift.z / fallMs), lk.slantMax,
                          endsOn_ ? lk.endJitter : 0.0f};
@@ -225,7 +232,7 @@ void RainSystem::update(FrameContext& ctx) {
         ctx.world.each<Sea>([&](Entity, Sea& s) { if (!sea) sea = &s; });
         ProcRng& rng = rng_;
         ProcUniform<double> u01(0.0, 1.0);
-        splashDue_ += splashesPerSecond(seen) * dt;
+        splashDue_ += splashesPerSecond(seen) * outside_ * dt;
         const std::chrono::steady_clock::time_point r0 = std::chrono::steady_clock::now();
         int budget = 24;   // (a long frame doesn't cast a hundred rays: the splashes owed past this are dropped)
         while (splashDue_ >= 1.0) {
