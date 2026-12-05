@@ -311,11 +311,15 @@ void DayNightSystem::seedFromConfig(const DayNightConfig& c) {
     if (c.newMoonDay >= 0.0f) cycle.newMoonDay = c.newMoonDay;
     if (c.lightPollution >= 0.0f) lightPollution_ = c.lightPollution;
     if (c.pollutionFalloff >= 0.0f) pollutionFalloff_ = c.pollutionFalloff;
-    // The weather policy: a persisted state (yesterday's storm) still wins;
-    // otherwise the level's word, and a level that says nothing gets AUTO
-    // if it has a volumetric deck (applied in update, where the deck is known).
+    // The weather policy: a level that NAMES a weather (clear, fair, overcast, storm, or off) holds it -- a test level's
+    // shots repeat whatever the last session left in settings.json (Glenn, 2026-12-05: prefab_street came up in the
+    // rain helper's storm); a persisted state (yesterday's storm) wins only over a level that says auto or nothing,
+    // and a level that says nothing gets AUTO if it has a volumetric deck (applied in update, where the deck is known).
+    // The sim varies the cloud within the state; only AUTO rolls the state itself.
     if (c.hasClimate) climate_ = c.climate;   // ADR-0340
-    if (!weatherFromSettings_ && c.weather >= 0) {
+    const bool levelFixed = c.weather == 0 || c.weather >= 2;
+    if (c.weather >= 0 && (levelFixed || !weatherFromSettings_)) {
+        weatherFromSettings_ = false;
         weatherDefaulted_ = true;
         if (c.weather == 0) {
             weatherActive = false;

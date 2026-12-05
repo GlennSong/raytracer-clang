@@ -340,9 +340,9 @@
     },
     {
       "forward": [
-        1.2127248379400707e-16,
-        -0.1391950774531272,
-        0.9902649798982179
+        0.0,
+        -0.2079,
+        0.9781
       ],
       "lens": {
         "chromaticAberration": 0.0,
@@ -356,11 +356,11 @@
         "sensorHeight": 24.0,
         "vignette": 0.0
       },
-      "name": "rain: parking bays (spawn a car: vehicle_spawn)",
+      "name": "rain: parking bays (the parked sedan)",
       "position": [
-        10.0,
-        1.7,
-        -8.0
+        -11.0,
+        1.6,
+        -9.0
       ],
       "show_gizmo": false
     }
