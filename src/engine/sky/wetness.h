@@ -7,6 +7,7 @@
 // slower in humid air. The renderer reads the camera's cell and the rain map (ADR-0612) says which points the rain
 // reached: under a roof stays dry. The numbers are wetness.lua's.
 
+#include "../../rt_math.h"   // Vec3, Quat (rainHiddenAt)
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -120,6 +121,15 @@ inline double splashesPerSecondAt(const RainLook& look, double mmH) {
 // a splash's size, x particles.lua's: a drizzle's small, a downpour's big
 inline double splashSize(const RainLook& look, double mmH) {
     return std::clamp(std::sqrt(std::max(0.0, mmH) / 10.0), 0.6, static_cast<double>(look.splashSizeMost));
+}
+// WHETHER THE RAIN IS HIDDEN (#377, RainSystem): the camera's eye inside the cabin it rides in (a train's, a car's: its
+// box, `cabin` false when there is none), or -- with no cabin -- the listener in a building. Riding with the eye outside
+// (third person) the rain still falls round it.
+inline bool rainHiddenAt(const Vec3& eye, bool cabin, const Vec3& centre, const Quat& orientation, const Vec3& halfExtent,
+                         bool inBuilding) {
+    if (!cabin) return inBuilding;
+    const Vec3 local = orientation.conjugate().rotate(eye - centre);
+    return std::fabs(local.x) <= halfExtent.x && std::fabs(local.y) <= halfExtent.y && std::fabs(local.z) <= halfExtent.z;
 }
 // how loud the drips are, 0..1 (RainSystem's drip bed): under cover, out of a building or a car, the wetter the more,
 // most as the rain eases and for a short while after it stops, then gone -- not for the hour the ground stays wet

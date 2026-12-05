@@ -283,3 +283,15 @@ TEST_CASE(splashes_grow_with_the_rain_within_the_frames_budget) {
     CHECK(splashSize(look, 1.0) < splashSize(look, 40.0) && splashSize(look, 200.0) <= look.splashSizeMost);
     CHECK(s40 / 60.0 <= 1.5 * look.splashRaysPerFrame);       // (a downpour at 60 fps within half again the budget)
 }
+
+// THE RAIN HIDDEN RIDING (#377 shots: riding a train hid the rain all round, the third-person view outside too): only
+// with the camera's eye inside the cabin's box; with no cabin, in a building as the sound says
+TEST_CASE(the_rain_hides_only_with_the_eye_inside_the_cabin) {
+    const Vec3 centre(100.0, 2.0, 50.0), half(1.5, 1.4, 10.0);
+    const Quat rot = Quat::fromAxisAngle(Vec3(0, 1, 0), 0.6);
+    CHECK(rainHiddenAt(centre + rot.rotate(Vec3(0.5, 0.3, 6.0)), true, centre, rot, half, false));   // aboard
+    CHECK(!rainHiddenAt(centre + rot.rotate(Vec3(0.0, 4.0, -14.0)), true, centre, rot, half, false)); // behind, above
+    CHECK(!rainHiddenAt(centre + rot.rotate(Vec3(3.0, 0.0, 0.0)), true, centre, rot, half, true));    // beside it
+    CHECK(rainHiddenAt(Vec3(0, 0, 0), false, centre, rot, half, true));                                // in a building
+    CHECK(!rainHiddenAt(Vec3(0, 0, 0), false, centre, rot, half, false));                              // out in it
+}

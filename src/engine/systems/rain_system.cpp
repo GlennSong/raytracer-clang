@@ -150,9 +150,14 @@ void RainSystem::update(FrameContext& ctx) {
     // RT_RAIN_DROPS=0: no drops, no sheets and no splashes (the sound stays) -- the A/B for what they cost
     static const bool shown = !(std::getenv("RT_RAIN_DROPS") && std::strcmp(std::getenv("RT_RAIN_DROPS"), "0") == 0);
     // IN A BUILDING, A TRAIN, A CAR (#377 review 5): no drops, sheets or splashes in there -- the moving bodies are not
-    // in the rain map, so nothing else hid them -- by the rule the sound keeps (the listener's enclosure), eased over a
-    // quarter second so a door is not a cut
-    const bool enclosed = ctx.audio.listenerEnclosure() != 0;
+    // in the rain map, so nothing else hid them -- eased over a quarter second so a door is not a cut. Riding, by the
+    // camera's own eye in the cabin's box (the sound's cabin): looking on from outside (third person) the rain still
+    // falls (the shots: riding hid it all round); else the listener's building, as the sound
+    Vec3 cabinCentre, cabinHalf;
+    Quat cabinRot;
+    const bool cabin = ctx.audio.ready() && ctx.audio.listenerCabin(cabinCentre, cabinRot, cabinHalf);
+    const bool enclosed = rainHiddenAt(ctx.view.camera.position, cabin, cabinCentre, cabinRot, cabinHalf,
+                                     ctx.audio.listenerEnclosure() != 0);
     outside_ += ((enclosed ? 0.0 : 1.0) - outside_) * (1.0 - std::exp(-dt / 0.25));
     if (outside_ < 0.01) outside_ = 0.0;
     const double seen = shown && outside_ > 0.0 ? rain : 0.0;
