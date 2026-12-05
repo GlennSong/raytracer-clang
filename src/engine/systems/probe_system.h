@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <chrono>
 #include <vector>
 
 namespace engine {
@@ -26,6 +27,13 @@ public:
 private:
     void placeSites(FrameContext& ctx);
     void placeStorey(FrameContext& ctx);   // (ADR-0380)
+    // THE ROOM PROBES (room-probes plan step 2): while the camera is in an enterable building, the light probes of the
+    // rooms of its storey and the ones above and below (roomGrids), handed to the renderer when the building or the
+    // storey changes; dropped 10 s after the camera leaves
+    void placeRoomProbes(FrameContext& ctx);
+    uint64_t roomKey_ = 0;
+    std::chrono::steady_clock::time_point roomLeftAt_{};
+    bool roomLeaving_ = false;
 
     std::vector<ProbeSite> sites_;   // the street's [0, streetCount_), then the camera's storey's (ADR-0380)
     std::size_t streetCount_ = 0;

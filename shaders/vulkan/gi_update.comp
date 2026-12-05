@@ -46,7 +46,7 @@ layout(push_constant) uniform Push {
     float glow;         // how much of a hit's own glow (a lit window, a lamp's head) the probes take (1; RT_GI_NO_GLOW=1: 0)
     float fresh;        // 1: every probe gathered afresh, reading none of their old light (after a probe debug view)
     float hitLook;      // what a hit takes of the scene pass's look (rt_hit.glsl's rtHitLook bits, ADR-0640)
-    float pad2;
+    float rooms;        // 1: this dispatch gathers the room probes (their slots from giRooms.x, each holding its own position)
 } pc;
 
 const int RAYS = 64;
@@ -98,20 +98,32 @@ void main() {
     rtHitLook = uint(pc.hitLook);
     uint linear = (pc.first + gl_WorkGroupID.x) % max(pc.total, 1u);
     int lane = int(gl_LocalInvocationIndex);
-    // which cascade, and where in its box
+    // which cascade, and where in its box -- or, gathering the room probes (room-probes plan step 2), which of them: its
+    // slot holds its position, and a new set's are marked unfilled (w -1) for a fresh first gather
+    const bool roomProbe = pc.rooms > 0.5;
     int c = 0;
-    int local = int(linear);
-    for (; c < GI_CASCADES - 1; ++c) {
-        int n = giCounts[c].x * giCounts[c].y * giCounts[c].z;
-        if (local < n) break;
-        local -= n;
+    ivec3 gi = ivec3(0);
+    int slot;
+    vec3 probeP;
+    bool fresh;
+    if (roomProbe) {
+        slot = giRooms.x + int(linear);
+        probeP = giSlotData[slot].xyz;
+        fresh = giSlotData[slot].w < 0.0;
+    } else {
+        int local = int(linear);
+        for (; c < GI_CASCADES - 1; ++c) {
+            int n = giCounts[c].x * giCounts[c].y * giCounts[c].z;
+            if (local < n) break;
+            local -= n;
+        }
+        ivec3 n = giCounts[c].xyz;
+        ivec3 i3 = ivec3(local % n.x, (local / n.x) % n.y, local / (n.x * n.y));
+        gi = ivec3(giOrigin[c].xyz) + i3;               // the probe's grid index
+        slot = giSlot(c, gi);
+        probeP = vec3(gi) * giOrigin[c].w;
+        fresh = any(notEqual(ivec3(giSlotData[slot].xyz), gi)) || giSlotData[slot].w < 0.0;
     }
-    ivec3 n = giCounts[c].xyz;
-    ivec3 i3 = ivec3(local % n.x, (local / n.x) % n.y, local / (n.x * n.y));
-    ivec3 gi = ivec3(giOrigin[c].xyz) + i3;             // the probe's grid index
-    int slot = giSlot(c, gi);
-    vec3 probeP = vec3(gi) * giOrigin[c].w;
-    bool fresh = any(notEqual(ivec3(giSlotData[slot].xyz), gi)) || giSlotData[slot].w < 0.0;
 
     // ITS RAYS
     if (lane == 0) sBack = 0;
@@ -279,6 +291,6 @@ void main() {
         const bool wasLive = !fresh && giSlotData[slot].w >= 0.5;
         const bool wasDead = !fresh && !wasLive;
         const bool dead = wasLive ? sBack > (RAYS * 3) / 8 : wasDead ? sBack >= RAYS / 8 : sBack > RAYS / 4;
-        giSlotData[slot] = vec4(vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
+        giSlotData[slot] = vec4(roomProbe ? probeP : vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
     }
 }

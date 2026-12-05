@@ -560,7 +560,16 @@ struct VulkanRenderer::Impl {
     VkDeviceSize giDumpBytes = 0;
     GiProbeDump giDumpLast;
     void readGiDump();
-    int giProbes = 0, giPerRow = 1, giRows = 1;
+    int giProbes = 0, giPerRow = 1, giRows = 1;   // (every slot: the boxes' and the room probes' pool)
+    int giCameraProbes = 0;                       // the boxes' probes: slots [0, giCameraProbes)
+    // THE ROOM PROBES (room-probes plan step 2): a pool of kRoomPool slots after the boxes', filled with the positions
+    // Renderer::setRoomProbes hands over (the rooms of the camera's storey and the ones above and below), gathered by
+    // the same update in a second dispatch; a new set is marked unfilled so its first gather takes no old light
+    static constexpr int kRoomPool = 8192;
+    std::vector<Vec3> giRoomPos;
+    uint64_t giRoomKey = 0;
+    bool giRoomDirty = false;
+    uint32_t giRoomCursor = 0, giRoomFreshLeft = 0;
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
     bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
@@ -589,6 +598,7 @@ struct VulkanRenderer::Impl {
         float params[4];
         int32_t atlas[4];
         float ground[2][4];   // each box's ground columns: x, z of the first, the spacing, how many along x (0: none)
+        int32_t rooms[4];     // the room probes: their first slot, how many, the pool's size (gi_common giRooms)
     };
     static constexpr int kGiGroundMax = 64 * 64;   // a box's ground heights (gi_common.glsl giGroundH)
     float giGroundInfo[2][4] = {};                  // (as last handed over: setGiGround)
@@ -9928,7 +9938,10 @@ bool VulkanRenderer::Impl::createGiResources() {
         probes = 0;
         for (int c = 0; c < 2; ++c) probes += giSet.counts[c][0] * giSet.counts[c][1] * giSet.counts[c][2];
     }
+    giCameraProbes = probes;
+    if (giSet.on) probes += kRoomPool;
     giProbes = probes;
+    giRoomDirty = !giRoomPos.empty();   // (new resources: the room set uploaded again)
     giPerRow = std::min(probes, 128);
     giRows = (probes + giPerRow - 1) / giPerRow;
     const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -10120,7 +10133,10 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     h.atlas[0] = giPerRow;
     h.atlas[1] = giRows;
     h.atlas[2] = static_cast<int32_t>(++giFrameNo);
-    h.atlas[3] = giProbes;
+    h.atlas[3] = giCameraProbes;
+    h.rooms[0] = giCameraProbes;
+    h.rooms[1] = giSet.on ? static_cast<int32_t>(std::min<std::size_t>(giRoomPos.size(), kRoomPool)) : 0;
+    h.rooms[2] = giSet.on ? kRoomPool : 0;
     // (last frame's reads of the header -- the scene pass's -- before this write)
     bufferBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS | FS, VK_PIPELINE_STAGE_TRANSFER_BIT);
     vkCmdUpdateBuffer(cmd, giStateBuf, 0, sizeof(GiHeader), &h);
@@ -10130,6 +10146,23 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
                               giGroundH[c].size() * sizeof(float), giGroundH[c].data());
             giGroundDirty[c] = false;
         }
+    // (a new room set: its slots hold their positions, marked unfilled -- w -1 -- so each one's first gather is fresh)
+    if (giRoomDirty && giSet.on) {
+        const std::size_t n = std::min<std::size_t>(giRoomPos.size(), kRoomPool);
+        std::vector<float> slots(n * 4);
+        for (std::size_t i = 0; i < n; ++i) {
+            slots[i * 4 + 0] = static_cast<float>(giRoomPos[i].x);
+            slots[i * 4 + 1] = static_cast<float>(giRoomPos[i].y);
+            slots[i * 4 + 2] = static_cast<float>(giRoomPos[i].z);
+            slots[i * 4 + 3] = -1.0f;
+        }
+        const VkDeviceSize base = sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float) + static_cast<VkDeviceSize>(giCameraProbes) * 16;
+        for (std::size_t at = 0; at < slots.size(); at += 16384)   // (vkCmdUpdateBuffer takes 64 KiB at most)
+            vkCmdUpdateBuffer(cmd, giStateBuf, base + at * sizeof(float), std::min<std::size_t>(16384, slots.size() - at) * sizeof(float),
+                              slots.data() + at);
+        giRoomDirty = false;
+        giRoomCursor = 0;
+    }
     bufferBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, CS | FS);
     // ...this frame's share of the probes
     const int f = currentFrame;
@@ -10199,15 +10232,19 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, RW, TX, CS);
         imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, RW, TX, CS);
     }
-    const uint32_t count = static_cast<uint32_t>(std::min(giSet.probesPerFrame, giProbes));
+    const uint32_t count = static_cast<uint32_t>(std::min(giSet.probesPerFrame, giCameraProbes));
     const int debugGather = (debugViewFrame >= 14 && debugViewFrame <= 16) ? debugViewFrame : 0;
     if (debugGather != giDebugGather) {
         giDebugGather = debugGather;
-        giFreshLeft = static_cast<uint32_t>(giProbes);
+        giFreshLeft = static_cast<uint32_t>(giCameraProbes);
+        giRoomFreshLeft = static_cast<uint32_t>(giRoomPos.size());
     }
     // ...and after a skip of the clock (ADR-0644): the old hour's light is not carried into the new one
-    if (giHaveLight && lightJumped(giPrevSun, cpuGlobals.skyMoonSun, giPrevMoon, cpuGlobals.skyMoonDir, 3.0f))
-        giFreshLeft = static_cast<uint32_t>(giProbes);
+    const bool clockJumped = giHaveLight && lightJumped(giPrevSun, cpuGlobals.skyMoonSun, giPrevMoon, cpuGlobals.skyMoonDir, 3.0f);
+    if (clockJumped) {
+        giFreshLeft = static_cast<uint32_t>(giCameraProbes);
+        giRoomFreshLeft = static_cast<uint32_t>(giRoomPos.size());
+    }
     for (int k = 0; k < 3; ++k) {
         giPrevSun[k] = cpuGlobals.skyMoonSun[k];
         giPrevMoon[k] = cpuGlobals.skyMoonDir[k];
@@ -10216,18 +10253,35 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     const bool fresh = giFreshLeft > 0;
     giFreshLeft -= std::min(giFreshLeft, count);
     static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
-    struct { uint32_t first, total; float hysteresis, reach, glow, fresh, hitLook, pad; } push{giCursor % static_cast<uint32_t>(giProbes),
-                                                                                  static_cast<uint32_t>(giProbes),
+    struct { uint32_t first, total; float hysteresis, reach, glow, fresh, hitLook, rooms; } push{giCursor % static_cast<uint32_t>(giCameraProbes),
+                                                                                  static_cast<uint32_t>(giCameraProbes),
                                                                                   fresh ? 0.0f : static_cast<float>(giSet.hysteresis),
                                                                                   static_cast<float>(giSet.rayReach), noGlow ? 0.0f : 1.0f,
-                                                                                  fresh ? 1.0f : 0.0f, static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u), 0.0f};
+                                                                                  fresh ? 1.0f : 0.0f, static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u), 0.0f};   // (rooms 0: the boxes')
     const uint32_t frameSlot = 0;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, giLayout, 1, 1, &giSets[f], 0, nullptr);
     vkCmdPushConstants(cmd, giLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, count, 1, 1);
-    giCursor = (giCursor + count) % static_cast<uint32_t>(giProbes);
+    giCursor = (giCursor + count) % static_cast<uint32_t>(giCameraProbes);
+    // ...and the room probes' share (a second dispatch of the same shader, `rooms` 1: a slot's position is its own)
+    const uint32_t rooms = static_cast<uint32_t>(std::min<std::size_t>(giRoomPos.size(), kRoomPool));
+    if (rooms > 0) {
+        const uint32_t rc = std::min<uint32_t>(rooms, static_cast<uint32_t>(giSet.probesPerFrame));
+        const bool roomFresh = fresh || giRoomFreshLeft > 0;
+        giRoomFreshLeft -= std::min(giRoomFreshLeft, rc);
+        auto rp = push;
+        rp.first = giRoomCursor % rooms;
+        rp.total = rooms;
+        rp.hysteresis = roomFresh ? 0.0f : static_cast<float>(giSet.hysteresis);
+        rp.fresh = roomFresh ? 1.0f : 0.0f;
+        rp.rooms = 1.0f;
+        // (the boxes' writes of this frame and the rooms' reads of them do not meet: each reads last frame's copy)
+        vkCmdPushConstants(cmd, giLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(rp), &rp);
+        vkCmdDispatch(cmd, rc, 1, 1);
+        giRoomCursor = (giRoomCursor + rc) % rooms;
+    }
     // THE PROBES READ BACK (`gi?`): once, on request, the slot table and the irradiance atlas into a host buffer
     if (giDumpWanted && giDumpSlot < 0) {
         const VkDeviceSize slotBytes = static_cast<VkDeviceSize>(giProbes) * 16;
@@ -10263,6 +10317,8 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
                     giDumpLast.origin[c][k] = h.origin[c][k];
                     giDumpLast.counts[c][k] = h.counts[c][k];
                 }
+            giDumpLast.roomFirst = h.rooms[0];
+            giDumpLast.roomCount = h.rooms[1];
             giDumpLast.exposure = cpuGlobals.cameraPosition[3];
             giDumpLast.ambient = cpuGlobals.ambient[0];
             giDumpSlot = currentFrame;
@@ -10292,6 +10348,17 @@ void VulkanRenderer::Impl::readGiDump() {
 }
 
 void VulkanRenderer::requestGiDump() { impl->giDumpWanted = true; }
+
+// THE ROOM PROBES' POSITIONS (room-probes plan step 2): a new set (another key) is uploaded at the next update, its
+// slots marked unfilled; the same key again changes nothing; an empty set frees the pool
+void VulkanRenderer::setRoomProbes(const std::vector<Vec3>& positions, uint64_t key) {
+    if (key == impl->giRoomKey && positions.size() == impl->giRoomPos.size()) return;
+    impl->giRoomKey = key;
+    impl->giRoomPos = positions;
+    if (impl->giRoomPos.size() > static_cast<std::size_t>(Impl::kRoomPool)) impl->giRoomPos.resize(Impl::kRoomPool);
+    impl->giRoomDirty = !impl->giRoomPos.empty();
+    impl->giRoomCursor = 0;
+}
 
 bool VulkanRenderer::giDump(GiProbeDump& out) const {
     if (!impl->giDumpLast.valid) return false;

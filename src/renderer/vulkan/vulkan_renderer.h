@@ -40,6 +40,7 @@ public:
     void setGlobalIllumination(const GiSettings& settings) override;
     bool giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const override;
     void requestGiDump() override;
+    void setRoomProbes(const std::vector<Vec3>& positions, uint64_t key) override;
     bool giDump(GiProbeDump& out) const override;
     void setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) override;
     void setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst, float memoryShare,

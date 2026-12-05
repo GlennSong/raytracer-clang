@@ -27,7 +27,10 @@ void main() {
     if (r2 > 1.0) discard;
     const vec3 toCam = cross(inRight, inUp);
     const vec3 n = normalize(inRight * inDisc.x + inUp * inDisc.y + toCam * sqrt(max(0.0, 1.0 - r2)));
-    const vec3 ring = inState.z > 0.5 ? vec3(1.0) : (inState.x > 0.5 ? vec3(1.0, 0.85, 0.1) : vec3(0.1, 0.9, 1.0));
+    const vec3 ring = inState.z > 0.5   ? vec3(1.0)
+                    : inState.x > 1.5 ? vec3(1.0, 0.5, 0.1)    // a room probe (room-probes plan step 2)
+                    : inState.x > 0.5 ? vec3(1.0, 0.85, 0.1)
+                                      : vec3(0.1, 0.9, 1.0);
     vec3 col;
     if (inState.y > 0.5) {
         col = vec3(1.0, 0.0, 1.0);

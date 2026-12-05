@@ -37,6 +37,8 @@ layout(std430, set = 0, binding = 20) readonly buffer GiState { // (the fragment
     vec4 giParams;                // x 1: on, y the outer cascade's fade (in probes), z the normal bias (m), w the view bias (m)
     ivec4 giAtlas;                // x probes along an atlas row, y the atlas's probe rows, z frame number, w probes in all
     vec4 giGround[GI_CASCADES];   // each box's ground columns: xy the first's x and z, z the spacing, w columns along x (0: none)
+    ivec4 giRooms;                // THE ROOM PROBES (room-probes plan): x their first slot (after the boxes'), y how many, z the
+                                  // pool's size; a room probe's slot holds its position (xyz), not a grid index
     float giGroundH[GI_CASCADES * 4096];   // ...their heights, x fastest (the engine's terrain, terrain_ground.h)
     vec4 giSlotData[];            // a slot: xyz its probe's grid index (as floats), w 1: live, 0: inside geometry
 };

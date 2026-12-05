@@ -19,6 +19,7 @@ struct GiProbeDump {
     int counts[2][4] = {};                                 // each box: probes along x, y, z; its first slot (w)
     std::vector<float> slots;                              // 4 a slot: the probe's grid index, 1 live / 0 dead / -1 unfilled
     std::vector<uint16_t> irradiance;                      // the atlas, RGBA16F, (perRow * 8) x (rows * 8), E / pi
+    int roomFirst = 0, roomCount = 0;                      // the room probes' slots (room-probes plan step 2)
     float exposure = 1.0f;                                 // the frame's (pre-exposure) and the level's ambient strength
     float ambient = 1.0f;
 };
@@ -103,6 +104,28 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
         if (here && s[3] >= 0.5f) {
             ++live;
             for (int j = 0; j < 3; ++j) sum[j] += L[j];
+        }
+    }
+    // THE ROOM PROBES (room-probes plan step 2): how many are live, dead or not yet gathered, and the nearest one to P
+    if (d.roomCount > 0) {
+        int rl = 0, rd = 0, ru = 0, nearest = -1;
+        double best = 1e30;
+        for (int k = d.roomFirst; k < d.roomFirst + d.roomCount && static_cast<std::size_t>(k) * 4 + 3 < d.slots.size(); ++k) {
+            const float* s = &d.slots[static_cast<std::size_t>(k) * 4];
+            if (s[3] < 0.0f) ++ru; else if (s[3] < 0.5f) ++rd; else ++rl;
+            const double dd = (Vec3(s[0], s[1], s[2]) - P).length();
+            if (dd < best) { best = dd; nearest = k; }
+        }
+        std::snprintf(line, sizeof line, " room probes %d: %d live, %d dead, %d not yet gathered |", d.roomCount, rl, rd, ru);
+        out += line;
+        if (nearest >= 0) {
+            const float* s = &d.slots[static_cast<std::size_t>(nearest) * 4];
+            const double k = d.ambient * d.exposure * 0.7;
+            std::snprintf(line, sizeof line, " nearest room probe (%.2f %.2f %.2f) %s: a 0.7 surface facing up %.3g, down %.3g, sideways %.3g |",
+                          s[0], s[1], s[2], s[3] < 0.0f ? "unfilled" : s[3] < 0.5f ? "dead" : "live",
+                          giDumpLuminance(d, nearest, Vec3(0, 1, 0)) * k, giDumpLuminance(d, nearest, Vec3(0, -1, 0)) * k,
+                          giDumpLuminance(d, nearest, Vec3(1, 0, 0)) * k);
+            out += line;
         }
     }
     if (live > 0) {

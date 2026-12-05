@@ -7,6 +7,7 @@
 #include "../procgen/terrain.h"
 #include "../world.h"
 #include "building_interior_system.h"   // storeyOf (the storey the interiors stream)
+#include "../lights/room_grids.h"   // the room probes
 #include "../procgen/city/building_records.h"
 #include "../../log.h"
 
@@ -97,7 +98,43 @@ void ProbeSystem::placeStorey(FrameContext& ctx) {
     lastEye_ = Vec3(1e30, 0, 0);   // (the slots are picked again this frame)
 }
 
+void ProbeSystem::placeRoomProbes(FrameContext& ctx) {
+    const Vec3 eye = ctx.view.camera.position;
+    const CityBuildings* cb = nullptr;
+    ctx.world.each<CityBuildings>([&](Entity, CityBuildings& b) { if (!cb) cb = &b; });
+    const BuildingRecord* r = cb ? cb->recordAt(Vec2(eye.x, eye.z), eye.y) : nullptr;
+    uint64_t key = 0;
+    int f = -1;
+    if (r && r->enterable && r->plan.size() >= 3) {
+        f = BuildingInteriorSystem::storeyOf(*r, eye.y);
+        if (f >= 0) key = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r)) << 8) ^ static_cast<uint64_t>(f + 1);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (key != 0) {
+        roomLeaving_ = false;
+        if (key == roomKey_) return;
+        roomKey_ = key;
+        const std::vector<RoomGrid> grids = roomGrids(r->plan, r->params, r->baseY, f - 1, f + 2, lightBook().roomProbes);
+        std::vector<Vec3> positions;
+        for (const RoomGrid& g : grids) positions.insert(positions.end(), g.probes.begin(), g.probes.end());
+        ctx.renderer.setRoomProbes(positions, key);
+        LOG_INFO << "[gi] room probes: " << positions.size() << " in " << grids.size() << " rooms and open spaces, storeys "
+                 << std::max(0, f - 1) << ".." << (f + 1);
+        return;
+    }
+    if (roomKey_ == 0) return;
+    if (!roomLeaving_) {
+        roomLeaving_ = true;
+        roomLeftAt_ = now;
+    } else if (now - roomLeftAt_ > std::chrono::seconds(10)) {   // (out for 10 s: walking straight back in refills nothing)
+        ctx.renderer.setRoomProbes({}, 0);
+        roomKey_ = 0;
+        roomLeaving_ = false;
+    }
+}
+
 void ProbeSystem::render(FrameContext& ctx) {
+    placeRoomProbes(ctx);   // (the light probes' rooms: before the reflection probes' gates, which they do not share)
     ProbeBoard& board = ctx.view.probes;
     board.captures.clear();
     static const bool off = probesOff();

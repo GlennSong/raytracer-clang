@@ -31,9 +31,12 @@ void main() {
     if (!giOn()) return;
     const vec4 sd = giSlotData[slot];
     if (sd.w < 0.0) return;                    // not yet gathered
-    const int c = (GI_CASCADES > 1 && slot >= giCounts[GI_CASCADES - 1].w) ? GI_CASCADES - 1 : 0;
-    const float sp = giOrigin[c].w;
-    const vec3 P = sd.xyz * sp;
+    // (a room probe's slot -- after the boxes' -- holds its position; it is drawn whatever the boxes say)
+    const bool room = slot >= giRooms.x && slot < giRooms.x + giRooms.y;
+    if (slot >= giRooms.x && !room) return;   // (the pool's unused slots)
+    const int c = room ? 2 : (GI_CASCADES > 1 && slot >= giCounts[GI_CASCADES - 1].w) ? GI_CASCADES - 1 : 0;
+    const float sp = giOrigin[min(c, GI_CASCADES - 1)].w;
+    const vec3 P = room ? sd.xyz : sd.xyz * sp;
     // (a coarse probe inside the fine box is not drawn: the fine box's own answer there, and the picture uncrowded)
     if (c == GI_CASCADES - 1 && GI_CASCADES > 1 && giOrigin[0].w > 0.0) {
         const vec3 f = P / giOrigin[0].w - giOrigin[0].xyz;
@@ -41,11 +44,13 @@ void main() {
     }
     // the picked point's own probes: the eight of its fine-box cell (the four of the coarse box's nearest layer)
     bool used = false;
-    if (pc.pick.w > 0.5) {
+    if (pc.pick.w > 0.5 && !room) {
         const vec3 gp = pc.pick.xyz / sp;
         const vec3 d = sd.xyz - floor(gp);
         used = all(greaterThanEqual(d, vec3(-0.01))) && all(lessThanEqual(d, vec3(1.01)));
         if (pc.look.y > 0.5 && !used) return;
+    } else if (pc.pick.w > 0.5 && pc.look.y > 0.5) {
+        return;
     }
     const vec3 toCam = normalize(g.cameraPosition.xyz - P);
     vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), toCam));

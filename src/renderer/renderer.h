@@ -1114,6 +1114,10 @@ public:
     // THE PROBES READ BACK (`gi?`, gi_dump.h): requestGiDump copies them once at the next update; giDump hands over the
     // last copy (false: none yet)
     virtual void requestGiDump() {}
+    // THE ROOM PROBES (room-probes plan): the positions of the light probes inside the rooms round the camera
+    // (roomGrids, flattened), and a key naming the set -- the same key again keeps the probes gathered; an empty set
+    // frees them. The renderer gathers them after the boxes' probes; at most 8,192.
+    virtual void setRoomProbes(const std::vector<Vec3>& /*positions*/, uint64_t /*key*/) {}
     virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
                              float /*memoryShare*/, const float /*rules*/[3]) {}
