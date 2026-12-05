@@ -84,7 +84,9 @@ return {
   --                    gap_s apart [~ a flash is 3-4 strokes, 40-60 ms apart]
   --   candela          the flash's light, cd at its brightest [~ a return stroke's luminous intensity; the `lightning`
   --                    light kind in lights.lua carries it]; cloud_glow the cloud round the channel lit from inside, x
-  --                    that light (it scatters about the cloud many times)
+  --                    that light (it scatters about the cloud many times); rain_glow the falling rain round the
+  --                    camera lit by it, x its light at the camera's distance (seen in a downpour though the bolt
+  --                    is lost in the haze)
   --   bolt             its shape: segments down the channel, jag (a segment's sideways step, a share of its length),
   --                    branch (a segment's chance to fork), branch_length (a fork's share of what is left below),
   --                    width_m (the channel's glow across), glow (its emission); seen far, never thinner than
@@ -96,7 +98,7 @@ return {
   front = { seconds = 180, edge_m = 6000 },
   lightning = {
     near_m = 400, far_m = 9000, cloud_base_m = 1200, flash_s = 0.08, restrikes = { 1, 3 }, gap_s = 0.06,
-    candela = 2.0e8, cloud_glow = 30.0,
+    candela = 2.0e8, cloud_glow = 30.0, rain_glow = 150.0,
     bolt = { segments = 28, jag = 0.35, branch = 0.18, branch_length = 0.35, width_m = 3.0, glow = 60.0,
              min_px = 1.5, far_glow = 2.5 },
   },

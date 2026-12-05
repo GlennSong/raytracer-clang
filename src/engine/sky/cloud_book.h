@@ -50,6 +50,9 @@ struct CloudBook {
         //  a bolt 3 km off was a hairline under a pixel)
         float minPx = 1.5f, farGlow = 2.5f;
         float cloudGlow = 30.0f;   // the cloud lit from inside: x the flash's light at the channel (it scatters about)
+        // the rain lit by it (#377: in a downpour the bolt is lost in the haze, but the flash is seen -- the falling
+        // rain round the camera glows): x the flash's light at the camera's distance from the channel
+        float rainGlow = 150.0f;
     } lightning;
     bool loaded = false;                    // false: clouds.lua was not read (the built-in cumulus everywhere)
 };

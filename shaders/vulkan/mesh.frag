@@ -605,7 +605,10 @@ void main() {
         //  a bright sky, with no scene read)
         const float toSun = max(dot(normalize(view), normalize(g.skySunDir.xyz)), 0.0);
         const vec3 forward = g.skySunColor.rgb * (0.06 * pow(toSun, 6.0)) * step(0.0, g.skySunDir.y);
-        const vec3 shade = (pc.albedoMetallic.rgb * sky + forward + pc.emissionRough.rgb) * g.cameraPosition.w;
+        // (a lightning flash lights the rain round the camera -- seen in a downpour though its bolt is lost in the haze:
+        //  LightningSystem's flashOnRain, the rain's parts' w)
+        const vec3 flash = vec3(0.82, 0.86, 1.0) * g.rainParts.w;
+        const vec3 shade = (pc.albedoMetallic.rgb * sky + forward + flash + pc.emissionRough.rgb) * g.cameraPosition.w;
         outColor = vec4(shade * a, a);   // (premultiplied, as the transparent pass blends)
         outNormal = gbufEncode(vec3(0.0, 1.0, 0.0), 1.0, 0.0);
         return;

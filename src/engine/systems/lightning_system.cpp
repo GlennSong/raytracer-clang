@@ -180,6 +180,8 @@ void LightningSystem::update(FrameContext& ctx) {
     ctx.renderer.lightningFlash[1] = static_cast<float>(cloudBaseY_ + 200.0);
     ctx.renderer.lightningFlash[2] = static_cast<float>(top.z);
     ctx.renderer.lightningFlash[3] = flash > 0.01f ? static_cast<float>(L.candela * flash / kLuxPerUnit * L.cloudGlow) : 0.0f;
+    // (the rain round the camera lit by it: rain.glsl's sheets and veil, the spare slot of the rain's parts)
+    ctx.renderer.rainParts[3] = static_cast<float>(flashOnRain(L, flash, (top - ctx.view.camera.position).length(), kLuxPerUnit));
     if (InstanceGroup* g = bolt_.valid() ? ctx.world.get<InstanceGroup>(bolt_) : nullptr) {
         g->transforms.clear();
         if (flash > 0.01f) {

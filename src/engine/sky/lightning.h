@@ -82,6 +82,13 @@ inline double boltGlowAt(const CloudBook::Lightning& L, double distanceM) {
     return L.glow * (1.0 + (L.farGlow - 1.0) * t);
 }
 
+// THE FLASH ON THE RAIN round the camera (#377), in the renderer's light units: the channel's light at the eye's
+// distance (I / d^2, the channel at least 300 m off), x the rain's glow -- the many drops scattering it about
+inline double flashOnRain(const CloudBook::Lightning& L, double flash, double distanceM, double luxPerUnit) {
+    const double d = std::max(300.0, distanceM);
+    return flash > 0.01 ? L.candela * flash / luxPerUnit / (d * d) * L.rainGlow : 0.0;
+}
+
 struct LightningBolt {
     std::vector<Vec3> a, b;   // segment i runs a[i] -> b[i]
     std::vector<float> w;     // its width share (the main channel 1, a fork thinner)

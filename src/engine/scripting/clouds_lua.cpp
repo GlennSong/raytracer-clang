@@ -130,6 +130,7 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         g.gapS = static_cast<float>(numField(L, t, "gap_s", g.gapS));
         g.candela = static_cast<float>(numField(L, t, "candela", g.candela));
         g.cloudGlow = static_cast<float>(numField(L, t, "cloud_glow", g.cloudGlow));
+        g.rainGlow = static_cast<float>(numField(L, t, "rain_glow", g.rainGlow));
         float rs[2] = {static_cast<float>(g.restrikesMin), static_cast<float>(g.restrikesMax)};
         if (!numbers(L, t, "restrikes", rs, 2) || rs[0] < 0.0f || rs[1] < rs[0]) return fail("lightning.restrikes: { min, max }");
         g.restrikesMin = static_cast<int>(rs[0]);

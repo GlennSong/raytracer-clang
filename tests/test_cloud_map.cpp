@@ -193,3 +193,16 @@ TEST_CASE(a_far_bolt_stays_a_bright_line_on_screen) {
     CHECK(std::fabs(boltGlowAt(L, L.farM) - L.glow * L.farGlow) < 1e-6);
     CHECK(boltGlowAt(L, 3000.0) > L.glow && boltGlowAt(L, 3000.0) < L.glow * L.farGlow);
 }
+
+// THE FLASH ON THE RAIN (#377: a strike behind a downpour's haze must still be seen): the rain round the camera is lit
+// by it, as its light at the camera's distance -- nearer brighter, none between strokes
+TEST_CASE(a_flash_lights_the_rain_round_the_camera) {
+    const CloudBook::Lightning& L = cloudBook().lightning;
+    const double lux = 20000.0;
+    CHECK(flashOnRain(L, 0.0, 1000.0, lux) == 0.0);
+    const double near = flashOnRain(L, 1.0, 1000.0, lux), far = flashOnRain(L, 1.0, 3000.0, lux);
+    std::printf("    [flash on the rain] 1 km %.3f, 3 km %.3f (light units)\n", near, far);
+    CHECK(near > far && far > 0.0);
+    CHECK(std::fabs(near / far - 9.0) < 1e-6);                         // (as the square of the distance)
+    CHECK(flashOnRain(L, 1.0, 10.0, lux) == flashOnRain(L, 1.0, 300.0, lux));   // (the channel at least 300 m off)
+}
