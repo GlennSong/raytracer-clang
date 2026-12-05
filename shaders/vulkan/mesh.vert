@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Phase 1 forward mesh vertex stage (ADR-0057). Ported from the Metal
 // vertexMain (shaders/metal/lighting_entry.metal) + the Vertex layout in common.metal.
 // The viewProjection is uploaded already carrying the Vulkan clip-space Y-flip
@@ -31,34 +32,7 @@ vec3 octDecode(vec2 e) {
 #include "sea_waves.glsl"   // THE SEA'S HEIGHT: the one wave function the CPU runs too (ADR-0632)
 
 // Must match the block layout in mesh.frag and GlobalsUBO in vulkan_renderer.cpp.
-struct Light {
-    vec4 positionIntensity;
-    vec4 directionInner;
-    vec4 colorOuter;
-    vec4 typeRange;
-};
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;          // x lightCount, y cascadeCount, z envMode
-    vec4  shadowParams;    // x normalBias, y pcfRadius, z mapSize, w strength
-    vec4  skySunDir;
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-    vec4  fog;             // rgb fog color, w density (matches GlobalsUBO)
-    vec4  shadowTint;      // rgb artistic tint, w ambientStrength
-    vec4  wind1;           // xyz wind dir, w wind time
-    vec4  wind2;           // xy gust patches' offset (m), z amplitude, w speed
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(push_constant) uniform Push {
     vec4  features[4];     // the material features (ADR-0098); the model is per instance

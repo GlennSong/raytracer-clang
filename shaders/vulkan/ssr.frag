@@ -8,30 +8,7 @@
 // reconstruction basis (invViewProjection) and the roughness packed in normal.a.
 // A fixed-step march (no binary refine) — an approximation of Metal's ssrRayMarch.
 
-struct Light {
-    vec4 positionIntensity;
-    vec4 directionInner;
-    vec4 colorOuter;
-    vec4 typeRange;
-};
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;
-    vec4  shadowParams;
-    vec4  skySunDir;
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(set = 1, binding = 0) uniform sampler2D depthTex;
 layout(set = 1, binding = 1) uniform sampler2D normalTex;

@@ -18,21 +18,7 @@ layout(set = 1, binding = 6) uniform sampler2D dofTex;       // DOF-blurred scen
 // The frame's globals (set 0, the mesh passes' block): only its head is read here -- the camera, to
 // rebuild each pixel's world position, and the sky, to light the water (#58). A prefix of a std140 block
 // is layout-compatible with the whole.
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;
-    vec4  shadowParams;
-    vec4  skySunDir;          // xyz toward the sun, w disc intensity
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(push_constant) uniform Push {
     float exposure;
