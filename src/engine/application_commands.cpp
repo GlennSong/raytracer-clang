@@ -202,15 +202,40 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|master|agents|cones|nav|plan|brain> <on|off>",
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off> "
+                                "| overlay probes at <x y z> | overlay probes only|shaded <on|off>",
                      "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
                      "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
-                     "colour, the wet, the lamps round the camera; ADR-0640), or a city sim layer "
+                     "colour, the wet, the lamps round the camera; ADR-0640), the light probes themselves (probes: a disc a "
+                     "probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; "
+                     "`overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, "
+                     "`shaded off` shows the rings' colours flat), or a city sim layer "
                      "(brain: the agent brain's markers, plan line, panel and names; the / key).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 2) return "err usage: overlay <name> <on|off>";
         const std::string& what = cmd.args[0];
         const bool on = cmd.args[1] == "on" || cmd.args[1] == "1";
+        // THE LIGHT PROBES SHOWN (room-probes plan step 0)
+        if (what == "probes") {
+            const std::string& sub = cmd.args[1];
+            if (sub == "at") {
+                if (cmd.args.size() < 5) return "err usage: overlay probes at <x y z>";
+                try {
+                    for (int k = 0; k < 3; ++k) rendererPtr->probesPick[k] = std::stof(cmd.args[2 + static_cast<std::size_t>(k)]);
+                } catch (...) { return "err overlay probes at: x y z are numbers"; }
+                rendererPtr->probesPickSet = true;
+                rendererPtr->showProbes = true;
+                return "ok probes at";
+            }
+            if ((sub == "only" || sub == "shaded") && cmd.args.size() >= 3) {
+                const bool v = cmd.args[2] == "on" || cmd.args[2] == "1";
+                (sub == "only" ? rendererPtr->probesPickOnly : rendererPtr->probesShaded) = v;
+                return "ok probes " + sub;
+            }
+            rendererPtr->showProbes = on;
+            if (!on) rendererPtr->probesPickSet = false;
+            return "ok probes";
+        }
         if (what == "hud") { rendererPtr->showHud = on; return "ok hud"; }
         if (what == "ui") { rendererPtr->uiHidden = !on; return "ok ui"; }
         if (what == "debug") {
@@ -246,7 +271,7 @@ void Application::registerCameraVerbs() {
             r.on = on;
             return publishRequest(eventBus, r, "overlay " + what, "ok " + what);
         }
-        return "err unknown overlay (hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain)";
+        return "err unknown overlay (hud|ui|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain)";
     });
 
     commandTable.add("person", "person first|third|toggle",
@@ -565,6 +590,22 @@ void Application::registerSkyVerbs() {
         return "ok sun set";
     });
 
+    commandTable.add("gi?", "gi? <x y z>",
+                     "The light probes round a point, read back from the GPU: the eight of the fine box round it, each live or "
+                     "dead and the light it holds up, down and sideways, and what a 0.7 surface there would show before the "
+                     "tone map. Each call reads the copy the last one asked for and asks for a fresh one: call twice.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.size() < 3) return "err usage: gi? <x y z>";
+        Vec3 P;
+        try {
+            P = Vec3(std::stod(cmd.args[0]), std::stod(cmd.args[1]), std::stod(cmd.args[2]));
+        } catch (...) { return "err gi?: x y z are numbers"; }
+        GiProbeDump d;
+        const bool have = rendererPtr->giDump(d);
+        rendererPtr->requestGiDump();
+        if (!have) return "ok none read back yet: asked for a copy, call again";
+        return "ok " + giDumpReport(d, P);
+    });
     commandTable.add("sun?", "sun?",
                      "The solar elevation, the active light's height and intensity, and whether it is dark.",
                      [this](const ControlCommand&) -> std::string {

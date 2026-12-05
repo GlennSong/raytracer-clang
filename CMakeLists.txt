@@ -1162,6 +1162,7 @@ add_executable(level_tests
     tests/test_levels_playable.cpp
     tests/test_traffic_lab_v2.cpp   # the traffic lab driven by the new model; a v1 level's state unchanged (#255, #235)
     tests/test_brain_lab.cpp        # one resident with the agent brain makes a whole trip between markers (ADR-0441)
+    tests/test_prefab_street_gi.cpp # the test world grows its glass office and punched ones, with lit rooms (room-probes step 0)
     tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
     tests/test_island_brain.cpp     # the brain runs every household of island_8_nature, far by attention (ADR-0496)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
@@ -1410,7 +1411,7 @@ function(rt_build_vulkan_shaders)
     set(VK_SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders/vulkan)
     file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR})
     set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag terrain.vert
-                   sky.vert sky.frag composite.vert composite.frag bloom.frag
+                   sky.vert sky.frag probes.vert probes.frag composite.vert composite.frag bloom.frag
                    ssao.frag ssao_blur.frag ssr.frag dof.frag brdf_lut.frag
                    clouds.frag clouds_composite.frag clouds_resolve.frag
                    ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp rain_cover.comp)

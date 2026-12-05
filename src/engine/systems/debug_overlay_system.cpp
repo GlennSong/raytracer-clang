@@ -459,6 +459,12 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
 
     if (ImGui::CollapsingHeader("Other")) {
         ImGui::Checkbox("Reflection Probes", &ctx.renderer.reflectionProbesEnabled);
+        // the light probes themselves (`overlay probes`): a disc a probe, lit by what it stored, ringed by its box
+        ImGui::Checkbox("Show light probes##giprobes", &ctx.renderer.showProbes);
+        if (ctx.renderer.showProbes) {
+            ImGui::SameLine();
+            ImGui::Checkbox("lit##giprobes", &ctx.renderer.probesShaded);
+        }
         ImGui::Checkbox("HDR Environment", &ctx.renderer.environmentMapEnabled);
         ImGui::Checkbox("Foliage Depth Prepass", &ctx.renderer.depthPrepassEnabled);
         const char* fpsOptions[] = {"Uncapped", "30", "60"};

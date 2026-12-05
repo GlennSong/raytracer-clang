@@ -1,5 +1,5 @@
 {
- "_note": "PREFAB STREET (#191): four hand-drawn blocks either side of a street and a cross street, grown by the city's own lot and building machinery (citysim.blocks), one quarter of each kind. The buildings, their rooms, stairs and furniture are the city's. Four more blocks to the east are each named a recipe (citysim.recipeAt): a hospital, a school, a mall, and a block of ranch houses lot by lot. The test bed for placing prefabs in real interiors (docs/model-record-design.md, \"One catalog\"). West of the buildings: a playground and a park laid out by hand from prefabs (swings, slides, a roundabout, seesaws; a fountain, benches, picnic tables).",
+ "_note": "PREFAB STREET (#191): four hand-drawn blocks either side of a street and a cross street, grown by the city's own lot and building machinery (citysim.blocks), one quarter of each kind. The buildings, their rooms, stairs and furniture are the city's. Four more blocks to the east are each named a recipe (citysim.recipeAt): a hospital, a school, a mall, and a block of ranch houses lot by lot. The test bed for placing prefabs in real interiors (docs/model-record-design.md, \"One catalog\"). West of the buildings: a playground and a park laid out by hand from prefabs (swings, slides, a roundabout, seesaws; a fountain, benches, picnic tables). THE TEST WORLD for GI, rain and ray tracing (room-probes plan step 0): south of the street two three-storey offices, one all glass (the block at 18, -82) and one with punched windows (at -18, -82), each by its block's recipeAt floors and curtain, a green floor and a red wall beside it for colour bleed, two street lamps; the island's sky and cloud deck (the weather sim brings its storms here too; scripts set `weather clear now` for a repeatable shot), a parked sedan by the parking bays, the clock at 14:00 (speed 0). Named spots in prefab_street.json.cameras.json.",
  "citysim": {
   "blocks": [
    [
@@ -163,6 +163,42 @@
      -172,
      12
     ]
+   ],
+   [
+    [
+     30.0,
+     -70.0
+    ],
+    [
+     6.0,
+     -70.0
+    ],
+    [
+     6.0,
+     -94.0
+    ],
+    [
+     30.0,
+     -94.0
+    ]
+   ],
+   [
+    [
+     -6.0,
+     -70.0
+    ],
+    [
+     -30.0,
+     -70.0
+    ],
+    [
+     -30.0,
+     -94.0
+    ],
+    [
+     -6.0,
+     -94.0
+    ]
    ]
   ],
   "buildLots": true,
@@ -278,6 +314,26 @@
     ],
     "recipe": "high_school",
     "whole": true
+   },
+   {
+    "at": [
+     18.0,
+     -82.0
+    ],
+    "recipe": "office_midrise",
+    "whole": true,
+    "floors": 3,
+    "curtain": true
+   },
+   {
+    "at": [
+     -18.0,
+     -82.0
+    ],
+    "recipe": "office_midrise",
+    "whole": true,
+    "floors": 3,
+    "curtain": false
    }
   ],
   "seed": 11,
@@ -3446,9 +3502,121 @@
     12
    ],
    "id": 197
+  },
+  {
+   "id": 198,
+   "name": "gi_green_floor",
+   "shape": "box",
+   "position": [
+    38.0,
+    0.02,
+    -82.0
+   ],
+   "size": [
+    8.0,
+    0.04,
+    14.0
+   ],
+   "material": {
+    "albedo": [
+     0.1,
+     0.55,
+     0.12
+    ],
+    "metallic": 0.0,
+    "roughness": 0.9,
+    "opacity": 1.0,
+    "emission": [
+     0,
+     0,
+     0
+    ],
+    "checkerboard": false
+   },
+   "physics": {
+    "motion": "static",
+    "friction": 0.9,
+    "restitution": 0.0
+   }
+  },
+  {
+   "id": 199,
+   "name": "gi_red_wall",
+   "shape": "box",
+   "position": [
+    44.5,
+    2.0,
+    -82.0
+   ],
+   "size": [
+    0.4,
+    4.0,
+    14.0
+   ],
+   "material": {
+    "albedo": [
+     0.7,
+     0.06,
+     0.05
+    ],
+    "metallic": 0.0,
+    "roughness": 0.85,
+    "opacity": 1.0,
+    "emission": [
+     0,
+     0,
+     0
+    ],
+    "checkerboard": false
+   },
+   "physics": {
+    "motion": "static",
+    "friction": 0.9,
+    "restitution": 0.0
+   }
+  },
+  {
+   "id": 200,
+   "name": "gi_lamp_north",
+   "shape": "prefab",
+   "prefab": "street_lamp",
+   "position": [
+    36.0,
+    0,
+    -72.0
+   ]
+  },
+  {
+   "id": 201,
+   "name": "gi_lamp_south",
+   "shape": "prefab",
+   "prefab": "street_lamp",
+   "position": [
+    36.0,
+    0,
+    -92.0
+   ]
   }
  ],
  "environment": {
+  "clouds": {
+   "bottom": 900,
+   "coverage": 0.38,
+   "density": 0.05,
+   "lightSteps": 6,
+   "noiseScale": 0.0007,
+   "steps": 96,
+   "top": 1600,
+   "wind": 14
+  },
+  "fog": {
+   "density": 0.00016
+  },
+  "sky": {
+   "aerial": 4.0,
+   "model": "scattering",
+   "turbidity": 2.0
+  },
   "skyColor": [
    0.55,
    0.68,
@@ -3488,5 +3656,27 @@
   ]
  },
  "version": 1,
- "watch_scripts": true
+ "watch_scripts": true,
+ "dayNight": {
+  "timeOfDay": 0.5833,
+  "speed": 0.0,
+  "weather": "clear"
+ },
+ "render": {
+  "gi": {
+   "on": true
+  }
+ },
+ "vehicles": [
+  {
+   "position": [
+    13.0,
+    0.6,
+    -4.0
+   ],
+   "recipe": "sedan",
+   "seed": 1,
+   "yaw": 0
+  }
+ ]
 }

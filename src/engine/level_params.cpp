@@ -487,6 +487,8 @@ void readLotGrowParams(const LotCitysim& cityJson, LotParams& lots) {
             named.at = Vec2(r.at("at")[0].get<double>(), r.at("at")[1].get<double>());
             named.recipe = r.value("recipe", std::string());
             named.whole = r.value("whole", true);
+            named.floors = std::max(0, r.value("floors", 0));
+            if (r.contains("curtain") && r.at("curtain").is_boolean()) named.curtain = r.at("curtain").get<bool>() ? 1 : 0;
             if (!named.recipe.empty()) lots.recipeAt.push_back(named);
         }
     lots.recipeStairs = stairPlaceOf(cityJson.value("stairs", std::string()));

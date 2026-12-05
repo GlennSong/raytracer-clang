@@ -551,10 +551,21 @@ struct VulkanRenderer::Impl {
     VkImageView giPrevIrrView = VK_NULL_HANDLE, giPrevDistView = VK_NULL_HANDLE;
     VkBuffer giPrevSlotBuf = VK_NULL_HANDLE;
     VkDeviceMemory giPrevSlotMem = VK_NULL_HANDLE;
+    // THE PROBES READ BACK (`gi?`): a host buffer the slot table and the irradiance atlas are copied into once on request,
+    // read when that frame's fence has passed
+    bool giDumpWanted = false;
+    int giDumpSlot = -1;                       // (the frame slot whose commands hold the copy; -1 none pending)
+    VkBuffer giDumpBuf = VK_NULL_HANDLE;
+    VkDeviceMemory giDumpMem = VK_NULL_HANDLE;
+    VkDeviceSize giDumpBytes = 0;
+    GiProbeDump giDumpLast;
+    void readGiDump();
     int giProbes = 0, giPerRow = 1, giRows = 1;
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
     bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
+    bool showProbesFrame = false;   // (Renderer::showProbes and its look, as this frame began: probes.vert's push)
+    float probesPushFrame[8] = {};
     uint32_t giCursor = 0, giFrameNo = 0;
     // (the debug views that change what the probes gather, 14-16, ADR-0628: on entering or leaving one -- or moving
     // between them -- every probe is gathered afresh once, reading none of the probes' old light, so no debug colour
@@ -1099,6 +1110,8 @@ struct VulkanRenderer::Impl {
     // Procedural-sky skybox (fullscreen triangle, no vertex buffer).
     VkPipelineLayout skyPipelineLayout = VK_NULL_HANDLE;
     VkPipeline skyPipeline = VK_NULL_HANDLE;
+    VkPipelineLayout probesPipelineLayout = VK_NULL_HANDLE;   // the light probes shown (probes.vert/.frag)
+    VkPipeline probesPipeline = VK_NULL_HANDLE;
 
     // Material textures (set 1): a per-frame transient descriptor pool reset each
     // frame, so each draw gets a fresh set with no cross-frame lifetime issues.
@@ -1306,6 +1319,7 @@ struct VulkanRenderer::Impl {
     bool createShadowPipeline();
     bool createPipeline();
     bool createSkyPipeline();
+    bool createProbesPipeline();
     void recordShadowPass(VkCommandBuffer cmd);
 
     bool recreateSwapchain();
@@ -4285,6 +4299,7 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
     bindings[19].binding = 20;
     bindings[19].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     bindings[19].descriptorCount = 1;
+    bindings[19].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;   // (the probes overlay places its discs from it: probes.vert)
     for (uint32_t k = 20; k < 22; ++k) {
         bindings[k].binding = k + 1;
         bindings[k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -6470,6 +6485,103 @@ bool VulkanRenderer::Impl::createSkyPipeline() {
     return true;
 }
 
+// THE LIGHT PROBES SHOWN (`overlay probes`, room-probes plan step 0): one instanced draw of camera-facing discs from the
+// probes' own state buffer (set 0 binding 20), depth tested and written, after the opaque geometry
+bool VulkanRenderer::Impl::createProbesPipeline() {
+    VkPipelineLayoutCreateInfo layoutInfo{};
+    layoutInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    layoutInfo.setLayoutCount = 1;
+    layoutInfo.pSetLayouts = &descriptorSetLayout;
+    VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+    layoutInfo.pushConstantRangeCount = 1;
+    layoutInfo.pPushConstantRanges = &range;
+    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &probesPipelineLayout) != VK_SUCCESS)
+        return false;
+
+    VkShaderModule vert = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/probes.vert.spv");
+    VkShaderModule frag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/probes.frag.spv");
+    if (!vert || !frag) return false;
+
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag;
+    stages[1].pName = "main";
+
+    VkPipelineVertexInputStateCreateInfo vertexInput{};
+    vertexInput.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+
+    VkPipelineViewportStateCreateInfo vp{};
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+
+    VkPipelineMultisampleStateCreateInfo ms{};
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+
+    VkPipelineDepthStencilStateCreateInfo ds{};
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    ds.depthTestEnable = VK_TRUE;
+    ds.depthWriteEnable = VK_TRUE;
+    ds.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;   // (reverse-Z, as the scene pass: near 1, far 0 -- Glenn: "the z-depth for the probes seems off")
+
+    // (both targets: the disc's colour and its ball's normal, so SSAO and the rays read a surface there)
+    std::array<VkPipelineColorBlendAttachmentState, 2> blendAttachments{};
+    blendAttachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    blendAttachments[1].colorWriteMask = blendAttachments[0].colorWriteMask;
+    VkPipelineColorBlendStateCreateInfo blend{};
+    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    blend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
+    blend.pAttachments = blendAttachments.data();
+
+    std::array<VkDynamicState, 2> dyn{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = static_cast<uint32_t>(dyn.size());
+    dynamic.pDynamicStates = dyn.data();
+
+    VkGraphicsPipelineCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    info.stageCount = 2;
+    info.pStages = stages;
+    info.pVertexInputState = &vertexInput;
+    info.pInputAssemblyState = &ia;
+    info.pViewportState = &vp;
+    info.pRasterizationState = &raster;
+    info.pMultisampleState = &ms;
+    info.pDepthStencilState = &ds;
+    info.pColorBlendState = &blend;
+    info.pDynamicState = &dynamic;
+    info.layout = probesPipelineLayout;
+    info.renderPass = renderPass;
+    info.subpass = 0;
+    VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &probesPipeline);
+    vkDestroyShaderModule(device, vert, nullptr);
+    vkDestroyShaderModule(device, frag, nullptr);
+    if (result != VK_SUCCESS) {
+        LOG_ERROR("[vulkan] probes overlay pipeline creation failed");
+        return false;
+    }
+    return true;
+}
+
 // ---- memory / buffer helpers ----
 
 uint32_t VulkanRenderer::Impl::findMemoryType(uint32_t typeBits, VkMemoryPropertyFlags props) const {
@@ -8054,6 +8166,15 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         recordGeometry(opaqueCulled, meshPipelineCulled, meshPipelineCulledPacked, /*wire=*/false, /*countStats=*/true);
         recordGeometry(opaqueTwoSided, meshPipeline, meshPipelinePacked, /*wire=*/false, /*countStats=*/true);
         recordGeometry(terrainItems, terrainPipeline, VK_NULL_HANDLE, /*wire=*/false, /*countStats=*/true);
+        // THE LIGHT PROBES SHOWN (`overlay probes on`): one draw, six vertices a probe slot, after the opaque geometry
+        if (showProbesFrame && probesPipeline && giProbes > 1 && giSet.on) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, probesPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, probesPipelineLayout, 0, 1, &descriptorSets[currentFrame], 1,
+                                    &frameSlot);
+            vkCmdPushConstants(cmd, probesPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(probesPushFrame),
+                               probesPushFrame);
+            vkCmdDraw(cmd, 6, static_cast<uint32_t>(giProbes), 0, 0);
+        }
         recordGeometry(water, waterPipeline, waterPipelinePacked, /*wire=*/false, /*countStats=*/true);
         recordGeometry(transparent, transparentPipeline, transparentPipelinePacked, /*wire=*/false, /*countStats=*/true);
         // Debug gizmos on top, after everything, with depth off (ADR-0061).
@@ -8283,6 +8404,7 @@ void VulkanRenderer::Impl::drawFrame() {
     const auto cw0 = GpuClock::now();
     vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
     readLumHistogram();   // (this slot's last measurement, now its fence has passed: ADR-0368)
+    readGiDump();         // (...and the probes' copy, `gi?`)
     readRainCover();      // (...and who was under cover, ADR-0616)
     if (pendingSkyDescriptors) {   // the sky view's first frame is drawn: every frame's set 0 now samples it (ADR-0367)
         vkDeviceWaitIdle(device);
@@ -8772,7 +8894,8 @@ bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
               impl->createUiResources() &&
               impl->createShadowPipeline() &&
               impl->createPipeline() &&
-              impl->createSkyPipeline();
+              impl->createSkyPipeline() &&
+              impl->createProbesPipeline();
     if (!ok) {
         LOG_ERROR("[vulkan] initialization failed");
         return false;
@@ -8848,6 +8971,10 @@ void VulkanRenderer::shutdown() {
     if (impl->skyPipelineLayout) vkDestroyPipelineLayout(impl->device, impl->skyPipelineLayout, nullptr);
     impl->skyPipeline = VK_NULL_HANDLE;
     impl->skyPipelineLayout = VK_NULL_HANDLE;
+    if (impl->probesPipeline) vkDestroyPipeline(impl->device, impl->probesPipeline, nullptr);
+    if (impl->probesPipelineLayout) vkDestroyPipelineLayout(impl->device, impl->probesPipelineLayout, nullptr);
+    impl->probesPipeline = VK_NULL_HANDLE;
+    impl->probesPipelineLayout = VK_NULL_HANDLE;
     if (impl->meshPipeline) vkDestroyPipeline(impl->device, impl->meshPipeline, nullptr);
     if (impl->meshPipelineCulled) vkDestroyPipeline(impl->device, impl->meshPipelineCulled, nullptr);
     if (impl->wirePipeline) vkDestroyPipeline(impl->device, impl->wirePipeline, nullptr);
@@ -9776,6 +9903,12 @@ void VulkanRenderer::Impl::destroyGiResources() {
     giPrevIrrImage = giPrevDistImage = VK_NULL_HANDLE;
     giPrevIrrMemory = giPrevDistMemory = giPrevSlotMem = VK_NULL_HANDLE;
     giPrevSlotBuf = VK_NULL_HANDLE;
+    if (giDumpBuf) vkDestroyBuffer(device, giDumpBuf, nullptr);
+    if (giDumpMem) vkFreeMemory(device, giDumpMem, nullptr);
+    giDumpBuf = VK_NULL_HANDLE;
+    giDumpMem = VK_NULL_HANDLE;
+    giDumpBytes = 0;
+    giDumpSlot = -1;
 }
 
 // the atlases (a tile a probe: 8 x 8 irradiance, 16 x 16 distance, 128 probes to an atlas row) and the state buffer,
@@ -10087,10 +10220,75 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     vkCmdPushConstants(cmd, giLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, count, 1, 1);
     giCursor = (giCursor + count) % static_cast<uint32_t>(giProbes);
+    // THE PROBES READ BACK (`gi?`): once, on request, the slot table and the irradiance atlas into a host buffer
+    if (giDumpWanted && giDumpSlot < 0) {
+        const VkDeviceSize slotBytes = static_cast<VkDeviceSize>(giProbes) * 16;
+        const VkDeviceSize irrBytes = static_cast<VkDeviceSize>(giPerRow) * 8 * static_cast<VkDeviceSize>(giRows) * 8 * 8;
+        if (giDumpBytes < slotBytes + irrBytes) {
+            if (giDumpBuf) vkDestroyBuffer(device, giDumpBuf, nullptr);
+            if (giDumpMem) vkFreeMemory(device, giDumpMem, nullptr);
+            giDumpBuf = VK_NULL_HANDLE;
+            giDumpMem = VK_NULL_HANDLE;
+            giDumpBytes = 0;
+            if (createBuffer(slotBytes + irrBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, giDumpBuf, giDumpMem))
+                giDumpBytes = slotBytes + irrBytes;
+        }
+        if (giDumpBuf) {
+            const VkPipelineStageFlags TX = VK_PIPELINE_STAGE_TRANSFER_BIT;
+            imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, CS, TX);
+            bufferBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, CS, TX);
+            VkBufferCopy bc{sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float), 0, slotBytes};
+            vkCmdCopyBuffer(cmd, giStateBuf, giDumpBuf, 1, &bc);
+            VkBufferImageCopy ic{};
+            ic.bufferOffset = slotBytes;
+            ic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            ic.imageExtent = {static_cast<uint32_t>(giPerRow * 8), static_cast<uint32_t>(giRows * 8), 1};
+            vkCmdCopyImageToBuffer(cmd, giIrrImage, VK_IMAGE_LAYOUT_GENERAL, giDumpBuf, 1, &ic);
+            imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, TX, CS);
+            bufferBarrier(VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, TX, CS);
+            giDumpLast.perRow = giPerRow;
+            giDumpLast.rows = giRows;
+            giDumpLast.probes = giProbes;
+            for (int c = 0; c < 2; ++c)
+                for (int k = 0; k < 4; ++k) {
+                    giDumpLast.origin[c][k] = h.origin[c][k];
+                    giDumpLast.counts[c][k] = h.counts[c][k];
+                }
+            giDumpLast.exposure = cpuGlobals.cameraPosition[3];
+            giDumpLast.ambient = cpuGlobals.ambient[0];
+            giDumpSlot = currentFrame;
+            giDumpWanted = false;
+        }
+    }
     // ...read by the scene pass (and the next frame's update)
     imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
     imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
     bufferBarrier(VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS | FS);
+}
+
+// the probes' copy, once its frame's fence has passed (`gi?`)
+void VulkanRenderer::Impl::readGiDump() {
+    if (giDumpSlot != currentFrame || !giDumpMem) return;
+    giDumpSlot = -1;
+    void* p = nullptr;
+    if (vkMapMemory(device, giDumpMem, 0, giDumpBytes, 0, &p) != VK_SUCCESS || !p) return;
+    const std::size_t slotFloats = static_cast<std::size_t>(giDumpLast.probes) * 4;
+    const std::size_t irrHalves = static_cast<std::size_t>(giDumpLast.perRow) * 8 * static_cast<std::size_t>(giDumpLast.rows) * 8 * 4;
+    const float* f = static_cast<const float*>(p);
+    giDumpLast.slots.assign(f, f + slotFloats);
+    const uint16_t* hv = reinterpret_cast<const uint16_t*>(static_cast<const char*>(p) + slotFloats * sizeof(float));
+    giDumpLast.irradiance.assign(hv, hv + irrHalves);
+    vkUnmapMemory(device, giDumpMem);
+    giDumpLast.valid = true;
+}
+
+void VulkanRenderer::requestGiDump() { impl->giDumpWanted = true; }
+
+bool VulkanRenderer::giDump(GiProbeDump& out) const {
+    if (!impl->giDumpLast.valid) return false;
+    out = impl->giDumpLast;
+    return true;
 }
 
 bool VulkanRenderer::giGroundColumns(int box, const Vec3& camera, double& x0, double& z0, double& spacing, int& nx, int& nz) const {
@@ -11357,6 +11555,16 @@ void VulkanRenderer::endFrame() {
     impl->debugViewFrame = debugView;
     impl->giSurfacesFrame = giSurfaces;   // (the light probes' light on surfaces this frame: `overlay gi`)
     impl->rayHitLookFrame = rayHitLook;   // (what a ray's hit takes of the scene pass's look: `overlay hitlook`)
+    impl->showProbesFrame = showProbes;   // (the light probes shown: `overlay probes`)
+    {
+        float* pp = impl->probesPushFrame;
+        pp[0] = 0.1f;    // (a disc 0.2 m across, whatever its box: Glenn, readable among the room's things)
+        pp[1] = probesPickOnly && probesPickSet ? 1.0f : 0.0f;
+        pp[2] = probesShaded ? 1.0f : 0.0f;
+        pp[3] = 0.0f;
+        for (int k = 0; k < 3; ++k) pp[4 + k] = probesPick[k];
+        pp[7] = probesPickSet ? 1.0f : 0.0f;
+    }
     // Carry the debug-view selector into the globals UBO (the unused counts.w) so
     // the lit pass can write debug content (shadow/albedo/facing/cascades/depth)
     // into the HDR target; composite shows those raw. Buffer views (AO/SSR/

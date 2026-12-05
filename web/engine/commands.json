@@ -228,6 +228,12 @@
   "usage": "get <key>"
  },
  {
+  "name": "gi?",
+  "owner": "engine",
+  "summary": "The light probes round a point, read back from the GPU: the eight of the fine box round it, each live or dead and the light it holds up, down and sideways, and what a 0.7 surface there would show before the tone map. Each call reads the copy the last one asked for and asks for a fresh one: call twice.",
+  "usage": "gi? <x y z>"
+ },
+ {
   "name": "ground?",
   "owner": "engine",
   "summary": "With x z, ask about the ground there (carved field, road lift, nearest deck height); alone, read the answer.",
@@ -374,8 +380,8 @@
  {
   "name": "overlay",
   "owner": "engine",
-  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's colour, the wet, the lamps round the camera; ADR-0640), or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
-  "usage": "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|master|agents|cones|nav|plan|brain> <on|off>"
+  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's colour, the wet, the lamps round the camera; ADR-0640), the light probes themselves (probes: a disc a probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; `overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, `shaded off` shows the rings' colours flat), or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
+  "usage": "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off> | overlay probes at <x y z> | overlay probes only|shaded <on|off>"
  },
  {
   "name": "panels",

@@ -5708,9 +5708,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // lot, grown as a lineup grows it (its dice, the slenderness cap on this plan), at the lot's coreness
             // or the one the level asks for. A sculpted site (a store, a depot, a campus, a paseo) keeps its own.
             std::string recipeHere = p.recipe;   // (...or the one named for this lot's block: LotParams::recipeAt)
+            const LotParams::RecipeAt* namedHere = nullptr;
             if (cand.block >= 0)
                 for (const LotParams::RecipeAt& r : p.recipeAt)
-                    if (pointInPolygon(binfos[static_cast<std::size_t>(cand.block)].foot, r.at)) recipeHere = r.recipe;
+                    if (pointInPolygon(binfos[static_cast<std::size_t>(cand.block)].foot, r.at)) { recipeHere = r.recipe; namedHere = &r; }
             if (!recipeHere.empty() && !lot.bigBox && !lot.depot && !lot.campus && !lot.paseo) {
                 BuildingRecipe named;
                 const Real cz = p.recipeCoreness >= 0 ? std::clamp(p.recipeCoreness, Real(0), Real(1)) : coreness;
@@ -5719,6 +5720,11 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     rec = std::move(named);
                     if (p.recipeStairs) rec.params.stairPlace = p.recipeStairs;
                     if (p.recipeLifts) rec.params.liftBanks = p.recipeLifts;
+                    if (namedHere && namedHere->floors > 0) {   // (the level's fixed storeys: no setback past them)
+                        rec.params.floors = namedHere->floors;
+                        rec.params.setbackFloors = 0;
+                    }
+                    if (namedHere && namedHere->curtain >= 0) rec.params.curtainWall = namedHere->curtain == 1;
                 } else
                     LOG_ERROR << "[citylots] citysim.recipe '" << recipeHere << "' is not an architect recipe";
             }

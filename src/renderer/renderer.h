@@ -5,6 +5,7 @@
 #include "../handle.h"
 #include "../lens_params.h"
 #include "cascade_fit.h"   // CascadeFit (shadowCascades)
+#include "gi_dump.h"      // GiProbeDump (`gi?`)
 #include <array>
 #include <vector>
 #include <memory>
@@ -1110,6 +1111,10 @@ public:
                                  int& /*nz*/) const { return false; }
     virtual void setGiGround(int /*box*/, double /*x0*/, double /*z0*/, double /*spacing*/, int /*nx*/, int /*nz*/,
                              const std::vector<float>& /*heights*/) {}
+    // THE PROBES READ BACK (`gi?`, gi_dump.h): requestGiDump copies them once at the next update; giDump hands over the
+    // last copy (false: none yet)
+    virtual void requestGiDump() {}
+    virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
                              float /*memoryShare*/, const float /*rules*/[3]) {}
 
@@ -1348,6 +1353,14 @@ public:
     // THE LIGHT PROBES' LIGHT ON SURFACES, live (ADR-0627; `overlay gi on|off`): off, surfaces take the sky's light as
     // without them, while the probes go on gathering -- the A/B in one viewer, the same moon and clouds either way
     bool giSurfaces = true;
+    // THE LIGHT PROBES SHOWN (`overlay probes on|off`, the Debug window; room-probes plan step 0): a disc a probe, lit by
+    // its stored light, ringed by its box (cyan fine, yellow coarse), magenta when dead; probesPick (`overlay probes at
+    // x y z`) rings the probes that point reads in white, and probesPickOnly hides the rest
+    bool showProbes = false;
+    bool probesShaded = true;
+    bool probesPickOnly = false;
+    bool probesPickSet = false;
+    float probesPick[3] = {0.0f, 0.0f, 0.0f};
     // WHAT A RAY'S HIT TAKES OF THE SCENE PASS'S LOOK, live (ADR-0640; `overlay hitlook on|off`): its procedural surface's
     // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
     // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)

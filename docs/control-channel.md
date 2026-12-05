@@ -40,7 +40,9 @@ info
 camera <x> <y> <z> <pitchDeg> <yawDeg>    # stages + detaches the freecam
 camera?
 shot <path.png>                            # arms; the file lands next frame
-overlay <ui|hud|debug|lamplights|master|agents|cones|nav|plan> <on|off>
+overlay <ui|hud|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off>
+overlay probes at <x y z>         # the light probes shown: ring in white the ones
+overlay probes only|shaded <on|off>  # that point reads; hide the rest; lit or flat
 clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]
                                   # the cloud deck live; a knob not named is
                                   # left alone (weather other than off wins)
