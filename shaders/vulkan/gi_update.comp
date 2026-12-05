@@ -123,13 +123,15 @@ void main() {
     const bool underground = hasGround && probeP.y < groundHere - 0.05;
     vec3 dir = normalize(frameTurn(uint(giAtlas.z)) * fibonacciDir(lane, RAYS));
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsOpaqueEXT, 0xFF, probeP, 0.02, dir, pc.maxDist);
-    while (rayQueryProceedEXT(q)) {}
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsNoneEXT, RT_MASK_SOLID, probeP, 0.02, dir, pc.maxDist);
+    RT_TRACE(q, dir);
     vec3 rad;
     float dist;
+    float reach = pc.maxDist;   // (how far the ray went before meeting anything solid: the glass's test below)
     bool backHit = false;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         dist = rayQueryGetIntersectionTEXT(q, true);
+        reach = dist;
         RtSurface hit = rtSurfaceAt(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),
                                     rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
                                     rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true), dir);
@@ -183,7 +185,23 @@ void main() {
                 gnd.indoor = false;
                 rad = rtShade(gnd, dir, rtSkyFill(gnd) * g.ambient.rgb);
                 dist = t;
+                reach = t;
             }
+        }
+    }
+    // GLASS ON THE WAY (ADR-0648): a window is a wall to the probe's sight -- its distance record ends at the pane, so a
+    // probe outside a facade does not pass the visibility test for the room's ceiling behind it -- while the light that
+    // came through it (the street, the sky, the room) still arrives, dimmed by the pane's own transmittance
+    bool throughGlass = false;
+    if (!backHit && !underground) {
+        rayQueryEXT gq;
+        rayQueryInitializeEXT(gq, nearScene, gl_RayFlagsOpaqueEXT, RT_MASK_GLASS, probeP, 0.02, dir, reach);
+        while (rayQueryProceedEXT(gq)) {}
+        if (rayQueryGetIntersectionTypeEXT(gq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+            const float opacity = uintBitsToFloat(inst[rayQueryGetIntersectionInstanceCustomIndexEXT(gq, true)].opacityBits);
+            rad *= clamp(1.0 - 0.4 * opacity, 0.0, 1.0);   // (the pane's transmittance, the scene pass's rule: mesh.frag's glass as a filter)
+            dist = rayQueryGetIntersectionTEXT(gq, true);
+            throughGlass = true;
         }
     }
     if (underground) {
@@ -193,12 +211,13 @@ void main() {
     }
     // THE MISSES VIEW (debug view 14, ADR-0628): what the probe's rays met, in place of their light -- blue a surface
     // or the ground, red nothing going up (out through a roof or a ceiling), green nothing going sideways (out through
-    // a wall, a shopfront's glass, an open door); black a back face. A surface reads the shares of its light by where
+    // a wall, an open door); cyan through glass (ADR-0648); black a back face. A surface reads the shares of its light by where
     // it came from.
     const bool debugMisses = g.counts.w == 14;
     if (debugMisses && !underground && !backHit) {
         const bool missed = dist >= pc.maxDist;
-        rad = !missed ? vec3(0.0, 0.0, 1.0) : (dir.y > 0.35 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
+        rad = throughGlass ? vec3(0.0, 1.0, 1.0)
+            : !missed ? vec3(0.0, 0.0, 1.0) : (dir.y > 0.35 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
     }
     // (a ray's light kept under 16 times the screen's white: a hit beside a lamp -- its own housing a hand's width
     // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare)

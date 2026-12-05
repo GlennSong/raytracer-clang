@@ -519,7 +519,7 @@ struct VulkanRenderer::Impl {
         float albedoRough[4];
         float emissionMetal[4];
         VkDeviceAddress vertices, indices;
-        uint32_t strideWords, packed, flags, pad;
+        uint32_t strideWords, packed, flags, pad;   // (pad: the material's opacity, a float's bits -- ADR-0648)
     };
     static_assert(sizeof(RtInstGpu) == 64, "rt_reflect.comp's RtInst");
     std::vector<RtInstGpu> rtRows;
@@ -9646,6 +9646,12 @@ bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::I
     row.strideWords = m->packed ? 8u : 14u;
     row.packed = m->packed ? 1u : 0u;
     row.flags = mat.flags;
+    // (glass: its own mask bit, and its opacity in the row's last word -- what a probe's ray takes through it, ADR-0648)
+    const bool glass = mat.opacity < 0.999f;
+    in.mask = glass ? RtScene::kGlass : RtScene::kSolid;
+    in.frontOnly = (mat.flags & RenderMaterial::FLAG_FRONT_ONLY) != 0;
+    const float opacity = std::clamp(mat.opacity, 0.0f, 1.0f);
+    std::memcpy(&row.pad, &opacity, sizeof(float));
     return true;
 }
 

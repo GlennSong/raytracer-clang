@@ -719,7 +719,9 @@ void RenderSystem::render(FrameContext& ctx) {
         const Vec3 eye = cam.position;
         auto moves = [](DrawClass c) { return c == DrawClass::SimBody; };
         auto takes = [&](DrawClass c, const RenderMaterial& m) {
-            return hits[static_cast<int>(c)] && m.opacity >= 0.999f &&
+            // (glass -- a transparent part -- is in too since ADR-0648, under its own mask bit: the reflections and the sun's
+            // shadow rays pass it, the light probes' rays stop at it, so a probe outside a facade does not see the rooms)
+            return hits[static_cast<int>(c)] &&
                    !(m.flags & (RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS));
         };
         // (the moving or the static ones, into `out`)

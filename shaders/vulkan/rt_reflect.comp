@@ -55,8 +55,8 @@ void main() {
     vec3 R = reflect(V, N);
 
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsOpaqueEXT, 0xFF, P + N * 0.03, 0.02, R, pc.rules.x * 2.0);
-    while (rayQueryProceedEXT(q)) {}
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsNoneEXT, RT_MASK_SOLID, P + N * 0.03, 0.02, R, pc.rules.x * 2.0);
+    RT_TRACE(q, R);
     vec3 col;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         RtSurface hit = rtSurfaceAt(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),

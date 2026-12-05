@@ -30,8 +30,12 @@ struct RtInst {
     uint strideWords;     // 8: the 32-byte packed vertex, 14: the 56-byte full one
     uint packed;
     uint flags;           // RenderMaterial flags (32: emission tinted by the vertex colour)
-    uint pad;
+    uint opacityBits;     // the material's opacity, a float's bits (ADR-0648: below 1, glass)
 };
+// THE RAY MASK BITS (ADR-0648; RtScene::kSolid / kGlass): every ray but a light probe's traces the solid ones only, so a
+// reflection and the sun see through glass; a probe's ray stops at glass too (gi_update.comp)
+const uint RT_MASK_SOLID = 0x01u, RT_MASK_GLASS = 0x02u;
+
 layout(set = 1, binding = RT_SCENE_BINDING) uniform accelerationStructureEXT nearScene;
 layout(std430, set = 1, binding = RT_INSTS_BINDING) readonly buffer RtInsts { RtInst inst[]; };
 
@@ -39,6 +43,29 @@ vec3 rtVertexPos(Words vb, uint stride, uint v) {
     uint b = v * stride;
     return vec3(uintBitsToFloat(vb.w[b]), uintBitsToFloat(vb.w[b + 1]), uintBitsToFloat(vb.w[b + 2]));
 }
+
+// A FRONT-FACE-ONLY PANE (RenderMaterial::FLAG_FRONT_ONLY: a facade's exterior window) is not there from behind, for a
+// ray as for the eye -- from inside a room the facade's pane is skipped and the room's own clear pane shows out. Such
+// instances are built non-opaque (RtScene::Instance::frontOnly), so the trace hands each of their triangles here: kept
+// when the ray meets its front (the engine's front faces wind clockwise from their normal's side, as rtSurfaceAt reads
+// them). Every trace runs its loop through RT_TRACE. (Before, a probe's ray from a room met the pane's back and took it
+// for the inside of a wall: no daylight through any window -- the black office ceilings, 2026-12-05.)
+bool rtCandidateFacesRay(rayQueryEXT q, vec3 dir) {
+    const int id = rayQueryGetIntersectionInstanceCustomIndexEXT(q, false);
+    const int prim = rayQueryGetIntersectionPrimitiveIndexEXT(q, false);
+    const mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(q, false);
+    RtInst I = inst[id];
+    Words ib = Words(I.indices);
+    Words vb = Words(I.vertices);
+    uint i0 = ib.w[prim * 3], i1 = ib.w[prim * 3 + 1], i2 = ib.w[prim * 3 + 2];
+    vec3 w0 = o2w * vec4(rtVertexPos(vb, I.strideWords, i0), 1.0), w1 = o2w * vec4(rtVertexPos(vb, I.strideWords, i1), 1.0),
+         w2 = o2w * vec4(rtVertexPos(vb, I.strideWords, i2), 1.0);
+    return dot(cross(w1 - w0, w2 - w0), dir) > 0.0;
+}
+#define RT_TRACE(q, dir) \
+    while (rayQueryProceedEXT(q)) \
+        if (rayQueryGetIntersectionTypeEXT(q, false) == gl_RayQueryCandidateIntersectionTriangleEXT && rtCandidateFacesRay(q, dir)) \
+            rayQueryConfirmIntersectionEXT(q)
 // ...its texture coordinates (the packed vertex's at bytes 20-27, the full one's at 36-43)
 vec2 rtVertexUV(Words vb, uint stride, uint packed, uint v) {
     uint b = v * stride + (packed != 0u ? 5u : 9u);
@@ -53,9 +80,8 @@ vec3 rtVertexColor(Words vb, uint stride, uint packed, uint v) {
 // is the sun hidden from p? (any hit in the near scene; beyond it, the cascades' word is not available here)
 float rtSunVisible(vec3 p, vec3 n, vec3 toSun) {
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT, 0xFF,
-                          p + n * 0.05, 0.01, toSun, 2000.0);
-    while (rayQueryProceedEXT(q)) {}
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_SOLID, p + n * 0.05, 0.01, toSun, 2000.0);
+    RT_TRACE(q, toSun);
     return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
 }
 

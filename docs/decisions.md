@@ -29235,3 +29235,29 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 8. `roomDay` in mesh.frag is now `indoorSkyFill() * 0.7`.
 
 **Not done:** the sky items from the same review are ADR-0647.
+
+## ADR-0648: Daylight through the windows: the rays see out through a facade from inside, and glass stops a light probe's sight but not its light
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *Ray scene:* the one set of nearby geometry that every traced ray meets: the light probes' rays, the reflection rays, and the sun's shadow rays (ADR-0376).
+- *Light probe:* a point that records the light arriving from every direction by casting rays (ADR-0627).
+- *Front-face-only pane* (`FLAG_FRONT_ONLY`): a facade's exterior window. The eye skips it from behind, so from inside a room you see out through the room's own clear pane.
+- *Mask bit:* a per-instance label that a ray can ask to meet or ignore.
+
+**What was wrong:**
+1. **No daylight came in through any curtain wall.** The ray scene had back-face culling off, so a probe's ray from inside a room met the exterior pane's back. It took that as the inside of a wall: no light, and a vote toward "dead". Every glass office was lit only through its doors. Measured in prefab_street's glass office at 14:00: a ceiling 1.5 m from the glass got 0.002 (display value at the room's exposure), where the street seen through the pane should give about 0.1. The ceilings were black even with the eye adapted to the room. It was so before ADR-0645 and 0646 too, which is why their before/after shots looked equally dark.
+2. **Transparent glass was missing from the ray scene** (opacity < 0.999 was left out). So a probe outside a facade saw straight into the room behind it and lit its ceiling (the ragged patches along the glass, ADR-0645).
+
+**What changed:**
+1. A front-face-only pane goes into the ray scene as a non-opaque instance (`RtScene::Instance::frontOnly`). Every trace runs through one loop, `RT_TRACE` in rt_hit.glsl, which keeps such a pane's triangle only when the ray meets its front, the eye's rule. This applies to the probe gather, the reflection rays and the sun's shadow ray.
+2. Transparent glass is in the ray scene under its own mask bit (`kGlass`; everything else is `kSolid`).
+   - The reflection rays and the sun's shadow rays trace the solid bit only, so nothing changes for them.
+   - A probe's ray traces the solid bit, then the glass bit up to its solid hit. A pane on the way ends the ray's distance record there, so a probe outside a facade fails the visibility test for the room behind it. The light that came through (the street, the sky, the room) still arrives, times the pane's transmittance, 1 − 0.4 × opacity: the scene pass's own glass rule.
+   - The material's opacity rides in the hit row's spare word.
+   - Debug view 14 shows rays that passed glass in cyan.
+
+**Measured** (prefab_street, glass office, 14:00 clear, 60 s settled, `gi?`): light on a ceiling 0.002 → 0.11 at 1.5 m from the glass, 0.0015 → 0.054 mid-room, 0.0024 → 0.22 by the stair. That is 6–25% of the outdoor ground-lit value, as expected near a full-height glass wall. The room's exposure is 2.9; the ceiling reads a warm grey. Shots in ~/Pictures/Raytracer/gi/frontonly_*.png.
+
+**Cost:** the three solid traces lose the "all opaque" flag, so the driver hands the shader the front-only panes' candidate triangles. A probe ray adds one glass-only trace. The ray scene grows by the transparent parts within reach.
