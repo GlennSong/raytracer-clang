@@ -1560,9 +1560,8 @@ void main() {
             // in it. Under the physical sky both come in its units: the old unitless 0.35 of the ambient strength,
             // pre-exposed for a night room, turned every window white -- Glenn, 2026-11-08)
             float glowScale = skyIsPhysical() ? g.skyPhysical3.z : 1.0;
-            vec3 roomDay = skyIsPhysical()
-                ? vec3(dot(skyIrradianceSH(vec3(0.0, 1.0, 0.0)), vec3(0.2126, 0.7152, 0.0722)) * 0.30 * 0.7)
-                : g.ambient.rgb * 0.35;
+            vec3 roomDay = skyIsPhysical() ? indoorSkyFill() * 0.7   // (the rooms' sky: the one rule, sky_physical.glsl)
+                                           : g.ambient.rgb * 0.35;
             vec3 reflected = own ? fs * (roomDay + roomRadiance(inWorldPos) + ceilingPanels(inWorldPos, Rv) * glowScale)
                                  : prefiltered * fs * g.ambient.rgb * ambientShadow;
             float F = clamp(max(fs.r, max(fs.g, fs.b)), 0.0, 1.0);
@@ -1596,6 +1595,6 @@ void main() {
 #ifdef PROBE_CAPTURE
     outNormal = vec4(N * 0.5 + 0.5, roughness);   // a probe's G-buffer (RGBA16F) keeps its own layout: probe_relight.comp
 #else
-    outNormal = gbufEncode(N, roughness, specWeight);   // world normal (SSAO), roughness (SSR, rays), reflection weight
+    outNormal = gbufEncode(N, roughness, specWeight, indoorSurface);   // world normal (SSAO), roughness + room bit (SSR, rays), reflection weight
 #endif
 }

@@ -36,7 +36,7 @@ void main() {
     float depth = texture(depthTex, inUV).r;
     if (depth <= 0.0) return;                       // sky: no reflection (reverse-Z far = 0)
 
-    vec4 nr = texture(normalTex, inUV);
+    vec4 nr = gbufFetch(normalTex, inUV);
     float roughness = gbufRoughness(nr);
     if (roughness > pc.maxRoughness) return;        // too rough to mirror
 

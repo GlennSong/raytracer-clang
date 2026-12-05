@@ -44,7 +44,7 @@ void main() {
     vec2 uv = (vec2(px) + 0.5) / vec2(size);
     float depth = textureLod(depthTex, uv, 0.0).r;
     if (depth <= 0.0) return;                              // the sky
-    vec4 nr = textureLod(normalTex, uv, 0.0);
+    vec4 nr = gbufFetch(normalTex, uv);
     float roughness = gbufRoughness(nr);
     if (roughness > pc.rules.z) return;                    // rough: the screen-space and probe reflections stand
     vec3 P = reconstructWorld(uv, depth);
@@ -69,7 +69,7 @@ void main() {
     } else {
         // past the near scene: the probe's (faked) reflection, and the sky past that
         vec3 fallback = skyIsPhysical() ? textureLod(skyCubeTex, R, roughness * 5.0).rgb : g.skyHorizon.rgb;
-        col = probeReflection(P, R, roughness, fallback, false);   // (the G-buffer has no indoor bit yet: the street's)
+        col = probeReflection(P, R, roughness, fallback, gbufIndoor(nr));   // (a room's surface: the storey's probe, ADR-0646)
     }
     // the share of the probe's reflection the scene pass took out here (mesh.frag's rule, exactly), times the
     // surface's own reflection weight

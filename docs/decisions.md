@@ -29208,3 +29208,30 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 - the 0.6 m normal bias on jambs thinner than that.
 
 **Checks:** to come in a GPU slot -- the store interior and a top floor's ceiling edge, before and after; Glenn's window frames from inside.
+
+## ADR-0646: The light probes, second pass: no seam at the fine box's edge, the update reads last frame's probes, and rooms keep their own reflections
+
+**Date:** 2026-12-04. **Status:** done; checks on screen to come.
+
+**Words used here:**
+- *Light probes:* points on a grid that each record the light arriving from every direction (ADR-0627).
+- *Fine box / coarse box:* the two grids round the camera. The fine one is 2.5 m between probes, the coarse one 7.5 m.
+- *Atlas:* the one image that holds every probe's record, one tile a probe.
+- *Dispatch:* one run of the compute shader that updates this frame's share of the probes.
+- *G-buffer:* the second image the scene pass writes, holding each pixel's normal, roughness and reflection weight for the later passes.
+
+**What was wrong** (cold review of ADR-0627 and ADR-0645, items 5 to 8):
+
+5. **A seam where the fine box ends.** A surface used the fine box whenever it was inside it, and the coarse box otherwise. Each box faded only toward its own edge, so there was a step in brightness at the fine box's edge.
+6. **The update read probes it was writing.** A probe ray that hits a surface lights it with the probes' own light (the bounce). It read the atlas that the same dispatch was writing, so a ray could read a neighbour's tile half written. The result depended on which group ran first.
+7. **Reflections near the camera took the street's light indoors.** The reflection rays (rt_reflect) fall back to the reflection probes when they miss. They could not tell a room's surface from the street's, so a room's floor reflected the street probe.
+8. **Two rules for a room's sky.** mesh.frag worked out the sky light inside a room with its own formula rather than `indoorSkyFill()`, the one rule in sky_physical.glsl.
+
+**What changed:**
+
+5. The lookup is split per box (`giCascadeAt`). Well inside the fine box, only the fine box is read. Over the fine box's fade band, its light is blended into the coarse box's by the fine box's fade. A room's surface that the fine box rules out still takes no probe light (ADR-0645).
+6. Before the dispatch, the two atlases and the slot table are copied into last frame's copies, and the update's bounce reads those (`GI_READS_PREV`, set 1 bindings 8 to 10). The copies cost about 14 MB of video memory and two image copies a frame at the default 24 x 8 x 24 boxes.
+7. The G-buffer's roughness channel keeps roughness in its low 7 bits and a room bit in its top bit (`gbufEncode(..., indoor)`, `gbufIndoor`). SSR, the reflection rays and the debug view read that channel at its nearest texel (`gbufFetch`), because a filtered read would mix the bit into the roughness at an edge. The rays' miss now passes the room bit to `probeReflection`, as mesh.frag does.
+8. `roomDay` in mesh.frag is now `indoorSkyFill() * 0.7`.
+
+**Not done:** the sky items from the same review are ADR-0647.

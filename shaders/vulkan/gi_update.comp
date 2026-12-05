@@ -14,6 +14,7 @@
 // border copied for the filter. A probe whose rays mostly meet back faces is inside geometry: marked dead, the
 // surfaces leave it out. A probe new to its slot (the box scrolled) starts afresh.
 #define GI_STATE_WRITABLE
+#define GI_READS_PREV
 #define TERRAIN_NO_DERIVATIVES
 // (a probe's hit lit as the probe relight lights a texel: diffuse only -- a highlight is where an eye stands, and a
 // probe's rays are no eye; with it, the sun's glint off a glass facade went into the probes at up to 16x white and

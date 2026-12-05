@@ -544,6 +544,13 @@ struct VulkanRenderer::Impl {
     VkImageView giIrrView = VK_NULL_HANDLE, giDistView = VK_NULL_HANDLE;
     VkBuffer giStateBuf = VK_NULL_HANDLE;
     VkDeviceMemory giStateMem = VK_NULL_HANDLE;
+    // LAST FRAME'S PROBES (ADR-0646): the atlases and slots as the update found them, what its rays' bounce reads -- not
+    // the ones its own dispatch is writing (a tile half-written by a neighbouring group)
+    VkImage giPrevIrrImage = VK_NULL_HANDLE, giPrevDistImage = VK_NULL_HANDLE;
+    VkDeviceMemory giPrevIrrMemory = VK_NULL_HANDLE, giPrevDistMemory = VK_NULL_HANDLE;
+    VkImageView giPrevIrrView = VK_NULL_HANDLE, giPrevDistView = VK_NULL_HANDLE;
+    VkBuffer giPrevSlotBuf = VK_NULL_HANDLE;
+    VkDeviceMemory giPrevSlotMem = VK_NULL_HANDLE;
     int giProbes = 0, giPerRow = 1, giRows = 1;
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
@@ -9756,6 +9763,18 @@ void VulkanRenderer::Impl::destroyGiResources() {
     giIrrImage = giDistImage = VK_NULL_HANDLE;
     giIrrMemory = giDistMemory = giStateMem = VK_NULL_HANDLE;
     giStateBuf = VK_NULL_HANDLE;
+    if (giPrevIrrView) vkDestroyImageView(device, giPrevIrrView, nullptr);
+    if (giPrevDistView) vkDestroyImageView(device, giPrevDistView, nullptr);
+    if (giPrevIrrImage) vkDestroyImage(device, giPrevIrrImage, nullptr);
+    if (giPrevDistImage) vkDestroyImage(device, giPrevDistImage, nullptr);
+    if (giPrevIrrMemory) vkFreeMemory(device, giPrevIrrMemory, nullptr);
+    if (giPrevDistMemory) vkFreeMemory(device, giPrevDistMemory, nullptr);
+    if (giPrevSlotBuf) vkDestroyBuffer(device, giPrevSlotBuf, nullptr);
+    if (giPrevSlotMem) vkFreeMemory(device, giPrevSlotMem, nullptr);
+    giPrevIrrView = giPrevDistView = VK_NULL_HANDLE;
+    giPrevIrrImage = giPrevDistImage = VK_NULL_HANDLE;
+    giPrevIrrMemory = giPrevDistMemory = giPrevSlotMem = VK_NULL_HANDLE;
+    giPrevSlotBuf = VK_NULL_HANDLE;
 }
 
 // the atlases (a tile a probe: 8 x 8 irradiance, 16 x 16 distance, 128 probes to an atlas row) and the state buffer,
@@ -9770,16 +9789,22 @@ bool VulkanRenderer::Impl::createGiResources() {
     giProbes = probes;
     giPerRow = std::min(probes, 128);
     giRows = (probes + giPerRow - 1) / giPerRow;
-    const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    if (!createColorTarget(static_cast<uint32_t>(giPerRow * 8), static_cast<uint32_t>(giRows * 8), VK_FORMAT_R16G16B16A16_SFLOAT, use,
-                           giIrrImage, giIrrMemory, giIrrView) ||
-        !createColorTarget(static_cast<uint32_t>(giPerRow * 16), static_cast<uint32_t>(giRows * 16), VK_FORMAT_R16G16_SFLOAT, use,
-                           giDistImage, giDistMemory, giDistView))
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+                                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    const VkImageUsageFlags prevUse = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    const uint32_t irrW = static_cast<uint32_t>(giPerRow * 8), irrH = static_cast<uint32_t>(giRows * 8);
+    const uint32_t distW = static_cast<uint32_t>(giPerRow * 16), distH = static_cast<uint32_t>(giRows * 16);
+    if (!createColorTarget(irrW, irrH, VK_FORMAT_R16G16B16A16_SFLOAT, use, giIrrImage, giIrrMemory, giIrrView) ||
+        !createColorTarget(distW, distH, VK_FORMAT_R16G16_SFLOAT, use, giDistImage, giDistMemory, giDistView) ||
+        !createColorTarget(irrW, irrH, VK_FORMAT_R16G16B16A16_SFLOAT, prevUse, giPrevIrrImage, giPrevIrrMemory, giPrevIrrView) ||
+        !createColorTarget(distW, distH, VK_FORMAT_R16G16_SFLOAT, prevUse, giPrevDistImage, giPrevDistMemory, giPrevDistView))
         return false;
     const VkDeviceSize bytes = sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float) + static_cast<VkDeviceSize>(probes) * 16;
     giGroundDirty[0] = giGroundDirty[1] = !giGroundH[0].empty() || !giGroundH[1].empty();
-    if (!createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-                      giStateBuf, giStateMem))
+    if (!createBuffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, giStateBuf, giStateMem) ||
+        !createBuffer(static_cast<VkDeviceSize>(probes) * 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, giPrevSlotBuf, giPrevSlotMem))
         return false;
     giFresh = true;
     giCursor = 0;
@@ -9807,30 +9832,36 @@ void VulkanRenderer::Impl::writeGlobalGi(int frame) {
 }
 
 // gi_update.comp's pipeline: set 0 the frame's, set 1 the near scene (0), the hit rows (1), the two atlases (2, 3)
+// the update's set 1 (gi_update.comp): 0 the near scene, 1 its rows, 2-3 the atlases written, 4-7 the terrain's layers,
+// 8-9 last frame's atlases read, 10 last frame's slots
+constexpr int kGiBindings = 11;
+constexpr VkDescriptorType kGiBindingTypes[kGiBindings] = {
+    VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,              VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,     VK_DESCRIPTOR_TYPE_STORAGE_BUFFER};
+
 bool VulkanRenderer::Impl::ensureGiPipeline() {
     if (giPipe) return true;
     if (giPipeFailed) return false;
     giPipeFailed = true;
-    VkDescriptorSetLayoutBinding b[8]{};   // (+ 4..7 the terrain's layer textures: rays landing on the ground)
-    const VkDescriptorType types[8] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-    for (int k = 0; k < 8; ++k) {
+    // (+ 4..7 the terrain's layer textures: rays landing on the ground; 8..10 last frame's atlases and slots, ADR-0646)
+    VkDescriptorSetLayoutBinding b[kGiBindings]{};
+    for (int k = 0; k < kGiBindings; ++k) {
         b[k].binding = static_cast<uint32_t>(k);
-        b[k].descriptorType = types[k];
+        b[k].descriptorType = kGiBindingTypes[k];
         b[k].descriptorCount = 1;
         b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo li{};
     li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = 8;
+    li.bindingCount = kGiBindings;
     li.pBindings = b;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &giSetLayout) != VK_SUCCESS) return false;
     VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * MAX_FRAMES_IN_FLIGHT},
                                   {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4 * MAX_FRAMES_IN_FLIGHT}};
+                                  {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 6 * MAX_FRAMES_IN_FLIGHT}};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pi.maxSets = MAX_FRAMES_IN_FLIGHT;
@@ -9908,12 +9939,18 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         imageBarrier(giDistImage, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TX);
         const VkClearColorValue zero{};
         const VkImageSubresourceRange all{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        imageBarrier(giPrevIrrImage, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TX);
+        imageBarrier(giPrevDistImage, VK_IMAGE_LAYOUT_UNDEFINED, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, TX);
         vkCmdClearColorImage(cmd, giIrrImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
         vkCmdClearColorImage(cmd, giDistImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        vkCmdClearColorImage(cmd, giPrevIrrImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+        vkCmdClearColorImage(cmd, giPrevDistImage, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
         vkCmdFillBuffer(cmd, giStateBuf, 0, VK_WHOLE_SIZE, 0xBF800000u);
         const VkAccessFlags RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
         imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
+        imageBarrier(giPrevIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, TX, TX);
+        imageBarrier(giPrevDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, TX, TX);
         bufferBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, RW, TX, CS | FS);
         giFresh = false;
     }
@@ -9966,28 +10003,60 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         const GpuTexture* t = giTerrainTex[k].valid() ? textures.get(giTerrainTex[k]) : nullptr;
         layer[k] = {textureSampler, t && t->view ? t->view : defaultTexture.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     }
-    VkWriteDescriptorSet w[8]{};
-    const VkDescriptorType types[8] = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER};
-    for (int k = 0; k < 8; ++k) {
+    VkDescriptorImageInfo prevIrr{brdfLutSampler, giPrevIrrView, VK_IMAGE_LAYOUT_GENERAL};   // (clamp + linear, as set 0's)
+    VkDescriptorImageInfo prevDist{brdfLutSampler, giPrevDistView, VK_IMAGE_LAYOUT_GENERAL};
+    VkDescriptorBufferInfo prevSlots{giPrevSlotBuf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w[kGiBindings]{};
+    for (int k = 0; k < kGiBindings; ++k) {
         w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w[k].dstSet = giSets[f];
         w[k].dstBinding = static_cast<uint32_t>(k);
         w[k].descriptorCount = 1;
-        w[k].descriptorType = types[k];
-        if (k >= 4) w[k].pImageInfo = &layer[k - 4];
+        w[k].descriptorType = kGiBindingTypes[k];
+        if (k >= 4 && k < 8) w[k].pImageInfo = &layer[k - 4];
     }
     w[0].pNext = &asw;
     w[1].pBufferInfo = &rows;
     w[2].pImageInfo = &irr;
     w[3].pImageInfo = &dist;
-    vkUpdateDescriptorSets(device, 8, w, 0, nullptr);
+    w[8].pImageInfo = &prevIrr;
+    w[9].pImageInfo = &prevDist;
+    w[10].pBufferInfo = &prevSlots;
+    vkUpdateDescriptorSets(device, kGiBindings, w, 0, nullptr);
     const VkAccessFlags RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    // (last frame's reads of the atlases -- the scene pass's -- before this frame's writes)
-    imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
-    imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS | FS, CS);
+    // LAST FRAME'S PROBES, copied aside (ADR-0646): what this dispatch's bounce reads, so no group reads a tile another
+    // is writing. (Last frame's reads of the atlases -- the scene pass's and the update's -- before the copy, and before
+    // this frame's writes)
+    {
+        const VkPipelineStageFlags TX = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, CS | FS, TX);
+        imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT, CS | FS, TX);
+        imageBarrier(giPrevIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, TX);
+        imageBarrier(giPrevDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS, TX);
+        const uint32_t pr = static_cast<uint32_t>(giPerRow), rows = static_cast<uint32_t>(giRows);
+        VkImageCopy ic{};
+        ic.srcSubresource = ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        ic.extent = {pr * 8, rows * 8, 1};
+        vkCmdCopyImage(cmd, giIrrImage, VK_IMAGE_LAYOUT_GENERAL, giPrevIrrImage, VK_IMAGE_LAYOUT_GENERAL, 1, &ic);
+        ic.extent = {pr * 16, rows * 16, 1};
+        vkCmdCopyImage(cmd, giDistImage, VK_IMAGE_LAYOUT_GENERAL, giPrevDistImage, VK_IMAGE_LAYOUT_GENERAL, 1, &ic);
+        bufferBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, CS | FS, TX);
+        VkBufferCopy bc{sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float), 0, static_cast<VkDeviceSize>(giProbes) * 16};
+        vkCmdCopyBuffer(cmd, giStateBuf, giPrevSlotBuf, 1, &bc);
+        VkBufferMemoryBarrier pb{};
+        pb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        pb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        pb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        pb.srcQueueFamilyIndex = pb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        pb.buffer = giPrevSlotBuf;
+        pb.size = VK_WHOLE_SIZE;
+        vkCmdPipelineBarrier(cmd, TX, CS, 0, 0, nullptr, 1, &pb, 0, nullptr);
+        bufferBarrier(VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, TX, CS);
+        imageBarrier(giPrevIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, TX, CS);
+        imageBarrier(giPrevDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, TX, CS);
+        imageBarrier(giIrrImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, RW, TX, CS);
+        imageBarrier(giDistImage, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_TRANSFER_READ_BIT, RW, TX, CS);
+    }
     const uint32_t count = static_cast<uint32_t>(std::min(giSet.probesPerFrame, giProbes));
     const int debugGather = (debugViewFrame >= 14 && debugViewFrame <= 16) ? debugViewFrame : 0;
     if (debugGather != giDebugGather) {

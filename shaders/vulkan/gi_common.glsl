@@ -54,8 +54,17 @@ bool giGroundAt(int c, vec2 xz, out float h) {
     h = mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
     return true;
 }
+#ifdef GI_READS_PREV
+// (the update, gi_update.comp: last frame's atlases and slots, copied aside -- ADR-0646 -- not the ones it is writing)
+layout(set = 1, binding = 8) uniform sampler2D giIrradianceAtlas;
+layout(set = 1, binding = 9) uniform sampler2D giDistanceAtlas;
+layout(std430, set = 1, binding = 10) readonly buffer GiPrevSlots { vec4 giPrevSlotData[]; };
+#define GI_SLOT(s) giPrevSlotData[s]
+#else
 layout(set = 0, binding = 21) uniform sampler2D giIrradianceAtlas;   // rgb E / pi
 layout(set = 0, binding = 22) uniform sampler2D giDistanceAtlas;     // r mean distance, g mean of its square
+#define GI_SLOT(s) giSlotData[s]
+#endif
 
 bool giOn() { return giParams.x > 0.5; }                              // (the probes gather)
 bool giSurfacesUse() { return giParams.x > 0.5 && giParams.x < 1.5; }   // (...and surfaces take their light: not `overlay gi off`)
@@ -98,65 +107,89 @@ vec2 giTileUV(int slot, vec3 dir, int tile, int inner, vec2 atlasSize) {
 // `indoor` (a room's surface, ADR-0645): when the fine box's probes round it are all ruled out -- each behind a wall
 // from it, or out on the street -- it takes NO probe light (coverage 0: the rooms' sky, its own lamps) rather than the
 // coarse box's, whose 7.5 m cells reach out of the room
+// (the lookup's point: off the surface, toward the eye)
+vec3 Pb0(vec3 P, vec3 N, vec3 V) { return P + N * giParams.z + V * giParams.w; }
+
+// ONE BOX's light at P (ADR-0627): false when P is outside it or every probe round P is ruled out; `fade` its edge's
+// fade, 1 well inside, 0 at its last probes
+bool giCascadeAt(int c, vec3 P, vec3 N, vec3 V, vec2 irrSize, vec2 distSize, out vec3 irr, out float fade) {
+    irr = vec3(0.0);
+    fade = 0.0;
+    float sp = giOrigin[c].w;
+    if (sp <= 0.0) return false;
+    vec3 Pb = P + N * giParams.z + V * giParams.w;          // (off the surface, toward the eye: no self-shadow)
+    vec3 lo = giOrigin[c].xyz;                               // the box's first probe, in grid units
+    vec3 g = Pb / sp - lo;                                   // P in the box, probes
+    vec3 n = vec3(giCounts[c].xyz);
+    if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, n - 1.0))) return false;   // (outside: the next cascade)
+    // the fade toward the box's edge: the outer cascade fades to the sky, the inner one to the outer
+    vec3 edge = min(g, n - 1.0 - g);
+    fade = clamp(min(min(edge.x, edge.y), edge.z) / max(giParams.y, 0.5), 0.0, 1.0);
+    ivec3 base = ivec3(floor(g));
+    vec3 t = g - vec3(base);
+    // (the coarse box blends four probes, not eight: its nearest layer of them, not two -- far off, the eight-probe
+    // blend over every lit pixel was most of the probes' cost, ADR-0627)
+    const bool coarse = c == GI_CASCADES - 1;
+    if (coarse) { base.y += t.y >= 0.5 ? 1 : 0; t.y = 0.0; }
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int k = 0; k < (coarse ? 4 : 8); ++k) {
+        ivec3 o = ivec3(k & 1, coarse ? 0 : (k >> 1) & 1, coarse ? (k >> 1) & 1 : (k >> 2) & 1);
+        ivec3 gi = ivec3(lo) + base + o;                     // the probe's grid index
+        int slot = giSlot(c, gi);
+        vec4 sd = GI_SLOT(slot);
+        if (sd.w < 0.5 || any(notEqual(ivec3(sd.xyz), gi))) continue;   // inside geometry, or not yet gathered here
+        vec3 probeP = vec3(gi) * sp;
+        vec3 toProbe = probeP - Pb;
+        float d = length(toProbe);
+        vec3 dirToProbe = toProbe / max(d, 1e-4);
+        vec3 tri = mix(1.0 - t, t, vec3(o));
+        float w = tri.x * tri.y * tri.z;
+        // which side: a probe behind the surface counts for little (wrapped, so a corner keeps some). The floor is
+        // only a hair (ADR-0645): at 0.2 a probe on the roof lit a top floor's ceiling through it
+        float side = (dot(dirToProbe, N) + 1.0) * 0.5;
+        w *= side * side + 0.02;
+        // could the probe's rays reach P? (the distance it saw toward P, against P's distance from it)
+        vec2 m = textureLod(giDistanceAtlas, giTileUV(slot, -dirToProbe, GI_DIST_TILE, GI_DIST_IN, distSize), 0.0).rg;
+        if (d > m.x) {
+            float variance = abs(m.y - m.x * m.x);
+            float dd = d - m.x;
+            float cheb = variance / (variance + dd * dd);
+            w *= max(cheb * cheb * cheb, 0.0);
+        }
+        w = max(w, 1e-5) * (w > 1e-5 ? 1.0 : 0.0);
+        vec3 pe = textureLod(giIrradianceAtlas, giTileUV(slot, N, GI_IRR_TILE, GI_IRR_IN, irrSize), 0.0).rgb;
+        sum += pe * w;
+        wsum += w;
+    }
+    if (wsum <= 1e-5) return false;
+    irr = sum / wsum;
+    return true;
+}
+
 vec3 giIrradiance(vec3 P, vec3 N, vec3 V, bool indoor, out float coverage) {
     coverage = 0.0;
     if (!giOn()) return vec3(0.0);
     vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0)), distSize = vec2(textureSize(giDistanceAtlas, 0));
-    for (int c = 0; c < GI_CASCADES; ++c) {
-        float sp = giOrigin[c].w;
-        if (sp <= 0.0) continue;
-        vec3 Pb = P + N * giParams.z + V * giParams.w;          // (off the surface, toward the eye: no self-shadow)
-        vec3 lo = giOrigin[c].xyz;                               // the box's first probe, in grid units
-        vec3 g = Pb / sp - lo;                                   // P in the box, probes
-        vec3 n = vec3(giCounts[c].xyz);
-        if (any(lessThan(g, vec3(0.0))) || any(greaterThanEqual(g, n - 1.0))) continue;   // (outside: the next cascade)
-        // the fade toward the box's edge: the outer cascade fades to the sky, the inner one to the outer
-        vec3 edge = min(g, n - 1.0 - g);
-        float fade = clamp(min(min(edge.x, edge.y), edge.z) / max(giParams.y, 0.5), 0.0, 1.0);
-        ivec3 base = ivec3(floor(g));
-        vec3 t = g - vec3(base);
-        // (the coarse box blends four probes, not eight: its nearest layer of them, not two -- far off, the eight-probe
-        // blend over every lit pixel was most of the probes' cost, ADR-0627)
-        const bool coarse = c == GI_CASCADES - 1;
-        if (coarse) { base.y += t.y >= 0.5 ? 1 : 0; t.y = 0.0; }
-        vec3 sum = vec3(0.0);
-        float wsum = 0.0;
-        for (int k = 0; k < (coarse ? 4 : 8); ++k) {
-            ivec3 o = ivec3(k & 1, coarse ? 0 : (k >> 1) & 1, coarse ? (k >> 1) & 1 : (k >> 2) & 1);
-            ivec3 gi = ivec3(lo) + base + o;                     // the probe's grid index
-            int slot = giSlot(c, gi);
-            vec4 sd = giSlotData[slot];
-            if (sd.w < 0.5 || any(notEqual(ivec3(sd.xyz), gi))) continue;   // inside geometry, or not yet gathered here
-            vec3 probeP = vec3(gi) * sp;
-            vec3 toProbe = probeP - Pb;
-            float d = length(toProbe);
-            vec3 dirToProbe = toProbe / max(d, 1e-4);
-            vec3 tri = mix(1.0 - t, t, vec3(o));
-            float w = tri.x * tri.y * tri.z;
-            // which side: a probe behind the surface counts for little (wrapped, so a corner keeps some). The floor is
-            // only a hair (ADR-0645): at 0.2 a probe on the roof lit a top floor's ceiling through it
-            float side = (dot(dirToProbe, N) + 1.0) * 0.5;
-            w *= side * side + 0.02;
-            // could the probe's rays reach P? (the distance it saw toward P, against P's distance from it)
-            vec2 m = textureLod(giDistanceAtlas, giTileUV(slot, -dirToProbe, GI_DIST_TILE, GI_DIST_IN, distSize), 0.0).rg;
-            if (d > m.x) {
-                float variance = abs(m.y - m.x * m.x);
-                float dd = d - m.x;
-                float cheb = variance / (variance + dd * dd);
-                w *= max(cheb * cheb * cheb, 0.0);
-            }
-            w = max(w, 1e-5) * (w > 1e-5 ? 1.0 : 0.0);
-            vec3 irr = textureLod(giIrradianceAtlas, giTileUV(slot, N, GI_IRR_TILE, GI_IRR_IN, irrSize), 0.0).rgb;
-            sum += irr * w;
-            wsum += w;
-        }
-        if (wsum <= 1e-5) {
-            if (indoor) return vec3(0.0);   // (the fine box ruled all out: not the coarse box's, out of the room)
-            continue;
-        }
-        coverage = c == GI_CASCADES - 1 ? fade : 1.0;
-        return sum / wsum;
+    // THE FINE BOX, BLENDED INTO THE COARSE ONE over its edge (ADR-0646; review of ADR-0627): no seam where the fine box
+    // ends. A room's surface the fine box rules out takes no probe light (ADR-0645) -- not the coarse box's
+    vec3 fineE, coarseE;
+    float fineFade, coarseFade;
+    const bool fineOk = GI_CASCADES > 1 && giCascadeAt(0, P, N, V, irrSize, distSize, fineE, fineFade);
+    if (fineOk && fineFade >= 1.0) { coverage = 1.0; return fineE; }   // (well inside the fine box: the coarse one not read)
+    const bool coarseOk = giCascadeAt(GI_CASCADES - 1, P, N, V, irrSize, distSize, coarseE, coarseFade);
+    if (fineOk) {
+        if (!coarseOk) { coverage = 1.0; return fineE; }
+        coverage = mix(coarseFade, 1.0, fineFade);
+        return mix(coarseE, fineE, fineFade);
     }
-    return vec3(0.0);
+    if (indoor && GI_CASCADES > 1) {
+        vec3 o = Pb0(P, N, V) / max(giOrigin[0].w, 1e-6) - giOrigin[0].xyz;   // (inside the fine box, all ruled out)
+        if (all(greaterThanEqual(o, vec3(0.0))) && all(lessThan(o, vec3(giCounts[0].xyz) - 1.0))) return vec3(0.0);
+    }
+    if (!coarseOk) return vec3(0.0);
+    coverage = coarseFade;
+    return coarseE;
 }
+
 vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) { return giIrradiance(P, N, V, false, coverage); }

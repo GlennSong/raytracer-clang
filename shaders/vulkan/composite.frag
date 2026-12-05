@@ -193,7 +193,7 @@ void main() {
             outColor = vec4(s.rgb * s.a, 1.0); return;
         }
         if (pc.debugView == 9) {                 // roughness (G-buffer: what SSR and the rays gate on; black = mirror)
-            outColor = bg ? vec4(0.0, 0.0, 0.3, 1.0) : vec4(vec3(gbufRoughness(texture(normalTex, inUV))), 1.0);
+            outColor = bg ? vec4(0.0, 0.0, 0.3, 1.0) : vec4(vec3(gbufRoughness(gbufFetch(normalTex, inUV))), 1.0);
             return;
         }
         if (pc.debugView == 4) {                 // world normals (G-buffer, encoded)
