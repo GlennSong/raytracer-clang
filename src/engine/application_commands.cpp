@@ -716,6 +716,7 @@ void Application::registerPlayerVerbs() {
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.empty() || (cmd.args[0] != "lock" && cmd.args[0] != "unlock")) return "err usage: input lock|unlock";
         inputLocked_ = cmd.args[0] == "lock";
+        if (inputLocked_) inputMap.releaseAllHeld();   // (what was held as the lock came on: its release would never be heard)
         return inputLocked_ ? "ok input locked" : "ok input unlocked";
     });
 

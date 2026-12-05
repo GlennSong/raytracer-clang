@@ -423,3 +423,28 @@ TEST_CASE(input_a_layer_takes_the_controls_from_the_body_and_the_view) {
     // a layer's keys are not a clash with the body's (never live at once)
     for (const std::string& c : m.collisions()) CHECK(c.find("map_") == std::string::npos);
 }
+
+// THE INPUT LOCK (Application, `input lock`): what was held as it came on lets go; a scripted hold, kept held by its
+// owner each frame, survives the window losing focus, and comes back without a press edge
+TEST_CASE(input_lock_lets_go_and_a_scripted_hold_survives_unfocus) {
+    InputMap map;
+    map.bindButton("forward", KeyCode::W);
+    map.bindButton("fire", MouseButton::Left);
+    map.beginFrame();
+    map.processEvent(keyDown(KeyCode::W));
+    map.processEvent(mouseDown(MouseButton::Left));
+    CHECK(map.held("forward"));
+    CHECK(map.held("fire"));
+    map.releaseAllHeld();   // (the lock comes on)
+    CHECK(!map.held("forward"));
+    CHECK(!map.held("fire"));
+    // a scripted hold of W: the window loses focus (everything let go), its owner holds it again -- no new press
+    map.beginFrame();
+    map.processEvent(keyDown(KeyCode::W));
+    map.beginFrame();
+    map.processEvent(Event(EventType::WindowUnfocused));
+    CHECK(!map.held("forward"));
+    map.keepHeldKey(KeyCode::W);
+    CHECK(map.held("forward"));
+    CHECK(!map.pressed("forward"));
+}

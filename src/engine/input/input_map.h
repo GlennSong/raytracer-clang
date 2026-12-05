@@ -114,6 +114,12 @@ public:
     // speed (sim_slower) and the setting persisted — "the player and the
     // car move sluggish". Releases still clear held state.
     void setTextInputCaptured(bool captured);
+    // THE INPUT LOCK's helpers (Application, `input lock`): let go of everything held (a key or button down as the lock
+    // came on would stay down, its release never heard), and hold a source again without a press edge (a scripted
+    // `hold` survives the window losing focus, which lets go of everything)
+    void releaseAllHeld() { heldSources.clear(); }
+    void keepHeldKey(KeyCode key) { heldSources.insert(encodeKey(key)); }
+    void keepHeldMouse(MouseButton button) { heldSources.insert(encodeMouse(button)); }
     bool textInputCaptured() const { return textCaptured; }
     // Polled gamepad snapshot for this map's assigned device. Derives button
     // edges by diffing against the previous frame and stores deadzoned axis

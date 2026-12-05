@@ -430,7 +430,19 @@ void Application::runFrame() {
             xrState.pinchHeldSeconds = xrPinchSeconds;
         }
         if (!inputLocked_) playerInputs.updateGamepads(window->getGamepads());
-        inputMap.updateGamepad(window->getGamepads()[0]);
+        // (the lock: the pad as if unplugged -- its buttons release cleanly, its sticks rest)
+        inputMap.updateGamepad(inputLocked_ ? GamepadState{} : window->getGamepads()[0]);
+        // ...and a scripted `hold` stays held whatever the window did (losing focus lets go of everything)
+        for (const auto& held : heldKeys_) inputMap.keepHeldKey(held.first);
+        if (heldMouseLeft_ > 0) inputMap.keepHeldMouse(MouseButton::Left);
+#ifdef RT_ENABLE_IMGUI
+        // ...and the debug UI hears neither the mouse nor the keys while locked
+        if (ImGui::GetCurrentContext() != nullptr) {
+            ImGuiIO& io = ImGui::GetIO();
+            const ImGuiConfigFlags lockFlags = ImGuiConfigFlags_NoMouse | ImGuiConfigFlags_NoKeyboard;
+            io.ConfigFlags = inputLocked_ ? (io.ConfigFlags | lockFlags) : (io.ConfigFlags & ~lockFlags);
+        }
+#endif
         stateStack.forEachActive([&](AppState& state) { state.update(ctx); });
         stepFieldReport();   // F9 (field_report.h)
         frameStats.endPhase(FramePhase::Update);
