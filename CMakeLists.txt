@@ -1163,6 +1163,7 @@ add_executable(level_tests
     tests/test_traffic_lab_v2.cpp   # the traffic lab driven by the new model; a v1 level's state unchanged (#255, #235)
     tests/test_brain_lab.cpp        # one resident with the agent brain makes a whole trip between markers (ADR-0441)
     tests/test_prefab_street_gi.cpp # the test world grows its glass office and punched ones, with lit rooms (room-probes step 0)
+    tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
     tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
     tests/test_island_brain.cpp     # the brain runs every household of island_8_nature, far by attention (ADR-0496)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)

@@ -1,0 +1,183 @@
+{
+ "_note": "THE TEST STREET's roads (#377 / prefab_street): its main street along z = 0 and the cross street along x = 0, laid by the lanes builder as every city's are -- so the city's crowd and cars walk and drive them. The main street's carriageway +-4 m with 4 m sidewalks, the cross street's +-3 m with 3 m: the widths prefab_town.lua drew, the hand-drawn blocks (citysim.blocks) from 9 m and 6 m out.",
+ "arms_in_ring": true,
+ "classes": {
+  "collector": {
+   "back": 1,
+   "fwd": 1,
+   "g_max": 0.09,
+   "rank": 2,
+   "sidewalk": 4.0,
+   "thick": 0.5,
+   "w": 4.0,
+   "window": 60
+  },
+  "local": {
+   "back": 1,
+   "fwd": 1,
+   "g_max": 0.09,
+   "rank": 1,
+   "sidewalk": 3.0,
+   "thick": 0.5,
+   "w": 3.0,
+   "window": 40
+  }
+ },
+ "edges": [
+  {
+   "class": "collector",
+   "id": "main",
+   "path": {
+    "points": [
+     [
+      -424,
+      0
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      276,
+      0
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "cross",
+   "path": {
+    "points": [
+     [
+      0,
+      -60
+     ],
+     [
+      0,
+      0
+     ],
+     [
+      0,
+      60
+     ]
+    ],
+    "type": "polyline"
+   }
+  }
+ ],
+ "junctions": [
+  {
+   "arms": [
+    {
+     "at": 424.0,
+     "heading": 0.0,
+     "road": "main",
+     "spine": "out",
+     "street": "main/1"
+    },
+    {
+     "at": 60.0,
+     "heading": 90.0,
+     "regulations": [
+      "stop"
+     ],
+     "road": "cross",
+     "spine": "out",
+     "street": "cross/1"
+    },
+    {
+     "at": 424.0,
+     "heading": 180.0,
+     "road": "main",
+     "spine": "in",
+     "street": "main/0"
+    },
+    {
+     "at": 60.0,
+     "heading": 270.0,
+     "regulations": [
+      "stop"
+     ],
+     "road": "cross",
+     "spine": "in",
+     "street": "cross/0"
+    }
+   ],
+   "at": [
+    0.0,
+    0.0
+   ],
+   "control": "stop",
+   "id": "j0",
+   "through": [
+    [
+     0,
+     2
+    ],
+    [
+     1,
+     3
+    ]
+   ],
+   "why": "a local street meets a busier road: the local street stops"
+  }
+ ],
+ "name": "prefab_street",
+ "rules": {
+  "closing": 3.0
+ },
+ "lane_rules": {"solid_before_stop_line":20.0},
+ "streets": [
+  {
+   "from": 0.0,
+   "id": "main/0",
+   "junctions": [
+    null,
+    "j0"
+   ],
+   "road": "main",
+   "to": 424.0
+  },
+  {
+   "from": 424.0,
+   "id": "main/1",
+   "junctions": [
+    "j0",
+    null
+   ],
+   "road": "main",
+   "to": 700.0
+  },
+  {
+   "from": 0.0,
+   "id": "cross/0",
+   "junctions": [
+    null,
+    "j0"
+   ],
+   "road": "cross",
+   "to": 60.0
+  },
+  {
+   "from": 60.0,
+   "id": "cross/1",
+   "junctions": [
+    "j0",
+    null
+   ],
+   "road": "cross",
+   "to": 120.0
+  }
+ ],
+ "terrain": {
+  "bounds": [
+   -440,
+   290,
+   -110,
+   100
+  ],
+  "type": "flat"
+ }
+}

@@ -8,7 +8,8 @@
 -- planner; that is the next thing to bring here, when the planner places prefabs.
 --
 --   opts.rooms    { { name, x, z, w, d, yaw (0: the doorway faces +z; 180: -z), door (the gap's width), floor }, ... }
---   opts.street   { x0, x1, half (the carriageway's half width), walk (a pavement's width) }
+--   opts.street   { x0, x1, half (the carriageway's half width), walk (a pavement's width) }; false: none (the level
+--                 lays its streets with the road builder: prefab_street)
 --   opts.grounds  { { x, z, w, d, kind = "grass" | "paving" }, ... }
 local o = args or {}
 local m = model.new()
@@ -34,11 +35,13 @@ local function slab(kind, x0, x1, z0, z1, y)
   m:add(mesh.paint(mesh.translate(mesh.box{ x1 - x0, 0.02, z1 - z0 }, { (x0 + x1) / 2, y - 0.01, (z0 + z1) / 2 }), TINT[kind]), MATS[kind])
 end
 
-local s = o.street or { x0 = -30, x1 = 30, half = 4, walk = 3 }
-slab("asphalt", s.x0, s.x1, -s.half, s.half, 0.02)
-slab("walk", s.x0, s.x1, -s.half - s.walk, -s.half, 0.04)
-slab("walk", s.x0, s.x1, s.half, s.half + s.walk, 0.04)
-for x = s.x0 + 2, s.x1 - 4, 6 do slab("line", x, x + 3, -0.07, 0.07, 0.025) end
+if o.street ~= false then
+  local s = o.street or { x0 = -30, x1 = 30, half = 4, walk = 3 }
+  slab("asphalt", s.x0, s.x1, -s.half, s.half, 0.02)
+  slab("walk", s.x0, s.x1, -s.half - s.walk, -s.half, 0.04)
+  slab("walk", s.x0, s.x1, s.half, s.half + s.walk, 0.04)
+  for x = s.x0 + 2, s.x1 - 4, 6 do slab("line", x, x + 3, -0.07, 0.07, 0.025) end
+end
 for _, g in ipairs(o.grounds or {}) do slab(g.kind, g.x - g.w / 2, g.x + g.w / 2, g.z - g.d / 2, g.z + g.d / 2, 0.03) end
 
 local walls = 0

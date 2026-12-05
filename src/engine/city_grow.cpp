@@ -36,14 +36,13 @@ NetLotResult growCity(const CityGrowInputs& in, LotGrowSetup* setupOut) {
                                           in.groundMeshCell, in.enterableAt);
     NetLotResult r;
 
-    // AUTHORED BLOCKS (toolkit_lab, issue #105): a level with no roads at all draws its blocks by hand --
-    // `citysim.blocks`, world XZ polygons, each already the buildable interior (behind whatever pavement the
-    // level drew itself). One lot, one building, through the same grow as a city lot: the same parceller
-    // (or citysim.wholeBlocks), the same architect, the same records the interior streams from and the
-    // elevator runs in.
+    // AUTHORED BLOCKS (toolkit_lab, issue #105): a level draws its blocks by hand -- `citysim.blocks`, world XZ
+    // polygons, each already the buildable interior (behind the pavement). One lot, one building, through the same
+    // grow as a city lot: the same parceller (or citysim.wholeBlocks), the same architect, the same records the
+    // interior streams from and the elevator runs in. A level that names them keeps them though its streets are the
+    // lanes builder's (prefab_street, #377): its blocks are its own, not the pavement's holes.
     std::vector<Poly2> authored;
-    if (!(in.blocks && !in.blocks->empty()) && !(in.holes && !in.holes->empty()) &&
-        in.citysim.at("blocks").is_array()) {
+    if (in.citysim.at("blocks").is_array()) {
         for (const auto& poly : in.citysim.at("blocks")) {
             Poly2 b;
             if (!poly.is_array()) continue;
