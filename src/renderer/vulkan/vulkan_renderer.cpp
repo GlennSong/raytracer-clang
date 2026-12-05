@@ -10323,6 +10323,13 @@ int VulkanRenderer::shadowCascades(CascadeFit* out) const {
     for (int c = 0; c < impl->activeCascadeCount; ++c) out[c] = impl->cascadeFits[c];
     return impl->activeCascadeCount;
 }
+bool VulkanRenderer::rainReach(CascadeFit& out) const {
+    // (only on a frame the map is drawn: setLights has just decided it -- between, nothing extra is kept for it)
+    if (!impl->rainOn || !impl->rainRedraw) return false;
+    out = impl->rainFit;
+    out.own = true;
+    return true;
+}
 
 void VulkanRenderer::beginFrame() {
     impl->stats = RenderStats{};
@@ -10701,7 +10708,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         impl->cpuGlobals.wetFilm[3] = wetLook.porousRelief;
         if (impl->rainOn) {
             Vec3 centre;
-            const CascadeFit fit = computeRainFit(impl->camPos, Impl::kRainRadius, Impl::kRainStep, Impl::kRainAbove, Impl::kRainBelow, &centre);
+            const CascadeFit fit = computeRainFit(impl->camPos, Impl::kRainRadius, Impl::kRainStep, Impl::kRainAbove, Impl::kRainBelow, &centre,
+                                                  Impl::SHADOW_MAP_SIZE);
             // (RT_RAIN_EVERY_FRAME=1, a measurement: redrawn every frame, so RT_GPU_TIMES' shadow stage shows the pass)
             static const bool everyFrame = std::getenv("RT_RAIN_EVERY_FRAME") != nullptr;
             if (everyFrame || !wasOn || !impl->rainCleared || (centre - impl->rainCentre).length() > 1e-6) {

@@ -447,3 +447,49 @@ TEST_CASE(a_far_half_inside_its_minimum_distance_is_kept_for_the_shadows) {
     frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 0, fits, n, nullptr, 70.0);
     CHECK(drawn.size() == 2);
 }
+
+TEST_CASE(cover_behind_the_camera_reaches_the_rain_map_by_night) {
+    // #377 review 1: the rain map took its casters from what the camera drew, so a roof behind or beside the camera
+    // covered nothing, and at night (no sun cascades) only what was on screen did. Its box rides after the cascades as one
+    // of its own: what stands in it is kept shadow-only, by day or night; past it, dropped.
+    const Vec3 eye(0, 2, 0);
+    const Mat4 proj = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0);
+    const Mat4 vp = proj * Mat4::lookAt(eye, Vec3(0, 2, -10), Vec3(0, 1, 0));   // looking down -z
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFit fits[5];
+    int n = 0;   // (night: no sun cascades)
+    fits[n] = computeRainFit(eye, 160.0, 16.0, 600.0, 600.0, nullptr, 2048);
+    fits[n].own = true;
+    ++n;
+    auto box = [](Real x, Real z, Vec3& lo, Vec3& hi) { lo = Vec3(x - 4, 0, z - 4); hi = Vec3(x + 4, 8, z + 4); };
+    Vec3 lo, hi;
+    box(0, 40, lo, hi);    // behind
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::ShadowOnly);
+    box(120, 0, lo, hi);   // beside
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::ShadowOnly);
+    box(0, 400, lo, hi);   // past the box
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Skipped);
+    box(0, -40, lo, hi);   // in view
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Drawn);
+    // ...and by day, after the sun's cascades: the cascades' own early out does not hide the box
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(0.3, 0.8, 0.4));
+    in.camNear = 0.1;
+    in.camFar = 2000.0;
+    in.shadowDistance = 40.0;   // (short: the box reaches past the widest cascade)
+    in.cascadeCount = 3;
+    CascadeFit day[5];
+    const int c = computeCascadeFits(in, day);
+    day[c] = fits[0];
+    box(150, 150, lo, hi);   // in the rain box's corner, past every cascade
+    CHECK(!sphereInAnyCascade(day, c, (lo + hi) * 0.5, (hi - lo).length() * 0.5));
+    CHECK(cameraCullBox(f, day, c + 1, lo, hi) == CameraCull::ShadowOnly);
+    // the members of a group alike
+    std::vector<Mat4> xf = {Mat4::translate(0, 0, 40), Mat4::translate(0, 0, 400)};
+    std::vector<Mat4> drawn, shadowOnly;
+    frustumCullInstances(xf, f, Vec3(0, 1, 0), 1.0, eye, 0, drawn, 0, fits, n, &shadowOnly);
+    CHECK(drawn.empty());
+    CHECK(shadowOnly.size() == 1);
+}

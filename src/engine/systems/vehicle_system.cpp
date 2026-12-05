@@ -382,6 +382,7 @@ void VehicleSystem::createVehicles(FrameContext& ctx) {
             r.material.metallic = 0.1f;
             r.material.roughness = 0.8f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (a body moving through: no cover in the rain map, #377 review 2)
             ctx.world.add<Renderable>(we, r);
             v->wheelEntities.push_back(we);
         }
@@ -417,6 +418,7 @@ void VehicleSystem::createVehicles(FrameContext& ctx) {
             r.material.albedo = Vec3(0.30, 0.34, 0.48);
             r.material.roughness = 0.7f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;
             ctx.world.add<Renderable>(v->driverModel, r);
         }
     }

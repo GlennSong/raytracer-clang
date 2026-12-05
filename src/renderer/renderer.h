@@ -988,6 +988,10 @@ public:
     // many. RenderSystem keeps a caster the camera does not see, but whose shadow can fall in one, as a shadow-only
     // draw. 0 (the default): no sun shadows this frame, or a backend that does not say.
     virtual int shadowCascades(CascadeFit* /*out: 4*/) const { return 0; }
+    // THE RAIN MAP'S BOX this frame (ADR-0612; #377 review 1), marked `own`, on a frame the map is drawn: RenderSystem
+    // keeps what stands in it as a shadow-only draw too, so the map sees the cover behind and beside the camera, and at
+    // night with no sun cascades. false: dry, or a backend without one.
+    virtual bool rainReach(CascadeFit& /*out*/) const { return false; }
 
     // Per-frame instance buffer capacities (general/shadow/foliage). A big level
     // (8 km city) raises these at load; small levels keep the lean defaults.

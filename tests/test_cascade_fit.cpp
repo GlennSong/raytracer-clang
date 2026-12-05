@@ -252,3 +252,22 @@ TEST_CASE(rain_fit_looks_straight_down_round_the_camera_on_a_grid) {
     CHECK(sphereInCascadeBox(f1, Vec3(96.0 + 150.0, 0.0, -48.0), 5.0, p));
     CHECK(!sphereInCascadeBox(f1, Vec3(96.0 + 200.0, 0.0, -48.0), 5.0, p));
 }
+
+// ...(#377 review 2, 3) the camera's height alone never moves the box (it is on the grid too: the map was redrawn nearly
+// every frame), and on a map of whole texels the step is a whole number of them, so the cover's edges never slide
+TEST_CASE(rain_fit_steps_by_whole_texels_and_holds_through_the_cameras_height) {
+    Vec3 a, b, c;
+    computeRainFit(Vec3(103.0, 20.0, -55.0), 160.0, 16.0, 600.0, 600.0, &a, 2048);
+    computeRainFit(Vec3(103.0, 21.7, -55.0), 160.0, 16.0, 600.0, 600.0, &b, 2048);   // (a jump, a stair: the same box)
+    CHECK((a - b).length() < 1e-9);
+    const double texel = 320.0 / 2048.0;
+    for (double x = -400.0; x < 400.0; x += 7.3) {
+        computeRainFit(Vec3(x, 20.0, x * 0.7), 160.0, 16.0, 600.0, 600.0, &c, 2048);
+        const double ix = c.x / texel, iz = c.z / texel;
+        CHECK(std::fabs(ix - std::round(ix)) < 1e-6 && std::fabs(iz - std::round(iz)) < 1e-6);
+    }
+    // (the step: 102 texels, 15.94 m -- the nearest whole number to the asked 16 m)
+    computeRainFit(Vec3(0.0, 0.0, 0.0), 160.0, 16.0, 600.0, 600.0, &a, 2048);
+    computeRainFit(Vec3(15.0, 0.0, 0.0), 160.0, 16.0, 600.0, 600.0, &b, 2048);
+    CHECK(std::fabs(b.x - 102.0 * texel) < 1e-9);
+}

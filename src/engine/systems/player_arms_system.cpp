@@ -113,6 +113,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
                 r.material.metallic = 0.0f;
             }
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
             world.add<Renderable>(parts_[i], r);
         }
         for (Entity& seg : rope_) {
@@ -127,6 +128,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             r.material.roughness = 0.9f;
             r.material.metallic = 0.0f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
             world.add<Renderable>(seg, r);
         }
         arms_.warm(ctx.assets, BodyMeshes::kFirstPersonGirth);

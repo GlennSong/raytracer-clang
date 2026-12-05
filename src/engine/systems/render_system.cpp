@@ -194,8 +194,12 @@ void RenderSystem::render(FrameContext& ctx) {
     // THE SHADOWS' REACH (ADR-0581): the cascades just fitted. What the camera does not see but is in one of them is
     // drawn shadow-only. RT_NO_SHADOW_REACH=1: the camera's view only, as before (the A/B).
     static const bool noShadowReach = std::getenv("RT_NO_SHADOW_REACH") != nullptr;
-    CascadeFit shadowFits[4];
-    const int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
+    CascadeFit shadowFits[5];
+    int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
+    const int sunFitCount = shadowFitCount;   // (the sun's cascades alone: the bodies moving through, a far half's pair)
+    // ...and THE RAIN MAP'S (#377 review 1): what stands in its box round the camera is kept for it, shadow-only, though
+    // the camera does not see it and no sun cascade reaches it (behind, beside, at night) -- a box of its own after them
+    if (ctx.renderer.rainReach(shadowFits[shadowFitCount])) ++shadowFitCount;
     const std::chrono::steady_clock::time_point encTLights = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point encTRefresh = encTLights, encTRefreshEnd = encTLights;
 
@@ -342,7 +346,9 @@ void RenderSystem::render(FrameContext& ctx) {
             Vec3 worldMin, worldMax;
             transformedAABB(model, bounds.boxMin, bounds.boxMax, worldMin, worldMax);
             // out of view but in the shadows' reach: drawn shadow-only, through the same tests as the rest (ADR-0581)
-            CameraCull cull = cameraCullBox(frustum, shadowFits, shadowFitCount, worldMin, worldMax);
+            // (a body moving through is no cover from the rain: the sun's reach alone)
+            CameraCull cull = cameraCullBox(frustum, shadowFits, r.drawClass == DrawClass::SimBody ? sunFitCount : shadowFitCount,
+                                            worldMin, worldMax);
             if (cull == CameraCull::ShadowOnly && !castsShadow(r.material)) cull = CameraCull::Skipped;
             // (a draw whose BOX comes within r of the point: a building's shell or a tile's merged mesh has its centre far off)
             const Real dumpDx = std::max<Real>({worldMin.x - dumpNear[0], Real(0), dumpNear[0] - worldMax.x});
@@ -453,9 +459,11 @@ void RenderSystem::render(FrameContext& ctx) {
             ctx.renderer.drawClassHint = static_cast<uint8_t>(g.drawClass);
             if (g.renderLayer & ctx.renderer.hiddenLayers) return;   // debug layer hidden
             // in view, or (some of it) in the shadows' reach (ADR-0581)
-            const bool groupShadows = shadowFitCount > 0 && castsShadow(g.material);
+            // (the sim's bodies moving through are no cover from the rain: the sun's reach alone, #377 review 1)
+            const int fitsHere = g.drawClass == DrawClass::SimBody ? sunFitCount : shadowFitCount;
+            const bool groupShadows = fitsHere > 0 && castsShadow(g.material);
             const bool groupInView = frustum.containsSphere(g.boundsCenter, g.boundsRadius);
-            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, shadowFitCount, g.boundsCenter, g.boundsRadius))) return;
+            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, fitsHere, g.boundsCenter, g.boundsRadius))) return;
             // Live override (slider) wins over the level's per-group value, which
             // in turn wins over the class policy. Lets draw distance be balanced
             // against fog at runtime.
@@ -487,7 +495,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // A SHADOW PAIR'S FAR HALF (ADR-0584): its members nearer than its own draw range are not drawn, but cast for
             // their trees in the widest cascade (the shadow pass keeps them out of the others), so they are kept,
             // shadow-only
-            const Real farHalfInside = groupShadows && shadowFitCount > 1 && (g.material.flags & RenderMaterial::FLAG_SHADOW_FAR_HALF)
+            const Real farHalfInside = groupShadows && sunFitCount > 1 && (g.material.flags & RenderMaterial::FLAG_SHADOW_FAR_HALF)
                                            ? g.minDistance : 0.0;
             const Real minDist = farHalfInside > 0 ? 0.0 : g.minDistance;
             static const bool noLerp = std::getenv("RT_NO_INSTANCE_LERP") != nullptr;   // the A/B: as baked
@@ -495,7 +503,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // of the runs that may be drawn go on (RT_NO_GROUP_RUNS=1: every member, the A/B)
             static const bool noRuns = std::getenv("RT_NO_GROUP_RUNS") != nullptr;
             const bool byRuns = !noRuns && groupRunsToTest(g, frustum, cam.position, drawDist, minDist, shadowFits,
-                                                           groupShadows ? shadowFitCount : 0, runRanges_);
+                                                           groupShadows ? fitsHere : 0, runRanges_);
             if (byRuns) {
                 encRuns += static_cast<long>(g.runs.size());
                 for (const std::pair<uint32_t, uint32_t>& rg : runRanges_) encRunMembers += static_cast<long>(rg.second - rg.first);
@@ -503,7 +511,7 @@ void RenderSystem::render(FrameContext& ctx) {
             if (!noLerp && !g.ids.empty() && g.ids.size() == g.transforms.size() && !g.prevTransforms.empty() &&
                 g.prevIds.size() == g.prevTransforms.size() && alpha < 1.0) {
                 blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, minDist, shadowFits,
-                                   groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_, byRuns ? &runRanges_ : nullptr);
+                                   groupShadows ? fitsHere : 0, prevById_, lerpScratch_, byRuns ? &runRanges_ : nullptr);
                 drawn = &lerpScratch_;
             } else if (byRuns) {
                 lerpScratch_.clear();
@@ -512,7 +520,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 drawn = &lerpScratch_;
             }
             frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, minDist,
-                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr, farHalfInside);
+                                 shadowFits, fitsHere, groupShadows ? &shadowScratch_ : nullptr, farHalfInside);
             // the sim's bodies, each tested for occlusion by its own box (their groups span the island, ADR-0585)
             if (occ && !hidden && g.drawClass == DrawClass::SimBody && !instanceScratch_.empty()) {
                 const std::size_t before = instanceScratch_.size();
@@ -590,7 +598,7 @@ void RenderSystem::render(FrameContext& ctx) {
         // which leaves room for a tall building's evening shadow.)
         auto cellOk = [&](const Vec3& lo, const Vec3& hi, Real dist) {
             if (!occ) return true;
-            if (shadowFitCount > 0 ? inReach(lo, hi) : dist < 400.0) return true;
+            if (sunFitCount > 0 ? inReach(lo, hi) : dist < 400.0 || inReach(lo, hi)) return true;
             return !occludedBox(*occ, lo, hi, occSlack);
         };
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,

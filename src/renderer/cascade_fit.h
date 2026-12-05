@@ -40,6 +40,9 @@ struct CascadeFit {
     bool slab = false;
     Vec3 eye, forward, toSun;   // the camera's eye and the way it looks (view depth = dot(p - eye, forward)); the sun
     Real receiverNear = 0, receiverFar = 0;
+    // A BOX OF ITS OWN (#377 review 1): the rain map's, carried after the cascades in a reach list -- not one of their
+    // nested boxes, asked on its own (sphereInAnyCascade)
+    bool own = false;
 };
 
 // The share of a cascade's depth range, at its far end, over which it blends into the next (computeShadow): the
@@ -149,9 +152,17 @@ inline int computeCascadeFits(const CascadeFitInput& in, CascadeFit out[4]) {
 // a step, and nothing in it shimmers between), its eye `above` metres over the camera looking down, reaching `below`
 // metres under it. What it sees first from the sky is what the rain reaches; under a roof, an awning or a canopy a point
 // is covered. No receivers' slab: every depth reads it. `snapped` (out) is the grid point, to know when it moved.
-inline CascadeFit computeRainFit(const Vec3& cameraEye, Real radius, Real step, Real above, Real below, Vec3* snapped = nullptr) {
-    const Real s = std::max<Real>(step, 1e-3);
-    const Vec3 centre(std::round(cameraEye.x / s) * s, cameraEye.y, std::round(cameraEye.z / s) * s);
+// ...(#377 review 2, 3) the height on the same grid as the ground (the camera's own height moved the box -- and redrew the
+// map -- nearly every frame), and with `mapTexels` the map's texels across, the step a whole number of them (16 m was
+// 102.4 texels: every step slid the cover's edges by part of a texel, and they shimmered)
+inline CascadeFit computeRainFit(const Vec3& cameraEye, Real radius, Real step, Real above, Real below, Vec3* snapped = nullptr,
+                                 int mapTexels = 0) {
+    Real s = std::max<Real>(step, 1e-3);
+    if (mapTexels > 0) {
+        const Real texel = 2.0 * radius / mapTexels;
+        s = std::max<Real>(1.0, std::round(s / texel)) * texel;
+    }
+    const Vec3 centre(std::round(cameraEye.x / s) * s, std::round(cameraEye.y / s) * s, std::round(cameraEye.z / s) * s);
     const Vec3 eye = centre + Vec3(0, above, 0);
     // (looking down -y, its up the world's -z: the map's +y is north, as a top-down map reads)
     const Mat4 lightView = Mat4::lookAt(eye, centre, Vec3(0, 0, -1));
@@ -207,7 +218,14 @@ inline bool sphereOutsideAllCascades(const CascadeFit* fits, int count, const Ve
 
 // ...and in any of `count` cascades: everything this frame's sun shadows can take from -- the casters' volume, the union
 // of the cascades' boxes run out toward the sun (ADR-0581)
+// ...and (#377 review 1) any boxes of their own after them (`own`: the rain map's), each asked alone -- so what the rain
+// map must see behind or beside the camera, or at night with no sun, is drawn for it
 inline bool sphereInAnyCascade(const CascadeFit* fits, int count, const Vec3& centre, Real sphereRadius) {
+    Vec3 p;
+    while (count > 0 && fits[count - 1].own) {
+        if (sphereInCascadeBox(fits[count - 1], centre, sphereRadius, p)) return true;
+        --count;
+    }
     if (sphereOutsideAllCascades(fits, count, centre, sphereRadius)) return false;
     for (int c = count - 1; c >= 0; --c)   // (the widest first: it takes nearly everything)
         if (sphereInCascade(fits[c], centre, sphereRadius)) return true;
