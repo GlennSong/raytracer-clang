@@ -135,5 +135,8 @@ return {
     -- CLOUD AND RAIN HERE (the Weather panel's and the `cloud` / `rain` hooks'): held over a disc this wide round the
     -- camera, eased back to the weather's over here_fade_s of weather when let go ("Back to the weather")
     here_radius_m = 1500, here_fade_s = 120,
+    -- DRIPS: heard only under cover (eaves, an awning, a tree), as the rain eases and for drips_fade_s real seconds
+    -- after it stops, fading out
+    drips_fade_s = 40,
   },
 }

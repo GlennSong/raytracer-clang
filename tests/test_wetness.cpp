@@ -254,3 +254,17 @@ TEST_CASE(a_storm_builds_and_the_ground_wets_in_stages) {
     std::printf("    [stages] dry after %d s, the puddles gone after %d s\n", dryAt, puddleGone);
     CHECK(puddleGone > dryAt);
 }
+
+// DRIPS (#377 review 7): only under cover and out of a building, most as the rain eases, fading within the data's real
+// seconds after it stops -- not for the hour the ground stays wet, and never out in the open
+TEST_CASE(drips_play_under_cover_and_fade_after_the_rain) {
+    const RainLook look;
+    CHECK(dripsLevel(look, 0.5f, 0.9f, true, false, 0.0) > 0.3f);          // easing off, under the eaves
+    CHECK(dripsLevel(look, 20.0f, 0.9f, true, false, 0.0) == 0.0f);        // a downpour drowns them
+    CHECK(dripsLevel(look, 0.5f, 0.9f, false, false, 0.0) == 0.0f);        // out in the open
+    CHECK(dripsLevel(look, 0.5f, 0.9f, true, true, 0.0) == 0.0f);          // indoors
+    const float just = dripsLevel(look, 0.0f, 0.9f, true, false, 1.0);
+    const float half = dripsLevel(look, 0.0f, 0.9f, true, false, 0.5 * look.dripsFadeS);
+    CHECK(just > 0.8f && half < just && half > 0.0f);
+    CHECK(dripsLevel(look, 0.0f, 0.9f, true, false, look.dripsFadeS + 1.0) == 0.0f);   // gone, the ground still wet
+}

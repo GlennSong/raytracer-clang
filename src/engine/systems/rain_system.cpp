@@ -285,9 +285,10 @@ void RainSystem::sound(FrameContext& ctx, double rain, double dt) {
     const double heavy = rain > 0.0 ? std::clamp(std::log(std::max(rain, 1.0)) / std::log(20.0), 0.0, 1.0) : 0.0;
     const double open = enclosed ? 0.0 : covered ? 0.4 : 1.0;
     const double roof = enclosed ? 0.35 : covered ? 0.8 : 0.0;
-    // drips: the ground still wet and the rain all but stopped
-    const double wet = std::clamp(static_cast<double>(ctx.renderer.wetAtCamera), 0.0, 1.0);
-    const double drips = enclosed ? 0.0 : wet * (1.0 - std::clamp(rain / 1.5, 0.0, 1.0));
+    // drips: under cover, as the rain eases and a short while after it stops (#377 review 7: they played for the hour
+    // the ground stayed wet, anywhere)
+    sinceRain_ = rain > 0.0 ? 0.0 : sinceRain_ + dt;
+    const double drips = dripsLevel(look(), static_cast<float>(rain), ctx.renderer.wetAtCamera, covered, enclosed, sinceRain_);
     const double target[BedCount] = {0.5 * level * open * (1.0 - heavy), 0.5 * level * open * heavy, 0.55 * level * roof,
                                      0.35 * drips};
     const double ease = 1.0 - std::exp(-dt / 0.6);

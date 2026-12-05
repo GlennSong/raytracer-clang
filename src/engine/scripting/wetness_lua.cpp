@@ -175,6 +175,7 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         r.heaviestMmH = static_cast<float>(numField(L, t, "heaviest_mm_h", r.heaviestMmH));
         r.hereRadiusM = static_cast<float>(numField(L, t, "here_radius_m", r.hereRadiusM));
         r.hereFadeS = static_cast<float>(numField(L, t, "here_fade_s", r.hereFadeS));
+        r.dripsFadeS = static_cast<float>(numField(L, t, "drips_fade_s", r.dripsFadeS));
         lua_getfield(L, t, "thick_cloud");
         if (lua_istable(L, -1)) {
             lua_rawgeti(L, -1, 1);

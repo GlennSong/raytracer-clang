@@ -97,7 +97,19 @@ struct RainLook {
     // CLOUD AND RAIN HERE (ADR-0636: the panel's and the `cloud`/`rain` hooks'): held over a disc this wide round the
     // camera, eased back to the weather's over `hereFadeS` of weather when let go
     float hereRadiusM = 1500.0f, hereFadeS = 120.0f;
+    // DRIPS (#377 review 7): heard only under something that drips (cover over the listener: eaves, an awning, a tree),
+    // as the rain eases off and for `dripsFadeS` real seconds after it stops, fading out
+    float dripsFadeS = 40.0f;
 };
+// how loud the drips are, 0..1 (RainSystem's drip bed): under cover, out of a building or a car, the wetter the more,
+// most as the rain eases and for a short while after it stops, then gone -- not for the hour the ground stays wet
+inline float dripsLevel(const RainLook& look, float rainMmH, float wet, bool covered, bool enclosed, double sinceRainS) {
+    if (!covered || enclosed) return 0.0f;
+    const float easing = 1.0f - std::clamp(rainMmH / 1.5f, 0.0f, 1.0f);   // (a downpour drowns them)
+    const float after = rainMmH > 0.0f ? 1.0f
+                                       : 1.0f - static_cast<float>(std::clamp(sinceRainS / std::max(1.0f, look.dripsFadeS), 0.0, 1.0));
+    return std::clamp(wet, 0.0f, 1.0f) * easing * after;
+}
 // the most rain (mm/h) that can fall under `cover` (0..1) of cloud: a sun shower under thin cloud, a downpour under thick
 inline float rainCapByCloud(const RainLook& look, float cover) {
     const float t = std::clamp((cover - look.thickFrom) / std::max(1e-3f, look.thickFull - look.thickFrom), 0.0f, 1.0f);

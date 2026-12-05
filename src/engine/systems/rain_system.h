@@ -58,6 +58,7 @@ private:
     bool haveSheetMesh_ = false;
     double splashDue_ = 0.0;
     double aloft_ = 0.0;   // near drops kept in the air now
+    double sinceRain_ = 1e9;   // real seconds since it rained at the camera (the drips' fade)
     double outside_ = 1.0;   // 1 out in the weather .. 0 in a building, a train, a car (#377 review 5: eased)
     double fallM_ = 0.0;
     // which parts are drawn (`rainparts`, or RT_RAIN_SHEETS/ENDS/MARKS/VEIL=0 at start): to price each one alone
