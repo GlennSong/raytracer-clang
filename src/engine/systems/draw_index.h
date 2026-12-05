@@ -54,6 +54,16 @@ public:
     void refreshWith(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, SparseSet<InstanceGroup>* gPool, Bounds&& bounds,
                  const DrawPolicy* policy) {
         policy_ = policy;
+        // THE NEW ONES FIRST, the frame they come (ADR-0641's follow-up): a drawable added -- a streamed tile's merged
+        // mesh, likely on a reused entity and mesh slot -- is filed now, not ~7 frames later when the slice comes round
+        // (Manoa's front, gone a moment after each stream-in)
+        rPool.setTrackAdds(true);
+        tPool.setTrackAdds(true);   // (and a pose written: a drawable given its place after its look)
+        rPool.takeAdded(added_);
+        for (uint32_t i : added_) classifyEntity(i, tPool, rPool, bounds);
+        tPool.takeAdded(added_);
+        for (uint32_t i : added_)
+            if (rPool.containsIndex(i)) classifyEntity(i, tPool, rPool, bounds);
         const std::vector<uint32_t>& ents = rPool.entityIndices();
         if (eCount_ < ents.size() * 9 / 10 || ents.size() < kSlice) {
             for (uint32_t i : ents) classifyEntity(i, tPool, rPool, bounds);
@@ -326,6 +336,7 @@ private:
     std::vector<Slot> eSlot_, gSlot_;
     std::vector<uint32_t> dynEnts_, dynGroups_, drop_;
     std::vector<int> visible_;
+    std::vector<uint32_t> added_;   // (this frame's new drawables, from the pool's notes)
     std::size_t eCursor_ = 0, gCursor_ = 0, eCount_ = 0, gCount_ = 0;
     const DrawPolicy* policy_ = nullptr;
 };

@@ -29,12 +29,26 @@ public:
         if (entityIndex >= sparse.size()) sparse.resize(entityIndex + 1, INVALID);
         if (sparse[entityIndex] != INVALID) {
             denseData[sparse[entityIndex]] = value;        // overwrite existing
+            if (trackAdds_) added_.push_back(entityIndex);
             return denseData[sparse[entityIndex]];
         }
         sparse[entityIndex] = static_cast<uint32_t>(denseData.size());
         denseEntity.push_back(entityIndex);
         denseData.push_back(value);
+        if (trackAdds_) added_.push_back(entityIndex);
         return denseData.back();
+    }
+
+    // WHAT WAS ADDED (opt-in): with tracking on, every insert -- a new entity's component, or one written over -- is noted,
+    // and takeAdded hands the notes over and forgets them. The draw index files a drawable the frame it appears
+    // (ADR-0641's follow-up), not when its slow refresh slice reaches it.
+    void setTrackAdds(bool on) {
+        trackAdds_ = on;
+        if (!on) added_.clear();
+    }
+    void takeAdded(std::vector<uint32_t>& out) {
+        out.swap(added_);
+        added_.clear();
     }
 
     T* get(uint32_t entityIndex) {
@@ -68,6 +82,8 @@ private:
     std::vector<uint32_t> sparse;       // entityIndex -> dense position (or INVALID)
     std::vector<uint32_t> denseEntity;  // dense position -> entityIndex
     std::vector<T> denseData;           // dense position -> component
+    bool trackAdds_ = false;
+    std::vector<uint32_t> added_;       // (with tracking on: the inserts since the last takeAdded)
 };
 
 

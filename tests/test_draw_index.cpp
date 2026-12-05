@@ -89,3 +89,25 @@ TEST_CASE(draw_index_keeps_every_member_listed_once_through_churn) {
     std::printf("    [draw-index] after 400 frames of churn: %zu live, %d filed wrong\n", live.size(), worst);
     CHECK(worst == 0);
 }
+
+TEST_CASE(draw_index_files_a_new_drawable_the_frame_it_comes) {
+    // past the slice (4,000 a frame), so the slow refresh would reach a new member only after some frames
+    World w;
+    Meshes meshes;
+    DrawIndex index;
+    std::vector<Entity> made;
+    for (int k = 0; k < 9000; ++k) {
+        const Real x = static_cast<Real>((k % 100) * 50), z = static_cast<Real>((k / 100) * 50);
+        made.push_back(structure(w, meshes.make(static_cast<uint32_t>(k), 1, Vec3(x, 0, z), Vec3(x + 10, 10, z + 10))));
+    }
+    for (int f = 0; f < 4; ++f) index.refreshWith(*w.componentPool<Transform>(), *w.componentPool<Renderable>(), nullptr, meshes, nullptr);
+    CHECK(index.faults(*w.componentPool<Transform>(), *w.componentPool<Renderable>(), meshes) == 0);
+    // a tile leaves; the next takes its entity and its mesh slot, kilometres off -- ONE frame later it is where it is
+    w.destroy(made[4321]);
+    const Entity next = structure(w, meshes.make(4321, 2, Vec3(-8000, 0, -8000), Vec3(-7700, 80, -7700)));
+    CHECK(next.index == made[4321].index);
+    index.refreshWith(*w.componentPool<Transform>(), *w.componentPool<Renderable>(), nullptr, meshes, nullptr);
+    const int bad = index.faults(*w.componentPool<Transform>(), *w.componentPool<Renderable>(), meshes);
+    std::printf("    [draw-index] one frame after a reused slot's new tile came: %d member(s) filed wrong\n", bad);
+    CHECK(bad == 0);
+}
