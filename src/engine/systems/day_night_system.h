@@ -258,6 +258,10 @@ private:
     float readMoonTop_ = -1.0f;
     Vec3 sunSH_[9], moonSH_[9];   // the sky's light on surfaces, per light (ADR-0371)
     float autoExposure_ = -1.0f;   // the adapted exposure (ADR-0368); -1: not yet
+    float eyePrevSun_[3] = {0, 0, 0}, eyePrevMoon_[3] = {0, 0, 0};   // (last frame's: a skip of the clock, ADR-0644)
+    bool eyeHaveLight_ = false;
+    float eyeOutsideS_ = 0.0f;     // how long the scene has stayed outside the clamp round it (s): reset_hold_s
+    float eyeAnchor_ = -1.0f;      // its slow average, the night eye's clamp's middle (ADR-0643); -1: not yet
     double glowPerNit_ = 0.0;      // the physical sky's glows: emission per cd/m^2 (ADR-0369); 0: the old values
     float lastDt_ = 0.0f;          // update's frame time, for the adaptation
 

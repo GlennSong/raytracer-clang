@@ -1365,6 +1365,9 @@ public:
     // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
     // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)
     bool rayHitLook = true;
+    // THE EYE'S METER (ADR-0368/0643), set by DayNightSystem a frame: the share of the frame's pixels, darkest first,
+    // whose mean luminance is metered (the rest left out), and how much more a pixel at the frame's middle counts
+    float meterLow = 0.35f, meterHigh = 0.95f, meterCentre = 0.0f;
     // the input lock is on (Application, RT_INPUT_LOCK / `input lock`): the HUD's corner says so
     bool inputLockedBadge = false;
 

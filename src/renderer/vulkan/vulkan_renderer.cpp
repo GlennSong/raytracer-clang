@@ -566,6 +566,7 @@ struct VulkanRenderer::Impl {
     bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
     bool showProbesFrame = false;   // (Renderer::showProbes and its look, as this frame began: probes.vert's push)
     float probesPushFrame[8] = {};
+    float meterLowFrame = 0.35f, meterHighFrame = 0.95f, meterCentreFrame = 0.0f;   // (the eye's meter: ADR-0643)
     uint32_t giCursor = 0, giFrameNo = 0;
     // (the debug views that change what the probes gather, 14-16, ADR-0628: on entering or leaving one -- or moving
     // between them -- every probe is gathered afresh once, reading none of the probes' old light, so no debug colour
@@ -5818,6 +5819,7 @@ void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
     p.size[0] = static_cast<int32_t>(swapchainExtent.width);
     p.size[1] = static_cast<int32_t>(swapchainExtent.height);
     p.size[2] = stride;
+    p.size[3] = static_cast<int32_t>(std::lround(std::clamp(meterCentreFrame, 0.0f, 15.0f) * 16.0f));   // (centre weight x16, ADR-0643)
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lumPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lumLayout, 0, 1, &lumSet, 0, nullptr);
     vkCmdPushConstants(cmd, lumLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(p), &p);
@@ -5846,7 +5848,7 @@ void VulkanRenderer::Impl::readLumHistogram() {
     uint64_t total = 0;
     for (int i = 0; i < 64; ++i) total += bins[i];
     if (total == 0) return;
-    const double lo = 0.35 * static_cast<double>(total), hi = 0.95 * static_cast<double>(total);
+    const double lo = static_cast<double>(meterLowFrame) * static_cast<double>(total), hi = static_cast<double>(meterHighFrame) * static_cast<double>(total);
     double seen = 0, sum = 0, weight = 0;
     for (int i = 0; i < 64; ++i) {
         const double n = bins[i];
@@ -11571,6 +11573,9 @@ void VulkanRenderer::endFrame() {
         for (int k = 0; k < 3; ++k) pp[4 + k] = probesPick[k];
         pp[7] = probesPickSet ? 1.0f : 0.0f;
     }
+    impl->meterLowFrame = std::clamp(meterLow, 0.0f, 0.99f);   // (the eye's meter: ADR-0643)
+    impl->meterHighFrame = std::clamp(meterHigh, impl->meterLowFrame + 0.01f, 1.0f);
+    impl->meterCentreFrame = meterCentre;
     // Carry the debug-view selector into the globals UBO (the unused counts.w) so
     // the lit pass can write debug content (shadow/albedo/facing/cascades/depth)
     // into the HDR target; composite shows those raw. Buffer views (AO/SSR/

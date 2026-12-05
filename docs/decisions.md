@@ -29261,3 +29261,33 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 **Measured** (prefab_street, glass office, 14:00 clear, 60 s settled, `gi?`): light on a ceiling 0.002 → 0.11 at 1.5 m from the glass, 0.0015 → 0.054 mid-room, 0.0024 → 0.22 by the stair. That is 6–25% of the outdoor ground-lit value, as expected near a full-height glass wall. The room's exposure is 2.9; the ceiling reads a warm grey. Shots in ~/Pictures/Raytracer/gi/frontonly_*.png.
 
 **Cost:** the three solid traces lose the "all opaque" flag, so the driver hands the shader the front-only panes' candidate triangles. A probe ray adds one glass-only trace. The ray scene grows by the transparent parts within reach.
+
+## ADR-0643: The eye at night: a darker key, a meter that ignores the lamps, and an exposure that holds while you look round
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *The eye:* the automatic exposure (ADR-0368). Each frame it measures the frame's brightness and moves the exposure toward a target.
+- *Key:* the grey the eye aims the measured brightness at.
+- *Meter:* which pixels the measurement uses: a share of the frame's pixels, darkest first, with the darkest and brightest left out.
+- *EV / stop:* a doubling of light.
+
+**What was wrong** (Glenn: "as I look around at night things dim and change intensity"): at night the brightest part of the frame (lamp heads, signs, the moon) and the darkest (unlit sky) swung the meter as the view turned. The exposure moved 1.26 stops over a turn of a night street, and the whole scene brightened and dimmed with it.
+
+**What changed:** by day the eye is as it was. As the sun goes down (lights.lua `eye.night_sun_deg`: full night at −6°, full day at 4°), the eye eases to the night's rules, all data in lights.lua `eye`:
+- The key drops `night_key_ev` = 1.75 stops, so a night street reads dark with pools of lamplight.
+- The meter leaves out the darkest 10% and the brightest 3% of the frame (by day 35% and 5%), so the lamps and signs no longer steer it. A pixel at the frame's middle counts up to 4× one at its edge (`centre_weight`).
+- The eye follows into the light in about 1 s and into the dark in about 4 s.
+- The eye stays within `clamp_ev` = 0.5 stops of its own slow average, which follows over `anchor_s` = 60 s. A look round therefore moves it little.
+- The average starts again at a new place: darker than it by more than 2 stops (`reset_ev`); brighter by more than 1.25 stops (`reset_bright_ev`, into a lit shop); or outside the clamp for longer than 1.5 s (`reset_hold_s`, out of a lit shop into the street, a lasting change where a look round passes in under a second). It also starts again after a skip of the clock (`lightJumped`, ADR-0644).
+- The meter shares and centre weight reach lum_histogram.comp as the renderer's `meterLow`, `meterHigh` and `meterCentre`.
+- `RT_EYE_NIGHT=0` keeps the old eye at any hour, for the A/B.
+
+**Measured:**
+- island_8_nature, street_a at 21:30, a 360° turn in 30° steps held 6 s each: 1.26 stops before, 0.97 after.
+- prefab_street, 21:30, a continuous turn of the street in 12 s: 0.22 stops (344..401).
+- The door, from prefab_street's night street into a lit shop and back:
+  - in: 716 → 62 in 2 s;
+  - out: 41 → 561 in 10 s and 695 of 716 in 20 s.
+  - Before `reset_hold_s` the way out crept to 60% in 20 s and stayed there.
+- Glenn's shots: night street 1,706 (mean grey 35), bus shelter 879 (33); the day street unchanged at 0.79 (73).

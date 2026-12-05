@@ -49,6 +49,18 @@ struct LightBook {
     // of the disc's), and the most of the screen's white its disc may reach at the frame's exposure -- so its face and
     // phase read instead of clipping to a white blob
     struct MoonLook { float radiusDeg = 0.75f, haloDeg = 0.25f, halo = 0.06f, peakWhite = 1.2f; } moon;
+    // THE EYE AT NIGHT (ADR-0643; lights.lua `eye`): what the auto-exposure eases to as the sun goes down
+    struct Eye {
+        float nightSunDeg = -6.0f, daySunDeg = 4.0f;   // the sun's elevation: full night .. full day
+        float nightKeyEv = 1.75f;                      // the key's stops below the day's at full night
+        float meterLow = 0.10f, meterHigh = 0.97f;     // the metered share of the frame's pixels, darkest first
+        float centreWeight = 3.0f;                     // the middle pixel's extra weight
+        float toBrightS = 1.0f, toDarkS = 4.0f;        // following into the light / into the dark (s)
+        float clampEv = 0.5f, anchorS = 60.0f;         // within this many stops of the slow average over anchor_s
+        float resetEv = 2.0f;                          // a change of scene past this: the average starts again
+        float resetBrightEv = 1.25f;                   // ...or the scene brighter than it past this (into a lit shop)
+        float resetHoldS = 1.5f;                       // ...or the scene outside the clamp this long (s): a doorway, not a look round
+    } eye;
     // THE GLOWS (ADR-0369): a glowing surface's class and its real luminance (cd/m^2) under the physical sky
     struct Glow { std::string name; float nits = 0.0f; };
     std::vector<Glow> glows;

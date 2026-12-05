@@ -62,6 +62,29 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         m.peakWhite = static_cast<float>(numField(L, t, "peak_white", m.peakWhite));
     }
     lua_pop(L, 1);
+    lua_getfield(L, root, "eye");   // (the eye at night, ADR-0643)
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        LightBook::Eye& e = book.eye;
+        lua_getfield(L, t, "night_sun_deg");
+        if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1); e.nightSunDeg = static_cast<float>(luaL_optnumber(L, -1, e.nightSunDeg)); lua_pop(L, 1);
+            lua_rawgeti(L, -1, 2); e.daySunDeg = static_cast<float>(luaL_optnumber(L, -1, e.daySunDeg)); lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        e.nightKeyEv = static_cast<float>(numField(L, t, "night_key_ev", e.nightKeyEv));
+        e.meterLow = static_cast<float>(numField(L, t, "meter_low", e.meterLow));
+        e.meterHigh = static_cast<float>(numField(L, t, "meter_high", e.meterHigh));
+        e.centreWeight = static_cast<float>(numField(L, t, "centre_weight", e.centreWeight));
+        e.toBrightS = static_cast<float>(numField(L, t, "to_bright_s", e.toBrightS));
+        e.toDarkS = static_cast<float>(numField(L, t, "to_dark_s", e.toDarkS));
+        e.clampEv = static_cast<float>(numField(L, t, "clamp_ev", e.clampEv));
+        e.anchorS = static_cast<float>(numField(L, t, "anchor_s", e.anchorS));
+        e.resetEv = static_cast<float>(numField(L, t, "reset_ev", e.resetEv));
+        e.resetBrightEv = static_cast<float>(numField(L, t, "reset_bright_ev", e.resetBrightEv));
+        e.resetHoldS = static_cast<float>(numField(L, t, "reset_hold_s", e.resetHoldS));
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "raytrace");
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);

@@ -41,6 +41,24 @@ return {
   -- white at the frame's exposure -- the full moon's 2,500 cd/m^2 would clip it to white at a night street's exposure,
   -- and bloom it; held under white its seas and its phase's shading show
   moon = { radius_deg = 0.75, halo_deg = 0.25, halo = 0.06, peak_white = 1.2 },
+  -- THE EYE AT NIGHT (ADR-0643, the auto-exposure of ADR-0368; Glenn: "as I look around at night things dim and change
+  -- intensity"). By day the eye is as it was; as the sun goes down (`night_sun_deg`: from full night at the first to full
+  -- day at the second, the sun's elevation in degrees) it eases to these:
+  --   night_key_ev: the key sits this many stops below the day's -- a night street reads dark, with pools of lamplight;
+  --   meter_low / meter_high: the share of the frame's pixels, darkest first, the meter leaves out below and above (the
+  --     moon, the lamp heads and the signs are the top few per cent); by day 0.35 / 0.95;
+  --   centre_weight: a pixel at the frame's middle counts 1 + this as much as one at its edge;
+  --   to_bright_s / to_dark_s: how fast the eye follows into the light and into the dark (by day 0.5 / 1.2);
+  --   clamp_ev, anchor_s: the eye stays within clamp_ev stops of its own slow average, which follows over anchor_s --
+  --     so turning round a street at night moves it at most about a stop;
+  --   reset_ev / reset_bright_ev: ...but a scene darker than that average by more than reset_ev stops, or brighter by
+  --     more than reset_bright_ev (through a door into a lit shop, a teleport; the clock jumped, always) is a new place,
+  --     not a look round: the average starts again there and the eye follows at its own speed
+  --   reset_hold_s: ...and so is a scene that stays outside the clamp longer than this (s) -- out of a lit shop into the
+  --     night street, 1.6 stops darker, under reset_ev but no look round
+  eye = { night_sun_deg = { -6, 4 }, night_key_ev = 1.75, meter_low = 0.10, meter_high = 0.97, centre_weight = 3,
+          to_bright_s = 1.0, to_dark_s = 4.0, clamp_ev = 0.5, anchor_s = 60.0, reset_ev = 2.0,
+          reset_bright_ev = 1.25, reset_hold_s = 1.5 },
 
   -- THE REFLECTION PROBES (ADR-0374): one every `spacing` m of street, `height` m over the carriageway, its box (the
   -- reflection's parallax) `side` m past the kerbs either side to the frontages, from `below` under the street to

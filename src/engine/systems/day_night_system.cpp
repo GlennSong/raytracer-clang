@@ -5,6 +5,7 @@
 #include "../procgen/terrain.h"          // terrainHeight: the horizon raster
 #include "../vehicle_lamps.h"   // duskRamp: night glow shares the lamp boundary
 #include "../lights/light_kinds.h"   // lightBook: the glows' emission scale (ADR-0369)
+#include "../../renderer/light_jump.h"   // lightJumped: a skip of the clock (ADR-0644), the eye's average starts afresh
 #include "../sky/cloud_book.h"   // cloudBook: the deck's span comes from its types (the clouds panel)
 #include "../sky/wetness.h"      // rainHazePerM: the air thick with rain (ADR-0634)
 #include "weather_sim_system.h"     // CloudHereRequest, RainHereRequest, WeatherHere (the Weather panel, ADR-0636)
@@ -838,12 +839,24 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     // toward over a second or so (faster into the light than out of it), within EV100 -3 .. 17.
     // RT_EXPOSURE=meter: the meter alone (the A/B).
     static const bool meterOnly = [] { const char* e = std::getenv("RT_EXPOSURE"); return e && std::string(e) == "meter"; }();
+    // THE EYE AT NIGHT (ADR-0643, lights.lua `eye`): `night` runs 0 by day to 1 at full night with the sun's elevation;
+    // the meter's shares, its centre weight, the key and the eye's speeds ease from the day's to the night's by it, and
+    // at night the eye keeps within clamp_ev stops of its own slow average. By day (night 0) all is as it was.
+    // RT_EYE_NIGHT=0: the eye as before ADR-0643 at any hour (the A/B).
+    static const bool eyeNightOff = [] { const char* e = std::getenv("RT_EYE_NIGHT"); return e && e[0] == '0'; }();
+    const LightBook::Eye& eye = lightBook().eye;
+    const double sunDeg = static_cast<double>(lit.solarElevation) * 180.0 / 3.14159265358979;
+    const double night = eyeNightOff ? 0.0
+                         : 1.0 - smoothstep(static_cast<double>(eye.nightSunDeg), static_cast<double>(eye.daySunDeg), sunDeg);
+    ctx.renderer.meterLow = static_cast<float>(0.35 + (eye.meterLow - 0.35) * night);
+    ctx.renderer.meterHigh = static_cast<float>(0.95 + (eye.meterHigh - 0.95) * night);
+    ctx.renderer.meterCentre = static_cast<float>(eye.centreWeight * night);
     float log2L = 0.0f;
     if (!meterOnly && ctx.renderer.measuredSceneLuminance(log2L)) {
         const double L = std::exp2(static_cast<double>(log2L));   // units
         const double nits = L * kLuxPerUnit;
         const double s = std::clamp((std::log10(std::max(nits, 1e-6)) + 2.0) / 4.0, 0.0, 1.0);   // 0.01 .. 100 cd/m^2
-        const double key = 0.18 * (0.25 + 0.75 * s * s * (3.0 - 2.0 * s));
+        const double key = 0.18 * (0.25 + 0.75 * s * s * (3.0 - 2.0 * s)) * std::exp2(-static_cast<double>(eye.nightKeyEv) * night);
         double target = key / std::max(L, 1e-12) * bias;
         // HIGHLIGHT PROTECTION (ADR-0378; Glenn: the towers' lit windows "bright white and too harsh"): never brighter
         // than puts the frame's brightest 3% at kHighlightCeiling before the tone curve -- by day that is the sky, which
@@ -858,11 +871,39 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
             target = std::min(target, kHighlightCeiling / std::max(std::exp2(static_cast<double>(highLog2)), 1e-12) * bias);
         const double lo = kLuxPerUnit / (1.2 * std::exp2(17.0)), hi = kLuxPerUnit / (1.2 * std::exp2(-3.0));
         target = std::clamp(target, lo, hi);
+        const double dt = std::max(0.0f, std::min(lastDt_, 0.25f));
+        // ...the slow average the night eye keeps near (ADR-0643): it follows the target over anchor_s
+        // (a change of scene past reset_ev -- a door into a lit shop, a teleport -- starts it afresh; and so does a skip
+        // of the clock, by the same rule the light probes take, ADR-0644)
+        const float sunNow[3] = {static_cast<float>(st.sunDirection.x), static_cast<float>(st.sunDirection.y), static_cast<float>(st.sunDirection.z)};
+        const float moonNow[3] = {static_cast<float>(st.moonDirection.x), static_cast<float>(st.moonDirection.y), static_cast<float>(st.moonDirection.z)};
+        const bool clockSkipped = eyeHaveLight_ && lightJumped(eyePrevSun_, sunNow, eyePrevMoon_, moonNow, 3.0f);
+        for (int k = 0; k < 3; ++k) { eyePrevSun_[k] = sunNow[k]; eyePrevMoon_[k] = moonNow[k]; }
+        eyeHaveLight_ = true;
+        // (the scene brighter than the average past reset_bright_ev -- into a lit shop -- also starts it afresh: so the eye
+        //  follows into the light at its own speed, while a look round, never that much brighter, stays held)
+        // (and the scene outside the clamp for longer than reset_hold_s: a look round passes a bright or dark view in under
+        //  a second and stays held; a doorway -- out of a lit shop into the night street -- is a lasting change)
+        const double offEv = std::log2(target / std::max(1e-30f, eyeAnchor_));   // (> 0: the scene darker than the average)
+        eyeOutsideS_ = (eyeAnchor_ > 0.0f && std::abs(offEv) > static_cast<double>(eye.clampEv)) ? eyeOutsideS_ + static_cast<float>(dt) : 0.0f;
+        if (eyeAnchor_ <= 0.0f || clockSkipped || offEv > static_cast<double>(eye.resetEv) || -offEv > static_cast<double>(eye.resetBrightEv) ||
+            eyeOutsideS_ > eye.resetHoldS) {
+            eyeAnchor_ = static_cast<float>(target);
+            eyeOutsideS_ = 0.0f;
+        }
+        else eyeAnchor_ = static_cast<float>(std::exp(std::log(eyeAnchor_) + (std::log(target) - std::log(eyeAnchor_)) *
+                                                      (1.0 - std::exp(-dt / std::max(0.1f, eye.anchorS)))));
+        if (night > 0.0) {   // within clamp_ev stops of it at full night, unbounded by day
+            const double span = std::exp2(static_cast<double>(eye.clampEv) + 20.0 * (1.0 - night));
+            target = std::clamp(target, static_cast<double>(eyeAnchor_) / span, static_cast<double>(eyeAnchor_) * span);
+        }
         if (autoExposure_ <= 0.0f) {
             autoExposure_ = static_cast<float>(target);
         } else {
-            const double tau = target > autoExposure_ ? 1.2 : 0.5;   // into the dark slower, into the light faster
-            const double k = 1.0 - std::exp(-std::max(0.0f, std::min(lastDt_, 0.25f)) / tau);
+            // into the dark slower, into the light faster: by day 1.2 s and 0.5 s, at night lights.lua's
+            const double toDark = 1.2 + (eye.toDarkS - 1.2) * night, toBright = 0.5 + (eye.toBrightS - 0.5) * night;
+            const double tau = target > autoExposure_ ? toDark : toBright;
+            const double k = 1.0 - std::exp(-dt / std::max(0.05, tau));
             autoExposure_ = static_cast<float>(std::exp(std::log(autoExposure_) + (std::log(target) - std::log(autoExposure_)) * k));
         }
         lit.exposure = autoExposure_;
