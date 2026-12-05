@@ -600,7 +600,12 @@ void main() {
         const vec3 view = inWorldPos - g.cameraPosition.xyz;
         const vec3 behind = normalize(vec3(view.x, 0.05 * length(view.xz) + 1e-3, view.z));
         const vec3 sky = 0.55 * sampleEnvironment(vec3(0.0, 1.0, 0.0)) + 0.45 * sampleEnvironment(behind);
-        const vec3 shade = (pc.albedoMetallic.rgb * sky + pc.emissionRough.rgb) * g.cameraPosition.w;
+        // (#377: a drop scatters light forward -- rain looked through toward the sun, backlit, brightens; the sky sample
+        //  is what lies behind a streak outdoors, so a streak shows against a dark window and all but vanishes against
+        //  a bright sky, with no scene read)
+        const float toSun = max(dot(normalize(view), normalize(g.skySunDir.xyz)), 0.0);
+        const vec3 forward = g.skySunColor.rgb * (0.06 * pow(toSun, 6.0)) * step(0.0, g.skySunDir.y);
+        const vec3 shade = (pc.albedoMetallic.rgb * sky + forward + pc.emissionRough.rgb) * g.cameraPosition.w;
         outColor = vec4(shade * a, a);   // (premultiplied, as the transparent pass blends)
         outNormal = gbufEncode(vec3(0.0, 1.0, 0.0), 1.0, 0.0);
         return;
