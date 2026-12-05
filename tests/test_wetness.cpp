@@ -268,3 +268,18 @@ TEST_CASE(drips_play_under_cover_and_fade_after_the_rain) {
     CHECK(just > 0.8f && half < just && half > 0.0f);
     CHECK(dripsLevel(look, 0.0f, 0.9f, true, false, look.dripsFadeS + 1.0) == 0.0f);   // gone, the ground still wet
 }
+
+// SPLASHES BY HOW HARD IT RAINS (#377 review 9): more and bigger the harder it rains, none dry, the near disc densest;
+// and the frame's budget holds a downpour's at 60 frames a second near its rays (wetness.lua `rain.splashes`)
+TEST_CASE(splashes_grow_with_the_rain_within_the_frames_budget) {
+    const RainLook look;
+    CHECK(splashesPerSecondAt(look, 0.0) == 0.0);
+    const double s1 = splashesPerSecondAt(look, 1.0), s10 = splashesPerSecondAt(look, 10.0), s40 = splashesPerSecondAt(look, 40.0);
+    std::printf("    [splashes] a second round the camera: 1 mm/h %.0f, 10 mm/h %.0f, 40 mm/h %.0f (budget %d a frame)\n", s1, s10, s40,
+                look.splashRaysPerFrame);
+    CHECK(s1 < s10 && s10 < s40);
+    CHECK(s40 > 2.5 * s10);                                   // (a downpour visibly busier: x4^0.8 = 3.0)
+    CHECK(splashesPerM2(look, 10.0) == look.splashPerM2At10);
+    CHECK(splashSize(look, 1.0) < splashSize(look, 40.0) && splashSize(look, 200.0) <= look.splashSizeMost);
+    CHECK(s40 / 60.0 <= 1.5 * look.splashRaysPerFrame);       // (a downpour at 60 fps within half again the budget)
+}

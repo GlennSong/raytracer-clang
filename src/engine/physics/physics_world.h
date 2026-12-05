@@ -164,6 +164,9 @@ public:
     // among what a character can touch? A character with none near can be moved on any thread, alongside others: it
     // pushes nothing (ADR-0562).
     bool dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) const;
+    // ...EVERY MOVING BODY's world box (dynamic and kinematic: a car on its wheels, the city's cars' and walkers' boxes)
+    // within the box about `centre`, appended to `out` as (lo, hi) -- what the rain splashes on the tops of (#377)
+    void movingBodyBoxes(const Vec3& centre, const Vec3& halfExtent, std::vector<std::pair<Vec3, Vec3>>& out) const;
     // MOVING CHARACTERS AT ONCE (ADR-0562): moveCharacter may be called for different characters on different threads
     // while nothing adds, removes or moves a body. Inside a decide (sim_phase.h) a character pushes no body (an impulse's
     // order would follow the threads): one with a dynamic body near is moved after the phase.

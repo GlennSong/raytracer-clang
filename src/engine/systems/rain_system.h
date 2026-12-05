@@ -44,7 +44,6 @@ public:
     // the falling rain's look (wetness.lua `rain`; the defaults without scripting)
     static const RainLook& look();
 
-    static constexpr double kSplashRing = 14.0; // m round the camera: beyond, a splash is too small to see
     static constexpr int kSheets = 4;           // the far rain's cylinders
 
 private:
@@ -58,6 +57,7 @@ private:
     bool haveSheetMesh_ = false;
     double splashDue_ = 0.0;
     double aloft_ = 0.0;   // near drops kept in the air now
+    std::vector<std::pair<Vec3, Vec3>> roofBoxes_;   // (scratch: the moving bodies near by, for their roofs' splashes)
     double sinceRain_ = 1e9;   // real seconds since it rained at the camera (the drips' fade)
     double outside_ = 1.0;   // 1 out in the weather .. 0 in a building, a train, a car (#377 review 5: eased)
     double fallM_ = 0.0;

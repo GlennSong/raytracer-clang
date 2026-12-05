@@ -2,6 +2,7 @@
 
 #include "../src/engine/physics/physics_world.h"
 #include "../src/job_system.h"
+#include <cmath>
 #include <vector>
 
 using namespace engine;  // namespace migration (ADR-0015)
@@ -888,4 +889,23 @@ TEST_CASE(a_part_born_inside_its_car_does_not_fling_the_car) {
         std::printf("    [loose part] %s: the car's fastest %.1f m/s\n", ignored ? "ignored" : "colliding", fastest);
         if (ignored) CHECK(fastest < 20.0);   // its own speed, no shove
     }
+}
+
+// THE TOPS THE RAIN SPLASHES ON (#377 review 9; RainSystem): the moving bodies near the camera -- a car's box, a walker's -- and never
+// the fixed world (a wall, a kerb)
+TEST_CASE(splashes_find_the_moving_bodies_tops_near_by) {
+    PhysicsWorld pw;
+    pw.initialize();
+    pw.addBox(Vec3(2.2, 0.75, 1.0), Vec3(3.0, 0.75, 0.0), Quat(), BodyMotion::Kinematic);   // a car beside the camera
+    pw.addBox(Vec3(0.3, 0.9, 0.3), Vec3(-2.0, 0.9, 1.0), Quat(), BodyMotion::Kinematic);   // a walker
+    pw.addBox(Vec3(5.0, 3.0, 0.2), Vec3(0.0, 3.0, -6.0), Quat(), BodyMotion::Static);      // a wall
+    pw.addBox(Vec3(2.2, 0.75, 1.0), Vec3(60.0, 0.75, 0.0), Quat(), BodyMotion::Kinematic); // a car far off
+    pw.optimizeBroadPhase();
+    std::vector<std::pair<Vec3, Vec3>> boxes;
+    pw.movingBodyBoxes(Vec3(0, 1, 0), Vec3(14, 30, 14), boxes);
+    CHECK(boxes.size() == 2);
+    bool car = false;
+    for (const auto& b : boxes) car = car || (std::fabs(b.second.y - 1.5) < 0.05 && std::fabs(b.first.x - 0.8) < 0.05);
+    CHECK(car);   // (its roof at 1.5 m)
+    pw.shutdown();
 }

@@ -30,8 +30,6 @@ const Vec3 kBoxHalf(7.0, 4.0, 7.0);     // m: where they start, round that point
 // (four, staggered: one ring's ground line is a hem; each streak ending at its own height above the ground under it
 //  (rain.glsl) reads as rain falling through the air, ADR-0633. Six fainter rings cost more and read thinner.)
 constexpr double kSheetRadius[RainSystem::kSheets] = {4.0, 7.0, 12.0, 22.0};
-constexpr double kNearSplash = 6.0;     // m: most splashes land this close (the ground at the player's feet)
-constexpr double kNearShare = 0.6;
 constexpr double kSheetBelow = 12.0, kSheetAbove = 28.0;
 constexpr int kSheetSegments = 48;
 constexpr double kRayAbove = 30.0;      // m: a splash's ray starts this far over the camera and looks 70 m down
@@ -47,9 +45,7 @@ const RainLook& RainSystem::look() {
 #endif
 }
 
-double RainSystem::splashesPerSecond(double mmH) {
-    return mmH <= 0.0 ? 0.0 : std::min(700.0, 250.0 * std::sqrt(mmH / 10.0));
-}
+double RainSystem::splashesPerSecond(double mmH) { return splashesPerSecondAt(look(), mmH); }
 
 void RainSystem::onStart(FrameContext& ctx) {
     // THE PARTS, priced one by one (ADR-0633): `rainparts <sheets|ends|marks|veil> on|off`, or RT_RAIN_<PART>=0 at start
@@ -234,12 +230,21 @@ void RainSystem::update(FrameContext& ctx) {
         ProcUniform<double> u01(0.0, 1.0);
         splashDue_ += splashesPerSecond(seen) * outside_ * dt;
         const std::chrono::steady_clock::time_point r0 = std::chrono::steady_clock::now();
-        int budget = 24;   // (a long frame doesn't cast a hundred rays: the splashes owed past this are dropped)
+        // (the frame's budget, wetness.lua: a long frame doesn't cast a hundred rays -- the splashes owed past it are
+        //  dropped)
+        int budget = lk.splashRaysPerFrame;
+        const double sizeK = splashSize(lk, seen);
+        // (the near disc's share of them: its area at full density against the ring's at a quarter)
+        const double nearArea = lk.splashNearM * lk.splashNearM, ringArea = 0.25 * (lk.splashRingM * lk.splashRingM - nearArea);
+        const double nearShare = nearArea / std::max(1e-6, nearArea + ringArea);
         while (splashDue_ >= 1.0) {
             splashDue_ -= 1.0;
             if (budget-- <= 0) { splashDue_ = 0.0; break; }
-            // most of them at the player's feet, where one is seen (evenly over the ring, few landed near)
-            const double r = (u01(rng) < kNearShare ? kNearSplash : kSplashRing) * std::sqrt(u01(rng)), a = TAU * u01(rng);
+            // most of them at the player's feet, where one is seen; the rest out over the ring
+            const bool nearOne = u01(rng) < nearShare;
+            const double r = nearOne ? lk.splashNearM * std::sqrt(u01(rng))
+                                     : std::sqrt(nearArea + u01(rng) * (lk.splashRingM * lk.splashRingM - nearArea));
+            const double a = TAU * u01(rng);
             const Vec3 from(cam.position.x + r * std::cos(a), cam.position.y + kRayAbove, cam.position.z + r * std::sin(a));
             Vec3 hit;
             ++stats_.rays;
@@ -249,8 +254,38 @@ void RainSystem::update(FrameContext& ctx) {
             q.effect = "rain_splash";
             q.at = hit + Vec3(0.0, 0.02, 0.0);
             q.dir = Vec3(0, 1, 0);
-            q.scale = 0.7 + 0.6 * u01(rng);
+            q.scale = (0.7 + 0.6 * u01(rng)) * sizeK;
             requestParticles(ctx.world, q);
+        }
+        // ON THE CARS AND PEOPLE NEAR BY (#377 review 9): the moving bodies' tops -- the city's cars' and walkers'
+        // boxes, a car on its wheels -- take their share of the drops (their roof's area at the near density), up to
+        // the frame's budget for them
+        if (lk.splashRoofsPerFrame > 0) {
+            roofBoxes_.clear();
+            pw.movingBodyBoxes(cam.position, Vec3(lk.splashRingM, 30.0, lk.splashRingM), roofBoxes_);
+            const double perM2 = splashesPerM2(lk, seen) * outside_ * dt;
+            int roofs = lk.splashRoofsPerFrame;
+            for (const std::pair<Vec3, Vec3>& b : roofBoxes_) {
+                if (roofs <= 0) break;
+                const double area = (b.second.x - b.first.x) * (b.second.z - b.first.z);
+                double due = perM2 * area;
+                int n = static_cast<int>(due);
+                if (u01(rng) < due - n) ++n;
+                for (int k = 0; k < n && roofs > 0; ++k, --roofs) {
+                    // (a ray down onto the box from just above it: the roof's own height there, not the box's corner)
+                    const Vec3 over(b.first.x + u01(rng) * (b.second.x - b.first.x), b.second.y + 0.5,
+                                    b.first.z + u01(rng) * (b.second.z - b.first.z));
+                    Vec3 hit;
+                    ++stats_.rays;
+                    if (!pw.castRay(over, Vec3(0.0, -(b.second.y - b.first.y) - 0.5, 0.0), hit)) continue;
+                    ParticleRequest q;
+                    q.effect = "rain_splash";
+                    q.at = hit + Vec3(0.0, 0.02, 0.0);
+                    q.dir = Vec3(0, 1, 0);
+                    q.scale = (0.5 + 0.5 * u01(rng)) * sizeK;
+                    requestParticles(ctx.world, q);
+                }
+            }
         }
         stats_.rayMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
     } else {

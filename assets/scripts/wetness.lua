@@ -138,5 +138,11 @@ return {
     -- DRIPS: heard only under cover (eaves, an awning, a tree), as the rain eases and for drips_fade_s real seconds
     -- after it stops, fading out
     drips_fade_s = 40,
+    -- SPLASHES: drops striking, a second a m^2 near the camera (per_m2_at_10 at 10 mm/h, x (mm/h / 10)^power), a
+    -- quarter as dense out to ring_m; at most rays_per_frame cast for the ground's and roofs_per_frame laid on the
+    -- tops of the cars and people near by (the frame's budget); a splash up to size_most x its size in a downpour
+    -- [~ a heavy shower's drops: some hundreds a m^2 a second strike; a few a m^2 a second are seen as crowns]
+    splashes = { per_m2_at_10 = 1.3, power = 0.8, near_m = 6, ring_m = 14, size_most = 1.6,
+                 rays_per_frame = 40, roofs_per_frame = 24 },
   },
 }

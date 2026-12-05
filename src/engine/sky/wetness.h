@@ -100,7 +100,27 @@ struct RainLook {
     // DRIPS (#377 review 7): heard only under something that drips (cover over the listener: eaves, an awning, a tree),
     // as the rain eases off and for `dripsFadeS` real seconds after it stops, fading out
     float dripsFadeS = 40.0f;
+    // SPLASHES (#377 review 9; Glenn: more in heavy rain "without blowing the frame rate"): drops striking, a second a m^2
+    // within `splashNearM` of the camera, `splashPerM2At10` at 10 mm/h, rising as mm/h ^ `splashPower`; a quarter as
+    // dense out to `splashRingM`. Each frame casts at most `splashRaysPerFrame` rays for the ground's and lays at most
+    // `splashRoofsPerFrame` on the tops of the cars and people near by; a splash grows with the rain, up to `splashSizeMost`
+    float splashPerM2At10 = 1.3f, splashPower = 0.8f, splashNearM = 6.0f, splashRingM = 14.0f, splashSizeMost = 1.6f;
+    int splashRaysPerFrame = 40, splashRoofsPerFrame = 24;
 };
+// drops striking a second per m^2 near the camera at `mmH`
+inline double splashesPerM2(const RainLook& look, double mmH) {
+    return mmH <= 0.0 ? 0.0 : look.splashPerM2At10 * std::pow(mmH / 10.0, static_cast<double>(look.splashPower));
+}
+// ...over the whole ring (the near disc, and a quarter as dense to the ring's edge)
+inline double splashesPerSecondAt(const RainLook& look, double mmH) {
+    const double near = 3.14159265358979 * look.splashNearM * look.splashNearM;
+    const double ring = 3.14159265358979 * (look.splashRingM * look.splashRingM - look.splashNearM * look.splashNearM);
+    return splashesPerM2(look, mmH) * (near + 0.25 * std::max(0.0, ring));
+}
+// a splash's size, x particles.lua's: a drizzle's small, a downpour's big
+inline double splashSize(const RainLook& look, double mmH) {
+    return std::clamp(std::sqrt(std::max(0.0, mmH) / 10.0), 0.6, static_cast<double>(look.splashSizeMost));
+}
 // how loud the drips are, 0..1 (RainSystem's drip bed): under cover, out of a building or a car, the wetter the more,
 // most as the rain eases and for a short while after it stops, then gone -- not for the hour the ground stays wet
 inline float dripsLevel(const RainLook& look, float rainMmH, float wet, bool covered, bool enclosed, double sinceRainS) {

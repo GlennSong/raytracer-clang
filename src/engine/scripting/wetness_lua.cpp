@@ -176,6 +176,21 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
         r.hereRadiusM = static_cast<float>(numField(L, t, "here_radius_m", r.hereRadiusM));
         r.hereFadeS = static_cast<float>(numField(L, t, "here_fade_s", r.hereFadeS));
         r.dripsFadeS = static_cast<float>(numField(L, t, "drips_fade_s", r.dripsFadeS));
+        lua_getfield(L, t, "splashes");
+        if (lua_istable(L, -1)) {
+            const int sp = lua_gettop(L);
+            r.splashPerM2At10 = static_cast<float>(numField(L, sp, "per_m2_at_10", r.splashPerM2At10));
+            r.splashPower = static_cast<float>(numField(L, sp, "power", r.splashPower));
+            r.splashNearM = static_cast<float>(numField(L, sp, "near_m", r.splashNearM));
+            r.splashRingM = static_cast<float>(numField(L, sp, "ring_m", r.splashRingM));
+            r.splashSizeMost = static_cast<float>(numField(L, sp, "size_most", r.splashSizeMost));
+            r.splashRaysPerFrame = static_cast<int>(numField(L, sp, "rays_per_frame", r.splashRaysPerFrame));
+            r.splashRoofsPerFrame = static_cast<int>(numField(L, sp, "roofs_per_frame", r.splashRoofsPerFrame));
+        }
+        lua_pop(L, 1);
+        if (!(r.splashPerM2At10 >= 0.0f) || !(r.splashNearM > 0.0f && r.splashRingM >= r.splashNearM) || r.splashRaysPerFrame < 0 ||
+            r.splashRoofsPerFrame < 0 || !(r.splashSizeMost >= 0.6f))
+            return fail("rain.splashes: per_m2_at_10 >= 0, 0 < near_m <= ring_m, rays/roofs_per_frame >= 0, size_most >= 0.6");
         lua_getfield(L, t, "thick_cloud");
         if (lua_istable(L, -1)) {
             lua_rawgeti(L, -1, 1);
