@@ -110,6 +110,15 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
     }
     lua_pop(L, 1);
     // LIGHTNING (ADR-0635): where a storm's strikes fall, their flash, the bolt's shape (optional: the defaults stand)
+    // A FRONT COMING IN (#377): an eased state's weather over the grid (optional: the defaults stand)
+    lua_getfield(L, root, "front");
+    if (lua_istable(L, -1)) {
+        const int fr = lua_gettop(L);
+        book.front.seconds = static_cast<float>(numField(L, fr, "seconds", book.front.seconds));
+        book.front.edgeM = static_cast<float>(numField(L, fr, "edge_m", book.front.edgeM));
+        if (!(book.front.seconds > 0.0f) || !(book.front.edgeM > 0.0f)) return fail("front: seconds and edge_m above 0");
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "lightning");
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);

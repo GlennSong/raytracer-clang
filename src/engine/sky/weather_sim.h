@@ -66,6 +66,15 @@ public:
     // ground keeps the water it had -- hours of settling must not soak the street at once (it wets as the rain falls)
     void settleAir(const WeatherSimInputs& in, double seconds = 4.0 * 3600.0);
 
+    // A FRONT COMING IN (#377): the weather `from` (what was) with `to` (its settled new state) swept over it, a line
+    // moving with the wind (windX, windZ) across the grid -- at `progress` 0 all `from`, 1 all `to`, between them a
+    // soft edge `edgeM` wide. The air's fields (the cloud, its convection, the rain, the humidity) come from both; the
+    // ground's water is `from`'s (it wets as the rain falls, after). Both on the same grid.
+    static WeatherSim frontBetween(const WeatherSim& from, const WeatherSim& to, double progress, float windX, float windZ,
+                                   double edgeM);
+    // ...how far a front has passed over (x, z) at `progress`, 0 not yet .. 1 passed (the same rule, for the tests)
+    double frontPassedAt(double x, double z, double progress, float windX, float windZ, double edgeM) const;
+
     bool ready() const { return n_ > 0; }
     int size() const { return n_; }
     double originX() const { return originX_; }

@@ -90,6 +90,10 @@ return {
   --                    width_m (the channel's glow across), glow (its emission); seen far, never thinner than
   --                    min_px pixels on screen and brighter by up to far_glow x toward far_m (a channel kilometres off
   --                    still reads as a bright line, as the eye's and a camera's blur make it)
+  -- A FRONT COMING IN: a weather eased in (the panel's Ease, `weather storm`, the auto walk; not snapped) sweeps over
+  -- the simulation's grid in `seconds` of weather -- a line moving with the wind, `edge_m` of soft edge, the sky
+  -- changing overhead as it passes -- rather than the hours the air would take to drift there
+  front = { seconds = 180, edge_m = 6000 },
   lightning = {
     near_m = 400, far_m = 9000, cloud_base_m = 1200, flash_s = 0.08, restrikes = { 1, 3 }, gap_s = 0.06,
     candela = 2.0e8, cloud_glow = 30.0,

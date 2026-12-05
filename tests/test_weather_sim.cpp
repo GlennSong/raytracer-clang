@@ -539,3 +539,78 @@ TEST_CASE(weather_sim_system_steps_with_the_cloud_deck_off) {
     CHECK(stormRain >= 1.0f);
     CHECK(renderer->rainAtCamera <= 0.05f);
 }
+
+// AN EASED STORM COMES IN AS A FRONT (#377, Glenn: "Ease into it" showed no change after a minute or more -- only a snap
+// re-settled the field; eased, it drifted at the weather's pace for hours). A state changed without a snap settles its
+// own field and sweeps it over the old with the wind in clouds.lua front.seconds: early on the sky over the camera is
+// still the fair one; by the end it is closed. (The clock held: the weather's seconds are real ones.)
+TEST_CASE(weather_sim_system_an_eased_storm_comes_in_as_a_front) {
+    CHECK(cloudBook().loaded);
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader{*renderer};
+    AssetManager assets{uploader};
+    World world;
+    RenderView view;
+    SimClock clock;
+    Settings settings;
+    JobSystem jobs{0};
+    EventBus events;
+    DebugDraw debug;
+    AudioEngine audio;
+    FrameStats stats;
+    InputState input;
+    InputMap actions;
+    PlayerInputs players;
+    XrState xr;
+    bool quit = false;
+    StateTransition transition;
+    ControlCommands commands;
+    view.lighting.clockHours = 12.0f;
+    view.lighting.clockHoursPerSecond = 0.0f;   // (held: a frame's quarter second is a quarter second of weather)
+    const Entity weather = world.create();
+    WeatherNow now;
+    now.active = true;
+    now.kind = WeatherKind::Fair;
+    now.live = weatherTargets(WeatherKind::Fair);
+    world.add<WeatherNow>(weather, now);
+    WeatherSimSystem sys;
+    auto ctx = [&]() {
+        return FrameOwners(world, *renderer, assets, view, clock, settings, jobs, events, debug, audio, stats, input, actions,
+                           players, xr, quit, transition, &commands)
+            .context(1280, 720, 1280, 720, 0.25, 1.0, false);
+    };
+    auto coverHere = [&]() {
+        float c = -1.0f;
+        world.each<WeatherField>([&](Entity, WeatherField& f) { if (f.sim && f.sim->ready()) c = f.sim->coverAt(0.0, 0.0); });
+        return c;
+    };
+    { FrameContext c = ctx(); sys.onStart(c); }
+    for (int k = 0; k < 3000 && coverHere() < 0.0f; ++k) {   // (the fair field, settled on the worker)
+        FrameContext c = ctx();
+        sys.update(c);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    const float fair = coverHere();
+    // eased to a storm: the state changes, its live values with it (DayNightSystem's ease, at its end), no snap
+    world.get<WeatherNow>(weather)->kind = WeatherKind::Storm;
+    world.get<WeatherNow>(weather)->live = weatherTargets(WeatherKind::Storm);
+    float early = -1.0f, last = -1.0f;
+    double lastProgress = -1.0;
+    for (int k = 0; k < 20000; ++k) {
+        FrameContext c = ctx();
+        sys.update(c);
+        const double p = sys.frontProgress();
+        if (p >= 0.08 && p <= 0.15 && early < 0.0f) early = coverHere();
+        if (lastProgress >= 0.0 && p < 0.0) break;   // (the front has passed)
+        lastProgress = p;
+        std::this_thread::sleep_for(std::chrono::milliseconds(p < 0.01 ? 10 : 1));
+    }
+    for (int k = 0; k < 4; ++k) { FrameContext c = ctx(); sys.update(c); }
+    last = coverHere();
+    std::printf("    [front] cover over the camera: fair %.2f; 10%% into the front %.2f; after it %.2f\n", fair, early, last);
+    { FrameContext c = ctx(); sys.onStop(c); }
+    CHECK(fair >= 0.0f && fair < 0.6f);
+    CHECK(early >= 0.0f && early < fair + 0.15f);   // (the line still upwind of the camera)
+    CHECK(last >= 0.85f);                           // closed
+    CHECK(lastProgress >= 0.0);                     // (a front came, and passed)
+}

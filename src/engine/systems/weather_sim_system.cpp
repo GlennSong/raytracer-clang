@@ -4,7 +4,8 @@
 #endif
 
 #include "../components.h"     // TerrainLodConfig
-#include "../weather_cycle.h"  // WeatherNow
+#include "../weather_cycle.h"  // WeatherNow, weatherTargets
+#include "../sky/cloud_book.h"  // cloudBook().front (#377)
 #include "../wind.h"
 #include "../../hash.h"
 #include "../../log.h"
@@ -134,6 +135,7 @@ void WeatherSimSystem::publish(FrameContext& ctx) {
     }
     WeatherField f;
     f.sim = std::move(snapshot_);
+    lastPublished_ = f.sim;   // (a front sweeps in over what was last handed over, #377)
     f.version = ++version_;
     if (!ctx.world.alive(fieldEntity_)) {
         fieldEntity_ = ctx.world.create();
@@ -227,9 +229,22 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     // as it did at the start -- the sky, the cloud deck and the rain are the storm's within a settle (seconds), not the
     // hours its humidity would take to drift there
     ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {
+        const int kind = now.active ? static_cast<int>(now.kind) : -2;
         if (now.snaps != snapsSeen_) {
             snapsSeen_ = now.snaps;
             resettleOwed_ = true;
+            kindSeen_ = kind;
+            // (a snap overtakes a front coming in: the field is the new state's at once)
+            frontOwed_ = frontSettling_ = false;
+            frontT_ = -1.0;
+            frontFrom_.reset();
+            frontTo_.reset();
+        } else if (kindSeen_ == -100) {
+            kindSeen_ = kind;
+        } else if (kind != kindSeen_) {
+            // EASED IN (#377): a front, the new state's weather sweeping over the grid in a few minutes
+            kindSeen_ = kind;
+            frontOwed_ = true;
         }
     });
     // the weather's time: the day's clock where it runs, real time where it is held
@@ -277,11 +292,51 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     if (stepping_ && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         Stepped done = pending_.get();
         sim_ = std::move(done.sim);
-        snapshot_ = std::move(done.snapshot);
         stepping_ = false;
-        publish(ctx);
+        if (frontSettling_) {   // (the front's own weather, settled: it sweeps in from here)
+            frontSettling_ = false;
+            frontTo_ = std::move(done.snapshot);
+            frontFrom_ = lastPublished_;
+            frontT_ = 0.0;
+            frontPublishedT_ = -1.0;
+        } else {
+            snapshot_ = std::move(done.snapshot);
+            publish(ctx);
+        }
     }
-    if (!stepping_ && sim_.ready() && resettleOwed_) {
+    advanceFront(ctx, std::clamp(ctx.frameDelta, 0.0, 0.25) * perSecond);
+    if (!stepping_ && sim_.ready() && frontOwed_ && !resettleOwed_ && frontT_ < 0.0) {
+        // THE FRONT's WEATHER (#377): the new state's own targets (not the eased live values, half-way), settled on the
+        // worker as a snap's are -- the air only, its rain the onset's drizzle (ADR-0634)
+        frontOwed_ = false;
+        WeatherSimInputs in = inputsNow(ctx);
+        decorate(ctx, in);
+        if (kindSeen_ >= 0) {
+            const WeatherTargets t = weatherTargets(static_cast<WeatherKind>(kindSeen_));
+            in.weather.humidity = t.humidity;
+            in.weather.inversion = t.inversion;
+            in.weather.convection = t.convection;
+            in.weather.lift = t.lift;
+            in.weather.rainRate = t.rainRate;
+            in.weather.rainCover = t.rainCover;
+            in.weather.deck = t.deck;
+        }
+        if (rainFed_ >= 0.0f) in.weather.rainRate = std::min(in.weather.rainRate, std::max(rainFed_, 0.0f));
+        frontWindX_ = in.windX;
+        frontWindZ_ = in.windZ;
+        gathered_ = 0.0;
+        pending_ = std::async(std::launch::async, [sim = std::move(sim_), in]() mutable {
+            const auto t0 = std::chrono::steady_clock::now();
+            sim.settleAir(in);
+            LOG_INFO << "[weather] a front's weather settled in "
+                     << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << " s";
+            std::shared_ptr<const WeatherSim> snapshot = std::make_shared<const WeatherSim>(sim);
+            return Stepped{std::move(sim), std::move(snapshot)};
+        });
+        stepping_ = true;
+        frontSettling_ = true;
+    }
+    if (!stepping_ && sim_.ready() && resettleOwed_ && !frontBlending_) {
         resettleOwed_ = false;
         gathered_ = 0.0;
         WeatherSimInputs in = inputsNow(ctx);
@@ -299,7 +354,7 @@ void WeatherSimSystem::update(FrameContext& ctx) {
         });
         stepping_ = true;
     }
-    if (!stepping_ && sim_.ready() && gathered_ >= kStepEvery) {
+    if (!stepping_ && sim_.ready() && gathered_ >= kStepEvery && !inFront() && !frontOwed_) {
         WeatherSimInputs in = inputsNow(ctx);
         decorate(ctx, in);
         if (rainFed_ >= 0.0f) in.weather.rainRate = rainFed_;   // (the rain building, ADR-0634)
@@ -314,9 +369,50 @@ void WeatherSimSystem::update(FrameContext& ctx) {
     }
 }
 
+// THE FRONT SWEEPING IN (#377): each half second of weather (and at its end) the old field with the new swept over it
+// so far, blended on a worker and handed over as a step's is; at the end the new field whole, and the stepping resumes
+void WeatherSimSystem::advanceFront(FrameContext& ctx, double weatherDt) {
+    if (frontBlending_ && frontPending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        snapshot_ = frontPending_.get();
+        frontBlending_ = false;
+        publish(ctx);
+    }
+    if (frontT_ < 0.0 || !frontTo_) return;
+    const CloudBook::Front& F = cloudBook().front;
+    frontT_ += weatherDt;
+    const double progress = std::min(1.0, frontT_ / std::max(1e-3, static_cast<double>(F.seconds)));
+    if (progress >= 1.0) {
+        if (frontBlending_) return;   // (the last sweep handed over first)
+        snapshot_ = frontTo_;
+        publish(ctx);
+        frontT_ = -1.0;
+        frontFrom_.reset();
+        frontTo_.reset();
+        gathered_ = 0.0;
+        return;
+    }
+    if (frontBlending_ || (frontPublishedT_ >= 0.0 && frontT_ - frontPublishedT_ < 0.5)) return;
+    frontPublishedT_ = frontT_;
+    if (!frontFrom_) {   // (nothing handed over yet: the new weather whole)
+        frontT_ = F.seconds;
+        return;
+    }
+    frontBlending_ = true;
+    frontPending_ = std::async(std::launch::async, [from = frontFrom_, to = frontTo_, progress, wx = frontWindX_,
+                                                    wz = frontWindZ_, edge = static_cast<double>(F.edgeM)]() {
+        return std::make_shared<const WeatherSim>(WeatherSim::frontBetween(*from, *to, progress, wx, wz, edge));
+    });
+}
+
+double WeatherSimSystem::frontProgress() const {
+    if (frontT_ < 0.0) return frontSettling_ ? 0.0 : -1.0;
+    return std::min(1.0, frontT_ / std::max(1e-3, static_cast<double>(cloudBook().front.seconds)));
+}
+
 void WeatherSimSystem::onStop(FrameContext&) {
     if (stepping_) pending_.wait();
-    stepping_ = false;
+    if (frontBlending_) frontPending_.wait();
+    stepping_ = frontBlending_ = false;
 }
 
 }  // namespace engine

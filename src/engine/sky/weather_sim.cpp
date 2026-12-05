@@ -232,4 +232,35 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
     for (std::size_t k = 0; k < r_.size(); ++k) r_[k] = std::min(r_[k], rainCapByCloud(in.rainCap, c_[k]));
 }
 
+double WeatherSim::frontPassedAt(double x, double z, double progress, float windX, float windZ, double edgeM) const {
+    // the line runs across the wind; it starts upwind of the whole grid and ends downwind of it, its edge included
+    const double wl = std::max(1e-6, std::hypot(static_cast<double>(windX), static_cast<double>(windZ)));
+    const double wx = windX / wl, wz = windZ / wl;
+    const double cx = originX_ + 0.5 * n_ * cell_, cz = originZ_ + 0.5 * n_ * cell_;
+    const double half = 0.5 * n_ * cell_ * (std::fabs(wx) + std::fabs(wz));   // (the grid's reach along the wind)
+    const double s = (x - cx) * wx + (z - cz) * wz;                             // where (x, z) lies along it
+    const double line = -half + std::clamp(progress, 0.0, 1.0) * (2.0 * half + edgeM);
+    return smoothstep(line, line - edgeM, s);   // (upwind of the line: passed)
+}
+
+WeatherSim WeatherSim::frontBetween(const WeatherSim& from, const WeatherSim& to, double progress, float windX, float windZ,
+                                    double edgeM) {
+    WeatherSim out = to;
+    if (from.n_ != to.n_ || from.c_.size() != to.c_.size()) return out;
+    out.w_ = from.w_;
+    out.pud_ = from.pud_;
+    for (int j = 0; j < out.n_; ++j)
+        for (int i = 0; i < out.n_; ++i) {
+            const std::size_t k = out.at(i, j);
+            const double x = out.originX_ + (i + 0.5) * out.cell_, z = out.originZ_ + (j + 0.5) * out.cell_;
+            const float t = static_cast<float>(out.frontPassedAt(x, z, progress, windX, windZ, edgeM));
+            out.c_[k] = from.c_[k] + (to.c_[k] - from.c_[k]) * t;
+            out.conv_[k] = from.conv_[k] + (to.conv_[k] - from.conv_[k]) * t;
+            out.r_[k] = from.r_[k] + (to.r_[k] - from.r_[k]) * t;
+            out.q_[k] = from.q_[k] + (to.q_[k] - from.q_[k]) * t;
+            out.lift_[k] = from.lift_[k] + (to.lift_[k] - from.lift_[k]) * t;
+        }
+    return out;
+}
+
 }  // namespace engine

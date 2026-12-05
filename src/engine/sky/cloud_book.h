@@ -32,8 +32,11 @@ struct CloudBook {
     float rebuildMetres = 8000.0f;          // the camera's drift in the air that rebakes the map
     // THE WEATHERS (ADR-0388): each state's targets, by WeatherKind (clear, fair, overcast, storm)
     std::array<WeatherTargets, 4> weathers{};
-    // WHERE IT RAINS, A CLOSED BASE (ADR-0634; clouds.lua `rain_base`): the map lays a solid deck where the
-    // simulation's rain passes `from` mm/h, whole by `full` (0: off)
+    // A FRONT COMING IN (#377; clouds.lua `front`): a state eased in (not snapped) brings its weather over the
+    // simulation's grid in `seconds` of weather, a line moving with the wind with a soft edge `edgeM` wide
+    struct Front {
+        float seconds = 180.0f, edgeM = 6000.0f;
+    } front;
     // LIGHTNING (ADR-0635): where a storm's strikes fall, how they flash and how the bolt is shaped (clouds.lua
     // `lightning`; the rate is each state's `lightning`)
     struct Lightning {

@@ -39,6 +39,8 @@ public:
     static constexpr int kGrid = 256;
     static constexpr double kMinExtent = 64000.0;   // m: the grid at least this wide (the sea round a small level)
     static constexpr double kStepEvery = 30.0;      // weather seconds gathered before a step is run
+    // a front coming in, 0..1 of its sweep (< 0: none; for the tests and the panel)
+    double frontProgress() const;
 
 private:
     void begin(FrameContext& ctx);
@@ -60,6 +62,19 @@ private:
     // inputs (on the worker, as at the start), owed until the worker is free
     uint32_t snapsSeen_ = 0;
     bool resettleOwed_ = false;
+    // A FRONT COMING IN (#377: an eased storm showed nothing for minutes -- the field drifts at the weather's pace,
+    // hours to settle): a state changed without a snap settles its own field on the worker, then sweeps it in over the
+    // old one with the wind over clouds.lua front.seconds (WeatherSim::frontBetween); the stepping waits meanwhile
+    int kindSeen_ = -100;               // the state last seen (-2: no weather; -100: none yet)
+    bool frontOwed_ = false, frontSettling_ = false;
+    double frontT_ = -1.0;              // weather seconds into the front (< 0: none)
+    double frontPublishedT_ = -1.0;     // ...when its last sweep was handed over
+    float frontWindX_ = 1.0f, frontWindZ_ = 0.0f;
+    std::shared_ptr<const WeatherSim> frontFrom_, frontTo_, lastPublished_;
+    std::future<std::shared_ptr<const WeatherSim>> frontPending_;
+    bool frontBlending_ = false;
+    bool inFront() const { return frontSettling_ || frontT_ >= 0.0; }
+    void advanceFront(FrameContext& ctx, double weatherDt);
     // THE RAIN BUILDING (ADR-0634): the rate fed to the simulation, rising to the weather's over the onset (wetness.lua
     // rain.onset_s): a storm's rain starts as a drizzle; < 0 until the first settle (the level starts in its weather)
     float rainFed_ = -1.0f;
