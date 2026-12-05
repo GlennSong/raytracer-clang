@@ -29178,3 +29178,28 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 **Overcast too** (follow-up): an overcast day is a grey sheet by definition, so its `deck` is 0.88. Its rain stays its own drizzle: about 1.3–1.4 mm/h over the land at every hour, against its `rain` of 1.5, and the rain cap still holds. `weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour` runs the same any-hour check: cover land 0.96–0.97 and sea 0.88, the base closed over all of both.
 
 **Owed:** a shot of the snap in island_8 at Glenn's pose and hour, once the viewer can be relinked. Separately, the cloud map bake took about 4.1 s after his snap against 0.6 s before; it's filed as #385.
+
+## ADR-0645 — The light probes keep the street's light out of rooms: honest ray distances, no light through a wall, and no glint baked in (2026-12-04, review of ADR-0627)
+
+**Words:**
+- *Chebyshev visibility* (ADR-0627): each probe keeps the mean and the mean square of the distance its rays travelled in each direction. A surface farther from the probe than that mean, by more than the spread allows, is taken to be behind something, and the probe counts for little there.
+- *The fine and coarse boxes*: the light probes round the camera, 2.5 m apart and 7.5 m apart.
+
+**Why:** Glenn: "outside light peeks through near the ceiling edges". A cold review of ADR-0627 found four causes:
+1. **A ray that met nothing was stored at the ray's whole reach, 200 m.** A probe tile mixing a ceiling 1.5 m off with open sky then averaged out far past any wall, so the visibility test passed a probe on the street for a surface inside.
+2. **A probe behind a surface still counted at a floor of 0.2.** So a probe on a roof lit a top floor's ceiling through it.
+3. **When every fine probe round a room's surface was ruled out**, the lookup fell through to the coarse box, whose 7.5 m cells reach out of the room.
+4. **A probe's ray hits were lit with their specular highlight.** The sun's glint off a glass facade went into the probes at up to 16x white, and flickered as the rays turned. This feeds Glenn's overcast glare.
+
+**What happens:**
+- **Ray distances:** a ray's distance is kept to no more than 2 probe spacings. That is far enough for an open probe to serve a surface sqrt(3) spacings off, but a miss no longer swamps a near wall.
+- **A probe behind the surface:** its weight floor falls from 0.2 to 0.02.
+- **Rooms and the coarse box:** `giIrradiance` takes the surface's indoor flag. When the fine box rules out every probe round a room's surface, it returns no probe light (coverage 0), and the surface keeps the rooms' sky and its own lamps. The probes' own hits pass their indoor flag too.
+- **No glints in the probes:** gi_update.comp is built with SHADE_DIFFUSE_ONLY, as probe_relight.comp is: a probe's hits are lit diffuse only.
+
+**Glenn's window frames** (lit oddly from inside) are partly these leaks. The rest:
+- the reflections near the camera take the street probe's light on an indoor surface (rt_reflect: the G-buffer has no indoor bit -- ADR-0646);
+- the glass is not in the ray scene;
+- the 0.6 m normal bias on jambs thinner than that.
+
+**Checks:** to come in a GPU slot -- the store interior and a top floor's ceiling edge, before and after; Glenn's window frames from inside.

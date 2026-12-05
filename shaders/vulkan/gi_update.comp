@@ -15,6 +15,10 @@
 // surfaces leave it out. A probe new to its slot (the box scrolled) starts afresh.
 #define GI_STATE_WRITABLE
 #define TERRAIN_NO_DERIVATIVES
+// (a probe's hit lit as the probe relight lights a texel: diffuse only -- a highlight is where an eye stands, and a
+// probe's rays are no eye; with it, the sun's glint off a glass facade went into the probes at up to 16x white and
+// flickered as their rays turned, ADR-0645)
+#define SHADE_DIFFUSE_ONLY
 #include "sky_common.glsl"
 #include "globals.glsl"
 #include "lighting_common.glsl"
@@ -136,7 +140,7 @@ void main() {
         } else {
             // its indirect light: the probes' (last frames'), the sky's past them
             float cov;
-            vec3 probes = giIrradiance(hit.P, hit.N, -dir, cov);
+            vec3 probes = giIrradiance(hit.P, hit.N, -dir, hit.indoor, cov);
             hit.emission *= pc.glow;
             // (debug views 15 and 16, #384: what the probes gather with a hit's own bounce left out -- 15 -- or every hit
             // a neutral grey -- 16 -- shown as view 12 is: a leak through the bounce, or a hit's colour, by elimination)
@@ -203,7 +207,11 @@ void main() {
     if (any(isnan(rad)) || any(isinf(rad))) rad = vec3(0.0);
     sDir[lane] = dir;
     sRad[lane] = rad;
-    sDist[lane] = dist;
+    // (the distance a ray saw, kept no farther than 2 probe spacings, ADR-0645: a miss stored at the ray's whole reach
+    //  -- 200 m -- made a tile mixing a ceiling at 1.5 m with open sky average out far past any wall, and the visibility
+    //  test passed it: the street's light leaked in along a room's ceiling and wall edges. Two spacings, not less: a
+    //  surface a probe serves is up to sqrt(3) spacings off, and an open probe must still pass for it)
+    sDist[lane] = min(dist, 2.0 * giOrigin[c].w);
     barrier();
 
     // ITS TILES

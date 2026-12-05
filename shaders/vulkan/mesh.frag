@@ -1292,7 +1292,7 @@ void main() {
     // gathered bounce in place of its lights' guessed one (roomBounce, ADR-0628). Only with the physical sky, as below.
     const bool indoorSurface = (pc.surfaceFlags.y & (1u << 28)) != 0u;   // RenderMaterial::FLAG_INDOOR (ADR-0377)
     float giCoverage = 0.0;
-    const vec3 giE = (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) ? giIrradiance(inWorldPos, N, V, giCoverage)
+    const vec3 giE = (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) ? giIrradiance(inWorldPos, N, V, indoorSurface, giCoverage)
                                                                              : vec3(0.0);
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
                                    indoorSurface ? 1.0 - giCoverage : 0.0);

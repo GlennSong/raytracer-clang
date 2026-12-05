@@ -95,7 +95,10 @@ vec2 giTileUV(int slot, vec3 dir, int tile, int inner, vec2 atlasSize) {
 // distance (trilinear), by which side of the surface it is on, and by whether its rays could reach P (the distance
 // tile). `coverage`: 1 well inside the cascades, falling to 0 over the outer one's last probes (the caller blends to
 // the sky's light by it).
-vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) {
+// `indoor` (a room's surface, ADR-0645): when the fine box's probes round it are all ruled out -- each behind a wall
+// from it, or out on the street -- it takes NO probe light (coverage 0: the rooms' sky, its own lamps) rather than the
+// coarse box's, whose 7.5 m cells reach out of the room
+vec3 giIrradiance(vec3 P, vec3 N, vec3 V, bool indoor, out float coverage) {
     coverage = 0.0;
     if (!giOn()) return vec3(0.0);
     vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0)), distSize = vec2(textureSize(giDistanceAtlas, 0));
@@ -130,9 +133,10 @@ vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) {
             vec3 dirToProbe = toProbe / max(d, 1e-4);
             vec3 tri = mix(1.0 - t, t, vec3(o));
             float w = tri.x * tri.y * tri.z;
-            // which side: a probe behind the surface counts for little (wrapped, so a corner keeps some)
+            // which side: a probe behind the surface counts for little (wrapped, so a corner keeps some). The floor is
+            // only a hair (ADR-0645): at 0.2 a probe on the roof lit a top floor's ceiling through it
             float side = (dot(dirToProbe, N) + 1.0) * 0.5;
-            w *= side * side + 0.2;
+            w *= side * side + 0.02;
             // could the probe's rays reach P? (the distance it saw toward P, against P's distance from it)
             vec2 m = textureLod(giDistanceAtlas, giTileUV(slot, -dirToProbe, GI_DIST_TILE, GI_DIST_IN, distSize), 0.0).rg;
             if (d > m.x) {
@@ -146,9 +150,13 @@ vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) {
             sum += irr * w;
             wsum += w;
         }
-        if (wsum <= 1e-5) continue;
+        if (wsum <= 1e-5) {
+            if (indoor) return vec3(0.0);   // (the fine box ruled all out: not the coarse box's, out of the room)
+            continue;
+        }
         coverage = c == GI_CASCADES - 1 ? fade : 1.0;
         return sum / wsum;
     }
     return vec3(0.0);
 }
+vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) { return giIrradiance(P, N, V, false, coverage); }
