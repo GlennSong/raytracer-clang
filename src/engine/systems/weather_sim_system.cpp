@@ -210,7 +210,11 @@ void WeatherSimSystem::update(FrameContext& ctx) {
                 w->wet = personWetAfter(w->wet, here, inside, w->covered, dt, rules);
             });
     }
-    if (!ctx.view.lighting.volumetricClouds.enabled) return;
+    // (the weather steps wherever there is weather -- not only under the volumetric deck: with the deck off its rain
+    //  and wetness froze at the camera and the rain never ended. The deck only reads the field it hands over.)
+    bool weather = false;
+    ctx.world.each<WeatherNow>([&](Entity, WeatherNow&) { weather = true; });
+    if (!weather) return;
     // (begun again on a new terrain, once the worker is home -- the step in flight belongs to the old grid)
     if (begun_ && !stepping_ && terrainKeyOf(ctx) != terrainKey_) {
         begun_ = false;

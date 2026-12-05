@@ -7,6 +7,14 @@
 #include "../src/engine/sky/weather_sim.h"
 #include "../src/engine/sky/cloud_map.h"
 #include "../src/engine/scripting/clouds_lua.h"
+#include "../src/engine/weather_cycle.h"   // weatherTargets, WeatherNow
+#include "../src/engine/asset_manager.h"
+#include "../src/engine/frame_stats.h"
+#include "../src/engine/mesh_uploader.h"
+#include "../src/engine/system.h"
+#include "../src/engine/control/control_commands.h"
+#include "../src/engine/systems/weather_sim_system.h"
+#include "../src/renderer/renderer.h"
 
 #include <algorithm>
 #include <chrono>
@@ -14,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <thread>
 
 using namespace engine;
 
@@ -462,4 +471,71 @@ TEST_CASE(cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day) {
     }
     std::printf("    [bake] %d^2: fair %.0f ms, storm %.0f ms (%.1fx)\n", cloudBook().mapSize, ms[0], ms[1], ms[1] / ms[0]);
     CHECK(ms[1] < 4.0 * ms[0]);   // (it was 20x)
+}
+
+// THE WEATHER STEPS WITHOUT THE CLOUD DECK (review #8): WeatherSimSystem returned early when the level's volumetric
+// clouds were off, so the rain and the wetness at the camera froze where they were and the rain never ended. With the
+// deck off: a storm rains at the camera, and the weather turned clear lets it stop.
+TEST_CASE(weather_sim_system_steps_with_the_cloud_deck_off) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader{*renderer};
+    AssetManager assets{uploader};
+    World world;
+    RenderView view;
+    SimClock clock;
+    Settings settings;
+    JobSystem jobs{0};
+    EventBus events;
+    DebugDraw debug;
+    AudioEngine audio;
+    FrameStats stats;
+    InputState input;
+    InputMap actions;
+    PlayerInputs players;
+    XrState xr;
+    bool quit = false;
+    StateTransition transition;
+    ControlCommands commands;
+    view.lighting.volumetricClouds.enabled = false;
+    view.lighting.clockHours = 12.0f;
+    view.lighting.clockHoursPerSecond = 0.5f;   // (half an hour of weather a real second: 7.5 min a quarter-second frame)
+    const Entity weather = world.create();
+    WeatherNow now;
+    now.active = true;
+    now.kind = WeatherKind::Storm;
+    now.live = weatherTargets(WeatherKind::Storm);
+    world.add<WeatherNow>(weather, now);
+    WeatherSimSystem sys;
+    auto frame = [&]() {
+        FrameContext c = FrameOwners(world, *renderer, assets, view, clock, settings, jobs, events, debug, audio, stats,
+                                     input, actions, players, xr, quit, transition, &commands)
+                             .context(1280, 720, 1280, 720, 0.25, 1.0, false);
+        sys.update(c);
+    };
+    {
+        FrameContext c = FrameOwners(world, *renderer, assets, view, clock, settings, jobs, events, debug, audio, stats,
+                                     input, actions, players, xr, quit, transition, &commands)
+                             .context(1280, 720, 1280, 720, 0.25, 1.0, false);
+        sys.onStart(c);
+    }
+    // the storm: until the field is settled and handed over (the settle runs on a worker)
+    for (int k = 0; k < 2400 && renderer->rainAtCamera < 1.0f; ++k) {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    const float stormRain = renderer->rainAtCamera;
+    // ...then clear, for a few hours of weather
+    world.get<WeatherNow>(weather)->kind = WeatherKind::Clear;
+    world.get<WeatherNow>(weather)->live = weatherTargets(WeatherKind::Clear);
+    for (int k = 0; k < 2400 && renderer->rainAtCamera > 0.05f; ++k) {
+        frame();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    std::printf("    [deck off] storm: rain at the camera %.2f mm/h; turned clear: %.2f mm/h\n", stormRain, renderer->rainAtCamera);
+    FrameContext c = FrameOwners(world, *renderer, assets, view, clock, settings, jobs, events, debug, audio, stats, input,
+                                 actions, players, xr, quit, transition, &commands)
+                         .context(1280, 720, 1280, 720, 0.25, 1.0, false);
+    sys.onStop(c);
+    CHECK(stormRain >= 1.0f);
+    CHECK(renderer->rainAtCamera <= 0.05f);
 }
