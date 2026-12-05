@@ -517,6 +517,9 @@ struct ProceduralSky {
     Vec3  sunTrueDirection{0.4, 0.8, -0.3};
     float moonDiscIntensity = 0.0f;
     float moonIllumination = 1.0f;    // lit fraction (glow scale)
+    // ...its look (ADR-0642, lights.lua `moon`): x the disc's angular radius, y its aureole's width (radians), z the
+    // aureole's strength, w the most of the screen's white the disc reaches
+    float moonLook[4] = {0.01309f, 0.00436f, 0.06f, 1.2f};
     // THE STARS: the celestial frame (see DayNightState) and the field's
     // visibility (0 = none drawn). milkyWay scales the band's density + glow.
     Vec3  celestialX{1.0, 0.0, 0.0};

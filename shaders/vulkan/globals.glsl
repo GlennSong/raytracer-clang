@@ -34,6 +34,8 @@ layout(set = 0, binding = 0) uniform Globals {
     vec4  wind2;              // xy gust patches' offset (m), z amplitude, w speed
     vec4  skyMoonDir;         // (sky.frag's members, declared to reach the tail)
     vec4  skyMoonSun;
+    vec4  skyMoonLook;        // the moon's look (ADR-0642): x its radius, y its aureole's width (rad), z the aureole, w the
+                              //   most of the screen's white its disc reaches
     vec4  skyCelX;
     vec4  skyCelY;
     vec4  skyCelZ;

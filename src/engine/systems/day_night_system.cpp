@@ -803,6 +803,11 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
         const double moonUnits = lb.moonNits / kLuxPerUnit * std::max(tm.x, std::max(tm.y, tm.z));
         if (lit.sky.moonDiscIntensity > 0.0f)
             lit.sky.moonDiscIntensity = static_cast<float>(moonUnits / std::max(1e-12f, f.celestialScale));
+        constexpr float kDeg = 3.14159265f / 180.0f;   // (the moon's look, ADR-0642)
+        lit.sky.moonLook[0] = lb.moon.radiusDeg * kDeg;
+        lit.sky.moonLook[1] = lb.moon.haloDeg * kDeg;
+        lit.sky.moonLook[2] = lb.moon.halo;
+        lit.sky.moonLook[3] = lb.moon.peakWhite;
         f.cityGlowScale = static_cast<float>(lb.cityGlowNits / kLuxPerUnit / 0.06);
     }
     {   // the deck's own sun: from the middle of the cloud layer, whichever of the sun and the moon lights it more

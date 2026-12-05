@@ -29106,3 +29106,39 @@ This ADR answers all four. It also fixes two faults Glenn saw while watching: th
 **Checks:**
 - The unit case `light_jump_sees_a_clock_skip_and_not_a_running_day`: a 24-minute day at 30 fps does not trigger it; `daynight` from 14:00 to 21:30 does, and so does a jump of the moon alone.
 - The same jump in a viewer: the exposure is level by 10 s, at 3,478 at 10 s and 3,506-3,515 from 15 s to 95 s.
+
+## ADR-0642 — The moon reads as the Moon: about three times its real size, a tight aureole, its seas, and never a white blob (2026-12-04)
+
+**Words:**
+- *Aureole*: the faint glow right round a bright disc in the sky, a fraction of a degree wide.
+- *Maria*, the Moon's seas: the dark basalt plains on its near side (Procellarum, Imbrium, Serenitatis, Tranquillitatis, Crisium, Nubium, Fecunditatis, Nectaris).
+- *Peak white*: the share of the screen's white a pixel reaches before the tone curve. Past 1 it clips, and the bloom spreads it.
+
+**Why:** Glenn, at night: the moon was "a big white glowy splotch, way too big". He chose "more like the moon": a halo tight to the disc, and a face that shows its seas and its phase, not clipped to white. He first took twice the real size (1 deg across), then, having seen it: "a bit bigger would be nice, and brighter but not so washed out that the details are impossible to see" -- 1.5 deg across.
+
+Three things made the splotch:
+- the disc was drawn at 1.5 deg radius, 5.7 times the real 0.26 deg;
+- its halo, `pow(cos, 300)`, was half-strength about 3.9 deg out;
+- the full moon's real 2,500 cd/m^2 at a night street's exposure is far past white, and the bloom spread it into a blob.
+
+**What happens:**
+- **The moon's look is data,** in lights.lua `moon`, read into LightBook::MoonLook and handed to sky.frag through one new vec4 in the globals, `skyMoonLook`:
+  - `radius_deg` (0.75, so 1.5 deg across, about three times the real moon): the disc's angular radius;
+  - `halo_deg` (0.25) and `halo` (0.06): the aureole's width and its strength against the disc's: a faint glow;
+  - `peak_white` (1.2): the most of the screen's white the disc reaches.
+- **The disc's light** is still the full moon's real luminance (`moon_nits`, through the air). It is held at `peak_white` of white at the frame's own exposure, so the face reads at any exposure instead of clipping.
+- **The aureole** falls off with the angle past the limb, over `halo_deg`, and belongs to the lit fraction, as before: no halo round a new moon.
+- **The seas** are laid out as the near side's, north up and east on the right: eight soft-edged ellipses with shores broken by noise, darkening the lit face by up to 40%, plus fine grey mottling. The terminator still falls where the phase puts it, and the dark limb keeps its whisper of earthshine.
+
+**Checks:** one viewer each side, input locked, 30 m over street_a, the moon at 45-49% of the way up:
+- the full moon at 04:30;
+- a crescent (21% lit) at 18:30.
+
+Before: a white blob, and close up solid white. After: a small bright disc, and close up the seas and the crescent's curve. On the full disc, 754 pixels, none clip; the 10th/50th/90th percentile is 137/173/203 of 255, so the seas sit about 60 levels under the highlands. On the crescent, 109 pixels, none clip. Glenn's pairs, with 4x close-ups, are in ~/Pictures/Raytracer/gi/adr0642_moon_{full,crescent}.jpg.
+
+With the blob gone, the night eye no longer holds the exposure down for the moon. The full moon's frame metered 3,245 before and 6,643 after. ADR-0643's night eye is what keys a night down.
+
+**Left:**
+- the Metal backend's moon (environment.metal) keeps its old disc and halo;
+- the disc's seas are drawn in the disc's frame (world up for north), not the Moon's true libration and position angle.
+- a photographic moon (a real albedo map in place of the drawn seas) would need a source whose licence allows it, credited in CREDITS.md.

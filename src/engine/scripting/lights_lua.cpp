@@ -52,6 +52,16 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
     book.emissionScale = static_cast<float>(numField(L, root, "emission_scale", 1.0));
     book.cityGlowNits = static_cast<float>(numField(L, root, "city_glow_nits", 0.0));
     book.moonNits = static_cast<float>(numField(L, root, "moon_nits", 2500.0));
+    lua_getfield(L, root, "moon");   // (the moon's look, ADR-0642)
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        LightBook::MoonLook& m = book.moon;
+        m.radiusDeg = static_cast<float>(numField(L, t, "radius_deg", m.radiusDeg));
+        m.haloDeg = static_cast<float>(numField(L, t, "halo_deg", m.haloDeg));
+        m.halo = static_cast<float>(numField(L, t, "halo", m.halo));
+        m.peakWhite = static_cast<float>(numField(L, t, "peak_white", m.peakWhite));
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "raytrace");
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);

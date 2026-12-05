@@ -18,38 +18,71 @@ vec3 sampleEquirect(vec3 dir) {
     return texture(envEquirect, vec2(u, v)).rgb;
 }
 
-// THE MOON (the month): a sphere disc lit from the TRUE sun, so the terminator
-// falls where the phase says — a thin crescent hugging the sun's side, a
-// half at the quarters, a full face opposite the sun. Angular radius ~1.5 deg,
-// ~5.7x the real 0.26 deg (it reads as a moon rather than a dot at this size), the
-// dark side keeps a whisper of earthshine, and a faint glow scales with the
-// lit fraction. Zero radiance below the horizon (w = 0 from the CPU).
-const float kMoonRadius = 0.026;    // radians (~1.5 deg radius: ~5.7x real, so the phase READS)
+// THE MOON (the month): a sphere disc lit from the TRUE sun, so the terminator falls where the phase says -- a thin
+// crescent hugging the sun's side, a half at the quarters, a full face opposite the sun. ITS LOOK IS DATA (ADR-0642,
+// lights.lua `moon`, g.skyMoonLook): the disc's angular radius (about twice the real 0.26 deg, so the phase reads), a
+// faint aureole a fraction of a degree wide, and its SEAS -- the dark maria, a fixed pattern on its face. Its light is
+// the full moon's real luminance (moon_nits), but held at most `peak_white` of the screen's white at the frame's exposure:
+// at a night street's exposure the real disc clips to white and blooms into a splotch (Glenn); held under white, its seas
+// and its phase's shading show and the bloom barely spreads it. The dark side keeps a whisper of earthshine. Zero below
+// the horizon (w = 0 from the CPU).
+float moonNoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = fract(sin(dot(i, vec2(127.1, 311.7))) * 43758.5453), b = fract(sin(dot(i + vec2(1, 0), vec2(127.1, 311.7))) * 43758.5453);
+    float c = fract(sin(dot(i + vec2(0, 1), vec2(127.1, 311.7))) * 43758.5453), d = fract(sin(dot(i + vec2(1, 1), vec2(127.1, 311.7))) * 43758.5453);
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
 vec3 moonDisc(vec3 dir) {
     float I = g.skyMoonDir.w;
     if (I <= 0.0) return vec3(0.0);
     vec3 m = normalize(g.skyMoonDir.xyz);
     vec3 sun = normalize(g.skyMoonSun.xyz);
     float illum = g.skyMoonSun.w;
+    const float radius = max(g.skyMoonLook.x, 1e-4), haloWidth = max(g.skyMoonLook.y, 1e-5);
+    // (the brightest the disc's light may be: `peak_white` of the screen's white at this frame's exposure, in the units
+    //  the caller scales by -- the celestial scale under the physical sky)
+    const float toScreen = g.cameraPosition.w * (skyIsPhysical() ? g.skyPhysical3.y : 1.0);
+    I = min(I, g.skyMoonLook.w / max(toScreen, 1e-12));
     float cosM = dot(dir, m);
     const vec3 moonTint = vec3(0.86, 0.88, 0.95);
-    // Glow: a soft halo that the lit fraction owns (no halo round a new moon).
-    vec3 col = moonTint * pow(max(cosM, 0.0), 300.0) * 0.08 * I * illum;
-    float cosR = cos(kMoonRadius);
+    // the aureole: tight to the disc, `halo` of its light at the limb falling off over `halo_deg`, owned by the lit fraction
+    float ang = acos(clamp(cosM, -1.0, 1.0));
+    vec3 col = moonTint * I * illum * g.skyMoonLook.z * exp(-max(ang - radius, 0.0) / haloWidth) * step(radius * 0.98, ang);
+    float cosR = cos(radius);
     if (cosM < cosR - 0.0004) return col;
     // Disc-plane frame and the point on the lunar sphere under this pixel.
     vec3 ref = abs(m.y) < 0.98 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
     vec3 right = normalize(cross(m, ref));
     vec3 up = cross(right, m);
     vec3 off = dir - m * cosM;
-    vec2 uv = vec2(dot(off, right), dot(off, up)) / sin(kMoonRadius);
+    vec2 uv = vec2(dot(off, right), dot(off, up)) / sin(radius);
     float r2 = dot(uv, uv);
     float edge = 1.0 - smoothstep(0.92, 1.02, sqrt(r2));
     float w = sqrt(max(1.0 - r2, 0.0));
     vec3 n = right * uv.x + up * uv.y - m * w;   // faces the viewer at the centre
     float lit = max(dot(n, sun), 0.0);
+    // THE SEAS, laid out as our Moon's near side (north up, east on the right as we see it; within a few degrees of
+    // where they sit): Oceanus Procellarum down the west, Imbrium above it, Serenitatis, Tranquillitatis and Crisium
+    // across the east, Nubium, Fecunditatis and Nectaris lower -- soft-edged, their shores broken by noise -- and fine
+    // grey mottling over all
+    float seas = 0.0;
+    const vec4 kMaria[8] = vec4[8](vec4(-0.62, 0.05, 0.30, 0.48),   // Procellarum (x, y, half-width, half-height)
+                                   vec4(-0.30, 0.45, 0.30, 0.24),   // Imbrium
+                                   vec4(0.22, 0.42, 0.17, 0.15),    // Serenitatis
+                                   vec4(0.38, 0.12, 0.21, 0.17),    // Tranquillitatis
+                                   vec4(0.72, 0.28, 0.11, 0.09),    // Crisium
+                                   vec4(-0.20, -0.36, 0.17, 0.13),  // Nubium
+                                   vec4(0.62, -0.10, 0.12, 0.15),   // Fecunditatis
+                                   vec4(0.42, -0.28, 0.09, 0.08));  // Nectaris
+    const float shore = 0.18 * (moonNoise(uv * 7.0 + vec2(5.3, 2.1)) - 0.5);
+    for (int k = 0; k < 8; ++k) {
+        const vec2 d = (uv - kMaria[k].xy) / kMaria[k].zw;
+        seas = max(seas, 1.0 - smoothstep(0.75, 1.05, length(d) + shore));
+    }
+    float albedo = (1.0 - 0.40 * seas) * (0.90 + 0.10 * moonNoise(uv * 23.0));
     float earthshine = 0.012;   // a whisper: the dark limb must not read as a grey disc
-    col += moonTint * I * (lit + earthshine) * edge;
+    col += moonTint * I * (lit * albedo + earthshine) * edge;
     return col;
 }
 

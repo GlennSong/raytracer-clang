@@ -35,6 +35,12 @@ return {
   -- the city's glow on the night sky (light pollution), low toward downtown, and the full moon's disc above the air
   city_glow_nits = 2.0,
   moon_nits = 2500,
+  -- THE MOON'S LOOK (ADR-0642; Glenn: "it should read more like the moon; right now it's a big white glowy splotch, way
+  -- too big"): the disc's angular radius (the real moon's is 0.26 deg: 0.5 is about twice it, so the phase still reads),
+  -- a faint aureole round it `halo_deg` wide at `halo` of the disc's brightness, and at most `peak_white` of the screen's
+  -- white at the frame's exposure -- the full moon's 2,500 cd/m^2 would clip it to white at a night street's exposure,
+  -- and bloom it; held under white its seas and its phase's shading show
+  moon = { radius_deg = 0.75, halo_deg = 0.25, halo = 0.06, peak_white = 1.2 },
 
   -- THE REFLECTION PROBES (ADR-0374): one every `spacing` m of street, `height` m over the carriageway, its box (the
   -- reflection's parallax) `side` m past the kerbs either side to the frontages, from `below` under the street to

@@ -189,6 +189,7 @@ struct GlobalsUBO {
     // lit fraction. Read by sky.frag only.
     float    skyMoonDir[4];
     float    skyMoonSun[4];
+    float    skyMoonLook[4];     // the moon's look (ADR-0642): x radius, y aureole width (rad), z aureole, w peak of white
     // The stars: the celestial frame in local space (xyz each), and
     // skyStars = (visibility, milky-way strength, 0, 0). sky.frag only.
     float    skyCelX[4];
@@ -10476,6 +10477,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
     set3(impl->cpuGlobals.skySunDir, sd, sky.sunDiscIntensity);
     set3(impl->cpuGlobals.skyMoonDir, normalize(sky.moonDirection), sky.moonDiscIntensity);
     set3(impl->cpuGlobals.skyMoonSun, normalize(sky.sunTrueDirection), sky.moonIllumination);
+    std::memcpy(impl->cpuGlobals.skyMoonLook, sky.moonLook, sizeof(sky.moonLook));
     set3(impl->cpuGlobals.skyCelX, sky.celestialX, 0.0f);
     set3(impl->cpuGlobals.skyCelY, sky.celestialY, 0.0f);
     set3(impl->cpuGlobals.skyCelZ, sky.celestialZ, 0.0f);

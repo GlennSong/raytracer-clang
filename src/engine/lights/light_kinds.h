@@ -45,6 +45,10 @@ struct LightBook {
     float emissionScale = 1.0f;   // the glows' old emission into engine units under the physical sky (ADR-0369)
     float cityGlowNits = 0.0f;    // the city's glow on the sky, low toward downtown (cd/m^2; ADR-0369)
     float moonNits = 2500.0f;     // the full moon's disc above the air (cd/m^2)
+    // THE MOON'S LOOK (ADR-0642; lights.lua `moon`): its disc's angular radius, its aureole's width and strength (a share
+    // of the disc's), and the most of the screen's white its disc may reach at the frame's exposure -- so its face and
+    // phase read instead of clipping to a white blob
+    struct MoonLook { float radiusDeg = 0.75f, haloDeg = 0.25f, halo = 0.06f, peakWhite = 1.2f; } moon;
     // THE GLOWS (ADR-0369): a glowing surface's class and its real luminance (cd/m^2) under the physical sky
     struct Glow { std::string name; float nits = 0.0f; };
     std::vector<Glow> glows;
