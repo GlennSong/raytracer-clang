@@ -1159,11 +1159,19 @@ void main() {
             const float dd = distance(inWorldPos, g.cameraPosition.xyz);
             const float even = max(smoothstep(10.0, 25.0, dd), smoothstep(0.35, 0.8, dropFw));
             if (even < 1.0) {
-                const vec2 mc = floor(dropQ);
-                const float th = 0.55 * hash21(mc.x, mc.y);
-                const vec2 c = 0.3 + 0.4 * vec2(hash21(mc.y + 3.1, mc.x), hash21(mc.x + 1.7, mc.y));
-                const float disc = 1.0 - smoothstep(0.36 - dropFw, 0.36 + dropFw, length(fract(dropQ) - c));
-                const float spot = disc * smoothstep(th, th + 0.06, wet);
+                // (two layers of cells, the second offset half a cell, each mark its own size and place: no grid --
+                //  the first shots read as polka dots in rows)
+                float spot = 0.0;
+                for (int layer = 0; layer < 2; ++layer) {
+                    const vec2 q = dropQ * (layer == 0 ? 1.0 : 0.77) + float(layer) * vec2(0.5, 0.37);
+                    const vec2 mc = floor(q);
+                    const float th = 0.55 * hash21(mc.x + 31.0 * float(layer), mc.y);
+                    const vec2 c = 0.2 + 0.6 * vec2(hash21(mc.y + 3.1, mc.x + float(layer)), hash21(mc.x + 1.7, mc.y - float(layer)));
+                    const float r = 0.1 + 0.22 * hash21(mc.x - 7.3, mc.y + 2.9 * float(layer));
+                    const float fw = dropFw * (layer == 0 ? 1.0 : 0.77);
+                    const float disc = 1.0 - smoothstep(r - fw, r + fw, length(fract(q) - c));
+                    spot = max(spot, disc * smoothstep(th, th + 0.06, wet));
+                }
                 wet = mix(mix(spot, wet, smoothstep(0.1, 0.6, wet)), wet, even);
             }
         }
