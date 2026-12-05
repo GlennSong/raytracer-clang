@@ -29086,3 +29086,23 @@ This ADR answers all four. It also fixes two faults Glenn saw while watching: th
 - `control_weather_by_hand_publishes_requests`: each verb's request and its fields, `off`, and bad input refused.
 
 **Shots (owed, on a GPU slot):** `rain 40` over a fair sky (the deck arriving with it), "Back to the weather" easing out, and the bolt in open view (over the harbour, `lightning now <m> <bearing> hold` with the bearing in front of the camera).
+
+## ADR-0644 — A skip of the clock gathers the light probes afresh: the old hour's light is not carried into the new one (2026-12-04)
+
+**Words:**
+- *A skip of the clock*: the hour changing at once rather than running: `daynight <hour>`, a night slept through, a save loaded.
+- *Hysteresis* (ADR-0627): each probe update keeps 0.97 of what the probe held. The probes also light each other (a hit reads the probes' old light), so in a closed street old light fades over tens of seconds.
+
+**Why:** a probe holds the light it gathered. After `daynight 21.5` from 14:00 at street_a (one viewer, GI on, input locked, the exposure every 5 s), the probes still held the day.
+- The eye's exposure crawled up as the daylight faded out of them: 24 at 5 s, 905 at 30 s, 2,818 at 50 s, and level only at about 75 s (3,509).
+- With GI off, it was level by 10 s (3,912).
+- Glenn saw the street "dim and change" for a minute after each jump. It also spoiled a day's before/after shots: the "before" was taken while the street still held the afternoon.
+
+**What happens:**
+- `lightJumped()` (src/renderer/light_jump.h) asks whether the sun or the moon moved more than 3 degrees between one frame and the next. Even the fastest day the engine runs moves the sun a fraction of a degree a frame.
+- When it did, every probe gathers afresh: one full pass at hysteresis 0, reading none of the old light. This is the path debug views have used since ADR-0628.
+- A change in the light set is not a trigger. The lamps switching on at dusk all come on in one frame in normal play, and the probes follow them at their usual pace.
+
+**Checks:**
+- The unit case `light_jump_sees_a_clock_skip_and_not_a_running_day`: a 24-minute day at 30 fps does not trigger it; `daynight` from 14:00 to 21:30 does, and so does a jump of the moon alone.
+- The same jump in a viewer: the exposure is level by 10 s, at 3,478 at 10 s and 3,506-3,515 from 15 s to 95 s.

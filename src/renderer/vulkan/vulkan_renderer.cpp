@@ -17,6 +17,7 @@
 #include "../../engine/vertex_pack.h"
 #include "../../engine/sky/sky_atmosphere.h"   // evalIrradianceSH: the sky's light straight down into the water
 #include "../light_clusters.h"   // buildClusters (clustered lights, RT_CLUSTERED)
+#include "../light_jump.h"       // lightJumped (a skip of the clock: the probes afresh, ADR-0644)
 #include "../probe_grid.h"       // buildProbeGrid (ADR-0374)
 #include "../cascade_fit.h"      // computeCascadeFits, sphereInCascade (ADR-0580)
 #include "rt_measure.h"           // RT_RT_MEASURE: what ray tracing would cost (phase 3c)
@@ -552,6 +553,10 @@ struct VulkanRenderer::Impl {
     // stays in the light after it)
     int giDebugGather = 0;
     uint32_t giFreshLeft = 0;
+    // (the sun's and the moon's directions last frame: a jump past 3 deg -- a skip of the clock -- gathers every probe
+    // afresh, ADR-0644)
+    float giPrevSun[3] = {0, 0, 0}, giPrevMoon[3] = {0, 0, 0};
+    bool giHaveLight = false;
     VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout giLayout = VK_NULL_HANDLE;
     VkPipeline giPipe = VK_NULL_HANDLE;
@@ -9988,6 +9993,14 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         giDebugGather = debugGather;
         giFreshLeft = static_cast<uint32_t>(giProbes);
     }
+    // ...and after a skip of the clock (ADR-0644): the old hour's light is not carried into the new one
+    if (giHaveLight && lightJumped(giPrevSun, cpuGlobals.skyMoonSun, giPrevMoon, cpuGlobals.skyMoonDir, 3.0f))
+        giFreshLeft = static_cast<uint32_t>(giProbes);
+    for (int k = 0; k < 3; ++k) {
+        giPrevSun[k] = cpuGlobals.skyMoonSun[k];
+        giPrevMoon[k] = cpuGlobals.skyMoonDir[k];
+    }
+    giHaveLight = true;
     const bool fresh = giFreshLeft > 0;
     giFreshLeft -= std::min(giFreshLeft, count);
     static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
