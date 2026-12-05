@@ -281,6 +281,7 @@ add_library(engine_core STATIC
     src/engine/lights/light_kinds.cpp
     src/engine/lights/light_picker.cpp
     src/engine/lights/probe_sites.cpp
+    src/engine/lights/room_grids.cpp
     src/engine/sky/sky_atmosphere.cpp
     src/engine/sky/cloud_book.cpp
     src/engine/sky/cloud_map.cpp
@@ -1005,6 +1006,7 @@ add_executable(run_tests
     tests/test_light_clusters.cpp
     tests/test_draw_index.cpp
     tests/test_light_jump.cpp
+    tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)
     tests/test_danger_dodge.cpp
     tests/test_mesh_surfaces.cpp
     tests/test_cube_sphere.cpp

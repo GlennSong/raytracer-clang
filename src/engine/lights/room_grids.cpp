@@ -1,0 +1,117 @@
+// WHERE A BUILDING'S ROOM PROBES STAND (room_grids.h).
+#include "room_grids.h"
+
+#include "../procgen/city/core_plan.h"
+#include "../procgen/city/polyline.h"   // distToSegment
+#include "../procgen/city/room_plan.h"
+#include "../procgen/city/shape_grammar.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace engine {
+
+namespace {
+
+// the probe count along a span of length `len`: about one every `spacing`, the outer ones `inset` in; at least one
+int countAlong(double len, const RoomGridRules& r) {
+    const double inner = len - 2.0 * r.inset;
+    if (inner <= 0.0) return 1;
+    return std::max(1, static_cast<int>(std::lround(inner / r.spacing)) + 1);
+}
+// the i-th of n positions across [lo, hi] (n 1: the middle)
+double placeAlong(double lo, double hi, int i, int n) { return n <= 1 ? 0.5 * (lo + hi) : lo + (hi - lo) * i / (n - 1); }
+
+// how far p is from polygon `poly`'s outline, and that distance as depth inside it (negative outside)
+double edgeDistance(const Poly2& poly, const Vec2& p) {
+    double d = 1e30;
+    for (std::size_t i = 0; i < poly.size(); ++i) d = std::min(d, distToSegment(p, poly[i], poly[(i + 1) % poly.size()]));
+    return d;
+}
+double depthInside(const Poly2& poly, const Vec2& p) { return pointInPolygon(poly, p) ? edgeDistance(poly, p) : -edgeDistance(poly, p); }
+
+// one grid over box `ob` of a storey from floorY to ceilY, its probes those `keep` accepts
+template <typename Keep>
+RoomGrid gridOver(const OBB2& ob, int storey, int room, double floorY, double ceilY, const RoomGridRules& r, Keep keep) {
+    RoomGrid g;
+    g.storey = storey;
+    g.room = room;
+    const int a = ob.longAxis(), b = 1 - a;
+    g.centre = ob.center;
+    g.u = ob.axis[a];
+    g.halfU = ob.half[a];
+    g.halfV = ob.half[b];
+    g.floorY = floorY;
+    g.ceilY = ceilY;
+    g.count[0] = countAlong(2.0 * g.halfU, r);
+    g.count[1] = countAlong(ceilY - floorY, r);
+    g.count[2] = countAlong(2.0 * g.halfV, r);
+    const Vec2 v = ob.axis[b];
+    for (int i = 0; i < g.count[0]; ++i)
+        for (int k = 0; k < g.count[2]; ++k) {
+            const double su = placeAlong(-g.halfU + r.inset, g.halfU - r.inset, i, g.count[0]);
+            const double sv = placeAlong(-g.halfV + r.inset, g.halfV - r.inset, k, g.count[2]);
+            const Vec2 p = g.centre + g.u * su + v * sv;
+            if (!keep(p)) continue;
+            for (int j = 0; j < g.count[1]; ++j)
+                g.probes.emplace_back(p.x, placeAlong(floorY + r.inset, ceilY - r.inset, j, g.count[1]), p.y);
+        }
+    return g;
+}
+
+}  // namespace
+
+std::vector<RoomGrid> roomGrids(const Poly2& planIn, const BuildingParams& params, double baseY, int k0, int k1,
+                                const RoomGridRules& r) {
+    std::vector<RoomGrid> out;
+    Poly2 plan = planIn;
+    if (plan.size() < 3) return out;
+    ensureCCW(plan);
+    // (the same storeys, core, stair runs and entrance growInterior builds the rooms from)
+    const std::size_t entranceEdge = entranceEdgeFor(plan, params);
+    const std::vector<StoreyPlan> storeys = storeyPlans(plan, params);
+    const std::vector<StairRun> runs = stairRuns(plan, params, entranceEdge, storeys);
+    const CorePlan core = coreFor(plan, params, entranceEdge);
+    const std::vector<Poly2> shafts = core.valid ? coreSlabHoles(core) : std::vector<Poly2>{};
+    const double wall = interiorWallInset(params);
+    const int nS = static_cast<int>(storeys.size());
+    for (int k = std::max(0, k0); k < std::min(k1, nS); ++k) {
+        const StoreyPlan& sp = storeys[static_cast<std::size_t>(k)];
+        // (the slab's top 0.05 over the storey's base; the next one's underside 0.2 under its base: growInterior's)
+        const double floorY = baseY + sp.y0 + 0.05;
+        const double ceilY = baseY + sp.y0 + sp.h - 0.2;
+        if (ceilY - floorY < 2.0 * r.inset) continue;
+        const StoreyRooms sr = storeyRooms(plan, params, baseY, storeys, k, core, runs, entranceEdge);
+        std::vector<Poly2> holes = shafts;
+        holes.insert(holes.end(), sr.holes.begin(), sr.holes.end());
+        for (const StairRun& run : runs)
+            if (k >= run.k0 && k <= run.k1) holes.push_back(run.il.well);
+        auto inHole = [&](const Vec2& p) {
+            for (const Poly2& h : holes)
+                if (h.size() >= 3 && pointInPolygon(h, p)) return true;
+            return false;
+        };
+        const std::vector<Room>& rooms = sr.rp.rooms;
+        for (std::size_t ri = 0; ri < rooms.size(); ++ri) {
+            const Poly2& rect = rooms[ri].rect;
+            if (rect.size() < 3) continue;
+            RoomGrid g = gridOver(orientedBoundingBox(rect), k, static_cast<int>(ri), floorY, ceilY, r,
+                                  [&](const Vec2& p) { return depthInside(rect, p) >= r.inset * 0.99 && !inHole(p); });
+            g.outline = rect;
+            if (!g.probes.empty()) out.push_back(std::move(g));
+        }
+        // ...and the storey's open space: inside the outside walls, in no room, no shaft, no well
+        const Poly2& sp2 = sp.plan.size() >= 3 ? sp.plan : plan;
+        RoomGrid open = gridOver(orientedBoundingBox(sp2), k, -1, floorY, ceilY, r, [&](const Vec2& p) {
+            if (depthInside(sp2, p) < wall + r.inset * 0.99 || inHole(p)) return false;
+            for (const Room& room : rooms)
+                if (room.rect.size() >= 3 && depthInside(room.rect, p) > -r.inset) return false;   // (in a room, or by its wall)
+            return true;
+        });
+        open.outline = sp2;
+        if (!open.probes.empty()) out.push_back(std::move(open));
+    }
+    return out;
+}
+
+}  // namespace engine

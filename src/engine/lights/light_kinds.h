@@ -7,6 +7,7 @@
 
 #include "../../rt_math.h"
 #include "probe_sites.h"   // ProbeRules
+#include "room_grids.h"    // RoomGridRules
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -65,6 +66,7 @@ struct LightBook {
     struct Glow { std::string name; float nits = 0.0f; };
     std::vector<Glow> glows;
     ProbeRules probes;   // the reflection probes along the streets (ADR-0374)
+    RoomGridRules roomProbes;   // the light probes inside the rooms you are in (room-probes plan)
     // RAY-TRACED REFLECTIONS (ADR-0376; Glenn: "close up raytraced, further away faked"): rays only from smooth surfaces
     // (roughness under maxRoughness) within `near` m, faded into the probes over the last `fade`; they hit only the
     // instances of these draw classes within `near`; the structures take at most `memoryShare` of the free GPU memory

@@ -68,6 +68,12 @@ return {
   probes = { spacing = 40, height = 5, side = 30, below = 1, above = 45, merge = 20, hysteresis = 15,
              indoor_spacing = 8, indoor_height = 1.6 },
 
+  -- THE LIGHT PROBES INSIDE THE ROOMS (room-probes plan, ~/.claude/plans/room-probes.md): while the camera is in a
+  -- building, a small grid of light-gathering points in each room of its storey and the ones above and below -- about
+  -- `spacing` m apart, the outer ones `inset` m in from the walls, the floor and the ceiling -- so a room's surfaces read
+  -- only their own room's light
+  room_probes = { spacing = 1.25, inset = 0.35 },
+
   -- RAY-TRACED REFLECTIONS (ADR-0376; Glenn: "close up raytraced, further away faked"): rays only from surfaces
   -- smoother than `max_roughness`, within `near` m, faded into the probes over the last `fade` m; they hit only these
   -- draw classes (any of a level's drawDistances names: structure, scenery, furniture, groundPaint, simBody) within

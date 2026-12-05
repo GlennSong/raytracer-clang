@@ -127,6 +127,16 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
             return fail("probes: spacing >= 5, merge >= 1, side/below/hysteresis >= 0, above > 0");
     }
     lua_pop(L, 1);
+    lua_getfield(L, root, "room_probes");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        RoomGridRules& r = book.roomProbes;
+        r.spacing = numField(L, t, "spacing", r.spacing);
+        r.inset = numField(L, t, "inset", r.inset);
+        if (r.spacing < 0.5 || r.inset < 0.05 || r.inset > 1.0)
+            return fail("room_probes: spacing >= 0.5, inset in 0.05..1");
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "pools");
     if (lua_istable(L, -1)) {
         const int pt = lua_gettop(L);
