@@ -28803,6 +28803,11 @@ The probes add a modest bounce to the facades -- the lamps' share of it ~3, the 
 
 The one bake anew of the run came at the load, before either window.
 
+**Follow-up (review, later the same day):**
+- A car leaving the prefix now carries its last pose into the previous step's list, and one joining it takes its previous pose from the old tail by its id. Neither is drawn snapping to its new place.
+- Within an area the prefix is in instance-id order, both when it is baked anew (sortByArea) and when a car is patched in. So the prefix is the same whatever its history.
+- The drawn hash moved again, a5343d3e6fd1d2c1 -> 8c98b199a280dc29. It is the same at 1, 4 and 24 threads, and the state hash is unchanged at 8da1f14007bf9fe5.
+
 ## ADR-0641 — A mesh slot given to the next tile is another drawable: the draw index files by the whole handle (2026-12-04, #364)
 
 **Words:**

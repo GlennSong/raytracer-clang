@@ -124,7 +124,13 @@ int64_t areaOf(const Mat4& m) {
 void sortByArea(std::vector<Mat4>& xf, std::vector<uint64_t>& ids, std::vector<int>& keys) {
     std::vector<uint32_t> order(xf.size());
     for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) { return areaOf(xf[a]) < areaOf(xf[b]); });
+    // (area by area, and within an area by instance id: one order whatever the history -- a bake anew and a prefix patched
+    //  one car at a time lay the same cars out the same way, so what is drawn hashes the same, ADR-0629's follow-up)
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        const int64_t aa = areaOf(xf[a]), ab = areaOf(xf[b]);
+        if (aa != ab) return aa < ab;
+        return a < ids.size() && b < ids.size() ? ids[a] < ids[b] : a < b;
+    });
     std::vector<Mat4> x2;
     std::vector<uint64_t> i2;
     std::vector<int> k2;
@@ -194,7 +200,10 @@ void layOutByArea(InstanceGroup& g) {
 // prefix first. Last step's poses are patched beside them when they are this step's (the prefix's every bake but the one
 // after a bake anew; beginStepKeeping copies them whole then): a standing car does not move, so both are its pose.
 // `idAdd`: the glass's and the cabin's ids are the body's plus 1 and 2. Then the prefix's runs, by area, anew.
-void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRenderSystem::PrefixEdit>& edits, uint64_t idAdd) {
+// `carried` (the body group's): each car erased from the prefix, its last pose and id -- it leaves the kerb and is baked in
+// the moving tail this step, so the renderer still finds where it was (else it would be drawn where it lands, a snap)
+void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRenderSystem::PrefixEdit>& edits, uint64_t idAdd,
+                 std::vector<std::pair<Mat4, uint64_t>>* carried = nullptr) {
     if (!g) return;
     const bool prevToo = g->keptSame >= keep && g->prevTransforms.size() >= keep && g->prevIds.size() >= keep;
     for (const CityRenderSystem::PrefixEdit& e : edits) {
@@ -203,6 +212,7 @@ void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRend
             g->transforms.erase(g->transforms.begin() + at);
             g->ids.erase(g->ids.begin() + at);
             if (prevToo) {
+                if (carried) carried->push_back({g->prevTransforms[e.at], g->prevIds[e.at]});
                 g->prevTransforms.erase(g->prevTransforms.begin() + at);
                 g->prevIds.erase(g->prevIds.begin() + at);
             }
@@ -211,7 +221,12 @@ void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRend
             g->transforms.insert(g->transforms.begin() + at, e.xf);
             g->ids.insert(g->ids.begin() + at, e.id + idAdd);
             if (prevToo) {
-                g->prevTransforms.insert(g->prevTransforms.begin() + at, e.xf);
+                // (a car joining the prefix was on a lane or at a wheel last step: its last pose is in the old tail, by id
+                //  -- drawn from there to where it stands, not snapped)
+                Mat4 was = e.xf;
+                for (std::size_t j = keep; j < g->prevIds.size(); ++j)
+                    if (g->prevIds[j] == e.id + idAdd) { was = g->prevTransforms[j]; break; }
+                g->prevTransforms.insert(g->prevTransforms.begin() + at, was);
                 g->prevIds.insert(g->prevIds.begin() + at, e.id + idAdd);
             }
             ++keep;
@@ -2608,13 +2623,14 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     bool patched = false;
     if (!anew) {
         kept_.edits.assign(models, {});
+        kept_.carried.assign(models, {});
         kept_.before = kept_.standing;
         if (kept_.bakedModel.size() < kept_.bakedVersion.size()) kept_.bakedModel.resize(kept_.bakedVersion.size(), 0);
         const auto edit = [&](std::size_t v, const PrefixEdit& pe) {
             std::vector<int>& keys = carAgentIds_[v];
             if (pe.kind == PrefixEdit::Erase) keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(pe.at));
             else if (pe.kind == PrefixEdit::Insert) keys.insert(keys.begin() + static_cast<std::ptrdiff_t>(pe.at), pe.key);
-            patchPrefix(cars[v], kept_.standing[v], {pe}, 0);
+            patchPrefix(cars[v], kept_.standing[v], {pe}, 0, &kept_.carried[v]);
             kept_.edits[v].push_back(pe);
             patched = true;
         };
@@ -2625,11 +2641,16 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
                 if (g->ids[i] == iid) return static_cast<int>(i);
             return -1;
         };
-        const auto insertAt = [&](std::size_t v, const Mat4& xf) {
+        // (its place: in its area, by instance id -- sortByArea's order, so the patched prefix is the one a bake anew makes)
+        const auto insertAt = [&](std::size_t v, const Mat4& xf, uint64_t iid) {
             const InstanceGroup* g = cars[v];
             const int64_t a = areaOf(xf);
             std::size_t i = std::min(kept_.standing[v], g->transforms.size());
-            while (i > 0 && areaOf(g->transforms[i - 1]) > a) --i;
+            while (i > 0) {
+                const int64_t ai = areaOf(g->transforms[i - 1]);
+                if (ai < a || (ai == a && g->ids[i - 1] < iid)) break;
+                --i;
+            }
             return static_cast<uint32_t>(i);
         };
         for (const Change& ch : changes) {
@@ -2659,7 +2680,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
                 if (ch.wants) {
                     PrefixEdit pe;
                     pe.kind = PrefixEdit::Insert;
-                    pe.at = insertAt(to, ch.pose->body);
+                    pe.at = insertAt(to, ch.pose->body, iid);
                     pe.xf = ch.pose->body;
                     pe.id = iid;
                     pe.key = entityCarDrawKey(body, *ch.link);
@@ -2773,7 +2794,15 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     } else {
         for (std::size_t v = 0; v < models; ++v) {
             carAgentIds_[v].resize(kept_.standing[v]);
-            if (cars[v]) cars[v]->beginStepKeeping(kept_.standing[v]);
+            if (cars[v]) {
+                cars[v]->beginStepKeeping(kept_.standing[v]);
+                // (the cars that left the prefix this step: where they stood, for the renderer to draw them from)
+                if (v < kept_.carried.size())
+                    for (const auto& c : kept_.carried[v]) {
+                        cars[v]->prevTransforms.push_back(c.first);
+                        cars[v]->prevIds.push_back(c.second);
+                    }
+            }
         }
         // THE CHECK (a test's): the prefix a bake anew would make, beside the one kept
         if (checkKept_) {

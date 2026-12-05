@@ -549,6 +549,7 @@ private:
         std::vector<uint16_t> bakedModel;     // ...and the model whose prefix holds it
         std::vector<std::vector<PrefixEdit>> edits;   // per model: this bake's edits (the glass groups take them after)
         std::vector<std::size_t> before;      // per model: the prefix's length before them
+        std::vector<std::vector<std::pair<engine::Mat4, uint64_t>>> carried;   // per model: the cars erased, their last pose
         std::vector<engine::Entity> offLane;  // posed off a lane, somebody at the wheel: baked every bake
     };
     KeptCars kept_;
