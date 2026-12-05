@@ -269,11 +269,38 @@ void RainSystem::update(FrameContext& ctx) {
         // the frame's budget for them
         if (lk.splashRoofsPerFrame > 0) {
             roofBoxes_.clear();
-            pw.movingBodyBoxes(cam.position, Vec3(lk.splashRingM, 30.0, lk.splashRingM), roofBoxes_);
+            roofIds_.clear();
+            carBodies_.clear();
+            pw.movingBodyBoxes(cam.position, Vec3(lk.splashRingM, 30.0, lk.splashRingM), roofBoxes_, &roofIds_);
             const double perM2 = splashesPerM2(lk, seen) * outside_ * dt;
             int roofs = lk.splashRoofsPerFrame;
-            for (const std::pair<Vec3, Vec3>& b : roofBoxes_) {
+            // A CAR ON ITS WHEELS (the shots: a level's parked sedan took none): its body's box is the chassis, under the
+            // roof that is drawn -- a splash there is hidden inside the car. Its drawn body's box instead, the drops on
+            // its middle half (the roof, not the bonnet's slope or the boot's), at the top
+            ctx.world.each<Vehicle, Transform, Renderable>([&](Entity, Vehicle& v, Transform& t, Renderable& r) {
+                if (v.vehicleId == PhysicsWorld::INVALID_VEHICLE || roofs <= 0) return;
+                carBodies_.push_back(pw.vehicleBody(v.vehicleId));
+                if ((t.position - cam.position).length() > lk.splashRingM + 6.0) return;
+                const BoundingSphere mb = ctx.renderer.getMeshBounds(r.mesh);
+                Vec3 lo, hi;
+                transformedAABB(t.matrix(), mb.boxMin, mb.boxMax, lo, hi);
+                const Vec3 mid = (lo + hi) * 0.5, half = (hi - lo) * 0.25;
+                double due = perM2 * (4.0 * half.x * half.z);
+                int n = static_cast<int>(due);
+                if (u01(rng) < due - n) ++n;
+                for (int k = 0; k < n && roofs > 0; ++k, --roofs) {
+                    ParticleRequest q;
+                    q.effect = "rain_splash";
+                    q.at = Vec3(mid.x + (2.0 * u01(rng) - 1.0) * half.x, hi.y + 0.01, mid.z + (2.0 * u01(rng) - 1.0) * half.z);
+                    q.dir = Vec3(0, 1, 0);
+                    q.scale = (0.5 + 0.5 * u01(rng)) * sizeK * lk.splashRoofSize;
+                    requestParticles(ctx.world, q);
+                }
+            });
+            for (std::size_t bi = 0; bi < roofBoxes_.size(); ++bi) {
+                const std::pair<Vec3, Vec3>& b = roofBoxes_[bi];
                 if (roofs <= 0) break;
+                if (std::find(carBodies_.begin(), carBodies_.end(), roofIds_[bi]) != carBodies_.end()) continue;   // (done above)
                 const double area = (b.second.x - b.first.x) * (b.second.z - b.first.z);
                 double due = perM2 * area;
                 int n = static_cast<int>(due);

@@ -850,7 +850,8 @@ bool PhysicsWorld::dynamicBodyNear(const Vec3& centre, const Vec3& halfExtent) c
     return false;
 }
 
-void PhysicsWorld::movingBodyBoxes(const Vec3& centre, const Vec3& halfExtent, std::vector<std::pair<Vec3, Vec3>>& out) const {
+void PhysicsWorld::movingBodyBoxes(const Vec3& centre, const Vec3& halfExtent, std::vector<std::pair<Vec3, Vec3>>& out,
+                                   std::vector<PhysicsBodyId>* ids) const {
     if (!impl) return;
     JPH::AllHitCollisionCollector<JPH::CollideShapeBodyCollector> hits;
     impl->physicsSystem.GetBroadPhaseQuery().CollideAABox(JPH::AABox(toJolt(centre - halfExtent), toJolt(centre + halfExtent)), hits,
@@ -860,6 +861,7 @@ void PhysicsWorld::movingBodyBoxes(const Vec3& centre, const Vec3& halfExtent, s
         if (impl->bodies().GetMotionType(id) == JPH::EMotionType::Static) continue;
         const JPH::AABox b = impl->bodies().GetTransformedShape(id).GetWorldSpaceBounds();
         out.emplace_back(fromJolt(b.mMin), fromJolt(b.mMax));
+        if (ids) ids->push_back(id.GetIndexAndSequenceNumber());
     }
 }
 

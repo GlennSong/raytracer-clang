@@ -58,6 +58,7 @@ private:
     double splashDue_ = 0.0;
     double aloft_ = 0.0;   // near drops kept in the air now
     std::vector<std::pair<Vec3, Vec3>> roofBoxes_;   // (scratch: the moving bodies near by, for their roofs' splashes)
+    std::vector<uint32_t> roofIds_, carBodies_;   // (scratch, PhysicsBodyId: their bodies; the cars' own, drawn taller than them)
     double sinceRain_ = 1e9;   // real seconds since it rained at the camera (the drips' fade)
     double outside_ = 1.0;   // 1 out in the weather .. 0 in a building, a train, a car (#377 review 5: eased)
     double fallM_ = 0.0;
