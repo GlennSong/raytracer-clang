@@ -87,11 +87,14 @@ return {
   --                    that light (it scatters about the cloud many times)
   --   bolt             its shape: segments down the channel, jag (a segment's sideways step, a share of its length),
   --                    branch (a segment's chance to fork), branch_length (a fork's share of what is left below),
-  --                    width_m (the channel's glow across), glow (its emission)
+  --                    width_m (the channel's glow across), glow (its emission); seen far, never thinner than
+  --                    min_px pixels on screen and brighter by up to far_glow x toward far_m (a channel kilometres off
+  --                    still reads as a bright line, as the eye's and a camera's blur make it)
   lightning = {
     near_m = 400, far_m = 9000, cloud_base_m = 1200, flash_s = 0.08, restrikes = { 1, 3 }, gap_s = 0.06,
     candela = 2.0e8, cloud_glow = 30.0,
-    bolt = { segments = 28, jag = 0.35, branch = 0.18, branch_length = 0.35, width_m = 3.0, glow = 60.0 },
+    bolt = { segments = 28, jag = 0.35, branch = 0.18, branch_length = 0.35, width_m = 3.0, glow = 60.0,
+             min_px = 1.5, far_glow = 2.5 },
   },
   types = {
     { name = "stratus", base = 500, top = 1100, profile = { 0.00, 0.20, 0.55, 1.00 }, density = 0.70, erosion = 0.40,

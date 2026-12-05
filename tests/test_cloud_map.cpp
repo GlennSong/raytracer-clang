@@ -179,3 +179,17 @@ TEST_CASE(a_storm_strikes_and_its_thunder_follows_at_the_speed_of_sound) {
     }
     CHECK(forks > 0);
 }
+
+// A BOLT SEEN FAR (#377 shots: a strike 3 km off was a hairline under a pixel): never thinner than clouds.lua's min_px on
+// screen, its own width near, and brighter toward far_m
+TEST_CASE(a_far_bolt_stays_a_bright_line_on_screen) {
+    const CloudBook::Lightning& L = cloudBook().lightning;
+    const double pixelRad = 60.0 * 0.017453292519943295 / 1080.0;   // (a 60-degree view, 1080 rows)
+    CHECK(boltWidthAt(L, 1.0, 300.0, pixelRad) == L.widthM);          // near: its own
+    const double far = boltWidthAt(L, 1.0, 6000.0, pixelRad);
+    CHECK(far / (6000.0 * pixelRad) >= L.minPx - 1e-9);               // far: at least min_px pixels across
+    CHECK(boltWidthAt(L, 0.5, 6000.0, pixelRad) == far);              // (a fork as wide as the channel once both are at the floor)
+    CHECK(boltGlowAt(L, L.nearM) == L.glow);
+    CHECK(std::fabs(boltGlowAt(L, L.farM) - L.glow * L.farGlow) < 1e-6);
+    CHECK(boltGlowAt(L, 3000.0) > L.glow && boltGlowAt(L, 3000.0) < L.glow * L.farGlow);
+}

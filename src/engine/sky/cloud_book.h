@@ -43,6 +43,9 @@ struct CloudBook {
         float candela = 2.0e8f;
         int segments = 28;
         float jag = 0.35f, branch = 0.18f, branchLength = 0.35f, widthM = 3.0f, glow = 60.0f;
+        // (seen far, #377: never thinner than `minPx` pixels on screen, and brighter by up to `farGlow` x toward far_m --
+        //  a bolt 3 km off was a hairline under a pixel)
+        float minPx = 1.5f, farGlow = 2.5f;
         float cloudGlow = 30.0f;   // the cloud lit from inside: x the flash's light at the channel (it scatters about)
     } lightning;
     bool loaded = false;                    // false: clouds.lua was not read (the built-in cumulus everywhere)

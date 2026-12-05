@@ -71,6 +71,17 @@ inline double thunderDelay(double distanceM) { return distanceM / kSpeedOfSound;
 // sideways by up to `jag` of its length; at each, with chance `branch`, a fork leaves and runs `branch_length` of the
 // height still below, jagging the same way, ending in the air. Lines (pairs of points) in world space; the main
 // channel's first. Seeded: the same strike, the same bolt.
+// A BOLT SEEN FAR (#377): a segment's width at `distanceM` from the eye -- its own (width_m x its share), or `minPx`
+// pixels at a pixel's angular size `pixelRad` if that is wider -- and the bolt's glow there, x 1 near to `farGlow` at
+// far_m (the way the eye's and a camera's blur keep a distant channel a bright line, not a hairline under a pixel)
+inline double boltWidthAt(const CloudBook::Lightning& L, double share, double distanceM, double pixelRad) {
+    return std::max(static_cast<double>(L.widthM) * share, static_cast<double>(L.minPx) * pixelRad * std::max(0.0, distanceM));
+}
+inline double boltGlowAt(const CloudBook::Lightning& L, double distanceM) {
+    const double t = std::clamp((distanceM - L.nearM) / std::max(1.0f, L.farM - L.nearM), 0.0, 1.0);
+    return L.glow * (1.0 + (L.farGlow - 1.0) * t);
+}
+
 struct LightningBolt {
     std::vector<Vec3> a, b;   // segment i runs a[i] -> b[i]
     std::vector<float> w;     // its width share (the main channel 1, a fork thinner)

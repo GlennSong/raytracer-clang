@@ -134,11 +134,14 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
             g.branchLength = static_cast<float>(numField(L, b, "branch_length", g.branchLength));
             g.widthM = static_cast<float>(numField(L, b, "width_m", g.widthM));
             g.glow = static_cast<float>(numField(L, b, "glow", g.glow));
+            g.minPx = static_cast<float>(numField(L, b, "min_px", g.minPx));
+            g.farGlow = static_cast<float>(numField(L, b, "far_glow", g.farGlow));
         }
         lua_pop(L, 1);
         if (!(g.nearM > 0.0f && g.farM > g.nearM) || !(g.cloudBaseM > 0.0f) || !(g.flashS > 0.0f) || g.gapS < 0.0f ||
             !(g.candela > 0.0f) || g.segments < 2 || g.segments > 200 || g.jag < 0.0f || g.branch < 0.0f || g.branch > 1.0f ||
-            g.branchLength < 0.0f || g.branchLength > 1.0f || !(g.widthM > 0.0f) || g.glow < 0.0f)
+            g.branchLength < 0.0f || g.branchLength > 1.0f || !(g.widthM > 0.0f) || g.glow < 0.0f || g.minPx < 0.0f ||
+            !(g.farGlow >= 1.0f))
             return fail("lightning: 0 < near_m < far_m, cloud_base_m, flash_s, candela, width_m above 0; segments 2..200; "
                         "branch, branch_length 0..1; jag, gap_s, glow >= 0");
     }

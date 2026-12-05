@@ -63,12 +63,15 @@ void LightningSystem::buildBolt(FrameContext& ctx, const LightningStrike& s, dou
     // each segment a flat ribbon turned to face the camera (the camera barely moves in a flash's quarter second)
     RenderMesh m;
     const Vec3 eye = ctx.view.camera.position;
+    // (a pixel's angle: the view's height over its field -- a far segment at least L.minPx of them across)
+    const double pixelRad = std::max(1e-6, (ctx.view.camera.fovDegrees > 1.0f ? ctx.view.camera.fovDegrees : 60.0f) *
+                                               0.017453292519943295 / std::max(1, ctx.framebufferHeight));
     for (std::size_t i = 0; i < bolt.a.size(); ++i) {
         const Vec3 a = bolt.a[i], b = bolt.b[i];
         const Vec3 along = b - a, toEye = eye - (a + b) * 0.5;
         Vec3 side = cross(along, toEye);
         if (side.lengthSquared() < 1e-9) continue;
-        side = normalize(side) * (0.5 * L.widthM * bolt.w[i]);
+        side = normalize(side) * (0.5 * boltWidthAt(L, bolt.w[i], toEye.length(), pixelRad));
         const Vec3 n = normalize(toEye);
         const uint32_t base = static_cast<uint32_t>(m.vertices.size());
         for (const Vec3& p : {a - side, a + side, b + side, b - side}) {
@@ -183,7 +186,7 @@ void LightningSystem::update(FrameContext& ctx) {
             g->transforms.push_back(Mat4());
             g->boundsCenter = (top + last_.ground) * 0.5;
             g->boundsRadius = L.cloudBaseM + 500.0;
-            g->material.emission = Vec3(0.82, 0.86, 1.0) * (L.glow * flash);
+            g->material.emission = Vec3(0.82, 0.86, 1.0) * (boltGlowAt(L, (last_.ground - ctx.view.camera.position).length()) * flash);
         }
     }
     // THE THUNDER, arriving
