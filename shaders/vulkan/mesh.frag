@@ -1134,7 +1134,8 @@ void main() {
     // soaked through -- their one wetness (the sim's), the clothes' porosity and the film's roughness on them
     // (wetness.lua `people`). Indoors or dry: 0, nothing runs.
     if (inWet > 0.001) {
-        const float soak = smoothstep(0.0, 0.7, inWet) * g.people.x;
+        // (darkening from the first drops: cloth shows them at once -- it took ~0.35 before any showed, #377 review 6)
+        const float soak = (1.0 - pow(1.0 - clamp(inWet / 0.6, 0.0, 1.0), 2.0)) * g.people.x;
         albedo *= mix(1.0, g.wet.y, soak);
         const float film = smoothstep(0.5, 1.0, inWet);
         roughness = clamp(mix(roughness, min(roughness, g.people.y), film), 0.04, 1.0);

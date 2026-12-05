@@ -600,6 +600,11 @@ void CitySim::build(int pedCount, uint32_t seed) {
     rebuildTransit();
     brain_.reset();   // the resident with the agent brain names the old agents too (startBrain makes it again)
     agents_.clear();
+    // (the wet and the covered name the old city's people: a new one's are dry and out in the open -- #377 review)
+    wetPeople_.clear();
+    wetScratch_.clear();
+    covered_.clear();
+    anyWet_ = false;
     sensed_.clear();
     externalObstacles_.clear();   // a REBUILD must not keep the previous level's
     staticObstacles_.clear();     // player/pole positions as phantom obstacles
@@ -2820,7 +2825,9 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
         a.tickFromHeading = a.heading;
     }
     stepTick(simDt, hoursPerSecond);
-    stepWetness(simDt);   // (ADR-0616: serially, after the tick's phases; no plan reads it)
+    // (ADR-0616: serially, after the tick's phases; no plan reads it -- in the world's seconds, the clock the ground
+    //  soaks and dries by, so a person wets as the street does: #377 review 6)
+    stepWetness(hoursPerSecond > 0.0 ? simDt * hoursPerSecond * 3600.0 : simDt);   // (a held clock: the weather's 1:1)
     // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
     // each is into its agent); with none handed over it ticks an empty world.
     if (drivingV2_) {

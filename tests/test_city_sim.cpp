@@ -308,7 +308,11 @@ TEST_CASE(population_read_from_the_cache_is_the_population_decided) {
 // PEOPLE GETTING WET (ADR-0616): in rain, the people out on the street soak, one the rain map says is under cover does
 // not, and nobody indoors does; when it stops they dry. On a fair day nobody's wetness moves from 0, and the city does
 // exactly what it does without the wetness at all.
+// ...(#377 review 6) in the world's seconds: the same people under a day run 60 times fast soak 60 times sooner, as the
+// ground does; and a rebuilt city's people start dry and uncovered
 TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
+    // (the world's clock 1:1 -- the people wet in the world's seconds, as the ground does: #377 review 6)
+    constexpr Real kClock = 1.0 / 3600.0;
     const citytest::ModelScene& scene = town();
     CitySim fair, wet;
     scene.build(fair, 40, 4242);
@@ -319,8 +323,8 @@ TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
     for (int i = 0; i < 600; ++i) {   // a minute of keeping everyone walking first
         citytest::keepEveryoneWalking(fair, i / 600);
         citytest::keepEveryoneWalking(wet, i / 600);
-        fair.step(0.1, 0.3);
-        wet.step(0.1, 0.3);
+        fair.step(0.1, kClock);
+        wet.step(0.1, kClock);
     }
     // ten minutes of 6 mm/h on whoever walks; one walker is under cover near the camera the whole time
     AgentId sheltered = kNoAgent;
@@ -329,8 +333,8 @@ TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
         citytest::keepEveryoneWalking(fair, 1);
         citytest::keepEveryoneWalking(wet, 1);
         wet.setCovered({sheltered});
-        fair.step(0.1, 0.3);
-        wet.step(0.1, 0.3);
+        fair.step(0.1, kClock);
+        wet.step(0.1, kClock);
     }
     int soaked = 0, outside = 0;
     float shelteredWet = -1.0f;
@@ -359,9 +363,31 @@ TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
     wet.holdWeather(CitySim::Weather{});
     for (int i = 0; i < 7200; ++i) {
         citytest::keepEveryoneWalking(wet, 1);
-        wet.step(0.5, 0.3);
+        wet.step(0.5, kClock);
     }
     for (const Agent& a : wet.agents()) after += a.wet;
     std::printf("    [wet] an hour after the rain: total wetness %.2f -> %.2f\n", before, after);
     CHECK(after < 0.7 * before);
+    // ...a day run 60 times fast: a minute of 6 mm/h is an hour of the world's -- the street's people soaked
+    CitySim fast;
+    scene.build(fast, 40, 4242);
+    fast.holdWeather(rain);
+    for (int i = 0; i < 600; ++i) {
+        citytest::keepEveryoneWalking(fast, 1);
+        fast.step(0.1, 60.0 * kClock);
+    }
+    int fastSoaked = 0, fastOut = 0;
+    for (int i : fast.streetAgents()) {
+        ++fastOut;
+        if (fast.agents()[static_cast<std::size_t>(i)].wet > 0.5f) ++fastSoaked;
+    }
+    std::printf("    [wet] a minute of 6 mm/h under a day 60x fast: %d of %d soaked\n", fastSoaked, fastOut);
+    CHECK(fastOut > 5 && fastSoaked >= fastOut - 2);
+    // ...and rebuilt, it starts dry, nobody counted wet or covered
+    scene.build(wet, 40, 4242);
+    CHECK(wet.wetPeopleCount() == 0);
+    bool rebuiltDry = true;
+    for (const Agent& a : wet.agents()) rebuiltDry = rebuiltDry && a.wet == 0.0f;
+    CHECK(rebuiltDry);
+
 }

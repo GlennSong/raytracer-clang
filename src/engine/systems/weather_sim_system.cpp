@@ -193,7 +193,9 @@ void WeatherSimSystem::update(FrameContext& ctx) {
         // where they stand (the `rain` command's when it holds it), dry inside a vehicle or aboard one, covered when the
         // rain map last said so over their head
         const PersonWetRules rules = personWetRules();
-        const double dt = std::clamp(ctx.frameDelta, 0.0, 0.25);
+        // (in the weather's seconds, the clock the ground soaks and dries by: #377 review 6)
+        const double dt = std::clamp(ctx.frameDelta, 0.0, 0.25) *
+                          (ctx.view.lighting.clockHoursPerSecond > 0.0f ? ctx.view.lighting.clockHoursPerSecond * 3600.0 : 1.0);
         ctx.world.each<Transform, CharacterController, ControlledBy>(
             [&](Entity e, Transform& t, CharacterController&, ControlledBy&) {
                 Wetness* w = ctx.world.get<Wetness>(e);
