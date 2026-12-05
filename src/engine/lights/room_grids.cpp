@@ -52,9 +52,13 @@ RoomGrid gridOver(const OBB2& ob, int storey, int room, double floorY, double ce
             const double su = placeAlong(-g.halfU + r.inset, g.halfU - r.inset, i, g.count[0]);
             const double sv = placeAlong(-g.halfV + r.inset, g.halfV - r.inset, k, g.count[2]);
             const Vec2 p = g.centre + g.u * su + v * sv;
-            if (!keep(p)) continue;
-            for (int j = 0; j < g.count[1]; ++j)
-                g.probes.emplace_back(p.x, placeAlong(floorY + r.inset, ceilY - r.inset, j, g.count[1]), p.y);
+            const bool in = keep(p);
+            for (int j = 0; j < g.count[1]; ++j) {
+                const Vec3 q(p.x, placeAlong(floorY + r.inset, ceilY - r.inset, j, g.count[1]), p.y);
+                g.grid.push_back(q);
+                g.placed.push_back(in ? 1 : 0);
+                if (in) g.probes.push_back(q);
+            }
         }
     return g;
 }

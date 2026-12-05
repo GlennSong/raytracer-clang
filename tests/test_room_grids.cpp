@@ -38,6 +38,8 @@ void checkBuilding(const char* name, const BuildingParams& p, const Poly2& plan)
         for (const Vec3& q : g.probes) {
             if (q.y < g.floorY + rules.inset - 1e-6 || q.y > g.ceilY - rules.inset + 1e-6) ++heights;
         }
+        // the whole grid kept, in index order: (i * across + k) * up + j
+        if (g.grid.size() != static_cast<std::size_t>(g.count[0] * g.count[1] * g.count[2]) || g.placed.size() != g.grid.size()) ++badCount;
     }
     // each room grid's probes inside its own room, clear of its walls; in no other room of the storey
     for (const RoomGrid& g : grids) {

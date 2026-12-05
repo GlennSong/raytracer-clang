@@ -567,6 +567,9 @@ struct VulkanRenderer::Impl {
     // the same update in a second dispatch; a new set is marked unfilled so its first gather takes no old light
     static constexpr int kRoomPool = 8192;
     std::vector<Vec3> giRoomPos;
+    std::vector<uint8_t> giRoomPlaced;                 // (a grid point that is no probe: never gathered, never read)
+    static constexpr int kRoomGridMax = 128;
+    std::vector<Renderer::RoomProbeGrid> giRoomGrids;
     uint64_t giRoomKey = 0;
     bool giRoomDirty = false;
     uint32_t giRoomCursor = 0, giRoomFreshLeft = 0;
@@ -598,7 +601,8 @@ struct VulkanRenderer::Impl {
         float params[4];
         int32_t atlas[4];
         float ground[2][4];   // each box's ground columns: x, z of the first, the spacing, how many along x (0: none)
-        int32_t rooms[4];     // the room probes: their first slot, how many, the pool's size (gi_common giRooms)
+        int32_t rooms[4];     // the room probes: their first slot, how many, the pool's size, how many grids (giRooms)
+        float roomGrids[128][12];   // each grid: centre x z, u x z | halfU halfV floorY ceilY | counts u up across, first
     };
     static constexpr int kGiGroundMax = 64 * 64;   // a box's ground heights (gi_common.glsl giGroundH)
     float giGroundInfo[2][4] = {};                  // (as last handed over: setGiGround)
@@ -10136,7 +10140,16 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     h.atlas[3] = giCameraProbes;
     h.rooms[0] = giCameraProbes;
     h.rooms[1] = giSet.on ? static_cast<int32_t>(std::min<std::size_t>(giRoomPos.size(), kRoomPool)) : 0;
-    h.rooms[2] = giSet.on ? kRoomPool : 0;
+    h.rooms[2] = giRoomGrids.empty() ? 350 : static_cast<int32_t>(std::lround(giRoomGrids[0].inset * 1000.0f));
+    h.rooms[3] = giSet.on ? static_cast<int32_t>(giRoomGrids.size()) : 0;
+    for (std::size_t i = 0; i < giRoomGrids.size(); ++i) {
+        const Renderer::RoomProbeGrid& g = giRoomGrids[i];
+        float* o = h.roomGrids[i];
+        o[0] = g.centre[0]; o[1] = g.centre[1]; o[2] = g.u[0]; o[3] = g.u[1];
+        o[4] = g.halfU - g.inset; o[5] = g.halfV - g.inset; o[6] = g.floorY + g.inset; o[7] = g.ceilY - g.inset;
+        int32_t iv[4] = {g.count[0], g.count[1], g.count[2], g.first};
+        std::memcpy(o + 8, iv, sizeof(iv));
+    }
     // (last frame's reads of the header -- the scene pass's -- before this write)
     bufferBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS | FS, VK_PIPELINE_STAGE_TRANSFER_BIT);
     vkCmdUpdateBuffer(cmd, giStateBuf, 0, sizeof(GiHeader), &h);
@@ -10154,7 +10167,7 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
             slots[i * 4 + 0] = static_cast<float>(giRoomPos[i].x);
             slots[i * 4 + 1] = static_cast<float>(giRoomPos[i].y);
             slots[i * 4 + 2] = static_cast<float>(giRoomPos[i].z);
-            slots[i * 4 + 3] = -1.0f;
+            slots[i * 4 + 3] = (i < giRoomPlaced.size() && giRoomPlaced[i]) ? -1.0f : -2.0f;   // (-2: a grid point, no probe)
         }
         const VkDeviceSize base = sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float) + static_cast<VkDeviceSize>(giCameraProbes) * 16;
         for (std::size_t at = 0; at < slots.size(); at += 16384)   // (vkCmdUpdateBuffer takes 64 KiB at most)
@@ -10351,10 +10364,18 @@ void VulkanRenderer::requestGiDump() { impl->giDumpWanted = true; }
 
 // THE ROOM PROBES' POSITIONS (room-probes plan step 2): a new set (another key) is uploaded at the next update, its
 // slots marked unfilled; the same key again changes nothing; an empty set frees the pool
-void VulkanRenderer::setRoomProbes(const std::vector<Vec3>& positions, uint64_t key) {
+void VulkanRenderer::setRoomProbes(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed,
+                                   const std::vector<RoomProbeGrid>& grids, uint64_t key) {
     if (key == impl->giRoomKey && positions.size() == impl->giRoomPos.size()) return;
     impl->giRoomKey = key;
     impl->giRoomPos = positions;
+    impl->giRoomPlaced = placed;
+    impl->giRoomPlaced.resize(positions.size(), 1);
+    impl->giRoomGrids.clear();
+    for (const RoomProbeGrid& g : grids)   // (a grid whose points do not all fit the pool is left out whole)
+        if (static_cast<int>(impl->giRoomGrids.size()) < Impl::kRoomGridMax &&
+            g.first + g.count[0] * g.count[1] * g.count[2] <= Impl::kRoomPool)
+            impl->giRoomGrids.push_back(g);
     if (impl->giRoomPos.size() > static_cast<std::size_t>(Impl::kRoomPool)) impl->giRoomPos.resize(Impl::kRoomPool);
     impl->giRoomDirty = !impl->giRoomPos.empty();
     impl->giRoomCursor = 0;

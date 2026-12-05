@@ -108,6 +108,7 @@ void main() {
     bool fresh;
     if (roomProbe) {
         slot = giRooms.x + int(linear);
+        if (giSlotData[slot].w < -1.5) return;   // (a room grid's point that is no probe: in a wall, a shaft -- never gathered)
         probeP = giSlotData[slot].xyz;
         fresh = giSlotData[slot].w < 0.0;
     } else {
@@ -154,8 +155,16 @@ void main() {
             dist *= 0.2;                                    // (a back face: the probe sees into geometry, near)
         } else {
             // its indirect light: the probes' (last frames'), the sky's past them
+            // (a room's surface: its room's probes -- the multi-bounce within the room; else the camera's boxes)
             float cov;
-            vec3 probes = giIrradiance(hit.P, hit.N, -dir, hit.indoor, cov);
+            vec3 probes;
+            if (hit.indoor) {
+                bool inRoom;
+                probes = giRoomIrradiance(hit.P, hit.N, inRoom);
+                cov = inRoom ? 1.0 : 0.0;
+            } else {
+                probes = giIrradiance(hit.P, hit.N, -dir, cov);
+            }
             hit.emission *= pc.glow;
             // (debug views 15 and 16, #384: what the probes gather with a hit's own bounce left out -- 15 -- or every hit
             // a neutral grey -- 16 -- shown as view 12 is: a leak through the bounce, or a hit's colour, by elimination)

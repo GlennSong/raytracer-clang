@@ -37,8 +37,11 @@ layout(std430, set = 0, binding = 20) readonly buffer GiState { // (the fragment
     vec4 giParams;                // x 1: on, y the outer cascade's fade (in probes), z the normal bias (m), w the view bias (m)
     ivec4 giAtlas;                // x probes along an atlas row, y the atlas's probe rows, z frame number, w probes in all
     vec4 giGround[GI_CASCADES];   // each box's ground columns: xy the first's x and z, z the spacing, w columns along x (0: none)
-    ivec4 giRooms;                // THE ROOM PROBES (room-probes plan): x their first slot (after the boxes'), y how many, z the
-                                  // pool's size; a room probe's slot holds its position (xyz), not a grid index
+    ivec4 giRooms;                // THE ROOM PROBES (room-probes plan): x their first slot (after the boxes'), y how many grid
+                                  // points, z the inset (mm), w how many grids; a room probe's slot holds its position (xyz), not
+                                  // a grid index (w -2: a grid point that is no probe)
+    vec4 giRoomGrid[128 * 3];     // each grid: (centre x z, u x z) (probes' half span u, across, lowest y, highest y)
+                                  // (counts u, up, across, first point -- int bits)
     float giGroundH[GI_CASCADES * 4096];   // ...their heights, x fastest (the engine's terrain, terrain_ground.h)
     vec4 giSlotData[];            // a slot: xyz its probe's grid index (as floats), w 1: live, 0: inside geometry
 };
@@ -102,6 +105,52 @@ vec2 giTileUV(int slot, vec3 dir, int tile, int inner, vec2 atlasSize) {
     return (vec2(giTileCorner(slot, tile)) + o) / atlasSize;
 }
 
+// THE ROOM'S OWN LIGHT (room-probes plan step 3): the room grid holding P -- the point stepped a little off the surface
+// into its room, so a wall between two rooms is lit by the room it faces -- and its eight probes round P, by distance
+// and by which side of the surface each is on; a dead probe (in furniture) or a grid point that is no probe counts
+// nothing. `found` false: no grid holds P (another storey, another building) or none of its probes there is live.
+vec3 giRoomIrradiance(vec3 P, vec3 N, out bool found) {
+    found = false;
+    if (giRooms.w <= 0) return vec3(0.0);
+    const float ins = float(giRooms.z) * 0.001;
+    const vec3 Pb = P + N * 0.15;
+    for (int i = 0; i < giRooms.w; ++i) {
+        const vec4 a = giRoomGrid[i * 3], b = giRoomGrid[i * 3 + 1];
+        const ivec4 n = floatBitsToInt(giRoomGrid[i * 3 + 2]);
+        const vec2 u = a.zw, v = vec2(-u.y, u.x), d = Pb.xz - a.xy;
+        const float su = dot(d, u), sv = dot(d, v);
+        if (abs(su) > b.x + ins || abs(sv) > b.y + ins || Pb.y < b.z - ins || Pb.y > b.w + ins) continue;
+        // (where P falls among the grid's points: 0..count-1 along each axis)
+        const vec3 g = clamp(vec3(n.x > 1 ? (su + b.x) / max(2.0 * b.x, 1e-4) * float(n.x - 1) : 0.0,
+                                  n.y > 1 ? (Pb.y - b.z) / max(b.w - b.z, 1e-4) * float(n.y - 1) : 0.0,
+                                  n.z > 1 ? (sv + b.y) / max(2.0 * b.y, 1e-4) * float(n.z - 1) : 0.0),
+                             vec3(0.0), vec3(n.xyz - 1));
+        const ivec3 base = min(ivec3(floor(g)), max(n.xyz - 2, ivec3(0)));
+        const vec3 t = g - vec3(base);
+        const vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0));
+        vec3 sum = vec3(0.0);
+        float wsum = 0.0;
+        for (int k = 0; k < 8; ++k) {
+            const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+            const ivec3 c = min(base + o, n.xyz - 1);
+            const int slot = giRooms.x + n.w + (c.x * n.z + c.z) * n.y + c.y;
+            const vec4 sd = giSlotData[slot];
+            if (sd.w < 0.5) continue;   // (dead, not yet gathered, or no probe)
+            const vec3 tri = mix(1.0 - t, t, vec3(o));
+            const vec3 toProbe = sd.xyz - Pb;
+            const float side = (dot(normalize(toProbe + N * 1e-3), N) + 1.0) * 0.5;
+            const float w = tri.x * tri.y * tri.z * (side * side + 0.05);
+            sum += textureLod(giIrradianceAtlas, giTileUV(slot, N, GI_IRR_TILE, GI_IRR_IN, irrSize), 0.0).rgb * w;
+            wsum += w;
+        }
+        if (wsum <= 1e-5) return vec3(0.0);
+        found = true;
+        return sum / wsum;
+    }
+    return vec3(0.0);
+}
+
+
 // THE PROBES' LIGHT AT A SURFACE POINT: the eight probes round P in the finest cascade holding it, each weighted by its
 // distance (trilinear), by which side of the surface it is on, and by whether its rays could reach P (the distance
 // tile). `coverage`: 1 well inside the cascades, falling to 0 over the outer one's last probes (the caller blends to
@@ -109,8 +158,6 @@ vec2 giTileUV(int slot, vec3 dir, int tile, int inner, vec2 atlasSize) {
 // `indoor` (a room's surface, ADR-0645): when the fine box's probes round it are all ruled out -- each behind a wall
 // from it, or out on the street -- it takes NO probe light (coverage 0: the rooms' sky, its own lamps) rather than the
 // coarse box's, whose 7.5 m cells reach out of the room
-// (the lookup's point: off the surface, toward the eye)
-vec3 Pb0(vec3 P, vec3 N, vec3 V) { return P + N * giParams.z + V * giParams.w; }
 
 // ONE BOX's light at P (ADR-0627): false when P is outside it or every probe round P is ruled out; `fade` its edge's
 // fade, 1 well inside, 0 at its last probes
@@ -169,12 +216,12 @@ bool giCascadeAt(int c, vec3 P, vec3 N, vec3 V, vec2 irrSize, vec2 distSize, out
     return true;
 }
 
-vec3 giIrradiance(vec3 P, vec3 N, vec3 V, bool indoor, out float coverage) {
+vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) {
     coverage = 0.0;
     if (!giOn()) return vec3(0.0);
     vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0)), distSize = vec2(textureSize(giDistanceAtlas, 0));
     // THE FINE BOX, BLENDED INTO THE COARSE ONE over its edge (ADR-0646; review of ADR-0627): no seam where the fine box
-    // ends. A room's surface the fine box rules out takes no probe light (ADR-0645) -- not the coarse box's
+    // ends. (Outdoor surfaces only: a room's surface reads its own room's probes, giRoomIrradiance -- room-probes plan)
     vec3 fineE, coarseE;
     float fineFade, coarseFade;
     const bool fineOk = GI_CASCADES > 1 && giCascadeAt(0, P, N, V, irrSize, distSize, fineE, fineFade);
@@ -185,13 +232,8 @@ vec3 giIrradiance(vec3 P, vec3 N, vec3 V, bool indoor, out float coverage) {
         coverage = mix(coarseFade, 1.0, fineFade);
         return mix(coarseE, fineE, fineFade);
     }
-    if (indoor && GI_CASCADES > 1) {
-        vec3 o = Pb0(P, N, V) / max(giOrigin[0].w, 1e-6) - giOrigin[0].xyz;   // (inside the fine box, all ruled out)
-        if (all(greaterThanEqual(o, vec3(0.0))) && all(lessThan(o, vec3(giCounts[0].xyz) - 1.0))) return vec3(0.0);
-    }
     if (!coarseOk) return vec3(0.0);
     coverage = coarseFade;
     return coarseE;
 }
 
-vec3 giIrradiance(vec3 P, vec3 N, vec3 V, out float coverage) { return giIrradiance(P, N, V, false, coverage); }

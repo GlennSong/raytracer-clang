@@ -33,6 +33,10 @@ struct RoomGrid {
     Poly2 outline;                 // the room's own outline (world XZ, CCW); the storey's plan for its open space
     int count[3] = {0, 0, 0};      // probes along u, up, across: the grid the probes were picked from
     std::vector<Vec3> probes;      // the ones placed
+    // ...and the whole grid, u outermost, then across, then up (index (i * count[2] + k) * count[1] + j), with which of
+    // its points were placed: the renderer keeps the grid whole, so a surface finds its eight probes by index
+    std::vector<Vec3> grid;
+    std::vector<uint8_t> placed;
 };
 
 // The grids of storeys [k0, k1) of the building with ground plan `plan` (world XZ), `params` and base height `baseY`.

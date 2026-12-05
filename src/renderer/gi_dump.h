@@ -112,11 +112,13 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
         double best = 1e30;
         for (int k = d.roomFirst; k < d.roomFirst + d.roomCount && static_cast<std::size_t>(k) * 4 + 3 < d.slots.size(); ++k) {
             const float* s = &d.slots[static_cast<std::size_t>(k) * 4];
+            if (s[3] < -1.5f) continue;   // (a grid point that is no probe)
             if (s[3] < 0.0f) ++ru; else if (s[3] < 0.5f) ++rd; else ++rl;
             const double dd = (Vec3(s[0], s[1], s[2]) - P).length();
             if (dd < best) { best = dd; nearest = k; }
         }
-        std::snprintf(line, sizeof line, " room probes %d: %d live, %d dead, %d not yet gathered |", d.roomCount, rl, rd, ru);
+        std::snprintf(line, sizeof line, " room probes %d (of %d grid points): %d live, %d dead, %d not yet gathered |", rl + rd + ru,
+                      d.roomCount, rl, rd, ru);
         out += line;
         if (nearest >= 0) {
             const float* s = &d.slots[static_cast<std::size_t>(nearest) * 4];

@@ -1304,12 +1304,23 @@ void main() {
     vec3 directShadow  = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis;
     vec3 ambientShadow = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w);
 
-    // THE LIGHT PROBES' light here (ADR-0627), looked up before the lights: a room's surface they reach takes their
-    // gathered bounce in place of its lights' guessed one (roomBounce, ADR-0628). Only with the physical sky, as below.
+    // THE LIGHT PROBES' light here (ADR-0627), looked up before the lights. A room's surface reads ITS OWN ROOM's probes
+    // (room-probes plan step 3: the rooms round the camera have them) and never the camera's boxes -- no street light
+    // indoors but through the windows the probes' rays look out of; where its room has none (another storey, another
+    // building) it keeps the cheap fill below. Probes that reach a surface take its lights' guessed bounce's place
+    // (roomBounce, ADR-0628): a room's probes gather its lamps. Only with the physical sky, as below.
     const bool indoorSurface = (pc.surfaceFlags.y & (1u << 28)) != 0u;   // RenderMaterial::FLAG_INDOOR (ADR-0377)
     float giCoverage = 0.0;
-    const vec3 giE = (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) ? giIrradiance(inWorldPos, N, V, indoorSurface, giCoverage)
-                                                                             : vec3(0.0);
+    vec3 giE = vec3(0.0);
+    if (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) {
+        if (indoorSurface) {
+            bool inRoom;
+            giE = giRoomIrradiance(inWorldPos, N, inRoom);
+            giCoverage = inRoom ? 1.0 : 0.0;
+        } else {
+            giE = giIrradiance(inWorldPos, N, V, giCoverage);
+        }
+    }
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
                                    indoorSurface ? 1.0 - giCoverage : 0.0);
 

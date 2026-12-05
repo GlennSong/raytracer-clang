@@ -114,12 +114,33 @@ void ProbeSystem::placeRoomProbes(FrameContext& ctx) {
         roomLeaving_ = false;
         if (key == roomKey_) return;
         roomKey_ = key;
-        const std::vector<RoomGrid> grids = roomGrids(r->plan, r->params, r->baseY, f - 1, f + 2, lightBook().roomProbes);
+        const RoomGridRules& rules = lightBook().roomProbes;
+        const std::vector<RoomGrid> grids = roomGrids(r->plan, r->params, r->baseY, f - 1, f + 2, rules);
         std::vector<Vec3> positions;
-        for (const RoomGrid& g : grids) positions.insert(positions.end(), g.probes.begin(), g.probes.end());
-        ctx.renderer.setRoomProbes(positions, key);
-        LOG_INFO << "[gi] room probes: " << positions.size() << " in " << grids.size() << " rooms and open spaces, storeys "
-                 << std::max(0, f - 1) << ".." << (f + 1);
+        std::vector<uint8_t> placed;
+        std::vector<Renderer::RoomProbeGrid> table;
+        std::size_t probes = 0;
+        for (const RoomGrid& g : grids) {
+            Renderer::RoomProbeGrid t;
+            t.centre[0] = static_cast<float>(g.centre.x);
+            t.centre[1] = static_cast<float>(g.centre.y);
+            t.u[0] = static_cast<float>(g.u.x);
+            t.u[1] = static_cast<float>(g.u.y);
+            t.halfU = static_cast<float>(g.halfU);
+            t.halfV = static_cast<float>(g.halfV);
+            t.floorY = static_cast<float>(g.floorY);
+            t.ceilY = static_cast<float>(g.ceilY);
+            t.inset = static_cast<float>(rules.inset);
+            for (int a = 0; a < 3; ++a) t.count[a] = g.count[a];
+            t.first = static_cast<int>(positions.size());
+            table.push_back(t);
+            positions.insert(positions.end(), g.grid.begin(), g.grid.end());
+            placed.insert(placed.end(), g.placed.begin(), g.placed.end());
+            probes += g.probes.size();
+        }
+        ctx.renderer.setRoomProbes(positions, placed, table, key);
+        LOG_INFO << "[gi] room probes: " << probes << " (of " << positions.size() << " grid points) in " << grids.size()
+                 << " rooms and open spaces, storeys " << std::max(0, f - 1) << ".." << (f + 1);
         return;
     }
     if (roomKey_ == 0) return;
@@ -127,7 +148,7 @@ void ProbeSystem::placeRoomProbes(FrameContext& ctx) {
         roomLeaving_ = true;
         roomLeftAt_ = now;
     } else if (now - roomLeftAt_ > std::chrono::seconds(10)) {   // (out for 10 s: walking straight back in refills nothing)
-        ctx.renderer.setRoomProbes({}, 0);
+        ctx.renderer.setRoomProbes({}, {}, {}, 0);
         roomKey_ = 0;
         roomLeaving_ = false;
     }

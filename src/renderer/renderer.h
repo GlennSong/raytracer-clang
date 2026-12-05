@@ -1114,10 +1114,19 @@ public:
     // THE PROBES READ BACK (`gi?`, gi_dump.h): requestGiDump copies them once at the next update; giDump hands over the
     // last copy (false: none yet)
     virtual void requestGiDump() {}
-    // THE ROOM PROBES (room-probes plan): the positions of the light probes inside the rooms round the camera
-    // (roomGrids, flattened), and a key naming the set -- the same key again keeps the probes gathered; an empty set
-    // frees them. The renderer gathers them after the boxes' probes; at most 8,192.
-    virtual void setRoomProbes(const std::vector<Vec3>& /*positions*/, uint64_t /*key*/) {}
+    // THE ROOM PROBES (room-probes plan): the light probes inside the rooms round the camera, each room's grid whole
+    // (roomGrids: `positions` every grid point, `placed` which are probes -- the rest are never gathered nor read), the
+    // grids themselves (where each one's points start, its box and its counts: rooms first, each storey's open space
+    // after them), and a key naming the set -- the same key again keeps the probes gathered; an empty set frees them.
+    // At most 8,192 points and 128 grids.
+    struct RoomProbeGrid {
+        float centre[2] = {0, 0}, u[2] = {1, 0};   // the box in plan: its middle and its long axis (world XZ)
+        float halfU = 0, halfV = 0, floorY = 0, ceilY = 0, inset = 0.35f;
+        int count[3] = {1, 1, 1};                  // points along u, up, across
+        int first = 0;                             // its first point in `positions`
+    };
+    virtual void setRoomProbes(const std::vector<Vec3>& /*positions*/, const std::vector<uint8_t>& /*placed*/,
+                               const std::vector<RoomProbeGrid>& /*grids*/, uint64_t /*key*/) {}
     virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
                              float /*memoryShare*/, const float /*rules*/[3]) {}
