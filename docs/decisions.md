@@ -28880,6 +28880,11 @@ The one bake anew of the run came at the load, before either window.
 
 **Left:** the puddles and the film in the bounce; the textured materials' own maps at a hit.
 
+**Correction (later the same day):** the night street's before/after above was wrong. The "before" was taken within a minute of jumping the clock from the afternoon to 21:30, while the light probes still held the afternoon's light (ADR-0644 fixes that). The scene darkened over that minute whatever ADR-0640's switches were: in a test of on, off, on, off, the first shot was the odd one out (exposure 1,876, then 3,509-3,599 whichever way).
+- Taken again after a 90 s settle with the input locked: hitlook off 3,606, on 3,513, off again 3,601 -- this ADR moves the night street's exposure by about 2.5%, not 1.8x.
+- The near pavement and road do not go milky, and the far brick does not go dark.
+- Glenn's pairs in ~/Pictures/Raytracer/gi/adr0640_*.jpg are replaced with the settled ones.
+
 ## ADR-0633 — The rain looks as hard as it rains: a drizzle's fine slow drops to a downpour's, four staggered sheets with no hem, one slant for near and far, splash marks on wet ground (#377, after ADR-0618) (2026-12-04)
 
 **What it does:** Glenn watched ADR-0618's rain at 40 mm/h: "cool but looks a bit fake". He gave four notes:
