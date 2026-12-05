@@ -287,7 +287,7 @@ void RainSystem::update(FrameContext& ctx) {
                     q.effect = "rain_splash";
                     q.at = hit + Vec3(0.0, 0.02, 0.0);
                     q.dir = Vec3(0, 1, 0);
-                    q.scale = (0.5 + 0.5 * u01(rng)) * sizeK;
+                    q.scale = (0.5 + 0.5 * u01(rng)) * sizeK * lk.splashRoofSize;
                     requestParticles(ctx.world, q);
                 }
             }

@@ -107,6 +107,7 @@ struct RainLook {
     // `splashRoofsPerFrame` on the tops of the cars and people near by; a splash grows with the rain, up to `splashSizeMost`
     float splashPerM2At10 = 1.3f, splashPower = 0.8f, splashNearM = 6.0f, splashRingM = 14.0f, splashSizeMost = 1.6f;
     int splashRaysPerFrame = 40, splashRoofsPerFrame = 24;
+    float splashRoofSize = 1.6f;   // x a roof's splash on top of that (the shots: at street distance they were specks)
 };
 // drops striking a second per m^2 near the camera at `mmH`
 inline double splashesPerM2(const RainLook& look, double mmH) {

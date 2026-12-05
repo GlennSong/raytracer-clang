@@ -186,10 +186,11 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
             r.splashSizeMost = static_cast<float>(numField(L, sp, "size_most", r.splashSizeMost));
             r.splashRaysPerFrame = static_cast<int>(numField(L, sp, "rays_per_frame", r.splashRaysPerFrame));
             r.splashRoofsPerFrame = static_cast<int>(numField(L, sp, "roofs_per_frame", r.splashRoofsPerFrame));
+            r.splashRoofSize = static_cast<float>(numField(L, sp, "roof_size", r.splashRoofSize));
         }
         lua_pop(L, 1);
         if (!(r.splashPerM2At10 >= 0.0f) || !(r.splashNearM > 0.0f && r.splashRingM >= r.splashNearM) || r.splashRaysPerFrame < 0 ||
-            r.splashRoofsPerFrame < 0 || !(r.splashSizeMost >= 0.6f))
+            r.splashRoofsPerFrame < 0 || !(r.splashSizeMost >= 0.6f) || !(r.splashRoofSize > 0.0f))
             return fail("rain.splashes: per_m2_at_10 >= 0, 0 < near_m <= ring_m, rays/roofs_per_frame >= 0, size_most >= 0.6");
         lua_getfield(L, t, "thick_cloud");
         if (lua_istable(L, -1)) {
