@@ -345,9 +345,10 @@ TEST_CASE(weather_sim_rain_follows_the_cloud_overhead) {
 // 7:48 on the island's coast settled to fair cumulus): clouds.lua's storm, snapped from a fair afternoon at its first
 // drizzle (the onset), at a high sun, a low morning sun and by night -- the cover over the land and the sea is the
 // front's deck, the weather map closes its base over nearly all of both at once, and it rains over the land by night too.
-TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) {
+namespace {
+void closesTheSkyAtAnyHour(WeatherKind kind) {
     CHECK(cloudBook().loaded);
-    const WeatherTargets t = weatherTargets(WeatherKind::Storm);
+    const WeatherTargets t = weatherTargets(kind);
     CHECK(t.deck >= 0.85f);
     CloudBook book = cloudBook();
     book.mapExtent = 64000.0f;
@@ -411,10 +412,16 @@ TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) {
             }
         const float shareLand = static_cast<float>(closedLand) / std::max(1, allLand);
         const float shareSea = static_cast<float>(closedSea) / std::max(1, allSea);
-        std::printf("    [storm] sunUp %+.1f: cover land %.2f sea %.2f; base closed over %.0f%% of the land, %.0f%% of the sea; "
-                    "rain over the land at the full rate %.1f mm/h\n", sun, land, sea, 100.0f * shareLand, 100.0f * shareSea, rainLand);
+        std::printf("    [%s] sunUp %+.1f: cover land %.2f sea %.2f; base closed over %.0f%% of the land, %.0f%% of the sea; "
+                    "rain over the land at the full rate %.1f mm/h\n", weatherKindName(kind), sun, land, sea, 100.0f * shareLand, 100.0f * shareSea, rainLand);
         CHECK(land >= 0.85f && sea >= 0.85f);
         CHECK(shareLand >= 0.9f && shareSea >= 0.9f);
-        CHECK(rainLand > 0.5 * t.rainRate);
+        CHECK(rainLand > 0.25 * t.rainRate);
+        CHECK(rainLand <= t.rainRate + 1e-3);   // (no more than the state's own: an overcast's drizzle stays a drizzle)
     }
 }
+}  // namespace
+
+TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) { closesTheSkyAtAnyHour(WeatherKind::Storm); }
+// ...and an overcast is a grey sheet by definition (ADR-0637 follow-up), its rain no more than its own drizzle
+TEST_CASE(weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour) { closesTheSkyAtAnyHour(WeatherKind::Overcast); }

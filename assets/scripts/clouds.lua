@@ -66,7 +66,7 @@ return {
     overcast = { coverage = 0.90, density = 0.60, scale = 1.90, sun = 0.55, ambient = 1.35, shadow_soften = 0.60,
                  types = { 0.00, 0.40 }, wind = 9.0, gust = 0.40,
                  humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75,
-                 lightning = 0, deck = 0 },
+                 lightning = 0, deck = 0.88 },   -- (a grey sheet by definition, at any hour: ADR-0637)
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
     -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain

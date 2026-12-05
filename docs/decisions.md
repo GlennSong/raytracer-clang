@@ -29175,4 +29175,6 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
   It needs cover ≥ 0.85 on both, ≥ 90% closed on both, and the land raining past half the storm's rate.
 - The cloud, weather, wet, rain, storm, light, day_night, sky and control test sets pass unchanged.
 
-**Owed:** a shot of the snap in island_8 at Glenn's pose and hour, once the viewer can be relinked. Separately, the cloud map bake took about 4.1 s after his snap against 0.6 s before; it's filed as an issue.
+**Overcast too** (follow-up): an overcast day is a grey sheet by definition, so its `deck` is 0.88. Its rain stays its own drizzle: about 1.3–1.4 mm/h over the land at every hour, against its `rain` of 1.5, and the rain cap still holds. `weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour` runs the same any-hour check: cover land 0.96–0.97 and sea 0.88, the base closed over all of both.
+
+**Owed:** a shot of the snap in island_8 at Glenn's pose and hour, once the viewer can be relinked. Separately, the cloud map bake took about 4.1 s after his snap against 0.6 s before; it's filed as #385.
