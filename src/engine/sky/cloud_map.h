@@ -34,6 +34,10 @@ struct CloudMapInputs {
     std::shared_ptr<const WeatherSim> field;
     uint64_t fieldVersion = 0;
     double driftX = 0.0, driftZ = 0.0;
+    // WHERE A RAINING STATE's CLOUD IS THICK, A CLOSED BASE (ADR-0637): the weather's rain now (mm/h; a closed base
+    // only once it rains past `sunShowerMmH`) and the cover the base closes over (wetness.lua rain: sun_shower_mm_h,
+    // thick_cloud -- the rain cap's own rule)
+    float rainMmH = 0.0f, sunShowerMmH = 1.0f, thickFrom = 0.5f, thickFull = 0.85f;
 };
 
 struct CloudMapImage {

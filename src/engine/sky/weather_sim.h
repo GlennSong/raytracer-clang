@@ -36,6 +36,7 @@ struct WeatherSimWeather {
     float lift = 0.0f;           // large-scale lift everywhere (a front, an overcast's deck)
     float rainRate = 0.0f;       // mm an hour where the cloud is whole (ADR-0611; clouds.lua `rain`)
     float rainCover = 0.8f;      // ...the cloud a cell must have before any falls (`rain_cover`)
+    float deck = 0.0f;           // a front's deck: the least cloud anywhere, its air saturated (`deck`, ADR-0637)
 };
 
 struct WeatherSimInputs {

@@ -56,6 +56,7 @@ WeatherSimInputs inputsNow(FrameContext& ctx) {
         in.weather.lift = now.live.lift;
         in.weather.rainRate = now.live.rainRate;
         in.weather.rainCover = now.live.rainCover;
+        in.weather.deck = now.live.deck;
         in.air = now.air;   // (the drying's warmth, ADR-0613)
     });
     in.drying = wetDrying();

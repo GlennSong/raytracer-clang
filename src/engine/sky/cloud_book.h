@@ -34,7 +34,6 @@ struct CloudBook {
     std::array<WeatherTargets, 4> weathers{};
     // WHERE IT RAINS, A CLOSED BASE (ADR-0634; clouds.lua `rain_base`): the map lays a solid deck where the
     // simulation's rain passes `from` mm/h, whole by `full` (0: off)
-    float rainBaseFromMmH = 0.5f, rainBaseFullMmH = 3.0f;
     // LIGHTNING (ADR-0635): where a storm's strikes fall, how they flash and how the bolt is shaped (clouds.lua
     // `lightning`; the rate is each state's `lightning`)
     struct Lightning {

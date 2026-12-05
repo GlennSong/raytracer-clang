@@ -249,14 +249,16 @@ void bakeCloudMap(const CloudBook& book, const CloudMapInputs& in, CloudMapImage
                         height = 1.0f;
                     }
                 }
-                // WHERE IT RAINS, A CLOSED BASE (ADR-0634; Glenn: "gray skies and heavy with clouds"): rain falls from
-                // a solid deck, not from between puffs -- where the simulation rains past clouds.lua's `rain_base`, the
-                // cloud is one closed mass: a low nimbostratus base where the air is steady (the stratus slot), a
-                // cumulonimbus where it convects
-                if (in.field && book.rainBaseFullMmH > 0.0f) {
+                // A RAINING STATE's THICK CLOUD IS A CLOSED BASE (ADR-0634, ADR-0637; Glenn: "gray skies and heavy
+                // with clouds"): rain falls from a solid deck, not from between puffs -- where a state that rains past
+                // a sun shower has thick cloud (the rain cap's own rule), the cloud is one closed mass: a low
+                // nimbostratus base where the air is steady (the stratus slot), a cumulonimbus where it convects. From
+                // the cloud, not the rain falling: a storm's sky closes at once, its rain builds under it (the onset)
+                if (in.field && in.rainMmH > 0.0f) {
                     const double wx = x - in.driftX, wz = z - in.driftZ;
-                    const double r = static_cast<double>(in.field->rainAt(wx, wz));
-                    const double mass = smoothstep(static_cast<double>(book.rainBaseFromMmH), static_cast<double>(book.rainBaseFullMmH), r);
+                    const double c = static_cast<double>(in.field->coverAt(wx, wz));
+                    const double mass = smoothstep(0.0, static_cast<double>(in.sunShowerMmH), static_cast<double>(in.rainMmH)) *
+                                        smoothstep(static_cast<double>(in.thickFrom), static_cast<double>(in.thickFull), c);
                     if (mass > best) {
                         best = mass;
                         slot = in.field->convectionAt(wx, wz) > 0.6f ? 1.0f : 0.0f;

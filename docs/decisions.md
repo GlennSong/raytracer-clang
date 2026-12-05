@@ -29142,3 +29142,37 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 - the Metal backend's moon (environment.metal) keeps its old disc and halo;
 - the disc's seas are drawn in the disc's frame (world up for north), not the Moon's true libration and position angle.
 - a photographic moon (a real albedo map in place of the drawn seas) would need a source whose licence allows it, credited in CREDITS.md.
+
+## ADR-0637 — A storm is a front: a grey closed sky over land and sea at any hour, at once on a snap, its rain building under it (#377) (2026-12-04)
+
+**What it does:** setting the weather to storm now closes the sky. Within one step of the simulation (seconds, on a snap) the cloud over the land and the sea is a solid grey deck, by day and by night, and the rain builds under it over the onset (ADR-0634). Before this, Glenn snapped a storm at 7:48 on the island's west coast and still had blue sky and fair cumulus minutes later.
+
+**Words:**
+- *Front*: the boundary between two air masses. Air rising over it for hundreds of kilometres makes a wide, even deck of cloud (nimbostratus), whatever the ground below is doing.
+- *Deck* (clouds.lua `deck`): a weather state's front. The least cloud the simulation keeps everywhere.
+- *Closed base*: the cloud map's single solid low mass, drawn instead of separate puffs.
+
+**Why it failed (three causes, found in his viewer with `cloudmap`):**
+1. **The storm's numbers only made cloud where the ground heated the air.** The simulation forms cloud where humidity plus lift passes 0.91. A storm's 0.95 humidity and 0.20 lift barely did that over the sea. Over land the air dries toward 0.88 of the sea's humidity, so cloud there came from the sun heating the ground. Settled on the test island: land cover 0.90 at a high sun, 0.77 at Glenn's morning sun, 0.46 by night; the sea about 0.40 at every hour. ADR-0634's shots were at 11:00 inland, where it looked right.
+2. **The closed base was keyed on the rain falling, not on the cloud.** It needed 0.5–3 mm/h in the field, and rain needs cover past 0.6, so a part-cloudy field drew fair puffs under a storm.
+3. **The onset ramp held the rain low for minutes after a snap**, and with it the base (cause 2).
+
+**What happens:**
+- **Data** (clouds.lua `weathers`): a new required key, `deck`. The storm's is 0.92 (its coverage); clear, fair and overcast have 0.
+- **The simulation** (WeatherSim's sub-step): a cell wants at least the deck's cloud, over land and sea, except ground above the inversion. Under a deck the air counts as saturated, so the rain falls wherever the cloud is thick (and the rain cap of ADR-0636 still holds it to the cloud).
+- **The closed base comes from the cloud** (cloud_map.cpp): where a state that rains past a sun shower has thick cloud, the map lays the base. "Thick" is the rain cap's own range (wetness.lua `rain.thick_cloud`, 0.5 → 0.85). CloudMapSystem passes the weather's live rain and that range in. clouds.lua's `rain_base` is retired.
+- **A snap's re-settle still feeds the onset's drizzle.** The rain's drying of the air is tiny (0.02 per hour per mm/h), so the cloud settles to the storm's either way. Only the rain falling ramps, so the onset of ADR-0634 is kept.
+
+**Checks:**
+- `weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour`: clouds.lua's storm, snapped from a fair afternoon at the onset's first drizzle, at sunUp 0.9, 0.3 and −0.5:
+
+  | sunUp | Cover, land | Cover, sea | Base closed, land | Base closed, sea | Rain over land |
+  |---|---|---|---|---|---|
+  | +0.9 | 0.99 | 0.92 | 100% | 100% | 10.0 mm/h |
+  | +0.3 | 0.98 | 0.92 | 100% | 100% | 9.6 mm/h |
+  | −0.5 | 0.92 | 0.92 | 100% | 100% | 8.6 mm/h |
+
+  It needs cover ≥ 0.85 on both, ≥ 90% closed on both, and the land raining past half the storm's rate.
+- The cloud, weather, wet, rain, storm, light, day_night, sky and control test sets pass unchanged.
+
+**Owed:** a shot of the snap in island_8 at Glenn's pose and hour, once the viewer can be relinked. Separately, the cloud map bake took about 4.1 s after his snap against 0.6 s before; it's filed as an issue.

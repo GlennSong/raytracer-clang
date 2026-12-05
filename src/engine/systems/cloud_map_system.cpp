@@ -1,6 +1,8 @@
 #include "cloud_map_system.h"
 
 #include "../../log.h"
+#include "../weather_cycle.h"            // WeatherNow: the rain now (the closed base, ADR-0637)
+#include "../scripting/wetness_lua.h"   // wetness.lua rain: the thick cloud
 #include <tinygltf/stb_image_write.h>   // (the implementation is model_importer's)
 #include <algorithm>
 #include <chrono>
@@ -158,6 +160,14 @@ void CloudMapSystem::update(FrameContext& ctx) {
     in.typeHi = vc.typeHi;
     in.cirrus = vc.cirrus * vc.wisps > 0.0f ? vc.cirrus : 0.0f;
     in.seed = static_cast<uint32_t>(ctx.settings.getDouble("weather.seed", 7.0));
+    ctx.world.each<WeatherNow>([&](Entity, WeatherNow& now) {   // (the closed base under a raining state, ADR-0637)
+        if (now.active) in.rainMmH = now.live.rainRate;
+    });
+#ifdef RT_ENABLE_SCRIPTING
+    in.sunShowerMmH = wetBook().rain.sunShowerMmH;
+    in.thickFrom = wetBook().rain.thickFrom;
+    in.thickFull = wetBook().rain.thickFull;
+#endif
     ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
         in.field = f.sim;
         in.fieldVersion = f.version;
@@ -170,6 +180,7 @@ void CloudMapSystem::update(FrameContext& ctx) {
     const bool weatherMoved = std::fabs(in.coverage - built_.coverage) > 0.01f ||
                               std::fabs(in.typeLo - built_.typeLo) > 0.01f || std::fabs(in.typeHi - built_.typeHi) > 0.01f ||
                               std::fabs(in.cirrus - built_.cirrus) > 0.01f ||
+                              (in.rainMmH > 0.0f) != (built_.rainMmH > 0.0f) ||
                               in.seed != built_.seed;
     const bool fieldMoved = in.fieldVersion != built_.fieldVersion && sinceBake_ > kMinSecondsForField;
     if (!baking_ && (!haveMap_ || moved > book.rebuildMetres || fieldMoved ||

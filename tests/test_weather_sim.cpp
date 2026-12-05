@@ -340,3 +340,81 @@ TEST_CASE(weather_sim_rain_follows_the_cloud_overhead) {
     CHECK(rainHalf > 5.0f && rainHalf < 38.0f);
     CHECK(rainGone < rainHalf);
 }
+
+// A STORM SNAPPED IS A GREY CLOSED SKY AT ANY HOUR (ADR-0637; Glenn, 2026-12-04: "it doesn't seem to work" -- a storm at
+// 7:48 on the island's coast settled to fair cumulus): clouds.lua's storm, snapped from a fair afternoon at its first
+// drizzle (the onset), at a high sun, a low morning sun and by night -- the cover over the land and the sea is the
+// front's deck, the weather map closes its base over nearly all of both at once, and it rains over the land by night too.
+TEST_CASE(weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour) {
+    CHECK(cloudBook().loaded);
+    const WeatherTargets t = weatherTargets(WeatherKind::Storm);
+    CHECK(t.deck >= 0.85f);
+    CloudBook book = cloudBook();
+    book.mapExtent = 64000.0f;
+    book.mapSize = 256;
+    const RainLook look;
+    for (float sun : {0.9f, 0.3f, -0.5f}) {
+        WeatherSimInputs s = fairAfternoon();
+        s.sunUp = sun;
+        s.weather.humidity = t.humidity;
+        s.weather.inversion = t.inversion;
+        s.weather.convection = t.convection;
+        s.weather.lift = t.lift;
+        s.weather.rainCover = t.rainCover;
+        s.weather.deck = t.deck;
+        s.weather.rainRate = t.rainRate * 0.05f;   // (the onset's first drizzle: what a snap re-settles with)
+        auto sim = std::make_shared<WeatherSim>();
+        sim->init(madeWorld(), 0.0, 128);
+        sim->settle(fairAfternoon());
+        sim->settleAir(s);
+        // ...then a step at the storm's full rate: it rains over the land
+        WeatherSimInputs full = s;
+        full.weather.rainRate = t.rainRate;
+        full.dt = 30.0;
+        WeatherSim rained = *sim;
+        rained.step(full);
+        const auto isLand = [](double x, double z) { return std::hypot(x, z) < 10000.0; };
+        const auto isSea = [](double x, double z) {
+            return std::fabs(x) < 26000.0 && std::fabs(z) < 26000.0 && std::hypot(x, z) > 14000.0 && std::hypot(x, z + 18000.0) > 5000.0;
+        };
+        const float land = meanCover(*sim, isLand), sea = meanCover(*sim, isSea);
+        double rainLand = 0.0;
+        int nLand = 0;
+        for (int j = 0; j < rained.size(); ++j)
+            for (int i = 0; i < rained.size(); ++i) {
+                const double x = rained.originX() + (i + 0.5) * rained.cellSize(), z = rained.originZ() + (j + 0.5) * rained.cellSize();
+                if (!isLand(x, z)) continue;
+                rainLand += rained.rain()[static_cast<std::size_t>(j) * rained.size() + i];
+                ++nLand;
+            }
+        rainLand /= std::max(1, nLand);
+        // the map, as CloudMapSystem bakes it under the storm's rain
+        CloudMapInputs in;
+        in.typeLo = t.typeLo;
+        in.typeHi = t.typeHi;
+        in.coverage = t.coverage;
+        in.field = sim;
+        in.fieldVersion = 1;
+        in.rainMmH = t.rainRate;
+        in.sunShowerMmH = look.sunShowerMmH;
+        in.thickFrom = look.thickFrom;
+        in.thickFull = look.thickFull;
+        CloudMapImage m;
+        bakeCloudMap(book, in, m);
+        int closedLand = 0, allLand = 0, closedSea = 0, allSea = 0;
+        for (int j = 0; j < m.size; ++j)
+            for (int i = 0; i < m.size; ++i) {
+                const double x = m.originX + (i + 0.5) * m.extent / m.size, z = m.originZ + (j + 0.5) * m.extent / m.size;
+                const bool closed = m.rgba[(static_cast<std::size_t>(j) * m.size + i) * 4] >= 230;
+                if (isLand(x, z)) { ++allLand; closedLand += closed; }
+                else if (isSea(x, z)) { ++allSea; closedSea += closed; }
+            }
+        const float shareLand = static_cast<float>(closedLand) / std::max(1, allLand);
+        const float shareSea = static_cast<float>(closedSea) / std::max(1, allSea);
+        std::printf("    [storm] sunUp %+.1f: cover land %.2f sea %.2f; base closed over %.0f%% of the land, %.0f%% of the sea; "
+                    "rain over the land at the full rate %.1f mm/h\n", sun, land, sea, 100.0f * shareLand, 100.0f * shareSea, rainLand);
+        CHECK(land >= 0.85f && sea >= 0.85f);
+        CHECK(shareLand >= 0.9f && shareSea >= 0.9f);
+        CHECK(rainLand > 0.5 * t.rainRate);
+    }
+}

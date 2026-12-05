@@ -192,12 +192,14 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
     for (std::size_t k = 0; k < c_.size(); ++k) {
         const double sat = q_[k] + kLiftMoisture * lift_[k] - kSaturation;
         const double above = smoothstep(inv - 250.0, inv + 250.0, h_[k]);
-        const double want = smoothstep(0.0, 0.12, sat) * (1.0 - above);
+        // (a front's deck, ADR-0637: at least that much cloud, over land and sea, by day and night)
+        const double want = std::max(smoothstep(0.0, 0.12, sat), static_cast<double>(w.deck)) * (1.0 - above);
         const double tau = want > c_[k] ? kCondense : kEvaporate;
         c_[k] += static_cast<float>((want - c_[k]) * std::min(1.0, dt / tau));
         // THE RAIN out of it: thick cloud past the weather's cover, in saturated air; the falling rain dries the air
         const double thick = smoothstep(static_cast<double>(w.rainCover), 1.0, static_cast<double>(c_[k]));
-        r_[k] = static_cast<float>(w.rainRate * thick * smoothstep(-0.02, 0.05, sat));
+        // (under a front's deck the air is saturated: it rains wherever the cloud is thick, ADR-0637)
+        r_[k] = static_cast<float>(w.rainRate * thick * std::max(smoothstep(-0.02, 0.05, sat), static_cast<double>(w.deck)));
         // CLOUD AND RAIN HERE (ADR-0636): the panel's or the hooks' disc, the cover held up and the rain held, eased
         // in at its edge and by its strength (letting go eases it back to the weather's)
         if (in.here.strength > 0.0f) {

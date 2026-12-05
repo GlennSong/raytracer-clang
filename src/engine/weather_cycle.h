@@ -49,6 +49,9 @@ struct WeatherTargets {
     // THE SIMULATION's air (ADR-0390, sky/weather_sim.h): the humidity the sea gives it, the inversion's height (m),
     // how strongly sunlit land convects, and the large-scale lift (a front)
     float humidity = 0.80f, inversion = 2000.0f, convection = 1.0f, lift = 0.0f;
+    // THE FRONT's DECK (ADR-0637): the least cloud the simulation keeps over land and sea alike, at any hour -- a
+    // storm is a front, not an afternoon's convection (0: none, the cloud the air makes)
+    float deck = 0.0f;
     // THE RAIN (ADR-0611, sky/weather_sim.h): mm an hour where the simulation's cloud is whole, and the cloud a cell
     // must have before any falls (fair's: none)
     float rainRate = 0.0f, rainCover = 0.8f;
@@ -203,6 +206,7 @@ struct WeatherCycle {
     float humidity = 0.80f, inversion = 2000.0f, convection = 1.0f, lift = 0.0f;
     float rainRate = 0.0f, rainCover = 0.8f;
     float lightningPerMin = 0.0f;
+    float deck = 0.0f;   // (ADR-0637)
 
     bool autoMode = false;
     double sinceStepHours = 0.0;   // in-world hours since the last auto roll
@@ -234,6 +238,7 @@ struct WeatherCycle {
         rainRate += (t.rainRate - rainRate) * a;
         rainCover += (t.rainCover - rainCover) * a;
         lightningPerMin += (t.lightningPerMin - lightningPerMin) * a;
+        deck += (t.deck - deck) * a;
     }
     // the live values as targets (WeatherNow)
     WeatherTargets live() const {
@@ -244,6 +249,7 @@ struct WeatherCycle {
         t.humidity = humidity; t.inversion = inversion; t.convection = convection; t.lift = lift;
         t.rainRate = rainRate; t.rainCover = rainCover;
         t.lightningPerMin = lightningPerMin;
+        t.deck = deck;
         return t;
     }
 
@@ -269,6 +275,7 @@ struct WeatherCycle {
         rainRate = t.rainRate;
         rainCover = t.rainCover;
         lightningPerMin = t.lightningPerMin;
+        deck = t.deck;
     }
 
     // Advance the auto clock by in-world hours. At each kAutoHours boundary:

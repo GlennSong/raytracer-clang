@@ -86,12 +86,12 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         if (!lua_istable(L, -1)) return fail(std::string("weathers.") + names[k] + " is missing");
         const int t = lua_gettop(L);
         WeatherTargets& w = book.weathers[static_cast<std::size_t>(k)];
-        const char* keys[15] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
-                                "humidity", "inversion", "convection", "lift", "rain", "rain_cover", "lightning"};
-        float* fields[15] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
+        const char* keys[16] = {"coverage", "density", "scale", "sun", "ambient", "shadow_soften", "wind", "gust",
+                                "humidity", "inversion", "convection", "lift", "rain", "rain_cover", "lightning", "deck"};
+        float* fields[16] = {&w.coverage, &w.density, &w.scale, &w.sunScale, &w.ambientScale, &w.shadowSoften,
                              &w.windSpeed, &w.windGust, &w.humidity, &w.inversion, &w.convection, &w.lift,
-                             &w.rainRate, &w.rainCover, &w.lightningPerMin};
-        for (int f = 0; f < 15; ++f) {
+                             &w.rainRate, &w.rainCover, &w.lightningPerMin, &w.deck};
+        for (int f = 0; f < 16; ++f) {
             lua_getfield(L, t, keys[f]);
             if (!lua_isnumber(L, -1)) return fail(std::string("weathers.") + names[k] + "." + keys[f] + " is not a number");
             *fields[f] = static_cast<float>(lua_tonumber(L, -1));
@@ -103,23 +103,12 @@ bool loadCloudsSource(const std::string& code, CloudBook& out, std::string* err)
         w.typeLo = range[0];
         w.typeHi = range[1];
         if (w.coverage < 0.0f || w.coverage > 1.0f) return fail(std::string("weathers.") + names[k] + ".coverage: 0..1");
-        if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f) || w.lightningPerMin < 0.0f)
-            return fail(std::string("weathers.") + names[k] + ": rain >= 0, 0 < rain_cover < 1, lightning >= 0");
+        if (w.rainRate < 0.0f || !(w.rainCover > 0.0f && w.rainCover < 1.0f) || w.lightningPerMin < 0.0f ||
+            !(w.deck >= 0.0f && w.deck <= 1.0f))
+            return fail(std::string("weathers.") + names[k] + ": rain >= 0, 0 < rain_cover < 1, lightning >= 0, deck 0..1");
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
-    // WHERE IT RAINS, A CLOSED BASE (ADR-0634): { from_mm_h, full_mm_h } (optional: the defaults stand)
-    {
-        float rb[2] = {book.rainBaseFromMmH, book.rainBaseFullMmH};
-        lua_getfield(L, root, "rain_base");
-        const bool given = lua_istable(L, -1);
-        lua_pop(L, 1);
-        if (given) {
-            if (!numbers(L, root, "rain_base", rb, 2) || rb[0] < 0.0f || rb[1] <= rb[0]) return fail("rain_base: { from_mm_h, full_mm_h }, from < full");
-            book.rainBaseFromMmH = rb[0];
-            book.rainBaseFullMmH = rb[1];
-        }
-    }
     // LIGHTNING (ADR-0635): where a storm's strikes fall, their flash, the bolt's shape (optional: the defaults stand)
     lua_getfield(L, root, "lightning");
     if (lua_istable(L, -1)) {

@@ -40,6 +40,10 @@
 --                  `rain_cover` rains, more as it thickens; the rain takes its water out of the air. [~ estimates: light
 --                  rain is about 1 mm/h, moderate 2.5-7.6, heavy over 7.6 (the AMS glossary's bands)]
 --   rain_cover     the cloud, 0..1, a cell must have before any falls
+--   deck           a front's deck (ADR-0637): the least cloud, 0..1, the simulation keeps over land and sea alike at any
+--                  hour, its air saturated (it rains from it) -- a storm is a front, not an afternoon's convection
+--                  (0: none). Where a raining state's cloud is thick (wetness.lua rain.thick_cloud) the map lays one
+--                  closed low base under it: nimbostratus where the air is steady, cumulonimbus where it convects
 
 return {
   shape_scale = 3.0,
@@ -52,17 +56,17 @@ return {
     clear = { coverage = 0.04, density = 0.25, scale = 0.90, sun = 1.00, ambient = 1.00, shadow_soften = 0.00,
               types = { 0.62, 0.70 }, wind = 3.0, gust = 0.20,
               humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10, rain = 0.0, rain_cover = 0.9,
-              lightning = 0 },
+              lightning = 0, deck = 0 },
     -- the everyday sky: a fifth of it under fair-weather cumulus, a little stratocumulus, a moderate breeze
     fair = { coverage = 0.22, density = 0.45, scale = 1.10, sun = 1.00, ambient = 1.05, shadow_soften = 0.08,
              types = { 0.47, 0.75 }, wind = 6.0, gust = 0.35,
              humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0, rain = 0.0, rain_cover = 0.9,
-             lightning = 0 },
+             lightning = 0, deck = 0 },
     -- a stratus deck closing over (stratocumulus breaking it), a fresh wind
     overcast = { coverage = 0.90, density = 0.60, scale = 1.90, sun = 0.55, ambient = 1.35, shadow_soften = 0.60,
                  types = { 0.00, 0.40 }, wind = 9.0, gust = 0.40,
                  humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75,
-                 lightning = 0 },
+                 lightning = 0, deck = 0 },
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
     -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain
@@ -70,12 +74,8 @@ return {
     storm = { coverage = 0.92, density = 1.00, scale = 1.60, sun = 0.28, ambient = 1.45, shadow_soften = 0.85,
               types = { 0.00, 1.00 }, wind = 16.0, gust = 0.70,
               humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6,
-              lightning = 4 },
+              lightning = 4, deck = 0.92 },
   },
-  -- WHERE IT RAINS, A CLOSED BASE (ADR-0634): rain falls from a solid deck, not from between puffs -- where the
-  -- simulation rains past { from, full } mm/h the map lays one closed low mass (nimbostratus where the air is steady,
-  -- cumulonimbus where it convects)
-  rain_base = { 0.5, 3.0 },
   -- LIGHTNING (ADR-0635): how a storm's strikes look and sound. A state's `lightning` is strikes a minute round the
   -- camera [~ a thunderstorm's cloud-to-ground rate within 10 km: a few a minute at its height]; none in plain rain.
   --   near_m, far_m    where they strike, round the camera (none nearer than near_m)
