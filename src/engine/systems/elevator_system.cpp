@@ -51,6 +51,7 @@ RenderMaterial steel() {
     m.albedo = {0.62, 0.62, 0.64};
     m.metallic = 0.25f;
     m.roughness = 0.45f;
+    m.flags |= RenderMaterial::FLAG_INDOOR;   // (a lift is indoors: the room's light and the storey's reflections, not the street's)
     return m;
 }
 
@@ -64,6 +65,7 @@ RenderMaterial cabWall() {
     m.albedo = {0.74, 0.73, 0.70};
     m.metallic = 0.03f;
     m.roughness = 0.55f;
+    m.flags |= RenderMaterial::FLAG_INDOOR;
     return m;
 }
 }  // namespace

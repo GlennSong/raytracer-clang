@@ -750,6 +750,18 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
     }
     const double joltMs = msSince(t1);
 
+    // EVERYTHING AN INTERIOR PLACES IS INDOORS (RenderMaterial::FLAG_INDOOR, ADR-0377; room-probes plan step 3, Glenn's
+    // elevator doors "show the outside and not the inside"): its kit pieces, its furniture's groups and the prefabs
+    // swapped in for kit pieces read the room's light and the storey's reflection probes, never the street's. Set here,
+    // once, for all of them -- not by each kit's materials (a prefab's own are the street's too).
+    auto indoors = [&](Entity e) {
+        if (Renderable* rd = world.get<Renderable>(e)) rd->material.flags |= RenderMaterial::FLAG_INDOOR;
+        if (InstanceGroup* g = world.get<InstanceGroup>(e)) g->material.flags |= RenderMaterial::FLAG_INDOOR;
+    };
+    for (Entity e : res.entities) indoors(e);
+    if (const PrefabBatches* pb = world.get<PrefabBatches>(res.holder))
+        for (const PrefabBatches::Group& g : pb->groups) indoors(g.entity);
+
     resident_[key] = std::move(res);
     LOG_INFO << "[interior] built " << r.recipe << " (" << r.type << ") storeys ["
              << k0 << ", " << (k1 < 0 ? r.params.floors + 1 : k1) << ") of "
