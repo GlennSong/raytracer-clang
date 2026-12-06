@@ -523,7 +523,9 @@ void main() {
             depthSum += length(p - camPos) * wgt;
             depthW += wgt;
             transmittance *= stepT;
-            if (transmittance < 0.01) break;
+            // (the march stops here: the cloud past this point is as good as opaque. The 1% left let the sun's disc --
+            //  up to 2000x the sky's light, sky_physical.glsl -- glow through a storm deck as a bright spot: ADR-0650)
+            if (transmittance < 0.01) { transmittance = 0.0; break; }
         }
     }
 
@@ -535,8 +537,10 @@ void main() {
     // (the haze tints the CLOUD a ray found, in proportion to it -- it was mixed into every marched ray, empty ones too, and
     // rays the weather probe skipped got none: the weather map's 320 m texels showed round every far cloud as pale squares,
     // Glenn, 2026-11-05: "squares around the clouds ... they stand out as weird squares")
-    scattered = mix(scattered, u.skyAmbient.rgb * 1.15 * (1.0 - transmittance), aerial);
-    transmittance = mix(transmittance, 1.0, aerial * 0.35);
+    // ...and the haze in front of a far cloud is light ADDED, not a hole in it: the old lift of its transmittance (up to
+    // 35% more of what is behind) showed the sun's disc through far clouds at sunrise and sunset (ADR-0650)
+    const vec3 haze = u.skyAmbient.rgb * 1.15 * (1.0 - transmittance);
+    scattered = mix(scattered, haze, aerial) + haze * (aerial * 0.35);
 
     float ringFade = 1.0 - smoothstep(0.75 * u.march.w, u.march.w, t0);
     scattered *= ringFade;

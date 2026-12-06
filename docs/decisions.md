@@ -29332,3 +29332,22 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 - The side-weight floor for outdoor corners (0.02 against 0.2, the plan's "to decide") was not measured; it stays 0.02.
 - The office stairs walk was replaced by a camera jump between storeys (the same hand-over of sets).
 - **The orange discs past the glass** (Glenn's question: placed outside the facade, or the storey above showing through?). With `overlay probes on` at 14:00 from (22, 6, −84) looking up and east, room probes (orange rings, most of them filled magenta: dead) stand beyond the office's east glass at the storeys being gathered. They are in front of the camera, not behind a slab, so they read as placed outside the facade, not as the storey above. Shots: ~/Pictures/Raytracer/gi/discs/discs_sheet.jpg. The cause to check next: the open-space grid's outline (the storey plan's box) against the glass line of a curtain-wall building; `test_room_grids` checks the outline, so the plan handed in may be wider than the drawn facade.
+
+## ADR-0650: Overcast light is soft light, not a lifted shadow; the sun's disc no longer shows through cloud
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *Shadow softening* (`shadow_soften` in clouds.lua): how much of the sun a cloud deck spreads out, 0 on a clear day, 0.6 overcast, 0.85 in a storm.
+- *Harmonics:* the nine numbers that describe the sky's light from every direction (ADR-0371); a surface takes the sky's light from them by its facing.
+- *Transmittance:* the share of what is behind a cloud that still shows through it.
+
+**What was wrong:**
+1. **Glare under overcast.** The softening was applied by weakening the shadows: under overcast 60% of the sun's light reached shaded faces and rooms as if they were in the sun, with its sharp highlight. A shaded wall, an indoor floor near a window, showed a crisp sun glint on a grey day.
+2. **The sun's disc through cloud.** The disc is drawn at up to 2000× the sky's top light (sky_physical.glsl), and the cloud march stopped once 1% of the sky behind still showed, leaving that 1%: 20× the sky's light, a bright spot in a storm deck. Far clouds also had their transmittance raised by up to 35% for the haze, which showed the disc through them at sunrise and sunset.
+
+**What changed:**
+1. The shadows keep their full strength. The softened share of the sun leaves the sharp light (`sun.intensity × (1 − soften)`) and comes back as soft light: under the physical sky it is added to the sky's harmonics as a broad glow from the sun's side, E(n) = E0 × max(0, n·L), with the same energy (day_night_system.cpp, applyPhysicalSky). It reaches shaded faces as sky light does: no highlight, no shadow line. Under the old sky the ambient strength takes it (× (1 + soften)).
+2. The cloud march counts the cloud past its stopping point as opaque (transmittance 0, not 0.01). The far haze is now light added in front of a cloud, not a hole in it: the 35% lift of its transmittance is replaced by the same amount of the haze's colour.
+
+**Measured:** prefab_street, `weather storm now` and `weather overcast now` at 08:00, a sweep of eight directions 20° up: no pixel at full white but the HUD's text in any of the sixteen frames (~/Pictures/Raytracer/gi/sky650/). Overcast 14:00 on the street: soft, lighter shadows with no sun glint on the shaded side (sky650/new_overcast_14_street.png).

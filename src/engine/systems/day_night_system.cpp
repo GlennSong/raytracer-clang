@@ -682,14 +682,15 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
 
     lit.ambientMultiplier = baseAmbient_ * (st.ambient / kCycleNoonAmbient) *
                             (weatherActive ? weather.ambientScale : 1.0f);
-    // Shadow response follows the weather: soften toward shadowless as the
-    // deck closes (direct light under full overcast is barely directional).
+    // OVERCAST LIGHT IS SOFT LIGHT, NOT A LIFTED SHADOW (ADR-0650): the share of the sun a deck spreads out
+    // (weather.shadowSoften) leaves the sharp sun, whose shadows stay whole -- lifting them put a sharp sun highlight
+    // on shaded and indoor faces -- and comes back as fill. Under the physical sky it is a broad glow from the sun's
+    // side in the sky's harmonics (applyPhysicalSky); under the old sky the ambient strength takes it.
+    lit.shadowArtistic = baseShadow_;
     {
-        const float soften = weatherActive ? weather.shadowSoften : 0.0f;
-        lit.shadowArtistic = baseShadow_;
-        lit.shadowArtistic.strength = baseShadow_.strength * (1.0f - soften);
-        lit.shadowArtistic.ambientStrength =
-            baseShadow_.ambientStrength * (1.0f - soften);
+        const float soften = weatherActive ? std::clamp(weather.shadowSoften, 0.0f, 1.0f) : 0.0f;
+        lit.sun.intensity *= 1.0f - soften;
+        lit.ambientMultiplier *= 1.0f + soften;
     }
 
     // Night exposure adaptation (see header): scale the authored exposure as
@@ -747,7 +748,9 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     const float weatherSun = weatherActive ? weather.sunScale : 1.0f;
     lit.sun.direction = sunActive ? st.sunDirection : st.moonDirection;
     lit.sun.color = act.lightColor;
-    lit.sun.intensity = static_cast<float>(act.lightIntensity) * weatherSun;
+    // (the deck's spread share leaves the sharp light and joins the sky's harmonics below: ADR-0650)
+    const float soft = weatherActive ? std::clamp(weather.shadowSoften, 0.0f, 1.0f) : 0.0f;
+    lit.sun.intensity = static_cast<float>(act.lightIntensity) * weatherSun * (1.0f - soft);
     lit.sky.sunDirection = lit.sun.direction;
     lit.sky.sunColor = act.lightColor;
     lit.sky.zenithColor = sunReading_.zenith + moonReading_.zenith;
@@ -792,6 +795,23 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     f.celestialScale = 1.0e-5f;   // (the stars and the moon's disc were tuned at the old night exposure; ADR-0367)
     f.emissionScale = lightBook().emissionScale;   // (ADR-0369)
     for (int k = 0; k < 9; ++k) f.irradianceSH[k] = (sunSH_[k] + moonSH_[k]) * static_cast<double>(lit.ambientMultiplier);
+    // THE SPREAD SUN (ADR-0650): the share of the active light the deck spreads out, as light from the sun's side of
+    // the sky -- E(n) = E0 max(0, n.L) in the harmonics' E / pi form: E0 Y(L) times the clamped cosine's 1, 2/3, 1/4 by
+    // band. It reaches shaded faces as a sky does (no shadow, no highlight); the sharp rest keeps its whole shadow.
+    if (soft > 0.0f) {
+        const Vec3 L = normalize(lit.sun.direction);
+        const Vec3 e0 = act.lightColor * (act.lightIntensity * static_cast<double>(weatherSun * soft));
+        const double y[9] = {0.282095,
+                             0.488603 * L.y * (2.0 / 3.0),
+                             0.488603 * L.z * (2.0 / 3.0),
+                             0.488603 * L.x * (2.0 / 3.0),
+                             1.092548 * L.x * L.y * 0.25,
+                             1.092548 * L.y * L.z * 0.25,
+                             0.315392 * (3.0 * L.z * L.z - 1.0) * 0.25,
+                             1.092548 * L.x * L.z * 0.25,
+                             0.546274 * (L.x * L.x - L.y * L.y) * 0.25};
+        for (int k = 0; k < 9; ++k) f.irradianceSH[k] = f.irradianceSH[k] + e0 * y[k];
+    }
     {
         static int dbg = 0;
         if (std::getenv("RT_SKY_DEBUG") && ++dbg % 120 == 1)
