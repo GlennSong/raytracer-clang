@@ -12,6 +12,7 @@
 #include "../src/engine/procgen/city/shape_grammar.h"
 #include "../src/engine/world.h"
 #include "../src/renderer/renderer.h"
+#include "room_grid_checks.h"
 
 #include <cmath>
 #include <cstdio>
@@ -44,6 +45,13 @@ TEST_CASE(prefab_street_grows_a_glass_office_and_punched_ones_with_lit_rooms) {
         std::printf("    [test world] %s at (%.1f, %.1f): %d floors, curtain %d, %zu room lights, %zu doorways\n", r.recipe.c_str(),
                     c.x, c.y, r.params.floors, r.params.curtainWall ? 1 : 0, bm.roomLights.size(), bm.doorways.size());
         if (bm.roomLights.empty() || bm.doorways.empty()) continue;
+        // (every room probe inside the facade: the open space's grid too, behind the glass or the wall)
+        const std::vector<RoomGrid> grids = roomGrids(r.plan, r.params, r.baseY, 0, 99, RoomGridRules{});
+        CHECK(!grids.empty());
+        CHECK(roomProbesOutsideFacade(grids, r.plan, r.params, r.recipe.c_str(), r.baseY + r.height) == 0);
+        std::printf("    [test world] %s: %zu storeys, baseY %.2f, height %.2f, room grids up to y %.2f\n", r.recipe.c_str(),
+                    storeyPlans(r.plan, r.params).size(), r.baseY, r.height,
+                    grids.empty() ? 0.0 : static_cast<double>(grids.back().ceilY));
         if (r.params.curtainWall && std::abs(c.x - 18.0) < 8.0 && std::abs(c.y + 82.0) < 8.0) {
             CHECK(r.params.floors == 3);
             ++glass;

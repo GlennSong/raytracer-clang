@@ -6,6 +6,7 @@
 #include "../src/engine/lights/room_grids.h"
 #include "../src/engine/procgen/city/polyline.h"
 #include "../src/engine/procgen/city/shape_grammar.h"
+#include "room_grid_checks.h"
 
 #include <cmath>
 #include <cstdio>
@@ -68,6 +69,7 @@ void checkBuilding(const char* name, const BuildingParams& p, const Poly2& plan)
     CHECK(openInRoom == 0);
     CHECK(heights == 0);
     CHECK(badCount == 0);
+    CHECK(roomProbesOutsideFacade(grids, plan, p, name) == 0);
 }
 
 }  // namespace

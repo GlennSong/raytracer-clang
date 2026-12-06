@@ -30,6 +30,27 @@ double edgeDistance(const Poly2& poly, const Vec2& p) {
 }
 double depthInside(const Poly2& poly, const Vec2& p) { return pointInPolygon(poly, p) ? edgeDistance(poly, p) : -edgeDistance(poly, p); }
 
+// A ROOM'S REAL INTERIOR: the room planner's rectangle runs to the storey's outline -- the facade's outer face -- where
+// the room has an outside wall; the room itself ends `wall` in from it (interiorWallInset: behind a curtain wall's glass,
+// a punched wall's inner face; the line the camera's collider keeps to). Each side of the rectangle lying on the outline
+// moves in by `wall`, so the probes stand in the room and not in the facade (the dead orange discs at the glass).
+Poly2 interiorOf(const Poly2& rect, const Poly2& outline, double wall) {
+    Poly2 out = rect;
+    if (rect.size() != 4) return out;
+    const double sign = signedArea(rect) >= 0.0 ? 1.0 : -1.0;   // (the inward side of each edge)
+    for (std::size_t i = 0; i < 4; ++i) {
+        const Vec2 a = rect[i], b = rect[(i + 1) % 4];
+        if (edgeDistance(outline, a) > 0.05 || edgeDistance(outline, b) > 0.05 || edgeDistance(outline, (a + b) * 0.5) > 0.05) continue;
+        const Vec2 d = b - a;
+        const double len = std::sqrt(d.x * d.x + d.y * d.y);
+        if (len < 1e-9) continue;
+        const Vec2 n = Vec2(-d.y, d.x) * (sign * wall / len);   // (left of a->b is inside a counter-clockwise rectangle)
+        out[i] = out[i] + n;
+        out[(i + 1) % 4] = out[(i + 1) % 4] + n;
+    }
+    return out;
+}
+
 // one grid over box `ob` of a storey from floorY to ceilY, its probes those `keep` accepts
 template <typename Keep>
 RoomGrid gridOver(const OBB2& ob, int storey, int room, double floorY, double ceilY, const RoomGridRules& r, Keep keep) {
@@ -95,17 +116,18 @@ std::vector<RoomGrid> roomGrids(const Poly2& planIn, const BuildingParams& param
                 if (h.size() >= 3 && pointInPolygon(h, p)) return true;
             return false;
         };
+        const Poly2& sp2 = sp.plan.size() >= 3 ? sp.plan : plan;
         const std::vector<Room>& rooms = sr.rp.rooms;
         for (std::size_t ri = 0; ri < rooms.size(); ++ri) {
-            const Poly2& rect = rooms[ri].rect;
-            if (rect.size() < 3) continue;
-            RoomGrid g = gridOver(orientedBoundingBox(rect), k, static_cast<int>(ri), floorY, ceilY, r,
-                                  [&](const Vec2& p) { return depthInside(rect, p) >= r.inset * 0.99 && !inHole(p); });
+            if (rooms[ri].rect.size() < 3) continue;
+            const Poly2 rect = interiorOf(rooms[ri].rect, sp2, wall);
+            RoomGrid g = gridOver(orientedBoundingBox(rect), k, static_cast<int>(ri), floorY, ceilY, r, [&](const Vec2& p) {
+                return depthInside(rect, p) >= r.inset * 0.99 && depthInside(sp2, p) >= wall + r.inset * 0.99 && !inHole(p);
+            });
             g.outline = rect;
             if (!g.probes.empty()) out.push_back(std::move(g));
         }
         // ...and the storey's open space: inside the outside walls, in no room, no shaft, no well
-        const Poly2& sp2 = sp.plan.size() >= 3 ? sp.plan : plan;
         RoomGrid open = gridOver(orientedBoundingBox(sp2), k, -1, floorY, ceilY, r, [&](const Vec2& p) {
             if (depthInside(sp2, p) < wall + r.inset * 0.99 || inHole(p)) return false;
             for (const Room& room : rooms)
