@@ -131,6 +131,7 @@ void ProbeSystem::placeRoomProbes(FrameContext& ctx) {
             t.floorY = static_cast<float>(g.floorY);
             t.ceilY = static_cast<float>(g.ceilY);
             t.inset = static_cast<float>(rules.inset);
+            t.ramp = static_cast<float>(rules.ramp);
             for (int a = 0; a < 3; ++a) t.count[a] = g.count[a];
             t.first = static_cast<int>(positions.size());
             table.push_back(t);

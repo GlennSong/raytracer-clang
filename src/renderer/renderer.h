@@ -1070,7 +1070,7 @@ public:
     // RAY-TRACED REFLECTIONS (ADR-0376): what a reflection ray may hit -- the near instances, nearest first, as the
     // engine picked them (raytrace rules, lights.lua) -- held until the next call. `memoryShare`: the most of the device
     // memory free at the first call that the structures may ever take (Glenn: "not blow up my gpu"). `rules`: near,
-    // fade (m) and the roughest surface that casts a ray.
+    // fade (m) and the roughest surface that casts a ray; then the viewer's own window glass's near and fade (ADR-0649).
     struct RayInstance {
         MeshHandle mesh;
         Mat4 transform;
@@ -1118,10 +1118,13 @@ public:
     // (roomGrids: `positions` every grid point, `placed` which are probes -- the rest are never gathered nor read), the
     // grids themselves (where each one's points start, its box and its counts: rooms first, each storey's open space
     // after them), and a key naming the set -- the same key again keeps the probes gathered; an empty set frees them.
+    // A grid in the last set as well (the same box and counts: a storey kept as the camera climbs) keeps its probes and
+    // their light; a new one's light comes in over `ramp` seconds once gathered, and a dropped one's goes over the same.
     // At most 8,192 points and 128 grids.
     struct RoomProbeGrid {
         float centre[2] = {0, 0}, u[2] = {1, 0};   // the box in plan: its middle and its long axis (world XZ)
         float halfU = 0, halfV = 0, floorY = 0, ceilY = 0, inset = 0.35f;
+        float ramp = 0.5f;
         int count[3] = {1, 1, 1};                  // points along u, up, across
         int first = 0;                             // its first point in `positions`
     };
@@ -1129,7 +1132,7 @@ public:
                                const std::vector<RoomProbeGrid>& /*grids*/, uint64_t /*key*/) {}
     virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
-                             float /*memoryShare*/, const float /*rules*/[3]) {}
+                             float /*memoryShare*/, const float /*rules*/[5]) {}
 
     // THE GPU CROWD (the 100k plan's mid-range band on compute): far travellers placed by a compute shader from their
     // route and clock -- see shaders/vulkan/crowd.comp. The caller keeps the data; a backend copies what changed.

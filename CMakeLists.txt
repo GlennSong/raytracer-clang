@@ -1474,6 +1474,15 @@ function(rt_build_vulkan_shaders)
         COMMENT "glslc mesh.frag (PROBE_CAPTURE) -> mesh_probe.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv)
+    # the window glass's pre-pass (ADR-0649): mesh.frag again, writing a near pane into the glass targets
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DGLASS_GBUF -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        COMMENT "glslc mesh.frag (GLASS_GBUF) -> mesh_glass.frag.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv)
     # the erosion bake's kernels (ADR-0122): one GLSL source, one SPIR-V module per kernel
     foreach(kernel thermal apply)
         string(TOUPPER ${kernel} KERNEL_UP)

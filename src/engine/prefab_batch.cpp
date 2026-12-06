@@ -99,6 +99,7 @@ uint32_t batchPrefab(World& world, Entity holder, ModelDresser* dresser, const P
         if (had == b->groupOf.end()) {
             InstanceGroup g;
             if (dresser != nullptr) g.mesh = dresser->dress(d.owner->materialOf(*d.part), d.part->mesh, keyBase + std::to_string(number), g.material);
+            g.material.flags |= b->materialFlags;   // (the holder's: an interior's are indoors)
             g.drawClass = drawClass;
             g.minDistance = d.from;
             g.drawDistance = until;
@@ -242,6 +243,7 @@ Entity wakeBatchCopy(World& world, Entity holder, uint32_t copy) {
     if (b == nullptr || copy >= b->copies.size() || b->copies[copy].gone) return Entity();
     if (b->copies[copy].awake.valid() && world.alive(b->copies[copy].awake)) return b->copies[copy].awake;
     const PrefabBatches::Copy c = b->copies[copy];   // (a copy: stamping makes entities, and the list may move)
+    const uint32_t flags = b->materialFlags;
     std::string why;
     const Entity e = stampPrefab(world, b->dresser.get(), c.line, c.at, std::string(), &why);
     if (!e.valid()) {
@@ -254,9 +256,12 @@ Entity wakeBatchCopy(World& world, Entity holder, uint32_t copy) {
         mi->target = c.pose;
     }
     poseModelPieces(world, e);
-    for (Entity pe : world.get<ModelInstance>(e)->pieces)
+    for (Entity pe : world.get<ModelInstance>(e)->pieces) {
         if (PrevTransform* prev = world.get<PrevTransform>(pe))
             if (const Transform* t = world.get<Transform>(pe)) prev->value = *t;
+        if (Renderable* rd = world.get<Renderable>(pe)) rd->material.flags |= flags;   // (an interior's: indoors)
+    }
+    if (Renderable* rd = world.get<Renderable>(e)) rd->material.flags |= flags;
     if (world.has<PrefabUses>(e))
         for (std::size_t i = 0; i < c.on.size(); ++i) {
             PrefabUses* uses = world.get<PrefabUses>(e);

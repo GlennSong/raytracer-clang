@@ -560,6 +560,8 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
     res.holder = world.create();
     world.add<PrefabBatches>(res.holder, PrefabBatches{});
     world.get<PrefabBatches>(res.holder)->building = static_cast<int>(key);   // (whose people sit on its seats: the citysim's)
+    // (every copy is a room's surface, in its group or awake as it is used: below, and ADR-0649)
+    world.get<PrefabBatches>(res.holder)->materialFlags = RenderMaterial::FLAG_INDOOR;
     struct OnTop {
         std::size_t piece;     // an index into bm.furniture as it is after the swap
         uint32_t owner;        // the copy it stands on
@@ -753,14 +755,12 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
     // EVERYTHING AN INTERIOR PLACES IS INDOORS (RenderMaterial::FLAG_INDOOR, ADR-0377; room-probes plan step 3, Glenn's
     // elevator doors "show the outside and not the inside"): its kit pieces, its furniture's groups and the prefabs
     // swapped in for kit pieces read the room's light and the storey's reflection probes, never the street's. Set here,
-    // once, for all of them -- not by each kit's materials (a prefab's own are the street's too).
-    auto indoors = [&](Entity e) {
+    // once, for all of them -- not by each kit's materials (a prefab's own are the street's too). The prefab copies
+    // take it from their holder's materialFlags (set where the holder is made), in their groups and when one wakes.
+    for (Entity e : res.entities) {
         if (Renderable* rd = world.get<Renderable>(e)) rd->material.flags |= RenderMaterial::FLAG_INDOOR;
         if (InstanceGroup* g = world.get<InstanceGroup>(e)) g->material.flags |= RenderMaterial::FLAG_INDOOR;
-    };
-    for (Entity e : res.entities) indoors(e);
-    if (const PrefabBatches* pb = world.get<PrefabBatches>(res.holder))
-        for (const PrefabBatches::Group& g : pb->groups) indoors(g.entity);
+    }
 
     resident_[key] = std::move(res);
     LOG_INFO << "[interior] built " << r.recipe << " (" << r.type << ") storeys ["

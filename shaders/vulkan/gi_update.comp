@@ -159,9 +159,7 @@ void main() {
             float cov;
             vec3 probes;
             if (hit.indoor) {
-                bool inRoom;
-                probes = giRoomIrradiance(hit.P, hit.N, inRoom);
-                cov = inRoom ? 1.0 : 0.0;
+                probes = giRoomIrradiance(hit.P, hit.N, cov);
             } else {
                 probes = giIrradiance(hit.P, hit.N, -dir, cov);
             }

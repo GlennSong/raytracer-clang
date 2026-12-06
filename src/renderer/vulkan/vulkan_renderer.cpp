@@ -564,15 +564,32 @@ struct VulkanRenderer::Impl {
     int giCameraProbes = 0;                       // the boxes' probes: slots [0, giCameraProbes)
     // THE ROOM PROBES (room-probes plan step 2): a pool of kRoomPool slots after the boxes', filled with the positions
     // Renderer::setRoomProbes hands over (the rooms of the camera's storey and the ones above and below), gathered by
-    // the same update in a second dispatch; a new set is marked unfilled so its first gather takes no old light
+    // the same update in a second dispatch; a new grid's points are marked unfilled so its first gather takes no old
+    // light. STEP 5, NO POP: a grid in the next set too keeps its slots and its light (the storeys kept as the camera
+    // climbs); a new one's light comes in over its ramp once a full turn of the dispatches has gathered it, and a dropped
+    // one's goes over the same before its slots are let go
     static constexpr int kRoomPool = 8192;
-    std::vector<Vec3> giRoomPos;
+    std::vector<Vec3> giRoomPos;                       // (by slot in the pool)
     std::vector<uint8_t> giRoomPlaced;                 // (a grid point that is no probe: never gathered, never read)
     static constexpr int kRoomGridMax = 128;
-    std::vector<Renderer::RoomProbeGrid> giRoomGrids;
+    struct RoomHeld {
+        Renderer::RoomProbeGrid grid;   // (grid.first: its first slot in the pool)
+        int points = 0;
+        int gatherLeft = 0;             // probes the room dispatches pass before every one of its probes has been gathered
+        double readyAt = -1.0;          // when they had (giClock), -1 not yet
+        double leftAt = -1.0;           // when it was let go, -1 held
+        float weightLeft = 0.0f;        // its weight then
+        float weight(double now) const;
+    };
+    std::vector<RoomHeld> giRoomHeld;
+    struct RoomWrite { int first = 0, n = 0; bool probes = true; };   // (false: let go -- every slot written as no probe)
+    std::vector<RoomWrite> giRoomWrite;                // pool ranges to write at the next update
+    int giRoomTop = 0;                                 // the pool's used span: the room dispatches cycle [0, giRoomTop)
     uint64_t giRoomKey = 0;
-    bool giRoomDirty = false;
     uint32_t giRoomCursor = 0, giRoomFreshLeft = 0;
+    static double giClock();
+    void placeRoomGrids(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed,
+                        const std::vector<Renderer::RoomProbeGrid>& grids);
     bool giFresh = true;            // (new resources: cleared, and their state marked unfilled, at the next frame)
     bool giSurfacesFrame = true;    // (Renderer::giSurfaces, as this frame began)
     bool rayHitLookFrame = true;    // (Renderer::rayHitLook, as this frame began: ADR-0640)
@@ -602,7 +619,8 @@ struct VulkanRenderer::Impl {
         int32_t atlas[4];
         float ground[2][4];   // each box's ground columns: x, z of the first, the spacing, how many along x (0: none)
         int32_t rooms[4];     // the room probes: their first slot, how many, the pool's size, how many grids (giRooms)
-        float roomGrids[128][12];   // each grid: centre x z, u x z | halfU halfV floorY ceilY | counts u up across, first
+        float roomGrids[128][16];   // each grid: centre x z, u x z | halfU halfV floorY ceilY | counts u up across, first |
+                                    // its ready weight, 0, 0, 0
     };
     static constexpr int kGiGroundMax = 64 * 64;   // a box's ground heights (gi_common.glsl giGroundH)
     float giGroundInfo[2][4] = {};                  // (as last handed over: setGiGround)
@@ -645,6 +663,23 @@ struct VulkanRenderer::Impl {
     VkImageView rtRawView = VK_NULL_HANDLE, rtOutView = VK_NULL_HANDLE;
     bool rtImagesGeneral = false;
     float rtRules[4] = {150.0f, 25.0f, 0.3f, 1.0f};   // near, fade, max roughness, (the SSR blend strength, per frame)
+    // THE ROOM IN THE WINDOW GLASS (ADR-0649): the glass pre-pass's targets at full resolution -- a near pane's G-buffer
+    // (gbuffer.glsl) and its depth (R32F), drawn over the scene's depth -- and the rays' second set of results at half;
+    // the second dispatch's sets. glassRules: the reach and its fade (lights.lua raytrace.glass_near, glass_fade)
+    VkImage glassGbufImage = VK_NULL_HANDLE, glassDepthImage = VK_NULL_HANDLE;
+    VkDeviceMemory glassGbufMemory = VK_NULL_HANDLE, glassDepthMemory = VK_NULL_HANDLE;
+    VkImageView glassGbufView = VK_NULL_HANDLE, glassDepthView = VK_NULL_HANDLE;
+    VkImage rtGlassRawImage = VK_NULL_HANDLE, rtGlassOutImage = VK_NULL_HANDLE;
+    VkDeviceMemory rtGlassRawMemory = VK_NULL_HANDLE, rtGlassOutMemory = VK_NULL_HANDLE;
+    VkImageView rtGlassRawView = VK_NULL_HANDLE, rtGlassOutView = VK_NULL_HANDLE;
+    VkRenderPass glassRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer glassFramebuffer = VK_NULL_HANDLE;
+    VkPipeline glassPipeline = VK_NULL_HANDLE, glassPipelinePacked = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> rtGlassSets{};
+    float glassRules[2] = {30.0f, 5.0f};
+    bool glassRaysFrame = false;   // the window glass's rays run this frame (decided with raysFrame)
+    bool ensureGlassRenderPass();
+    bool nearGlass(const DrawItem& item) const;
     float rtShare = 0.0f;
     uint64_t rtLogged = 0;
     uint32_t graphicsFamily = 0;
@@ -3459,6 +3494,29 @@ bool VulkanRenderer::Impl::createSsrResources() {
             !createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                rtOutImage, rtOutMemory, rtOutView))
             return false;
+        // ...and the window glass's (ADR-0649): its pre-pass's targets, its rays' results, its pre-pass's framebuffer
+        // over the scene's depth (read only)
+        const VkImageUsageFlags att = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R8G8B8A8_UNORM, att, glassGbufImage,
+                               glassGbufMemory, glassGbufView) ||
+            !createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R32_SFLOAT, att, glassDepthImage,
+                               glassDepthMemory, glassDepthView) ||
+            !createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                               rtGlassRawImage, rtGlassRawMemory, rtGlassRawView) ||
+            !createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                               rtGlassOutImage, rtGlassOutMemory, rtGlassOutView) ||
+            !ensureGlassRenderPass())
+            return false;
+        const VkImageView fbViews[3] = {glassGbufView, glassDepthView, depthView};
+        VkFramebufferCreateInfo fb{};
+        fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = glassRenderPass;
+        fb.attachmentCount = 3;
+        fb.pAttachments = fbViews;
+        fb.width = swapchainExtent.width;
+        fb.height = swapchainExtent.height;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(device, &fb, nullptr, &glassFramebuffer) != VK_SUCCESS) return false;
         rtImagesGeneral = false;
     }
 
@@ -6330,6 +6388,25 @@ bool VulkanRenderer::Impl::createPipeline() {
         depthStencil.depthWriteEnable = VK_FALSE;
         blendAttachments[1].colorWriteMask = 0;
     }
+    // THE GLASS PRE-PASS (ADR-0649): the same panes, two-sided, no depth write, into the glass targets unblended (drawn
+    // back to front as the transparent pass is, the nearest pane is the one kept); mesh.frag with GLASS_GBUF
+    if (tresult == VK_SUCCESS && rayQuery && ensureGlassRenderPass()) {
+        if (VkShaderModule gfrag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_glass.frag.spv")) {
+            VkPipelineColorBlendAttachmentState plain{};
+            plain.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+            const std::array<VkPipelineColorBlendAttachmentState, 2> gb{plain, plain};
+            const VkPipelineColorBlendAttachmentState* was = blend.pAttachments;
+            blend.pAttachments = gb.data();
+            stages[1].module = gfrag;
+            info.renderPass = glassRenderPass;
+            if (createTwin(&glassPipeline, &glassPipelinePacked) != VK_SUCCESS) glassPipeline = glassPipelinePacked = VK_NULL_HANDLE;
+            info.renderPass = renderPass;
+            stages[1].module = tfrag;
+            blend.pAttachments = was;
+            vkDestroyShaderModule(device, gfrag, nullptr);
+        }
+        if (!glassPipeline) LOG_WARN("[vulkan] the glass pre-pass's pipeline failed: near windows keep the room's stand-in");
+    }
     vkDestroyShaderModule(device, tvert, nullptr);
     vkDestroyShaderModule(device, tfrag, nullptr);
     if (tresult != VK_SUCCESS) {
@@ -7760,9 +7837,20 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     ssrView = VK_NULL_HANDLE;
     ssrImage = VK_NULL_HANDLE;
     ssrMemory = VK_NULL_HANDLE;
-    for (VkImageView* v : {&rtRawView, &rtOutView}) { if (*v) vkDestroyImageView(device, *v, nullptr); *v = VK_NULL_HANDLE; }
-    for (VkImage* i : {&rtRawImage, &rtOutImage}) { if (*i) vkDestroyImage(device, *i, nullptr); *i = VK_NULL_HANDLE; }
-    for (VkDeviceMemory* m : {&rtRawMemory, &rtOutMemory}) { if (*m) vkFreeMemory(device, *m, nullptr); *m = VK_NULL_HANDLE; }
+    if (glassFramebuffer) vkDestroyFramebuffer(device, glassFramebuffer, nullptr);
+    glassFramebuffer = VK_NULL_HANDLE;
+    for (VkImageView* v : {&rtRawView, &rtOutView, &glassGbufView, &glassDepthView, &rtGlassRawView, &rtGlassOutView}) {
+        if (*v) vkDestroyImageView(device, *v, nullptr);
+        *v = VK_NULL_HANDLE;
+    }
+    for (VkImage* i : {&rtRawImage, &rtOutImage, &glassGbufImage, &glassDepthImage, &rtGlassRawImage, &rtGlassOutImage}) {
+        if (*i) vkDestroyImage(device, *i, nullptr);
+        *i = VK_NULL_HANDLE;
+    }
+    for (VkDeviceMemory* m : {&rtRawMemory, &rtOutMemory, &glassGbufMemory, &glassDepthMemory, &rtGlassRawMemory, &rtGlassOutMemory}) {
+        if (*m) vkFreeMemory(device, *m, nullptr);
+        *m = VK_NULL_HANDLE;
+    }
     if (cloudFramebuffer) vkDestroyFramebuffer(device, cloudFramebuffer, nullptr);
     if (cloudCompositeFramebuffer) vkDestroyFramebuffer(device, cloudCompositeFramebuffer, nullptr);
     if (cloudView) vkDestroyImageView(device, cloudView, nullptr);
@@ -8273,6 +8361,28 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // SSR, and near the camera the rays that replace it (ADR-0376) -- the rays ADDED into the HDR image here, before
     // the exposure reads it and bloom spreads it: a bright thing seen in a ray's reflection blooms as one seen in a
     // probe's does. (SSR reads the image without them: the rays' denoise mutes SSR where they stand, so SSR first.)
+    // THE GLASS PRE-PASS (ADR-0649): the viewer's own panes within reach, back to front over the scene's depth, into the
+    // glass targets the rays' second dispatch reads (recordRtReflect)
+    if (glassRaysFrame && raysFrame) {
+        std::vector<const DrawItem*> panes;
+        for (const DrawItem* it : transparent)
+            if (nearGlass(*it)) panes.push_back(it);
+        VkClearValue clears[3]{};
+        VkRenderPassBeginInfo grp{};
+        grp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        grp.renderPass = glassRenderPass;
+        grp.framebuffer = glassFramebuffer;
+        grp.renderArea.extent = swapchainExtent;
+        grp.clearValueCount = 3;
+        grp.pClearValues = clears;
+        vkCmdBeginRenderPass(cmd, &grp, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport gvp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
+        const VkRect2D gsc{{0, 0}, swapchainExtent};
+        vkCmdSetViewport(cmd, 0, 1, &gvp);
+        vkCmdSetScissor(cmd, 0, 1, &gsc);
+        recordGeometry(panes, glassPipeline, glassPipelinePacked, /*wire=*/false, /*countStats=*/false);
+        vkCmdEndRenderPass(cmd);
+    }
     recordSsr(cmd);
     recordRtReflect(cmd);
     gpuMark(cmd, 4);
@@ -8597,12 +8707,22 @@ void VulkanRenderer::Impl::drawFrame() {
         }
         if (cloudShadowStale[currentFrame]) writeGlobalCloudShadow(currentFrame);
     }
-    // Upload this frame's globals into its persistently mapped UBO.
-    std::memcpy(globalsMapped[currentFrame], &cpuGlobals, sizeof(GlobalsUBO));
     // WHETHER THE RAYS RUN THIS FRAME, decided once, here: mesh.frag's rules (below) and the ray pass (recordRtReflect)
     // both follow it. (Asked again after the near scene's build, a top level that came or went in between left a
     // frame with the reflection twice, or with none.)
     raysFrame = raysThisFrame();
+    // ...and over the window glass (ADR-0649): inside an enclosure with glass as a filter, a pane within reach queued,
+    // the pre-pass built; RT_GLASS_RAYS=0 keeps the room's stand-in (the A/B). mesh.frag reads the reach as glassMode.z
+    {
+        static const bool glassOff = [] { const char* v = std::getenv("RT_GLASS_RAYS"); return v && std::strcmp(v, "0") == 0; }();
+        glassRaysFrame = raysFrame && !glassOff && glassRules[0] > 0.0f && glassPipeline && glassFramebuffer &&
+                         cpuGlobals.viewerBoxA[3] > 0.0f && cpuGlobals.glassMode[0] == 1.0f &&
+                         std::any_of(drawQueue.begin(), drawQueue.end(), [&](const DrawItem& it) { return nearGlass(it); });
+        cpuGlobals.glassMode[2] = glassRaysFrame ? glassRules[0] : 0.0f;
+        cpuGlobals.glassMode[3] = glassRaysFrame ? glassRules[1] : 0.0f;
+    }
+    // Upload this frame's globals into its persistently mapped UBO.
+    std::memcpy(globalsMapped[currentFrame], &cpuGlobals, sizeof(GlobalsUBO));
     // THE PROBES for mesh.frag (ADR-0373/0374): count and the plan grid's corner and cell, its size, then each one's
     // position (w 1: relit), box min, box max, then the grid's cells
     if (probeBufMapped[currentFrame]) {
@@ -8997,6 +9117,12 @@ void VulkanRenderer::shutdown() {
     impl->wirePipeline = VK_NULL_HANDLE;
     if (impl->transparentPipeline) vkDestroyPipeline(impl->device, impl->transparentPipeline, nullptr);
     impl->transparentPipeline = VK_NULL_HANDLE;
+    for (VkPipeline* p : {&impl->glassPipeline, &impl->glassPipelinePacked}) {
+        if (*p) vkDestroyPipeline(impl->device, *p, nullptr);
+        *p = VK_NULL_HANDLE;
+    }
+    if (impl->glassRenderPass) vkDestroyRenderPass(impl->device, impl->glassRenderPass, nullptr);
+    impl->glassRenderPass = VK_NULL_HANDLE;
     if (impl->waterPipeline) vkDestroyPipeline(impl->device, impl->waterPipeline, nullptr);
     impl->waterPipeline = VK_NULL_HANDLE;
     if (impl->overlayPipeline) vkDestroyPipeline(impl->device, impl->overlayPipeline, nullptr);
@@ -9672,7 +9798,7 @@ bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::I
 }
 
 void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst,
-                                 float memoryShare, const float rules[3]) {
+                                 float memoryShare, const float rules[5]) {
     if (!impl->rayQuery) return;
     if (!impl->rt.ready()) {
         VkDeviceSize freeBytes = 0;
@@ -9695,6 +9821,8 @@ void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t sta
                  << freeBytes / 1048576.0 << " MB free)";
     }
     for (int k = 0; k < 3; ++k) impl->rtRules[k] = rules[k];
+    impl->glassRules[0] = rules[3];
+    impl->glassRules[1] = rules[4];
     // the static half again only when it was picked again; the movers every call
     const auto resolveAll = [&](const RayNear& from, std::vector<RtScene::Instance>& ins, std::vector<Impl::RtInstGpu>& rows,
                                 std::vector<Real>& dist) {
@@ -9779,6 +9907,78 @@ void VulkanRenderer::Impl::recordRayScene(VkCommandBuffer cmd) {
     }
 }
 
+// THE GLASS PRE-PASS'S RENDER PASS (ADR-0649): the near panes into the glass G-buffer and the glass depth, cleared,
+// tested against the scene's depth (read only: the scene pass left it so, and the rays sample it after)
+bool VulkanRenderer::Impl::ensureGlassRenderPass() {
+    if (glassRenderPass) return true;
+    VkAttachmentDescription a[3]{};
+    for (int k = 0; k < 2; ++k) {
+        a[k].format = k == 0 ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R32_SFLOAT;
+        a[k].samples = VK_SAMPLE_COUNT_1_BIT;
+        a[k].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        a[k].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        a[k].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        a[k].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a[k].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        a[k].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    }
+    a[2].format = kDepthFormat;
+    a[2].samples = VK_SAMPLE_COUNT_1_BIT;
+    a[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    a[2].storeOp = VK_ATTACHMENT_STORE_OP_STORE;   // (kept as it is: read only here)
+    a[2].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    a[2].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    a[2].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    a[2].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+    const VkAttachmentReference colorRefs[2] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}, {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+    const VkAttachmentReference depthRef{2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    VkSubpassDescription sub{};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 2;
+    sub.pColorAttachments = colorRefs;
+    sub.pDepthStencilAttachment = &depthRef;
+    VkSubpassDependency deps[2]{};
+    // in: the scene pass's depth written before it is tested here; last frame's ray passes done reading the targets
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    // out: the targets read by the rays' passes
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo info{};
+    info.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    info.attachmentCount = 3;
+    info.pAttachments = a;
+    info.subpassCount = 1;
+    info.pSubpasses = &sub;
+    info.dependencyCount = 2;
+    info.pDependencies = deps;
+    return vkCreateRenderPass(device, &info, nullptr, &glassRenderPass) == VK_SUCCESS;
+}
+
+// Is this a pane the glass pre-pass may draw: a see-through surface (not water, a sprite or the rain) whose bounds come
+// within the glass rays' reach of the camera. (mesh.frag GLASS_GBUF keeps, of it, the viewer's own panes in reach.)
+bool VulkanRenderer::Impl::nearGlass(const DrawItem& item) const {
+    if (item.opacity >= 1.0f || item.crowd) return false;
+    const uint32_t surface = item.push.surfaceFlags[0];
+    if (surface == static_cast<uint32_t>(RenderMaterial::Surface::Water) || surface == static_cast<uint32_t>(RenderMaterial::Surface::River) ||
+        (item.push.surfaceFlags[1] & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_ALPHA_FROM_MAP)) != 0u)
+        return false;
+    if (item.worldRadius < 0.0f) return true;
+    const float dx = item.worldCenter[0] - cpuGlobals.cameraPosition[0], dy = item.worldCenter[1] - cpuGlobals.cameraPosition[1],
+                dz = item.worldCenter[2] - cpuGlobals.cameraPosition[2];
+    const float reach = glassRules[0] + item.worldRadius;
+    return dx * dx + dy * dy + dz * dz <= reach * reach;
+}
+
 // THE REFLECTION RAYS' PASS (ADR-0376 step 3c): rt_reflect.comp, set 0 the frame's (dynamic offset 0), set 1 its own
 // per frame in flight -- depth, normal, the screen-space target as storage, the near scene, the hit-shading rows
 bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
@@ -9805,13 +10005,14 @@ bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
     li.bindingCount = 9;
     li.pBindings = b;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &rtSetLayout) != VK_SUCCESS) return false;
-    VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, MAX_FRAMES_IN_FLIGHT}};
+    // (two sets a frame in flight: the scene's G-buffer's, and the window glass's -- ADR-0649)
+    VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * 3 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * 4 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * MAX_FRAMES_IN_FLIGHT}};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pi.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pi.maxSets = 2 * MAX_FRAMES_IN_FLIGHT;
     pi.poolSizeCount = 4;
     pi.pPoolSizes = sz;
     if (vkCreateDescriptorPool(device, &pi, nullptr, &rtPool) != VK_SUCCESS) return false;
@@ -9822,9 +10023,10 @@ bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
         a.descriptorSetCount = 1;
         a.pSetLayouts = &rtSetLayout;
         if (vkAllocateDescriptorSets(device, &a, &rtSets[f]) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &a, &rtGlassSets[f]) != VK_SUCCESS) return false;
     }
     const VkDescriptorSetLayout sls[2] = {descriptorSetLayout, rtSetLayout};
-    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};   // rules, mode
     VkPipelineLayoutCreateInfo pl{};
     pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pl.setLayoutCount = 2;
@@ -9945,7 +10147,17 @@ bool VulkanRenderer::Impl::createGiResources() {
     giCameraProbes = probes;
     if (giSet.on) probes += kRoomPool;
     giProbes = probes;
-    giRoomDirty = !giRoomPos.empty();   // (new resources: the room set uploaded again)
+    // (new resources: every held grid uploaded again, and gathered again before its light counts; the let-go ones go)
+    giRoomWrite.clear();
+    giRoomHeld.erase(std::remove_if(giRoomHeld.begin(), giRoomHeld.end(), [](const RoomHeld& h) { return h.leftAt >= 0.0; }),
+                     giRoomHeld.end());
+    giRoomTop = 0;
+    for (RoomHeld& h : giRoomHeld) {
+        giRoomWrite.push_back({h.grid.first, h.points, true});
+        h.readyAt = -1.0;
+        giRoomTop = std::max(giRoomTop, h.grid.first + h.points);
+    }
+    for (RoomHeld& h : giRoomHeld) h.gatherLeft = giRoomTop;
     giPerRow = std::min(probes, 128);
     giRows = (probes + giPerRow - 1) / giPerRow;
     const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
@@ -10138,17 +10350,27 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     h.atlas[1] = giRows;
     h.atlas[2] = static_cast<int32_t>(++giFrameNo);
     h.atlas[3] = giCameraProbes;
+    // (the room grids let go whose light has gone: their slots written as no probe, so they are not gathered)
+    const double now = giClock();
+    for (std::size_t i = giRoomHeld.size(); i-- > 0;)
+        if (giRoomHeld[i].leftAt >= 0.0 && giRoomHeld[i].weight(now) <= 0.0f) {
+            giRoomWrite.push_back({giRoomHeld[i].grid.first, giRoomHeld[i].points, false});
+            giRoomHeld.erase(giRoomHeld.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    giRoomTop = 0;
+    for (const RoomHeld& r : giRoomHeld) giRoomTop = std::max(giRoomTop, r.grid.first + r.points);
     h.rooms[0] = giCameraProbes;
-    h.rooms[1] = giSet.on ? static_cast<int32_t>(std::min<std::size_t>(giRoomPos.size(), kRoomPool)) : 0;
-    h.rooms[2] = giRoomGrids.empty() ? 350 : static_cast<int32_t>(std::lround(giRoomGrids[0].inset * 1000.0f));
-    h.rooms[3] = giSet.on ? static_cast<int32_t>(giRoomGrids.size()) : 0;
-    for (std::size_t i = 0; i < giRoomGrids.size(); ++i) {
-        const Renderer::RoomProbeGrid& g = giRoomGrids[i];
+    h.rooms[1] = giSet.on ? giRoomTop : 0;
+    h.rooms[2] = giRoomHeld.empty() ? 350 : static_cast<int32_t>(std::lround(giRoomHeld[0].grid.inset * 1000.0f));
+    h.rooms[3] = giSet.on ? static_cast<int32_t>(giRoomHeld.size()) : 0;
+    for (std::size_t i = 0; i < giRoomHeld.size(); ++i) {
+        const Renderer::RoomProbeGrid& g = giRoomHeld[i].grid;
         float* o = h.roomGrids[i];
         o[0] = g.centre[0]; o[1] = g.centre[1]; o[2] = g.u[0]; o[3] = g.u[1];
         o[4] = g.halfU - g.inset; o[5] = g.halfV - g.inset; o[6] = g.floorY + g.inset; o[7] = g.ceilY - g.inset;
         int32_t iv[4] = {g.count[0], g.count[1], g.count[2], g.first};
         std::memcpy(o + 8, iv, sizeof(iv));
+        o[12] = giRoomHeld[i].weight(now);
     }
     // (last frame's reads of the header -- the scene pass's -- before this write)
     bufferBarrier(VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, CS | FS, VK_PIPELINE_STAGE_TRANSFER_BIT);
@@ -10159,22 +10381,25 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
                               giGroundH[c].size() * sizeof(float), giGroundH[c].data());
             giGroundDirty[c] = false;
         }
-    // (a new room set: its slots hold their positions, marked unfilled -- w -1 -- so each one's first gather is fresh)
-    if (giRoomDirty && giSet.on) {
-        const std::size_t n = std::min<std::size_t>(giRoomPos.size(), kRoomPool);
-        std::vector<float> slots(n * 4);
-        for (std::size_t i = 0; i < n; ++i) {
-            slots[i * 4 + 0] = static_cast<float>(giRoomPos[i].x);
-            slots[i * 4 + 1] = static_cast<float>(giRoomPos[i].y);
-            slots[i * 4 + 2] = static_cast<float>(giRoomPos[i].z);
-            slots[i * 4 + 3] = (i < giRoomPlaced.size() && giRoomPlaced[i]) ? -1.0f : -2.0f;   // (-2: a grid point, no probe)
-        }
+    // (a new grid's slots hold their positions, marked unfilled -- w -1 -- so each one's first gather is fresh; a let-go
+    // grid's are all no probe -- w -2 -- and never gathered nor read again)
+    if (giSet.on) {
         const VkDeviceSize base = sizeof(GiHeader) + 2 * kGiGroundMax * sizeof(float) + static_cast<VkDeviceSize>(giCameraProbes) * 16;
-        for (std::size_t at = 0; at < slots.size(); at += 16384)   // (vkCmdUpdateBuffer takes 64 KiB at most)
-            vkCmdUpdateBuffer(cmd, giStateBuf, base + at * sizeof(float), std::min<std::size_t>(16384, slots.size() - at) * sizeof(float),
-                              slots.data() + at);
-        giRoomDirty = false;
-        giRoomCursor = 0;
+        std::vector<float> slots;
+        for (const RoomWrite& w : giRoomWrite) {
+            slots.assign(static_cast<std::size_t>(w.n) * 4, 0.0f);
+            for (int k = 0; k < w.n; ++k) {
+                const std::size_t i = static_cast<std::size_t>(w.first + k);
+                slots[k * 4 + 0] = static_cast<float>(giRoomPos[i].x);
+                slots[k * 4 + 1] = static_cast<float>(giRoomPos[i].y);
+                slots[k * 4 + 2] = static_cast<float>(giRoomPos[i].z);
+                slots[k * 4 + 3] = w.probes && giRoomPlaced[i] ? -1.0f : -2.0f;   // (-2: a grid point, no probe)
+            }
+            for (std::size_t at = 0; at < slots.size(); at += 16384)   // (vkCmdUpdateBuffer takes 64 KiB at most)
+                vkCmdUpdateBuffer(cmd, giStateBuf, base + (static_cast<VkDeviceSize>(w.first) * 4 + at) * sizeof(float),
+                                  std::min<std::size_t>(16384, slots.size() - at) * sizeof(float), slots.data() + at);
+        }
+        giRoomWrite.clear();
     }
     bufferBarrier(VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, CS | FS);
     // ...this frame's share of the probes
@@ -10250,13 +10475,13 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     if (debugGather != giDebugGather) {
         giDebugGather = debugGather;
         giFreshLeft = static_cast<uint32_t>(giCameraProbes);
-        giRoomFreshLeft = static_cast<uint32_t>(giRoomPos.size());
+        giRoomFreshLeft = static_cast<uint32_t>(giRoomTop);
     }
     // ...and after a skip of the clock (ADR-0644): the old hour's light is not carried into the new one
     const bool clockJumped = giHaveLight && lightJumped(giPrevSun, cpuGlobals.skyMoonSun, giPrevMoon, cpuGlobals.skyMoonDir, 3.0f);
     if (clockJumped) {
         giFreshLeft = static_cast<uint32_t>(giCameraProbes);
-        giRoomFreshLeft = static_cast<uint32_t>(giRoomPos.size());
+        giRoomFreshLeft = static_cast<uint32_t>(giRoomTop);
     }
     for (int k = 0; k < 3; ++k) {
         giPrevSun[k] = cpuGlobals.skyMoonSun[k];
@@ -10279,7 +10504,7 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     vkCmdDispatch(cmd, count, 1, 1);
     giCursor = (giCursor + count) % static_cast<uint32_t>(giCameraProbes);
     // ...and the room probes' share (a second dispatch of the same shader, `rooms` 1: a slot's position is its own)
-    const uint32_t rooms = static_cast<uint32_t>(std::min<std::size_t>(giRoomPos.size(), kRoomPool));
+    const uint32_t rooms = static_cast<uint32_t>(giRoomTop);
     if (rooms > 0) {
         const uint32_t rc = std::min<uint32_t>(rooms, static_cast<uint32_t>(giSet.probesPerFrame));
         const bool roomFresh = fresh || giRoomFreshLeft > 0;
@@ -10294,6 +10519,8 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         vkCmdPushConstants(cmd, giLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(rp), &rp);
         vkCmdDispatch(cmd, rc, 1, 1);
         giRoomCursor = (giRoomCursor + rc) % rooms;
+        for (RoomHeld& r : giRoomHeld)   // (a new grid's light counts once the dispatches have gone once round the pool)
+            if (r.readyAt < 0.0 && r.leftAt < 0.0 && (r.gatherLeft -= static_cast<int>(rc)) <= 0) r.readyAt = now;
     }
     // THE PROBES READ BACK (`gi?`): once, on request, the slot table and the irradiance atlas into a host buffer
     if (giDumpWanted && giDumpSlot < 0) {
@@ -10362,23 +10589,117 @@ void VulkanRenderer::Impl::readGiDump() {
 
 void VulkanRenderer::requestGiDump() { impl->giDumpWanted = true; }
 
-// THE ROOM PROBES' POSITIONS (room-probes plan step 2): a new set (another key) is uploaded at the next update, its
-// slots marked unfilled; the same key again changes nothing; an empty set frees the pool
+double VulkanRenderer::Impl::giClock() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// A held grid's ready weight (gi_common giRoomIrradiance): 0 until gathered, up to 1 over its ramp; let go, down from
+// where it was to 0 over the same
+float VulkanRenderer::Impl::RoomHeld::weight(double now) const {
+    const double ramp = std::max(1e-3, static_cast<double>(grid.ramp));
+    if (leftAt >= 0.0) return weightLeft * static_cast<float>(1.0 - std::clamp((now - leftAt) / ramp, 0.0, 1.0));
+    if (readyAt < 0.0) return 0.0f;
+    return static_cast<float>(std::clamp((now - readyAt) / ramp, 0.0, 1.0));
+}
+
+// THE ROOM PROBES' POOL (room-probes plan steps 2 and 5): each grid of the new set that was in the last one too (the
+// same box and counts) keeps its slots and its light -- if it was being let go, its weight turns back up from where it
+// is; the rest are let go (their light goes over their ramp, recordGi frees their slots after); each new grid takes the
+// first free run of slots, its points written at the next update, marked unfilled. When the pool is full the grids
+// being let go give their slots up at once; a grid that still does not fit is left out whole.
+void VulkanRenderer::Impl::placeRoomGrids(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed,
+                                          const std::vector<Renderer::RoomProbeGrid>& grids) {
+    const double now = giClock();
+    auto same = [](const Renderer::RoomProbeGrid& a, const Renderer::RoomProbeGrid& b) {
+        return a.centre[0] == b.centre[0] && a.centre[1] == b.centre[1] && a.u[0] == b.u[0] && a.u[1] == b.u[1] && a.halfU == b.halfU &&
+               a.halfV == b.halfV && a.floorY == b.floorY && a.ceilY == b.ceilY && a.count[0] == b.count[0] && a.count[1] == b.count[1] &&
+               a.count[2] == b.count[2];
+    };
+    std::vector<RoomHeld> kept, leaving;
+    std::vector<char> taken(giRoomHeld.size(), 0);
+    std::vector<const Renderer::RoomProbeGrid*> fresh;
+    for (const Renderer::RoomProbeGrid& g : grids) {
+        bool found = false;
+        for (std::size_t i = 0; i < giRoomHeld.size() && !found; ++i)
+            if (!taken[i] && same(giRoomHeld[i].grid, g)) {
+                RoomHeld h = giRoomHeld[i];
+                if (h.leftAt >= 0.0) {   // (coming back: up from where it fell to)
+                    h.readyAt = now - static_cast<double>(h.weight(now)) * std::max(1e-3, static_cast<double>(h.grid.ramp));
+                    h.leftAt = -1.0;
+                }
+                h.grid.ramp = g.ramp;
+                kept.push_back(h);
+                taken[i] = 1;
+                found = true;
+            }
+        if (!found) fresh.push_back(&g);
+    }
+    for (std::size_t i = 0; i < giRoomHeld.size(); ++i)
+        if (!taken[i]) {
+            RoomHeld h = giRoomHeld[i];
+            if (h.leftAt < 0.0) {
+                h.weightLeft = h.weight(now);
+                h.leftAt = now;
+            }
+            leaving.push_back(h);
+        }
+    // (a run of `n` free slots: the first gap between the held ranges, kept and leaving, sorted by their first slot)
+    auto freeRun = [&](int n) {
+        std::vector<std::pair<int, int>> used;
+        for (const std::vector<RoomHeld>* list : {&kept, &leaving})
+            for (const RoomHeld& h : *list) used.push_back({h.grid.first, h.grid.first + h.points});
+        std::sort(used.begin(), used.end());
+        int at = 0;
+        for (const std::pair<int, int>& r : used) {
+            if (r.first - at >= n) return at;
+            at = std::max(at, r.second);
+        }
+        return kRoomPool - at >= n ? at : -1;
+    };
+    auto dropLeaving = [&]() {
+        for (const RoomHeld& h : leaving) giRoomWrite.push_back({h.grid.first, h.points, false});
+        leaving.clear();
+    };
+    for (const Renderer::RoomProbeGrid* g : fresh) {
+        const int n = g->count[0] * g->count[1] * g->count[2];
+        if (static_cast<int>(kept.size() + leaving.size()) >= kRoomGridMax) dropLeaving();
+        if (n <= 0 || static_cast<std::size_t>(g->first + n) > positions.size() || static_cast<int>(kept.size()) >= kRoomGridMax) continue;
+        int at = freeRun(n);
+        if (at < 0 && !leaving.empty()) {
+            dropLeaving();
+            at = freeRun(n);
+        }
+        if (at < 0) continue;
+        RoomHeld h;
+        h.grid = *g;
+        h.grid.first = at;
+        h.points = n;
+        for (int k = 0; k < n; ++k) {
+            giRoomPos[static_cast<std::size_t>(at + k)] = positions[static_cast<std::size_t>(g->first + k)];
+            giRoomPlaced[static_cast<std::size_t>(at + k)] =
+                static_cast<std::size_t>(g->first + k) < placed.size() ? placed[static_cast<std::size_t>(g->first + k)] : 1;
+        }
+        giRoomWrite.push_back({at, n, true});
+        kept.push_back(h);
+    }
+    giRoomHeld = kept;
+    giRoomHeld.insert(giRoomHeld.end(), leaving.begin(), leaving.end());
+    giRoomTop = 0;
+    for (const RoomHeld& h : giRoomHeld) giRoomTop = std::max(giRoomTop, h.grid.first + h.points);
+    for (RoomHeld& h : giRoomHeld)   // (a new grid is gathered once the dispatches have gone once round the pool)
+        if (h.readyAt < 0.0 && h.leftAt < 0.0) h.gatherLeft = giRoomTop;
+}
+
+// THE ROOM PROBES' POSITIONS (room-probes plan steps 2 and 5): a new set (another key) is placed in the pool
+// (placeRoomGrids), its new grids uploaded at the next update; the same key again changes nothing; an empty set lets
+// every grid go
 void VulkanRenderer::setRoomProbes(const std::vector<Vec3>& positions, const std::vector<uint8_t>& placed,
                                    const std::vector<RoomProbeGrid>& grids, uint64_t key) {
-    if (key == impl->giRoomKey && positions.size() == impl->giRoomPos.size()) return;
+    if (key == impl->giRoomKey) return;
     impl->giRoomKey = key;
-    impl->giRoomPos = positions;
-    impl->giRoomPlaced = placed;
-    impl->giRoomPlaced.resize(positions.size(), 1);
-    impl->giRoomGrids.clear();
-    for (const RoomProbeGrid& g : grids)   // (a grid whose points do not all fit the pool is left out whole)
-        if (static_cast<int>(impl->giRoomGrids.size()) < Impl::kRoomGridMax &&
-            g.first + g.count[0] * g.count[1] * g.count[2] <= Impl::kRoomPool)
-            impl->giRoomGrids.push_back(g);
-    if (impl->giRoomPos.size() > static_cast<std::size_t>(Impl::kRoomPool)) impl->giRoomPos.resize(Impl::kRoomPool);
-    impl->giRoomDirty = !impl->giRoomPos.empty();
-    impl->giRoomCursor = 0;
+    impl->giRoomPos.resize(Impl::kRoomPool);
+    impl->giRoomPlaced.resize(Impl::kRoomPool, 0);
+    impl->placeRoomGrids(positions, placed, grids);
 }
 
 bool VulkanRenderer::giDump(GiProbeDump& out) const {
@@ -10440,38 +10761,48 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
     if (!raysFrame || !rt.hasTopLevel()) return;
     const int f = currentFrame;
     if (!uploadRtRows(f)) return;
-    // its set: the views of this frame (the targets are recreated on a resize), the near scene as it is now
-    VkDescriptorImageInfo img[9]{};
-    img[0] = {gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
-    img[1] = {gbufferSampler, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    img[2] = {VK_NULL_HANDLE, ssrView, VK_IMAGE_LAYOUT_GENERAL};
-    img[5] = {VK_NULL_HANDLE, rtRawView, VK_IMAGE_LAYOUT_GENERAL};
-    img[6] = {VK_NULL_HANDLE, rtOutView, VK_IMAGE_LAYOUT_GENERAL};
-    img[7] = {compositeSampler, rtOutView, VK_IMAGE_LAYOUT_GENERAL};
-    img[8] = {VK_NULL_HANDLE, hdrView, VK_IMAGE_LAYOUT_GENERAL};
+    // its sets: the views of this frame (the targets are recreated on a resize), the near scene as it is now -- the
+    // scene's G-buffer's, and the window glass's (ADR-0649: the glass pre-pass's targets in place of the depth and the
+    // G-buffer, its own results; its binding 2 is never written, its raw result stands there)
     VkAccelerationStructureKHR tl = rt.topLevel();
     VkWriteDescriptorSetAccelerationStructureKHR asw{};
     asw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
     asw.accelerationStructureCount = 1;
     asw.pAccelerationStructures = &tl;
     VkDescriptorBufferInfo rows{rtRowBuf[f], 0, VK_WHOLE_SIZE};
-    VkWriteDescriptorSet w[9]{};
-    const VkDescriptorType types[9] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
-    for (int k = 0; k < 9; ++k) {
-        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[k].dstSet = rtSets[f];
-        w[k].dstBinding = static_cast<uint32_t>(k);
-        w[k].descriptorCount = 1;
-        w[k].descriptorType = types[k];
-        if (k == 3) w[k].pNext = &asw;
-        else if (k == 4) w[k].pBufferInfo = &rows;
-        else w[k].pImageInfo = &img[k];
-    }
-    vkUpdateDescriptorSets(device, 9, w, 0, nullptr);
+    auto writeSet = [&](VkDescriptorSet set, const VkDescriptorImageInfo& depth, VkImageView gbuf, VkImageView ssr, VkImageView raw,
+                        VkImageView out) {
+        VkDescriptorImageInfo img[9]{};
+        img[0] = depth;
+        img[1] = {gbufferSampler, gbuf, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        img[2] = {VK_NULL_HANDLE, ssr, VK_IMAGE_LAYOUT_GENERAL};
+        img[5] = {VK_NULL_HANDLE, raw, VK_IMAGE_LAYOUT_GENERAL};
+        img[6] = {VK_NULL_HANDLE, out, VK_IMAGE_LAYOUT_GENERAL};
+        img[7] = {compositeSampler, out, VK_IMAGE_LAYOUT_GENERAL};
+        img[8] = {VK_NULL_HANDLE, hdrView, VK_IMAGE_LAYOUT_GENERAL};
+        VkWriteDescriptorSet w[9]{};
+        const VkDescriptorType types[9] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                           VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+        for (int k = 0; k < 9; ++k) {
+            w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[k].dstSet = set;
+            w[k].dstBinding = static_cast<uint32_t>(k);
+            w[k].descriptorCount = 1;
+            w[k].descriptorType = types[k];
+            if (k == 3) w[k].pNext = &asw;
+            else if (k == 4) w[k].pBufferInfo = &rows;
+            else w[k].pImageInfo = &img[k];
+        }
+        vkUpdateDescriptorSets(device, 9, w, 0, nullptr);
+    };
+    writeSet(rtSets[f], {gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL}, normalView, ssrView, rtRawView, rtOutView);
+    const bool glass = glassRaysFrame;
+    if (glass)
+        writeSet(rtGlassSets[f], {gbufferSampler, glassDepthView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}, glassGbufView, rtGlassRawView,
+                 rtGlassRawView, rtGlassOutView);
     auto imageBarrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
                             VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
         VkImageMemoryBarrier ib{};
@@ -10489,37 +10820,48 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
     const VkPipelineStageFlags CS = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     const VkAccessFlags RW = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
     if (!rtImagesGeneral) {
-        imageBarrier(rtRawImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, RW, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, CS);
-        imageBarrier(rtOutImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, RW, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, CS);
+        for (VkImage i : {rtRawImage, rtOutImage, rtGlassRawImage, rtGlassOutImage})
+            imageBarrier(i, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, 0, RW, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, CS);
         rtImagesGeneral = true;
     } else {
         // last frame's reads of the results come before this frame's writes
-        imageBarrier(rtRawImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS, CS);
-        imageBarrier(rtOutImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS, CS);
+        for (VkImage i : {rtRawImage, rtOutImage, rtGlassRawImage, rtGlassOutImage})
+            imageBarrier(i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW, CS, CS);
     }
     const uint32_t frameSlot = 0;
-    const float push[4] = {rtRules[0], rtRules[1], rtRules[2], static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u)};
-    auto run = [&](VkPipeline p, uint32_t w0, uint32_t h0) {
+    const float hitLook = static_cast<float>(rayHitLookFrame ? rtHitLookBits() : 0u);
+    const float push[8] = {rtRules[0], rtRules[1], rtRules[2], hitLook, 0.0f, 0.0f, 0.0f, 0.0f};
+    // (the window glass: its reach and fade, any roughness, mode 1)
+    const float glassPush[8] = {glassRules[0], glassRules[1], 1.0f, hitLook, 1.0f, 0.0f, 0.0f, 0.0f};
+    auto run = [&](VkPipeline p, uint32_t w0, uint32_t h0, bool forGlass) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 1, 1, &rtSets[f], 0, nullptr);
-        vkCmdPushConstants(cmd, rtLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 1, 1, forGlass ? &rtGlassSets[f] : &rtSets[f], 0, nullptr);
+        vkCmdPushConstants(cmd, rtLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), forGlass ? glassPush : push);
         vkCmdDispatch(cmd, (w0 + 7) / 8, (h0 + 7) / 8, 1);
     };
-    // 1. the rays, raw
-    run(rtPipe, ssrExtent.width, ssrExtent.height);
-    imageBarrier(rtRawImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS);
-    // 2. filtered, and the screen-space reflection muted where they answer
+    // 1. the rays, raw (the window glass's beside them)
+    run(rtPipe, ssrExtent.width, ssrExtent.height, false);
+    if (glass) run(rtPipe, ssrExtent.width, ssrExtent.height, true);
+    for (VkImage i : {rtRawImage, rtGlassRawImage})
+        imageBarrier(i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS);
+    // 2. filtered, and the screen-space reflection muted where they answer (not by the glass's: the surface behind it keeps its own)
     imageBarrier(ssrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, RW,
                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, CS);
-    run(rtDenoisePipe, ssrExtent.width, ssrExtent.height);
-    imageBarrier(rtOutImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS);
+    run(rtDenoisePipe, ssrExtent.width, ssrExtent.height, false);
+    if (glass) run(rtDenoisePipe, ssrExtent.width, ssrExtent.height, true);
+    for (VkImage i : {rtOutImage, rtGlassOutImage})
+        imageBarrier(i, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, CS, CS);
     imageBarrier(ssrImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
                  VK_ACCESS_SHADER_READ_BIT, CS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
-    // 3. added into the scene's HDR target, full resolution
+    // 3. added into the scene's HDR target, full resolution: the surfaces' reflections, then the window glass's over them
     imageBarrier(hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | CS, CS);
-    run(rtApplyPipe, swapchainExtent.width, swapchainExtent.height);
+    run(rtApplyPipe, swapchainExtent.width, swapchainExtent.height, false);
+    if (glass) {
+        imageBarrier(hdrImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, RW, CS, CS);
+        run(rtApplyPipe, swapchainExtent.width, swapchainExtent.height, true);
+    }
     imageBarrier(hdrImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
                  VK_ACCESS_SHADER_READ_BIT, CS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | CS);
 }

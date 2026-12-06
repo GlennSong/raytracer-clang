@@ -45,7 +45,7 @@ public:
     bool giDump(GiProbeDump& out) const override;
     void setGiGround(int box, double x0, double z0, double spacing, int nx, int nz, const std::vector<float>& heights) override;
     void setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst, float memoryShare,
-                     const float rules[3]) override;
+                     const float rules[5]) override;
     void beginProbeFace(uint32_t probe, int face, const Vec3& eye) override;
     void endProbeFace() override;
     bool measuredSceneLuminance(float& log2Units) const override;

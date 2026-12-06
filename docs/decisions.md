@@ -29291,3 +29291,44 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
   - out: 41 → 561 in 10 s and 695 of 716 in 20 s.
   - Before `reset_hold_s` the way out crept to 60% in 20 s and stayed there.
 - Glenn's shots: night street 1,706 (mean grey 35), bus shelter 879 (33); the day street unchanged at 0.79 (73).
+
+## ADR-0649: Light probes inside the rooms you are in, the real room in your windows, and no pop at doors and stairs
+
+**Date:** 2026-12-05. **Status:** done (the room-probes plan, steps 0–6; ~/.claude/plans/room-probes.md).
+
+**Words used here:**
+- *Light probe:* a point that records the light arriving at it from every direction by casting rays (ADR-0627). A surface nearby takes its soft, all-round light from the probes round it.
+- *Camera grid:* the probes in two boxes that move with the camera (2.5 m and 7.5 m apart). Outdoor surfaces read these.
+- *Room grid:* a small grid of probes filling one room's box, about 1.25 m apart. Indoor surfaces read only their own room's grid.
+- *Ready weight:* how far a room's surfaces take their grid's light over the cheap estimate they had before (0 to 1).
+- *G-buffer:* the second image the scene pass writes beside the colour: each pixel's surface direction, roughness and how much it reflects. The reflection rays read it to know where to start.
+- *Fresnel weight:* how much of the light a pane reflects rather than lets through; about 15% head-on for double glazing, rising toward 100% at a grazing look.
+
+**What was wrong:** the camera grid's probes stand wherever its spacing falls: outside facades, inside slabs, half in one room and half in the next. Four rounds of fixes (ADR-0645, 0646, 0648) could not keep the street's light out of rooms reliably, and ceilings stayed nearly black. Separately, a window of the building you stand in reflected a painted stand-in for the room (a flat glow plus a procedural grid of ceiling panels), not the room itself.
+
+**What changed, step by step:**
+1. **Room grids** (steps 1–3, commits fdfbddeb, 6d07fb78, 74331aba). While the camera is in a building, each room of its storey and the storeys above and below gets a grid, built from the floor planner's own rooms (`roomGrids`, lights.lua `room_probes`). They are gathered by the same probe update as the camera grid. An indoor surface reads only its room's grid; with none (another building, another storey) it keeps the cheap estimate. Outdoor surfaces keep the camera grid. Daylight enters a room only through its windows and doors, where the probes' rays pass on purpose (ADR-0648). The room lights are in the gather, so a room's lamps light its ceiling through its own probes.
+2. **Everything an interior places is indoors** (b6a7d7ab, and now its prefab copies too). The interior's prefab holder carries `materialFlags = FLAG_INDOOR`; its batch groups take it when made and a copy that wakes (a door being used) takes it when stamped. Before, a woken copy kept its prefab's outdoor materials until it slept again.
+3. **The room in the window glass** (step 4b). Panes of the building or vehicle you are in, within `glass_near` = 30 m (lights.lua `raytrace`), now reflect the real room by the same reflection rays every shiny surface uses (ADR-0376). One reflection system, not a second one:
+   - A glass pre-pass draws those panes, back to front over the scene's depth, into a glass G-buffer and a glass depth image (mesh.frag compiled with `GLASS_GBUF`, `mesh_glass.frag.spv`). It writes the pane's normal turned to the viewer, its roughness and its Fresnel weight.
+   - rt_reflect, rt_denoise and rt_apply run a second time over those targets (push `mode` 1), with the same resolution, denoise and miss fallback (the storey's reflection probe), and add the result into the scene's colour after the transparent pass. The screen-space reflection of the surface behind the glass is left alone.
+   - The scene pass takes the room's stand-in out of those panes by exactly the share the rays put in (`glassMode.z/w`: the reach and its 5 m fade). Past 30 m, in another building, or when the rays are off, the stand-in stays.
+   - No day/night rule: the pane shows the room times its Fresnel weight, plus the outside times what it lets through. At 21:30 the outside is dark, so the ceiling lamps, window frames and room read in the glass; at 14:00 the bright street swamps them.
+   - `RT_GLASS_RAYS=0` keeps the stand-in (the A/B).
+4. **No pop** (step 5). The renderer keeps the room probes in one pool of 8,192 slots and treats each grid by identity (same box and counts):
+   - A grid that is in the next set too keeps its slots and its light. Climbing a storey hands over storeys k−1..k+1 → k..k+2; the two shared storeys are not gathered again.
+   - A new grid's light comes in over `ramp` = 0.5 s (lights.lua `room_probes`) once the probe update has gone once round the pool; its surfaces blend from the cheap estimate by the ready weight.
+   - A dropped grid's light goes over the same 0.5 s before its slots are written as "no probe" and freed. A grid coming back while it fades turns back up from where it was.
+   - The 10 s grace after leaving a building (ProbeSystem) stays: walking straight back in refills nothing.
+5. **Cleanup** (step 6). The room lookup is one function, `giRoomGridAt` (which grid holds a point), used by the lighting and by debug view 13. View 13 now shows, on indoor surfaces, the grid each pixel reads (one colour per grid) dimmed by its ready weight, and grey where none (the cheap estimate); outdoors it shows the camera grid's reach as before. The last comment about ADR-0645's indoor rule in the camera grid's lookup is gone (the rule went in step 3).
+
+**Measured** (prefab_street, glass office, RTX 3080, 2560×1366):
+- The glass, RT_GPU_TIMES, facing the west curtain wall from inside (glass on about half the screen): the "ssr+rays" stage 0.32 ms with `RT_GLASS_RAYS=0`, 0.75 ms with the glass rays: +0.43 ms for the pre-pass and the second dispatch. Panes off screen or out of reach cost nothing (no pre-pass, no dispatch). Shots: ~/Pictures/Raytracer/gi/glass4b/glass4b_sheet.jpg (left the stand-in, right the rays; rows 21:30, 14:00).
+- The storey change, 14:00, the camera moved one storey up in the office and a frame grabbed every 0.1 s for 3 s: the frame's mean grey moved by at most 0.10 of 255 between frames (the eye settling); no step when the new set arrived.
+- Leaving: looking back at the office from the street for 13 s, past the 10 s grace when its grids are let go: the frame's mean grey held at 66.4 ± 0.02.
+- Room probes' update: 0.29 ms for 1,024 camera probes plus the room dispatch (`[gi]` line), as in step 2.
+
+**Not done / owed:**
+- The side-weight floor for outdoor corners (0.02 against 0.2, the plan's "to decide") was not measured; it stays 0.02.
+- The office stairs walk was replaced by a camera jump between storeys (the same hand-over of sets).
+- **The orange discs past the glass** (Glenn's question: placed outside the facade, or the storey above showing through?). With `overlay probes on` at 14:00 from (22, 6, −84) looking up and east, room probes (orange rings, most of them filled magenta: dead) stand beyond the office's east glass at the storeys being gathered. They are in front of the camera, not behind a slab, so they read as placed outside the facade, not as the storey above. Shots: ~/Pictures/Raytracer/gi/discs/discs_sheet.jpg. The cause to check next: the open-space grid's outline (the storey plan's box) against the glass line of a curtain-wall building; `test_room_grids` checks the outline, so the plan handed in may be wider than the drawn facade.

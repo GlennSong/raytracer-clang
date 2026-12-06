@@ -71,15 +71,19 @@ return {
   -- THE LIGHT PROBES INSIDE THE ROOMS (room-probes plan, ~/.claude/plans/room-probes.md): while the camera is in a
   -- building, a small grid of light-gathering points in each room of its storey and the ones above and below -- about
   -- `spacing` m apart, the outer ones `inset` m in from the walls, the floor and the ceiling -- so a room's surfaces read
-  -- only their own room's light
-  room_probes = { spacing = 1.25, inset = 0.35 },
+  -- only their own room's light. A room's light comes in over `ramp` s once its probes are gathered, and goes over the
+  -- same when they are let go, so nothing pops at a door or a stair
+  room_probes = { spacing = 1.25, inset = 0.35, ramp = 0.5 },
 
   -- RAY-TRACED REFLECTIONS (ADR-0376; Glenn: "close up raytraced, further away faked"): rays only from surfaces
   -- smoother than `max_roughness`, within `near` m, faded into the probes over the last `fade` m; they hit only these
   -- draw classes (any of a level's drawDistances names: structure, scenery, furniture, groundPaint, simBody) within
   -- `near`; the structures may take at most
-  -- `memory_share` of the GPU memory free when they start (and never more than 1.5 GB)
-  raytrace = { near = 150, fade = 25, max_roughness = 0.3, memory_share = 0.25, hits = { "structure", "furniture", "simBody" } },
+  -- `memory_share` of the GPU memory free when they start (and never more than 1.5 GB). The window glass of the building
+  -- you are in reflects the real room by the same rays within `glass_near` m, faded into the room's stand-in over the
+  -- last `glass_fade` m (ADR-0649; 0: no glass rays)
+  raytrace = { near = 150, fade = 25, max_roughness = 0.3, memory_share = 0.25, hits = { "structure", "furniture", "simBody" },
+               glass_near = 30, glass_fade = 5 },
 
   -- THE GLOWS (ADR-0369): each class of glowing surface at its real luminance (cd/m^2) under the physical sky, in its
   -- own colour; a class not here keeps its old emission scaled by emission_scale

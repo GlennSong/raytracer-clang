@@ -69,9 +69,11 @@ struct LightBook {
     RoomGridRules roomProbes;   // the light probes inside the rooms you are in (room-probes plan)
     // RAY-TRACED REFLECTIONS (ADR-0376; Glenn: "close up raytraced, further away faked"): rays only from smooth surfaces
     // (roughness under maxRoughness) within `near` m, faded into the probes over the last `fade`; they hit only the
-    // instances of these draw classes within `near`; the structures take at most `memoryShare` of the free GPU memory
+    // instances of these draw classes within `near`; the structures take at most `memoryShare` of the free GPU memory.
+    // The viewer's own window glass takes them within `glassNear`, faded over the last `glassFade` (ADR-0649; 0: none)
     struct RayTrace {
         double near = 150.0, fade = 25.0, maxRoughness = 0.3, memoryShare = 0.25;
+        double glassNear = 30.0, glassFade = 5.0;
         std::vector<std::string> hits{"structure", "furniture"};
     };
     RayTrace raytrace;

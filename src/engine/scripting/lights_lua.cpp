@@ -93,6 +93,8 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         r.fade = numField(L, t, "fade", r.fade);
         r.maxRoughness = numField(L, t, "max_roughness", r.maxRoughness);
         r.memoryShare = numField(L, t, "memory_share", r.memoryShare);
+        r.glassNear = numField(L, t, "glass_near", r.glassNear);
+        r.glassFade = numField(L, t, "glass_fade", r.glassFade);
         lua_getfield(L, t, "hits");
         if (lua_istable(L, -1)) {
             r.hits.clear();
@@ -106,8 +108,9 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         }
         lua_pop(L, 1);
         if (r.near <= 0 || r.fade < 0 || r.fade > r.near || r.maxRoughness < 0 || r.maxRoughness > 1 || r.memoryShare < 0 ||
-            r.memoryShare > 0.5)
-            return fail("raytrace: near > 0, 0 <= fade <= near, max_roughness in 0..1, memory_share in 0..0.5");
+            r.memoryShare > 0.5 || r.glassNear < 0 || r.glassNear > r.near || r.glassFade < 0 || r.glassFade > r.glassNear)
+            return fail("raytrace: near > 0, 0 <= fade <= near, max_roughness in 0..1, memory_share in 0..0.5, "
+                        "0 <= glass_near <= near, 0 <= glass_fade <= glass_near");
     }
     lua_pop(L, 1);
     lua_getfield(L, root, "probes");
@@ -133,8 +136,9 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         RoomGridRules& r = book.roomProbes;
         r.spacing = numField(L, t, "spacing", r.spacing);
         r.inset = numField(L, t, "inset", r.inset);
-        if (r.spacing < 0.5 || r.inset < 0.05 || r.inset > 1.0)
-            return fail("room_probes: spacing >= 0.5, inset in 0.05..1");
+        r.ramp = numField(L, t, "ramp", r.ramp);
+        if (r.spacing < 0.5 || r.inset < 0.05 || r.inset > 1.0 || r.ramp < 0.0 || r.ramp > 10.0)
+            return fail("room_probes: spacing >= 0.5, inset in 0.05..1, ramp in 0..10");
     }
     lua_pop(L, 1);
     lua_getfield(L, root, "pools");

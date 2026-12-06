@@ -800,7 +800,8 @@ void RenderSystem::render(FrameContext& ctx) {
             // here into one list, copied whole and resolved whole every frame: 15,800 instances at the tower view.)
             if (staticDue) ++rayStaticRevision_;
             static const std::vector<std::pair<Real, Renderer::RayInstance>> kNone;
-            const float rayRules[3] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness)};
+            const float rayRules[5] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness),
+                                       static_cast<float>(rules.glassNear), static_cast<float>(rules.glassFade)};
             ctx.renderer.setRayScene(rayNear_, rayStaticRevision_, movers ? rayMoving_ : kNone, static_cast<float>(rules.memoryShare), rayRules);
         }
     }

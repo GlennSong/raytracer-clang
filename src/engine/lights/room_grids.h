@@ -22,6 +22,7 @@ struct BuildingParams;
 struct RoomGridRules {
     double spacing = 1.25;   // m between probes, about
     double inset = 0.35;     // m the outer probes keep from the walls, the floor and the ceiling
+    double ramp = 0.5;       // s a room's probe light takes to come in once gathered, and to go when let go (no pop)
 };
 
 struct RoomGrid {

@@ -12,6 +12,10 @@
 // surface's own reflection weight (the G-buffer's, gbuffer.glsl) times the share of the probe's reflection the scene
 // pass took out here (mesh.frag: the same near, fade and roughness rule) -- so the rays put back exactly what the
 // probes gave, sharp, and the glass is as bright as its material says.
+// THE SECOND DISPATCH, THE WINDOW GLASS (ADR-0649; pc.mode.x 1): the same rays over the glass targets instead of the
+// G-buffer -- the panes of the viewer's own building within `glass_near` (the glass pre-pass, mesh.frag GLASS_GBUF),
+// their depth and normal, roughness and reflectance -- into the glass's own results; the scene pass took the room's
+// stand-in out of those panes by the same fade, and no roughness fade (the stand-in had none).
 #include "sky_common.glsl"
 #include "globals.glsl"
 #include "lighting_common.glsl"
@@ -28,6 +32,7 @@ layout(set = 1, binding = 5, rgba16f) uniform writeonly image2D rtRaw;   // rgb 
 
 layout(push_constant) uniform Push {
     vec4 rules;   // x near, y fade, z max roughness, w what a hit takes of the scene pass's look (rtHitLook, ADR-0640)
+    vec4 mode;    // x 1: the window glass's dispatch (ADR-0649)
 } pc;
 
 vec3 reconstructWorld(vec2 uv, float depth) {
@@ -73,7 +78,7 @@ void main() {
     }
     // the share of the probe's reflection the scene pass took out here (mesh.frag's rule, exactly), times the
     // surface's own reflection weight
-    float roughFade = 1.0 - smoothstep(0.0, pc.rules.z, roughness);
+    float roughFade = pc.mode.x > 0.5 ? 1.0 : 1.0 - smoothstep(0.0, pc.rules.z, roughness);
     float nearFade = 1.0 - smoothstep(pc.rules.x - pc.rules.y, pc.rules.x, camDist);
     float k = nearFade * roughFade;
     imageStore(rtRaw, px, vec4(col * gbufSpecular(nr) * k * g.cameraPosition.w, k));   // pre-exposed (ADR-0366)

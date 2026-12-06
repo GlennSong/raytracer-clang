@@ -585,6 +585,15 @@ const float SEA_ABSORB = 0.6;                          // the sea's absorption (
 const float SEA_HIDDEN = log(255.0) / SEA_ABSORB + 3.0;  // ground deeper than this under the sea is out of sight
 
 void main() {
+#ifdef GLASS_GBUF
+    // THE GLASS PRE-PASS (mesh_glass.frag.spv, this file with GLASS_GBUF; ADR-0649): only a pane of the viewer's own
+    // building or cabin within the glass rays' reach (g.glassMode.z, lights.lua raytrace.glass_near) is kept; every
+    // other transparent surface leaves the glass targets empty
+    if (uintBitsToFloat(pc.surfaceFlags.w) >= 0.999 || (pc.surfaceFlags.y & 64u) != 0u || pc.surfaceFlags.x == 12u ||
+        pc.surfaceFlags.x == 24u || g.glassMode.x < 0.5 || g.glassMode.x > 1.5 ||
+        distance(inWorldPos, g.cameraPosition.xyz) > g.glassMode.z || !inViewerBox(inWorldPos))
+        discard;
+#endif
     // THE RAIN SHEET (surface 24, ADR-0618): the far rain's streaks (rain.glsl) take a path of their own, before any
     // lighting: where no streak falls (most of a sheet) nothing; where one does, the sky's light on a falling drop --
     // the sky over it and the horizon behind it, from the environment -- and no lights, shadows, probes or reflections.
@@ -1279,6 +1288,17 @@ void main() {
     // metallic 0.9 at roughness 0.08 (shape_grammar materialFor); car, train, water and interior glass are not
     // metallic.
     if (metallic > 0.85 && roughness < 0.1) f0 = clamp(f0 * g.ambient.w, 0.0, 0.9);
+#ifdef GLASS_GBUF
+    {
+        // ...the pane in the glass targets: its normal turned to the viewer, its roughness, and the glass branch's own
+        // double-glazed reflectance (below; the rays' pass fades it by distance as that branch fades the room's
+        // stand-in out); its depth beside them, as the rays' passes read a depth
+        const vec2 brdfG = texture(brdfLut, vec2(max(dot(N, V), 1e-4), roughness)).rg;
+        outColor = gbufEncode(dot(N, V) < 0.0 ? -N : N, roughness, clamp(0.15 * brdfG.x + brdfG.y, 0.0, 1.0), true);
+        outNormal = vec4(gl_FragCoord.z, 0.0, 0.0, 0.0);
+        return;
+    }
+#endif
 
     // Sun shadow (cascaded). viewDepth is the positive view-space depth; camera
     // looks down -z, so -(view * worldPos).z.
@@ -1314,9 +1334,7 @@ void main() {
     vec3 giE = vec3(0.0);
     if (g.counts.z != 1 && skyIsPhysical() && giSurfacesUse()) {
         if (indoorSurface) {
-            bool inRoom;
-            giE = giRoomIrradiance(inWorldPos, N, inRoom);
-            giCoverage = inRoom ? 1.0 : 0.0;
+            giE = giRoomIrradiance(inWorldPos, N, giCoverage);
         } else {
             giE = giIrradiance(inWorldPos, N, V, giCoverage);
         }
@@ -1474,8 +1492,16 @@ void main() {
         // THE LIGHT PROBES' LIGHT (ADR-0627): what the probes give this surface (albedo 1), pre-exposed; black past them
         outColor = vec4(giSeen * giSeenCoverage * g.ambient.rgb * g.cameraPosition.w, 1.0);
     } else if (dbg == 13) {
-        // ...and where they reach: green inside the boxes, fading to red at the coarse one's edge, black past it
-        outColor = vec4(giSeenCoverage > 0.0 ? mix(vec3(1.0, 0.1, 0.1), vec3(0.1, 1.0, 0.2), giSeenCoverage) : vec3(0.0), 1.0);
+        // ...and where they reach. Outdoors: green inside the camera's boxes, fading to red at the coarse one's edge,
+        // black past it. A room's surface (room-probes plan): the grid it reads, one colour per grid, dimmed by how
+        // ready that grid's light is (its ramp, step 5); grey where it reads none (the cheap fill)
+        if (indoorSurface) {
+            const int grid = giRoomGridAt(inWorldPos, N);
+            const vec3 hue = fract(vec3(0.13, 0.57, 0.91) * float(grid + 1) * 7.31) * 0.8 + 0.2;
+            outColor = vec4(grid >= 0 ? hue * (0.15 + 0.85 * giSeenCoverage) : vec3(0.3), 1.0);
+        } else {
+            outColor = vec4(giSeenCoverage > 0.0 ? mix(vec3(1.0, 0.1, 0.1), vec3(0.1, 1.0, 0.2), giSeenCoverage) : vec3(0.0), 1.0);
+        }
     } else if (dbg == 14) {
         // ...and what their rays met (gi_update.comp, ADR-0628): blue surfaces, red the open sky above, green the open
         // sky sideways, unexposed -- the colour is the shares; black past the probes
@@ -1589,7 +1615,13 @@ void main() {
             float glowScale = skyIsPhysical() ? g.skyPhysical3.z : 1.0;
             vec3 roomDay = skyIsPhysical() ? indoorSkyFill() * 0.7   // (the rooms' sky: the one rule, sky_physical.glsl)
                                            : g.ambient.rgb * 0.35;
-            vec3 reflected = own ? fs * (roomDay + roomRadiance(inWorldPos) + ceilingPanels(inWorldPos, Rv) * glowScale)
+            // ...but near the camera THE ROOM ITSELF (ADR-0649): the glass pre-pass put this pane in the glass targets and
+            // the reflection rays trace the real room from it, added after this pass (rt_apply.comp); the stand-in
+            // fades out exactly as they fade in (g.glassMode.z the reach, w its fade: 0 when the rays do not run)
+            float rayShare = own && g.glassMode.z > 0.0
+                                 ? 1.0 - smoothstep(g.glassMode.z - g.glassMode.w, g.glassMode.z, distance(inWorldPos, g.cameraPosition.xyz))
+                                 : 0.0;
+            vec3 reflected = own ? fs * (roomDay + roomRadiance(inWorldPos) + ceilingPanels(inWorldPos, Rv) * glowScale) * (1.0 - rayShare)
                                  : prefiltered * fs * g.ambient.rgb * ambientShadow;
             float F = clamp(max(fs.r, max(fs.g, fs.b)), 0.0, 1.0);
             float T = 1.0 - 0.4 * opacity;

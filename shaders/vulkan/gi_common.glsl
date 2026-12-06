@@ -40,8 +40,9 @@ layout(std430, set = 0, binding = 20) readonly buffer GiState { // (the fragment
     ivec4 giRooms;                // THE ROOM PROBES (room-probes plan): x their first slot (after the boxes'), y how many grid
                                   // points, z the inset (mm), w how many grids; a room probe's slot holds its position (xyz), not
                                   // a grid index (w -2: a grid point that is no probe)
-    vec4 giRoomGrid[128 * 3];     // each grid: (centre x z, u x z) (probes' half span u, across, lowest y, highest y)
-                                  // (counts u, up, across, first point -- int bits)
+    vec4 giRoomGrid[128 * 4];     // each grid: (centre x z, u x z) (probes' half span u, across, lowest y, highest y)
+                                  // (counts u, up, across, first point -- int bits) (x its ready weight: 0..1 over its
+                                  // first half second gathered, and back to 0 over its last when it is let go -- step 5)
     float giGroundH[GI_CASCADES * 4096];   // ...their heights, x fastest (the engine's terrain, terrain_ground.h)
     vec4 giSlotData[];            // a slot: xyz its probe's grid index (as floats), w 1: live, 0: inside geometry
 };
@@ -108,56 +109,63 @@ vec2 giTileUV(int slot, vec3 dir, int tile, int inner, vec2 atlasSize) {
 // THE ROOM'S OWN LIGHT (room-probes plan step 3): the room grid holding P -- the point stepped a little off the surface
 // into its room, so a wall between two rooms is lit by the room it faces -- and its eight probes round P, by distance
 // and by which side of the surface each is on; a dead probe (in furniture) or a grid point that is no probe counts
-// nothing. `found` false: no grid holds P (another storey, another building) or none of its probes there is live.
-vec3 giRoomIrradiance(vec3 P, vec3 N, out bool found) {
-    found = false;
-    if (giRooms.w <= 0) return vec3(0.0);
+// nothing. `weight`: how far the caller takes this light over its cheap fill -- the grid's ready weight (no pop as a
+// grid fills or is let go: room-probes step 5); 0 when no grid holds P (another storey, another building) or none of
+// its probes there is live.
+// (which grid holds a surface point: P stepped 0.15 m off it along N, inside one grid's box; -1 none -- view 13 too)
+int giRoomGridAt(vec3 P, vec3 N) {
     const float ins = float(giRooms.z) * 0.001;
     const vec3 Pb = P + N * 0.15;
     for (int i = 0; i < giRooms.w; ++i) {
-        const vec4 a = giRoomGrid[i * 3], b = giRoomGrid[i * 3 + 1];
-        const ivec4 n = floatBitsToInt(giRoomGrid[i * 3 + 2]);
-        const vec2 u = a.zw, v = vec2(-u.y, u.x), d = Pb.xz - a.xy;
-        const float su = dot(d, u), sv = dot(d, v);
-        if (abs(su) > b.x + ins || abs(sv) > b.y + ins || Pb.y < b.z - ins || Pb.y > b.w + ins) continue;
-        // (where P falls among the grid's points: 0..count-1 along each axis)
-        const vec3 g = clamp(vec3(n.x > 1 ? (su + b.x) / max(2.0 * b.x, 1e-4) * float(n.x - 1) : 0.0,
-                                  n.y > 1 ? (Pb.y - b.z) / max(b.w - b.z, 1e-4) * float(n.y - 1) : 0.0,
-                                  n.z > 1 ? (sv + b.y) / max(2.0 * b.y, 1e-4) * float(n.z - 1) : 0.0),
-                             vec3(0.0), vec3(n.xyz - 1));
-        const ivec3 base = min(ivec3(floor(g)), max(n.xyz - 2, ivec3(0)));
-        const vec3 t = g - vec3(base);
-        const vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0));
-        vec3 sum = vec3(0.0);
-        float wsum = 0.0;
-        for (int k = 0; k < 8; ++k) {
-            const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
-            const ivec3 c = min(base + o, n.xyz - 1);
-            const int slot = giRooms.x + n.w + (c.x * n.z + c.z) * n.y + c.y;
-            const vec4 sd = giSlotData[slot];
-            if (sd.w < 0.5) continue;   // (dead, not yet gathered, or no probe)
-            const vec3 tri = mix(1.0 - t, t, vec3(o));
-            const vec3 toProbe = sd.xyz - Pb;
-            const float side = (dot(normalize(toProbe + N * 1e-3), N) + 1.0) * 0.5;
-            const float w = tri.x * tri.y * tri.z * (side * side + 0.05);
-            sum += textureLod(giIrradianceAtlas, giTileUV(slot, N, GI_IRR_TILE, GI_IRR_IN, irrSize), 0.0).rgb * w;
-            wsum += w;
-        }
-        if (wsum <= 1e-5) return vec3(0.0);
-        found = true;
-        return sum / wsum;
+        const vec4 a = giRoomGrid[i * 4], b = giRoomGrid[i * 4 + 1];
+        const vec2 u = a.zw, d = Pb.xz - a.xy;
+        if (abs(dot(d, u)) <= b.x + ins && abs(dot(d, vec2(-u.y, u.x))) <= b.y + ins && Pb.y >= b.z - ins && Pb.y <= b.w + ins)
+            return i;
     }
-    return vec3(0.0);
+    return -1;
+}
+vec3 giRoomIrradiance(vec3 P, vec3 N, out float weight) {
+    weight = 0.0;
+    const int i = giRooms.w > 0 ? giRoomGridAt(P, N) : -1;
+    if (i < 0) return vec3(0.0);
+    const vec3 Pb = P + N * 0.15;
+    const vec4 a = giRoomGrid[i * 4], b = giRoomGrid[i * 4 + 1];
+    const ivec4 n = floatBitsToInt(giRoomGrid[i * 4 + 2]);
+    const vec2 u = a.zw, d = Pb.xz - a.xy;
+    const float su = dot(d, u), sv = dot(d, vec2(-u.y, u.x));
+    // (where P falls among the grid's points: 0..count-1 along each axis)
+    const vec3 g = clamp(vec3(n.x > 1 ? (su + b.x) / max(2.0 * b.x, 1e-4) * float(n.x - 1) : 0.0,
+                              n.y > 1 ? (Pb.y - b.z) / max(b.w - b.z, 1e-4) * float(n.y - 1) : 0.0,
+                              n.z > 1 ? (sv + b.y) / max(2.0 * b.y, 1e-4) * float(n.z - 1) : 0.0),
+                         vec3(0.0), vec3(n.xyz - 1));
+    const ivec3 base = min(ivec3(floor(g)), max(n.xyz - 2, ivec3(0)));
+    const vec3 t = g - vec3(base);
+    const vec2 irrSize = vec2(textureSize(giIrradianceAtlas, 0));
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int k = 0; k < 8; ++k) {
+        const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+        const ivec3 c = min(base + o, n.xyz - 1);
+        const int slot = giRooms.x + n.w + (c.x * n.z + c.z) * n.y + c.y;
+        const vec4 sd = giSlotData[slot];
+        if (sd.w < 0.5) continue;   // (dead, not yet gathered, or no probe)
+        const vec3 tri = mix(1.0 - t, t, vec3(o));
+        const vec3 toProbe = sd.xyz - Pb;
+        const float side = (dot(normalize(toProbe + N * 1e-3), N) + 1.0) * 0.5;
+        const float w = tri.x * tri.y * tri.z * (side * side + 0.05);
+        sum += textureLod(giIrradianceAtlas, giTileUV(slot, N, GI_IRR_TILE, GI_IRR_IN, irrSize), 0.0).rgb * w;
+        wsum += w;
+    }
+    if (wsum <= 1e-5) return vec3(0.0);
+    weight = clamp(giRoomGrid[i * 4 + 3].x, 0.0, 1.0);
+    return sum / wsum;
 }
 
 
 // THE PROBES' LIGHT AT A SURFACE POINT: the eight probes round P in the finest cascade holding it, each weighted by its
 // distance (trilinear), by which side of the surface it is on, and by whether its rays could reach P (the distance
 // tile). `coverage`: 1 well inside the cascades, falling to 0 over the outer one's last probes (the caller blends to
-// the sky's light by it).
-// `indoor` (a room's surface, ADR-0645): when the fine box's probes round it are all ruled out -- each behind a wall
-// from it, or out on the street -- it takes NO probe light (coverage 0: the rooms' sky, its own lamps) rather than the
-// coarse box's, whose 7.5 m cells reach out of the room
+// the sky's light by it). (Outdoor surfaces only: a room's surface reads its room's grid, giRoomIrradiance.)
 
 // ONE BOX's light at P (ADR-0627): false when P is outside it or every probe round P is ruled out; `fade` its edge's
 // fade, 1 well inside, 0 at its last probes
