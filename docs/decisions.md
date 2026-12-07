@@ -29704,7 +29704,12 @@ prefab_street.json.cameras.json, 18 mm, cycled with V. The shots are in ~/Pictur
 
 The paints, floors and blocks read as written. The first-person arms are gone from these shots (#388).
 
-`gi?` at each room's centre, 1.5 m up. "Floor" is what a 0.7 surface facing up shows, before the tone map.
+`gi?` at each room's centre, 1.5 m up. "Floor" is what a 0.7 surface facing up shows, before the tone map. These
+are the camera grid's numbers. `gi?` then reported nothing else, but inside a room the shader reads the room's own
+grid. Since 60562b41 `gi?` reports that grid first. At 21:30, every room grid's eight probes round the point are
+live, and they read:
+- colour room 0.041;
+- Cornell room 0.078.
 
 | Room | Day: probes live | Day: floor | Night: floor |
 | --- | --- | --- | --- |
@@ -29715,8 +29720,12 @@ The paints, floors and blocks read as written. The first-person arms are gone fr
 | colour | 8 of 8 | 0.116 | 0.078 |
 
 At night the Cornell room, which has the lamp, is the brightest, as it should be. But the colour room has no lamp
-and reads 0.078, above the lit bounce room's 0.048. That is not yet explained. It may be light through the colour
-room's through-doorways, or it may be how the point sits among the probes.
+and reads 0.078, above the lit bounce room's 0.048.
+
+The cause: the colour room stands over the Cornell room, and a room light's box has no top in the shader
+(roomLightInside). The Cornell panel shines up through the slab: view 18 shows lamp green at the foot of the colour
+room's walls, and none in the bounce room, which stands over the unlit sun room. The box's ceiling now reaches
+PointLight (ded04568). The shader clip that uses it is owed.
 
 **Why the ground storey is 5.54 m, not GROUND_HEIGHT 4.5:** the recipe sets `placeType = "office"` and leaves
 `groundHeight` at its default. `storeyHeightsByUse` (architect.cpp) gives any office still on the default a 5.0-5.6 m
