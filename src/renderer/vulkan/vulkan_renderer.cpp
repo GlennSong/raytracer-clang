@@ -267,6 +267,7 @@ struct GlobalsUBO {
     float    rainDrops[4];       // THE FALLING RAIN (ADR-0633): fallen m, the far streaks' length, brightness, density
     float    rainWind[4];        //   the drops' slope (x z), the slant at most, the streaks' end height share
     float    rainParts[4];       //   which parts are drawn: x the splash marks, y the far veil
+    float    aoApply[4];         // THE AMBIENT OCCLUSION (ADR-0651): x 1 on, yz the framebuffer's size (px)
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -324,8 +325,7 @@ struct CompositePush {
     float    gradeSaturation;
     int32_t  bloomEnabled;
     float    bloomIntensity;
-    int32_t  ssaoEnabled;
-    float    aoFloor;
+    int32_t  unused0[2];     // (the AO multiply's, gone: mesh.frag occludes the indirect light, ADR-0651)
     int32_t  ssrEnabled;
     int32_t  lensEnabled;
     float    lensK1;          // Brown radial distortion
@@ -893,7 +893,6 @@ struct VulkanRenderer::Impl {
     bool  ssaoEnabledFrame = true;
     float ssaoRadius = 1.5f;
     float ssaoIntensity = 0.8f;
-    float ssaoFloor = 0.15f;
     int   ssaoSlices = 4;   // Renderer::ssaoParams.directions
     int   ssaoSteps = 5;    // ...and .steps
 
@@ -8625,8 +8624,6 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.gradeSaturation = gradeSaturation;
     cpush.bloomEnabled = bloomEnabledFrame ? 1 : 0;
     cpush.bloomIntensity = bloomIntensity;
-    cpush.ssaoEnabled = ssaoEnabledFrame ? 1 : 0;
-    cpush.aoFloor = ssaoFloor;
     cpush.ssrEnabled = ssrEnabledFrame ? 1 : 0;
     cpush.lensEnabled = lensEnabledFrame ? 1 : 0;
     cpush.lensK1 = lensK1;
@@ -12195,9 +12192,11 @@ void VulkanRenderer::endFrame() {
     impl->ssaoEnabledFrame = ssaoEnabled;
     static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && std::string(e) == "1"; }();
     impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)
+    impl->cpuGlobals.aoApply[0] = ssaoEnabled && impl->prepassFrame ? 1.0f : 0.0f;
+    impl->cpuGlobals.aoApply[1] = static_cast<float>(impl->swapchainExtent.width);
+    impl->cpuGlobals.aoApply[2] = static_cast<float>(impl->swapchainExtent.height);
     impl->ssaoRadius = ssaoParams.radius;
     impl->ssaoIntensity = ssaoParams.intensity;
-    impl->ssaoFloor = ssaoParams.aoFloor;
     impl->ssaoSlices = ssaoParams.directions;
     impl->ssaoSteps = ssaoParams.steps;
     impl->ssrEnabledFrame = ssrEnabled;

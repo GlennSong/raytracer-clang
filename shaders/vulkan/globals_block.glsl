@@ -90,4 +90,5 @@ layout(set = 0, binding = 0) uniform Globals {
                               //   z the slant at most, w the far streaks' end height above the ground (a distance share)
     vec4  rainParts;          //   which parts are drawn (the RT_RAIN_* switches): x the splash marks, y the far veil;
                               //   z the puddles' fill at the camera (ADR-0634: later and slower than the film)
+    vec4  aoApply;            // THE AMBIENT OCCLUSION (ADR-0651; binding 19): x 1 on, yz the framebuffer's size (px)
 } g;

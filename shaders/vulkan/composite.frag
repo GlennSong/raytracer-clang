@@ -9,7 +9,7 @@
 
 layout(set = 1, binding = 0) uniform sampler2D hdrTex;
 layout(set = 1, binding = 1) uniform sampler2D bloomTex;
-layout(set = 1, binding = 2) uniform sampler2D aoTex;
+layout(set = 1, binding = 2) uniform sampler2D aoTex;        // debug view 1 (the scene pass applies it, ADR-0651)
 layout(set = 1, binding = 3) uniform sampler2D ssrTex;
 layout(set = 1, binding = 4) uniform sampler2D depthTex;     // debug views
 layout(set = 1, binding = 5) uniform sampler2D normalTex;    // debug views
@@ -27,8 +27,8 @@ layout(push_constant) uniform Push {
     float gradeSaturation;
     int   bloomEnabled;
     float bloomIntensity;
-    int   ssaoEnabled;
-    float aoFloor;
+    int   unused0;          // (the AO multiply's two, gone: mesh.frag occludes the indirect light, ADR-0651)
+    int   unused1;
     int   ssrEnabled;
     int   lensEnabled;
     float lensK1;
@@ -228,8 +228,6 @@ void main() {
         hdr = vec3(texture(dofTex, uvR).r, texture(dofTex, uvG).g, texture(dofTex, uvB).b);
     else
         hdr = vec3(texture(hdrTex, uvR).r, texture(hdrTex, uvG).g, texture(hdrTex, uvB).b);
-    if (pc.ssaoEnabled != 0)
-        hdr *= max(texture(aoTex, uvG).r, pc.aoFloor);
     if (pc.ssrEnabled != 0) {
         vec4 ssr = texture(ssrTex, uvG);
         hdr = mix(hdr, ssr.rgb, clamp(ssr.a, 0.0, 1.0));

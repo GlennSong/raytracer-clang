@@ -66,6 +66,7 @@ layout(set = 0, binding = 5) uniform sampler2D terrainNormalMap;    // the groun
 layout(set = 0, binding = 6) uniform sampler2D terrainCoverMap;     // its cover weights per texel (ADR-0208)
 layout(set = 0, binding = 7) uniform sampler2D terrainMacroMap;     // its convexity, wetness, rock tone, hardness (ADR-0208, -0209)
 layout(set = 0, binding = 18) uniform sampler2D cloudShadowMap;     // the clouds' weather map (ADR-0386, -0387)
+layout(set = 0, binding = 19) uniform sampler2D sceneOcclusionMap;  // the ambient occlusion (gtao.frag, ADR-0651): r, g its depth
 
 // THE REFLECTION PROBES (ADR-0373): their count (x), then each one's position (w 1: relit), box min, box max; and their
 // relit cubes, a cube array with GGX mips (roughness 0 .. 1 over 5)

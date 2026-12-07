@@ -584,6 +584,52 @@ float impostorSelfShadow(vec3 front, vec3 Lw, float lod) {
 const float SEA_ABSORB = 0.6;                          // the sea's absorption (/m): its opacity by depth
 const float SEA_HIDDEN = log(255.0) / SEA_ABSORB + 3.0;  // ground deeper than this under the sea is out of sight
 
+// THE AMBIENT OCCLUSION AT THIS PIXEL (ADR-0651): gtao.frag's, computed before this pass from the depth prepass, at half
+// resolution. Read as a bilinear upsample that keeps only the occlusion texels found at this surface's own depth: a
+// pane of glass in front of a wall, water, a thing past the prepass's reach -- surfaces the occlusion never saw --
+// match none and take none (1). Only the scene pass's own lit surfaces read it.
+float sceneOcclusion(vec3 P) {
+#if defined(PROBE_CAPTURE) || defined(GLASS_GBUF) || defined(DEPTH_PREPASS)
+    return 1.0;
+#else
+    if (g.aoApply.x < 0.5) return 1.0;
+    const ivec2 size = textureSize(sceneOcclusionMap, 0);
+    const vec2 p = gl_FragCoord.xy / g.aoApply.yz * vec2(size) - 0.5;
+    const ivec2 base = ivec2(floor(p));
+    const vec2 f = p - vec2(base);
+    const float depth = -(g.view * vec4(P, 1.0)).z;
+    float sum = 0.0, wsum = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        const ivec2 o = ivec2(k & 1, k >> 1);
+        const vec2 t = texelFetch(sceneOcclusionMap, clamp(base + o, ivec2(0), size - 1), 0).rg;
+        const float bilinear = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        // (the same surface: within 3% of the distance, and 5 cm up close)
+        const float same = t.y > 0.0 ? max(0.0, 1.0 - abs(t.y - depth) / (0.03 * depth + 0.05)) : 0.0;
+        sum += t.x * bilinear * same;
+        wsum += bilinear * same;
+    }
+    return wsum > 1e-4 ? sum / wsum : 1.0;
+#endif
+}
+
+// MULTI-BOUNCE (Jimenez et al. 2016): a corner's walls send some light back into it, more when they are bright -- the
+// occlusion a surface of this albedo really sees, fitted to ray-traced references (a white corner darkens far less than
+// a black one)
+vec3 occlusionMultiBounce(float visibility, vec3 albedo) {
+    const vec3 a = 2.0404 * albedo - 0.3324;
+    const vec3 b = -4.7951 * albedo + 0.6417;
+    const vec3 c = 2.7552 * albedo + 0.6903;
+    return max(vec3(visibility), ((visibility * a + b) * visibility + c) * visibility);
+}
+
+// SPECULAR OCCLUSION (Lagarde & de Rousiers, "Moving Frostbite to PBR", 2014): what an occluded point loses of its
+// reflection -- the same visibility, but a glossy lobe seen head-on looks out past a crevice's walls more than a matte
+// one does, so the loss grows with the roughness and the grazing view
+float specularOcclusion(float NdotV, float visibility, float roughness) {
+    const float alpha = roughness * roughness;   // (the paper's roughness is the GGX alpha)
+    return clamp(pow(NdotV + visibility, exp2(-16.0 * alpha - 1.0)) - 1.0 + visibility, 0.0, 1.0);
+}
+
 void main() {
 #ifdef GLASS_GBUF
     // THE GLASS PRE-PASS (mesh_glass.frag.spv, this file with GLASS_GBUF; ADR-0649): only a pane of the viewer's own
@@ -1351,8 +1397,15 @@ void main() {
             giE = giIrradiance(inWorldPos, N, V, giCoverage);
         }
     }
+    // THE OCCLUSION OF THE INDIRECT LIGHT (ADR-0651): the material's own baked map and the scene's (gtao.frag), on the
+    // light from all round only -- the sky's, the probes', the reflections, a room's guessed lamp bounce -- never the
+    // sun's, the moon's or a lamp's own beam: a crevice is dark because the sky can't see into it, not because the sun
+    // is dimmer there. Diffuse through multi-bounce, reflections through specular occlusion (below).
+    const float occlusion = ao * sceneOcclusion(inWorldPos);
+    const vec3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
+    const float bounceVisibility = dot(diffuseVisibility, vec3(0.2126, 0.7152, 0.0722));
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
-                                   indoorSurface ? 1.0 - giCoverage : 0.0);
+                                   indoorSurface ? (1.0 - giCoverage) * bounceVisibility : 0.0);
 
     // GRASS TRANSMISSION (FLAG_GRASS), the cheap stand-in for subsurface scattering: sunlight
     // through thin blades. Strongest looking toward the sun (the backlit glow of a field at
@@ -1451,13 +1504,14 @@ void main() {
     }
     vec3 Famb = fresnelSchlickRoughness(NdotV, f0, roughness);
     vec3 kd = (1.0 - Famb) * (1.0 - metallic);
-    vec3 envDiffuse = kd * albedo * irradiance * ao;
+    vec3 envDiffuse = kd * albedo * irradiance * diffuseVisibility;
     // Split-sum specular (ADR-0017): the baked BRDF LUT gives (scale, bias) so
-    // envSpecular = prefiltered * (F0 * scale + bias) — matches Metal's IBL.
+    // envSpecular = prefiltered * (F0 * scale + bias) — matches Metal's IBL. Occluded as a reflection is (ADR-0651).
     vec2 brdf = texture(brdfLut, vec2(NdotV, roughness)).rg;
-    vec3 envSpecular = prefiltered * (f0 * brdf.x + brdf.y);
+    const float specOcclusion = specularOcclusion(NdotV, occlusion, roughness);
+    vec3 envSpecular = prefiltered * (f0 * brdf.x + brdf.y) * specOcclusion;
     // ...that weight, for the G-buffer: the reflection rays replace exactly this much of the probe's (ADR-0376)
-    float specWeight = dot((f0 * brdf.x + brdf.y) * ambientShadow, vec3(0.2126, 0.7152, 0.0722));
+    float specWeight = dot((f0 * brdf.x + brdf.y) * ambientShadow, vec3(0.2126, 0.7152, 0.0722)) * specOcclusion;
     // The ambient strength scales the sky's LIGHT (the diffuse fill), not its REFLECTION: a mirror shows the sky at
     // the sky's own brightness, as Metal's lighting_surface and the water composite do. Scaling both made every glass
     // tower reflect the sky at ~a quarter of it -- dark and matte (Glenn, 2026-10-16: "a little more matte rather
