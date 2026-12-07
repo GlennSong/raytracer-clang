@@ -343,80 +343,79 @@
  },
  "entities": [
   {
-   "id": 1,
-   "material": {
-    "albedo": [
-     0.42,
-     0.44,
-     0.4
-    ],
-    "checkerboard": false,
-    "emission": [
-     0,
-     0,
-     0
-    ],
-    "metallic": 0.0,
-    "opacity": 1.0,
-    "roughness": 1.0
-   },
-   "name": "ground",
-   "physics": {
-    "friction": 0.9,
-    "motion": "static",
-    "restitution": 0.0
-   },
-   "position": [
-    -60,
-    -0.2,
-    -10
-   ],
-   "shape": "box",
-   "size": [
-    760,
-    0.4,
-    290
-   ]
-  },
-  {
    "file": "prefab_town.lua",
    "id": 2,
    "name": "the streets",
    "opts": {
     "grounds": [
      {
-      "d": 132,
+      "d": 58,
       "kind": "paving",
       "w": 8,
       "x": 78,
-      "z": 0
+      "z": -37
      },
      {
-      "d": 172,
+      "d": 58,
+      "kind": "paving",
+      "w": 8,
+      "x": 78,
+      "z": 37
+     },
+     {
+      "d": 88,
       "kind": "paving",
       "w": 8,
       "x": 156,
-      "z": -10
+      "z": -52
+     },
+     {
+      "d": 68,
+      "kind": "paving",
+      "w": 8,
+      "x": 156,
+      "z": 42
      },
      {
       "x": -74,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -74,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
       "x": -122,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -122,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
       "x": -164,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -164,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
