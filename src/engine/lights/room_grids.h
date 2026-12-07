@@ -29,7 +29,10 @@ struct RoomGrid {
     int storey = 0;
     int room = -1;           // the storey's room it fills (StoreyRooms::rp.rooms), -1 the storey's open space
     Vec2 centre, u{1, 0};    // the box: its middle and its long axis in plan (world XZ) ...
-    double halfU = 0, halfV = 0;   // ... its half sizes along u and across it ...
+    double halfU = 0, halfV = 0;   // ... its half sizes along u and across it (across: `across()`) ...
+    // ACROSS: u turned a quarter left. The grid's third index runs along it, and the shader's lookup
+    // (giRoomIrradiance) finds a point's probes by it, so the two must be this one direction (ADR-0654)
+    Vec2 across() const { return Vec2(-u.y, u.x); }
     double floorY = 0, ceilY = 0;  // ... and the storey's floor and ceiling (world Y)
     Poly2 outline;                 // the room's own outline (world XZ, CCW); the storey's plan for its open space
     int count[3] = {0, 0, 0};      // probes along u, up, across: the grid the probes were picked from

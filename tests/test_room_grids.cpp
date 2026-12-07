@@ -74,6 +74,54 @@ void checkBuilding(const char* name, const BuildingParams& p, const Poly2& plan)
 
 }  // namespace
 
+// THE LOOKUP FINDS EACH PROBE WHERE IT STANDS (ADR-0654): giRoomIrradiance (gi_common.glsl) turns a point into grid
+// coordinates by its distance along u and along (-u.y, u.x) over the probes' span; this is that arithmetic. Every grid
+// point must come out at its own index -- before ADR-0654 a room whose long axis was its box's second one (the Cornell
+// box, 5.59 deep by 5.56 wide) had its grid laid out along the other "across", and every surface read the probes
+// mirrored across the room.
+static int lookupMisplaced(const RoomGrid& g, const RoomGridRules& r) {
+    int bad = 0;
+    const Vec2 across(-g.u.y, g.u.x);
+    const double bu = g.halfU - r.inset, bv = g.halfV - r.inset, y0 = g.floorY + r.inset, y1 = g.ceilY - r.inset;
+    for (int i = 0; i < g.count[0]; ++i)
+        for (int k = 0; k < g.count[2]; ++k)
+            for (int j = 0; j < g.count[1]; ++j) {
+                const Vec3& q = g.grid[static_cast<std::size_t>((i * g.count[2] + k) * g.count[1] + j)];
+                const Vec2 d(q.x - g.centre.x, q.z - g.centre.y);
+                const double su = d.x * g.u.x + d.y * g.u.y, sv = d.x * across.x + d.y * across.y;
+                const double gx = g.count[0] > 1 ? (su + bu) / (2.0 * bu) * (g.count[0] - 1) : 0.0;
+                const double gy = g.count[1] > 1 ? (q.y - y0) / (y1 - y0) * (g.count[1] - 1) : 0.0;
+                const double gz = g.count[2] > 1 ? (sv + bv) / (2.0 * bv) * (g.count[2] - 1) : 0.0;
+                if (std::fabs(gx - i) > 1e-6 || std::fabs(gy - j) > 1e-6 || std::fabs(gz - k) > 1e-6) ++bad;
+            }
+    return bad;
+}
+
+TEST_CASE(room_grid_lookup_finds_every_probe_at_its_own_index) {
+    const RoomGridRules rules;
+    int bad = 0, grids = 0;
+    // a box room deeper than wide (its long axis the box's second), one wider than deep, and one turned 30 degrees
+    const double c = std::cos(0.5236), s = std::sin(0.5236);
+    for (const RoomGrid& g : {boxRoomGrid({-46, -78}, {1, 0}, 2.78, 2.795, 0.12, 5.61, 0, rules),
+                              boxRoomGrid({0, 0}, {1, 0}, 4.0, 2.0, 0.0, 3.0, 0, rules),
+                              boxRoomGrid({5, 3}, {c, s}, 1.5, 3.5, 0.0, 3.0, 0, rules)}) {
+        bad += lookupMisplaced(g, rules);
+        ++grids;
+    }
+    // ...and every room and open space of an office the floor planner made
+    const Poly2 plan = {{0, 0}, {30, 0}, {30, 20}, {0, 20}};
+    BuildingParams office;
+    office.floors = 2;
+    office.seed = 11;
+    for (const RoomGrid& g : roomGrids(plan, office, 0.0, 0, 99, rules)) {
+        bad += lookupMisplaced(g, rules);
+        ++grids;
+    }
+    std::printf("    %d grids: %d grid points the lookup finds at another index\n", grids, bad);
+    CHECK(grids > 3);
+    CHECK(bad == 0);
+}
+
 TEST_CASE(room_grids_place_every_probe_inside_its_own_room_clear_of_its_walls) {
     const Poly2 plan = {{0, 0}, {30, 0}, {30, 20}, {0, 20}};
     BuildingParams office;

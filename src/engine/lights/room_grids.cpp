@@ -67,7 +67,10 @@ RoomGrid gridOver(const OBB2& ob, int storey, int room, double floorY, double ce
     g.count[0] = countAlong(2.0 * g.halfU, r);
     g.count[1] = countAlong(ceilY - floorY, r);
     g.count[2] = countAlong(2.0 * g.halfV, r);
-    const Vec2 v = ob.axis[b];
+    // ACROSS is u turned a quarter left, (-u.y, u.x): the one direction the lookup reads the grid by (gi_common.glsl
+    // giRoomIrradiance, RoomGrid::across). Not ob.axis[b]: when the long axis is the box's second one that points the other
+    // way, and every surface of the room read the probes mirrored across it (ADR-0654)
+    const Vec2 v = g.across();
     for (int i = 0; i < g.count[0]; ++i)
         for (int k = 0; k < g.count[2]; ++k) {
             const double su = placeAlong(-g.halfU + r.inset, g.halfU - r.inset, i, g.count[0]);
