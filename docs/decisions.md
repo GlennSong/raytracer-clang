@@ -29755,3 +29755,99 @@ with no probe outside the facade. The every-recipe test prints `1 debug`.
   facade for an opening.
 - The blocks' faint bleed found in ADR-0652 is not chased here.
 - A finish's colours are matte paint only (no roughness or metal per side).
+
+## ADR-0656: The drawn world inside a box as glTF (`scene_glb`), and the Saltwood street measured against Cycles
+
+**Words used here.** *Light probes*: points that gather the light from every direction, and nearby surfaces take
+their bounced light (*indirect light*) from them (ADR-0627). *Bounce*: light that reached a surface after hitting
+another one first. *Cycles*: Blender's path tracer, used as the right answer. *E/π*: the light arriving on a surface
+divided by π. A white matte surface shows exactly this much brightness, so it is the natural unit for comparing light
+without the materials getting in the way. *Grey world*: every surface given the same matte grey, so that only the
+lighting is being compared.
+
+**What it does.** The `scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]` command works like this:
+- Over the next N frames it collects every mesh instance drawn whose bounds reach into the box, once each. Turn the
+  camera while it collects, because a frame draws only what it sees.
+- It reads the meshes back from the GPU (mesh buffers gain TRANSFER_SRC), bakes them into world space and writes true
+  glTF, with triangles counter-clockwise.
+- Each material keeps its albedo, roughness and metallic, plus a one-colour vertex tint folded in. Emission, opacity,
+  surface and flags go in the material's extras.
+- The scene's extras hold the box, the eye, the sun, the physical sky's light and its harmonics, and the lamps in the
+  box, all in engine units. The sky cube's radiance is written beside the file as `<path>.sky.pfm`.
+- Left out: the GPU crowd, the sea's camera grid, grass, and shadow-only casters. Shadow-only casters are never seen,
+  and in Cycles they enclose and bury what they stand for.
+- A piece that crosses the box comes out whole.
+
+The code is `VulkanRenderer::requestSceneCapture` and `glb_export.cpp writeSceneCaptureGlb`. The loader is
+~/Claude/cornell-ref/scene_cycles.py, outside the repo. It sets up the sun at the capture's strength, the engine's own
+sky cube as the world, the lamps and the shot's camera, and writes the passes to an npz. It also has switches: grey
+world, no foliage, a 150 m crop, a panorama at a point, and sky seen but not lighting.
+
+**What went wrong on the way.**
+- The first captures shaded every surface black in Cycles, because they were written clockwise (the engine's winding).
+  Cycles then took every normal as pointing into its face.
+- They also included the shadow-only proxies, which enclose the buildings and vehicles.
+
+**The Saltwood low-sun shade** (island_8_nature, `teleport -4057.90 14.54 -439.58 10.41 23.91`, hour 17; the sun is
+7° up). The capture holds 1593 pieces and 13.8 M triangles in a 600 m box, collected over 32 camera directions.
+
+With the materials as captured, Cycles reads the shaded street, the van's side and the garage brighter than ours. But
+the captured albedos are not the engine's: the procedural facades are about 0.3 in our view 6 and 0.5 in the capture,
+and the lawn's terrain layers come out red. So that comparison overstates the bounce, and the grey-world comparison is
+the one to trust.
+
+Grey world, the probes' E/π. Ours is view 16, where every probe ray's hit is grey 0.7, now including the ground
+fallback (this ADR's shader line). Cycles has every surface grey 0.7, no foliage, and glass passing 1 - 0.4 × its
+opacity, as the probes' rays do. Ours / Cycles, R/G/B:
+
+| point | ours / Cycles |
+|---|---|
+| van's shaded side | 0.30 / 0.46 / 0.65 |
+| shaded pavement | 0.28..0.31 / 0.43..0.46 / 0.60..0.63 |
+| garage in shade | 0.29..0.33 / 0.42..0.48 / 0.54..0.65 |
+| facade in shade | 0.50 / 0.71 / 0.90 |
+
+At the probe (-4055, 15, -447.5), comparing `gi?` with a Cycles panorama taken at that point (luminance E/π):
+
+| facing | ours | Cycles |
+|---|---|---|
+| up | 0.043 | 0.073 |
+| down | 0.031 | 0.049 |
+| sideways | 0.044 | 0.064 |
+
+The sky plus sunlit surfaces with no bounce (our view 15, against Cycles with the sky seen but not lighting and no
+bounces):
+
+| facing | ours | Cycles |
+|---|---|---|
+| up | 0.034 | 0.047 |
+| sideways | 0.027 | 0.022 |
+| down | 0.005 | 0 |
+
+So ours is low, and it is low in the warm light: the bounce of the 7° sun off sunlit faces. Ruled out with evidence:
+- **The near scene's 150 m reach.** Cropping Cycles to what render_system.cpp's pick would hold changes every point
+  by under 1%.
+- **The glass.** Making it pass light in Cycles changes the points by under 1%.
+- **The level's `ambientMultiplier` 0.75.** Under the physical sky the renderer runs with ambient 1.00 (`gi?`), and a
+  run with the level at 1.0 moved view 16 by about 7%.
+- **The probes' lookup.** The probe's own gather is already low: up 0.59, down 0.63, sideways 0.69 of Cycles.
+
+What is left is the gather's bounce. With no bounce ours is 0.72 of Cycles upward, and the bounce adds +0.009 to ours
+against +0.026 in Cycles. The ground under the probes reads 0.044 where Cycles' reads 0.070, so the shortfall goes
+round the loop. Not settled here, and next: hits outside the probe boxes take the sky's fill (`rtSkyFill`) and no
+bounce; the street's sunlit tops and upper facades lie outside the boxes vertically; and the lower layer of fine
+probes (12.5 m) is under the street (13.07 m) and dead, so street surfaces read only the layer 1.9 m above.
+
+**Saltwood with real materials:** the van's side reads 22/18/14 on screen, as before. No engine change here alters
+it.
+
+Shots are in ~/Pictures/Raytracer/cornell/:
+- ref_saltwood_lowsun_sheet.png: Cycles with captured materials | ours.
+- ref_saltwood_lowsun_grey.png: the grey world.
+- ref_saltwood_probe_pano_cycles.png: what the probe sees, one bounce.
+
+**Not done / owed:**
+- The cause of the low bounce (above). Each candidate can be measured with these tools.
+- The captured albedo is not the engine's for procedural surfaces (facades, terrain layers). A capture could carry
+  view 6's colour per piece.
+- `scene_glb` does not crop pieces to the box.

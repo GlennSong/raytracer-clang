@@ -228,6 +228,7 @@ void main() {
                 gRockTone = macro.z;
                 gMacro = macro;
                 gnd.albedo = terrainMacroShade(terrainLayers(grassTex, dirtTex, sandTex, rockTex, cover.rgb, cover.a, gnd.P, gnd.N), macro);
+                if (g.counts.w == 16) gnd.albedo = vec3(0.7);   // (view 16: every hit grey, the ground's too -- ADR-0656)
                 gnd.emission = vec3(0.0);
                 gnd.metallic = 0.0;
                 gnd.rough = 0.95;
