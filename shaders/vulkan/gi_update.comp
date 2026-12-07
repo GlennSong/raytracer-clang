@@ -54,6 +54,34 @@ shared vec3 sDir[RAYS];
 shared vec3 sRad[RAYS];
 shared float sDist[RAYS];
 shared int sBack;
+shared uint sBackNear;   // the nearest back face a ray met (its distance's float bits: a positive float orders as a uint)
+shared vec3 sBackDir;    // ...and that ray's direction
+
+// A ROOM PROBE'S OWN GRID POINT (ADR-0654): where room_grids.cpp placed it, worked out from the room table (the slot's
+// grid, its counts and span), so a moved probe is held near it, never drifting; false when no grid holds the slot.
+// `step` the grid's smallest spacing.
+bool giRoomHome(int linear, out vec3 home, out float step) {
+    home = vec3(0.0);
+    step = 0.0;
+    for (int g = 0; g < giRooms.w; ++g) {
+        const vec4 a = giRoomGrid[g * 4], b = giRoomGrid[g * 4 + 1];
+        const ivec4 n = floatBitsToInt(giRoomGrid[g * 4 + 2]);
+        const int k = linear - n.w;
+        if (k < 0 || k >= n.x * n.y * n.z) continue;
+        const int j = k % n.y, kz = (k / n.y) % n.z, i = k / (n.y * n.z);   // (u outermost, then across, then up)
+        const vec3 f = vec3(n.x > 1 ? float(i) / float(n.x - 1) : 0.5, n.y > 1 ? float(j) / float(n.y - 1) : 0.5,
+                            n.z > 1 ? float(kz) / float(n.z - 1) : 0.5);
+        const vec2 u = a.zw, across = vec2(-u.y, u.x);
+        const vec2 xz = a.xy + u * mix(-b.x, b.x, f.x) + across * mix(-b.y, b.y, f.z);
+        home = vec3(xz.x, mix(b.z, b.w, f.y), xz.y);
+        step = 1e9;
+        if (n.x > 1) step = min(step, 2.0 * b.x / float(n.x - 1));
+        if (n.y > 1) step = min(step, (b.w - b.z) / float(n.y - 1));
+        if (n.z > 1) step = min(step, 2.0 * b.y / float(n.z - 1));
+        return step < 1e8;
+    }
+    return false;
+}
 
 // the frame's turn of the ray pattern (a rotation from a hash of the frame number)
 mat3 frameTurn(uint f) {
@@ -127,7 +155,7 @@ void main() {
     }
 
     // ITS RAYS
-    if (lane == 0) sBack = 0;
+    if (lane == 0) { sBack = 0; sBackNear = floatBitsToUint(1e30); sBackDir = vec3(0.0); }
     barrier();
     // (a probe under the ground -- the terrain is not in the near scene, so its rays would see the sky through it -- is
     // dead, as one inside a building is)
@@ -142,6 +170,7 @@ void main() {
     float dist;
     float reach = pc.maxDist;   // (how far the ray went before meeting anything solid: the glass's test below)
     bool backHit = false;
+    float backDist = 1e30;
     if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
         dist = rayQueryGetIntersectionTEXT(q, true);
         reach = dist;
@@ -151,6 +180,8 @@ void main() {
         if (hit.back) {
             backHit = true;
             atomicAdd(sBack, 1);
+            backDist = dist;
+            atomicMin(sBackNear, floatBitsToUint(dist));
             rad = vec3(0.0);
             dist *= 0.2;                                    // (a back face: the probe sees into geometry, near)
         } else {
@@ -252,6 +283,7 @@ void main() {
     //  surface a probe serves is up to sqrt(3) spacings off, and an open probe must still pass for it)
     sDist[lane] = min(dist, 2.0 * giOrigin[c].w);
     barrier();
+    if (backHit && floatBitsToUint(backDist) == sBackNear) sBackDir = dir;   // (ties: any of them; read after the next barrier)
 
     // ITS TILES
     float keep = fresh ? 0.0 : pc.hysteresis;
@@ -298,6 +330,27 @@ void main() {
         const bool wasLive = !fresh && giSlotData[slot].w >= 0.5;
         const bool wasDead = !fresh && !wasLive;
         const bool dead = wasLive ? sBack > (RAYS * 3) / 8 : wasDead ? sBack >= RAYS / 8 : sBack > RAYS / 4;
-        giSlotData[slot] = vec4(roomProbe ? probeP : vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
+        // A ROOM PROBE INSIDE GEOMETRY MOVES OUT (ADR-0654; DDGI's probe relocation, Majercik et al. 2021): through the
+        // nearest back face its rays met, a fifth of a grid step past it -- held within 0.45 of a step of its own grid
+        // point -- and gathers afresh there. Left dead, a probe inside a block left the block's sides reading only the
+        // probes beyond, by the room's walls, which see the wall and not the floor the side sees: the Cornell box's
+        // blocks took the walls' colour too dark and too strong. Outdoor boxes' probes keep their grid index (their slot
+        // says which probe it is), and stay where they are.
+        bool moved = false;
+        if (dead && roomProbe && uintBitsToFloat(sBackNear) < 1e29) {
+            vec3 home;
+            float step;
+            if (giRoomHome(int(linear), home, step)) {
+                vec3 to = probeP + sBackDir * (uintBitsToFloat(sBackNear) + 0.2 * step) - home;
+                const float reach = 0.45 * step;
+                if (length(to) > reach) to *= reach / length(to);
+                const vec3 np = home + to;
+                if (distance(np, probeP) > 0.01) {
+                    giSlotData[slot] = vec4(np, -1.0);   // (unfilled: its first gather there is fresh, and no surface reads it before)
+                    moved = true;
+                }
+            }
+        }
+        if (!moved) giSlotData[slot] = vec4(roomProbe ? probeP : vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
     }
 }
