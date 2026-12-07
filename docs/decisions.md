@@ -29550,6 +29550,78 @@ black or flat; none needed a new fill.
 the sky give; if it reads too dark, the fix is in the sky light reaching street level (the probes' coverage between
 towers), not a new tint.
 
+## ADR-0654: The light probes measured against a path tracer: the room grids were mirrored, and probes inside the blocks now step out
+
+**Words used here.** *Light probes*: points that each gather the light arriving from every direction, so a surface can
+take its bounced light (*indirect light*) from the probes around it (ADR-0627). *Room probes*: a small grid of probes
+per room, about 1.25 m apart (ADR-0649). *Colour bleed*: light that takes the colour of the surface it bounced off, the
+red wall tinting the floor beside it. *Cycles*: Blender's path tracer, which follows light through as many bounces as
+asked and so serves as the right answer. *Linear*: light values before the tone map turns them into screen colours.
+
+**What it does.** Three things. (1) `shot x.pfm` saves the frame's light *before* the tone map, as floating-point
+numbers, with a `.json` beside it holding the camera, the exposure and the tone map (vulkan_renderer.cpp), so a frame
+can be compared number for number with another renderer. (2) The room grids are now laid out along the same "across"
+direction the shader reads them by (room_grids.cpp `gridOver`, `RoomGrid::across()`). (3) A room probe that finds
+itself inside geometry moves out through the nearest back face it saw and gathers there (gi_update.comp).
+
+**The reference.** Cornell box A in prefab_street (at -46, -78) was exported with `rt_model_sheet cornell_box --glb`,
+then rendered in Blender 5.2 Cycles from the camera in the shot's `.json`, at 16 bounces and 2048 samples per pixel, with
+no clamping, a black world, and our materials (vertex colours, roughness, the panel's glow). Two lamps were used. One is
+the engine's own point lamp: no shadow, and the window falloff (1-(d/r)^4)^2/d² rebuilt in the lamp's node tree from its
+ray length. The other is a real lamp, with shadows and inverse-square falloff. Lamp power is 4π times the engine's
+intensity, checked on a plane against our direct light (floor 1.03). The pose was `teleport -43.7 0.3 -80.2 5 225` at
+21:30 (night: only the lamp lights the room). The scripts are kept outside the repo, in ~/Claude/cornell-ref
+(cornell_cycles.py, compare.py). The sheets and point tables are in ~/Pictures/Raytracer/cornell/ref_A_*.
+
+**The cause.** `gridOver` placed each grid's second index along `ob.axis[b]`, the box's other axis. The lookup
+(`giRoomIrradiance`) reads it along u turned a quarter left, (-u.y, u.x). When the room's long axis is the box's second
+axis, those two directions point opposite ways. The Cornell box is 5.59 m deep and 5.56 m wide, so it is one of those
+rooms, and every surface in it read the probes from the far side of the room. The "green wall reads red" that ADR-0652
+called faint bleed was this mirror: the green wall took the red wall's light. A new test,
+`room_grid_lookup_finds_every_probe_at_its_own_index`, repeats the shader's arithmetic over three box rooms and an
+office's grids: 836 grid points were found at another probe's index before the fix, and 0 after (28 grids).
+
+**The second cause.** Eight of the box's 125 probes stand inside the two blocks. They were judged dead and left out of
+the lookup, so a block's face read only the live probes 0.35 m from the coloured walls, and those probes see the wall
+and little floor. Now a room probe that is inside geometry moves out through the nearest back face its rays met. It goes
+a fifth of a grid step past that face, but never more than 0.45 of a step from its own grid point (which is worked out
+from the room table, so the probe cannot drift), and it gathers there. This is the probe relocation idea of Majercik
+et al. 2021. Camera-grid probes outdoors are unchanged.
+
+Ours divided by Cycles (engine lamp) at the same pixels, R/G/B:
+
+| point | before | grid fix (b3fac4fd) | + step out (c6f324bd) |
+|---|---|---|---|
+| floor, middle | 0.90 1.04 1.07 | 1.07 1.12 1.12 | 1.10 1.12 1.12 |
+| tall block, red side | 0.94 **3.45 3.66** | 0.84 0.57 0.55 | 0.92 0.85 0.84 |
+| tall block, front | 0.70 0.84 0.86 | 1.00 1.00 1.04 | 1.08 1.06 1.09 |
+| short block, front | 0.74 0.98 1.02 | 1.01 1.03 1.05 | 1.05 1.05 1.06 |
+| short block, right side | 0.68 0.76 0.82 | 0.73 0.75 0.77 | 0.76 0.78 0.77 |
+| green wall | 0.63 **0.46 0.48** | 1.08 1.13 1.07 | 1.10 1.15 1.08 |
+| back wall, left | 0.78 1.24 1.21 | 0.94 0.93 0.94 | 0.99 0.97 0.98 |
+| ceiling | 0.88 0.65 0.67 | 1.04 1.06 1.02 | 1.04 1.06 1.02 |
+| short block, green side (pose B) | | | 0.88..0.91 0.92..0.97 0.83..0.88 |
+
+Before the fix, the tall block's red side was 3.5 times too green and blue, and the green wall had half its green. After
+both fixes, every point is within 0.76..1.15 of Cycles. The real lamp's render (ref_A_night_physical.png) differs from
+the engine lamp's mainly in the blocks' cast shadows on the floor: that comes from point lights casting no shadow, not
+from GI.
+
+**Saltwood, low sun** (island_8_nature, `teleport -4057.90 14.54 -439.58 10.41 23.91`, hour 17): the van's shaded side
+reads 22/18/14 on screen (it was 24/20/15). Neither fix touches outdoor probes, so it is the same as before, within
+noise. In linear terms, the probes give that side about a third of the light the open-sky harmonics would
+(E/π 0.013/0.016/0.022 against 0.037/0.040/0.047), and GI off reads 55/42/29. Whether that third is right between those
+towers is not settled here: the Cornell box shows the gather and the lookup are right, so if the street is too dark, the
+question is how much sky the street probes see (as ADR-0653 says). It would need its own reference.
+
+**Not done / owed:**
+- The short block's side facing the lamp's far side still reads 0.76 of Cycles: its nearest probes are about a grid
+  step away, and the lookup has no visibility weight (the Chebyshev test) inside rooms.
+- The floor reads 1.10..1.12 (a little bright), perhaps from our GGX against Cycles' Principled. Not chased.
+- Point lights cast no shadow, so the blocks throw none (the "physical" sheet).
+- In first person, a shot still shows the arms. The floor corners in pose A are behind them and were left out of the
+  table.
+
 ## ADR-0655: The Cornell house: a strip of rooms, a room's own fit-out, the fittings' light kinds as data, pieces at set spots
 
 **Date:** 2026-12-07. **Status:** done. Follows ADR-0652 (the Cornell boxes as prefab rooms).
