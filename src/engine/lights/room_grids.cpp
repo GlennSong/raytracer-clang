@@ -140,4 +140,21 @@ std::vector<RoomGrid> roomGrids(const Poly2& planIn, const BuildingParams& param
     return out;
 }
 
+RoomGrid boxRoomGrid(const Vec2& centre, const Vec2& u, double halfU, double halfV, double floorY, double ceilY, int room,
+                     const RoomGridRules& r) {
+    OBB2 ob;
+    ob.center = centre;
+    ob.axis[0] = u;
+    ob.axis[1] = Vec2(-u.y, u.x);
+    ob.half[0] = halfU;
+    ob.half[1] = halfV;
+    RoomGrid g = gridOver(ob, 0, room, floorY, ceilY, r, [](const Vec2&) { return true; });
+    for (int k = 0; k < 4; ++k) {
+        const double su = (k == 0 || k == 3) ? -halfU : halfU, sv = k < 2 ? -halfV : halfV;
+        g.outline.push_back(centre + u * su + Vec2(-u.y, u.x) * sv);
+    }
+    ensureCCW(g.outline);
+    return g;
+}
+
 }  // namespace engine

@@ -327,4 +327,9 @@ return {
   yoga_mats = { recipe = "gym", args = { kind = "yoga_mats" } },
   mirror_wall = { recipe = "gym", args = { kind = "mirror_wall" } },
   gym_bench = { recipe = "gym", args = { kind = "gym_bench" } },
+  -- THE CORNELL BOX as a room to walk into (cornell_box.lua, ADR-0652): the GI test room, lit by its lamp; with a
+  -- window to the sun and no lamp; and lit, with a mirror ball for the short block
+  cornell_box = { recipe = "cornell_box", args = { front = "door", ceiling = "light", short = "block" } },
+  cornell_box_sun = { recipe = "cornell_box", args = { front = "window", ceiling = "plain", short = "block" } },
+  cornell_box_mirror = { recipe = "cornell_box", args = { front = "door", ceiling = "light", short = "mirror" } },
 }

@@ -680,4 +680,11 @@ return {
   yoga_mats = { model = "yoga_mats", physics = { body = "static" } },
   mirror_wall = { model = "mirror_wall", physics = { body = "static" } },
   gym_bench = { model = "gym_bench", physics = { body = "static" } },
+  -- THE CORNELL BOX (cornell_box.lua, ADR-0652): rooms of their own (the model's `room` marker) for testing the light;
+  -- the lamp's light is a `cornell_panel`, kept to the room. The sun box has no lamp: only the sun through its window
+  cornell_box = { model = "cornell_box", physics = { body = "static" }, draw = { class = "structure" },
+    lights = { { at = "lamp", kind = "cornell_panel" } } },
+  cornell_box_sun = { model = "cornell_box_sun", physics = { body = "static" }, draw = { class = "structure" } },
+  cornell_box_mirror = { model = "cornell_box_mirror", physics = { body = "static" }, draw = { class = "structure" },
+    lights = { { at = "lamp", kind = "cornell_panel" } } },
 }

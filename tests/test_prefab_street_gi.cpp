@@ -8,6 +8,9 @@
 #include "../src/engine/components.h"
 #include "../src/engine/level_loader.h"
 #include "../src/engine/mesh_uploader.h"
+#include "../src/engine/model_motion.h"
+#include "../src/engine/model_rooms.h"
+#include "../src/engine/prefab_use.h"
 #include "../src/engine/procgen/city/building_records.h"
 #include "../src/engine/procgen/city/shape_grammar.h"
 #include "../src/engine/world.h"
@@ -61,4 +64,56 @@ TEST_CASE(prefab_street_grows_a_glass_office_and_punched_ones_with_lit_rooms) {
     }
     CHECK(glass == 1);
     CHECK(punched >= 1);
+}
+
+// THE CORNELL BOXES (cornell_box.lua, ADR-0652): three stamped prefabs west of the offices, each a model's own room. The
+// camera standing in one finds it (the lookup ProbeSystem makes), its room gets a probe grid by the rules every room's
+// grid has, every probe in its box; its lamp (A and C) stands in the room and so is kept to it; its inside is indoors
+// and its outside is not.
+TEST_CASE(prefab_street_cornell_boxes_are_rooms_with_room_probes) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    int boxes = 0, lit = 0;
+    world.each<ModelRooms>([&](Entity e, ModelRooms&) {
+        const ModelInstance* mi = world.get<ModelInstance>(e);
+        if (mi == nullptr || mi->prefab.rfind("cornell_box", 0) != 0) return;
+        ++boxes;
+        const std::vector<ModelRoomBox> rooms = modelRoomsOf(world, e);
+        CHECK(rooms.size() == 1);
+        if (rooms.empty()) return;
+        const ModelRoomBox& b = rooms[0];
+        CHECK(std::abs(2.0 * b.halfU - 5.56) < 1e-3 && std::abs(2.0 * b.halfV - 5.59) < 1e-3 && std::abs(b.ceilY - b.floorY - 5.49) < 1e-3);
+        // (standing in the room's middle at eye height, the camera is in this copy's room)
+        Entity found;
+        int room = -1;
+        CHECK(modelRoomAt(world, Vec3(b.centre.x, b.floorY + 1.7, b.centre.y), found, room) && found == e && room == 0);
+        const RoomGrid g = boxRoomGrid(b.centre, b.u, b.halfU, b.halfV, b.floorY, b.ceilY, 0, RoomGridRules{});
+        std::printf("    [cornell] %s at (%.1f, %.1f): a room grid of %zu probes (%d x %d x %d)\n", mi->prefab.c_str(), b.centre.x,
+                    b.centre.y, g.probes.size(), g.count[0], g.count[1], g.count[2]);
+        CHECK(g.probes.size() >= 27);
+        int outside = 0;
+        for (const Vec3& p : g.probes) outside += b.holds(p) ? 0 : 1;
+        CHECK(outside == 0);
+        if (const PrefabLamps* lamps = world.get<PrefabLamps>(e)) {
+            for (const PrefabLamp& l : lamps->lamps) {
+                Vec3 at;
+                Quat turn;
+                CHECK(modelMarkerWorld(world, e, l.at, at, turn) && b.holds(at));
+            }
+            ++lit;
+        }
+        int indoor = 0, outdoor = 0;
+        for (Entity piece : mi->pieces)
+            if (const Renderable* r = world.get<Renderable>(piece))
+                ((r->material.flags & RenderMaterial::FLAG_INDOOR) != 0 ? indoor : outdoor) += 1;
+        CHECK(indoor > 0 && outdoor > 0);
+    });
+    CHECK(boxes == 3);
+    CHECK(lit == 2);
 }

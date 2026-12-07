@@ -40,6 +40,9 @@ struct ProcMaterial {
     bool twoSided = false;     // -> RenderMaterial::FLAG_TWO_SIDED
     // The built-in leaf card (tree.h leafTexture), alpha-cut: what `alpha_foliage` on placed copies asks for.
     bool alphaFoliage = false;
+    // A surface inside a room (-> RenderMaterial::FLAG_INDOOR, ADR-0377): a model's room's own walls, floor and things
+    // (ADR-0652). It reads its room's light probes, not the street's, and takes the open sky only as a dim share.
+    bool indoor = false;
 };
 
 // Where a thing sits and how it is turned, relative to whatever holds it: a position and a rotation, no scale. A
@@ -63,6 +66,10 @@ struct ProcMarker {
     std::string role = "point";   // what kind of thing hooks on: "seat", "lamp", "hook"...; "point" when none is said
     ProcFrame frame;              // relative to the node it is on
     Real size = 0;                // metres; 0 when the recipe gave none
+    // a box: width along the marker's x, height up its y, depth along its z (metres); 0 0 0 when the recipe gave none.
+    // A marker of role "room" with a box is a ROOM (model_rooms.h, ADR-0652): the box stands on the marker's point,
+    // centred across x and z, rising h.
+    Vec3 box{0, 0, 0};
     int line = 0;                 // the recipe line that made it (see ProcPart::line)
 };
 

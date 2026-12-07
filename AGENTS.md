@@ -185,14 +185,18 @@ it was.
   one after. The node's own mesh is level 0. The object is not a node.
 - **A marker: an empty** (an object with no mesh) **with nothing under it.** Its name is the marker's name and its
   position and turn are the marker's. Custom properties: `role` (seat, lamp, hook; without one the role is `point`)
-  and `size` in metres.
+  and `size` in metres, or a box `[w, h, d]`.
+  - **A room: a marker of role `room` with a box.** The box stands on the marker's point, centred across its x and z,
+    rising h. A placed copy's room is a room to the light systems like a building's: probes while the camera is in it,
+    its lamps kept to it (model_rooms.h, ADR-0652).
   - An empty that has children, or a `motion`, or the custom property `node = true`, is a node: a joint that carries
     no mesh of its own.
 - **A copy of a used piece: an object with the custom property `use`** (a number). Every object with the same number
   is a copy of one piece, placed where the object is; the first of them holds the piece (its mesh and everything
   under it), and the others share its meshes. Four wheels are four objects with `use = 1`.
-- **A material's custom properties:** `tile` (metres a repeat of its maps), `surface`, `alpha_foliage`, and
-  `emission` when it is brighter than a glTF material can say.
+- **A material's custom properties:** `tile` (metres a repeat of its maps), `surface`, `alpha_foliage`, `indoor` (a
+  room's own surface: it reads its room's light, ADR-0652), and `emission` when it is brighter than a glTF material
+  can say.
 
 The same names mean the same things in a model built by a Lua recipe.
 

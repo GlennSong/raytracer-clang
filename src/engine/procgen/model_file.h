@@ -13,14 +13,14 @@
 //   an object named `root`, alone      the model's root (written always; a file without one has its top objects
 //                                      hang on a root of the model's own)
 //   an object named `<node>_lod<N>`    the parts of level of detail N of that node (the node's own mesh is level 0)
-//   an object with no mesh, no child   a MARKER of that name (custom properties `role`, `size`); `node = true`
-//                                      makes it a node all the same
+//   an object with no mesh, no child   a MARKER of that name (custom properties `role`, `size`: metres, or a box
+//                                      [w, h, d], a room's); `node = true` makes it a node all the same
 //   an object named `col_<kind>_<n>`   a COLLISION SHAPE named n, not drawn: kind box / sphere / capsule fit to the
 //                                      object's mesh, hull round its points, mesh its triangles
 //   an object with property `use`      one COPY of a used piece: every object with the same `use` number is a copy
 //                                      of the piece the first one holds, placed where the object is
 //   the root's property `levels`       the distance each level of detail is drawn from
-//   a material's properties            `tile`, `surface`, `alpha_foliage`, and `emission` when it is brighter than a
+//   a material's properties            `tile`, `surface`, `alpha_foliage`, `indoor`, and `emission` when brighter than a
 //                                      glTF material may say (1)
 //
 // Positions are written as single-precision floats (glTF's), so a model read back agrees with the one written to

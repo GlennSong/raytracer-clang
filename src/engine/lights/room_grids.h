@@ -44,6 +44,12 @@ struct RoomGrid {
 std::vector<RoomGrid> roomGrids(const Poly2& plan, const BuildingParams& params, double baseY, int k0, int k1,
                                 const RoomGridRules& rules = RoomGridRules{});
 
+// THE GRID OF A ROOM THAT IS ONE BOX (a model's own room, model_rooms.h, ADR-0652): the box with middle `centre`, axis
+// `u` (unit, world XZ), half sizes along and across it and its floor and ceiling, filled by the same rules (every probe
+// is placed: the room is its box). `room` is the grid's room number; its storey 0.
+RoomGrid boxRoomGrid(const Vec2& centre, const Vec2& u, double halfU, double halfV, double floorY, double ceilY, int room,
+                     const RoomGridRules& rules = RoomGridRules{});
+
 }  // namespace engine
 
 #endif

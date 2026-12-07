@@ -3737,7 +3737,7 @@ int materialGc(lua_State* L) {
     return 0;
 }
 
-// material.new{ albedo=Image, normal=Image, roughness=, metallic=, tile= }.
+// material.new{ albedo=Image, normal=Image, roughness=, metallic=, tile=, opacity=, two_sided=, emission=, surface=, indoor= }.
 int l_material_new(lua_State* L) {
     auto m = std::make_shared<ProcMaterial>();
     if (lua_istable(L, 1)) {
@@ -3763,6 +3763,10 @@ int l_material_new(lua_State* L) {
         lua_pop(L, 1);
         lua_getfield(L, 1, "emission");
         if (lua_istable(L, -1)) m->emission = checkVec3(L, -1);
+        lua_pop(L, 1);
+        // indoor = true: a room's own surface (RenderMaterial::FLAG_INDOOR; a model's room, ADR-0652)
+        lua_getfield(L, 1, "indoor");
+        if (lua_isboolean(L, -1)) m->indoor = lua_toboolean(L, -1) != 0;
         lua_pop(L, 1);
         // An analytic surface ("roadmarkings"/"lanes", "asphalt", ...) read from the
         // mesh's own UV at shade time — distinct from a baked albedo/normal texture.
@@ -3988,7 +3992,7 @@ void addPart(lua_State* L, ProcModel& m, int node) {
     m.parts.push_back(std::move(part));
 }
 
-// The shared body of m:marker and n:marker: (name [, { pos = {x,y,z}, turn = {x,y,z}, size = metres, role = "seat" }])
+// The shared body of m:marker and n:marker: (name [, { pos = {x,y,z}, turn = {x,y,z}, size = metres or { w, h, d }, role = "seat" }]): a "room" with a box is a room (ADR-0652)
 // from stack slot 2, on `node`. `turn` is in degrees, as a node's is; the marker faces along its own +z.
 void addMarkerFromLua(lua_State* L, ProcModel& m, int node) {
     const char* name = luaL_checkstring(L, 2);
@@ -3996,12 +4000,17 @@ void addMarkerFromLua(lua_State* L, ProcModel& m, int node) {
     if (m.findMarker(name) != nullptr) { luaL_error(L, "the model already has a marker named '%s'", name); return; }
     ProcFrame frame;
     Real size = 0;
+    Vec3 box(0, 0, 0);
     const char* role = "point";
     if (!lua_isnoneornil(L, 3)) {
         luaL_checktype(L, 3, LUA_TTABLE);
         frame.position = optVec3Field(L, 3, "pos", Vec3(0, 0, 0));
         frame.rotation = Quat::fromEuler(optVec3Field(L, 3, "turn", Vec3(0, 0, 0)) * DEG_TO_RAD);
-        size = static_cast<Real>(optField(L, 3, "size", 0.0));
+        // (size: metres, or a box { w, h, d } -- a room's, ADR-0652)
+        lua_getfield(L, 3, "size");
+        if (lua_istable(L, -1)) box = checkVec3(L, -1);
+        else if (!lua_isnil(L, -1)) size = static_cast<Real>(luaL_checknumber(L, -1));
+        lua_pop(L, 1);
         lua_getfield(L, 3, "role");                        // stays on the stack while `role` points into it
         if (!lua_isnil(L, -1)) role = luaL_checkstring(L, -1);
     }
@@ -4011,6 +4020,7 @@ void addMarkerFromLua(lua_State* L, ProcModel& m, int node) {
     marker.line = recipeLine(L);
     marker.frame = frame;
     marker.size = size;
+    marker.box = box;
     m.addMarker(node, marker);
 }
 
