@@ -11129,6 +11129,8 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
                 }
             giDumpLast.roomFirst = h.rooms[0];
             giDumpLast.roomCount = h.rooms[1];
+            giDumpLast.roomInset = static_cast<float>(h.rooms[2]) * 0.001f;
+            giDumpLast.roomGrids.assign(&h.roomGrids[0][0], &h.roomGrids[0][0] + static_cast<std::size_t>(std::max(0, h.rooms[3])) * 16);
             giDumpLast.exposure = cpuGlobals.cameraPosition[3];
             giDumpLast.ambient = cpuGlobals.ambient[0];
             giDumpSlot = currentFrame;

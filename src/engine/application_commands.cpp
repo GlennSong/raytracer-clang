@@ -623,9 +623,11 @@ void Application::registerSkyVerbs() {
     });
 
     commandTable.add("gi?", "gi? <x y z>",
-                     "The light probes round a point, read back from the GPU: the eight of the fine box round it, each live or "
-                     "dead and the light it holds up, down and sideways, and what a 0.7 surface there would show before the "
-                     "tone map. Each call reads the copy the last one asked for and asks for a fresh one: call twice.",
+                     "The light probes round a point, read back from the GPU. First the room grid the shader reads there (which "
+                     "grid, its box, its eight probes round the point live or dead, and what a 0.7 surface would show from "
+                     "them); then the camera grid's fine box: its eight, the light each holds up, down and sideways, and their "
+                     "mean before the tone map. Each call reads the copy the last one asked for and asks for a fresh one: call "
+                     "twice.",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 3) return "err usage: gi? <x y z>";
         Vec3 P;
