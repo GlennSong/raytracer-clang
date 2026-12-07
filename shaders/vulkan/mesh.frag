@@ -587,8 +587,10 @@ const float SEA_HIDDEN = log(255.0) / SEA_ABSORB + 3.0;  // ground deeper than t
 // THE AMBIENT OCCLUSION AT THIS PIXEL (ADR-0651): gtao.frag's, computed before this pass from the depth prepass, at half
 // resolution. Read as a bilinear upsample that keeps only the occlusion texels found at this surface's own depth: a
 // pane of glass in front of a wall, water, a thing past the prepass's reach -- surfaces the occlusion never saw --
-// match none and take none (1). Only the scene pass's own lit surfaces read it.
-float sceneOcclusion(vec3 P) {
+// match none and take none (1). Only the scene pass's own lit surfaces read it. matched: how much of the bilinear
+// footprint was this surface's (0 none: the 1 is the no-match fallback; debug view 17 shows it).
+float sceneOcclusion(vec3 P, out float matched) {
+    matched = 0.0;
 #if defined(PROBE_CAPTURE) || defined(GLASS_GBUF) || defined(DEPTH_PREPASS)
     return 1.0;
 #else
@@ -608,6 +610,7 @@ float sceneOcclusion(vec3 P) {
         sum += t.x * bilinear * same;
         wsum += bilinear * same;
     }
+    matched = wsum;
     return wsum > 1e-4 ? sum / wsum : 1.0;
 #endif
 }
@@ -1401,7 +1404,9 @@ void main() {
     // light from all round only -- the sky's, the probes', the reflections, a room's guessed lamp bounce -- never the
     // sun's, the moon's or a lamp's own beam: a crevice is dark because the sky can't see into it, not because the sun
     // is dimmer there. Diffuse through multi-bounce, reflections through specular occlusion (below).
-    const float occlusion = ao * sceneOcclusion(inWorldPos);
+    float aoMatched;
+    const float sceneAo = sceneOcclusion(inWorldPos, aoMatched);
+    const float occlusion = ao * sceneAo;
     const vec3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
     const float bounceVisibility = dot(diffuseVisibility, vec3(0.2126, 0.7152, 0.0722));
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
@@ -1572,6 +1577,24 @@ void main() {
         // ...and what their rays met (gi_update.comp, ADR-0628): blue surfaces, red the open sky above, green the open
         // sky sideways, unexposed -- the colour is the shares; black past the probes
         outColor = vec4(giSeen * giSeenCoverage, 1.0);
+    } else if (dbg == 17) {
+        // THE AMBIENT OCCLUSION AS APPLIED (ADR-0651): the visibility the indirect light is multiplied by here (the
+        // material's baked map times the scene's), grey; magenta where the scene's found no texel at this surface's depth
+        // and so gave none -- view 1 is what gtao.frag computed, this is what the lighting got
+        outColor = vec4(mix(vec3(0.8, 0.0, 0.8), vec3(occlusion), clamp(aoMatched, 0.0, 1.0)), 1.0);
+    } else if (dbg == 18) {
+        // THE LIGHT BY SOURCE: each source's share of this surface's lit brightness (luminance, emission left out) --
+        // red the light from all round (sky, probes, reflections, a room's guessed lamp bounce: what the ambient
+        // occlusion darkens), green the lamps' beams, blue the sun's and moon's, INCLUDING the share of it a shadow's
+        // tint lets through (ADR-0017), which no occlusion touches. Where AO "doesn't show", this says why.
+        const vec3 w3 = vec3(0.2126, 0.7152, 0.0722);
+        const float rbs = indoorSurface ? (1.0 - giCoverage) * bounceVisibility : 0.0;
+        const float lampsBounce = dot(evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, vec3(0.0), rbs), w3);
+        const float lamps = dot(evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, vec3(0.0), 0.0), w3);
+        const float tot = max(dot(direct + ambient, w3), 1e-6);
+        const float ind = dot(ambient, w3) + (lampsBounce - lamps);
+        const float sun = dot(direct, w3) - lampsBounce;
+        outColor = vec4(ind / tot, lamps / tot, sun / tot, 1.0);
     } else if (dbg == 10) {
         // the environment reflection alone (the probe's, or the sky's): what every surface takes from its surroundings
         outColor = vec4(envSpecular * ambientShadow * g.cameraPosition.w, 1.0);

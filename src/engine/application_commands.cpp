@@ -314,19 +314,22 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-16> [wire 0-2]",
+    commandTable.add("view", "view <0-18> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
                      "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, "
                      "green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit "
-                     "grey (ADR-0628); plus wireframe.",
+                     "grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at "
+                     "that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow "
+                     "tint; ADR-0651); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 16)
-            return "err usage: view <0-16> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
-                   "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits)";
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 18)
+            return "err usage: view <0-18> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+                   "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits "
+                   "17=AO as applied 18=light by source)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);
