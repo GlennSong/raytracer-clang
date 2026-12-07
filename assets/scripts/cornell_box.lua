@@ -35,7 +35,7 @@ local SKIN = { 0.55, 0.55, 0.53 }
 local m = model.new()
 m:material("cornell_matte", material.new{ roughness = 0.95, metallic = 0.0, indoor = true })
 m:material("cornell_mirror", material.new{ roughness = 0.02, metallic = 1.0, indoor = true })
-m:material("cornell_light", material.new{ roughness = 0.6, emission = { 3.0, 2.8, 2.4 }, indoor = true })
+m:material("cornell_light", material.new{ roughness = 0.6, emission = { 12.0, 11.0, 9.6 }, indoor = true })
 m:material("skin", material.new{ surface = "concrete", roughness = 0.9, metallic = 0.0 })
 
 local inside, mirror, outside = {}, {}, {}

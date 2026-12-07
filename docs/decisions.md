@@ -29408,3 +29408,85 @@ Measured at the office and kerb spots above, on the pixels whose AO is under 0.8
   frame's brightness (office mean grey 84 -> 82), the room shades from its windows, and the kerb's open shade turns
   sky-blue. Shots: ~/Pictures/Raytracer/gtao/apply_a_* (as is) and apply_notint_* (tint off), each with views 1,
   17, 18. Whether the physical sky drops the tint is Glenn's call (it changes every level's shadows).
+
+---
+
+## ADR-0652: A model can have rooms of its own; three Cornell boxes in the test world
+
+**Date:** 2026-12-07. **Status:** done (the prefab rooms). A Cornell house grown by the building grammar follows.
+
+**Words used here:**
+- *Cornell box:* the standard test scene for light bouncing between surfaces (Goral et al. 1984; the Cornell Program
+  of Computer Graphics' measurements, CREDITS.md). It is a room about 5.5 m each way: white floor, ceiling and back
+  wall, a red wall on the left and a green one on the right, a square light in the ceiling, and a tall and a short
+  white block turned opposite ways. Light bounced off the coloured walls tints the white blocks: *colour bleed*.
+- *Room grid:* the light probes filling one room's box, about 1.25 m apart (ADR-0649). A surface marked indoors reads
+  only the grid of the room it is in.
+- *Marker:* a named point on a model (ProcMarker), with a role ("seat", "lamp") that a system looks for.
+- *Room-bounded light:* a lamp whose light stops at its room's box (ADR-0365): the walls stop it, with no shadow map.
+
+**What was wrong:** Glenn: "We should have some obvious test rooms to really test the idea of GI ... Could we make a
+cornell box setup as a room with interior objects?" Only buildings the city grows had rooms. The probe system found a
+room by asking the city's building records which building the camera stands in, and rebuilt that building's rooms
+from its floor plan. A box placed by hand in a level got the coarse 2.5 m camera grid, its surfaces were outdoor
+surfaces (they took the open sky's light), and a lamp in it shone through its walls.
+
+**What changed (one rule, in the existing systems; no kind is named in C++):**
+1. **A room marker.** A marker's `size` may be a box `{ w, h, d }` (Lua `m:marker`; a glTF marker's `size` property as
+   `[w, h, d]`). A marker of role `room` with a box is a room: the box stands on the marker's point, centred across
+   its x and z, rising h. `model_rooms.h` reads them: a stamped prefab whose model has any carries `ModelRooms`
+   (stampPrefab), and `modelRoomsOf` gives their boxes where the copy is now.
+2. **Indoor materials.** `material.new{ indoor = true }` (and a glTF material's `indoor` property) gives the surface
+   FLAG_INDOOR, as a building's interior has. So a room's lining is indoors and its outside skin stays outdoors.
+3. **The probes: one table, two sources.** `ProbeSystem::placeRoomProbes` asks first for the building the camera is
+   in. In none, it asks `modelRoomAt` for a copy whose room holds the camera, and gives each of that copy's rooms a
+   grid (`boxRoomGrid`: the same rules, `room_probes` in lights.lua, every probe placed). Both go through the same
+   `setRoomProbes` table, so the shader's one lookup (`giRoomGridAt`), view 13, the 0.5 s ramp and the 10 s grace
+   serve both.
+4. **Its lamps.** A prefab lamp (prefabs.lua `lights`, or a use's `light`) standing in one of its copy's rooms is
+   held to that room's box, by the same `LightCandidate::roomBox` the ceiling fittings use (PrefabUseSystem).
+5. **The Cornell box as data.** `cornell_box.lua`: the room at the paper's measurements (5.56 x 5.49 x 5.59 m), the
+   reflectances renderers use for it (white 0.73; red 0.63, 0.065, 0.05; green 0.14, 0.45, 0.09), matte, a 0.2 m grey
+   outer skin and a painted lining. The light's 1.30 x 1.05 m panel glows; the blocks are at the paper's corners
+   (tall +17.3 degrees, short -17 degrees), solid. Arguments: `front` door / window / open, `ceiling` light / plain,
+   `short` block / mirror (a mirror ball). models.lua and prefabs.lua lines `cornell_box` (lit, a doorway),
+   `cornell_box_sun` (a 2.8 x 2.6 m window, no lamp), `cornell_box_mirror` (lit, the mirror ball). lights.lua kind
+   `cornell_panel` (8000 cd, range 10 m, the `rooms` pool).
+6. **The test world.** prefab_street has the three west of the punched office: A at (-46, -78), its doorway to the
+   north, away from the afternoon sun; B at (-62, -78), turned 150 degrees so its window faces the 14:00 sun; C at
+   (-78, -78). Five camera spots "cornell ..." in prefab_street.json.cameras.json; the same poses as teleports:
+   A `teleport -43.7 0.3 -80.2 5 225` (and `-48.3 0.3 -80.2 5 135`), B `teleport -58.9 0.3 -78.85 -18 255`,
+   C `teleport -75.7 0.3 -80.2 5 225`.
+7. **The test** (level_tests, `prefab_street_cornell_boxes_are_rooms_with_room_probes`): the three copies each have
+   one room of the paper's size; standing in its middle finds that copy's room; its grid is 125 probes (5 x 5 x 5),
+   all in the box; A's and C's lamps stand in their rooms (so they are held to them); each copy has indoor and outdoor
+   surfaces.
+
+**Measured** (RTX 3080, the viewer with RT_INPUT_LOCK=1; shots and sheets of views 0, 1, 12, 13, 17, 18 and
+`overlay probes on` in ~/Pictures/Raytracer/cornell/, `*_sheet.jpg`). These were shot with the working tree's
+mesh.frag, which had ADR-0653 (no shadow tint) in it:
+- Walking into A logs `[gi] room probes: 125 in 1 rooms of a model (cornell_box)`; 117 live, 8 dead (inside the
+  blocks). View 13 is one colour over the whole room: every surface reads the room's grid. The probe overlay shows
+  the orange room probes.
+- A at 21:30, lit only by its lamp (A_night): the walls' colours reach the probes. On the green wall the probes'
+  light (view 12) is red, (37, 6, 3) of 255, the light off the red wall across the room; on the red wall it is
+  green-tinted. On the tall block the red-facing face reads (28.9, 24.0, 19.0) and the front face (21.9, 19.0,
+  14.0): red over green 1.20 against 1.15. That is a visible tint on the walls and only a faint one on the blocks.
+  On the short block's green-facing side no green could be measured: weaker bleed than a path-traced Cornell box.
+- B at 14:00 (B_day): the window lays a patch of sun on the floor between the blocks. At the room's middle 4.9 m up,
+  `gi?` gives the room probes' light on a ceiling (facing down) 0.236 and on a floor (facing up) 0.098: the sunlit
+  floor lights the ceiling 2.4 times as much as the sky through the window lights the floor. View 12 shows a hot spot
+  on the short block, where one probe stands in the sunbeam.
+- C (C_night): the mirror ball reflects the red wall, the blocks and the lamp by the ray-traced reflections.
+- A at 14:00 (A_day): the daylight through the doorway, behind the camera, lights the blocks' front faces brighter
+  than the lamp does (pale blue-grey). The lamp-only test is at night, or with the doorway away from the view.
+
+**Not done / owed:**
+- Why the blocks show so little bleed: the 1.25 m grid smearing the wall light over a 1.65 m block, the point lamp
+  lighting the walls at a grazing angle (a real Cornell light is a panel), or the probes' sideways weighting. Not
+  chased.
+- A copy's rooms are found by looping over every copy with rooms each frame (three here). A level with many would
+  want a spatial lookup.
+- A moved copy (the editor's gizmo) keeps its old grid until the camera leaves and comes back: the key is the copy,
+  not where it is.
+- Copies drawn in batches (PrefabBatches: a lot's prefabs) carry no ModelRooms; only stamped ones have rooms.

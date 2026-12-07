@@ -363,6 +363,136 @@
         -9.0
       ],
       "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell A: lamp only (21:30), from the red front corner",
+      "position": [
+        -43.7,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell A: from the green front corner, the red wall",
+      "position": [
+        -48.3,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.91865,
+        -0.309017,
+        0.246152
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell B: the sun patch from the back corner (14:00)",
+      "position": [
+        -58.9,
+        1.7,
+        -78.85
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.482963,
+        -0.258819,
+        0.836516
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell B: behind the tall block toward the window",
+      "position": [
+        -60.9,
+        1.7,
+        -79.9
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell C: the mirror ball",
+      "position": [
+        -75.7,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
     }
   ],
   "version": 1
