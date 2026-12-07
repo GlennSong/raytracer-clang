@@ -382,6 +382,7 @@ void CityPossessSystem::updateCamera(engine::FrameContext& ctx) {
             : 1.0f;
     ctx.view.camera = follow_.cameraState(aspect);
     ctx.view.activeCameraEntity = Entity{};
+    ctx.view.playerEye = false;
 }
 
 // WHAT THE AGENT CAN SEE (ADR-0091). The menu a director chooses from, and the

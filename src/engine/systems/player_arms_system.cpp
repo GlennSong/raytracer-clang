@@ -80,9 +80,11 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             if (!player.valid()) player = e;
         });
     const PlayerPose* pose = player.valid() ? world.get<PlayerPose>(player) : nullptr;
-    // ...and only while the view IS the player's eye: a spectate camera, a cutscene, the freecam are elsewhere
+    // ...and only while the view IS the player's eye (#388): the camera pinned to the player (RenderView::playerEye,
+    // CameraSystem) -- a free camera, a `camera` pose, a scripted shot, a spectate view are not, even standing at the
+    // player's head (the Cornell reference shots drew the arms over the floor) -- and near the body (a teleport's frame)
     const Transform* body = player.valid() ? world.get<Transform>(player) : nullptr;
-    const bool atEye = body && (ctx.view.camera.position - body->position).length() < 1.2;
+    const bool atEye = ctx.view.playerEye && body && (ctx.view.camera.position - body->position).length() < 1.2;
     const bool visible = pose && atEye && pose->mode != PlayerPose::Mode::Hidden && !ctx.xr.active &&
                          !ctx.settings.getBool("playerThirdPerson", false) && !world.has<InVehicle>(player) &&
                          !world.has<Seated>(player) && !ctx.view.activeCameraEntity.valid();

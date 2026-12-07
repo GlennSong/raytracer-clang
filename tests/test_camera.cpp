@@ -2,6 +2,14 @@
 
 #include "../src/engine/camera/fly_camera_controller.h"
 #include "../src/engine/camera/orbit_camera_controller.h"
+#include "../src/engine/asset_manager.h"
+#include "../src/engine/frame_stats.h"
+#include "../src/engine/mesh_uploader.h"
+#include "../src/engine/system.h"
+#include "../src/engine/control/control_commands.h"
+#include "../src/engine/systems/camera_system.h"
+#include "../src/renderer/renderer.h"
+#include <memory>
 
 using namespace engine;  // namespace migration (ADR-0015)
 
@@ -163,4 +171,71 @@ TEST_CASE(fly_scroll_throttles_speed) {
     Vec3 before = fly.eye;
     fly.update(in, 0.016);
     CHECK_APPROX(fly.eye.z, before.z, 1e-12);
+}
+
+// THE PLAYER'S OWN EYE (#388): the first-person arms draw only while the view is the fly camera pinned to the player.
+// A `camera` pose (CameraPoseRequest) detaches it -- a scripted shot, even taken at the player's head, is not the
+// player's eye -- and re-attaching makes it so again.
+TEST_CASE(the_view_is_the_players_eye_only_while_the_camera_is_pinned_to_the_player) {
+    CHECK(viewIsPlayerEye(false, false, true, true));
+    CHECK(!viewIsPlayerEye(true, false, true, true));    // a placed camera
+    CHECK(!viewIsPlayerEye(false, true, true, true));    // the chase rig
+    CHECK(!viewIsPlayerEye(false, false, false, true));  // the orbit camera
+    CHECK(!viewIsPlayerEye(false, false, true, false));  // the free camera
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader{*renderer};
+    AssetManager assets{uploader};
+    World world;
+    RenderView view;
+    SimClock clock;
+    Settings settings;
+    JobSystem jobs{0};
+    EventBus events;
+    DebugDraw debug;
+    AudioEngine audio;
+    FrameStats stats;
+    InputState input;
+    InputMap actions;
+    PlayerInputs players;
+    XrState xr;
+    bool quit = false;
+    StateTransition transition;
+    ControlCommands commands;
+    settings.setString("cameraMode", "fly");
+    settings.setBool("cameraDetachFastTravel", false);
+    CameraSystem cameras;
+    auto ctx = [&]() {
+        return FrameOwners(world, *renderer, assets, view, clock, settings, jobs, events, debug, audio, stats, input, actions,
+                           players, xr, quit, transition, &commands)
+            .context(1280, 720, 1280, 720, 1.0 / 60.0, 1.0, false);
+    };
+    {
+        FrameContext c = ctx();
+        cameras.onStart(c);
+    }
+    cameras.flyController().positionLocked = true;   // (PlayerSystem pins it in play)
+    {
+        FrameContext c = ctx();
+        cameras.update(c);
+    }
+    CHECK(view.playerEye);
+    // a `camera` pose at the player's own eye: detached, so not the player's eye
+    CameraPoseRequest pose;
+    pose.eye = cameras.flyController().eye;
+    events.publish(pose);
+    {
+        FrameContext c = ctx();
+        cameras.update(c);
+    }
+    CHECK(!cameras.flyController().positionLocked);
+    CHECK(!view.playerEye);
+    // re-attached (the F key's toggle): the player's eye again
+    CameraDetachRequest attach;
+    attach.mode = 0;
+    events.publish(attach);
+    {
+        FrameContext c = ctx();
+        cameras.update(c);
+    }
+    CHECK(view.playerEye);
 }

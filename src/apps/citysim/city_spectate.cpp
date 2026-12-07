@@ -229,6 +229,7 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
         : 1.0f;
     ctx.view.camera = follow_.cameraState(aspect);
     ctx.view.activeCameraEntity = engine::Entity{};   // a controller view, not a placed cam
+    ctx.view.playerEye = false;
 }
 
 }  // namespace citysim

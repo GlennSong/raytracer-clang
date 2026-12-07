@@ -54,6 +54,10 @@ struct RenderView {
     // editor controllers drive it). Lets the render system hide that entity's
     // gizmo — you don't draw the camera you are inside of.
     Entity activeCameraEntity;
+    // THE VIEW IS THE PLAYER'S OWN EYE (#388): the fly camera pinned to the player (CameraSystem), no placed camera, no
+    // chase rig, no free camera, no spectate or possess view. What is drawn only for the player's own first-person
+    // view (the arms) asks this, not where the camera happens to stand.
+    bool playerEye = false;
     // Explicit per-eye matrices when a headset drives the view, produced by
     // XrCameraSystem (which also rewrites `camera` to follow the head, so
     // culling/audio/Lua stay coherent). Inactive by default.
