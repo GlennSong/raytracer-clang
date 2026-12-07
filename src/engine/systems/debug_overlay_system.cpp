@@ -466,7 +466,8 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
             ImGui::Checkbox("lit##giprobes", &ctx.renderer.probesShaded);
         }
         ImGui::Checkbox("HDR Environment", &ctx.renderer.environmentMapEnabled);
-        ImGui::Checkbox("Foliage Depth Prepass", &ctx.renderer.depthPrepassEnabled);
+        // (ADR-0651: on Vulkan the near opaque scene's depth + normals, which the ambient occlusion needs; Metal: foliage)
+        ImGui::Checkbox("Depth Prepass", &ctx.renderer.depthPrepassEnabled);
         const char* fpsOptions[] = {"Uncapped", "30", "60"};
         int fpsIdx = (ctx.renderer.targetFps == 30) ? 1 : (ctx.renderer.targetFps == 60) ? 2 : 0;
         if (ImGui::Combo("FPS Cap", &fpsIdx, fpsOptions, 3)) {

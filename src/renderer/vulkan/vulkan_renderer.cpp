@@ -360,6 +360,7 @@ struct GtaoPush {
     float invProjection[16];   // clip (y down) -> view
     float params[4];           // x radius (m), y intensity, z AO texels per metre at 1 m, w slices
     float params2[4];          // x steps per side, y z the far fade (m), w 1: on
+    float params3[4];          // x this frame's turn of the sample pattern (0..63); yzw unused
 };
 static_assert(sizeof(GtaoPush) <= 128, "gtao push constants must fit the guaranteed 128 bytes");
 
@@ -3526,6 +3527,9 @@ void VulkanRenderer::Impl::recordAo(VkCommandBuffer cmd) {
     push.params2[1] = kAoFadeNear;
     push.params2[2] = kAoFadeFar;
     push.params2[3] = ssaoEnabledFrame && prepassFrame ? 1.0f : 0.0f;
+    // (the pattern turns every frame, through 64 turns, so a temporal filter's history -- when there is one -- sees
+    // every sample; today the blur alone smooths each frame's)
+    push.params3[0] = static_cast<float>(frameCounter % 64u);
     vkCmdPushConstants(cmd, gtaoPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(GtaoPush), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);

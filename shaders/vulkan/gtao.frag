@@ -27,6 +27,7 @@ layout(push_constant) uniform Push {
     mat4 invProjection;   // clip (Vulkan's, y down) to view space
     vec4 params;          // x radius (m), y intensity (share applied), z pixels per metre at 1 m depth (AO texels), w slices
     vec4 params2;         // x steps per side, y z the far fade (m), w 1: on
+    vec4 params3;         // x this frame's turn of the pattern (0..63)
 } pc;
 
 layout(location = 0) in vec2 inUV;
@@ -46,7 +47,6 @@ float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00
 
 void main() {
     const ivec2 full = textureSize(depthTex, 0);
-    const vec2 aoSize = vec2(full) * 0.5;
     const ivec2 centre = clamp(ivec2(inUV * vec2(full)), ivec2(0), full - 1);
     const float depth = texelFetch(depthTex, centre, 0).r;
     if (depth <= 0.0 || pc.params2.w < 0.5) {   // the sky (reverse-Z far = 0), or the occlusion off
@@ -73,8 +73,13 @@ void main() {
     const float falloffRange = 0.615 * radius;
     const float falloffMul = -1.0 / falloffRange;
     const float falloffAdd = (radius - falloffRange) / falloffRange + 1.0;
-    const float noiseSlice = ign(gl_FragCoord.xy);
-    const float noiseStep = ign(gl_FragCoord.xy + vec2(5.588238, 5.588238) * 3.0);
+    // the pattern's turn: per pixel, and moved on every frame (Jimenez's temporal step of the same noise, 5.588238 px a
+    // frame), so a temporal filter's history -- none yet -- would see every turn; the blur smooths each frame's alone
+    const vec2 frameShift = vec2(5.588238) * pc.params3.x;
+    const float noiseSlice = ign(gl_FragCoord.xy + frameShift);
+    // (the steps' noise from the same dither on the transposed pixel: a shift of the same one would only add a constant
+    // to the slices' and turn both together)
+    const float noiseStep = ign(gl_FragCoord.yx + frameShift);
     // (a sample nearer than ~1.3 texels reads the centre's own texel)
     const float minS = 1.3 / min(radiusPx, 256.0);
 
