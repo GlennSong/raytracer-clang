@@ -29389,3 +29389,22 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 - Metal: has GTAO but still multiplies the whole frame (post_composite.metal, `aoFloor`); owes the indirect-only apply and a full prepass (its foliage prepass is the seed). WebGPU: a hemisphere kernel and the same multiply. Nothing built on Linux changed for either (renderer.h's AO fields are as they were).
 - TAA: when it lands its history replaces the blur, and the prepass writes its motion vectors.
 - The object tag is the instance origin hashed to 8 bits: one-in-256 collisions, and a merged static mesh is one object.
+
+**Since then (2026-12-07, "the GTAO maps look a lot better, but when they're composited I don't see them"):** the AO
+does reach the lighting; a light the AO was never meant to touch drowns it. Two debug views were added to show it
+(21a69eeb): **view 17, the AO as applied** (the visibility mesh.frag multiplied the indirect light by; magenta where
+the upsample found no AO texel at the surface's depth and so gave none) and **view 18, the light by source** (each
+source's share of a surface's lit brightness: red the light from all round, green the lamps, blue the sun and moon).
+Measured at the office and kerb spots above, on the pixels whose AO is under 0.8:
+- view 17 matches view 1 (office: GTAO 0.68, applied 0.61 with the material maps; magenta only on glass and the
+  panes' edges), so the depth-matched upsample, the AO target's binding and size and the on switch are all right;
+- yet the frame with AO on is only 4% darker there than with it off (office; kerb 8%), because view 18 shows the
+  **sun** is 69% of that light indoors (kerb 44%) while view 5 shows those surfaces in full sun shadow. That light is
+  ADR-0017's artistic shadow tint: a shadowed point takes `mix(1, tint, strength)` of the sun, about 15% of full
+  sunlight with the defaults (strength 0.95, tint 0.09/0.11/0.17), through walls and ceilings alike, as direct light
+  that the AO does not darken. Before this ADR the composite's multiply darkened it too, which is why the AO showed.
+- With the tint off (strength 1, tint black: the debug panel's Shadows sliders) the same pixels are 94% light from
+  all round and the AO darkens them 15% (office; 22% at the kerb, 25% where AO is under 0.6); auto exposure keeps the
+  frame's brightness (office mean grey 84 -> 82), the room shades from its windows, and the kerb's open shade turns
+  sky-blue. Shots: ~/Pictures/Raytracer/gtao/apply_a_* (as is) and apply_notint_* (tint off), each with views 1,
+  17, 18. Whether the physical sky drops the tint is Glenn's call (it changes every level's shadows).
