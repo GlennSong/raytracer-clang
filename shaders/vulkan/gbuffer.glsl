@@ -4,6 +4,7 @@
 // split-sum F0 * scale + bias, its luminance, times the ambient shadow), so the rays replace exactly the reflection
 // the probes gave. One encoding, every writer and reader (mesh.frag, mesh_wire.frag, ssao, ssr, the composite, the
 // rays).
+#include "hash.glsl"
 
 vec2 gbufOct(vec3 n) {
     n /= max(abs(n.x) + abs(n.y) + abs(n.z), 1e-6);
@@ -25,6 +26,19 @@ vec3 gbufNormal(vec4 t) {
 float gbufRoughness(vec4 t) { return mod(floor(t.b * 255.0 + 0.5), 128.0) / 127.0; }
 bool gbufIndoor(vec4 t) { return t.b * 255.0 + 0.5 >= 128.0; }
 float gbufSpecular(vec4 t) { return t.a; }
+// THE PREPASS'S MEANING OF THE SAME TARGET (ADR-0651): before the scene pass the depth prepass (mesh.frag with
+// DEPTH_PREPASS) writes what the ambient occlusion (gtao.frag) reads and nothing else -- rg the surface's own world
+// normal (not normal-mapped), octahedral, turned to the viewer; b 1 where its material carries a baked occlusion map
+// (its own crevices are already dark); a an 8-bit tag of the object it belongs to (its instance's origin, hashed), so
+// the occlusion can tell a crevice of the object itself from another object's contact. The scene pass then draws
+// over every one of those pixels with the encoding above.
+vec4 prepassEncode(vec3 n, bool bakedOcclusion, vec3 objectOrigin) {
+    const uvec3 b = uvec3(ivec3(floor(objectOrigin * 8.0)));
+    const uint h = hashCell(b.x, b.y, b.z);
+    return vec4(gbufOct(normalize(n)), bakedOcclusion ? 1.0 : 0.0, float(h & 255u) / 255.0);
+}
+bool prepassBaked(vec4 t) { return t.b > 0.5; }
+float prepassObject(vec4 t) { return t.a; }
 // (read the packed channel at its nearest texel: a filtered read mixes the indoor bit into the roughness at an edge)
 vec4 gbufFetch(sampler2D t, vec2 uv) {
     const ivec2 sz = textureSize(t, 0);

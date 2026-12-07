@@ -793,6 +793,9 @@ struct RenderStats {
     // colour pass" was an inference rather than a measurement.
     uint32_t shadowCasters = 0;
     uint32_t shadowTerrainNodes = 0;
+    // Draws the depth prepass recorded (ADR-0651: the near opaque scene, drawn again before the colour pass); not in
+    // drawCalls
+    uint32_t prepassDraws = 0;
     // MONOTONIC totals since startup (not per-frame) — the frame ledger diffs
     // them to get "resources created during this frame", the signature of a
     // hitch caused by creating something mid-play rather than by steady cost.
@@ -1338,12 +1341,14 @@ public:
     // "hdr" key clear it on load; this is the live override.
     bool environmentMapEnabled = true;
 
-    // Depth prepass for alpha-cut foliage (perf). Foliage uses discard, which
-    // forces late depth testing — every overlapping leaf card runs the full lit
-    // shader (huge overdraw close-up). When on, foliage is drawn twice: a cheap
-    // depth-only prepass that writes the nearest leaf depth, then the lit pass
-    // with early depth tests + an Equal/no-write depth state, so only the
-    // front-most leaf per pixel is shaded. Off = legacy single-pass foliage.
+    // THE DEPTH PREPASS (ADR-0651). The near opaque scene is drawn once before the
+    // lit pass, writing only depth and its surface normals; the lit pass then
+    // draws those things depth-Equal with no write, so each pixel is shaded once
+    // (alpha-cut foliage's overdraw included), and the ambient occlusion is
+    // computed from it before the lighting, which applies it to indirect light
+    // only. Vulkan: the near opaque scene (within the AO's reach) and the terrain;
+    // off = no prepass and no ambient occlusion. Metal: foliage only (its seed;
+    // the rest is owed). RT_NO_PREPASS=1 turns it off for an A/B.
     bool depthPrepassEnabled = true;
 
     // Vegetation draw-distance override (live tuning, to balance against fog).
@@ -1449,12 +1454,17 @@ public:
         float maxRoughness  = 0.6f;   // surfaces rougher than this don't reflect
     } ssrParams;
 
-    // SSAO tuning parameters
+    // Ambient occlusion tuning (the `ssao.*` settings keys). Vulkan (GTAO, ADR-0651):
+    // radius is how far (m) a surface looks for what hides its sky, intensity the
+    // share of the computed occlusion applied (1 = all), directions the slices
+    // round each pixel, steps the samples along each side of a slice; bias and
+    // temporal are Metal's only. aoFloor is the Metal and WebGPU interim (their
+    // composite still multiplies the whole frame by the AO); Vulkan has no floor.
     struct SSAOParams {
         float radius    = 1.5f;
         float intensity = 0.8f;
         float bias      = 0.05f;
-        float aoFloor   = 0.15f;   // darkest the composite AO multiply can go
+        float aoFloor   = 0.15f;   // (Metal, WebGPU) darkest the composite AO multiply can go
         int directions  = 4;       // angular samples -> less banding (live-tunable)
         int steps       = 5;       // radial samples -> smoother (live-tunable)
         float temporal  = 0.9f;    // history blend weight: higher = steadier but

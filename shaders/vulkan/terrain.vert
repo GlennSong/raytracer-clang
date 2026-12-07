@@ -35,6 +35,7 @@ layout(location = 5) flat out vec3 outInstanceOrigin;   // mesh.frag's (unused f
 layout(location = 6) out vec3 outUvBlend;
 layout(location = 7) flat out vec4 outImpA;
 layout(location = 8) flat out vec4 outImpB;
+invariant gl_Position;   // (the depth prepass and the scene pass must agree bit for bit: ADR-0651)
 
 void main() {
     float dist = distance(g.cameraPosition.xyz, inPosition);

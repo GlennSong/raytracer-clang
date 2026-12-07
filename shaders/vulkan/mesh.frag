@@ -639,7 +639,7 @@ void main() {
         if (b.y > b.x && smoothstep(b.x, b.y, d) <= 1.0 - thr) discard;
         if (b.w > b.z && 1.0 - smoothstep(b.z, b.w, d) <= thr) discard;
     }
-#ifndef PROBE_CAPTURE
+#if !defined(PROBE_CAPTURE) && !defined(DEPTH_PREPASS)
     // THE GROUND UNDER THE SEA (ADR-0631 follow-up): the sea absorbs SEA_ABSORB a metre, so under SEA_HIDDEN of water
     // (ln 255 / 0.6 = 9.2 m, and 3 m for a storm's trough) it passes under 1/255 of the floor: the floor there is
     // drawn dark instead of shaded layer by layer. Shading the whole seabed under an opaque sea cost ~4 ms of a sea
@@ -1064,6 +1064,18 @@ void main() {
     }
     // FLAG_FRONT_ONLY (128): the back of this surface does not exist.
     if ((pc.surfaceFlags.y & 128u) != 0u && dot(N, g.cameraPosition.xyz - inWorldPos) < 0.0) discard;
+#ifdef DEPTH_PREPASS
+    // THE DEPTH PREPASS (mesh_prepass.frag.spv, this file with DEPTH_PREPASS; ADR-0651): every cut above has been
+    // made -- alpha, the LOD bands' dither, the sea map's dry cells, the front-only backs -- exactly as the scene pass
+    // will make it, so the depth written here is the depth the scene pass then draws at (depth-equal, no write). What
+    // the ambient occlusion reads (gbuffer.glsl prepassEncode): the surface's own normal turned to the viewer, whether
+    // its material has a baked occlusion map, and which object it is. Nothing below (the lighting) runs.
+    {
+        const vec3 nv = dot(geomN, g.cameraPosition.xyz - inWorldPos) < 0.0 ? -geomN : geomN;
+        outColor = prepassEncode(nv, (texFlags & 8u) != 0u, inInstanceOrigin);
+        return;
+    }
+#endif
     // Normal map (bit 2): perturb N in tangent space. Gram-Schmidt the tangent
     // against N, then T,B,N form the TBN basis (ported from lighting.metal).
     if ((texFlags & 4u) != 0u && (pc.surfaceFlags.y & (1u << 23)) != 0u) {

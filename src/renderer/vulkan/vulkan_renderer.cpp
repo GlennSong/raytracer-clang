@@ -1152,6 +1152,27 @@ struct VulkanRenderer::Impl {
     VkPipeline wirePipelinePacked = VK_NULL_HANDLE;
     VkPipeline transparentPipelinePacked = VK_NULL_HANDLE;
     VkPipeline overlayPipelinePacked = VK_NULL_HANDLE;
+    // THE DEPTH PREPASS (ADR-0651): before the scene pass, every opaque thing within the ambient occlusion's reach is
+    // drawn once through the scene pass's own vertex stage (wind, waves, crowds: mesh.vert) and mesh.frag's cuts
+    // (DEPTH_PREPASS), writing depth and what the occlusion reads (gbuffer.glsl prepassEncode) into the normal
+    // target. The scene pass then loads that depth and draws those same items depth-EQUAL with no depth write (each
+    // pixel shaded once); everything else (far, transparent, water, overlay) draws as it always did. Culled and
+    // two-sided, each with its standard-vertex twin, and the terrain's.
+    VkRenderPass prepassRenderPass = VK_NULL_HANDLE;
+    VkFramebuffer prepassFramebuffer = VK_NULL_HANDLE;
+    VkPipeline prepassCulled = VK_NULL_HANDLE, prepassCulledPacked = VK_NULL_HANDLE;
+    VkPipeline prepassTwoSided = VK_NULL_HANDLE, prepassTwoSidedPacked = VK_NULL_HANDLE;
+    VkPipeline prepassTerrain = VK_NULL_HANDLE;
+    VkPipeline meshEqCulled = VK_NULL_HANDLE, meshEqCulledPacked = VK_NULL_HANDLE;     // the scene pass over it
+    VkPipeline meshEqTwoSided = VK_NULL_HANDLE, meshEqTwoSidedPacked = VK_NULL_HANDLE;
+    VkPipeline terrainEq = VK_NULL_HANDLE;
+    bool prepassReady = false;  // its pipelines were made
+    bool prepassFrame = true;   // Renderer::depthPrepassEnabled, and not RT_NO_PREPASS=1 (the A/B)
+    // how far the prepass draws (m): the occlusion has faded out past it (gtao.frag's far fade)
+    static constexpr float kPrepassReach = 350.0f;
+    // THE MATERIAL SETS OF THIS FRAME'S QUEUE, by item (drawQueue's index): made once, by whichever pass draws an item
+    // first (the prepass or the scene pass), and bound again by the other
+    std::vector<VkDescriptorSet> frameMaterialSets;
     // what uploadMesh chose, live, for memoryReport: meshes and vertex bytes per VertexFit,
     // and what the standard vertex saved against the full one
     long meshesByFit[3] = {0, 0, 0};
@@ -2626,17 +2647,21 @@ bool VulkanRenderer::Impl::createRenderPass() {
     color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     color.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
+    // The normal target and the depth come from the depth prepass (ADR-0651), which cleared them and drew the near
+    // opaque scene: loaded, in the layouts the prepass left them in (the occlusion sampled them in between).
     VkAttachmentDescription normal = color;
     normal.format = VK_FORMAT_R8G8B8A8_UNORM;
+    normal.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    normal.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
     VkAttachmentDescription depth{};
     depth.format = kDepthFormat;
     depth.samples = VK_SAMPLE_COUNT_1_BIT;
-    depth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;   // SSAO samples it
+    depth.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;   // the post passes sample it
     depth.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     depth.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    depth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    depth.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
     depth.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
     std::array<VkAttachmentReference, 2> colorRefs{
@@ -2658,8 +2683,10 @@ bool VulkanRenderer::Impl::createRenderPass() {
     // EARLY/LATE fragment tests) retire. The post-target passes (bloom/AO/SSR/
     // DOF) already carry this FRAGMENT_SHADER edge; the scene pass predates the
     // idiom and raced — geometry vanished view-dependently as N+1's clear
-    // clobbered depth mid-read. WAR only, so no srcAccessMask is needed
-    // (contents are discarded via initialLayout UNDEFINED).
+    // clobbered depth mid-read. Since the depth prepass (ADR-0651) the normal
+    // target and the depth are LOADED: the prepass's writes must be visible and
+    // the occlusion's reads of them (FRAGMENT_SHADER) done before this pass
+    // writes over them; the HDR target is still cleared (WAR).
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     deps[0].dstSubpass = 0;
     deps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
@@ -2667,9 +2694,12 @@ bool VulkanRenderer::Impl::createRenderPass() {
                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
     deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    deps[0].srcAccessMask = 0;
-    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                           VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                           VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
                             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     // Scene color + depth writes must be visible to the SSAO/composite reads.
     deps[1].srcSubpass = 0;
@@ -2693,6 +2723,55 @@ bool VulkanRenderer::Impl::createRenderPass() {
 
     if (vkCreateRenderPass(device, &info, nullptr, &renderPass) != VK_SUCCESS) {
         LOG_ERROR("[vulkan] vkCreateRenderPass failed");
+        return false;
+    }
+
+    // THE DEPTH PREPASS's (ADR-0651): the normal target (what the occlusion reads, gbuffer.glsl prepassEncode) and
+    // the depth, both cleared, both left for sampling. Room for more colour targets after the first (a motion-vector
+    // target for a temporal filter: the prepass already runs the full vertex path).
+    VkAttachmentDescription pNormal = normal;
+    pNormal.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    pNormal.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    pNormal.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentDescription pDepth = depth;
+    pDepth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    pDepth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    std::array<VkAttachmentDescription, 2> pAttachments{pNormal, pDepth};
+    VkAttachmentReference pColorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference pDepthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription pSub{};
+    pSub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    pSub.colorAttachmentCount = 1;
+    pSub.pColorAttachments = &pColorRef;
+    pSub.pDepthStencilAttachment = &pDepthRef;
+    std::array<VkSubpassDependency, 2> pDeps{};
+    // in: the last frame's readers of the depth and the normal target -- post passes (fragment) and the occlusion
+    // reduce / reflection rays (compute) -- are done before the clear (WAR)
+    pDeps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    pDeps[0].dstSubpass = 0;
+    pDeps[0].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                            VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    pDeps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    pDeps[0].srcAccessMask = 0;
+    pDeps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    // out: its writes visible to the occlusion's reads
+    pDeps[1].srcSubpass = 0;
+    pDeps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    pDeps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    pDeps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    pDeps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    pDeps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo pInfo{};
+    pInfo.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    pInfo.attachmentCount = static_cast<uint32_t>(pAttachments.size());
+    pInfo.pAttachments = pAttachments.data();
+    pInfo.subpassCount = 1;
+    pInfo.pSubpasses = &pSub;
+    pInfo.dependencyCount = static_cast<uint32_t>(pDeps.size());
+    pInfo.pDependencies = pDeps.data();
+    if (vkCreateRenderPass(device, &pInfo, nullptr, &prepassRenderPass) != VK_SUCCESS) {
+        LOG_ERROR("[vulkan] depth prepass render pass creation failed");
         return false;
     }
     return true;
@@ -2747,6 +2826,14 @@ bool VulkanRenderer::Impl::createSceneFramebuffer() {
     info.layers = 1;
     if (vkCreateFramebuffer(device, &info, nullptr, &sceneFramebuffer) != VK_SUCCESS) {
         LOG_ERROR("[vulkan] scene framebuffer creation failed");
+        return false;
+    }
+    const std::array<VkImageView, 2> prepassViews{normalView, depthView};   // (the depth prepass's, ADR-0651)
+    info.renderPass = prepassRenderPass;
+    info.attachmentCount = static_cast<uint32_t>(prepassViews.size());
+    info.pAttachments = prepassViews.data();
+    if (vkCreateFramebuffer(device, &info, nullptr, &prepassFramebuffer) != VK_SUCCESS) {
+        LOG_ERROR("[vulkan] depth prepass framebuffer creation failed");
         return false;
     }
     return true;
@@ -6310,6 +6397,37 @@ bool VulkanRenderer::Impl::createPipeline() {
     // shader modules are still alive.
     raster.cullMode = VK_CULL_MODE_BACK_BIT;
     VkResult resultCulled = createTwin(&meshPipelineCulled, &meshPipelineCulledPacked);
+    // THE DEPTH PREPASS (ADR-0651): its pipelines (mesh.frag with DEPTH_PREPASS into the prepass's one colour target,
+    // depth written as the scene pass writes it), and the scene pass's over what it drew -- depth-EQUAL, no write, so
+    // each pixel there is shaded once. Culled and two-sided, each with its standard-vertex twin.
+    {
+        depthStencil.depthWriteEnable = VK_FALSE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        bool ok = createTwin(&meshEqCulled, &meshEqCulledPacked) == VK_SUCCESS;
+        raster.cullMode = VK_CULL_MODE_NONE;
+        ok = ok && createTwin(&meshEqTwoSided, &meshEqTwoSidedPacked) == VK_SUCCESS;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        VkShaderModule pfrag = ok ? loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_prepass.frag.spv") : VK_NULL_HANDLE;
+        if (pfrag) {
+            stages[1].module = pfrag;
+            info.renderPass = prepassRenderPass;
+            blend.attachmentCount = 1;
+            blend.pAttachments = &blendAttachment;
+            raster.cullMode = VK_CULL_MODE_BACK_BIT;
+            ok = createTwin(&prepassCulled, &prepassCulledPacked) == VK_SUCCESS;
+            raster.cullMode = VK_CULL_MODE_NONE;
+            ok = ok && createTwin(&prepassTwoSided, &prepassTwoSidedPacked) == VK_SUCCESS;
+            stages[1].module = frag;
+            info.renderPass = renderPass;
+            blend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
+            blend.pAttachments = blendAttachments.data();
+            vkDestroyShaderModule(device, pfrag, nullptr);
+        }
+        prepassReady = ok && pfrag;
+        if (!prepassReady) LOG_WARN("[vulkan] the depth prepass's pipelines failed: no prepass, no ambient occlusion");
+        raster.cullMode = VK_CULL_MODE_BACK_BIT;
+    }
     // THE PROBE CAPTURE'S PIPELINES (ADR-0372): the same state into the probe's three targets, mesh.frag compiled with
     // PROBE_CAPTURE; culled and two-sided, each with its standard-vertex twin
     if (!probeRenderPass && !createProbeTargets()) LOG_WARN("[vulkan] reflection probes: the capture targets failed");
@@ -6433,6 +6551,32 @@ bool VulkanRenderer::Impl::createPipeline() {
                                          VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     info.pVertexInputState = &vertexInputTerrain;
     VkResult cresult = createTwin(&terrainPipeline, nullptr);
+    // ...and the depth prepass's terrain (ADR-0651): the prepass's own, and the scene pass's over it
+    if (cresult == VK_SUCCESS && prepassReady) {
+        depthStencil.depthWriteEnable = VK_FALSE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        bool ok = createTwin(&terrainEq, nullptr) == VK_SUCCESS;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        if (VkShaderModule pfrag = ok ? loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_prepass.frag.spv") : VK_NULL_HANDLE) {
+            stages[1].module = pfrag;
+            info.renderPass = prepassRenderPass;
+            const VkPipelineColorBlendAttachmentState* was = blend.pAttachments;
+            const uint32_t wasCount = blend.attachmentCount;
+            blend.attachmentCount = 1;
+            blend.pAttachments = &blendAttachments[1];
+            ok = createTwin(&prepassTerrain, nullptr) == VK_SUCCESS;
+            blend.attachmentCount = wasCount;
+            blend.pAttachments = was;
+            info.renderPass = renderPass;
+            stages[1].module = cfrag;
+            vkDestroyShaderModule(device, pfrag, nullptr);
+        } else {
+            ok = false;
+        }
+        prepassReady = ok;
+        if (!ok) LOG_WARN("[vulkan] the depth prepass's terrain pipelines failed: no prepass, no ambient occlusion");
+    }
     // ...and its reflection-probe capture twin (ADR-0372): the ground the probes see
     if (probeRenderPass) {
         if (VkShaderModule pfrag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_probe.frag.spv")) {
@@ -7909,6 +8053,8 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     normalMemory = VK_NULL_HANDLE;
     if (sceneFramebuffer) vkDestroyFramebuffer(device, sceneFramebuffer, nullptr);
     sceneFramebuffer = VK_NULL_HANDLE;
+    if (prepassFramebuffer) vkDestroyFramebuffer(device, prepassFramebuffer, nullptr);
+    prepassFramebuffer = VK_NULL_HANDLE;
     if (hdrView) vkDestroyImageView(device, hdrView, nullptr);
     if (hdrImage) vkDestroyImage(device, hdrImage, nullptr);
     if (hdrMemory) vkFreeMemory(device, hdrMemory, nullptr);
@@ -8131,22 +8277,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     recordProbeRelight(cmd);    // ...and a few probes relit as the scene is now (ADR-0373)
     recordRayScene(cmd);        // the near acceleration structures for the reflection rays (ADR-0376)
 
-    // Scene pass → offscreen HDR + world-normal G-buffer (sky + geometry).
-    std::array<VkClearValue, 3> clears{};
-    clears[0].color = {{0.05f, 0.06f, 0.08f, 1.0f}};   // HDR
-    clears[1].color = {{0.5f, 0.5f, 1.0f, 0.0f}};      // normal (+Z, unused for sky)
-    clears[2].depthStencil = {0.0f, 0};                 // reverse-Z: far = 0
-
-    VkRenderPassBeginInfo rp{};
-    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp.renderPass = renderPass;
-    rp.framebuffer = sceneFramebuffer;
-    rp.renderArea.offset = {0, 0};
-    rp.renderArea.extent = swapchainExtent;
-    rp.clearValueCount = static_cast<uint32_t>(clears.size());
-    rp.pClearValues = clears.data();
-    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-
+    const uint32_t frameSlot = 0;   // (set 0's globals: the frame's view, ADR-0372)
     VkViewport viewport{};
     viewport.x = 0.0f;
     viewport.y = 0.0f;
@@ -8154,16 +8285,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     viewport.height = static_cast<float>(swapchainExtent.height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
-    vkCmdSetViewport(cmd, 0, 1, &viewport);
     VkRect2D scissor{{0, 0}, swapchainExtent};
-    vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    // Skybox first (fills the background; depth untouched), then geometry.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
-    const uint32_t frameSlot = 0;   // (set 0's globals: the frame's view, ADR-0372)
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipelineLayout, 0, 1,
-                            &descriptorSets[currentFrame], 1, &frameSlot);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
 
     // Geometry. The wireframe debug view (Renderer::wireframe) shares the mesh
     // pipeline layout: mode 1 replaces the fills with the LINE-mode wire pipeline;
@@ -8204,6 +8326,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // `pipe` draws full-layout meshes, `pipePacked` its standard-vertex twin (ADR-0096); a
     // mesh draws through the one its layout needs. Both share pipelineLayout, so the bound
     // descriptor sets and push ranges survive the switch.
+    frameMaterialSets.assign(drawQueue.size(), VK_NULL_HANDLE);
     auto recordGeometry = [&](const std::vector<const DrawItem*>& items, VkPipeline pipe, VkPipeline pipePacked,
                               bool wire, bool countStats) {
         VkPipeline bound = VK_NULL_HANDLE;
@@ -8227,8 +8350,10 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
                 push.albedoMetallic[1] = wireColor[1];
                 push.albedoMetallic[2] = wireColor[2];
             } else {
-                // Material textures (set 1): a transient set from this frame's pool.
-                const VkDescriptorSet matSet = allocMaterialSet(item);
+                // Material textures (set 1): a transient set from this frame's pool, made by the first pass to draw
+                // the item (the depth prepass or the scene pass) and reused by the next
+                VkDescriptorSet& matSet = frameMaterialSets[static_cast<std::size_t>(itemPtr - drawQueue.data())];
+                if (matSet == VK_NULL_HANDLE) matSet = allocMaterialSet(item);
                 if (matSet == VK_NULL_HANDLE) continue;
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 1, 1,
                                         &matSet, 0, nullptr);
@@ -8256,20 +8381,78 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         }
     };
 
+    // THE DEPTH PREPASS (ADR-0651): the opaque things and the terrain within the occlusion's reach (and grass never:
+    // a lawn's blades would occlude the ground they stand on), drawn first for depth and what the occlusion reads.
+    // FLAG_TWO_SIDED selects the unculled variant per batch (Metal parity: issuePass sets encoder cull mode per
+    // batch; here it picks the pipeline). The pass always runs -- it is what clears the depth and the normal target
+    // -- with nothing in it when the prepass is off (Renderer::depthPrepassEnabled, RT_NO_PREPASS=1) or in the
+    // wireframe-only view.
+    const bool prepassOn = prepassFrame && prepassReady && wireframeFrame != 1;
+    auto inPrepass = [&](const DrawItem* it) {
+        if (!prepassOn || (it->push.surfaceFlags[1] & RenderMaterial::FLAG_GRASS)) return false;
+        if (it->worldRadius < 0.0f) return true;   // (no bounds: it may be anywhere)
+        const float dx = it->worldCenter[0] - cx, dy = it->worldCenter[1] - cy, dz = it->worldCenter[2] - cz;
+        return std::sqrt(dx * dx + dy * dy + dz * dz) - it->worldRadius < kPrepassReach;
+    };
+    std::vector<const DrawItem*> preCulled, preTwoSided, preTerrain, opaqueCulled, opaqueTwoSided, terrainRest;
+    opaqueCulled.reserve(opaque.size());
+    for (const DrawItem* it : opaque) {
+        const bool two = (it->push.surfaceFlags[1] & RenderMaterial::FLAG_TWO_SIDED) != 0;
+        (inPrepass(it) ? (two ? preTwoSided : preCulled) : (two ? opaqueTwoSided : opaqueCulled)).push_back(it);
+    }
+    for (const DrawItem* it : terrainItems) (inPrepass(it) ? preTerrain : terrainRest).push_back(it);
+    {
+        std::array<VkClearValue, 2> pclears{};
+        pclears[0].color = {{0.5f, 0.5f, 1.0f, 0.0f}};   // normal (+Z, unused for sky)
+        pclears[1].depthStencil = {0.0f, 0};              // reverse-Z: far = 0
+        VkRenderPassBeginInfo prp{};
+        prp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        prp.renderPass = prepassRenderPass;
+        prp.framebuffer = prepassFramebuffer;
+        prp.renderArea.extent = swapchainExtent;
+        prp.clearValueCount = static_cast<uint32_t>(pclears.size());
+        prp.pClearValues = pclears.data();
+        vkCmdBeginRenderPass(cmd, &prp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        recordGeometry(preCulled, prepassCulled, prepassCulledPacked, /*wire=*/false, /*countStats=*/false);
+        recordGeometry(preTwoSided, prepassTwoSided, prepassTwoSidedPacked, /*wire=*/false, /*countStats=*/false);
+        recordGeometry(preTerrain, prepassTerrain, VK_NULL_HANDLE, /*wire=*/false, /*countStats=*/false);
+        vkCmdEndRenderPass(cmd);
+        stats.prepassDraws = static_cast<uint32_t>(preCulled.size() + preTwoSided.size() + preTerrain.size());
+    }
+
+    // Scene pass → offscreen HDR + world-normal G-buffer (sky + geometry), over the prepass's depth.
+    std::array<VkClearValue, 3> clears{};
+    clears[0].color = {{0.05f, 0.06f, 0.08f, 1.0f}};   // HDR (the normal target and the depth are loaded)
+    VkRenderPassBeginInfo rp{};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp.renderPass = renderPass;
+    rp.framebuffer = sceneFramebuffer;
+    rp.renderArea.offset = {0, 0};
+    rp.renderArea.extent = swapchainExtent;
+    rp.clearValueCount = static_cast<uint32_t>(clears.size());
+    rp.pClearValues = clears.data();
+    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+    // Skybox first (fills the background; depth untouched), then geometry.
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipelineLayout, 0, 1,
+                            &descriptorSets[currentFrame], 1, &frameSlot);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+
     if (wireframeFrame == 1) {
         recordGeometry(allItems, wirePipeline, wirePipelinePacked, /*wire=*/true, /*countStats=*/true);
     } else {
-        // FLAG_TWO_SIDED selects the unculled variant per batch (Metal parity:
-        // issuePass sets encoder cull mode per batch; here it picks the pipeline).
-        std::vector<const DrawItem*> opaqueCulled, opaqueTwoSided;
-        opaqueCulled.reserve(opaque.size());
-        for (const DrawItem* it : opaque)
-            ((it->push.surfaceFlags[1] & RenderMaterial::FLAG_TWO_SIDED) ? opaqueTwoSided
-                                                                         : opaqueCulled)
-                .push_back(it);
+        // what the prepass drew, depth-equal with no write; then the rest as before
+        recordGeometry(preCulled, meshEqCulled, meshEqCulledPacked, /*wire=*/false, /*countStats=*/true);
+        recordGeometry(preTwoSided, meshEqTwoSided, meshEqTwoSidedPacked, /*wire=*/false, /*countStats=*/true);
+        recordGeometry(preTerrain, terrainEq, VK_NULL_HANDLE, /*wire=*/false, /*countStats=*/true);
         recordGeometry(opaqueCulled, meshPipelineCulled, meshPipelineCulledPacked, /*wire=*/false, /*countStats=*/true);
         recordGeometry(opaqueTwoSided, meshPipeline, meshPipelinePacked, /*wire=*/false, /*countStats=*/true);
-        recordGeometry(terrainItems, terrainPipeline, VK_NULL_HANDLE, /*wire=*/false, /*countStats=*/true);
+        recordGeometry(terrainRest, terrainPipeline, VK_NULL_HANDLE, /*wire=*/false, /*countStats=*/true);
         // THE LIGHT PROBES SHOWN (`overlay probes on`): one draw, six vertices a probe slot, after the opaque geometry
         if (showProbesFrame && probesPipeline && giProbes > 1 && giSet.on) {
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, probesPipeline);
@@ -9129,6 +9312,12 @@ void VulkanRenderer::shutdown() {
     impl->overlayPipeline = VK_NULL_HANDLE;
     if (impl->terrainPipeline) vkDestroyPipeline(impl->device, impl->terrainPipeline, nullptr);
     impl->terrainPipeline = VK_NULL_HANDLE;
+    for (VkPipeline* p : {&impl->prepassCulled, &impl->prepassCulledPacked, &impl->prepassTwoSided, &impl->prepassTwoSidedPacked,
+                          &impl->prepassTerrain, &impl->meshEqCulled, &impl->meshEqCulledPacked, &impl->meshEqTwoSided,
+                          &impl->meshEqTwoSidedPacked, &impl->terrainEq}) {
+        if (*p) vkDestroyPipeline(impl->device, *p, nullptr);
+        *p = VK_NULL_HANDLE;
+    }
     for (VkPipeline* p : {&impl->meshPipelinePacked, &impl->meshPipelineCulledPacked, &impl->wirePipelinePacked,
                           &impl->transparentPipelinePacked, &impl->waterPipelinePacked, &impl->overlayPipelinePacked,
                           &impl->shadowPipelinePacked, &impl->shadowAlphaPipeline, &impl->shadowAlphaPipelinePacked}) {
@@ -9413,8 +9602,10 @@ void VulkanRenderer::shutdown() {
 
     if (impl->commandPool) vkDestroyCommandPool(impl->device, impl->commandPool, nullptr);
     if (impl->renderPass) vkDestroyRenderPass(impl->device, impl->renderPass, nullptr);
+    if (impl->prepassRenderPass) vkDestroyRenderPass(impl->device, impl->prepassRenderPass, nullptr);
     impl->commandPool = VK_NULL_HANDLE;
     impl->renderPass = VK_NULL_HANDLE;
+    impl->prepassRenderPass = VK_NULL_HANDLE;
 
     impl->destroyInstanceBuffers();
     impl->destroyCrowd();
@@ -11978,6 +12169,8 @@ void VulkanRenderer::endFrame() {
     impl->bloomKnee = bloomParams.knee;
     impl->bloomIntensity = bloomParams.intensity;
     impl->ssaoEnabledFrame = ssaoEnabled;
+    static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && std::string(e) == "1"; }();
+    impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)
     impl->ssaoRadius = ssaoParams.radius;
     impl->ssaoIntensity = ssaoParams.intensity;
     impl->ssaoBias = ssaoParams.bias;

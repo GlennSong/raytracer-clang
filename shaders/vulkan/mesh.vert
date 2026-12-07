@@ -59,6 +59,9 @@ layout(location = 6) out vec3 outUvBlend;   // FLAG_UV_BLEND (bit 23): the tange
 layout(location = 7) flat out vec4 outImpA;   // FLAG_IMPOSTOR_VIEWS (bit 24): the tree's centre and yaw; FLAG_GRASS: its ground's normal xz
 layout(location = 8) flat out vec4 outImpB;   // ...its window half extents Rb, Hh and its block's corner in the atlas
 layout(location = 9) flat out float outWet;   // how wet a person is (ADR-0616): the model's bottom row, its third place
+// (the depth prepass and the scene pass run this stage in two pipelines and the scene pass tests depth-EQUAL against
+// the prepass: the position must come out bit for bit the same in both, ADR-0651)
+invariant gl_Position;
 
 void main() {
     const bool grass = (pc.surfaceFlags.y & (1u << 17)) != 0u;   // FLAG_GRASS

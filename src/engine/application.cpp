@@ -211,7 +211,7 @@ void Application::renderFrame() {
                      << ") instances " << rs.totalInstances << " tris "
                      << rs.trianglesDrawn / 1000000.0 << "M shadowcasters "
                      << rs.shadowCasters << " (terrain " << rs.shadowTerrainNodes
-                     << ") overflow i"
+                     << ") prepass " << rs.prepassDraws << " overflow i"
                      << rs.instanceOverflow << "/s" << rs.shadowOverflow
                      << "/f" << rs.foliageOverflow;
             frames = 0;
