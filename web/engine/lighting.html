@@ -381,8 +381,9 @@ enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, C
     emission, a shading model on top of today's normal and roughness), <code>mesh.frag</code> (1,722 lines, every surface)
     split into material and lighting halves, grass and leaf transmission and the impostors' self-shadow turned into special
     shading models, and three backends restructured. The ADR keeps the door open: the froxel lists would serve a
-    deferred lighting pass unchanged, and deferred is worth revisiting for decals, for AO on the ambient term only
-    (today AO darkens direct light and emission too), or if a TAA velocity target makes a G-buffer nearly free.</p>
+    deferred lighting pass unchanged, and deferred is worth revisiting for decals or if a TAA velocity target makes a
+    G-buffer nearly free. (AO on the ambient term only did not need it: a depth prepass computes the occlusion before
+    the forward pass, which applies it to the indirect light alone, ADR-0651.)</p>
 
   <h2>Clustered lights</h2>
   <p>A <b>froxel</b> (frustum voxel) is one cell of the view frustum cut into a grid: screen tiles across, depth slices

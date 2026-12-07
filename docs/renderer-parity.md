@@ -74,7 +74,7 @@ How to read the columns:
 | Fog | ✅ | ✅ | ⚠️ | Aerial-perspective fog in `mesh.frag` (1-exp(-density·dist)), params via the globals UBO `fog` field. Vulkan fades toward the **sky** the surface occludes (d9003dd7; Metal's scattering sky does the same). WebGPU still fades toward the fixed `fog.rgb` — the old Vulkan behaviour that turned night distances white. |
 | Underwater (#58): absorption, caustics, Snell's window | ✅ | ❌ | ❌ | 2026-09-28, Vulkan only (`composite.frag` `underwaterScene`, driven by `SceneLighting::underwater` from UnderwaterSystem): per-channel absorption along each ray's underwater path, iterated-warp caustics on up-facing bed, the surface from below (sky disc inside ~48.6 deg, the depths mirrored outside). Device-verified on the RTX 3080 in river_valley's sea. Metal and WebGPU ignore the params (surface-level scenes unchanged). |
 | Transparency / alpha blending | 🟡 | ✅ | ❌ | Material `opacity < 1` routes to a blended pipeline (Vulkan: premultiplied, no depth write, normal G-buffer masked), drawn back-to-front after opaque. Vulkan has been in daily use through the glass work (Sept–Oct) but no formal device check is logged. **WebGPU has no transparent pass**: `opacity` is ignored, so glass, water panes and sprites draw opaque. |
-| Alpha-tested foliage + depth prepass | ✅ | ✅ | 🟡 | `mesh.frag` discards under the albedo alpha mask (FLAG_ALPHA_TEST) — the visual cutout. Metal also has the foliage depth prepass (`fragmentFoliageDepthInstanced`); on Vulkan/WebGPU that perf step is still a follow-up. |
+| Alpha-tested foliage + depth prepass | ✅ | ⚠️ | 🟡 | `mesh.frag` discards under the albedo alpha mask (FLAG_ALPHA_TEST) — the visual cutout. Vulkan (ADR-0651): ONE depth + normal prepass for the whole near opaque scene and the terrain (350 m), `mesh.frag` with DEPTH_PREPASS so its cuts match, the scene pass depth-equal over it; it feeds the ambient occlusion. Metal has the foliage-only prepass (`fragmentFoliageDepthInstanced`), owes the rest; WebGPU none. |
 
 ### Shadows
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -123,7 +123,7 @@ How to read the columns:
 | Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | ❌ | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal/WebGPU have no id 20 and draw the base colour. |
 | Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | ⚠️ | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal has `surfWater` albedo + wave relief (id 12) but not this composite. WebGPU has neither. |
 | Surf: breakers on a signed waterline distance | ✅ | ❌ | ❌ | ADR-0330 (92bc4f73). |
-| SSAO fades with camera distance | ✅ | ❌ | ❌ | ADR-0128: `ssao.frag` fades AO out over 120–350 m so the far kernel stops darkening whole hillsides. Metal's GTAO and `ssao.wgsl` have no distance fade. |
+| SSAO fades with camera distance | ✅ | ❌ | ❌ | ADR-0128: AO fades out over 120–350 m so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651). Metal's GTAO and `ssao.wgsl` have no distance fade. |
 
 ### Foliage & impostors (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -161,7 +161,8 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | Bloom | ✅ | ✅ | 🟡 | Device-verified on Vulkan. WebGPU: bright pass + separable blur. |
-| SSAO | ✅ | ✅ | 🟡 | Base verified; the Vulkan box-blur denoise (`ssao_blur.frag`) + IGN rotation are 🟡 (recent). Metal is GTAO; Vulkan/WebGPU a hemisphere kernel. |
+| SSAO | ✅ | ✅ | 🟡 | Vulkan (ADR-0651): GTAO (`gtao.frag`, multi-bounce + specular occlusion, baked-map objects not self-occluded) from the depth prepass, before the scene pass, applied in `mesh.frag` to the indirect light only; depth-aware blur `gtao_blur.frag`. Metal is GTAO but still multiplies the whole frame in its composite (`aoFloor`); WebGPU a hemisphere kernel, same multiply. Both owe the indirect-only apply. |
+| AO on indirect light only (not sun, moon, lamps) | ✅ | ❌ | ❌ | ADR-0651. Needs the occlusion before the lit pass (a depth prepass). |
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
 | SSR | 🟡 | ✅ | 🟡 | Base verified; the binary-search refinement is recent/unverified. |
 | Tonemap (ACES / AgX) + grade | ✅ | ✅ | 🟡 | Device-verified on Vulkan. |
@@ -308,6 +309,11 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   pass. Corrections from code: Vulkan instancing is real GPU instancing
   (ADR-0097), and Vulkan has no atmosphere, water-surface or star-disc shader
   (🟡 → ❌). Nothing was flipped to ✅ on Metal or WebGPU.
+- **2026-12-07 (Linux / RTX 3080):** the depth prepass + GTAO + indirect-only AO
+  (ADR-0651) run validation-clean of new errors (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
+  on prefab_street; the four message kinds left — terrain.vert's location 9, the
+  horizon map's first frames, GENERAL layouts at start — were there before).
+  Shots in ~/Pictures/Raytracer/gtao/.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

@@ -778,8 +778,15 @@
       (ADR-0368, 0378).</td></tr>
     <tr><td>Bloom</td><td>Three half-resolution draws: a soft-threshold bright pass (its threshold in pre-exposed units),
       then a horizontal and a vertical blur. The composite adds the result.</td></tr>
-    <tr><td>SSAO</td><td><b>Screen-space ambient occlusion</b>: darkening creases and contact points by testing a
-      hemisphere of samples round each pixel against the depth buffer. Half resolution, then a blur.</td></tr>
+    <tr><td>Depth prepass + ambient occlusion</td><td>Since ADR-0651 these run <i>before</i> the scene pass. The
+      <b>depth prepass</b> draws every opaque thing within 350 m once, writing only its depth and its surface's facing
+      (the same vertex stage and the same alpha cuts as the scene pass, <code>mesh.frag</code> compiled with
+      <code>DEPTH_PREPASS</code>); the scene pass then draws those things depth-equal, so each pixel is shaded once.
+      <b>Ambient occlusion</b> (how much of the sky a point can see) is computed from that depth by GTAO
+      (<code>gtao.frag</code>: for a few directions round each pixel, the highest the surroundings rise on each side,
+      and how much of the sky between them the surface faces), at half resolution, then a depth-aware blur
+      (<code>gtao_blur.frag</code>). <code>mesh.frag</code> applies it to the light from all round only (sky, probes,
+      reflections), never to the sun, the moon or a lamp.</td></tr>
     <tr><td>SSR</td><td><b>Screen-space reflections</b>: each pixel's reflection ray is marched against the depth
       buffer; where it hits, the HDR colour there is the reflection, with a confidence that fades at screen edges and
       on rough surfaces. This is what puts the mountains in the lake below.</td></tr>
@@ -793,7 +800,7 @@
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
       camera has a real aperture.</td></tr>
     <tr><td>Composite</td><td>One full-screen draw into the swapchain: lens distortion and chromatic aberration, then
-      AO (with a floor), SSR mixed in by its confidence, the underwater view (lit, under the physical sky, by the light
+      SSR mixed in by its confidence (the ambient occlusion is already in the scene: ADR-0651), the underwater view (lit, under the physical sky, by the light
       coming down into the water, ADR-0383), bloom, the grade and the tone map (ACES or AgX). Exposure here is 1: the
       scene was exposed as it was drawn. Then the game UI layer (ADR-0088) and the ImGui debug overlay, in the same
       render pass.</td></tr>

@@ -1091,6 +1091,8 @@ full-screen stylization passes).
 
 *Since then (#117 wave 0):* SSAO still darkens the whole HDR colour, not indirect light only -- both composites multiply by max(ao, aoFloor) (shaders/vulkan/composite.frag, shaders/metal/post_composite.metal); the interim route stayed.
 
+*Since then (2026-12-07, ADR-0651):* the honest route is built on Vulkan -- a depth + normal prepass, GTAO before the lit pass, applied to the indirect light only; the Vulkan composite multiply and its floor are gone. Metal and WebGPU keep the interim multiply (owed).
+
 ---
 
 ## ADR-0018 — The property layer: components describe their editable fields once
@@ -29355,3 +29357,35 @@ With the blob gone, the night eye no longer holds the exposure down for the moon
 2. The cloud march counts the cloud past its stopping point as opaque (transmittance 0, not 0.01). The far haze is now light added in front of a cloud, not a hole in it: the 35% lift of its transmittance is replaced by the same amount of the haze's colour.
 
 **Measured:** prefab_street, `weather storm now` and `weather overcast now` at 08:00, a sweep of eight directions 20° up: no pixel at full white but the HUD's text in any of the sixteen frames (~/Pictures/Raytracer/gi/sky650/). Overcast 14:00 on the street: soft, lighter shadows with no sun glint on the shaded side (sky650/new_overcast_14_street.png).
+
+## ADR-0651: Ambient occlusion darkens only the light from all round: a depth prepass, GTAO before the lighting (Vulkan)
+
+**Date:** 2026-12-07. **Status:** done on Vulkan; Metal and WebGPU owe it. Plan: ~/.claude/plans/gtao-prepass.md.
+
+**Words used here:**
+- *Ambient occlusion (AO):* how much of the sky and the surroundings a point can see: 1 in the open, about 0.5 in a corner.
+- *Indirect light:* light from all round at once: the sky's, the light probes' (light bounced off walls), reflections. *Direct* light comes from one source: the sun, the moon, a lamp.
+- *Depth prepass:* a cheap first drawing of the scene that writes only how far each pixel is (depth) and which way its surface faces (its normal), no lighting.
+- *Depth-equal:* the lit pass then draws a pixel only where its depth is exactly the prepass's, so each pixel is lit once.
+- *GTAO* (ground-truth ambient occlusion, Jimenez et al. 2016): AO worked out from the depth image. For a few directions round each pixel it finds the highest the surroundings rise on each side (the horizons) and how much of the sky between them a matte surface faces.
+- *Multi-bounce* (Jimenez 2016): a bright corner gets light back off its own walls, so it darkens less than a dark one.
+- *Specular occlusion* (Lagarde & de Rousiers 2014): the same loss for reflections, by the viewing angle and the roughness.
+- *Baked occlusion map:* a texture some models carry with their own crevices already dark (mesh_bake.h, ADR-0350).
+
+**What was wrong:** the AO was worked out after the picture was drawn and multiplied into the whole finished frame, sunlight and lamps included, down to a floor of 15% (`aoFloor`, composite.frag). A sunlit kerb took a grey smudge; the old hemisphere kernel (ssao.frag) also streaked (fans of grey along poles, a black wedge on the road at the kerb spot). ADR-0017's honest route (AO on the ambient term only) needs the AO before the lighting, which a forward renderer has only with a prepass.
+
+**What changed (Vulkan):**
+1. **One depth prepass** (f5dec60e). Every opaque item and terrain node within 350 m (the AO's reach) is drawn first by the scene pass's own vertex stage (wind, waves, crowd instances: mesh.vert, terrain.vert, `invariant gl_Position`) and mesh.frag compiled with `DEPTH_PREPASS`, which makes exactly the scene pass's cuts (alpha, LOD dither, sea map, front-only) and then writes depth and, into the normal target, the surface's own normal, whether its material has a baked occlusion map, and an 8-bit tag of its object (gbuffer.glsl `prepassEncode`). Grass is left out (a lawn's blades would hide the ground they stand on). The scene pass loads that depth and draws those items depth-equal with no write; far, transparent, water and overlay items draw as before. Each item's material set is made once a frame and shared by both passes. This is the one prepass: `Renderer::depthPrepassEnabled` (the old foliage-only flag, which only Metal implemented) now switches it; `RT_NO_PREPASS=1` is the A/B (no prepass, no AO). The prepass render pass has room for a second colour target: the TAA plan's motion vectors go there.
+2. **GTAO** (90d02509, 381e36df) replaces ssao.frag and ssao_blur.frag: gtao.frag at half resolution between the prepass and the scene pass, a port of shaders/metal/post_ao.metal's slice integral with XeGTAO's falloff and sample spread. Out: the visibility and the view depth it was found at (RG16F). Its sample pattern turns per pixel and moves on every frame (64 turns), ready for a temporal filter's history; until there is one, gtao_blur.frag smooths it (9 taps across, then down, weighted by depth within 3%, so a wall's occlusion does not bleed onto the street in front). It fades out over 120-350 m as ADR-0128 had it.
+3. **Baked maps are not darkened twice:** where the centre pixel's material has a baked occlusion map, samples carrying its own object tag are no horizon. Another object's still are: a crate's contact shadow on a baked floor stays.
+4. **Indirect light only** (a3fe3b9c). mesh.frag reads the AO (set 0 binding 19) as a bilinear upsample that keeps only texels found at its own depth (glass in front of a wall, water, things past the prepass take none), multiplies it with the material's own map, and applies it to the sky's and the probes' diffuse through multi-bounce, to the environment reflection and the reflection rays' weight through specular occlusion, and to a room's guessed lamp bounce. The sun, the moon and the lamps' own light are untouched. The composite's multiply and its floor are gone on Vulkan; debug view 1 still shows the AO.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, 11:00 held; before = a 6bd01d77 build in a side worktree with the same settings.json):
+- prefab_street, the street spot (18 1.7 -62), the level as it was (with its ground box): GPU 5.06 -> 4.94 ms a frame, 184.6 -> 187.5 fps. Before: scene 3.35 (probe captures included) + ssao 0.15. After: probes+rays 0.41, prepass+ao 0.62, scene 2.37 (each pixel lit once). Render CPU (record) 0.27 -> 0.31 ms: the prepass's 30 draws. `RT_NO_PREPASS=1`: 4.96 ms, scene 2.99. With 2b13b275 (the level's coplanar ground box gone): 3.96 ms, 231 fps.
+- island_8_nature, the Saltwood start (`teleport -4057.90 14.54 -439.58 10.41 23.91`): GPU 12.92 -> 9.98 ms a frame. Before: scene 9.74 (probe captures included) + ssao 0.17. After: probes+rays 0.50, prepass+ao 1.96 (about 510 prepass draws), scene 4.54: each pixel is lit once (the overdraw saved is mostly the near trees' leaf cards, by the plan; not measured per kind). fps 50-52 -> 53-55; the frame is the simulation's there (18-19 ms), not the GPU's. Render CPU (record) 1.09 -> 1.23 ms; endFrame in all 3.48 -> 2.89 ms (less waiting for the GPU).
+- Shots (~/Pictures/Raytracer/gtao/, beforeplay_* against after_*, each with its `_ao` debug view): the kerb's streaks and its black wedge are gone and the pole bases take a soft contact shadow; the sunlit sidewalk is a little brighter (mean grey of the lower half 81.7 -> 82.0, the office 60.2 -> 61.8); desk and partition corners darken softly, not to black; under the sedan stays dark (its sun shadow, which AO no longer touches, and a contact shadow at the wheels). Office spots are shot with the player inside, so the interiors and their room probes exist.
+
+**Not done / owed:**
+- Metal: has GTAO but still multiplies the whole frame (post_composite.metal, `aoFloor`); owes the indirect-only apply and a full prepass (its foliage prepass is the seed). WebGPU: a hemisphere kernel and the same multiply. Nothing built on Linux changed for either (renderer.h's AO fields are as they were).
+- TAA: when it lands its history replaces the blur, and the prepass writes its motion vectors.
+- The object tag is the instance origin hashed to 8 bits: one-in-256 collisions, and a merged static mesh is one object.
