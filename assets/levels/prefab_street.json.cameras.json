@@ -493,6 +493,136 @@
         -80.2
       ],
       "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: sun room (blue floor), from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -81.97
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: dark room, from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -88.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: Cornell room (red/green), from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -94.03
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9781476007338057,
+        -0.20791169081775934,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: bounce room (orange floor, upstairs), from its door",
+      "position": [
+        -99.5,
+        7.84,
+        -83.48
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9781476007338057,
+        -0.20791169081775934,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: colour room (blue/yellow, upstairs), from its door",
+      "position": [
+        -99.5,
+        7.84,
+        -92.53
+      ],
+      "show_gizmo": false
     }
   ],
   "version": 1

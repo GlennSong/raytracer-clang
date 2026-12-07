@@ -29691,8 +29691,46 @@ an ordinary building; the sim could send a worker there by day -- prefab_street 
 rolls it* (the debug flag).
 
 **Measured:**
-Not yet in the viewer: the GPU was taken by other sessions' viewers the whole time. The level test grows the
-house as the game does (above); the shots, `gi?` in each room and camera spots are owed.
+In the viewer, 2026-12-07. The player was teleported into each room, and every teleport landed where it was sent:
+- the ground storey at y 0.30;
+- the upper storey at y 5.84.
+
+Each room was then shot from its door through a placed camera: five `cornell house: ...` spots in
+prefab_street.json.cameras.json, 18 mm, cycled with V. The shots are in ~/Pictures/Raytracer/cornell/:
+- `house_<room>_<day|night>_v{0,1,12,13,17,18}.png` and `_probes.png`, at 14:00 and 21:30;
+- a `_sheet.jpg` for each room and time;
+- `house_overview.jpg`, the normal view of all five rooms at both hours;
+- `house_log.txt`, the teleport and `gi?` answers.
+
+The paints, floors and blocks read as written. The first-person arms are gone from these shots (#388).
+
+`gi?` at each room's centre, 1.5 m up. "Floor" is what a 0.7 surface facing up shows, before the tone map.
+
+| Room | Day: probes live | Day: floor | Night: floor |
+| --- | --- | --- | --- |
+| sun | 4 of 8 | 0.112 | 0.058 |
+| dark | 4 of 8 | 0.136 | 0.039 |
+| Cornell (panel lamp) | 3 of 8 | 0.162 | 0.081 |
+| bounce (round lamp) | 6 of 8 | 0.126 | 0.048 |
+| colour | 8 of 8 | 0.116 | 0.078 |
+
+At night the Cornell room, which has the lamp, is the brightest, as it should be. But the colour room has no lamp
+and reads 0.078, above the lit bounce room's 0.048. That is not yet explained. It may be light through the colour
+room's through-doorways, or it may be how the point sits among the probes.
+
+**Why the ground storey is 5.54 m, not GROUND_HEIGHT 4.5:** the recipe sets `placeType = "office"` and leaves
+`groundHeight` at its default. `storeyHeightsByUse` (architect.cpp) gives any office still on the default a 5.0-5.6 m
+ground storey and a 3.9-4.1 m floor, each from its own dice. The blocks were sized to the 5.54 m storey, so the recipe
+keeps it.
+
+**Export for Blender:** the GI helper's `scene_glb` (ADR-0656) captured the house's box over 2400 frames. The player
+stood inside while the camera visited every room and both hall floors, at 8 yaws and 3 pitches. It wrote 88 pieces with
+4 point lights and 1 spot:
+- `~/Pictures/Raytracer/cornell/cornell_house.glb`, at 21:30;
+- `cornell_house_day.glb`, at 14:00;
+- a `.sky.pfm` beside each.
+
+A piece crossing the box comes whole, so the bounds reach far past the house (x -424..276).
 
 **Other levels' bakes are unchanged:** river_town baked before and after (`rt_bake --force` under `ulimit -v
 30000000`): the bundle key is the same (7780617c89bb1550), and all 2034 sections hash alike but `city/e0/report`,
