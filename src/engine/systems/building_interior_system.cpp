@@ -97,6 +97,7 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
                 c.boxHalfU = static_cast<float>(rl.halfU);
                 c.boxHalfV = static_cast<float>(rl.halfV);
                 c.boxFloorY = static_cast<float>(rl.floorY);
+                c.boxCeilY = static_cast<float>(rl.ceilY);
                 rooms.push_back(c);
             }
     }

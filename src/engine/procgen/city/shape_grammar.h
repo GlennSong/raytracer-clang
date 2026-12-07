@@ -274,7 +274,7 @@ struct RoomLight {
     Vec3 at;
     int kind = 0;
     Vec2 centre, u{1, 0};
-    Real halfU = 0, halfV = 0, floorY = 0;
+    Real halfU = 0, halfV = 0, floorY = 0, ceilY = 0;   // the room's box: the light reaches nothing outside it
     std::string light;   // the light kind (lights.lua); empty: the fitting's
 };
 // The fittings' names, as lights.lua and floor_programs.lua say them: "panel", "round", "pendant" (-1: not one).

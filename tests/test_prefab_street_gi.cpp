@@ -210,3 +210,44 @@ TEST_CASE(prefab_street_cornell_house_has_its_rooms_finishes_and_light) {
     CHECK(grids.size() >= 7u);
     CHECK(roomProbesOutsideFacade(grids, house->plan, params, "cornell_house", house->baseY + house->height) == 0);
 }
+
+// EVERY ROOM LIGHT CARRIES ITS ROOM'S BOX (ADR-0365): the interiors' ceiling fittings in every enterable building of the
+// street -- the offices' panels, the Cornell house's own kinds -- each kept to a box that holds the light, with a floor
+// AND a ceiling over it: a box with no top let a ground-floor panel shine up through the slab onto the walls upstairs
+TEST_CASE(prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    const CityBuildings* cb = nullptr;
+    world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
+    CHECK(cb != nullptr);
+    if (!cb) return;
+    int buildings = 0, lights = 0, bad = 0, house = 0;
+    for (const BuildingRecord& r : cb->records) {
+        if (r.plan.size() < 3 || !r.enterable) continue;
+        const BuildingMesh bm = growInterior(r.plan, interiorParamsFor(r), r.baseY);
+        if (bm.roomLights.empty()) continue;
+        ++buildings;
+        if (r.recipe == "cornell_house") house += static_cast<int>(bm.roomLights.size());
+        for (const RoomLight& l : bm.roomLights) {
+            ++lights;
+            const Vec2 d(l.at.x - l.centre.x, l.at.z - l.centre.y);
+            const Real su = d.x * l.u.x + d.y * l.u.y, sv = -d.x * l.u.y + d.y * l.u.x;
+            const bool ok = l.halfU > 0.5 && l.halfV > 0.5 && std::abs(l.u.length() - 1.0) < 1e-6 && l.ceilY > l.floorY + 2.0 &&
+                            std::abs(su) <= l.halfU && std::abs(sv) <= l.halfV && l.at.y > l.floorY && l.at.y < l.ceilY;
+            if (!ok && bad++ < 5)
+                std::printf("    [room lights] %s: light at (%.2f %.2f %.2f) box centre (%.2f %.2f) half %.2f x %.2f, y %.2f..%.2f\n",
+                            r.recipe.c_str(), l.at.x, l.at.y, l.at.z, l.centre.x, l.centre.y, l.halfU, l.halfV, l.floorY, l.ceilY);
+        }
+    }
+    std::printf("    [room lights] %d buildings, %d room lights (%d in the Cornell house), %d without a whole box\n", buildings, lights,
+                house, bad);
+    CHECK(buildings >= 2);
+    CHECK(house == 2);
+    CHECK(bad == 0);
+}

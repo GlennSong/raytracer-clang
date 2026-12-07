@@ -75,6 +75,7 @@ void holdLightToRoom(const ModelRoomBox& box, LightCandidate& c) {
     c.boxHalfU = static_cast<float>(box.halfU);
     c.boxHalfV = static_cast<float>(box.halfV);
     c.boxFloorY = static_cast<float>(box.floorY);
+    c.boxCeilY = static_cast<float>(box.ceilY);
 }
 
 }  // namespace engine

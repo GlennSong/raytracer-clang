@@ -419,10 +419,13 @@ struct PointLight {
     float intensity;
     float range = 25.0f;    // falloff window radius (world units)
     // A ROOM's light (ADR-0365): it lights only inside its room's box -- the walls stop it without a shadow map.
-    // The box: centre (x, z), its axis u (unit, xz), half extents along u and across it, and the floor it stands on.
-    // A renderer without the box test lights it as a plain point.
+    // The box: centre (x, z), its axis u (unit, xz), half extents along u and across it, the floor it stands on and
+    // its ceiling. A renderer without the box test lights it as a plain point. (The ceiling is carried, but the Vulkan
+    // box test -- lighting_common.glsl roomLightInside -- reads no top yet: a ceiling light still shines up through the
+    // slab onto the walls of the room above.)
     bool roomBox = false;
     float boxCx = 0, boxCz = 0, boxUx = 1, boxUz = 0, boxHalfU = 0, boxHalfV = 0, boxFloorY = 0;
+    float boxCeilY = 0;   // not above boxFloorY: no top
 
     PointLight() : color(1, 1, 1), intensity(1.0f) {}
     PointLight(const Vec3& pos, const Vec3& col, float intensity)

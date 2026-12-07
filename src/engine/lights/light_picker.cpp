@@ -122,6 +122,7 @@ void pickLights(const LightBook& book, const std::vector<LightPool>& pools, cons
                 pl.roomBox = true;
                 pl.boxCx = c.boxCx; pl.boxCz = c.boxCz; pl.boxUx = c.boxUx; pl.boxUz = c.boxUz;
                 pl.boxHalfU = c.boxHalfU; pl.boxHalfV = c.boxHalfV; pl.boxFloorY = c.boxFloorY;
+                pl.boxCeilY = c.boxCeilY;
             }
             points.push_back(pl);
         }

@@ -991,6 +991,7 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
                     rl.halfU = F.f.W * 0.5;
                     rl.halfV = F.f.D * 0.5;
                     rl.floorY = y0;
+                    rl.ceilY = ceilingY;
                     lightsOut->push_back(rl);
                 }
                 // RT_LIGHTS_WHY="x,z": which room hangs each light within 2 m of there
