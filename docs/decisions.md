@@ -29549,3 +29549,90 @@ black or flat; none needed a new fill.
 **Still to watch:** open shade under a low sun is now much darker than it was (shot 02). That is what the probes and
 the sky give; if it reads too dark, the fix is in the sky light reaching street level (the probes' coverage between
 towers), not a new tint.
+
+## ADR-0655: The Cornell house: a strip of rooms, a room's own fit-out, the fittings' light kinds as data, pieces at set spots
+
+**Date:** 2026-12-07. **Status:** done. Follows ADR-0652 (the Cornell boxes as prefab rooms).
+
+**Words used here:**
+- *Cornell box / colour bleed:* as in ADR-0652: the test room of bounced light, a red wall and a green one tinting
+  the white blocks between them.
+- *Floor program:* a storey's layout as Lua data (floor_programs.lua, ADR-0258): which rooms a floor gets and where.
+- *Strip:* a floor program laid as rooms in a row, front to back, along one hall (new here).
+- *Fit-out (room finish):* what one room wears of its own: the paint of each side, its floor and ceiling, its light,
+  its furniture program (new here; floor_zones.h `RoomFinish`).
+- *Fitting:* a ceiling light the furniture hangs (a panel, a round flush fitting, a pendant), each a room-bounded
+  light (ADR-0365).
+- *Debug building:* a recipe a level places by name for testing, never rolled into a city.
+
+**What was wrong:** Glenn: "could you make a special cornell house? Use the shape grammar and build buildings with
+the walls colored a certain way ... a special debug building with maybe a couple rooms that show off the GI." The
+building systems could not say any of it:
+1. the floor planner cut every plate into lots and placed rooms by `near` lobby/core/far -- no way to say "these rooms
+   in this order";
+2. a room's walls were one colour picked by dice (a shop's trade) or the floor's paint, and an outside wall's inside
+   face took no room's colour at all (except a ground-floor shop's);
+3. which light a ceiling fitting is was a fixed C++ table of three names (building_interior_system.cpp);
+4. room programs could place pieces only against walls, so no turned block in the middle of a room.
+
+**What changed (each a general feature, data-driven; nothing names the Cornell house in C++ but its recipe):**
+1. **A strip layout** (`layout = "strip"` in a floor program, `hall` its width). The storey's rules are its rooms, in
+   order from the entrance edge back, each its `share` of the depth, side by side along a hall down the side the
+   stair's well is on (widened to walk 1.1 m past the flight); each room's door is onto the hall, and a rule with
+   `through = true` also opens a doorway into the room before it. A rule's `storey` keeps it to one storey. A plate
+   that is not a rectangle gets nothing and falls through to the other planners (floor_zones.cpp stripFloorPlan).
+2. **A room's own fit-out** (a zone's `finish = {...}`): `door`, `far`, `left`, `right` (seen from the room's door:
+   its frame's side 2 looking to side 0), `floor`, `ceiling` colours; `light` (a lights.lua kind, or "none"),
+   `fitting` ("panel", "round", "pendant"), `lights` ("middle" one, or "grid"), `furnish` (a furniture_rooms.lua
+   program in place of its kind's). `Room::finish` carries it. The interior paints the partitions' faces from it
+   (paintFinishedRooms, beside the shops' own), lays a lining 1 cm in front of each outside wall the room stands
+   against, cut round that wall's doors and windows, and a floor and ceiling just proud of the slab's
+   (emitRoomFinishes). It is all runtime interior, grown when you come near: nothing baked.
+3. **The fittings' light kinds are data.** A lights.lua kind may say `fitting = "panel"` (one kind a fitting; the load
+   fails on two); the interior lights each fitting with the kind lights.lua names for it, or with its room's
+   `finish.light`. The fixed table is gone; room_panel / room_round / room_pendant carry the fields.
+4. **A piece at a set spot:** a room-program step `{ at = { across, deep }, turn = deg, pick = ... }` -- seen from the
+   door, across from the left wall (0) to the right (1), deep from the door's wall (0) to the far wall (1), the
+   piece's middle there, facing the door, turned counter-clockwise from above.
+5. **Debug buildings:** building_uses.lua may give a recipe a table, `{ use = ..., debug = true }`. The
+   every-recipe-is-rolled test reads the flag (`recipeIsDebug`): a debug recipe needs no table, and must not be
+   rolled by one.
+
+**The house** (recipe `cornell_house` in architect.cpp; use and program `cornell_house`; placed only by
+prefab_street's `citysim.recipeAt` on a new block at (-102, -88)): a plain painted box 9.6 x 19.2 m, two storeys
+(the ground 5.54 m), a straight stair in the hall on the east side. Ground floor, from the street door back (north):
+- the *sun room* (white, a blue floor, no light: the sun through its windows on the west wall);
+- the *dark room* (white, no light: lit only through the doorway in its north wall);
+- the *Cornell room* (6.0 x 6.0 m under a 5.3 m ceiling, near the box's 5.56 x 5.59 x 5.49): red on the left seen from
+  its door (its south wall, with the doorway into the dark room), green on the right (the back facade's inside), the
+  rest white; one `cornell_panel` panel in the middle; the box's two blocks at their own spots and sizes
+  (`cornell_tall_block` 1.65 x 3.30 x 1.65 turned +17.3 degrees, `cornell_short_block` a 1.65 m cube turned -17;
+  cornell_block.lua, prefab furniture pieces).
+Upstairs: a white room on an orange floor under one round fitting (the floor's bounce on the ceiling), and a
+blue-and-yellow room with no light through a doorway from it. The reflectances are the box's (white 0.73; red 0.63
+0.065 0.05; green 0.14 0.45 0.09; CREDITS.md's Cornell line).
+
+**The rt-new-place checklist, and what does not apply:** grammar (the recipe), interior (the strip program), bake (the
+lots bake, as every recipe; no tag bump: no other level rolls it) and site (its block) apply. *Staff and visitors do
+not*: it is a test building with no trade and no role. Its place type is "office" so the lot machinery treats it as
+an ordinary building; the sim could send a worker there by day -- prefab_street has 8 pedestrians. *No city table
+rolls it* (the debug flag).
+
+**Measured:**
+Not yet in the viewer: the GPU was taken by other sessions' viewers the whole time. The level test grows the
+house as the game does (above); the shots, `gi?` in each room and camera spots are owed.
+
+**Other levels' bakes are unchanged:** river_town baked before and after (`rt_bake --force` under `ulimit -v
+30000000`): the bundle key is the same (7780617c89bb1550), and all 2034 sections hash alike but `city/e0/report`,
+which differs only in its timings.
+
+**Tests:** level_tests `prefab_street_cornell_house_has_its_rooms_finishes_and_light`: one cornell_house record,
+enterable; two storeys, 4 rooms and 4 doors on the ground, 3 and 3 upstairs, all 7 finished; exactly two room lights,
+one `cornell_panel` and one `room_round`; red and green vertices in the interior; the two blocks stood; 7 room grids
+with no probe outside the facade. The every-recipe test prints `1 debug`.
+
+**Not done / owed:**
+- The facade's windows are the house's ordinary ones: no "big window" for the sun room; a room's wall cannot ask the
+  facade for an opening.
+- The blocks' faint bleed found in ADR-0652 is not chased here.
+- A finish's colours are matte paint only (no roughness or metal per side).

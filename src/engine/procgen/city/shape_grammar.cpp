@@ -8,9 +8,11 @@
 #include "envelope.h"
 #include "face.h"
 #include "section.h"
+#include "polyline.h"   // distToSegment
 #include "trades.h"   // a shop unit's trade: one table for the facade, its interior and its place
 #include "core_plan.h"
 #include "room_plan.h"
+#include "floor_zones.h"   // RoomFinish: a room's own fit-out (paintFinishedRooms)
 #include "furniture.h"   // the core: shafts, stairwells, the ground ceiling's holes (M5)
 
 #include "road_mesh.h"
@@ -4565,6 +4567,125 @@ static void paintShopRooms(RoomPlan& rp) {
     }
 }
 
+// A ROOM'S OWN FIT-OUT (floor_zones.h RoomFinish): the paint of the side of a finished room a point just inside it is
+// nearest -- seen from its door (its frame's side 2, looking toward side 0): the door's wall, the far wall, the left or
+// the right -- nullptr when that side keeps the floor's paint.
+static const RoomFinish::Paint* finishSideAt(const Room& r, const RoomFinish& f, const Vec2& p) {
+    const Poly2& fr = r.frame.size() == 4 ? r.frame : r.rect;
+    if (fr.size() != 4) return nullptr;
+    const Vec2 U = fr[1] - fr[0], V = fr[3] - fr[0];
+    const Real W = U.length(), D = V.length();
+    if (W < 1e-6 || D < 1e-6) return nullptr;
+    const Vec2 u = U * (1.0 / W), v = V * (1.0 / D), right(v.y, -v.x);   // (looking -v from the door)
+    const Real lx = dot(p - fr[0], u), lz = dot(p - fr[0], v);
+    const bool rightIsW = dot(right, u) > 0;
+    const Real dFar = std::fabs(lz), dDoor = std::fabs(D - lz), d0 = std::fabs(lx), dW = std::fabs(W - lx);
+    const RoomFinish::Paint* side = &f.far;
+    Real best = dFar;
+    if (dDoor < best) { best = dDoor; side = &f.door; }
+    if (d0 < best) { best = d0; side = rightIsW ? &f.left : &f.right; }
+    if (dW < best) { side = rightIsW ? &f.right : &f.left; }
+    return side->set ? side : nullptr;
+}
+static const RoomFinish* finishOf(const Room& r) { return FloorProgramBook::global().finish(r.finish); }
+
+// EVERY FACE OF A FINISHED ROOM'S PARTITIONS in its side's paint (a Cornell room's red wall, its green one): the room
+// just off each side of each wall; a face a shop's finish already took keeps it.
+static void paintFinishedRooms(RoomPlan& rp) {
+    bool any = false;
+    for (const Room& r : rp.rooms) any = any || finishOf(r) != nullptr;
+    if (!any) return;
+    for (RoomWall& w : rp.walls) {
+        const Vec2 dv = w.b - w.a;
+        const Real L = dv.length();
+        if (L < 0.05) continue;
+        const Vec2 d = dv * (1.0 / L), nn(d.y, -d.x), mid = (w.a + w.b) * 0.5;
+        for (int k = 0; k < 2; ++k) {
+            RoomWall::Face& face = k == 0 ? w.faceA : w.faceB;
+            if (face.set) continue;
+            const Vec2 probe = mid + nn * (k == 0 ? 0.3 : -0.3);
+            for (const Room& r : rp.rooms) {
+                const RoomFinish* f = finishOf(r);
+                if (!f || r.rect.size() < 3 || !pointInPolygon(r.rect, probe)) continue;
+                if (const RoomFinish::Paint* pt = finishSideAt(r, *f, probe)) {
+                    face.set = true;
+                    face.paint = pt->color;
+                }
+                break;
+            }
+        }
+    }
+}
+
+// ...and ITS OUTSIDE WALLS, FLOOR AND CEILING: a painted lining 1 cm in front of each outside wall it stands against
+// (the facade's inner skin, cut round that wall's doors and windows: RoomPlan::openings), a floor and a ceiling just
+// proud of the slab's. `plan` the storey's plan, `inset` the outside walls' inner face, `y0` the storey's floor, `h`
+// its height; the ground storey's floor is the lobby floor the exterior lays 7 cm up.
+static void emitRoomFinishes(RenderMesh& out, const RoomPlan& rp, const Poly2& plan, Real inset, Real y0, Real h,
+                             bool ground) {
+    const Poly2 inner = offsetPolygonEdges(plan, std::vector<Real>(plan.size(), -inset));
+    const Real fy = y0 + (ground ? 0.078 : 0.058), cy = y0 + h - 0.256;
+    for (const Room& r : rp.rooms) {
+        const RoomFinish* f = finishOf(r);
+        if (!f || r.rect.size() < 3) continue;
+        Poly2 rect = r.rect;
+        ensureCCW(rect);
+        for (std::size_t i = 0; i < rect.size(); ++i) {
+            const Vec2 p = rect[i], q = rect[(i + 1) % rect.size()];
+            const Real L = (q - p).length();
+            if (L < 0.1) continue;
+            const Vec2 d = (q - p) * (1.0 / L), outN(d.y, -d.x);   // (CCW: the outside is right of the edge)
+            const Vec2 mid = (p + q) * 0.5;
+            if (pointInPolygon(inner, mid + outN * 0.05)) continue;   // a partition: emitRooms paints its faces
+            const RoomFinish::Paint* pt = finishSideAt(r, *f, mid - outN * 0.3);
+            if (!pt) continue;
+            // the openings on this wall, as spans along it [s0, s1] and up it [sill, head]
+            struct Hole { Real s0, s1, v0, v1; };
+            std::vector<Hole> holes;
+            std::vector<Real> cuts{0, L};
+            for (const WallOpening& o : rp.openings) {
+                if (distToSegment(o.a, p, q) > 0.6 || distToSegment(o.b, p, q) > 0.6) continue;
+                Real s0 = dot(o.a - p, d), s1 = dot(o.b - p, d);
+                if (s0 > s1) std::swap(s0, s1);
+                s0 = std::max(s0, Real(0));
+                s1 = std::min(s1, L);
+                if (s1 - s0 < 0.05) continue;
+                holes.push_back({s0, s1, o.sill, o.head});
+                cuts.push_back(s0);
+                cuts.push_back(s1);
+            }
+            std::sort(cuts.begin(), cuts.end());
+            const Vec2 in = outN * -0.01;
+            const Vec3 nrm(-outN.x, 0, -outN.y);
+            auto quad = [&](Real s0, Real s1, Real ya, Real yb) {
+                if (s1 - s0 < 1e-3 || yb - ya < 1e-3) return;
+                const Vec2 A = p + d * s0 + in, B = p + d * s1 + in;
+                MeshBuilder::emitQuad(out, Vec3(A.x, ya, A.y), Vec3(B.x, ya, B.y), Vec3(B.x, yb, B.y), Vec3(A.x, yb, A.y), nrm,
+                                      pt->color);
+            };
+            for (std::size_t c = 0; c + 1 < cuts.size(); ++c) {
+                const Real s0 = cuts[c], s1 = cuts[c + 1];
+                if (s1 - s0 < 1e-3) continue;
+                std::vector<std::pair<Real, Real>> gaps;   // the openings over this span, up the wall
+                for (const Hole& hl : holes)
+                    if (hl.s0 <= s0 + 1e-6 && hl.s1 >= s1 - 1e-6) gaps.push_back({y0 + hl.v0, y0 + hl.v1});
+                std::sort(gaps.begin(), gaps.end());
+                Real y = fy;
+                for (const std::pair<Real, Real>& g : gaps) {
+                    quad(s0, s1, y, std::max(y, g.first));
+                    y = std::max(y, g.second);
+                }
+                quad(s0, s1, y, cy);
+            }
+        }
+        // the floor and the ceiling over the room's rectangle
+        if (rect.size() == 4 && (f->floor.set || f->ceiling.set)) {
+            if (f->floor.set) MeshBuilder::emitFill(out, MeshFrame::level(fy), {rect, true}, f->floor.color);
+            if (f->ceiling.set) MeshBuilder::emitFill(out, MeshFrame::level(cy, false), {rect, true}, f->ceiling.color);
+        }
+    }
+}
+
 static RoomPlan shopRoomPlan(const Poly2& planIn, const BuildingParams& params, std::size_t entranceEdge, Real y0,
                              Real h, const CorePlan& core, const Poly2& well, const Vec2& stairFoot = Vec2(1e30, 1e30)) {
     // A HOTEL'S LOBBY (Glenn, 2026-10-13: "Okay do that" -- the hotel's ground floor was shops round an open middle,
@@ -5416,8 +5537,10 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
             std::fprintf(stderr, "[rooms] civic %d storey %d: %zu rooms:%s %zu walls\n", params.civicRooms, ki, rp.rooms.size(), line.c_str(), rp.walls.size());
         }
         if (rp.walls.empty() && rp.rooms.empty()) continue;   // (rooms without walls -- an open office's zones -- are furnished)
+        paintFinishedRooms(rp);   // (a room's own fit-out: its sides' paint, floor_zones.h RoomFinish)
         RoomMeshes rm;
         emitRooms(rm, colliderOut, rp, baseY + spk.y0, spk.h, interiorPaintFor(params));
+        emitRoomFinishes(rm.drywall, rp, spk.plan, interiorInset(params), baseY + spk.y0, spk.h, ki == 0);
         for (const RoomWall& w : rp.walls) {   // (each doorway those walls were cut with, for a door to stand in)
             const Real L = (w.b - w.a).length();
             if (!wallHasDoorway(w.doorAt, L)) continue;

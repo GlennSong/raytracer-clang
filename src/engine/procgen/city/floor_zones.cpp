@@ -1897,8 +1897,116 @@ static RoomPlan zonedFloorCut(const Poly2& plate, const BuildingParams& params, 
     return rp;
 }
 
+// A STRIP FLOOR (FloorProgram::strip; floor_programs.lua `layout = "strip"`): no lots. The storey's rules are its
+// rooms, in order from the entrance edge to the back, each as long as its share of the plate's depth, side by side
+// along a hall down the side the stair hugs (wide enough to walk past the flight); every room's door is onto the
+// hall, and a `through` room has a doorway into the room before it too. A rectangular plate only (its inner box must
+// stand inside it); else nothing, and the floor is laid another way.
+//
+//        entrance edge
+//   +------+------------------+
+//   |      |     room 0       |
+//   | hall =------------------|
+//   | with |     room 1       |      = a door onto the hall
+//   | the  =--------=---------|      (= in a cross wall: `through`)
+//   | stair|     room 2       |
+//   +------+------------------+
+static RoomPlan stripFloorPlan(const Poly2& plateIn, const BuildingParams& params, Real inset, int storey,
+                               const Vec2& entry, const Poly2& stairWell, const FloorProgram& prog) {
+    RoomPlan rp;
+    rp.topology = PlateTopology::WholeFloor;
+    rp.office = false;
+    Poly2 plate = plateIn;
+    if (plate.size() < 3) return rp;
+    ensureCCW(plate);
+    std::vector<const ZoneRule*> rooms;
+    const ZoneRule* hallRule = nullptr;
+    for (const ZoneRule& r : prog.rules) {
+        if (r.tag == prog.fill) { if (!hallRule) hallRule = &r; continue; }
+        if (r.tag == prog.shallow) continue;
+        if (r.storey < 0 || r.storey == storey) rooms.push_back(&r);
+    }
+    if (rooms.empty()) return rp;
+    const std::size_t n = plate.size(), e = entranceEdgeFor(plate, params) % n;
+    const Vec2 a = plate[e], b = plate[(e + 1) % n];
+    const Real el = (b - a).length();
+    if (el < 1e-6) return rp;
+    const Vec2 T = (b - a) * (1.0 / el), N(-T.y, T.x);   // (CCW: the inside is left of the edge)
+    Real t0 = 1e30, t1 = -1e30, n1 = -1e30;
+    for (const Vec2& v : plate) {
+        t0 = std::min(t0, dot(v - a, T));
+        t1 = std::max(t1, dot(v - a, T));
+        n1 = std::max(n1, dot(v - a, N));
+    }
+    auto P = [&](Real t, Real d) { return a + T * t + N * d; };
+    const Real tl = t0 + inset, tr = t1 - inset, nf = inset, nb = n1 - inset;
+    for (const Vec2& q : {P(tl, nf), P(tr, nf), P(tr, nb), P(tl, nb)})
+        if (!pointInPolygon(plate, q)) return rp;
+    // THE HALL down the side the stair's well is on, wide enough to walk past the flight (1.1 m beyond the well)
+    bool hallLeft = true;
+    Real hw = prog.hall;
+    if (stairWell.size() >= 3) {
+        Real w0 = 1e30, w1 = -1e30;
+        for (const Vec2& v : stairWell) {
+            w0 = std::min(w0, dot(v - a, T));
+            w1 = std::max(w1, dot(v - a, T));
+        }
+        hallLeft = (w0 + w1) * 0.5 < (tl + tr) * 0.5;
+        hw = std::max(hw, (hallLeft ? w1 - tl : tr - w0) + 1.1);
+    }
+    if (tr - tl - hw < 2.5 || nb - nf < 2.0 * static_cast<Real>(rooms.size())) return rp;
+    const Real tp = hallLeft ? tl + hw : tr - hw, tFar = hallLeft ? tr : tl;
+    auto rectOf = [&](Real ta, Real tb, Real na, Real nb2) {
+        Poly2 r{P(ta, na), P(tb, na), P(tb, nb2), P(ta, nb2)};
+        ensureCCW(r);
+        return r;
+    };
+    Room hall;
+    hall.kind = hallRule ? hallRule->kind : RoomKind::Hall;
+    hall.finish = hallRule ? static_cast<int16_t>(hallRule->finish) : int16_t(-1);
+    hall.edge = e;
+    hall.rect = rectOf(hallLeft ? tl : tp, hallLeft ? tp : tr, nf, nb);
+    rp.rooms.push_back(hall);
+    // the rooms, front to back, each its share of the depth
+    Real total = 0;
+    for (const ZoneRule* r : rooms) total += r->share > 0 ? r->share : 1.0;
+    Real at = nf;
+    for (std::size_t i = 0; i < rooms.size(); ++i) {
+        const ZoneRule& r = *rooms[i];
+        const Real len = (nb - nf) * (r.share > 0 ? r.share : 1.0) / total;
+        const Real na = at, nz = i + 1 == rooms.size() ? nb : at + len;
+        at = nz;
+        Room rm;
+        rm.kind = r.kind;
+        rm.finish = static_cast<int16_t>(r.finish);
+        if (r.trade >= 0) rm.style = static_cast<uint8_t>(r.trade);
+        rm.edge = e;
+        rm.rect = rectOf(std::min(tp, tFar), std::max(tp, tFar), na, nz);
+        // the frame: side 0 the far wall (the outside wall across from the hall), side 2 the door's (the hall's)
+        rm.frame = Poly2{P(tFar, na), P(tFar, nz), P(tp, nz), P(tp, na)};
+        rp.rooms.push_back(rm);
+        RoomWall front;   // onto the hall, the door in its middle
+        front.a = P(tp, na);
+        front.b = P(tp, nz);
+        front.doorAt = 0.5;
+        rp.walls.push_back(front);
+        if (i > 0) {   // the wall between it and the room before it (a doorway too, `through`)
+            RoomWall cross;
+            cross.a = P(tp, na);
+            cross.b = P(tFar, na);
+            cross.doorAt = r.through ? 0.5 : -1;
+            rp.walls.push_back(cross);
+        }
+    }
+    if (!floorIsWalkable(rp, plate, entry, stairWell) && std::getenv("RT_ZONE_DEBUG"))
+        std::fprintf(stderr, "[zones] storey %d: the strip of %zu rooms does not walk from (%.1f %.1f)\n", storey, rooms.size(),
+                     entry.x, entry.y);
+    return rp;
+}
+
 RoomPlan zonedFloorPlan(const Poly2& plate, const BuildingParams& params, const CorePlan& core, Real inset,
                         int storey, bool lifts, const Vec2& entry, const Poly2& stairWell, const FloorProgram& prog) {
+    if (prog.strip) return stripFloorPlan(plate, params, inset, storey, entry, stairWell, prog);
     RoomPlan rp = zonedFloorCut(plate, params, core, inset, storey, lifts, entry, stairWell, prog);
     // A SHALLOW FLOOR OF HOMES (lobby mode, #117 item 35): too shallow for flats off a corridor round the core, the
     // lifts open onto a lobby and two flats wrap the rest of the core (room_plan.h wrapFlatsLayout). (An office floor

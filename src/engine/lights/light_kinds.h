@@ -25,6 +25,8 @@ struct LightKind {
     Vec3 offset{0, 0, 0};               // from the emitter's point
     bool dusk = false;                  // rides the dusk ramp
     int pool = -1;                      // into LightBook::pools; -1: every one published is lit
+    std::string fitting;                // a room's ceiling fitting this kind is the light of ("panel", "round",
+                                        // "pendant": shape_grammar.h roomFittingName); "" none
 };
 
 struct LightPool {
@@ -88,6 +90,8 @@ void setLightBook(const LightBook& book);   // the scripting layer, a test
 // A kind's index by name, looked up once per call site: `static const int k = lightKindId("headlight");`. -1 (and a
 // warning, once) when lights.lua has no such kind: the emitter's lights are then skipped.
 int lightKindId(const char* name);
+// The kind that is a room fitting's light (LightKind::fitting; lights.lua `fitting = "panel"`), -1 none.
+int lightKindForFitting(const char* fitting);
 // A glowing surface's real luminance (cd/m^2) by class (lights.lua glows); 0 when lights.lua has none (it keeps its old
 // emission scaled by emission_scale).
 float lightGlowNits(const char* name);

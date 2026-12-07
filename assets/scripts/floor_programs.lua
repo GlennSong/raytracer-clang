@@ -21,6 +21,16 @@
 --   departments  only on a floor of one of these departments (below)
 --   trade      its rooms are of this trade (a restaurant, a bar: trades.cpp's names), furnished as one
 --   ensuite    an enclosed room with its own bathroom, carved beside its door (a hotel room)
+--   storey     (a strip) only on this storey (0 the ground); else every storey
+--   through    (a strip) a doorway into the room before it in the strip, as well as its door onto the hall
+--   finish     the room's own fit-out (src/engine/procgen/city/floor_zones.h RoomFinish): the paint of its sides as
+--              seen from its door -- door, far, left, right -- and its floor and ceiling ({r, g, b}; the outside walls'
+--              inside faces too, round their windows); `light` the kind its fittings are (lights.lua; "none": no
+--              fittings), `fitting` "panel" | "round" | "pendant", `lights` "middle" (one) | "grid" (every 2.4 m),
+--              `furnish` the furniture_rooms.lua program it runs in place of its kind's
+-- layout     "lots" (the default: the plate cut into lots, as above) or "strip": the storey's zones are its rooms in
+--            order from the entrance to the back, side by side down a hall `hall` metres wide (widened to walk past
+--            the stair) on the stair's side, each with its door onto the hall; `fill` is the hall's tag
 -- styles     a building's habit, picked per building by weight: `set` overrides zones' numbers by tag, and the
 --            tag `lots` how the plate is cut (a budget hotel's narrow rooms)
 -- workplace  false: not lit as offices, its baths bathrooms rather than restrooms (a hotel)
@@ -172,6 +182,43 @@ floor_programs = {
         walls = "drywall", area = {24, 1e9}, min_depth = 4.0 },
       { tag = "store", kind = "closet", sites = {"interior"}, share = 1.0, enclosed = true, walls = "drywall", area = {3, 20} },
       { tag = "hall", kind = "hall" },
+    },
+  },
+
+  -- THE CORNELL HOUSE (architect.cpp recipeCornellHouse, ADR-0655; Glenn, 2026-12-07: "a special debug building with
+  -- maybe a couple rooms that show off the GI"): two storeys, a strip of rooms down a hall. The ground floor, from the
+  -- street door back: a SUN ROOM (white, a blue floor, no lamp: the sun through its windows and its bounce), a DARK
+  -- ROOM (white, unlit, lit only through its doorway from the next), the CORNELL ROOM (the box's colours -- red on the
+  -- left seen from the door, green on the right, the rest white -- one ceiling panel, the two blocks turned). Upstairs:
+  -- a white room on an orange floor under one round fitting (the floor's bounce), and a blue-and-yellow room, unlit,
+  -- through a doorway from it. The Cornell box's reflectances (white 0.73, red 0.63 0.065 0.05, green 0.14 0.45 0.09).
+  cornell_house = {
+    layout = "strip",
+    ground = true,
+    workplace = false,
+    hall = 1.8,
+    fill = "hall",
+    shallow = "hall", shallow_depth = 0,
+    zones = {
+      { tag = "sun_room", kind = "gallery", storey = 0,
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.73, 0.73, 0.73}, right = {0.73, 0.73, 0.73},
+                   floor = {0.08, 0.16, 0.55}, ceiling = {0.73, 0.73, 0.73}, light = "none", furnish = "bare_room" } },
+      { tag = "dark_room", kind = "gallery", storey = 0,
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.73, 0.73, 0.73}, right = {0.73, 0.73, 0.73},
+                   floor = {0.73, 0.73, 0.73}, ceiling = {0.73, 0.73, 0.73}, light = "none", furnish = "bare_room" } },
+      { tag = "cornell_room", kind = "gallery", storey = 0, through = true,
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.63, 0.065, 0.05}, right = {0.14, 0.45, 0.09},
+                   floor = {0.73, 0.73, 0.73}, ceiling = {0.73, 0.73, 0.73},
+                   light = "cornell_panel", fitting = "panel", lights = "middle", furnish = "cornell_room" } },
+      { tag = "bounce_room", kind = "gallery", storey = 1,
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.73, 0.73, 0.73}, right = {0.73, 0.73, 0.73},
+                   floor = {0.80, 0.33, 0.05}, ceiling = {0.73, 0.73, 0.73},
+                   light = "room_round", fitting = "round", lights = "middle", furnish = "bare_room" } },
+      { tag = "colour_room", kind = "gallery", storey = 1, through = true,
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.10, 0.18, 0.60}, right = {0.75, 0.62, 0.10},
+                   floor = {0.73, 0.73, 0.73}, ceiling = {0.73, 0.73, 0.73}, light = "none", furnish = "bare_room" } },
+      { tag = "hall", kind = "hall",
+        finish = { door = {0.73, 0.73, 0.73}, far = {0.73, 0.73, 0.73}, left = {0.73, 0.73, 0.73}, right = {0.73, 0.73, 0.73} } },
     },
   },
 

@@ -332,4 +332,7 @@ return {
   cornell_box = { recipe = "cornell_box", args = { front = "door", ceiling = "light", short = "block" } },
   cornell_box_sun = { recipe = "cornell_box", args = { front = "window", ceiling = "plain", short = "block" } },
   cornell_box_mirror = { recipe = "cornell_box", args = { front = "door", ceiling = "light", short = "mirror" } },
+  -- ...and the CORNELL HOUSE's blocks (cornell_block.lua, ADR-0655): furniture its Cornell room stands, turned
+  cornell_tall_block = { recipe = "cornell_block", args = { kind = "tall" } },
+  cornell_short_block = { recipe = "cornell_block", args = { kind = "short" } },
 }

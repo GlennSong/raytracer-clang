@@ -4,6 +4,7 @@
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment
 #include "../src/engine/procgen/city/architect.h"
+#include "../src/engine/procgen/city/building_uses.h"   // recipeIsDebug
 #include "../src/engine/level_params.h"   // readLotGrowParams (the alleys case)
 #include "../src/engine/procgen/city/city_lots.h"
 #include "../src/engine/procgen/city/parcel.h"
@@ -399,15 +400,22 @@ TEST_CASE(every_registered_recipe_is_rolled_by_some_table) {
         // (LotParams::recipeAt) until the landmark planner learns to find it a lot that size
         "high_school",
     };
+    // (a DEBUG building -- building_uses.lua `debug = true`, the Cornell house -- is a level's test building by name)
     std::vector<std::string> silent;
+    int debug = 0;
     for (int i = 0; i < architectRecipeCount(); ++i) {
         const std::string name = architectRecipeName(i);
+        if (recipeIsDebug(name)) {
+            ++debug;
+            CHECK(!rolled.count(name));   // ...and no table may roll it into a city
+            continue;
+        }
         if (rolled.count(name) || placedByHand.count(name)) continue;
         silent.push_back(name);
     }
     for (const std::string& n : silent) std::printf("    [tables] never rolled: %s\n", n.c_str());
-    std::printf("    [tables] %d recipes registered, %zu rolled, %zu placed by hand, %zu silent\n", architectRecipeCount(), rolled.size(),
-                placedByHand.size(), silent.size());
+    std::printf("    [tables] %d recipes registered, %zu rolled, %zu placed by hand, %d debug, %zu silent\n", architectRecipeCount(),
+                rolled.size(), placedByHand.size(), debug, silent.size());
     CHECK(silent.empty());
 }
 

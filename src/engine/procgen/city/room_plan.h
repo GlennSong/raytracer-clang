@@ -139,6 +139,9 @@ struct Room {
     // one dwelling, every room is the one home). The furniture reads it to tell a home's bedrooms from its
     // neighbour's: the smaller of two is a child's room (furniture.cpp).
     uint16_t home = 0;
+    // ITS OWN FIT-OUT (floor_zones.h RoomFinish: per-side paint, its lights, its furniture program): an index into
+    // FloorProgramBook::global()'s finishes, -1 none (the floor's paint, its kind's lights and furniture)
+    int16_t finish = -1;
 };
 
 // AN OPENING IN AN OUTSIDE WALL (Glenn, 2026-10-13: "a tv sitting in front of the front doorway ... a shelf in a store

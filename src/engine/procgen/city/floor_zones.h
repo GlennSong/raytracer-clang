@@ -112,6 +112,27 @@ struct ZoneRule {
     std::vector<uint8_t> departments;   // only on a floor of one of these departments (trade ids); empty: any
     int trade = -1;               // its rooms' trade (trades.h: a restaurant, a bar), over the floor's department
     bool ensuite = false;         // an enclosed room with its own bathroom, carved beside its door (a hotel room)
+    // A STRIP floor's (FloorProgram::strip) rooms: this rule's room only on storey `storey` (-1: every storey), its
+    // length along the strip in proportion to `share` (0 counts as 1), and `through` a doorway in the wall to the room
+    // before it in the strip as well as its own door onto the hall
+    int storey = -1;
+    bool through = false;
+    // ITS FIT-OUT (RoomFinish; floor_programs.lua `finish`): an index into FloorProgramBook::finishes, -1 none
+    int finish = -1;
+};
+
+// A ROOM'S OWN FIT-OUT (floor_programs.lua, a zone's `finish`): the paint of each of its sides -- seen from its door:
+// the door's wall, the far wall, the left and the right -- its floor and its ceiling (an unset one keeps the floor's
+// own), the ceiling fittings it hangs and the light kind they are (lights.lua), and the furniture program it runs in
+// place of its kind's. Read with the program; nothing of it is baked (the interior is grown at run time), so a new
+// finish is a line of Lua.
+struct RoomFinish {
+    struct Paint { bool set = false; Vec3 color{1, 1, 1}; };
+    Paint door, far, left, right, floor, ceiling;
+    std::string light;     // the light kind its fittings are (lights.lua); "" the fitting's own; "none": no fittings
+    int fitting = -1;      // the fitting it hangs: 0 a panel, 1 a round flush fitting, 2 a pendant (roomFittingName); -1 the kind's
+    int pattern = 0;       // 0 as its kind is lit; 1 one fitting in the middle; 2 a grid every 2.4 m
+    std::string furnish;   // the furniture program (furniture_rooms.lua) it runs instead of its kind's; "" its kind's
 };
 
 // A BUILDING'S HABIT (picked per building by seed and weight): numbers the rules take instead of their own --
@@ -139,6 +160,11 @@ struct FloorProgram {
     // ground = true: the ground floor is laid by this program too (a school's classrooms start at the street);
     // else the ground floor is the building's lobby or shops, as ever.
     bool ground = false;
+    // A STRIP (floor_programs.lua `layout = "strip"`): no lots -- the storey's rules are its rooms, in order from the
+    // entrance to the back, a hall `hall` metres wide down the side the stair hugs, every room's door onto it
+    // (zonedFloorPlan; a debug house's rooms side by side). The fill and shallow rules are not rooms.
+    bool strip = false;
+    Real hall = 1.8;
     // A SHOP FLOOR (a department store's): the department each storey is, by turns from the first storey over the
     // ground (trade ids, trades.h) -- every room on it takes its trade as its style, and rules can keep to departments
     std::vector<uint8_t> departments;
@@ -154,13 +180,19 @@ bool hasFloorProgram(const std::string& name);
 // built-in program of that name (office, apartments: what the Lua file ships with), so procgen and tests need no Lua.
 class FloorProgramBook {
 public:
-    void clear() { programs_.clear(); }
+    void clear() { programs_.clear(); finishes_.clear(); }
     void set(FloorProgram p);
     const FloorProgram* find(const std::string& name) const;
     std::size_t size() const { return programs_.size(); }
+    // the rooms' fit-outs the programs' rules name (ZoneRule::finish, Room::finish)
+    int addFinish(RoomFinish f) { finishes_.push_back(std::move(f)); return static_cast<int>(finishes_.size()) - 1; }
+    const RoomFinish* finish(int i) const {
+        return i >= 0 && i < static_cast<int>(finishes_.size()) ? &finishes_[static_cast<std::size_t>(i)] : nullptr;
+    }
     static FloorProgramBook& global();
 private:
     std::vector<FloorProgram> programs_;
+    std::vector<RoomFinish> finishes_;
 };
 FloorProgram builtinOfficeProgram();
 FloorProgram builtinApartmentProgram();

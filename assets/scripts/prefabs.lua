@@ -666,6 +666,9 @@ return {
   salon_trolley = { model = "salon_trolley", physics = { body = "static" } },
   towel_shelf = { model = "towel_shelf", physics = { body = "static" } },
   kids_bed = { model = "kids_bed", physics = { body = "static" } },
+  -- the Cornell house's blocks (cornell_block.lua; furniture_library.lua's pieces of these names, ADR-0655)
+  cornell_tall_block = { model = "cornell_tall_block", physics = { body = "static" } },
+  cornell_short_block = { model = "cornell_short_block", physics = { body = "static" } },
   kids_bed_red = { model = "kids_bed_red", physics = { body = "static" } },
   bunk_bed = { model = "bunk_bed", physics = { body = "static" } },
   kids_desk = { model = "kids_desk", physics = { body = "static" } },

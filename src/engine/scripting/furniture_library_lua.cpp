@@ -245,11 +245,13 @@ bool readStep(lua_State* L, int t, FurnStep& st, const std::string& where, std::
     }
     lua_pop(L, 1);
     const bool counter = [&] { lua_getfield(L, t, "counter"); const bool c = lua_isstring(L, -1); if (c) st.pattern = lua_tostring(L, -1); lua_pop(L, 1); return c; }();
-    if (readPair(L, t, "grid", st.w, st.d)) st.kind = FurnStep::Kind::Grid;
+    if (readPair(L, t, "at", st.atAcross, st.atDeep)) st.kind = FurnStep::Kind::Place;
+    else if (readPair(L, t, "grid", st.w, st.d)) st.kind = FurnStep::Kind::Grid;
     else if (counter) st.kind = FurnStep::Kind::Counter;
     else if ([&] { lua_getfield(L, t, "hang"); const bool h = !lua_isnil(L, -1); lua_pop(L, 1); return h; }()) st.kind = FurnStep::Kind::Hang;
     else if (readPair(L, t, "wall", st.w, st.d)) st.kind = FurnStep::Kind::Wall;
-    else return fail(err, where + ": a step is wall =, grid =, counter =, hang = or one_of =");
+    else return fail(err, where + ": a step is wall =, grid =, counter =, hang =, at = or one_of =");
+    st.turn = numField(L, t, "turn", 0.0);
     if (counter) {
         readPair(L, t, "wall", st.w, st.d);
         if (st.pattern != "kitchen" && st.pattern != "kitchenette") return fail(err, where + ": unknown counter '" + st.pattern + "'");
@@ -308,6 +310,7 @@ bool readStep(lua_State* L, int t, FurnStep& st, const std::string& where, std::
         }
     }
     lua_pop(L, 1);
+    if (st.kind == FurnStep::Kind::Place && !st.pick.valid()) return fail(err, where + ": a step at a spot needs a pick");
     if ((st.kind == FurnStep::Kind::Wall || st.kind == FurnStep::Kind::Grid) && st.set.empty() && !st.pick.valid())
         return fail(err, where + ": nothing to place (no pick, no set)");
     return true;
@@ -371,6 +374,48 @@ bool readDepartments(lua_State* L, int t, std::vector<uint8_t>& out, std::string
 }
 }  // namespace
 
+namespace {
+// a room's fit-out: { door = {r,g,b}, far =, left =, right =, floor =, ceiling =, light = "kind" | "none",
+// fitting = "panel" | "round" | "pendant", lights = "middle" | "grid", furnish = "program" }
+bool readRoomFinish(lua_State* L, int t, RoomFinish& f, std::string& e) {
+    auto paint = [&](const char* key, RoomFinish::Paint& out) {
+        lua_getfield(L, t, key);
+        bool ok = true;
+        if (lua_istable(L, -1)) {
+            Real c[3] = {1, 1, 1};
+            for (int k = 0; k < 3; ++k) {
+                lua_rawgeti(L, -1, k + 1);
+                if (lua_isnumber(L, -1)) c[k] = lua_tonumber(L, -1);
+                else ok = false;
+                lua_pop(L, 1);
+            }
+            out.set = ok;
+            out.color = Vec3(c[0], c[1], c[2]);
+        } else if (!lua_isnil(L, -1)) {
+            ok = false;
+        }
+        lua_pop(L, 1);
+        if (!ok) e = std::string(key) + " is a colour {r, g, b}";
+        return ok;
+    };
+    if (!paint("door", f.door) || !paint("far", f.far) || !paint("left", f.left) || !paint("right", f.right) ||
+        !paint("floor", f.floor) || !paint("ceiling", f.ceiling))
+        return false;
+    f.light = strField(L, t, "light");
+    if (const std::string fit = strField(L, t, "fitting"); !fit.empty()) {
+        f.fitting = roomFittingOf(fit.c_str());
+        if (f.fitting < 0) { e = "unknown fitting '" + fit + "' (panel, round, pendant)"; return false; }
+    }
+    if (const std::string pat = strField(L, t, "lights"); !pat.empty()) {
+        if (pat == "middle") f.pattern = 1;
+        else if (pat == "grid") f.pattern = 2;
+        else { e = "lights must be middle or grid"; return false; }
+    }
+    f.furnish = strField(L, t, "furnish");
+    return true;
+}
+}  // namespace
+
 bool readFloorPrograms(ScriptVM& vm, FloorProgramBook& out, std::string* err) {
     lua_State* L = luaState(vm);
     const int base = lua_gettop(L);
@@ -406,6 +451,11 @@ bool readFloorPrograms(ScriptVM& vm, FloorProgramBook& out, std::string* err) {
         prog.residential = boolField(L, pt, "residential", false);
         prog.workplace = boolField(L, pt, "workplace", true);
         prog.ground = boolField(L, pt, "ground", false);
+        if (const std::string lay = strField(L, pt, "layout"); !lay.empty()) {
+            if (lay == "strip") prog.strip = true;
+            else if (lay != "lots") return bad(where + ": layout must be lots or strip");
+        }
+        prog.hall = numField(L, pt, "hall", prog.hall);
         if (std::string d; !readDepartments(L, pt, prog.departments, d)) return bad(where + ": unknown department (trade) '" + d + "'");
         lua_getfield(L, pt, "zones");
         if (!lua_istable(L, -1)) return bad(where + ": no zones");
@@ -471,6 +521,18 @@ bool readFloorPrograms(ScriptVM& vm, FloorProgramBook& out, std::string* err) {
                     if (!ti) return bad(w + ": unknown trade '" + tr + "'");
                     r.trade = ti->id;
                 }
+                r.storey = static_cast<int>(numField(L, t, "storey", -1));
+                r.through = boolField(L, t, "through", false);
+                lua_getfield(L, t, "finish");   // the room's own fit-out (RoomFinish)
+                if (lua_istable(L, -1)) {
+                    RoomFinish f;
+                    std::string fe;
+                    if (!readRoomFinish(L, lua_gettop(L), f, fe)) return bad(w + ".finish: " + fe);
+                    r.finish = out.addFinish(std::move(f));
+                } else if (!lua_isnil(L, -1)) {
+                    return bad(w + ": finish is a table");
+                }
+                lua_pop(L, 1);
                 prog.rules.push_back(r);
                 lua_pop(L, 1);
             }

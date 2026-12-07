@@ -1295,6 +1295,30 @@ void recipeRanchHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     out.name = "ranch_house";
 }
 
+// The CORNELL HOUSE (ADR-0655; Glenn, 2026-12-07: "a special debug building with maybe a couple rooms that show off the
+// GI"): two plain storeys and a stair, its rooms in a row down a hall -- a Cornell room (a red wall and a green one, a
+// ceiling panel, the two turned blocks), a sun room, an unlit room through a doorway from a lit one -- all of them its
+// use's floor program (floor_programs.lua `cornell_house`, a strip). A debug building: placed only by a level's
+// recipeAt, never rolled (building_uses.lua `debug = true`).
+void recipeCornellHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
+    BuildingParams& p = out.params;
+    p.floors = 1;
+    p.groundRetail = false;
+    dress(p, FacadeStyle::Painted, rng);
+    p.wallColor = Vec3(0.86, 0.86, 0.84);
+    p.window.head = OpeningStyle::Head::Flat;
+    p.window.hood = OpeningStyle::Hood::None;
+    p.parapet = 0.5;
+    p.stringCourse = false;
+    p.awning = false;
+    p.balconies = false;
+    out.massing = BuildingRecipe::Massing::RectYard;
+    out.yardHalfWMax = 4.8;    // across the frontage: the rooms' width and the hall's
+    out.yardHalfDMax = 9.6;    // deep: three rooms in a row
+    out.placeType = "office";
+    out.name = "cornell_house";
+}
+
 // The GARDEN condo: a low balconied walk-up on planted grounds.
 void recipeGardenCondo(BuildingRecipe& out, ProcRng& rng, RecipeCtx& cx) {
     BuildingParams& p = out.params;
@@ -1819,6 +1843,7 @@ const NamedRecipe kRecipeRegistry[] = {
     {"duplex", recipeDuplex},
     {"mixed_use", recipeMixedUse},
     {"high_school", recipeHighSchool},
+    {"cornell_house", recipeCornellHouse},
 };
 constexpr int kRecipeRegistryCount =
     static_cast<int>(sizeof(kRecipeRegistry) / sizeof(kRecipeRegistry[0]));

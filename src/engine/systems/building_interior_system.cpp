@@ -73,11 +73,21 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
     rooms.clear();
     ctx.view.lighting.viewerCeilingY = 0;
     {
-        static const int fittingKind[3] = {lightKindId("room_panel"), lightKindId("room_round"), lightKindId("room_pendant")};
+        // each fitting's light kind is data: the one lights.lua names for it (`fitting = "panel"`), or the room's own
+        // (a room finish's `light`, floor_programs.lua)
+        static const int fittingKind[3] = {lightKindForFitting("panel"), lightKindForFitting("round"), lightKindForFitting("pendant")};
+        std::map<std::string, int> ownKind;
         for (const std::pair<const std::size_t, Resident>& kv : resident_)
             for (const RoomLight& rl : kv.second.lights) {
                 LightCandidate c;
-                c.kind = fittingKind[std::clamp(rl.kind, 0, 2)];
+                if (rl.light.empty()) {
+                    c.kind = fittingKind[std::clamp(rl.kind, 0, 2)];
+                } else {
+                    std::map<std::string, int>::iterator it = ownKind.find(rl.light);
+                    if (it == ownKind.end()) it = ownKind.emplace(rl.light, lightKindId(rl.light.c_str())).first;
+                    c.kind = it->second;
+                }
+                if (c.kind < 0) continue;
                 c.position = rl.at;
                 c.roomBox = true;
                 c.boxCx = static_cast<float>(rl.centre.x);

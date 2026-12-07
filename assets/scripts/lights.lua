@@ -113,12 +113,17 @@ return {
     flashlight = { candela = 2000, type = "spot", color = { 1.0, 0.93, 0.8 }, intensity = 140, range = 60,
                    cone = { 0.2, 0.42 } },
     -- THE ROOMS (ADR-0365): each ceiling fitting the furniture hangs is a light kept to its own room's box (the walls
-    -- stop it), of its fitting's kind -- an office's recessed panel, a home's round flush fitting, a bar's pendant
-    room_panel = { candela = 1300, type = "point", color = { 0.95, 0.96, 1.0 }, intensity = 4.5, range = 6, pool = "rooms" },
-    room_round = { candela = 700, type = "point", color = { 1.0, 0.86, 0.66 }, intensity = 6, range = 6, pool = "rooms" },
-    room_pendant = { candela = 250, type = "point", color = { 1.0, 0.72, 0.45 }, intensity = 2.5, range = 4, pool = "rooms" },
-    -- the Cornell box's ceiling light (cornell_box.lua; a model's room keeps it to its box, ADR-0652): a white panel
-    -- over a 5.5 m room, the room's only light
+    -- stop it), of its fitting's kind -- an office's recessed panel, a home's round flush fitting, a bar's pendant.
+    -- `fitting` names the fitting a kind is the light of (one kind a fitting); a room's finish may name another
+    -- kind for its fittings (floor_programs.lua `finish.light`, the Cornell house's `cornell_panel`)
+    room_panel = { candela = 1300, type = "point", color = { 0.95, 0.96, 1.0 }, intensity = 4.5, range = 6, pool = "rooms",
+                   fitting = "panel" },
+    room_round = { candela = 700, type = "point", color = { 1.0, 0.86, 0.66 }, intensity = 6, range = 6, pool = "rooms",
+                   fitting = "round" },
+    room_pendant = { candela = 250, type = "point", color = { 1.0, 0.72, 0.45 }, intensity = 2.5, range = 4, pool = "rooms",
+                     fitting = "pendant" },
+    -- the Cornell box's ceiling light (cornell_box.lua; a model's room keeps it to its box, ADR-0652; and the Cornell
+    -- house's Cornell room, floor_programs.lua): a white panel over a 5.5 m room, the room's only light
     cornell_panel = { candela = 8000, type = "point", color = { 1.0, 0.92, 0.8 }, intensity = 25, range = 10, pool = "rooms" },
     -- ...and a dim fill a storey (the nearest building, 4 storeys round the player; BuildingInteriorSystem gives the
     -- building's reach): the light the rooms bounce about, and the corridors', which hang no fittings

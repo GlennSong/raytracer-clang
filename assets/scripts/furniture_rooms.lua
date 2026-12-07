@@ -28,6 +28,9 @@
 --                     short_style (the piece's style bits).
 --   counter = "kitchen" | "kitchenette"   a run of 0.6 m modules: base, sink, hob, tall_unit, wall_unit picks.
 --   hang = pick       on the first clear wall of `sides` (`any_wall`: an outside wall too, over its windows).
+--   at = { across, deep }   the pick at a set spot, seen from the room's door: across from its left wall (0) to its
+--                     right (1), deep from the door's wall (0) to the far wall (1), the piece's middle there, facing
+--                     the door and turned `turn` degrees (counter-clockwise seen from above). The Cornell room's blocks.
 --   one_of = { step, step }   one per building (its hash): offices are pods or cubicles, a building at a time -- the
 --                     others in turn where the building's choice fits nothing; `fallback = step` beside it where
 --                     none of them does.
@@ -690,3 +693,12 @@ furniture_rooms["shop:gym"] = {
   { wall = { 1.32, 0.54 }, sides = { 2, 3, 1 }, tall = true, clear = 0.8, pick = "lockers" },
   { wall = { 1.62, 0.46 }, sides = ANY, clear = 0.5, pick = "gym_bench" },
 }
+
+-- THE CORNELL HOUSE's rooms (floor_programs.lua `cornell_house`, ADR-0655): the Cornell room's two blocks at the
+-- box's own spots (its plan seen from the open front: the tall one back left, turned +17 degrees, the short one
+-- front right, turned -17), and the bare rooms round it (nothing in them but the light)
+furniture_rooms.cornell_room = {
+  { at = { 0.34, 0.63 }, turn = 17.3, pick = "cornell_tall_block" },
+  { at = { 0.67, 0.30 }, turn = -17.0, pick = "cornell_short_block" },
+}
+furniture_rooms.bare_room = {}

@@ -12,6 +12,11 @@
 #include "../src/engine/model_rooms.h"
 #include "../src/engine/prefab_use.h"
 #include "../src/engine/procgen/city/building_records.h"
+#include "../src/engine/procgen/city/building_uses.h"   // interiorParamsFor
+#include "../src/engine/procgen/city/core_plan.h"
+#include "../src/engine/procgen/city/room_plan.h"
+#include "../src/engine/procgen/city/space_graph.h"   // cellUseName
+#include "../src/engine/procgen/furniture_kit.h"   // furniturePieceName
 #include "../src/engine/procgen/city/shape_grammar.h"
 #include "../src/engine/world.h"
 #include "../src/renderer/renderer.h"
@@ -116,4 +121,92 @@ TEST_CASE(prefab_street_cornell_boxes_are_rooms_with_room_probes) {
     });
     CHECK(boxes == 3);
     CHECK(lit == 2);
+}
+
+// THE CORNELL HOUSE (recipe cornell_house, floor_programs.lua `cornell_house`, ADR-0655): the city's own grammar grows
+// it on its block (citysim.recipeAt), two storeys of rooms in a row down a hall (the strip layout). Its Cornell room has
+// a red wall and a green one (its finish, on the partitions and the outside walls' insides alike), one ceiling panel of
+// the `cornell_panel` kind and the two blocks; the dark room hangs no light; every room gets a probe grid.
+TEST_CASE(prefab_street_cornell_house_has_its_rooms_finishes_and_light) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    const CityBuildings* cb = nullptr;
+    world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
+    CHECK(cb != nullptr);
+    if (!cb) return;
+    const BuildingRecord* house = nullptr;
+    for (const BuildingRecord& r : cb->records)
+        if (r.recipe == "cornell_house") { CHECK(house == nullptr); house = &r; }
+    CHECK(house != nullptr);
+    if (!house) return;
+    CHECK(house->enterable);
+    const BuildingParams params = interiorParamsFor(*house);
+    Poly2 plan = house->plan;
+    ensureCCW(plan);
+    const std::size_t entrance = entranceEdgeFor(plan, params);
+    const std::vector<StoreyPlan> storeys = storeyPlans(plan, params);
+    CHECK(storeys.size() == 2);
+    {
+        const Vec2 a = plan[entrance], b = plan[(entrance + 1) % plan.size()];
+        Real deep = 0;
+        for (const Vec2& v : plan) deep = std::max(deep, std::abs(cross(b - a, v - a)) / (b - a).length());
+        std::printf("    [cornell house] plan of %zu corners, %.1f m of frontage, %.1f m deep\n", plan.size(), (b - a).length(), deep);
+    }
+    const CorePlan core = coreFor(plan, params, entrance);
+    const std::vector<StairRun> runs = stairRuns(plan, params, entrance, storeys);
+    CHECK(!runs.empty());
+    // the rooms in a row: a hall and three rooms on the ground, a hall and two upstairs, each a finished room
+    std::size_t finished = 0;
+    for (int k = 0; k < static_cast<int>(storeys.size()); ++k) {
+        const StoreyRooms sr = storeyRooms(plan, params, house->baseY, storeys, k, core, runs, entrance);
+        std::printf("    [cornell house] storey %d: %zu rooms, %zu walls\n", k, sr.rp.rooms.size(), sr.rp.walls.size());
+        CHECK(sr.rp.rooms.size() == (k == 0 ? 4u : 3u));
+        for (const Room& r : sr.rp.rooms) {
+            finished += r.finish >= 0 ? 1 : 0;
+            const Vec2 c = centroid(r.rect);
+            const Vec2 door = r.frame.size() == 4 ? (r.frame[2] + r.frame[3]) * 0.5 : c;
+            std::printf("    [cornell house]   %s at (%.2f, %.2f), its door's wall at (%.2f, %.2f), floor y %.2f\n",
+                        cellUseName(r.kind), c.x, c.y, door.x, door.y, house->baseY + storeys[static_cast<std::size_t>(k)].y0);
+        }
+        int doors = 0;
+        for (const RoomWall& w : sr.rp.walls) doors += w.doorAt >= 0 ? 1 : 0;
+        CHECK(doors == (k == 0 ? 4 : 3));   // every room's onto the hall, and the `through` room's into the one before
+    }
+    CHECK(finished == 7);
+    const BuildingMesh bm = growInterior(house->plan, params, house->baseY);
+    // ONE light, the Cornell panel (the sun room and the dark room hang none; the orange room's round fitting upstairs)
+    int cornell = 0, round = 0;
+    for (const RoomLight& l : bm.roomLights) {
+        if (l.light == "cornell_panel") ++cornell;
+        else if (l.light == "room_round") ++round;
+    }
+    std::printf("    [cornell house] %zu room lights: %d cornell panel, %d round\n", bm.roomLights.size(), cornell, round);
+    CHECK(cornell == 1);
+    CHECK(round == 1);
+    CHECK(bm.roomLights.size() == 2u);
+    // the Cornell room's red and green walls, painted
+    int red = 0, green = 0;
+    for (const RenderMesh& part : bm.parts)
+            for (const Vertex& v : part.vertices) {
+                red += std::abs(v.color.x - 0.63) < 1e-3 && std::abs(v.color.y - 0.065) < 1e-3 ? 1 : 0;
+                green += std::abs(v.color.x - 0.14) < 1e-3 && std::abs(v.color.y - 0.45) < 1e-3 ? 1 : 0;
+            }
+    std::printf("    [cornell house] red vertices %d, green %d\n", red, green);
+    CHECK(red > 0 && green > 0);
+    // the two blocks, stood
+    int blocks = 0;
+    for (const PlacedPiece& pp : bm.furniture)
+        blocks += std::string(furniturePieceName(static_cast<Piece>(pp.piece))).rfind("cornell_", 0) == 0 ? 1 : 0;
+    CHECK(blocks == 2);
+    // every room a probe grid (the halls too)
+    const std::vector<RoomGrid> grids = roomGrids(house->plan, params, house->baseY, 0, 2, RoomGridRules{});
+    std::printf("    [cornell house] %zu room grids\n", grids.size());
+    CHECK(grids.size() >= 7u);
+    CHECK(roomProbesOutsideFacade(grids, house->plan, params, "cornell_house", house->baseY + house->height) == 0);
 }

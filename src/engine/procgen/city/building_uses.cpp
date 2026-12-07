@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace engine {
@@ -20,6 +21,7 @@ namespace {
 
 struct UseBook {
     std::map<std::string, std::string> byRecipe, byPlaceType;
+    std::set<std::string> debug;   // the recipes marked `debug = true`: a test building no city table rolls
     bool loaded = false;
     std::string path;
     std::filesystem::file_time_type stamp{};
@@ -34,7 +36,7 @@ std::mutex& namesMutex() { static std::mutex m; return m; }
 std::vector<std::string>& names() { static std::vector<std::string> n{""}; return n; }
 
 #ifdef RT_ENABLE_SCRIPTING
-// building_uses = { defaults = { placeType = use, ... }, recipes = { name = use, ... } }
+// building_uses = { defaults = { placeType = use, ... }, recipes = { name = use | { use = use, debug = true }, ... } }
 bool readBook(const std::string& source, UseBook& out, std::string& err) {
     ScriptVM vm;
     if (!vm.doString(source, &err)) return false;
@@ -56,6 +58,24 @@ bool readBook(const std::string& source, UseBook& out, std::string& err) {
     };
     readMap("defaults", out.byPlaceType);
     readMap("recipes", out.byRecipe);
+    // ...and a recipe's line as a table: its use, and whether it is a DEBUG building (placed by a level, never rolled)
+    lua_getfield(L, -1, "recipes");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                const std::string name = lua_tostring(L, -2);
+                lua_getfield(L, -1, "use");
+                if (lua_type(L, -1) == LUA_TSTRING) out.byRecipe[name] = lua_tostring(L, -1);
+                lua_pop(L, 1);
+                lua_getfield(L, -1, "debug");
+                if (lua_toboolean(L, -1)) out.debug.insert(name);
+                lua_pop(L, 1);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     lua_settop(L, base);
     return true;
 }
@@ -88,6 +108,7 @@ void refresh(UseBook& b) {
     }
     b.byRecipe = std::move(next.byRecipe);
     b.byPlaceType = std::move(next.byPlaceType);
+    b.debug = std::move(next.debug);
     ++b.generation;
     LOG_INFO << "[uses] " << b.byRecipe.size() << " recipes' uses" << (first ? "" : " (reloaded)");
 #else
@@ -112,6 +133,13 @@ bool floorUseListed(const std::string& recipe) {
     UseBook& b = book();
     refresh(b);
     return b.byRecipe.count(recipe) > 0;
+}
+
+bool recipeIsDebug(const std::string& recipe) {
+    std::lock_guard<std::mutex> lock(bookMutex());
+    UseBook& b = book();
+    refresh(b);
+    return b.debug.count(recipe) > 0;
 }
 
 int buildingUsesGeneration() {

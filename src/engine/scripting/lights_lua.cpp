@@ -209,6 +209,10 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         k.candela = static_cast<float>(numField(L, t, "candela", 0.0));
         k.range = static_cast<float>(numField(L, t, "range", 25.0));
         k.dusk = boolField(L, t, "dusk", false);
+        k.fitting = strField(L, t, "fitting");
+        for (const LightKind& o : book.kinds)
+            if (!k.fitting.empty() && o.fitting == k.fitting)
+                return fail("kind `" + name + "`: the fitting `" + k.fitting + "` is already `" + o.name + "`'s");
         const std::string pool = strField(L, t, "pool");
         if (!pool.empty()) {
             k.pool = book.pool(pool);

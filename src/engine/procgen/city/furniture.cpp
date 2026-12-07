@@ -2,6 +2,7 @@
 #include "../../../hash.h"   // lowbias32
 #include "../../../proc_rng.h"
 #include "trades.h"
+#include "floor_zones.h"   // RoomFinish: a room's own fit-out
 #include "../furniture_library.h"   // descriptions: anchors to dress, clearances to keep (M3)
 #include "../furniture_kit.h"
 #include "../../mesh_builder.h"
@@ -521,6 +522,41 @@ struct ProgramRun {
                 prevPlaced = F.fill(pc, st.w, st.d, st.aisleX, st.aisleZ, st.d2, v2) > 0;
                 return;
             }
+            case FurnStep::Kind::Place: {
+                // A PIECE AT A SET SPOT (a Cornell room's turned blocks): seen from the door (side 2, looking toward
+                // side 0) -- across from the left wall, deep from the door's wall -- facing the door, turned about its
+                // middle. Nothing is asked of the walls; the spot is the program's word.
+                prevPlaced = false;
+                const Piece pc = pickOf(st.pick, 0, 0);
+                if (pc == Piece::Count) return;
+                const Vec2 look = F.f.v * -1.0, right(-look.y, look.x);
+                const Real across = std::clamp(st.atAcross, Real(0), Real(1)), deep = std::clamp(st.atDeep, Real(0), Real(1));
+                const Real x = dot(right, F.f.u) > 0 ? across * F.f.W : (1 - across) * F.f.W, z = (1 - deep) * F.f.D;
+                const Vec2 c = F.f.world(x, z);
+                // facing the door (+v), then the turn (counter-clockwise seen from above: +x toward -z)
+                const Real th = st.turn * DEG_TO_RAD, cs = std::cos(th), sn = std::sin(th);
+                auto turned = [&](const Vec2& d) { return Vec3(d.x * cs + d.y * sn, 0, -d.x * sn + d.y * cs); };
+                const Vec3 Z = turned(F.f.v);
+                Vec3 X = cross(Vec3(0, 1, 0), Z);   // right-handed: X = up x Z
+                if (dot(cross(X, Vec3(0, 1, 0)), Z) < 0) X = X * -1.0;
+                const Vec3 size = furniturePiece(pc, F.variant).size;
+                // (a piece's origin is the middle of its back, as one stood against a wall: put)
+                const Vec3 o = Vec3(c.x, F.y0, c.y) - Z * (size.z * 0.5);
+                PlacedPiece pp;
+                pp.piece = static_cast<uint8_t>(pc);
+                pp.variant = F.variant;
+                Mat4& M = pp.xform;
+                M.m[0][0] = X.x; M.m[1][0] = 0; M.m[2][0] = X.z;
+                M.m[0][1] = 0;   M.m[1][1] = 1; M.m[2][1] = 0;
+                M.m[0][2] = Z.x; M.m[1][2] = 0; M.m[2][2] = Z.z;
+                M.m[0][3] = o.x; M.m[1][3] = F.y0; M.m[2][3] = o.z;
+                F.out.push_back(pp);
+                F.dress(pc, M);
+                const Real r = 0.5 * std::sqrt(size.x * size.x + size.z * size.z);
+                F.taken.push_back({x - r, z - r, x + r, z + r});
+                prevPlaced = true;
+                return;
+            }
             case FurnStep::Kind::Hang: {
                 const Piece pc = pickOf(st.pick, 0, 0);
                 const uint32_t v = st.style2 >= 0 ? (F.variant & ~(7u << 5)) | (static_cast<uint32_t>(st.style2) << 5) : F.variant;
@@ -647,7 +683,10 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
         // a bath room where people do not live (a school's, a museum's, an office's) is a restroom: toilets, basins
         const bool restroom = room.kind == RoomKind::Bath && rp.office;
         const bool child = childRoom[static_cast<std::size_t>(&room - rp.rooms.data())] != 0;
+        // A ROOM WITH A FIT-OUT OF ITS OWN (floor_zones.h RoomFinish): its furniture program, its fittings and their light
+        const RoomFinish* fin = FloorProgramBook::global().finish(room.finish);
         const RoomProgram* prog = FurnitureLibrary::global().program(restroom ? "restroom" : child ? "child_room" : programFor(room.kind));
+        if (fin && !fin->furnish.empty()) prog = FurnitureLibrary::global().program(fin->furnish);
         // A SHOP is furnished by its trade's own program where there is one ("shop:barber", furniture_rooms.lua); the
         // trades without one are still fitted out in code below. A new trade is a program, never a new case there.
         if (room.kind == RoomKind::Shop)
@@ -919,9 +958,11 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
         // a working room -- office, open plan, meeting room, kitchenette, shop -- a grid of panels every 2.4 m
         // along its long side; a home's room, a round fitting in its middle (a long hall, one every 4 m).
         // (an Apparatus floor is a keep-clear strip inside its room, furnished by nothing: the room lights it)
-        if (ceilingY > y0 + 2.0 && room.kind != RoomKind::Apparatus) {
+        // A room's finish may hang no fittings (`light = "none"`), another fitting, in another pattern, of another kind.
+        if (ceilingY > y0 + 2.0 && room.kind != RoomKind::Apparatus && !(fin && fin->light == "none")) {
             // kind: 0 an office panel, 1 a round flush fitting, 2 a bar's pendant (on a cord, 0.9 m down)
             auto hangAt = [&](Real a, Real b, int kind) {
+                if (fin && fin->fitting >= 0) kind = fin->fitting;
                 const bool alongV = F.f.D > F.f.W;
                 const Vec2 Zd = alongV ? F.f.v : F.f.u;
                 const Vec2 Xd(Zd.y, -Zd.x);
@@ -944,6 +985,7 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
                     const Vec2 lc = F.f.world(a, b);
                     rl.at = Vec3(lc.x, ceilingY - h - (kind == 0 ? 0.05 : 0.12), lc.y);
                     rl.kind = kind;
+                    if (fin) rl.light = fin->light;
                     rl.centre = F.f.world(F.f.W * 0.5, F.f.D * 0.5);
                     rl.u = F.f.u;
                     rl.halfU = F.f.W * 0.5;
@@ -978,7 +1020,13 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
             // a shop is lit as its trade (trades.h): office panels, round fittings in a warm room, a few in a bar --
             // and a department store's sales floor as its department
             const int shopLights = room.kind == RoomKind::Shop || room.kind == RoomKind::SalesFloor ? tradeInterior(room.style).lights : 0;
-            if (working && shopLights == 3) {   // (no lights of its own: under an atrium)
+            if (fin && fin->pattern == 1) {   // one fitting in the middle
+                hangAt(F.f.W * 0.5, F.f.D * 0.5, 0);
+            } else if (fin && fin->pattern == 2) {   // a grid every 2.4 m
+                const int nx = std::max(1, static_cast<int>(F.f.W / 2.4)), nz = std::max(1, static_cast<int>(F.f.D / 2.4));
+                for (int i = 0; i < nx; ++i)
+                    for (int j = 0; j < nz; ++j) hangAt(F.f.W * (i + 0.5) / nx, F.f.D * (j + 0.5) / nz, 0);
+            } else if (working && shopLights == 3) {   // (no lights of its own: under an atrium)
             } else if (working) {
                 const Real pitch = shopLights == 2 ? 3.6 : 2.4;
                 const int nx = std::max(1, static_cast<int>(F.f.W / pitch)), nz = std::max(1, static_cast<int>(F.f.D / pitch));

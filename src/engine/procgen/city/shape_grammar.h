@@ -268,13 +268,22 @@ struct RoofItem {
 
 // A ROOM'S LIGHT FITTING as lit (ADR-0365): where the light is, which fitting (0 an office panel, 1 a round flush
 // fitting, 2 a bar's pendant), and the room it lights -- its box (centre, axis u, half extents) and floor. The light
-// system lights it inside that box only.
+// system lights it inside that box only. Its light kind is data: the room's own (`light`, a room finish's,
+// floor_zones.h RoomFinish) or else the kind lights.lua names for the fitting (`fitting = "panel"`).
 struct RoomLight {
     Vec3 at;
     int kind = 0;
     Vec2 centre, u{1, 0};
     Real halfU = 0, halfV = 0, floorY = 0;
+    std::string light;   // the light kind (lights.lua); empty: the fitting's
 };
+// The fittings' names, as lights.lua and floor_programs.lua say them: "panel", "round", "pendant" (-1: not one).
+inline const char* roomFittingName(int kind) { return kind == 0 ? "panel" : kind == 1 ? "round" : kind == 2 ? "pendant" : ""; }
+inline int roomFittingOf(const char* name) {
+    for (int k = 0; k < 3; ++k)
+        if (std::string(name) == roomFittingName(k)) return k;
+    return -1;
+}
 
 struct BuildingParams;
 // How far inside the facade line the inner face of the outside wall is (the wall's depth).
