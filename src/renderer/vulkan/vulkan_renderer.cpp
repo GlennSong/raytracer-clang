@@ -74,6 +74,10 @@ constexpr int MAX_FRAMES_IN_FLIGHT = 2;
 constexpr int RT_MAX_CASCADES = 4;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat kAoFormat = VK_FORMAT_R16G16_SFLOAT;   // the ambient occlusion: r visibility, g its view depth (m)
+// ...faded out with distance (ADR-0128): contact shadow means nothing past a few hundred metres. The depth prepass
+// draws out to the far end (kPrepassReach).
+constexpr float kAoFadeNear = 120.0f, kAoFadeFar = 350.0f;
 
 #if defined(NDEBUG)
 constexpr bool kEnableValidation = false;
@@ -351,18 +355,18 @@ struct BloomPush {
     float _pad;
 };
 
-// SSAO push constants.
-struct SsaoPush {
-    float radius;
-    float bias;
-    float intensity;
-    float _pad;
+// The ambient occlusion's push constants (gtao.frag, ADR-0651).
+struct GtaoPush {
+    float invProjection[16];   // clip (y down) -> view
+    float params[4];           // x radius (m), y intensity, z AO texels per metre at 1 m, w slices
+    float params2[4];          // x steps per side, y z the far fade (m), w 1: on
 };
+static_assert(sizeof(GtaoPush) <= 128, "gtao push constants must fit the guaranteed 128 bytes");
 
-// SSAO blur push constants (AO texel size).
-struct SsaoBlurPush {
-    float texelX;
-    float texelY;
+// ...and its blur's (gtao_blur.frag): one texel along the blur's axis, in uv.
+struct AoBlurPush {
+    float stepX;
+    float stepY;
 };
 
 // SSR push constants.
@@ -835,33 +839,38 @@ struct VulkanRenderer::Impl {
     float bloomKnee = 0.5f;
     float bloomIntensity = 0.3f;
 
-    // SSAO (Phase 5b): the scene pass also writes world-space normals to a
-    // second color attachment; an SSAO pass reads depth + normals to a half-res
-    // AO target the composite multiplies in. World-space reconstruction reuses
-    // viewProjection / invViewProjection (already in the UBO) — no extra matrix.
+    // The normal target: the scene pass's second colour attachment (gbuffer.glsl); before it, the depth prepass's
+    // (prepassEncode).
     VkImage normalImage = VK_NULL_HANDLE;
     VkDeviceMemory normalMemory = VK_NULL_HANDLE;
-    VkImageView normalView = VK_NULL_HANDLE;     // RGBA8 world normal *0.5+0.5
+    VkImageView normalView = VK_NULL_HANDLE;     // RGBA8 (gbuffer.glsl)
     VkSampler gbufferSampler = VK_NULL_HANDLE;   // nearest clamp (depth + normal)
+    // THE AMBIENT OCCLUSION (GTAO, ADR-0651): between the depth prepass and the scene pass, gtao.frag reads the
+    // prepass's depth + normals into aoImage at half resolution (r visibility, g the view depth it was found at),
+    // gtao_blur.frag blurs it across into aoBlurImage and back down into aoImage, and the scene pass's mesh.frag reads
+    // aoImage (set 0 binding 19) for its indirect light.
     VkImage aoImage = VK_NULL_HANDLE;
     VkDeviceMemory aoMemory = VK_NULL_HANDLE;
-    VkImageView aoView = VK_NULL_HANDLE;         // half-res R8 AO (raw)
+    VkImageView aoView = VK_NULL_HANDLE;         // half-res RG16F: the raw occlusion, then the blurred one
     VkFramebuffer aoFramebuffer = VK_NULL_HANDLE;
-    VkImage aoBlurImage = VK_NULL_HANDLE;        // box-blurred AO (composite reads this)
+    VkImage aoBlurImage = VK_NULL_HANDLE;        // the blur's first (horizontal) half
     VkDeviceMemory aoBlurMemory = VK_NULL_HANDLE;
     VkImageView aoBlurView = VK_NULL_HANDLE;
     VkFramebuffer aoBlurFramebuffer = VK_NULL_HANDLE;
     VkExtent2D aoExtent{0, 0};
-    VkRenderPass ssaoRenderPass = VK_NULL_HANDLE;
+    VkRenderPass aoRenderPass = VK_NULL_HANDLE;
     VkDescriptorSetLayout gbufferSetLayout = VK_NULL_HANDLE;  // set 1: depth + normal
-    VkDescriptorSetLayout ssaoBlurSetLayout = VK_NULL_HANDLE; // single sampler (raw AO)
-    VkDescriptorPool ssaoPool = VK_NULL_HANDLE;
+    VkDescriptorSetLayout aoBlurSetLayout = VK_NULL_HANDLE;   // single sampler (the occlusion being blurred)
+    VkDescriptorPool aoPool = VK_NULL_HANDLE;
     VkDescriptorSet gbufferSet = VK_NULL_HANDLE;
-    VkDescriptorSet ssaoBlurSet = VK_NULL_HANDLE;
-    VkPipelineLayout ssaoPipelineLayout = VK_NULL_HANDLE;
-    VkPipeline ssaoPipeline = VK_NULL_HANDLE;
-    VkPipelineLayout ssaoBlurPipelineLayout = VK_NULL_HANDLE;
-    VkPipeline ssaoBlurPipeline = VK_NULL_HANDLE;
+    VkDescriptorSet aoBlurSetH = VK_NULL_HANDLE;   // samples aoView
+    VkDescriptorSet aoBlurSetV = VK_NULL_HANDLE;   // samples aoBlurView
+    VkPipelineLayout gtaoPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline gtaoPipeline = VK_NULL_HANDLE;
+    VkPipelineLayout aoBlurPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline aoBlurPipeline = VK_NULL_HANDLE;
+    float aoInvProjection[16] = {};   // this frame's clip -> view (setCamera), for gtao.frag
+    float aoFocal = 1.0f;             // ...and its projection's y scale (1 / tan(fov / 2))
     // OCCLUSION DEPTH (engine/occlusion.h): the scene depth reduced to 16 px tiles by a compute pass,
     // copied to a host buffer per frame in flight, snapshotted when that frame's fence has passed.
     static constexpr int kOccTile = 16;
@@ -884,8 +893,9 @@ struct VulkanRenderer::Impl {
     bool  ssaoEnabledFrame = true;
     float ssaoRadius = 1.5f;
     float ssaoIntensity = 0.8f;
-    float ssaoBias = 0.05f;
     float ssaoFloor = 0.15f;
+    int   ssaoSlices = 4;   // Renderer::ssaoParams.directions
+    int   ssaoSteps = 5;    // ...and .steps
 
     // SSR (Phase 5b): world-space ray march of the reflection ray against the
     // depth buffer, sampling the HDR scene at the hit. Half-res; composite adds
@@ -977,7 +987,9 @@ struct VulkanRenderer::Impl {
     std::array<VkFence, MAX_FRAMES_IN_FLIGHT> inFlightFences{};
     // GPU PASS TIMES (RT_GPU_TIMES=1; Glenn: "get a breakdown"): a timestamp after each stage of the frame, one
     // query pool per frame slot, read when that slot's fence has passed (no stall). Logged every 120 frames.
-    static constexpr int kGpuMarks = 9;   // start, shadows, scene, clouds, bloom, ssao, ssr, occlusion+dof, composite+ui
+    // start, shadows, probe captures + the rays' scene, depth prepass + ambient occlusion, scene, clouds, ssr + rays,
+    // bloom, occlusion + dof, composite + ui
+    static constexpr int kGpuMarks = 10;
     // ...and the shadow stage split (the second log line): one mark as the shadow pass itself begins (what runs before
     // it -- the light bins, the sky, the air, the sky cube, the crowd -- was counted as "shadows"), one after each cascade
     static constexpr int kShadowMarks = 1 + RT_MAX_CASCADES, kAllMarks = kGpuMarks + kShadowMarks;
@@ -1168,8 +1180,8 @@ struct VulkanRenderer::Impl {
     VkPipeline terrainEq = VK_NULL_HANDLE;
     bool prepassReady = false;  // its pipelines were made
     bool prepassFrame = true;   // Renderer::depthPrepassEnabled, and not RT_NO_PREPASS=1 (the A/B)
-    // how far the prepass draws (m): the occlusion has faded out past it (gtao.frag's far fade)
-    static constexpr float kPrepassReach = 350.0f;
+    // how far the prepass draws (m): the occlusion has faded out past it
+    static constexpr float kPrepassReach = kAoFadeFar;
     // THE MATERIAL SETS OF THIS FRAME'S QUEUE, by item (drawQueue's index): made once, by whichever pass draws an item
     // first (the prepass or the scene pass), and bound again by the other
     std::vector<VkDescriptorSet> frameMaterialSets;
@@ -1362,9 +1374,9 @@ struct VulkanRenderer::Impl {
     bool createBloomResources();
     void updateBloomDescriptors();
     void recordBloom(VkCommandBuffer cmd);
-    bool createSsaoResources();
-    void updateSsaoDescriptors();
-    void recordSsao(VkCommandBuffer cmd);
+    bool createAoResources();
+    void updateAoDescriptors();
+    void recordAo(VkCommandBuffer cmd);
     bool createSsrResources();
     void updateSsrDescriptors();
     void recordSsr(VkCommandBuffer cmd);
@@ -2874,7 +2886,7 @@ bool VulkanRenderer::Impl::createCommandPool() {
 void VulkanRenderer::Impl::updateCompositeDescriptor() {
     VkDescriptorImageInfo imgs[7]{};
     // 0 HDR, 1 bloom, 2 AO, 3 SSR, 4 depth, 5 normals, 6 DOF (when dofEnabled).
-    VkImageView views[7] = {hdrView, bloomView[0], aoBlurView, ssrView, depthView,
+    VkImageView views[7] = {hdrView, bloomView[0], aoView, ssrView, depthView,
                             normalView, dofView};
     for (uint32_t i = 0; i < 7; ++i) {
         imgs[i].sampler = compositeSampler;
@@ -3174,52 +3186,46 @@ void VulkanRenderer::Impl::recordBloom(VkCommandBuffer cmd) {
     pass(bloomFramebuffer[0], bloomSetV, bv);
 }
 
-void VulkanRenderer::Impl::updateSsaoDescriptors() {
-    VkDescriptorImageInfo imgs[2]{};
-    imgs[0].sampler = gbufferSampler;
-    imgs[0].imageView = depthView;
-    imgs[0].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-    imgs[1].sampler = gbufferSampler;
-    imgs[1].imageView = normalView;
-    imgs[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    // The blur set samples the raw AO target (aoView); recreated each swapchain.
-    VkDescriptorImageInfo aoInfo{};
-    aoInfo.sampler = gbufferSampler;
-    aoInfo.imageView = aoView;
-    aoInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-    std::array<VkWriteDescriptorSet, 3> writes{};
-    for (uint32_t i = 0; i < 2; ++i) {
-        writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet = gbufferSet;
-        writes[i].dstBinding = i;
-        writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        writes[i].descriptorCount = 1;
-        writes[i].pImageInfo = &imgs[i];
-    }
-    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[2].dstSet = ssaoBlurSet;
-    writes[2].dstBinding = 0;
-    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[2].descriptorCount = 1;
-    writes[2].pImageInfo = &aoInfo;
-    vkUpdateDescriptorSets(device, 3, writes.data(), 0, nullptr);
+void VulkanRenderer::Impl::updateAoDescriptors() {
+    // (recreated with the swapchain: the depth, the normal target and the occlusion's own targets)
+    const VkDescriptorImageInfo depthInfo{gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo normalInfo{gbufferSampler, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo aoInfo{gbufferSampler, aoView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo aoBlurInfo{gbufferSampler, aoBlurView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    std::vector<VkWriteDescriptorSet> writes;
+    auto write = [&](VkDescriptorSet set, uint32_t binding, const VkDescriptorImageInfo* info) {
+        VkWriteDescriptorSet w{};
+        w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w.dstSet = set;
+        w.dstBinding = binding;
+        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        w.descriptorCount = 1;
+        w.pImageInfo = info;
+        writes.push_back(w);
+    };
+    write(gbufferSet, 0, &depthInfo);
+    write(gbufferSet, 1, &normalInfo);
+    write(aoBlurSetH, 0, &aoInfo);
+    write(aoBlurSetV, 0, &aoBlurInfo);
+    for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) write(descriptorSets[i], 19, &aoInfo);   // what mesh.frag reads
+    vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
 }
 
-bool VulkanRenderer::Impl::createSsaoResources() {
+bool VulkanRenderer::Impl::createAoResources() {
     aoExtent = {std::max(1u, swapchainExtent.width / 2),
                 std::max(1u, swapchainExtent.height / 2)};
-    if (!createColorTarget(aoExtent.width, aoExtent.height, VK_FORMAT_R8_UNORM,
+    if (!createColorTarget(aoExtent.width, aoExtent.height, kAoFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                            aoImage, aoMemory, aoView))
         return false;
-    if (!createColorTarget(aoExtent.width, aoExtent.height, VK_FORMAT_R8_UNORM,
+    if (!createColorTarget(aoExtent.width, aoExtent.height, kAoFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                            aoBlurImage, aoBlurMemory, aoBlurView))
         return false;
 
-    if (ssaoRenderPass == VK_NULL_HANDLE) {
+    if (aoRenderPass == VK_NULL_HANDLE) {
         VkAttachmentDescription color{};
-        color.format = VK_FORMAT_R8_UNORM;
+        color.format = kAoFormat;
         color.samples = VK_SAMPLE_COUNT_1_BIT;
         color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -3253,12 +3259,12 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         rp.pSubpasses = &subpass;
         rp.dependencyCount = static_cast<uint32_t>(deps.size());
         rp.pDependencies = deps.data();
-        if (vkCreateRenderPass(device, &rp, nullptr, &ssaoRenderPass) != VK_SUCCESS) return false;
+        if (vkCreateRenderPass(device, &rp, nullptr, &aoRenderPass) != VK_SUCCESS) return false;
     }
 
     VkFramebufferCreateInfo fb{};
     fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fb.renderPass = ssaoRenderPass;
+    fb.renderPass = aoRenderPass;
     fb.attachmentCount = 1;
     fb.pAttachments = &aoView;
     fb.width = aoExtent.width;
@@ -3295,7 +3301,7 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         if (vkCreateDescriptorSetLayout(device, &l, nullptr, &gbufferSetLayout) != VK_SUCCESS)
             return false;
 
-        // Blur set layout: a single sampler over the raw AO target.
+        // Blur set layout: a single sampler over the occlusion being blurred.
         VkDescriptorSetLayoutBinding bb{};
         bb.binding = 0;
         bb.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -3305,30 +3311,31 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         bl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         bl.bindingCount = 1;
         bl.pBindings = &bb;
-        if (vkCreateDescriptorSetLayout(device, &bl, nullptr, &ssaoBlurSetLayout) != VK_SUCCESS)
+        if (vkCreateDescriptorSetLayout(device, &bl, nullptr, &aoBlurSetLayout) != VK_SUCCESS)
             return false;
 
-        // Pool feeds two sets: the G-buffer set (2 samplers) and the blur set (1).
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3};
+        // Pool feeds three sets: the G-buffer set (2 samplers) and the blur's two halves (1 each).
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4};
         VkDescriptorPoolCreateInfo p{};
         p.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         p.poolSizeCount = 1;
         p.pPoolSizes = &size;
-        p.maxSets = 2;
-        if (vkCreateDescriptorPool(device, &p, nullptr, &ssaoPool) != VK_SUCCESS) return false;
+        p.maxSets = 3;
+        if (vkCreateDescriptorPool(device, &p, nullptr, &aoPool) != VK_SUCCESS) return false;
         VkDescriptorSetAllocateInfo a{};
         a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        a.descriptorPool = ssaoPool;
+        a.descriptorPool = aoPool;
         a.descriptorSetCount = 1;
         a.pSetLayouts = &gbufferSetLayout;
         if (vkAllocateDescriptorSets(device, &a, &gbufferSet) != VK_SUCCESS) return false;
-        a.pSetLayouts = &ssaoBlurSetLayout;
-        if (vkAllocateDescriptorSets(device, &a, &ssaoBlurSet) != VK_SUCCESS) return false;
+        a.pSetLayouts = &aoBlurSetLayout;
+        if (vkAllocateDescriptorSets(device, &a, &aoBlurSetH) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &a, &aoBlurSetV) != VK_SUCCESS) return false;
     }
-    updateSsaoDescriptors();
+    updateAoDescriptors();
 
-    if (ssaoPipeline == VK_NULL_HANDLE) {
-        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SsaoPush)};
+    if (gtaoPipeline == VK_NULL_HANDLE) {
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(GtaoPush)};
         std::array<VkDescriptorSetLayout, 2> setLayouts{descriptorSetLayout, gbufferSetLayout};
         VkPipelineLayoutCreateInfo pl{};
         pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -3336,11 +3343,11 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         pl.pSetLayouts = setLayouts.data();
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &pr;
-        if (vkCreatePipelineLayout(device, &pl, nullptr, &ssaoPipelineLayout) != VK_SUCCESS)
+        if (vkCreatePipelineLayout(device, &pl, nullptr, &gtaoPipelineLayout) != VK_SUCCESS)
             return false;
 
         VkShaderModule vert = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/composite.vert.spv");
-        VkShaderModule frag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/ssao.frag.spv");
+        VkShaderModule frag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/gtao.frag.spv");
         if (!vert || !frag) return false;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -3372,7 +3379,7 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         VkPipelineDepthStencilStateCreateInfo ds{};
         ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
         VkPipelineColorBlendAttachmentState ba{};
-        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
         VkPipelineColorBlendStateCreateInfo blend{};
         blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         blend.attachmentCount = 1;
@@ -3394,32 +3401,32 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         info.pDepthStencilState = &ds;
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
-        info.layout = ssaoPipelineLayout;
-        info.renderPass = ssaoRenderPass;
+        info.layout = gtaoPipelineLayout;
+        info.renderPass = aoRenderPass;
         info.subpass = 0;
         VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr,
-                                                    &ssaoPipeline);
+                                                    &gtaoPipeline);
         vkDestroyShaderModule(device, vert, nullptr);
         vkDestroyShaderModule(device, frag, nullptr);
         if (result != VK_SUCCESS) {
-            LOG_ERROR("[vulkan] SSAO pipeline creation failed");
+            LOG_ERROR("[vulkan] GTAO pipeline creation failed");
             return false;
         }
     }
 
-    if (ssaoBlurPipeline == VK_NULL_HANDLE) {
-        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SsaoBlurPush)};
+    if (aoBlurPipeline == VK_NULL_HANDLE) {
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(AoBlurPush)};
         VkPipelineLayoutCreateInfo pl{};
         pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         pl.setLayoutCount = 1;
-        pl.pSetLayouts = &ssaoBlurSetLayout;
+        pl.pSetLayouts = &aoBlurSetLayout;
         pl.pushConstantRangeCount = 1;
         pl.pPushConstantRanges = &pr;
-        if (vkCreatePipelineLayout(device, &pl, nullptr, &ssaoBlurPipelineLayout) != VK_SUCCESS)
+        if (vkCreatePipelineLayout(device, &pl, nullptr, &aoBlurPipelineLayout) != VK_SUCCESS)
             return false;
 
         VkShaderModule vert = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/composite.vert.spv");
-        VkShaderModule frag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/ssao_blur.frag.spv");
+        VkShaderModule frag = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/gtao_blur.frag.spv");
         if (!vert || !frag) return false;
         VkPipelineShaderStageCreateInfo stages[2]{};
         stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -3451,7 +3458,7 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         VkPipelineDepthStencilStateCreateInfo ds{};
         ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
         VkPipelineColorBlendAttachmentState ba{};
-        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT;
+        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
         VkPipelineColorBlendStateCreateInfo blend{};
         blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
         blend.attachmentCount = 1;
@@ -3473,61 +3480,71 @@ bool VulkanRenderer::Impl::createSsaoResources() {
         info.pDepthStencilState = &ds;
         info.pColorBlendState = &blend;
         info.pDynamicState = &dynamic;
-        info.layout = ssaoBlurPipelineLayout;
-        info.renderPass = ssaoRenderPass;
+        info.layout = aoBlurPipelineLayout;
+        info.renderPass = aoRenderPass;
         info.subpass = 0;
         VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr,
-                                                    &ssaoBlurPipeline);
+                                                    &aoBlurPipeline);
         vkDestroyShaderModule(device, vert, nullptr);
         vkDestroyShaderModule(device, frag, nullptr);
         if (result != VK_SUCCESS) {
-            LOG_ERROR("[vulkan] SSAO blur pipeline creation failed");
+            LOG_ERROR("[vulkan] GTAO blur pipeline creation failed");
             return false;
         }
     }
     return true;
 }
 
-void VulkanRenderer::Impl::recordSsao(VkCommandBuffer cmd) {
-    VkRenderPassBeginInfo rp{};
-    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp.renderPass = ssaoRenderPass;
-    rp.framebuffer = aoFramebuffer;
-    rp.renderArea.extent = aoExtent;
-    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+// THE AMBIENT OCCLUSION (ADR-0651), between the depth prepass and the scene pass: gtao.frag into aoImage, then the
+// blur across into aoBlurImage and back down into aoImage, which the scene pass reads. Always run (it writes "no
+// occlusion" when off), so the target the scene pass samples is always written this frame.
+void VulkanRenderer::Impl::recordAo(VkCommandBuffer cmd) {
     VkViewport vp{0, 0, float(aoExtent.width), float(aoExtent.height), 0.0f, 1.0f};
     VkRect2D sc{{0, 0}, aoExtent};
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoPipeline);
+    auto begin = [&](VkFramebuffer fb) {
+        VkRenderPassBeginInfo rp{};
+        rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rp.renderPass = aoRenderPass;
+        rp.framebuffer = fb;
+        rp.renderArea.extent = aoExtent;
+        vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+    };
+    begin(aoFramebuffer);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gtaoPipeline);
     std::array<VkDescriptorSet, 2> sets{descriptorSets[currentFrame], gbufferSet};
     const uint32_t frameSlot = 0;   // (set 0's globals: the frame's view, ADR-0372)
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoPipelineLayout, 0,
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, gtaoPipelineLayout, 0,
                             static_cast<uint32_t>(sets.size()), sets.data(), 1, &frameSlot);
-    SsaoPush push{ssaoRadius, ssaoBias, ssaoIntensity, 0.0f};
-    vkCmdPushConstants(cmd, ssaoPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(SsaoPush), &push);
+    GtaoPush push{};
+    std::memcpy(push.invProjection, aoInvProjection, sizeof push.invProjection);
+    push.params[0] = ssaoRadius;
+    push.params[1] = ssaoIntensity;
+    push.params[2] = aoFocal * float(aoExtent.height) * 0.5f;   // AO texels per metre at 1 m
+    push.params[3] = float(std::max(ssaoSlices, 1));
+    push.params2[0] = float(std::max(ssaoSteps, 1));
+    push.params2[1] = kAoFadeNear;
+    push.params2[2] = kAoFadeFar;
+    push.params2[3] = ssaoEnabledFrame && prepassFrame ? 1.0f : 0.0f;
+    vkCmdPushConstants(cmd, gtaoPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(GtaoPush), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
 
-    // Blur pass: raw AO (aoImage) → aoBlurImage. The render pass external
-    // dependencies serialise the color write above with this fragment read.
-    VkRenderPassBeginInfo brp{};
-    brp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    brp.renderPass = ssaoRenderPass;
-    brp.framebuffer = aoBlurFramebuffer;
-    brp.renderArea.extent = aoExtent;
-    vkCmdBeginRenderPass(cmd, &brp, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdSetViewport(cmd, 0, 1, &vp);
-    vkCmdSetScissor(cmd, 0, 1, &sc);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoBlurPipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssaoBlurPipelineLayout, 0,
-                            1, &ssaoBlurSet, 0, nullptr);
-    SsaoBlurPush bpush{1.0f / float(aoExtent.width), 1.0f / float(aoExtent.height)};
-    vkCmdPushConstants(cmd, ssaoBlurPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(SsaoBlurPush), &bpush);
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
+    // the denoise, across then down (the render passes' external dependencies order each write before the next read)
+    const AoBlurPush across{1.0f / float(aoExtent.width), 0.0f}, down{0.0f, 1.0f / float(aoExtent.height)};
+    const std::array<std::pair<VkFramebuffer, VkDescriptorSet>, 2> halves{std::make_pair(aoBlurFramebuffer, aoBlurSetH),
+                                                                          std::make_pair(aoFramebuffer, aoBlurSetV)};
+    for (int k = 0; k < 2; ++k) {
+        begin(halves[static_cast<std::size_t>(k)].first);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, aoBlurPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, aoBlurPipelineLayout, 0, 1,
+                                &halves[static_cast<std::size_t>(k)].second, 0, nullptr);
+        vkCmdPushConstants(cmd, aoBlurPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(AoBlurPush),
+                           k == 0 ? &across : &down);
+        vkCmdDraw(cmd, 3, 1, 0, 0);
+        vkCmdEndRenderPass(cmd);
+    }
 }
 
 void VulkanRenderer::Impl::updateSsrDescriptors() {
@@ -4405,7 +4422,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 22> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 23> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -4465,6 +4482,10 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
         bindings[k].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         bindings[k].descriptorCount = 1;
     }
+    // the ambient occlusion (ADR-0651): gtao.frag's, blurred, half resolution (updateAoDescriptors)
+    bindings[22].binding = 19;
+    bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[22].descriptorCount = 1;
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -4693,7 +4714,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
     sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 5;   // (+ the light probes' state, ADR-0627)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
-    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 16;   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
+    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 17;   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -8090,7 +8111,7 @@ bool VulkanRenderer::Impl::recreateSwapchain() {
 
     if (!createSwapchain() || !createImageViews() || !createDepthResources() ||
         !createHdrResources() || !createSceneFramebuffer() || !createFramebuffers() ||
-        !createBloomResources() || !createSsaoResources() || !createSsrResources() ||
+        !createBloomResources() || !createAoResources() || !createSsrResources() ||
         !createDofResources() || !createCloudResources())
         return false;
     updateCompositeDescriptor();   // HDR + bloom + AO + SSR + DOF views were recreated
@@ -8276,6 +8297,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     recordProbeCaptures(cmd);   // this frame's reflection-probe faces (ADR-0372: after the shadows, which set 0 samples)
     recordProbeRelight(cmd);    // ...and a few probes relit as the scene is now (ADR-0373)
     recordRayScene(cmd);        // the near acceleration structures for the reflection rays (ADR-0376)
+    gpuMark(cmd, 2);
 
     const uint32_t frameSlot = 0;   // (set 0's globals: the frame's view, ADR-0372)
     VkViewport viewport{};
@@ -8421,6 +8443,8 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         vkCmdEndRenderPass(cmd);
         stats.prepassDraws = static_cast<uint32_t>(preCulled.size() + preTwoSided.size() + preTerrain.size());
     }
+    recordAo(cmd);   // the ambient occlusion from it, for the scene pass's indirect light (ADR-0651)
+    gpuMark(cmd, 3);
 
     // Scene pass → offscreen HDR + world-normal G-buffer (sky + geometry), over the prepass's depth.
     std::array<VkClearValue, 3> clears{};
@@ -8471,7 +8495,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
 
     vkCmdEndRenderPass(cmd);
-    gpuMark(cmd, 2);
+    gpuMark(cmd, 4);
 
     // Volumetric clouds (port of the Metal cinematic-sky wiring): half-res
     // march, then the bilateral composite onto the HDR scene — BEFORE the post
@@ -8540,7 +8564,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         if (resolve) cloudHistCur = 1 - cloudHistCur;   // next frame writes the other, reading this one
     }
 
-    gpuMark(cmd, 3);
+    gpuMark(cmd, 5);
     // SSR, and near the camera the rays that replace it (ADR-0376) -- the rays ADDED into the HDR image here, before
     // the exposure reads it and bloom spreads it: a bright thing seen in a ray's reflection blooms as one seen in a
     // probe's does. (SSR reads the image without them: the rays' denoise mutes SSR where they stand, so SSR first.)
@@ -8568,18 +8592,15 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
     recordSsr(cmd);
     recordRtReflect(cmd);
-    gpuMark(cmd, 4);
-    recordLumHistogram(cmd);   // the frame's brightness, for the auto exposure (ADR-0368)
-    // Bloom + SSAO read the scene outputs (always run so their views stay
-    // sampleable; composite gates whether they're applied).
-    recordBloom(cmd);
-    gpuMark(cmd, 5);
-    recordSsao(cmd);
     gpuMark(cmd, 6);
+    recordLumHistogram(cmd);   // the frame's brightness, for the auto exposure (ADR-0368)
+    // Bloom reads the scene output (always run so its view stays sampleable; composite gates whether it's applied).
+    recordBloom(cmd);
+    gpuMark(cmd, 7);
     recordOcclusion(cmd);
     // DOF (off by default) blurs the HDR scene; composite reads dofView when on.
     if (dofEnabledFrame) recordDof(cmd);
-    gpuMark(cmd, 7);
+    gpuMark(cmd, 8);
 
     // Composite pass → swapchain: tonemap (ACES/AgX) + grade + exposure of the
     // HDR scene target, plus bloom. (Phase 5b continues with SSAO/SSR/lens/DOF.)
@@ -8660,7 +8681,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
 #endif
     vkCmdEndRenderPass(cmd);
-    gpuMark(cmd, 8);
+    gpuMark(cmd, 9);
 
     // Frame capture (armed this frame): copy the composited swapchain image
     // into the host-visible capture buffer — the same post-composite,
@@ -8740,12 +8761,12 @@ void VulkanRenderer::Impl::drawFrame() {
             for (int c = 1; c < kShadowMarks; ++c) gpuShadowMs[c] += (ts[kGpuMarks + c] - ts[kGpuMarks + c - 1]) * gpuTickNs * 1e-6;
             if (++gpuFrames == 120) {
                 const double n = gpuFrames;
-                LOG_INFO("[gpu] ms per frame: shadows %.2f scene %.2f clouds %.2f ssr+rays %.2f bloom %.2f ssao %.2f occlusion+dof %.2f "
-                         "composite+ui %.2f | total %.2f || cpu in endFrame: fence wait %.2f record %.2f submit+present %.2f"
-                         " | lights %d",
+                LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f scene %.2f clouds %.2f ssr+rays %.2f "
+                         "bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: fence wait %.2f "
+                         "record %.2f submit+present %.2f | lights %d",
                          gpuAccumMs[1] / n, gpuAccumMs[2] / n, gpuAccumMs[3] / n, gpuAccumMs[4] / n, gpuAccumMs[5] / n,
-                         gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[0] / n, cpuWaitMs / n,
-                         cpuRecordMs / n, cpuQueueMs / n, static_cast<int>(cpuGlobals.counts[0]));
+                         gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[9] / n, gpuAccumMs[0] / n,
+                         cpuWaitMs / n, cpuRecordMs / n, cpuQueueMs / n, static_cast<int>(cpuGlobals.counts[0]));
                 LOG_INFO("[gpu] the shadows' share, ms per frame: before the cascades (light bins, sky, air, sky cube, crowd) %.2f"
                          " | cascade 0 %.2f, 1 %.2f, 2 %.2f, 3 %.2f | cpu: the cascades' draw lists %.2f",
                          gpuShadowMs[0] / n, gpuShadowMs[1] / n, gpuShadowMs[2] / n, gpuShadowMs[3] / n, gpuShadowMs[4] / n,
@@ -9206,7 +9227,7 @@ bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
               impl->createDescriptorSets() &&
               impl->createMaterialResources() &&
               impl->createBloomResources() &&
-              impl->createSsaoResources() &&
+              impl->createAoResources() &&
               impl->createSsrResources() &&
               impl->createDofResources() && impl->createCloudResources() &&
               impl->createCompositeResources() &&
@@ -9466,29 +9487,29 @@ void VulkanRenderer::shutdown() {
     impl->dofSetLayout = VK_NULL_HANDLE;
     impl->dofRenderPass = VK_NULL_HANDLE;
 
-    // SSAO resources (size-independent; targets/framebuffer go via cleanupSwapchain).
-    if (impl->ssaoPipeline) vkDestroyPipeline(impl->device, impl->ssaoPipeline, nullptr);
-    if (impl->ssaoPipelineLayout)
-        vkDestroyPipelineLayout(impl->device, impl->ssaoPipelineLayout, nullptr);
-    if (impl->ssaoBlurPipeline) vkDestroyPipeline(impl->device, impl->ssaoBlurPipeline, nullptr);
-    if (impl->ssaoBlurPipelineLayout)
-        vkDestroyPipelineLayout(impl->device, impl->ssaoBlurPipelineLayout, nullptr);
-    if (impl->ssaoPool) vkDestroyDescriptorPool(impl->device, impl->ssaoPool, nullptr);
+    // The ambient occlusion's resources (size-independent; targets/framebuffer go via cleanupSwapchain).
+    if (impl->gtaoPipeline) vkDestroyPipeline(impl->device, impl->gtaoPipeline, nullptr);
+    if (impl->gtaoPipelineLayout)
+        vkDestroyPipelineLayout(impl->device, impl->gtaoPipelineLayout, nullptr);
+    if (impl->aoBlurPipeline) vkDestroyPipeline(impl->device, impl->aoBlurPipeline, nullptr);
+    if (impl->aoBlurPipelineLayout)
+        vkDestroyPipelineLayout(impl->device, impl->aoBlurPipelineLayout, nullptr);
+    if (impl->aoPool) vkDestroyDescriptorPool(impl->device, impl->aoPool, nullptr);
     if (impl->gbufferSetLayout)
         vkDestroyDescriptorSetLayout(impl->device, impl->gbufferSetLayout, nullptr);
-    if (impl->ssaoBlurSetLayout)
-        vkDestroyDescriptorSetLayout(impl->device, impl->ssaoBlurSetLayout, nullptr);
+    if (impl->aoBlurSetLayout)
+        vkDestroyDescriptorSetLayout(impl->device, impl->aoBlurSetLayout, nullptr);
     if (impl->gbufferSampler) vkDestroySampler(impl->device, impl->gbufferSampler, nullptr);
-    if (impl->ssaoRenderPass) vkDestroyRenderPass(impl->device, impl->ssaoRenderPass, nullptr);
-    impl->ssaoPipeline = VK_NULL_HANDLE;
-    impl->ssaoPipelineLayout = VK_NULL_HANDLE;
-    impl->ssaoBlurPipeline = VK_NULL_HANDLE;
-    impl->ssaoBlurPipelineLayout = VK_NULL_HANDLE;
-    impl->ssaoPool = VK_NULL_HANDLE;
+    if (impl->aoRenderPass) vkDestroyRenderPass(impl->device, impl->aoRenderPass, nullptr);
+    impl->gtaoPipeline = VK_NULL_HANDLE;
+    impl->gtaoPipelineLayout = VK_NULL_HANDLE;
+    impl->aoBlurPipeline = VK_NULL_HANDLE;
+    impl->aoBlurPipelineLayout = VK_NULL_HANDLE;
+    impl->aoPool = VK_NULL_HANDLE;
     impl->gbufferSetLayout = VK_NULL_HANDLE;
-    impl->ssaoBlurSetLayout = VK_NULL_HANDLE;
+    impl->aoBlurSetLayout = VK_NULL_HANDLE;
     impl->gbufferSampler = VK_NULL_HANDLE;
-    impl->ssaoRenderPass = VK_NULL_HANDLE;
+    impl->aoRenderPass = VK_NULL_HANDLE;
 
     // Volumetric-cloud resources (size-independent parts).
     if (impl->cloudMarchPipeline) vkDestroyPipeline(impl->device, impl->cloudMarchPipeline, nullptr);
@@ -11287,6 +11308,9 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     Mat4 flip;
     flip.m[1][1] = -1.0;
     Mat4 invFlippedVP = (flip * vp).inverse();
+    // ...and of the flipped projection alone, for the ambient occlusion's view-space positions (gtao.frag, ADR-0651)
+    packMat4((flip * proj).inverse(), impl->aoInvProjection, /*flipY=*/false);
+    impl->aoFocal = static_cast<float>(proj.m[1][1]);
     impl->frameViewProj = flip * vp;
     impl->frameEye = camera.position;
     impl->frameForward = normalize(camera.target - camera.position);
@@ -12173,8 +12197,9 @@ void VulkanRenderer::endFrame() {
     impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)
     impl->ssaoRadius = ssaoParams.radius;
     impl->ssaoIntensity = ssaoParams.intensity;
-    impl->ssaoBias = ssaoParams.bias;
     impl->ssaoFloor = ssaoParams.aoFloor;
+    impl->ssaoSlices = ssaoParams.directions;
+    impl->ssaoSteps = ssaoParams.steps;
     impl->ssrEnabledFrame = ssrEnabled;
     impl->rtReflectFrame = rayTracedReflectionsEnabled;
     impl->ssrMaxRayDist = ssrParams.maxRayDist;
