@@ -40,6 +40,7 @@ info
 camera <x> <y> <z> <pitchDeg> <yawDeg>    # stages + detaches the freecam
 camera?
 shot <path.png>                            # arms; the file lands next frame
+shot <path.pfm>                            # ...the HDR scene, linear engine units, + .pfm.json (camera, exposure)
 overlay <ui|hud|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off>
 overlay probes at <x y z>         # the light probes shown: ring in white the ones
 overlay probes only|shaded <on|off>  # that point reads; hide the rest; lit or flat

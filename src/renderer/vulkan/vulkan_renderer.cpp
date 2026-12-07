@@ -715,6 +715,12 @@ struct VulkanRenderer::Impl {
     int frameDumpCounter = 0;
     std::string runtimeDumpPath;    // armed by requestFrameDump, fires next frame
     std::string dumpInFlightPath;   // armed for the frame being recorded
+    // A `.pfm` path captures the HDR scene target instead (before bloom, SSR's mix and the tone map), in engine units
+    // (the pre-exposure divided out), with a `.json` beside it: the camera and the exposures the frame used. For
+    // measuring the light against a reference renderer (ADR-0654).
+    bool dumpHdr = false;
+    float dumpPreExposure = 1.0f, dumpTanHalfY = 0.577f, dumpAspect = 1.78f, dumpExposure = 1.0f;
+    Vec3 dumpEye, dumpForward;
     bool captureSupported = false;  // swapchain built with TRANSFER_SRC
     VkBuffer captureBuffer = VK_NULL_HANDLE;
     VkDeviceMemory captureMemory = VK_NULL_HANDLE;
@@ -2603,6 +2609,7 @@ bool VulkanRenderer::Impl::createHdrResources() {
     image.tiling = VK_IMAGE_TILING_OPTIMAL;
     image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT |                // (`shot x.pfm` copies it out)
                   (rayQuery ? VK_IMAGE_USAGE_STORAGE_BIT : 0);   // (the reflection rays add into it: rt_apply.comp, ADR-0376)
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -8687,7 +8694,45 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // Frame capture (armed this frame): copy the composited swapchain image
     // into the host-visible capture buffer — the same post-composite,
     // pre-present point where the Metal backend blits its drawable.
-    if (!dumpInFlightPath.empty()) {
+    dumpHdr = dumpInFlightPath.size() > 4 && dumpInFlightPath.compare(dumpInFlightPath.size() - 4, 4, ".pfm") == 0;
+    if (!dumpInFlightPath.empty() && dumpHdr) {
+        // THE HDR SCENE TARGET (RGBA16F, sampled by the composite just now), and what the frame drew it with
+        const VkDeviceSize need = VkDeviceSize(swapchainExtent.width) * swapchainExtent.height * 8;
+        if (!ensureCaptureBuffer(need)) {
+            LOG_ERROR("[vulkan] HDR capture: no readback buffer");
+            dumpInFlightPath.clear();
+        } else {
+            dumpPreExposure = std::max(cpuGlobals.cameraPosition[3], 1e-30f);
+            dumpExposure = sceneExposure;
+            dumpTanHalfY = camTanHalfY;
+            dumpAspect = camAspect;
+            dumpEye = frameEye;
+            dumpForward = frameForward;
+            VkImageMemoryBarrier toSrc{};
+            toSrc.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            toSrc.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            toSrc.image = hdrImage;
+            toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            toSrc.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &toSrc);
+            VkBufferImageCopy region{};
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            region.imageExtent = {swapchainExtent.width, swapchainExtent.height, 1};
+            vkCmdCopyImageToBuffer(cmd, hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, captureBuffer, 1, &region);
+            VkImageMemoryBarrier back = toSrc;
+            back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            back.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            back.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+            back.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &back);
+        }
+    } else if (!dumpInFlightPath.empty()) {
         const VkDeviceSize need =
             VkDeviceSize(swapchainExtent.width) * swapchainExtent.height * 4;
         if (!captureSupported || !ensureCaptureBuffer(need)) {
@@ -9159,7 +9204,48 @@ void VulkanRenderer::Impl::drawFrame() {
     // A capture was recorded into this frame: wait for the GPU and write the
     // PNG now. One-shot stall by design (presentation is already queued),
     // mirroring the Metal backend's waitUntilCompleted on dump frames.
-    if (!dumpInFlightPath.empty()) {
+    if (!dumpInFlightPath.empty() && dumpHdr) {
+        vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
+        const int w = static_cast<int>(swapchainExtent.width);
+        const int h = static_cast<int>(swapchainExtent.height);
+        void* mapped = nullptr;
+        if (vkMapMemory(device, captureMemory, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS) {
+            auto halfToFloat = [](uint16_t hb) {
+                const uint32_t sign = (hb & 0x8000u) << 16, ex = (hb >> 10) & 0x1Fu, man = hb & 0x3FFu;
+                float v;
+                if (ex == 0) v = std::ldexp(static_cast<float>(man), -24);
+                else if (ex == 31) v = man ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity();
+                else v = std::ldexp(static_cast<float>(man | 0x400u), static_cast<int>(ex) - 25);
+                return sign ? -v : v;
+            };
+            const uint16_t* src = static_cast<const uint16_t*>(mapped);
+            // PFM: a text header, then little-endian float RGB rows from the BOTTOM row up
+            std::vector<float> rgb(static_cast<size_t>(w) * h * 3);
+            const float unexpose = 1.0f / dumpPreExposure;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x)
+                    for (int c = 0; c < 3; ++c)
+                        rgb[(static_cast<size_t>(h - 1 - y) * w + x) * 3 + c] =
+                            halfToFloat(src[(static_cast<size_t>(y) * w + x) * 4 + c]) * unexpose;
+            vkUnmapMemory(device, captureMemory);
+            std::ofstream out(dumpInFlightPath, std::ios::binary);
+            out << "PF\n" << w << " " << h << "\n-1.0\n";
+            out.write(reinterpret_cast<const char*>(rgb.data()), static_cast<std::streamsize>(rgb.size() * sizeof(float)));
+            std::ofstream meta(dumpInFlightPath + ".json");
+            char buf[640];
+            std::snprintf(buf, sizeof(buf),
+                          "{\"width\": %d, \"height\": %d, \"units\": \"engine radiance (1 = 20000 cd/m2), pre-exposure divided out\",\n"
+                          " \"eye\": [%.4f, %.4f, %.4f], \"forward\": [%.6f, %.6f, %.6f], \"vfov_deg\": %.4f, \"aspect\": %.6f,\n"
+                          " \"pre_exposure\": %.6g, \"exposure\": %.6g, \"tonemap\": \"%s\", \"grade_contrast\": %.4f,"
+                          " \"grade_saturation\": %.4f}\n",
+                          w, h, dumpEye.x, dumpEye.y, dumpEye.z, dumpForward.x, dumpForward.y, dumpForward.z,
+                          2.0 * std::atan(static_cast<double>(dumpTanHalfY)) * 180.0 / 3.14159265358979, dumpAspect,
+                          dumpPreExposure, dumpExposure, tonemapOp == 1 ? "agx" : "aces", gradeContrast, gradeSaturation);
+            meta << buf;
+            LOG_INFO("[FRAME DUMP] wrote %s (%dx%d HDR, pre-exposure %.4g)", dumpInFlightPath.c_str(), w, h, dumpPreExposure);
+        }
+        dumpInFlightPath.clear();
+    } else if (!dumpInFlightPath.empty()) {
         vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
         const int w = static_cast<int>(swapchainExtent.width);
         const int h = static_cast<int>(swapchainExtent.height);

@@ -181,8 +181,10 @@ void Application::registerCameraVerbs() {
         return buf;
     });
 
-    commandTable.add("shot", "shot <path.png>",
-                     "Save the next composited frame as a PNG; poll for the file.",
+    commandTable.add("shot", "shot <path.png|path.pfm>",
+                     "Save the next composited frame as a PNG; poll for the file. A .pfm path saves the HDR scene "
+                     "instead (linear, engine units: before bloom and the tone map), with a .pfm.json beside it holding "
+                     "the camera (eye, forward, vertical fov) and the exposure (Vulkan).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.empty()) return "err usage: shot <path.png>";
         // Fires on the next composited frame; the caller polls for the file

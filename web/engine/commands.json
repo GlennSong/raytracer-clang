@@ -518,8 +518,8 @@
  {
   "name": "shot",
   "owner": "engine",
-  "summary": "Save the next composited frame as a PNG; poll for the file.",
-  "usage": "shot <path.png>"
+  "summary": "Save the next composited frame as a PNG; poll for the file. A .pfm path saves the HDR scene instead (linear, engine units: before bloom and the tone map), with a .pfm.json beside it holding the camera (eye, forward, vertical fov) and the exposure (Vulkan).",
+  "usage": "shot <path.png|path.pfm>"
  },
  {
   "name": "shots",
