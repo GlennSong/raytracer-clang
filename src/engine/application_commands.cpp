@@ -31,6 +31,7 @@
 #endif
 #include "engine/bundle/bundle.h"
 #include "engine/bundle/bake.h"
+#include "engine/glb_export.h"   // scene_glb (ADR-0656)
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -192,6 +193,32 @@ void Application::registerCameraVerbs() {
         return rendererPtr->requestFrameDump(cmd.args[0])
                    ? "ok armed " + cmd.args[0]
                    : "err this backend cannot capture frames";
+    });
+
+    // THE DRAWN WORLD INSIDE A BOX, AS glTF (ADR-0656): for a reference renderer (Blender Cycles) to light the same scene
+    commandTable.add("scene_glb", "scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]",
+                     "Write every mesh drawn inside the box over the next N frames (default 1) to a .glb, in world space, "
+                     "with the materials as drawn (emission, opacity and surface in each material's extras) and the sun, "
+                     "the physical sky's light and the lamps in the scene's extras (engine units); the sky's radiance as "
+                     "<path>.sky.pfm beside it. A frame draws only what it sees: turn the camera round while it collects. "
+                     "Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan).",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double b[6] = {0, 0, 0, 0, 0, 0}, frames = 1;
+        if (cmd.args.size() < 7) return "err usage: scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]";
+        for (int i = 0; i < 6; ++i)
+            if (!num(cmd.args[static_cast<std::size_t>(i + 1)], b[i])) return "err scene_glb: the box is six numbers";
+        if (cmd.args.size() > 7 && (!num(cmd.args[7], frames) || frames < 1)) return "err scene_glb: frames is a count >= 1";
+        const std::string path = cmd.args[0];
+        const bool armed = rendererPtr->requestSceneCapture(Vec3(b[0], b[1], b[2]), Vec3(b[3], b[4], b[5]), static_cast<int>(frames),
+                                                            [path](SceneCapture&& cap) {
+            std::string err;
+            if (writeSceneCaptureGlb(cap, path, &err))
+                LOG_INFO("[scene_glb] wrote %s: %zu pieces", path.c_str(), cap.pieces.size());
+            else
+                LOG_ERROR("[scene_glb] %s: %s", path.c_str(), err.c_str());
+        });
+        return armed ? "ok armed " + path + " for " + std::to_string(static_cast<int>(frames)) + " frames"
+                     : "err this backend cannot capture the scene (or a capture is running)";
     });
 
     commandTable.add("shots", "shots <prefix> <frames>",

@@ -504,6 +504,12 @@
   "usage": "report [note]"
  },
  {
+  "name": "scene_glb",
+  "owner": "engine",
+  "summary": "Write every mesh drawn inside the box over the next N frames (default 1) to a .glb, in world space, with the materials as drawn (emission, opacity and surface in each material's extras) and the sun, the physical sky's light and the lamps in the scene's extras (engine units); the sky's radiance as <path>.sky.pfm beside it. A frame draws only what it sees: turn the camera round while it collects. Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan).",
+  "usage": "scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]"
+ },
+ {
   "name": "sea?",
   "owner": "engine",
   "summary": "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one the last frame drew at the screen's centre -- tools/sea_wave_probe.py checks they agree.",

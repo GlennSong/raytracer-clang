@@ -41,6 +41,8 @@ camera <x> <y> <z> <pitchDeg> <yawDeg>    # stages + detaches the freecam
 camera?
 shot <path.png>                            # arms; the file lands next frame
 shot <path.pfm>                            # ...the HDR scene, linear engine units, + .pfm.json (camera, exposure)
+scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]   # every mesh drawn in the box over N frames -> glTF, world space,
+                                           # + lights/sky in extras, sky cube as <path>.sky.pfm (turn the camera meanwhile)
 overlay <ui|hud|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off>
 overlay probes at <x y z>         # the light probes shown: ring in white the ones
 overlay probes only|shaded <on|off>  # that point reads; hide the rest; lit or flat

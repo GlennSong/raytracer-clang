@@ -95,6 +95,7 @@ public:
     // Headless frame capture: arm a one-shot PNG of the next composited frame
     // (the control channel's `shot`). Same seam as the Metal backend.
     bool requestFrameDump(const std::string& path) override;
+    bool requestSceneCapture(const Vec3& lo, const Vec3& hi, int frames, std::function<void(SceneCapture&&)> done) override;
     std::string memoryReport() const override;
 
     // Dear ImGui (ADR-0011). No-ops unless RT_ENABLE_IMGUI is defined.

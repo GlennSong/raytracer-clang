@@ -721,6 +721,23 @@ struct VulkanRenderer::Impl {
     bool dumpHdr = false;
     float dumpPreExposure = 1.0f, dumpTanHalfY = 0.577f, dumpAspect = 1.78f, dumpExposure = 1.0f;
     Vec3 dumpEye, dumpForward;
+    // THE SCENE CAPTURE (requestSceneCapture, ADR-0656): while `sceneFramesLeft` > 0 each frame's draws reaching into the
+    // box are collected once (by mesh and where the instance stands); after the last, read back and handed over
+    struct SceneTake {
+        MeshHandle mesh;
+        MeshPush push;
+        bool textured = false, terrain = false;
+        std::vector<std::array<float, 16>> instances;
+    };
+    int sceneFramesLeft = 0;
+    Vec3 sceneLo, sceneHi;
+    std::function<void(SceneCapture&&)> sceneDone;
+    std::vector<SceneTake> sceneTakes;
+    std::unordered_map<std::string, std::size_t> sceneTakeOf;   // the mesh and its push bytes -> sceneTakes index
+    std::unordered_set<std::string> sceneSeen;                  // the mesh and an instance's matrix, to the centimetre
+    SceneLighting sceneLights;
+    void collectSceneTakes();
+    void finishSceneCapture();
     bool captureSupported = false;  // swapchain built with TRANSFER_SRC
     VkBuffer captureBuffer = VK_NULL_HANDLE;
     VkDeviceMemory captureMemory = VK_NULL_HANDLE;
@@ -9286,6 +9303,257 @@ bool VulkanRenderer::requestFrameDump(const std::string& path) {
     return true;
 }
 
+// THE SCENE CAPTURE (ADR-0656): arm it; endFrame collects the draws and, after the last frame, reads them back
+bool VulkanRenderer::requestSceneCapture(const Vec3& lo, const Vec3& hi, int frames, std::function<void(SceneCapture&&)> done) {
+    if (!impl->device || !done || impl->sceneFramesLeft > 0) return false;
+    impl->sceneLo = Vec3(std::min(lo.x, hi.x), std::min(lo.y, hi.y), std::min(lo.z, hi.z));
+    impl->sceneHi = Vec3(std::max(lo.x, hi.x), std::max(lo.y, hi.y), std::max(lo.z, hi.z));
+    impl->sceneFramesLeft = std::max(1, frames);
+    impl->sceneDone = std::move(done);
+    impl->sceneTakes.clear();
+    impl->sceneTakeOf.clear();
+    impl->sceneSeen.clear();
+    return true;
+}
+
+// this frame's draws reaching into the box, each instance once over the whole capture
+void VulkanRenderer::Impl::collectSceneTakes() {
+    for (const DrawItem& it : drawQueue) {
+        if (it.crowd) continue;
+        const uint32_t flags = it.push.surfaceFlags[1];
+        // the sea, grass, and shadow-only casters (never seen: a reference renderer would see them, and they bury what
+        // they stand for)
+        if (flags & (RenderMaterial::FLAG_CAMERA_GRID | RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_SHADOW_ONLY)) continue;
+        const GpuMesh* m = meshes.get(it.mesh);
+        if (!m || m->indexCount == 0 || m->vertexCount == 0) continue;
+        std::string key(reinterpret_cast<const char*>(&it.mesh), sizeof(it.mesh));
+        key.append(reinterpret_cast<const char*>(&it.push), sizeof(it.push));
+        for (uint32_t k = 0; k < it.instanceCount; ++k) {
+            const std::size_t row = static_cast<std::size_t>(it.firstInstance + k) * 16;
+            if (row + 16 > instanceData.size()) break;
+            const float* M = instanceData.data() + row;
+            // the instance's sphere (affine: rows 0..2 of the column-major matrix) against the box
+            const Vec3& bc = m->bounds.center;
+            float c[3], scale2 = 0;
+            for (int r = 0; r < 3; ++r)
+                c[r] = M[r] * static_cast<float>(bc.x) + M[4 + r] * static_cast<float>(bc.y) + M[8 + r] * static_cast<float>(bc.z) + M[12 + r];
+            for (int col = 0; col < 3; ++col)
+                scale2 = std::max(scale2, M[col * 4] * M[col * 4] + M[col * 4 + 1] * M[col * 4 + 1] + M[col * 4 + 2] * M[col * 4 + 2]);
+            const float rad = static_cast<float>(m->bounds.radius) * std::sqrt(scale2);
+            const float lo[3] = {static_cast<float>(sceneLo.x), static_cast<float>(sceneLo.y), static_cast<float>(sceneLo.z)};
+            const float hi[3] = {static_cast<float>(sceneHi.x), static_cast<float>(sceneHi.y), static_cast<float>(sceneHi.z)};
+            bool in = true;
+            for (int a = 0; a < 3; ++a) in = in && c[a] + rad >= lo[a] && c[a] - rad <= hi[a];
+            if (!in) continue;
+            // once: the mesh and the matrix to the centimetre
+            std::string seen(reinterpret_cast<const char*>(&it.mesh), sizeof(it.mesh));
+            for (int e = 0; e < 16; ++e) {
+                if (e % 4 == 3) continue;   // (the bottom row is data)
+                const int32_t q = static_cast<int32_t>(std::lround(M[e] * 100.0f));
+                seen.append(reinterpret_cast<const char*>(&q), sizeof(q));
+            }
+            if (!sceneSeen.insert(seen).second) continue;
+            std::unordered_map<std::string, std::size_t>::const_iterator found = sceneTakeOf.find(key);
+            if (found == sceneTakeOf.end()) {
+                SceneTake t;
+                t.mesh = it.mesh;
+                t.push = it.push;
+                t.textured = it.textures[0].valid();
+                t.terrain = it.terrain;
+                found = sceneTakeOf.emplace(key, sceneTakes.size()).first;
+                sceneTakes.push_back(std::move(t));
+            }
+            std::array<float, 16> mat;
+            std::copy(M, M + 16, mat.begin());
+            sceneTakes[found->second].instances.push_back(mat);
+        }
+    }
+}
+
+// read the collected meshes and the sky cube back, bake each take's instances into world space, hand it over
+void VulkanRenderer::Impl::finishSceneCapture() {
+    SceneCapture out;
+    out.lo = sceneLo;
+    out.hi = sceneHi;
+    out.eye = Vec3(cpuGlobals.cameraPosition[0], cpuGlobals.cameraPosition[1], cpuGlobals.cameraPosition[2]);
+    out.lighting = sceneLights;
+    vkDeviceWaitIdle(device);
+    // one host buffer for everything: each distinct mesh's vertices and indices, and the sky cube's mip 0
+    struct Span { VkDeviceSize vOff = 0, vSize = 0, iOff = 0, iSize = 0; };
+    std::unordered_map<uint64_t, Span> spans;
+    VkDeviceSize total = 0;
+    auto keyOf = [](MeshHandle h) { return (static_cast<uint64_t>(h.generation) << 32) | h.index; };
+    for (const SceneTake& t : sceneTakes) {
+        const uint64_t k = keyOf(t.mesh);
+        if (spans.count(k)) continue;
+        const GpuMesh* m = meshes.get(t.mesh);
+        if (!m) continue;
+        Span s;
+        s.vSize = m->vertexCount * (m->packed ? sizeof(GpuVertexPacked) : sizeof(GpuVertex));
+        s.iSize = static_cast<VkDeviceSize>(m->indexCount) * sizeof(uint32_t);
+        s.vOff = total;
+        total += (s.vSize + 15) & ~VkDeviceSize(15);
+        s.iOff = total;
+        total += (s.iSize + 15) & ~VkDeviceSize(15);
+        spans[k] = s;
+    }
+    const bool sky = skyPhysicalOn && cubeGeneral && cubeSrcImage != VK_NULL_HANDLE;
+    const VkDeviceSize skyOff = total, skyBytes = sky ? static_cast<VkDeviceSize>(kCubeSize) * kCubeSize * 6 * 8 : 0;
+    total += skyBytes;
+    VkBuffer host = VK_NULL_HANDLE;
+    VkDeviceMemory hostMem = VK_NULL_HANDLE;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    bool ok = total > 0 && createBuffer(total, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                                        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, host, hostMem);
+    if (ok) {
+        VkCommandPoolCreateInfo pi{};
+        pi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        pi.queueFamilyIndex = graphicsFamily;
+        VkCommandBufferAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 1;
+        ok = vkCreateCommandPool(device, &pi, nullptr, &pool) == VK_SUCCESS &&
+             (ai.commandPool = pool, vkAllocateCommandBuffers(device, &ai, &cmd) == VK_SUCCESS);
+    }
+    if (ok) {
+        VkCommandBufferBeginInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &bi);
+        for (const std::pair<const uint64_t, Span>& kv : spans) {
+            MeshHandle h;
+            h.index = static_cast<uint32_t>(kv.first & 0xFFFFFFFFu);
+            h.generation = static_cast<uint32_t>(kv.first >> 32);
+            const GpuMesh* m = meshes.get(h);
+            if (!m) continue;
+            VkBufferCopy vc{0, kv.second.vOff, kv.second.vSize}, ic{0, kv.second.iOff, kv.second.iSize};
+            vkCmdCopyBuffer(cmd, m->vertexBuffer, host, 1, &vc);
+            vkCmdCopyBuffer(cmd, m->indexBuffer, host, 1, &ic);
+        }
+        if (sky) {   // (the cube is GENERAL between frames: a transfer reads it as it is)
+            VkBufferImageCopy bc{};
+            bc.bufferOffset = skyOff;
+            bc.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 6};
+            bc.imageExtent = {kCubeSize, kCubeSize, 1};
+            vkCmdCopyImageToBuffer(cmd, cubeSrcImage, VK_IMAGE_LAYOUT_GENERAL, host, 1, &bc);
+        }
+        vkEndCommandBuffer(cmd);
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        ok = vkQueueSubmit(graphicsQueue, 1, &si, VK_NULL_HANDLE) == VK_SUCCESS && vkQueueWaitIdle(graphicsQueue) == VK_SUCCESS;
+    }
+    void* mapped = nullptr;
+    if (ok) ok = vkMapMemory(device, hostMem, 0, VK_WHOLE_SIZE, 0, &mapped) == VK_SUCCESS;
+    if (ok) {
+        const uint8_t* bytes = static_cast<const uint8_t*>(mapped);
+        for (const SceneTake& t : sceneTakes) {
+            const std::unordered_map<uint64_t, Span>::const_iterator s = spans.find(keyOf(t.mesh));
+            const GpuMesh* m = meshes.get(t.mesh);
+            if (s == spans.end() || !m) continue;
+            // the mesh in its own space
+            std::vector<Vertex> local(m->vertexCount);
+            for (std::size_t i = 0; i < m->vertexCount; ++i) {
+                Vertex& v = local[i];
+                if (m->packed) {
+                    GpuVertexPacked p;
+                    std::memcpy(&p, bytes + s->second.vOff + i * sizeof(p), sizeof(p));
+                    v.position = Vec3(p.position[0], p.position[1], p.position[2]);
+                    double x, y, z;
+                    engine::octDecode(p.normal, x, y, z);
+                    v.normal = Vec3(x, y, z);
+                    engine::octDecode(p.tangent, x, y, z);
+                    v.tangent = Vec3(x, y, z);
+                    v.u = p.texcoord[0];
+                    v.v = p.texcoord[1];
+                    v.color = Vec3(p.color[0] / 255.0, p.color[1] / 255.0, p.color[2] / 255.0);
+                } else {
+                    GpuVertex f;
+                    std::memcpy(&f, bytes + s->second.vOff + i * sizeof(f), sizeof(f));
+                    v.position = Vec3(f.position[0], f.position[1], f.position[2]);
+                    v.normal = Vec3(f.normal[0], f.normal[1], f.normal[2]);
+                    v.tangent = t.terrain ? Vec3(1, 0, 0) : Vec3(f.tangent[0], f.tangent[1], f.tangent[2]);   // (terrain: a morph target)
+                    v.u = f.texcoord[0];
+                    v.v = f.texcoord[1];
+                    v.color = Vec3(f.color[0], f.color[1], f.color[2]);
+                }
+            }
+            std::vector<uint32_t> idx(m->indexCount);
+            std::memcpy(idx.data(), bytes + s->second.iOff, idx.size() * sizeof(uint32_t));
+            SceneCapture::Piece piece;
+            piece.albedo = Vec3(t.push.albedoMetallic[0], t.push.albedoMetallic[1], t.push.albedoMetallic[2]);
+            piece.metallic = t.push.albedoMetallic[3];
+            piece.emission = Vec3(t.push.emissionRough[0], t.push.emissionRough[1], t.push.emissionRough[2]);
+            piece.roughness = t.push.emissionRough[3];
+            std::memcpy(&piece.opacity, &t.push.surfaceFlags[3], sizeof(float));
+            piece.surface = t.push.surfaceFlags[0];
+            piece.flags = t.push.surfaceFlags[1];
+            piece.textured = t.textured;
+            piece.terrain = t.terrain;
+            piece.instances = static_cast<int>(t.instances.size());
+            RenderMesh& w = piece.mesh;
+            w.vertices.reserve(local.size() * t.instances.size());
+            w.indices.reserve(idx.size() * t.instances.size());
+            for (const std::array<float, 16>& M : t.instances) {
+                // the normal's matrix: the inverse transpose of the upper 3x3 (its cofactors; the scale drops out)
+                const double a[3][3] = {{M[0], M[4], M[8]}, {M[1], M[5], M[9]}, {M[2], M[6], M[10]}};
+                double n[3][3];
+                for (int r = 0; r < 3; ++r)
+                    for (int c = 0; c < 3; ++c)
+                        n[r][c] = a[(r + 1) % 3][(c + 1) % 3] * a[(r + 2) % 3][(c + 2) % 3] -
+                                  a[(r + 1) % 3][(c + 2) % 3] * a[(r + 2) % 3][(c + 1) % 3];
+                const uint32_t base = static_cast<uint32_t>(w.vertices.size());
+                for (const Vertex& v : local) {
+                    Vertex o = v;
+                    const double p[3] = {v.position.x, v.position.y, v.position.z};
+                    const double q[3] = {v.normal.x, v.normal.y, v.normal.z};
+                    const double tg[3] = {v.tangent.x, v.tangent.y, v.tangent.z};
+                    double P[3], N[3], T[3];
+                    for (int r = 0; r < 3; ++r) {
+                        P[r] = a[r][0] * p[0] + a[r][1] * p[1] + a[r][2] * p[2] + M[12 + r];
+                        N[r] = n[r][0] * q[0] + n[r][1] * q[1] + n[r][2] * q[2];
+                        T[r] = a[r][0] * tg[0] + a[r][1] * tg[1] + a[r][2] * tg[2];
+                    }
+                    o.position = Vec3(P[0], P[1], P[2]);
+                    const Vec3 nn(N[0], N[1], N[2]);
+                    o.normal = nn.length() > 1e-12 ? nn / nn.length() : v.normal;
+                    o.tangent = Vec3(T[0], T[1], T[2]);
+                    w.vertices.push_back(o);
+                }
+                for (uint32_t i : idx) w.indices.push_back(base + i);
+            }
+            out.pieces.push_back(std::move(piece));
+        }
+        if (sky) {
+            const uint16_t* src = reinterpret_cast<const uint16_t*>(bytes + skyOff);
+            auto halfToFloat = [](uint16_t hb) {
+                const uint32_t ex = (hb >> 10) & 0x1Fu, man = hb & 0x3FFu;
+                float v = ex == 0 ? std::ldexp(static_cast<float>(man), -24)
+                                  : ex == 31 ? 0.0f : std::ldexp(static_cast<float>(man | 0x400u), static_cast<int>(ex) - 25);
+                return (hb & 0x8000u) ? -v : v;
+            };
+            out.skyCubeSize = static_cast<int>(kCubeSize);
+            out.skyCube.resize(static_cast<std::size_t>(kCubeSize) * kCubeSize * 6 * 3);
+            for (std::size_t p = 0; p < static_cast<std::size_t>(kCubeSize) * kCubeSize * 6; ++p)
+                for (int c = 0; c < 3; ++c) out.skyCube[p * 3 + c] = halfToFloat(src[p * 4 + c]);
+        }
+        vkUnmapMemory(device, hostMem);
+    }
+    if (pool) vkDestroyCommandPool(device, pool, nullptr);
+    if (host) vkDestroyBuffer(device, host, nullptr);
+    if (hostMem) vkFreeMemory(device, hostMem, nullptr);
+    if (!ok) LOG_ERROR("[scene capture] the read back failed");
+    std::function<void(SceneCapture&&)> done = std::move(sceneDone);
+    sceneDone = nullptr;
+    sceneTakes.clear();
+    sceneTakeOf.clear();
+    sceneSeen.clear();
+    if (done) done(std::move(out));
+}
+
 bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
     impl->width = width;
     impl->height = height;
@@ -9831,8 +10099,11 @@ MeshHandle VulkanRenderer::Impl::uploadMeshBytes(const BoundingSphere& bounds, c
         // with ray queries, a bottom-level build reads the mesh where it lies (ADR-0376)
         const VkBufferUsageFlags rtRead = rayQuery ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                                           VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0;
-        bool ok = createGpuBuffer(vsize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtRead, record.vertexBuffer, record.vertexAlloc) &&
-                  createGpuBuffer(isize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtRead, record.indexBuffer, record.indexAlloc);
+        // (TRANSFER_SRC: the scene capture reads a mesh back, ADR-0656)
+        bool ok = createGpuBuffer(vsize, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | rtRead,
+                                  record.vertexBuffer, record.vertexAlloc) &&
+                  createGpuBuffer(isize, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | rtRead,
+                                  record.indexBuffer, record.indexAlloc);
         if (!ok) {
             LOG_ERROR("[vulkan] uploadMesh buffer creation failed");
             destroyMesh(record);
@@ -11439,6 +11710,7 @@ static bool clusteredLights() {
 int VulkanRenderer::lightCapacity() const { return clusteredLights() ? static_cast<int>(Impl::kClusterMaxLights) : 31; }
 
 void VulkanRenderer::setLights(const SceneLighting& lighting) {
+    if (impl->sceneFramesLeft > 0) impl->sceneLights = lighting;   // (the scene capture's lights, ADR-0656)
     float amb = lighting.ambientMultiplier;
     impl->cpuGlobals.ambient[0] = static_cast<float>(lighting.ambientTint.x) * amb;
     impl->cpuGlobals.ambient[1] = static_cast<float>(lighting.ambientTint.y) * amb;
@@ -12188,6 +12460,10 @@ uint32_t VulkanRenderer::crowdDrawn() const { return impl->crowdDrawnLast; }
 
 void VulkanRenderer::endFrame() {
     impl->cpuPartT = std::chrono::steady_clock::now();   // (the parts' clock starts here)
+    if (impl->sceneFramesLeft > 0) {   // THE SCENE CAPTURE (ADR-0656): this frame's draws, then after the last the read back
+        impl->collectSceneTakes();
+        if (--impl->sceneFramesLeft == 0) impl->finishSceneCapture();
+    }
     // RT_RT_MEASURE=<frame>: from that frame, for RT_RT_WINDOW frames (600), every instance drawn within 300 m of the
     // camera is collected (turn the camera round meanwhile: reflections see behind you); then what acceleration
     // structures would cost -- every mesh on the GPU, and only those within 100 / 150 / 300 m -- the driver's sizes from

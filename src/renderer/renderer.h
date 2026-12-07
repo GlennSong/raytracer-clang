@@ -7,6 +7,7 @@
 #include "cascade_fit.h"   // CascadeFit (shadowCascades)
 #include "gi_dump.h"      // GiProbeDump (`gi?`)
 #include <array>
+#include <functional>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -748,6 +749,27 @@ struct SceneLighting {
     Vec3 ambientTint{1, 1, 1};   // grades the ambient/irradiance term only
 };
 
+// A BOX OF THE DRAWN WORLD, READ BACK (Renderer::requestSceneCapture, ADR-0656): each piece one mesh with all of its
+// instances in the box baked into world space, and the material it was drawn with; the lights as the frame had them;
+// the sky's radiance as the renderer's sky cube holds it (engine units, no sun disc; Vulkan's face order +X -X +Y -Y
+// +Z -Z, each face skyCubeSize square, RGB floats; empty when the sky is not the physical one).
+struct SceneCapture {
+    struct Piece {
+        RenderMesh mesh;             // world space; the vertex colour as drawn (it multiplies the albedo)
+        Vec3 albedo{1, 1, 1}, emission{0, 0, 0};
+        float metallic = 0, roughness = 1, opacity = 1;
+        uint32_t surface = 0, flags = 0;
+        bool textured = false;       // it had an albedo map (not read back: its colour is the albedo alone)
+        bool terrain = false;
+        int instances = 0;
+    };
+    std::vector<Piece> pieces;
+    SceneLighting lighting;
+    Vec3 lo, hi, eye;
+    int skyCubeSize = 0;
+    std::vector<float> skyCube;
+};
+
 struct ReflectionProbe {
     Vec3 position;
     float influenceRadius;
@@ -1031,6 +1053,13 @@ public:
     // "unsupported" instead of hanging on a
     // file that will never appear.
     virtual bool requestFrameDump(const std::string& /*path*/) { return false; }
+    // WHAT IS DRAWN INSIDE A BOX, CAPTURED (ADR-0656; the control channel's `scene_glb`): over the next `frames` frames,
+    // every mesh instance drawn whose bounds reach into [lo, hi] is collected once (turn the camera meanwhile: a frame
+    // draws only what it sees, and what casts a shadow into it), read back from the GPU into world space, and handed to
+    // `done` with the frame's lights and sky. Not taken: the GPU crowd, the sea's camera grid, grass. Returns false
+    // when the backend cannot read its meshes back (Vulkan can).
+    virtual bool requestSceneCapture(const Vec3& /*lo*/, const Vec3& /*hi*/, int /*frames*/,
+                                     std::function<void(SceneCapture&&)> /*done*/) { return false; }
     // What the backend holds on the GPU, one line (the control channel's mem?). Empty
     // when it does not count.
     virtual std::string memoryReport() const { return ""; }
