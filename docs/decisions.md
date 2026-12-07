@@ -29409,6 +29409,8 @@ Measured at the office and kerb spots above, on the pixels whose AO is under 0.8
   sky-blue. Shots: ~/Pictures/Raytracer/gtao/apply_a_* (as is) and apply_notint_* (tint off), each with views 1,
   17, 18. Whether the physical sky drops the tint is Glenn's call (it changes every level's shadows).
 
+*Since then (2026-12-07, ADR-0653):* Glenn's call: the physical sky drops the tint.
+
 ---
 
 ## ADR-0652: A model can have rooms of its own; three Cornell boxes in the test world
@@ -29490,3 +29492,60 @@ mesh.frag, which had ADR-0653 (no shadow tint) in it:
 - A moved copy (the editor's gizmo) keeps its old grid until the camera leaves and comes back: the key is the copy,
   not where it is.
 - Copies drawn in batches (PrefabBatches: a lot's prefabs) carry no ModelRooms; only stamped ones have rooms.
+
+---
+
+## ADR-0653: Under the physical sky a shadow is where the sun is not: no artistic shadow tint
+
+**Date:** 2026-12-07. **Status:** done (Vulkan; the physical sky is Vulkan's only).
+
+**Words used here:**
+- *Shadow tint* (ADR-0017 Phase 2, "artistic shadow response"): three numbers that decided how dark a sun shadow is.
+  *Strength* (default 0.95) and *tint* (a colour, default deep blue 0.09/0.11/0.17): a shadowed point took
+  `mix(1, tint, strength)` of the sun, about 15% of full sunlight. *Ambient strength* (default 0.25): the same shadow
+  also took that share off the sky's light.
+- *Direct light:* light from one source (the sun, the moon, a lamp). *Light from all round* (indirect): the sky's,
+  the light probes' (GI, global illumination: light bounced off the world), reflections.
+- *Physical sky* (ADR-0367): the sky worked out from an atmosphere model; its light is the ambient. On by default
+  (`RT_SKY=classic` is the old sky); off on a level with the day/night cycle disabled or an HDR environment.
+- *View 18* (ADR-0651): the debug view of light by source, red the light from all round, green the lamps, blue the sun
+  and moon.
+
+**What was wrong:** the tint was a stand-in for sky light from before there was any: it kept a shadow from going black
+by letting a share of the sun into it. Under the physical sky the sky's own light fills shadows, so the tint's share was
+light counted twice -- and as *direct* light it ignored walls and ceilings and was not darkened by the ambient
+occlusion (ADR-0651). Measured with view 18 (below): a ground-floor cafe at noon took 23% of its light from the sun, all
+of it the tint through the ceiling, lighting the floor and table tops from straight above.
+
+**What changed:**
+1. mesh.frag: under the physical sky (`skyIsPhysical()`) a shadowed point takes none of the sun
+   (`directShadow = sunVis * cloudVis`, strength 1) and keeps all of its sky (`ambientShadow = 1`). What lights it is
+   the sky's light, the probes' and the room's, darkened only by the occlusion. The old sky keeps ADR-0017's tint
+   unchanged; so do Metal and WebGPU, which have no physical sky.
+2. DayNightSystem no longer captures the level's shadow tint and re-writes it every frame. Nothing has changed it
+   since ADR-0650 took the weather's shadow-lift out, and the re-write undid the debug panel's Shadows sliders as soon
+   as they were let go. The sliders are greyed out under the physical sky, with a note why.
+3. Nothing in the level data went dead: the only level that authors `lighting.shadow.{strength, tint,
+   ambientStrength}` is piedmont, whose day/night cycle is off, so it runs the old sky and still uses them. No
+   settings key ever held them.
+
+**Measured** (island_8_nature, GI on, Saltwood: before = the build as it was; after = the same level with strength 1,
+tint black, ambient strength 0, which is exactly what the shader now does; same pose, hour, weather, sim held; mean
+grey of the 2560x1366 frame, auto exposure settled; shots in ~/Pictures/Raytracer/tint/, `NN_name_{on,off,compare}.png`):
+
+| Shot | Mean grey before -> after | What changes |
+|---|---|---|
+| 01 start street, noon | 75.6 -> 75.2 | shaded sides of the van and car a little deeper; view 18 sun share 63% -> 61% |
+| 02 same, 17:00 low sun | 77.1 -> 65.8 | the street is in the towers' shadow: the tint lit the van's side orange (RGB 164/110/57), now dark (24/20/15); facades in sun unchanged |
+| 03 same, overcast | 77.1 -> 76.9 | none (overcast's light is already fill, ADR-0650) |
+| 04 cafe interior (player inside, room probes) | 83.2 -> 73.8 | the floor was lit from above by the tint (grey 138), now its own dark wood under window light (37); the walls brighten 57 -> 90 as the exposure stops chasing the false floor; view 18 sun 23% -> 0%, light from all round 76% -> 100% |
+| 05 night, 22:00 | 42.7 -> 42.7 | none: the moon's shadows, the lamps and windows carry the frame |
+
+GI off (prefab_street with `RT_GI=0`, the after only -- the before needs the old shader): a sunlit street 75.8, a
+tree-shaded crossing 45.5, the glass office's ground floor at noon 76.5 (view 18: 100% light from all round, the room
+lit from its windows by `indoorSkyFill`, the floor dark wood, not black), the street at 22:00 35.0. No interior went
+black or flat; none needed a new fill.
+
+**Still to watch:** open shade under a low sun is now much darker than it was (shot 02). That is what the probes and
+the sky give; if it reads too dark, the fix is in the sky light reaching street level (the probes' coverage between
+towers), not a new tint.

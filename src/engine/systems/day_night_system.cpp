@@ -627,7 +627,6 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
     // 5.0 / 0.34, which is most of "the daytime lighting seems really harsh".
     if (baseSunIntensity_ < 0.0f) baseSunIntensity_ = lit.sun.intensity;
     if (baseAmbient_ < 0.0f) baseAmbient_ = lit.ambientMultiplier;
-    if (!shadowCaptured_) { baseShadow_ = lit.shadowArtistic; shadowCaptured_ = true; }
     // Weather dims the light (overcast halves it, storm guts it) — and raises
     // the ambient fill + softens shadows below: an overcast sky is a giant
     // diffuser, not a dimmer switch.
@@ -685,8 +684,9 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
     // OVERCAST LIGHT IS SOFT LIGHT, NOT A LIFTED SHADOW (ADR-0650): the share of the sun a deck spreads out
     // (weather.shadowSoften) leaves the sharp sun, whose shadows stay whole -- lifting them put a sharp sun highlight
     // on shaded and indoor faces -- and comes back as fill. Under the physical sky it is a broad glow from the sun's
-    // side in the sky's harmonics (applyPhysicalSky); under the old sky the ambient strength takes it.
-    lit.shadowArtistic = baseShadow_;
+    // side in the sky's harmonics (applyPhysicalSky); under the old sky the ambient strength takes it. (The cycle no
+    // longer re-writes the level's shadow tint each frame: nothing changes it any more, and the re-write undid the
+    // debug panel's Shadows sliders -- ADR-0653.)
     {
         const float soften = weatherActive ? std::clamp(weather.shadowSoften, 0.0f, 1.0f) : 0.0f;
         lit.sun.intensity *= 1.0f - soften;

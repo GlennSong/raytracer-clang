@@ -1374,16 +1374,20 @@ void main() {
         sunVis *= terrainShadow(inWorldPos, normalize(g.lights[0].directionInner.xyz));
     if (impViews && g.counts.x > 0 && g.terrainHorizon2.z < 0.5)   // (a far tree's own crown: its sun-side views, above)
         sunVis *= impostorSelfShadow(impFront, normalize(g.lights[0].directionInner.xyz), impLod);
-    float strength = g.shadowParams.w;
     // ...and the clouds' (ADR-0387): on the sun's light only, not the sky's -- a cloud's shadow is daylight still
     float cloudVis = g.counts.x > 0 ? cloudShadow(inWorldPos, normalize(g.lights[0].directionInner.xyz)) : 1.0;
+    // A SHADOW IS WHERE THE SUN IS NOT (ADR-0653). Under the physical sky a shadowed point takes none of the sun and
+    // nothing is taken off its sky: what lights it is the sky's light, the probes' and the room's, darkened only by
+    // the occlusion (ADR-0651). The old sky keeps ADR-0017's artistic tint: occluded direct light + ambient lerp
+    // toward the tint, ambientStrength (shadowTint.w) trimming the IBL in shadow -- it let ~15% of the sun into
+    // every shadow as direct light, through walls and ceilings, which the occlusion could not darken.
+    const bool tintedShadow = !skyIsPhysical();
+    float strength = tintedShadow ? g.shadowParams.w : 1.0;
     float sunShadow = mix(1.0, sunVis, strength) * cloudVis;   // scalar form for the shadow debug view (5)
-    // Artistic shadow tint (ADR-0017): occluded direct light + ambient lerp toward
-    // the tint; ambientStrength (shadowTint.w) controls how much the same shadow
-    // darkens IBL (so a bright sky doesn't fill shadows back in). Tint 0 = plain
-    // darkening, identical to the untinted scalar.
-    vec3 directShadow  = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis;
-    vec3 ambientShadow = mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w);
+    vec3 directShadow  = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis
+                                      : vec3(sunShadow);
+    vec3 ambientShadow = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w)
+                                      : vec3(1.0);
 
     // THE LIGHT PROBES' light here (ADR-0627), looked up before the lights. A room's surface reads ITS OWN ROOM's probes
     // (room-probes plan step 3: the rooms round the camera have them) and never the camera's boxes -- no street light

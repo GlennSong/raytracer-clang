@@ -359,8 +359,11 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
         if (ImGui::ColorEdit3("Ambient Tint", ambTint))
             lit.ambientTint = Vec3(ambTint[0], ambTint[1], ambTint[2]);
 
-        // Artistic shadow response (ADR-0017 Phase 2)
+        // Artistic shadow response (ADR-0017 Phase 2) -- the old sky's only: under the physical sky a shadow takes
+        // none of the sun and keeps all of its sky (ADR-0653), so the sliders are greyed out there
         ImGui::SeparatorText("Shadows");
+        ImGui::BeginDisabled(lit.physicalSky.enabled);
+        if (lit.physicalSky.enabled) ImGui::TextDisabled("(old sky only: the physical sky has no shadow tint)");
         auto& sa = lit.shadowArtistic;
         ImGui::SliderFloat("Strength##shadow", &sa.strength, 0.0f, 1.0f);
         ImGui::SliderFloat("Ambient Occl.##shadow", &sa.ambientStrength, 0.0f, 1.0f);
@@ -369,6 +372,7 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
                          static_cast<float>(sa.tint.z)};
         if (ImGui::ColorEdit3("Tint##shadow", tint))
             sa.tint = Vec3(tint[0], tint[1], tint[2]);
+        ImGui::EndDisabled();
 
         // Aerial-perspective fog (level-owned, like the rest of lighting). Fades
         // distant geometry toward the fog color by 1-exp(-density*dist) — a depth
