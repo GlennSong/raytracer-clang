@@ -28,6 +28,7 @@ does not require it. "Measured against" counts too.
 | stb_truetype, stb_image, stb_image_write | fonts, images | `third_party/stb`, `third_party/tinygltf` | Sean Barrett, github.com/nothings/stb | Public domain or MIT |
 | tinygltf 2.9 | glTF loading | `third_party/tinygltf` | Syoyo Fujita et al., github.com/syoyo/tinygltf | MIT |
 | Vulkan Memory Allocator | GPU memory | `third_party/VulkanMemoryAllocator` | AMD GPUOpen | MIT |
+| FidelityFX Super Resolution 2.2.1 (FSR 2) | upscaling: the scene drawn smaller, rebuilt at the window's size (ADR-0664); its core, Vulkan backend and GLSL used unchanged | `third_party/FidelityFX-FSR2` (submodule, tag v2.2.1) | Advanced Micro Devices, github.com/GPUOpen-Effects/FidelityFX-FSR2 | MIT |
 
 ## Pulled in by the build (not in the repo)
 

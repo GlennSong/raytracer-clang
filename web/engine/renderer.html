@@ -826,6 +826,16 @@
       <b>disocclusion</b> (each pixel's own motion is kept in the history's alpha; where what is remembered moved
       differently, it was something else, such as the wall a walker has just uncovered). <code>view 20</code> shows them,
       <code>overlay taaguards &lt;0-7&gt;</code> switches them.</td></tr>
+    <tr><td>Upscale (FSR 2)</td><td>Optional since ADR-0664: the scene is drawn smaller than the window and rebuilt at
+      the window's size from its jittered frames and their history by <b>FSR 2</b> (AMD's upscaler, MIT, a pinned
+      submodule whose own GLSL our shader build compiles). Everything up to here runs at the <b>render size</b>;
+      everything after it (bloom, DOF, the composite, the UI) at the <b>display size</b>, reading the upscaled image.
+      A small compute pass hands FSR 2 the motion, the depth and the reactive mask the resolve above already uses.
+      Presets: <code>upscale native</code> (100 %, the resolve above), <code>quality</code> (67 %),
+      <code>balanced</code> (58 %), <code>performance</code> (50 %); <code>RT_UPSCALE=&lt;name&gt;</code> at start.
+      Textures get a negative LOD bias so they stay as sharp as at display size. Debug gizmos draw over the upscaled
+      image; debug views and the wireframe are stretched up instead. At the Saltwood start quality cuts the frame
+      from 12.7 to 10.2 ms.</td></tr>
     <tr><td>Occlusion reduce</td><td>The renderer's first compute pass: depth reduced to 16 px tiles for the CPU's
       occlusion culling (its own section below).</td></tr>
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
@@ -1700,6 +1710,7 @@ RenderMesh buildDebugLineMesh(const std::vector&lt;DebugDraw::Line&gt;&amp; line
     <tr><td><code>RT_NO_ROADS</code> / <code>_BUILDINGS</code> / <code>_SIM</code> / <code>_FOLIAGE</code></td><td>hide a class of geometry and read the difference off the stats</td></tr>
     <tr><td><code>mem?</code> (control channel)</td><td>GPU heaps, mesh bytes per vertex layout, upload totals</td></tr>
     <tr><td><code>view 9</code>, <code>view 10</code></td><td>debug views: roughness; the environment reflection alone (ADR-0376)</td></tr>
+    <tr><td><code>upscale native|quality|balanced|performance</code>, <code>RT_UPSCALE</code></td><td>the scene drawn at 100 / 67 / 58 / 50 % and rebuilt at the window's size by FSR 2 (ADR-0664); <code>RT_FSR_SHARPNESS</code>, <code>RT_FSR_LODBIAS</code> tune it</td></tr>
     <tr><td><code>view 20</code></td><td>debug view: the temporal resolve's guards (red the reactive mask, green the open sky, blue disocclusion) (ADR-0663)</td></tr>
     <tr><td><code>view 19</code></td><td>debug view: each pixel's motion since last frame (red sideways, green up/down, full at 8 px; dark blue where only the camera's motion is known) (ADR-0662)</td></tr>
     <tr><td><code>tools/walk_probe.py</code>, <code>tools/fly_probe.py</code></td><td>walk or fly the camera along a path and list the frames that hitch</td></tr>

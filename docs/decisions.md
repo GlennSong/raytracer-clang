@@ -30282,3 +30282,96 @@ the A/B (bits 1 reactive, 2 sky, 4 disocclusion; on = 7).
 
 **Not changed.** No new render target, pass or binding: the HDR alpha (unused until now) and the history's alpha carry
 the mask and the own motion; one resolve.
+
+## ADR-0664: Temporal anti-aliasing, step 4: the scene drawn smaller and rebuilt at the window's size (FSR 2)
+
+**Status:** Accepted (2026-12-08). Step 4 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661..0663.
+
+**Glossary.**
+- *Render size / display size:* the size the scene is drawn at, and the size of the window.
+- *Upscaler:* a pass that rebuilds a full-size picture from small jittered frames and their history, so a frame
+  drawn at about half the pixels looks nearly as sharp as one drawn at all of them.
+- *FSR 2:* AMD's upscaler (FidelityFX Super Resolution 2), shader code under the MIT licence that runs on any GPU.
+- *Permutation:* one compiled variant of a shader, picked by switches such as "HDR colour" or "reverse-Z depth".
+- *LOD bias:* a nudge to the choice of texture mip level; negative keeps textures as sharp as at display size when
+  the scene is drawn smaller.
+- *Lanczos:* the resampling filter FSR 2 uses to read its history; it ships an exact one and a lookup-table one.
+
+**Context.** After ADR-0663 the engine's own temporal anti-aliasing is good at native size, but every pass ran at
+the window's size (`swapchainExtent`, about 60 uses), so the GI, ray-traced reflections, rain and clouds cost the
+full 2560x1366. The plan's step 4: draw at a smaller size and let an upscaler rebuild the frame.
+
+**Decision.**
+1. **One size became two.** `renderExtent` (the scene's size) sits beside `swapchainExtent` (the window's).
+   - At render size: depth, the prepass and its motion, the scene, AO, SSR, glass, clouds, rays, occlusion, clusters
+     and the TAA resolve.
+   - At display size: bloom, DOF, the brightness histogram, the composite, the UI and the `shot` dump.
+   - The display-size passes read `postImage`: the HDR image itself at native, the upscaler's display-size output
+     when upscaling. The composite and UI set the display-size viewport.
+2. **Presets.** `Renderer::upscaleMode` with four values:
+   - 0 native: 100 %, the engine's own TAA as before.
+   - 1 quality: 67 %. 2 balanced: 58 %. 3 performance: 50 %.
+   - The last three are drawn by FSR 2. `upscale <name>` switches live (a new preset recreates the swapchain), and
+     `RT_UPSCALE=<name>` sets it at start. A build or device without FSR 2 stays native.
+3. **FSR 2 v2.2.1 as a pinned submodule** (`third_party/FidelityFX-FSR2`, tag v2.2.1 = 1680d1e, MIT, CREDITS.md row).
+   - Upstream's core and Vulkan backend are compiled unchanged into `rt_fsr2` (C++17, `FFX_GCC`). A force-included
+     compat header supplies the Windows-only calls it makes (`_countof`, `wcscpy_s`, `wcstombs_s`), and its assert
+     hook logs through ours.
+   - Its Windows shader tool is not used. CMake compiles the submodule's own GLSL with glslc, one permutation:
+     HDR colour, motion at render size, motion not jittered, reverse-Z, the exact Lanczos for the history.
+   - `fsr2_shaders.cpp` answers the backend's permutation query: it loads that SPIR-V and reads each pass's image and
+     buffer names and bindings out of the SPIR-V itself, so no hand-copied table can drift from the submodule tag.
+     The SPIR-V is optimised (`-O`, so each pass lists only what it uses) with debug names kept (`-g`).
+   - The device asks for format-less storage images where it has them: FSR 2's passes need them.
+4. **Its inputs from what exists.** One small compute pass, `fsr2_inputs.comp`, writes three render-size images:
+   - Motion everywhere: the prepass's where it drew, the camera's alone where it drew nothing. That camera-motion
+     helper moved to `taa_common.glsl`, shared with taa.frag.
+   - The reactive mask from ADR-0663: `1 - HDR alpha` times the reactive pull, and the sky pull over open sky. One
+     table of pulls serves both the resolve and FSR 2.
+   - Depth as a 32-bit float image.
+5. **The conventions, measured not guessed.**
+   - Motion scale `(-renderW, -renderH)`: the engine keeps "this frame's uv less last frame's"; FSR 2 wants last
+     less this, in pixels.
+   - The jitter is FSR 2's own sequence (longer as more display pixels share a render pixel), passed as it gives it.
+     All four sign pairs were tried on a still camera. With the exact Lanczos the signs as given are right.
+   - `preExposure` 1: the colour is already exposed (ADR-0366).
+   - The near and far planes are swapped for reverse-Z.
+   - Sharpening on at 0.3 (`RT_FSR_SHARPNESS`).
+   - The reset flag rides on `resetTemporalHistory()`.
+6. **LOD bias.** The materials' textures sample through a second sampler with bias `log2(render / display) - 1`
+   (FSR 2's guidance; -1.58 at quality). `RT_FSR_LODBIAS` overrides it for the A/B.
+7. **Overlays after the upscale.** The debug gizmos draw over FSR 2's output, in a one-attachment pass at display
+   size. The debug views and the wireframe skip FSR 2: they draw at render size and are stretched to the window by
+   a linear blit, so they never show a stale frame.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, RT_GPU_TIMES; the TAA column is the resolve at native, FSR 2's
+inputs pass plus FSR 2 otherwise):
+- *island_8_nature, the Saltwood start* (`teleport -4057.90 14.54 -439.58 10.41 23.91`):
+  - native TAA 12.67 ms a frame (scene 5.60, prepass+ao 2.24, clouds 0.87, ssr+rays 0.93, taa 0.31).
+  - quality 10.24 ms (scene 3.86, prepass+ao 1.73, ssr+rays 0.49, taa 0.80): -19 %.
+  - balanced 9.56 ms (-25 %). performance 8.75 ms (-31 %).
+  - The shadow cascades (1.9 ms) do not shrink: they are drawn at their own size.
+- *prefab_street:* native 5.67 ms; quality 4.26 (-25 %); balanced 4.00; performance 3.62.
+- FSR 2 itself costs 0.6-0.8 ms against the resolve's 0.3.
+- Validation layers clean apart from the warnings already there before this step (the terrain horizon map never
+  written, 08114; four first-frame 09600 layout reports, at native too).
+
+**The lookup-table Lanczos.** With FSR 2's lookup-table Lanczos for the history (the permutation upstream picks
+by default), a still camera converged to a soft image, softer than box-shrinking the native frame and stretching it
+back. That held for every jitter sign, with the reactive mask off, with a flat depth and with zero motion. The
+exact Lanczos fixed it at once. The table's upload goes through the backend's own path; why it reads wrong here
+was not tracked down. The exact filter costs a little more ALU.
+
+**Owed.**
+- SSR is still mixed in by the composite on FSR frames, from the render-size image, after the upscale. It is not
+  stabilised by FSR's history the way the native resolve stabilises it (ADR-0661).
+- Terrain, road and cloud textures sample through `textureSampler`, without the LOD bias. The asphalt grain on
+  prefab_street did not change between bias 0 and -3: it comes from that path, or from detail that fades by
+  `fwidth` and so fades sooner at render size.
+- The composite's TAA sharpen (0.5) applies at native only. FSR frames use FSR's own RCAS at 0.3.
+- Metal and WebGPU stay native: `upscaleMode` is a field they ignore. MetalFX is step 6.
+- DLSS behind the same switch is step 5.
+- The far walkers smear a little at performance (50 %): fewer render pixels per walker.
+
+**Not changed.** The native path is the step-3 resolve as it was (the 5 taa_ cases and render tests pass). No test
+hash was re-pinned.

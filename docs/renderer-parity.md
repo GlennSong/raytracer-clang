@@ -166,6 +166,7 @@ How to read the columns:
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
 | Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | ❌ | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Metal/WebGPU: `resetTemporalHistory()` is a no-op, no jitter. |
 | Motion vectors (per-pixel motion for the TAA history) | ✅ | ❌ | ❌ | ADR-0662 (2026-12-07): RG16F motion target from the depth prepass; `drawMeshMoving` / `drawMeshInstancedMoving` carry last frame's pose (render system derives it from the step poses); GPU crowd, wind sway and sea from last frame's clocks; debug `view 19`. Metal/WebGPU: the moving draws fall back to `drawMesh` (still). |
+| Render size apart from display size; FSR 2 upscaling (presets native/quality/balanced/performance) | ✅ | ❌ | ❌ | ADR-0664 (2026-12-08): scene passes at render size, post at display size via `postImage`; FSR 2 v2.2.1 submodule, its GLSL built by our shader build; LOD bias on the material sampler; `upscale <name>`, `RT_UPSCALE`. Metal/WebGPU stay native. |
 | TAA guards (reactive mask, open sky, disocclusion) | ✅ | ❌ | ❌ | ADR-0663 (2026-12-07): the transparent pipeline's alpha blend makes `1 - HDR alpha` the reactive mask (water a fixed 0.35); the resolve stores each pixel's own motion in the history alpha and takes the new frame where it disagrees; debug `view 20`; `overlay taaguards <0-7>`. |
 | SSR | 🟡 | ✅ | 🟡 | Base verified; the binary-search refinement is recent/unverified. |
 | Tonemap (ACES / AgX) + grade | ✅ | ✅ | 🟡 | Device-verified on Vulkan. |
@@ -325,6 +326,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   view 19, RT_GPU_TIMES on/off. Shots in ~/Pictures/Raytracer/taa/ (near*, ghost_*, motion_view19_*).
 - **2026-12-07 (Linux / RTX 3080):** TAA guards (ADR-0663) at the Saltwood start in a storm: `overlay taaguards 0|7`
   bursts at the far street and the walkers at 15 m, view 20, RT_GPU_TIMES. Shots far_*, near_*, crop_*guards*.
+- **2026-12-08 (Linux / RTX 3080):** FSR 2 (ADR-0664) on prefab_street and at the Saltwood start: `upscale native |
+  quality | balanced | performance` with a still camera, RT_GPU_TIMES (Saltwood 12.67 / 10.24 / 9.56 / 8.75 ms), the
+  validation layers. Shots in ~/Pictures/Raytracer/taa/ (pf_*, saltwood_*, crop_pf_*, crop_saltwood_*).
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
