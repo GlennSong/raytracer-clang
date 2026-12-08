@@ -62,6 +62,10 @@
 #include "../cloud_noise.h"
 #include <map>
 #include <vector>
+#ifdef RT_HAVE_FSR2
+#include "ffx_fsr2.h"      // FSR 2 (ADR-0664): the pinned submodule's core and Vulkan backend (rt_fsr2)
+#include "ffx_fsr2_vk.h"
+#endif
 
 #ifndef RT_VULKAN_SHADER_DIR
 #define RT_VULKAN_SHADER_DIR "shaders/vulkan"
@@ -718,6 +722,11 @@ struct VulkanRenderer::Impl {
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkFormat swapchainFormat = VK_FORMAT_UNDEFINED;
     VkExtent2D swapchainExtent{0, 0};
+    // THE SCENE'S SIZE (ADR-0664): the display's times the upscaler's ratio. Everything up to the temporal resolve or the
+    // upscaler (depth, prepass, scene, AO, SSR, rays, clouds, TAA) is drawn at it; the exposure meter, bloom, DOF, the
+    // composite, the gizmos and the UI at the display's (swapchainExtent). Equal at native.
+    VkExtent2D renderExtent{0, 0};
+    int upscaleMode = 0;   // as applied: 0 native (the engine's TAA), 1 quality, 2 balanced, 3 performance (FSR 2)
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
     std::vector<VkFramebuffer> framebuffers;
@@ -854,6 +863,41 @@ struct VulkanRenderer::Impl {
     bool taaFrame = false;          // the resolve runs this frame (setCamera jittered the camera for it)
     bool taaSsrFrame = false;       // ...and mixed the screen-space reflection in (the composite then does not)
     uint64_t taaPhase = 0;          // frames drawn: the jitter's place in its sequence
+    // THE UPSCALER (ADR-0664): FSR 2 from render size to display size, in place of the resolve, when upscaleMode > 0.
+    // postImage is what the post passes read: the HDR image at native, postOwnImage (display size) when upscaling.
+    VkImage postImage = VK_NULL_HANDLE;
+    VkImageView postView = VK_NULL_HANDLE;
+    VkImage postOwnImage = VK_NULL_HANDLE;
+    VkDeviceMemory postOwnMemory = VK_NULL_HANDLE;
+    VkImageView postOwnView = VK_NULL_HANDLE;
+    VkImage fsrMotionImage = VK_NULL_HANDLE, fsrReactiveImage = VK_NULL_HANDLE, fsrDepthImage = VK_NULL_HANDLE;
+    VkDeviceMemory fsrMotionMemory = VK_NULL_HANDLE, fsrReactiveMemory = VK_NULL_HANDLE, fsrDepthMemory = VK_NULL_HANDLE;
+    VkImageView fsrMotionView = VK_NULL_HANDLE, fsrReactiveView = VK_NULL_HANDLE, fsrDepthView = VK_NULL_HANDLE;
+    bool fsrImagesFresh = true;     // (new images: their first barrier comes from UNDEFINED)
+    bool postOwnFresh = true;       // (the same for the display-size post image)
+    VkPipeline fsrInputsPipe = VK_NULL_HANDLE;
+    VkPipelineLayout fsrInputsLayout = VK_NULL_HANDLE;
+    VkDescriptorSetLayout fsrInputsSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool fsrInputsPool = VK_NULL_HANDLE;
+    VkDescriptorSet fsrInputsSet = VK_NULL_HANDLE;
+    VkRenderPass postOverlayRenderPass = VK_NULL_HANDLE;   // the gizmos over the upscaled frame: one colour target
+    VkFramebuffer postOverlayFramebuffer = VK_NULL_HANDLE;
+    VkPipeline overlayPostPipeline = VK_NULL_HANDLE, overlayPostPipelinePacked = VK_NULL_HANDLE;
+    VkSampler materialSampler = VK_NULL_HANDLE;   // the materials' textures, with the LOD bias the render size wants
+#ifdef RT_HAVE_FSR2
+    FfxFsr2Context fsrContext{};
+    std::vector<uint8_t> fsrScratch;
+#endif
+    bool fsrLive = false;           // the FSR 2 context exists (upscaleMode > 0 and it was made)
+    bool storageWithoutFormat = false;   // the device reads/writes format-less storage images (FSR 2 needs it)
+    bool fsrFrame = false;          // FSR 2 upscales this frame: setCamera jitters for it, the resolve stands down
+    bool fsrReset = true;           // the next dispatch starts its history afresh
+    uint64_t fsrPhase = 0;          // its jitter's place in its sequence (longer than the resolve's: more pixels to fill)
+    float fsrJitterPx[2] = {0.0f, 0.0f};
+    double fsrLastTime = 0.0;
+    bool createUpscaler();
+    void destroyUpscaler();
+    void recordUpscale(VkCommandBuffer cmd);
     Mat4 taaCurViewProj, taaPrevViewProj;   // un-jittered, y-flipped: this frame's (setCamera), last frame's
     bool taaHavePrev = false;
     CameraState taaCamera, taaPrevCamera;   // this frame's camera and last frame's, for the cut check
@@ -1928,6 +1972,15 @@ bool VulkanRenderer::Impl::createLogicalDevice() {
     // VK_POLYGON_MODE_LINE for the wireframe debug view (Renderer::wireframe).
     // Core-but-optional; effectively universal on desktop GPUs.
     features.fillModeNonSolid = VK_TRUE;
+    // STORAGE IMAGES WITH NO FORMAT IN THE SHADER (ADR-0664): FSR 2's passes read and write theirs so; core-but-optional,
+    // asked for where the device has them (the upscaler stays off without them: createUpscaler)
+    {
+        VkPhysicalDeviceFeatures have{};
+        vkGetPhysicalDeviceFeatures(physicalDevice, &have);
+        features.shaderStorageImageReadWithoutFormat = have.shaderStorageImageReadWithoutFormat;
+        features.shaderStorageImageWriteWithoutFormat = have.shaderStorageImageWriteWithoutFormat;
+        storageWithoutFormat = have.shaderStorageImageReadWithoutFormat && have.shaderStorageImageWriteWithoutFormat;
+    }
     // DEPTH CLAMP for the shadow pass (shadow pancaking): a cascade's light eye stands only its radius + 50 m up the
     // sun, so a tower's upper floors lay BEHIND the near cascades' near plane, were clipped, and their shadow on the
     // street faded out as you walked toward it (Glenn: "As I get close to them the shadows fade away"). Clamped,
@@ -2091,6 +2144,11 @@ bool VulkanRenderer::Impl::createSwapchain() {
     vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
     swapchainFormat = chosen.format;
     swapchainExtent = extent;
+    // (ADR-0664: FSR 2's ratios -- quality 1.5, balanced 1.7, performance 2 -- the plan's 67 / 58 / 50 %)
+    static const float kRenderShare[4] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f};
+    const float share = kRenderShare[std::clamp(upscaleMode, 0, 3)];
+    renderExtent = {std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.width) * share))),
+                    std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.height) * share)))};
     return true;
 }
 
@@ -2527,8 +2585,8 @@ bool VulkanRenderer::Impl::createCloudResources() {
     }
 
     // Size-dependent: the half-res march target + both framebuffers.
-    cloudExtent = {std::max(1u, swapchainExtent.width / 2),
-                   std::max(1u, swapchainExtent.height / 2)};
+    cloudExtent = {std::max(1u, renderExtent.width / 2),
+                   std::max(1u, renderExtent.height / 2)};
     if (!createColorTarget(cloudExtent.width, cloudExtent.height, kHdrFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                            cloudImage, cloudMemory, cloudView))
@@ -2561,8 +2619,8 @@ bool VulkanRenderer::Impl::createCloudResources() {
     cloudHistFresh = true;
     fb.renderPass = cloudCompositeRenderPass;
     fb.pAttachments = &hdrView;
-    fb.width = swapchainExtent.width;
-    fb.height = swapchainExtent.height;
+    fb.width = renderExtent.width;
+    fb.height = renderExtent.height;
     if (vkCreateFramebuffer(device, &fb, nullptr, &cloudCompositeFramebuffer) != VK_SUCCESS)
         return false;
 
@@ -2681,7 +2739,7 @@ bool VulkanRenderer::Impl::createDepthResources() {
     VkImageCreateInfo image{};
     image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image.imageType = VK_IMAGE_TYPE_2D;
-    image.extent = {swapchainExtent.width, swapchainExtent.height, 1};
+    image.extent = {renderExtent.width, renderExtent.height, 1};
     image.mipLevels = 1;
     image.arrayLayers = 1;
     image.format = kDepthFormat;
@@ -2725,7 +2783,7 @@ bool VulkanRenderer::Impl::createHdrResources() {
     VkImageCreateInfo image{};
     image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     image.imageType = VK_IMAGE_TYPE_2D;
-    image.extent = {swapchainExtent.width, swapchainExtent.height, 1};
+    image.extent = {renderExtent.width, renderExtent.height, 1};
     image.mipLevels = 1;
     image.arrayLayers = 1;
     image.format = kHdrFormat;
@@ -2766,18 +2824,53 @@ bool VulkanRenderer::Impl::createHdrResources() {
         return false;
     }
     // World-normal G-buffer (scene-pass color attachment 1), RGBA8.
-    if (!createColorTarget(swapchainExtent.width, swapchainExtent.height,
+    if (!createColorTarget(renderExtent.width, renderExtent.height,
                            VK_FORMAT_R8G8B8A8_UNORM,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                            normalImage, normalMemory, normalView)) {
         LOG_ERROR("[vulkan] normal G-buffer creation failed");
         return false;
     }
-    if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R16G16_SFLOAT,
+    if (!createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R16G16_SFLOAT,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, motionImage, motionMemory,
                            motionView)) {
         LOG_ERROR("[vulkan] motion target creation failed");
         return false;
+    }
+    // THE POST IMAGE (ADR-0664): what the meter, bloom, DOF and the composite read -- the HDR image itself at native;
+    // upscaling, FSR 2's display-size output, with its render-size inputs (createUpscaler fills them each frame)
+    postImage = hdrImage;
+    postView = hdrView;
+    if (upscaleMode > 0) {
+        const VkImageUsageFlags storage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, kHdrFormat,
+                               storage | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT, postOwnImage,
+                               postOwnMemory, postOwnView) ||
+            !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R16G16_SFLOAT, storage, fsrMotionImage,
+                               fsrMotionMemory, fsrMotionView) ||
+            !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R8_UNORM, storage, fsrReactiveImage,
+                               fsrReactiveMemory, fsrReactiveView) ||
+            !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R32_SFLOAT, storage, fsrDepthImage,
+                               fsrDepthMemory, fsrDepthView)) {
+            LOG_ERROR("[vulkan] the upscaler's targets failed");
+            return false;
+        }
+        postImage = postOwnImage;
+        postView = postOwnView;
+        fsrImagesFresh = true;
+        postOwnFresh = true;
+        if (postOverlayRenderPass) {
+            VkFramebufferCreateInfo fb{};
+            fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+            fb.renderPass = postOverlayRenderPass;
+            fb.attachmentCount = 1;
+            fb.pAttachments = &postOwnView;
+            fb.width = swapchainExtent.width;
+            fb.height = swapchainExtent.height;
+            fb.layers = 1;
+            if (vkCreateFramebuffer(device, &fb, nullptr, &postOverlayFramebuffer) != VK_SUCCESS) postOverlayFramebuffer = VK_NULL_HANDLE;
+        }
     }
     return true;
 }
@@ -2910,6 +3003,46 @@ bool VulkanRenderer::Impl::createRenderPass() {
             return false;
         }
     }
+    // ...and over the upscaled frame (ADR-0664): the display-size post image alone, no depth (the gizmos test none)
+    {
+        VkAttachmentDescription pa{};
+        pa.format = kHdrFormat;
+        pa.samples = VK_SAMPLE_COUNT_1_BIT;
+        pa.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        pa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        pa.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        pa.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        pa.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        pa.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference pref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription psub{};
+        psub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        psub.colorAttachmentCount = 1;
+        psub.pColorAttachments = &pref;
+        std::array<VkSubpassDependency, 2> pd{};
+        pd[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        pd[0].dstSubpass = 0;
+        pd[0].srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        pd[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        pd[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        pd[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        pd[1].srcSubpass = 0;
+        pd[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        pd[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        pd[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        pd[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        pd[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo pi{};
+        pi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        pi.attachmentCount = 1;
+        pi.pAttachments = &pa;
+        pi.subpassCount = 1;
+        pi.pSubpasses = &psub;
+        pi.dependencyCount = static_cast<uint32_t>(pd.size());
+        pi.pDependencies = pd.data();
+        if (vkCreateRenderPass(device, &pi, nullptr, &postOverlayRenderPass) != VK_SUCCESS)
+            postOverlayRenderPass = VK_NULL_HANDLE;   // (the gizmos then draw before the upscaler)
+    }
 
     // THE DEPTH PREPASS's (ADR-0651): the normal target (what the occlusion reads, gbuffer.glsl prepassEncode) and
     // the depth, both cleared, both left for sampling. Room for more colour targets after the first (a motion-vector
@@ -3010,8 +3143,8 @@ bool VulkanRenderer::Impl::createSceneFramebuffer() {
     info.renderPass = renderPass;
     info.attachmentCount = static_cast<uint32_t>(attachments.size());
     info.pAttachments = attachments.data();
-    info.width = swapchainExtent.width;
-    info.height = swapchainExtent.height;
+    info.width = renderExtent.width;
+    info.height = renderExtent.height;
     info.layers = 1;
     if (vkCreateFramebuffer(device, &info, nullptr, &sceneFramebuffer) != VK_SUCCESS) {
         LOG_ERROR("[vulkan] scene framebuffer creation failed");
@@ -3063,7 +3196,7 @@ bool VulkanRenderer::Impl::createCommandPool() {
 void VulkanRenderer::Impl::updateCompositeDescriptor() {
     VkDescriptorImageInfo imgs[7]{};
     // 0 HDR, 1 bloom, 2 AO, 3 SSR, 4 depth, 5 normals, 6 DOF (when dofEnabled).
-    VkImageView views[7] = {hdrView, bloomView[0], aoView, ssrView, depthView,
+    VkImageView views[7] = {postView, bloomView[0], aoView, ssrView, depthView,
                             normalView, dofView};
     for (uint32_t i = 0; i < 7; ++i) {
         imgs[i].sampler = compositeSampler;
@@ -3121,7 +3254,7 @@ bool VulkanRenderer::Impl::createColorTarget(uint32_t w, uint32_t h, VkFormat fm
 
 void VulkanRenderer::Impl::updateBloomDescriptors() {
     VkDescriptorSet sets[3] = {bloomSetBright, bloomSetH, bloomSetV};
-    VkImageView views[3] = {hdrView, bloomView[0], bloomView[1]};
+    VkImageView views[3] = {postView, bloomView[0], bloomView[1]};
     for (int i = 0; i < 3; ++i) {
         VkDescriptorImageInfo img{};
         img.sampler = bloomSampler;
@@ -3389,8 +3522,8 @@ void VulkanRenderer::Impl::updateAoDescriptors() {
 }
 
 bool VulkanRenderer::Impl::createAoResources() {
-    aoExtent = {std::max(1u, swapchainExtent.width / 2),
-                std::max(1u, swapchainExtent.height / 2)};
+    aoExtent = {std::max(1u, renderExtent.width / 2),
+                std::max(1u, renderExtent.height / 2)};
     if (!createColorTarget(aoExtent.width, aoExtent.height, kAoFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                            aoImage, aoMemory, aoView))
@@ -3765,8 +3898,8 @@ void VulkanRenderer::Impl::updateSsrDescriptors() {
 }
 
 bool VulkanRenderer::Impl::createSsrResources() {
-    ssrExtent = {std::max(1u, swapchainExtent.width / 2),
-                 std::max(1u, swapchainExtent.height / 2)};
+    ssrExtent = {std::max(1u, renderExtent.width / 2),
+                 std::max(1u, renderExtent.height / 2)};
     if (!createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                (rayQuery ? VK_IMAGE_USAGE_STORAGE_BIT : 0),   // (the rays write into it: ADR-0376)
@@ -3781,9 +3914,9 @@ bool VulkanRenderer::Impl::createSsrResources() {
         // ...and the window glass's (ADR-0649): its pre-pass's targets, its rays' results, its pre-pass's framebuffer
         // over the scene's depth (read only)
         const VkImageUsageFlags att = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-        if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R8G8B8A8_UNORM, att, glassGbufImage,
+        if (!createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R8G8B8A8_UNORM, att, glassGbufImage,
                                glassGbufMemory, glassGbufView) ||
-            !createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R32_SFLOAT, att, glassDepthImage,
+            !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R32_SFLOAT, att, glassDepthImage,
                                glassDepthMemory, glassDepthView) ||
             !createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                                rtGlassRawImage, rtGlassRawMemory, rtGlassRawView) ||
@@ -3797,8 +3930,8 @@ bool VulkanRenderer::Impl::createSsrResources() {
         fb.renderPass = glassRenderPass;
         fb.attachmentCount = 3;
         fb.pAttachments = fbViews;
-        fb.width = swapchainExtent.width;
-        fb.height = swapchainExtent.height;
+        fb.width = renderExtent.width;
+        fb.height = renderExtent.height;
         fb.layers = 1;
         if (vkCreateFramebuffer(device, &fb, nullptr, &glassFramebuffer) != VK_SUCCESS) return false;
         rtImagesGeneral = false;
@@ -3994,6 +4127,19 @@ void VulkanRenderer::Impl::recordSsr(VkCommandBuffer cmd) {
 // reflection in first (as the composite would), w the history's rescale (this frame's pre-exposure over last frame's)
 struct TaaPush { float p[8]; };   // (taa.frag's p and q)
 
+// THE GUARDS' PULLS (ADR-0663): how far the reactive mask, the open sky and disocclusion pull a pixel toward the new
+// frame -- one table for the resolve and for FSR 2's reactive input (ADR-0664). RT_TAA_REACTIVE / _SKY / _DISOCC tune.
+static const std::array<float, 3>& taaGuardPulls() {
+    static const std::array<float, 3> pulls = [] {
+        auto envPull = [](const char* name, float dflt) {
+            const char* e = std::getenv(name);
+            return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : dflt;
+        };
+        return std::array<float, 3>{envPull("RT_TAA_REACTIVE", 0.6f), envPull("RT_TAA_SKY", 0.5f), envPull("RT_TAA_DISOCC", 0.8f)};
+    }();
+    return pulls;
+}
+
 void VulkanRenderer::Impl::destroyTaaTargets() {
     for (int h = 0; h < 2; ++h) {
         if (taaHistFramebuffer[h]) vkDestroyFramebuffer(device, taaHistFramebuffer[h], nullptr);
@@ -4106,11 +4252,11 @@ bool VulkanRenderer::Impl::createTaaResources() {
     fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fb.renderPass = taaRenderPass;
     fb.attachmentCount = 1;
-    fb.width = swapchainExtent.width;
-    fb.height = swapchainExtent.height;
+    fb.width = renderExtent.width;
+    fb.height = renderExtent.height;
     fb.layers = 1;
     for (int h = 0; h < 2; ++h) {
-        if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, kHdrFormat,
+        if (!createColorTarget(renderExtent.width, renderExtent.height, kHdrFormat,
                                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                taaHistImage[h], taaHistMemory[h], taaHistView[h]))
             return false;
@@ -4172,10 +4318,10 @@ void VulkanRenderer::Impl::recordTaa(VkCommandBuffer cmd) {
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rp.renderPass = taaRenderPass;
     rp.framebuffer = taaHistFramebuffer[cur];
-    rp.renderArea.extent = swapchainExtent;
+    rp.renderArea.extent = renderExtent;
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    const VkViewport vp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
-    const VkRect2D sc{{0, 0}, swapchainExtent};
+    const VkViewport vp{0.0f, 0.0f, static_cast<float>(renderExtent.width), static_cast<float>(renderExtent.height), 0.0f, 1.0f};
+    const VkRect2D sc{{0, 0}, renderExtent};
     vkCmdSetViewport(cmd, 0, 1, &vp);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, taaPipeline);
@@ -4189,15 +4335,9 @@ void VulkanRenderer::Impl::recordTaa(VkCommandBuffer cmd) {
         return e ? std::clamp(static_cast<float>(std::atof(e)), 0.02f, 1.0f) : 0.1f;
     }();
     const float preExposure = std::max(cpuGlobals.cameraPosition[3], 1e-30f);
-    // THE GUARDS (ADR-0663): how far each pulls the weight toward the new frame -- the reactive mask (glass, rain,
-    // particles, water), the open sky (the clouds' own history), disocclusion; RT_TAA_REACTIVE / _SKY / _DISOCC tune,
-    // `overlay taaguards <0-7>` switches them (bits 1, 2, 4) for the A/B
-    auto envPull = [](const char* name, float dflt) {
-        const char* e = std::getenv(name);
-        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : dflt;
-    };
-    static const float kReactive = envPull("RT_TAA_REACTIVE", 0.6f), kSky = envPull("RT_TAA_SKY", 0.5f),
-                       kDisocc = envPull("RT_TAA_DISOCC", 0.8f);
+    // THE GUARDS (ADR-0663): the reactive mask (glass, rain, particles, water), the open sky (the clouds' own history),
+    // disocclusion; `overlay taaguards <0-7>` switches them (bits 1, 2, 4) for the A/B
+    const float kReactive = taaGuardPulls()[0], kSky = taaGuardPulls()[1], kDisocc = taaGuardPulls()[2];
     TaaPush push{{kWeight, taaHistValid ? 1.0f : 0.0f, taaSsrFrame ? 1.0f : 0.0f,
                   taaHistValid ? preExposure / std::max(taaPrevPreExposure, 1e-30f) : 1.0f,
                   (taaGuards & 1) ? kReactive : 0.0f, (taaGuards & 2) ? kSky : 0.0f, (taaGuards & 4) ? kDisocc : 0.0f,
@@ -4213,7 +4353,7 @@ void VulkanRenderer::Impl::recordTaa(VkCommandBuffer cmd) {
     VkImageCopy region{};
     region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
     region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    region.extent = {swapchainExtent.width, swapchainExtent.height, 1};
+    region.extent = {renderExtent.width, renderExtent.height, 1};
     vkCmdCopyImage(cmd, taaHistImage[cur], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
     barrier(hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
             VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, readers);
@@ -4229,7 +4369,7 @@ void VulkanRenderer::Impl::updateDofDescriptors() {
     // it exists by the time DOF resources are built (DOF is created after SSR).
     VkDescriptorImageInfo imgs[2]{};
     imgs[0].sampler = compositeSampler;
-    imgs[0].imageView = hdrView;
+    imgs[0].imageView = postView;   // (the display-size image when upscaling: ADR-0664)
     imgs[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     imgs[1].sampler = gbufferSampler;
     imgs[1].imageView = depthView;
@@ -6435,9 +6575,9 @@ void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
     // (only the physical sky's exposure reads it: DayNightSystem::applyPhysicalSky; and not in a debug view, whose
     // picture is not the scene -- the exposure holds where it was, so a pre-exposed view reads steady and the scene
     // comes back at its own exposure, not one adapted to the debug colours)
-    if (debugViewFrame != 0 || !skyPhysicalOn || !hdrView || !ensureLumPipeline()) return;
-    if (lumBoundHdr != hdrView) {   // (the swapchain's HDR target is new: point the set at it)
-        VkDescriptorImageInfo img{brdfLutSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    if (debugViewFrame != 0 || !skyPhysicalOn || !postView || !ensureLumPipeline()) return;
+    if (lumBoundHdr != postView) {   // (the swapchain's HDR target is new: point the set at it; ADR-0664: the post image)
+        VkDescriptorImageInfo img{brdfLutSampler, postView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{};
         w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
         w.dstSet = lumSet;
@@ -6447,7 +6587,7 @@ void VulkanRenderer::Impl::recordLumHistogram(VkCommandBuffer cmd) {
         w.pImageInfo = &img;
         vkDeviceWaitIdle(device);   // (the set may be in a frame still in flight)
         vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
-        lumBoundHdr = hdrView;
+        lumBoundHdr = postView;
     }
     vkCmdFillBuffer(cmd, lumBuf, 0, VK_WHOLE_SIZE, 0u);
     VkMemoryBarrier toCompute{};
@@ -7124,6 +7264,16 @@ bool VulkanRenderer::Impl::createPipeline() {
     depthStencil.depthTestEnable = VK_FALSE;
     depthStencil.depthWriteEnable = VK_FALSE;
     VkResult oresult = createTwin(&overlayPipeline, &overlayPipelinePacked);
+    if (oresult == VK_SUCCESS && postOverlayRenderPass) {   // ...the same, over the upscaled frame (ADR-0664)
+        const VkRenderPass was = info.renderPass;
+        const uint32_t wasCount = blend.attachmentCount;
+        info.renderPass = postOverlayRenderPass;
+        blend.attachmentCount = 1;
+        if (createTwin(&overlayPostPipeline, &overlayPostPipelinePacked) != VK_SUCCESS)
+            overlayPostPipeline = overlayPostPipelinePacked = VK_NULL_HANDLE;
+        info.renderPass = was;
+        blend.attachmentCount = wasCount;
+    }
     vkDestroyShaderModule(device, overt, nullptr);
     vkDestroyShaderModule(device, ofrag, nullptr);
     if (oresult != VK_SUCCESS) {
@@ -8363,7 +8513,7 @@ VkDescriptorSet VulkanRenderer::Impl::allocMaterialSet(const DrawItem& item) {
     std::array<VkDescriptorImageInfo, 5> imgs{};
     std::array<VkWriteDescriptorSet, 5> writes{};
     for (uint32_t k = 0; k < 5; ++k) {
-        imgs[k].sampler = textureSampler;
+        imgs[k].sampler = materialSampler ? materialSampler : textureSampler;   // (with the LOD bias: ADR-0664)
         imgs[k].imageView = textureViewOr(item.textures[k]);
         imgs[k].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         writes[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -8844,6 +8994,7 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     sceneFramebuffer = VK_NULL_HANDLE;
     if (prepassFramebuffer) vkDestroyFramebuffer(device, prepassFramebuffer, nullptr);
     prepassFramebuffer = VK_NULL_HANDLE;
+    destroyUpscaler();   // (FSR 2's context and its targets, ADR-0664)
     if (hdrView) vkDestroyImageView(device, hdrView, nullptr);
     if (hdrImage) vkDestroyImage(device, hdrImage, nullptr);
     if (hdrMemory) vkFreeMemory(device, hdrMemory, nullptr);
@@ -8868,6 +9019,293 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     if (swapchain) { vkDestroySwapchainKHR(device, swapchain, nullptr); swapchain = VK_NULL_HANDLE; }
 }
 
+// THE UPSCALER (ADR-0664): the materials' sampler with the render size's LOD bias, and -- upscaling -- FSR 2's context and
+// the compute pass that prepares its inputs. Called at init and on every resize or change of preset (the swapchain's
+// recreation: a preset is a new render size).
+bool VulkanRenderer::Impl::createUpscaler() {
+    if (materialSampler) vkDestroySampler(device, materialSampler, nullptr);
+    materialSampler = VK_NULL_HANDLE;
+    {   // (the textures as sharp as at display size: FSR 2's guidance, log2(render / display) - 1; 0 at native)
+        VkSamplerCreateInfo sm{};
+        sm.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sm.magFilter = VK_FILTER_LINEAR;
+        sm.minFilter = VK_FILTER_LINEAR;
+        sm.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sm.addressModeU = sm.addressModeV = sm.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+        sm.maxLod = VK_LOD_CLAMP_NONE;
+        sm.mipLodBias = upscaleMode > 0 ? static_cast<float>(std::log2(static_cast<double>(renderExtent.width) /
+                                                                       std::max(1u, swapchainExtent.width)) - 1.0)
+                                        : 0.0f;
+        if (const char* e = std::getenv("RT_FSR_LODBIAS"); e && upscaleMode > 0)   // (the A/B: another bias)
+            sm.mipLodBias = static_cast<float>(std::atof(e));
+        if (vkCreateSampler(device, &sm, nullptr, &materialSampler) != VK_SUCCESS) materialSampler = VK_NULL_HANDLE;
+    }
+    if (upscaleMode == 0) return true;
+    if (postOverlayRenderPass && !postOverlayFramebuffer && postOwnView) {   // (at init the pass came after the image)
+        VkFramebufferCreateInfo fb{};
+        fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = postOverlayRenderPass;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &postOwnView;
+        fb.width = swapchainExtent.width;
+        fb.height = swapchainExtent.height;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(device, &fb, nullptr, &postOverlayFramebuffer) != VK_SUCCESS) postOverlayFramebuffer = VK_NULL_HANDLE;
+    }
+#ifdef RT_HAVE_FSR2
+    if (!storageWithoutFormat) {
+        LOG_WARN("[vulkan] FSR 2 needs format-less storage images, which this device lacks: upscaling off");
+        return true;
+    }
+    if (!fsrInputsPipe) {   // the inputs' pass (fsr2_inputs.comp), made once
+        std::array<VkDescriptorSetLayoutBinding, 6> b{};
+        for (uint32_t i = 0; i < 6; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo li{};
+        li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        li.bindingCount = static_cast<uint32_t>(b.size());
+        li.pBindings = b.data();
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
+        VkDescriptorPoolCreateInfo pi{};
+        pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pi.maxSets = 1;
+        pi.poolSizeCount = 2;
+        pi.pPoolSizes = sizes;
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+        VkPipelineLayoutCreateInfo pl{};
+        pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pl.setLayoutCount = 1;
+        pl.pSetLayouts = &fsrInputsSetLayout;
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        VkShaderModule mod = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/fsr2_inputs.comp.spv");
+        bool ok = mod && vkCreateDescriptorSetLayout(device, &li, nullptr, &fsrInputsSetLayout) == VK_SUCCESS &&
+                  vkCreateDescriptorPool(device, &pi, nullptr, &fsrInputsPool) == VK_SUCCESS &&
+                  vkCreatePipelineLayout(device, &pl, nullptr, &fsrInputsLayout) == VK_SUCCESS;
+        if (ok) {
+            VkDescriptorSetAllocateInfo a{};
+            a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+            a.descriptorPool = fsrInputsPool;
+            a.descriptorSetCount = 1;
+            a.pSetLayouts = &fsrInputsSetLayout;
+            VkComputePipelineCreateInfo ci{};
+            ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = mod;
+            ci.stage.pName = "main";
+            ci.layout = fsrInputsLayout;
+            ok = vkAllocateDescriptorSets(device, &a, &fsrInputsSet) == VK_SUCCESS &&
+                 vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &fsrInputsPipe) == VK_SUCCESS;
+        }
+        if (mod) vkDestroyShaderModule(device, mod, nullptr);
+        if (!ok) {
+            LOG_ERROR("[vulkan] FSR 2's inputs pass failed: upscaling off");
+            fsrInputsPipe = VK_NULL_HANDLE;
+            return true;
+        }
+    }
+    {   // its targets are new with every size
+        const VkDescriptorImageInfo imgs[6] = {
+            {gbufferSampler, motionView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+            {gbufferSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+            {VK_NULL_HANDLE, fsrMotionView, VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, fsrReactiveView, VK_IMAGE_LAYOUT_GENERAL},
+            {VK_NULL_HANDLE, fsrDepthView, VK_IMAGE_LAYOUT_GENERAL}};
+        std::array<VkWriteDescriptorSet, 6> w{};
+        for (uint32_t i = 0; i < 6; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = fsrInputsSet;
+            w[i].dstBinding = i;
+            w[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            w[i].descriptorCount = 1;
+            w[i].pImageInfo = &imgs[i];
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+    }
+    // the context: HDR colour (pre-exposed: the dispatch says 1), reverse-Z depth, motion at render size
+    const std::size_t scratch = ffxFsr2GetScratchMemorySizeVK(physicalDevice);
+    fsrScratch.assign(scratch, 0);
+    FfxFsr2ContextDescription d{};
+    if (ffxFsr2GetInterfaceVK(&d.callbacks, fsrScratch.data(), scratch, physicalDevice, vkGetDeviceProcAddr) != FFX_OK) {
+        LOG_ERROR("[vulkan] FSR 2: no Vulkan interface: upscaling off");
+        return true;
+    }
+    d.device = ffxGetDeviceVK(device);
+    d.maxRenderSize = {renderExtent.width, renderExtent.height};
+    d.displaySize = {swapchainExtent.width, swapchainExtent.height};
+    d.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED;
+    if (ffxFsr2ContextCreate(&fsrContext, &d) != FFX_OK) {
+        LOG_ERROR("[vulkan] FSR 2: the context failed: upscaling off");
+        return true;
+    }
+    fsrLive = true;
+    fsrReset = true;
+    LOG_INFO("[vulkan] FSR 2 (ADR-0664): %ux%u -> %ux%u", renderExtent.width, renderExtent.height, swapchainExtent.width,
+             swapchainExtent.height);
+#endif
+    return true;
+}
+
+void VulkanRenderer::Impl::destroyUpscaler() {
+#ifdef RT_HAVE_FSR2
+    if (fsrLive) {
+        vkDeviceWaitIdle(device);
+        ffxFsr2ContextDestroy(&fsrContext);
+        fsrLive = false;
+    }
+#endif
+    auto drop = [&](VkImage& image, VkDeviceMemory& memory, VkImageView& view) {
+        if (view) vkDestroyImageView(device, view, nullptr);
+        if (image) vkDestroyImage(device, image, nullptr);
+        if (memory) vkFreeMemory(device, memory, nullptr);
+        view = VK_NULL_HANDLE;
+        image = VK_NULL_HANDLE;
+        memory = VK_NULL_HANDLE;
+    };
+    if (postOverlayFramebuffer) vkDestroyFramebuffer(device, postOverlayFramebuffer, nullptr);
+    postOverlayFramebuffer = VK_NULL_HANDLE;
+    drop(postOwnImage, postOwnMemory, postOwnView);
+    drop(fsrMotionImage, fsrMotionMemory, fsrMotionView);
+    drop(fsrReactiveImage, fsrReactiveMemory, fsrReactiveView);
+    drop(fsrDepthImage, fsrDepthMemory, fsrDepthView);
+    postImage = VK_NULL_HANDLE;
+    postView = VK_NULL_HANDLE;
+}
+
+// FSR 2, this frame (ADR-0664): its inputs prepared at render size, then its dispatch into the display-size post image
+void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
+    if (upscaleMode > 0 && postOwnImage && !(fsrFrame && fsrLive && fsrInputsPipe)) {
+        // (a debug view, the wireframe, or no FSR 2: the render-size frame stretched to the display size as it is)
+        const VkImageLayout was = postOwnFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        std::array<VkImageMemoryBarrier, 2> b{};
+        for (VkImageMemoryBarrier& ib : b) {
+            ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        }
+        b[0].image = hdrImage;
+        b[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        b[0].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        b[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        b[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        b[1].image = postOwnImage;
+        b[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        b[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b[1].oldLayout = was;
+        b[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, b.data());
+        VkImageBlit blit{};
+        blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        blit.dstSubresource = blit.srcSubresource;
+        blit.srcOffsets[1] = {static_cast<int32_t>(renderExtent.width), static_cast<int32_t>(renderExtent.height), 1};
+        blit.dstOffsets[1] = {static_cast<int32_t>(swapchainExtent.width), static_cast<int32_t>(swapchainExtent.height), 1};
+        vkCmdBlitImage(cmd, hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, postOwnImage,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+        for (VkImageMemoryBarrier& ib : b) {
+            ib.srcAccessMask = ib.dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT ? VK_ACCESS_TRANSFER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT;
+            ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            ib.oldLayout = ib.newLayout;
+            ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 2, b.data());
+        postOwnFresh = false;
+        return;
+    }
+#ifdef RT_HAVE_FSR2
+    if (!fsrFrame || !fsrLive || !fsrInputsPipe) return;
+    auto barrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                       VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier ib{};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib.srcAccessMask = src;
+        ib.dstAccessMask = dst;
+        ib.oldLayout = from;
+        ib.newLayout = to;
+        ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = image;
+        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    };
+    const VkImageLayout was = fsrImagesFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    const VkPipelineStageFlags anyRead = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage})
+        barrier(image, was, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, anyRead,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    struct { float reproject[16]; float p[4]; } push{};
+    std::memcpy(push.reproject, cpuGlobals.taaReproject, sizeof(push.reproject));
+    push.p[0] = cpuGlobals.taaJitter[0];
+    push.p[1] = cpuGlobals.taaJitter[1];
+    push.p[2] = (taaGuards & 1) ? taaGuardPulls()[0] : 0.0f;
+    push.p[3] = (taaGuards & 2) ? taaGuardPulls()[1] : 0.0f;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fsrInputsPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fsrInputsLayout, 0, 1, &fsrInputsSet, 0, nullptr);
+    vkCmdPushConstants(cmd, fsrInputsLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (renderExtent.width + 7) / 8, (renderExtent.height + 7) / 8, 1);
+    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage})
+        barrier(image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    barrier(postOwnImage, postOwnFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, anyRead,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+    fsrImagesFresh = false;
+    postOwnFresh = false;
+
+    const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const float frameMs = fsrLastTime > 0.0 ? static_cast<float>(std::clamp(now - fsrLastTime, 0.1, 200.0)) : 16.7f;
+    fsrLastTime = now;
+    static const float kSharpness = [] {
+        const char* e = std::getenv("RT_FSR_SHARPNESS");
+        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : 0.3f;
+    }();
+    FfxFsr2DispatchDescription d{};
+    d.commandList = ffxGetCommandListVK(cmd);
+    d.color = ffxGetTextureResourceVK(&fsrContext, hdrImage, hdrView, renderExtent.width, renderExtent.height, kHdrFormat,
+                                      L"rt_color", FFX_RESOURCE_STATE_COMPUTE_READ);
+    d.depth = ffxGetTextureResourceVK(&fsrContext, fsrDepthImage, fsrDepthView, renderExtent.width, renderExtent.height,
+                                      VK_FORMAT_R32_SFLOAT, L"rt_depth", FFX_RESOURCE_STATE_COMPUTE_READ);
+    d.motionVectors = ffxGetTextureResourceVK(&fsrContext, fsrMotionImage, fsrMotionView, renderExtent.width,
+                                              renderExtent.height, VK_FORMAT_R16G16_SFLOAT, L"rt_motion",
+                                              FFX_RESOURCE_STATE_COMPUTE_READ);
+    d.reactive = ffxGetTextureResourceVK(&fsrContext, fsrReactiveImage, fsrReactiveView, renderExtent.width,
+                                         renderExtent.height, VK_FORMAT_R8_UNORM, L"rt_reactive", FFX_RESOURCE_STATE_COMPUTE_READ);
+    d.output = ffxGetTextureResourceVK(&fsrContext, postOwnImage, postOwnView, swapchainExtent.width, swapchainExtent.height,
+                                       kHdrFormat, L"rt_output", FFX_RESOURCE_STATE_UNORDERED_ACCESS);
+    // (the camera moved the picture by +jitter, so the sample a pixel holds is the un-jittered point at its centre less
+    //  the jitter: FSR 2's own convention, the offsets passed as it gave them)
+    d.jitterOffset = {fsrJitterPx[0], fsrJitterPx[1]};
+    // (the engine keeps uv this frame less last frame; FSR 2 wants last frame less this, in pixels it scales to uv)
+    d.motionVectorScale = {-static_cast<float>(renderExtent.width), -static_cast<float>(renderExtent.height)};
+    d.renderSize = {renderExtent.width, renderExtent.height};
+    d.enableSharpening = kSharpness > 0.0f;
+    d.sharpness = kSharpness;
+    d.frameTimeDelta = frameMs;
+    d.preExposure = 1.0f;   // (the colour is already exposed, ADR-0366; the history's exposure change is FSR 2's lock)
+    d.reset = fsrReset;
+    d.cameraNear = camFar;   // (reverse-Z: FSR 2 takes the planes swapped)
+    d.cameraFar = camNear;
+    d.cameraFovAngleVertical = 2.0f * std::atan(camTanHalfY);
+    d.viewSpaceToMetersFactor = 1.0f;
+    if (ffxFsr2ContextDispatch(&fsrContext, &d) != FFX_OK) LOG_WARN("[vulkan] FSR 2's dispatch failed");
+    fsrReset = false;
+    barrier(postOwnImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+#else
+    (void)cmd;
+#endif
+}
+
 bool VulkanRenderer::Impl::recreateSwapchain() {
     if (window) window->getFramebufferSize(width, height);
     if (width == 0 || height == 0) return true;  // minimized: stay idle
@@ -8880,7 +9318,7 @@ bool VulkanRenderer::Impl::recreateSwapchain() {
     if (!createSwapchain() || !createImageViews() || !createDepthResources() ||
         !createHdrResources() || !createSceneFramebuffer() || !createFramebuffers() ||
         !createBloomResources() || !createAoResources() || !createSsrResources() ||
-        !createDofResources() || !createCloudResources() || !createTaaResources())
+        !createDofResources() || !createCloudResources() || !createTaaResources() || !createUpscaler())
         return false;
     updateCompositeDescriptor();   // HDR + bloom + AO + SSR + DOF views were recreated
 
@@ -8961,7 +9399,7 @@ bool VulkanRenderer::Impl::ensureOcclusion() {
 void VulkanRenderer::Impl::recordOcclusion(VkCommandBuffer cmd) {
     static const bool off = [] { const char* e = std::getenv("RT_NO_OCCLUSION"); return e && e[0] == '1'; }();
     if (off || !depthView || !compositeSampler || !ensureOcclusion()) return;
-    const int inW = static_cast<int>(swapchainExtent.width), inH = static_cast<int>(swapchainExtent.height);
+    const int inW = static_cast<int>(renderExtent.width), inH = static_cast<int>(renderExtent.height);
     const int outW = (inW + kOccTile - 1) / kOccTile, outH = (inH + kOccTile - 1) / kOccTile;
     if (outW * outH > kOccMaxTexels || outW <= 0 || outH <= 0) return;
     // the set for this frame: the (possibly recreated) depth view and this slot's buffer
@@ -9071,11 +9509,11 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     VkViewport viewport{};
     viewport.x = 0.0f;
     viewport.y = 0.0f;
-    viewport.width = static_cast<float>(swapchainExtent.width);
-    viewport.height = static_cast<float>(swapchainExtent.height);
+    viewport.width = static_cast<float>(renderExtent.width);
+    viewport.height = static_cast<float>(renderExtent.height);
     viewport.minDepth = 0.0f;
     viewport.maxDepth = 1.0f;
-    VkRect2D scissor{{0, 0}, swapchainExtent};
+    VkRect2D scissor{{0, 0}, renderExtent};
 
     // Geometry. The wireframe debug view (Renderer::wireframe) shares the mesh
     // pipeline layout: mode 1 replaces the fills with the LINE-mode wire pipeline;
@@ -9200,7 +9638,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         prp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         prp.renderPass = prepassRenderPass;
         prp.framebuffer = prepassFramebuffer;
-        prp.renderArea.extent = swapchainExtent;
+        prp.renderArea.extent = renderExtent;
         prp.clearValueCount = static_cast<uint32_t>(pclears.size());
         prp.pClearValues = pclears.data();
         vkCmdBeginRenderPass(cmd, &prp, VK_SUBPASS_CONTENTS_INLINE);
@@ -9223,7 +9661,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     rp.renderPass = renderPass;
     rp.framebuffer = sceneFramebuffer;
     rp.renderArea.offset = {0, 0};
-    rp.renderArea.extent = swapchainExtent;
+    rp.renderArea.extent = renderExtent;
     rp.clearValueCount = static_cast<uint32_t>(clears.size());
     rp.pClearValues = clears.data();
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
@@ -9259,7 +9697,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         recordGeometry(transparent, transparentPipeline, transparentPipelinePacked, /*wire=*/false, /*countStats=*/true);
         // Debug gizmos on top, after everything, with depth off (ADR-0061) -- after the temporal resolve when it runs
         // (ADR-0661: below)
-        if (!taaFrame || !taaPipeline)
+        if ((!taaFrame || !taaPipeline) && !(fsrFrame && overlayPostPipeline && postOverlayFramebuffer))
             recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
         if (wireframeFrame == 2)
             recordGeometry(allItems, wirePipeline, wirePipelinePacked, /*wire=*/true, /*countStats=*/false);
@@ -9316,11 +9754,11 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         crp2.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         crp2.renderPass = cloudCompositeRenderPass;
         crp2.framebuffer = cloudCompositeFramebuffer;
-        crp2.renderArea.extent = swapchainExtent;
+        crp2.renderArea.extent = renderExtent;
         vkCmdBeginRenderPass(cmd, &crp2, VK_SUBPASS_CONTENTS_INLINE);
-        VkViewport fvp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width),
-                       static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
-        VkRect2D fsc{{0, 0}, swapchainExtent};
+        VkViewport fvp{0.0f, 0.0f, static_cast<float>(renderExtent.width),
+                       static_cast<float>(renderExtent.height), 0.0f, 1.0f};
+        VkRect2D fsc{{0, 0}, renderExtent};
         vkCmdSetViewport(cmd, 0, 1, &fvp);
         vkCmdSetScissor(cmd, 0, 1, &fsc);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cloudCompositePipeline);
@@ -9350,12 +9788,12 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         grp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         grp.renderPass = glassRenderPass;
         grp.framebuffer = glassFramebuffer;
-        grp.renderArea.extent = swapchainExtent;
+        grp.renderArea.extent = renderExtent;
         grp.clearValueCount = 3;
         grp.pClearValues = clears;
         vkCmdBeginRenderPass(cmd, &grp, VK_SUBPASS_CONTENTS_INLINE);
-        const VkViewport gvp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
-        const VkRect2D gsc{{0, 0}, swapchainExtent};
+        const VkViewport gvp{0.0f, 0.0f, static_cast<float>(renderExtent.width), static_cast<float>(renderExtent.height), 0.0f, 1.0f};
+        const VkRect2D gsc{{0, 0}, renderExtent};
         vkCmdSetViewport(cmd, 0, 1, &gvp);
         vkCmdSetScissor(cmd, 0, 1, &gsc);
         recordGeometry(panes, glassPipeline, glassPipelinePacked, /*wire=*/false, /*countStats=*/false);
@@ -9367,12 +9805,27 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // THE TEMPORAL RESOLVE (ADR-0661): the frame with its reflections, blended into its history and copied back over the
     // HDR image, before anything reads it to meter, bloom, blur or show it
     recordTaa(cmd);
+    recordUpscale(cmd);   // ...or, upscaling, FSR 2 into the display-size post image (ADR-0664)
+    if (fsrFrame && fsrLive && overlayPostPipeline && postOverlayFramebuffer && !overlay.empty()) {   // the gizmos over it
+        VkRenderPassBeginInfo orp{};
+        orp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        orp.renderPass = postOverlayRenderPass;
+        orp.framebuffer = postOverlayFramebuffer;
+        orp.renderArea.extent = swapchainExtent;
+        vkCmdBeginRenderPass(cmd, &orp, VK_SUBPASS_CONTENTS_INLINE);
+        const VkViewport dvp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
+        const VkRect2D dsc{{0, 0}, swapchainExtent};
+        vkCmdSetViewport(cmd, 0, 1, &dvp);
+        vkCmdSetScissor(cmd, 0, 1, &dsc);
+        recordGeometry(overlay, overlayPostPipeline, overlayPostPipelinePacked, /*wire=*/false, /*countStats=*/true);
+        vkCmdEndRenderPass(cmd);
+    }
     if (taaFrame && taaPipeline && !overlay.empty()) {   // ...and the debug gizmos over the resolved frame, un-jittered
         VkRenderPassBeginInfo orp{};
         orp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         orp.renderPass = overlayRenderPass;
         orp.framebuffer = sceneFramebuffer;
-        orp.renderArea.extent = swapchainExtent;
+        orp.renderArea.extent = renderExtent;
         vkCmdBeginRenderPass(cmd, &orp, VK_SUBPASS_CONTENTS_INLINE);
         vkCmdSetViewport(cmd, 0, 1, &viewport);
         vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -9399,6 +9852,10 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     crp.renderArea.extent = swapchainExtent;
     crp.clearValueCount = 0;
     vkCmdBeginRenderPass(cmd, &crp, VK_SUBPASS_CONTENTS_INLINE);
+    // (from here on the display size: the scene above was drawn at the render size, ADR-0664)
+    viewport.width = static_cast<float>(swapchainExtent.width);
+    viewport.height = static_cast<float>(swapchainExtent.height);
+    scissor.extent = swapchainExtent;
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
@@ -9501,7 +9958,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
             toSrc.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             toSrc.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             toSrc.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            toSrc.image = hdrImage;
+            toSrc.image = postImage;   // (the display-size frame when upscaling: ADR-0664)
             toSrc.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             toSrc.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
             toSrc.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
@@ -9510,7 +9967,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
             VkBufferImageCopy region{};
             region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
             region.imageExtent = {swapchainExtent.width, swapchainExtent.height, 1};
-            vkCmdCopyImageToBuffer(cmd, hdrImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, captureBuffer, 1, &region);
+            vkCmdCopyImageToBuffer(cmd, postImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, captureBuffer, 1, &region);
             VkImageMemoryBarrier back = toSrc;
             back.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
             back.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -9686,8 +10143,8 @@ void VulkanRenderer::Impl::drawFrame() {
         cpuGlobals.clusterGrid[3] = 1;
         cpuGlobals.clusterDepth[0] = clusterGrid.zNear;
         cpuGlobals.clusterDepth[1] = 1.0f / std::log(clusterGrid.zFar / clusterGrid.zNear);
-        cpuGlobals.clusterDepth[2] = static_cast<float>(swapchainExtent.width);
-        cpuGlobals.clusterDepth[3] = static_cast<float>(swapchainExtent.height);
+        cpuGlobals.clusterDepth[2] = static_cast<float>(renderExtent.width);
+        cpuGlobals.clusterDepth[3] = static_cast<float>(renderExtent.height);
     } else if (clustered) {
         std::vector<ClusterLight> cl;
         cl.reserve(clusterLights.size());
@@ -9713,8 +10170,8 @@ void VulkanRenderer::Impl::drawFrame() {
         cpuGlobals.clusterGrid[3] = 1;
         cpuGlobals.clusterDepth[0] = clusterGrid.zNear;
         cpuGlobals.clusterDepth[1] = 1.0f / std::log(clusterGrid.zFar / clusterGrid.zNear);
-        cpuGlobals.clusterDepth[2] = static_cast<float>(swapchainExtent.width);
-        cpuGlobals.clusterDepth[3] = static_cast<float>(swapchainExtent.height);
+        cpuGlobals.clusterDepth[2] = static_cast<float>(renderExtent.width);
+        cpuGlobals.clusterDepth[3] = static_cast<float>(renderExtent.height);
     } else {
         cpuGlobals.clusterGrid[3] = 0;
     }
@@ -10329,6 +10786,15 @@ void VulkanRenderer::Impl::finishSceneCapture() {
 bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
     impl->width = width;
     impl->height = height;
+    if (const char* e = std::getenv("RT_UPSCALE")) {   // (the upscaler's preset at start: ADR-0664)
+        const int m = upscaleModeFromName(e);
+        if (m >= 0) upscaleMode = m;
+    }
+#ifdef RT_HAVE_FSR2
+    impl->upscaleMode = std::clamp(upscaleMode, 0, 3);
+#else
+    upscaleMode = 0;
+#endif
     bool ok = impl->createInstance() &&
               impl->createSurface() &&
               impl->pickPhysicalDevice() &&
@@ -10357,6 +10823,7 @@ bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
               impl->createAoResources() &&
               impl->createSsrResources() &&
               impl->createDofResources() && impl->createCloudResources() && impl->createTaaResources() &&
+              impl->createUpscaler() &&
               impl->createCompositeResources() &&
               impl->createUiResources() &&
               impl->createShadowPipeline() &&
@@ -10401,6 +10868,20 @@ void VulkanRenderer::shutdown() {
     impl->brdfLutImage = VK_NULL_HANDLE;
     impl->brdfLutMemory = VK_NULL_HANDLE;
     if (impl->textureSampler) vkDestroySampler(impl->device, impl->textureSampler, nullptr);
+    if (impl->materialSampler) vkDestroySampler(impl->device, impl->materialSampler, nullptr);
+    impl->materialSampler = VK_NULL_HANDLE;
+    for (VkPipeline* pp : {&impl->overlayPostPipeline, &impl->overlayPostPipelinePacked, &impl->fsrInputsPipe}) {
+        if (*pp) vkDestroyPipeline(impl->device, *pp, nullptr);
+        *pp = VK_NULL_HANDLE;
+    }
+    if (impl->fsrInputsLayout) vkDestroyPipelineLayout(impl->device, impl->fsrInputsLayout, nullptr);
+    if (impl->fsrInputsPool) vkDestroyDescriptorPool(impl->device, impl->fsrInputsPool, nullptr);
+    if (impl->fsrInputsSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->fsrInputsSetLayout, nullptr);
+    if (impl->postOverlayRenderPass) vkDestroyRenderPass(impl->device, impl->postOverlayRenderPass, nullptr);
+    impl->fsrInputsLayout = VK_NULL_HANDLE;
+    impl->fsrInputsPool = VK_NULL_HANDLE;
+    impl->fsrInputsSetLayout = VK_NULL_HANDLE;
+    impl->postOverlayRenderPass = VK_NULL_HANDLE;
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
         for (VkDescriptorPool pool : impl->materialPools[i])
             if (pool) vkDestroyDescriptorPool(impl->device, pool, nullptr);
@@ -12226,10 +12707,10 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
     // 3. added into the scene's HDR target, full resolution: the surfaces' reflections, then the window glass's over them
     imageBarrier(hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, RW,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | CS, CS);
-    run(rtApplyPipe, swapchainExtent.width, swapchainExtent.height, false);
+    run(rtApplyPipe, renderExtent.width, renderExtent.height, false);
     if (glass) {
         imageBarrier(hdrImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, RW, CS, CS);
-        run(rtApplyPipe, swapchainExtent.width, swapchainExtent.height, true);
+        run(rtApplyPipe, renderExtent.width, renderExtent.height, true);
     }
     imageBarrier(hdrImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
                  VK_ACCESS_SHADER_READ_BIT, CS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | CS);
@@ -12411,6 +12892,17 @@ bool VulkanRenderer::rainReach(CascadeFit& out) const {
 }
 
 void VulkanRenderer::beginFrame() {
+    {   // THE UPSCALER'S PRESET (ADR-0664): a new one is a new render size -- the swapchain's recreation, next frame
+#ifdef RT_HAVE_FSR2
+        const int want = std::clamp(upscaleMode, 0, 3);
+#else
+        const int want = 0;   // (no FSR 2 in this build: native)
+#endif
+        if (want != impl->upscaleMode) {
+            impl->upscaleMode = want;
+            impl->framebufferResized = true;
+        }
+    }
     impl->stats = RenderStats{};
     impl->drawQueue.clear();
     impl->captureCount = 0;     // (the probe faces: ADR-0372)
@@ -12440,9 +12932,9 @@ void VulkanRenderer::beginFrame() {
 
 void VulkanRenderer::setCamera(const CameraState& camera) {
     Mat4 view = Mat4::lookAt(camera.position, camera.target, camera.up);
-    float aspect = impl->swapchainExtent.height > 0
-                       ? static_cast<float>(impl->swapchainExtent.width) /
-                             static_cast<float>(impl->swapchainExtent.height)
+    float aspect = impl->renderExtent.height > 0
+                       ? static_cast<float>(impl->renderExtent.width) /
+                             static_cast<float>(impl->renderExtent.height)
                        : camera.aspectRatio;
     Mat4 proj;
     if (camera.projection == CameraProjection::Orthographic) {
@@ -12476,7 +12968,9 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     impl->taaCamera = camera;
     static const bool taaOff = [] { const char* e = std::getenv("RT_TAA"); return e && e[0] == '0'; }();
     // (debug view 19, the motion (ADR-0662), is drawn BY the resolve pass: it runs, and shows the motion target)
-    impl->taaFrame = !taaOff && temporalAAEnabled &&
+    // (upscaling, FSR 2 takes the resolve's place: ADR-0664; the debug views and the wireframe draw at render size)
+    impl->fsrFrame = impl->fsrLive && debugView == 0 && wireframe == 0;
+    impl->taaFrame = !impl->fsrFrame && !taaOff && temporalAAEnabled &&
                      (debugView == 0 || debugView == kMotionView || debugView == kTaaMaskView) && wireframe == 0 &&
                      impl->taaPipeline != VK_NULL_HANDLE;
     // (view 20, the guards (ADR-0663), is the resolve itself showing its mask: the history's alpha stays true, its
@@ -12489,11 +12983,24 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     double jx = 0.0, jy = 0.0;
     if (impl->taaFrame) {
         taaJitterPixels(impl->taaPhase, jx, jy);
-        jx *= 2.0 / std::max(1u, impl->swapchainExtent.width);    // pixels -> device units (2 across the screen)
-        jy *= 2.0 / std::max(1u, impl->swapchainExtent.height);
     }
+#ifdef RT_HAVE_FSR2
+    if (impl->fsrFrame) {   // (FSR 2's own sequence: longer, as more display pixels share each render pixel)
+        const int32_t phases = ffxFsr2GetJitterPhaseCount(static_cast<int32_t>(impl->renderExtent.width),
+                                                          static_cast<int32_t>(impl->swapchainExtent.width));
+        float fx = 0.0f, fy = 0.0f;
+        ffxFsr2GetJitterOffset(&fx, &fy, static_cast<int32_t>(impl->fsrPhase % static_cast<uint64_t>(std::max(phases, 1))), phases);
+        impl->fsrJitterPx[0] = fx;
+        impl->fsrJitterPx[1] = fy;
+        jx = fx;
+        jy = fy;
+    }
+#endif
+    const bool jittered = impl->taaFrame || impl->fsrFrame;
+    jx *= 2.0 / std::max(1u, impl->renderExtent.width);    // pixels -> device units (2 across the screen)
+    jy *= 2.0 / std::max(1u, impl->renderExtent.height);
     const Mat4 jitter = taaJitterMatrix(jx, jy);
-    const Mat4 drawnVP = impl->taaFrame ? jitter * flippedVP : flippedVP;
+    const Mat4 drawnVP = jittered ? jitter * flippedVP : flippedVP;
     packMat4(drawnVP, impl->cpuGlobals.viewProjection, /*flipY=*/false);
     packMat4(flippedVP, impl->cpuGlobals.viewProjectionNoJitter, /*flipY=*/false);
     const Mat4& prevVP = impl->taaHavePrev ? impl->taaPrevViewProj : flippedVP;
@@ -12501,7 +13008,7 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     packMat4(taaReprojection(prevVP, flippedVP), impl->cpuGlobals.taaReproject, /*flipY=*/false);
     impl->cpuGlobals.taaJitter[0] = static_cast<float>(jx);
     impl->cpuGlobals.taaJitter[1] = static_cast<float>(jy);
-    impl->cpuGlobals.taaJitter[2] = impl->taaFrame ? 1.0f : 0.0f;
+    impl->cpuGlobals.taaJitter[2] = jittered ? 1.0f : 0.0f;
     impl->cpuGlobals.taaJitter[3] = 0.0f;
     impl->taaCurViewProj = flippedVP;
 
@@ -12509,7 +13016,7 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     // uses.
     Mat4 invFlippedVP = drawnVP.inverse();
     // ...and of the flipped projection alone, for the ambient occlusion's view-space positions (gtao.frag, ADR-0651)
-    packMat4((impl->taaFrame ? jitter * flip * proj : flip * proj).inverse(), impl->aoInvProjection, /*flipY=*/false);
+    packMat4((jittered ? jitter * flip * proj : flip * proj).inverse(), impl->aoInvProjection, /*flipY=*/false);
     impl->aoFocal = static_cast<float>(proj.m[1][1]);
     impl->frameViewProj = flippedVP;
     impl->frameEye = camera.position;
@@ -12547,6 +13054,7 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
 // FORGET THE TEMPORAL HISTORY (ADR-0661): the next resolve starts from its own frame. The clouds' history goes too (a
 // cut is a cut for both).
 void VulkanRenderer::resetTemporalHistory() {
+    impl->fsrReset = true;           // (FSR 2's history too: ADR-0664)
     impl->prevWindValid = false;     // (the motion's last-frame clocks: ADR-0662)
     impl->crowdPrevValid = false;
     impl->seaClockHad = false;
@@ -12666,7 +13174,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         impl->cpuGlobals.skyPhysical2[0] = f.sunDisc;
         impl->cpuGlobals.skyPhysical2[1] = f.otherTop;
         impl->cpuGlobals.skyPhysical2[2] = f.topRadius;
-        impl->cpuGlobals.skyPhysical2[3] = static_cast<float>(impl->swapchainExtent.width);   // (the aerial volume's uv)
+        impl->cpuGlobals.skyPhysical2[3] = static_cast<float>(impl->renderExtent.width);   // (the aerial volume's uv)
         impl->cpuGlobals.skyPhysical3[0] = f.lightIsSun ? 1.0f : 0.0f;
         impl->cpuGlobals.skyPhysical3[1] = f.celestialScale;
         impl->cpuGlobals.skyPhysical3[2] = f.emissionScale;
@@ -12682,7 +13190,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         static const float aerialScale = [] { const char* e = std::getenv("RT_AERIAL"); return e ? static_cast<float>(std::atof(e)) : 1.0f; }();
         impl->cpuGlobals.skyPhysical5[2] = aerialScale;
         impl->cpuGlobals.aerialRange[0] = Impl::kAerialFar;
-        impl->cpuGlobals.skyPhysical5[3] = static_cast<float>(impl->swapchainExtent.height);
+        impl->cpuGlobals.skyPhysical5[3] = static_cast<float>(impl->renderExtent.height);
         for (int k = 0; k < 9; ++k) {
             impl->cpuGlobals.skySH[k][0] = static_cast<float>(f.irradianceSH[k].x);
             impl->cpuGlobals.skySH[k][1] = static_cast<float>(f.irradianceSH[k].y);
@@ -13476,8 +13984,8 @@ void VulkanRenderer::endFrame() {
     static const bool noPrepass = [] { const char* e = std::getenv("RT_NO_PREPASS"); return e && std::string(e) == "1"; }();
     impl->prepassFrame = depthPrepassEnabled && !noPrepass;   // (the depth prepass, ADR-0651; RT_NO_PREPASS=1 the A/B)
     impl->cpuGlobals.aoApply[0] = ssaoEnabled && impl->prepassFrame ? 1.0f : 0.0f;
-    impl->cpuGlobals.aoApply[1] = static_cast<float>(impl->swapchainExtent.width);
-    impl->cpuGlobals.aoApply[2] = static_cast<float>(impl->swapchainExtent.height);
+    impl->cpuGlobals.aoApply[1] = static_cast<float>(impl->renderExtent.width);
+    impl->cpuGlobals.aoApply[2] = static_cast<float>(impl->renderExtent.height);
     impl->ssaoRadius = ssaoParams.radius;
     impl->ssaoIntensity = ssaoParams.intensity;
     impl->ssaoSlices = ssaoParams.directions;
@@ -13580,6 +14088,7 @@ void VulkanRenderer::endFrame() {
     impl->taaPrevCamera = impl->taaCamera;
     impl->taaHaveCamera = true;
     if (impl->taaFrame) ++impl->taaPhase;
+    if (impl->fsrFrame) ++impl->fsrPhase;
     impl->cpuPart(Impl::CP_OTHER);   // (drawFrame's tail, after the present)
     static const bool dumpStats = std::getenv("RT_DUMP_STATS") != nullptr;
     static int partFrames = 0;

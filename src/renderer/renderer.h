@@ -1428,6 +1428,21 @@ public:
     // frame), 2 the open sky (the clouds keep their own history), 4 disocclusion (what a mover uncovered forgets it).
     // `overlay taaguards <0-7>` (on: 7) for the A/B.
     int taaGuards = 7;
+    // THE UPSCALER'S PRESET (ADR-0664): how big the scene is drawn before it is rebuilt at the window's size --
+    // 0 native (100 %, the engine's own TAA), 1 quality (67 %), 2 balanced (58 %), 3 performance (50 %), the last three
+    // by FSR 2 (AMD's upscaler). `upscale <name>` live; RT_UPSCALE=<name> at start. A backend without it stays native.
+    int upscaleMode = 0;
+    static int upscaleModeFromName(const std::string& name) {   // (a name or 0-3; -1: neither)
+        if (name == "native" || name == "0") return 0;
+        if (name == "quality" || name == "1") return 1;
+        if (name == "balanced" || name == "2") return 2;
+        if (name == "performance" || name == "3") return 3;
+        return -1;
+    }
+    static const char* upscaleModeName(int mode) {
+        static const char* const names[4] = {"native", "quality", "balanced", "performance"};
+        return names[mode < 0 || mode > 3 ? 0 : mode];
+    }
     // Forget the history: the next frame starts it afresh from itself. Called on
     // a teleport, a switch of camera and a level load; the backend also calls it
     // on a resize, a skip of the clock, and when the camera jumps or changes lens.
