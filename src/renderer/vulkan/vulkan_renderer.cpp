@@ -1271,6 +1271,26 @@ struct VulkanRenderer::Impl {
     std::vector<std::array<float, 4>> shadowSpheres;   // (scratch: one batch's member spheres, centre + radius)
     double shadowListMs = 0;                     // buildShadowDraws' CPU, summed for the RT_GPU_TIMES line
     void buildShadowDraws();
+    // THE SUN THROUGH GLASS (ADR-0658): a see-through pane (RenderMaterial::castsGlassShadow) leaves the depth cascades
+    // for the glass map -- a layer a cascade, each texel the light depth of the pane nearest the sun and what of the sun
+    // it lets through (mesh_shadow_glass.frag, an R32G32 uint pair), read by mesh.frag's glassSunShadow. Half the depth
+    // map's resolution: a pane's edge sits under its opaque frame. The nearest-pane test has a depth image of its own,
+    // one layer, cleared by each cascade's pass. And a facade's FRONT-ONLY pane casts from its back only, as the rays take
+    // it (ADR-0648): its sun-facing panes are culled, so the sun comes in through them and its far panes still cast.
+    static constexpr int SUN_GLASS_MAP_SIZE = 1024;
+    VkImage sunGlassImage = VK_NULL_HANDLE, sunGlassDepthImage = VK_NULL_HANDLE;
+    VkDeviceMemory sunGlassMemory = VK_NULL_HANDLE, sunGlassDepthMemory = VK_NULL_HANDLE;
+    VkImageView sunGlassArrayView = VK_NULL_HANDLE, sunGlassDepthView = VK_NULL_HANDLE;
+    std::array<VkImageView, RT_MAX_CASCADES> sunGlassLayerViews{};
+    std::array<VkFramebuffer, RT_MAX_CASCADES> sunGlassFramebuffers{};
+    VkRenderPass sunGlassRenderPass = VK_NULL_HANDLE;
+    VkPipelineLayout sunGlassPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline sunGlassPipeline = VK_NULL_HANDLE, sunGlassPipelinePacked = VK_NULL_HANDLE;
+    VkPipeline shadowFrontOnlyPipeline = VK_NULL_HANDLE, shadowFrontOnlyPipelinePacked = VK_NULL_HANDLE;
+    VkSampler sunGlassSampler = VK_NULL_HANDLE;
+    std::array<std::vector<ShadowDraw>, RT_MAX_CASCADES> sunGlassDraws;
+    bool createGlassShadowResources();
+    void recordGlassList(VkCommandBuffer cmd, const std::vector<ShadowDraw>& list, const float* viewProj);
     // THE RAIN MAP (ADR-0612, #377 step 2): the shadow machinery pointed straight down -- a square round the camera
     // (cascade_fit.h computeRainFit), its centre snapped to a grid, in the shadow array's last layer. Kept while it rains
     // at the camera; drawn again only when the camera has moved a grid step (or the rain has just begun); never drawn,
@@ -4449,7 +4469,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 23> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 24> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -4513,6 +4533,10 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
     bindings[22].binding = 19;
     bindings[22].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[22].descriptorCount = 1;
+    // the sun through glass: the glass map (ADR-0658)
+    bindings[23].binding = 23;
+    bindings[23].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[23].descriptorCount = 1;
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -4741,7 +4765,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
     sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 5;   // (+ the light probes' state, ADR-0627)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
-    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 17;   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
+    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 18;   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -4808,6 +4832,17 @@ bool VulkanRenderer::Impl::createDescriptorSets() {
         writes[2].pImageInfo = &lut;
         // (the horizon map, writes[3], waits for the default texture: updateGlobalHorizonDescriptor writes it once it exists)
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(defaultTexture.view ? writes.size() : 3), writes.data(), 0, nullptr);
+        {   // the glass map (ADR-0658)
+            VkDescriptorImageInfo glassInfo{sunGlassSampler, sunGlassArrayView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet gw{};
+            gw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            gw.dstSet = descriptorSets[i];
+            gw.dstBinding = 23;
+            gw.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            gw.descriptorCount = 1;
+            gw.pImageInfo = &glassInfo;
+            vkUpdateDescriptorSets(device, 1, &gw, 0, nullptr);
+        }
         VkDescriptorBufferInfo cb[3];
         VkWriteDescriptorSet cw[3]{};
         for (int k = 0; k < 3; ++k) {
@@ -7498,7 +7533,122 @@ bool VulkanRenderer::Impl::createShadowResources() {
     s.compareEnable = VK_TRUE;
     s.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     if (vkCreateSampler(device, &s, nullptr, &shadowSampler) != VK_SUCCESS) return false;
-    return true;
+    return createGlassShadowResources();
+}
+
+// THE GLASS MAP (ADR-0658): its array (a layer a cascade, colour target and sampled), the nearest-pane depth image, the
+// render pass (both cleared: depth 1 and "no pane" -- depth 1.0's bits, transmittance all ones), a framebuffer a layer,
+// and a nearest sampler (mesh.frag fetches texels, each its own depth test)
+bool VulkanRenderer::Impl::createGlassShadowResources() {
+    auto makeImage = [&](VkFormat format, VkImageUsageFlags usage, uint32_t layers, VkImage& img, VkDeviceMemory& mem) {
+        VkImageCreateInfo image{};
+        image.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        image.imageType = VK_IMAGE_TYPE_2D;
+        image.extent = {SUN_GLASS_MAP_SIZE, SUN_GLASS_MAP_SIZE, 1};
+        image.mipLevels = 1;
+        image.arrayLayers = layers;
+        image.format = format;
+        image.tiling = VK_IMAGE_TILING_OPTIMAL;
+        image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        image.usage = usage;
+        image.samples = VK_SAMPLE_COUNT_1_BIT;
+        image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateImage(device, &image, nullptr, &img) != VK_SUCCESS) return false;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(device, img, &req);
+        VkMemoryAllocateInfo alloc{};
+        alloc.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        alloc.allocationSize = req.size;
+        alloc.memoryTypeIndex = findMemoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (vkAllocateMemory(device, &alloc, nullptr, &mem) != VK_SUCCESS) return false;
+        vkBindImageMemory(device, img, mem, 0);
+        return true;
+    };
+    auto makeView = [&](VkImage img, VkFormat format, VkImageAspectFlags aspect, VkImageViewType type, uint32_t base, uint32_t count,
+                        VkImageView& view) {
+        VkImageViewCreateInfo v{};
+        v.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        v.image = img;
+        v.viewType = type;
+        v.format = format;
+        v.subresourceRange.aspectMask = aspect;
+        v.subresourceRange.baseArrayLayer = base;
+        v.subresourceRange.levelCount = 1;
+        v.subresourceRange.layerCount = count;
+        return vkCreateImageView(device, &v, nullptr, &view) == VK_SUCCESS;
+    };
+    constexpr VkFormat kGlassFormat = VK_FORMAT_R32G32_UINT;
+    if (!makeImage(kGlassFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, RT_MAX_CASCADES, sunGlassImage, sunGlassMemory) ||
+        !makeImage(kDepthFormat, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 1, sunGlassDepthImage, sunGlassDepthMemory) ||
+        !makeView(sunGlassImage, kGlassFormat, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D_ARRAY, 0, RT_MAX_CASCADES, sunGlassArrayView) ||
+        !makeView(sunGlassDepthImage, kDepthFormat, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_VIEW_TYPE_2D, 0, 1, sunGlassDepthView))
+        return false;
+
+    std::array<VkAttachmentDescription, 2> att{};
+    att[0].format = kGlassFormat;
+    att[0].samples = VK_SAMPLE_COUNT_1_BIT;
+    att[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att[0].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att[0].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    att[1] = att[0];
+    att[1].format = kDepthFormat;
+    att[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    VkAttachmentReference colourRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference depthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount = 1;
+    subpass.pColorAttachments = &colourRef;
+    subpass.pDepthStencilAttachment = &depthRef;
+    std::array<VkSubpassDependency, 2> deps{};
+    // (the last frame's reads of the layer, and the last cascade's pass on the one depth image, before this one writes)
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                            VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    VkRenderPassCreateInfo rp{};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rp.attachmentCount = static_cast<uint32_t>(att.size());
+    rp.pAttachments = att.data();
+    rp.subpassCount = 1;
+    rp.pSubpasses = &subpass;
+    rp.dependencyCount = static_cast<uint32_t>(deps.size());
+    rp.pDependencies = deps.data();
+    if (vkCreateRenderPass(device, &rp, nullptr, &sunGlassRenderPass) != VK_SUCCESS) return false;
+    for (int c = 0; c < RT_MAX_CASCADES; ++c) {
+        if (!makeView(sunGlassImage, kGlassFormat, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_VIEW_TYPE_2D, static_cast<uint32_t>(c), 1, sunGlassLayerViews[c]))
+            return false;
+        const std::array<VkImageView, 2> views{sunGlassLayerViews[c], sunGlassDepthView};
+        VkFramebufferCreateInfo fb{};
+        fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = sunGlassRenderPass;
+        fb.attachmentCount = static_cast<uint32_t>(views.size());
+        fb.pAttachments = views.data();
+        fb.width = SUN_GLASS_MAP_SIZE;
+        fb.height = SUN_GLASS_MAP_SIZE;
+        fb.layers = 1;
+        if (vkCreateFramebuffer(device, &fb, nullptr, &sunGlassFramebuffers[c]) != VK_SUCCESS) return false;
+    }
+    VkSamplerCreateInfo s{};
+    s.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+    s.magFilter = VK_FILTER_NEAREST;
+    s.minFilter = VK_FILTER_NEAREST;
+    s.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    s.addressModeU = s.addressModeV = s.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    return vkCreateSampler(device, &s, nullptr, &sunGlassSampler) == VK_SUCCESS;
 }
 
 bool VulkanRenderer::Impl::createShadowPipeline() {
@@ -7598,6 +7748,24 @@ bool VulkanRenderer::Impl::createShadowPipeline() {
     // the standard vertex's twin: position is float3 at offset 0 in both, only the stride differs
     binding.stride = sizeof(GpuVertexPacked);
     if (result == VK_SUCCESS) result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowPipelinePacked);
+    // A FACADE'S FRONT-ONLY PANE casts from its back only (ADR-0658, the rays' rule of ADR-0648): culled where it faces
+    // the light, so the sun comes in through the panes that face it and the building's far panes still cast its shadow.
+    // In the light's raster a pane facing the sun comes out a BACK face (measured: culling the back faces lets the sun
+    // in through prefab_street's glass office; culling the front ones does not), so the back faces are culled. (RT_GLASS_SHADOW_CULL=front culls the other face: the A/B for the winding --
+    // no sun comes in; =none casts both, as before)
+    {
+        static const char* const cullEnv = std::getenv("RT_GLASS_SHADOW_CULL");
+        static const char* const offEnv = std::getenv("RT_GLASS_SHADOW");   // =0: every pane casts solid, as before
+        const std::string cull = offEnv && std::string(offEnv) == "0" ? "none" : cullEnv ? cullEnv : "back";
+        if (cull != "none" && result == VK_SUCCESS) {
+            raster.cullMode = cull == "front" ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_BACK_BIT;
+            binding.stride = sizeof(GpuVertex);
+            result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowFrontOnlyPipeline);
+            binding.stride = sizeof(GpuVertexPacked);
+            if (result == VK_SUCCESS) result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &shadowFrontOnlyPipelinePacked);
+            raster.cullMode = VK_CULL_MODE_NONE;
+        }
+    }
     vkDestroyShaderModule(device, vert, nullptr);
     // the alpha-cut twin: + texcoord (location 5), + the material set, + a fragment stage that cuts
     if (result == VK_SUCCESS) {
@@ -7632,6 +7800,42 @@ bool VulkanRenderer::Impl::createShadowPipeline() {
             aa[5].offset = static_cast<uint32_t>(offsetof(GpuVertexPacked, texcoord));
             if (r1 == VK_SUCCESS) r1 = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ai, nullptr, &shadowAlphaPipelinePacked);
             if (r1 != VK_SUCCESS) LOG_WARN("[vulkan] alpha-cut shadow pipeline failed; cards cast solid shadows");
+            // THE GLASS MAP'S CASTER (ADR-0658): the same vertex stage (the world position for the face's normal), a
+            // fragment stage writing the pane's depth and transmittance, the nearest pane kept by the depth test
+            static const char* const glassOff = std::getenv("RT_GLASS_SHADOW");
+            VkShaderModule gf = glassOff && std::string(glassOff) == "0"
+                                    ? VK_NULL_HANDLE
+                                    : loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_shadow_glass.frag.spv");
+            VkPipelineLayoutCreateInfo gl = layoutInfo;
+            gl.pushConstantRangeCount = 1;
+            gl.pPushConstantRanges = &alphaRange;
+            if (gf && vkCreatePipelineLayout(device, &gl, nullptr, &sunGlassPipelineLayout) == VK_SUCCESS) {
+                st[1].module = gf;
+                VkPipelineColorBlendAttachmentState ca{};
+                ca.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT;
+                VkPipelineColorBlendStateCreateInfo gb{};
+                gb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+                gb.attachmentCount = 1;
+                gb.pAttachments = &ca;
+                VkPipelineDepthStencilStateCreateInfo gd = ds;
+                gd.depthCompareOp = VK_COMPARE_OP_LESS;
+                VkGraphicsPipelineCreateInfo gi = ai;
+                gi.layout = sunGlassPipelineLayout;
+                gi.renderPass = sunGlassRenderPass;
+                gi.pColorBlendState = &gb;
+                gi.pDepthStencilState = &gd;
+                binding.stride = sizeof(GpuVertex);
+                aa[5].offset = static_cast<uint32_t>(offsetof(GpuVertex, texcoord));
+                VkResult r2 = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &sunGlassPipeline);
+                binding.stride = sizeof(GpuVertexPacked);
+                aa[5].offset = static_cast<uint32_t>(offsetof(GpuVertexPacked, texcoord));
+                if (r2 == VK_SUCCESS) r2 = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gi, nullptr, &sunGlassPipelinePacked);
+                if (r2 != VK_SUCCESS) {
+                    LOG_WARN("[vulkan] glass shadow pipeline failed; panes cast no sun shadow");
+                    sunGlassPipeline = sunGlassPipelinePacked = VK_NULL_HANDLE;
+                }
+            }
+            if (gf) vkDestroyShaderModule(device, gf, nullptr);
         }
         if (av) vkDestroyShaderModule(device, av, nullptr);
         if (af) vkDestroyShaderModule(device, af, nullptr);
@@ -7742,6 +7946,7 @@ void VulkanRenderer::Impl::buildShadowDraws() {
     static const bool memberCullOff = std::getenv("RT_NO_SHADOW_MEMBER_CULL") != nullptr;
     const auto t0 = std::chrono::steady_clock::now();
     for (std::vector<ShadowDraw>& v : shadowDraws) v.clear();
+    for (std::vector<ShadowDraw>& v : sunGlassDraws) v.clear();
     const int cc = activeCascadeCount;
     for (int c = 0; c < cc && kShadowStats; ++c) shadowTally[c].texel += cascadeFits[c].radius * 2.0 / SHADOW_MAP_SIZE;
     for (uint32_t i = 0; i < static_cast<uint32_t>(drawQueue.size()) && cc > 0; ++i) {
@@ -7757,6 +7962,8 @@ void VulkanRenderer::Impl::buildShadowDraws() {
                                          RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
         const bool bounded = item.worldRadius >= 0 && !shadowCullOff;
         const Vec3 centre(item.worldCenter[0], item.worldCenter[1], item.worldCenter[2]);
+        // a pane goes into the glass map, not the depth cascades (ADR-0658; with no glass pipeline, as before)
+        const bool glass = sunGlassPipeline && !item.crowd && RenderMaterial::castsGlassShadow(item.opacity, item.push.surfaceFlags[1]);
         // a batch's members, each its own sphere (from its row: column-major, the bottom row data), once for every cascade
         const bool members = bounded && !memberCullOff && !item.crowd && item.instanceCount > 1 && m->bounds.radius > 0;
         bool spheresMade = false;
@@ -7769,8 +7976,9 @@ void VulkanRenderer::Impl::buildShadowDraws() {
                 if (kShadowStats) st.culled += 1;
                 continue;
             }
+            std::vector<ShadowDraw>& out = glass ? sunGlassDraws[c] : shadowDraws[c];
             if (!members) {
-                shadowDraws[c].push_back(ShadowDraw{i, item.firstInstance, item.instanceCount});
+                out.push_back(ShadowDraw{i, item.firstInstance, item.instanceCount});
                 continue;
             }
             if (!spheresMade) {
@@ -7816,7 +8024,7 @@ void VulkanRenderer::Impl::buildShadowDraws() {
             }
             if (shadowKeep.empty()) continue;
             if (shadowKeep.size() == item.instanceCount) {   // every member in: the item's own rows
-                shadowDraws[c].push_back(ShadowDraw{i, item.firstInstance, item.instanceCount});
+                out.push_back(ShadowDraw{i, item.firstInstance, item.instanceCount});
                 continue;
             }
             const uint32_t first = static_cast<uint32_t>(instanceData.size() / 16);
@@ -7825,7 +8033,7 @@ void VulkanRenderer::Impl::buildShadowDraws() {
                 std::memcpy(instanceData.data() + (first + k) * 16, instanceData.data() + static_cast<std::size_t>(shadowKeep[k]) * 16,
                             16 * sizeof(float));
             if (kShadowStats) st.copiedRows += static_cast<double>(shadowKeep.size());
-            shadowDraws[c].push_back(ShadowDraw{i, first, static_cast<uint32_t>(shadowKeep.size())});
+            out.push_back(ShadowDraw{i, first, static_cast<uint32_t>(shadowKeep.size())});
         }
     }
     // THE RAIN MAP'S CASTERS (ADR-0612): only on a frame it is drawn -- what stands still (the ground, buildings,
@@ -7860,8 +8068,13 @@ void VulkanRenderer::Impl::recordShadowList(VkCommandBuffer cmd, const std::vect
         // alpha-cut surfaces (leaf cards) cut their shadow too, when their albedo map is bound
         const bool cut = (item.push.surfaceFlags[1] & RenderMaterial::FLAG_ALPHA_TEST) && item.textures[0].valid() &&
                          shadowAlphaPipeline && shadowAlphaPipelinePacked;
+        // (a facade's front-only pane: culled where it faces the sun, in the cascades only -- the rain map's sky is
+        // stopped by every pane; ADR-0658)
+        const bool frontOnly = !cut && cascade >= 0 && (item.push.surfaceFlags[1] & RenderMaterial::FLAG_FRONT_ONLY) &&
+                               shadowFrontOnlyPipeline && shadowFrontOnlyPipelinePacked;
         const VkPipeline want = cut ? (m->packed ? shadowAlphaPipelinePacked : shadowAlphaPipeline)
-                                    : (m->packed ? shadowPipelinePacked : shadowPipeline);
+                                    : frontOnly ? (m->packed ? shadowFrontOnlyPipelinePacked : shadowFrontOnlyPipeline)
+                                                : (m->packed ? shadowPipelinePacked : shadowPipeline);
         if (want != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
         const VkPipelineLayout layout = cut ? shadowAlphaLayout : shadowPipelineLayout;
         if (cut) {
@@ -7925,6 +8138,29 @@ void VulkanRenderer::Impl::recordShadowList(VkCommandBuffer cmd, const std::vect
     }
 }
 
+// THE GLASS MAP'S PANES (ADR-0658) into the bound layer: each pane's transmittance, 1 - 0.4 x opacity (ADR-0648), in the
+// push's spare column for the fragment stage
+void VulkanRenderer::Impl::recordGlassList(VkCommandBuffer cmd, const std::vector<ShadowDraw>& list, const float* viewProj) {
+    VkPipeline bound = VK_NULL_HANDLE;
+    for (const ShadowDraw& d : list) {
+        const DrawItem& item = drawQueue[d.item];
+        GpuMesh* m = meshes.get(item.mesh);
+        const VkPipeline want = m->packed ? sunGlassPipelinePacked : sunGlassPipeline;
+        if (want != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
+        ShadowPush push;
+        std::memcpy(push.lightViewProj, viewProj, sizeof(push.lightViewProj));
+        std::memset(push.model, 0, sizeof(push.model));
+        const float T = 1.0f - 0.4f * std::clamp(item.opacity, 0.0f, 1.0f);
+        push.model[12] = push.model[13] = push.model[14] = T;
+        vkCmdPushConstants(cmd, sunGlassPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ShadowPush), &push);
+        const VkBuffer vbs[2] = {m->vertexBuffer, instanceBuffers[currentFrame]};
+        const VkDeviceSize offs[2] = {0, 0};
+        vkCmdBindVertexBuffers(cmd, 0, 2, vbs, offs);
+        vkCmdBindIndexBuffer(cmd, m->indexBuffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(cmd, m->indexCount, d.instanceCount, 0, 0, d.firstInstance);
+    }
+}
+
 void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
     // Render every cascade layer so all are in READ_ONLY layout for sampling;
     // inactive cascades are cleared only (no draws). cascadeCount==0 => sun casts
@@ -7952,6 +8188,30 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
             recordShadowList(cmd, shadowDraws[c], cpuGlobals.cascadeVP[c], c, kShadowStats);
         }
         vkCmdEndRenderPass(cmd);
+        // ...and its glass map layer (ADR-0658): cleared to "no pane" whether or not the cascade is in use
+        if (sunGlassRenderPass) {
+            std::array<VkClearValue, 2> gc{};
+            gc[0].color.uint32[0] = 0x3F800000u;   // (1.0f: no pane nearer than anything)
+            gc[0].color.uint32[1] = 0xFFFFFFFFu;   // (all the sun through)
+            gc[1].depthStencil = {1.0f, 0};
+            VkRenderPassBeginInfo gp{};
+            gp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+            gp.renderPass = sunGlassRenderPass;
+            gp.framebuffer = sunGlassFramebuffers[c];
+            gp.renderArea.extent = {SUN_GLASS_MAP_SIZE, SUN_GLASS_MAP_SIZE};
+            gp.clearValueCount = static_cast<uint32_t>(gc.size());
+            gp.pClearValues = gc.data();
+            vkCmdBeginRenderPass(cmd, &gp, VK_SUBPASS_CONTENTS_INLINE);
+            if (c < activeCascadeCount && !sunGlassDraws[c].empty()) {
+                const VkViewport gv{0, 0, float(SUN_GLASS_MAP_SIZE), float(SUN_GLASS_MAP_SIZE), 0.0f, 1.0f};
+                const VkRect2D gs{{0, 0}, {SUN_GLASS_MAP_SIZE, SUN_GLASS_MAP_SIZE}};
+                vkCmdSetViewport(cmd, 0, 1, &gv);
+                vkCmdSetScissor(cmd, 0, 1, &gs);
+                vkCmdSetDepthBias(cmd, 0.0f, 0.0f, 0.0f);
+                recordGlassList(cmd, sunGlassDraws[c], cpuGlobals.cascadeVP[c]);
+            }
+            vkCmdEndRenderPass(cmd);
+        }
         gpuMark(cmd, kGpuMarks + 1 + c);
         if (kShadowStats) st.cpuMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - statT0).count();
     }
@@ -9654,6 +9914,21 @@ void VulkanRenderer::shutdown() {
     if (impl->shadowRenderPass) vkDestroyRenderPass(impl->device, impl->shadowRenderPass, nullptr);
     if (impl->shadowImage) vkDestroyImage(impl->device, impl->shadowImage, nullptr);
     if (impl->shadowMemory) vkFreeMemory(impl->device, impl->shadowMemory, nullptr);
+    for (VkPipeline p : {impl->sunGlassPipeline, impl->sunGlassPipelinePacked, impl->shadowFrontOnlyPipeline, impl->shadowFrontOnlyPipelinePacked})
+        if (p) vkDestroyPipeline(impl->device, p, nullptr);
+    if (impl->sunGlassPipelineLayout) vkDestroyPipelineLayout(impl->device, impl->sunGlassPipelineLayout, nullptr);
+    if (impl->sunGlassSampler) vkDestroySampler(impl->device, impl->sunGlassSampler, nullptr);
+    for (int c = 0; c < RT_MAX_CASCADES; ++c) {
+        if (impl->sunGlassFramebuffers[c]) vkDestroyFramebuffer(impl->device, impl->sunGlassFramebuffers[c], nullptr);
+        if (impl->sunGlassLayerViews[c]) vkDestroyImageView(impl->device, impl->sunGlassLayerViews[c], nullptr);
+    }
+    if (impl->sunGlassArrayView) vkDestroyImageView(impl->device, impl->sunGlassArrayView, nullptr);
+    if (impl->sunGlassDepthView) vkDestroyImageView(impl->device, impl->sunGlassDepthView, nullptr);
+    if (impl->sunGlassRenderPass) vkDestroyRenderPass(impl->device, impl->sunGlassRenderPass, nullptr);
+    if (impl->sunGlassImage) vkDestroyImage(impl->device, impl->sunGlassImage, nullptr);
+    if (impl->sunGlassDepthImage) vkDestroyImage(impl->device, impl->sunGlassDepthImage, nullptr);
+    if (impl->sunGlassMemory) vkFreeMemory(impl->device, impl->sunGlassMemory, nullptr);
+    if (impl->sunGlassDepthMemory) vkFreeMemory(impl->device, impl->sunGlassDepthMemory, nullptr);
     impl->shadowPipeline = VK_NULL_HANDLE;
     impl->shadowPipelineLayout = VK_NULL_HANDLE;
     impl->shadowSampler = VK_NULL_HANDLE;
@@ -11595,6 +11870,10 @@ void VulkanRenderer::removeTexture(TextureHandle handle) {
 
 RenderStats VulkanRenderer::getRenderStats() const { return impl->stats; }
 const OcclusionDepth* VulkanRenderer::occlusionDepth() const {
+    // (none while a scene capture collects, ADR-0657: a building the occlusion hides is drawn as a shadow-only caster,
+    // which the capture leaves out with the shadow proxies -- the reference renderer then lacked every hidden building,
+    // and with them the shadows and the bounce they give)
+    if (impl->sceneFramesLeft > 0) return nullptr;
     return impl->occSnapshot.valid ? &impl->occSnapshot : nullptr;
 }
 int VulkanRenderer::shadowCascades(CascadeFit* out) const {

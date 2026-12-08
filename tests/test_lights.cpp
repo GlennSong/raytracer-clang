@@ -301,3 +301,18 @@ TEST_CASE(storey_probes_grid_the_floor) {
     CHECK(u.size() == 1u);
     CHECK(u[0].position.y <= 11.5 - 0.3 + 1e-9);
 }
+
+// THE SUN THROUGH GLASS (ADR-0658): which surfaces leave the depth cascades for the glass map -- a pane, a lens, a bulb's
+// glass; never an opaque surface, water (its bed keeps the sea's rule), rain, a sprite or a fully clear surface
+TEST_CASE(a_pane_casts_into_the_glass_map_and_water_and_sprites_do_not) {
+    using M = RenderMaterial;
+    CHECK(M::castsGlassShadow(0.18f, 0));                                    // an interior's clear pane
+    CHECK(M::castsGlassShadow(0.75f, M::surfaceBits(M::Surface::None)));    // a storefront's
+    CHECK(!M::castsGlassShadow(1.0f, 0));                                    // a wall
+    CHECK(!M::castsGlassShadow(0.0f, 0));                                    // nothing to cast
+    CHECK(!M::castsGlassShadow(0.84f, M::surfaceBits(M::Surface::River)));
+    CHECK(!M::castsGlassShadow(0.6f, M::surfaceBits(M::Surface::Water)));
+    CHECK(!M::castsGlassShadow(0.98f, M::surfaceBits(M::Surface::RainSheet)));
+    CHECK(!M::castsGlassShadow(0.98f, M::surfaceBits(M::Surface::RainDrop)));
+    CHECK(!M::castsGlassShadow(0.55f, M::FLAG_ALPHA_FROM_MAP));             // a glow sprite
+}

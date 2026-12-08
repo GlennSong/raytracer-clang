@@ -1383,9 +1383,12 @@ void main() {
     // every shadow as direct light, through walls and ceilings, which the occlusion could not darken.
     const bool tintedShadow = !skyIsPhysical();
     float strength = tintedShadow ? g.shadowParams.w : 1.0;
-    float sunShadow = mix(1.0, sunVis, strength) * cloudVis;   // scalar form for the shadow debug view (5)
-    vec3 directShadow  = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis
-                                      : vec3(sunShadow);
+    // ...and the panes' (ADR-0658): a sun patch behind glass is the sun times what the pane lets through
+    const vec3 glassVis = g.counts.y > 0 ? glassSunShadow(inWorldPos, N, -(g.view * vec4(inWorldPos, 1.0)).z) : vec3(1.0);
+    const float glassMean = (glassVis.r + glassVis.g + glassVis.b) / 3.0;
+    float sunShadow = mix(1.0, sunVis, strength) * cloudVis * glassMean;   // scalar form for the shadow debug view (5)
+    vec3 directShadow  = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis * glassVis
+                                      : vec3(mix(1.0, sunVis, strength) * cloudVis) * glassVis;
     vec3 ambientShadow = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w)
                                       : vec3(1.0);
 

@@ -67,6 +67,7 @@ layout(set = 0, binding = 6) uniform sampler2D terrainCoverMap;     // its cover
 layout(set = 0, binding = 7) uniform sampler2D terrainMacroMap;     // its convexity, wetness, rock tone, hardness (ADR-0208, -0209)
 layout(set = 0, binding = 18) uniform sampler2D cloudShadowMap;     // the clouds' weather map (ADR-0386, -0387)
 layout(set = 0, binding = 19) uniform sampler2D sceneOcclusionMap;  // the ambient occlusion (gtao.frag, ADR-0651): r, g its depth
+layout(set = 0, binding = 23) uniform usampler2DArray glassShadowMap;  // the sun through glass, a layer a cascade (ADR-0658)
 
 // THE REFLECTION PROBES (ADR-0373): their count (x), then each one's position (w 1: relit), box min, box max; and their
 // relit cubes, a cube array with GGX mips (roughness 0 .. 1 over 5)

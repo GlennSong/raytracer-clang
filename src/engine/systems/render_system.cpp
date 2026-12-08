@@ -56,7 +56,9 @@ CameraCull cameraCullBox(const Frustum& frustum, const CascadeFit* fits, int fit
 }
 
 bool castsShadow(const RenderMaterial& m) {
-    return m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY));
+    // (a pane casts too, into the glass map: ADR-0658 -- a window behind the camera still lets the sun in tinted)
+    return (m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY))) ||
+           RenderMaterial::castsGlassShadow(m.opacity, m.flags);
 }
 
 void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,

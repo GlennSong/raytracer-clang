@@ -183,6 +183,34 @@ float computeShadow(vec3 worldPos, vec3 N, float viewDepth) {
     return v;
 }
 
+// THE SUN THROUGH GLASS (ADR-0658): what of the sun the panes between here and the sun let through -- 1 with none. A
+// transparent pane casts no depth shadow; the glass map (mesh_shadow_glass.frag) holds, per cascade texel, the depth of
+// the pane nearest the sun and its transmittance, and a point farther from the sun than that pane takes the sun times
+// it. Read at the cascade computeShadow reads (the same normal offset), 2x2 texels, each its own depth test; a little
+// behind the pane before it counts (3e-4 of the cascade's depth), so a pane at a low sun does not stripe itself.
+vec3 glassSunShadow(vec3 worldPos, vec3 N, float viewDepth) {
+    int count = g.counts.y;
+    if (count <= 0) return vec3(1.0);
+    int c = count - 1;
+    for (int i = 0; i < count; ++i)
+        if (viewDepth < g.cascadeSplit[i]) { c = i; break; }
+    vec4 clip = g.cascadeVP[c] * vec4(worldPos + N * g.shadowParams.x, 1.0);
+    vec3 ndc = clip.xyz / clip.w;
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) return vec3(1.0);
+    const ivec2 size = textureSize(glassShadowMap, 0).xy;
+    const vec2 p = uv * vec2(size) - 0.5;
+    const ivec2 i0 = ivec2(floor(p));
+    const vec2 f = p - vec2(i0);
+    vec3 t[4];
+    for (int k = 0; k < 4; ++k) {
+        const ivec2 q = clamp(i0 + ivec2(k & 1, k >> 1), ivec2(0), size - 1);
+        const uvec2 e = texelFetch(glassShadowMap, ivec3(q, c), 0).xy;
+        t[k] = ndc.z > uintBitsToFloat(e.x) + 3e-4 ? unpackUnorm4x8(e.y).rgb : vec3(1.0);
+    }
+    return mix(mix(t[0], t[1], f.x), mix(t[2], t[3], f.x), f.y);
+}
+
 // ---- main ------------------------------------------------------------------
 // A room's light (ADR-0365) reaches only inside its room's box: 1 inside, 0 past its walls -- its own walls' inner
 // faces lit, the next room's not -- and under its ceiling (ADR-0657): the box's height rides in the type word's

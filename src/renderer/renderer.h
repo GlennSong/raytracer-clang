@@ -303,6 +303,16 @@ struct RenderMaterial {
     void setSurface(Surface s) {
         flags = (flags & ~SURFACE_MASK) | surfaceBits(s);
     }
+    // THE SUN THROUGH GLASS (ADR-0658): a see-through surface -- a pane, a lens, a bulb's glass -- casts no depth shadow
+    // but goes into the glass map, which takes the sun through it times its transmittance (1 - 0.4 x opacity, ADR-0648).
+    // Not water (it casts as before: its bed's light is the sea's own rule), rain, a sprite (FLAG_ALPHA_FROM_MAP), a
+    // fully clear surface, grass or an overlay.
+    static bool castsGlassShadow(float opacity, uint32_t flags) {
+        if (opacity >= 0.999f || opacity <= 0.0f) return false;
+        if (flags & (FLAG_ALPHA_FROM_MAP | FLAG_GRASS | FLAG_OVERLAY)) return false;
+        const Surface s = static_cast<Surface>((flags & SURFACE_MASK) >> SURFACE_SHIFT);
+        return s != Surface::Water && s != Surface::River && s != Surface::RainDrop && s != Surface::RainSheet;
+    }
 
     TextureHandle albedoMap;
     TextureHandle normalMap;

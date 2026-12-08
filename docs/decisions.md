@@ -29915,3 +29915,52 @@ out there and labelled "old sky only", as the Shadows sliders already were (ADR-
 
 **Bake key.** Editing island_8_nature.json's ambientMultiplier does not change its bundle key (`rt_bake --status`
 named the same current bundle with 0.75 changed to 0.76), so a later edit there costs no rebake.
+
+## ADR-0658: The sun through glass: panes cast a partial shadow, frames a whole one
+
+**Glossary.**
+- *Cascades:* the sun's shadow maps, depth seen from the sun, one per distance band round the camera.
+- *Transmittance (T):* the share of light a pane lets through: 1 − 0.4 × opacity, the scene pass's glass rule
+  (ADR-0648).
+- *Front-only pane* (`FLAG_FRONT_ONLY`): a facade's outside window, which the eye skips from behind.
+- *View 5:* the debug view of the sun's visibility, white where the sun reaches fully.
+
+**What was wrong** (Glenn: "shouldn't the windows also cast a shadow on the floor?"). No sun patch reached any office
+floor: every pane was drawn into the cascades as a solid caster. That covered the interiors' clear panes (opacity
+0.18), storefront glass (0.75) and the facades' front-only panes. Unglazed openings passed the sun; glazed ones did not.
+
+**What changed.**
+1. *The glass map.* A see-through surface (`RenderMaterial::castsGlassShadow`: opacity below 1; not water, which keeps
+   its old rule, nor rain, a glow sprite, grass or an overlay) leaves the cascades. It is drawn instead into the glass
+   map: an R32G32 uint array, 1024² a layer, one layer per cascade (32 MB, plus a 4 MB depth image the passes share).
+   - Each texel holds the light depth of the pane nearest the sun (the depth test keeps the nearest) and what it lets
+     through: T × (1 − F), with F the Schlick reflectance of a glass face (4 % head-on) at the sun's angle.
+     mesh_shadow_glass.frag writes it.
+   - mesh.frag's `glassSunShadow` (lighting_common.glsl) reads the cascade computeShadow reads, 2×2 texels, each its
+     own depth test. A point farther from the sun than the pane (by 3e-4 of the cascade's depth) takes the sun times
+     that share; a point in front of it, or the pane itself, takes the whole sun. Frames and mullions stay in the
+     cascades, so the patch has crisp dark bars in it.
+   - The pane is grey: no glass tints what it lets through in the scene pass either. The map is RGB, so a tint is one
+     rule in both places.
+   - Panes off camera still cast: render_system's `castsShadow` keeps them as shadow-only draws.
+2. *Front-only panes cast from behind only*, as the rays take them (ADR-0648). The panes that face the sun are culled
+   in the cascades; a building's far panes still cast its shadow on the street. In the light's raster a sun-facing pane
+   comes out a back face. That was measured, not derived: culling the front faces let no sun into prefab_street's
+   glass office; culling the back faces did. The rain map keeps every pane.
+3. A/B: `RT_GLASS_SHADOW=0` puts every pane back in the cascades as a solid caster, as before;
+   `RT_GLASS_SHADOW_CULL=front|none` changes the front-only culling.
+
+**Measured** (prefab_street, clear sky; view 5, where a sunlit outdoor surface reads 1.00):
+- Glass office, storey 1, 15:00: before 0 everywhere on the floor; after, a patch with the mullions' shadows in it at
+  0.87, and 0.88 at 11:00. The light passes the interior's clear pane, opacity 0.18, T 0.928, less 6 % Fresnel.
+- Cornell house sun room, 16:00: before 0; after, patches at 0.67 on the floor and the wall.
+- Shots in ~/Pictures/Raytracer/interior_light/: `before3_3_sun.jpg` and `after3_3_sun.jpg` (owed: retaken with the
+  final build).
+
+**Tests.** run_tests `a_pane_casts_into_the_glass_map_and_water_and_sprites_do_not`.
+
+**Not done.**
+- The traced rays' sun shadows (the light probes' sun) still skip transparent glass entirely, with no T. That is in
+  the GI code.
+- At a low sun (17:00) stripes showed on the panes themselves. The depth margin was raised for it; this is not yet
+  re-checked.
