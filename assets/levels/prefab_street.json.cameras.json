@@ -623,6 +623,32 @@
         -92.53
       ],
       "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.39870670758235977,
+        0.10252458194974966,
+        -0.911329617331108
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: outside",
+      "position": [
+        -95.0,
+        1.7,
+        -63.0
+      ],
+      "show_gizmo": false
     }
   ],
   "version": 1
