@@ -891,7 +891,9 @@ struct VulkanRenderer::Impl {
     VkRenderPass postOverlayRenderPass = VK_NULL_HANDLE;   // the gizmos over the upscaled frame: one colour target
     VkFramebuffer postOverlayFramebuffer = VK_NULL_HANDLE;
     VkPipeline overlayPostPipeline = VK_NULL_HANDLE, overlayPostPipelinePacked = VK_NULL_HANDLE;
-    VkSampler materialSampler = VK_NULL_HANDLE;   // the materials' textures, with the LOD bias the render size wants
+    VkSampler materialSampler = VK_NULL_HANDLE;   // the screen's textures, with the LOD bias the render size wants
+    float detailBias = 0.0f;                      // ...that bias (upscaleLodBias, ADR-0666)
+    float upscaleLodBias() const;
 #ifdef RT_HAVE_FSR2
     FfxFsr2Context fsrContext{};
     std::vector<uint8_t> fsrScratch;
@@ -5524,7 +5526,8 @@ void VulkanRenderer::Impl::updateGlobalTerrainNormalDescriptor() {
     for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i)
         for (uint32_t k = 0; k < 3; ++k) {
             VkDescriptorImageInfo img{};
-            img.sampler = textureSampler;   // linear, mipped: a far slope reads its mips, not one aliased texel
+            // linear, mipped: a far slope reads its mips, not one aliased texel; upscaling, the LOD bias too (ADR-0666)
+            img.sampler = materialSampler ? materialSampler : textureSampler;
             img.imageView = views[k] ? views[k] : defaultTexture.view;
             img.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             VkWriteDescriptorSet write{};
@@ -9103,13 +9106,26 @@ static VkDescriptorType fsrInputsBindingType(uint32_t binding) {
     return binding < 3 || binding == 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
 }
 
-// THE UPSCALER (ADR-0664): the materials' sampler with the render size's LOD bias, and -- upscaling -- FSR 2's context and
-// the compute pass that prepares its inputs. Called at init and on every resize or change of preset (the swapchain's
-// recreation: a preset is a new render size).
+// THE UPSCALE'S DETAIL BIAS (ADR-0664; one value, from here, since ADR-0666): upscaling, a render pixel covers more of
+// the scene than a window pixel, so texture mips and procedural detail would blur and fade as at the smaller size.
+// FSR 2's guidance, log2(render / display) - 1 (-1.58 at quality; 0 at native), is the mip bias of the screen's
+// textures (materialSampler: the materials, terrain layers included, and the terrain's normal, cover and macro maps),
+// and 2^bias scales the pixel footprint the procedural surfaces fade their fine detail by (asphalt grain, the terrain's
+// relief: g.taaJitter.w). RT_FSR_LODBIAS sets another bias for the A/B.
+float VulkanRenderer::Impl::upscaleLodBias() const {
+    if (upscaleMode == 0) return 0.0f;
+    if (const char* e = std::getenv("RT_FSR_LODBIAS")) return static_cast<float>(std::atof(e));
+    return static_cast<float>(std::log2(static_cast<double>(renderExtent.width) / std::max(1u, swapchainExtent.width)) - 1.0);
+}
+
+// THE UPSCALER (ADR-0664): the screen's textures' sampler with the render size's LOD bias, and -- upscaling -- FSR 2's or
+// DLSS's context and the compute pass that prepares their inputs. Called at init and on every resize or change of
+// preset (the swapchain's recreation: a preset is a new render size).
 bool VulkanRenderer::Impl::createUpscaler() {
     if (materialSampler) vkDestroySampler(device, materialSampler, nullptr);
     materialSampler = VK_NULL_HANDLE;
-    {   // (the textures as sharp as at display size: FSR 2's guidance, log2(render / display) - 1; 0 at native)
+    detailBias = upscaleLodBias();
+    {   // (the textures as sharp as at display size)
         VkSamplerCreateInfo sm{};
         sm.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         sm.magFilter = VK_FILTER_LINEAR;
@@ -9117,13 +9133,10 @@ bool VulkanRenderer::Impl::createUpscaler() {
         sm.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
         sm.addressModeU = sm.addressModeV = sm.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
         sm.maxLod = VK_LOD_CLAMP_NONE;
-        sm.mipLodBias = upscaleMode > 0 ? static_cast<float>(std::log2(static_cast<double>(renderExtent.width) /
-                                                                       std::max(1u, swapchainExtent.width)) - 1.0)
-                                        : 0.0f;
-        if (const char* e = std::getenv("RT_FSR_LODBIAS"); e && upscaleMode > 0)   // (the A/B: another bias)
-            sm.mipLodBias = static_cast<float>(std::atof(e));
+        sm.mipLodBias = detailBias;
         if (vkCreateSampler(device, &sm, nullptr, &materialSampler) != VK_SUCCESS) materialSampler = VK_NULL_HANDLE;
     }
+    updateGlobalTerrainNormalDescriptor();   // (the terrain's maps through it too: they named the sampler just remade)
     if (upscaleMode == 0) return true;
     if (postOverlayRenderPass && !postOverlayFramebuffer && postOwnView) {   // (at init the pass came after the image)
         VkFramebufferCreateInfo fb{};
@@ -13187,7 +13200,7 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     impl->cpuGlobals.taaJitter[0] = static_cast<float>(jx);
     impl->cpuGlobals.taaJitter[1] = static_cast<float>(jy);
     impl->cpuGlobals.taaJitter[2] = jittered ? 1.0f : 0.0f;
-    impl->cpuGlobals.taaJitter[3] = 0.0f;
+    impl->cpuGlobals.taaJitter[3] = std::exp2(impl->detailBias);   // (the procedural detail's footprint scale: ADR-0666)
     impl->taaCurViewProj = flippedVP;
 
     // Inverse of the drawn clip transform, so the skybox/IBL ray reconstruction is the exact inverse of what geometry

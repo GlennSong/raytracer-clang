@@ -13,7 +13,10 @@
 #define TERRAIN_DX(v) dFdx(v)
 #define TERRAIN_DY(v) dFdy(v)
 #define TERRAIN_SAMPLE(t, uv, dx, dy) textureGrad(t, uv, dx, dy)
-#define TERRAIN_PIXEL(wp) length(fwidth(wp))
+#ifndef DETAIL_FOOTPRINT
+#define DETAIL_FOOTPRINT 1.0
+#endif
+#define TERRAIN_PIXEL(wp) (length(fwidth(wp)) * DETAIL_FOOTPRINT)   // (upscaling, as at the window's size: ADR-0666)
 #endif
 
 // (the value noise -- hash21, vnoise2, fbm2 -- is shared text the CPU runs too: noise2.glsl, ADR-0619)

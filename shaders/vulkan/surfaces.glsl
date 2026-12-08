@@ -8,7 +8,10 @@ const float SURFACES_PI = 3.14159265;   // (mesh.frag's SURF_PI)
 #ifdef SURF_NO_DERIVATIVES
 #define SURF_FWIDTH(x) (0.5)
 #else
-#define SURF_FWIDTH(x) fwidth(x)
+#ifndef DETAIL_FOOTPRINT
+#define DETAIL_FOOTPRINT 1.0
+#endif
+#define SURF_FWIDTH(x) (fwidth(x) * DETAIL_FOOTPRINT)   // (upscaling, as at the window's size: ADR-0666)
 #endif
 float tile1(float x, float m) { return x - m * floor(x / m); }
 vec2 surfUV(vec3 p, vec3 n) {

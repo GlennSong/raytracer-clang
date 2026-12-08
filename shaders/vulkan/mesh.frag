@@ -1055,12 +1055,12 @@ void main() {
         const float det = dot(dpx, r1);
         // (faded as a pixel grows past a few centimetres: at a grazing angle the derivatives of a sharp height
         // stair-stepped across the screen)
-        const float bumpFade = 1.0 - smoothstep(0.04, 0.2, length(fwidth(inWorldPos)));
+        const float bumpFade = 1.0 - smoothstep(0.04, 0.2, TERRAIN_PIXEL(inWorldPos));
         const vec3 surfGrad = sign(det) * (dFdx(gTerrainH) * r1 + dFdy(gTerrainH) * r2) * bumpFade;
         if (abs(det) > 1e-12) N = normalize(abs(det) * N - surfGrad);
         const float soft = clamp(1.0 - gTerrainRock - gTerrainSnow, 0.0, 1.0);
         if (soft > 0.01) {
-            const float pix = length(fwidth(inWorldPos));
+            const float pix = TERRAIN_PIXEL(inWorldPos);
             vec2 grad = vec2(0.0);
             for (int o = 0; o < 2; ++o) {
                 const float L = o == 0 ? 5.0 : 1.6, amp = o == 0 ? 0.22 : 0.06;
@@ -1080,7 +1080,7 @@ void main() {
     // (no shimmer at range); snow gets a soft wind ripple.
     if (layered && gTerrainRock + gTerrainSnow > 0.01) {
         vec3 wp = inWorldPos;
-        float pix = length(fwidth(wp));
+        float pix = TERRAIN_PIXEL(wp);
         vec3 aw = pow(abs(N), vec3(3.0)); aw /= (aw.x + aw.y + aw.z);
         vec3 bump = vec3(0.0);
         for (int o = 0; o < 3; ++o) {   // ~80 m breaks a peak's big flat facets; 22 m and 6 m are crags
@@ -1553,7 +1553,7 @@ void main() {
         float lin = clamp(1.0 - vd / max(farDist, 1e-3), 0.0, 1.0);
         outColor = vec4(vec3(lin), 1.0);
     } else if (dbg == 5) {
-        outColor = vec4(vec3(sunShadow), 1.0);              // white = lit, black = shadowed
+        outColor = vec4(mix(1.0, sunVis, strength) * cloudVis, glassMean, uintBitsToFloat(pc.surfaceFlags.w) < 0.999 ? 1.0 : ((pc.surfaceFlags.y & 128u) != 0u ? 0.5 : 0.0), 1.0);   // TEMP stripe diag
     } else if (dbg == 6) {
         outColor = vec4(pow(albedo, vec3(1.0 / 2.2)), 1.0); // raw albedo (gamma only)
     } else if (dbg == 7) {

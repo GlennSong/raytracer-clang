@@ -6,6 +6,11 @@ const float PI = 3.14159265359;
 
 #include "globals_block.glsl"
 #include "sky_physical.glsl"
+// THE UPSCALE'S DETAIL BIAS (ADR-0666): what a pixel's footprint is scaled by before procedural detail fades by it --
+// 2^(the textures' LOD bias) upscaling, so asphalt grain and the ground's relief keep as at the window's size; 1 native.
+// The procedural surfaces' derivative macros (surfaces.glsl, terrain_albedo.glsl) take it as DETAIL_FOOTPRINT.
+float detailFootprint() { return g.taaJitter.w > 0.0 ? g.taaJitter.w : 1.0; }
+#define DETAIL_FOOTPRINT detailFootprint()
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),
 // and the froxels' index lists
 layout(std430, set = 0, binding = 8) readonly buffer ClusterLightBuf { Light clusterLights[]; };
