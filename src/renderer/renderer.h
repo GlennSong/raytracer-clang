@@ -1428,21 +1428,27 @@ public:
     // frame), 2 the open sky (the clouds keep their own history), 4 disocclusion (what a mover uncovered forgets it).
     // `overlay taaguards <0-7>` (on: 7) for the A/B.
     int taaGuards = 7;
-    // THE UPSCALER'S PRESET (ADR-0664): how big the scene is drawn before it is rebuilt at the window's size --
-    // 0 native (100 %, the engine's own TAA), 1 quality (67 %), 2 balanced (58 %), 3 performance (50 %), the last three
-    // by FSR 2 (AMD's upscaler). `upscale <name>` live; RT_UPSCALE=<name> at start. A backend without it stays native.
+    // THE UPSCALER'S PRESET (ADR-0664, 0665): how big the scene is drawn before it is rebuilt at the window's size --
+    // 0 native (100 %, the engine's own TAA); FSR 2 (AMD's upscaler): 1 quality (67 %), 2 balanced (58 %),
+    // 3 performance (50 %); DLSS (NVIDIA's, RTX GPUs, a build with the fetched SDK): 4 dlss-quality, 5 dlss-balanced,
+    // 6 dlss-performance at the same shares, 7 dlaa (DLSS's anti-aliasing at 100 %). `upscale <name>` live;
+    // RT_UPSCALE=<name> at start. Where DLSS cannot run its presets fall back to FSR 2 at the same size (DLAA to
+    // native); a backend without an upscaler stays native. This field keeps what was asked for.
     int upscaleMode = 0;
-    static int upscaleModeFromName(const std::string& name) {   // (a name or 0-3; -1: neither)
-        if (name == "native" || name == "0") return 0;
-        if (name == "quality" || name == "1") return 1;
-        if (name == "balanced" || name == "2") return 2;
-        if (name == "performance" || name == "3") return 3;
+    static int upscaleModeFromName(const std::string& name) {   // (a name or 0-7; -1: neither)
+        static const char* const names[8] = {"native", "quality", "balanced", "performance",
+                                             "dlss-quality", "dlss-balanced", "dlss-performance", "dlaa"};
+        for (int i = 0; i < 8; ++i)
+            if (name == names[i] || name == std::to_string(i)) return i;
         return -1;
     }
     static const char* upscaleModeName(int mode) {
-        static const char* const names[4] = {"native", "quality", "balanced", "performance"};
-        return names[mode < 0 || mode > 3 ? 0 : mode];
+        static const char* const names[8] = {"native", "quality", "balanced", "performance",
+                                             "dlss-quality", "dlss-balanced", "dlss-performance", "dlaa"};
+        return names[mode < 0 || mode > 7 ? 0 : mode];
     }
+    // the preset the renderer is actually running (after any fallback); -1 where a backend does not say
+    virtual int upscaleModeRunning() const { return -1; }
     // Forget the history: the next frame starts it afresh from itself. Called on
     // a teleport, a switch of camera and a level load; the backend also calls it
     // on a resize, a skip of the clock, and when the camera jumps or changes lens.

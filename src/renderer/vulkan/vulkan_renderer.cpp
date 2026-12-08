@@ -66,6 +66,9 @@
 #include "ffx_fsr2.h"      // FSR 2 (ADR-0664): the pinned submodule's core and Vulkan backend (rt_fsr2)
 #include "ffx_fsr2_vk.h"
 #endif
+#ifdef RT_HAVE_DLSS
+#include "renderer/vulkan/dlss/dlss_ngx.h"   // DLSS (ADR-0665): only with the fetched SDK (tools/fetch_dlss.sh)
+#endif
 
 #ifndef RT_VULKAN_SHADER_DIR
 #define RT_VULKAN_SHADER_DIR "shaders/vulkan"
@@ -726,7 +729,7 @@ struct VulkanRenderer::Impl {
     // upscaler (depth, prepass, scene, AO, SSR, rays, clouds, TAA) is drawn at it; the exposure meter, bloom, DOF, the
     // composite, the gizmos and the UI at the display's (swapchainExtent). Equal at native.
     VkExtent2D renderExtent{0, 0};
-    int upscaleMode = 0;   // as applied: 0 native (the engine's TAA), 1 quality, 2 balanced, 3 performance (FSR 2)
+    int upscaleMode = 0;   // as applied: 0 native (the engine's TAA), 1-3 FSR 2 quality/balanced/performance, 4-6 DLSS's, 7 DLAA
     std::vector<VkImage> swapchainImages;
     std::vector<VkImageView> swapchainImageViews;
     std::vector<VkFramebuffer> framebuffers;
@@ -895,6 +898,31 @@ struct VulkanRenderer::Impl {
     uint64_t fsrPhase = 0;          // its jitter's place in its sequence (longer than the resolve's: more pixels to fill)
     float fsrJitterPx[2] = {0.0f, 0.0f};
     double fsrLastTime = 0.0;
+    // DLSS (ADR-0665): NVIDIA's upscaler through NGX, in FSR 2's place for upscaleMode 4-7
+#ifdef RT_HAVE_DLSS
+    rt::dlss::Upscaler dlss;
+    std::vector<std::string> dlssInstanceExts, dlssDeviceExts;   // (enabled at creation: the names must outlive it)
+#endif
+    bool dlssLive = false;          // the DLSS feature exists for the current sizes
+    bool dlssBroken = false;        // NGX failed once: the DLSS presets fall back (FSR 2, or native for DLAA), logged once
+    bool dlssFrame = false;         // DLSS upscales this frame
+    bool dlssReset = true;
+    uint64_t dlssPhase = 0;
+    // the preset as it can run here: a DLSS one without DLSS falls back to FSR 2 at its size (DLAA to native), an FSR
+    // one without FSR 2 to native (ADR-0665)
+    int runnableUpscaleMode(int requested) const {
+        int m = std::clamp(requested, 0, 7);
+        if (m >= 4) {
+#ifdef RT_HAVE_DLSS
+            if (!dlssBroken) return m;
+#endif
+            m = m == 7 ? 0 : m - 3;
+        }
+#ifndef RT_HAVE_FSR2
+        m = 0;
+#endif
+        return m;
+    }
     bool createUpscaler();
     void destroyUpscaler();
     void recordUpscale(VkCommandBuffer cmd);
@@ -1812,6 +1840,20 @@ bool VulkanRenderer::Impl::createInstance() {
     }
     if (kEnableValidation && !validate)
         LOG_WARN("[vulkan] validation layer requested but unavailable; continuing without it");
+#ifdef RT_HAVE_DLSS
+    {   // NGX's instance extensions (ADR-0665), those the loader has; DLSS stays off later if any is missing
+        uint32_t n = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+        std::vector<VkExtensionProperties> have(n);
+        vkEnumerateInstanceExtensionProperties(nullptr, &n, have.data());
+        dlssInstanceExts = rt::dlss::requiredInstanceExtensions();
+        for (const std::string& want : dlssInstanceExts) {
+            const bool there = std::any_of(have.begin(), have.end(), [&](const VkExtensionProperties& e) { return want == e.extensionName; });
+            const bool already = std::any_of(extensions.begin(), extensions.end(), [&](const char* e) { return want == e; });
+            if (there && !already) extensions.push_back(want.c_str());
+        }
+    }
+#endif
 
     VkInstanceCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
@@ -1963,6 +2005,25 @@ bool VulkanRenderer::Impl::createLogicalDevice() {
                 memoryBudgetExt = true;
             }
     }
+#ifdef RT_HAVE_DLSS
+    {   // NGX's device extensions (ADR-0665), on an NVIDIA GPU only and where the driver has them
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physicalDevice, &props);
+        if (props.vendorID == 0x10DEu) {
+            uint32_t n = 0;
+            vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &n, nullptr);
+            std::vector<VkExtensionProperties> have(n);
+            vkEnumerateDeviceExtensionProperties(physicalDevice, nullptr, &n, have.data());
+            dlssDeviceExts = rt::dlss::requiredDeviceExtensions();
+            for (const std::string& want : dlssDeviceExts) {
+                const bool there = std::any_of(have.begin(), have.end(), [&](const VkExtensionProperties& e) { return want == e.extensionName; });
+                const bool already = std::any_of(deviceExts.begin(), deviceExts.end(), [&](const char* e) { return want == e; });
+                if (there && !already) deviceExts.push_back(want.c_str());
+                if (!there) LOG_INFO("[vulkan] DLSS wants %s, which the driver lacks", want.c_str());
+            }
+        }
+    }
+#endif
     VkPhysicalDeviceFeatures features{};
     // The MRT scene pass masks the normal attachment on the sky pipeline (writes
     // color, not normals), so its per-attachment blend state differs from the HDR
@@ -2045,6 +2106,16 @@ bool VulkanRenderer::Impl::createLogicalDevice() {
     info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
     info.queueCreateInfoCount = static_cast<uint32_t>(queueInfos.size());
     info.pQueueCreateInfos = queueInfos.data();
+    {   // (each once: NGX's list and the ray tracing's may share names, ADR-0665)
+        std::vector<const char*> unique;
+        for (const char* e : deviceExts) {
+            // (NGX lists the EXT buffer-address extension; with Vulkan 1.2's own feature on, the spec forbids both)
+            if (v12.bufferDeviceAddress && std::strcmp(e, "VK_EXT_buffer_device_address") == 0) continue;
+            if (std::none_of(unique.begin(), unique.end(), [&](const char* u) { return std::strcmp(u, e) == 0; }))
+                unique.push_back(e);
+        }
+        deviceExts = unique;
+    }
     info.enabledExtensionCount = static_cast<uint32_t>(deviceExts.size());
     info.ppEnabledExtensionNames = deviceExts.data();
     if (rayQuery) {
@@ -2144,9 +2215,10 @@ bool VulkanRenderer::Impl::createSwapchain() {
     vkGetSwapchainImagesKHR(device, swapchain, &imageCount, swapchainImages.data());
     swapchainFormat = chosen.format;
     swapchainExtent = extent;
-    // (ADR-0664: FSR 2's ratios -- quality 1.5, balanced 1.7, performance 2 -- the plan's 67 / 58 / 50 %)
-    static const float kRenderShare[4] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f};
-    const float share = kRenderShare[std::clamp(upscaleMode, 0, 3)];
+    // (ADR-0664: FSR 2's ratios -- quality 1.5, balanced 1.7, performance 2 -- the plan's 67 / 58 / 50 %; ADR-0665:
+    //  DLSS's quality, balanced and performance at the same shares, DLAA at the window's size)
+    static const float kRenderShare[8] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f, 1.0f};
+    const float share = kRenderShare[std::clamp(upscaleMode, 0, 7)];
     renderExtent = {std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.width) * share))),
                     std::max(1u, static_cast<uint32_t>(std::lround(static_cast<double>(extent.height) * share)))};
     return true;
@@ -9052,12 +9124,7 @@ bool VulkanRenderer::Impl::createUpscaler() {
         fb.layers = 1;
         if (vkCreateFramebuffer(device, &fb, nullptr, &postOverlayFramebuffer) != VK_SUCCESS) postOverlayFramebuffer = VK_NULL_HANDLE;
     }
-#ifdef RT_HAVE_FSR2
-    if (!storageWithoutFormat) {
-        LOG_WARN("[vulkan] FSR 2 needs format-less storage images, which this device lacks: upscaling off");
-        return true;
-    }
-    if (!fsrInputsPipe) {   // the inputs' pass (fsr2_inputs.comp), made once
+    if (!fsrInputsPipe) {   // the inputs' pass (fsr2_inputs.comp, FSR 2's and DLSS's), made once
         std::array<VkDescriptorSetLayoutBinding, 6> b{};
         for (uint32_t i = 0; i < 6; ++i) {
             b[i].binding = i;
@@ -9104,7 +9171,7 @@ bool VulkanRenderer::Impl::createUpscaler() {
         }
         if (mod) vkDestroyShaderModule(device, mod, nullptr);
         if (!ok) {
-            LOG_ERROR("[vulkan] FSR 2's inputs pass failed: upscaling off");
+            LOG_ERROR("[vulkan] the upscaler's inputs pass failed: upscaling off");
             fsrInputsPipe = VK_NULL_HANDLE;
             return true;
         }
@@ -9127,6 +9194,59 @@ bool VulkanRenderer::Impl::createUpscaler() {
             w[i].pImageInfo = &imgs[i];
         }
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+    }
+    if (upscaleMode >= 4) {   // DLSS (ADR-0665)
+#ifdef RT_HAVE_DLSS
+        std::string why;
+        static const bool off = [] { const char* e = std::getenv("RT_DLSS"); return e && e[0] == '0'; }();   // (the A/B)
+        if (off) why = "RT_DLSS=0";
+        bool ok = !off && (dlss.started() || dlss.start(instance, physicalDevice, device, why));
+        if (ok) {   // the feature is made by a command buffer of its own, waited for
+            VkCommandBufferAllocateInfo cba{};
+            cba.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            cba.commandPool = commandPool;
+            cba.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cba.commandBufferCount = 1;
+            VkCommandBuffer cmd = VK_NULL_HANDLE;
+            ok = vkAllocateCommandBuffers(device, &cba, &cmd) == VK_SUCCESS;
+            if (ok) {
+                VkCommandBufferBeginInfo begin{};
+                begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+                begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                vkBeginCommandBuffer(cmd, &begin);
+                static const rt::dlss::Quality kQuality[4] = {rt::dlss::Quality::Quality, rt::dlss::Quality::Balanced,
+                                                              rt::dlss::Quality::Performance, rt::dlss::Quality::Dlaa};
+                ok = dlss.create(cmd, renderExtent.width, renderExtent.height, swapchainExtent.width,
+                                 swapchainExtent.height, kQuality[std::clamp(upscaleMode - 4, 0, 3)], why);
+                vkEndCommandBuffer(cmd);
+                VkSubmitInfo submit{};
+                submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+                submit.commandBufferCount = 1;
+                submit.pCommandBuffers = &cmd;
+                vkQueueSubmit(graphicsQueue, 1, &submit, VK_NULL_HANDLE);
+                vkQueueWaitIdle(graphicsQueue);
+                vkFreeCommandBuffers(device, commandPool, 1, &cmd);
+            }
+        }
+        if (!ok) {   // (the next frame's beginFrame maps the preset to its fallback and resizes)
+            LOG_WARN("[vulkan] DLSS unavailable (%s): its presets fall back to FSR 2 at the same size, DLAA to native",
+                     why.c_str());
+            dlssBroken = true;
+            return true;
+        }
+        dlssLive = true;
+        dlssReset = true;
+        LOG_INFO("[vulkan] DLSS (ADR-0665): %ux%u -> %ux%u", renderExtent.width, renderExtent.height,
+                 swapchainExtent.width, swapchainExtent.height);
+#else
+        dlssBroken = true;
+#endif
+        return true;
+    }
+#ifdef RT_HAVE_FSR2
+    if (!storageWithoutFormat) {
+        LOG_WARN("[vulkan] FSR 2 needs format-less storage images, which this device lacks: upscaling off");
+        return true;
     }
     // the context: HDR colour (pre-exposed: the dispatch says 1), reverse-Z depth, motion at render size
     const std::size_t scratch = ffxFsr2GetScratchMemorySizeVK(physicalDevice);
@@ -9153,6 +9273,10 @@ bool VulkanRenderer::Impl::createUpscaler() {
 }
 
 void VulkanRenderer::Impl::destroyUpscaler() {
+#ifdef RT_HAVE_DLSS
+    dlss.release();   // (the feature; NGX itself stays up for the device's life)
+#endif
+    dlssLive = false;
 #ifdef RT_HAVE_FSR2
     if (fsrLive) {
         vkDeviceWaitIdle(device);
@@ -9180,7 +9304,9 @@ void VulkanRenderer::Impl::destroyUpscaler() {
 
 // FSR 2, this frame (ADR-0664): its inputs prepared at render size, then its dispatch into the display-size post image
 void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
-    if (upscaleMode > 0 && postOwnImage && !(fsrFrame && fsrLive && fsrInputsPipe)) {
+    const bool viaDlss = dlssFrame && dlssLive && fsrInputsPipe;
+    const bool viaFsr = fsrFrame && fsrLive && fsrInputsPipe;
+    if (upscaleMode > 0 && postOwnImage && !viaDlss && !viaFsr) {
         // (a debug view, the wireframe, or no FSR 2: the render-size frame stretched to the display size as it is)
         const VkImageLayout was = postOwnFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         std::array<VkImageMemoryBarrier, 2> b{};
@@ -9221,8 +9347,7 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
         postOwnFresh = false;
         return;
     }
-#ifdef RT_HAVE_FSR2
-    if (!fsrFrame || !fsrLive || !fsrInputsPipe) return;
+    if (!viaDlss && !viaFsr) return;
     auto barrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
                        VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
         VkImageMemoryBarrier ib{};
@@ -9264,6 +9389,35 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
     const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
     const float frameMs = fsrLastTime > 0.0 ? static_cast<float>(std::clamp(now - fsrLastTime, 0.1, 200.0)) : 16.7f;
     fsrLastTime = now;
+#ifdef RT_HAVE_DLSS
+    if (viaDlss) {   // DLSS (ADR-0665): the same inputs, the bias mask is the reactive one
+        rt::dlss::Upscaler::Frame f;
+        f.color = {hdrImage, hdrView, kHdrFormat, renderExtent.width, renderExtent.height, false};
+        f.depth = {fsrDepthImage, fsrDepthView, VK_FORMAT_R32_SFLOAT, renderExtent.width, renderExtent.height, false};
+        f.motion = {fsrMotionImage, fsrMotionView, VK_FORMAT_R16G16_SFLOAT, renderExtent.width, renderExtent.height, false};
+        f.bias = {fsrReactiveImage, fsrReactiveView, VK_FORMAT_R8_UNORM, renderExtent.width, renderExtent.height, false};
+        f.output = {postOwnImage, postOwnView, kHdrFormat, swapchainExtent.width, swapchainExtent.height, true};
+        // (as the camera moved the picture: all four sign pairs tried on a still camera, these the clean ones)
+        f.jitterX = fsrJitterPx[0];
+        f.jitterY = fsrJitterPx[1];
+        // (uv this frame less last frame, to pixels last frame less this: as FSR 2's)
+        f.motionScaleX = -static_cast<float>(renderExtent.width);
+        f.motionScaleY = -static_cast<float>(renderExtent.height);
+        f.frameMs = frameMs;
+        f.reset = dlssReset;
+        if (!dlss.evaluate(cmd, f)) {
+            static bool warned = false;
+            if (!warned) LOG_WARN("[vulkan] DLSS's evaluation failed");
+            warned = true;
+        }
+        dlssReset = false;
+        barrier(postOwnImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
+                VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        return;
+    }
+#endif
+#ifdef RT_HAVE_FSR2
     static const float kSharpness = [] {
         const char* e = std::getenv("RT_FSR_SHARPNESS");
         return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : 0.3f;
@@ -9301,8 +9455,6 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
     barrier(postOwnImage, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
             VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-#else
-    (void)cmd;
 #endif
 }
 
@@ -10790,11 +10942,7 @@ bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
         const int m = upscaleModeFromName(e);
         if (m >= 0) upscaleMode = m;
     }
-#ifdef RT_HAVE_FSR2
-    impl->upscaleMode = std::clamp(upscaleMode, 0, 3);
-#else
-    upscaleMode = 0;
-#endif
+    impl->upscaleMode = impl->runnableUpscaleMode(upscaleMode);
     bool ok = impl->createInstance() &&
               impl->createSurface() &&
               impl->pickPhysicalDevice() &&
@@ -11290,6 +11438,9 @@ void VulkanRenderer::shutdown() {
     if (impl->giSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->giSetLayout, nullptr);
     for (VkQueryPool& q : impl->giTimePool) if (q) { vkDestroyQueryPool(impl->device, q, nullptr); q = VK_NULL_HANDLE; }
     impl->giPipe = VK_NULL_HANDLE; impl->giLayout = VK_NULL_HANDLE; impl->giPool = VK_NULL_HANDLE; impl->giSetLayout = VK_NULL_HANDLE;
+#ifdef RT_HAVE_DLSS
+    impl->dlss.shutdown();   // (NGX before its device: ADR-0665)
+#endif
     if (impl->allocator) { vmaDestroyAllocator(impl->allocator); impl->allocator = nullptr; }
     vkDestroyDevice(impl->device, nullptr);
     impl->device = VK_NULL_HANDLE;
@@ -12893,11 +13044,7 @@ bool VulkanRenderer::rainReach(CascadeFit& out) const {
 
 void VulkanRenderer::beginFrame() {
     {   // THE UPSCALER'S PRESET (ADR-0664): a new one is a new render size -- the swapchain's recreation, next frame
-#ifdef RT_HAVE_FSR2
-        const int want = std::clamp(upscaleMode, 0, 3);
-#else
-        const int want = 0;   // (no FSR 2 in this build: native)
-#endif
+        const int want = impl->runnableUpscaleMode(upscaleMode);   // (DLSS's fall back where it cannot run: ADR-0665)
         if (want != impl->upscaleMode) {
             impl->upscaleMode = want;
             impl->framebufferResized = true;
@@ -12970,7 +13117,8 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     // (debug view 19, the motion (ADR-0662), is drawn BY the resolve pass: it runs, and shows the motion target)
     // (upscaling, FSR 2 takes the resolve's place: ADR-0664; the debug views and the wireframe draw at render size)
     impl->fsrFrame = impl->fsrLive && debugView == 0 && wireframe == 0;
-    impl->taaFrame = !impl->fsrFrame && !taaOff && temporalAAEnabled &&
+    impl->dlssFrame = impl->dlssLive && debugView == 0 && wireframe == 0;   // (DLSS likewise: ADR-0665)
+    impl->taaFrame = !impl->fsrFrame && !impl->dlssFrame && !taaOff && temporalAAEnabled &&
                      (debugView == 0 || debugView == kMotionView || debugView == kTaaMaskView) && wireframe == 0 &&
                      impl->taaPipeline != VK_NULL_HANDLE;
     // (view 20, the guards (ADR-0663), is the resolve itself showing its mask: the history's alpha stays true, its
@@ -12996,7 +13144,16 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
         jy = fy;
     }
 #endif
-    const bool jittered = impl->taaFrame || impl->fsrFrame;
+    if (impl->dlssFrame) {   // (DLSS: a Halton sequence as long as FSR 2's rule, 8 x (display / render)^2, ADR-0665)
+        const double ratio = static_cast<double>(impl->swapchainExtent.width) / std::max(1u, impl->renderExtent.width);
+        const uint64_t phases = static_cast<uint64_t>(std::max(8.0, std::ceil(8.0 * ratio * ratio)));
+        const uint32_t i = static_cast<uint32_t>(impl->dlssPhase % phases) + 1u;
+        jx = haltonRadicalInverse(i, 2) - 0.5;
+        jy = haltonRadicalInverse(i, 3) - 0.5;
+        impl->fsrJitterPx[0] = static_cast<float>(jx);
+        impl->fsrJitterPx[1] = static_cast<float>(jy);
+    }
+    const bool jittered = impl->taaFrame || impl->fsrFrame || impl->dlssFrame;
     jx *= 2.0 / std::max(1u, impl->renderExtent.width);    // pixels -> device units (2 across the screen)
     jy *= 2.0 / std::max(1u, impl->renderExtent.height);
     const Mat4 jitter = taaJitterMatrix(jx, jy);
@@ -13053,8 +13210,11 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
 
 // FORGET THE TEMPORAL HISTORY (ADR-0661): the next resolve starts from its own frame. The clouds' history goes too (a
 // cut is a cut for both).
+int VulkanRenderer::upscaleModeRunning() const { return impl->upscaleMode; }
+
 void VulkanRenderer::resetTemporalHistory() {
     impl->fsrReset = true;           // (FSR 2's history too: ADR-0664)
+    impl->dlssReset = true;          // (and DLSS's: ADR-0665)
     impl->prevWindValid = false;     // (the motion's last-frame clocks: ADR-0662)
     impl->crowdPrevValid = false;
     impl->seaClockHad = false;
@@ -14089,6 +14249,7 @@ void VulkanRenderer::endFrame() {
     impl->taaHaveCamera = true;
     if (impl->taaFrame) ++impl->taaPhase;
     if (impl->fsrFrame) ++impl->fsrPhase;
+    if (impl->dlssFrame) ++impl->dlssPhase;
     impl->cpuPart(Impl::CP_OTHER);   // (drawFrame's tail, after the present)
     static const bool dumpStats = std::getenv("RT_DUMP_STATS") != nullptr;
     static int partFrames = 0;

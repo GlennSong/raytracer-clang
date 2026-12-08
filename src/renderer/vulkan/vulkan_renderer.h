@@ -68,6 +68,7 @@ public:
     void beginFrame() override;
     void setCamera(const CameraState& camera) override;
     void resetTemporalHistory() override;   // (ADR-0661)
+    int upscaleModeRunning() const override;   // (ADR-0665)
     void setLights(const SceneLighting& lighting) override;
     void drawMesh(MeshHandle handle, const Mat4& transform,
                   const RenderMaterial& material) override;
