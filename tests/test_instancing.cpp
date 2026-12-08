@@ -493,3 +493,40 @@ TEST_CASE(cover_behind_the_camera_reaches_the_rain_map_by_night) {
     CHECK(drawn.empty());
     CHECK(shadowOnly.size() == 1);
 }
+
+TEST_CASE(a_moving_groups_last_frame_poses_ride_row_for_row_through_the_culls) {
+    // ADR-0662: the temporal resolve's motion needs each drawn member's pose LAST FRAME beside this frame's. The
+    // blend hands it out at last frame's alpha, and the camera's cull and the occlusion cull keep the two lists in step.
+    InstanceGroup g;
+    for (uint64_t id = 0; id < 300; ++id) {
+        const Real x = static_cast<Real>(id % 20) * 6.0 - 60.0, z = -static_cast<Real>(id / 20) * 8.0 - 5.0;
+        g.prevIds.push_back(id);
+        g.prevTransforms.push_back(Mat4::translate(x, 0.3, z));
+        g.ids.push_back(id);
+        g.transforms.push_back(Mat4::translate(x + 0.4, 0.3, z - 0.2) * Mat4::rotateY(0.03));
+    }
+    const Vec3 eye(0, 2, 0);
+    const Mat4 vp = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0) * Mat4::lookAt(eye, eye + Vec3(0, 0, -1), Vec3(0, 1, 0));
+    const Frustum f = Frustum::fromViewProjection(vp);
+    const Real alpha = 0.6, prevAlpha = 0.6 - 0.75;   // (last frame was before this step's start: the blend runs back)
+    std::unordered_map<uint64_t, std::size_t> scratch;
+    std::vector<Mat4> blended, prevBlended, drawn, prevDrawn;
+    blendLikelyMembers(g, alpha, Vec3(0, 0.7, 0), 2.4, f, eye, 0.0, 0.0, nullptr, 0, scratch, blended, nullptr, &prevBlended,
+                       prevAlpha);
+    CHECK(blended.size() == prevBlended.size());
+    frustumCullInstances(blended, f, Vec3(0, 0.7, 0), 2.4, eye, 0.0, drawn, 0.0, nullptr, 0, nullptr, 0.0, &prevBlended, &prevDrawn);
+    CHECK(drawn.size() == prevDrawn.size());
+    CHECK(!drawn.empty() && drawn.size() < g.transforms.size());   // (the cull dropped some: the test means something)
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, [](const Vec3& lo, const Vec3&) { return lo.x > 0.0; }, nullptr, &prevDrawn);
+    CHECK(drawn.size() == prevDrawn.size());
+    int checked = 0;
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        // the member's own two poses: the one drawn and the one last frame are the same member's
+        const Real x0 = drawn[i].m[0][3] - (0.4 * alpha), x1 = prevDrawn[i].m[0][3] - (0.4 * prevAlpha);
+        CHECK(std::fabs(x0 - x1) < 1e-9);
+        const Real z0 = drawn[i].m[2][3] + (0.2 * alpha), z1 = prevDrawn[i].m[2][3] + (0.2 * prevAlpha);
+        CHECK(std::fabs(z0 - z1) < 1e-9);
+        ++checked;
+    }
+    CHECK(checked > 10);
+}

@@ -37,7 +37,10 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Vec3& cameraPos, Real maxDistance,
                           std::vector<Mat4>& out, Real minDistance = 0,
                           const CascadeFit* fits = nullptr, int fitCount = 0, std::vector<Mat4>* shadowOut = nullptr,
-                          Real shadowOnlyInside = 0);
+                          Real shadowOnlyInside = 0, const std::vector<Mat4>* prevIn = nullptr,
+                          std::vector<Mat4>* prevOut = nullptr);
+// (`prevIn`/`prevOut`, ADR-0662: each instance's pose last frame, row for row with `transforms`; the ones kept for `out`
+// are kept for `prevOut` in the same order)
 
 // THE CAMERA'S CULL (ADR-0581): a box the camera sees is drawn; one it does not see, but whose shadow can fall in this
 // frame's cascades (the casters' volume, sphereInAnyCascade round the box's sphere), is drawn shadow-only -- so a
@@ -59,7 +62,10 @@ bool castsShadow(const RenderMaterial& m);
 void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
                         const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
                         std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out,
-                        const std::vector<std::pair<uint32_t, uint32_t>>* ranges = nullptr);
+                        const std::vector<std::pair<uint32_t, uint32_t>>* ranges = nullptr, std::vector<Mat4>* prevOut = nullptr,
+                        Real prevAlpha = 0);
+// (`prevOut`, ADR-0662: each kept member's pose LAST FRAME, row for row with `out` -- the same blend at `prevAlpha`, the
+// frame's alpha less the steps since last frame; a member new this step, or one that jumped, stood where it is drawn)
 
 // THE AREAS A GROUP'S RUNS LEAVE TO BE TESTED (ADR-0587, InstanceGroup::runs): each run whose sphere may be drawn --
 // within `maxDistance` (0: any), not wholly nearer than `minDistance` (0: none), and seen by the camera or (with
@@ -73,10 +79,12 @@ bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3&
 // sees (`drawn`, frustumCullInstances' list) is tested by its own box (`hidden(lo, hi)`: occludedBox on the recent depth):
 // a hidden one leaves `drawn` -- for `shadowOut` (drawn shadow-only: its shadow may still fall where the camera sees),
 // or for nothing. The rest keep their order.
+// (`prevDrawn`, ADR-0662: last frame's poses row for row with `drawn`, kept alongside)
 template <typename Hidden>
 void occlusionCullMembers(std::vector<Mat4>& drawn, const Vec3& meshCenter, Real meshRadius, Hidden&& hidden,
-                          std::vector<Mat4>* shadowOut) {
+                          std::vector<Mat4>* shadowOut, std::vector<Mat4>* prevDrawn = nullptr) {
     std::size_t kept = 0;
+    const bool prev = prevDrawn && prevDrawn->size() == drawn.size();
     for (std::size_t i = 0; i < drawn.size(); ++i) {
         const Vec3 c = instanceCentre(drawn[i], meshCenter);
         const Real r = meshRadius * instanceScale(drawn[i]);
@@ -84,10 +92,14 @@ void occlusionCullMembers(std::vector<Mat4>& drawn, const Vec3& meshCenter, Real
             if (shadowOut) shadowOut->push_back(drawn[i]);
             continue;
         }
-        if (kept != i) drawn[kept] = drawn[i];
+        if (kept != i) {
+            drawn[kept] = drawn[i];
+            if (prev) (*prevDrawn)[kept] = (*prevDrawn)[i];
+        }
         ++kept;
     }
     drawn.resize(kept);
+    if (prev) prevDrawn->resize(kept);
 }
 
 // The tier crossfade's dither (FLAG_LOD_BAND, ADR-0226): `m` drawn at `share` of its pixels, uniformly over a
@@ -133,6 +145,11 @@ private:
     // a moving group's instances between their last step and this one (InstanceGroup::ids), and the lookup by id when
     // the order changed between bakes
     std::vector<Mat4> lerpScratch_;
+    // THE MOTION (ADR-0662): a moving group's members' poses LAST FRAME, row for row with lerpScratch_, then with
+    // instanceScratch_; and the drawn moment last frame (sim seconds), which says how far back that is
+    std::vector<Mat4> prevLerpScratch_, prevScratch_;
+    double lastDrawnTime_ = 0.0;
+    bool haveLastDrawn_ = false;
     std::vector<std::pair<uint32_t, uint32_t>> runRanges_;   // (a group's runs left to test, ADR-0587)
     std::unordered_map<uint64_t, std::size_t> prevById_;
     DrawIndex drawIndex_;   // static drawables by world cell (draw_index.h)

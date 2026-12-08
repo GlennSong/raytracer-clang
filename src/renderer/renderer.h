@@ -1118,6 +1118,17 @@ public:
         // slope, a signal's state, read only by the Vulkan shaders -- must not reach its model matrix as a w)
         for (Mat4 m : transforms) { m.m[3][0] = m.m[3][1] = m.m[3][2] = 0; drawMesh(handle, m, material); }
     }
+    // A MOVING DRAW (ADR-0662): the same draw, with where it stood LAST FRAME beside it (an instance's pose then, row for
+    // row), so the backend can write each pixel's motion for the temporal resolve. The render system works the last
+    // frame's pose out from the step poses it already blends between. A backend without motion draws it as still.
+    virtual void drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& /*prevTransform*/,
+                                const RenderMaterial& material) {
+        drawMesh(handle, transform, material);
+    }
+    virtual void drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                         const std::vector<Mat4>& /*prevTransforms*/, const RenderMaterial& material) {
+        drawMeshInstanced(handle, transforms, material);
+    }
     virtual void setReflectionProbes(const std::vector<ReflectionProbe>& /*probes*/) {}
     // RAY-TRACED REFLECTIONS (ADR-0376): what a reflection ray may hit -- the near instances, nearest first, as the
     // engine picked them (raytrace rules, lights.lua) -- held until the next call. `memoryShare`: the most of the device
@@ -1408,6 +1419,11 @@ public:
     // off for good (the A/B); `overlay taa on|off` and the Debug window's
     // checkbox switch it live.
     bool temporalAAEnabled = true;
+    // THE MOTION OF MOVING THINGS (ADR-0662): the render system hands each moving draw's pose last frame to the
+    // backend (drawMeshMoving), so the temporal resolve follows a car or a walker, not only the camera. Off (the A/B,
+    // `overlay motion off`; RT_NO_MOTION=1 at start): every draw counts as still, as in ADR-0661. By source, bits (the
+    // A/B one kind at a time, `overlay motion <0-7>`): 1 entities, 2 instance groups, 4 the GPU crowd.
+    int motionSources = 7;
     // Forget the history: the next frame starts it afresh from itself. Called on
     // a teleport, a switch of camera and a level load; the backend also calls it
     // on a resize, a skip of the clock, and when the camera jumps or changes lens.
