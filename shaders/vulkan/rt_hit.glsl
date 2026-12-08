@@ -77,12 +77,44 @@ vec3 rtVertexColor(Words vb, uint stride, uint packed, uint v) {
     return vec3(uintBitsToFloat(vb.w[b + 11]), uintBitsToFloat(vb.w[b + 12]), uintBitsToFloat(vb.w[b + 13]));
 }
 
-// is the sun hidden from p? (any hit in the near scene; beyond it, the cascades' word is not available here)
-float rtSunVisible(vec3 p, vec3 n, vec3 toSun) {
+// WHAT OF THE SUN REACHES p: 0 behind anything solid in the near scene (beyond it, the cascades' word is not available
+// here); through glass, the pane nearest the sun's transmittance less what its face reflects at the sun's angle --
+// mesh_shadow_glass.frag's rule for the screen's sun (ADR-0658), so a probe and the screen agree on a sun patch behind
+// a window (ADR-0660; until then the rays' sun passed every pane undimmed). One pane, as the glass map keeps one; a
+// facade's front-only pane counts only met from its front, as every ray takes it (rtCandidateFacesRay)
+vec3 rtSunThrough(vec3 p, vec3 n, vec3 toSun) {
+    const vec3 o = p + n * 0.05;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_SOLID, p + n * 0.05, 0.01, toSun, 2000.0);
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_SOLID, o, 0.01, toSun, 2000.0);
     RT_TRACE(q, toSun);
-    return rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+    if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
+    rayQueryEXT gq;
+    rayQueryInitializeEXT(gq, nearScene, gl_RayFlagsNoOpaqueEXT, RT_MASK_GLASS, o, 0.01, toSun, 2000.0);
+    float far = -1.0;
+    vec3 t = vec3(1.0);
+    while (rayQueryProceedEXT(gq)) {
+        if (rayQueryGetIntersectionTypeEXT(gq, false) != gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+        const int id = rayQueryGetIntersectionInstanceCustomIndexEXT(gq, false);
+        if ((inst[id].flags & 128u) != 0u && !rtCandidateFacesRay(gq, toSun)) continue;   // (FLAG_FRONT_ONLY, from behind)
+        const float d = rayQueryGetIntersectionTEXT(gq, false);
+        if (d <= far) continue;
+        far = d;
+        // (the face's cosine to the sun, either side; Schlick from glass's 4 % head-on)
+        RtInst I = inst[id];
+        Words ib = Words(I.indices);
+        Words vb = Words(I.vertices);
+        const int prim = rayQueryGetIntersectionPrimitiveIndexEXT(gq, false);
+        const mat4x3 o2w = rayQueryGetIntersectionObjectToWorldEXT(gq, false);
+        const uint i0 = ib.w[prim * 3], i1 = ib.w[prim * 3 + 1], i2 = ib.w[prim * 3 + 2];
+        const vec3 w0 = o2w * vec4(rtVertexPos(vb, I.strideWords, i0), 1.0), w1 = o2w * vec4(rtVertexPos(vb, I.strideWords, i1), 1.0),
+                   w2 = o2w * vec4(rtVertexPos(vb, I.strideWords, i2), 1.0);
+        const vec3 fn = cross(w1 - w0, w2 - w0);
+        const float len = length(fn);
+        const float c = len > 1e-12 ? abs(dot(fn / len, toSun)) : 1.0;
+        const float F = 0.04 + 0.96 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
+        t = vec3(clamp((1.0 - 0.4 * clamp(uintBitsToFloat(I.opacityBits), 0.0, 1.0)) * (1.0 - F), 0.0, 1.0));
+    }
+    return t;
 }
 
 // The hit's surface: where it is, its normal toward the ray, its albedo, material and glow
@@ -151,8 +183,8 @@ vec3 rtShade(RtSurface s, vec3 dir, vec3 indirect) {
     vec3 f0 = mix(vec3(0.04), s.albedo, s.metallic);
     vec3 sunShadow = vec3(1.0);
     if (g.counts.x > 0 && int(g.lights[0].typeRange.x) == 1 && dot(s.N, g.lights[0].directionInner.xyz) > 0.0)
-        sunShadow = vec3(rtSunVisible(s.P, s.N, normalize(g.lights[0].directionInner.xyz)) *
-                         cloudShadow(s.P, normalize(g.lights[0].directionInner.xyz)));   // (ADR-0387)
+        sunShadow = rtSunThrough(s.P, s.N, normalize(g.lights[0].directionInner.xyz)) *
+                    cloudShadow(s.P, normalize(g.lights[0].directionInner.xyz));   // (ADR-0387)
     lightMinDist = 0.3;   // (a lamp head's size: a ray's hit is lit from no nearer, the reflections' and the probes' alike)
     lightWorldFirst = (rtHitLook & 4u) != 0u;   // (the lamps round the camera, whatever way it faces: ADR-0640)
     vec3 direct = evaluateLighting(s.P, s.N, Vh, s.albedo, s.metallic, s.rough, f0, sunShadow, 0.0);
