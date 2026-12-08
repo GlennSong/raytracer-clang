@@ -1424,6 +1424,10 @@ public:
     // `overlay motion off`; RT_NO_MOTION=1 at start): every draw counts as still, as in ADR-0661. By source, bits (the
     // A/B one kind at a time, `overlay motion <0-7>`): 1 entities, 2 instance groups, 4 the GPU crowd.
     int motionSources = 7;
+    // THE RESOLVE'S GUARDS (ADR-0663), bits: 1 the reactive mask (glass, rain, particles, water take more of the new
+    // frame), 2 the open sky (the clouds keep their own history), 4 disocclusion (what a mover uncovered forgets it).
+    // `overlay taaguards <0-7>` (on: 7) for the A/B.
+    int taaGuards = 7;
     // Forget the history: the next frame starts it afresh from itself. Called on
     // a teleport, a switch of camera and a level load; the backend also calls it
     // on a resize, a skip of the clock, and when the camera jumps or changes lens.

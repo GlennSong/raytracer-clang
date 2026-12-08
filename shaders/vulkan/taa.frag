@@ -28,6 +28,7 @@ layout(set = 1, binding = 4) uniform sampler2D motionTex;    // uv this frame le
 
 layout(push_constant) uniform Push {
     vec4 p;   // x the new frame's weight, y 1: the history is valid, z 1: mix the SSR in, w the history's rescale
+    vec4 q;   // (ADR-0663) x the reactive mask's pull, y the open sky's, z the disocclusion's, w 1: show them (view 20)
 } pc;
 
 layout(location = 0) in vec2 inUV;
@@ -104,13 +105,16 @@ void main() {
         return;
     }
     vec3 centre = fetchNew(p);
-    float alpha = texelFetch(hdrTex, p, 0).a;
-    if (pc.p.y < 0.5) { outColor = vec4(centre, alpha); return; }   // no history: the frame as it is
+    // THE ALPHA (ADR-0663): in, the reactive mask (the scene pass's alpha: 1 opaque or sky, less where glass, rain,
+    // particles or water lie over it); out, the pixel's own motion apart from the camera's, in pixels, which the next
+    // frame reads back from the history to see whether what it remembers there was something else (disocclusion)
+    if (pc.p.y < 0.5) { outColor = vec4(centre, 0.0); return; }   // no history: the frame as it is
 
     // the neighbourhood's box (compressed, YCoCg), and the nearest depth round the pixel (reverse-Z: the largest)
     vec3 m1 = vec3(0.0), m2 = vec3(0.0);
     float nearest = -1.0;
     ivec2 nearestAt = p;
+    float reactive = 0.0;   // (the mask, widened to the 3x3: a pane's edge is marked on both sides)
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             ivec2 q = p + ivec2(x, y);
@@ -119,6 +123,7 @@ void main() {
             m2 += c * c;
             float d = texelFetch(depthTex, clamp(q, ivec2(0), gSize - 1), 0).r;
             if (d > nearest) { nearest = d; nearestAt = clamp(q, ivec2(0), gSize - 1); }
+            reactive = max(reactive, 1.0 - texelFetch(hdrTex, clamp(q, ivec2(0), gSize - 1), 0).a);
         }
     m1 /= 9.0;
     vec3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
@@ -129,24 +134,33 @@ void main() {
     // un-jittered device position and the nearest depth, into last frame's clip
     vec2 uv = (vec2(p) + 0.5) / vec2(gSize);
     const vec2 motion = texelFetch(motionTex, nearestAt, 0).rg;
-    vec2 prevUv;
-    bool behind = false;
-    if (motion.x < 1000.0) {
-        prevUv = uv - motion;
-    } else {
-        vec2 ndc = uv * 2.0 - 1.0 - g.taaJitter.xy;
-        vec4 prevClip = g.taaReproject * vec4(ndc, nearest, 1.0);
-        vec2 prevNdc = prevClip.xy / prevClip.w;
-        prevUv = uv - (ndc - prevNdc) * 0.5;
-        behind = prevClip.w <= 0.0;
-    }
+    vec2 ndc = uv * 2.0 - 1.0 - g.taaJitter.xy;
+    vec4 prevClip = g.taaReproject * vec4(ndc, nearest, 1.0);
+    vec2 camUv = uv - (ndc - prevClip.xy / prevClip.w) * 0.5;   // where the camera's motion alone puts it
+    vec2 prevUv = motion.x < 1000.0 ? uv - motion : camUv;
+    const bool behind = motion.x >= 1000.0 && prevClip.w <= 0.0;
+    // its own motion, the camera's taken out (0 for the still world however the camera moves)
+    const float ownPx = motion.x < 1000.0 && prevClip.w > 0.0 ? length((camUv - prevUv) * vec2(gSize)) : 0.0;
     if (behind || any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)))) {
-        outColor = vec4(centre, alpha);   // (it was off the screen: nothing to remember)
+        outColor = vec4(centre, ownPx);   // (it was off the screen: nothing to remember)
         return;
     }
+    // DISOCCLUSION (ADR-0663): what the history holds there moved differently from this pixel -- a walker's last
+    // place, now the wall behind it: that memory is of something else, so take the new frame
+    const float histOwn = textureLod(historyTex, prevUv, 0.0).a;
+    const float disocc = smoothstep(0.15, 0.6, abs(histOwn - ownPx));
+    // THE OPEN SKY: all nine at the far plane -- the clouds there keep their own history and drift with no motion here
+    const float sky = nearest <= 0.0 ? 1.0 : 0.0;
+    const float pull = max(max(reactive * pc.q.x, sky * pc.q.y), disocc * pc.q.z);
+    const float weight = mix(pc.p.x, 1.0, pull);
+    // ...and a tighter box where the memory is suspect, so what survives of it is close to the new frame
+    const vec3 lo2 = mix(lo, m1 - 0.5 * sigma, disocc), hi2 = mix(hi, m1 + 0.5 * sigma, disocc);
     vec3 hist = historyCatmullRom(prevUv) * pc.p.w;
-    hist = fromYCoCg(clipToBox(toYCoCg(compress(hist)), lo, hi));
-    vec3 result = expand(mix(hist, compress(centre), pc.p.x));
+    hist = fromYCoCg(clipToBox(toYCoCg(compress(hist)), lo2, hi2));
+    vec3 result = expand(mix(hist, compress(centre), weight));
     if (any(isnan(result)) || any(isinf(result))) result = centre;
-    outColor = vec4(result, alpha);
+    // DEBUG VIEW 20 (ADR-0663): red the reactive mask, green the open sky, blue disocclusion (the history's colour is
+    // then this picture, but its alpha -- all the next frame reads of it here -- stays true)
+    if (pc.q.w > 0.5) { outColor = vec4(reactive, sky * 0.25, disocc, ownPx); return; }
+    outColor = vec4(result, ownPx);
 }

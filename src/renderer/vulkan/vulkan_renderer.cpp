@@ -316,6 +316,7 @@ struct CloudUniformsGPU {
 constexpr float kMotionNone = 30000.0f;
 // ...and the debug view that shows it (`view 19`): taa.frag draws it in place of the resolve
 constexpr int kMotionView = 19;
+constexpr int kTaaMaskView = 20;   // the resolve's guards: reactive, open sky, disocclusion (ADR-0663)
 
 struct MeshPush {
     // The model matrix moved to the instance buffer (ADR-0097); these 64 bytes carry the
@@ -860,6 +861,8 @@ struct VulkanRenderer::Impl {
     float taaPrevPreExposure = 1.0f;        // last frame's pre-exposure: the history is rescaled by this frame's over it
     bool createTaaResources();              // (init and every resize)
     void destroyTaaTargets();               // (the size-dependent half)
+    bool taaMaskView = false;   // debug view 20 this frame (ADR-0663)
+    int taaGuards = 7;          // Renderer::taaGuards, as set for the frame
     void recordTaa(VkCommandBuffer cmd);
 
     // Offscreen HDR scene target (Phase 5): geometry + sky render here in linear
@@ -3989,7 +3992,7 @@ void VulkanRenderer::Impl::recordSsr(VkCommandBuffer cmd) {
 // ---- TEMPORAL ANTI-ALIASING (ADR-0661) ----------------------------------------------------------------------------
 // The resolve's push: x the new frame's weight in the blend, y 1 when the history is valid, z 1 to mix the screen-space
 // reflection in first (as the composite would), w the history's rescale (this frame's pre-exposure over last frame's)
-struct TaaPush { float p[4]; };
+struct TaaPush { float p[8]; };   // (taa.frag's p and q)
 
 void VulkanRenderer::Impl::destroyTaaTargets() {
     for (int h = 0; h < 2; ++h) {
@@ -4186,8 +4189,19 @@ void VulkanRenderer::Impl::recordTaa(VkCommandBuffer cmd) {
         return e ? std::clamp(static_cast<float>(std::atof(e)), 0.02f, 1.0f) : 0.1f;
     }();
     const float preExposure = std::max(cpuGlobals.cameraPosition[3], 1e-30f);
+    // THE GUARDS (ADR-0663): how far each pulls the weight toward the new frame -- the reactive mask (glass, rain,
+    // particles, water), the open sky (the clouds' own history), disocclusion; RT_TAA_REACTIVE / _SKY / _DISOCC tune,
+    // `overlay taaguards <0-7>` switches them (bits 1, 2, 4) for the A/B
+    auto envPull = [](const char* name, float dflt) {
+        const char* e = std::getenv(name);
+        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : dflt;
+    };
+    static const float kReactive = envPull("RT_TAA_REACTIVE", 0.6f), kSky = envPull("RT_TAA_SKY", 0.5f),
+                       kDisocc = envPull("RT_TAA_DISOCC", 0.8f);
     TaaPush push{{kWeight, taaHistValid ? 1.0f : 0.0f, taaSsrFrame ? 1.0f : 0.0f,
-                  taaHistValid ? preExposure / std::max(taaPrevPreExposure, 1e-30f) : 1.0f}};
+                  taaHistValid ? preExposure / std::max(taaPrevPreExposure, 1e-30f) : 1.0f,
+                  (taaGuards & 1) ? kReactive : 0.0f, (taaGuards & 2) ? kSky : 0.0f, (taaGuards & 4) ? kDisocc : 0.0f,
+                  taaMaskView ? 1.0f : 0.0f}};
     vkCmdPushConstants(cmd, taaPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaPush), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
@@ -6976,7 +6990,10 @@ bool VulkanRenderer::Impl::createPipeline() {
     blendAttachments[0].srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
     blendAttachments[0].dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blendAttachments[0].colorBlendOp = VK_BLEND_OP_ADD;
-    blendAttachments[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    // THE REACTIVE MASK (ADR-0663), in the HDR image's alpha: the opaque scene and the sky write 1, and each layer of
+    // glass, rain, particles over it multiplies it by (1 - its alpha), so 1 - alpha is how much of the pixel is
+    // something the history cannot follow (taa.frag takes more of the new frame there)
+    blendAttachments[0].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
     blendAttachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
     blendAttachments[0].alphaBlendOp = VK_BLEND_OP_ADD;
     blendAttachments[1].colorWriteMask = 0;   // don't write the normal G-buffer
@@ -6985,7 +7002,13 @@ bool VulkanRenderer::Impl::createPipeline() {
         depthStencil.depthWriteEnable = VK_TRUE;
         blendAttachments[1].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                              VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        // (water marks the mask by a fixed share, not its alpha: its waves move with no motion of their own, and a
+        //  near-opaque sea would otherwise lose all its history and shimmer)
+        blendAttachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_CONSTANT_ALPHA;
+        blend.blendConstants[3] = 0.35f;
         tresult = createTwin(&waterPipeline, &waterPipelinePacked);
+        blendAttachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        blend.blendConstants[3] = 0.0f;
         depthStencil.depthWriteEnable = VK_FALSE;
         blendAttachments[1].colorWriteMask = 0;
     }
@@ -12453,8 +12476,14 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     impl->taaCamera = camera;
     static const bool taaOff = [] { const char* e = std::getenv("RT_TAA"); return e && e[0] == '0'; }();
     // (debug view 19, the motion (ADR-0662), is drawn BY the resolve pass: it runs, and shows the motion target)
-    impl->taaFrame = !taaOff && temporalAAEnabled && (debugView == 0 || debugView == kMotionView) && wireframe == 0 &&
+    impl->taaFrame = !taaOff && temporalAAEnabled &&
+                     (debugView == 0 || debugView == kMotionView || debugView == kTaaMaskView) && wireframe == 0 &&
                      impl->taaPipeline != VK_NULL_HANDLE;
+    // (view 20, the guards (ADR-0663), is the resolve itself showing its mask: the history's alpha stays true, its
+    //  colour is the picture -- so leaving the view starts the history afresh)
+    if (impl->taaMaskView && debugView != kTaaMaskView) impl->taaHistValid = false;
+    impl->taaMaskView = debugView == kTaaMaskView;
+    impl->taaGuards = taaGuards;
     if (!impl->taaFrame) impl->taaHistValid = false;   // (back on later: it starts afresh, not from a stale image)
     if (debugView == kMotionView) impl->taaHistValid = false;   // (the motion view writes the history: not a frame)
     double jx = 0.0, jy = 0.0;
