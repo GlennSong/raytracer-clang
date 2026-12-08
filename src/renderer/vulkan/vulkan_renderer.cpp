@@ -333,7 +333,8 @@ struct CompositePush {
     float    gradeSaturation;
     int32_t  bloomEnabled;
     float    bloomIntensity;
-    int32_t  unused0[2];     // (the AO multiply's, gone: mesh.frag occludes the indirect light, ADR-0651)
+    float    taaSharpen;     // the temporal resolve's sharpen (ADR-0661): 0 none (no resolve this frame)
+    int32_t  unused0;        // (the AO multiply's other, gone: mesh.frag occludes the indirect light, ADR-0651)
     int32_t  ssrEnabled;
     int32_t  lensEnabled;
     float    lensK1;          // Brown radial distortion
@@ -822,6 +823,10 @@ struct VulkanRenderer::Impl {
     // exposure, bloom, DOF and the composite read it as they read the scene. Two history images: a frame writes one and
     // reads the other.
     VkRenderPass taaRenderPass = VK_NULL_HANDLE;
+    // ...and THE OVERLAYS AFTER IT: the scene pass's targets loaded again (a render pass compatible with the scene's, so
+    // the overlay pipeline draws in it over sceneFramebuffer), for the debug gizmos, which must not be blended into the
+    // history (they would trail) nor jittered (mesh.vert draws them with viewProjectionNoJitter)
+    VkRenderPass overlayRenderPass = VK_NULL_HANDLE;
     VkDescriptorSetLayout taaSetLayout = VK_NULL_HANDLE;
     VkDescriptorPool taaPool = VK_NULL_HANDLE;
     std::array<VkDescriptorSet, 2> taaSets{};   // [h]: the set that reads history h
@@ -2824,6 +2829,42 @@ bool VulkanRenderer::Impl::createRenderPass() {
     if (vkCreateRenderPass(device, &info, nullptr, &renderPass) != VK_SUCCESS) {
         LOG_ERROR("[vulkan] vkCreateRenderPass failed");
         return false;
+    }
+
+    // THE OVERLAYS AFTER THE TEMPORAL RESOLVE (ADR-0661): the same three targets in the same formats (so the scene
+    // pass's pipelines and framebuffer serve), all loaded and left where the resolve and the post passes expect them;
+    // the depth only attached (the overlays neither test nor write it)
+    {
+        std::array<VkAttachmentDescription, 3> oa{color, normal, depth};
+        oa[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+        oa[0].initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        oa[1].initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        VkAttachmentReference oDepthRef{2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        VkSubpassDescription osub = subpass;
+        osub.pDepthStencilAttachment = &oDepthRef;
+        std::array<VkSubpassDependency, 2> od{};
+        // in: the resolve's copy into the HDR image, and every read of the targets so far, are done
+        od[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        od[0].dstSubpass = 0;
+        od[0].srcStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        od[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        od[0].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        od[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        // out: what it drew is visible to the post passes
+        od[1].srcSubpass = 0;
+        od[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        od[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        od[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        od[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        od[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        VkRenderPassCreateInfo oi = info;
+        oi.pAttachments = oa.data();
+        oi.pSubpasses = &osub;
+        oi.pDependencies = od.data();
+        if (vkCreateRenderPass(device, &oi, nullptr, &overlayRenderPass) != VK_SUCCESS) {
+            LOG_ERROR("[vulkan] the overlays' render pass creation failed");
+            return false;
+        }
     }
 
     // THE DEPTH PREPASS's (ADR-0651): the normal target (what the occlusion reads, gbuffer.glsl prepassEncode) and
@@ -9042,8 +9083,10 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         }
         recordGeometry(water, waterPipeline, waterPipelinePacked, /*wire=*/false, /*countStats=*/true);
         recordGeometry(transparent, transparentPipeline, transparentPipelinePacked, /*wire=*/false, /*countStats=*/true);
-        // Debug gizmos on top, after everything, with depth off (ADR-0061).
-        recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
+        // Debug gizmos on top, after everything, with depth off (ADR-0061) -- after the temporal resolve when it runs
+        // (ADR-0661: below)
+        if (!taaFrame || !taaPipeline)
+            recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
         if (wireframeFrame == 2)
             recordGeometry(allItems, wirePipeline, wirePipelinePacked, /*wire=*/true, /*countStats=*/false);
     }
@@ -9150,6 +9193,18 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // THE TEMPORAL RESOLVE (ADR-0661): the frame with its reflections, blended into its history and copied back over the
     // HDR image, before anything reads it to meter, bloom, blur or show it
     recordTaa(cmd);
+    if (taaFrame && taaPipeline && !overlay.empty()) {   // ...and the debug gizmos over the resolved frame, un-jittered
+        VkRenderPassBeginInfo orp{};
+        orp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        orp.renderPass = overlayRenderPass;
+        orp.framebuffer = sceneFramebuffer;
+        orp.renderArea.extent = swapchainExtent;
+        vkCmdBeginRenderPass(cmd, &orp, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &scissor);
+        recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
+        vkCmdEndRenderPass(cmd);
+    }
     gpuMark(cmd, 7);
     recordLumHistogram(cmd);   // the frame's brightness, for the auto exposure (ADR-0368)
     // Bloom reads the scene output (always run so its view stays sampleable; composite gates whether it's applied).
@@ -9192,6 +9247,16 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.lensAspect = lensAspect;
     cpush.debugView = debugViewFrame;
     cpush.dofEnabled = dofEnabledFrame ? 1 : 0;
+    {
+        // THE RESOLVE'S SHARPEN (ADR-0661): the history's blend of jittered frames is about a pixel's box filter, which
+        // softens fine texture; this gives back `taaSharpen` of each pixel's difference from its four neighbours,
+        // held within their range (no halo). RT_TAA_SHARPEN=<0..1> sets it, 0 off
+        static const float kSharpen = [] {
+            const char* e = std::getenv("RT_TAA_SHARPEN");
+            return e ? std::clamp(static_cast<float>(std::atof(e)), 0.0f, 1.0f) : 0.5f;
+        }();
+        cpush.taaSharpen = taaFrame && taaPipeline && !dofEnabledFrame ? kSharpen : 0.0f;
+    }
     cpush.underwater[0] = underwater.active ? 1.0f : 0.0f;
     cpush.underwater[1] = underwater.surfaceY;
     cpush.underwater[2] = std::max(0.5f, underwater.visibility);
@@ -10425,6 +10490,8 @@ void VulkanRenderer::shutdown() {
     impl->taaPool = VK_NULL_HANDLE;
     impl->taaSetLayout = VK_NULL_HANDLE;
     impl->taaRenderPass = VK_NULL_HANDLE;
+    if (impl->overlayRenderPass) vkDestroyRenderPass(impl->device, impl->overlayRenderPass, nullptr);
+    impl->overlayRenderPass = VK_NULL_HANDLE;
 
     // Volumetric-cloud resources (size-independent parts).
     if (impl->cloudMarchPipeline) vkDestroyPipeline(impl->device, impl->cloudMarchPipeline, nullptr);

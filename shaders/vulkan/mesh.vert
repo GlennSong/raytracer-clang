@@ -255,7 +255,9 @@ void main() {
     outColor = signalLit > 0.5 ? inColor.rgb * 8.0 : signalLit < -0.5 ? inColor.rgb * 0.06 : inColor.rgb;   // (a lit signal lamp: see mesh.frag)
     if (lampGain > 0.0) outColor = lampColor * (2.0 + lampGain);   // (a lit vehicle lamp: see mesh.frag)
     if ((pc.surfaceFlags.y & (1u << 24)) != 0u) outColor = vec3(inColor.r);   // (an impostor's shade; g carries its cell)
-    gl_Position = g.viewProjection * world;
+    // (a debug overlay, FLAG_OVERLAY, is drawn after the temporal resolve with the camera as it is, not jittered:
+    // ADR-0661)
+    gl_Position = ((pc.surfaceFlags.y & 8u) != 0u ? g.viewProjectionNoJitter : g.viewProjection) * world;
     // ...and past the far plane the rings are held ON it (reverse-Z: the far plane is depth 0, which the depth test
     // passes and every later pass reads as sky), so the sea runs on into the haze instead of ending in a line; the
     // haze itself reads the true distance (outWorldPos)

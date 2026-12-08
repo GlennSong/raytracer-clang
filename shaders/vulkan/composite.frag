@@ -27,8 +27,8 @@ layout(push_constant) uniform Push {
     float gradeSaturation;
     int   bloomEnabled;
     float bloomIntensity;
-    int   unused0;          // (the AO multiply's two, gone: mesh.frag occludes the indirect light, ADR-0651)
-    int   unused1;
+    float taaSharpen;       // the temporal resolve's sharpen (ADR-0661): 0 none
+    int   unused1;          // (the AO multiply's other, gone: mesh.frag occludes the indirect light, ADR-0651)
     int   ssrEnabled;
     int   lensEnabled;
     float lensK1;
@@ -228,6 +228,15 @@ void main() {
         hdr = vec3(texture(dofTex, uvR).r, texture(dofTex, uvG).g, texture(dofTex, uvB).b);
     else
         hdr = vec3(texture(hdrTex, uvR).r, texture(hdrTex, uvG).g, texture(hdrTex, uvB).b);
+    // THE TEMPORAL RESOLVE'S SHARPEN (ADR-0661): its blend of jittered frames is about a pixel's box filter; give back
+    // a share of each pixel's difference from its four neighbours, kept within their range so no edge rings
+    if (pc.taaSharpen > 0.0) {
+        vec2 t = 1.0 / vec2(textureSize(hdrTex, 0));
+        vec3 n = texture(hdrTex, uvG + vec2(0.0, -t.y)).rgb, s = texture(hdrTex, uvG + vec2(0.0, t.y)).rgb;
+        vec3 e = texture(hdrTex, uvG + vec2(t.x, 0.0)).rgb, w = texture(hdrTex, uvG + vec2(-t.x, 0.0)).rgb;
+        vec3 lo = min(hdr, min(min(n, s), min(e, w))), hi = max(hdr, max(max(n, s), max(e, w)));
+        hdr = clamp(hdr + pc.taaSharpen * (hdr - 0.25 * (n + s + e + w)), lo, hi);
+    }
     if (pc.ssrEnabled != 0) {
         vec4 ssr = texture(ssrTex, uvG);
         hdr = mix(hdr, ssr.rgb, clamp(ssr.a, 0.0, 1.0));
