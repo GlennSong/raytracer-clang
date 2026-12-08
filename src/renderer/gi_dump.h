@@ -54,17 +54,22 @@ inline void giOctEncodeCpu(Vec3 n, float& u, float& v) {
     v = static_cast<float>(pz);
 }
 
-// a probe slot's stored E / pi toward `dir`, its luminance (the nearest texel of its 6 x 6 tile)
-inline float giDumpLuminance(const GiProbeDump& d, int slot, const Vec3& dir) {
+// a probe slot's stored E / pi toward `dir`, red green blue (the nearest texel of its 6 x 6 tile)
+inline Vec3 giDumpRgb(const GiProbeDump& d, int slot, const Vec3& dir) {
     float u, v;
     giOctEncodeCpu(dir, u, v);
     const int tx = std::min(5, std::max(0, static_cast<int>((u * 0.5f + 0.5f) * 6.0f)));
     const int ty = std::min(5, std::max(0, static_cast<int>((v * 0.5f + 0.5f) * 6.0f)));
     const int x = (slot % d.perRow) * 8 + 1 + tx, y = (slot / d.perRow) * 8 + 1 + ty;
     const std::size_t at = (static_cast<std::size_t>(y) * static_cast<std::size_t>(d.perRow * 8) + static_cast<std::size_t>(x)) * 4;
-    if (at + 2 >= d.irradiance.size()) return 0.0f;
-    return 0.2126f * giHalfToFloat(d.irradiance[at]) + 0.7152f * giHalfToFloat(d.irradiance[at + 1]) +
-           0.0722f * giHalfToFloat(d.irradiance[at + 2]);
+    if (at + 2 >= d.irradiance.size()) return Vec3(0, 0, 0);
+    return Vec3(giHalfToFloat(d.irradiance[at]), giHalfToFloat(d.irradiance[at + 1]), giHalfToFloat(d.irradiance[at + 2]));
+}
+
+// ...its luminance
+inline float giDumpLuminance(const GiProbeDump& d, int slot, const Vec3& dir) {
+    const Vec3 c = giDumpRgb(d, slot, dir);
+    return static_cast<float>(0.2126 * c.x + 0.7152 * c.y + 0.0722 * c.z);
 }
 
 // WHICH ROOM GRID HOLDS P, as the scene pass picks it (gi_common.glsl giRoomGridAt, for a point: no step off a
@@ -187,7 +192,10 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
         const char* state = !here || s[3] < 0 ? "unfilled" : s[3] < 0.5f ? "dead" : "live";
         float L[3];
         for (int j = 0; j < 3; ++j) L[j] = giDumpLuminance(d, slot, dirs[j]);
-        if (here) std::snprintf(line, sizeof line, " (%d %d %d) %s up %.4g down %.4g side %.4g |", gx, gy, gz, state, L[0], L[1], L[2]);
+        // (and the colour facing up: a gather's balance of sky and sunlit bounce, warm against blue -- ADR-0660)
+        const Vec3 up = giDumpRgb(d, slot, dirs[0]);
+        if (here) std::snprintf(line, sizeof line, " (%d %d %d) %s up %.4g down %.4g side %.4g, up rgb %.4g %.4g %.4g |", gx, gy, gz, state, L[0], L[1], L[2],
+                                up.x, up.y, up.z);
         else std::snprintf(line, sizeof line, " (%d %d %d) slot %d holds (%g %g %g %g) |", gx, gy, gz, slot, s[0], s[1], s[2], s[3]);
         out += line;
         if (here && s[3] >= 0.5f) {

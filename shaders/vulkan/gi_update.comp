@@ -122,6 +122,15 @@ void copyBorder(bool irr, ivec2 corner, int T, int lane) {
     }
 }
 
+// A HIT'S INDIRECT LIGHT (ambient-scaled): the probes' (last frames') by their coverage, the sky's past them. (A fresh
+// gathering -- pc.fresh, after a debug view that changes what the probes gather -- reads none of their old light: a debug
+// colour would otherwise ride on in the bounce, fading only as slowly as a closed room's bounces do; debug view 15 takes
+// none at all)
+vec3 hitFill(RtSurface s, vec3 probes, float cov) {
+    if (g.counts.w == 15) return vec3(0.0);
+    return mix(rtSkyFill(s), probes, pc.fresh > 0.5 ? 0.0 : cov) * g.ambient.rgb;
+}
+
 void main() {
     rtHitLook = uint(pc.hitLook);
     uint linear = (pc.first + gl_WorkGroupID.x) % max(pc.total, 1u);
@@ -197,12 +206,10 @@ void main() {
             hit.emission *= pc.glow;
             // (debug views 15 and 16, #384: what the probes gather with a hit's own bounce left out -- 15 -- or every hit
             // a neutral grey -- 16 -- shown as view 12 is: a leak through the bounce, or a hit's colour, by elimination)
-            if (g.counts.w == 16) hit.albedo = vec3(0.7);
-            // (a fresh gathering -- pc.fresh, after a debug view that changes what the probes gather -- reads none of
-            // their old light: a debug colour would otherwise ride on in the bounce, fading only as slowly as a closed
-            // room's bounces do)
-            vec3 fill = g.counts.w == 15 ? vec3(0.0) : mix(rtSkyFill(hit), probes, pc.fresh > 0.5 ? 0.0 : cov);
-            rad = rtShade(hit, dir, fill * g.ambient.rgb);
+            // (a neutral grey is a MATTE grey: a metal's or a glossy facade's own sheen left in made the grey world dark
+            // where the towers are -- the reference grey has no metal, no sheen and no glow, ADR-0657)
+            if (g.counts.w == 16) { hit.albedo = vec3(0.7); hit.metallic = 0.0; hit.rough = 1.0; hit.emission = vec3(0.0); }
+            rad = rtShade(hit, dir, hitFill(hit, probes, cov));
         }
     } else {
         dist = pc.maxDist;
@@ -234,7 +241,11 @@ void main() {
                 gnd.rough = 0.95;
                 gnd.back = false;
                 gnd.indoor = false;
-                rad = rtShade(gnd, dir, rtSkyFill(gnd) * g.ambient.rgb);
+                // (its indirect light as a structure hit's: the probes' where the boxes reach it -- the street's bounce off
+                // the facades, which the sky alone left out: ADR-0657 -- the sky's past them)
+                float gcov;
+                const vec3 gprobes = giIrradiance(gnd.P, gnd.N, -dir, gcov);
+                rad = rtShade(gnd, dir, hitFill(gnd, gprobes, gcov));
                 dist = t;
                 reach = t;
             }
@@ -271,9 +282,13 @@ void main() {
             : !missed ? vec3(0.0, 0.0, 1.0) : (dir.y > 0.35 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
     }
     // (a ray's light kept under 16 times the screen's white: a hit beside a lamp -- its own housing a hand's width
-    // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare)
+    // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare. Never
+    // under twice a white wall square-on to the sun, though, ADR-0660: the screen's white follows where the camera
+    // looks, and in a dark room or a debug view it fell under the sunlit street -- the probes' sun bounce was cut off)
     float lum = dot(rad, vec3(0.2126, 0.7152, 0.0722));
     float cap = 16.0 / max(g.cameraPosition.w, 1e-8);
+    if (g.counts.x > 0 && int(g.lights[0].typeRange.x) == 1)
+        cap = max(cap, 2.0 * dot(g.lights[0].colorOuter.rgb, vec3(0.2126, 0.7152, 0.0722)) * g.lights[0].positionIntensity.w / 3.14159265);
     if (lum > cap && !debugMisses) rad *= cap / lum;
     if (any(isnan(rad)) || any(isinf(rad))) rad = vec3(0.0);
     sDir[lane] = dir;
