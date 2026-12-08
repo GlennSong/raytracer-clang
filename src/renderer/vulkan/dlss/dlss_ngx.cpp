@@ -62,6 +62,28 @@ NVSDK_NGX_PerfQuality_Value perfQuality(Quality q) {
     return NVSDK_NGX_PerfQuality_Value_MaxQuality;
 }
 
+// THE NETWORK EACH MODE RUNS (ADR-0666). NVIDIA's defaults in 310.9 are preset K (the transformer) for DLAA, quality
+// and balanced, M for performance and L for ultra performance. M costs the 3080 2.1 ms at performance against K's 1.2
+// (and 3.4 ms at quality): it outweighs the smaller render, so performance ran slower than balanced. The engine hints K
+// for performance; the other modes keep NVIDIA's default (0). RT_DLSS_PRESET=<J|K|L|M> puts every mode on that one
+// network; RT_DLSS_PRESET=default gives NVIDIA's default everywhere (the A/B).
+unsigned int presetFor(const char* hint) {
+    static const int forced = [] {   // -1: unset; 0: NVIDIA's default everywhere; else that preset everywhere
+        const char* e = std::getenv("RT_DLSS_PRESET");
+        if (!e || !e[0]) return -1;
+        switch (e[0] | 0x20) {
+            case 'j': return static_cast<int>(NVSDK_NGX_DLSS_Hint_Render_Preset_J);
+            case 'k': return static_cast<int>(NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+            case 'l': return static_cast<int>(NVSDK_NGX_DLSS_Hint_Render_Preset_L);
+            case 'm': return static_cast<int>(NVSDK_NGX_DLSS_Hint_Render_Preset_M);
+            default: return 0;
+        }
+    }();
+    if (forced >= 0) return static_cast<unsigned int>(forced);
+    const bool performance = std::string(hint) == NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance;
+    return performance ? static_cast<unsigned int>(NVSDK_NGX_DLSS_Hint_Render_Preset_K) : 0u;
+}
+
 NVSDK_NGX_Resource_VK resource(const Image& i) {
     return NVSDK_NGX_Create_ImageView_Resource_VK(i.view, i.image, {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}, i.format,
                                                   i.width, i.height, i.written);
@@ -136,6 +158,11 @@ bool Upscaler::create(VkCommandBuffer cmd, uint32_t renderW, uint32_t renderH, u
     c.Feature.InTargetWidth = displayW;
     c.Feature.InTargetHeight = displayH;
     c.Feature.InPerfQualityValue = perfQuality(quality);
+    for (const char* hint : {NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_DLAA, NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Quality,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Balanced,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_Performance,
+                             NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_UltraPerformance})
+        NVSDK_NGX_Parameter_SetUI(p, hint, presetFor(hint));   // (0: NVIDIA's default for that mode)
     // HDR colour (already exposed: ADR-0366), motion at render size, not jittered, reverse-Z depth
     c.InFeatureCreateFlags = NVSDK_NGX_DLSS_Feature_Flags_IsHDR | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes |
                              NVSDK_NGX_DLSS_Feature_Flags_DepthInverted;
