@@ -813,8 +813,14 @@
       reflections (SSR is mixed in here rather than in the composite) and before the exposure meter, bloom and the
       composite, then is copied back over the HDR image. The shadow cascades, the glass map, the occlusion readback and
       the clouds keep the un-jittered camera. Off in the debug views and the wireframe; <code>overlay taa on|off</code>
-      switches it live, <code>RT_TAA=0</code> for good. Things that move on their own are not followed yet (motion
-      vectors are the plan's next step), so they smear a little.</td></tr>
+      switches it live, <code>RT_TAA=0</code> for good. Since ADR-0662 it also follows things that move on their own:
+      the depth prepass writes each pixel's <b>motion</b> (how far it moved on screen since last frame, camera and
+      object together) into a two-channel image, from where each draw stood last frame (the render system works that
+      out from the step poses it already blends; the GPU crowd from last frame's crowd clock; wind sway and the sea
+      from last frame's clocks), and the resolve reads the history there. Where the prepass drew nothing (sky, grass
+      cards beyond it) it falls back to the camera's motion. <code>view 19</code> shows the motion;
+      <code>overlay motion on|off</code> (or <code>0-7</code> by source) is the A/B, <code>RT_NO_MOTION=1</code> for
+      good.</td></tr>
     <tr><td>Occlusion reduce</td><td>The renderer's first compute pass: depth reduced to 16 px tiles for the CPU's
       occlusion culling (its own section below).</td></tr>
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
@@ -1689,6 +1695,7 @@ RenderMesh buildDebugLineMesh(const std::vector&lt;DebugDraw::Line&gt;&amp; line
     <tr><td><code>RT_NO_ROADS</code> / <code>_BUILDINGS</code> / <code>_SIM</code> / <code>_FOLIAGE</code></td><td>hide a class of geometry and read the difference off the stats</td></tr>
     <tr><td><code>mem?</code> (control channel)</td><td>GPU heaps, mesh bytes per vertex layout, upload totals</td></tr>
     <tr><td><code>view 9</code>, <code>view 10</code></td><td>debug views: roughness; the environment reflection alone (ADR-0376)</td></tr>
+    <tr><td><code>view 19</code></td><td>debug view: each pixel's motion since last frame (red sideways, green up/down, full at 8 px; dark blue where only the camera's motion is known) (ADR-0662)</td></tr>
     <tr><td><code>tools/walk_probe.py</code>, <code>tools/fly_probe.py</code></td><td>walk or fly the camera along a path and list the frames that hitch</td></tr>
     <tr><td><code>assets/levels/river_town.json</code>, <code>cloud_lab.json</code></td><td>the bench the November ADRs measure on (towers and a street at 22:00 and noon), and the cloud lab</td></tr>
     <tr><td><code>assets/levels/instancing_forest.json</code>, <code>forest.json</code></td><td>many light instances (draw-call bound) vs a few heavy trees (GPU bound)</td></tr>

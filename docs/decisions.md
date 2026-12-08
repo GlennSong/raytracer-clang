@@ -30141,3 +30141,81 @@ Cycles panorama; the pano's left/right orientation must be pinned first.
 
 **Not changed.** One full-screen pipeline maker (the clouds' lambda, hoisted to a member) builds the resolve; no
 second render-target system; the composite's SSR mix is the same mix, moved.
+
+## ADR-0662: Temporal anti-aliasing, step 2: each pixel's own motion, so the blend follows moving things
+
+**Status:** Accepted (2026-12-07). Step 2 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661.
+
+**Glossary.**
+- *Motion (motion vector):* how far a pixel's point moved on screen since last frame, the camera's motion and the
+  thing's own together, in screen units (uv).
+- *History:* last frame's resolved image, which the temporal resolve blends the new frame into (ADR-0661).
+- *Step pose:* where a thing stood at a fixed simulation step; the render system draws a blend of the last two
+  (`alpha` of the way between them).
+- *Prepass:* the depth-and-normals pass that runs before the scene pass.
+- *Disocclusion:* background uncovered this frame by a thing that moved away; it has no history of its own.
+
+**Context.** ADR-0661 reads the history where the camera's motion says the pixel's point was, so anything moving on
+its own (a walker, a bus, a swaying branch) was blended with what stood there before: soft, partly see-through,
+trailing.
+
+**Decision.** The depth prepass writes each pixel's motion into a two-channel half-float image (its second colour
+output); the resolve reads the history at `uv - motion`, taken at the nearest-depth pixel in the 3×3 so edges follow
+the thing in front. Where the prepass drew nothing the image holds "none", and the camera's motion is used as before.
+
+Where each thing stood last frame comes from what already exists, never from a new cache:
+- *Entities and instance groups:* the render system already blends step poses with `alpha`. Last frame was drawn
+  `frameDelta` earlier, so its pose is the same blend at `alpha - frameDelta/fixedStep` (applied when that is within
+  four steps back; otherwise the draw counts as still). It hands that pose beside the current one through
+  `drawMeshMoving` / `drawMeshInstancedMoving`; the instance-group culls keep the two lists row for row. The renderer
+  only consumes it. A still draw goes on through `drawMesh`.
+- *In the Vulkan renderer:* last frame's rows are appended after the frame's instance rows in the same per-frame
+  buffer (set 0 binding 24). The push constant's morph fields, unused outside grass, say a draw has them and where
+  (no push-constant growth).
+- *The GPU crowd:* `crowd.comp` evaluates each agent again at last frame's crowd clock and posed-tick fraction (in
+  the cull push's far-plane slot, so the crowd now culls on five planes) and writes that pose beside its rows
+  (binding 25).
+- *Wind sway and the sea:* the vertex shader evaluates them again with last frame's clocks, kept in the globals.
+- *Grass cards and impostors:* camera motion only.
+- The motion shader path is a specialisation constant switched on only in the prepass pipelines; the scene pass is
+  unchanged.
+
+Debug `view 19` shows the motion: red sideways, green up/down (full at 8 px), dark blue where only the camera's
+motion is known. `overlay motion on|off` is the A/B (or `0-7` by source: 1 entities, 2 instance groups, 4 the crowd);
+`RT_NO_MOTION=1` turns it off for good.
+
+**Skinned bodies.** The plan expected a skinning palette. This engine has none: limbs are pre-built meshes per fold
+angle, drawn as rigid draws, so they get their motion through the entity path like everything else.
+
+**Measured** (Linux, RTX 3080, 2560×1366, RT_VSYNC=0; shots in ~/Pictures/Raytracer/taa/).
+- *Cost:* Saltwood start, motion on/off alternated twice: total 11.05 / 10.96 and 11.10 / 11.03 ms; prepass+ao
+  2.38 / 2.35 and 2.39 / 2.40; taa 0.27 both. About +0.05 ms (one extra colour output in the prepass), within noise.
+- *Correctness:* a still camera's view 19 is exactly zero (motion_view19_still.png); strafing gives smooth parallax
+  (motion_view19_strafe.png). At Saltwood, walkers about 100 m away move 0.3-0.9 px a frame in view 19, which matches
+  1.4 m/s at that range.
+- *Walkers at 15 m* (crop_nearA_walkers_3x_off_motionoff_motionon.png; rows TAA off, motion off, motion on): with
+  motion off a striding walker's legs and arms smear into a double image; with motion on they stay solid.
+- *The far street* (crop_ghost_salt_street_rows_off_motionoff_motionon.png, the step-1 bus/people crop): variance of
+  the Laplacian (a measure of fine detail) TAA off 9306, motion off 3643, motion on 3456: no measurable change. Those
+  figures are a few pixels wide and move under a pixel a frame; what remains is disocclusion (the background they
+  uncover has no history) plus the TAA softness of tiny figures, which motion vectors do not fix.
+- A first run measured 5482 there with motion on. That turned out to be a bug: after the instance buffer grew, the
+  rows' binding was not rewritten because the new buffer reused the old handle's value, so parked cars read stale
+  rows and showed false motion (view 19 was a third yellow). It is fixed (the binding is forgotten on regrow) and
+  the figure above is after the fix.
+- Validation layers on prefab_street: no new messages. The old terrain `outWet` location mismatch (08743) is gone,
+  because terrain.vert now writes it.
+
+**Owed.**
+- *Disocclusion trails* behind small far movers: the neighbourhood clip still decides those. A depth-based
+  rejection or a faster blend where the motion changes between neighbours would be the next lever.
+- A fold-mesh swap on a limb changes the mesh while its pose blends, so a limb moving between fold angles has a
+  small motion error for one frame.
+- Things drawn after the prepass (glass, transparent surfaces, particles) and grass cards are camera-motion only.
+- When last frame is more than four steps back (a hitch), moving draws count as still for that frame.
+- The crowd no longer culls on the far plane (its slot carries last frame's clocks); the crowd's own distance limit
+  bounds it.
+- Metal and WebGPU draw moving draws as still (the defaults forward to `drawMesh`).
+
+**Not changed.** No renderer-side map keyed by draw; the prepass's render pass and framebuffer gained one attachment;
+the instance buffer, the crowd buffer and the globals carry the rest; one TAA resolve.

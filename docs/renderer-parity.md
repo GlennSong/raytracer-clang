@@ -164,7 +164,8 @@ How to read the columns:
 | SSAO | ✅ | ✅ | 🟡 | Vulkan (ADR-0651): GTAO (`gtao.frag`, multi-bounce + specular occlusion, baked-map objects not self-occluded) from the depth prepass, before the scene pass, applied in `mesh.frag` to the indirect light only; depth-aware blur `gtao_blur.frag`. Metal is GTAO but still multiplies the whole frame in its composite (`aoFloor`); WebGPU a hemisphere kernel, same multiply. Both owe the indirect-only apply. |
 | AO on indirect light only (not sun, moon, lamps) | ✅ | ❌ | ❌ | ADR-0651. Needs the occlusion before the lit pass (a depth prepass). |
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
-| Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | ❌ | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Moving objects are not followed yet (motion vectors are step 2). Metal/WebGPU: `resetTemporalHistory()` is a no-op, no jitter. |
+| Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | ❌ | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Metal/WebGPU: `resetTemporalHistory()` is a no-op, no jitter. |
+| Motion vectors (per-pixel motion for the TAA history) | ✅ | ❌ | ❌ | ADR-0662 (2026-12-07): RG16F motion target from the depth prepass; `drawMeshMoving` / `drawMeshInstancedMoving` carry last frame's pose (render system derives it from the step poses); GPU crowd, wind sway and sea from last frame's clocks; debug `view 19`. Metal/WebGPU: the moving draws fall back to `drawMesh` (still). |
 | SSR | 🟡 | ✅ | 🟡 | Base verified; the binary-search refinement is recent/unverified. |
 | Tonemap (ACES / AgX) + grade | ✅ | ✅ | 🟡 | Device-verified on Vulkan. |
 | Lens (distortion / CA / vignette) | ✅ | ✅ | ❌ | Folded into composite; device-verified on Vulkan. Not in `composite.wgsl`. |
@@ -318,6 +319,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
 - **2026-12-07 (Linux / RTX 3080):** temporal anti-aliasing (ADR-0661) shot on prefab_street and the Saltwood
   start (island_8_nature), TAA on/off with `overlay taa`, still and moving; debug gizmos after the resolve.
   Shots in ~/Pictures/Raytracer/taa/.
+- **2026-12-07 (Linux / RTX 3080):** motion vectors (ADR-0662) on prefab_street (view 19 still and strafing,
+  validation layers) and the Saltwood start: `overlay motion off|on` bursts of the street and of walkers at 15 m,
+  view 19, RT_GPU_TIMES on/off. Shots in ~/Pictures/Raytracer/taa/ (near*, ghost_*, motion_view19_*).
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
