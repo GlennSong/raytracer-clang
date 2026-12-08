@@ -231,7 +231,7 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|probes|master|agents|cones|nav|plan|brain> <on|off> "
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|probes|master|agents|cones|nav|plan|brain> <on|off> "
                                 "| overlay probes at <x y z> | overlay probes only|shaded <on|off>",
                      "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
                      "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
@@ -287,6 +287,11 @@ void Application::registerCameraVerbs() {
         if (what == "hitlook") { rendererPtr->rayHitLook = on; return "ok hitlook"; }
         // ...and the temporal anti-aliasing (ADR-0661): off, no jitter and no history -- the before/after in one viewer
         if (what == "taa") { rendererPtr->temporalAAEnabled = on; return "ok taa"; }
+        if (what == "motion") {   // (ADR-0662) on, off, or by source: 1 entities, 2 instance groups, 4 the GPU crowd
+            const std::string& a = cmd.args[1];
+            rendererPtr->motionSources = a.size() == 1 && a[0] >= '0' && a[0] <= '7' ? a[0] - '0' : (on ? 7 : 0);
+            return "ok motion " + std::to_string(rendererPtr->motionSources);
+        }
         // ...and the streamed interiors' room lights (lights.lua `rooms`), the same way: a LightPoolRequest
         if (what == "roomlights") {
             LightPoolRequest r;
@@ -346,20 +351,21 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-18> [wire 0-2]",
+    commandTable.add("view", "view <0-19> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
                      "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, "
                      "green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit "
                      "grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at "
                      "that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow "
-                     "tint; ADR-0651); plus wireframe.",
+                     "tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, "
+                     "8 px full; blue: the camera's motion alone; ADR-0662); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 18)
-            return "err usage: view <0-18> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 19)
+            return "err usage: view <0-19> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
                    "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits "
                    "17=AO as applied 18=light by source)";
         rendererPtr->debugView = static_cast<int>(v);
