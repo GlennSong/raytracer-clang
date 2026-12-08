@@ -358,6 +358,17 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
+    commandTable.add("upscale", "upscale [native|quality|balanced|performance]",
+                     "The upscaler's preset (ADR-0664): how big the scene is drawn before it is rebuilt at the window's "
+                     "size -- native 100 % (the engine's own temporal anti-aliasing), quality 67 %, balanced 58 %, "
+                     "performance 50 % (FSR 2, AMD's upscaler). With no argument, the preset now. RT_UPSCALE=<name> at start.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.empty()) return std::string("ok upscale ") + Renderer::upscaleModeName(rendererPtr->upscaleMode);
+        const int mode = Renderer::upscaleModeFromName(cmd.args[0]);
+        if (mode < 0) return "err usage: upscale [native|quality|balanced|performance]";
+        rendererPtr->upscaleMode = mode;
+        return std::string("ok upscale ") + Renderer::upscaleModeName(mode);
+    });
     commandTable.add("view", "view <0-20> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "

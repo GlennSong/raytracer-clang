@@ -612,6 +612,12 @@
   "usage": "unwatch [Event ...]"
  },
  {
+  "name": "upscale",
+  "owner": "engine",
+  "summary": "The upscaler's preset (ADR-0664): how big the scene is drawn before it is rebuilt at the window's size -- native 100 % (the engine's own temporal anti-aliasing), quality 67 %, balanced 58 %, performance 50 % (FSR 2, AMD's upscaler). With no argument, the preset now. RT_UPSCALE=<name> at start.",
+  "usage": "upscale [native|quality|balanced|performance]"
+ },
+ {
   "name": "vehicle?",
   "owner": "engine",
   "summary": "The player's vehicle: speed, rpm, gear, drive mode, position, and the sim speed.",
