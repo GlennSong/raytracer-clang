@@ -180,16 +180,20 @@ TEST_CASE(prefab_street_cornell_house_has_its_rooms_finishes_and_light) {
     }
     CHECK(finished == 7);
     const BuildingMesh bm = growInterior(house->plan, params, house->baseY);
-    // ONE light, the Cornell panel (the sun room and the dark room hang none; the orange room's round fitting upstairs)
-    int cornell = 0, round = 0;
+    // ONE light in the Cornell room, the panel (the sun room and the dark room hang none; the orange room's round
+    // fitting upstairs), and the hall's own round fittings down its length on both storeys (ADR-0657)
+    int cornell = 0, round = 0, hall = 0;
     for (const RoomLight& l : bm.roomLights) {
         if (l.light == "cornell_panel") ++cornell;
         else if (l.light == "room_round") ++round;
+        else if (l.light.empty() && l.kind == 1) ++hall;
     }
-    std::printf("    [cornell house] %zu room lights: %d cornell panel, %d round\n", bm.roomLights.size(), cornell, round);
+    std::printf("    [cornell house] %zu room lights: %d cornell panel, %d round, %d in the hall\n", bm.roomLights.size(), cornell,
+                round, hall);
     CHECK(cornell == 1);
     CHECK(round == 1);
-    CHECK(bm.roomLights.size() == 2u);
+    CHECK(hall >= 4);   // (a 19 m hall a storey: one every 4 m)
+    CHECK(bm.roomLights.size() == static_cast<std::size_t>(2 + hall));
     // the Cornell room's red and green walls, painted
     int red = 0, green = 0;
     for (const RenderMesh& part : bm.parts)
@@ -248,6 +252,68 @@ TEST_CASE(prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling)
     std::printf("    [room lights] %d buildings, %d room lights (%d in the Cornell house), %d without a whole box\n", buildings, lights,
                 house, bad);
     CHECK(buildings >= 2);
-    CHECK(house == 2);
+    CHECK(house >= 6);   // (its two lamps and its hall's)
     CHECK(bad == 0);
+}
+
+// EVERY HALL HAS LIGHTS OF ITS OWN (ADR-0657: no per-storey fill stands in for them): in every enterable building of the
+// street, each hall room tall enough to hang one, and big enough to hold a fitting 0.5 m from its walls, hangs at
+// least one fitting -- whose light's box stays inside the hall
+TEST_CASE(prefab_street_every_hall_hangs_its_own_lights) {
+    std::unique_ptr<Renderer> renderer = Renderer::create();
+    RendererMeshUploader uploader(*renderer);
+    AssetManager assets(uploader);
+    World world;
+    RenderView view;
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    CHECK(loaded);
+    if (!loaded) return;
+    const CityBuildings* cb = nullptr;
+    world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
+    CHECK(cb != nullptr);
+    if (!cb) return;
+    int halls = 0, lit = 0, dark = 0, outside = 0;
+    for (const BuildingRecord& r : cb->records) {
+        if (r.plan.size() < 3 || !r.enterable) continue;
+        const BuildingParams params = interiorParamsFor(r);
+        const BuildingMesh bm = growInterior(r.plan, params, r.baseY);
+        Poly2 plan = r.plan;
+        ensureCCW(plan);
+        const std::size_t entrance = entranceEdgeFor(plan, params);
+        const std::vector<StoreyPlan> storeys = storeyPlans(plan, params);
+        const CorePlan core = coreFor(plan, params, entrance);
+        const std::vector<StairRun> runs = stairRuns(plan, params, entrance, storeys);
+        for (int k = 0; k < static_cast<int>(storeys.size()); ++k) {
+            const StoreyRooms srk = storeyRooms(plan, params, r.baseY, storeys, k, core, runs, entrance);
+            struct { const RoomPlan& rp; Real y0; } sr{srk.rp, r.baseY + storeys[static_cast<std::size_t>(k)].y0};
+            for (const Room& room : sr.rp.rooms) {
+                if (room.kind != RoomKind::Hall || room.rect.size() < 3) continue;
+                ++halls;
+                int n = 0;
+                for (const RoomLight& l : bm.roomLights) {
+                    if (std::fabs(l.floorY - sr.y0) > 0.5 || !pointInPolygon(room.rect, Vec2(l.at.x, l.at.z))) continue;
+                    ++n;
+                    // the box's corners, pulled in 5 cm, inside the hall
+                    const Vec2 c(l.centre.x, l.centre.y), u = l.u, v(-l.u.y, l.u.x);
+                    for (const Vec2& k : {u * (l.halfU - 0.05) + v * (l.halfV - 0.05), u * (l.halfU - 0.05) - v * (l.halfV - 0.05),
+                                          u * -(l.halfU - 0.05) + v * (l.halfV - 0.05), u * -(l.halfU - 0.05) - v * (l.halfV - 0.05)})
+                        if (!pointInPolygon(room.rect, c + k)) ++outside;
+                }
+                if (n > 0) ++lit;
+                else if (++dark <= 5) {
+                    Real a = 0;
+                    for (std::size_t i = 0; i < room.rect.size(); ++i) {
+                        const Vec2 p = room.rect[i], q = room.rect[(i + 1) % room.rect.size()];
+                        a += p.x * q.y - q.x * p.y;
+                    }
+                    std::printf("    [halls] %s storey at y %.2f: a hall of %zu corners, %.1f m2, hangs nothing\n", r.recipe.c_str(), sr.y0,
+                                room.rect.size(), std::fabs(a) * 0.5);
+                }
+            }
+        }
+    }
+    std::printf("    [halls] %d halls: %d lit by their own fittings, %d not; %d box corners outside their hall\n", halls, lit, dark, outside);
+    CHECK(halls > 0);
+    CHECK(lit * 10 >= halls * 9);   // (a sliver of a hall too narrow to hang one is allowed)
+    CHECK(outside == 0);
 }

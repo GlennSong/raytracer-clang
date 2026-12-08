@@ -206,7 +206,6 @@
     <tr><td>headlight</td><td>spot</td><td>15,000</td><td>45 m</td><td>headlights</td><td>VehicleSystem (physics vehicles, yours marked), CityRenderSystem (traffic)</td></tr>
     <tr><td>flashlight</td><td>spot</td><td>2,000</td><td>60 m</td><td>none: always lit</td><td>FlashlightSystem</td></tr>
     <tr><td>room_panel / room_round / room_pendant</td><td>point, room-bounded</td><td>1,300 / 700 / 250</td><td>6 / 6 / 4 m</td><td>rooms</td><td>BuildingInteriorSystem, one per ceiling fitting</td></tr>
-    <tr><td>room_fill</td><td>point</td><td>250</td><td>20 m</td><td>none</td><td>BuildingInteriorSystem, one per storey</td></tr>
     <tr><td>cab</td><td>point</td><td>300</td><td>6 m</td><td>none</td><td>ElevatorSystem</td></tr>
     <tr><td>tail_light / brake_light</td><td>point</td><td>15 / 80</td><td>4 / 6 m</td><td>tails</td><td>CityRenderSystem</td></tr>
     <tr><td>bus_cabin</td><td>point</td><td>800</td><td>7 m</td><td>cabins</td><td>CityRenderSystem, three per bus</td></tr>
@@ -741,8 +740,11 @@ vec3 roomBounce(Light light, vec3 worldPos) {
 }</pre>
   </div>
   <p>The fittings pick from the <code>rooms</code> pool (forward: 8 within 15 m; many: 600 within 45 m). The storey
-    light did not go away. It stayed as a dim <code>room_fill</code> (intensity 5 instead of 22), standing in for the
-    light rooms bounce about and lighting the corridors, which hang no fittings.</p>
+    light stayed for a while as a dim <code>room_fill</code> (intensity 5 instead of 22), standing in for the light
+    rooms bounce about and lighting the corridors, which hung no fittings. ADR-0657 deleted it: a hall now hangs its
+    own round fittings, one every 4 m down its length, each light boxed to the part of the hall round it, and the
+    bounce is the light probes' job. Each room light's box also has a top now (its room's ceiling), so a lamp no
+    longer shines up through the floor into the storey above.</p>
   <div class="note history"><p><b>Found on the way.</b> Inside at 22:00 the rooms came out brighter than at noon. The
     night exposure lift (×6) applied indoors as well, so a lit room saturated to flat white and no fitting's pool could
     show. ADR-0365 recorded that as the exposure work's problem, not the lights', and it is what ADR-0366 and the

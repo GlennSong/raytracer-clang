@@ -29881,3 +29881,21 @@ nothing changes for it.
   through, and the type word round-trips the height.
 - level_tests `prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling`: 2870 room lights in 28
   buildings, each with a whole box.
+
+**No fill light (Glenn: "No fake room fills. Use the actual lights inside a building.").** Each storey near the player
+had a `room_fill`: one dim point light (250 cd, 20 m) at the building's middle, kept to no room, standing in for the
+light rooms bounce about and lighting the halls, which hung no fittings. It is deleted with its lights.lua kind (replace,
+don't preserve). The bounce is the light probes' job (ADR-0649), and the halls now hang lights of their own.
+- *Halls.* A hall room (RoomKind::Hall: a corridor, an office floor's leftover round its rooms, a house's hall) used to
+  be skipped by the furnisher. `hangHallLights` (furniture.cpp) hangs round fittings down it: one every 4 m along its
+  longest side and one a 3 m band across, each over a point at least 0.5 m from its walls. A hall is often not a
+  rectangle (an L round a core), so each light's box is the largest box round its fitting that the hall holds, cast
+  to the hall's outline along its axis and across. A room finish may name the hall's light, its fitting, or "none",
+  as for any room. The fitting and its light are one helper now, `hangFitting`, shared with the rooms' grid.
+- *Stairs and cores* are not rooms and hang nothing; the hall lights round a stair's foot and the probes light them.
+- *Closets and other small rooms* already hang a round fitting (every finished room has one fitting per 4 m).
+
+**Tests.** level_tests `prefab_street_every_hall_hangs_its_own_lights`: 22 halls in prefab_street's enterable
+buildings, all 22 hang fittings, no light's box corner outside its hall. The Cornell house now has 10 room lights:
+its panel, the round fitting upstairs, and 8 in its two halls. run_tests `lights_lua_reads_every_kind_the_producers_name`
+no longer names room_fill.

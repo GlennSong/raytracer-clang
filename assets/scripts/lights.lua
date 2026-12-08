@@ -125,9 +125,6 @@ return {
     -- the Cornell box's ceiling light (cornell_box.lua; a model's room keeps it to its box, ADR-0652; and the Cornell
     -- house's Cornell room, floor_programs.lua): a white panel over a 5.5 m room, the room's only light
     cornell_panel = { candela = 8000, type = "point", color = { 1.0, 0.92, 0.8 }, intensity = 25, range = 10, pool = "rooms" },
-    -- ...and a dim fill a storey (the nearest building, 4 storeys round the player; BuildingInteriorSystem gives the
-    -- building's reach): the light the rooms bounce about, and the corridors', which hang no fittings
-    room_fill = { candela = 250, type = "point", color = { 1.0, 0.88, 0.70 }, intensity = 5, range = 20 },
     -- the lamps of stamped prefabs, lit while their use is on (prefabs.lua `light`; PrefabUseSystem): a desk or
     -- bedside lamp's warm pool, an examination lamp's hard white cone, the cold light inside a fridge
     lamp_warm = { candela = 120, type = "point", color = { 1.0, 0.78, 0.5 }, intensity = 5, range = 5 },
