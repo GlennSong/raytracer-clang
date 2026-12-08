@@ -29969,8 +29969,56 @@ floor: every pane was drawn into the cascades as a solid caster. That covered th
 **Not done.**
 - The traced rays' sun shadows (the light probes' sun) still skip transparent glass entirely, with no T. That is in
   the GI code.
-- At a low sun (17:00) stripes showed on the panes themselves. The depth margin was raised for it; this is not yet
-  re-checked.
+- At a low sun (17:00) stripes showed on the panes themselves. Fixed in the addendum below.
+
+**Addendum (2026-12-08): the low-sun stripes were two kinds of self-shadowing ("acne"), both fixed.**
+
+*Glossary.*
+- *Acne:* a surface shadowing itself in fine stripes. It reads its own depth in the shadow map at a neighbouring
+  texel, where that depth differs from its own by the slope across the texel.
+- *PCF:* the 3×3 shadow-map taps averaged for a soft edge. Each tap is a texel from the point.
+- *Normal offset:* how far a point moves off its surface, along its normal, before it looks itself up in the maps.
+
+*How it was found.* A temporary view 5 wrote the sun's visibility to red, the glass map's share to green, and the
+surface class to blue (1 transparent, 0.5 front-only, 0 opaque), and the stripe pixels were read row by row.
+- On the transparent panes, red was 1. Green ran in a texel-wide sawtooth, 0.81 → 0.94, then jumped back. That was
+  the glass map: the pane shadowing itself.
+- On the opaque spandrel under the glazing and a chair back, green was 1. Red ran in a sawtooth, 0.73 → 1. That was
+  the depth cascades' acne, on ordinary surfaces the sun skims. It was not glass, and it was there before ADR-0658.
+- `overlay taa off` left every stripe as it was. TAA was neither smearing nor hiding them.
+
+*What changed.*
+1. *The pane's own slope* (mesh_shadow_glass.frag). The depth stored in the glass map is pushed away from the sun by
+   1.5 × the sum of its x and y depth slopes, the depth change across one texel. This is the cascades' raster slope
+   bias, which the glass pass had none of. The flat 3e-4 margin was far smaller than one texel's depth on a pane
+   grazing the sun.
+2. *One lookup point for both maps* (`shadowLookup`, lighting_common.glsl). computeShadow and glassSunShadow both use
+   it.
+   - The offset is the level's normalBias plus 1.5 of the cascade's own texels × the sine of the sun's angle to the
+     normal. The texel size comes from the cascade's ortho scale. The flat 2 cm was under one near-cascade texel at a
+     low sun.
+   - The normal is sided toward the sun, not the eye, so a pane or leaf seen from its unlit side looks up toward the
+     sun.
+   - A side effect: in view 5, a surface facing away from the sun can now read lit where it read shadowed. Its N·L is
+     at or below zero, so the shading does not change.
+
+*Measured* (prefab_street, clear sky, the glass office's storey 1 at `camera 14 7.6 -78 -30 200`):
+- Panes at 17:00: the glass share on the sunlit pane row went from a mean of 0.88 (sawtooth) to 0.98. What is left
+  below 1 is panes seen through another pane. They are clean at 18:00 too, with TAA on and off.
+- Spandrel and chair back at 17:00: smooth, at 1.
+- The floor sun patch is unchanged: a median of 0.867 at 15:00 and 0.89 at 17:00 (0.89 with TAA off too). At 17:00
+  the patch is 17 % larger in area, since acne no longer eats its edges.
+- The beauty frame at 17:00 with TAA on differs from before by a mean of 2/255. The difference is at sub-pixel edges.
+- Shots in ~/Pictures/Raytracer/interior_light/:
+  - after, in the real view 5: `fix_after_stripes.jpg` (15:00, 17:00 and 18:00, TAA on and off) and
+    `fix_after_3_sun.jpg`;
+  - the diagnosis view (red sun, green glass, blue class) before and after: `fix_before_diag_stripes.jpg`,
+    `fix_after_diag_stripes.jpg`.
+
+*Still there.*
+- A faint sawtooth on the chair back at 15:00, at most 7 % (0.93–1). It does not show in the beauty frame.
+- The staircase along the glazed screen's shadow edge at 15:00. This is resolution, not acne: the glass map is
+  1024², half the cascades' 2048. A 2048 map would cost 128 MB, against 32 MB now.
 
 ## ADR-0660: The Saltwood street against Cycles again: the reference was wrong twice, the probes' grey world was not matte, and the probes' sun now goes through glass
 

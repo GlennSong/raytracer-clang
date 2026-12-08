@@ -34,8 +34,24 @@ vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
 // ---- cascaded shadows (ported from shadows.metal) --------------------------
 // Vulkan: no uv y-flip (the shadow VP is unflipped, so write and read use the
 // same NDC->uv mapping). Forward-Z light depth in [0,1].
+// WHERE A POINT READS THE SUN'S MAPS (ADR-0658 addendum): off the surface along its normal, sided toward the sun, by the
+// level's normalBias plus 1.5 of the cascade's texels as the sun grazes it (x the sine of its angle to the normal). A
+// flat 2 cm was under one texel of the near cascade's reach at a low sun: a wall, a spandrel or a chair back the sun
+// skims read the depth of its own neighbouring texels through the 3x3 PCF and striped itself in a texel-wide sawtooth.
+// The texel is the cascade's own (its ortho scale), so a far cascade's coarse texel offsets more and a near one less.
+// Sided by the sun, not the eye: a pane or a leaf seen from its unlit side reads toward the sun, not into its shade.
+vec3 shadowLookup(int slice, vec3 worldPos, vec3 N) {
+    const mat4 vp = g.cascadeVP[slice];
+    const vec3 depthAxis = vec3(vp[0][2], vp[1][2], vp[2][2]);   // the light's depth row: away from the sun
+    const float cosL = dot(N, normalize(depthAxis));
+    const vec3 toSun = cosL > 0.0 ? -N : N;
+    const float texelWorld = 2.0 / (g.shadowParams.z * max(length(vec3(vp[0][0], vp[1][0], vp[2][0])), 1e-6));
+    const float sinL = sqrt(max(1.0 - cosL * cosL, 0.0));
+    return worldPos + toSun * (g.shadowParams.x + 1.5 * texelWorld * sinL);
+}
+
 float sampleCascade(int slice, vec3 worldPos, vec3 N) {
-    vec3 biased = worldPos + N * g.shadowParams.x;          // normalBias
+    vec3 biased = shadowLookup(slice, worldPos, N);
     vec4 clip = g.cascadeVP[slice] * vec4(biased, 1.0);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = ndc.xy * 0.5 + 0.5;
@@ -186,15 +202,16 @@ float computeShadow(vec3 worldPos, vec3 N, float viewDepth) {
 // THE SUN THROUGH GLASS (ADR-0658): what of the sun the panes between here and the sun let through -- 1 with none. A
 // transparent pane casts no depth shadow; the glass map (mesh_shadow_glass.frag) holds, per cascade texel, the depth of
 // the pane nearest the sun and its transmittance, and a point farther from the sun than that pane takes the sun times
-// it. Read at the cascade computeShadow reads (the same normal offset), 2x2 texels, each its own depth test; a little
-// behind the pane before it counts (3e-4 of the cascade's depth), so a pane at a low sun does not stripe itself.
+// it. Read at the cascade computeShadow reads (the same lookup point, shadowLookup), 2x2 texels, each its own depth
+// test; a little behind the pane before it counts (3e-4 of the cascade's depth, and the pane's own slope, which
+// mesh_shadow_glass.frag adds), so a pane at a low sun does not stripe itself.
 vec3 glassSunShadow(vec3 worldPos, vec3 N, float viewDepth) {
     int count = g.counts.y;
     if (count <= 0) return vec3(1.0);
     int c = count - 1;
     for (int i = 0; i < count; ++i)
         if (viewDepth < g.cascadeSplit[i]) { c = i; break; }
-    vec4 clip = g.cascadeVP[c] * vec4(worldPos + N * g.shadowParams.x, 1.0);
+    vec4 clip = g.cascadeVP[c] * vec4(shadowLookup(c, worldPos, N), 1.0);
     vec3 ndc = clip.xyz / clip.w;
     vec2 uv = ndc.xy * 0.5 + 0.5;
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z < 0.0 || ndc.z > 1.0) return vec3(1.0);

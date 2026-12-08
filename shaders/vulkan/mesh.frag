@@ -1553,7 +1553,7 @@ void main() {
         float lin = clamp(1.0 - vd / max(farDist, 1e-3), 0.0, 1.0);
         outColor = vec4(vec3(lin), 1.0);
     } else if (dbg == 5) {
-        outColor = vec4(mix(1.0, sunVis, strength) * cloudVis, glassMean, uintBitsToFloat(pc.surfaceFlags.w) < 0.999 ? 1.0 : ((pc.surfaceFlags.y & 128u) != 0u ? 0.5 : 0.0), 1.0);   // TEMP stripe diag
+        outColor = vec4(vec3(sunShadow), 1.0);              // white = lit, black = shadowed
     } else if (dbg == 6) {
         outColor = vec4(pow(albedo, vec3(1.0 / 2.2)), 1.0); // raw albedo (gamma only)
     } else if (dbg == 7) {

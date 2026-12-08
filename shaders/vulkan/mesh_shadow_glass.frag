@@ -22,5 +22,11 @@ void main() {
     const float c = len > 1e-12 ? abs(dot(n / len, L)) : 1.0;
     const float F = 0.04 + 0.96 * pow(1.0 - clamp(c, 0.0, 1.0), 5.0);
     const vec3 t = clamp(pc.model[3].xyz * (1.0 - F), 0.0, 1.0);
-    outGlass = uvec2(floatBitsToUint(gl_FragCoord.z), packUnorm4x8(vec4(t, 1.0)));
+    // THE PANE'S OWN SLOPE (the depth cascades' raster slope bias, ADR-0658 addendum): the depth stored is pushed away
+    // from the sun by the most it changes across this texel and the next. A point on the pane reads the 2x2 texels around
+    // it, each a texel from where it sits; on a pane grazing the sun (17:00, 18:00) the depth across one texel is far more
+    // than glassSunShadow's flat margin, so the pane fell behind its own neighbouring texels and striped itself in a
+    // sawtooth a texel wide. Something truly behind the pane is farther than this by its depth behind it.
+    const float slope = abs(dFdx(gl_FragCoord.z)) + abs(dFdy(gl_FragCoord.z));
+    outGlass = uvec2(floatBitsToUint(gl_FragCoord.z + 1.5 * slope), packUnorm4x8(vec4(t, 1.0)));
 }
