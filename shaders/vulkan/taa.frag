@@ -19,6 +19,7 @@
 // With the camera still, the motion is exactly zero (g.taaReproject is exactly the identity) and the history is read at
 // its own texel: nothing drifts and no blur creeps in.
 #include "globals_block.glsl"   // (the one globals block: never a copy)
+#include "taa_common.glsl"     // (the camera's motion alone: shared with FSR 2's inputs, ADR-0664)
 
 layout(set = 1, binding = 0) uniform sampler2D hdrTex;       // this frame, jittered
 layout(set = 1, binding = 1) uniform sampler2D historyTex;   // last frame's result
@@ -134,13 +135,12 @@ void main() {
     // un-jittered device position and the nearest depth, into last frame's clip
     vec2 uv = (vec2(p) + 0.5) / vec2(gSize);
     const vec2 motion = texelFetch(motionTex, nearestAt, 0).rg;
-    vec2 ndc = uv * 2.0 - 1.0 - g.taaJitter.xy;
-    vec4 prevClip = g.taaReproject * vec4(ndc, nearest, 1.0);
-    vec2 camUv = uv - (ndc - prevClip.xy / prevClip.w) * 0.5;   // where the camera's motion alone puts it
+    bool camBehind;
+    const vec2 camUv = cameraPrevUv(uv, nearest, g.taaReproject, g.taaJitter.xy, camBehind);   // the camera's motion alone
     vec2 prevUv = motion.x < 1000.0 ? uv - motion : camUv;
-    const bool behind = motion.x >= 1000.0 && prevClip.w <= 0.0;
+    const bool behind = motion.x >= 1000.0 && camBehind;
     // its own motion, the camera's taken out (0 for the still world however the camera moves)
-    const float ownPx = motion.x < 1000.0 && prevClip.w > 0.0 ? length((camUv - prevUv) * vec2(gSize)) : 0.0;
+    const float ownPx = motion.x < 1000.0 && !camBehind ? length((camUv - prevUv) * vec2(gSize)) : 0.0;
     if (behind || any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)))) {
         outColor = vec4(centre, ownPx);   // (it was off the screen: nothing to remember)
         return;

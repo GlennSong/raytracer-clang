@@ -1,0 +1,44 @@
+#version 450
+// FSR 2'S INPUTS (ADR-0664), at render size, before the upscaler runs:
+// - the motion: the prepass's (ADR-0662) where it drew, the camera's alone (taa_common.glsl) everywhere else -- FSR 2
+//   needs a value at every pixel; uv this frame less last frame, as the engine keeps it (the dispatch's scale turns it);
+// - the reactive mask (ADR-0663): one minus the scene pass's alpha (glass, rain, particles, water), and the open sky
+//   (the clouds keep their own history), each by its pull;
+// - the depth, as a plain R32F image (the depth attachment stays in its own layout for the passes that read it).
+#extension GL_GOOGLE_include_directive : require
+#include "taa_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D motionTex;   // RG16F; x > 1000: the prepass drew nothing here
+layout(set = 0, binding = 1) uniform sampler2D depthTex;    // reverse-Z
+layout(set = 0, binding = 2) uniform sampler2D hdrTex;      // the frame; its alpha, the reactive mask's complement
+layout(set = 0, binding = 3, rg16f) uniform writeonly image2D outMotion;
+layout(set = 0, binding = 4, r8) uniform writeonly image2D outReactive;
+layout(set = 0, binding = 5, r32f) uniform writeonly image2D outDepth;
+
+layout(push_constant) uniform Push {
+    mat4 reproject;   // this frame's un-jittered clip -> last frame's (g.taaReproject)
+    vec4 p;           // xy this frame's jitter (device units), z the reactive mask's pull, w the open sky's
+} pc;
+
+void main() {
+    const ivec2 size = textureSize(depthTex, 0);
+    const ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(q, size))) return;
+    const vec2 uv = (vec2(q) + 0.5) / vec2(size);
+    const float d = texelFetch(depthTex, q, 0).r;
+    vec2 m = texelFetch(motionTex, q, 0).rg;
+    if (m.x >= 1000.0) {
+        bool behind;
+        const vec2 prev = cameraPrevUv(uv, d, pc.reproject, pc.p.xy, behind);
+        m = behind ? vec2(0.0) : uv - prev;
+    }
+    float nearest = 0.0;   // (open sky: all nine at the far plane, so a silhouette against the sky keeps its history)
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) nearest = max(nearest, texelFetch(depthTex, clamp(q + ivec2(x, y), ivec2(0), size - 1), 0).r);
+    const float reactive = max((1.0 - texelFetch(hdrTex, q, 0).a) * pc.p.z, nearest <= 0.0 ? pc.p.w : 0.0);
+    imageStore(outMotion, q, vec4(m, 0.0, 0.0));
+    imageStore(outReactive, q, vec4(clamp(reactive, 0.0, 1.0)));
+    imageStore(outDepth, q, vec4(d));
+}

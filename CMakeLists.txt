@@ -1419,7 +1419,8 @@ function(rt_build_vulkan_shaders)
                    sky.vert sky.frag probes.vert probes.frag composite.vert composite.frag bloom.frag
                    gtao.frag gtao_blur.frag ssr.frag taa.frag dof.frag brdf_lut.frag
                    clouds.frag clouds_composite.frag clouds_resolve.frag
-                   ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp rain_cover.comp)
+                   ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp rain_cover.comp
+                   fsr2_inputs.comp)
     set(VK_SPV_FILES "")
     foreach(shader ${VK_SHADERS})
         add_custom_command(
@@ -1428,7 +1429,7 @@ function(rt_build_vulkan_shaders)
                     ${VK_SHADER_SRC_DIR}/${shader}
                     -I ${VK_SHADER_SRC_DIR}
                     -o ${VK_SHADER_OUT_DIR}/${shader}.spv
-            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl
             COMMENT "glslc ${shader} -> ${shader}.spv"
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/${shader}.spv)
@@ -1520,6 +1521,54 @@ function(rt_build_vulkan_shaders)
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/erosion_${kernel}.comp.spv)
     endforeach()
+    # FSR 2 (ADR-0664): AMD's upscaler, the pinned submodule's own GLSL compiled here, one permutation (HDR colour, motion
+    # at render size, not jittered, reverse-Z, the reference Lanczos -- the lookup-table one came out soft on a still
+    # camera, cause not tracked down); optimised (the interface then lists only what each pass uses -- a declared but
+    # unused image would be bound twice in two layouts) with debug names kept (-g), which fsr2_shaders.cpp reads its
+    # binding table from
+    set(FSR2_DIR ${CMAKE_SOURCE_DIR}/third_party/FidelityFX-FSR2/src/ffx-fsr2-api)
+    if(EXISTS ${FSR2_DIR}/shaders/ffx_fsr2_accumulate_pass.glsl)
+        file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR}/fsr2)
+        file(GLOB FSR2_SHADER_HEADERS ${FSR2_DIR}/shaders/*.h)
+        set(FSR2_DEFS -DFFX_GPU=1 -DFFX_GLSL=1 -DFFX_HALF=0
+            -DFFX_FSR2_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0
+            -DFFX_FSR2_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_POSTPROCESSLOCKSTATUS_SAMPLERS_USE_DATA_HALF=0
+            -DFFX_FSR2_OPTION_UPSAMPLE_USE_LANCZOS_TYPE=2 -DFFX_FSR2_OPTION_REPROJECT_USE_LANCZOS_TYPE=0
+            -DFFX_FSR2_OPTION_HDR_COLOR_INPUT=1 -DFFX_FSR2_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1
+            -DFFX_FSR2_OPTION_JITTERED_MOTION_VECTORS=0 -DFFX_FSR2_OPTION_INVERTED_DEPTH=1)
+        foreach(fsrpass depth_clip reconstruct_previous_depth lock accumulate accumulate_sharpen rcas compute_luminance_pyramid
+                        autogen_reactive tcr_autogen)
+            set(fsrsrc ${fsrpass})
+            set(fsrsharpen 0)
+            if(fsrpass STREQUAL "accumulate_sharpen")
+                set(fsrsrc accumulate)
+                set(fsrsharpen 1)
+            endif()
+            add_custom_command(
+                OUTPUT ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv
+                COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 -O -g -fshader-stage=compute ${FSR2_DEFS}
+                        -DFFX_FSR2_OPTION_APPLY_SHARPENING=${fsrsharpen}
+                        ${FSR2_DIR}/shaders/ffx_fsr2_${fsrsrc}_pass.glsl -I ${FSR2_DIR}/shaders
+                        -o ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv
+                DEPENDS ${FSR2_DIR}/shaders/ffx_fsr2_${fsrsrc}_pass.glsl ${FSR2_SHADER_HEADERS}
+                COMMENT "glslc FSR 2 ${fsrpass} -> fsr2/${fsrpass}.spv"
+                VERBATIM)
+            list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv)
+        endforeach()
+        # the library: upstream's core and Vulkan backend as they are, our shims for the Windows-only parts
+        add_library(rt_fsr2 STATIC
+            ${FSR2_DIR}/ffx_fsr2.cpp
+            ${FSR2_DIR}/vk/ffx_fsr2_vk.cpp
+            ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_shaders.cpp
+            ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_assert.cpp)
+        target_include_directories(rt_fsr2 SYSTEM PUBLIC ${FSR2_DIR} ${FSR2_DIR}/vk)
+        target_include_directories(rt_fsr2 PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_compile_definitions(rt_fsr2 PUBLIC FFX_GCC=1 RT_HAVE_FSR2=1 PRIVATE "RT_VULKAN_SHADER_DIR=\"${VK_SHADER_OUT_DIR}\"")
+        target_compile_options(rt_fsr2 PRIVATE -include ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_compat.h -w)
+        target_link_libraries(rt_fsr2 PUBLIC Vulkan::Vulkan)
+        # (C++17: upstream's own dialect; its std::wstring_convert is deprecated after it)
+        set_target_properties(rt_fsr2 PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    endif()
     add_custom_target(vulkan_shaders DEPENDS ${VK_SPV_FILES})
 endfunction()
 
@@ -1746,6 +1795,9 @@ else()
 
         # Compile the SPIR-V shaders (shared target; sets VK_SHADER_OUT_DIR).
         rt_build_vulkan_shaders()
+        if(TARGET rt_fsr2)
+            list(APPEND PLATFORM_LIBS rt_fsr2)   # FSR 2 (ADR-0664)
+        endif()
 
         # RT_HAVE_VULKAN also gates the Vulkan surface code in window.cpp, so the
         # windowing seam (Window::createVulkanSurface) compiles only where the SDK
@@ -1873,6 +1925,9 @@ if(Qt6_FOUND)
             )
             target_include_directories(editor_app SYSTEM PRIVATE third_party/VulkanMemoryAllocator)
             target_link_libraries(editor_app PRIVATE Vulkan::Vulkan)
+            if(TARGET rt_fsr2)
+                target_link_libraries(editor_app PRIVATE rt_fsr2)   # FSR 2 (ADR-0664)
+            endif()
             target_compile_definitions(editor_app PRIVATE
                 RT_HAVE_VULKAN=1
                 "RT_VULKAN_SHADER_DIR=\"${VK_SHADER_OUT_DIR}\"")
