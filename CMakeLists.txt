@@ -1007,6 +1007,7 @@ add_executable(run_tests
     tests/test_light_clusters.cpp
     tests/test_draw_index.cpp
     tests/test_light_jump.cpp
+    tests/test_temporal_aa.cpp
     tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)
     tests/test_danger_dodge.cpp
     tests/test_mesh_surfaces.cpp
@@ -1416,7 +1417,7 @@ function(rt_build_vulkan_shaders)
     file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR})
     set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag mesh_shadow_glass.frag terrain.vert
                    sky.vert sky.frag probes.vert probes.frag composite.vert composite.frag bloom.frag
-                   gtao.frag gtao_blur.frag ssr.frag dof.frag brdf_lut.frag
+                   gtao.frag gtao_blur.frag ssr.frag taa.frag dof.frag brdf_lut.frag
                    clouds.frag clouds_composite.frag clouds_resolve.frag
                    ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp rain_cover.comp)
     set(VK_SPV_FILES "")

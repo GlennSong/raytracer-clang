@@ -231,11 +231,12 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain> <on|off> "
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|probes|master|agents|cones|nav|plan|brain> <on|off> "
                                 "| overlay probes at <x y z> | overlay probes only|shaded <on|off>",
                      "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
                      "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
-                     "colour, the wet, the lamps round the camera; ADR-0640), the light probes themselves (probes: a disc a "
+                     "colour, the wet, the lamps round the camera; ADR-0640), the temporal anti-aliasing (taa: the camera's "
+                     "sub-pixel jitter and the history blend, ADR-0661), the light probes themselves (probes: a disc a "
                      "probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; "
                      "`overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, "
                      "`shaded off` shows the rings' colours flat), or a city sim layer "
@@ -284,6 +285,8 @@ void Application::registerCameraVerbs() {
         if (what == "gi") { rendererPtr->giSurfaces = on; return "ok gi"; }
         // ...and what a ray's hit takes of the scene pass's look (ADR-0640): off, the hits as before it
         if (what == "hitlook") { rendererPtr->rayHitLook = on; return "ok hitlook"; }
+        // ...and the temporal anti-aliasing (ADR-0661): off, no jitter and no history -- the before/after in one viewer
+        if (what == "taa") { rendererPtr->temporalAAEnabled = on; return "ok taa"; }
         // ...and the streamed interiors' room lights (lights.lua `rooms`), the same way: a LightPoolRequest
         if (what == "roomlights") {
             LightPoolRequest r;
@@ -300,7 +303,7 @@ void Application::registerCameraVerbs() {
             r.on = on;
             return publishRequest(eventBus, r, "overlay " + what, "ok " + what);
         }
-        return "err unknown overlay (hud|ui|debug|lamplights|roomlights|gi|hitlook|probes|master|agents|cones|nav|plan|brain)";
+        return "err unknown overlay (hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|probes|master|agents|cones|nav|plan|brain)";
     });
 
     commandTable.add("person", "person first|third|toggle",

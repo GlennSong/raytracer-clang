@@ -110,6 +110,7 @@ private:
     FlyCameraController fly;
     FollowCameraController follow;
     Entity followTarget;        // valid => chase this entity (vehicle), overrides all
+    Entity followSeen_;         // ...as it was last update: a change is a camera switch (the TAA history goes, ADR-0661)
     CameraController* active = &orbit;
     bool flyActive = false;
     bool freeLook = false;      // detached freecam: mouse looks without a button

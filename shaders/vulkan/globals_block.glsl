@@ -91,4 +91,13 @@ layout(set = 0, binding = 0) uniform Globals {
     vec4  rainParts;          //   which parts are drawn (the RT_RAIN_* switches): x the splash marks, y the far veil;
                               //   z the puddles' fill at the camera (ADR-0634: later and slower than the film)
     vec4  aoApply;            // THE AMBIENT OCCLUSION (ADR-0651; binding 19): x 1 on, yz the framebuffer's size (px)
+    // TEMPORAL ANTI-ALIASING (ADR-0661). viewProjection above carries this frame's sub-pixel jitter (the camera's shift,
+    // a different one each frame); these do not. All y-flipped as viewProjection is. viewProjectionNoJitter: this
+    // frame's (what draws after the resolve use: the debug overlays); prevViewProjection: last frame's; taaReproject:
+    // this frame's un-jittered clip position (device x, y, depth, 1) to last frame's clip, worked on the CPU in double;
+    // taaJitter: xy the jitter in device units (2 / width a pixel), z 1: the resolve runs this frame
+    mat4  viewProjectionNoJitter;
+    mat4  prevViewProjection;
+    mat4  taaReproject;
+    vec4  taaJitter;
 } g;

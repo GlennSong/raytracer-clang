@@ -1400,6 +1400,19 @@ public:
     // the rest is owed). RT_NO_PREPASS=1 turns it off for an A/B.
     bool depthPrepassEnabled = true;
 
+    // TEMPORAL ANTI-ALIASING (ADR-0661). The camera is shifted by a fraction of
+    // a pixel each frame and each frame is blended into the ones before it (the
+    // history), clamped to what the new frame shows round each pixel, so edges
+    // are smooth and thin things stop shimmering. Vulkan only (Metal and WebGPU:
+    // ignored). Off for the debug views and the wireframe. RT_TAA=0 turns it
+    // off for good (the A/B); `overlay taa on|off` and the Debug window's
+    // checkbox switch it live.
+    bool temporalAAEnabled = true;
+    // Forget the history: the next frame starts it afresh from itself. Called on
+    // a teleport, a switch of camera and a level load; the backend also calls it
+    // on a resize, a skip of the clock, and when the camera jumps or changes lens.
+    virtual void resetTemporalHistory() {}
+
     // Vegetation draw-distance override (live tuning, to balance against fog).
     // 0 = use each scatter group's level-set drawDistance; >0 overrides all
     // groups this session. Applied by RenderSystem's per-instance cull.

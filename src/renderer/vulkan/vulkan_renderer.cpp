@@ -18,6 +18,7 @@
 #include "../../engine/sky/sky_atmosphere.h"   // evalIrradianceSH: the sky's light straight down into the water
 #include "../light_clusters.h"   // buildClusters (clustered lights, RT_CLUSTERED)
 #include "../light_jump.h"       // lightJumped (a skip of the clock: the probes afresh, ADR-0644)
+#include "../temporal_aa.h"      // the jitter, the reprojection, a camera cut (ADR-0661)
 #include "../probe_grid.h"       // buildProbeGrid (ADR-0374)
 #include "../cascade_fit.h"      // computeCascadeFits, sphereInCascade (ADR-0580)
 #include "rt_measure.h"           // RT_RT_MEASURE: what ray tracing would cost (phase 3c)
@@ -268,6 +269,13 @@ struct GlobalsUBO {
     float    rainWind[4];        //   the drops' slope (x z), the slant at most, the streaks' end height share
     float    rainParts[4];       //   which parts are drawn: x the splash marks, y the far veil
     float    aoApply[4];         // THE AMBIENT OCCLUSION (ADR-0651): x 1 on, yz the framebuffer's size (px)
+    // TEMPORAL ANTI-ALIASING (ADR-0661): viewProjection carries the frame's jitter, these do not (all y-flipped):
+    // this frame's, last frame's, this frame's un-jittered clip -> last frame's clip, and xy the jitter in device
+    // units, z 1: the resolve runs this frame
+    float    viewProjectionNoJitter[16];
+    float    prevViewProjection[16];
+    float    taaReproject[16];
+    float    taaJitter[4];
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -607,10 +615,11 @@ struct VulkanRenderer::Impl {
     // stays in the light after it)
     int giDebugGather = 0;
     uint32_t giFreshLeft = 0;
-    // (the sun's and the moon's directions last frame: a jump past 3 deg -- a skip of the clock -- gathers every probe
-    // afresh, ADR-0644)
-    float giPrevSun[3] = {0, 0, 0}, giPrevMoon[3] = {0, 0, 0};
-    bool giHaveLight = false;
+    // A SKIP OF THE CLOCK this frame (ADR-0644): the sun or the moon moved over 3 degrees since the last frame, seen once
+    // a frame in endFrame. Every light probe gathers afresh, and the temporal history is forgotten (ADR-0661).
+    bool clockJumpedFrame = false;
+    bool lightPrevValid = false;
+    float lightPrevSun[3] = {0, 0, 0}, lightPrevMoon[3] = {0, 0, 0};
     VkDescriptorSetLayout giSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout giLayout = VK_NULL_HANDLE;
     VkPipeline giPipe = VK_NULL_HANDLE;
@@ -806,6 +815,36 @@ struct VulkanRenderer::Impl {
     bool cloudsActive = false;
     bool cloudsAnnounced = false;
     int cloudStepsFrame = 0;   // endFrame mirror of Renderer::cloudStepsOverride
+
+    // TEMPORAL ANTI-ALIASING (ADR-0661): the resolve (taa.frag) blends this frame's HDR image -- drawn with the camera
+    // shifted by a sub-pixel jitter -- into the history, last frame's resolved image read where each pixel's point was
+    // then and clipped to what the new frame shows round the pixel; the result is copied back over the HDR image, so the
+    // exposure, bloom, DOF and the composite read it as they read the scene. Two history images: a frame writes one and
+    // reads the other.
+    VkRenderPass taaRenderPass = VK_NULL_HANDLE;
+    VkDescriptorSetLayout taaSetLayout = VK_NULL_HANDLE;
+    VkDescriptorPool taaPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, 2> taaSets{};   // [h]: the set that reads history h
+    VkPipelineLayout taaPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline taaPipeline = VK_NULL_HANDLE;
+    std::array<VkImage, 2> taaHistImage{};
+    std::array<VkDeviceMemory, 2> taaHistMemory{};
+    std::array<VkImageView, 2> taaHistView{};
+    std::array<VkFramebuffer, 2> taaHistFramebuffer{};
+    int taaHistCur = 0;             // the history this frame writes (it reads the other)
+    bool taaHistValid = false;      // false: the next resolve starts afresh from its own frame
+    bool taaHistFresh = true;       // new images, never written: put in the sampled layout before the first read
+    bool taaFrame = false;          // the resolve runs this frame (setCamera jittered the camera for it)
+    bool taaSsrFrame = false;       // ...and mixed the screen-space reflection in (the composite then does not)
+    uint64_t taaPhase = 0;          // frames drawn: the jitter's place in its sequence
+    Mat4 taaCurViewProj, taaPrevViewProj;   // un-jittered, y-flipped: this frame's (setCamera), last frame's
+    bool taaHavePrev = false;
+    CameraState taaCamera, taaPrevCamera;   // this frame's camera and last frame's, for the cut check
+    bool taaHaveCamera = false;
+    float taaPrevPreExposure = 1.0f;        // last frame's pre-exposure: the history is rescaled by this frame's over it
+    bool createTaaResources();              // (init and every resize)
+    void destroyTaaTargets();               // (the size-dependent half)
+    void recordTaa(VkCommandBuffer cmd);
 
     // Offscreen HDR scene target (Phase 5): geometry + sky render here in linear
     // HDR; the composite pass tonemaps it into the swapchain. Single target,
@@ -1011,8 +1050,8 @@ struct VulkanRenderer::Impl {
     // GPU PASS TIMES (RT_GPU_TIMES=1; Glenn: "get a breakdown"): a timestamp after each stage of the frame, one
     // query pool per frame slot, read when that slot's fence has passed (no stall). Logged every 120 frames.
     // start, shadows, probe captures + the rays' scene, depth prepass + ambient occlusion, scene, clouds, ssr + rays,
-    // bloom, occlusion + dof, composite + ui
-    static constexpr int kGpuMarks = 10;
+    // the temporal resolve (ADR-0661), bloom, occlusion + dof, composite + ui
+    static constexpr int kGpuMarks = 11;
     // ...and the shadow stage split (the second log line): one mark as the shadow pass itself begins (what runs before
     // it -- the light bins, the sky, the air, the sky cube, the crowd -- was counted as "shadows"), one after each cascade
     static constexpr int kShadowMarks = 1 + RT_MAX_CASCADES, kAllMarks = kGpuMarks + kShadowMarks;
@@ -1425,6 +1464,8 @@ struct VulkanRenderer::Impl {
     void recordSsr(VkCommandBuffer cmd);
     bool createDofResources();
     bool createCloudResources();
+    bool makeFullscreenPipeline(const char* fragName, VkPipelineLayout layout, VkRenderPass pass,
+                                const VkPipelineColorBlendAttachmentState& ba, VkPipeline* out, uint32_t targets = 1);
     bool createImage3DRGBA8(uint32_t n, const uint8_t* rgba, VkImage& image,
                             VkDeviceMemory& memory, VkImageView& view);
     void updateDofDescriptors();
@@ -2132,6 +2173,78 @@ bool VulkanRenderer::Impl::createImage3DRGBA8(uint32_t n, const uint8_t* rgba,
     return ok;
 }
 
+// A FULL-SCREEN PASS's pipeline: composite.vert's one triangle and `fragName`, no depth, no culling, the viewport and
+// scissor set when drawn; `ba` for each of its `targets` colour targets (at most two). The clouds' passes and the
+// temporal resolve (ADR-0661) are made by it.
+bool VulkanRenderer::Impl::makeFullscreenPipeline(const char* fragName, VkPipelineLayout layout, VkRenderPass pass,
+                                                  const VkPipelineColorBlendAttachmentState& ba, VkPipeline* out,
+                                                  uint32_t targets) {
+    VkShaderModule vert =
+        loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/composite.vert.spv");
+    VkShaderModule frag =
+        loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/" + fragName);
+    if (!vert || !frag) return false;
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    stages[0].module = vert;
+    stages[0].pName = "main";
+    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    stages[1].module = frag;
+    stages[1].pName = "main";
+    VkPipelineVertexInputStateCreateInfo vi{};
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    VkPipelineInputAssemblyStateCreateInfo ia{};
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vp{};
+    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vp.viewportCount = 1;
+    vp.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo raster{};
+    raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    raster.polygonMode = VK_POLYGON_MODE_FILL;
+    raster.cullMode = VK_CULL_MODE_NONE;
+    raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
+    raster.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo msaa{};
+    msaa.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineDepthStencilStateCreateInfo dss{};
+    dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    VkPipelineColorBlendStateCreateInfo blend{};
+    blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    const std::array<VkPipelineColorBlendAttachmentState, 2> bas{ba, ba};   // (the march writes two targets)
+    blend.attachmentCount = targets;
+    blend.pAttachments = bas.data();
+    std::array<VkDynamicState, 2> dyn{VK_DYNAMIC_STATE_VIEWPORT,
+                                      VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{};
+    dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    dynamic.dynamicStateCount = static_cast<uint32_t>(dyn.size());
+    dynamic.pDynamicStates = dyn.data();
+    VkGraphicsPipelineCreateInfo gp{};
+    gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &raster;
+    gp.pMultisampleState = &msaa;
+    gp.pDepthStencilState = &dss;
+    gp.pColorBlendState = &blend;
+    gp.pDynamicState = &dynamic;
+    gp.layout = layout;
+    gp.renderPass = pass;
+    gp.subpass = 0;
+    VkResult r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, out);
+    vkDestroyShaderModule(device, vert, nullptr);
+    vkDestroyShaderModule(device, frag, nullptr);
+    return r == VK_SUCCESS;
+}
+
 // Volumetric-cloud resources. Once-only: render passes, layouts, pipelines,
 // the noise set, the per-frame uniform ring. Every call (init + resize): the
 // half-res target, both framebuffers, and the descriptor writes (depth/HDR
@@ -2322,76 +2435,6 @@ bool VulkanRenderer::Impl::createCloudResources() {
             return false;
 
         // March pipeline: fullscreen triangle, no blend, half-res target.
-        auto makeFullscreen = [&](const char* fragName, VkPipelineLayout layout,
-                                  VkRenderPass pass,
-                                  const VkPipelineColorBlendAttachmentState& ba,
-                                  VkPipeline* out, uint32_t targets = 1) -> bool {
-            VkShaderModule vert =
-                loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/composite.vert.spv");
-            VkShaderModule frag =
-                loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/" + fragName);
-            if (!vert || !frag) return false;
-            VkPipelineShaderStageCreateInfo stages[2]{};
-            stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-            stages[0].module = vert;
-            stages[0].pName = "main";
-            stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-            stages[1].module = frag;
-            stages[1].pName = "main";
-            VkPipelineVertexInputStateCreateInfo vi{};
-            vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-            VkPipelineInputAssemblyStateCreateInfo ia{};
-            ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-            ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-            VkPipelineViewportStateCreateInfo vp{};
-            vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-            vp.viewportCount = 1;
-            vp.scissorCount = 1;
-            VkPipelineRasterizationStateCreateInfo raster{};
-            raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-            raster.polygonMode = VK_POLYGON_MODE_FILL;
-            raster.cullMode = VK_CULL_MODE_NONE;
-            raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
-            raster.lineWidth = 1.0f;
-            VkPipelineMultisampleStateCreateInfo msaa{};
-            msaa.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-            msaa.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-            VkPipelineDepthStencilStateCreateInfo dss{};
-            dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-            VkPipelineColorBlendStateCreateInfo blend{};
-            blend.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-            const std::array<VkPipelineColorBlendAttachmentState, 2> bas{ba, ba};   // (the march writes two targets)
-            blend.attachmentCount = targets;
-            blend.pAttachments = bas.data();
-            std::array<VkDynamicState, 2> dyn{VK_DYNAMIC_STATE_VIEWPORT,
-                                              VK_DYNAMIC_STATE_SCISSOR};
-            VkPipelineDynamicStateCreateInfo dynamic{};
-            dynamic.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-            dynamic.dynamicStateCount = static_cast<uint32_t>(dyn.size());
-            dynamic.pDynamicStates = dyn.data();
-            VkGraphicsPipelineCreateInfo gp{};
-            gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-            gp.stageCount = 2;
-            gp.pStages = stages;
-            gp.pVertexInputState = &vi;
-            gp.pInputAssemblyState = &ia;
-            gp.pViewportState = &vp;
-            gp.pRasterizationState = &raster;
-            gp.pMultisampleState = &msaa;
-            gp.pDepthStencilState = &dss;
-            gp.pColorBlendState = &blend;
-            gp.pDynamicState = &dynamic;
-            gp.layout = layout;
-            gp.renderPass = pass;
-            gp.subpass = 0;
-            VkResult r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, out);
-            vkDestroyShaderModule(device, vert, nullptr);
-            vkDestroyShaderModule(device, frag, nullptr);
-            return r == VK_SUCCESS;
-        };
-
         VkPipelineLayoutCreateInfo mpl{};
         mpl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         mpl.setLayoutCount = 1;
@@ -2401,12 +2444,12 @@ bool VulkanRenderer::Impl::createCloudResources() {
         VkPipelineColorBlendAttachmentState marchBA{};
         marchBA.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                  VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        if (!makeFullscreen("clouds.frag.spv", cloudMarchPipelineLayout, cloudMarchRenderPass,
+        if (!makeFullscreenPipeline("clouds.frag.spv", cloudMarchPipelineLayout, cloudMarchRenderPass,
                             marchBA, &cloudMarchPipeline, 2)) {
             LOG_ERROR("[vulkan] cloud march pipeline creation failed");
             return false;
         }
-        if (!makeFullscreen("clouds_resolve.frag.spv", cloudMarchPipelineLayout, cloudRenderPass,
+        if (!makeFullscreenPipeline("clouds_resolve.frag.spv", cloudMarchPipelineLayout, cloudRenderPass,
                             marchBA, &cloudResolvePipeline)) {
             LOG_ERROR("[vulkan] cloud resolve pipeline creation failed");
             return false;
@@ -2433,7 +2476,7 @@ bool VulkanRenderer::Impl::createCloudResources() {
         compBA.alphaBlendOp = VK_BLEND_OP_ADD;
         compBA.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                 VK_COLOR_COMPONENT_B_BIT;
-        if (!makeFullscreen("clouds_composite.frag.spv", cloudCompositePipelineLayout,
+        if (!makeFullscreenPipeline("clouds_composite.frag.spv", cloudCompositePipelineLayout,
                             cloudCompositeRenderPass, compBA, &cloudCompositePipeline)) {
             LOG_ERROR("[vulkan] cloud composite pipeline creation failed");
             return false;
@@ -2647,6 +2690,7 @@ bool VulkanRenderer::Impl::createHdrResources() {
     image.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     image.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                   VK_IMAGE_USAGE_TRANSFER_SRC_BIT |                // (`shot x.pfm` copies it out)
+                  VK_IMAGE_USAGE_TRANSFER_DST_BIT |                // (the temporal resolve copies over it, ADR-0661)
                   (rayQuery ? VK_IMAGE_USAGE_STORAGE_BIT : 0);   // (the reflection rays add into it: rt_apply.comp, ADR-0376)
     image.samples = VK_SAMPLE_COUNT_1_BIT;
     image.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -3854,6 +3898,228 @@ void VulkanRenderer::Impl::recordSsr(VkCommandBuffer cmd) {
                        sizeof(SsrPush), &push);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRenderPass(cmd);
+}
+
+// ---- TEMPORAL ANTI-ALIASING (ADR-0661) ----------------------------------------------------------------------------
+// The resolve's push: x the new frame's weight in the blend, y 1 when the history is valid, z 1 to mix the screen-space
+// reflection in first (as the composite would), w the history's rescale (this frame's pre-exposure over last frame's)
+struct TaaPush { float p[4]; };
+
+void VulkanRenderer::Impl::destroyTaaTargets() {
+    for (int h = 0; h < 2; ++h) {
+        if (taaHistFramebuffer[h]) vkDestroyFramebuffer(device, taaHistFramebuffer[h], nullptr);
+        if (taaHistView[h]) vkDestroyImageView(device, taaHistView[h], nullptr);
+        if (taaHistImage[h]) vkDestroyImage(device, taaHistImage[h], nullptr);
+        if (taaHistMemory[h]) vkFreeMemory(device, taaHistMemory[h], nullptr);
+        taaHistFramebuffer[h] = VK_NULL_HANDLE;
+        taaHistView[h] = VK_NULL_HANDLE;
+        taaHistImage[h] = VK_NULL_HANDLE;
+        taaHistMemory[h] = VK_NULL_HANDLE;
+    }
+}
+
+// Once: the render pass, the set layout and its two sets, the pipeline. Every call (init and resize): the two history
+// images at the frame's size, their framebuffers, the sets' views. A failure leaves TAA off (taaPipeline null), never
+// the renderer: the frame is drawn as without it.
+bool VulkanRenderer::Impl::createTaaResources() {
+    if (taaRenderPass == VK_NULL_HANDLE) {
+        // one RGBA16F target written whole; left for the copy over the HDR image
+        VkAttachmentDescription color{};
+        color.format = kHdrFormat;
+        color.samples = VK_SAMPLE_COUNT_1_BIT;
+        color.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        color.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        color.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        color.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        color.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        VkAttachmentReference ref{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription subpass{};
+        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+        subpass.colorAttachmentCount = 1;
+        subpass.pColorAttachments = &ref;
+        std::array<VkSubpassDependency, 2> deps{};
+        // in: the last reads of this history (last frame's resolve, and its copy) are done before it is overwritten
+        deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+        deps[0].dstSubpass = 0;
+        deps[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+        deps[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        deps[0].srcAccessMask = 0;
+        deps[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        // out: the writes visible to the copy
+        deps[1].srcSubpass = 0;
+        deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        deps[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        deps[1].dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+        deps[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        deps[1].dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        VkRenderPassCreateInfo rp{};
+        rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+        rp.attachmentCount = 1;
+        rp.pAttachments = &color;
+        rp.subpassCount = 1;
+        rp.pSubpasses = &subpass;
+        rp.dependencyCount = static_cast<uint32_t>(deps.size());
+        rp.pDependencies = deps.data();
+        if (vkCreateRenderPass(device, &rp, nullptr, &taaRenderPass) != VK_SUCCESS) return false;
+
+        // set 1: 0 the frame's HDR image, 1 the history read, 2 the depth, 3 the screen-space reflection
+        std::array<VkDescriptorSetLayoutBinding, 4> b{};
+        for (uint32_t i = 0; i < 4; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo l{};
+        l.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        l.bindingCount = static_cast<uint32_t>(b.size());
+        l.pBindings = b.data();
+        if (vkCreateDescriptorSetLayout(device, &l, nullptr, &taaSetLayout) != VK_SUCCESS) return false;
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+        VkDescriptorPoolCreateInfo p{};
+        p.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        p.poolSizeCount = 1;
+        p.pPoolSizes = &size;
+        p.maxSets = 2;
+        if (vkCreateDescriptorPool(device, &p, nullptr, &taaPool) != VK_SUCCESS) return false;
+        const std::array<VkDescriptorSetLayout, 2> two{taaSetLayout, taaSetLayout};
+        VkDescriptorSetAllocateInfo a{};
+        a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        a.descriptorPool = taaPool;
+        a.descriptorSetCount = 2;
+        a.pSetLayouts = two.data();
+        if (vkAllocateDescriptorSets(device, &a, taaSets.data()) != VK_SUCCESS) return false;
+
+        // set 0 is the frame's globals (the matrices, the jitter); set 1 the above
+        VkPushConstantRange pr{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaPush)};
+        const std::array<VkDescriptorSetLayout, 2> setLayouts{descriptorSetLayout, taaSetLayout};
+        VkPipelineLayoutCreateInfo pl{};
+        pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pl.setLayoutCount = static_cast<uint32_t>(setLayouts.size());
+        pl.pSetLayouts = setLayouts.data();
+        pl.pushConstantRangeCount = 1;
+        pl.pPushConstantRanges = &pr;
+        if (vkCreatePipelineLayout(device, &pl, nullptr, &taaPipelineLayout) != VK_SUCCESS) return false;
+        VkPipelineColorBlendAttachmentState ba{};
+        ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        if (!makeFullscreenPipeline("taa.frag.spv", taaPipelineLayout, taaRenderPass, ba, &taaPipeline)) {
+            LOG_ERROR("[vulkan] TAA resolve pipeline creation failed: no anti-aliasing");
+            taaPipeline = VK_NULL_HANDLE;
+            return true;   // (the frame draws without it)
+        }
+    }
+    if (taaPipeline == VK_NULL_HANDLE) return true;
+
+    // the histories at the frame's size: drawn into, copied from, sampled
+    VkFramebufferCreateInfo fb{};
+    fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fb.renderPass = taaRenderPass;
+    fb.attachmentCount = 1;
+    fb.width = swapchainExtent.width;
+    fb.height = swapchainExtent.height;
+    fb.layers = 1;
+    for (int h = 0; h < 2; ++h) {
+        if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, kHdrFormat,
+                               VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+                               taaHistImage[h], taaHistMemory[h], taaHistView[h]))
+            return false;
+        fb.pAttachments = &taaHistView[h];
+        if (vkCreateFramebuffer(device, &fb, nullptr, &taaHistFramebuffer[h]) != VK_SUCCESS) return false;
+    }
+    taaHistFresh = true;
+    taaHistValid = false;   // (a resize: nothing from before it is kept)
+
+    // the sets: [h] reads history h (the frame that writes the other)
+    for (int h = 0; h < 2; ++h) {
+        VkDescriptorImageInfo imgs[4]{};
+        imgs[0] = {compositeSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imgs[1] = {compositeSampler, taaHistView[h], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        imgs[2] = {compositeSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+        imgs[3] = {compositeSampler, ssrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        std::array<VkWriteDescriptorSet, 4> w{};
+        for (uint32_t i = 0; i < 4; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = taaSets[static_cast<std::size_t>(h)];
+            w[i].dstBinding = i;
+            w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[i].descriptorCount = 1;
+            w[i].pImageInfo = &imgs[i];
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+    }
+    return true;
+}
+
+// THE RESOLVE, after the reflections are in the HDR image (SSR mixed in here, the rays added before) and before the
+// exposure meter, bloom, DOF and the composite read it: writes history[cur] from the HDR image and history[other], then
+// copies it over the HDR image. Nothing when this frame is not jittered (TAA off, a debug view, the wireframe).
+void VulkanRenderer::Impl::recordTaa(VkCommandBuffer cmd) {
+    if (!taaFrame || !taaPipeline) return;
+    auto barrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkAccessFlags src, VkAccessFlags dst,
+                       VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier ib{};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib.srcAccessMask = src;
+        ib.dstAccessMask = dst;
+        ib.oldLayout = from;
+        ib.newLayout = to;
+        ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = image;
+        ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    };
+    if (taaHistFresh) {   // (new images: the one read first has never been written; the resolve ignores it then)
+        for (int h = 0; h < 2; ++h)
+            barrier(taaHistImage[static_cast<std::size_t>(h)], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        taaHistFresh = false;
+    }
+    const std::size_t cur = static_cast<std::size_t>(taaHistCur), other = 1 - cur;
+    VkRenderPassBeginInfo rp{};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp.renderPass = taaRenderPass;
+    rp.framebuffer = taaHistFramebuffer[cur];
+    rp.renderArea.extent = swapchainExtent;
+    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    const VkViewport vp{0.0f, 0.0f, static_cast<float>(swapchainExtent.width), static_cast<float>(swapchainExtent.height), 0.0f, 1.0f};
+    const VkRect2D sc{{0, 0}, swapchainExtent};
+    vkCmdSetViewport(cmd, 0, 1, &vp);
+    vkCmdSetScissor(cmd, 0, 1, &sc);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, taaPipeline);
+    const std::array<VkDescriptorSet, 2> sets{descriptorSets[currentFrame], taaSets[other]};
+    const uint32_t frameSlot = 0;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, taaPipelineLayout, 0, static_cast<uint32_t>(sets.size()), sets.data(), 1,
+                            &frameSlot);
+    // the new frame's weight: a tenth (about ten frames' memory, a little over one turn of the eight jitter phases)
+    static const float kWeight = [] {
+        const char* e = std::getenv("RT_TAA_WEIGHT");
+        return e ? std::clamp(static_cast<float>(std::atof(e)), 0.02f, 1.0f) : 0.1f;
+    }();
+    const float preExposure = std::max(cpuGlobals.cameraPosition[3], 1e-30f);
+    TaaPush push{{kWeight, taaHistValid ? 1.0f : 0.0f, taaSsrFrame ? 1.0f : 0.0f,
+                  taaHistValid ? preExposure / std::max(taaPrevPreExposure, 1e-30f) : 1.0f}};
+    vkCmdPushConstants(cmd, taaPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(TaaPush), &push);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    // over the HDR image: what reads it next (the meter, bloom, DOF, the composite, a `shot x.pfm`) reads the resolved frame
+    const VkPipelineStageFlags readers = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    barrier(hdrImage, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
+            VK_ACCESS_TRANSFER_WRITE_BIT, readers, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkImageCopy region{};
+    region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    region.extent = {swapchainExtent.width, swapchainExtent.height, 1};
+    vkCmdCopyImage(cmd, taaHistImage[cur], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barrier(hdrImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, readers);
+    barrier(taaHistImage[cur], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    taaHistCur = static_cast<int>(other);
+    taaHistValid = true;
+    taaPrevPreExposure = preExposure;
 }
 
 void VulkanRenderer::Impl::updateDofDescriptors() {
@@ -8271,6 +8537,7 @@ void VulkanRenderer::Impl::recordShadowPass(VkCommandBuffer cmd) {
 // ---- swapchain lifecycle ----
 
 void VulkanRenderer::Impl::cleanupSwapchain() {
+    destroyTaaTargets();   // (the temporal histories, ADR-0661)
     for (int i = 0; i < 2; ++i) {
         if (bloomFramebuffer[i]) vkDestroyFramebuffer(device, bloomFramebuffer[i], nullptr);
         if (bloomView[i]) vkDestroyImageView(device, bloomView[i], nullptr);
@@ -8399,7 +8666,7 @@ bool VulkanRenderer::Impl::recreateSwapchain() {
     if (!createSwapchain() || !createImageViews() || !createDepthResources() ||
         !createHdrResources() || !createSceneFramebuffer() || !createFramebuffers() ||
         !createBloomResources() || !createAoResources() || !createSsrResources() ||
-        !createDofResources() || !createCloudResources())
+        !createDofResources() || !createCloudResources() || !createTaaResources())
         return false;
     updateCompositeDescriptor();   // HDR + bloom + AO + SSR + DOF views were recreated
 
@@ -8880,14 +9147,18 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     recordSsr(cmd);
     recordRtReflect(cmd);
     gpuMark(cmd, 6);
+    // THE TEMPORAL RESOLVE (ADR-0661): the frame with its reflections, blended into its history and copied back over the
+    // HDR image, before anything reads it to meter, bloom, blur or show it
+    recordTaa(cmd);
+    gpuMark(cmd, 7);
     recordLumHistogram(cmd);   // the frame's brightness, for the auto exposure (ADR-0368)
     // Bloom reads the scene output (always run so its view stays sampleable; composite gates whether it's applied).
     recordBloom(cmd);
-    gpuMark(cmd, 7);
+    gpuMark(cmd, 8);
     recordOcclusion(cmd);
     // DOF (off by default) blurs the HDR scene; composite reads dofView when on.
     if (dofEnabledFrame) recordDof(cmd);
-    gpuMark(cmd, 8);
+    gpuMark(cmd, 9);
 
     // Composite pass → swapchain: tonemap (ACES/AgX) + grade + exposure of the
     // HDR scene target, plus bloom. (Phase 5b continues with SSAO/SSR/lens/DOF.)
@@ -8912,7 +9183,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.gradeSaturation = gradeSaturation;
     cpush.bloomEnabled = bloomEnabledFrame ? 1 : 0;
     cpush.bloomIntensity = bloomIntensity;
-    cpush.ssrEnabled = ssrEnabledFrame ? 1 : 0;
+    cpush.ssrEnabled = ssrEnabledFrame && !taaSsrFrame ? 1 : 0;   // (the temporal resolve mixed it in already: ADR-0661)
     cpush.lensEnabled = lensEnabledFrame ? 1 : 0;
     cpush.lensK1 = lensK1;
     cpush.lensK2 = lensK2;
@@ -8966,7 +9237,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
 #endif
     vkCmdEndRenderPass(cmd);
-    gpuMark(cmd, 9);
+    gpuMark(cmd, 10);
 
     // Frame capture (armed this frame): copy the composited swapchain image
     // into the host-visible capture buffer — the same post-composite,
@@ -9085,10 +9356,11 @@ void VulkanRenderer::Impl::drawFrame() {
             if (++gpuFrames == 120) {
                 const double n = gpuFrames;
                 LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f scene %.2f clouds %.2f ssr+rays %.2f "
-                         "bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: fence wait %.2f "
+                         "taa %.2f bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: fence wait %.2f "
                          "record %.2f submit+present %.2f | lights %d",
                          gpuAccumMs[1] / n, gpuAccumMs[2] / n, gpuAccumMs[3] / n, gpuAccumMs[4] / n, gpuAccumMs[5] / n,
-                         gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[9] / n, gpuAccumMs[0] / n,
+                         gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[9] / n, gpuAccumMs[10] / n,
+                         gpuAccumMs[0] / n,
                          cpuWaitMs / n, cpuRecordMs / n, cpuQueueMs / n, static_cast<int>(cpuGlobals.counts[0]));
                 LOG_INFO("[gpu] the shadows' share, ms per frame: before the cascades (light bins, sky, air, sky cube, crowd) %.2f"
                          " | cascade 0 %.2f, 1 %.2f, 2 %.2f, 3 %.2f | cpu: the cascades' draw lists %.2f",
@@ -9283,6 +9555,7 @@ void VulkanRenderer::Impl::drawFrame() {
         GlobalsUBO face = cpuGlobals;
         std::memcpy(face.viewProjection, captures[c].vp, sizeof(face.viewProjection));
         std::memcpy(face.view, captures[c].view, sizeof(face.view));
+        std::memcpy(face.viewProjectionNoJitter, captures[c].vp, sizeof(face.viewProjectionNoJitter));   // (never jittered)
         face.cameraPosition[0] = static_cast<float>(captures[c].eye.x);
         face.cameraPosition[1] = static_cast<float>(captures[c].eye.y);
         face.cameraPosition[2] = static_cast<float>(captures[c].eye.z);
@@ -9844,7 +10117,7 @@ bool VulkanRenderer::initialize(void* /*windowHandle*/, int width, int height) {
               impl->createBloomResources() &&
               impl->createAoResources() &&
               impl->createSsrResources() &&
-              impl->createDofResources() && impl->createCloudResources() &&
+              impl->createDofResources() && impl->createCloudResources() && impl->createTaaResources() &&
               impl->createCompositeResources() &&
               impl->createUiResources() &&
               impl->createShadowPipeline() &&
@@ -10140,6 +10413,18 @@ void VulkanRenderer::shutdown() {
     impl->aoBlurSetLayout = VK_NULL_HANDLE;
     impl->gbufferSampler = VK_NULL_HANDLE;
     impl->aoRenderPass = VK_NULL_HANDLE;
+
+    // The temporal resolve's (ADR-0661; its histories went with the swapchain).
+    if (impl->taaPipeline) vkDestroyPipeline(impl->device, impl->taaPipeline, nullptr);
+    if (impl->taaPipelineLayout) vkDestroyPipelineLayout(impl->device, impl->taaPipelineLayout, nullptr);
+    if (impl->taaPool) vkDestroyDescriptorPool(impl->device, impl->taaPool, nullptr);
+    if (impl->taaSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->taaSetLayout, nullptr);
+    if (impl->taaRenderPass) vkDestroyRenderPass(impl->device, impl->taaRenderPass, nullptr);
+    impl->taaPipeline = VK_NULL_HANDLE;
+    impl->taaPipelineLayout = VK_NULL_HANDLE;
+    impl->taaPool = VK_NULL_HANDLE;
+    impl->taaSetLayout = VK_NULL_HANDLE;
+    impl->taaRenderPass = VK_NULL_HANDLE;
 
     // Volumetric-cloud resources (size-independent parts).
     if (impl->cloudMarchPipeline) vkDestroyPipeline(impl->device, impl->cloudMarchPipeline, nullptr);
@@ -11322,17 +11607,11 @@ void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
         giFreshLeft = static_cast<uint32_t>(giCameraProbes);
         giRoomFreshLeft = static_cast<uint32_t>(giRoomTop);
     }
-    // ...and after a skip of the clock (ADR-0644): the old hour's light is not carried into the new one
-    const bool clockJumped = giHaveLight && lightJumped(giPrevSun, cpuGlobals.skyMoonSun, giPrevMoon, cpuGlobals.skyMoonDir, 3.0f);
-    if (clockJumped) {
+    // ...and after a skip of the clock (ADR-0644; endFrame sees it): the old hour's light is not carried into the new one
+    if (clockJumpedFrame) {
         giFreshLeft = static_cast<uint32_t>(giCameraProbes);
         giRoomFreshLeft = static_cast<uint32_t>(giRoomTop);
     }
-    for (int k = 0; k < 3; ++k) {
-        giPrevSun[k] = cpuGlobals.skyMoonSun[k];
-        giPrevMoon[k] = cpuGlobals.skyMoonDir[k];
-    }
-    giHaveLight = true;
     const bool fresh = giFreshLeft > 0;
     giFreshLeft -= std::min(giFreshLeft, count);
     static const bool noGlow = std::getenv("RT_GI_NO_GLOW") && std::getenv("RT_GI_NO_GLOW")[0] == '1';   // (the A/B)
@@ -11938,19 +12217,48 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     proj = reverseZ * proj;
 
     Mat4 vp = proj * view;
-    packMat4(vp, impl->cpuGlobals.viewProjection, /*flipY=*/true);
     packMat4(view, impl->cpuGlobals.view, /*flipY=*/false);   // for view-space depth
 
-    // Inverse of the *flipped* clip transform (Flip*vp), so the skybox/IBL ray
-    // reconstruction is the exact inverse of what geometry uses. Flip negates
-    // clip row 1; it is its own inverse.
+    // The clip transform with the Vulkan y-flip (Flip negates clip row 1; it is its own inverse).
     Mat4 flip;
     flip.m[1][1] = -1.0;
-    Mat4 invFlippedVP = (flip * vp).inverse();
+    const Mat4 flippedVP = flip * vp;
+
+    // TEMPORAL ANTI-ALIASING (ADR-0661): the camera shifted by this frame's sub-pixel jitter, in what draws the frame
+    // (viewProjection) and what reads its depth back into the world (invViewProjection, the occlusion's projection).
+    // The shadow cascades, the glass map, the occlusion readback and the clouds keep the un-jittered matrices
+    // (camViewProj, frameViewProj): jitter there would make shadows swim and the clouds' own history smear.
+    if (impl->taaHaveCamera && taaCameraCut(impl->taaPrevCamera, camera, 25.0)) resetTemporalHistory();
+    impl->taaCamera = camera;
+    static const bool taaOff = [] { const char* e = std::getenv("RT_TAA"); return e && e[0] == '0'; }();
+    impl->taaFrame = !taaOff && temporalAAEnabled && debugView == 0 && wireframe == 0 && impl->taaPipeline != VK_NULL_HANDLE;
+    if (!impl->taaFrame) impl->taaHistValid = false;   // (back on later: it starts afresh, not from a stale image)
+    double jx = 0.0, jy = 0.0;
+    if (impl->taaFrame) {
+        taaJitterPixels(impl->taaPhase, jx, jy);
+        jx *= 2.0 / std::max(1u, impl->swapchainExtent.width);    // pixels -> device units (2 across the screen)
+        jy *= 2.0 / std::max(1u, impl->swapchainExtent.height);
+    }
+    const Mat4 jitter = taaJitterMatrix(jx, jy);
+    const Mat4 drawnVP = impl->taaFrame ? jitter * flippedVP : flippedVP;
+    packMat4(drawnVP, impl->cpuGlobals.viewProjection, /*flipY=*/false);
+    packMat4(flippedVP, impl->cpuGlobals.viewProjectionNoJitter, /*flipY=*/false);
+    const Mat4& prevVP = impl->taaHavePrev ? impl->taaPrevViewProj : flippedVP;
+    packMat4(prevVP, impl->cpuGlobals.prevViewProjection, /*flipY=*/false);
+    packMat4(taaReprojection(prevVP, flippedVP), impl->cpuGlobals.taaReproject, /*flipY=*/false);
+    impl->cpuGlobals.taaJitter[0] = static_cast<float>(jx);
+    impl->cpuGlobals.taaJitter[1] = static_cast<float>(jy);
+    impl->cpuGlobals.taaJitter[2] = impl->taaFrame ? 1.0f : 0.0f;
+    impl->cpuGlobals.taaJitter[3] = 0.0f;
+    impl->taaCurViewProj = flippedVP;
+
+    // Inverse of the drawn clip transform, so the skybox/IBL ray reconstruction is the exact inverse of what geometry
+    // uses.
+    Mat4 invFlippedVP = drawnVP.inverse();
     // ...and of the flipped projection alone, for the ambient occlusion's view-space positions (gtao.frag, ADR-0651)
-    packMat4((flip * proj).inverse(), impl->aoInvProjection, /*flipY=*/false);
+    packMat4((impl->taaFrame ? jitter * flip * proj : flip * proj).inverse(), impl->aoInvProjection, /*flipY=*/false);
     impl->aoFocal = static_cast<float>(proj.m[1][1]);
-    impl->frameViewProj = flip * vp;
+    impl->frameViewProj = flippedVP;
     impl->frameEye = camera.position;
     impl->frameForward = normalize(camera.target - camera.position);
     packMat4(invFlippedVP, impl->cpuGlobals.invViewProjection, /*flipY=*/false);
@@ -11981,6 +12289,14 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     impl->dofFocalLength = static_cast<float>(camera.lens.focalLength / 1000.0);   // mm → m
     impl->dofAperture = static_cast<float>(camera.lens.apertureDiameter());        // meters
     impl->dofSensorHeight = static_cast<float>(camera.lens.sensorHeight);          // mm
+}
+
+// FORGET THE TEMPORAL HISTORY (ADR-0661): the next resolve starts from its own frame. The clouds' history goes too (a
+// cut is a cut for both).
+void VulkanRenderer::resetTemporalHistory() {
+    impl->taaHistValid = false;
+    impl->taaHavePrev = false;
+    impl->cloudHistValid = false;
 }
 
 // CLUSTERED LIGHTS (ADR-0361), on by default since ADR-0363; RT_CLUSTERED=0 is the forward A/B (the fixed 32)
@@ -12848,6 +13164,7 @@ void VulkanRenderer::endFrame() {
     impl->ssaoSlices = ssaoParams.directions;
     impl->ssaoSteps = ssaoParams.steps;
     impl->ssrEnabledFrame = ssrEnabled;
+    impl->taaSsrFrame = impl->taaFrame && ssrEnabled;   // (the resolve mixes the SSR in, before it: ADR-0661)
     impl->rtReflectFrame = rayTracedReflectionsEnabled;
     impl->ssrMaxRayDist = ssrParams.maxRayDist;
     impl->ssrThickness = ssrParams.thickness;
@@ -12902,12 +13219,28 @@ void VulkanRenderer::endFrame() {
     impl->cpuGlobals.wind2[2] = 0.12f * std::clamp(wspd / 6.0f, 0.25f, 2.6f);   // amplitude
     impl->cpuGlobals.wind2[3] = wspd;
     // (the clouds' drift along the same wind is CloudMapSystem's now, ADR-0386: VolumetricCloudParams::driftX/Z)
+    // A SKIP OF THE CLOCK (ADR-0644), seen once a frame: the light probes gather afresh (recordGi) and the temporal
+    // history is forgotten (ADR-0661): the old hour's light is carried into neither
+    impl->clockJumpedFrame = impl->lightPrevValid && lightJumped(impl->lightPrevSun, impl->cpuGlobals.skyMoonSun, impl->lightPrevMoon,
+                                                                 impl->cpuGlobals.skyMoonDir, 3.0f);
+    for (int k = 0; k < 3; ++k) {
+        impl->lightPrevSun[k] = impl->cpuGlobals.skyMoonSun[k];
+        impl->lightPrevMoon[k] = impl->cpuGlobals.skyMoonDir[k];
+    }
+    impl->lightPrevValid = true;
+    if (impl->clockJumpedFrame) resetTemporalHistory();
 #ifdef RT_ENABLE_IMGUI
     // Finalize the ImGui draw data (built by systems during render) before the
     // command buffer records it inside the composite pass.
     if (impl->imguiInitialized) ImGui::Render();
 #endif
     impl->drawFrame();
+    // (the temporal resolve's: this frame's camera is the next one's last, and the jitter moves on)
+    impl->taaPrevViewProj = impl->taaCurViewProj;
+    impl->taaHavePrev = true;
+    impl->taaPrevCamera = impl->taaCamera;
+    impl->taaHaveCamera = true;
+    if (impl->taaFrame) ++impl->taaPhase;
     impl->cpuPart(Impl::CP_OTHER);   // (drawFrame's tail, after the present)
     static const bool dumpStats = std::getenv("RT_DUMP_STATS") != nullptr;
     static int partFrames = 0;

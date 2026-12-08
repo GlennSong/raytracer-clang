@@ -4584,6 +4584,7 @@ bool LevelLoader::load(const std::string& path,
     // terrain block below, invoked after loadEntities.
     std::function<void()> plantScatter;
     RT_PROFILE_ZONE_NAMED("levelLoad");
+    renderer.resetTemporalHistory();   // (another world: the anti-aliasing's history is of the last one, ADR-0661)
     g_loadedScriptFiles.clear();
     g_treeTextures.clear();
     const auto tLoad0 = std::chrono::steady_clock::now();

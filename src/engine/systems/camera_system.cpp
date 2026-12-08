@@ -239,6 +239,7 @@ void CameraSystem::update(FrameContext& ctx) {
         setActiveController(true);   // the fly camera, not orbit
         activeCamera = Entity{};     // a placed camera would override the pose
         followTarget = Entity{};     // ...and so would the chase rig: the car drives on, watched from here
+        ctx.renderer.resetTemporalHistory();   // (a cut: the anti-aliasing's history is of another view, ADR-0661)
     }
 
     // Chase camera (ADR-0059): while following a vehicle, the view tracks it and
@@ -247,6 +248,10 @@ void CameraSystem::update(FrameContext& ctx) {
     if (followTarget.valid() &&
         (!ctx.world.alive(followTarget) || !ctx.world.has<Transform>(followTarget)))
         followTarget = Entity{};
+    if (followTarget != followSeen_) {   // (into or out of the chase rig: a switch of camera, ADR-0661)
+        ctx.renderer.resetTemporalHistory();
+        followSeen_ = followTarget;
+    }
     if (followTarget.valid()) {
         ctx.view.playerEye = false;   // (the chase rig: watched from outside)
         // THE CHASE RIG IS EVALUATED IN render(), after this frame's fixed steps and with this frame's
@@ -338,6 +343,7 @@ void CameraSystem::update(FrameContext& ctx) {
         active->setOrthographic(!active->isOrthographic());
 
     if (viewBefore != activeCamera) {
+        ctx.renderer.resetTemporalHistory();   // (another camera: a cut, ADR-0661)
         if (activeCamera.valid())
             LOG_INFO << "Viewport: " << ctx.world.get<SceneCamera>(activeCamera)->name;
         else
