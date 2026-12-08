@@ -11870,7 +11870,7 @@ void VulkanRenderer::removeTexture(TextureHandle handle) {
 
 RenderStats VulkanRenderer::getRenderStats() const { return impl->stats; }
 const OcclusionDepth* VulkanRenderer::occlusionDepth() const {
-    // (none while a scene capture collects, ADR-0657: a building the occlusion hides is drawn as a shadow-only caster,
+    // (none while a scene capture collects, ADR-0660: a building the occlusion hides is drawn as a shadow-only caster,
     // which the capture leaves out with the shadow proxies -- the reference renderer then lacked every hidden building,
     // and with them the shadows and the bounce they give)
     if (impl->sceneFramesLeft > 0) return nullptr;

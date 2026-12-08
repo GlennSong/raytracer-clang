@@ -29971,3 +29971,82 @@ floor: every pane was drawn into the cascades as a solid caster. That covered th
   the GI code.
 - At a low sun (17:00) stripes showed on the panes themselves. The depth margin was raised for it; this is not yet
   re-checked.
+
+## ADR-0660: The Saltwood street against Cycles again: the reference was wrong twice, the probes' grey world was not matte, and the probes' sun now goes through glass
+
+**Words used here.** *Light probes*: points that gather the light from every direction; nearby surfaces take their
+bounced light (*indirect light*) from them (ADR-0627). *Cycles*: Blender's path tracer, used as the right answer.
+*E/π*: the light arriving on a surface divided by π, which is what a white matte surface shows. *Grey world*: every
+surface the same matte grey 0.7, so only the lighting is compared. *Firefly cap*: an upper limit on how bright a
+single probe ray's light may be, so one ray that lands next to a lamp cannot flood its probe.
+
+**What it does.** This follows up ADR-0656, where ours read about 0.6 of Cycles in the street's shade at 17:00.
+Most of that gap was in the reference, not the engine. What changed:
+- **The reference had the sky turned 180°.** The Cycles loader (~/Claude/cornell-ref/scene_cycles.py, outside the
+  repo) mapped the engine's sky cube onto Blender's equirect world the wrong way round. The low sun's warm glow sat on
+  the side away from the sun. Checked by looking the cube up along the shot camera's own rays: that matches the
+  engine's sky pixels to 3 digits, and the old Cycles frame matched the cube turned 180°. Fixed in the loader.
+- **The reference was missing every building the occlusion pass hid.** The occlusion pass is the step that skips
+  drawing what is hidden behind nearer things. A hidden building is still drawn for its shadow, as a shadow-only
+  draw, and `scene_glb` (ADR-0656) leaves shadow-only draws out. So Cycles lacked those buildings, along with their
+  shadows and their bounce. Now `occlusionDepth()` answers none while a capture runs, so every building is drawn
+  whole. (This line went in with ADR-0658's commit, 5f41db54; this ADR is its record.)
+- **View 16 was not a matte grey world.** It set every probe hit's colour to grey 0.7 but kept each material's
+  metallic, roughness and glow. Cycles' grey world has none of those. Now view 16 sets metallic 0, roughness 1 and no
+  glow too.
+- **The probes' rays that land on the ground take the probes' light as well as the sky's,** as every other hit
+  does. Before, that hit took the sky's light alone. Both now go through one function, `hitFill` in gi_update.comp.
+  The effect at this street is small.
+- **The firefly cap is never under twice a white wall square-on to the sun.** The cap was 16 times the screen's
+  white, and the screen's white depends on where the camera looks. Up in the air or in a debug view the exposure
+  went to 61, the cap fell to 0.26, and the sunlit facades' bounce was cut off. Measured: unshadowed and with no
+  bounce, the street probe's upward light went 0.0625 → 0.075 once the cap was fixed.
+- **The probes' sun goes through glass the way the screen's does.** This is ADR-0658's rule. A ray's hit takes the
+  sun times the transmittance (how much light gets through) of the pane nearest the sun: 1 − 0.4 × its opacity,
+  less its Fresnel reflection, which is the share of light a glass face bounces off at that angle (Schlick's
+  formula). A facade's front-only pane counts only when the sun ray meets its front. Before, the rays' sun passed
+  every pane without dimming. The code is `rtSunThrough` in rt_hit.glsl, used by the probes and the reflections alike.
+- **`gi?` prints each camera-grid probe's colour facing up** (`up rgb r g b`). This shows whether a probe's light is
+  sky-blue or warm sun bounce.
+
+**Measured.** Recapture: `saltwood2.glb` (1166 pieces). Cycles grey world at 256 samples, 16 bounces, no foliage,
+glass passing 1 − 0.4 × opacity. Ours: island_8_nature, hour 17, `teleport -4057.90 14.54 -439.58 10.41 23.91`, view 16.
+
+Shaded points: ours / Cycles. The Cycles side counts the sky's light too: DiffDir + DiffInd, where ADR-0656's table
+took DiffInd alone.
+
+| point | before (ADR-0656 code) lum | now lum | now R / G / B |
+|---|---|---|---|
+| van's side | 0.88 | 0.89 | 0.68 / 0.93 / 1.19 |
+| van's side, low | 0.83 | 0.85 | 0.65 / 0.88 / 1.13 |
+| shaded pavement | 0.76 | 0.83 | 0.65 / 0.87 / 1.08 |
+| shaded pavement 2 | 0.72 | 0.77 | 0.59 / 0.81 / 1.03 |
+| garage in shade | 0.83 | 0.88 | 0.67 / 0.92 / 1.18 |
+| garage in shade 2 | 0.80 | 0.91 | 0.74 / 0.95 / 1.09 |
+
+The "before" column is measured against the corrected reference. Against the old reference, the same shot read
+0.30-0.65.
+
+The gather itself was checked at a probe 400 m up, in open sky. Facing up, ours is 0.0452 / 0.0651 / 0.1053 (R/G/B)
+against the sky cube's 0.046 / 0.0669 / 0.1062. So the rays' sky is right.
+
+With the real materials (Cycles' captured albedos, `cyc3_salt`), the shade points read 0.71-1.47. The captured
+albedos are not the engine's procedural ones (ADR-0656), so the grey world is the one to trust.
+
+Cornell box A (prefab_street, 21:30) still matches: 0.75-1.16 at its points, as in ADR-0654.
+
+**What is left.** Brightness is now within about 0.77-0.91, but the shade is too blue: red reads 0.6-0.75 of Cycles
+and blue 1.0-1.2. The warm part is the low sun bouncing off sunlit facades, and the probes gather too little of it.
+The cause is narrowed down as follows:
+- At the street probe, with the sun unshadowed and no bounce, the up-facing texel reads 0.075 against Cycles' 0.094
+  to 0.124. (A texel is one cell of the probe's small direction map; this one faces up.)
+- The ground under the probe matches, at 0.069 against 0.072-0.080.
+- The screen's sunlit surfaces match Cycles (median 1.03).
+- The terrain, the 150 m near-scene crop and back faces each change Cycles by under 1%.
+
+So sunlit facades are about 0.6-0.8 as bright as seen by a probe's ray as they are in Cycles, while the same
+facades on screen match. That is open. Next is a per-direction comparison of one probe's whole 6×6 tile against the
+Cycles panorama; the pano's left/right orientation must be pinned first.
+
+**Not changed.** No second probe system and no second lighting path: the rays still shade through rt_hit.glsl's
+`rtShade` and lighting_common's `evaluateLighting`.
