@@ -29900,6 +29900,11 @@ buildings, all 22 hang fittings, no light's box corner outside its hall. The Cor
 its panel, the round fitting upstairs, and 8 in its two halls. run_tests `lights_lua_reads_every_kind_the_producers_name`
 no longer names room_fill.
 
+**Measured** (shots `before_2_halls.jpg` and `after2_2_halls.jpg`): the house's halls at 21:30 now show their own
+ceiling fittings down their length, and no hall or stair is black, day or night. The eye adapts, so the frames' mean
+grey moves little: house hall 37 to 39 at night, the house stair 37 to 38, the upper hall 34 to 35; the office stair
+42 before and 41 after, lit by its storey's panels.
+
 ## ADR-0659: A level's ambientMultiplier is the old sky's only
 
 **Glossary.** *ambientMultiplier* is a level's `lighting` setting that scaled the light from all round (the sky's
@@ -29954,8 +29959,10 @@ floor: every pane was drawn into the cascades as a solid caster. That covered th
 - Glass office, storey 1, 15:00: before 0 everywhere on the floor; after, a patch with the mullions' shadows in it at
   0.87, and 0.88 at 11:00. The light passes the interior's clear pane, opacity 0.18, T 0.928, less 6 % Fresnel.
 - Cornell house sun room, 16:00: before 0; after, patches at 0.67 on the floor and the wall.
-- Shots in ~/Pictures/Raytracer/interior_light/: `before3_3_sun.jpg` and `after3_3_sun.jpg` (owed: retaken with the
-  final build).
+- At 17:00 the glass office's patch reads 0.89. Stripes still show at that low sun on the panes themselves and on a
+  glazed screen, which face away from or graze the sun; the floor patch is clean.
+- Shots in ~/Pictures/Raytracer/interior_light/: `after3_3_sun.jpg` (the final build) and `before3_3_sun.jpg` (taken
+  with the RT_GLASS_SHADOW=0 switch on an earlier build of this change).
 
 **Tests.** run_tests `a_pane_casts_into_the_glass_map_and_water_and_sprites_do_not`.
 
