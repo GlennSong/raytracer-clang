@@ -46,6 +46,10 @@ layout(location = 6) in vec3 inUvBlend;   // FLAG_UV_BLEND (bit 23): a second UV
 layout(location = 7) flat in vec4 inImpA;   // FLAG_IMPOSTOR_VIEWS (bit 24): the tree's centre and yaw; FLAG_GRASS: its ground's normal xz
 layout(location = 8) flat in vec4 inImpB;   // ...its window half extents Rb, Hh and its block's corner in the atlas
 layout(location = 9) flat in float inWet;   // how wet a person is (ADR-0616): mesh.vert, from the instance's bottom row
+#ifdef DEPTH_PREPASS
+layout(location = 10) in vec4 inCurClip;    // THE MOTION (ADR-0662): this frame's clip position (not jittered) and last
+layout(location = 11) in vec4 inPrevClip;   // frame's, from mesh.vert's kMotion
+#endif
 
 layout(location = 0) out vec4 outColor;
 #ifdef PROBE_CAPTURE
@@ -54,7 +58,7 @@ layout(location = 0) out vec4 outColor;
 // emission and the distance from the probe (2) -- so the probe can be relit as the day and the lamps change
 layout(location = 2) out vec4 outEmit;
 #endif
-layout(location = 1) out vec4 outNormal;   // the G-buffer: gbuffer.glsl
+layout(location = 1) out vec4 outNormal;   // the G-buffer: gbuffer.glsl (in the depth prepass: the motion target, ADR-0662)
 
 // ---- BRDF (ported from lighting.metal) ------------------------------------
 #include "lighting_common.glsl"
@@ -1122,6 +1126,12 @@ void main() {
     {
         const vec3 nv = dot(geomN, g.cameraPosition.xyz - inWorldPos) < 0.0 ? -geomN : geomN;
         outColor = prepassEncode(nv, (texFlags & 8u) != 0u, inInstanceOrigin);
+        // THE MOTION (ADR-0662): how far this surface point moved on the screen since last frame, in uv (this frame's
+        // less last frame's; the camera's motion and its own). Still camera, still thing: the two clip positions are
+        // worked from bit-equal matrices and the same point, so it is exactly zero
+        const vec2 curNdc = inCurClip.xy / inCurClip.w;
+        const vec2 prevNdc = inPrevClip.w > 1e-6 ? inPrevClip.xy / inPrevClip.w : curNdc;
+        outNormal = vec4((curNdc - prevNdc) * 0.5, 0.0, 0.0);
         return;
     }
 #endif

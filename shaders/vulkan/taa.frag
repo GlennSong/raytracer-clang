@@ -6,9 +6,10 @@
 //
 // For each pixel:
 //  1. The new colour, with the screen-space reflection mixed in as the composite would (so it is anti-aliased too).
-//  2. Where its point was last frame: its depth (the nearest of its 3x3, so an edge follows the thing in front) turned
-//     back into last frame's screen by the camera's motion alone (g.taaReproject: this frame's un-jittered clip to last
-//     frame's). Things that move on their own are not followed yet (the plan's step 2); the clip below limits their trail.
+//  2. Where its point was last frame: the MOTION the depth prepass wrote (ADR-0662: the camera's motion and the thing's
+//     own -- a car, a walker, a swaying branch), read at the nearest of its 3x3 (so an edge follows the thing in front).
+//     Where the prepass drew nothing (the sky, past its reach, grass) the depth there is turned back into last frame's
+//     screen by the camera's motion alone (g.taaReproject: this frame's un-jittered clip to last frame's).
 //  3. The history read there (a Catmull-Rom filter: a sharp resample, so moving does not blur it a little each frame).
 //  4. The history clipped toward the box of colours the new frame shows round the pixel (the mean of its 3x3, plus and
 //     minus 1.25 of their spread, in YCoCg: a luma and two colour-difference axes, where the box fits colours tightly):
@@ -23,6 +24,7 @@ layout(set = 1, binding = 0) uniform sampler2D hdrTex;       // this frame, jitt
 layout(set = 1, binding = 1) uniform sampler2D historyTex;   // last frame's result
 layout(set = 1, binding = 2) uniform sampler2D depthTex;     // reverse-Z: 0 = sky
 layout(set = 1, binding = 3) uniform sampler2D ssrTex;       // half size: rgb the reflection, a its weight
+layout(set = 1, binding = 4) uniform sampler2D motionTex;    // uv this frame less last frame (ADR-0662); x > 1000: none
 
 layout(push_constant) uniform Push {
     vec4 p;   // x the new frame's weight, y 1: the history is valid, z 1: mix the SSR in, w the history's rescale
@@ -93,6 +95,14 @@ vec3 clipToBox(vec3 h, vec3 lo, vec3 hi) {
 void main() {
     gSize = textureSize(hdrTex, 0);
     ivec2 p = ivec2(gl_FragCoord.xy);
+    // DEBUG VIEW 19, THE MOTION (ADR-0662): red right/left and green down/up by how far the pixel moved (8 px: full),
+    // in place of the frame; blue where the prepass drew nothing (the camera's motion alone is used there)
+    if (g.counts.w == 19) {
+        const vec2 mo = texelFetch(motionTex, p, 0).rg;
+        outColor = mo.x > 1000.0 ? vec4(0.0, 0.0, 0.15, 1.0)
+                                 : vec4(clamp(abs(mo * vec2(gSize)) / 8.0, 0.0, 1.0), mo.x < 0.0 || mo.y < 0.0 ? 0.3 : 0.0, 1.0);
+        return;
+    }
     vec3 centre = fetchNew(p);
     float alpha = texelFetch(hdrTex, p, 0).a;
     if (pc.p.y < 0.5) { outColor = vec4(centre, alpha); return; }   // no history: the frame as it is
@@ -100,6 +110,7 @@ void main() {
     // the neighbourhood's box (compressed, YCoCg), and the nearest depth round the pixel (reverse-Z: the largest)
     vec3 m1 = vec3(0.0), m2 = vec3(0.0);
     float nearest = -1.0;
+    ivec2 nearestAt = p;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
             ivec2 q = p + ivec2(x, y);
@@ -107,20 +118,29 @@ void main() {
             m1 += c;
             m2 += c * c;
             float d = texelFetch(depthTex, clamp(q, ivec2(0), gSize - 1), 0).r;
-            nearest = max(nearest, d);
+            if (d > nearest) { nearest = d; nearestAt = clamp(q, ivec2(0), gSize - 1); }
         }
     m1 /= 9.0;
     vec3 sigma = sqrt(max(m2 / 9.0 - m1 * m1, vec3(0.0)));
     const float kGamma = 1.25;
     vec3 lo = m1 - kGamma * sigma, hi = m1 + kGamma * sigma;
 
-    // where it was: this pixel's un-jittered device position and the nearest depth, into last frame's clip
+    // where it was: the motion the prepass wrote at the nearest texel; or, where it drew nothing, this pixel's
+    // un-jittered device position and the nearest depth, into last frame's clip
     vec2 uv = (vec2(p) + 0.5) / vec2(gSize);
-    vec2 ndc = uv * 2.0 - 1.0 - g.taaJitter.xy;
-    vec4 prevClip = g.taaReproject * vec4(ndc, nearest, 1.0);
-    vec2 prevNdc = prevClip.xy / prevClip.w;
-    vec2 prevUv = uv - (ndc - prevNdc) * 0.5;
-    if (prevClip.w <= 0.0 || any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)))) {
+    const vec2 motion = texelFetch(motionTex, nearestAt, 0).rg;
+    vec2 prevUv;
+    bool behind = false;
+    if (motion.x < 1000.0) {
+        prevUv = uv - motion;
+    } else {
+        vec2 ndc = uv * 2.0 - 1.0 - g.taaJitter.xy;
+        vec4 prevClip = g.taaReproject * vec4(ndc, nearest, 1.0);
+        vec2 prevNdc = prevClip.xy / prevClip.w;
+        prevUv = uv - (ndc - prevNdc) * 0.5;
+        behind = prevClip.w <= 0.0;
+    }
+    if (behind || any(lessThan(prevUv, vec2(0.0))) || any(greaterThan(prevUv, vec2(1.0)))) {
         outColor = vec4(centre, alpha);   // (it was off the screen: nothing to remember)
         return;
     }

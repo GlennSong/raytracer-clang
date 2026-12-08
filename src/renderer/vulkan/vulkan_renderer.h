@@ -71,6 +71,10 @@ public:
     void setLights(const SceneLighting& lighting) override;
     void drawMesh(MeshHandle handle, const Mat4& transform,
                   const RenderMaterial& material) override;
+    void drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& prevTransform,
+                        const RenderMaterial& material) override;   // (ADR-0662)
+    void drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                 const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) override;
     bool setPresentSync(bool enabled) override;
     void drawMeshInstanced(MeshHandle handle, const std::vector<Mat4>& transforms,
                            const RenderMaterial& material) override;

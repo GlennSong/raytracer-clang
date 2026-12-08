@@ -35,6 +35,9 @@ layout(location = 5) flat out vec3 outInstanceOrigin;   // mesh.frag's (unused f
 layout(location = 6) out vec3 outUvBlend;
 layout(location = 7) flat out vec4 outImpA;
 layout(location = 8) flat out vec4 outImpB;
+layout(location = 9) flat out float outWet;   // (mesh.frag's: the ground is never wet this way)
+layout(location = 10) out vec4 outCurClip;    // THE MOTION (ADR-0662): the ground moves with the camera alone
+layout(location = 11) out vec4 outPrevClip;
 invariant gl_Position;   // (the depth prepass and the scene pass must agree bit for bit: ADR-0651)
 
 void main() {
@@ -59,4 +62,7 @@ void main() {
     outUvBlend = vec3(0.0);
     outImpA = vec4(0.0);
     outImpB = vec4(0.0);
+    outWet = 0.0;
+    outCurClip = g.viewProjectionNoJitter * vec4(worldPos, 1.0);
+    outPrevClip = g.prevViewProjection * vec4(worldPos, 1.0);
 }

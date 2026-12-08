@@ -100,4 +100,11 @@ layout(set = 0, binding = 0) uniform Globals {
     mat4  prevViewProjection;
     mat4  taaReproject;
     vec4  taaJitter;
+    // THE MOTION (ADR-0662): the depth prepass works out where each vertex was last frame, for the motion target.
+    // motionRows: x where the moving draws' previous poses start in the instance rows (binding 24), y where the crowd's
+    // start in its rows (binding 25) -- both uint bits -- z the sea's wave clock's step since last frame (s, float bits);
+    // prevWind1/2: last frame's wind1/wind2 (the sway at last frame's clock)
+    uvec4 motionRows;
+    vec4  prevWind1;
+    vec4  prevWind2;
 } g;

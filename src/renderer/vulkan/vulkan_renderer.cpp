@@ -276,6 +276,11 @@ struct GlobalsUBO {
     float    prevViewProjection[16];
     float    taaReproject[16];
     float    taaJitter[4];
+    // THE MOTION (ADR-0662): x the first previous-pose row in the instance buffer, y the crowd's previous rows' offset
+    // (both uint bits), z the sea's wave clock's step since last frame (s); prevWind1/2: last frame's wind1/wind2
+    uint32_t motionRows[4];
+    float    prevWind1[4];
+    float    prevWind2[4];
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -306,6 +311,12 @@ struct CloudUniformsGPU {
 };
 
 // Per-draw push constants for the forward pass (120 <= 128 B).
+// THE MOTION TARGET'S "NOTHING DRAWN HERE" (ADR-0662): far past any real motion (a whole screen is 1 in uv); taa.frag
+// takes a pixel holding it to have moved with the camera alone
+constexpr float kMotionNone = 30000.0f;
+// ...and the debug view that shows it (`view 19`): taa.frag draws it in place of the resolve
+constexpr int kMotionView = 19;
+
 struct MeshPush {
     // The model matrix moved to the instance buffer (ADR-0097); these 64 bytes carry the
     // MATERIAL FEATURES (ADR-0098): [0] triplanarScale, variation, topAmount, topThreshold;
@@ -912,6 +923,29 @@ struct VulkanRenderer::Impl {
     VkImage normalImage = VK_NULL_HANDLE;
     VkDeviceMemory normalMemory = VK_NULL_HANDLE;
     VkImageView normalView = VK_NULL_HANDLE;     // RGBA8 (gbuffer.glsl)
+    // THE MOTION TARGET (ADR-0662): the depth prepass's second colour target -- for each pixel it drew, how far its
+    // surface point moved on the screen since last frame (this frame's uv minus last frame's; the camera's motion and the
+    // thing's own). Cleared to kMotionNone where nothing was drawn (the sky, past the prepass's reach, grass): the
+    // temporal resolve works those out from the camera's motion alone.
+    VkImage motionImage = VK_NULL_HANDLE;
+    VkDeviceMemory motionMemory = VK_NULL_HANDLE;
+    VkImageView motionView = VK_NULL_HANDLE;     // RG16F
+    // THE PREVIOUS POSES (ADR-0662): a moving draw's last-frame model matrices (drawMeshMoving / drawMeshInstancedMoving),
+    // appended after the frame's instance rows in the same buffer; mesh.vert finds them through morphStart/morphEnd
+    std::vector<float> prevInstanceData;
+    uint32_t pushPrevInstance(const Mat4& m);     // appends one, returns its index among the previous poses
+    VkBuffer motionDummy = VK_NULL_HANDLE;        // what set 0's bindings 24/25 hold before there is anything
+    VmaAllocation motionDummyAlloc = VK_NULL_HANDLE;
+    std::array<VkBuffer, MAX_FRAMES_IN_FLIGHT> motionRowsBound{};   // what binding 24 holds, per frame set
+    VkBuffer crowdRowsBound = VK_NULL_HANDLE;                        // ...and binding 25 (the crowd's rows)
+    uint32_t crowdRunRows = 0;                    // the crowd's rows this frame; its previous poses follow them
+    float crowdPrevNow = 0, crowdPrevFrac = 0;    // last frame's crowd clock and posed-walker tick fraction
+    bool crowdPrevValid = false, crowdPosedNew = false;
+    float seaClockNow = 0, seaClockLast = 0;      // the sea's wave clock this frame (its draws') and last frame
+    bool seaClockSeen = false, seaClockHad = false;
+    float prevWind[8] = {};                       // last frame's wind1, wind2 (the sway at last frame's clock)
+    bool prevWindValid = false;
+    void bindMotionRows();                        // set 0's bindings 24/25 to this frame's buffers
     VkSampler gbufferSampler = VK_NULL_HANDLE;   // nearest clamp (depth + normal)
     // THE AMBIENT OCCLUSION (GTAO, ADR-0651): between the depth prepass and the scene pass, gtao.frag reads the
     // prepass's depth + normals into aoImage at half resolution (r visibility, g the view depth it was found at),
@@ -1585,6 +1619,7 @@ struct VulkanRenderer::Impl {
         b.mapped = host ? got.pMappedData : nullptr;
         b.cap = cap;
         crowdSetDirty = true;
+        crowdRowsBound = VK_NULL_HANDLE;   // (a new buffer may reuse the old handle's value: rebind, ADR-0662)
         return true;
     }
     void crowdWrite(CrowdBuf& b, VkDeviceSize off, const void* src, VkDeviceSize bytes) {
@@ -2735,6 +2770,12 @@ bool VulkanRenderer::Impl::createHdrResources() {
         LOG_ERROR("[vulkan] normal G-buffer creation failed");
         return false;
     }
+    if (!createColorTarget(swapchainExtent.width, swapchainExtent.height, VK_FORMAT_R16G16_SFLOAT,
+                           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, motionImage, motionMemory,
+                           motionView)) {
+        LOG_ERROR("[vulkan] motion target creation failed");
+        return false;
+    }
     return true;
 }
 
@@ -2877,13 +2918,17 @@ bool VulkanRenderer::Impl::createRenderPass() {
     VkAttachmentDescription pDepth = depth;
     pDepth.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     pDepth.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    std::array<VkAttachmentDescription, 2> pAttachments{pNormal, pDepth};
-    VkAttachmentReference pColorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-    VkAttachmentReference pDepthRef{1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    // ...and the motion target (ADR-0662), cleared to "nothing drawn here", left for the temporal resolve
+    VkAttachmentDescription pMotion = pNormal;
+    pMotion.format = VK_FORMAT_R16G16_SFLOAT;
+    std::array<VkAttachmentDescription, 3> pAttachments{pNormal, pMotion, pDepth};
+    const std::array<VkAttachmentReference, 2> pColorRefs{VkAttachmentReference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                                          VkAttachmentReference{1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+    VkAttachmentReference pDepthRef{2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription pSub{};
     pSub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    pSub.colorAttachmentCount = 1;
-    pSub.pColorAttachments = &pColorRef;
+    pSub.colorAttachmentCount = static_cast<uint32_t>(pColorRefs.size());
+    pSub.pColorAttachments = pColorRefs.data();
     pSub.pDepthStencilAttachment = &pDepthRef;
     std::array<VkSubpassDependency, 2> pDeps{};
     // in: the last frame's readers of the depth and the normal target -- post passes (fragment) and the occlusion
@@ -2969,7 +3014,7 @@ bool VulkanRenderer::Impl::createSceneFramebuffer() {
         LOG_ERROR("[vulkan] scene framebuffer creation failed");
         return false;
     }
-    const std::array<VkImageView, 2> prepassViews{normalView, depthView};   // (the depth prepass's, ADR-0651)
+    const std::array<VkImageView, 3> prepassViews{normalView, motionView, depthView};   // (the depth prepass's, ADR-0651/0662)
     info.renderPass = prepassRenderPass;
     info.attachmentCount = static_cast<uint32_t>(prepassViews.size());
     info.pAttachments = prepassViews.data();
@@ -4004,9 +4049,10 @@ bool VulkanRenderer::Impl::createTaaResources() {
         rp.pDependencies = deps.data();
         if (vkCreateRenderPass(device, &rp, nullptr, &taaRenderPass) != VK_SUCCESS) return false;
 
-        // set 1: 0 the frame's HDR image, 1 the history read, 2 the depth, 3 the screen-space reflection
-        std::array<VkDescriptorSetLayoutBinding, 4> b{};
-        for (uint32_t i = 0; i < 4; ++i) {
+        // set 1: 0 the frame's HDR image, 1 the history read, 2 the depth, 3 the screen-space reflection, 4 the
+        // motion target (the depth prepass's, ADR-0662)
+        std::array<VkDescriptorSetLayoutBinding, 5> b{};
+        for (uint32_t i = 0; i < 5; ++i) {
             b[i].binding = i;
             b[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             b[i].descriptorCount = 1;
@@ -4017,7 +4063,7 @@ bool VulkanRenderer::Impl::createTaaResources() {
         l.bindingCount = static_cast<uint32_t>(b.size());
         l.pBindings = b.data();
         if (vkCreateDescriptorSetLayout(device, &l, nullptr, &taaSetLayout) != VK_SUCCESS) return false;
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 8};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 10};
         VkDescriptorPoolCreateInfo p{};
         p.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         p.poolSizeCount = 1;
@@ -4073,13 +4119,14 @@ bool VulkanRenderer::Impl::createTaaResources() {
 
     // the sets: [h] reads history h (the frame that writes the other)
     for (int h = 0; h < 2; ++h) {
-        VkDescriptorImageInfo imgs[4]{};
+        VkDescriptorImageInfo imgs[5]{};
         imgs[0] = {compositeSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         imgs[1] = {compositeSampler, taaHistView[h], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         imgs[2] = {compositeSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
         imgs[3] = {compositeSampler, ssrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-        std::array<VkWriteDescriptorSet, 4> w{};
-        for (uint32_t i = 0; i < 4; ++i) {
+        imgs[4] = {gbufferSampler, motionView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};   // (nearest: ADR-0662)
+        std::array<VkWriteDescriptorSet, 5> w{};
+        for (uint32_t i = 0; i < 5; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet = taaSets[static_cast<std::size_t>(h)];
             w[i].dstBinding = i;
@@ -4776,7 +4823,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 24> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 26> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -4844,6 +4891,13 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
     bindings[23].binding = 23;
     bindings[23].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[23].descriptorCount = 1;
+    // the previous poses (ADR-0662): this frame's instance rows (24) and the crowd's (25), read by mesh.vert's motion
+    for (uint32_t k = 24; k < 26; ++k) {
+        bindings[k].binding = k;
+        bindings[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[k].descriptorCount = 1;
+        bindings[k].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    }
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -5070,7 +5124,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     sizes[0].descriptorCount = MAX_FRAMES_IN_FLIGHT;
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
-    sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 5;   // (+ the light probes' state, ADR-0627)
+    sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 7;   // (+ the light probes' state, ADR-0627; + the previous poses' two, ADR-0662)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
     sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 18;   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
@@ -5162,6 +5216,33 @@ bool VulkanRenderer::Impl::createDescriptorSets() {
             cw[k].pBufferInfo = &cb[k];
         }
         vkUpdateDescriptorSets(device, 3, cw, 0, nullptr);
+    }
+    {   // the previous poses' bindings (ADR-0662) hold a small buffer until the frame's rows exist (bindMotionRows)
+        VkBufferCreateInfo bi{};
+        bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        bi.size = 256;
+        bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        VmaAllocationCreateInfo ai{};
+        ai.usage = VMA_MEMORY_USAGE_AUTO;
+        if (!motionDummy && vmaCreateBuffer(allocator, &bi, &ai, &motionDummy, &motionDummyAlloc, nullptr) != VK_SUCCESS) {
+            LOG_ERROR("[vulkan] the previous poses' stand-in buffer failed");
+            return false;
+        }
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+            VkDescriptorBufferInfo db{motionDummy, 0, VK_WHOLE_SIZE};
+            VkWriteDescriptorSet dw[2]{};
+            for (int k = 0; k < 2; ++k) {
+                dw[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                dw[k].dstSet = descriptorSets[i];
+                dw[k].dstBinding = 24u + static_cast<uint32_t>(k);
+                dw[k].descriptorCount = 1;
+                dw[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                dw[k].pBufferInfo = &db;
+            }
+            vkUpdateDescriptorSets(device, 2, dw, 0, nullptr);
+            motionRowsBound[i] = motionDummy;
+        }
+        crowdRowsBound = motionDummy;
     }
 
     // Env equirect sampler (wrap-u/clamp-v, linear + mips for roughness LOD).
@@ -6769,12 +6850,22 @@ bool VulkanRenderer::Impl::createPipeline() {
     info.renderPass = renderPass;
     info.subpass = 0;
 
+    // THE MOTION (ADR-0662): the depth prepass's vertex stage also works out where each vertex was last frame
+    // (mesh.vert's kMotion, constant 1); every other pipeline leaves it off
+    const VkSpecializationMapEntry motionEntries[2] = {{0, 0, sizeof(VkBool32)}, {1, sizeof(VkBool32), sizeof(VkBool32)}};
+    const VkBool32 motionFullOn[2] = {VK_FALSE, VK_TRUE};
+    const VkBool32 motionPackedOn[2] = {VK_TRUE, VK_TRUE};
+    VkSpecializationInfo motionFullSpec{2, motionEntries, sizeof(motionFullOn), motionFullOn};
+    VkSpecializationInfo motionPackedSpec{2, motionEntries, sizeof(motionPackedOn), motionPackedOn};
+    bool motionTwin = false;
     // One pipeline and its standard-vertex twin, from the state as it stands (packed == null: none).
     auto createTwin = [&](VkPipeline* full, VkPipeline* packed) {
+        stages[0].pSpecializationInfo = motionTwin ? &motionFullSpec : nullptr;
         VkResult r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, full);
+        stages[0].pSpecializationInfo = nullptr;
         if (r != VK_SUCCESS || !packed) return r;
         info.pVertexInputState = &vertexInputPacked;
-        stages[0].pSpecializationInfo = &packedSpec;
+        stages[0].pSpecializationInfo = motionTwin ? &motionPackedSpec : &packedSpec;
         r = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, packed);
         info.pVertexInputState = &vertexInput;
         stages[0].pSpecializationInfo = nullptr;
@@ -6802,12 +6893,14 @@ bool VulkanRenderer::Impl::createPipeline() {
         if (pfrag) {
             stages[1].module = pfrag;
             info.renderPass = prepassRenderPass;
-            blend.attachmentCount = 1;
-            blend.pAttachments = &blendAttachment;
+            blend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());   // (the normal target, the motion)
+            blend.pAttachments = blendAttachments.data();
             raster.cullMode = VK_CULL_MODE_BACK_BIT;
+            motionTwin = true;
             ok = createTwin(&prepassCulled, &prepassCulledPacked) == VK_SUCCESS;
             raster.cullMode = VK_CULL_MODE_NONE;
             ok = ok && createTwin(&prepassTwoSided, &prepassTwoSidedPacked) == VK_SUCCESS;
+            motionTwin = false;
             stages[1].module = frag;
             info.renderPass = renderPass;
             blend.attachmentCount = static_cast<uint32_t>(blendAttachments.size());
@@ -6953,8 +7046,8 @@ bool VulkanRenderer::Impl::createPipeline() {
             info.renderPass = prepassRenderPass;
             const VkPipelineColorBlendAttachmentState* was = blend.pAttachments;
             const uint32_t wasCount = blend.attachmentCount;
-            blend.attachmentCount = 1;
-            blend.pAttachments = &blendAttachments[1];
+            blend.attachmentCount = 2;   // (the normal target, the motion: ADR-0662)
+            blend.pAttachments = blendAttachments.data();
             ok = createTwin(&prepassTerrain, nullptr) == VK_SUCCESS;
             blend.attachmentCount = wasCount;
             blend.pAttachments = was;
@@ -7329,6 +7422,13 @@ bool VulkanRenderer::Impl::createUploads() {
     return vkCreateFence(device, &fi, nullptr, &up.fence) == VK_SUCCESS;
 }
 
+uint32_t VulkanRenderer::Impl::pushPrevInstance(const Mat4& m) {
+    const uint32_t row = static_cast<uint32_t>(prevInstanceData.size() / 16);
+    prevInstanceData.resize(prevInstanceData.size() + 16);
+    packMat4(m, prevInstanceData.data() + static_cast<std::size_t>(row) * 16, /*flipY=*/false);
+    return row;
+}
+
 uint32_t VulkanRenderer::Impl::pushInstance(const Mat4& m) {
     const uint32_t row = static_cast<uint32_t>(instanceData.size() / 16);
     instanceData.resize(instanceData.size() + 16);
@@ -7341,7 +7441,8 @@ uint32_t VulkanRenderer::Impl::pushInstance(const Mat4& m) {
 // (or regrown, doubling) in place. Host-visible and mapped; VMA picks device-local BAR memory
 // where the driver offers it.
 bool VulkanRenderer::Impl::uploadInstances() {
-    const VkDeviceSize need = std::max<VkDeviceSize>(instanceData.size() * sizeof(float), 64);
+    // (the frame's rows, then the moving draws' previous poses after them: ADR-0662)
+    const VkDeviceSize need = std::max<VkDeviceSize>((instanceData.size() + prevInstanceData.size()) * sizeof(float), 64);
     const int f = currentFrame;
     if (instanceCapacity[f] < need) {
         if (instanceBuffers[f]) vmaDestroyBuffer(allocator, instanceBuffers[f], instanceAllocs[f]);
@@ -7351,7 +7452,7 @@ bool VulkanRenderer::Impl::uploadInstances() {
         VkBufferCreateInfo info{};
         info.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         info.size = cap;
-        info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
+        info.usage = VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;   // (mesh.vert reads the previous poses)
         info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         VmaAllocationCreateInfo ai{};
         ai.usage = VMA_MEMORY_USAGE_AUTO;
@@ -7366,12 +7467,55 @@ bool VulkanRenderer::Impl::uploadInstances() {
         }
         instanceMapped[f] = got.pMappedData;
         instanceCapacity[f] = cap;
+        motionRowsBound[f] = VK_NULL_HANDLE;   // (a new buffer may reuse the old handle's value: rebind, ADR-0662)
     }
     if (!instanceData.empty()) {
         std::memcpy(instanceMapped[f], instanceData.data(), instanceData.size() * sizeof(float));
-        vmaFlushAllocation(allocator, instanceAllocs[f], 0, instanceData.size() * sizeof(float));
+        if (!prevInstanceData.empty())
+            std::memcpy(static_cast<float*>(instanceMapped[f]) + instanceData.size(), prevInstanceData.data(),
+                        prevInstanceData.size() * sizeof(float));
+        vmaFlushAllocation(allocator, instanceAllocs[f], 0, (instanceData.size() + prevInstanceData.size()) * sizeof(float));
     }
+    cpuGlobals.motionRows[0] = static_cast<uint32_t>(instanceData.size() / 16);   // (where the previous poses start)
+    bindMotionRows();
     return true;
+}
+
+// Set 0's bindings 24 (this frame's instance rows, the previous poses after them) and 25 (the crowd's rows, its
+// previous poses after them) on what they are now (ADR-0662). Called after this frame slot's fence: its set is idle.
+// The crowd's buffer is one for every frame set, so a regrown one waits for the device, as the crowd's own set does.
+void VulkanRenderer::Impl::bindMotionRows() {
+    const int f = currentFrame;
+    VkBuffer inst = instanceBuffers[f] ? instanceBuffers[f] : motionDummy;
+    VkBuffer crowd = crowdInst.buf ? crowdInst.buf : motionDummy;
+    if (!inst || !crowd) return;
+    std::array<VkDescriptorBufferInfo, 2> info{};
+    std::array<VkWriteDescriptorSet, 2> w{};
+    uint32_t n = 0;
+    auto add = [&](VkDescriptorSet set, uint32_t binding, VkBuffer b) {
+        info[n] = {b, 0, VK_WHOLE_SIZE};
+        w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstSet = set;
+        w[n].dstBinding = binding;
+        w[n].descriptorCount = 1;
+        w[n].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[n].pBufferInfo = &info[n];
+        ++n;
+    };
+    if (motionRowsBound[f] != inst) {
+        add(descriptorSets[f], 24, inst);
+        motionRowsBound[f] = inst;
+    }
+    if (n) vkUpdateDescriptorSets(device, n, w.data(), 0, nullptr);
+    if (crowdRowsBound != crowd) {
+        vkDeviceWaitIdle(device);
+        for (int k = 0; k < MAX_FRAMES_IN_FLIGHT; ++k) {
+            n = 0;
+            add(descriptorSets[k], 25, crowd);
+            vkUpdateDescriptorSets(device, n, w.data(), 0, nullptr);
+        }
+        crowdRowsBound = crowd;
+    }
 }
 
 void VulkanRenderer::Impl::destroyInstanceBuffers() {
@@ -8667,6 +8811,12 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     normalView = VK_NULL_HANDLE;
     normalImage = VK_NULL_HANDLE;
     normalMemory = VK_NULL_HANDLE;
+    if (motionView) vkDestroyImageView(device, motionView, nullptr);
+    if (motionImage) vkDestroyImage(device, motionImage, nullptr);
+    if (motionMemory) vkFreeMemory(device, motionMemory, nullptr);
+    motionView = VK_NULL_HANDLE;
+    motionImage = VK_NULL_HANDLE;
+    motionMemory = VK_NULL_HANDLE;
     if (sceneFramebuffer) vkDestroyFramebuffer(device, sceneFramebuffer, nullptr);
     sceneFramebuffer = VK_NULL_HANDLE;
     if (prepassFramebuffer) vkDestroyFramebuffer(device, prepassFramebuffer, nullptr);
@@ -9019,9 +9169,10 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
     for (const DrawItem* it : terrainItems) (inPrepass(it) ? preTerrain : terrainRest).push_back(it);
     {
-        std::array<VkClearValue, 2> pclears{};
+        std::array<VkClearValue, 3> pclears{};
         pclears[0].color = {{0.5f, 0.5f, 1.0f, 0.0f}};   // normal (+Z, unused for sky)
-        pclears[1].depthStencil = {0.0f, 0};              // reverse-Z: far = 0
+        pclears[1].color = {{kMotionNone, 0.0f, 0.0f, 0.0f}};   // motion: nothing drawn here (ADR-0662)
+        pclears[2].depthStencil = {0.0f, 0};              // reverse-Z: far = 0
         VkRenderPassBeginInfo prp{};
         prp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         prp.renderPass = prepassRenderPass;
@@ -10611,6 +10762,8 @@ void VulkanRenderer::shutdown() {
     impl->prepassRenderPass = VK_NULL_HANDLE;
 
     impl->destroyInstanceBuffers();
+    if (impl->motionDummy) vmaDestroyBuffer(impl->allocator, impl->motionDummy, impl->motionDummyAlloc);
+    impl->motionDummy = VK_NULL_HANDLE;
     impl->destroyCrowd();
     impl->destroyRainCover();
     impl->destroyUploads();
@@ -12241,6 +12394,7 @@ void VulkanRenderer::beginFrame() {
     impl->captureActive = -1;
     impl->uiQuads.clear();   // (the systems submit theirs in render, after this)
     impl->instanceData.clear();
+    impl->prevInstanceData.clear();
 #ifdef RT_ENABLE_IMGUI
     // Backend new-frame here; the GLFW new-frame ran in Window::pollEvents, and
     // ImGui::NewFrame() must come after both (mirrors the Metal backend).
@@ -12298,8 +12452,11 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
     if (impl->taaHaveCamera && taaCameraCut(impl->taaPrevCamera, camera, 25.0)) resetTemporalHistory();
     impl->taaCamera = camera;
     static const bool taaOff = [] { const char* e = std::getenv("RT_TAA"); return e && e[0] == '0'; }();
-    impl->taaFrame = !taaOff && temporalAAEnabled && debugView == 0 && wireframe == 0 && impl->taaPipeline != VK_NULL_HANDLE;
+    // (debug view 19, the motion (ADR-0662), is drawn BY the resolve pass: it runs, and shows the motion target)
+    impl->taaFrame = !taaOff && temporalAAEnabled && (debugView == 0 || debugView == kMotionView) && wireframe == 0 &&
+                     impl->taaPipeline != VK_NULL_HANDLE;
     if (!impl->taaFrame) impl->taaHistValid = false;   // (back on later: it starts afresh, not from a stale image)
+    if (debugView == kMotionView) impl->taaHistValid = false;   // (the motion view writes the history: not a frame)
     double jx = 0.0, jy = 0.0;
     if (impl->taaFrame) {
         taaJitterPixels(impl->taaPhase, jx, jy);
@@ -12361,6 +12518,9 @@ void VulkanRenderer::setCamera(const CameraState& camera) {
 // FORGET THE TEMPORAL HISTORY (ADR-0661): the next resolve starts from its own frame. The clouds' history goes too (a
 // cut is a cut for both).
 void VulkanRenderer::resetTemporalHistory() {
+    impl->prevWindValid = false;     // (the motion's last-frame clocks: ADR-0662)
+    impl->crowdPrevValid = false;
+    impl->seaClockHad = false;
     impl->taaHistValid = false;
     impl->taaHavePrev = false;
     impl->cloudHistValid = false;
@@ -12739,6 +12899,8 @@ void VulkanRenderer::drawMesh(MeshHandle handle, const Mat4& transform,
         f[15] = material.seaSurfPhase;   // (ADR-0621)
         f[8] = material.waterOuterCell;  // ([2].x: no normal map on the sea; ADR-0631)
         f[7] = material.seaWaveTime;     // ([1].w: the wave clock; ADR-0632)
+        impl->seaClockNow = material.seaWaveTime;   // (its step since last frame: the waves' motion, ADR-0662)
+        impl->seaClockSeen = true;
         f[4] = material.seaTint[0]; f[5] = material.seaTint[1]; f[6] = material.seaTint[2];   // ([1].xyz: no top layer on the sea; ADR-0630)
     }
     item.push.albedoMetallic[0] = static_cast<float>(material.albedo.x);
@@ -12821,6 +12983,44 @@ void VulkanRenderer::drawMeshInstanced(MeshHandle handle, const std::vector<Mat4
         item.worldRadius = -1.0f;
     }
     impl->stats.entitiesSubmitted += transforms.size() - 1;
+}
+
+// A MOVING DRAW (ADR-0662): as drawMesh / drawMeshInstanced, and each instance's pose last frame beside it, appended to
+// the previous poses; the item names them in the morph band's two floats, which only grass and terrain use otherwise:
+// morphEnd's bits 1 (the instance buffer's previous poses), morphStart's bits where its first one is, counted from its
+// first instance row (mesh.vert: g.motionRows.x + gl_InstanceIndex + that). Grass is never moving (its band is taken).
+static void markMoving(DrawItem& item, uint32_t firstPrev) {
+    if (item.push.surfaceFlags[1] & RenderMaterial::FLAG_GRASS) return;
+    const int32_t delta = static_cast<int32_t>(firstPrev) - static_cast<int32_t>(item.firstInstance);
+    const uint32_t source = 1;
+    std::memcpy(&item.push.morphStart, &delta, sizeof(float));
+    std::memcpy(&item.push.morphEnd, &source, sizeof(float));
+}
+
+void VulkanRenderer::drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& prevTransform,
+                                    const RenderMaterial& material) {
+    drawMesh(handle, transform, material);
+    DrawItem* item = impl->lastQueued();
+    if (!item || item->firstInstance + 1 != impl->instanceData.size() / 16) return;   // (dropped: a full probe face)
+    markMoving(*item, impl->pushPrevInstance(prevTransform));
+}
+
+void VulkanRenderer::drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                             const std::vector<Mat4>& prevTransforms, const RenderMaterial& material) {
+    if (transforms.empty()) return;
+    if (prevTransforms.size() != transforms.size()) { drawMeshInstanced(handle, transforms, material); return; }
+    static const bool noInstancing = [] { const char* e = std::getenv("RT_NO_INSTANCING"); return e && e[0] == '1'; }();
+    if (noInstancing) {
+        for (std::size_t i = 0; i < transforms.size(); ++i) drawMeshMoving(handle, transforms[i], prevTransforms[i], material);
+        return;
+    }
+    const std::size_t rowsBefore = impl->instanceData.size() / 16;
+    drawMeshInstanced(handle, transforms, material);
+    DrawItem* item = impl->lastQueued();
+    if (!item || item->firstInstance != rowsBefore || item->instanceCount != transforms.size()) return;
+    const uint32_t firstPrev = impl->pushPrevInstance(prevTransforms[0]);
+    for (std::size_t i = 1; i < prevTransforms.size(); ++i) impl->pushPrevInstance(prevTransforms[i]);
+    markMoving(*item, firstPrev);
 }
 
 void VulkanRenderer::drawTerrain(MeshHandle handle, const RenderMaterial& material,
@@ -12992,6 +13192,21 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
     push.camNow[1] = static_cast<float>(frameEye.y);
     push.camNow[2] = static_cast<float>(frameEye.z);
     push.camNow[3] = crowdNow;
+    // THE FAR PLANE'S SLOT carries last frame's clocks (ADR-0662): a kind's maxDist culls long before the far plane
+    // would, so it was never the test that dropped anyone. x last frame's crowd clock, y the posed walkers' tick fraction
+    // then, in this tick's terms (one less when a tick has passed since), z where the previous poses start (uint bits)
+    {
+        const float prevNow = crowdPrevValid ? crowdPrevNow : crowdNow;
+        const float prevFrac = !crowdPrevValid ? crowdPosedFrac : crowdPosedNew ? crowdPrevFrac - 1.0f : crowdPrevFrac;
+        push.planes[5][0] = prevNow;
+        push.planes[5][1] = prevFrac;
+        std::memcpy(&push.planes[5][2], &crowdRunRows, sizeof(float));
+        push.planes[5][3] = 0.0f;
+        crowdPrevNow = crowdNow;
+        crowdPrevFrac = crowdPosedFrac;
+        crowdPrevValid = true;
+        crowdPosedNew = false;
+    }
     push.counts[0] = crowdAgentCount;
     static const bool debugBig = std::getenv("RT_CROWD_DEBUG") != nullptr;
     push.counts[1] = debugBig ? 1u : 0u;
@@ -13084,6 +13299,7 @@ void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed) {
     impl->crowdGrow(impl->crowdPosed, std::max<std::size_t>(posed.size(), 1) * sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
     if (!posed.empty()) impl->crowdWrite(impl->crowdPosed, 0, posed.data(), posed.size() * sizeof(CrowdPosed));
     impl->crowdPosedCount = static_cast<uint32_t>(posed.size());
+    impl->crowdPosedNew = true;   // (a new tick's records: last frame's fraction was the tick before's, ADR-0662)
     const std::size_t nk = impl->crowdKinds.size();
     impl->crowdPosedKindCount.assign(nk, 0);
     for (const CrowdPosed& a : posed)
@@ -13116,7 +13332,9 @@ void VulkanRenderer::Impl::layoutCrowdRuns() {
         kinds[k * 4 + 3] = crowdKinds[k].minDistance;
     }
     if (nk > 0) crowdWrite(crowdKindBuf, 0, kinds.data(), kinds.size() * sizeof(float));
-    crowdGrow(crowdInst, VkDeviceSize(std::max<uint32_t>(run, 1)) * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
+    // (the run's rows, then each one's pose last frame: crowd.comp writes both, mesh.vert's motion reads the second, ADR-0662)
+    crowdRunRows = std::max<uint32_t>(run, 1);
+    crowdGrow(crowdInst, VkDeviceSize(crowdRunRows) * 2 * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
 }
 
 void VulkanRenderer::setCrowdClock(float simSeconds) { impl->crowdNow = simSeconds; }
@@ -13211,6 +13429,11 @@ void VulkanRenderer::endFrame() {
             it.crowdCmd = static_cast<uint32_t>(k);
             it.crowdShadow = impl->crowdKinds[k].castsShadow;
             it.worldRadius = -1.0f;
+            if ((motionSources & 4) != 0 && !(it.push.surfaceFlags[1] & RenderMaterial::FLAG_GRASS)) {   // its previous poses: crowd.comp's (ADR-0662)
+                const uint32_t source = 2, none = 0;
+                std::memcpy(&it.push.morphEnd, &source, sizeof(float));
+                std::memcpy(&it.push.morphStart, &none, sizeof(float));
+            }
         }
     // Mirror the live tonemap/grade/bloom knobs (Renderer base members).
     impl->tonemapOp = tonemapOperator;
@@ -13285,6 +13508,26 @@ void VulkanRenderer::endFrame() {
     impl->cpuGlobals.wind2[1] = windDrift[1];
     impl->cpuGlobals.wind2[2] = 0.12f * std::clamp(wspd / 6.0f, 0.25f, 2.6f);   // amplitude
     impl->cpuGlobals.wind2[3] = wspd;
+    // THE MOTION'S CLOCKS (ADR-0662): last frame's wind (the sway worked out again at it), the crowd's previous rows'
+    // offset, the sea's wave clock's step since last frame
+    {
+        float* pw = impl->prevWind;
+        if (!impl->prevWindValid) {
+            std::memcpy(pw, impl->cpuGlobals.wind1, sizeof(float) * 4);
+            std::memcpy(pw + 4, impl->cpuGlobals.wind2, sizeof(float) * 4);
+        }
+        std::memcpy(impl->cpuGlobals.prevWind1, pw, sizeof(float) * 4);
+        std::memcpy(impl->cpuGlobals.prevWind2, pw + 4, sizeof(float) * 4);
+        std::memcpy(pw, impl->cpuGlobals.wind1, sizeof(float) * 4);
+        std::memcpy(pw + 4, impl->cpuGlobals.wind2, sizeof(float) * 4);
+        impl->prevWindValid = true;
+        impl->cpuGlobals.motionRows[1] = impl->crowdRunRows;
+        const float seaStep = impl->seaClockSeen && impl->seaClockHad ? impl->seaClockNow - impl->seaClockLast : 0.0f;
+        std::memcpy(&impl->cpuGlobals.motionRows[2], &seaStep, sizeof(float));
+        impl->seaClockHad = impl->seaClockSeen;
+        impl->seaClockLast = impl->seaClockNow;
+        impl->seaClockSeen = false;
+    }
     // (the clouds' drift along the same wind is CloudMapSystem's now, ADR-0386: VolumetricCloudParams::driftX/Z)
     // A SKIP OF THE CLOCK (ADR-0644), seen once a frame: the light probes gather afresh (recordGi) and the temporal
     // history is forgotten (ADR-0661): the old hour's light is carried into neither
