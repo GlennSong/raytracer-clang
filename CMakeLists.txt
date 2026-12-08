@@ -1569,6 +1569,21 @@ function(rt_build_vulkan_shaders)
         # (C++17: upstream's own dialect; its std::wstring_convert is deprecated after it)
         set_target_properties(rt_fsr2 PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     endif()
+    # DLSS (ADR-0665): NVIDIA's upscaler, only where tools/fetch_dlss.sh has put its SDK in third_party/dlss/ (ignored
+    # by git: the SDK's licence forbids committing it). Without the folder nothing here exists and the build is FSR 2's.
+    set(DLSS_DIR ${CMAKE_SOURCE_DIR}/third_party/dlss)
+    file(GLOB DLSS_RUNTIME ${DLSS_DIR}/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.*)
+    if(EXISTS ${DLSS_DIR}/include/nvsdk_ngx_vk.h AND EXISTS ${DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a AND DLSS_RUNTIME
+       AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_library(rt_dlss STATIC ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/dlss/dlss_ngx.cpp)
+        target_include_directories(rt_dlss SYSTEM PRIVATE ${DLSS_DIR}/include)
+        target_include_directories(rt_dlss PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_compile_definitions(rt_dlss PUBLIC RT_HAVE_DLSS=1)
+        target_link_libraries(rt_dlss PUBLIC Vulkan::Vulkan ${DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a ${CMAKE_DL_LIBS})
+        set_target_properties(rt_dlss PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        set(RT_DLSS_RUNTIME ${DLSS_RUNTIME} PARENT_SCOPE)
+        message(STATUS "DLSS SDK found in third_party/dlss -- building with DLSS (ADR-0665)")
+    endif()
     add_custom_target(vulkan_shaders DEPENDS ${VK_SPV_FILES})
 endfunction()
 
@@ -1798,6 +1813,9 @@ else()
         if(TARGET rt_fsr2)
             list(APPEND PLATFORM_LIBS rt_fsr2)   # FSR 2 (ADR-0664)
         endif()
+        if(TARGET rt_dlss)
+            list(APPEND PLATFORM_LIBS rt_dlss)   # DLSS (ADR-0665), only with the fetched SDK
+        endif()
 
         # RT_HAVE_VULKAN also gates the Vulkan surface code in window.cpp, so the
         # windowing seam (Window::createVulkanSurface) compiles only where the SDK
@@ -1824,6 +1842,12 @@ target_compile_definitions(viewer PRIVATE ${PLATFORM_DEFINES})
 # Build the SPIR-V shaders before the viewer that loads them (Vulkan builds only).
 if(TARGET vulkan_shaders)
     add_dependencies(viewer vulkan_shaders)
+endif()
+# DLSS's runtime beside the viewer, where NGX looks for it (ADR-0665)
+if(TARGET rt_dlss AND RT_DLSS_RUNTIME)
+    add_custom_command(TARGET viewer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RT_DLSS_RUNTIME} $<TARGET_FILE_DIR:viewer>
+        COMMENT "DLSS runtime -> beside the viewer")
 endif()
 
 if(RT_ENABLE_PHYSICS)
@@ -1927,6 +1951,9 @@ if(Qt6_FOUND)
             target_link_libraries(editor_app PRIVATE Vulkan::Vulkan)
             if(TARGET rt_fsr2)
                 target_link_libraries(editor_app PRIVATE rt_fsr2)   # FSR 2 (ADR-0664)
+            endif()
+            if(TARGET rt_dlss)
+                target_link_libraries(editor_app PRIVATE rt_dlss)   # DLSS (ADR-0665)
             endif()
             target_compile_definitions(editor_app PRIVATE
                 RT_HAVE_VULKAN=1

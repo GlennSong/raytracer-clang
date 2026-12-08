@@ -50,3 +50,6 @@ __pycache__/
 out/
 # the debug UI's window layout
 imgui.ini
+
+# the DLSS SDK (ADR-0665): fetched by tools/fetch_dlss.sh, never committed (its licence)
+third_party/dlss/
