@@ -381,7 +381,7 @@
   "name": "overlay",
   "owner": "engine",
   "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's colour, the wet, the lamps round the camera; ADR-0640), the temporal anti-aliasing (taa: the camera's sub-pixel jitter and the history blend, ADR-0661), the light probes themselves (probes: a disc a probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; `overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, `shaded off` shows the rings' colours flat), or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
-  "usage": "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|probes|master|agents|cones|nav|plan|brain> <on|off> | overlay probes at <x y z> | overlay probes only|shaded <on|off>"
+  "usage": "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|probes|master|agents|cones|nav|plan|brain> <on|off> | overlay probes at <x y z> | overlay probes only|shaded <on|off>"
  },
  {
   "name": "panels",
@@ -638,8 +638,8 @@
  {
   "name": "view",
   "owner": "engine",
-  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow tint; ADR-0651); plus wireframe.",
-  "usage": "view <0-18> [wire 0-2]"
+  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, 8 px full; blue: the camera's motion alone; ADR-0662); plus wireframe.",
+  "usage": "view <0-19> [wire 0-2]"
  },
  {
   "name": "waiting?",
