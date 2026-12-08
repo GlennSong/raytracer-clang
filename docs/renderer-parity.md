@@ -164,6 +164,7 @@ How to read the columns:
 | SSAO | ✅ | ✅ | 🟡 | Vulkan (ADR-0651): GTAO (`gtao.frag`, multi-bounce + specular occlusion, baked-map objects not self-occluded) from the depth prepass, before the scene pass, applied in `mesh.frag` to the indirect light only; depth-aware blur `gtao_blur.frag`. Metal is GTAO but still multiplies the whole frame in its composite (`aoFloor`); WebGPU a hemisphere kernel, same multiply. Both owe the indirect-only apply. |
 | AO on indirect light only (not sun, moon, lamps) | ✅ | ❌ | ❌ | ADR-0651. Needs the occlusion before the lit pass (a depth prepass). |
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
+| Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | ❌ | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Moving objects are not followed yet (motion vectors are step 2). Metal/WebGPU: `resetTemporalHistory()` is a no-op, no jitter. |
 | SSR | 🟡 | ✅ | 🟡 | Base verified; the binary-search refinement is recent/unverified. |
 | Tonemap (ACES / AgX) + grade | ✅ | ✅ | 🟡 | Device-verified on Vulkan. |
 | Lens (distortion / CA / vignette) | ✅ | ✅ | ❌ | Folded into composite; device-verified on Vulkan. Not in `composite.wgsl`. |
@@ -314,6 +315,9 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   on prefab_street; the four message kinds left — terrain.vert's location 9, the
   horizon map's first frames, GENERAL layouts at start — were there before).
   Shots in ~/Pictures/Raytracer/gtao/.
+- **2026-12-07 (Linux / RTX 3080):** temporal anti-aliasing (ADR-0661) shot on prefab_street and the Saltwood
+  start (island_8_nature), TAA on/off with `overlay taa`, still and moving; debug gizmos after the resolve.
+  Shots in ~/Pictures/Raytracer/taa/.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

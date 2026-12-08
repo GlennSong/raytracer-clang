@@ -718,6 +718,13 @@
     SSAO, and the <code>RT_GPU_TIMES</code> buckets read <code>ssr+rays</code>, <code>bloom</code>, <code>ssao</code>.
     Whether the rays run is also decided once, when the frame's globals are written (<code>raysFrame</code>), so the
     ray pass and the composite's SSR mute can no longer disagree within a frame.</p></div>
+  <div class="note"><p><b>Changed since this page's commit: the temporal resolve.</b> Since 2026-12-07
+    (ADR-0661) each frame is drawn with the camera nudged by a fraction of a pixel, and a pass right after SSR and the
+    rays blends it into the frames before it (<b>temporal anti-aliasing</b>, TAA): edges come out smooth and thin
+    things stop shimmering. It writes its own history image and copies the result back over the HDR image, so
+    everything after it (exposure, bloom, DOF, the composite) reads the smoothed frame. Its <code>RT_GPU_TIMES</code>
+    bucket is <code>taa</code>, between <code>ssr+rays</code> and <code>bloom</code>; debug gizmos are drawn after
+    it. The matrix above does not show it yet.</p></div>
   <p>Each <code>record…</code> call decides for itself whether it has anything to do this frame: the sky passes
     return at once unless the physical sky is on, the probe passes when no face is queued or no probe is placed, the
     ray pass unless <code>raysThisFrame()</code> says yes. So the code always reads as the full frame, and a switch
@@ -795,12 +802,25 @@
       half resolution). A hit is shaded from its own triangle with <code>shadeLight</code>, the sun's shadow by a
       second ray; a miss takes the probe. <code>rt_denoise.comp</code> filters it and mutes SSR where the rays
       answer, <code>rt_apply.comp</code> adds it to the HDR image (ADR-0376). Measured: +0.56 ms of GPU.</td></tr>
+    <tr><td>Temporal anti-aliasing (TAA)</td><td>Since ADR-0661. Without it each pixel samples the scene at one point,
+      so edges stair-step and thin things (wires, railings, grass, a chrome glint) shimmer as the camera moves. Every
+      frame the camera is shifted by a different fraction of a pixel (the <b>jitter</b>: eight points of the Halton
+      sequence, an even spread over the pixel), and <code>taa.frag</code> blends the new frame into the
+      <b>history</b>, last frame's result: a tenth of the new, nine tenths of the old. The history is read where the
+      pixel's point was last frame, found from its depth and the camera's motion (a matrix the CPU works out in double,
+      exactly the identity when the camera is still, so nothing drifts), and is first clipped to the spread of colours
+      the new frame shows round the pixel, so a thing that moved away cannot leave a ghost for long. It runs after the
+      reflections (SSR is mixed in here rather than in the composite) and before the exposure meter, bloom and the
+      composite, then is copied back over the HDR image. The shadow cascades, the glass map, the occlusion readback and
+      the clouds keep the un-jittered camera. Off in the debug views and the wireframe; <code>overlay taa on|off</code>
+      switches it live, <code>RT_TAA=0</code> for good. Things that move on their own are not followed yet (motion
+      vectors are the plan's next step), so they smear a little.</td></tr>
     <tr><td>Occlusion reduce</td><td>The renderer's first compute pass: depth reduced to 16 px tiles for the CPU's
       occlusion culling (its own section below).</td></tr>
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
       camera has a real aperture.</td></tr>
     <tr><td>Composite</td><td>One full-screen draw into the swapchain: lens distortion and chromatic aberration, then
-      SSR mixed in by its confidence (the ambient occlusion is already in the scene: ADR-0651), the underwater view (lit, under the physical sky, by the light
+      SSR mixed in by its confidence unless the TAA resolve already did (the ambient occlusion is already in the scene: ADR-0651), the underwater view (lit, under the physical sky, by the light
       coming down into the water, ADR-0383), bloom, the grade and the tone map (ACES or AgX). Exposure here is 1: the
       scene was exposed as it was drawn. Then the game UI layer (ADR-0088) and the ImGui debug overlay, in the same
       render pass.</td></tr>

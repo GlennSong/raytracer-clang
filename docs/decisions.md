@@ -30050,3 +30050,94 @@ Cycles panorama; the pano's left/right orientation must be pinned first.
 
 **Not changed.** No second probe system and no second lighting path: the rays still shade through rt_hit.glsl's
 `rtShade` and lighting_common's `evaluateLighting`.
+
+---
+
+## ADR-0661: Temporal anti-aliasing, step 1: the camera nudged a fraction of a pixel each frame, and the frames blended
+
+**Status:** Accepted (2026-12-07). Step 1 of the plan in `~/.claude/plans/temporal-aa-upscaling.md` (Vulkan).
+
+**Words used here.**
+- *Aliasing*: stair steps along edges, and thin things (wires, railings, twigs) that break up and shimmer as the
+  camera moves, because each pixel samples the scene at one point only.
+- *Jitter*: a shift of the whole image by less than a pixel, a different one each frame. Over eight frames every
+  pixel has sampled eight points inside itself. The points are the first eight of the *Halton (2, 3)* sequence, an
+  even spread that no short run of frames clumps.
+- *History*: last frame's finished image. *Resolve*: the pass that blends the new frame into it.
+- *Reprojection*: working out where a point seen at a pixel now was on the screen last frame, from its depth and the
+  camera's motion, so the history is read at the right place after the camera moves.
+- *Neighbourhood clip*: before blending, the history colour is pulled into the range of colours the new frame shows
+  around the pixel (its 3×3), so stale history (a thing that moved away, a light that changed) cannot linger. The
+  range is the mean ± 1.25 standard deviations, measured in *YCoCg* (a brightness axis and two colour-difference axes,
+  where the box fits real colours tightly).
+- *Motion vectors*: per-pixel motion of things that move on their own (cars, people). Not in step 1.
+
+**Context.** The renderer had no anti-aliasing at all. Glenn: "TAA sounds more important" (than upscaling), 2026-12-07.
+
+**Decision.**
+1. **Jitter in `VulkanRenderer::setCamera`.** The packed `viewProjection` is shifted by the frame's Halton point (a
+   clip-space translation in front of the projection). Everything that must not wobble keeps the un-jittered matrix:
+   the shadow cascades, the glass map (ADR-0658), the occlusion readback, the clouds, the light probes. The globals
+   block's tail gains `viewProjectionNoJitter`, `prevViewProjection`, `taaReproject` and `taaJitter`
+   (append-only, as the block requires). The CPU half is backend-neutral in `src/renderer/temporal_aa.h`.
+2. **The reprojection is one matrix**, last frame's view-projection times the inverse of this frame's, worked in
+   double on the CPU. When the camera has not moved the two are bit-equal and the function returns exactly the
+   identity, so a still camera reads its history at its own texel: no drift, no blur creeping in
+   (`tests/test_temporal_aa.cpp`, `taa_still_camera_is_exact`).
+3. **The resolve, `taa.frag`**, runs after SSR and the ray-traced reflections and before the exposure meter, bloom,
+   DOF and the composite. It mixes the SSR in itself (so reflections are smoothed too; the composite then skips
+   them). History is read with a 5-tap Catmull-Rom filter (a sharp resample, so moving does not blur it a little
+   each frame), clipped as above, and blended at 1/10 new. Colours are compressed by brightness (c / (1 + luma))
+   while they are clipped and blended, so one blazing glint does not flicker its neighbours. The history is scaled
+   by the change in pre-exposure. The result goes to a history image and is copied back over the HDR image, so every
+   later pass reads the smoothed frame without being told.
+4. **Debug gizmos after the resolve.** Overlay draws (`FLAG_OVERLAY`) leave the scene pass when the resolve runs and
+   are drawn after it, in a render pass compatible with the scene's, with the un-jittered matrix. Otherwise they
+   would trail and shimmer. The HUD and ImGui were already after it.
+5. **A light sharpen in the composite.** The blend of jittered frames is roughly a one-pixel box filter and softens
+   fine texture. The composite adds back half of each pixel's difference from its four neighbours, clamped to their
+   range so no edge gets a halo. `RT_TAA_SHARPEN=<0..1>` sets it (default 0.5). Off when DOF is on.
+6. **One `Renderer::resetTemporalHistory()`** throws the history away: teleport, a camera switch (placed camera,
+   pose, a change of chase target), level load, resize, a jump of the clock (now one check per frame, shared with the
+   light probes' fresh start), a camera move of more than 25 m in one frame, and a change of lens (projection, field
+   of view, near or far). It also drops the clouds' history. Metal and WebGPU get the do-nothing default.
+7. **Switches.** `RT_TAA=0` turns it off for a run; `overlay taa on|off` and the Debug window's "Temporal
+   anti-aliasing (TAA)" checkbox switch it live. Debug views (`view N`) and the wireframe turn it off, so they stay
+   readable. `RT_TAA_WEIGHT` overrides the new frame's share. `RT_GPU_TIMES` gains a `taa` bucket.
+
+**Measured** (RTX 3080, 2560×1366, RT_VSYNC=0).
+- Cost, prefab_street, street outside the glass office, four alternating on/off readings: `taa` 0.26 ms; the frame
+  4.19 ms on against 3.90 off (+0.29 ms, of which the sharpen is 0.02). The Saltwood start (island_8_nature,
+  `teleport -4057.90 14.54 -439.58 10.41 23.91`): `taa` 0.26 ms, the frame 10.56-10.61 on against 10.26-10.28 off
+  (+0.3 ms). The pass costs the same anywhere, since it touches each pixel once.
+- Saltwood: the broken, dashed window sills and ledges of the towers become whole lines
+  (crop_salt_windows.png); strafing past the parking garage, its rails and lamp strings stay crisp
+  (crop_walk_salt_garage.png).
+- Validation layers on prefab_street, TAA toggled, gizmos on, the camera moving: only the four message kinds
+  already logged for ADR-0651; none from the resolve or the overlays' pass.
+- *Ghosting, as expected before step 2:* the people walking and the bus passing about 80 m away are soft and
+  partly see-through with TAA on (crop_salt_ghost_bus_4x.png: off, on, on 0.6 s later). Trees swaying in the wind
+  look slightly softer but do not trail.
+- Edges: the bike racks, the car's window frames, the fire-escape ladder and the twigs lose their stair steps
+  (crops in ~/Pictures/Raytracer/taa/crop_*.png: left off, right on, at 2×).
+- Moving: strafing at about 10 m/s past the ladder, the ladder stays sharp and its rungs whole
+  (crop_walk_ladder.png).
+- Texture sharpness, still camera, variance of the Laplacian (a measure of fine detail) on off / on:
+  stone band 151 / 93 before the sharpen, 151 / 139 after; the shop's stucco front 712 / 365, then 712 / 480; the far
+  facade 292 / 123, then 292 / 166. Part of what "off" counts is aliasing itself, so on will never reach it.
+- Still camera, two shots 0.6 s apart with TAA on: mean difference 0.2-0.6 grey levels in 255, 1-4% of pixels over 2.
+  The reprojection is exactly the identity; what remains is the eight-frame jitter cycle seen through a 1/10 blend,
+  plus wind in the trees. No drift or creeping blur showed in repeated shots.
+
+**Owed.**
+- *Moving objects ghost or blur* until step 2 (motion vectors from the depth prepass): the resolve follows the
+  camera's motion only. The neighbourhood clip limits the trail to a smear about the object's edge.
+- The pass-matrix SVG on web/engine/renderer.html (pinned at e55dfaaa) does not show the resolve yet; a note above it
+  says so.
+- Metal and WebGPU have no jitter and no resolve.
+- The GI fresh start on a clock jump is now decided every frame, not only on frames the GI pass runs; a jump during a
+  frame GI skips is now seen.
+- Bloom now sees the SSR (it is mixed in before bloom when TAA is on, as it always should have been).
+
+**Not changed.** One full-screen pipeline maker (the clouds' lambda, hoisted to a member) builds the resolve; no
+second render-target system; the composite's SSR mix is the same mix, moved.
