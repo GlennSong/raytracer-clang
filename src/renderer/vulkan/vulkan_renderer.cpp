@@ -876,6 +876,11 @@ struct VulkanRenderer::Impl {
     VkImage fsrMotionImage = VK_NULL_HANDLE, fsrReactiveImage = VK_NULL_HANDLE, fsrDepthImage = VK_NULL_HANDLE;
     VkDeviceMemory fsrMotionMemory = VK_NULL_HANDLE, fsrReactiveMemory = VK_NULL_HANDLE, fsrDepthMemory = VK_NULL_HANDLE;
     VkImageView fsrMotionView = VK_NULL_HANDLE, fsrReactiveView = VK_NULL_HANDLE, fsrDepthView = VK_NULL_HANDLE;
+    // the colour the upscaler takes: the frame with its reflections mixed in (ADR-0666), at render size
+    VkImage fsrColorImage = VK_NULL_HANDLE;
+    VkDeviceMemory fsrColorMemory = VK_NULL_HANDLE;
+    VkImageView fsrColorView = VK_NULL_HANDLE;
+    bool upscaleSsrFrame = false;   // the inputs pass mixed the SSR in this frame (the composite then does not)
     bool fsrImagesFresh = true;     // (new images: their first barrier comes from UNDEFINED)
     bool postOwnFresh = true;       // (the same for the display-size post image)
     VkPipeline fsrInputsPipe = VK_NULL_HANDLE;
@@ -2924,7 +2929,9 @@ bool VulkanRenderer::Impl::createHdrResources() {
             !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R8_UNORM, storage, fsrReactiveImage,
                                fsrReactiveMemory, fsrReactiveView) ||
             !createColorTarget(renderExtent.width, renderExtent.height, VK_FORMAT_R32_SFLOAT, storage, fsrDepthImage,
-                               fsrDepthMemory, fsrDepthView)) {
+                               fsrDepthMemory, fsrDepthView) ||
+            !createColorTarget(renderExtent.width, renderExtent.height, kHdrFormat, storage, fsrColorImage, fsrColorMemory,
+                               fsrColorView)) {
             LOG_ERROR("[vulkan] the upscaler's targets failed");
             return false;
         }
@@ -9091,6 +9098,11 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     if (swapchain) { vkDestroySwapchainKHR(device, swapchain, nullptr); swapchain = VK_NULL_HANDLE; }
 }
 
+// the upscaler's inputs pass's bindings (fsr2_inputs.comp): 0-2 and 6 read, 3-5 and 7 written
+static VkDescriptorType fsrInputsBindingType(uint32_t binding) {
+    return binding < 3 || binding == 6 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+}
+
 // THE UPSCALER (ADR-0664): the materials' sampler with the render size's LOD bias, and -- upscaling -- FSR 2's context and
 // the compute pass that prepares its inputs. Called at init and on every resize or change of preset (the swapchain's
 // recreation: a preset is a new render size).
@@ -9125,10 +9137,10 @@ bool VulkanRenderer::Impl::createUpscaler() {
         if (vkCreateFramebuffer(device, &fb, nullptr, &postOverlayFramebuffer) != VK_SUCCESS) postOverlayFramebuffer = VK_NULL_HANDLE;
     }
     if (!fsrInputsPipe) {   // the inputs' pass (fsr2_inputs.comp, FSR 2's and DLSS's), made once
-        std::array<VkDescriptorSetLayoutBinding, 6> b{};
-        for (uint32_t i = 0; i < 6; ++i) {
+        std::array<VkDescriptorSetLayoutBinding, 8> b{};
+        for (uint32_t i = 0; i < 8; ++i) {
             b[i].binding = i;
-            b[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            b[i].descriptorType = fsrInputsBindingType(i);
             b[i].descriptorCount = 1;
             b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
         }
@@ -9136,13 +9148,13 @@ bool VulkanRenderer::Impl::createUpscaler() {
         li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         li.bindingCount = static_cast<uint32_t>(b.size());
         li.pBindings = b.data();
-        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3}};
+        const VkDescriptorPoolSize sizes[2] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 4}, {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 4}};
         VkDescriptorPoolCreateInfo pi{};
         pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         pi.maxSets = 1;
         pi.poolSizeCount = 2;
         pi.pPoolSizes = sizes;
-        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 80};
+        const VkPushConstantRange pr{VK_SHADER_STAGE_COMPUTE_BIT, 0, 96};
         VkPipelineLayoutCreateInfo pl{};
         pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
         pl.setLayoutCount = 1;
@@ -9177,19 +9189,21 @@ bool VulkanRenderer::Impl::createUpscaler() {
         }
     }
     {   // its targets are new with every size
-        const VkDescriptorImageInfo imgs[6] = {
+        const VkDescriptorImageInfo imgs[8] = {
             {gbufferSampler, motionView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
             {gbufferSampler, hdrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
             {VK_NULL_HANDLE, fsrMotionView, VK_IMAGE_LAYOUT_GENERAL},
             {VK_NULL_HANDLE, fsrReactiveView, VK_IMAGE_LAYOUT_GENERAL},
-            {VK_NULL_HANDLE, fsrDepthView, VK_IMAGE_LAYOUT_GENERAL}};
-        std::array<VkWriteDescriptorSet, 6> w{};
-        for (uint32_t i = 0; i < 6; ++i) {
+            {VK_NULL_HANDLE, fsrDepthView, VK_IMAGE_LAYOUT_GENERAL},
+            {compositeSampler, ssrView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},   // (as the resolve reads it)
+            {VK_NULL_HANDLE, fsrColorView, VK_IMAGE_LAYOUT_GENERAL}};
+        std::array<VkWriteDescriptorSet, 8> w{};
+        for (uint32_t i = 0; i < 8; ++i) {
             w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[i].dstSet = fsrInputsSet;
             w[i].dstBinding = i;
-            w[i].descriptorType = i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            w[i].descriptorType = fsrInputsBindingType(i);
             w[i].descriptorCount = 1;
             w[i].pImageInfo = &imgs[i];
         }
@@ -9298,12 +9312,14 @@ void VulkanRenderer::Impl::destroyUpscaler() {
     drop(fsrMotionImage, fsrMotionMemory, fsrMotionView);
     drop(fsrReactiveImage, fsrReactiveMemory, fsrReactiveView);
     drop(fsrDepthImage, fsrDepthMemory, fsrDepthView);
+    drop(fsrColorImage, fsrColorMemory, fsrColorView);
     postImage = VK_NULL_HANDLE;
     postView = VK_NULL_HANDLE;
 }
 
 // FSR 2, this frame (ADR-0664): its inputs prepared at render size, then its dispatch into the display-size post image
 void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
+    upscaleSsrFrame = false;
     const bool viaDlss = dlssFrame && dlssLive && fsrInputsPipe;
     const bool viaFsr = fsrFrame && fsrLive && fsrInputsPipe;
     if (upscaleMode > 0 && postOwnImage && !viaDlss && !viaFsr) {
@@ -9364,20 +9380,24 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
     };
     const VkImageLayout was = fsrImagesFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     const VkPipelineStageFlags anyRead = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage})
+    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage, fsrColorImage})
         barrier(image, was, VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, anyRead,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
-    struct { float reproject[16]; float p[4]; } push{};
+    struct { float reproject[16]; float p[4]; float q[4]; } push{};
     std::memcpy(push.reproject, cpuGlobals.taaReproject, sizeof(push.reproject));
     push.p[0] = cpuGlobals.taaJitter[0];
     push.p[1] = cpuGlobals.taaJitter[1];
     push.p[2] = (taaGuards & 1) ? taaGuardPulls()[0] : 0.0f;
     push.p[3] = (taaGuards & 2) ? taaGuardPulls()[1] : 0.0f;
+    // (the reflections into the upscaler's colour, before it: ADR-0666; RT_SSR_AFTER_UPSCALE=1 the A/B, the old way)
+    static const bool ssrAfter = [] { const char* e = std::getenv("RT_SSR_AFTER_UPSCALE"); return e && e[0] == '1'; }();
+    upscaleSsrFrame = ssrEnabledFrame && !ssrAfter;
+    push.q[0] = upscaleSsrFrame ? 1.0f : 0.0f;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fsrInputsPipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fsrInputsLayout, 0, 1, &fsrInputsSet, 0, nullptr);
     vkCmdPushConstants(cmd, fsrInputsLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (renderExtent.width + 7) / 8, (renderExtent.height + 7) / 8, 1);
-    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage})
+    for (VkImage image : {fsrMotionImage, fsrReactiveImage, fsrDepthImage, fsrColorImage})
         barrier(image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
                 VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
     barrier(postOwnImage, postOwnFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -9392,7 +9412,7 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
 #ifdef RT_HAVE_DLSS
     if (viaDlss) {   // DLSS (ADR-0665): the same inputs, the bias mask is the reactive one
         rt::dlss::Upscaler::Frame f;
-        f.color = {hdrImage, hdrView, kHdrFormat, renderExtent.width, renderExtent.height, false};
+        f.color = {fsrColorImage, fsrColorView, kHdrFormat, renderExtent.width, renderExtent.height, false};
         f.depth = {fsrDepthImage, fsrDepthView, VK_FORMAT_R32_SFLOAT, renderExtent.width, renderExtent.height, false};
         f.motion = {fsrMotionImage, fsrMotionView, VK_FORMAT_R16G16_SFLOAT, renderExtent.width, renderExtent.height, false};
         f.bias = {fsrReactiveImage, fsrReactiveView, VK_FORMAT_R8_UNORM, renderExtent.width, renderExtent.height, false};
@@ -9424,7 +9444,7 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
     }();
     FfxFsr2DispatchDescription d{};
     d.commandList = ffxGetCommandListVK(cmd);
-    d.color = ffxGetTextureResourceVK(&fsrContext, hdrImage, hdrView, renderExtent.width, renderExtent.height, kHdrFormat,
+    d.color = ffxGetTextureResourceVK(&fsrContext, fsrColorImage, fsrColorView, renderExtent.width, renderExtent.height, kHdrFormat,
                                       L"rt_color", FFX_RESOURCE_STATE_COMPUTE_READ);
     d.depth = ffxGetTextureResourceVK(&fsrContext, fsrDepthImage, fsrDepthView, renderExtent.width, renderExtent.height,
                                       VK_FORMAT_R32_SFLOAT, L"rt_depth", FFX_RESOURCE_STATE_COMPUTE_READ);
@@ -10021,7 +10041,8 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     cpush.gradeSaturation = gradeSaturation;
     cpush.bloomEnabled = bloomEnabledFrame ? 1 : 0;
     cpush.bloomIntensity = bloomIntensity;
-    cpush.ssrEnabled = ssrEnabledFrame && !taaSsrFrame ? 1 : 0;   // (the temporal resolve mixed it in already: ADR-0661)
+    // (the temporal resolve mixed it in already, ADR-0661, or the upscaler's inputs pass, ADR-0666)
+    cpush.ssrEnabled = ssrEnabledFrame && !taaSsrFrame && !upscaleSsrFrame ? 1 : 0;
     cpush.lensEnabled = lensEnabledFrame ? 1 : 0;
     cpush.lensK1 = lensK1;
     cpush.lensK2 = lensK2;
