@@ -358,14 +358,24 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("upscale", "upscale [native|quality|balanced|performance]",
-                     "The upscaler's preset (ADR-0664): how big the scene is drawn before it is rebuilt at the window's "
-                     "size -- native 100 % (the engine's own temporal anti-aliasing), quality 67 %, balanced 58 %, "
-                     "performance 50 % (FSR 2, AMD's upscaler). With no argument, the preset now. RT_UPSCALE=<name> at start.",
+    commandTable.add("upscale", "upscale [native|quality|balanced|performance|dlss-quality|dlss-balanced|dlss-performance|dlaa]",
+                     "The upscaler's preset (ADR-0664, 0665): how big the scene is drawn before it is rebuilt at the "
+                     "window's size -- native 100 % (the engine's own temporal anti-aliasing); FSR 2 (AMD's upscaler) "
+                     "quality 67 %, balanced 58 %, performance 50 %; DLSS (NVIDIA's, RTX GPUs, a build with the "
+                     "fetched SDK) dlss-quality, dlss-balanced, dlss-performance at the same sizes and dlaa at 100 %. "
+                     "Where DLSS cannot run, its presets fall back to FSR 2 (dlaa to native). With no argument, the "
+                     "preset asked for and the one running. RT_UPSCALE=<name> at start.",
                      [this](const ControlCommand& cmd) -> std::string {
-        if (cmd.args.empty()) return std::string("ok upscale ") + Renderer::upscaleModeName(rendererPtr->upscaleMode);
+        if (cmd.args.empty()) {
+            const int running = rendererPtr->upscaleModeRunning();
+            std::string out = std::string("ok upscale ") + Renderer::upscaleModeName(rendererPtr->upscaleMode);
+            if (running >= 0 && running != rendererPtr->upscaleMode)
+                out += std::string(" (running ") + Renderer::upscaleModeName(running) + ")";
+            return out;
+        }
         const int mode = Renderer::upscaleModeFromName(cmd.args[0]);
-        if (mode < 0) return "err usage: upscale [native|quality|balanced|performance]";
+        if (mode < 0)
+            return "err usage: upscale [native|quality|balanced|performance|dlss-quality|dlss-balanced|dlss-performance|dlaa]";
         rendererPtr->upscaleMode = mode;
         return std::string("ok upscale ") + Renderer::upscaleModeName(mode);
     });
