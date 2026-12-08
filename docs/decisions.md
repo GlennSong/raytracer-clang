@@ -30476,6 +30476,96 @@ and the inputs pass plus the upscaler otherwise):
 - `dlssd` (ray reconstruction) once the ray-traced reflections and GI want a learned denoiser; `dlssg` needs a
   40-series GPU.
 - The in-game NVIDIA attribution and the pre-release notice, before any commercial release (see the licence above).
-- SSR on upscaled frames is mixed in after the upscale, as ADR-0664 owes.
-- DLSS performance's unexplained cost.
+- SSR on upscaled frames is mixed in after the upscale, as ADR-0664 owes. *(Done: ADR-0666.)*
+- DLSS performance's unexplained cost. *(Explained and fixed: ADR-0666, NVIDIA's default preset M for that mode.)*
 - Metal and WebGPU stay native.
+
+## ADR-0666: Temporal anti-aliasing, step 5 follow-ups: DLSS performance's network, reflections before the upscale, one detail bias
+
+**Status:** Accepted (2026-12-08). Glenn: "Can you fix the smaller things on that list?" Closes three of ADR-0664's
+and ADR-0665's owed items.
+
+**Glossary.**
+- *Preset (DLSS):* which of NVIDIA's trained networks a quality mode runs. K is the "transformer" network; M and L
+  are a newer generation that NVIDIA's SDK 310.9 picks by default for performance and ultra performance.
+- *SSR:* screen-space reflections, the reflections worked out from the picture itself. The image also carries the
+  ray-traced reflections where they run (ADR-0661's chain).
+- *LOD bias:* a nudge to the choice of texture mip level. Negative values keep textures sharper.
+- *Pixel footprint:* how much of the scene one pixel covers (`fwidth`). Procedural surfaces fade their fine detail
+  as it grows, so far detail settles to its average instead of shimmering.
+
+**1. DLSS performance ran slower than balanced: NVIDIA's default network for that mode.**
+- *Found:* with `RT_DLSS_LOG=1`, NGX logs which network each mode takes: K for DLAA, quality and balanced, M for
+  performance, L for ultra performance. The quality mode was right (`MaxPerf`), and so was the render size
+  (1280x683 at performance).
+- *Measured* on prefab_street (RTX 3080; the `taa` column is the inputs pass plus DLSS):
+
+  | network | quality | balanced | performance |
+  |---|---|---|---|
+  | NVIDIA's default (K, K, M) | 1.25 ms | 1.23 | 2.13 |
+  | K everywhere (`RT_DLSS_PRESET=K`) | 1.27 | 1.24 | 1.22 |
+  | M everywhere (`RT_DLSS_PRESET=M`) | 3.40 | 2.79 | 2.15 |
+
+  M costs the 3080 about 1 ms more than K at performance, and nearly 3x at quality. M is the heavier network,
+  so NGX's choice explains the cost, not a bug of ours.
+- *Decision:* the engine hints K for performance. The other modes keep NVIDIA's default (0, which the driver may
+  update over the air). `RT_DLSS_PRESET=<J|K|L|M>` puts every mode on one network, and `RT_DLSS_PRESET=default`
+  gives NVIDIA's defaults back. This is also the OTA opt-out ADR-0665 named.
+- *The look:* crop_pf_dlssperf_M_vs_K.png. M is a touch crisper on the asphalt grain, and K a touch softer. Both
+  are clean.
+
+**2. Reflections go into the upscaler, not after it.**
+- *Before:* on FSR 2 and DLSS frames the composite mixed the half-size SSR image in after the upscale. So the
+  upscaler's history never saw the reflections. The native resolve does see them (ADR-0661).
+- *Now:* the inputs pass (fsr2_inputs.comp) also writes the colour the upscaler takes. That colour is the frame with
+  the reflection mixed in, exactly as the native resolve mixes it (taa.frag's `fetchNew`). The composite skips its
+  mix on those frames (`upscaleSsrFrame`). It costs one more render-size RGBA16F image.
+- `RT_SSR_AFTER_UPSCALE=1` is the A/B (the old way).
+- *Measured* on prefab_street with the road wet (`wet 1`), clear weather, the sim, clock, wind and clouds held. The
+  shimmer is each pixel's spread over 8 still frames, 0-255 sRGB. The figures are the 99th percentile over the wet
+  road's reflection band (the kerbs, bins and frontages reflected in it):
+  - FSR 2 quality: 2.6 before, 2.0 after (an earlier run without the world held: 4.1 and 2.0).
+  - DLSS quality: 5.2 before, 1.4 after (earlier run: 5.3 and 1.4).
+  - native TAA: 4.0-4.2 either way (unchanged path).
+  - The band's mean barely moves (0.5-0.6), because a noise floor of about 0.5 is there at native too. The gain is
+    the bright reflected edges that flickered.
+  - Shots: crop_pf_ssr_shimmer_std_dlssq_fsrq_old_new.png (spread maps, 8x: DLSS old, DLSS new, FSR 2 old, FSR 2
+    new) and crop_pf_ssr_dlssq_old_new.png.
+
+**3. One detail bias, from one place.**
+- *Before:* only the materials' sampler had the LOD bias (ADR-0664). The terrain's normal, cover and macro maps
+  sampled through the plain `textureSampler`. The asphalt grain did not change with the bias at all, because it is
+  procedural (surfaces.glsl) and fades by the pixel footprint, which is bigger at render size.
+- *Now:* `upscaleLodBias()` is the one value: `log2(render / display) - 1`, 0 at native, `RT_FSR_LODBIAS` for the
+  A/B.
+  - The screen's sampler (`materialSampler`) uses it for the materials, the terrain layers among them, and now for
+    the terrain's normal, cover and macro maps (bindings 5-7, rewritten when the sampler is remade).
+  - 2^bias goes to the shaders as `g.taaJitter.w` (`detailFootprint()` in globals.glsl). The procedural surfaces'
+    footprint macros (`SURF_FWIDTH`, `TERRAIN_PIXEL`) and the ground's relief fades in mesh.frag scale by it.
+  - The compute passes that include those files define no-derivative versions, and are unchanged.
+- *Clouds are left as they were:* they sample their noise and weather map at explicit mip 0 (`textureLod(..., 0)`),
+  so a negative bias has nothing finer to reach. They keep their own history (ADR-0663's sky mask).
+- *Measured* (the asphalt's fine-detail energy, mean |image - its 3 px blur|, prefab_street's middle distance):
+  native 1.79; FSR 2 quality with bias 0 1.49 (-17 %); with the bias 1.86. DLSS quality: 1.50 with bias 0, 1.81
+  with it. The grain is back to native's.
+  - The reflection band's shimmer did not rise with it (DLSS quality p99 1.3 at bias 0, 1.4 with it).
+  - Shot: crop_pf_grain_native_fsrq_bias0_bias.png (native, FSR 2 quality bias 0, FSR 2 quality with the bias).
+  - The A/B's "before" is bias 0 everywhere, which also unbiases the materials. ADR-0664's state was the materials
+    biased and the procedural detail not.
+
+**Frame times after all three** (RTX 3080, 2560x1366, RT_VSYNC=0; ADR-0665's numbers in brackets):
+- *prefab_street:* native 5.52 ms (5.36); FSR 2 quality 4.20 (4.16); DLSS quality 4.76 (4.66); DLSS balanced 4.46
+  (4.41); DLSS performance 4.19 (5.11); DLAA 6.80 (6.63).
+- *Saltwood start:* native 12.62 (12.46); FSR 2 quality 9.91 (10.02); DLSS quality 10.56 (10.41); DLSS balanced
+  9.93 (9.71); DLSS performance 9.03 (9.87); DLAA 13.79 (13.82).
+- DLSS performance is now the fastest preset, as it should be. Elsewhere the change is within about 0.1-0.2 ms.
+  That is the extra colour write and the run-to-run spread, which is as large: native moved by as much, and its
+  path is unchanged.
+
+**Not changed.** The native path; no test hash re-pinned (taa 5/5, render 10/10, control_site 1/1). No new verbs:
+the command page stands.
+
+**Owed.**
+- Whether M is worth it on a 40/50-series GPU, where NVIDIA tuned it: `RT_DLSS_PRESET=default` to try.
+- The rest of ADR-0665's list: `dlssd`/`dlssg`, the in-game NVIDIA attribution and the pre-release notice, the
+  far walkers' faint trail under DLSS, Metal and WebGPU native.

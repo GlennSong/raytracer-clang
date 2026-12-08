@@ -334,6 +334,10 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   `upscale native | quality | dlss-quality | dlaa | dlss-balanced | dlss-performance`, still camera, RT_GPU_TIMES,
   the validation layers, `RT_DLSS=0` for the fallback. Shots pf_dlss-*, pf_dlaa, saltwood_dlss-*, saltwood_dlaa,
   crop_*_native_fsrq_dlssq_dlaa.png.
+- **2026-12-08 (Linux / RTX 3080):** ADR-0666 on prefab_street (and the Saltwood start for frame times): DLSS
+  presets K/M by `RT_DLSS_PRESET`; reflections before vs after the upscale (`RT_SSR_AFTER_UPSCALE=1`), the wet road
+  over 8 still frames; the detail bias vs `RT_FSR_LODBIAS=0`. Shots crop_pf_dlssperf_M_vs_K,
+  crop_pf_ssr_shimmer_std_dlssq_fsrq_old_new, crop_pf_ssr_dlssq_old_new, crop_pf_grain_native_fsrq_bias0_bias.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
