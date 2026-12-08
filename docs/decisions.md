@@ -29851,3 +29851,33 @@ Shots are in ~/Pictures/Raytracer/cornell/:
 - The captured albedo is not the engine's for procedural surfaces (facades, terrain layers). A capture could carry
   view 6's colour per piece.
 - `scene_glb` does not crop pieces to the box.
+
+## ADR-0657: Interiors are lit by their own lights: a room light stops at its ceiling
+
+**Glossary.** A *room light* is a ceiling fitting's light, kept to its room's box (ADR-0365). *View 18* is the debug
+view of light by source: red from all round, green from lamps, blue from the sun.
+
+**What was wrong.** A room light's box had sides and a floor but no top. A ground-floor panel shone up through the
+slab onto the lower walls of the room above. In the Cornell house the colour room has no lamp of its own, yet at
+21:30 view 18 showed lamp green at the foot of its walls. It stands over the Cornell room's panel. The bounce room
+stands over the unlit sun room and showed none.
+
+**The box top.** The room's ceiling (the underside the fitting hangs from) travels with the light:
+RoomLight::ceilY, LightCandidate::boxCeilY, then PointLight::boxCeilY. Model rooms take their ModelRoomBox's
+ceiling. The GPU light record has no free slot, so the box's height rides in the type word's fraction:
+`roomLightType`, 3 + height/64. `int()` of it still reads 3, and float precision there is about 0.02 mm.
+`roomLightInside` (lighting_common.glsl) reads the height back and stops the light 5 cm above the ceiling. The
+ceiling's own underside stays lit; the slab's top and the room above do not. A box with no top is exactly 3, so
+nothing changes for it.
+
+**Measured.** Shots are in ~/Pictures/Raytracer/interior_light/: `before_1_leak.jpg` and `after1_1_leak.jpg`.
+- The colour room at 21:30: before, view 18 has lamp green at the foot of the walls and over the upper wall;
+  after, it has none.
+- An office room on storey 1 over its lit ground floor (the punched office at (-18, -84)) reads the same before
+  and after: its own panels light it.
+
+**Tests.**
+- run_tests `a_room_light_keeps_its_box_floor_and_ceiling_to_the_gpu`: the picker passes floor and ceiling
+  through, and the type word round-trips the height.
+- level_tests `prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling`: 2870 room lights in 28
+  buildings, each with a whole box.

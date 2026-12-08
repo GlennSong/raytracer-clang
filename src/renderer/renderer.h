@@ -413,6 +413,14 @@ inline PreparedMesh prepareRawMesh(RenderMesh&& mesh) {
 // Light units (ADR-0017 Phase 1): for the sun, color * intensity is the
 // illuminance arriving from its direction. For point/spot lights it is the
 // illuminance at 1 m; falloff is inverse-square, windowed to zero at `range`.
+// A ROOM LIGHT'S TYPE WORD for the GPU (ADR-0365, ADR-0657): 3, plus its box's height over 64 m in the fraction, so the
+// shader reads the box's top with no other slot (int() of it is still 3; float precision there is ~0.02 mm). A box
+// with no top (the ceiling not above the floor) is 3 exactly. lighting_common.glsl's roomLightInside reads it back.
+inline float roomLightType(float floorY, float ceilY) {
+    const float h = ceilY - floorY;
+    return h > 0.0f ? 3.0f + (h < 63.9f ? h : 63.9f) / 64.0f : 3.0f;
+}
+
 struct PointLight {
     Vec3 position;
     Vec3 color;
@@ -420,9 +428,8 @@ struct PointLight {
     float range = 25.0f;    // falloff window radius (world units)
     // A ROOM's light (ADR-0365): it lights only inside its room's box -- the walls stop it without a shadow map.
     // The box: centre (x, z), its axis u (unit, xz), half extents along u and across it, the floor it stands on and
-    // its ceiling. A renderer without the box test lights it as a plain point. (The ceiling is carried, but the Vulkan
-    // box test -- lighting_common.glsl roomLightInside -- reads no top yet: a ceiling light still shines up through the
-    // slab onto the walls of the room above.)
+    // its ceiling (the box's top: without one a ceiling light shone up through the slab onto the walls of the room
+    // above). A renderer without the box test lights it as a plain point.
     bool roomBox = false;
     float boxCx = 0, boxCz = 0, boxUx = 1, boxUz = 0, boxHalfU = 0, boxHalfV = 0, boxFloorY = 0;
     float boxCeilY = 0;   // not above boxFloorY: no top

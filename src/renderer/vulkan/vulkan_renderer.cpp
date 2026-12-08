@@ -11873,12 +11873,13 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
     }
     // Point lights (type 0).
     // (a room's light, type 3, carries its box: directionInner = centre x, z, axis x, z; colorOuter.w its floor;
-    // typeRange.zw the half extents -- mesh.frag lights only inside it, ADR-0365)
+    // typeRange.zw the half extents; typeRange.x's fraction its height, roomLightType -- lighting_common.glsl lights only
+    // inside it, ADR-0365, ADR-0657)
     auto roomBox = [](GpuLight& l, const PointLight& p) {
         if (!p.roomBox) return;
         l.directionInner[0] = p.boxCx; l.directionInner[1] = p.boxCz; l.directionInner[2] = p.boxUx; l.directionInner[3] = p.boxUz;
         l.colorOuter[3] = p.boxFloorY;
-        l.typeRange[0] = 3.0f; l.typeRange[2] = p.boxHalfU; l.typeRange[3] = p.boxHalfV;
+        l.typeRange[0] = roomLightType(p.boxFloorY, p.boxCeilY); l.typeRange[2] = p.boxHalfU; l.typeRange[3] = p.boxHalfV;
     };
     for (const PointLight& p : lighting.pointLights) {
         if (n >= 32) break;

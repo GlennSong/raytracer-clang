@@ -104,6 +104,28 @@ TEST_CASE(light_picker_fades_the_set_toward_its_edge) {
     if (!pts.empty()) CHECK(pts[0].intensity > 0.0f && pts[0].intensity < 10.0f);
 }
 
+// A ROOM LIGHT KEEPS ITS WHOLE BOX (ADR-0365, ADR-0657): the picker hands its box, floor AND ceiling, to the PointLight,
+// and the GPU's type word carries the box's height in its fraction (roomLightType) -- still type 3 -- so the shader can
+// stop the light at the ceiling: a ground-floor panel no longer lights the walls of the room above
+TEST_CASE(a_room_light_keeps_its_box_floor_and_ceiling_to_the_gpu) {
+    const LightBook b = testBook();
+    LightCandidate c = at(0, 10);
+    c.roomBox = true;
+    c.boxHalfU = 3.0f; c.boxHalfV = 2.5f; c.boxFloorY = 5.54f; c.boxCeilY = 9.30f;
+    std::vector<PointLight> pts;
+    std::vector<SpotLight> sps;
+    pickLights(b, b.pools, {c}, Vec3(0, 0, 0), 1.0f, pts, sps);
+    CHECK(pts.size() == 1);
+    if (pts.empty()) return;
+    CHECK(pts[0].roomBox);
+    CHECK_APPROX(pts[0].boxCeilY, 9.30f, 1e-6);
+    const float t = roomLightType(pts[0].boxFloorY, pts[0].boxCeilY);
+    CHECK(static_cast<int>(t) == 3);
+    CHECK_APPROX((t - std::floor(t)) * 64.0f, 9.30f - 5.54f, 1e-4);
+    CHECK(roomLightType(5.0f, 5.0f) == 3.0f);   // no top: plain 3, the shader clips no height
+    CHECK(static_cast<int>(roomLightType(0.0f, 200.0f)) == 3);   // (a hall's height is capped below 64 m)
+}
+
 TEST_CASE(light_picker_takes_a_cars_lamps_together_and_the_players_first) {
     const LightBook b = testBook();
     // three cars (two lamps each) at 5, 40 and 80 m; the player's own is the farthest

@@ -185,12 +185,15 @@ float computeShadow(vec3 worldPos, vec3 N, float viewDepth) {
 
 // ---- main ------------------------------------------------------------------
 // A room's light (ADR-0365) reaches only inside its room's box: 1 inside, 0 past its walls -- its own walls' inner
-// faces lit, the next room's not
+// faces lit, the next room's not -- and under its ceiling (ADR-0657): the box's height rides in the type word's
+// fraction (roomLightType, renderer.h), so a ceiling light does not shine up through the slab onto the walls above
 float roomLightInside(Light light, vec3 worldPos) {
     vec2 d = worldPos.xz - light.directionInner.xy;
     vec2 u = light.directionInner.zw;
     float out_ = max(max(abs(dot(d, u)) - light.typeRange.z, abs(dot(d, vec2(-u.y, u.x))) - light.typeRange.w),
                      light.colorOuter.w - 0.05 - worldPos.y);
+    const float h = fract(light.typeRange.x) * 64.0;
+    if (h > 0.0) out_ = max(out_, worldPos.y - (light.colorOuter.w + h + 0.05));
     return 1.0 - smoothstep(0.02, 0.12, out_);
 }
 
