@@ -231,12 +231,14 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|probes|master|agents|cones|nav|plan|brain> <on|off> "
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|taaguards|probes|master|agents|cones|nav|plan|brain> <on|off> "
                                 "| overlay probes at <x y z> | overlay probes only|shaded <on|off>",
                      "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
                      "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
                      "colour, the wet, the lamps round the camera; ADR-0640), the temporal anti-aliasing (taa: the camera's "
-                     "sub-pixel jitter and the history blend, ADR-0661), the light probes themselves (probes: a disc a "
+                     "sub-pixel jitter and the history blend, ADR-0661; motion: the moving things' own motion, ADR-0662, or 0-7 by source; "
+                     "taaguards: what makes the resolve take more of the new frame, ADR-0663, or 0-7: 1 the reactive mask "
+                     "of glass/rain/particles/water, 2 the open sky, 4 disocclusion), the light probes themselves (probes: a disc a "
                      "probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; "
                      "`overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, "
                      "`shaded off` shows the rings' colours flat), or a city sim layer "
@@ -287,6 +289,11 @@ void Application::registerCameraVerbs() {
         if (what == "hitlook") { rendererPtr->rayHitLook = on; return "ok hitlook"; }
         // ...and the temporal anti-aliasing (ADR-0661): off, no jitter and no history -- the before/after in one viewer
         if (what == "taa") { rendererPtr->temporalAAEnabled = on; return "ok taa"; }
+        if (what == "taaguards") {   // (ADR-0663) on, off, or by guard: 1 reactive mask, 2 open sky, 4 disocclusion
+            const std::string& a = cmd.args[1];
+            rendererPtr->taaGuards = a.size() == 1 && a[0] >= '0' && a[0] <= '7' ? a[0] - '0' : (on ? 7 : 0);
+            return "ok taaguards " + std::to_string(rendererPtr->taaGuards);
+        }
         if (what == "motion") {   // (ADR-0662) on, off, or by source: 1 entities, 2 instance groups, 4 the GPU crowd
             const std::string& a = cmd.args[1];
             rendererPtr->motionSources = a.size() == 1 && a[0] >= '0' && a[0] <= '7' ? a[0] - '0' : (on ? 7 : 0);
@@ -351,7 +358,7 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-19> [wire 0-2]",
+    commandTable.add("view", "view <0-20> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
                      "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, "
@@ -359,15 +366,16 @@ void Application::registerCameraVerbs() {
                      "grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at "
                      "that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow "
                      "tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, "
-                     "8 px full; blue: the camera's motion alone; ADR-0662); plus wireframe.",
+                     "8 px full; blue: the camera's motion alone; ADR-0662), 20 the temporal resolve's guards (red the reactive mask: "
+                     "glass, rain, particles, water; green the open sky; blue disocclusion; ADR-0663); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 19)
-            return "err usage: view <0-19> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 20)
+            return "err usage: view <0-20> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
                    "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits "
-                   "17=AO as applied 18=light by source)";
+                   "17=AO as applied 18=light by source 19=motion 20=TAA guards)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);
