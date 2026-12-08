@@ -30219,3 +30219,66 @@ angle, drawn as rigid draws, so they get their motion through the entity path li
 
 **Not changed.** No renderer-side map keyed by draw; the prepass's render pass and framebuffer gained one attachment;
 the instance buffer, the crowd buffer and the globals carry the rest; one TAA resolve.
+
+## ADR-0663: Temporal anti-aliasing, step 3: where the history must not be trusted (reactive mask, open sky, disocclusion)
+
+**Status:** Accepted (2026-12-07). Step 3 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661/0662.
+
+**Glossary.**
+- *Reactive mask:* a per-pixel value telling the temporal resolve how much of the pixel is something its memory
+  cannot follow (a pane of glass whose reflection slides as the camera moves, a rain streak, a particle, a wave); the
+  resolve takes more of the new frame there. FSR 2 takes the same kind of mask as an input (step 4).
+- *Disocclusion:* background uncovered this frame by something that moved away. Its pixel's history holds the mover,
+  not the background.
+- *Own motion:* a pixel's motion with the camera's share taken out (zero for everything standing still, however the
+  camera moves).
+
+**Context.** After ADR-0662 the resolve follows moving things, but three cases still smeared: transparent surfaces
+(they draw no motion and no depth, so the history under a pane is read where the room behind it was), small far
+movers' trails (the wall a walker uncovers remembers the walker), and drifting cloud edges.
+
+**Decision.** Three guards, each pulling the new frame's weight toward 1, in taa.frag:
+- *The reactive mask, in the HDR image's alpha (no new target).* The opaque scene and the sky already write alpha 1.
+  The transparent pipeline's alpha blend becomes `dst.a *= 1 - src.a` (source factor zero), so each layer of glass,
+  rain sheet or particle over a pixel lowers it, and `1 - alpha` is its coverage. Water marks a fixed 0.35 (the blend
+  constant) rather than its own alpha: its waves move with no motion of their own, but a near-opaque sea that lost all
+  its history would shimmer. The resolve widens the mask to the 3×3 so a pane's edge is marked on both sides. Pull:
+  0.6 (`RT_TAA_REACTIVE`).
+- *The open sky:* all nine neighbours at the far plane. The clouds keep their own temporal history (ADR-0328, 0334) and
+  drift with no motion here, so the resolve lets the new frame through (pull 0.5, `RT_TAA_SKY`). Silhouettes against
+  the sky are not affected (a pixel touching geometry is not "open").
+- *Disocclusion:* the resolve writes each pixel's own motion (in pixels) into the history's alpha. Next frame it reads
+  that alpha where it fetches the history; if it differs from this pixel's own motion by more than about 0.15-0.6 px,
+  the memory is of something else, so the weight is pulled toward the new frame (0.8, `RT_TAA_DISOCC`) and the colour
+  box the history is clipped to shrinks to half its width. Comparing own motion, not total motion, keeps a turning
+  camera from tripping it.
+
+*Exposure hand-over:* already done. The HDR image is pre-exposed (ADR-0366) and the resolve rescales the history by
+this frame's exposure over the last one's (ADR-0661). FSR 2 gets the same pre-exposure value in step 4.
+
+*Debug overlays after the upscale:* the gizmos already draw after the resolve (ADR-0661); step 4 keeps them after
+the upscaler, at display size.
+
+Debug `view 20` shows the guards: red the reactive mask, green the open sky, blue disocclusion (the resolve runs and
+draws them instead of the frame; leaving the view restarts the history). `overlay taaguards <0-7>` switches them for
+the A/B (bits 1 reactive, 2 sky, 4 disocclusion; on = 7).
+
+**Measured** (Linux, RTX 3080, 2560×1366, the Saltwood start in a storm, RT_VSYNC=0; shots in
+~/Pictures/Raytracer/taa/).
+- *Cost:* the resolve 0.30-0.31 ms with the guards on or off (0.27 ms before this step: the extra alpha reads).
+  Frame totals equal within noise (13.23 / 13.26 ms far street; 14.75 / 14.75 ms near).
+- *Far street (the step-1 bus/people crop), variance of the Laplacian (fine detail):* TAA off 5776, guards off 1644,
+  guards on 2305 (+40 %). The walkers and the bus no longer trail
+  (crop_far_street_off_guards0_guards7.png; rows TAA off, guards off, guards on).
+- *Walkers at 15 m:* 394 off, 663 on (crop_near_walkers_guards0_guards7.png).
+- view 20 (near_view20_*.png): car windows and the rain streaks red, the moving car's uncovered road blue.
+
+**Owed.**
+- A pane wide enough to fill the screen (a tower's curtain wall close up) loses some anti-aliasing at its edges: the
+  mask is coverage, not "is this reflection moving". A finer mask would weigh the pane by its reflection's strength.
+- Rain streaks mark the mask everywhere it rains, so the whole frame is a little less stable in a downpour.
+- Additive particles that write no alpha are not marked.
+- The disocclusion test reads a bilinear history alpha, so its edge is soft by a pixel.
+
+**Not changed.** No new render target, pass or binding: the HDR alpha (unused until now) and the history's alpha carry
+the mask and the own motion; one resolve.
