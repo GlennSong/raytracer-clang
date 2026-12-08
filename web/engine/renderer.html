@@ -836,6 +836,14 @@
       Textures get a negative LOD bias so they stay as sharp as at display size. Debug gizmos draw over the upscaled
       image; debug views and the wireframe are stretched up instead. At the Saltwood start quality cuts the frame
       from 12.7 to 10.2 ms.</td></tr>
+    <tr><td>Upscale (DLSS)</td><td>Since ADR-0665 the same place can hold <b>DLSS</b>, NVIDIA's upscaler (a trained
+      network on an RTX GPU's tensor cores), fed the same inputs: <code>upscale dlss-quality</code>,
+      <code>dlss-balanced</code>, <code>dlss-performance</code> (67 / 58 / 50 %) and <code>dlaa</code> (DLSS's
+      anti-aliasing at the window's size). Its SDK is not in the repository: its licence forbids committing it, so
+      <code>tools/fetch_dlss.sh</code> downloads a pinned release into the git-ignored <code>third_party/dlss/</code>,
+      and the build has DLSS only when that folder is there. Where NVIDIA's runtime will not start (another GPU, an
+      old driver) the DLSS presets run as FSR 2 at the same size and DLAA as native; <code>upscale</code> says which
+      is running.</td></tr>
     <tr><td>Occlusion reduce</td><td>The renderer's first compute pass: depth reduced to 16 px tiles for the CPU's
       occlusion culling (its own section below).</td></tr>
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
@@ -1711,6 +1719,7 @@ RenderMesh buildDebugLineMesh(const std::vector&lt;DebugDraw::Line&gt;&amp; line
     <tr><td><code>mem?</code> (control channel)</td><td>GPU heaps, mesh bytes per vertex layout, upload totals</td></tr>
     <tr><td><code>view 9</code>, <code>view 10</code></td><td>debug views: roughness; the environment reflection alone (ADR-0376)</td></tr>
     <tr><td><code>upscale native|quality|balanced|performance</code>, <code>RT_UPSCALE</code></td><td>the scene drawn at 100 / 67 / 58 / 50 % and rebuilt at the window's size by FSR 2 (ADR-0664); <code>RT_FSR_SHARPNESS</code>, <code>RT_FSR_LODBIAS</code> tune it</td></tr>
+    <tr><td><code>upscale dlss-quality|dlss-balanced|dlss-performance|dlaa</code>, <code>RT_DLSS=0</code>, <code>RT_DLSS_LOG=1</code></td><td>DLSS in the upscaler's place (ADR-0665; a build with the fetched SDK, an NVIDIA RTX GPU); <code>RT_DLSS=0</code> forces the FSR 2 fallback, <code>RT_DLSS_LOG=1</code> passes NGX's own log through</td></tr>
     <tr><td><code>view 20</code></td><td>debug view: the temporal resolve's guards (red the reactive mask, green the open sky, blue disocclusion) (ADR-0663)</td></tr>
     <tr><td><code>view 19</code></td><td>debug view: each pixel's motion since last frame (red sideways, green up/down, full at 8 px; dark blue where only the camera's motion is known) (ADR-0662)</td></tr>
     <tr><td><code>tools/walk_probe.py</code>, <code>tools/fly_probe.py</code></td><td>walk or fly the camera along a path and list the frames that hitch</td></tr>

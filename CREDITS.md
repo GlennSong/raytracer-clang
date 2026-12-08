@@ -29,6 +29,7 @@ does not require it. "Measured against" counts too.
 | tinygltf 2.9 | glTF loading | `third_party/tinygltf` | Syoyo Fujita et al., github.com/syoyo/tinygltf | MIT |
 | Vulkan Memory Allocator | GPU memory | `third_party/VulkanMemoryAllocator` | AMD GPUOpen | MIT |
 | FidelityFX Super Resolution 2.2.1 (FSR 2) | upscaling: the scene drawn smaller, rebuilt at the window's size (ADR-0664); its core, Vulkan backend and GLSL used unchanged | `third_party/FidelityFX-FSR2` (submodule, tag v2.2.1) | Advanced Micro Devices, github.com/GPUOpen-Effects/FidelityFX-FSR2 | MIT |
+| NVIDIA DLSS SDK 310.9.16 (DLSS, NGX) | optional upscaling and DLAA on NVIDIA RTX GPUs (ADR-0665); NOT in the repository: `tools/fetch_dlss.sh` downloads it into the git-ignored `third_party/dlss/` | fetched, pinned tag v310.9.16 | NVIDIA Corporation, github.com/NVIDIA/DLSS | NVIDIA RTX SDKs License (proprietary; may not be committed here; see ADR-0665 for its terms) |
 
 ## Pulled in by the build (not in the repo)
 

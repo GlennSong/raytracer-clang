@@ -30375,3 +30375,107 @@ was not tracked down. The exact filter costs a little more ALU.
 
 **Not changed.** The native path is the step-3 resolve as it was (the 5 taa_ cases and render tests pass). No test
 hash was re-pinned.
+
+## ADR-0665: Temporal anti-aliasing, step 5: DLSS beside FSR 2, behind the same switch, its SDK never in git
+
+**Status:** Accepted (2026-12-08, Glenn approved the terms). Step 5 of ~/.claude/plans/temporal-aa-upscaling.md;
+follows ADR-0664.
+
+**Glossary.**
+- *DLSS:* NVIDIA's upscaler. It rebuilds the window-size frame from small jittered frames with a trained network that
+  runs on the tensor cores of RTX GPUs.
+- *DLAA:* the same network with no upscaling: the scene is drawn at the window's size and DLSS only anti-aliases it.
+- *NGX:* NVIDIA's runtime that finds and loads DLSS. Our code links its small loader (`libnvsdk_ngx.a`). The
+  network itself is `libnvidia-ngx-dlss.so.<version>`, placed beside the viewer.
+- *Bias mask:* DLSS's name for the reactive mask (ADR-0663): pixels whose history it should trust less.
+- *OTA update:* "over the air". The NVIDIA driver may swap in a newer DLSS model than the one shipped.
+
+**Context.** ADR-0664 split the render size from the display size and added FSR 2. The plan's step 5 puts DLSS
+behind the same switch. Its SDK is under the NVIDIA RTX SDKs License (version of 14 March 2024, `LICENSE.txt` in
+github.com/NVIDIA/DLSS), not an open-source licence. This repository is public and MIT.
+
+**The licence in plain words** (what binds this project; the licence text is the authority):
+- *Never commit the SDK.* Clause 4e: we may not use the SDK in any way that makes it subject to an open-source
+  licence. Our repository is MIT, so no header, library or runtime from the SDK goes into git.
+  `tools/fetch_dlss.sh` downloads it, and `.gitignore` keeps `third_party/dlss/` out.
+- *Shipping it inside an application is allowed* (1c, 2): in object form, inside an application that does more
+  than the SDK, under terms at least as protective as NVIDIA's. Not as a stand-alone product.
+- *NVIDIA GPUs only* (supplement 1): DLSS may be built only for systems with NVIDIA GPUs. The code asks for NGX's
+  device extensions on an NVIDIA GPU only, and falls back to FSR 2 elsewhere.
+- *No endorsement* (3c): we may not say or suggest that NVIDIA sponsors or endorses the engine.
+- *Tell NVIDIA before any commercial release* (supplement 4): before a commercial release of anything that uses
+  DLSS, notify NVIDIA at developer.nvidia.com/sw-notification. The notice gives company, publisher and developer,
+  the SDK, the application's name, the platform, the ship date and a link.
+- *Attribution in a released game* (supplement 7.1b): a released application must credit the SDK and show NVIDIA's
+  marks on its splash screen, its about box and its credits. CREDITS.md covers the repository today. A game
+  release owes the in-game credit.
+- *OTA updates* (supplement 6.1): by using the SDK we agree that NVIDIA may update it over the air on systems that
+  have it.
+- *No reverse engineering, no removing NVIDIA's notices* (3a).
+- *Integration quality* (6.2): if a public DLSS integration is broken, NVIDIA may, as a last resort, disable it
+  until it is fixed.
+
+**Decision.**
+1. **The SDK is fetched, not committed.**
+   - `tools/fetch_dlss.sh` downloads NVIDIA/DLSS at tag v310.9.16: all of `include/`, the static loader
+     `lib/Linux_x86_64/libnvsdk_ngx.a`, the release runtime of the upscaler only
+     (`lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16`) and `LICENSE.txt`. Each file is checked against a
+     pinned sha256.
+   - It goes into `third_party/dlss/`, which git ignores.
+   - CMake builds `rt_dlss` and defines `RT_HAVE_DLSS` only when that folder holds the SDK. Without it the build and
+     CI are exactly as they were (FSR 2 only). With it, the runtime is copied beside the viewer after each link.
+2. **Behind the upscale switch.**
+   - New presets: `upscale dlss-quality | dlss-balanced | dlss-performance` at FSR 2's shares (67 / 58 / 50 %), and
+     `dlaa` at 100 %. `Renderer::upscaleMode` 4-7; `RT_UPSCALE=<name>` at start.
+   - The same inputs as FSR 2, from the same pass (fsr2_inputs.comp): the jittered HDR colour; depth; motion scaled
+     to "last frame less this, in pixels" (`-render size`, as FSR 2); the reactive mask as the bias mask.
+   - Pre-exposure 1 (the colour is already exposed, ADR-0366). The reset rides on `resetTemporalHistory()`.
+   - The jitter is a Halton sequence of FSR 2's length rule, 8 x (display / render)^2, passed as the camera moved
+     it. All four sign pairs were tried on a still camera. The others show jagged diagonals (x flipped) or dotted
+     horizontal edges (y flipped).
+   - The LOD bias, the overlays after the upscale and the stretched debug views are ADR-0664's, unchanged.
+3. **Extensions at creation.** NGX's instance extensions (`NVSDK_NGX_VULKAN_RequiredExtensions`) are enabled where
+   the loader has them. Its device extensions are enabled on an NVIDIA GPU where the driver has them, each name once.
+   One exception: NGX lists `VK_EXT_buffer_device_address`. With Vulkan 1.2's own buffer-address feature already on
+   (the ray tracing turns it on), the spec forbids both, so the EXT is dropped.
+4. **NGX starts lazily and falls back.**
+   - NGX is initialised the first time a DLSS preset is asked for, with a project id (a GUID of our own; NVIDIA
+     hands application ids only to registered titles) and engine type "custom". The DLSS feature is made for the
+     current sizes and remade on a resize or a change of preset.
+   - If NGX will not start (a non-NVIDIA GPU, an old driver, a missing runtime, or `RT_DLSS=0` for the A/B), one
+     warning is logged. The DLSS presets then run as FSR 2 at the same size, and DLAA as native TAA.
+   - `upscale` with no argument reports both the preset asked for and the one running.
+   - `RT_DLSS_LOG=1` passes NGX's own log lines through, for a failure.
+5. **OTA model updates: the SDK's default.** The render preset stays NGX's default, which, per the SDK header, "may
+   or may not change after OTA". To opt out of the driver swapping models, pin a render preset hint
+   (`NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_*`) per quality mode. Not done.
+6. **Upscaler only.** Not ray reconstruction (`dlssd`: DLSS denoising the ray-traced reflections and GI itself) and
+   not frame generation (`dlssg`: interpolated frames, 40-series GPUs and later). Both are later options; the
+   fetch script would gain their runtimes.
+
+**Measured** (RTX 3080, driver 615.71, 2560x1366, RT_VSYNC=0, RT_GPU_TIMES; the TAA column is the resolve at native
+and the inputs pass plus the upscaler otherwise):
+- *prefab_street:*
+  - native TAA 5.36 ms a frame (taa 0.30).
+  - FSR 2 quality 4.16 ms (taa 0.75).
+  - DLSS quality 4.66 ms (taa 1.24).
+  - DLAA 6.63 ms (taa 1.41).
+  - DLSS balanced 4.41 ms (1.22); DLSS performance 5.11 ms (2.13).
+- *Saltwood start* (`teleport -4057.90 14.54 -439.58 10.41 23.91`):
+  - native TAA 12.46 ms. FSR 2 quality 10.02 (-20 %). DLSS quality 10.41 (-16 %).
+  - DLSS balanced 9.71; DLSS performance 9.87; DLAA 13.82 (+11 %, DLSS at full size).
+  - The look (crop_saltwood_native_fsrq_dlssq_dlaa.png): FSR 2 quality and DLSS quality are close on the towers'
+    windows. Far walkers come out a little fainter under DLSS quality and DLAA, a faint trail. DLAA has the
+    smoothest edges on prefab_street's crossing (crop_pf_native_fsrq_dlssq_dlaa.png).
+- DLSS itself costs about 1.2-1.4 ms at this size on the 3080, against FSR 2's 0.75. At quality it is slower than
+  FSR 2 by about half a millisecond. DLSS performance measured slower still than balanced (2.1 ms): not explained.
+- Validation layers: no new messages (the existing 08114 and first-frame 09600 only).
+
+**Owed.**
+- A pinned render preset (the OTA opt-out), if Glenn wants the model fixed.
+- `dlssd` (ray reconstruction) once the ray-traced reflections and GI want a learned denoiser; `dlssg` needs a
+  40-series GPU.
+- The in-game NVIDIA attribution and the pre-release notice, before any commercial release (see the licence above).
+- SSR on upscaled frames is mixed in after the upscale, as ADR-0664 owes.
+- DLSS performance's unexplained cost.
+- Metal and WebGPU stay native.
