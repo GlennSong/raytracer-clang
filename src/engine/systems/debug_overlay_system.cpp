@@ -352,7 +352,11 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
             ImGui::SameLine();
             ImGui::TextDisabled("(avg lum %.3f)", avgLum);
         }
-        ImGui::SliderFloat("Ambient", &lit.ambientMultiplier, 0.0f, 1.0f);
+        // (the old sky's only: under the physical sky the sky's own light is the ambient and the day cycle writes 1 --
+        // or the weather's scale -- over it every frame, ADR-0367; a level's ambientMultiplier is the old sky's alone)
+        ImGui::BeginDisabled(lit.physicalSky.enabled);
+        ImGui::SliderFloat(lit.physicalSky.enabled ? "Ambient (old sky only)" : "Ambient", &lit.ambientMultiplier, 0.0f, 1.0f);
+        ImGui::EndDisabled();
         float ambTint[3] = {static_cast<float>(lit.ambientTint.x),
                             static_cast<float>(lit.ambientTint.y),
                             static_cast<float>(lit.ambientTint.z)};

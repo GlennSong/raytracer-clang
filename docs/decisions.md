@@ -29899,3 +29899,19 @@ don't preserve). The bounce is the light probes' job (ADR-0649), and the halls n
 buildings, all 22 hang fittings, no light's box corner outside its hall. The Cornell house now has 10 room lights:
 its panel, the round fitting upstairs, and 8 in its two halls. run_tests `lights_lua_reads_every_kind_the_producers_name`
 no longer names room_fill.
+
+## ADR-0659: A level's ambientMultiplier is the old sky's only
+
+**Glossary.** *ambientMultiplier* is a level's `lighting` setting that scaled the light from all round (the sky's
+light, the probes' and the reflections') by a hand-set factor: island_8_nature's 0.75, prefab_street's 0.7.
+
+**Checked.** Under the physical sky (ADR-0367) the setting already has no effect: `applyPhysicalSky` writes
+`ambientMultiplier = 1` (or the weather's `ambientScale`) every frame, after the old sky's day-shape scaling of the
+level's value. The level's number reaches the renderer only with `RT_SKY=classic` or on a level with no day cycle,
+where it is still the old sky's strength. So the level values are not dead and stay in the files.
+
+**Changed.** The debug panel's Ambient slider, which the cycle overwrote every frame under the physical sky, is greyed
+out there and labelled "old sky only", as the Shadows sliders already were (ADR-0653). SceneLighting's field says so.
+
+**Bake key.** Editing island_8_nature.json's ambientMultiplier does not change its bundle key (`rt_bake --status`
+named the same current bundle with 0.75 changed to 0.76), so a later edit there costs no rebake.

@@ -755,7 +755,7 @@ struct SceneLighting {
     PhysicalSkyFrame physicalSky;           // the physical sky (ADR-0367), written by DayNightSystem
     VolumetricCloudParams volumetricClouds; // cloud-slab opt-in (per level)
     float exposure = 1.0f;
-    float ambientMultiplier = 0.3f;
+    float ambientMultiplier = 0.3f;   // the OLD sky's ambient strength; under the physical sky the cycle writes 1 (or the weather's scale)
     Vec3 ambientTint{1, 1, 1};   // grades the ambient/irradiance term only
 };
 
