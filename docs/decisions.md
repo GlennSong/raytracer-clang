@@ -30617,3 +30617,112 @@ the command page stands.
 - Whether M is worth it on a 40/50-series GPU, where NVIDIA tuned it: `RT_DLSS_PRESET=default` to try.
 - The rest of ADR-0665's list: `dlssd`/`dlssg`, the in-game NVIDIA attribution and the pre-release notice, the
   far walkers' faint trail under DLSS, Metal and WebGPU native.
+
+## ADR-0667: Lamps cast shadows: one ray a lamp from a quarter of the pixels, traced through the near scene
+
+**Status:** Accepted (2026-12-08). Glenn: "Okay let's try it." Plan: ~/.claude/plans/lamp-shadows.md.
+
+**Glossary.**
+- *Lamp:* any light that is not the sun or the moon: street lamps, room fittings, desk lamps, headlights.
+- *Shadow ray:* a straight line from a point on a surface toward a lamp. If it hits anything solid on the way, that
+  lamp's light is taken off there.
+- *The near scene (TLAS):* the copy of the world within about 150 m that the GPU can trace rays through
+  (rt_scene.h, ADR-0375/0376). The reflections and the light probes already trace it, and so do these rays. Nothing
+  new is built.
+- *Froxel list:* the view is cut into small boxes (froxels), each listing the lamps that reach it (ADR-0361). A
+  pixel's lamps are its froxel's list.
+- *Prepass:* the depth-only draw before the scene pass (ADR-0651). It leaves each pixel's depth and surface normal.
+- *TAA:* the temporal resolve (ADR-0661). It blends each frame with the last ones, so noise that changes every frame
+  averages out. One ray per lamp becomes a soft shadow edge over a few frames.
+- *Penumbra:* the soft edge of a shadow. It is wider for a bigger lamp.
+
+**Before.** Only the sun cast shadows (its cascades, plus ray-traced sun rays for the probes). Every lamp lit through
+walls, cars and furniture: a street lamp lit the road on the far side of a parked van, and a ceiling panel lit the
+floor under a desk.
+
+**What it does.**
+1. *Which lamps cast (data):* lights.lua kinds get `shadow = true` and `size` (the glowing part's radius, m). On:
+   street, station, park, globe and car-park lamps, floodlights, headlights, room panels, round fittings and pendants,
+   desk lamps, cabs and bus cabins. Off: the torch, tail and brake lights, beacons, lightning, bollards.
+   `raytrace.lamps = 4` is the most lamps one pixel traces, and `raytrace.lamp_share = 0.1` is explained in 4.
+   LightKind carries the two fields, PointLight/SpotLight `shadowSize` carries the size to the renderer, and
+   the GPU light gets a fifth vec4 (`shadow`, x the radius, 0 casts none).
+2. *The pass:* lamp_shadow.comp runs between the prepass (and its ambient occlusion) and the scene pass. It has its own
+   line in RT_GPU_TIMES, "lamp shadows". Each thread takes a 2x2 block of pixels and traces for one of them a frame,
+   the four in turn (block*2 + (0,0), (1,1), (1,0), (0,1)). For that pixel it:
+   - rebuilds the world position from the prepass depth and reads the geometric normal;
+   - ranks its froxel's shadow-casting lamps by the light each brings here (`lampWeight` in lamp_shadows.glsl, shared
+     with the C++ tests: falloff x brightness x the surface's cosine x the spot cone or room box);
+   - keeps the strongest 4 and traces one ray to each, to a point on the lamp's disc (radius `size`) that moves
+     every frame. Interleaved gradient noise picks the point, shifted per lamp and per frame. The ray starts a little
+     off the surface (2 cm + 0.04 % of the camera distance) and stops `size` short of the lamp, so a fitting never
+     shadows its own light. It stops at the first hit;
+   - fades the answer to "clear" over the near scene's last 25 m (the point's or the lamp's distance, whichever is
+     greater).
+   - The answer goes into a half-size mask (RG32UI, one texel a block): four 16-bit slots, each a 12-bit lamp index
+     and a 4-bit visibility, dithered so the 16 steps do not band.
+3. *The scene pass:* the surfaces the prepass drew (a specialization constant on the depth-equal pipelines) read
+   their block's texel. The clustered loop multiplies each lamp's light (diffuse and highlight) by its slot's
+   visibility; a lamp not in the slots is unshadowed. Glass, grass, particles and anything the prepass did not draw
+   stay unshadowed, as before.
+4. *Fewer rays where they would not show:* a lamp after the first is traced only if it brings at least `lamp_share`
+   (0.1) of the first one's light at that pixel. A far or dim lamp's shadow is too faint to see beside a strong one's.
+5. *What the rays hit:* solid things only. Glass never shadows a lamp. Alpha-cut parts (leaf cards; FLAG_ALPHA_TEST)
+   now have their own mask bit (RtScene::kCutout, rt_hit.glsl RT_MASK_CUTOUT). The lamps' rays pass it because a ray
+   query does not cut the card to its leaves, so the whole quad would shadow. Every other ray (reflections, probes,
+   the sun's) traces RT_MASK_OPAQUE = solid | cutout, which is what "solid" meant before.
+
+**Switches.** `RT_LAMP_SHADOWS=0` turns the pass off (the A/B). `view 21` shows the lamps' shadows: grey is the share
+of the lamps' light that gets past their rays, dark blue is no lamp. The view is raw, without TAA, so the 2x2 turn and
+the disc noise show as a fine dither. It is a ratio, so on a bumpy surface between a blocked lamp and a clear one it
+follows the bumps.
+
+**Choices and why.**
+- *A compute pass after the prepass, not ray queries in mesh.frag:* mesh.frag is very large, every draw would carry
+  the ray state, and set 0 would need the near scene always bound. The prepass already gives depth and normal, as for
+  the ambient occlusion.
+- *The strongest few, fixed, not a random pick over all lamps:* a weighted random pick must divide by its own chance
+  to stay right on average. That makes large frame-to-frame swings that TAA's colour clamp partly keeps, so shadows
+  would crawl. A fixed top 4 is steady. The lamps it leaves out are the weakest at that pixel.
+- *A quarter of the pixels a frame:* the first build traced every pixel. Saltwood's night start cost 6.6 ms, and one
+  lamp a pixel was already 1.3 ms there (the island's near scene is large). Tracing one pixel of each 2x2 block a
+  frame and letting TAA gather the four cut the pass to 1.3 ms with all four lamps. A quarter-rate edge is softer
+  in motion and sharp again within four still frames.
+- *A bug found on the way:* the frame number went into the push constants' fourth float, but the shader read the
+  fifth (always 0), so the disc noise never moved and TAA could not soften the edges. Fixed with `lamp_share` taking
+  the fourth.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, night 22:00, clear weather, RT_GPU_TIMES; the 1-minute load average at
+each run's start in brackets. The GPU passes' times held steady whatever the load):
+
+| scene | upscale | off: total ms | on: total ms | the lamp shadow pass |
+|---|---|---|---|---|
+| Saltwood start (island_8_nature) | native | 13.19 (1.70) | 14.52 (7.71) | 1.32 |
+| Saltwood start | DLSS quality | 10.69 (3.90) | 10.99 (2.21) | 0.61 |
+| prefab_street start | native | 6.85 (1.23) | 7.27 (1.89) | 0.42 |
+| prefab_street parking bay | native | 6.99 | 7.45 | 0.41 |
+| prefab_street start | DLSS quality | 5.47 (0.96) | 5.70 (0.95) | 0.20 |
+| prefab_street parking bay | DLSS quality | 5.57 | 5.78 | 0.19 |
+
+The first build (every pixel, `lamp_share` 0) cost 6.6 ms at Saltwood native, 3.0 ms DLSS quality, and 1.9 / 0.85
+ms on prefab_street.
+
+**Shots** (~/Pictures/Raytracer/lamp_shadows/; before = RT_LAMP_SHADOWS=0, same camera, clock and held weather):
+lamp_shadows_before_after.png (the sheet), and a before, after and view 21 shot of Saltwood's street (parked cars'
+shadows on the road), prefab_street's parking bay (the bin's and the sedan's), the Cornell box, the Cornell house's
+Cornell room and a bar counter. The island's weather sim brings local rain and fog that `weather clear now` does not
+hold: shots hold `rain 0` and `wet` as well.
+
+**Tests.** test_lights.cpp: the kinds' data reaches the renderer's light, and an out-of-range size, lamp count or
+lamp share is refused (`lamp_shadows_are_a_kinds_data_and_reach_the_light`). The ranking puts a near lamp over a far
+one and a bright one over a dim one, and the light is what ranks, not the distance
+(`lamp_shadow_pick_ranks_the_lamps_by_their_light_here`). The mask's slots pack and find each lamp
+(`lamp_shadow_mask_slots_pack_and_find_each_lamp`). Command page regenerated (`view <0-21>`).
+
+**Owed.**
+- People (the GPU crowd) are not in the near scene, so they cast no lamp shadows.
+- Leaf cards cast none either: dappled shadows need the rays to cut the card (an any-hit alpha test).
+- Lamps past each pixel's 4th, or under `lamp_share`, are unshadowed. Beyond the near scene (~150 m) nothing is.
+- The reflections, the light probes' bounce and the room probes still light with unshadowed lamps.
+- Glass, grass and particles (not in the prepass) take lamps unshadowed.
+- A wider denoise than TAA, if a fast camera shows the quarter-rate edge.
