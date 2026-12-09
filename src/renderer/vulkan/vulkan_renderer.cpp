@@ -9920,6 +9920,29 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         (inPrepass(it) ? (two ? preTwoSided : preCulled) : (two ? opaqueTwoSided : opaqueCulled)).push_back(it);
     }
     for (const DrawItem* it : terrainItems) (inPrepass(it) ? preTerrain : terrainRest).push_back(it);
+    // (the lamp mask and the rain's light picture are bound in set 0 as GENERAL, and the prepass binds set 0 before
+    // their own passes first write them: after each (re)creation they leave UNDEFINED here, once)
+    {
+        VkImage firstUse[2] = {lampMaskGeneral ? VK_NULL_HANDLE : lampMaskImage, rainLightGeneral ? VK_NULL_HANDLE : rainLightImage};
+        for (VkImage img : firstUse) {
+            if (!img) continue;
+            VkImageMemoryBarrier ib{};
+            ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.image = img;
+            ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            ib.srcAccessMask = 0;
+            ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0,
+                                 nullptr, 1, &ib);
+        }
+        if (lampMaskImage) lampMaskGeneral = true;
+        if (rainLightImage) rainLightGeneral = true;
+    }
     {
         std::array<VkClearValue, 3> pclears{};
         pclears[0].color = {{0.5f, 0.5f, 1.0f, 0.0f}};   // normal (+Z, unused for sky)
@@ -10346,7 +10369,7 @@ void VulkanRenderer::Impl::drawFrame() {
             for (int c = 1; c < kShadowMarks; ++c) gpuShadowMs[c] += (ts[kGpuMarks + c] - ts[kGpuMarks + c - 1]) * gpuTickNs * 1e-6;
             if (++gpuFrames == 120) {
                 const double n = gpuFrames;
-                LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f lamp shadows %.2f scene %.2f clouds %.2f "
+                LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f lamp shadows+rain light %.2f scene %.2f clouds %.2f "
                          "ssr+rays %.2f taa %.2f bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: "
                          "fence wait %.2f record %.2f submit+present %.2f | lights %d",
                          gpuAccumMs[1] / n, gpuAccumMs[2] / n, gpuAccumMs[3] / n, gpuAccumMs[4] / n, gpuAccumMs[5] / n,

@@ -31,5 +31,8 @@ void main() {
     // ...to where it crosses ring k (the camera is inside every ring; straight up or down, the sheet's top or bottom)
     const float across = max(length(dir.xz), 1e-3);
     const vec3 p = cam + dir * (g.rainRings[k] / across);
-    imageStore(rainLightOut, px, rainNearLight(p, -dir));
+    // (the light pre-exposed, as the HDR targets are, ADR-0366: raw night radiance sits in fp16's subnormals and bands;
+    // rainSheetNearLight takes the exposure back out. The coverage in .a stays as it is)
+    const vec4 lit = rainNearLight(p, -dir);
+    imageStore(rainLightOut, px, vec4(lit.rgb * g.cameraPosition.w, lit.a));
 }

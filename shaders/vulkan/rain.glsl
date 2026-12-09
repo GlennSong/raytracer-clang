@@ -44,7 +44,8 @@ vec4 rainSheetNearLight(vec3 p, vec3 toEye, float d, vec2 fragPx) {
     const float tileW = size.x * 0.25;
     vec2 uv = fragPx / g.aoApply.yz;   // (0..1 over the render size)
     uv.x = clamp(uv.x, 0.5 / tileW, 1.0 - 0.5 / tileW);   // (not into the next ring's picture)
-    return textureLod(rainLightTex, vec2((float(k) + uv.x) * 0.25, uv.y), 0.0);
+    const vec4 lit = textureLod(rainLightTex, vec2((float(k) + uv.x) * 0.25, uv.y), 0.0);
+    return vec4(lit.rgb / max(g.cameraPosition.w, 1e-12), lit.a);   // (stored pre-exposed, rain_light.comp)
 }
 
 float rainSheet(vec3 p, vec3 centre) {

@@ -30792,7 +30792,7 @@ compared 1280x720 against 2560x1366 and is void. Load 1.0-1.7 on every run; blen
 | prefab street, lamp | 8.64 | 8.72 | 6.88 | 7.02 |
 
 The change is +0.01 to +0.35 ms (ms per frame, total). The compute pass itself shows inside the "lamp shadows" line,
-which it follows: +0.02 to +0.06 ms. Lit per pixel instead (`RT_RAIN_LIGHT_PASS=0`), the prefab street's two poses
+which it follows: +0.02 to +0.06 ms. (Since the review below, that line is labelled "lamp shadows+rain light".) Lit per pixel instead (`RT_RAIN_LIGHT_PASS=0`), the prefab street's two poses
 were 10.41 and 11.37 ms.
 
 **Shots.** ~/Pictures/Raytracer/night_fog/night_rain_before_after.png. It has four poses: night before and after, day
@@ -30808,4 +30808,15 @@ rain before and after, and the refs below. By day the look is unchanged.
   the sun and moon only.
 - Lit windows reach the rain only through the probes, at the probes' spacing. A window's own glow on rain right in
   front of it is missing.
-- The compute pass has no RT_GPU_TIMES line of its own.
+- The compute pass has no RT_GPU_TIMES line of its own. It shares one with the lamp shadows.
+- The pass runs whenever it rains, even with the sheets switched off by `rainparts`. Pricing the sheets alone that way
+  understates their saving slightly.
+
+**Review fixes (2026-12-09).**
+- The picture is RGBA16F. On a dark night the raw light sat in fp16's subnormals and banded, so it is now stored
+  pre-exposed and the lookup takes the exposure back out.
+- With `RT_CLUSTERED=0`, or outside the froxel grid, the rain took no lamp light at all. It now falls back to the
+  frame's 32 lights, as `evaluateLighting` does.
+- The lamp mask and this picture leave UNDEFINED before the depth prepass, which binds set 0 first.
+- mesh.frag's probe, glass and prepass variants rebuild when rain_light.glsl changes.
+- Parity rows were added for ADR-0667 and this one.
