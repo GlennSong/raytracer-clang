@@ -132,7 +132,7 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
 }
 
 bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3& cameraPos, Real maxDistance, Real minDistance,
-                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out) {
+                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out, Real meshPad) {
     out.clear();
     if (g.runs.empty()) return false;
     const uint32_t n = static_cast<uint32_t>(g.transforms.size());
@@ -142,9 +142,10 @@ bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3&
         const uint32_t end = std::min(r.end, n);
         covered = std::max(covered, end);
         const Real d = (r.centre - cameraPos).length();
-        if (maxDistance > 0 && d - r.radius > maxDistance) continue;
+        if (maxDistance > 0 && d - r.radius > maxDistance) continue;   // (distances by the origins, as members are)
         if (minDistance > 0 && d + r.radius < minDistance) continue;   // (all of it nearer: a nearer form draws it)
-        if (!frustum.containsSphere(r.centre, r.radius) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, r.centre, r.radius)))
+        const Real reach = r.radius + meshPad;
+        if (!frustum.containsSphere(r.centre, reach) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, r.centre, reach)))
             continue;
         if (!out.empty() && out.back().second == r.begin) out.back().second = end;   // (runs side by side: one range)
         else out.push_back({r.begin, end});
@@ -545,7 +546,8 @@ void RenderSystem::render(FrameContext& ctx) {
             // of the runs that may be drawn go on (RT_NO_GROUP_RUNS=1: every member, the A/B)
             static const bool noRuns = std::getenv("RT_NO_GROUP_RUNS") != nullptr;
             const bool byRuns = !noRuns && groupRunsToTest(g, frustum, cam.position, drawDist, minDist, shadowFits,
-                                                           groupShadows ? fitsHere : 0, runRanges_);
+                                                           groupShadows ? fitsHere : 0, runRanges_,
+                                                           mb.radius > 0 ? mb.radius + mb.center.length() : 0.0);
             if (byRuns) {
                 encRuns += static_cast<long>(g.runs.size());
                 for (const std::pair<uint32_t, uint32_t>& rg : runRanges_) encRunMembers += static_cast<long>(rg.second - rg.first);

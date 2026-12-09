@@ -117,7 +117,12 @@ public:
     // THE INPUT LOCK's helpers (Application, `input lock`): let go of everything held (a key or button down as the lock
     // came on would stay down, its release never heard), and hold a source again without a press edge (a scripted
     // `hold` survives the window losing focus, which lets go of everything)
-    void releaseAllHeld() { heldSources.clear(); }
+    // (the pad's last frame too: else the locked frames' empty pad reads as a release edge of what was held)
+    void releaseAllHeld() {
+        heldSources.clear();
+        prevGamepadButtons.fill(false);
+        prevTriggers.fill(false);
+    }
     void keepHeldKey(KeyCode key) { heldSources.insert(encodeKey(key)); }
     void keepHeldMouse(MouseButton button) { heldSources.insert(encodeMouse(button)); }
     bool textInputCaptured() const { return textCaptured; }

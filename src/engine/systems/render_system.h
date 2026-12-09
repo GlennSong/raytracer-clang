@@ -70,9 +70,11 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
 // THE AREAS A GROUP'S RUNS LEAVE TO BE TESTED (ADR-0587, InstanceGroup::runs): each run whose sphere may be drawn --
 // within `maxDistance` (0: any), not wholly nearer than `minDistance` (0: none), and seen by the camera or (with
 // `fitCount` cascades) in the shadows' reach -- as its [begin, end) in `out`, in order; members past the last run's
-// end are always left in. False (and `out` empty): the group has no runs, test every member.
+// end are always left in. False (and `out` empty): the group has no runs, test every member. `meshPad`: how far the
+// mesh reaches past an instance's origin (its bounds' radius plus their centre's offset): a run's sphere holds only
+// the origins, so a lone bus or semi was dropped while its ends were still on screen
 bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3& cameraPos, Real maxDistance, Real minDistance,
-                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out);
+                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out, Real meshPad = 0);
 
 // THE OCCLUSION TEST, MEMBER BY MEMBER (ADR-0585; Glenn: "A lot of them should be occluded?"): a group is tested for
 // occlusion by its one sphere, and the city's car groups span the island, so none was ever hidden. Each member the camera

@@ -147,7 +147,7 @@ vec3 giRoomIrradiance(vec3 P, vec3 N, out float weight) {
         const ivec3 o = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
         const ivec3 c = min(base + o, n.xyz - 1);
         const int slot = giRooms.x + n.w + (c.x * n.z + c.z) * n.y + c.y;
-        const vec4 sd = giSlotData[slot];
+        const vec4 sd = GI_SLOT(slot);   // (the update reads last frame's copy: other groups write these slots)
         if (sd.w < 0.5) continue;   // (dead, not yet gathered, or no probe)
         const vec3 tri = mix(1.0 - t, t, vec3(o));
         const vec3 toProbe = sd.xyz - Pb;

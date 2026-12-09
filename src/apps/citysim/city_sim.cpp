@@ -3687,8 +3687,8 @@ bool CitySim::rainingAnywhere() const {
     if (weather_.rainMmH > 0.0f) return true;
     const engine::WeatherSim* f = weather_.field.get();
     if (!f || !f->ready()) return false;
-    if (f != rainFieldSeen_) {   // (a new field is handed over every 30 weather-seconds: looked over once)
-        rainFieldSeen_ = f;
+    if (weather_.field != rainFieldSeen_) {   // (a new field is handed over every 30 weather-seconds: looked over once)
+        rainFieldSeen_ = weather_.field;
         rainFieldAny_ = false;
         for (float r : f->rain()) if (r > 0.0f) { rainFieldAny_ = true; break; }
     }

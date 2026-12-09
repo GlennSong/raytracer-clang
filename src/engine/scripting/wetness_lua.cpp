@@ -86,6 +86,7 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
             if (name == "foliage") { w.filmFoliage = v; continue; }
             const RenderMaterial::Surface s = surfaceFromName(name);
             if (s == RenderMaterial::Surface::None) return fail("film." + name + ": no such surface (or grass, foliage)");
+            if (static_cast<uint32_t>(s) >= 24u) return fail("film." + name + ": surface id past the table");
             w.film[static_cast<uint32_t>(s)] = v;
             if (s == RenderMaterial::Surface::TerrainGround) w.film[static_cast<uint32_t>(RenderMaterial::Surface::TerrainLayers)] = v;
         }
@@ -140,6 +141,7 @@ bool loadWetnessSource(const std::string& code, WetBook& out, std::string* err) 
                 const RenderMaterial::Surface s = surfaceFromName(name);
                 if (!unit(v) || s == RenderMaterial::Surface::None)
                     return fail("puddles.by_surface." + name + ": a surface that exists, 0..1");
+                if (static_cast<uint32_t>(s) >= 24u) return fail("puddles.by_surface." + name + ": surface id past the table");
                 w.puddle[static_cast<uint32_t>(s)] = v;
             }
         }

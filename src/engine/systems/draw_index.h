@@ -74,6 +74,12 @@ public:
             }
         }
         if (!gPool) return;
+        // (the new groups the frame they come, as the entities above: a room's furniture, a grass tile's clumps, a
+        //  bolt -- else unfiled, so undrawn, until the slice reached them, up to ~13 frames on the island; a reused
+        //  index is filed again at once, not left in the old group's cell)
+        gPool->setTrackAdds(true);
+        gPool->takeAdded(added_);
+        for (uint32_t i : added_) classifyGroup(i, *gPool);
         const std::vector<uint32_t>& grps = gPool->entityIndices();
         if (gCount_ < grps.size() * 9 / 10 || grps.size() < kSlice) {
             for (uint32_t i : grps) classifyGroup(i, *gPool);

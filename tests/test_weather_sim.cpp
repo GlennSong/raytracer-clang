@@ -464,10 +464,15 @@ TEST_CASE(cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day) {
         in.field = sim;
         in.fieldVersion = 1;
         in.rainMmH = t.rainRate;
-        CloudMapImage m;
-        const auto t0 = std::chrono::steady_clock::now();
-        bakeCloudMap(cloudBook(), in, m);
-        ms[at++] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // (the best of three: one timing on a shared machine is a load spike's as often as the bake's)
+        double best = 1e30;
+        for (int run = 0; run < 3; ++run) {
+            CloudMapImage m;
+            const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            bakeCloudMap(cloudBook(), in, m);
+            best = std::min(best, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+        }
+        ms[at++] = best;
     }
     std::printf("    [bake] %d^2: fair %.0f ms, storm %.0f ms (%.1fx)\n", cloudBook().mapSize, ms[0], ms[1], ms[1] / ms[0]);
     CHECK(ms[1] < 4.0 * ms[0]);   // (it was 20x)

@@ -1239,6 +1239,15 @@ void main() {
         // even wet from 10-25 m -- the hard 5.5 cm squares shimmered at driving distances
         const vec2 dropQ = inWorldPos.xz * 18.0;
         const float dropFw = max(length(fwidth(dropQ)), 1e-4);
+        // (the puddles' dip noise and the gutter's across-coordinate, with their footprints, worked out here in uniform
+        //  flow too -- fwidth inside the puddle test below, which varies by pixel, was undefined on a quad split by it:
+        //  speckled shores. Only while the weather has puddles at all, g.rainParts.z)
+        float pool = 0.0, poolFw = 0.0, gutterFw = 0.0;
+        if (g.rainParts.z > 0.0) {
+            pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
+            poolFw = fwidth(pool);
+            gutterFw = fwidth(meshUV.x);
+        }
         if (wet > 0.001 && wet < 0.6 && geomN.y > 0.5) {
             const float dd = distance(inWorldPos, g.cameraPosition.xyz);
             const float even = max(smoothstep(10.0, 25.0, dd), smoothstep(0.35, 0.8, dropFw));
@@ -1297,19 +1306,18 @@ void main() {
                 if (share > 0.0) {
                     // (how full: the weather's own puddle fill, later and slower than the film -- ADR-0634)
                     const float level = g.rainParts.z * share;
-                    const float pool = fbm2(inWorldPos.x * g.puddles.z + 17.3, inWorldPos.z * g.puddles.z - 4.1);
                     // (the dips past t: about `cover` of the ground at the most -- the noise is ~0.5 +- 0.1, so 0.30 of it
                     //  lies past 0.55 and 0.07 past 0.65; none at all before the level rises)
                     const float lc = level * g.puddles.y;
                     const float t = lc > 0.0 ? 0.70 - 0.5 * lc : 2.0;
                     // (a crisp shore, and the wet RIM just outside it: darker, where the water has just been)
-                    const float edge = max(1e-4, fwidth(pool) + g.puddles3.x);
+                    const float edge = max(1e-4, poolFw + g.puddles3.x);
                     float p = smoothstep(t, t + edge, pool);
                     float rim = smoothstep(t - 6.0 * edge, t, pool) * (1.0 - p);
                     if (sid == 11u && meshUV.x >= 1.0 && meshUV.x <= 3.0) {
                         const float e = min(meshUV.x - 1.0, 3.0 - meshUV.x);   // 0 at a kerb, 1 at the crown
                         const float along = vnoise2(inWorldPos.x * 0.35 + 3.0, inWorldPos.z * 0.35 - 7.0);
-                        const float w = g.puddles.w * level * (0.4 + 0.8 * along), ew = max(1e-4, fwidth(e)) * 1.5;
+                        const float w = g.puddles.w * level * (0.4 + 0.8 * along), ew = max(1e-4, gutterFw) * 1.5;   // (|d e| = |d meshUV.x| either side of the crown)
                         const float pg = w > 0.0 ? 1.0 - smoothstep(w - ew, w, e) : 0.0;
                         rim = max(rim * (1.0 - pg), (1.0 - pg) * (w > 0.0 ? 1.0 - smoothstep(w, w + 0.04, e) : 0.0));
                         p = max(p, pg);

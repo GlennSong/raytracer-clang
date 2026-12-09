@@ -222,10 +222,12 @@ void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRend
             g->ids.insert(g->ids.begin() + at, e.id + idAdd);
             if (prevToo) {
                 // (a car joining the prefix was on a lane or at a wheel last step: its last pose is in the old tail, by id
-                //  -- drawn from there to where it stands, not snapped)
+                //  -- drawn from there to where it stands, not snapped. The tail of `transforms` is last bake's poses (it is
+                //  baked anew after this); the tail of `prevTransforms` is the bake before, a step too old. The tail
+                //  starts past the one just inserted at `at`, which is before `keep`)
                 Mat4 was = e.xf;
-                for (std::size_t j = keep; j < g->prevIds.size(); ++j)
-                    if (g->prevIds[j] == e.id + idAdd) { was = g->prevTransforms[j]; break; }
+                for (std::size_t j = keep + 1; j < g->ids.size() && j < g->transforms.size(); ++j)
+                    if (g->ids[j] == e.id + idAdd) { was = g->transforms[j]; break; }
                 g->prevTransforms.insert(g->prevTransforms.begin() + at, was);
                 g->prevIds.insert(g->prevIds.begin() + at, e.id + idAdd);
             }

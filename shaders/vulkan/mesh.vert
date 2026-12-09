@@ -158,13 +158,14 @@ void main() {
     // own ring's world grid, and where a fine ring's outer row meets a coarser ring it only stretches or shrinks by a
     // cell, never folds or opens.
     const bool cameraGrid = (pc.surfaceFlags.y & (1u << 31)) != 0u;
+    float ringStep = 0.0;   // (the vertex's ring's cell: the waves below keep only the trains it can carry)
     if (cameraGrid) {
         const float cell = pc.features[2].y, half0 = pc.features[2].z * cell;
         const int levels = int(pc.features[2].w + 0.5);
         const float d = max(abs(inPosition.x), abs(inPosition.z)) + 0.5 * cell;
-        float step = cell;
-        for (int k = 0; k < levels - 1 && d >= half0 * exp2(float(k)); ++k) step *= 2.0;
-        world.xz += floor(g.cameraPosition.xz / step) * step;
+        ringStep = cell;
+        for (int k = 0; k < levels - 1 && d >= half0 * exp2(float(k)); ++k) ringStep *= 2.0;
+        world.xz += floor(g.cameraPosition.xz / ringStep) * ringStep;
     }
     vec3 normal = kPackedVertex ? octDecode(inNormal.xy) : inNormal.xyz;
     // THE SEA'S WAVES (ADR-0632): a ring vertex of the sea (surface 12) rises and falls by the shared wave function --
@@ -189,10 +190,10 @@ void main() {
         const float fade = 1.0 - smoothstep(700.0, 1400.0, distance(world.xz, g.cameraPosition.xz));
         const float amp = seaWaveAmp(open, depth) * fade;
         if (amp > 0.0) {
-            const vec3 h = seaWaves(world.xz, pc.features[1].w, normalize(g.wind1.xz + vec2(1e-5, 0.0)), amp);
+            const vec3 h = seaWavesOnGrid(world.xz, pc.features[1].w, normalize(g.wind1.xz + vec2(1e-5, 0.0)), amp, ringStep);
             if (kMotion)   // (the surface last frame: the same point at last frame's wave clock)
-                seaPrevDy = seaWaves(world.xz, pc.features[1].w - uintBitsToFloat(g.motionRows.z),
-                                     normalize(g.prevWind1.xz + vec2(1e-5, 0.0)), amp).x - h.x;
+                seaPrevDy = seaWavesOnGrid(world.xz, pc.features[1].w - uintBitsToFloat(g.motionRows.z),
+                                           normalize(g.prevWind1.xz + vec2(1e-5, 0.0)), amp, ringStep).x - h.x;
             world.y += h.x;
             normal = normalize(vec3(-h.y, 1.0, -h.z));
         }

@@ -128,6 +128,11 @@ inline int runAllTests() {
     }
     std::printf("\n%d/%d cases passed, %d checks failed\n", passedCases,
                 totalCases, totalFailedChecks());
+    // (a filter that picks nothing is an error, not a pass: a renamed file or case would leave its CI job green)
+    if (totalCases == 0 && ((filter && *filter) || (fileFilter && *fileFilter))) {
+        std::printf("no test case matched RT_TEST_FILTER / RT_TEST_FILE\n");
+        return 1;
+    }
     return totalFailedChecks() == 0 ? 0 : 1;
 }
 

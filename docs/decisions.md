@@ -30820,3 +30820,71 @@ rain before and after, and the refs below. By day the look is unchanged.
 - The lamp mask and this picture leave UNDEFINED before the depth prepass, which binds set 0 first.
 - mesh.frag's probe, glass and prepass variants rebuild when rain_light.glsl changes.
 - Parity rows were added for ADR-0667 and this one.
+
+## ADR-0669: The branch reviewed before merging: what was wrong, what was fixed, what is owed
+
+**Status:** Accepted (2026-12-09). Glenn: "can you do a self review and fix p1-p3 bugs?"
+
+**What was done.** Before merging claude/island8-batch into main (167 commits, ADR-0584..0668), six reviewers each read
+one area at HEAD: weather and rain, the sea and the draw index, the light and room probes, TAA and the upscalers and
+lamp shadows, CI and tests and input, and the night rain. Each finding was checked against the code before it was fixed.
+None was a P1 (a crash, or a wrong picture on the default path). The night rain's fixes are in ADR-0668.
+
+**Fixed (P2).**
+- *Room probes outlived a level.* A level load built a new ProbeSystem at key 0, so the last level's room grids were
+  never let go. They kept their gathers and lit the new level's rooms inside their old boxes. `setGlobalIllumination`
+  now drops them.
+- *New instance groups went undrawn for up to ~13 frames.* The draw index filed new entities the frame they came
+  (ADR-0641's follow-up) but filed groups only when its slice came round: 50,000 groups at 4,000 a frame on the island.
+  A room's furniture, a grass tile's clumps and the bolt were missing. Groups are now tracked as entities are.
+- *The rain map was drawn again only on a 16 m step.* Roofs streamed in round a still camera stayed out of it, so rain
+  fell under them. It is now also drawn every 2 s while it rains.
+- *The drawn sea aliased from 128 m.* A ring vertex's cell carried fewer than two points a wave for the 21, 47 and 58 m
+  trains, which made slow false swells that jumped at the ring edges. sea_waves.glsl `seaWavesOnGrid` fades each train
+  by the vertex's cell (whole at four points a wave, none at two). The CPU's `seaWaves` is unchanged (cell 0).
+- *Shaders kept stale code on an incremental build.* mesh.vert did not depend on sea_waves.glsl, rt_reflect and
+  lamp_shadow did not depend on noise2.glsl, and mesh.frag's variants did not depend on rain_light.glsl.
+
+**Fixed (P3).**
+- *Room probes and their slots.* `giRoomIrradiance` reads last frame's slot copy, which the update writes, and no
+  longer reads the live slots it races. The probe barriers include the vertex stage, for `overlay probes`.
+- *The input lock.* It forgets the pad's last frame too. Before, the locked frames' empty pad fired a release edge for
+  what was held.
+- *Test filters.* A filter (`RT_TEST_FILTER`, `RT_TEST_FILE`) that matches no case now fails the run, so a renamed
+  file can't leave its CI job green.
+- *Wetness data.* wetness.lua `film` and `puddles.by_surface` check the surface id against the 24-entry table, as
+  `porosity` did (`rain_sheet`, id 24, wrote past it).
+- *Lightning and lamp glows.* DrawClass Effect (glows, lenses, halos, the bolt) casts no sun shadow and goes into no
+  rain map. Before, each strike left a dry strip.
+- *Puddle shores.* The dip noise's and the gutter's derivatives are now taken outside the per-pixel puddle test,
+  because a quad split by that test gave undefined values and speckled shores.
+- *Weather and rain.* `rainingAnywhere` holds the field it looked at, not its address, because a freed field's
+  address can come back.
+- *Standing cars.* A car joining the standing prefix takes its last bake's pose from `transforms`, not the bake
+  before from `prevTransforms`, which made it hitch back a step.
+- *Area runs.* An area run's view and cascade test is padded by the mesh's reach. A lone bus or semi was dropped
+  while its ends were still on screen.
+- *Upscaling.* Under DLSS and DLAA the debug gizmos draw over the output, not through its history. An FSR 2 that
+  cannot start (`fsrBroken`) runs its presets native, not as a low-res frame stretched.
+- *Lamp shadows.* They need a temporal pass (TAA, FSR 2, DLSS) to average the one-in-four tracing. Without one the
+  lamps go unshadowed (debug views keep the raw mask).
+- *A flaky timing test.* `cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day` takes the best of three bakes.
+
+**Owed (found, not fixed).**
+- *The upscalers' pre-exposure.* FSR 2 and DLSS are told 1. Passing the camera's exposure alone would be wrong:
+  FSR 2 divides by it and, with no exposure texture of ours, works on raw radiance, deep in fp16's subnormals at
+  night. The fix is an exposure texture equal to it. Until then, an adapting exposure blends history of another
+  brightness.
+- *Trips and the weather.* City trips price rain from the weather field handed over when the worker happens to
+  finish (wall clock), so two runs of a seed in rain can choose different trips. Hand fields over on the weather
+  clock instead.
+- *The sea's wave clock* is written once a frame, after physics steps, so the swimmer reads last frame's clock. It
+  should come from the step clock.
+- *Smaller items.* `scene_glb` probably turns a mirrored instance inside out (no mirrored instance was found to
+  check). PlayerInputs slots are frozen, not cleared, under the input lock (nothing reads them yet). The rain-light
+  pass runs with the sheets off. Children of moving parents get camera-only motion. Rain and thunder clips leak per
+  level load. `wetForce` persists across loads.
+
+**Tests.** Every filter of the areas touched passes: draw_index, test_instancing, test_city_render,
+test_weather_sim, weather, sea, wet, rain, input, gi, room, render, light, taa, prefix, standing, particle, globals,
+vulkan; physics_tests sea, swim, rain. A shot over Saltwood in four directions shows nothing broken.

@@ -16,19 +16,29 @@ SEA_INLINE vec3 seaWaveTrain(vec2 p, float t, vec2 d, float lengthM, float speed
     return vec3(height * s, height * k * c * d.x, height * k * c * d.y);
 }
 
-// `wd`: where the island's wind goes (unit); `t`: the sea's wave clock (s); `amp`: the heights' multiplier here
-SEA_INLINE vec3 seaWaves(vec2 p, float t, vec2 wd, float amp) {
-    // the trains as authored about the first's heading (0.980, 0.199), turned to the wind's: cos, sin of the turn
+// A train's share on a grid of `stepM` metres (mesh.vert: a sea ring vertex's snap step): whole while the grid has four
+// or more points a wave, none by two -- under two a wave aliases into a slow false swell that moves the wrong way and
+// jumps at the ring edges, while the fragments' normals show the true one. 1 for stepM 0 (the CPU: the true sea)
+SEA_INLINE float seaTrainOnGrid(float lengthM, float stepM) {
+    const float x = clamp((stepM - 0.25 * lengthM) / (0.25 * lengthM), 0.0, 1.0);
+    return 1.0 - x * x * (3.0 - 2.0 * x);
+}
+
+// ...the waves as a grid of `stepM` carries them (seaWaves below: stepM 0, every train whole)
+SEA_INLINE vec3 seaWavesOnGrid(vec2 p, float t, vec2 wd, float amp, float stepM) {
     const vec2 a0 = vec2(0.980, 0.199);
     const vec2 r = vec2(wd.x * a0.x + wd.y * a0.y, a0.x * wd.y - a0.y * wd.x);
     const vec2 d0 = vec2(0.980 * r.x - 0.199 * r.y, 0.980 * r.y + 0.199 * r.x);
     const vec2 d1 = vec2(0.845 * r.x - 0.535 * r.y, 0.845 * r.y + 0.535 * r.x);
     const vec2 d2 = vec2(0.827 * r.x + 0.562 * r.y, 0.827 * r.y - 0.562 * r.x);
-    vec3 h = seaWaveTrain(p, t, d0, 58.0, 6.5, 0.24 * amp, 0.0);
-    h = h + seaWaveTrain(p, t, d1, 47.0, 5.8, 0.18 * amp, 1.7);
-    h = h + seaWaveTrain(p, t, d2, 21.0, 3.8, 0.08 * amp, 4.1);
+    vec3 h = seaWaveTrain(p, t, d0, 58.0, 6.5, 0.24 * amp * seaTrainOnGrid(58.0, stepM), 0.0);
+    h = h + seaWaveTrain(p, t, d1, 47.0, 5.8, 0.18 * amp * seaTrainOnGrid(47.0, stepM), 1.7);
+    h = h + seaWaveTrain(p, t, d2, 21.0, 3.8, 0.08 * amp * seaTrainOnGrid(21.0, stepM), 4.1);
     return h;
 }
+
+// `wd`: where the island's wind goes (unit); `t`: the sea's wave clock (s); `amp`: the heights' multiplier here
+SEA_INLINE vec3 seaWaves(vec2 p, float t, vec2 wd, float amp) { return seaWavesOnGrid(p, t, wd, amp, 0.0); }
 
 // The heights' multiplier at a point: the open sea's wave height there (`openHeight`, metres trough to crest: the sea
 // state map's, from the wind and the fetch) carried into water `depth` metres deep -- SHOALING (Green's law: a wave's

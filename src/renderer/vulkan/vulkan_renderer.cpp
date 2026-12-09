@@ -957,6 +957,7 @@ struct VulkanRenderer::Impl {
 #endif
     bool dlssLive = false;          // the DLSS feature exists for the current sizes
     bool dlssBroken = false;        // NGX failed once: the DLSS presets fall back (FSR 2, or native for DLAA), logged once
+    bool fsrBroken = false;         // FSR 2 could not start here: its presets (and DLSS's fallbacks to it) run native
     bool dlssFrame = false;         // DLSS upscales this frame
     bool dlssReset = true;
     uint64_t dlssPhase = 0;
@@ -973,6 +974,7 @@ struct VulkanRenderer::Impl {
 #ifndef RT_HAVE_FSR2
         m = 0;
 #endif
+        if (fsrBroken && m >= 1 && m <= 3) m = 0;   // (not a low-res frame stretched to the window)
         return m;
     }
     bool createUpscaler();
@@ -1506,6 +1508,7 @@ struct VulkanRenderer::Impl {
     CascadeFit rainFit;
     Vec3 rainCentre;
     bool rainOn = false, rainRedraw = false, rainCleared = false;
+    std::chrono::steady_clock::time_point rainDrawnAt{};   // (when it was last drawn: again every 2 s, streaming)
     std::vector<ShadowDraw> rainDraws;
     uint64_t rainDrawnFrames = 0, rainKeptFrames = 0;   // (counts: frames it was drawn, frames it was kept)
     void recordShadowList(VkCommandBuffer cmd, const std::vector<ShadowDraw>& list, const float* viewProj, int cascade, bool stats);
@@ -8771,6 +8774,7 @@ void VulkanRenderer::Impl::buildShadowDraws() {
         // Glenn, 2026-11-05: "you can see the alpha channel space around them") cast no shadows.
         if (item.push.surfaceFlags[1] & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS |
                                          RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
+        if (item.drawClass == 7) continue;   // (Effect: glows, lenses, halos, the lightning's bolt -- light, not a body)
         const bool bounded = item.worldRadius >= 0 && !shadowCullOff;
         const Vec3 centre(item.worldCenter[0], item.worldCenter[1], item.worldCenter[2]);
         // a pane goes into the glass map, not the depth cascades (ADR-0658; with no glass pipeline, as before)
@@ -8855,7 +8859,8 @@ void VulkanRenderer::Impl::buildShadowDraws() {
         const DrawItem& item = drawQueue[i];
         const GpuMesh* m = meshes.get(item.mesh);
         if (!m || m->indexCount == 0 || item.crowd) continue;
-        if (item.drawClass == 5 || item.drawClass == 6) continue;   // (ground paint, sim bodies: engine/components.h DrawClass)
+        if (item.drawClass == 5 || item.drawClass == 6 || item.drawClass == 7)
+            continue;   // (ground paint, sim bodies, effects -- the bolt: engine/components.h DrawClass)
         if (item.push.surfaceFlags[1] & (RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS |
                                          RenderMaterial::FLAG_IMPOSTOR_VIEWS | RenderMaterial::FLAG_ALPHA_FROM_MAP)) continue;
         Vec3 p;
@@ -9379,6 +9384,7 @@ bool VulkanRenderer::Impl::createUpscaler() {
 #ifdef RT_HAVE_FSR2
     if (!storageWithoutFormat) {
         LOG_WARN("[vulkan] FSR 2 needs format-less storage images, which this device lacks: upscaling off");
+        fsrBroken = true;
         return true;
     }
     // the context: HDR colour (pre-exposed: the dispatch says 1), reverse-Z depth, motion at render size
@@ -9387,6 +9393,7 @@ bool VulkanRenderer::Impl::createUpscaler() {
     FfxFsr2ContextDescription d{};
     if (ffxFsr2GetInterfaceVK(&d.callbacks, fsrScratch.data(), scratch, physicalDevice, vkGetDeviceProcAddr) != FFX_OK) {
         LOG_ERROR("[vulkan] FSR 2: no Vulkan interface: upscaling off");
+        fsrBroken = true;
         return true;
     }
     d.device = ffxGetDeviceVK(device);
@@ -9395,6 +9402,7 @@ bool VulkanRenderer::Impl::createUpscaler() {
     d.flags = FFX_FSR2_ENABLE_HIGH_DYNAMIC_RANGE | FFX_FSR2_ENABLE_DEPTH_INVERTED;
     if (ffxFsr2ContextCreate(&fsrContext, &d) != FFX_OK) {
         LOG_ERROR("[vulkan] FSR 2: the context failed: upscaling off");
+        fsrBroken = true;
         return true;
     }
     fsrLive = true;
@@ -9583,7 +9591,11 @@ void VulkanRenderer::Impl::recordUpscale(VkCommandBuffer cmd) {
     d.enableSharpening = kSharpness > 0.0f;
     d.sharpness = kSharpness;
     d.frameTimeDelta = frameMs;
-    d.preExposure = 1.0f;   // (the colour is already exposed, ADR-0366; the history's exposure change is FSR 2's lock)
+    // (the colour is already exposed, ADR-0366, and is left so: FSR 2 divides by preExposure and, with no exposure
+    //  texture of ours, works on what is left -- at night raw radiance, down in fp16's subnormals in its history.
+    //  Owed: an exposure texture of the camera's exposure with preExposure the same, so an adapting exposure's
+    //  history is rescaled in range)
+    d.preExposure = 1.0f;
     d.reset = fsrReset;
     d.cameraNear = camFar;   // (reverse-Z: FSR 2 takes the planes swapped)
     d.cameraFar = camNear;
@@ -10014,7 +10026,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         recordGeometry(transparent, transparentPipeline, transparentPipelinePacked, /*wire=*/false, /*countStats=*/true);
         // Debug gizmos on top, after everything, with depth off (ADR-0061) -- after the temporal resolve when it runs
         // (ADR-0661: below)
-        if ((!taaFrame || !taaPipeline) && !(fsrFrame && overlayPostPipeline && postOverlayFramebuffer))
+        if ((!taaFrame || !taaPipeline) && !((fsrFrame || dlssFrame) && overlayPostPipeline && postOverlayFramebuffer))
             recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
         if (wireframeFrame == 2)
             recordGeometry(allItems, wirePipeline, wirePipelinePacked, /*wire=*/true, /*countStats=*/false);
@@ -10123,7 +10135,8 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     // HDR image, before anything reads it to meter, bloom, blur or show it
     recordTaa(cmd);
     recordUpscale(cmd);   // ...or, upscaling, FSR 2 into the display-size post image (ADR-0664)
-    if (fsrFrame && fsrLive && overlayPostPipeline && postOverlayFramebuffer && !overlay.empty()) {   // the gizmos over it
+    if (((fsrFrame && fsrLive) || (dlssFrame && dlssLive)) && overlayPostPipeline && postOverlayFramebuffer &&
+        !overlay.empty()) {   // the gizmos over it (FSR 2's or DLSS's output, not through their history)
         VkRenderPassBeginInfo orp{};
         orp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         orp.renderPass = postOverlayRenderPass;
@@ -10536,7 +10549,10 @@ void VulkanRenderer::Impl::drawFrame() {
     }
     // ...and the lamps' shadows (ADR-0667): wanted, the lights clustered (the mask names a lamp by its place in their
     // list), the prepass drawn (its depth and normal are what the rays start from), a near scene to trace
-    lampShadowFrame = lampShadowsWanted() && clustered && prepassFrame && prepassReady && wireframeFrame != 1 && rt.hasTopLevel() &&
+    // (a pixel of four traced a frame, the disc point moving: TAA, FSR 2 or DLSS averages it -- without one, a crawling
+    //  block pattern, so the lamps go unshadowed; a debug view keeps it, to be looked at)
+    const bool temporalHere = taaFrame || fsrFrame || dlssFrame || debugViewFrame != 0;
+    lampShadowFrame = lampShadowsWanted() && temporalHere && clustered && prepassFrame && prepassReady && wireframeFrame != 1 && rt.hasTopLevel() &&
                       !rtRows.empty() && ensureLampShadowPipeline();
     cpuGlobals.lampShadow[0] = lampShadowFrame ? 1.0f : 0.0f;
     {   // (the rain sheets' near light, ADR-0668: while the far rain falls, and not RT_RAIN_LIGHT_PASS=0, the A/B)
@@ -12499,7 +12515,9 @@ bool VulkanRenderer::Impl::ensureGiPipeline() {
 // the scene pass reads the atlases.
 void VulkanRenderer::Impl::recordGi(VkCommandBuffer cmd) {
     if (!giStateBuf || !giIrrImage || !giDistImage) return;
-    const VkPipelineStageFlags CS = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, FS = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    // (FS: the draws that read the probes -- the fragments, and probes.vert's `overlay probes` reading the slots)
+    const VkPipelineStageFlags CS = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                               FS = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
     auto imageBarrier = [&](VkImage image, VkImageLayout from, VkAccessFlags src, VkAccessFlags dst, VkPipelineStageFlags srcStage,
                             VkPipelineStageFlags dstStage) {
         VkImageMemoryBarrier ib{};
@@ -12951,6 +12969,10 @@ void VulkanRenderer::setGlobalIllumination(const GiSettings& settings) {
     if (!impl->rayQuery) s.on = false;   // (no ray queries: the sky's light, as before)
     vkDeviceWaitIdle(impl->device);
     impl->giSet = s;
+    // (a level's settings: the last level's room grids go with it -- its ProbeSystem is gone and the new one starts at
+    // key 0, so nothing would let them go; createGiResources keeps held grids only for resources made again in place)
+    impl->giRoomHeld.clear();
+    impl->giRoomKey = 0;
     if (!impl->createGiResources()) {
         LOG_WARN << "[gi] the light probes' resources could not be made: off";
         impl->giSet.on = false;
@@ -13922,7 +13944,12 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
                                                   Impl::SHADOW_MAP_SIZE);
             // (RT_RAIN_EVERY_FRAME=1, a measurement: redrawn every frame, so RT_GPU_TIMES' shadow stage shows the pass)
             static const bool everyFrame = std::getenv("RT_RAIN_EVERY_FRAME") != nullptr;
-            if (everyFrame || !wasOn || !impl->rainCleared || (centre - impl->rainCentre).length() > 1e-6) {
+            // (and every 2 s while it rains: what streams in or out round a still camera -- a tile's roofs, a lot's
+            //  awnings -- reaches the map; it was kept until the camera next crossed a 16 m step)
+            const auto nowT = std::chrono::steady_clock::now();
+            const bool stale = nowT - impl->rainDrawnAt > std::chrono::seconds(2);
+            if (everyFrame || !wasOn || !impl->rainCleared || stale || (centre - impl->rainCentre).length() > 1e-6) {
+                impl->rainDrawnAt = nowT;
                 impl->rainFit = fit;
                 impl->rainCentre = centre;
                 impl->rainRedraw = true;

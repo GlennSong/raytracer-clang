@@ -1368,7 +1368,7 @@ private:
     PersonWetRules personWet_;
     std::vector<AgentId> covered_;                        // (setCovered: sorted, until replaced)
     bool anyWet_ = false;                                 // (anyone wet: the wetness loop runs while true or it rains)
-    mutable const void* rainFieldSeen_ = nullptr;         // (rainingAnywhere: the field last looked at, and its answer)
+    mutable std::shared_ptr<const engine::WeatherSim> rainFieldSeen_;   // (rainingAnywhere: the field last looked at -- held, as a freed one's address can come back -- and its answer)
     mutable bool rainFieldAny_ = false;
     std::vector<uint8_t> outsideScratch_;
     std::vector<int> wetPeople_, wetScratch_;   // (the wet, by agent index, in order: who dries though not outside)
