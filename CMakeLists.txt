@@ -1429,7 +1429,7 @@ function(rt_build_vulkan_shaders)
                     ${VK_SHADER_SRC_DIR}/${shader}
                     -I ${VK_SHADER_SRC_DIR}
                     -o ${VK_SHADER_OUT_DIR}/${shader}.spv
-            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl
+            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl
             COMMENT "glslc ${shader} -> ${shader}.spv"
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/${shader}.spv)
@@ -1439,7 +1439,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_reflect.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_reflect.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_reflect.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl
         COMMENT "glslc rt_reflect.comp (vulkan1.2) -> rt_reflect.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv)
@@ -1448,7 +1448,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/gi_update.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/gi_update.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/gi_update.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/gi_update.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/gi_update.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl
         COMMENT "glslc gi_update.comp (vulkan1.2) -> gi_update.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/gi_update.comp.spv)
@@ -1456,7 +1456,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_denoise.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_denoise.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_denoise.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
         COMMENT "glslc rt_denoise.comp (vulkan1.2) -> rt_denoise.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv)
@@ -1464,16 +1464,25 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_apply.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_apply.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_apply.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
         COMMENT "glslc rt_apply.comp (vulkan1.2) -> rt_apply.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv)
+    # the lamps' shadow rays (ADR-0667): ray queries too
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/lamp_shadow.comp -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/lamp_shadow.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl
+        COMMENT "glslc lamp_shadow.comp (vulkan1.2) -> lamp_shadow.comp.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv)
     # the reflection probes' capture (ADR-0372): mesh.frag again, writing the surface rather than its light
     add_custom_command(
         OUTPUT ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DPROBE_CAPTURE -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
         COMMENT "glslc mesh.frag (PROBE_CAPTURE) -> mesh_probe.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv)
@@ -1482,7 +1491,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DGLASS_GBUF -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
         COMMENT "glslc mesh.frag (GLASS_GBUF) -> mesh_glass.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv)
@@ -1491,7 +1500,7 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DDEPTH_PREPASS -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
         COMMENT "glslc mesh.frag (DEPTH_PREPASS) -> mesh_prepass.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv)

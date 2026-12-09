@@ -173,7 +173,7 @@ void main() {
     const bool underground = hasGround && probeP.y < groundHere - 0.05;
     vec3 dir = normalize(frameTurn(uint(giAtlas.z)) * fibonacciDir(lane, RAYS));
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsNoneEXT, RT_MASK_SOLID, probeP, 0.02, dir, pc.maxDist);
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsNoneEXT, RT_MASK_OPAQUE, probeP, 0.02, dir, pc.maxDist);
     RT_TRACE(q, dir);
     vec3 rad;
     float dist;

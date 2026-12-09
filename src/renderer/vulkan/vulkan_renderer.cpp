@@ -160,12 +160,15 @@ VertexFit vertexFitFor(const RenderMesh& mesh) {
 // shaders. Maps the engine's GPULight fields: positionIntensity = (pos, intensity),
 // directionInner = (dir, innerCos), colorOuter = (color, outerCos),
 // typeRange = (type, range, _, _). type: 0 point, 1 directional, 2 spot.
+// shadow = (the radius its shadow rays aim over, _, _, _): 0 casts none (ADR-0667).
 struct GpuLight {
     float positionIntensity[4];
     float directionInner[4];
     float colorOuter[4];
     float typeRange[4];
+    float shadow[4];
 };
+static_assert(sizeof(GpuLight) == 80, "globals_block.glsl's Light: five vec4");
 
 // std140-compatible global uniforms (set 0, binding 0). Mirrors the Globals
 // block in shaders/vulkan/{mesh,sky}.*. Offsets: viewProjection 0, view 64,
@@ -288,6 +291,8 @@ struct GlobalsUBO {
     uint32_t motionRows[4];
     float    prevWind1[4];
     float    prevWind2[4];
+    // LAMP SHADOWS (ADR-0667): x 1 when lamp_shadow.comp wrote this frame's mask
+    float    lampShadow[4];
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -714,6 +719,25 @@ struct VulkanRenderer::Impl {
     bool glassRaysFrame = false;   // the window glass's rays run this frame (decided with raysFrame)
     bool ensureGlassRenderPass();
     bool nearGlass(const DrawItem& item) const;
+    // THE LAMPS' SHADOWS (ADR-0667): lamp_shadow.comp between the prepass and the scene pass, over the rays' set layout
+    // and pipeline layout (its own set a frame in flight: the prepass's depth and normal, the near scene, the hit rows,
+    // the mask), into the mask (RG32UI, half the render size each way, GENERAL from its first frame) that set 0
+    // binding 26 holds for mesh.frag. lampShadowFrame: it runs this frame (decided at the globals' upload,
+    // g.lampShadow.x); lampShadowCount, lampShadowShare: lights.lua raytrace.lamps, lamp_share; RT_LAMP_SHADOWS=0 turns
+    // it off (the A/B)
+    VkImage lampMaskImage = VK_NULL_HANDLE;
+    VkDeviceMemory lampMaskMemory = VK_NULL_HANDLE;
+    VkImageView lampMaskView = VK_NULL_HANDLE;
+    bool lampMaskGeneral = false;
+    VkPipeline lampPipe = VK_NULL_HANDLE;
+    bool lampPipeFailed = false;
+    std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> lampSets{};
+    int lampShadowCount = 4;
+    float lampShadowShare = 0.1f;   // lights.lua raytrace.lamp_share
+    bool lampShadowFrame = false;
+    bool lampShadowsWanted() const;
+    bool ensureLampShadowPipeline();
+    void recordLampShadows(VkCommandBuffer cmd);
     float rtShare = 0.0f;
     uint64_t rtLogged = 0;
     uint32_t graphicsFamily = 0;
@@ -1170,9 +1194,9 @@ struct VulkanRenderer::Impl {
     std::array<VkFence, MAX_FRAMES_IN_FLIGHT> inFlightFences{};
     // GPU PASS TIMES (RT_GPU_TIMES=1; Glenn: "get a breakdown"): a timestamp after each stage of the frame, one
     // query pool per frame slot, read when that slot's fence has passed (no stall). Logged every 120 frames.
-    // start, shadows, probe captures + the rays' scene, depth prepass + ambient occlusion, scene, clouds, ssr + rays,
-    // the temporal resolve (ADR-0661), bloom, occlusion + dof, composite + ui
-    static constexpr int kGpuMarks = 11;
+    // start, shadows, probe captures + the rays' scene, depth prepass + ambient occlusion, the lamps' shadow rays
+    // (ADR-0667), scene, clouds, ssr + rays, the temporal resolve (ADR-0661), bloom, occlusion + dof, composite + ui
+    static constexpr int kGpuMarks = 12;
     // ...and the shadow stage split (the second log line): one mark as the shadow pass itself begins (what runs before
     // it -- the light bins, the sky, the air, the sky cube, the crowd -- was counted as "shadows"), one after each cascade
     static constexpr int kShadowMarks = 1 + RT_MAX_CASCADES, kAllMarks = kGpuMarks + kShadowMarks;
@@ -3981,6 +4005,28 @@ void VulkanRenderer::Impl::updateSsrDescriptors() {
 bool VulkanRenderer::Impl::createSsrResources() {
     ssrExtent = {std::max(1u, renderExtent.width / 2),
                  std::max(1u, renderExtent.height / 2)};
+    // THE LAMPS' SHADOW MASK (ADR-0667): half the render resolution each way with ray queries -- one texel a 2x2 block,
+    // traced from one of its pixels a frame in turn (one texel without: set 0 holds something), GENERAL from its first
+    // frame (recordLampShadows); set 0 binding 26 reads it
+    if (!createColorTarget(rayQuery ? (renderExtent.width + 1) / 2 : 1u, rayQuery ? (renderExtent.height + 1) / 2 : 1u,
+                           VK_FORMAT_R32G32_UINT,
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, lampMaskImage,
+                           lampMaskMemory, lampMaskView))
+        return false;
+    lampMaskGeneral = false;
+    {
+        const VkDescriptorImageInfo maskInfo{gbufferSampler, lampMaskView, VK_IMAGE_LAYOUT_GENERAL};
+        std::array<VkWriteDescriptorSet, MAX_FRAMES_IN_FLIGHT> w{};
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+            w[static_cast<std::size_t>(i)].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[static_cast<std::size_t>(i)].dstSet = descriptorSets[static_cast<std::size_t>(i)];
+            w[static_cast<std::size_t>(i)].dstBinding = 26;
+            w[static_cast<std::size_t>(i)].descriptorCount = 1;
+            w[static_cast<std::size_t>(i)].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[static_cast<std::size_t>(i)].pImageInfo = &maskInfo;
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+    }
     if (!createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                (rayQuery ? VK_IMAGE_USAGE_STORAGE_BIT : 0),   // (the rays write into it: ADR-0376)
@@ -5058,7 +5104,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 26> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 27> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -5133,6 +5179,10 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
         bindings[k].descriptorCount = 1;
         bindings[k].stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     }
+    // the lamps' shadows (ADR-0667): lamp_shadow.comp's mask, for mesh.frag's prepassed surfaces
+    bindings[26].binding = 26;
+    bindings[26].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[26].descriptorCount = 1;
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -5361,7 +5411,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
     sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 7;   // (+ the light probes' state, ADR-0627; + the previous poses' two, ADR-0662)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
-    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 18;   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
+    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 19;   // (+ the lamps' shadow mask, ADR-0667)   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -7094,6 +7144,12 @@ bool VulkanRenderer::Impl::createPipeline() {
     VkSpecializationInfo motionFullSpec{2, motionEntries, sizeof(motionFullOn), motionFullOn};
     VkSpecializationInfo motionPackedSpec{2, motionEntries, sizeof(motionPackedOn), motionPackedOn};
     bool motionTwin = false;
+    // THE PREPASSED SURFACES (ADR-0667): the scene pass over what the prepass drew (depth-equal) is mesh.frag with its
+    // kPrepassed constant (fragment constant 0) on -- its pixels are exactly the prepass's, so it may read what was
+    // worked out from them before it ran (the lamps' shadow mask)
+    const VkSpecializationMapEntry prepassedEntry{0, 0, sizeof(VkBool32)};
+    const VkBool32 prepassedOn = VK_TRUE;
+    const VkSpecializationInfo prepassedSpec{1, &prepassedEntry, sizeof(VkBool32), &prepassedOn};
     // One pipeline and its standard-vertex twin, from the state as it stands (packed == null: none).
     auto createTwin = [&](VkPipeline* full, VkPipeline* packed) {
         stages[0].pSpecializationInfo = motionTwin ? &motionFullSpec : nullptr;
@@ -7120,9 +7176,11 @@ bool VulkanRenderer::Impl::createPipeline() {
     {
         depthStencil.depthWriteEnable = VK_FALSE;
         depthStencil.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        stages[1].pSpecializationInfo = &prepassedSpec;
         bool ok = createTwin(&meshEqCulled, &meshEqCulledPacked) == VK_SUCCESS;
         raster.cullMode = VK_CULL_MODE_NONE;
         ok = ok && createTwin(&meshEqTwoSided, &meshEqTwoSidedPacked) == VK_SUCCESS;
+        stages[1].pSpecializationInfo = nullptr;
         depthStencil.depthWriteEnable = VK_TRUE;
         depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
         VkShaderModule pfrag = ok ? loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_prepass.frag.spv") : VK_NULL_HANDLE;
@@ -7283,7 +7341,9 @@ bool VulkanRenderer::Impl::createPipeline() {
     if (cresult == VK_SUCCESS && prepassReady) {
         depthStencil.depthWriteEnable = VK_FALSE;
         depthStencil.depthCompareOp = VK_COMPARE_OP_EQUAL;
+        stages[1].pSpecializationInfo = &prepassedSpec;   // (ADR-0667, as the meshes' above)
         bool ok = createTwin(&terrainEq, nullptr) == VK_SUCCESS;
+        stages[1].pSpecializationInfo = nullptr;
         depthStencil.depthWriteEnable = VK_TRUE;
         depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
         if (VkShaderModule pfrag = ok ? loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_prepass.frag.spv") : VK_NULL_HANDLE) {
@@ -8998,15 +9058,16 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     ssrMemory = VK_NULL_HANDLE;
     if (glassFramebuffer) vkDestroyFramebuffer(device, glassFramebuffer, nullptr);
     glassFramebuffer = VK_NULL_HANDLE;
-    for (VkImageView* v : {&rtRawView, &rtOutView, &glassGbufView, &glassDepthView, &rtGlassRawView, &rtGlassOutView}) {
+    for (VkImageView* v : {&rtRawView, &rtOutView, &glassGbufView, &glassDepthView, &rtGlassRawView, &rtGlassOutView, &lampMaskView}) {
         if (*v) vkDestroyImageView(device, *v, nullptr);
         *v = VK_NULL_HANDLE;
     }
-    for (VkImage* i : {&rtRawImage, &rtOutImage, &glassGbufImage, &glassDepthImage, &rtGlassRawImage, &rtGlassOutImage}) {
+    for (VkImage* i : {&rtRawImage, &rtOutImage, &glassGbufImage, &glassDepthImage, &rtGlassRawImage, &rtGlassOutImage, &lampMaskImage}) {
         if (*i) vkDestroyImage(device, *i, nullptr);
         *i = VK_NULL_HANDLE;
     }
-    for (VkDeviceMemory* m : {&rtRawMemory, &rtOutMemory, &glassGbufMemory, &glassDepthMemory, &rtGlassRawMemory, &rtGlassOutMemory}) {
+    for (VkDeviceMemory* m : {&rtRawMemory, &rtOutMemory, &glassGbufMemory, &glassDepthMemory, &rtGlassRawMemory, &rtGlassOutMemory,
+                              &lampMaskMemory}) {
         if (*m) vkFreeMemory(device, *m, nullptr);
         *m = VK_NULL_HANDLE;
     }
@@ -9837,6 +9898,8 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
     recordAo(cmd);   // the ambient occlusion from it, for the scene pass's indirect light (ADR-0651)
     gpuMark(cmd, 3);
+    recordLampShadows(cmd);   // ...and the lamps' shadow rays from it, for the scene pass's lamps (ADR-0667)
+    gpuMark(cmd, 4);
 
     // Scene pass → offscreen HDR + world-normal G-buffer (sky + geometry), over the prepass's depth.
     std::array<VkClearValue, 3> clears{};
@@ -9889,7 +9952,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
 
     vkCmdEndRenderPass(cmd);
-    gpuMark(cmd, 4);
+    gpuMark(cmd, 5);
 
     // Volumetric clouds (port of the Metal cinematic-sky wiring): half-res
     // march, then the bilateral composite onto the HDR scene — BEFORE the post
@@ -9958,7 +10021,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         if (resolve) cloudHistCur = 1 - cloudHistCur;   // next frame writes the other, reading this one
     }
 
-    gpuMark(cmd, 5);
+    gpuMark(cmd, 6);
     // SSR, and near the camera the rays that replace it (ADR-0376) -- the rays ADDED into the HDR image here, before
     // the exposure reads it and bloom spreads it: a bright thing seen in a ray's reflection blooms as one seen in a
     // probe's does. (SSR reads the image without them: the rays' denoise mutes SSR where they stand, so SSR first.)
@@ -9986,7 +10049,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
     recordSsr(cmd);
     recordRtReflect(cmd);
-    gpuMark(cmd, 6);
+    gpuMark(cmd, 7);
     // THE TEMPORAL RESOLVE (ADR-0661): the frame with its reflections, blended into its history and copied back over the
     // HDR image, before anything reads it to meter, bloom, blur or show it
     recordTaa(cmd);
@@ -10017,15 +10080,15 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
         recordGeometry(overlay, overlayPipeline, overlayPipelinePacked, /*wire=*/false, /*countStats=*/true);
         vkCmdEndRenderPass(cmd);
     }
-    gpuMark(cmd, 7);
+    gpuMark(cmd, 8);
     recordLumHistogram(cmd);   // the frame's brightness, for the auto exposure (ADR-0368)
     // Bloom reads the scene output (always run so its view stays sampleable; composite gates whether it's applied).
     recordBloom(cmd);
-    gpuMark(cmd, 8);
+    gpuMark(cmd, 9);
     recordOcclusion(cmd);
     // DOF (off by default) blurs the HDR scene; composite reads dofView when on.
     if (dofEnabledFrame) recordDof(cmd);
-    gpuMark(cmd, 9);
+    gpuMark(cmd, 10);
 
     // Composite pass → swapchain: tonemap (ACES/AgX) + grade + exposure of the
     // HDR scene target, plus bloom. (Phase 5b continues with SSAO/SSR/lens/DOF.)
@@ -10119,7 +10182,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     }
 #endif
     vkCmdEndRenderPass(cmd);
-    gpuMark(cmd, 10);
+    gpuMark(cmd, 11);
 
     // Frame capture (armed this frame): copy the composited swapchain image
     // into the host-visible capture buffer — the same post-composite,
@@ -10237,12 +10300,12 @@ void VulkanRenderer::Impl::drawFrame() {
             for (int c = 1; c < kShadowMarks; ++c) gpuShadowMs[c] += (ts[kGpuMarks + c] - ts[kGpuMarks + c - 1]) * gpuTickNs * 1e-6;
             if (++gpuFrames == 120) {
                 const double n = gpuFrames;
-                LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f scene %.2f clouds %.2f ssr+rays %.2f "
-                         "taa %.2f bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: fence wait %.2f "
-                         "record %.2f submit+present %.2f | lights %d",
+                LOG_INFO("[gpu] ms per frame: shadows %.2f probes+rays %.2f prepass+ao %.2f lamp shadows %.2f scene %.2f clouds %.2f "
+                         "ssr+rays %.2f taa %.2f bloom %.2f occlusion+dof %.2f composite+ui %.2f | total %.2f || cpu in endFrame: "
+                         "fence wait %.2f record %.2f submit+present %.2f | lights %d",
                          gpuAccumMs[1] / n, gpuAccumMs[2] / n, gpuAccumMs[3] / n, gpuAccumMs[4] / n, gpuAccumMs[5] / n,
                          gpuAccumMs[6] / n, gpuAccumMs[7] / n, gpuAccumMs[8] / n, gpuAccumMs[9] / n, gpuAccumMs[10] / n,
-                         gpuAccumMs[0] / n,
+                         gpuAccumMs[11] / n, gpuAccumMs[0] / n,
                          cpuWaitMs / n, cpuRecordMs / n, cpuQueueMs / n, static_cast<int>(cpuGlobals.counts[0]));
                 LOG_INFO("[gpu] the shadows' share, ms per frame: before the cascades (light bins, sky, air, sky cube, crowd) %.2f"
                          " | cascade 0 %.2f, 1 %.2f, 2 %.2f, 3 %.2f | cpu: the cascades' draw lists %.2f",
@@ -10402,6 +10465,11 @@ void VulkanRenderer::Impl::drawFrame() {
         cpuGlobals.glassMode[2] = glassRaysFrame ? glassRules[0] : 0.0f;
         cpuGlobals.glassMode[3] = glassRaysFrame ? glassRules[1] : 0.0f;
     }
+    // ...and the lamps' shadows (ADR-0667): wanted, the lights clustered (the mask names a lamp by its place in their
+    // list), the prepass drawn (its depth and normal are what the rays start from), a near scene to trace
+    lampShadowFrame = lampShadowsWanted() && clustered && prepassFrame && prepassReady && wireframeFrame != 1 && rt.hasTopLevel() &&
+                      !rtRows.empty() && ensureLampShadowPipeline();
+    cpuGlobals.lampShadow[0] = lampShadowFrame ? 1.0f : 0.0f;
     // Upload this frame's globals into its persistently mapped UBO.
     std::memcpy(globalsMapped[currentFrame], &cpuGlobals, sizeof(GlobalsUBO));
     // THE PROBES for mesh.frag (ADR-0373/0374): count and the plan grid's corner and cell, its size, then each one's
@@ -11829,7 +11897,7 @@ bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::I
     row.flags = mat.flags;
     // (glass: its own mask bit, and its opacity in the row's last word -- what a probe's ray takes through it, ADR-0648)
     const bool glass = mat.opacity < 0.999f;
-    in.mask = glass ? RtScene::kGlass : RtScene::kSolid;
+    in.mask = glass ? RtScene::kGlass : (mat.flags & RenderMaterial::FLAG_ALPHA_TEST) ? RtScene::kCutout : RtScene::kSolid;
     in.frontOnly = (mat.flags & RenderMaterial::FLAG_FRONT_ONLY) != 0;
     const float opacity = std::clamp(mat.opacity, 0.0f, 1.0f);
     std::memcpy(&row.pad, &opacity, sizeof(float));
@@ -11837,7 +11905,7 @@ bool VulkanRenderer::Impl::resolveRay(const Renderer::RayInstance& r, RtScene::I
 }
 
 void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t staticRevision, const RayNear& moversNearestFirst,
-                                 float memoryShare, const float rules[5]) {
+                                 float memoryShare, const float rules[7]) {
     if (!impl->rayQuery) return;
     if (!impl->rt.ready()) {
         VkDeviceSize freeBytes = 0;
@@ -11862,6 +11930,8 @@ void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t sta
     for (int k = 0; k < 3; ++k) impl->rtRules[k] = rules[k];
     impl->glassRules[0] = rules[3];
     impl->glassRules[1] = rules[4];
+    impl->lampShadowCount = std::clamp(static_cast<int>(rules[5]), 0, 4);   // (the lamps' shadows, ADR-0667)
+    impl->lampShadowShare = std::clamp(rules[6], 0.0f, 1.0f);
     // the static half again only when it was picked again; the movers every call
     const auto resolveAll = [&](const RayNear& from, std::vector<RtScene::Instance>& ins, std::vector<Impl::RtInstGpu>& rows,
                                 std::vector<Real>& dist) {
@@ -11907,7 +11977,7 @@ void VulkanRenderer::setRayScene(const RayNear& staticNearestFirst, uint64_t sta
 void VulkanRenderer::Impl::recordRayScene(VkCommandBuffer cmd) {
     // (the rays reflect only under the physical sky -- raysThisFrame -- so without it the structures are not built)
     // (...or for the light probes: ADR-0627)
-    if (!rayQuery || !(rtReflectFrame || giSet.on) || !rt.ready() || cpuGlobals.counts[2] != 2) {
+    if (!rayQuery || !(rtReflectFrame || giSet.on || lampShadowsWanted()) || !rt.ready() || cpuGlobals.counts[2] != 2) {
         recordGi(cmd);   // (no near scene this frame: the probes' resources made ready, nothing gathered)
         return;
     }
@@ -12044,14 +12114,15 @@ bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
     li.bindingCount = 9;
     li.pBindings = b;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &rtSetLayout) != VK_SUCCESS) return false;
-    // (two sets a frame in flight: the scene's G-buffer's, and the window glass's -- ADR-0649)
-    VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * 3 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 * 4 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 2 * MAX_FRAMES_IN_FLIGHT},
-                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 * MAX_FRAMES_IN_FLIGHT}};
+    // (three sets a frame in flight: the scene's G-buffer's, the window glass's -- ADR-0649 -- and the lamps' shadows',
+    // ADR-0667)
+    VkDescriptorPoolSize sz[4] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 * 3 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * 4 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 3 * MAX_FRAMES_IN_FLIGHT},
+                                  {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 * MAX_FRAMES_IN_FLIGHT}};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pi.maxSets = 2 * MAX_FRAMES_IN_FLIGHT;
+    pi.maxSets = 3 * MAX_FRAMES_IN_FLIGHT;
     pi.poolSizeCount = 4;
     pi.pPoolSizes = sz;
     if (vkCreateDescriptorPool(device, &pi, nullptr, &rtPool) != VK_SUCCESS) return false;
@@ -12063,6 +12134,7 @@ bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
         a.pSetLayouts = &rtSetLayout;
         if (vkAllocateDescriptorSets(device, &a, &rtSets[f]) != VK_SUCCESS) return false;
         if (vkAllocateDescriptorSets(device, &a, &rtGlassSets[f]) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &a, &lampSets[f]) != VK_SUCCESS) return false;
     }
     const VkDescriptorSetLayout sls[2] = {descriptorSetLayout, rtSetLayout};
     VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};   // rules, mode
@@ -12093,6 +12165,37 @@ bool VulkanRenderer::Impl::ensureRtReflectPipeline() {
     LOG_INFO << "[rt] reflection rays ready (rt_reflect, rt_denoise, rt_apply)";
     return true;
 }
+// THE LAMPS' SHADOW PIPELINE (ADR-0667): lamp_shadow.comp on the rays' layouts (ensureRtReflectPipeline makes them)
+bool VulkanRenderer::Impl::ensureLampShadowPipeline() {
+    if (lampPipe) return true;
+    if (lampPipeFailed || !ensureRtReflectPipeline()) return false;
+    lampPipeFailed = true;
+    VkShaderModule mod = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/lamp_shadow.comp.spv");
+    if (!mod) return false;
+    VkComputePipelineCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.layout = rtLayout;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &lampPipe);
+    vkDestroyShaderModule(device, mod, nullptr);
+    if (r != VK_SUCCESS) {
+        lampPipe = VK_NULL_HANDLE;
+        LOG_WARN << "[rt] the lamps' shadow pipeline could not be built (lamp_shadow.comp.spv): lamps unshadowed";
+        return false;
+    }
+    lampPipeFailed = false;
+    LOG_INFO << "[rt] lamp shadows ready (lamp_shadow.comp)";
+    return true;
+}
+// ...whether they are wanted at all: a lamp a pixel, and not RT_LAMP_SHADOWS=0 (the A/B)
+bool VulkanRenderer::Impl::lampShadowsWanted() const {
+    static const bool off = [] { const char* v = std::getenv("RT_LAMP_SHADOWS"); return v && std::strcmp(v, "0") == 0; }();
+    return !off && rayQuery && lampShadowCount > 0;
+}
+
 // THE ONE ANSWER to "do the rays run this frame" (ADR-0376), read by both sides: the scene pass drops the probe's
 // reflection only where the rays will put theirs. Off -- and the probes and sky cube stand, as before -- when the GPU
 // has no ray queries (or Vulkan 1.0: RT_VK_1_0), RT_RT_REFLECT=0 or the Debug window's switch is off, the near scene
@@ -12901,6 +13004,87 @@ void VulkanRenderer::Impl::recordRtReflect(VkCommandBuffer cmd) {
                  VK_ACCESS_SHADER_READ_BIT, CS, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | CS);
 }
 
+// THE LAMPS' SHADOWS (ADR-0667), between the depth prepass and the scene pass: lamp_shadow.comp into the mask the
+// scene pass's prepassed surfaces read (set 0 binding 26). The mask goes to GENERAL on its first frame whether or not
+// the pass runs (set 0 names it so); mesh.frag reads it only when g.lampShadow.x says it was written this frame.
+void VulkanRenderer::Impl::recordLampShadows(VkCommandBuffer cmd) {
+    if (!lampMaskImage) return;
+    VkImageMemoryBarrier ib{};
+    ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = lampMaskImage;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // (last frame's scene pass read it before this one writes; the first frame, from nothing)
+    ib.srcAccessMask = lampMaskGeneral ? VK_ACCESS_SHADER_READ_BIT : 0;
+    ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    ib.oldLayout = lampMaskGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier(cmd, lampMaskGeneral ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    lampMaskGeneral = true;
+    // (the mask written, read next by the scene pass's fragments)
+    auto toScene = [&](VkPipelineStageFlags from, VkAccessFlags access) {
+        ib.srcAccessMask = access;
+        ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        ib.oldLayout = ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        vkCmdPipelineBarrier(cmd, from, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    };
+    if (!lampShadowFrame) return;
+    const int f = currentFrame;
+    if (!rt.hasTopLevel() || !uploadRtRows(f)) {
+        // (promised at the upload but not traceable now: every slot empty, every lamp unshadowed)
+        VkClearColorValue clear{};
+        clear.uint32[0] = clear.uint32[1] = 0xFFFFFFFFu;
+        vkCmdClearColorImage(cmd, lampMaskImage, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &ib.subresourceRange);
+        toScene(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
+        return;
+    }
+    VkAccelerationStructureKHR tl = rt.topLevel();
+    VkWriteDescriptorSetAccelerationStructureKHR asw{};
+    asw.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR;
+    asw.accelerationStructureCount = 1;
+    asw.pAccelerationStructures = &tl;
+    const VkDescriptorBufferInfo rows{rtRowBuf[f], 0, VK_WHOLE_SIZE};
+    const VkDescriptorImageInfo depthInfo{gbufferSampler, depthView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo normalInfo{gbufferSampler, normalView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    const VkDescriptorImageInfo maskInfo{VK_NULL_HANDLE, lampMaskView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w[5]{};
+    const uint32_t bindings[5] = {0, 1, 3, 4, 5};
+    const VkDescriptorType types[5] = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                                       VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                       VK_DESCRIPTOR_TYPE_STORAGE_IMAGE};
+    for (int k = 0; k < 5; ++k) {
+        w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[k].dstSet = lampSets[f];
+        w[k].dstBinding = bindings[k];
+        w[k].descriptorCount = 1;
+        w[k].descriptorType = types[k];
+    }
+    w[0].pImageInfo = &depthInfo;
+    w[1].pImageInfo = &normalInfo;
+    w[2].pNext = &asw;
+    w[3].pBufferInfo = &rows;
+    w[4].pImageInfo = &maskInfo;
+    vkUpdateDescriptorSets(device, 5, w, 0, nullptr);
+    // the prepass's depth and normal written before they are read here
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &mb, 0, nullptr, 0, nullptr);
+    const uint32_t frameSlot = 0;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, lampPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 0, 1, &descriptorSets[currentFrame], 1, &frameSlot);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rtLayout, 1, 1, &lampSets[f], 0, nullptr);
+    const float push[8] = {rtRules[0], rtRules[1], static_cast<float>(lampShadowCount), lampShadowShare,
+                           static_cast<float>(frameCounter % 1024u), 0.0f, 0.0f, 0.0f};
+    vkCmdPushConstants(cmd, rtLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), push);
+    vkCmdDispatch(cmd, ((renderExtent.width + 1) / 2 + 7) / 8, ((renderExtent.height + 1) / 2 + 7) / 8, 1);   // (a 2x2 block a thread)
+    toScene(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+}
+
 void VulkanRenderer::setReflectionProbes(const std::vector<ReflectionProbe>& probes) {
     const std::size_t n = std::min<std::size_t>(probes.size(), Impl::kMaxProbes);
     for (std::size_t i = 0; i < n; ++i) {
@@ -13423,6 +13607,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         setColor(l.directionInner, normalize(lighting.sun.direction), 0.0f);
         setColor(l.colorOuter, lighting.sun.color, 0.0f);
         l.typeRange[0] = 1.0f; l.typeRange[1] = 0.0f; l.typeRange[2] = 0.0f; l.typeRange[3] = 0.0f;
+        setColor(l.shadow, Vec3(0, 0, 0), 0.0f);
     }
     // Point lights (type 0).
     // (a room's light, type 3, carries its box: directionInner = centre x, z, axis x, z; colorOuter.w its floor;
@@ -13441,6 +13626,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         setColor(l.directionInner, Vec3(0, 0, 0), 0.0f);
         setColor(l.colorOuter, p.color, 0.0f);
         l.typeRange[0] = 0.0f; l.typeRange[1] = p.range; l.typeRange[2] = 0.0f; l.typeRange[3] = 0.0f;
+        setColor(l.shadow, Vec3(0, 0, 0), 0.0f);
+        l.shadow[0] = p.shadowSize;
         roomBox(l, p);
     }
     // Spot lights (type 2): cones stored as cosines.
@@ -13451,6 +13638,8 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         setColor(l.directionInner, normalize(s.direction), std::cos(s.innerConeAngle));
         setColor(l.colorOuter, s.color, std::cos(s.outerConeAngle));
         l.typeRange[0] = 2.0f; l.typeRange[1] = s.range; l.typeRange[2] = 0.0f; l.typeRange[3] = 0.0f;
+        setColor(l.shadow, Vec3(0, 0, 0), 0.0f);
+        l.shadow[0] = s.shadowSize;
     }
     // CLUSTERED (the default; RT_CLUSTERED=0 the forward A/B): every point and spot, past the 32, into the light buffer;
     // the froxels pick for each point the camera sees (cluster_bin.comp bins them). The UBO's 32 stay as they were (the
@@ -13465,6 +13654,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
             setColor(l.positionIntensity, p.position, p.intensity);
             setColor(l.colorOuter, p.color, 0.0f);
             l.typeRange[1] = p.range;
+            l.shadow[0] = p.shadowSize;
             roomBox(l, p);
             impl->clusterLights.push_back(l);
         }
@@ -13475,6 +13665,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
             setColor(l.directionInner, normalize(sp.direction), std::cos(sp.innerConeAngle));
             setColor(l.colorOuter, sp.color, std::cos(sp.outerConeAngle));
             l.typeRange[0] = 2.0f; l.typeRange[1] = sp.range;
+            l.shadow[0] = sp.shadowSize;
             impl->clusterLights.push_back(l);
         }
     }
@@ -13501,6 +13692,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         setColor(l.directionInner, Vec3(0, 0, 0), 0.0f);
         setColor(l.colorOuter, Vec3(1, 0.9, 0.8), 0.0f);
         l.typeRange[0] = 0.0f; l.typeRange[1] = 34.0f; l.typeRange[2] = 0.0f; l.typeRange[3] = 0.0f;
+        setColor(l.shadow, Vec3(0, 0, 0), 0.0f);
     }
     // RT_LIGHT_CAP=N (a measurement): only the first N (the sun first) -- the 1-light baseline
     static const int lightCap = [] { const char* e = std::getenv("RT_LIGHT_CAP"); return e ? std::atoi(e) : 32; }();

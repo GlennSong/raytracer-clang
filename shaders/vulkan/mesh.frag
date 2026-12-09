@@ -36,6 +36,12 @@ layout(set = 1, binding = 2) uniform sampler2D normalMap;
 layout(set = 1, binding = 3) uniform sampler2D aoMap;
 layout(set = 1, binding = 4) uniform sampler2D emissiveMap;
 
+// THE LAMPS' SHADOWS (ADR-0667): lamp_shadow.comp's mask (lamp_shadows.glsl's slots), one texel a 2x2 block, written this
+// frame when g.lampShadow.x is 1 -- read only by the scene pass over what the prepass drew (kPrepassed, the depth-equal
+// pipelines' constant): only there is the pixel's surface the one the rays started from
+layout(set = 0, binding = 26) uniform usampler2D lampShadowMask;
+layout(constant_id = 0) const bool kPrepassed = false;
+
 layout(location = 0) in vec3 inWorldPos;
 layout(location = 1) in vec3 inWorldNormal;
 layout(location = 2) in vec2 inTexcoord;
@@ -1426,6 +1432,7 @@ void main() {
     const float occlusion = ao * sceneAo;
     const vec3 diffuseVisibility = occlusionMultiBounce(occlusion, albedo);
     const float bounceVisibility = dot(diffuseVisibility, vec3(0.2126, 0.7152, 0.0722));
+    if (kPrepassed && g.lampShadow.x > 0.5) lampShadowWords = texelFetch(lampShadowMask, ivec2(gl_FragCoord.xy) >> 1, 0).xy;   // (a 2x2 block a texel)
     vec3 direct = evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, directShadow,
                                    indoorSurface ? (1.0 - giCoverage) * bounceVisibility : 0.0);
 
@@ -1612,6 +1619,16 @@ void main() {
         const float ind = dot(ambient, w3) + (lampsBounce - lamps);
         const float sun = dot(direct, w3) - lampsBounce;
         outColor = vec4(ind / tot, lamps / tot, sun / tot, 1.0);
+    } else if (dbg == 21) {
+        // THE LAMPS' SHADOWS (ADR-0667): the share of the lamps' light that reaches this surface past their shadow rays,
+        // grey (white: all of it, black: none); dark blue where no lamp lights it. (The sun's and moon's left out.)
+        const vec3 w3 = vec3(0.2126, 0.7152, 0.0722);
+        const float reached = dot(evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, vec3(0.0), 0.0), w3);
+        const uvec2 words = lampShadowWords;
+        lampShadowWords = uvec2(0xFFFFFFFFu);
+        const float unshadowed = dot(evaluateLighting(inWorldPos, N, V, albedo, metallic, roughness, f0, vec3(0.0), 0.0), w3);
+        lampShadowWords = words;
+        outColor = unshadowed > 1e-6 ? vec4(vec3(reached / unshadowed), 1.0) : vec4(0.0, 0.0, 0.15, 1.0);
     } else if (dbg == 10) {
         // the environment reflection alone (the probe's, or the sky's): what every surface takes from its surroundings
         outColor = vec4(envSpecular * ambientShadow * g.cameraPosition.w, 1.0);

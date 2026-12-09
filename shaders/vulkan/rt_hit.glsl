@@ -32,9 +32,12 @@ struct RtInst {
     uint flags;           // RenderMaterial flags (32: emission tinted by the vertex colour)
     uint opacityBits;     // the material's opacity, a float's bits (ADR-0648: below 1, glass)
 };
-// THE RAY MASK BITS (ADR-0648; RtScene::kSolid / kGlass): every ray but a light probe's traces the solid ones only, so a
-// reflection and the sun see through glass; a probe's ray stops at glass too (gi_update.comp)
-const uint RT_MASK_SOLID = 0x01u, RT_MASK_GLASS = 0x02u;
+// THE RAY MASK BITS (ADR-0648; RtScene::kSolid / kGlass / kCutout): every ray but a light probe's traces the solid ones
+// only, so a reflection and the sun see through glass; a probe's ray stops at glass too (gi_update.comp). The alpha-cut
+// parts (leaf cards) are solid to every ray but a lamp's shadow ray (ADR-0667): no ray cuts a card to its leaves, and a
+// whole card's quad is too much shadow under a lamp a few metres away; RT_MASK_OPAQUE is "solid" as it always was
+const uint RT_MASK_SOLID = 0x01u, RT_MASK_GLASS = 0x02u, RT_MASK_CUTOUT = 0x04u;
+const uint RT_MASK_OPAQUE = RT_MASK_SOLID | RT_MASK_CUTOUT;
 
 layout(set = 1, binding = RT_SCENE_BINDING) uniform accelerationStructureEXT nearScene;
 layout(std430, set = 1, binding = RT_INSTS_BINDING) readonly buffer RtInsts { RtInst inst[]; };
@@ -85,7 +88,7 @@ vec3 rtVertexColor(Words vb, uint stride, uint packed, uint v) {
 vec3 rtSunThrough(vec3 p, vec3 n, vec3 toSun) {
     const vec3 o = p + n * 0.05;
     rayQueryEXT q;
-    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_SOLID, o, 0.01, toSun, 2000.0);
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_OPAQUE, o, 0.01, toSun, 2000.0);
     RT_TRACE(q, toSun);
     if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) return vec3(0.0);
     rayQueryEXT gq;

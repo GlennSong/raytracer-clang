@@ -7,6 +7,8 @@ struct Light {
     vec4 directionInner;      // xyz direction (dir/spot), w innerCosAngle
     vec4 colorOuter;          // rgb color, w outerCosAngle
     vec4 typeRange;           // x type (0 point,1 directional,2 spot), y range
+    vec4 shadow;              // LAMP SHADOWS (ADR-0667): x the radius (m) of its glowing part its shadow rays aim over;
+                              //   0: it casts none (lights.lua `shadow`, `size`)
 };
 
 layout(set = 0, binding = 0) uniform Globals {
@@ -107,4 +109,7 @@ layout(set = 0, binding = 0) uniform Globals {
     uvec4 motionRows;
     vec4  prevWind1;
     vec4  prevWind2;
+    // LAMP SHADOWS (ADR-0667): x 1 when lamp_shadow.comp wrote this frame's mask (binding 26), which the scene pass's
+    // prepassed surfaces read
+    vec4  lampShadow;
 } g;

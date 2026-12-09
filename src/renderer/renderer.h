@@ -443,6 +443,8 @@ struct PointLight {
     bool roomBox = false;
     float boxCx = 0, boxCz = 0, boxUx = 1, boxUz = 0, boxHalfU = 0, boxHalfV = 0, boxFloorY = 0;
     float boxCeilY = 0;   // not above boxFloorY: no top
+    // LAMP SHADOWS (ADR-0667): the radius (m) of its glowing part its shadow rays aim over; 0: it casts none
+    float shadowSize = 0.0f;
 
     PointLight() : color(1, 1, 1), intensity(1.0f) {}
     PointLight(const Vec3& pos, const Vec3& col, float intensity)
@@ -473,6 +475,7 @@ struct SpotLight {
     float innerConeAngle;   // radians
     float outerConeAngle;   // radians
     bool castsShadow;
+    float shadowSize = 0.0f;   // LAMP SHADOWS (ADR-0667): as PointLight's
 
     SpotLight()
         : color(1, 1, 1), intensity(1.0f),
@@ -1133,7 +1136,9 @@ public:
     // RAY-TRACED REFLECTIONS (ADR-0376): what a reflection ray may hit -- the near instances, nearest first, as the
     // engine picked them (raytrace rules, lights.lua) -- held until the next call. `memoryShare`: the most of the device
     // memory free at the first call that the structures may ever take (Glenn: "not blow up my gpu"). `rules`: near,
-    // fade (m) and the roughest surface that casts a ray; then the viewer's own window glass's near and fade (ADR-0649).
+    // fade (m) and the roughest surface that casts a ray; then the viewer's own window glass's near and fade (ADR-0649); then the
+    // lamps a pixel traces a shadow ray to (0..4, ADR-0667) and the least share of its strongest lamp's light another
+    // must bring there to be traced.
     struct RayInstance {
         MeshHandle mesh;
         Mat4 transform;
@@ -1195,7 +1200,7 @@ public:
                                const std::vector<RoomProbeGrid>& /*grids*/, uint64_t /*key*/) {}
     virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
     virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
-                             float /*memoryShare*/, const float /*rules*/[5]) {}
+                             float /*memoryShare*/, const float /*rules*/[7]) {}
 
     // THE GPU CROWD (the 100k plan's mid-range band on compute): far travellers placed by a compute shader from their
     // route and clock -- see shaders/vulkan/crowd.comp. The caller keeps the data; a backend copies what changed.

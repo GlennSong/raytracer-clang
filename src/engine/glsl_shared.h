@@ -6,6 +6,7 @@
 //   shaders/vulkan/noise2.glsl     the value noise (hash21, vnoise2, fbm2)
 //   shaders/vulkan/sea_waves.glsl  the sea's height (seaWaves, seaWaveAmp): the swimmer rides the drawn sea
 //   shaders/vulkan/sea_caps.glsl   the sea's wave trains' phases and its whitecaps: the spray rises where they break
+//   shaders/vulkan/lamp_shadows.glsl  a lamp's falloff, the lamp shadows' pick ranking and their mask's slots (ADR-0667)
 // Floats on purpose, as the GPU's. Change those files, not this one; a stand-in added here is for the subset they
 // may use (each file's header says which).
 
@@ -53,6 +54,7 @@ inline uint floatBitsToUint(float f) {
 #include "../../shaders/vulkan/noise2.glsl"
 #include "../../shaders/vulkan/sea_waves.glsl"
 #include "../../shaders/vulkan/sea_caps.glsl"
+#include "../../shaders/vulkan/lamp_shadows.glsl"
 #undef SEA_INLINE
 #undef SHARED_INLINE
 

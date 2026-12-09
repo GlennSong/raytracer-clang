@@ -27,6 +27,11 @@ struct LightKind {
     int pool = -1;                      // into LightBook::pools; -1: every one published is lit
     std::string fitting;                // a room's ceiling fitting this kind is the light of ("panel", "round",
                                         // "pendant": shape_grammar.h roomFittingName); "" none
+    // LAMP SHADOWS (ADR-0667): whether its light is shadowed by rays through the near scene, and the radius (m) of its
+    // glowing part the rays aim over -- a bigger fitting, a softer edge; the rays stop this short of it, so its own
+    // housing never shadows it
+    bool shadow = false;
+    float size = 0.1f;
 };
 
 struct LightPool {
@@ -76,6 +81,8 @@ struct LightBook {
     struct RayTrace {
         double near = 150.0, fade = 25.0, maxRoughness = 0.3, memoryShare = 0.25;
         double glassNear = 30.0, glassFade = 5.0;
+        int lamps = 4;   // LAMP SHADOWS (ADR-0667): the strongest shadowing lamps a pixel traces a ray to (0..4; 0: none)
+        double lampShare = 0.1;   // ...of which one after the first is traced only if it brings this share of the first's light
         std::vector<std::string> hits{"structure", "furniture"};
     };
     RayTrace raytrace;

@@ -10,6 +10,7 @@
 #include "../src/engine/procgen/city/road_network.h"
 #include "../src/engine/components.h"   // drawClassName
 #include "../src/engine/scripting/lights_lua.h"
+#include "../src/engine/glsl_shared.h"   // lamp_shadows.glsl, the text the GPU runs (ADR-0667)
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -315,4 +316,82 @@ TEST_CASE(a_pane_casts_into_the_glass_map_and_water_and_sprites_do_not) {
     CHECK(!M::castsGlassShadow(0.98f, M::surfaceBits(M::Surface::RainSheet)));
     CHECK(!M::castsGlassShadow(0.98f, M::surfaceBits(M::Surface::RainDrop)));
     CHECK(!M::castsGlassShadow(0.55f, M::FLAG_ALPHA_FROM_MAP));             // a glow sprite
+}
+
+// LAMP SHADOWS AS DATA (ADR-0667): lights.lua says which kinds cast them and how big their glowing part is; the street's
+// and the rooms' lamps do, the small glows do not; the picker hands the size to the renderer's light, 0 for a kind
+// that casts none; a size, a lamp count or a lamp share out of range is refused
+TEST_CASE(lamp_shadows_are_a_kinds_data_and_reach_the_light) {
+    LightBook book;
+    std::string err;
+    CHECK(loadLightsSource(readLightsFile(), book, &err));
+    for (const char* name : {"street_lamp", "room_panel", "room_round", "room_pendant", "headlight"}) {
+        const int k = book.kind(name);
+        CHECK(k >= 0);
+        if (k >= 0) CHECK(book.kinds[static_cast<std::size_t>(k)].shadow && book.kinds[static_cast<std::size_t>(k)].size > 0.0f);
+    }
+    for (const char* name : {"tail_light", "brake_light", "beacon", "lightning"}) {
+        const int k = book.kind(name);
+        CHECK(k >= 0);
+        if (k >= 0) CHECK(!book.kinds[static_cast<std::size_t>(k)].shadow);
+    }
+    CHECK(book.raytrace.lamps >= 1 && book.raytrace.lamps <= 4);
+    CHECK(book.raytrace.lampShare > 0.0 && book.raytrace.lampShare < 1.0);
+    CHECK(!loadLightsSource("return { kinds = { x = { type = 'point', shadow = true, size = 0 } } }", book, &err));
+    CHECK(!loadLightsSource("return { raytrace = { lamps = 5 }, kinds = { x = { type = 'point' } } }", book, &err));
+    CHECK(!loadLightsSource("return { raytrace = { lamp_share = 1.5 }, kinds = { x = { type = 'point' } } }", book, &err));
+
+    LightBook b = testBook();
+    b.kinds[0].shadow = true;
+    b.kinds[0].size = 0.25f;   // the lamp casts; the head (a spot) does not
+    std::vector<PointLight> pts;
+    std::vector<SpotLight> sps;
+    pickLights(b, b.pools, {at(0, 10), at(1, 5, 7)}, Vec3(0, 0, 0), 1.0f, pts, sps);
+    CHECK(pts.size() == 1 && sps.size() == 1);
+    if (!pts.empty()) CHECK(pts[0].shadowSize == 0.25f);
+    if (!sps.empty()) CHECK(sps[0].shadowSize == 0.0f);
+}
+
+// THE PICK'S RANKING (lamp_shadows.glsl lampWeight, the very text lamp_shadow.comp runs): a pixel traces its strongest
+// lamps, so the ranking must put a near lamp over a far one of the same kind, a bright one over a dim one at the same
+// distance, nothing behind the surface, outside its cone or room (the gate), or past its range; and it falls off as the
+// lighting does (lampFalloff is lighting_common's distanceAttenuation)
+TEST_CASE(lamp_shadow_pick_ranks_the_lamps_by_their_light_here) {
+    using namespace engine::glsl;
+    CHECK(lampWeight(48.0f, 34.0f, 3.0f, 1.0f, 1.0f) > lampWeight(48.0f, 34.0f, 9.0f, 1.0f, 1.0f));
+    CHECK(lampWeight(48.0f, 34.0f, 6.0f, 1.0f, 1.0f) > lampWeight(5.0f, 34.0f, 6.0f, 1.0f, 1.0f));
+    CHECK(lampWeight(48.0f, 34.0f, 6.0f, 0.9f, 1.0f) > lampWeight(48.0f, 34.0f, 6.0f, 0.2f, 1.0f));
+    CHECK(lampWeight(48.0f, 34.0f, 6.0f, -0.5f, 1.0f) == 0.0f);   // behind the surface
+    CHECK(lampWeight(48.0f, 34.0f, 6.0f, 1.0f, 0.0f) == 0.0f);    // outside its cone / its room
+    CHECK(lampWeight(48.0f, 34.0f, 34.0f, 1.0f, 1.0f) == 0.0f);   // at its range: the window has closed
+    CHECK_APPROX(lampFalloff(2.0f, 1000.0f, 0.0f), 0.25f, 1e-4);   // inverse square well inside the range
+    CHECK_APPROX(lampFalloff(0.1f, 1000.0f, 0.3f), 1.0f / 0.09f, 1e-2);   // ...from no nearer than the min distance
+    // at the edge of its picked lamps, a dim near lamp can lose to a bright far one -- the ranking is light, not distance
+    CHECK(lampWeight(4.5f, 6.0f, 1.0f, 1.0f, 1.0f) < lampWeight(160.0f, 90.0f, 5.0f, 1.0f, 1.0f));
+}
+
+// THE MASK'S SLOTS (lamp_shadows.glsl): a lamp's index and visibility survive the packing; a lamp the pixel did not
+// trace, and an empty slot, read fully lit; each of the four slots is found; and the per-frame dither makes the
+// fifteenths come out exact on average, so a fade toward the near scene's edge has no steps
+TEST_CASE(lamp_shadow_mask_slots_pack_and_find_each_lamp) {
+    using namespace engine::glsl;
+    const uint a = lampSlotPack(7u, 0.0f, 0.5f), b = lampSlotPack(4000u, 1.0f, 0.5f), c = lampSlotPack(12u, 0.4f, 0.0f),
+               d = lampSlotPack(300u, 1.0f, 0.99f);
+    CHECK(lampSlotIndex(a) == 7u && lampSlotVisibility(a) == 0.0f);
+    CHECK(lampSlotIndex(b) == 4000u && lampSlotVisibility(b) == 1.0f);
+    CHECK(lampSlotIndex(d) == 300u && lampSlotVisibility(d) == 1.0f);   // (never past 15 fifteenths)
+    const uint lo = a | (b << 16u), hi = c | (d << 16u);
+    CHECK(lampShadowLookup(lo, hi, 7u) == 0.0f);
+    CHECK(lampShadowLookup(lo, hi, 4000u) == 1.0f);
+    CHECK_APPROX(lampShadowLookup(lo, hi, 12u), 6.0f / 15.0f, 1e-6);
+    CHECK(lampShadowLookup(lo, hi, 300u) == 1.0f);
+    CHECK(lampShadowLookup(lo, hi, 8u) == 1.0f);   // a lamp it did not trace: unshadowed
+    const uint empty = LAMP_SLOT_EMPTY | (LAMP_SLOT_EMPTY << 16u);
+    CHECK(lampShadowLookup(empty, empty, 0u) == 1.0f && lampShadowLookup(empty, empty, 4095u) == 1.0f);
+    for (const float v : {0.0f, 0.13f, 0.5f, 0.77f, 1.0f}) {
+        double sum = 0.0;
+        const int steps = 1000;
+        for (int k = 0; k < steps; ++k) sum += lampSlotVisibility(lampSlotPack(1u, v, (static_cast<float>(k) + 0.5f) / steps));
+        CHECK_APPROX(sum / steps, v, 2e-3);
+    }
 }

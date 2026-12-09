@@ -95,6 +95,8 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         r.memoryShare = numField(L, t, "memory_share", r.memoryShare);
         r.glassNear = numField(L, t, "glass_near", r.glassNear);
         r.glassFade = numField(L, t, "glass_fade", r.glassFade);
+        r.lamps = static_cast<int>(numField(L, t, "lamps", r.lamps));
+        r.lampShare = numField(L, t, "lamp_share", r.lampShare);
         lua_getfield(L, t, "hits");
         if (lua_istable(L, -1)) {
             r.hits.clear();
@@ -108,9 +110,10 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         }
         lua_pop(L, 1);
         if (r.near <= 0 || r.fade < 0 || r.fade > r.near || r.maxRoughness < 0 || r.maxRoughness > 1 || r.memoryShare < 0 ||
-            r.memoryShare > 0.5 || r.glassNear < 0 || r.glassNear > r.near || r.glassFade < 0 || r.glassFade > r.glassNear)
+            r.memoryShare > 0.5 || r.glassNear < 0 || r.glassNear > r.near || r.glassFade < 0 || r.glassFade > r.glassNear ||
+            r.lamps < 0 || r.lamps > 4 || r.lampShare < 0 || r.lampShare > 1)
             return fail("raytrace: near > 0, 0 <= fade <= near, max_roughness in 0..1, memory_share in 0..0.5, "
-                        "0 <= glass_near <= near, 0 <= glass_fade <= glass_near");
+                        "0 <= glass_near <= near, 0 <= glass_fade <= glass_near, lamps in 0..4, lamp_share in 0..1");
     }
     lua_pop(L, 1);
     lua_getfield(L, root, "probes");
@@ -210,6 +213,8 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         k.range = static_cast<float>(numField(L, t, "range", 25.0));
         k.dusk = boolField(L, t, "dusk", false);
         k.fitting = strField(L, t, "fitting");
+        k.shadow = boolField(L, t, "shadow", false);
+        k.size = static_cast<float>(numField(L, t, "size", k.size));
         for (const LightKind& o : book.kinds)
             if (!k.fitting.empty() && o.fitting == k.fitting)
                 return fail("kind `" + name + "`: the fitting `" + k.fitting + "` is already `" + o.name + "`'s");
@@ -219,6 +224,7 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
             if (k.pool < 0) return fail("kind `" + name + "`: no pool `" + pool + "`");
         }
         if (k.range <= 0 || k.intensity < 0) return fail("kind `" + name + "`: range > 0, intensity >= 0");
+        if (k.size <= 0 || k.size > 2) return fail("kind `" + name + "`: size in (0, 2] m");
         if (k.spot && !(k.inner > 0 && k.inner < k.outer)) return fail("kind `" + name + "`: cone needs 0 < inner < outer");
         book.kinds.push_back(k);
         lua_pop(L, 1);

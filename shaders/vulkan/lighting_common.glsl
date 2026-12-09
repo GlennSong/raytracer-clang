@@ -13,16 +13,12 @@ float visibilitySmithGGX(float NdotV, float NdotL, float a2) {
 vec3 fresnelSchlickVec(float cosTheta, vec3 f0) {
     return f0 + (1.0 - f0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
+#include "lamp_shadows.glsl"   // a lamp's falloff, and the lamp shadows' mask (ADR-0667)
 // The nearest a lamp's light is measured from (m): 0 for the scene's own surfaces; a ray's hit (rt_hit.glsl) sets it to
 // a lamp head's size, so a hit a hand's width from a bulb -- its own housing -- is not lit as if the bulb were a point
 // there (ADR-0627: the light probes gathered those 1/d^2 blow-ups into white blotches at night)
 float lightMinDist = 0.0;
-float distanceAttenuation(float dist, float range) {
-    float ratio2 = (dist * dist) / max(range * range, 1e-4);
-    float window = clamp(1.0 - ratio2 * ratio2, 0.0, 1.0);
-    float d = max(dist, lightMinDist);
-    return window * window / max(d * d, 1e-4);
-}
+float distanceAttenuation(float dist, float range) { return lampFalloff(dist, range, lightMinDist); }
 
 // Roughness-aware Fresnel for the ambient/IBL term.
 vec3 fresnelSchlickRoughness(float cosTheta, vec3 F0, float roughness) {
@@ -242,6 +238,11 @@ float roomLightInside(Light light, vec3 worldPos) {
     return 1.0 - smoothstep(0.02, 0.12, out_);
 }
 
+// THE LAMPS' SHADOWS AT THIS PIXEL (ADR-0667): the mask words lamp_shadow.comp wrote for it, set by the scene pass for a
+// surface the prepass drew; the clustered loop below takes each listed lamp's light times what its ray let through.
+// Every other caller (a probe's relight, a ray's hit, a surface the prepass did not draw) leaves them empty: unshadowed
+uvec2 lampShadowWords = uvec2(0xFFFFFFFFu);
+
 // THE LIGHTS ROUND THE CAMERA FIRST (ADR-0640): set by a caller shading a ray's hit (rt_hit.glsl's rtShade) -- the world
 // boxes' lists before the froxels', so a lamp behind the camera lights what the rays and the light probes reach
 bool lightWorldFirst = false;
@@ -328,8 +329,10 @@ vec3 evaluateLighting(vec3 worldPos, vec3 N, vec3 V, vec3 albedo,
             if (int(g.lights[i].typeRange.x) == 1)
                 directLight += shadeLight(g.lights[i], worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow);
         for (uint k = 0u; k < n; ++k) {
-            Light light = clusterLights[clusterIndices[off + k]];
-            directLight += shadeLight(light, worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow);
+            const uint index = clusterIndices[off + k];
+            Light light = clusterLights[index];
+            directLight += shadeLight(light, worldPos, N, V, albedo, metallic, f0, a2, NdotV, sunShadow) *
+                           lampShadowLookup(lampShadowWords.x, lampShadowWords.y, index);
             if (indoor) bounce += roomBounce(light, worldPos);
         }
         return directLight + bounce * (roomBounceShare * (1.0 - metallic) / PI) * albedo;

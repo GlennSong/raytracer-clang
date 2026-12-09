@@ -26,14 +26,15 @@ public:
         uint32_t vertexCount = 0, indexCount = 0, stride = 32;
         float transform[12]{};
         uint32_t custom = 0;
-        // the ray mask bits it answers to (ADR-0648; shaders/vulkan/rt_hit.glsl's RT_MASK_*): kSolid, or kGlass for a
-        // transparent part, which only the light probes' rays meet
+        // the ray mask bits it answers to (ADR-0648; shaders/vulkan/rt_hit.glsl's RT_MASK_*): kSolid, kGlass for a
+        // transparent part, which only the light probes' rays meet, or kCutout for an alpha-cut one (leaf cards), which the
+        // lamps' shadow rays pass (ADR-0667: the rays do not cut the card, so its whole quad would shadow)
         uint8_t mask = kSolid;
         // a front-face-only pane (RenderMaterial::FLAG_FRONT_ONLY, a facade's exterior window): built non-opaque, so the
         // traces (rt_hit.glsl RT_TRACE) skip it from behind, as the eye does
         bool frontOnly = false;
     };
-    static constexpr uint8_t kSolid = 0x01, kGlass = 0x02;
+    static constexpr uint8_t kSolid = 0x01, kGlass = 0x02, kCutout = 0x04;
 
     bool init(VkDevice device, VmaAllocator allocator, VkPhysicalDevice gpu, VkDeviceSize budgetBytes);
     void shutdown();

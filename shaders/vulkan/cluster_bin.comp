@@ -12,6 +12,7 @@ struct Light {
     vec4 directionInner;
     vec4 colorOuter;
     vec4 typeRange;   // y range
+    vec4 shadow;      // (globals_block.glsl's Light: the lamp shadows' radius, unread here)
 };
 layout(std430, set = 0, binding = 0) readonly buffer LightBuf { Light lights[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer CellBuf { uint cells[]; };

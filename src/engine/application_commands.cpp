@@ -379,7 +379,7 @@ void Application::registerCameraVerbs() {
         rendererPtr->upscaleMode = mode;
         return std::string("ok upscale ") + Renderer::upscaleModeName(mode);
     });
-    commandTable.add("view", "view <0-20> [wire 0-2]",
+    commandTable.add("view", "view <0-21> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
                      "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
                      "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, "
@@ -388,15 +388,16 @@ void Application::registerCameraVerbs() {
                      "that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow "
                      "tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, "
                      "8 px full; blue: the camera's motion alone; ADR-0662), 20 the temporal resolve's guards (red the reactive mask: "
-                     "glass, rain, particles, water; green the open sky; blue disocclusion; ADR-0663); plus wireframe.",
+                     "glass, rain, particles, water; green the open sky; blue disocclusion; ADR-0663), 21 the lamps' shadows (grey: the share "
+                     "of the lamps' light that gets past their shadow rays; dark blue: no lamp; ADR-0667); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 20)
-            return "err usage: view <0-20> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 21)
+            return "err usage: view <0-21> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
                    "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits "
-                   "17=AO as applied 18=light by source 19=motion 20=TAA guards)";
+                   "17=AO as applied 18=light by source 19=motion 20=TAA guards 21=lamp shadows)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);

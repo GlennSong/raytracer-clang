@@ -1,0 +1,127 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// THE LAMPS' SHADOWS (ADR-0667): between the depth prepass and the scene pass, one thread a 2x2 block of pixels, which
+// traces for ONE of them a frame, each in turn (the mask is half the render size each way; the scene pass reads a pixel's
+// block, and the temporal resolve gathers the four over four frames: a quarter of the rays). Each surface the
+// prepass drew within the near scene's reach (`near` m) finds the lamps of its froxel that cast shadows (lights.lua
+// `shadow`), ranks them by how strongly they light it (lamp_shadows.glsl lampWeight) and keeps the strongest few
+// (`lamps`, at most 4). To each it traces ONE ray through the near scene (rt_scene.h: the same structures the
+// reflections and the light probes trace), aimed at a point on the lamp's glowing disc (its kind's `size`) that moves
+// every frame, so the temporal resolve (ADR-0661) averages the hits and misses into a soft edge. The ray starts off the
+// surface and stops `size` short of the lamp: a fitting never shadows its own light. It sees only solid things -- a
+// window never shadows a lamp behind it, nor a leaf card (rt_hit.glsl RT_MASK_CUTOUT: the ray would meet its whole quad). What got through, faded to "clear" over the reach's last `fade` m, goes into
+// the mask (lamp_shadows.glsl's slots) that the scene pass's prepassed surfaces read (mesh.frag, evaluateLighting).
+#include "sky_common.glsl"
+#include "globals.glsl"
+#include "lighting_common.glsl"
+#include "gbuffer.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 1, binding = 0) uniform sampler2D depthTex;    // the prepass's depth (reverse-Z)
+layout(set = 1, binding = 1) uniform sampler2D normalTex;   // the prepass's normal target (gbuffer.glsl prepassEncode)
+layout(set = 1, binding = 5, rg32ui) uniform writeonly uimage2D lampMask;
+#define RT_SCENE_BINDING 3
+#define RT_INSTS_BINDING 4
+#include "rt_hit.glsl"
+
+layout(push_constant) uniform Push {
+    vec4 rules;   // x near, y fade, z the lamps a pixel traces (0..4), w the least share of the first's light a later one brings
+    vec4 frame;   // x the frame's number (the noise's turn)
+} pc;
+
+// interleaved gradient noise (Jimenez 2014, as gtao.frag): neighbours differ evenly, so one frame's pattern is already
+// fine-grained and the temporal resolve has little to average
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+
+vec3 reconstructWorld(vec2 uv, float depth) {
+    vec4 c = g.invViewProjection * vec4(uv * 2.0 - 1.0, depth, 1.0);
+    return c.xyz / c.w;
+}
+
+void main() {
+    const ivec2 block = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(block, imageSize(lampMask)))) return;
+    const ivec2 size = textureSize(depthTex, 0);
+    // this frame's pixel of the block, the four in turn (a diagonal pair first, so two frames running already span it)
+    const ivec2 kTurn[4] = ivec2[4](ivec2(0, 0), ivec2(1, 1), ivec2(1, 0), ivec2(0, 1));
+    const ivec2 px = min(block * 2 + kTurn[int(pc.frame.x) & 3], size - 1);
+    const uvec2 none = uvec2(0xFFFFFFFFu);
+    const float depth = texelFetch(depthTex, px, 0).r;
+    if (depth <= 0.0) { imageStore(lampMask, block, uvec4(none, 0u, 0u)); return; }   // nothing the prepass drew
+    const vec2 uv = (vec2(px) + 0.5) / vec2(size);
+    const vec3 P = reconstructWorld(uv, depth);
+    const float camDist = distance(P, g.cameraPosition.xyz);
+    uint off, n;
+    if (camDist > pc.rules.x || !clusterCellAt(P, off, n)) { imageStore(lampMask, block, uvec4(none, 0u, 0u)); return; }
+    const vec3 N = gbufNormal(texelFetch(normalTex, px, 0));   // (turned to the viewer by the prepass)
+
+    // the strongest shadowing lamps here, strongest first
+    const int keep = clamp(int(pc.rules.z), 0, 4);
+    uint best[4] = uint[4](0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu);
+    float bestW[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    for (uint k = 0u; k < n && keep > 0; ++k) {
+        const uint index = clusterIndices[off + k];
+        const Light L = clusterLights[index];
+        if (L.shadow.x <= 0.0) continue;
+        const vec3 toL = L.positionIntensity.xyz - P;
+        const float dist = max(length(toL), 1e-4);
+        const vec3 dirL = toL / dist;
+        const int type = int(L.typeRange.x);
+        const float gate = type == 2 ? smoothstep(L.colorOuter.w, L.directionInner.w, dot(-dirL, normalize(L.directionInner.xyz)))
+                         : type == 3 ? roomLightInside(L, P) : 1.0;
+        const float w = lampWeight(L.positionIntensity.w * dot(L.colorOuter.rgb, vec3(0.2126, 0.7152, 0.0722)), L.typeRange.y, dist,
+                                   dot(N, dirL), gate);
+        if (w <= bestW[keep - 1]) continue;
+        int at = keep - 1;
+        while (at > 0 && w > bestW[at - 1]) {
+            bestW[at] = bestW[at - 1];
+            best[at] = best[at - 1];
+            --at;
+        }
+        bestW[at] = w;
+        best[at] = index;
+    }
+
+    // one ray to each, at a point on its disc that moves every frame (Jimenez's step of the same noise, 5.588238 px a
+    // frame, as the ambient occlusion's), each lamp's pattern shifted from the others'
+    const vec2 frameShift = vec2(5.588238) * pc.frame.x;
+    const vec3 origin = P + N * (0.02 + 0.0004 * camDist);   // off the surface (more far away: the depth's own step grows)
+    uint slots[4] = uint[4](LAMP_SLOT_EMPTY, LAMP_SLOT_EMPTY, LAMP_SLOT_EMPTY, LAMP_SLOT_EMPTY);
+    for (int j = 0; j < keep; ++j) {
+        if (best[j] == 0xFFFFFFFFu || bestW[j] < pc.rules.w * bestW[0]) break;   // (strongest first: the rest are weaker)
+        const Light L = clusterLights[best[j]];
+        const float radius = L.shadow.x;
+        const vec3 C = L.positionIntensity.xyz;
+        const vec3 toC = C - origin;
+        const float dC = length(toC);
+        const vec3 w = toC / max(dC, 1e-4);
+        // the disc facing the point: two axes across the line to the lamp's centre
+        const vec3 a = normalize(cross(w, abs(w.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+        const vec3 b = cross(w, a);
+        const vec2 shift = frameShift + vec2(float(j) * 37.0, float(j) * 71.0);
+        const float turn = 6.2831853 * ign(vec2(px) + shift);
+        const float reach = radius * sqrt(ign(vec2(px.yx) + shift));   // (uniform over the disc's area)
+        const vec3 S = C + (a * cos(turn) + b * sin(turn)) * reach;
+        const vec3 toS = S - origin;
+        const float dS = length(toS);
+        const vec3 dir = toS / max(dS, 1e-4);
+        const float tMax = dS - radius;   // (stopped the lamp's size short: its own fitting is not in the way)
+        float vis = 1.0;
+        if (tMax > 0.03) {
+            rayQueryEXT q;
+            rayQueryInitializeEXT(q, nearScene, gl_RayFlagsTerminateOnFirstHitEXT, RT_MASK_SOLID, origin, 0.01, dir, tMax);
+            RT_TRACE(q, dir);
+            if (rayQueryGetIntersectionTypeEXT(q, true) != gl_RayQueryCommittedIntersectionNoneEXT) vis = 0.0;
+        }
+        // faded to clear toward the near scene's edge -- the point's or the lamp's, whichever is farther (past it, the
+        // things between them may not be in the scene)
+        const float edge = max(camDist, distance(C, g.cameraPosition.xyz));
+        vis = mix(vis, 1.0, smoothstep(pc.rules.x - pc.rules.y, pc.rules.x, edge));
+        slots[j] = lampSlotPack(best[j], vis, ign(vec2(px) + shift + vec2(13.0, 29.0)));
+    }
+    imageStore(lampMask, block, uvec4(slots[0] | (slots[1] << 16u), slots[2] | (slots[3] << 16u), 0u, 0u));
+}
