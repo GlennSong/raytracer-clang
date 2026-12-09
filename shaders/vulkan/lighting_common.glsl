@@ -263,26 +263,34 @@ vec3 roomBounce(Light light, vec3 worldPos) {
 }
 
 // One light's direct contribution (the GGX specular + Lambert diffuse, the sun's shadow on the sun only).
+// HOW MUCH OF A LIGHT REACHES A POINT, and from where: its illuminance there (times its colour) and the direction
+// toward it -- the falloff, a spot's cone, a room light's box. Shared by a surface's shading (shadeLight) and the
+// light a raindrop scatters (rain.glsl rainLight, ADR-0668). `widen` opens a spot's cone edge outward (in cosine):
+// 0 for a surface; rain widens it, since the drops scatter a beam's edge into a soft fringe, not a cut-out shape
+float lightReach(Light light, vec3 worldPos, float widen, out vec3 L) {
+    int type = int(light.typeRange.x);
+    if (type == 1) {                       // directional
+        L = normalize(light.directionInner.xyz);
+        return light.positionIntensity.w;
+    }
+    L = light.positionIntensity.xyz - worldPos;
+    float dist = length(L);
+    L = L / max(dist, 1e-6);
+    float attenuation = light.positionIntensity.w * distanceAttenuation(dist, light.typeRange.y);
+    if (type == 2) {                       // spot
+        float theta = dot(-L, normalize(light.directionInner.xyz));
+        attenuation *= smoothstep(light.colorOuter.w - widen, light.directionInner.w, theta);
+    } else if (type == 3) {                // a room's light (ADR-0365): only inside its room's box
+        attenuation *= roomLightInside(light, worldPos);
+    }
+    return attenuation;
+}
+
 vec3 shadeLight(Light light, vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float metallic, vec3 f0, float a2,
                 float NdotV, vec3 sunShadow) {
     int type = int(light.typeRange.x);
     vec3 L;
-    float attenuation;
-    if (type == 1) {                       // directional
-        L = normalize(light.directionInner.xyz);
-        attenuation = light.positionIntensity.w;
-    } else {
-        L = light.positionIntensity.xyz - worldPos;
-        float dist = length(L);
-        L = normalize(L);
-        attenuation = light.positionIntensity.w * distanceAttenuation(dist, light.typeRange.y);
-        if (type == 2) {                   // spot
-            float theta = dot(-L, normalize(light.directionInner.xyz));
-            attenuation *= smoothstep(light.colorOuter.w, light.directionInner.w, theta);
-        } else if (type == 3) {            // a room's light (ADR-0365): only inside its room's box
-            attenuation *= roomLightInside(light, worldPos);
-        }
-    }
+    float attenuation = lightReach(light, worldPos, 0.0, L);
     float NdotL = max(dot(N, L), 0.0);
     if (NdotL <= 0.0 || attenuation <= 0.0) return vec3(0.0);
 

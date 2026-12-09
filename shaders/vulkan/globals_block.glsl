@@ -112,4 +112,8 @@ layout(set = 0, binding = 0) uniform Globals {
     // LAMP SHADOWS (ADR-0667): x 1 when lamp_shadow.comp wrote this frame's mask (binding 26), which the scene pass's
     // prepassed surfaces read
     vec4  lampShadow;
+    // THE RAIN'S NEAR LIGHT (ADR-0668): x 1 when rain_light.comp wrote this frame's picture (binding 27) of the probes'
+    // and lamps' light on the rain sheets; rainRings: the sheets' radii (m, RainSystem), which ring a sheet pixel is
+    vec4  rainLit;
+    vec4  rainRings;
 } g;

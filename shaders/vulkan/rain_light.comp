@@ -1,0 +1,35 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// THE RAIN SHEETS' NEAR LIGHT (ADR-0668, #391): before the scene pass, while it rains, the light probes' and the lamps'
+// light on the far rain (rain_light.glsl rainNearLight) worked out once for each texel of a small picture -- an eighth
+// of the render size each way, one picture a sheet ring, side by side -- at the point where the texel's ray from the
+// camera crosses that ring (RainSystem's cylinders, centred on the camera). mesh.frag's sheet path reads it filtered
+// (rain.glsl rainSheetNearLight) instead of running the lamp loop and the probes for every pixel of four overlapping
+// rings: that cost 2-3 ms of scene pass at 2560x1366; the veil and the streaks change smoothly enough for an eighth.
+// Set 0 is mesh.frag's (the globals, the clustered lights, the probes).
+#include "sky_common.glsl"
+#include "globals.glsl"
+#include "lighting_common.glsl"
+#include "gi_common.glsl"
+#include "rain_light.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 1, binding = 0, rgba16f) uniform writeonly image2D rainLightOut;
+
+void main() {
+    const ivec2 size = imageSize(rainLightOut);
+    const ivec2 px = ivec2(gl_GlobalInvocationID.xy);
+    if (px.x >= size.x || px.y >= size.y) return;
+    const int tileW = size.x / 4;
+    const int k = min(px.x / tileW, 3);   // (which ring)
+    const vec2 uv = (vec2(float(px.x - k * tileW), float(px.y)) + 0.5) / vec2(float(tileW), float(size.y));
+    // the texel's ray (as lamp_shadow.comp rebuilds a pixel's point: the same clip-to-world), any depth along it
+    const vec4 c = g.invViewProjection * vec4(uv * 2.0 - 1.0, 0.5, 1.0);
+    const vec3 cam = g.cameraPosition.xyz;
+    const vec3 dir = normalize(c.xyz / c.w - cam);
+    // ...to where it crosses ring k (the camera is inside every ring; straight up or down, the sheet's top or bottom)
+    const float across = max(length(dir.xz), 1e-3);
+    const vec3 p = cam + dir * (g.rainRings[k] / across);
+    imageStore(rainLightOut, px, rainNearLight(p, -dir));
+}

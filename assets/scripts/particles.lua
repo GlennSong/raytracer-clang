@@ -81,17 +81,19 @@ particles = {
   },
   -- THE RAIN (ADR-0618; RainSystem keeps it falling round the camera at the rain there): thin streaks at a drop's
   -- terminal speed (the emitter gives the 8 m/s down), pale and faint, a line along the fall -- under the open sky only
-  -- (the NEAR drops only: the far rain is drawn on sheets round the camera, rain.glsl)
+  -- (the NEAR drops only: the far rain is drawn on sheets round the camera, rain.glsl). No `glow`: a drop has no light
+  -- of its own and is lit as a drop is (rain.glsl rainLight, ADR-0668) -- by the lamps and the light behind it
   rain = {
     life = 1.6,   -- (falling 8 m/s: 13 m, from over the camera to below its feet)
-    shape = "glow", colour = {0.72, 0.76, 0.82}, glow = {0.04, 0.045, 0.05}, size = 0.008, alpha = 0.32,
+    shape = "glow", colour = {0.72, 0.76, 0.82}, size = 0.008, alpha = 0.32,
     fade_in = 0.04, fade_out = 0.08, stretch = 0.035, open_sky = true,
     count = 1, speed = 0, spread = 0.25,
   },
-  -- a drop striking: a little crown thrown up a hand's height and falling back, gone in a quarter second
+  -- a drop striking: a little crown thrown up a hand's height and falling back, gone in a quarter second (lit as the
+  -- drops are: no `glow`)
   rain_splash = {
     gravity = 9.81, drag = 1.5, life = {0.18, 0.3},
-    shape = "glow", colour = {0.85, 0.88, 0.92}, glow = {0.08, 0.085, 0.09}, size = {0.02, 0.012}, alpha = 0.6,
+    shape = "glow", colour = {0.85, 0.88, 0.92}, size = {0.02, 0.012}, alpha = 0.6,
     fade_in = 0.0, fade_out = 0.4, stretch = 0.02, open_sky = true,
     count = 4, speed = 0, up = 1.0, spread = 0.6, jitter = 0.03,
   },

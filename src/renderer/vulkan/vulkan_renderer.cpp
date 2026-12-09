@@ -293,6 +293,9 @@ struct GlobalsUBO {
     float    prevWind2[4];
     // LAMP SHADOWS (ADR-0667): x 1 when lamp_shadow.comp wrote this frame's mask
     float    lampShadow[4];
+    // THE RAIN'S NEAR LIGHT (ADR-0668): x 1 when rain_light.comp wrote this frame's picture; the sheets' radii (m)
+    float    rainLit[4];
+    float    rainRings[4];
 };
 
 // Volumetric-cloud uniforms (mirrors shader_types.h CloudUniforms; every
@@ -738,6 +741,24 @@ struct VulkanRenderer::Impl {
     bool lampShadowsWanted() const;
     bool ensureLampShadowPipeline();
     void recordLampShadows(VkCommandBuffer cmd);
+    // THE RAIN SHEETS' NEAR LIGHT (ADR-0668): rain_light.comp before the scene pass while it rains, over set 0 and a set
+    // of its own (the picture, one a frame in flight), into the picture (RGBA16F, an eighth of the render size each way,
+    // the four rings side by side, GENERAL from its first frame) that set 0 binding 27 holds for mesh.frag's sheets.
+    // rainLightFrame: it runs this frame (decided at the globals' upload, g.rainLit.x); RT_RAIN_LIGHT_PASS=0 turns it
+    // off, so the sheets work their light a pixel (the A/B)
+    VkImage rainLightImage = VK_NULL_HANDLE;
+    VkDeviceMemory rainLightMemory = VK_NULL_HANDLE;
+    VkImageView rainLightView = VK_NULL_HANDLE;
+    bool rainLightGeneral = false;
+    VkDescriptorSetLayout rainLightSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout rainLightLayout = VK_NULL_HANDLE;
+    VkPipeline rainLightPipe = VK_NULL_HANDLE;
+    VkDescriptorPool rainLightPool = VK_NULL_HANDLE;
+    std::array<VkDescriptorSet, MAX_FRAMES_IN_FLIGHT> rainLightSets{};
+    bool rainLightFailed = false;
+    bool rainLightFrame = false;
+    bool ensureRainLightPipeline();
+    void recordRainLight(VkCommandBuffer cmd);
     float rtShare = 0.0f;
     uint64_t rtLogged = 0;
     uint32_t graphicsFamily = 0;
@@ -4027,6 +4048,26 @@ bool VulkanRenderer::Impl::createSsrResources() {
         }
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
     }
+    // THE RAIN SHEETS' NEAR LIGHT (ADR-0668): an eighth of the render size each way, a picture a ring, side by side
+    // (recordRainLight); set 0 binding 27 reads it, filtered
+    if (!createColorTarget(4u * std::max(1u, (renderExtent.width + 7) / 8), std::max(1u, (renderExtent.height + 7) / 8),
+                           VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           rainLightImage, rainLightMemory, rainLightView))
+        return false;
+    rainLightGeneral = false;
+    {
+        const VkDescriptorImageInfo info{brdfLutSampler, rainLightView, VK_IMAGE_LAYOUT_GENERAL};   // (clamped, linear)
+        std::array<VkWriteDescriptorSet, MAX_FRAMES_IN_FLIGHT> w{};
+        for (int i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+            w[static_cast<std::size_t>(i)].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[static_cast<std::size_t>(i)].dstSet = descriptorSets[static_cast<std::size_t>(i)];
+            w[static_cast<std::size_t>(i)].dstBinding = 27;
+            w[static_cast<std::size_t>(i)].descriptorCount = 1;
+            w[static_cast<std::size_t>(i)].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w[static_cast<std::size_t>(i)].pImageInfo = &info;
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(w.size()), w.data(), 0, nullptr);
+    }
     if (!createColorTarget(ssrExtent.width, ssrExtent.height, kHdrFormat,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                (rayQuery ? VK_IMAGE_USAGE_STORAGE_BIT : 0),   // (the rays write into it: ADR-0376)
@@ -5104,7 +5145,7 @@ bool VulkanRenderer::Impl::createSyncObjects() {
 }
 
 bool VulkanRenderer::Impl::createDescriptorSetLayout() {
-    std::array<VkDescriptorSetLayoutBinding, 27> bindings{};
+    std::array<VkDescriptorSetLayoutBinding, 28> bindings{};
     bindings[0].binding = 0;   // global UBO
     bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;   // (slots: the frame's, the probe faces': ADR-0372)
     bindings[0].descriptorCount = 1;
@@ -5183,6 +5224,10 @@ bool VulkanRenderer::Impl::createDescriptorSetLayout() {
     bindings[26].binding = 26;
     bindings[26].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     bindings[26].descriptorCount = 1;
+    // the rain sheets' near light (ADR-0668): rain_light.comp's small picture, for mesh.frag's sheet path
+    bindings[27].binding = 27;
+    bindings[27].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    bindings[27].descriptorCount = 1;
     // every binding is the compute passes' too: probe_relight.comp lights a probe as mesh.frag lights a surface
     for (VkDescriptorSetLayoutBinding& b : bindings) b.stageFlags |= VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT;
     VkDescriptorSetLayoutCreateInfo info{};
@@ -5411,7 +5456,7 @@ bool VulkanRenderer::Impl::createDescriptorPool() {
     sizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;   // the clustered lights' three buffers, the probes'
     sizes[2].descriptorCount = MAX_FRAMES_IN_FLIGHT * 7;   // (+ the light probes' state, ADR-0627; + the previous poses' two, ADR-0662)
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;   // shadow map + env + BRDF LUT + horizon + 3 terrain maps
-    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 19;   // (+ the lamps' shadow mask, ADR-0667)   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
+    sizes[1].descriptorCount = MAX_FRAMES_IN_FLIGHT * 20;   // (+ the rain sheets' near light, ADR-0668)   // (+ the lamps' shadow mask, ADR-0667)   // (+ the glass map, ADR-0658)   // (+ the ambient occlusion, ADR-0651)   // (+ the light probes' two atlases, ADR-0627)   // (+ the clouds' map for their shadow, ADR-0387)   // (+ the probes' cube array)   // + the sky view + transmittance + the aerial volume's two + the cube
     VkDescriptorPoolCreateInfo info{};
     info.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     info.poolSizeCount = static_cast<uint32_t>(sizes.size());
@@ -9058,16 +9103,16 @@ void VulkanRenderer::Impl::cleanupSwapchain() {
     ssrMemory = VK_NULL_HANDLE;
     if (glassFramebuffer) vkDestroyFramebuffer(device, glassFramebuffer, nullptr);
     glassFramebuffer = VK_NULL_HANDLE;
-    for (VkImageView* v : {&rtRawView, &rtOutView, &glassGbufView, &glassDepthView, &rtGlassRawView, &rtGlassOutView, &lampMaskView}) {
+    for (VkImageView* v : {&rtRawView, &rtOutView, &glassGbufView, &glassDepthView, &rtGlassRawView, &rtGlassOutView, &lampMaskView, &rainLightView}) {
         if (*v) vkDestroyImageView(device, *v, nullptr);
         *v = VK_NULL_HANDLE;
     }
-    for (VkImage* i : {&rtRawImage, &rtOutImage, &glassGbufImage, &glassDepthImage, &rtGlassRawImage, &rtGlassOutImage, &lampMaskImage}) {
+    for (VkImage* i : {&rtRawImage, &rtOutImage, &glassGbufImage, &glassDepthImage, &rtGlassRawImage, &rtGlassOutImage, &lampMaskImage, &rainLightImage}) {
         if (*i) vkDestroyImage(device, *i, nullptr);
         *i = VK_NULL_HANDLE;
     }
     for (VkDeviceMemory* m : {&rtRawMemory, &rtOutMemory, &glassGbufMemory, &glassDepthMemory, &rtGlassRawMemory, &rtGlassOutMemory,
-                              &lampMaskMemory}) {
+                              &lampMaskMemory, &rainLightMemory}) {
         if (*m) vkFreeMemory(device, *m, nullptr);
         *m = VK_NULL_HANDLE;
     }
@@ -9899,6 +9944,7 @@ void VulkanRenderer::Impl::recordCommandBuffer(VkCommandBuffer cmd, uint32_t ima
     recordAo(cmd);   // the ambient occlusion from it, for the scene pass's indirect light (ADR-0651)
     gpuMark(cmd, 3);
     recordLampShadows(cmd);   // ...and the lamps' shadow rays from it, for the scene pass's lamps (ADR-0667)
+    recordRainLight(cmd);     // ...and the rain sheets' near light (ADR-0668)
     gpuMark(cmd, 4);
 
     // Scene pass → offscreen HDR + world-normal G-buffer (sky + geometry), over the prepass's depth.
@@ -10470,6 +10516,12 @@ void VulkanRenderer::Impl::drawFrame() {
     lampShadowFrame = lampShadowsWanted() && clustered && prepassFrame && prepassReady && wireframeFrame != 1 && rt.hasTopLevel() &&
                       !rtRows.empty() && ensureLampShadowPipeline();
     cpuGlobals.lampShadow[0] = lampShadowFrame ? 1.0f : 0.0f;
+    {   // (the rain sheets' near light, ADR-0668: while the far rain falls, and not RT_RAIN_LIGHT_PASS=0, the A/B)
+        static const bool off = [] { const char* v = std::getenv("RT_RAIN_LIGHT_PASS"); return v && std::strcmp(v, "0") == 0; }();
+        rainLightFrame = !off && rainLightImage && cpuGlobals.rainMap[1] > 0.0f && cpuGlobals.rainDrops[3] > 0.0f &&
+                         wireframeFrame != 1 && ensureRainLightPipeline();
+        cpuGlobals.rainLit[0] = rainLightFrame ? 1.0f : 0.0f;
+    }
     // Upload this frame's globals into its persistently mapped UBO.
     std::memcpy(globalsMapped[currentFrame], &cpuGlobals, sizeof(GlobalsUBO));
     // THE PROBES for mesh.frag (ADR-0373/0374): count and the plan grid's corner and cell, its size, then each one's
@@ -11229,6 +11281,10 @@ void VulkanRenderer::shutdown() {
     for (VkPipeline pp : {impl->relightPipe, impl->pfPipe}) if (pp) vkDestroyPipeline(impl->device, pp, nullptr);
     for (VkPipelineLayout pl : {impl->relightLayout, impl->pfLayout}) if (pl) vkDestroyPipelineLayout(impl->device, pl, nullptr);
     if (impl->relightPool) vkDestroyDescriptorPool(impl->device, impl->relightPool, nullptr);
+    if (impl->rainLightPipe) vkDestroyPipeline(impl->device, impl->rainLightPipe, nullptr);
+    if (impl->rainLightLayout) vkDestroyPipelineLayout(impl->device, impl->rainLightLayout, nullptr);
+    if (impl->rainLightPool) vkDestroyDescriptorPool(impl->device, impl->rainLightPool, nullptr);
+    if (impl->rainLightSetLayout) vkDestroyDescriptorSetLayout(impl->device, impl->rainLightSetLayout, nullptr);
     for (VkDescriptorSetLayout dl : {impl->relightSetLayout, impl->pfSetLayout}) if (dl) vkDestroyDescriptorSetLayout(impl->device, dl, nullptr);
     for (uint32_t m = 0; m < Impl::kProbeMips; ++m) if (impl->probeRadMipView[m]) vkDestroyImageView(impl->device, impl->probeRadMipView[m], nullptr);
     if (impl->probeRadCubeView) vkDestroyImageView(impl->device, impl->probeRadCubeView, nullptr);
@@ -13085,6 +13141,108 @@ void VulkanRenderer::Impl::recordLampShadows(VkCommandBuffer cmd) {
     toScene(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT);
 }
 
+// THE RAIN SHEETS' NEAR LIGHT PIPELINE (ADR-0668): rain_light.comp over set 0 (mesh.frag's) and a set of its own
+bool VulkanRenderer::Impl::ensureRainLightPipeline() {
+    if (rainLightPipe) return true;
+    if (rainLightFailed) return false;
+    rainLightFailed = true;
+    VkDescriptorSetLayoutBinding b{};
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 1;
+    li.pBindings = &b;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &rainLightSetLayout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize sz{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, MAX_FRAMES_IN_FLIGHT};
+    VkDescriptorPoolCreateInfo pi{};
+    pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pi.maxSets = MAX_FRAMES_IN_FLIGHT;
+    pi.poolSizeCount = 1;
+    pi.pPoolSizes = &sz;
+    if (vkCreateDescriptorPool(device, &pi, nullptr, &rainLightPool) != VK_SUCCESS) return false;
+    std::array<VkDescriptorSetLayout, MAX_FRAMES_IN_FLIGHT> sls;
+    sls.fill(rainLightSetLayout);
+    VkDescriptorSetAllocateInfo a{};
+    a.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    a.descriptorPool = rainLightPool;
+    a.descriptorSetCount = MAX_FRAMES_IN_FLIGHT;
+    a.pSetLayouts = sls.data();
+    if (vkAllocateDescriptorSets(device, &a, rainLightSets.data()) != VK_SUCCESS) return false;
+    const VkDescriptorSetLayout both[2] = {descriptorSetLayout, rainLightSetLayout};
+    VkPipelineLayoutCreateInfo pl{};
+    pl.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pl.setLayoutCount = 2;
+    pl.pSetLayouts = both;
+    if (vkCreatePipelineLayout(device, &pl, nullptr, &rainLightLayout) != VK_SUCCESS) return false;
+    VkShaderModule mod = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/rain_light.comp.spv");
+    if (!mod) return false;
+    VkComputePipelineCreateInfo ci{};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.layout = rainLightLayout;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &rainLightPipe);
+    vkDestroyShaderModule(device, mod, nullptr);
+    if (r != VK_SUCCESS) {
+        rainLightPipe = VK_NULL_HANDLE;
+        LOG_WARN << "[vulkan] the rain sheets' light pipeline could not be built (rain_light.comp.spv): lit a pixel";
+        return false;
+    }
+    rainLightFailed = false;
+    LOG_INFO << "[vulkan] rain sheets' near light ready (rain_light.comp)";
+    return true;
+}
+
+// THE RAIN SHEETS' NEAR LIGHT (ADR-0668), before the scene pass: rain_light.comp into the picture set 0 binding 27
+// holds. The picture goes to GENERAL on its first frame whether or not the pass runs (set 0 names it so); mesh.frag
+// reads it only when g.rainLit.x says it was written this frame.
+void VulkanRenderer::Impl::recordRainLight(VkCommandBuffer cmd) {
+    if (!rainLightImage) return;
+    VkImageMemoryBarrier ib{};
+    ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    ib.image = rainLightImage;
+    ib.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    // (last frame's scene pass read it before this one writes; the first frame, from nothing)
+    ib.srcAccessMask = rainLightGeneral ? VK_ACCESS_SHADER_READ_BIT : 0;
+    ib.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    ib.oldLayout = rainLightGeneral ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED;
+    ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    if (!rainLightGeneral || rainLightFrame)
+        vkCmdPipelineBarrier(cmd, rainLightGeneral ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+    rainLightGeneral = true;
+    if (!rainLightFrame) return;
+    const std::size_t f = static_cast<std::size_t>(currentFrame);
+    const VkDescriptorImageInfo out{VK_NULL_HANDLE, rainLightView, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w{};
+    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    w.dstSet = rainLightSets[f];
+    w.dstBinding = 0;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    w.pImageInfo = &out;
+    vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    const uint32_t frameSlot = 0;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rainLightPipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rainLightLayout, 0, 1, &descriptorSets[f], 1, &frameSlot);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, rainLightLayout, 1, 1, &rainLightSets[f], 0, nullptr);
+    const uint32_t w8 = 4u * std::max(1u, (renderExtent.width + 7) / 8), h8 = std::max(1u, (renderExtent.height + 7) / 8);
+    vkCmdDispatch(cmd, (w8 + 7) / 8, (h8 + 7) / 8, 1);
+    // (written, read next by the scene pass's fragments)
+    ib.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    ib.oldLayout = ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+                         &ib);
+}
+
 void VulkanRenderer::setReflectionProbes(const std::vector<ReflectionProbe>& probes) {
     const std::size_t n = std::min<std::size_t>(probes.size(), Impl::kMaxProbes);
     for (std::size_t i = 0; i < n; ++i) {
@@ -13728,6 +13886,7 @@ void VulkanRenderer::setLights(const SceneLighting& lighting) {
         std::memcpy(impl->cpuGlobals.rainDrops, rainDrops, sizeof(rainDrops));
         std::memcpy(impl->cpuGlobals.rainWind, rainWind, sizeof(rainWind));
         std::memcpy(impl->cpuGlobals.rainParts, rainParts, sizeof(rainParts));
+        std::memcpy(impl->cpuGlobals.rainRings, rainRings, sizeof(rainRings));
         std::memcpy(impl->flashFrame, lightningFlash, sizeof(lightningFlash));   // (the cloud pass's, ADR-0635)
         impl->cpuGlobals.rainParts[2] = impl->rainOn ? std::clamp(puddleAtCamera, 0.0f, 1.0f) : 0.0f;   // (ADR-0634)
         impl->cpuGlobals.people[0] = wetLook.clothes;

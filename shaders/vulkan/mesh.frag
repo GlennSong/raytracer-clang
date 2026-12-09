@@ -115,6 +115,10 @@ const float SURF_PI = 3.14159265;
 // reshuffle once relative to the old sin hash; statistics are unchanged.
 // (the noise helpers and the ground's layers live in terrain_albedo.glsl, shared with the light probes' rays, ADR-0627)
 #include "terrain_albedo.glsl"
+// THE SHEETS' NEAR LIGHT (ADR-0668): rain_light.comp's small picture, a ring's after another (rain.glsl
+// rainSheetNearLight), written this frame when g.rainLit.x is 1
+layout(set = 0, binding = 27) uniform sampler2D rainLightTex;
+#include "rain_light.glsl"   // the probes' and lamps' light on a raindrop (ADR-0668)
 #include "rain.glsl"   // the far rain's sheets (ADR-0618) and the rings on standing water (ADR-0619)
 #include "sea_caps.glsl"   // the sea's wave trains' phases and its whitecaps: shared text the CPU runs too (ADR-0619)
 // (the procedural surfaces -- brick, asphalt, paving and the rest, by surface id -- live in surfaces.glsl, shared with
@@ -654,9 +658,9 @@ void main() {
         discard;
 #endif
     // THE RAIN SHEET (surface 24, ADR-0618): the far rain's streaks (rain.glsl) take a path of their own, before any
-    // lighting: where no streak falls (most of a sheet) nothing; where one does, the sky's light on a falling drop --
-    // the sky over it and the horizon behind it, from the environment -- and no lights, shadows, probes or reflections.
-    // Three sheets cover the screen; lit the scene's way they cost 2.2 ms of GPU
+    // lighting: where no streak falls (most of a sheet) nothing; where one does, the light on a falling drop
+    // (rain.glsl rainLight, ADR-0668: the probes or the sky round it, the lamps near it) -- no surface shading, shadows
+    // or reflections. Four sheets cover the screen; lit the scene's way they cost 2.2 ms of GPU
     if (pc.surfaceFlags.x == 24u) {
 #ifdef PROBE_CAPTURE
         discard;   // (no probe sees the rain)
@@ -665,18 +669,9 @@ void main() {
         float a = rainSheet(inWorldPos, inInstanceOrigin);
         if (a <= 0.004) discard;
         a *= uintBitsToFloat(pc.surfaceFlags.w);
-        const vec3 view = inWorldPos - g.cameraPosition.xyz;
-        const vec3 behind = normalize(vec3(view.x, 0.05 * length(view.xz) + 1e-3, view.z));
-        const vec3 sky = 0.55 * sampleEnvironment(vec3(0.0, 1.0, 0.0)) + 0.45 * sampleEnvironment(behind);
-        // (#377: a drop scatters light forward -- rain looked through toward the sun, backlit, brightens; the sky sample
-        //  is what lies behind a streak outdoors, so a streak shows against a dark window and all but vanishes against
-        //  a bright sky, with no scene read)
-        const float toSun = max(dot(normalize(view), normalize(g.skySunDir.xyz)), 0.0);
-        const vec3 forward = g.skySunColor.rgb * (0.06 * pow(toSun, 6.0)) * step(0.0, g.skySunDir.y);
-        // (a lightning flash lights the rain round the camera -- seen in a downpour though its bolt is lost in the haze:
-        //  LightningSystem's flashOnRain, the rain's parts' w)
-        const vec3 flash = vec3(0.82, 0.86, 1.0) * g.rainParts.w;
-        const vec3 shade = (pc.albedoMetallic.rgb * sky + forward + flash + pc.emissionRough.rgb) * g.cameraPosition.w;
+        const vec3 toEye = normalize(g.cameraPosition.xyz - inWorldPos);
+        const vec4 near = rainSheetNearLight(inWorldPos, toEye, length(inWorldPos.xz - inInstanceOrigin.xz), gl_FragCoord.xy);
+        const vec3 shade = rainLightWith(near, toEye, pc.albedoMetallic.rgb) * g.cameraPosition.w;
         outColor = vec4(shade * a, a);   // (premultiplied, as the transparent pass blends)
         outNormal = gbufEncode(vec3(0.0, 1.0, 0.0), 1.0, 0.0);
         return;
@@ -1667,6 +1662,9 @@ void main() {
                 break;
             }
         }
+        // A RAINDROP or a splash (surface 23, ADR-0668) is lit as a drop is (rain.glsl rainLight), not as a card facing
+        // the camera: a lamp BEHIND it lights it most, as it does the far rain, and nothing of its own -- no glow
+        if (pc.surfaceFlags.x == 23u) color = rainLight(inWorldPos, V, albedo);
         // Aerial-perspective fog. The fade target is the SKY the surface
         // occludes, not the authored fog colour — the P5 fog-restoration
         // semantics (metal 6d20e85): on Metal the metro runs the scattering

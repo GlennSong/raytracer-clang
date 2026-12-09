@@ -111,8 +111,7 @@ void RainSystem::makeSheets(FrameContext& ctx) {
     for (int s = 0; s < kSheets; ++s) {
         InstanceGroup g;
         g.mesh = sheetMesh_;
-        g.material.albedo = Vec3(0.72, 0.76, 0.82);
-        g.material.emission = Vec3(0.04, 0.045, 0.05);
+        g.material.albedo = Vec3(0.72, 0.76, 0.82);   // (no glow of its own: lit as a drop is, rain.glsl rainLight, ADR-0668)
         g.material.metallic = 0.0f;
         g.material.roughness = 1.0f;
         g.material.opacity = 0.98f;   // (the transparent pass; the streaks' own opacity is the shader's)
@@ -205,6 +204,7 @@ void RainSystem::update(FrameContext& ctx) {
     ctx.renderer.rainParts[1] = veilOn_ ? 1.0f : 0.0f;
     std::copy(rd, rd + 4, ctx.renderer.rainDrops);
     std::copy(rw, rw + 4, ctx.renderer.rainWind);
+    for (int s = 0; s < kSheets; ++s) ctx.renderer.rainRings[s] = static_cast<float>(kSheetRadius[s]);
 
     // THE SHEETS: centred on the camera, drawn while it rains (the shader draws the streaks, rain.glsl)
     for (int s = 0; s < kSheets; ++s) {

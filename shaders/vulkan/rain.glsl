@@ -7,7 +7,46 @@
 // (more of them the harder it rains), each falling at a drop's speed, slanted by the wind. The far rings are a veil:
 // curtains of rain, noise falling and drifting with the gusts. Returns the sheet's opacity here, 0..1, under the open
 // sky only (the rain map). mesh.frag gives the sheets a path of their own at the top of main(): the empty pixels
-// discarded, the rest shaded by the sky alone -- no lighting -- a drop's forward scatter brightening them toward the sun.
+// discarded, the rest lit as a raindrop is (rainLight: the probes or the sky round it, the lamps near it).
+// THE LIGHT ON A RAINDROP (ADR-0668, #391): what a drop at p sends toward the eye (toEye: unit, from p to the camera),
+// for the far rain's sheets and the near drops and splashes alike. A drop has no light of its own -- at night it shows
+// only where something lights it, and all but vanishes in front of a dark car:
+// - round it: the light probes' and the lamps' light (rain_light.glsl rainNearLight); where the probes do not reach,
+//   the sky over it and the horizon behind it, as before;
+// - the sun's forward glow when you look toward it, and a lightning flash.
+// near: rainNearLight's answer -- worked here a pixel (the drops), or read from rain_light.comp's small picture (the
+// sheets, rainSheetNearLight below)
+// (Until ADR-0668 the drops carried a fixed glow, 0.04: unseen by day under a sky a hundred times brighter, it was all
+// of a drop's light at night, and night's exposure made every streak and the far veil white.)
+vec3 rainLightWith(vec4 near, vec3 toEye, vec3 albedo) {
+    const vec3 view = -toEye;
+    const vec3 behind = normalize(vec3(view.x, 0.05 * length(view.xz) + 1e-3, view.z));
+    const vec3 sky = 0.55 * sampleEnvironment(vec3(0.0, 1.0, 0.0)) + 0.45 * sampleEnvironment(behind);
+    const float toSun = max(dot(view, normalize(g.skySunDir.xyz)), 0.0);
+    const vec3 forward = g.skySunColor.rgb * (0.06 * pow(toSun, 6.0)) * step(0.0, g.skySunDir.y);
+    // (a lightning flash lights the rain round the camera -- seen in a downpour though its bolt is lost in the haze:
+    //  LightningSystem's flashOnRain, the rain's parts' w)
+    const vec3 flash = vec3(0.82, 0.86, 1.0) * g.rainParts.w;
+    return albedo * (sky * (1.0 - near.a) + near.rgb) + forward + flash;
+}
+vec3 rainLight(vec3 p, vec3 toEye, vec3 albedo) { return rainLightWith(rainNearLight(p, toEye), toEye, albedo); }
+
+// ...a SHEET's near light, from rain_light.comp's picture when it ran this frame (g.rainLit.x): one small picture of the
+// screen a ring, side by side, each texel the light at the point where its pixel's ray crosses that ring. The veil and
+// the streaks are lit smoothly at an eighth of the resolution, so the lamp loop and the probes run once a texel, not
+// once for every pixel of four overlapping rings (2-3 ms at 2560x1366, ADR-0668). d: the pixel's distance from the
+// ring's centre, which ring it is
+vec4 rainSheetNearLight(vec3 p, vec3 toEye, float d, vec2 fragPx) {
+    if (g.rainLit.x < 0.5) return rainNearLight(p, toEye);
+    int k = 0;
+    for (int i = 1; i < 4; ++i) if (abs(d - g.rainRings[i]) < abs(d - g.rainRings[k])) k = i;
+    const vec2 size = vec2(textureSize(rainLightTex, 0));
+    const float tileW = size.x * 0.25;
+    vec2 uv = fragPx / g.aoApply.yz;   // (0..1 over the render size)
+    uv.x = clamp(uv.x, 0.5 / tileW, 1.0 - 0.5 / tileW);   // (not into the next ring's picture)
+    return textureLod(rainLightTex, vec2((float(k) + uv.x) * 0.25, uv.y), 0.0);
+}
+
 float rainSheet(vec3 p, vec3 centre) {
     const float mmH = g.rainMap.y;
     const float density = g.rainDrops.w;   // (the share of the inner ring's cells streaked: 0 while it is dry)

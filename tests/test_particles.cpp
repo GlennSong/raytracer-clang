@@ -101,10 +101,10 @@ TEST_CASE(the_shipped_particle_book_loads_and_matches_the_builtins) {
     if (!ok) std::printf("    [particles] %s\n", err.c_str());
     CHECK(ok);
     CHECK(book.size() >= fresh.size());   // every built-in is in the file (and the file may add its own)
-    for (const char* name : {"rain", "rain_splash"}) {   // the rain's: under the open sky only
-        const int k = book.find(name);
+    for (const char* name : {"rain", "rain_splash"}) {   // the rain's: under the open sky only, and no light of its own
+        const int k = book.find(name);                    //   (lit as a drop is, ADR-0668: a fixed glow went white at night)
         CHECK(k >= 0 && fresh.find(name) < 0);
-        if (k >= 0) CHECK(book.at(k).openSky);
+        if (k >= 0) CHECK(book.at(k).openSky && book.at(k).glow.x == 0.0 && book.at(k).glow.y == 0.0 && book.at(k).glow.z == 0.0);
     }
     for (std::size_t i = 0; i < fresh.size(); ++i) {
         const ParticleEffect& a = fresh.at(static_cast<int>(i));

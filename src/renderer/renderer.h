@@ -1350,6 +1350,9 @@ public:
     // which parts of it are drawn (RainSystem: the RT_RAIN_* switches, to price each): x the splash marks on wet ground,
     // y the far veil (1 drawn, 0 not)
     float rainParts[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    // the far rain's sheets' radii (m, RainSystem's rings round the camera): which ring a sheet's pixel is, and where
+    // the backend's rain-light pass works out the light on each ring (ADR-0668)
+    float rainRings[4] = {4.0f, 7.0f, 12.0f, 22.0f};
     // A LIGHTNING FLASH lighting the clouds from inside (ADR-0635; LightningSystem, this frame): xyz where in the cloud
     // the channel's light is (m), w its light in engine units (cd / kLuxPerUnit, times the cloud's glow); 0: none
     float lightningFlash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
