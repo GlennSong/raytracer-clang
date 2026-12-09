@@ -30726,3 +30726,86 @@ one and a bright one over a dim one, and the light is what ranks, not the distan
 - The reflections, the light probes' bounce and the room probes still light with unshadowed lamps.
 - Glass, grass and particles (not in the prepass) take lamps unshadowed.
 - A wider denoise than TAA, if a fast camera shows the quarter-rate edge.
+
+## ADR-0668: Night rain is lit by what is near it: no glow of its own, the lamps through a drop's forward scatter, the sheets' light from a small picture
+
+**Status:** Accepted (2026-12-08). Issue #391 ("Night rain and fog: white glow, and rain that doesn't read as rain").
+The cause was diagnosed and reported before the look was changed.
+
+**Glossary.**
+- *The sheets:* the far rain. Four open cylinders round the camera (radii 4, 7, 12 and 22 m, RainSystem, ADR-0618 and
+  ADR-0633), surface 24. rain.glsl `rainSheet` draws streaks on the inner ring and a moving veil of curtains on the
+  others. Most of each sheet's pixels are discarded.
+- *The drops:* the near rain and its splashes. These are particles (particles.lua `rain`, `rain_splash`), surface 23.
+- *Exposure:* the camera's brightness scale (`g.cameraPosition.w`). At night it is many times the day's, so a faint
+  light that is hidden by day shows at night.
+- *Froxel list:* the view is cut into small boxes, each listing the lamps that reach it (ADR-0361).
+- *The probes:* the light probes (ADR-0627). They hold the light arriving at points in space from every direction,
+  including from lit windows and lit streets.
+- *Phase function (Henyey-Greenstein, g 0.6):* how much light a drop throws on in each direction. With g 0.6, a lamp
+  BEHIND the rain (as you look) lights it about ten times as much as a lamp behind you. This is why rain shows in a
+  headlight beam and round a street lamp you look toward.
+
+**The cause (the white night fog).** It was not fog. With `rainparts veil off` the white went away; with `clouds off`
+nothing changed. The aerial volume is dark at night. The sheets were shaded as albedo times the sky, plus a fixed
+material emission (0.04, 0.045, 0.05). At night the sky term is close to 0, so the emission was all of their light,
+and night's exposure turned it white: a white wall of veil and white streaks. The near drops and splashes had the same
+fault through particles.lua `glow` (0.04 and 0.08). Nothing read the lamps. That was owed since ADR-0618/0633.
+
+**What it does.**
+1. *No light of its own.* The sheets' emission is deleted (rain_system.cpp), and so is `glow` from particles.lua's
+   `rain` and `rain_splash`. test_particles checks that both are zero.
+2. *Lit as a drop is* (rain_light.glsl `rainNearLight`, rain.glsl `rainLightWith` / `rainLight`):
+   - the probes' light arriving from behind the drop (the side away from the eye), so rain in front of lit windows or
+     a bright street takes their light. Where the probes don't reach, the sky over the drop and the horizon behind
+     it are used, as before;
+   - every point and spot lamp in the drop's froxel list (street lamps, headlights, cabs: rooms' lights are skipped,
+     since no rain falls in a room). Each lamp's light comes through the phase function. lighting_common.glsl's
+     `lightReach` (split out of shadeLight, so there is one falloff) gives how much light arrives. Rain passes
+     `widen = 1.0`, which opens a spot's cone right out: otherwise each ring cut the cone's outline as a hard lit
+     crescent in front of a headlight;
+   - the sun's forward glow, and a lightning flash, as before.
+3. *The sheets' light from a small picture* (rain_light.comp, new). Lit per pixel, the four overlapping rings cost
+   2-3 ms of scene pass at 2560x1366. Of that, the probes were 1.0-1.5 ms and the lamp loop 0.8-1.2 ms. Instead,
+   before the scene pass, while the far rain falls, one compute pass works out `rainNearLight` for each texel of a
+   picture an eighth of the render size each way. There is one picture per ring, side by side (RGBA16F). Each texel
+   is lit at the point where its ray from the camera crosses that ring. mesh.frag's sheet path reads it filtered
+   (`rainSheetNearLight`: the ring is the one nearest the pixel's distance from the centre, `g.rainRings`). The
+   drops are few pixels, so they still work their light per pixel. Set 0 binding 27 holds the picture, and
+   `g.rainLit.x` says it was written this frame. `RT_RAIN_LIGHT_PASS=0` turns the pass off, so the sheets light per
+   pixel (the A/B switch).
+
+**Measured against.** Four night-rain photos from Wikimedia Commons (CREDITS.md). Streak energy is the mean of |Y
+minus its 15-px horizontal blur|, in linear luminance. Near a light it is 0.16-0.29 of the mean brightness there, and
+lit streaks are 3-16 times the streak energy against dark things (ref1 15.7, ref2 7.5, ref3 2.9). Before this ADR,
+the renders had lit/dark ratios of 0.9-1.2: the same streaks everywhere, white on black. After: 4.5 in the car bay
+(the headlight) and 1.7 under the prefab-street lamp (its dark box takes some lit veil).
+
+**Cost** (RT_GPU_TIMES, 2560x1366 native, `rain 20`, `wet 1`. Both sides read the same settings.json. A first run
+compared 1280x720 against 2560x1366 and is void. Load 1.0-1.7 on every run; blender-anim was told before and after.)
+
+| pose | night before | night after | day before | day after |
+|---|---|---|---|---|
+| Saltwood start, street | 18.15 | 18.16 | 14.25 | 14.54 |
+| Saltwood start, eye | 17.56 | 17.91 | 14.79 | 15.11 |
+| prefab street, car bay | 8.77 | 8.94 | 6.83 | 6.91 |
+| prefab street, lamp | 8.64 | 8.72 | 6.88 | 7.02 |
+
+The change is +0.01 to +0.35 ms (ms per frame, total). The compute pass itself shows inside the "lamp shadows" line,
+which it follows: +0.02 to +0.06 ms. Lit per pixel instead (`RT_RAIN_LIGHT_PASS=0`), the prefab street's two poses
+were 10.41 and 11.37 ms.
+
+**Shots.** ~/Pictures/Raytracer/night_fog/night_rain_before_after.png. It has four poses: night before and after, day
+rain before and after, and the refs below. By day the look is unchanged.
+
+**Tests.** `particle` (the glow is gone), `rain`, `light`, `lighting`, `render`, `wetness`, `taa`, `globals`,
+`vulkan`: all pass.
+
+**Owed.**
+- Saltwood's near streaks are faint, even close to its lamps. The refs show more there (long exposures, partly).
+  Tune it with the streaks' brightness, `wetness.lua rain`, not a glow.
+- Shafts or sheets of light through the rain (a lamp's cone as a volume) are not drawn. The aerial volume is lit by
+  the sun and moon only.
+- Lit windows reach the rain only through the probes, at the probes' spacing. A window's own glow on rain right in
+  front of it is missing.
+- The compute pass has no RT_GPU_TIMES line of its own.
