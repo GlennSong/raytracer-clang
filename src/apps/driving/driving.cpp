@@ -1081,7 +1081,10 @@ void Driving::plan() {
             th.halfAcross = vehicleClasses_.at(c.vehicleClass).width * Real(0.5);
             seenThings_.push_back(th);
         }
-        seenThingGrid_.build(seenThings_, *roads_);
+        // (each thing measured once against the paths beside it, for the widest driver's reach: things.h onPath, #395)
+        Real widestHalf = 0;
+        for (const VehicleClass& cls : vehicleClasses_.all()) widestHalf = std::max(widestHalf, cls.width * Real(0.5));
+        seenThingGrid_.build(seenThings_, *roads_, widestHalf + passClearance_);
     }
     // THE DRIVERS DUE TO DECIDE, each on its own on the job pool (ADR-0566, sim_phase.h): what it reads -- the cars, their
     // lists, the trips' routes and plans, the board, the resolver, the things -- is not written while they decide; what

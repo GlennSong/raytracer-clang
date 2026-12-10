@@ -126,7 +126,19 @@ public:
     // m: a cell (8 m cells, nearer the reach a thing is looked for across a line, were slower: twice the grid's making
     // and more cells looked up a path, for no fewer things beside it -- the people on the pavement, ADR-0564)
     static constexpr Real kCell = 32.0;
-    void build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads);
+    // `driverReach`: the most any driver reaches across its line (half its width and the clearance it keeps). Given
+    // (>= 0), the build also measures each thing against the paths near it, once (onPath); below zero it does not.
+    void build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach = -1);
+    // THE THINGS BESIDE EACH PATH, MEASURED ONCE A TICK (#395): every thing whose middle lies within the build's
+    // driverReach + its own half across + kComingWiden of path `path`'s centre line, with where it lies on that line
+    // (nearestOn), ascending by index. A driver looking along the path reads these instead of measuring each thing
+    // again: before, every car measured every thing near each path it looked along (most of ci_town's tick). Null when
+    // the build made no lists or `reach` (the asking driver's half width and clearance) is more than it made them for.
+    struct OnPath {
+        uint32_t thing = 0;
+        OnLine on;
+    };
+    const std::vector<OnPath>* onPath(engine::PathId path, Real reach) const;
     // THE THINGS NEAR A PATH'S LINE (ADR-0564): every thing in a cell that some segment of path `path`'s centre line
     // reaches within `reach` (each segment's box, widened by `reach`), ascending, each once. False where those are more
     // cells than there are things (the caller looks at them all).
@@ -151,6 +163,14 @@ private:
     void thingsIn(std::vector<uint64_t>& keys, std::vector<uint32_t>& out) const;
     std::size_t count_ = 0;
     Real widest_ = 0;
+    // (the lists: the paths by the cells their segments' boxes touch, made once for the road; the lists themselves,
+    // per path, and the paths given one this tick, to clear them by)
+    std::unordered_map<uint64_t, std::vector<uint32_t>> pathCells_;
+    std::vector<std::vector<OnPath>> onPath_;
+    std::vector<uint32_t> listed_;
+    std::vector<uint32_t> stamp_;
+    uint32_t stampNow_ = 0;
+    Real driverReach_ = -1;
 };
 
 constexpr Real kComingWiden = 5.0;      // m: what a person walking covers in the few seconds a car takes to stop
