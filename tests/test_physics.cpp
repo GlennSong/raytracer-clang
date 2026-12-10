@@ -2,6 +2,7 @@
 
 #include "../src/engine/physics/physics_world.h"
 #include "../src/job_system.h"
+#include <cmath>
 #include <vector>
 
 using namespace engine;  // namespace migration (ADR-0015)
@@ -888,4 +889,72 @@ TEST_CASE(a_part_born_inside_its_car_does_not_fling_the_car) {
         std::printf("    [loose part] %s: the car's fastest %.1f m/s\n", ignored ? "ignored" : "colliding", fastest);
         if (ignored) CHECK(fastest < 20.0);   // its own speed, no shove
     }
+}
+
+// THE TOPS THE RAIN SPLASHES ON (#377 review 9; RainSystem): the moving bodies near the camera -- a car's box, a walker's -- and never
+// the fixed world (a wall, a kerb)
+TEST_CASE(splashes_find_the_moving_bodies_tops_near_by) {
+    PhysicsWorld pw;
+    pw.initialize();
+    pw.addBox(Vec3(2.2, 0.75, 1.0), Vec3(3.0, 0.75, 0.0), Quat(), BodyMotion::Kinematic);   // a car beside the camera
+    pw.addBox(Vec3(0.3, 0.9, 0.3), Vec3(-2.0, 0.9, 1.0), Quat(), BodyMotion::Kinematic);   // a walker
+    pw.addBox(Vec3(5.0, 3.0, 0.2), Vec3(0.0, 3.0, -6.0), Quat(), BodyMotion::Static);      // a wall
+    pw.addBox(Vec3(2.2, 0.75, 1.0), Vec3(60.0, 0.75, 0.0), Quat(), BodyMotion::Kinematic); // a car far off
+    pw.optimizeBroadPhase();
+    std::vector<std::pair<Vec3, Vec3>> boxes;
+    pw.movingBodyBoxes(Vec3(0, 1, 0), Vec3(14, 30, 14), boxes);
+    CHECK(boxes.size() == 2);
+    bool car = false;
+    for (const auto& b : boxes) car = car || (std::fabs(b.second.y - 1.5) < 0.05 && std::fabs(b.first.x - 0.8) < 0.05);
+    CHECK(car);   // (its roof at 1.5 m)
+    pw.shutdown();
+}
+
+// A SPLASH'S RAY FROM THE SKY (#377: on a tower's upper floor the splashes speckled the office's tiles -- the ray
+// started 30 m over the camera, under the roof, and met the floor). From the rain map's top over the eye, the first
+// thing it meets is the roof; out in the open, the street.
+#include "../src/renderer/cascade_fit.h"
+TEST_CASE(a_splash_ray_meets_the_roof_not_the_office_floor) {
+    PhysicsWorld pw;
+    pw.initialize();
+    pw.addBox(Vec3(20, 0.5, 20), Vec3(0, -0.5, 0), Quat(), BodyMotion::Static);       // the street
+    for (int f = 1; f <= 14; ++f)                                                       // a tower's floor slabs, 4 m apart
+        pw.addBox(Vec3(10, 0.15, 10), Vec3(0, f * 4.0, 0), Quat(), BodyMotion::Static);
+    pw.addBox(Vec3(10, 0.3, 10), Vec3(0, 60.0, 0), Quat(), BodyMotion::Static);       // its roof
+    pw.optimizeBroadPhase();
+    const Vec3 eye(1.0, 22.0 + 1.7, 2.0);   // standing on the 5th floor (its slab top at 20.15 m)
+    Vec3 from, down, hit;
+    rainSkyRay(eye, 3.0, 1.0, 40.0, from, down);
+    CHECK(pw.castRay(from, down, hit));
+    CHECK(std::fabs(hit.y - 60.3) < 0.05);   // the roof's top
+    rainSkyRay(eye, 15.0, 15.0, 40.0, from, down);   // (outside the tower: the street)
+    CHECK(pw.castRay(from, down, hit));
+    CHECK(std::fabs(hit.y) < 0.05);
+    pw.shutdown();
+}
+
+// ...and a car on its wheels (a level's parked sedan, the player's car): its body is one of them, its roof on top
+TEST_CASE(splashes_find_a_cars_roof) {
+    PhysicsWorld pw;
+    pw.initialize();
+    pw.addBox(Vec3(30, 0.5, 30), Vec3(0, -0.5, 0), Quat(), BodyMotion::Static);   // the street
+    PhysicsWorld::VehicleConfig cfg;
+    const PhysicsWorld::VehicleId car = pw.addVehicle(cfg, Vec3(3.0, 1.0, 0.0), Quat::identity());
+    for (int i = 0; i < 120; ++i) pw.update(1.0 / 60.0);
+    std::vector<std::pair<Vec3, Vec3>> boxes;
+    std::vector<PhysicsBodyId> ids;
+    pw.movingBodyBoxes(Vec3(0, 1, 0), Vec3(14, 30, 14), boxes, &ids);
+    // (its body is named: RainSystem lays a car's splashes on its drawn roof, above this chassis, and skips the box)
+    CHECK(ids.size() == boxes.size());
+    CHECK(!ids.empty() && ids[0] == pw.vehicleBody(car));
+    std::printf("    [a car's roof] %zu moving bodies near; the first's top at %.2f m\n", boxes.size(),
+                boxes.empty() ? -1.0 : boxes[0].second.y);
+    CHECK(boxes.size() >= 1);
+    if (!boxes.empty()) {
+        Vec3 hit;
+        const Vec3 mid = (boxes[0].first + boxes[0].second) * 0.5;
+        CHECK(pw.castRay(Vec3(mid.x, boxes[0].second.y + 0.5, mid.z), Vec3(0, -(boxes[0].second.y - boxes[0].first.y) - 0.5, 0), hit));
+        CHECK(hit.y > 0.3);   // (the car, not the street under it)
+    }
+    pw.shutdown();
 }

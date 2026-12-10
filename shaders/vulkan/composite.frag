@@ -9,7 +9,7 @@
 
 layout(set = 1, binding = 0) uniform sampler2D hdrTex;
 layout(set = 1, binding = 1) uniform sampler2D bloomTex;
-layout(set = 1, binding = 2) uniform sampler2D aoTex;
+layout(set = 1, binding = 2) uniform sampler2D aoTex;        // debug view 1 (the scene pass applies it, ADR-0651)
 layout(set = 1, binding = 3) uniform sampler2D ssrTex;
 layout(set = 1, binding = 4) uniform sampler2D depthTex;     // debug views
 layout(set = 1, binding = 5) uniform sampler2D normalTex;    // debug views
@@ -18,21 +18,7 @@ layout(set = 1, binding = 6) uniform sampler2D dofTex;       // DOF-blurred scen
 // The frame's globals (set 0, the mesh passes' block): only its head is read here -- the camera, to
 // rebuild each pixel's world position, and the sky, to light the water (#58). A prefix of a std140 block
 // is layout-compatible with the whole.
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;
-    vec4  shadowParams;
-    vec4  skySunDir;          // xyz toward the sun, w disc intensity
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(push_constant) uniform Push {
     float exposure;
@@ -41,8 +27,8 @@ layout(push_constant) uniform Push {
     float gradeSaturation;
     int   bloomEnabled;
     float bloomIntensity;
-    int   ssaoEnabled;
-    float aoFloor;
+    float taaSharpen;       // the temporal resolve's sharpen (ADR-0661): 0 none
+    int   unused1;          // (the AO multiply's other, gone: mesh.frag occludes the indirect light, ADR-0651)
     int   ssrEnabled;
     int   lensEnabled;
     float lensK1;
@@ -207,7 +193,7 @@ void main() {
             outColor = vec4(s.rgb * s.a, 1.0); return;
         }
         if (pc.debugView == 9) {                 // roughness (G-buffer: what SSR and the rays gate on; black = mirror)
-            outColor = bg ? vec4(0.0, 0.0, 0.3, 1.0) : vec4(vec3(gbufRoughness(texture(normalTex, inUV))), 1.0);
+            outColor = bg ? vec4(0.0, 0.0, 0.3, 1.0) : vec4(vec3(gbufRoughness(gbufFetch(normalTex, inUV))), 1.0);
             return;
         }
         if (pc.debugView == 4) {                 // world normals (G-buffer, encoded)
@@ -242,8 +228,15 @@ void main() {
         hdr = vec3(texture(dofTex, uvR).r, texture(dofTex, uvG).g, texture(dofTex, uvB).b);
     else
         hdr = vec3(texture(hdrTex, uvR).r, texture(hdrTex, uvG).g, texture(hdrTex, uvB).b);
-    if (pc.ssaoEnabled != 0)
-        hdr *= max(texture(aoTex, uvG).r, pc.aoFloor);
+    // THE TEMPORAL RESOLVE'S SHARPEN (ADR-0661): its blend of jittered frames is about a pixel's box filter; give back
+    // a share of each pixel's difference from its four neighbours, kept within their range so no edge rings
+    if (pc.taaSharpen > 0.0) {
+        vec2 t = 1.0 / vec2(textureSize(hdrTex, 0));
+        vec3 n = texture(hdrTex, uvG + vec2(0.0, -t.y)).rgb, s = texture(hdrTex, uvG + vec2(0.0, t.y)).rgb;
+        vec3 e = texture(hdrTex, uvG + vec2(t.x, 0.0)).rgb, w = texture(hdrTex, uvG + vec2(-t.x, 0.0)).rgb;
+        vec3 lo = min(hdr, min(min(n, s), min(e, w))), hi = max(hdr, max(max(n, s), max(e, w)));
+        hdr = clamp(hdr + pc.taaSharpen * (hdr - 0.25 * (n + s + e + w)), lo, hi);
+    }
     if (pc.ssrEnabled != 0) {
         vec4 ssr = texture(ssrTex, uvG);
         hdr = mix(hdr, ssr.rgb, clamp(ssr.a, 0.0, 1.0));

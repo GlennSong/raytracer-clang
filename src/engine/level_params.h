@@ -14,6 +14,7 @@
 #include "procgen/tree.h"             // TreeParams
 #include "procgen/city/city_lots.h"   // LotParams
 #include "procgen/city/water_mesh.h"  // WaterMeshParams
+#include "procgen/sea_state.h"         // SeaStateParams
 #include "lot_citysim.h"              // LotCitysim: the citysim fields the lot pass reads
 
 #include <nlohmann/json.hpp>
@@ -79,6 +80,13 @@ void readLotGrowParams(const LotCitysim& cityJson, LotParams& lots);
 
 // A "water" block ({seaLevel, region | lo/hi, cell, foamBand}).
 WaterMeshParams readWaterParams(const nlohmann::json& w);
+// The sea's rings (ADR-0620): the water block's "rings" {cell, cells, reach}; defaults when absent.
+SeaRingParams readSeaRingParams(const nlohmann::json& w);
+// The sea's state (ADR-0621): the water block's "state" {size, maxFetch, fetchStep, refWind, surfPeriod, surfPeriodMin, surfPeriodMax,
+// and the waves' height, ADR-0632: waveWind [m/s...], waveHeight [m...], heightScale}.
+SeaStateParams readSeaStateParams(const nlohmann::json& w);
+// ...and its body colours by the weather (ADR-0630): "weatherColors" {overcast [r g b], storm [r g b], overcastCover [lo hi], stormRain [lo hi]}
+void readSeaWeatherColors(const nlohmann::json& w, SeaSurface& s);
 
 }  // namespace engine
 

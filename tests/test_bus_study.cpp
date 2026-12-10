@@ -16,6 +16,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "level_heavy.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/citysim/trip_plan.h"
 
@@ -80,6 +81,7 @@ std::map<std::string, Way> parseReason(const std::string& reason, std::string& c
 }  // namespace
 
 TEST_CASE(level_island_bus_study) {
+    if (leveltests::skippedAsHeavy("island_8_nature.json")) return;   // a heavy level: nightly only (ADR-0600)
     crowdtest::LoadedCrowd lc("island_8_nature.json", [](CitySimConfig& c) {
         c.brainPeople = -1;
         c.startHour = 7.5f;
@@ -90,6 +92,18 @@ TEST_CASE(level_island_bus_study) {
     citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr);
     if (!bp) return;
+    // (the weather held for the run, ADR-0611: RT_STUDY_RAIN mm an hour and RT_STUDY_TEMP C everywhere, the wind
+    // RT_STUDY_WIND m/s; left out: fair -- dry, 15 C, still)
+    {
+        citysim::CitySim::Weather w;
+        if (const char* r = std::getenv("RT_STUDY_RAIN")) w.rainMmH = static_cast<float>(std::atof(r));
+        if (const char* t = std::getenv("RT_STUDY_TEMP")) w.air.meanC = static_cast<float>(std::atof(t));
+        if (const char* v = std::getenv("RT_STUDY_WIND")) w.windMs = static_cast<float>(std::atof(v));
+        sim.holdWeather(w);
+        const citysim::CitySim::WeatherHere here = sim.weatherAt(Vec2(-4057.9, -439.6));   // (Saltwood)
+        std::printf("    [study] the weather: rain %.1f mm/h, %.1f C, wind %.1f m/s: feels like %.1f C\n", w.rainMmH, w.air.meanC,
+                    w.windMs, here.feelsLikeC);
+    }
     std::vector<Seen> seen;
     bp->watchPlans([&](Vec2 from, Vec2 to, const std::string& reason) { seen.push_back({from, to, reason}); });
     const int minutes = std::getenv("RT_STUDY_MINUTES") ? std::atoi(std::getenv("RT_STUDY_MINUTES")) : 20;

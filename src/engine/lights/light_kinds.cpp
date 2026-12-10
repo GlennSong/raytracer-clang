@@ -69,4 +69,11 @@ int lightKindId(const char* name) {
     return k;
 }
 
+int lightKindForFitting(const char* fitting) {
+    const LightBook& b = lightBook();
+    for (std::size_t i = 0; i < b.kinds.size(); ++i)
+        if (!b.kinds[i].fitting.empty() && b.kinds[i].fitting == fitting) return static_cast<int>(i);
+    return -1;
+}
+
 }  // namespace engine

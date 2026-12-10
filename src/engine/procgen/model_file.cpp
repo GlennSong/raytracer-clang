@@ -68,6 +68,7 @@ struct Writer {
         if (pm.textured) extras["tile"] = pm.tile;
         if (pm.surface != 0) extras["surface"] = pm.surface;
         if (pm.alphaFoliage) extras["alpha_foliage"] = true;
+        if (pm.indoor) extras["indoor"] = true;
         if (pm.emission.x > 1 || pm.emission.y > 1 || pm.emission.z > 1) extras["emission"] = vec3Json(pm.emission);
         out.extras = extras;
         materials.push_back(out);
@@ -142,7 +143,8 @@ struct Writer {
                 e.rotation = mk.frame.rotation;
                 e.extras = json::object();
                 if (mk.role != "point") e.extras["role"] = mk.role;
-                if (mk.size > 0) e.extras["size"] = mk.size;
+                if (mk.box.x > 0 || mk.box.y > 0 || mk.box.z > 0) e.extras["size"] = vec3Json(mk.box);
+                else if (mk.size > 0) e.extras["size"] = mk.size;
                 push(e, reuse, record, written);
             }
         }
@@ -305,6 +307,7 @@ struct Reader {
             pm->tile = extras.value("tile", pm->tile);
             pm->surface = extras.value("surface", 0);
             pm->alphaFoliage = extras.value("alpha_foliage", false);
+            pm->indoor = extras.value("indoor", false);
             if (extras.contains("emission") && extras["emission"].is_array() && extras["emission"].size() == 3)
                 pm->emission = Vec3(extras["emission"][0].get<double>(), extras["emission"][1].get<double>(), extras["emission"][2].get<double>());
             known = materials.emplace(cm.sourceIndex, pm).first;
@@ -460,7 +463,10 @@ struct Reader {
             ProcMarker mk;
             mk.name = g.name;
             mk.role = extras.value("role", std::string("point"));
-            mk.size = extras.contains("size") ? extras.value("size", 0.0) : (std::abs(s.scale - 1) > 1e-6 ? s.scale : 0.0);
+            if (extras.contains("size") && extras["size"].is_array() && extras["size"].size() == 3)   // a box (a room's)
+                mk.box = Vec3(extras["size"][0].get<double>(), extras["size"][1].get<double>(), extras["size"][2].get<double>());
+            else
+                mk.size = extras.contains("size") ? extras.value("size", 0.0) : (std::abs(s.scale - 1) > 1e-6 ? s.scale : 0.0);
             mk.frame = under;
             if (!m.addMarker(parent, mk)) { error = "two markers named '" + g.name + "' (or a marker with no name)"; return false; }
             return true;

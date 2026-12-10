@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // CDLOD terrain vertex stage (ADR-0036; ports lighting_entry.metal terrainVertexMain).
 // Terrain nodes are world-space meshes with an identity model. The tangent slot
 // carries each vertex's morph target — the position it collapses to on the next-
@@ -12,53 +13,7 @@ layout(location = 2) in vec3 inTangent;   // the morph target: y its height, x a
 layout(location = 3) in vec2 inTexcoord;
 layout(location = 4) in vec3 inColor;
 
-struct Light {
-    vec4 positionIntensity;
-    vec4 directionInner;
-    vec4 colorOuter;
-    vec4 typeRange;
-};
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;
-    vec4  shadowParams;
-    vec4  skySunDir;
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-    vec4  fog;
-    vec4  shadowTint;
-    vec4  wind1;
-    vec4  wind2;
-    vec4  skyMoonDir;         // (sky.frag's members, declared to reach the tail)
-    vec4  skyMoonSun;
-    vec4  skyCelX;
-    vec4  skyCelY;
-    vec4  skyCelZ;
-    vec4  skyStars;
-    vec4  skyCity;
-    vec4  terrainHorizon;     // xy world origin, z 1/extent, w enabled
-    vec4  terrainHorizon2;    // x encodeLo, y encodeHi - encodeLo, z 1: no impostor self-shadow (RT_IMPOSTOR_SELF_SHADOW=0),
-                              // w 1: grass bent to the sky, not its ground (RT_GRASS_GROUND=0)
-    vec4  viewerBoxA;         // the viewer's enclosure (SceneLighting::viewerBox*): xyz centre, w half along u (0: none)
-    vec4  viewerBoxB;         // xy its axis u (x, z), z half across it, w half up
-    vec4  glassMode;          // x 1: glass as a filter (0: the old glass, RT_GLASS=old; 2: none, RT_GLASS=none),
-                              // y the ceiling over the viewer (0: none)
-    vec4  terrainNormal;      // the terrain normal map (binding 5, ADR-0205): xy world origin, z 1/extent, w enabled
-    vec4  terrainNormal2;     // x the camera distance it blends in from, y 1/(the blend's length),
-                              // z 1: no surface relief (RT_TERRAIN_DETAIL=0, ADR-0207)
-    vec4  terrainSurface;     // the cover + macro maps (bindings 6, 7, ADR-0208): xy world origin, z 1/extent, w enabled
-    vec4  terrainSurface2;    // x the camera distance the cover map blends in from, y 1/(the blend's length)
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(push_constant) uniform Push {
     vec4  features[4];     // the material features (ADR-0098); the model is per instance
@@ -80,6 +35,10 @@ layout(location = 5) flat out vec3 outInstanceOrigin;   // mesh.frag's (unused f
 layout(location = 6) out vec3 outUvBlend;
 layout(location = 7) flat out vec4 outImpA;
 layout(location = 8) flat out vec4 outImpB;
+layout(location = 9) flat out float outWet;   // (mesh.frag's: the ground is never wet this way)
+layout(location = 10) out vec4 outCurClip;    // THE MOTION (ADR-0662): the ground moves with the camera alone
+layout(location = 11) out vec4 outPrevClip;
+invariant gl_Position;   // (the depth prepass and the scene pass must agree bit for bit: ADR-0651)
 
 void main() {
     float dist = distance(g.cameraPosition.xyz, inPosition);
@@ -103,4 +62,7 @@ void main() {
     outUvBlend = vec3(0.0);
     outImpA = vec4(0.0);
     outImpB = vec4(0.0);
+    outWet = 0.0;
+    outCurClip = g.viewProjectionNoJitter * vec4(worldPos, 1.0);
+    outPrevClip = g.prevViewProjection * vec4(worldPos, 1.0);
 }

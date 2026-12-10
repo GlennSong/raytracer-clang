@@ -320,6 +320,7 @@ Entity CityVehicleSystem::promote(engine::FrameContext& ctx, const Ambient& targ
     r.material.metallic = 0.4f;
     r.material.roughness = 0.5f;
     r.material.opacity = 1.0f;
+    r.drawClass = engine::DrawClass::SimBody;   // (a body moving through: no cover in the rain map, #377 review 2)
     world.add<Renderable>(e, r);
 
     Vehicle v;
@@ -340,6 +341,7 @@ Entity CityVehicleSystem::promote(engine::FrameContext& ctx, const Ambient& targ
         pr.material.metallic = metallic;
         pr.material.roughness = roughness;
         pr.material.opacity = opacity;
+        pr.drawClass = engine::DrawClass::SimBody;
         world.add<Renderable>(pe, pr);
         v.bodyParts.push_back(pe);
     };

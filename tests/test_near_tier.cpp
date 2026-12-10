@@ -994,6 +994,9 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     Rig rig("river_town", false);
     CHECK(rig.ok);
     if (!rig.ok) return;
+    // THE WEATHER HELD FAIR (ADR-0610): the trips set out in the sim's own weather, which only the sky's copy changes.
+    // The rig runs no sky, so it is fair already; stated, so a rig that gains one cannot move this case's pins (#371).
+    rig.city.simMutable().holdWeather(citysim::CitySim::Weather{});   // (fair, dry and mild: ADR-0611)
     rig.withBridge = std::getenv("RT_NEAR_NO_BRIDGE") == nullptr;   // (the viewer's kinematic boxes: ADR-0449)
     // (the city stepped as the app steps it, eight fixed steps a frame as the viewer runs at `sim speed 16`, the probe's:
     // ADR-0450 found the boxes went stale on such frames. RT_NEAR_STEPS_PER_FRAME sets another number.)

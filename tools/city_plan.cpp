@@ -643,8 +643,9 @@ int main(int argc, char** argv) {
                 else terrain.erase("settled");
             }
             level["terrain"] = terrain;
-            // the nature level's fields and light (ADR-0132): its grass layers, and its lighting (tuned for the forest)
-            for (const char* k : {"grass", "grassLayers", "lighting"})
+            // the nature level's fields and light (ADR-0132): its grass layers, and its lighting (tuned for the forest);
+            // and its render block, the draw distances by class (ADR-0585: the island re-plans from itself)
+            for (const char* k : {"grass", "grassLayers", "lighting", "render"})
                 if (natureLevel.contains(k)) level[k] = natureLevel[k];
             nlohmann::json water = level.value("water", nlohmann::json::object());
             water["seaLevel"] = w.terrain.value("seaLevel", 0.0);

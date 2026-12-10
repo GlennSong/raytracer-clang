@@ -680,6 +680,77 @@ double islandLand(const TerrainParams& params, const Noise& noise, double worldX
     return land;
 }
 
+double islandOffshore(const TerrainParams& params, const Noise& noise, double worldX, double worldZ) {
+    const TerrainParams::Island& I = params.island;
+    const double dx = worldX - I.cx, dz = worldZ - I.cz;
+    const double a = I.angleDeg * 3.14159265358979 / 180.0, ca = std::cos(a), sa = std::sin(a);
+    const double u = dx * ca + dz * sa, v = -dx * sa + dz * ca;
+    const double d = std::sqrt((u / (I.radius * I.aspect)) * (u / (I.radius * I.aspect)) + (v / I.radius) * (v / I.radius));
+    const double n = noise.warpedFbm2(worldX * I.coastScale + 17.3, worldZ * I.coastScale - 9.1, 0.6, 4);
+    // the outline's field, out to sea, in metres (the across-axis radius: the short way out is the near coast's)
+    double out = std::max(-((1.0 - d) + I.coastNoise * n), 0.0) * I.radius;
+    if (I.penDeg > -1e8) {   // the peninsula's own: past its sides and its tip
+        const double pa = I.penDeg * 3.14159265358979 / 180.0, pc = std::cos(pa), ps = std::sin(pa);
+        const double along = dx * pc + dz * ps, lat = -dx * ps + dz * pc;
+        const double eu = pc * ca + ps * sa, ev = -pc * sa + ps * ca;
+        const double rCoast = 1.0 / std::sqrt((eu / (I.radius * I.aspect)) * (eu / (I.radius * I.aspect)) + (ev / I.radius) * (ev / I.radius));
+        const double tip = rCoast * 0.75 + I.penLength;
+        if (along > rCoast * 0.5) {
+            const double side = std::max(std::fabs(lat) - 1.1 * I.penWidth, 0.0), past = std::max(along - tip, 0.0);
+            out = std::min(out, std::hypot(side, past));
+        }
+    }
+    return out;
+}
+
+namespace {
+// the reefs' mask `d` metres out: patches over reefCover of the shelf between reefFrom and reefTo -- the upper tail of
+// a warped fbm (its value ~0.5 +- 0.07: the cut for a share `cover` is 0.5 + 0.07 z, z the normal quantile; Shore's
+// approximation), its edge broken by a finer noise. (Ridged noise, the first cut, drew winding worms, not reefs.)
+double seabedReefMask(const TerrainParams::Island& I, const Noise& noise, double d, double worldX, double worldZ) {
+    const TerrainParams::Island::Seabed& S = I.seabed;
+    if (S.reefCover <= 0.0 || d <= S.reefFrom || d >= S.reefTo) return 0.0;
+    const double p = 1.0 - std::clamp(S.reefCover, 0.01, 0.5);
+    const double z = 5.5556 * (1.0 - std::pow((1.0 - p) / p, 0.1349));
+    const double cut = 0.5 + 0.07 * z;
+    const double f = 0.5 + 0.5 * noise.warpedFbm2(worldX * S.reefScale + 41.0, worldZ * S.reefScale - 23.0, 0.8, 4);
+    const double e = 0.5 + 0.5 * noise.noise2(worldX * S.reefScale * 6.0 + 7.0, worldZ * S.reefScale * 6.0 - 3.0);
+    return smoothstep(cut, cut + 0.012, f + 0.015 * (e - 0.5)) * smoothstep(S.reefFrom, S.reefFrom + 120.0, d) *
+           (1.0 - smoothstep(S.reefTo - 250.0, S.reefTo, d));
+}
+
+// THE SEABED (ADR-0631): the floor `d` metres out from the coast
+double seabedHeight(const TerrainParams::Island& I, const Noise& noise, double d, double worldX, double worldZ) {
+    const TerrainParams::Island::Seabed& S = I.seabed;
+    const double s0 = std::max(S.faceSoft, 1.0), W = std::max(S.shelfWidth, 1.0);
+    const double base0 = std::cbrt(s0 * s0);
+    const double A = I.shelfDepth / (std::cbrt((W + s0) * (W + s0)) - base0);
+    double h;
+    if (d <= W) h = -A * (std::cbrt((d + s0) * (d + s0)) - base0);   // Dean's beach, softened at its face
+    else h = -I.shelfDepth - (S.oceanDepth - I.shelfDepth) * smoothstep(0.0, 1.0, (d - W) / std::max(S.slopeWidth, 1.0));
+    // the bars: ridges along the coast, broken here and there along it
+    double x = S.barFirst;
+    for (int k = 0; k < S.bars; ++k, x *= S.barGrowth) {
+        const double along = 0.5 + 0.5 * noise.noise2(worldX * 0.004 + 3.1 * k, worldZ * 0.004 - 1.7 * k);
+        const double gap = smoothstep(S.barBreak - 0.15, S.barBreak + 0.15, along);
+        const double t = (d - x) / std::max(S.barWidth * (1.0 + 0.3 * k), 1.0);
+        h += S.barHeight * (1.0 + 0.4 * k) * std::exp(-t * t) * gap;
+    }
+    // the reefs: ridged noise on the shelf, rising to near the surface
+    if (const double m = seabedReefMask(I, noise, d, worldX, worldZ); m > 0.0) {
+        const double top = -S.reefTop - 0.8 * (0.5 + 0.5 * noise.noise2(worldX * 0.03, worldZ * 0.03));
+        h = std::max(h, h + (top - h) * m);
+    }
+    return h;
+}
+
+}  // namespace
+
+double seabedReefAt(const TerrainParams& params, const Noise& noise, double worldX, double worldZ) {
+    if (!params.island.on || !params.island.seabed.on || islandLand(params, noise, worldX, worldZ) > 0.0) return 0.0;
+    return seabedReefMask(params.island, noise, islandOffshore(params, noise, worldX, worldZ), worldX, worldZ);
+}
+
 namespace {
 // the ordinary relief layers: fbm, tilt, mountains, the range, the ridge network
 double reliefHeight(const TerrainParams& params, const Noise& noise, double worldX, double worldZ) {
@@ -779,8 +850,12 @@ double terrainBaseHeight(const TerrainParams& params, const Noise& noise,
         const double relief = reliefHeight(params, noise, worldX, worldZ);
         const TerrainParams::Island& I = params.island;
         const double land = islandLand(params, noise, worldX, worldZ);
-        if (land <= 0.0)   // the sea: a shelf falling away from the coast
+        if (land <= 0.0) {   // the sea: a shelf falling away from the coast
+            if (I.seabed.on)   // ...a real one (ADR-0631)
+                return seabedHeight(I, noise, islandOffshore(params, noise, worldX, worldZ), worldX, worldZ) - 0.6 +
+                       0.6 * noise.noise2(worldX * 0.01, worldZ * 0.01);
             return -I.shelfDepth * smoothstep(0.0, 0.12, -land) - 0.6 + 0.6 * noise.noise2(worldX * 0.01, worldZ * 0.01);
+        }
         double h = I.plainHeight * smoothstep(0.0, 0.16, land) + relief * smoothstep(0.02, 0.32, land);
         if (I.cliffHeight > 0.0) {   // the cliff coast: a plateau right to the edge, then the drop
             double ang = std::atan2(worldZ - I.cz, worldX - I.cx) * 180.0 / 3.14159265358979;

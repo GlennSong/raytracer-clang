@@ -1,4 +1,5 @@
 #include "city_sim.h"
+#include "../../engine/sky/weather_sim.h"   // the weather's field (ADR-0611)
 #include "../../sim_phase.h"   // the guard on shared mutators (ADR-0560)
 #include "city_car.h"
 #include "city_brain.h"     // kerbSpacesOffered, kKerbLaneEndMargin: where a household's car stands (ADR-0573)
@@ -599,6 +600,11 @@ void CitySim::build(int pedCount, uint32_t seed) {
     rebuildTransit();
     brain_.reset();   // the resident with the agent brain names the old agents too (startBrain makes it again)
     agents_.clear();
+    // (the wet and the covered name the old city's people: a new one's are dry and out in the open -- #377 review)
+    wetPeople_.clear();
+    wetScratch_.clear();
+    covered_.clear();
+    anyWet_ = false;
     sensed_.clear();
     externalObstacles_.clear();   // a REBUILD must not keep the previous level's
     staticObstacles_.clear();     // player/pole positions as phantom obstacles
@@ -2819,6 +2825,9 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
         a.tickFromHeading = a.heading;
     }
     stepTick(simDt, hoursPerSecond);
+    // (ADR-0616: serially, after the tick's phases; no plan reads it -- in the world's seconds, the clock the ground
+    //  soaks and dries by, so a person wets as the street does: #377 review 6)
+    stepWetness(hoursPerSecond > 0.0 ? simDt * hoursPerSecond * 3600.0 : simDt);   // (a held clock: the weather's 1:1)
     // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
     // each is into its agent); with none handed over it ticks an empty world.
     if (drivingV2_) {
@@ -3672,6 +3681,76 @@ Vec2 CitySim::loopPoint(int loop, Real s, Vec2* tangent) const {
     const Real t = seg > 1e-9 ? (s - L.cum[k]) / seg : 0;
     if (tangent) *tangent = seg > 1e-9 ? (b - a) * (1.0 / seg) : Vec2(1, 0);
     return a + (b - a) * t;
+}
+
+bool CitySim::rainingAnywhere() const {
+    if (weather_.rainMmH > 0.0f) return true;
+    const engine::WeatherSim* f = weather_.field.get();
+    if (!f || !f->ready()) return false;
+    if (weather_.field != rainFieldSeen_) {   // (a new field is handed over every 30 weather-seconds: looked over once)
+        rainFieldSeen_ = weather_.field;
+        rainFieldAny_ = false;
+        for (float r : f->rain()) if (r > 0.0f) { rainFieldAny_ = true; break; }
+    }
+    return rainFieldAny_;
+}
+
+// PEOPLE GETTING WET (ADR-0616): out on the street in the rain and not under cover, a person soaks at the rain falling
+// where they are against `soakMm`; out of it they dry, faster indoors (or riding) than outside. Serially, after the
+// tick: the same at 1 thread or 24. On a fair day with nobody wet it does nothing at all.
+void CitySim::stepWetness(Real dt) {
+    const bool raining = rainingAnywhere();
+    if (dt <= 0 || (!raining && !anyWet_)) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    // ONLY WHO CAN CHANGE (ADR-0617): the street's people (they may be rained on) and whoever is still wet (they dry);
+    // a dry person indoors, or dry and out of the rain, stays exactly 0 -- not one of the city's 100k is visited for it
+    if (outsideScratch_.size() != agents_.size()) outsideScratch_.assign(agents_.size(), 0);
+    const auto rainAt = [&](engine::Vec2 p) {   // (the rain only: weatherAt's wind and warmth are not wanted here)
+        const engine::WeatherSim* f = weather_.field.get();
+        return f && f->ready() ? f->rainAt(p.x, p.y) : weather_.rainMmH;
+    };
+    wetScratch_.clear();
+    for (int i : street_) {
+        if (i < 0 || i >= static_cast<int>(agents_.size())) continue;
+        outsideScratch_[static_cast<std::size_t>(i)] = 1;
+        Agent& a = agents_[static_cast<std::size_t>(i)];
+        // under cover: a shelter's bench (the stop's own seats, ADR-0575), or the rain map's say near the camera
+        const bool bench = a.tripSeat >= 0 && a.seatPhase == 2 && a.tripSeat < static_cast<int>(seats_.size()) &&
+                           (seats_[static_cast<std::size_t>(a.tripSeat)].tags & spot_tag::kTransit) != 0;
+        const bool covered = bench || std::binary_search(covered_.begin(), covered_.end(), a.uid);
+        const float rain = raining && !covered ? rainAt(a.pos) : 0.0f;
+        if (a.wet <= 0.0f && rain <= 0.0f) continue;   // (dry and out of the rain: stays 0)
+        a.wet = engine::personWetAfter(a.wet, rain, false, covered, dt, personWet_);
+        if (a.wet > 0.0f) wetScratch_.push_back(i);
+    }
+    for (int i : wetPeople_) {   // (last tick's wet who are not out on the street now: indoors or riding, drying)
+        if (i < 0 || i >= static_cast<int>(agents_.size()) || outsideScratch_[static_cast<std::size_t>(i)]) continue;
+        Agent& a = agents_[static_cast<std::size_t>(i)];
+        a.wet = engine::personWetAfter(a.wet, 0.0f, true, false, dt, personWet_);
+        if (a.wet > 0.0f) wetScratch_.push_back(i);
+    }
+    for (int i : street_) if (i >= 0 && i < static_cast<int>(agents_.size())) outsideScratch_[static_cast<std::size_t>(i)] = 0;
+    std::sort(wetScratch_.begin(), wetScratch_.end());   // (one entry each, in index order: the same at any thread count)
+    wetScratch_.erase(std::unique(wetScratch_.begin(), wetScratch_.end()), wetScratch_.end());
+    wetPeople_.swap(wetScratch_);
+    anyWet_ = !wetPeople_.empty();
+    wetnessMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
+CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {
+    WeatherHere h;
+    const Weather& w = weather_;
+    if (w.field && w.field->ready()) {
+        float u = 0, v = 0;
+        w.field->windAt(at.x, at.y, u, v);
+        h.rainMmH = w.field->rainAt(at.x, at.y);
+        const float air = engine::temperatureHereC(w.air, w.field->coverAt(at.x, at.y), w.field->heightAt(at.x, at.y));
+        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v));
+    } else {
+        h.rainMmH = w.rainMmH;
+        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs);
+    }
+    return h;
 }
 
 void CitySim::releaseSeat(Agent& a) {

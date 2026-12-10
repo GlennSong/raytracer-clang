@@ -485,6 +485,10 @@ furniture_library.room_safe         = prefab({ 0.42, 0.30, 0.43 }, "storage", { 
 furniture_library.iv_stand          = prefab({ 0.50, 1.70, 0.55 }, "fixture", { "drip" }, 0.2)
 furniture_library.exam_lamp         = prefab({ 0.54, 1.81, 1.04 }, "fixture", { "exam_lamp" }, 0.3)
 
+-- THE CORNELL HOUSE's blocks (cornell_block.lua, ADR-0655), which its Cornell room stands at their spots
+furniture_library.cornell_tall_block  = prefab({ 1.65, 3.30, 1.65 }, "decor", { "cornell" }, 0.3)
+furniture_library.cornell_short_block = prefab({ 1.65, 1.65, 1.65 }, "decor", { "cornell" }, 0.3)
+
 -- A CHILD'S ROOM's pieces (kids_room.lua), which the `child_room` program places (furniture_rooms.lua)
 furniture_library.kids_bed   = prefab({ 0.96, 0.75, 1.80 }, "sleeping", { "child" }, 0.5)
 furniture_library.bunk_bed   = prefab({ 1.10, 1.75, 1.97 }, "sleeping", { "child", "bunk" }, 0.6)

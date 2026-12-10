@@ -154,7 +154,9 @@ json islandTerrainBlock(uint32_t seed, double half) {
                     {"coastNoise", 0.2 + 0.08 * r(11)}, {"coastScale", 0.0003 + 0.0001 * r(12)},
                     {"peninsula", {{"bearing", penBearing}, {"length", 3000 + 1500 * r(13)}, {"width", 800 + 400 * r(14)}}},
                     {"cliffs", {{"from", wrap360(cliffMid - cliffSpan * 0.5)}, {"to", wrap360(cliffMid + cliffSpan * 0.5)}, {"height", 70 + 60 * r(15)}}},
-                    {"plainHeight", 12}, {"shelfDepth", 45}}},
+                    {"plainHeight", 12}, {"shelfDepth", 45},
+                    // THE SEABED (ADR-0631): a real one past the coast -- a re-plan writes it, so the level keeps it
+                    {"seabed", {{"barHeight", 2.0}, {"barWidth", 25.0}, {"reefCover", 0.12}, {"reefScale", 0.003}}}}},
         // THE WEATHERED GROUND (ADR-0126; island_8_weathered's block): Hawaii's look is its valleys -- deep,
         // branching, down from the ridge -- and a road over the range wants them (it climbs a valley to the
         // saddle, not across every ridge)

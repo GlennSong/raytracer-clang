@@ -666,6 +666,9 @@ return {
   salon_trolley = { model = "salon_trolley", physics = { body = "static" } },
   towel_shelf = { model = "towel_shelf", physics = { body = "static" } },
   kids_bed = { model = "kids_bed", physics = { body = "static" } },
+  -- the Cornell house's blocks (cornell_block.lua; furniture_library.lua's pieces of these names, ADR-0655)
+  cornell_tall_block = { model = "cornell_tall_block", physics = { body = "static" } },
+  cornell_short_block = { model = "cornell_short_block", physics = { body = "static" } },
   kids_bed_red = { model = "kids_bed_red", physics = { body = "static" } },
   bunk_bed = { model = "bunk_bed", physics = { body = "static" } },
   kids_desk = { model = "kids_desk", physics = { body = "static" } },
@@ -680,4 +683,11 @@ return {
   yoga_mats = { model = "yoga_mats", physics = { body = "static" } },
   mirror_wall = { model = "mirror_wall", physics = { body = "static" } },
   gym_bench = { model = "gym_bench", physics = { body = "static" } },
+  -- THE CORNELL BOX (cornell_box.lua, ADR-0652): rooms of their own (the model's `room` marker) for testing the light;
+  -- the lamp's light is a `cornell_panel`, kept to the room. The sun box has no lamp: only the sun through its window
+  cornell_box = { model = "cornell_box", physics = { body = "static" }, draw = { class = "structure" },
+    lights = { { at = "lamp", kind = "cornell_panel" } } },
+  cornell_box_sun = { model = "cornell_box_sun", physics = { body = "static" }, draw = { class = "structure" } },
+  cornell_box_mirror = { model = "cornell_box_mirror", physics = { body = "static" }, draw = { class = "structure" },
+    lights = { { at = "lamp", kind = "cornell_panel" } } },
 }

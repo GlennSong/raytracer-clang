@@ -5,6 +5,7 @@
 #include "../audio/footsteps.h"
 #include "../audio/audio_engine.h"
 #include "../procgen/noise.h"
+#include "../terrain_ground.h"
 
 #include <array>
 #include <cstdint>
@@ -63,9 +64,8 @@ private:
     double hereTimer_ = 0.0;
     sfx::Ground groundHere_ = sfx::Ground::Concrete;
     double slopeHere_ = 1.0;
-    std::unique_ptr<Noise> noise_;   // the terrain's, for levels drawn from the field (not a baked pyramid)
-    uint32_t noiseSeed_ = 0;
-    double groundHeight(const TerrainLodConfig& cfg, double x, double z);
+    TerrainGround ground_;   // (the ground's height: terrain_ground.h, shared)
+    double groundHeight(const TerrainLodConfig& cfg, double x, double z) { return ground_.at(cfg, x, z); }
 };
 
 }  // namespace engine

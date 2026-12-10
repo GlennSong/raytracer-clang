@@ -184,6 +184,9 @@ struct Renderable {
     // Per-draw DATA on the model's bottom row (Mat4::m[3][0]), as an instance carries it, for a material flag that
     // reads it -- a vehicle's lit-lamp mask under FLAG_LAMP_STATE (ADR-0342). 0: none.
     float instanceData = 0.0f;
+    // ...and how WET what it draws is (a person, ADR-0616), on the bottom row's third place (Mat4::m[3][2]): mesh.vert
+    // reads it off every mesh but grass (whose row is its own). 0: dry.
+    float instanceWet = 0.0f;
 };
 
 // A MODEL INSTANCE (#191, step 7): one copy of a model in the world, made by stamping a prefab (prefab_stamp.h).
@@ -312,6 +315,17 @@ struct InstanceGroup {
         transforms.push_back(m);
         ids.push_back(id);
     }
+    // ITS MEMBERS AREA BY AREA (ADR-0587; the city's car groups, each a model's cars across the whole island): when its
+    // owner lays the members out an area at a time, each area's run of members -- [begin, end) of `transforms` -- and
+    // the sphere round them, so the renderer passes over a run whose sphere it cannot see, as it does a whole group by
+    // `boundsCenter`. Empty: the group is tested member by member inside its one sphere. The owner keeps it right
+    // whenever it changes `transforms` (the renderer ignores runs past the members' end).
+    struct Run {
+        uint32_t begin = 0, end = 0;
+        Vec3 centre;
+        Real radius = 0;
+    };
+    std::vector<Run> runs;
 };
 
 // A GRASS FIELD around the camera (GrassSystem, the flora plan): clumps of geometry blades
@@ -803,6 +817,14 @@ struct Vehicle {
         panels[static_cast<std::size_t>(i)].target = panels[static_cast<std::size_t>(i)].open;
         panels[static_cast<std::size_t>(i)].hold = hold;
     }
+};
+
+// HOW WET THE PLAYER IS (ADR-0616): the city's people carry theirs in the sim (Agent::wet); the player, not one of them,
+// carries this, stepped by the same rule (sky/wetness.h personWetAfter: WeatherSimSystem). `covered`: the rain map's
+// last answer at their head (CityRenderSystem asks it with the people's), out of doors but under a roof or a tree.
+struct Wetness {
+    float wet = 0.0f;
+    bool covered = false;
 };
 
 // Marks a player entity currently seated in a vehicle (ADR-0059). PlayerSystem

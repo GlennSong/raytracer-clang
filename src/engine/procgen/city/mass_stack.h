@@ -27,7 +27,9 @@ struct Curve {
 
 // How an entry's section moves up its storeys: scaled along its axes `u` / `v` about `pivot`, rotated about it by
 // `rot` degrees, then slid along `u` / `v`. The axes are the entry's own (a rectangle's, the plan's box's).
-struct Transform {
+// (StackTransform, not Transform: engine::Transform is the entity component (components.h); one name in one
+// namespace is the one-definition-rule fault ADR-0600 fixed for Section.)
+struct StackTransform {
     Curve rot, scaleU, scaleV, slideU, slideV;
     Vec2 pivot{0, 0};
     Vec2 u{1, 0}, v{0, 1};
@@ -41,7 +43,7 @@ struct StackEntry {
     Section section;
     int k0 = 0, k1 = 0;              // the storeys it covers, inclusive (0 = the ground storey)
     Relation rel = Relation::Nest;
-    Transform xf;
+    StackTransform xf;
     Real minOverlap = 0.6;           // Support: the fraction of a storey's area resting on the one below
     Real maxOverhang = 6.0;          // Support: how far a storey may hang past the one below (m)
     bool varies() const { return !xf.identity(); }

@@ -8,6 +8,7 @@
 #include "city_walk_points.h"   // the sim's walk points: places on the road model's walks (the street map's nodes were)
 #include "agent_grid.h"
 #include "agent_id.h"
+#include "../../engine/sky/wetness.h"   // PersonWetRules, personWetAfter (ADR-0616)
 #include "activities.h"
 #include "city_goals.h"
 #include "city_roles.h"   // every resident's day comes from its role (RoleCatalog, buildDayTable)
@@ -21,6 +22,7 @@
 #include "city_buses.h"           // the people on the buses (ADR-0484)
 #include "city_poses.h"           // where the city's bodies are each fixed step (ADR-0454)
 #include "../../engine/spot_book.h"  // who is using which spot: the city's people and the player (ADR-0576)
+#include "../../engine/weather_cycle.h"   // AirTemperature (ADR-0611)
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -40,6 +42,8 @@ struct CityResident;   // ...a resident with the agent brain
 struct CityHousehold;  // ...and the residents who share a household's cars (ADR-0443)
 class World;           // world.h: the entities, the households' cars among them (ADR-0444)
 }  // namespace engine
+
+namespace engine { class WeatherSim; }   // (the weather's field the trips read, ADR-0611)
 
 namespace citysim {
 
@@ -184,6 +188,10 @@ struct Agent {
     // A SEAT this trip is for (CitySim::seats_, reserved by this agent), -1 for none; and where the agent is in
     // using it: 0 not, 1 walking from the path to it, 2 sitting, 3 walking back to `seatBack` (the path).
     int tripSeat = -1;
+    // HOW WET THEY ARE (ADR-0616, #377 step 6): 0 dry .. 1 soaked through, the one value every way of drawing them reads.
+    // Out in the rain it rises, under cover (indoors, riding, a shelter's bench, a roof the rain map sees over their
+    // head near the camera) it falls (CitySim::stepWetness, serially after each tick). No plan reads it (yet).
+    float wet = 0.0f;
     uint8_t seatPhase = 0;
     engine::Vec2 seatBack{0, 0};
     float loopS = 0;   // running a loop (a Jog spot): how far round it (m)
@@ -425,6 +433,43 @@ public:
     // made the travel window 12.5x too wide and launched roughly three quarters
     // of the population onto the road at load.
     void setHoursPerSecond(Real h) { hoursPerSecond_ = h; }
+    // THE WEATHER the city's trips set out in (ADR-0610, ADR-0611): the sim's own copy -- the sky's state, the hour's air
+    // and the simulation's last field (its rain, cloud, wind and ground by place). Set between ticks -- the city's step
+    // copies the sky's in (WeatherNow, WeatherField) unless a test holds its own -- and only read during one, so a plan
+    // made in a tick reads one weather, whatever the threads. With no field (no simulation: the tests) it is the same
+    // everywhere: `rainMmH` and `windMs` as given, the air's own temperature.
+    struct Weather {
+        int kind = 1;                     // engine::WeatherKind: 0 clear, 1 fair, 2 overcast, 3 storm
+        engine::AirTemperature air;       // the hour's (a fair default: 15 C, no swing)
+        std::shared_ptr<const engine::WeatherSim> field;
+        float rainMmH = 0.0f, windMs = 0.0f;
+    };
+    struct WeatherHere {
+        float rainMmH = 0.0f, feelsLikeC = 15.0f;
+    };
+    void setWeather(Weather w) { weather_ = std::move(w); }
+    // hold the weather as set (a test's): the sky's is not copied in
+    void holdWeather(Weather w) { weather_ = std::move(w); weatherHeld_ = true; }
+    bool weatherHeld() const { return weatherHeld_; }
+    const Weather& weather() const { return weather_; }
+    // the rain falling and how cold it feels at `at` (the wind chilling cold air)
+    WeatherHere weatherAt(engine::Vec2 at) const;
+    // PEOPLE GETTING WET (ADR-0616): how fast a person soaks and dries (wetness.lua `people`, handed in by the city's step)
+    using PersonWetRules = engine::PersonWetRules;   // (sky/wetness.h: the one rule, the player's too)
+    void setPersonWetRules(const PersonWetRules& r) { personWet_ = r; }
+    const PersonWetRules& personWetRules() const { return personWet_; }
+    // WHO IS UNDER COVER near the camera (the rain map's answer at their heads, read back from the GPU: CityRenderSystem):
+    // set between ticks -- like the weather -- by agent id, and read by each tick's wetness until the next answers
+    // replace it (or an empty one clears it). The input depends on where the camera is, as the near tier does; without
+    // it (headless, no GPU) nobody is.
+    void setCovered(std::vector<AgentId> covered) {
+        covered_ = std::move(covered);
+        std::sort(covered_.begin(), covered_.end());
+    }
+    // is it raining anywhere the sim's people are (the weather's rate, or any cell of its field)
+    bool rainingAnywhere() const;
+    double wetnessMs() const { return wetnessMs_; }   // stepWetness's time so far, ms (RT_DUMP_STATS, ADR-0617)
+    std::size_t wetPeopleCount() const { return wetPeople_.size(); }
     // The clock's hour now (the level's start hour, at load).
     void setClock(Real hours) {
         clockHours_ = std::fmod(hours, Real(24));
@@ -1319,6 +1364,17 @@ public:
 private:
     std::vector<SeatSpot> seats_;
     std::shared_ptr<engine::SpotBook> book_ = std::make_shared<engine::SpotBook>();
+    Weather weather_;   // (fair until told: setWeather)
+    PersonWetRules personWet_;
+    std::vector<AgentId> covered_;                        // (setCovered: sorted, until replaced)
+    bool anyWet_ = false;                                 // (anyone wet: the wetness loop runs while true or it rains)
+    mutable std::shared_ptr<const engine::WeatherSim> rainFieldSeen_;   // (rainingAnywhere: the field last looked at -- held, as a freed one's address can come back -- and its answer)
+    mutable bool rainFieldAny_ = false;
+    std::vector<uint8_t> outsideScratch_;
+    std::vector<int> wetPeople_, wetScratch_;   // (the wet, by agent index, in order: who dries though not outside)
+    double wetnessMs_ = 0;                      // (stepWetness's time, summed: RT_DUMP_STATS, ADR-0617)
+    void stepWetness(Real dt);
+    bool weatherHeld_ = false;
     struct Loop { std::vector<engine::Vec2> pts; std::vector<Real> cum; Real length = 0; };
     std::vector<Loop> loops_;
     std::vector<ActivityArea> areas_;

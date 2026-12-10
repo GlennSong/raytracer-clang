@@ -132,6 +132,17 @@ TerrainParams readTerrainParams(const json& t) {
             I.cliffFromDeg = c.value("from", 0.0); I.cliffToDeg = c.value("to", 0.0); I.cliffHeight = c.value("height", 0.0);
         }
         I.plainHeight = il.value("plainHeight", I.plainHeight); I.shelfDepth = il.value("shelfDepth", I.shelfDepth);
+        if (il.contains("seabed") && il["seabed"].is_object()) {   // ADR-0631
+            const json& sb = il["seabed"];
+            TerrainParams::Island::Seabed& S = I.seabed;
+            S.on = sb.value("on", true);
+            S.shelfWidth = sb.value("shelfWidth", S.shelfWidth); S.slopeWidth = sb.value("slopeWidth", S.slopeWidth);
+            S.oceanDepth = sb.value("oceanDepth", S.oceanDepth); S.faceSoft = sb.value("faceSoft", S.faceSoft);
+            S.bars = sb.value("bars", S.bars); S.barFirst = sb.value("barFirst", S.barFirst); S.barGrowth = sb.value("barGrowth", S.barGrowth);
+            S.barHeight = sb.value("barHeight", S.barHeight); S.barWidth = sb.value("barWidth", S.barWidth); S.barBreak = sb.value("barBreak", S.barBreak);
+            S.reefCover = sb.value("reefCover", S.reefCover); S.reefScale = sb.value("reefScale", S.reefScale);
+            S.reefTop = sb.value("reefTop", S.reefTop); S.reefFrom = sb.value("reefFrom", S.reefFrom); S.reefTo = sb.value("reefTo", S.reefTo);
+        }
     }
     if (t.contains("range") && t["range"].is_object()) {
         const auto& r = t["range"];
@@ -171,6 +182,11 @@ TerrainParams readTerrainParams(const json& t) {
             gp.heathScale = hj.value("scale", gp.heathScale);
         }
         if (t.value("erode", false)) gp.maps = weatheredMapsFor(t);   // ADR-0128: nullptr unless weathered
+        if (p.island.on && p.island.seabed.on) {   // ADR-0631: the seabed's reefs are rock
+            const auto tp = std::make_shared<const TerrainParams>(p);
+            const auto tn = std::make_shared<const Noise>(t.value("seed", 0u));   // (the terrain's own noise: its block's seed)
+            gp.seabedReef = [tp, tn](double x, double z) { return seabedReefAt(*tp, *tn, x, z); };
+        }
         if (t.contains("trails") && t["trails"].is_array())                 // ADR-0134: the hiking trails
             gp.trails = std::make_shared<const TrailNetwork>(TrailNetwork::fromJson(t["trails"]));
         if (t.contains("settled") && t["settled"].is_array()) {             // ADR-0313: a beach town's ground, not sand
@@ -471,6 +487,8 @@ void readLotGrowParams(const LotCitysim& cityJson, LotParams& lots) {
             named.at = Vec2(r.at("at")[0].get<double>(), r.at("at")[1].get<double>());
             named.recipe = r.value("recipe", std::string());
             named.whole = r.value("whole", true);
+            named.floors = std::max(0, r.value("floors", 0));
+            if (r.contains("curtain") && r.at("curtain").is_boolean()) named.curtain = r.at("curtain").get<bool>() ? 1 : 0;
             if (!named.recipe.empty()) lots.recipeAt.push_back(named);
         }
     lots.recipeStairs = stairPlaceOf(cityJson.value("stairs", std::string()));
@@ -644,6 +662,51 @@ WaterMeshParams readWaterParams(const json& w) {
     wp.foamBand = w.value("foamBand", wp.foamBand);
     wp.surfBand = w.value("surfBand", wp.surfBand);
     return wp;
+}
+
+SeaRingParams readSeaRingParams(const json& w) {
+    SeaRingParams r;
+    if (!w.contains("rings") || !w["rings"].is_object()) return r;
+    const json& j = w["rings"];
+    r.cell = j.value("cell", r.cell);
+    r.cells = j.value("cells", r.cells);
+    r.reach = j.value("reach", r.reach);
+    return r;
+}
+
+SeaStateParams readSeaStateParams(const json& w) {
+    SeaStateParams p;
+    if (!w.contains("state") || !w["state"].is_object()) return p;
+    const json& j = w["state"];
+    p.size = j.value("size", p.size);
+    p.maxFetch = j.value("maxFetch", p.maxFetch);
+    p.fetchStep = j.value("fetchStep", p.fetchStep);
+    p.refWind = j.value("refWind", p.refWind);
+    p.surfPeriod = j.value("surfPeriod", p.surfPeriod);
+    p.surfPeriodMin = j.value("surfPeriodMin", p.surfPeriodMin);
+    p.surfPeriodMax = j.value("surfPeriodMax", p.surfPeriodMax);
+    p.surfSpacingPerSecond = j.value("surfSpacingPerSecond", p.surfSpacingPerSecond);
+    // the waves' height by the wind (ADR-0632): two arrays the same length, and a multiplier
+    if (j.contains("waveWind") && j.contains("waveHeight") && j["waveWind"].is_array() && j["waveHeight"].is_array() &&
+        j["waveWind"].size() == j["waveHeight"].size() && !j["waveWind"].empty()) {
+        p.waveWind = j["waveWind"].get<std::vector<double>>();
+        p.waveHeight = j["waveHeight"].get<std::vector<double>>();
+    }
+    p.heightScale = j.value("heightScale", p.heightScale);
+    return p;
+}
+
+void readSeaWeatherColors(const json& w, SeaSurface& s) {
+    if (!w.contains("weatherColors") || !w["weatherColors"].is_object()) return;
+    const json& j = w["weatherColors"];
+    auto read = [&j](const char* key, float* out, std::size_t n) {
+        if (!j.contains(key) || !j[key].is_array() || j[key].size() != n) return;
+        for (std::size_t k = 0; k < n; ++k) out[k] = j[key][k].get<float>();
+    };
+    read("overcast", s.overcastColor, 3);
+    read("storm", s.stormColor, 3);
+    read("overcastCover", s.overcastCover, 2);
+    read("stormRain", s.stormRain, 2);
 }
 
 }  // namespace engine

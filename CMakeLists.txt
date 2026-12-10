@@ -205,6 +205,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_mesh.cpp
     src/engine/procgen/city/triangulate.cpp
     src/engine/procgen/city/water_mesh.cpp
+    src/engine/procgen/sea_state.cpp
     src/engine/procgen/city/terrain_route.cpp
     src/engine/procgen/world/island_world.cpp
     src/engine/procgen/world/settlements.cpp   # the kinds of place on an island (settlements.lua)
@@ -232,6 +233,7 @@ add_library(engine_core STATIC
     src/engine/level_loader.cpp
     src/engine/model_spawn.cpp      # a model into the world: materials and collision shapes (#191)
     src/engine/prefab_stamp.cpp     # a prefab stamped as one entity (#191)
+    src/engine/model_rooms.cpp      # a model's own rooms: probes, lamps kept to them (ADR-0652)
     src/engine/prefab_batch.cpp     # copies of a prefab drawn in shared groups, no entity each (#315)
     src/engine/spot_book.cpp        # who is using which spot a body takes: the city's people and the player (ADR-0576)
     src/engine/model_motion.cpp     # a model instance's moving nodes (#191)
@@ -269,15 +271,18 @@ add_library(engine_core STATIC
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
     src/engine/audio/sfx_ground.cpp
     src/engine/audio/sfx_motion.cpp
+    src/engine/audio/sfx_rain.cpp     # rain on the street and the roof, drips after (ADR-0618)
     src/engine/systems/audio_system.cpp
     src/engine/systems/render_system.cpp
     src/engine/systems/light_system.cpp
     src/engine/systems/probe_system.cpp
     src/engine/systems/cloud_map_system.cpp
+    src/engine/systems/sea_state_system.cpp
     src/engine/systems/weather_sim_system.cpp
     src/engine/lights/light_kinds.cpp
     src/engine/lights/light_picker.cpp
     src/engine/lights/probe_sites.cpp
+    src/engine/lights/room_grids.cpp
     src/engine/sky/sky_atmosphere.cpp
     src/engine/sky/cloud_book.cpp
     src/engine/sky/cloud_map.cpp
@@ -303,6 +308,8 @@ add_library(engine_core STATIC
     src/engine/systems/beacon_light_system.cpp
     src/engine/particles.cpp                    # dust, smoke, bubbles, streaks, sparks, splashes: the simulation
     src/engine/systems/particle_system.cpp      # ...drawn as camera-facing quads, and what sets them off
+    src/engine/systems/sea_spray_system.cpp     # spray torn off the whitecaps in a strong wind (ADR-0619)
+    src/engine/systems/lightning_system.cpp     # a storm's lightning and thunder (ADR-0635)
     src/engine/systems/terrain_lod_system.cpp
     src/engine/systems/residency_system.cpp
     src/engine/systems/grass_system.cpp
@@ -510,6 +517,7 @@ if(RT_ENABLE_SCRIPTING)
         src/engine/scripting/open_lots_lua.cpp
         src/engine/scripting/lights_lua.cpp
         src/engine/scripting/clouds_lua.cpp
+        src/engine/scripting/wetness_lua.cpp     # how the ground fills, dries and looks wet (ADR-0613/0614)
         src/engine/scripting/street_props_spec.cpp
         src/engine/scripting/furniture_library_lua.cpp
         src/engine/scripting/furniture_models_lua.cpp
@@ -948,6 +956,7 @@ add_executable(run_tests
     tests/test_weather_cycle.cpp
     tests/test_cloud_map.cpp
     tests/test_weather_sim.cpp
+    tests/test_wetness.cpp
     tests/test_editor_home_view.cpp
     tests/test_vehicle_audio.cpp
     tests/test_particles.cpp
@@ -996,11 +1005,19 @@ add_executable(run_tests
     tests/test_lights.cpp
     tests/test_sky_atmosphere.cpp
     tests/test_light_clusters.cpp
+    tests/test_draw_index.cpp
+    tests/test_light_jump.cpp
+    tests/test_temporal_aa.cpp
+    tests/test_room_grids.cpp      # where a building's room probes stand (room-probes plan step 1)
     tests/test_danger_dodge.cpp
     tests/test_mesh_surfaces.cpp
     tests/test_cube_sphere.cpp
     tests/test_noise.cpp
     tests/test_terrain.cpp
+    tests/test_sea_rings.cpp
+    tests/test_sea_state.cpp
+    tests/test_seabed.cpp
+    tests/test_sea_waves.cpp
     tests/test_lsystem.cpp
     tests/test_tree.cpp
     tests/test_rock.cpp
@@ -1149,6 +1166,8 @@ add_executable(level_tests
     tests/test_levels_playable.cpp
     tests/test_traffic_lab_v2.cpp   # the traffic lab driven by the new model; a v1 level's state unchanged (#255, #235)
     tests/test_brain_lab.cpp        # one resident with the agent brain makes a whole trip between markers (ADR-0441)
+    tests/test_prefab_street_gi.cpp # the test world grows its glass office and punched ones, with lit rooms (room-probes step 0)
+    tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
     tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
     tests/test_island_brain.cpp     # the brain runs every household of island_8_nature, far by attention (ADR-0496)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
@@ -1164,10 +1183,18 @@ target_link_libraries(level_tests PRIVATE citysim engine_core)
 # Reads assets/levels + assets/scripts from the source tree, like the game does.
 target_compile_definitions(level_tests PRIVATE RT_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 # from the repo: the tests read assets/ by relative path (street names, the sign font, places)
-add_test(NAME level_tests COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
-# Loading every shipped city is minutes of procgen; the default 1500s ctest
-# timeout is generous but not obviously enough on a cold CI runner.
-set_tests_properties(level_tests PROPERTIES TIMEOUT 1800)
+# TWO ENTRIES, split by source file (ADR-0600, #371): run whole, the push run hit the 1800 s cap on every run from
+# 2026-11-25 to 2026-12-02 on both platforms, stopping in traffic_lab_v2 with 22 cases never run.
+#  - levels: every case of test_levels_playable.cpp (the shipped levels loaded ONCE, ~790 s cold on a runner, and the
+#    cities' cases): 1604 s on the 2026-12-02 run;
+#  - labs: the rest (traffic_lab_v2, brain_lab, walk_join). On push the island cases (island_brain, bus_study: a heavy
+#    level) and river_town's crowd cases (half an hour of the town's day: 7 min on 24 cores, past the cap on a runner)
+#    return at once (tests/level_heavy.h); the nightly runs them.
+# The nightly runs the same groups as its own jobs. Loading every shipped city is minutes of procgen: 1800 s each.
+add_test(NAME level_tests_levels COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(level_tests_levels PROPERTIES TIMEOUT 1800 ENVIRONMENT "RT_TEST_FILE=test_levels_playable")
+add_test(NAME level_tests_labs COMMAND level_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR})
+set_tests_properties(level_tests_labs PROPERTIES TIMEOUT 1800 ENVIRONMENT "RT_TEST_FILE=!test_levels_playable")
 
 # ============================================================
 # Headless demos (tools/): small programs that show the engine systems in
@@ -1271,6 +1298,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/physics/physics_world.cpp
         src/engine/physics/jolt_job_adapter.cpp
         src/engine/systems/physics_system.cpp
+        src/engine/systems/rain_system.cpp     # the rain seen and heard round the camera (ADR-0618)
         src/engine/systems/player_system.cpp
         src/engine/player/player_body.cpp    # the player's body as a state machine of modes (ADR-0246)
         src/engine/player/player_modes_foot.cpp
@@ -1387,11 +1415,12 @@ function(rt_build_vulkan_shaders)
     endif()
     set(VK_SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders/vulkan)
     file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR})
-    set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag terrain.vert
-                   sky.vert sky.frag composite.vert composite.frag bloom.frag
-                   ssao.frag ssao_blur.frag ssr.frag dof.frag brdf_lut.frag
+    set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag mesh_shadow_glass.frag terrain.vert
+                   sky.vert sky.frag probes.vert probes.frag composite.vert composite.frag bloom.frag
+                   gtao.frag gtao_blur.frag ssr.frag taa.frag dof.frag brdf_lut.frag
                    clouds.frag clouds_composite.frag clouds_resolve.frag
-                   ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp)
+                   ui.vert ui.frag occlusion_reduce.comp crowd.comp cluster_bin.comp sky_view.comp lum_histogram.comp aerial_volume.comp sky_cube.comp sky_prefilter.comp probe_relight.comp probe_prefilter.comp rain_cover.comp rain_light.comp
+                   fsr2_inputs.comp)
     set(VK_SPV_FILES "")
     foreach(shader ${VK_SHADERS})
         add_custom_command(
@@ -1400,7 +1429,7 @@ function(rt_build_vulkan_shaders)
                     ${VK_SHADER_SRC_DIR}/${shader}
                     -I ${VK_SHADER_SRC_DIR}
                     -o ${VK_SHADER_OUT_DIR}/${shader}.spv
-            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl
+            DEPENDS ${VK_SHADER_SRC_DIR}/${shader} ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl ${VK_SHADER_SRC_DIR}/taa_common.glsl ${VK_SHADER_SRC_DIR}/sea_waves.glsl
             COMMENT "glslc ${shader} -> ${shader}.spv"
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/${shader}.spv)
@@ -1410,15 +1439,24 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_reflect.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_reflect.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_reflect.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl
         COMMENT "glslc rt_reflect.comp (vulkan1.2) -> rt_reflect.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_reflect.comp.spv)
+    # the light probes' update (ADR-0627): ray queries too
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/gi_update.comp.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/gi_update.comp -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/gi_update.comp.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/gi_update.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl
+        COMMENT "glslc gi_update.comp (vulkan1.2) -> gi_update.comp.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/gi_update.comp.spv)
     add_custom_command(
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_denoise.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_denoise.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_denoise.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
         COMMENT "glslc rt_denoise.comp (vulkan1.2) -> rt_denoise.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_denoise.comp.spv)
@@ -1426,19 +1464,46 @@ function(rt_build_vulkan_shaders)
         OUTPUT ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/rt_apply.comp -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/rt_apply.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/rt_apply.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl
         COMMENT "glslc rt_apply.comp (vulkan1.2) -> rt_apply.comp.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/rt_apply.comp.spv)
+    # the lamps' shadow rays (ADR-0667): ray queries too
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 ${VK_SHADER_SRC_DIR}/lamp_shadow.comp -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/lamp_shadow.comp ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl
+        COMMENT "glslc lamp_shadow.comp (vulkan1.2) -> lamp_shadow.comp.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/lamp_shadow.comp.spv)
     # the reflection probes' capture (ADR-0372): mesh.frag again, writing the surface rather than its light
     add_custom_command(
         OUTPUT ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
         COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DPROBE_CAPTURE -I ${VK_SHADER_SRC_DIR}
                 -o ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv
-        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
         COMMENT "glslc mesh.frag (PROBE_CAPTURE) -> mesh_probe.frag.spv"
         VERBATIM)
     list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_probe.frag.spv)
+    # the window glass's pre-pass (ADR-0649): mesh.frag again, writing a near pane into the glass targets
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DGLASS_GBUF -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        COMMENT "glslc mesh.frag (GLASS_GBUF) -> mesh_glass.frag.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_glass.frag.spv)
+    # the depth prepass (ADR-0651): mesh.frag again, making the scene pass's cuts and writing what the occlusion reads
+    add_custom_command(
+        OUTPUT ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv
+        COMMAND ${Vulkan_GLSLC_EXECUTABLE} ${VK_SHADER_SRC_DIR}/mesh.frag -DDEPTH_PREPASS -I ${VK_SHADER_SRC_DIR}
+                -o ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv
+        DEPENDS ${VK_SHADER_SRC_DIR}/mesh.frag ${VK_SHADER_SRC_DIR}/sky_common.glsl ${VK_SHADER_SRC_DIR}/sky_physical.glsl ${VK_SHADER_SRC_DIR}/globals.glsl ${VK_SHADER_SRC_DIR}/globals_block.glsl ${VK_SHADER_SRC_DIR}/lighting_common.glsl ${VK_SHADER_SRC_DIR}/lamp_shadows.glsl ${VK_SHADER_SRC_DIR}/gbuffer.glsl ${VK_SHADER_SRC_DIR}/hash.glsl ${VK_SHADER_SRC_DIR}/cube_common.glsl ${VK_SHADER_SRC_DIR}/atmosphere_common.glsl ${VK_SHADER_SRC_DIR}/gi_common.glsl ${VK_SHADER_SRC_DIR}/int_math.glsl ${VK_SHADER_SRC_DIR}/rt_hit.glsl ${VK_SHADER_SRC_DIR}/terrain_albedo.glsl ${VK_SHADER_SRC_DIR}/surfaces.glsl ${VK_SHADER_SRC_DIR}/rain.glsl ${VK_SHADER_SRC_DIR}/rain_light.glsl ${VK_SHADER_SRC_DIR}/noise2.glsl ${VK_SHADER_SRC_DIR}/sea_caps.glsl
+        COMMENT "glslc mesh.frag (DEPTH_PREPASS) -> mesh_prepass.frag.spv"
+        VERBATIM)
+    list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/mesh_prepass.frag.spv)
     # the erosion bake's kernels (ADR-0122): one GLSL source, one SPIR-V module per kernel
     foreach(kernel thermal apply)
         string(TOUPPER ${kernel} KERNEL_UP)
@@ -1465,6 +1530,69 @@ function(rt_build_vulkan_shaders)
             VERBATIM)
         list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/erosion_${kernel}.comp.spv)
     endforeach()
+    # FSR 2 (ADR-0664): AMD's upscaler, the pinned submodule's own GLSL compiled here, one permutation (HDR colour, motion
+    # at render size, not jittered, reverse-Z, the reference Lanczos -- the lookup-table one came out soft on a still
+    # camera, cause not tracked down); optimised (the interface then lists only what each pass uses -- a declared but
+    # unused image would be bound twice in two layouts) with debug names kept (-g), which fsr2_shaders.cpp reads its
+    # binding table from
+    set(FSR2_DIR ${CMAKE_SOURCE_DIR}/third_party/FidelityFX-FSR2/src/ffx-fsr2-api)
+    if(EXISTS ${FSR2_DIR}/shaders/ffx_fsr2_accumulate_pass.glsl)
+        file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR}/fsr2)
+        file(GLOB FSR2_SHADER_HEADERS ${FSR2_DIR}/shaders/*.h)
+        set(FSR2_DEFS -DFFX_GPU=1 -DFFX_GLSL=1 -DFFX_HALF=0
+            -DFFX_FSR2_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0
+            -DFFX_FSR2_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=0 -DFFX_FSR2_OPTION_POSTPROCESSLOCKSTATUS_SAMPLERS_USE_DATA_HALF=0
+            -DFFX_FSR2_OPTION_UPSAMPLE_USE_LANCZOS_TYPE=2 -DFFX_FSR2_OPTION_REPROJECT_USE_LANCZOS_TYPE=0
+            -DFFX_FSR2_OPTION_HDR_COLOR_INPUT=1 -DFFX_FSR2_OPTION_LOW_RESOLUTION_MOTION_VECTORS=1
+            -DFFX_FSR2_OPTION_JITTERED_MOTION_VECTORS=0 -DFFX_FSR2_OPTION_INVERTED_DEPTH=1)
+        foreach(fsrpass depth_clip reconstruct_previous_depth lock accumulate accumulate_sharpen rcas compute_luminance_pyramid
+                        autogen_reactive tcr_autogen)
+            set(fsrsrc ${fsrpass})
+            set(fsrsharpen 0)
+            if(fsrpass STREQUAL "accumulate_sharpen")
+                set(fsrsrc accumulate)
+                set(fsrsharpen 1)
+            endif()
+            add_custom_command(
+                OUTPUT ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv
+                COMMAND ${Vulkan_GLSLC_EXECUTABLE} --target-env=vulkan1.2 -O -g -fshader-stage=compute ${FSR2_DEFS}
+                        -DFFX_FSR2_OPTION_APPLY_SHARPENING=${fsrsharpen}
+                        ${FSR2_DIR}/shaders/ffx_fsr2_${fsrsrc}_pass.glsl -I ${FSR2_DIR}/shaders
+                        -o ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv
+                DEPENDS ${FSR2_DIR}/shaders/ffx_fsr2_${fsrsrc}_pass.glsl ${FSR2_SHADER_HEADERS}
+                COMMENT "glslc FSR 2 ${fsrpass} -> fsr2/${fsrpass}.spv"
+                VERBATIM)
+            list(APPEND VK_SPV_FILES ${VK_SHADER_OUT_DIR}/fsr2/${fsrpass}.spv)
+        endforeach()
+        # the library: upstream's core and Vulkan backend as they are, our shims for the Windows-only parts
+        add_library(rt_fsr2 STATIC
+            ${FSR2_DIR}/ffx_fsr2.cpp
+            ${FSR2_DIR}/vk/ffx_fsr2_vk.cpp
+            ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_shaders.cpp
+            ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_assert.cpp)
+        target_include_directories(rt_fsr2 SYSTEM PUBLIC ${FSR2_DIR} ${FSR2_DIR}/vk)
+        target_include_directories(rt_fsr2 PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_compile_definitions(rt_fsr2 PUBLIC FFX_GCC=1 RT_HAVE_FSR2=1 PRIVATE "RT_VULKAN_SHADER_DIR=\"${VK_SHADER_OUT_DIR}\"")
+        target_compile_options(rt_fsr2 PRIVATE -include ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/fsr2/fsr2_compat.h -w)
+        target_link_libraries(rt_fsr2 PUBLIC Vulkan::Vulkan)
+        # (C++17: upstream's own dialect; its std::wstring_convert is deprecated after it)
+        set_target_properties(rt_fsr2 PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    endif()
+    # DLSS (ADR-0665): NVIDIA's upscaler, only where tools/fetch_dlss.sh has put its SDK in third_party/dlss/ (ignored
+    # by git: the SDK's licence forbids committing it). Without the folder nothing here exists and the build is FSR 2's.
+    set(DLSS_DIR ${CMAKE_SOURCE_DIR}/third_party/dlss)
+    file(GLOB DLSS_RUNTIME ${DLSS_DIR}/lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.*)
+    if(EXISTS ${DLSS_DIR}/include/nvsdk_ngx_vk.h AND EXISTS ${DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a AND DLSS_RUNTIME
+       AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_library(rt_dlss STATIC ${CMAKE_SOURCE_DIR}/src/renderer/vulkan/dlss/dlss_ngx.cpp)
+        target_include_directories(rt_dlss SYSTEM PRIVATE ${DLSS_DIR}/include)
+        target_include_directories(rt_dlss PRIVATE ${CMAKE_SOURCE_DIR}/src)
+        target_compile_definitions(rt_dlss PUBLIC RT_HAVE_DLSS=1)
+        target_link_libraries(rt_dlss PUBLIC Vulkan::Vulkan ${DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a ${CMAKE_DL_LIBS})
+        set_target_properties(rt_dlss PROPERTIES POSITION_INDEPENDENT_CODE ON)
+        set(RT_DLSS_RUNTIME ${DLSS_RUNTIME} PARENT_SCOPE)
+        message(STATUS "DLSS SDK found in third_party/dlss -- building with DLSS (ADR-0665)")
+    endif()
     add_custom_target(vulkan_shaders DEPENDS ${VK_SPV_FILES})
 endfunction()
 
@@ -1691,6 +1819,12 @@ else()
 
         # Compile the SPIR-V shaders (shared target; sets VK_SHADER_OUT_DIR).
         rt_build_vulkan_shaders()
+        if(TARGET rt_fsr2)
+            list(APPEND PLATFORM_LIBS rt_fsr2)   # FSR 2 (ADR-0664)
+        endif()
+        if(TARGET rt_dlss)
+            list(APPEND PLATFORM_LIBS rt_dlss)   # DLSS (ADR-0665), only with the fetched SDK
+        endif()
 
         # RT_HAVE_VULKAN also gates the Vulkan surface code in window.cpp, so the
         # windowing seam (Window::createVulkanSurface) compiles only where the SDK
@@ -1717,6 +1851,12 @@ target_compile_definitions(viewer PRIVATE ${PLATFORM_DEFINES})
 # Build the SPIR-V shaders before the viewer that loads them (Vulkan builds only).
 if(TARGET vulkan_shaders)
     add_dependencies(viewer vulkan_shaders)
+endif()
+# DLSS's runtime beside the viewer, where NGX looks for it (ADR-0665)
+if(TARGET rt_dlss AND RT_DLSS_RUNTIME)
+    add_custom_command(TARGET viewer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${RT_DLSS_RUNTIME} $<TARGET_FILE_DIR:viewer>
+        COMMENT "DLSS runtime -> beside the viewer")
 endif()
 
 if(RT_ENABLE_PHYSICS)
@@ -1818,6 +1958,12 @@ if(Qt6_FOUND)
             )
             target_include_directories(editor_app SYSTEM PRIVATE third_party/VulkanMemoryAllocator)
             target_link_libraries(editor_app PRIVATE Vulkan::Vulkan)
+            if(TARGET rt_fsr2)
+                target_link_libraries(editor_app PRIVATE rt_fsr2)   # FSR 2 (ADR-0664)
+            endif()
+            if(TARGET rt_dlss)
+                target_link_libraries(editor_app PRIVATE rt_dlss)   # DLSS (ADR-0665)
+            endif()
             target_compile_definitions(editor_app PRIVATE
                 RT_HAVE_VULKAN=1
                 "RT_VULKAN_SHADER_DIR=\"${VK_SHADER_OUT_DIR}\"")

@@ -737,6 +737,89 @@ TEST_CASE(a_drop_lands_heavier_and_lower_than_a_hop) {
     CHECK(distinct >= 36);
 }
 
+TEST_CASE(rain_beds_are_seamless_and_sound_like_their_references) {
+    // ADR-0618: the rain's beds against the two recordings they were tuned by (CREDITS.md), through this file's
+    // voiceprint (energy under 300 Hz, 300-1500, 1500-5000, over 5000; one-pole bands, so they overlap). The references'
+    // shares, measured the same way over their first minute: the street 0.41 / 0.30 / 0.19 / 0.10 (its low share partly
+    // passing traffic), the veranda 0.33 / 0.45 / 0.15 / 0.07.
+    const uint32_t rate = 48000;
+    auto seamIsClean = [](const std::vector<float>& f) {
+        float maxStep = 0.0f;
+        for (size_t i = 1; i < f.size(); i++) maxStep = std::max(maxStep, std::fabs(f[i] - f[i - 1]));
+        return std::fabs(f.front() - f.back()) <= maxStep * 1.5f + 1e-4f;
+    };
+    struct L { const char* name; std::vector<float> f; };
+    const L beds[] = {L{"rain_street_light", sfx::rain(sfx::RainSurface::Open, 0.2, rate, 1)},
+                      L{"rain_street_storm", sfx::rain(sfx::RainSurface::Open, 1.0, rate, 1)},
+                      L{"rain_roof", sfx::rain(sfx::RainSurface::Roof, 0.6, rate, 1)},
+                      L{"rain_drips", sfx::rain(sfx::RainSurface::Drips, 0.0, rate, 1)}};
+    Voiceprint v[4];
+    for (int k = 0; k < 4; ++k) {
+        const L& l = beds[k];
+        CHECK(!l.f.empty());
+        double energy = 0;
+        for (float x : l.f) { CHECK(std::fabs(x) <= 1.0f); energy += std::fabs(x); }
+        CHECK(energy / l.f.size() > (k == 3 ? 0.002 : 0.02));   // a bed (the drips: sparse, but there)
+        CHECK(seamIsClean(l.f));
+        v[k] = voiceprint(l.f, rate);
+        std::printf("    [rain] %-18s bands %.2f / %.2f / %.2f / %.2f\n", l.name, v[k].band[0], v[k].band[1], v[k].band[2], v[k].band[3]);
+        maybeDump(std::string("loop_") + l.name, l.f, rate);
+    }
+    const double street[4] = {0.41, 0.30, 0.19, 0.10}, veranda[4] = {0.33, 0.45, 0.15, 0.07};
+    auto apart = [](const Voiceprint& a, const double* ref) {
+        double d = 0;
+        for (int k = 0; k < 4; ++k) d += std::fabs(a.band[k] - ref[k]);
+        return d;
+    };
+    std::printf("    [rain] from the street: light %.3f, storm %.3f; the roof from the veranda %.3f\n", apart(v[0], street),
+                apart(v[1], street), apart(v[2], veranda));
+    CHECK(apart(v[1], street) < 0.15);             // a storm on the street: the street's recording
+    CHECK(apart(v[0], street) < 0.20);             // a drizzle: brighter and thinner, near it
+    CHECK(apart(v[2], veranda) < 0.15);            // the roof: the veranda's
+    CHECK(v[2].centroidish < v[1].centroidish);    // darker than the street
+    CHECK(v[3].band[0] < 0.15);                    // the drips: plinks, no wash under them
+}
+
+TEST_CASE(thunder_claps_sound_like_their_references) {
+    // ADR-0635: a near clap and a far one against the two recordings they were tuned by (CREDITS.md), through this file's
+    // voiceprint over the clap (energy under 300 Hz, 300-1500, 1500-5000, over 5000). The references' shares round their
+    // loudest moment: a near crack (Jud McCranie's "Thunder crack 2B") 0.80 / 0.16 / 0.03 / 0.01, a far rumble (User:
+    // Caesar's "Rain and thunder") 0.82 / 0.15 / 0.02 / 0.01 -- thunder is nearly all under 500 Hz. And the near one
+    // opens with its crack (at its loudest within 0.3 s), the far one swells in later.
+    const uint32_t rate = 48000;
+    const double nearRef[4] = {0.80, 0.16, 0.03, 0.01}, farRef[4] = {0.82, 0.15, 0.02, 0.01};
+    auto apart = [](const Voiceprint& a, const double* ref) {
+        double d = 0;
+        for (int k = 0; k < 4; ++k) d += std::fabs(a.band[k] - ref[k]);
+        return d;
+    };
+    auto loudestAt = [&](const std::vector<float>& f) {   // s: the loudest 10 ms
+        const std::size_t hop = rate / 100;
+        double best = 0; std::size_t at = 0;
+        for (std::size_t i = 0; i + hop <= f.size(); i += hop) {
+            double e = 0;
+            for (std::size_t j = 0; j < hop; ++j) e += double(f[i + j]) * f[i + j];
+            if (e > best) { best = e; at = i; }
+        }
+        return static_cast<double>(at) / rate;
+    };
+    for (uint32_t seed = 1; seed <= 3; ++seed) {
+        const std::vector<float> nearClap = sfx::thunder(true, rate, seed), farClap = sfx::thunder(false, rate, seed);
+        for (float x : nearClap) CHECK(std::fabs(x) <= 1.0f);
+        const Voiceprint vn = voiceprint(nearClap, rate), vf = voiceprint(farClap, rate);
+        const double tn = loudestAt(nearClap), tf = loudestAt(farClap);
+        std::printf("    [thunder] seed %u near %.2f / %.2f / %.2f / %.2f (%.3f from the crack's), loudest at %.2f s; far %.2f / "
+                    "%.2f / %.2f / %.2f (%.3f from the rumble's), at %.2f s\n", seed, vn.band[0], vn.band[1], vn.band[2],
+                    vn.band[3], apart(vn, nearRef), tn, vf.band[0], vf.band[1], vf.band[2], vf.band[3], apart(vf, farRef), tf);
+        CHECK(apart(vn, nearRef) < 0.15);
+        CHECK(apart(vf, farRef) < 0.15);
+        CHECK(vn.centroidish > vf.centroidish);   // the near one brighter: its crack, the air not yet taking the top
+        CHECK(tn < 0.3);
+        CHECK(tf > tn);
+        if (seed == 1) { maybeDump("thunder_near", nearClap, rate); maybeDump("thunder_far", farClap, rate); }
+    }
+}
+
 TEST_CASE(ambience_loops_are_seamless_and_audible) {
     const uint32_t rate = 48000;
     auto seamIsClean = [](const std::vector<float>& f) {

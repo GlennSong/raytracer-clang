@@ -4,6 +4,7 @@
 #include "../../../engine/scripting/script_vm.h"
 
 #include <algorithm>
+#include <initializer_list>
 
 namespace engine {
 
@@ -104,6 +105,33 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
         m.weight = numField(L, mt, "weight", 1.0);
         if (!(m.weight > 0)) return fail(L, base, err, "`" + m.name + "`: weight must be positive");
         m.colour = vec3Field(L, mt, "colour", m.colour);
+        // rain = { per_mm_h = x, most = y }, cold = { below_c = t, per_degree = x, most = y } (ADR-0611)
+        auto weatherTable = [&](const char* key, std::initializer_list<std::pair<const char*, Real*>> fields) -> bool {
+            lua_getfield(L, mt, key);
+            if (lua_isnil(L, -1)) { lua_pop(L, 1); return true; }
+            if (!lua_istable(L, -1)) return false;
+            const int wt = lua_gettop(L);
+            lua_pushnil(L);
+            while (lua_next(L, wt) != 0) {   // (a field it does not know is a typo, not a silent 1)
+                const std::string name = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : std::string("?");
+                lua_pop(L, 1);
+                bool known = false;
+                for (const std::pair<const char*, Real*>& f : fields) known = known || name == f.first;
+                if (!known) return false;
+            }
+            for (const std::pair<const char*, Real*>& f : fields) *f.second = numField(L, wt, f.first, *f.second);
+            lua_pop(L, 1);
+            return true;
+        };
+        if (!weatherTable("rain", {{"per_mm_h", &m.rainPerMmH}, {"most", &m.rainMost}}) || !(m.rainMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: rain is { per_mm_h = x, most = y > 0 }");
+        if (!weatherTable("cold", {{"below_c", &m.coldBelowC}, {"per_degree", &m.coldPerDegree}, {"most", &m.coldMost}}) ||
+            !(m.coldMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: cold is { below_c = t, per_degree = x, most = y > 0 }");
+        lua_getfield(L, mt, "weather");
+        const bool oldWeather = !lua_isnil(L, -1);
+        lua_pop(L, 1);
+        if (oldWeather) return fail(L, base, err, "`" + m.name + "`: `weather` is gone (ADR-0611): say `rain` and `cold`");
         access.push_back(strField(L, mt, "access"));
         m.needs = strField(L, mt, "requires");
         if (!m.needs.empty()) {

@@ -91,6 +91,9 @@ bool cacheOff() {
 }
 
 std::string pathFor(uint64_t key) { return treeCacheDir() + "/" + bundle::hex16(key) + ".tree"; }
+std::string impostorPathFor(uint64_t key) { return treeCacheDir() + "/" + bundle::hex16(key) + ".imp"; }
+const char kImpostorMagic[4] = {'I', 'M', 'P', 'V'};
+constexpr uint32_t kImpostorCacheVersion = 1;
 
 // KEPT TO A SIZE (a commit is a new key: an island's species are ~1 GB a build, and nothing else deletes them -- the
 // level bundles once reached 517 GB that way): after a write, the least recently USED files (a read touches its file)
@@ -105,7 +108,7 @@ void pruneTreeCache(const std::string& keep) {
     std::uintmax_t total = 0;
     std::error_code ec;
     for (const fs::directory_entry& d : fs::directory_iterator(treeCacheDir(), ec)) {
-        if (!d.is_regular_file(ec) || d.path().extension() != ".tree") continue;
+        if (!d.is_regular_file(ec) || (d.path().extension() != ".tree" && d.path().extension() != ".imp")) continue;
         const std::uintmax_t n = d.file_size(ec);
         files.push_back({d.path(), d.last_write_time(ec), n});
         total += n;
@@ -116,6 +119,24 @@ void pruneTreeCache(const std::string& keep) {
         if (f.p.string() == keep) continue;
         if (fs::remove(f.p, ec)) total -= f.bytes;
     }
+}
+
+// (written whole under a name of its own, then moved into place: two loads writing the same key never mix; then the
+// folder kept to its size)
+bool writeWhole(const std::string& path, const std::vector<uint8_t>& bytes) {
+    std::error_code ec;
+    std::filesystem::create_directories(treeCacheDir(), ec);
+    const std::string tmp = path + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        if (!f) return false;
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) return false;
+    pruneTreeCache(path);
+    return true;
 }
 
 }  // namespace
@@ -172,21 +193,52 @@ bool saveRecipeSpecies(uint64_t key, const std::vector<std::vector<RecipeTreeLev
         w.put<uint32_t>(static_cast<uint32_t>(levels.size()));
         for (const RecipeTreeLevel& L : levels) putLevel(w, L);
     }
-    std::error_code ec;
-    std::filesystem::create_directories(treeCacheDir(), ec);
-    // (written whole under a name of its own, then moved into place: two loads writing the same species never mix)
-    const std::string path = pathFor(key),
-                      tmp = path + ".tmp" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) return false;
-        f.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
-        if (!f) return false;
-    }
-    std::filesystem::rename(tmp, path, ec);
-    if (ec) return false;
-    pruneTreeCache(path);
+    return writeWhole(pathFor(key), w.bytes);
+}
+
+bool loadImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale, ImpostorViewAtlas& atlas,
+                          std::vector<ImpostorSlot>& slots) {
+    if (key == 0) return false;
+    std::ifstream f(impostorPathFor(key), std::ios::binary);
+    if (!f) return false;
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    bundle::BinReader r(bytes.data(), bytes.size());
+    uint32_t version = 0, n = 0;
+    int32_t cw = 0, ch = 0, w = 0, h = 0;
+    double scale = 0;
+    if (!r.magic(kImpostorMagic, &version) || version != kImpostorCacheVersion || !r.get(cw) || !r.get(ch) || !r.get(scale) ||
+        cw != cellW || ch != cellH || scale != colourScale || !r.get(w) || !r.get(h))
+        return false;
+    ImpostorViewAtlas got;
+    got.width = w;
+    got.height = h;
+    if (!r.getVec(got.colour) || !r.getVec(got.normal) || !r.get(n)) return false;
+    if (got.colour.size() != static_cast<std::size_t>(w) * h * 4 || got.normal.size() != got.colour.size()) return false;
+    std::vector<ImpostorSlot> s(n);
+    for (ImpostorSlot& sl : s)
+        if (!r.get(sl.centreY) || !r.get(sl.Rb) || !r.get(sl.Hh) || !r.get(sl.vu0) || !r.get(sl.vv0) || !r.get(sl.cellU) ||
+            !r.get(sl.cellV))
+            return false;
+    atlas = std::move(got);
+    slots = std::move(s);
+    std::error_code ec;   // (used: the pruning keeps it)
+    std::filesystem::last_write_time(impostorPathFor(key), std::filesystem::file_time_type::clock::now(), ec);
     return true;
+}
+
+bool saveImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale, const ImpostorViewAtlas& atlas,
+                          const std::vector<ImpostorSlot>& slots) {
+    if (key == 0) return false;
+    bundle::BinWriter w;
+    w.magic(kImpostorMagic, kImpostorCacheVersion);
+    w.put<int32_t>(cellW); w.put<int32_t>(cellH); w.put<double>(colourScale);
+    w.put<int32_t>(atlas.width); w.put<int32_t>(atlas.height);
+    w.putVec(atlas.colour);
+    w.putVec(atlas.normal);
+    w.put<uint32_t>(static_cast<uint32_t>(slots.size()));
+    for (const ImpostorSlot& sl : slots)
+        for (double v : {sl.centreY, sl.Rb, sl.Hh, sl.vu0, sl.vv0, sl.cellU, sl.cellV}) w.put<double>(v);
+    return writeWhole(impostorPathFor(key), w.bytes);
 }
 
 }  // namespace engine

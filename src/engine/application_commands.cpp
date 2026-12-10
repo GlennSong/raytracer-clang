@@ -11,7 +11,9 @@
 #include "../sim_phase.h"   // sim threads (ADR-0560)
 #include "event_types.h"
 #include "systems/camera_system.h"   // CameraPoseRequest, CameraDetachRequest
-#include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest
+#include "systems/day_night_system.h"   // DayNightRequest, WeatherRequest, WindRequest
+#include "systems/weather_sim_system.h"   // CloudHereRequest, RainHereRequest (ADR-0636)
+#include "systems/lightning_system.h"   // LightningRequest (ADR-0636)
 #include "systems/player_system.h"   // PersonRequest, LimpRequest
 #include "systems/teleport_pose.h"   // TeleportRequest, TeleportPanelRequest
 #include "systems/render_system.h"   // LampLightsRequest
@@ -29,6 +31,7 @@
 #endif
 #include "engine/bundle/bundle.h"
 #include "engine/bundle/bake.h"
+#include "engine/glb_export.h"   // scene_glb (ADR-0656)
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -134,6 +137,10 @@ void Application::registerCameraVerbs() {
                      "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type "
                      "(stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
                      unanswered("a CloudMapSystem: a level with volumetric clouds and clouds.lua"));
+    commandTable.add("sea?", "sea?",
+                     "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one "
+                     "the last frame drew at the screen's centre -- tools/sea_wave_probe.py checks they agree.",
+                     unanswered("a SeaStateSystem: a level with a sea"));
     commandTable.add("report", "report [note]",
                      "Make a field report as F9 does (field_report.h), without the note box: the shot, the facts and "
                      "this note, saved to the reports folder once the frame lands. Read the log for the folder.",
@@ -175,8 +182,10 @@ void Application::registerCameraVerbs() {
         return buf;
     });
 
-    commandTable.add("shot", "shot <path.png>",
-                     "Save the next composited frame as a PNG; poll for the file.",
+    commandTable.add("shot", "shot <path.png|path.pfm>",
+                     "Save the next composited frame as a PNG; poll for the file. A .pfm path saves the HDR scene "
+                     "instead (linear, engine units: before bloom and the tone map), with a .pfm.json beside it holding "
+                     "the camera (eye, forward, vertical fov) and the exposure (Vulkan).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.empty()) return "err usage: shot <path.png>";
         // Fires on the next composited frame; the caller polls for the file
@@ -184,6 +193,32 @@ void Application::registerCameraVerbs() {
         return rendererPtr->requestFrameDump(cmd.args[0])
                    ? "ok armed " + cmd.args[0]
                    : "err this backend cannot capture frames";
+    });
+
+    // THE DRAWN WORLD INSIDE A BOX, AS glTF (ADR-0656): for a reference renderer (Blender Cycles) to light the same scene
+    commandTable.add("scene_glb", "scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]",
+                     "Write every mesh drawn inside the box over the next N frames (default 1) to a .glb, in world space, "
+                     "with the materials as drawn (emission, opacity and surface in each material's extras) and the sun, "
+                     "the physical sky's light and the lamps in the scene's extras (engine units); the sky's radiance as "
+                     "<path>.sky.pfm beside it. A frame draws only what it sees: turn the camera round while it collects. "
+                     "Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan).",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double b[6] = {0, 0, 0, 0, 0, 0}, frames = 1;
+        if (cmd.args.size() < 7) return "err usage: scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]";
+        for (int i = 0; i < 6; ++i)
+            if (!num(cmd.args[static_cast<std::size_t>(i + 1)], b[i])) return "err scene_glb: the box is six numbers";
+        if (cmd.args.size() > 7 && (!num(cmd.args[7], frames) || frames < 1)) return "err scene_glb: frames is a count >= 1";
+        const std::string path = cmd.args[0];
+        const bool armed = rendererPtr->requestSceneCapture(Vec3(b[0], b[1], b[2]), Vec3(b[3], b[4], b[5]), static_cast<int>(frames),
+                                                            [path](SceneCapture&& cap) {
+            std::string err;
+            if (writeSceneCaptureGlb(cap, path, &err))
+                LOG_INFO("[scene_glb] wrote %s: %zu pieces", path.c_str(), cap.pieces.size());
+            else
+                LOG_ERROR("[scene_glb] %s: %s", path.c_str(), err.c_str());
+        });
+        return armed ? "ok armed " + path + " for " + std::to_string(static_cast<int>(frames)) + " frames"
+                     : "err this backend cannot capture the scene (or a capture is running)";
     });
 
     commandTable.add("shots", "shots <prefix> <frames>",
@@ -196,13 +231,43 @@ void Application::registerCameraVerbs() {
         return "ok shots armed for " + std::to_string(burstLeft_) + " frames";
     });
 
-    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain> <on|off>",
-                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer "
+    commandTable.add("overlay", "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|taaguards|probes|master|agents|cones|nav|plan|brain> <on|off> "
+                                "| overlay probes at <x y z> | overlay probes only|shaded <on|off>",
+                     "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light "
+                     "probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's "
+                     "colour, the wet, the lamps round the camera; ADR-0640), the temporal anti-aliasing (taa: the camera's "
+                     "sub-pixel jitter and the history blend, ADR-0661; motion: the moving things' own motion, ADR-0662, or 0-7 by source; "
+                     "taaguards: what makes the resolve take more of the new frame, ADR-0663, or 0-7: 1 the reactive mask "
+                     "of glass/rain/particles/water, 2 the open sky, 4 disocclusion), the light probes themselves (probes: a disc a "
+                     "probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; "
+                     "`overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, "
+                     "`shaded off` shows the rings' colours flat), or a city sim layer "
                      "(brain: the agent brain's markers, plan line, panel and names; the / key).",
                      [this](const ControlCommand& cmd) -> std::string {
         if (cmd.args.size() < 2) return "err usage: overlay <name> <on|off>";
         const std::string& what = cmd.args[0];
         const bool on = cmd.args[1] == "on" || cmd.args[1] == "1";
+        // THE LIGHT PROBES SHOWN (room-probes plan step 0)
+        if (what == "probes") {
+            const std::string& sub = cmd.args[1];
+            if (sub == "at") {
+                if (cmd.args.size() < 5) return "err usage: overlay probes at <x y z>";
+                try {
+                    for (int k = 0; k < 3; ++k) rendererPtr->probesPick[k] = std::stof(cmd.args[2 + static_cast<std::size_t>(k)]);
+                } catch (...) { return "err overlay probes at: x y z are numbers"; }
+                rendererPtr->probesPickSet = true;
+                rendererPtr->showProbes = true;
+                return "ok probes at";
+            }
+            if ((sub == "only" || sub == "shaded") && cmd.args.size() >= 3) {
+                const bool v = cmd.args[2] == "on" || cmd.args[2] == "1";
+                (sub == "only" ? rendererPtr->probesPickOnly : rendererPtr->probesShaded) = v;
+                return "ok probes " + sub;
+            }
+            rendererPtr->showProbes = on;
+            if (!on) rendererPtr->probesPickSet = false;
+            return "ok probes";
+        }
         if (what == "hud") { rendererPtr->showHud = on; return "ok hud"; }
         if (what == "ui") { rendererPtr->uiHidden = !on; return "ok ui"; }
         if (what == "debug") {
@@ -218,6 +283,29 @@ void Application::registerCameraVerbs() {
             r.on = on;
             return publishRequest(eventBus, r, "overlay lamplights", "ok lamplights");
         }
+        // the light probes' light on surfaces (ADR-0627): off, the sky's as without them; the probes go on gathering
+        if (what == "gi") { rendererPtr->giSurfaces = on; return "ok gi"; }
+        // ...and what a ray's hit takes of the scene pass's look (ADR-0640): off, the hits as before it
+        if (what == "hitlook") { rendererPtr->rayHitLook = on; return "ok hitlook"; }
+        // ...and the temporal anti-aliasing (ADR-0661): off, no jitter and no history -- the before/after in one viewer
+        if (what == "taa") { rendererPtr->temporalAAEnabled = on; return "ok taa"; }
+        if (what == "taaguards") {   // (ADR-0663) on, off, or by guard: 1 reactive mask, 2 open sky, 4 disocclusion
+            const std::string& a = cmd.args[1];
+            rendererPtr->taaGuards = a.size() == 1 && a[0] >= '0' && a[0] <= '7' ? a[0] - '0' : (on ? 7 : 0);
+            return "ok taaguards " + std::to_string(rendererPtr->taaGuards);
+        }
+        if (what == "motion") {   // (ADR-0662) on, off, or by source: 1 entities, 2 instance groups, 4 the GPU crowd
+            const std::string& a = cmd.args[1];
+            rendererPtr->motionSources = a.size() == 1 && a[0] >= '0' && a[0] <= '7' ? a[0] - '0' : (on ? 7 : 0);
+            return "ok motion " + std::to_string(rendererPtr->motionSources);
+        }
+        // ...and the streamed interiors' room lights (lights.lua `rooms`), the same way: a LightPoolRequest
+        if (what == "roomlights") {
+            LightPoolRequest r;
+            r.pool = "rooms";
+            r.on = on;
+            return publishRequest(eventBus, r, "overlay roomlights", "ok roomlights");
+        }
         // The city sim's debug layers: a CityLayerRequest for CityRenderSystem,
         // the same one the web build's panel (rt_web_city) sends.
         if (what == "master" || what == "agents" || what == "cones" ||
@@ -227,7 +315,7 @@ void Application::registerCameraVerbs() {
             r.on = on;
             return publishRequest(eventBus, r, "overlay " + what, "ok " + what);
         }
-        return "err unknown overlay (hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain)";
+        return "err unknown overlay (hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|probes|master|agents|cones|nav|plan|brain)";
     });
 
     commandTable.add("person", "person first|third|toggle",
@@ -270,16 +358,46 @@ void Application::registerCameraVerbs() {
         return publishRequest(eventBus, r, "detach", "ok detach " + mode + " staged");
     });
 
-    commandTable.add("view", "view <0-10> [wire 0-2]",
+    commandTable.add("upscale", "upscale [native|quality|balanced|performance|dlss-quality|dlss-balanced|dlss-performance|dlaa]",
+                     "The upscaler's preset (ADR-0664, 0665): how big the scene is drawn before it is rebuilt at the "
+                     "window's size -- native 100 % (the engine's own temporal anti-aliasing); FSR 2 (AMD's upscaler) "
+                     "quality 67 %, balanced 58 %, performance 50 %; DLSS (NVIDIA's, RTX GPUs, a build with the "
+                     "fetched SDK) dlss-quality, dlss-balanced, dlss-performance at the same sizes and dlaa at 100 %. "
+                     "Where DLSS cannot run, its presets fall back to FSR 2 (dlaa to native). With no argument, the "
+                     "preset asked for and the one running. RT_UPSCALE=<name> at start.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.empty()) {
+            const int running = rendererPtr->upscaleModeRunning();
+            std::string out = std::string("ok upscale ") + Renderer::upscaleModeName(rendererPtr->upscaleMode);
+            if (running >= 0 && running != rendererPtr->upscaleMode)
+                out += std::string(" (running ") + Renderer::upscaleModeName(running) + ")";
+            return out;
+        }
+        const int mode = Renderer::upscaleModeFromName(cmd.args[0]);
+        if (mode < 0)
+            return "err usage: upscale [native|quality|balanced|performance|dlss-quality|dlss-balanced|dlss-performance|dlaa]";
+        rendererPtr->upscaleMode = mode;
+        return std::string("ok upscale ") + Renderer::upscaleModeName(mode);
+    });
+    commandTable.add("view", "view <0-21> [wire 0-2]",
                      "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, "
-                     "9 roughness (what reflects), 10 environment reflection alone; plus wireframe.",
+                     "9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange "
+                     "covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, "
+                     "green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit "
+                     "grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at "
+                     "that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow "
+                     "tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, "
+                     "8 px full; blue: the camera's motion alone; ADR-0662), 20 the temporal resolve's guards (red the reactive mask: "
+                     "glass, rain, particles, water; green the open sky; blue disocclusion; ADR-0663), 21 the lamps' shadows (grey: the share "
+                     "of the lamps' light that gets past their shadow rays; dark blue: no lamp; ADR-0667); plus wireframe.",
                      [this](const ControlCommand& cmd) -> std::string {
         // Debug view + wireframe are plain public renderer ints (the
         // RT_DEBUG_VIEW / RT_WIREFRAME env knobs, now runtime).
         double v;
-        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 10)
-            return "err usage: view <0-10> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
-                   "8=cascades 9=roughness 10=environment reflection)";
+        if (cmd.args.empty() || !num(cmd.args[0], v) || v < 0 || v > 21)
+            return "err usage: view <0-21> [wire0-2]  (0=normal 1=AO 2=SSR 3=depth 4=normals 5=shadow 6=albedo 7=facing "
+                   "8=cascades 9=roughness 10=environment reflection 11=rain map 12=light probes 13=probe coverage 14=probe ray misses 15=probes, no hit bounce 16=probes, grey hits "
+                   "17=AO as applied 18=light by source 19=motion 20=TAA guards 21=lamp shadows)";
         rendererPtr->debugView = static_cast<int>(v);
         if (cmd.args.size() > 1 && num(cmd.args[1], v))
             rendererPtr->wireframe = std::clamp(static_cast<int>(v), 0, 2);
@@ -421,6 +539,68 @@ void Application::registerSkyVerbs() {
         return publishRequest(eventBus, r, "weather", r.now ? "ok weather set" : "ok weather staged");
     });
 
+    commandTable.add("rain", "rain <mm/h>|off",
+                     "Hold the rain round the camera at so many mm an hour (ADR-0636: a disc in the weather's own field, so "
+                     "it brings the thick cloud it needs -- no downpour from a blue sky), or off to ease back to the weather's.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: rain <mm/h>|off";
+        RainHereRequest r;
+        if (cmd.args[0] != "off") {
+            if (!num(cmd.args[0], v) || v < 0) return "err usage: rain <mm/h>|off";
+            r.mmH = static_cast<float>(v);
+        }
+        return publishRequest(eventBus, r, "rain", r.mmH < 0.0f ? "ok rain off (back to the weather's)" : "ok rain held");
+    });
+    commandTable.add("cloud", "cloud <0-1>|off",
+                     "Hold the cloud round the camera, 0 clear .. 1 closed (ADR-0636: a disc in the weather's own field), or "
+                     "off to ease back to the weather's.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: cloud <0-1>|off";
+        CloudHereRequest r;
+        if (cmd.args[0] != "off") {
+            if (!num(cmd.args[0], v) || v < 0 || v > 1) return "err usage: cloud <0-1>|off";
+            r.cover = static_cast<float>(v);
+        }
+        return publishRequest(eventBus, r, "cloud", r.cover < 0.0f ? "ok cloud off (back to the weather's)" : "ok cloud held");
+    });
+    commandTable.add("wind", "wind <m/s> [from <deg>] | from <deg> | off",
+                     "Hold the wind's speed and the bearing it comes from (north 0, east 90; ADR-0636), or off to give both back "
+                     "to the weather.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        WindRequest r;
+        if (cmd.args.empty()) return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+        if (cmd.args[0] == "off") r.off = true;
+        else {
+            std::size_t i = 0;
+            double v = 0;
+            if (cmd.args[0] != "from") {
+                if (!num(cmd.args[0], v) || v < 0) return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+                r.speedMs = static_cast<float>(v);
+                i = 1;
+            }
+            if (i < cmd.args.size()) {
+                if (cmd.args[i] != "from" || i + 1 >= cmd.args.size() || !num(cmd.args[i + 1], v) || v < 0)
+                    return "err usage: wind <m/s> [from <deg>] | from <deg> | off";
+                r.fromDeg = static_cast<float>(std::fmod(v, 360.0));
+            }
+        }
+        return publishRequest(eventBus, r, "wind", r.off ? "ok wind off (the weather's)" : "ok wind held");
+    });
+
+    commandTable.add("wet", "wet <0-1>|off",
+                     "Hold the ground's wetness at the camera, 0 dry .. 1 soaked (the wet shading, ADR-0613/0614), or off to "
+                     "let the weather say again.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        double v = 0;
+        if (cmd.args.empty()) return "err usage: wet <0-1>|off";
+        if (cmd.args[0] == "off") { rendererPtr->wetForce = -1.0f; return "ok wet off (the weather's)"; }
+        if (!num(cmd.args[0], v) || v < 0 || v > 1) return "err usage: wet <0-1>|off";
+        rendererPtr->wetForce = static_cast<float>(v);
+        return "ok wet held";
+    });
+
     commandTable.add("clouds", "clouds [on|off] [coverage <0-1>] [density <v>] [scale <v>] [wind <m/s>]",
                      "Set the cloud deck live: on or off, coverage, density, scale, wind. Kept with the deck's settings.",
                      [this](const ControlCommand& cmd) -> std::string {
@@ -481,6 +661,24 @@ void Application::registerSkyVerbs() {
         return "ok sun set";
     });
 
+    commandTable.add("gi?", "gi? <x y z>",
+                     "The light probes round a point, read back from the GPU. First the room grid the shader reads there (which "
+                     "grid, its box, its eight probes round the point live or dead, and what a 0.7 surface would show from "
+                     "them); then the camera grid's fine box: its eight, the light each holds up, down and sideways, and their "
+                     "mean before the tone map. Each call reads the copy the last one asked for and asks for a fresh one: call "
+                     "twice.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.size() < 3) return "err usage: gi? <x y z>";
+        Vec3 P;
+        try {
+            P = Vec3(std::stod(cmd.args[0]), std::stod(cmd.args[1]), std::stod(cmd.args[2]));
+        } catch (...) { return "err gi?: x y z are numbers"; }
+        GiProbeDump d;
+        const bool have = rendererPtr->giDump(d);
+        rendererPtr->requestGiDump();
+        if (!have) return "ok none read back yet: asked for a copy, call again";
+        return "ok " + giDumpReport(d, P);
+    });
     commandTable.add("sun?", "sun?",
                      "The solar elevation, the active light's height and intensity, and whether it is dark.",
                      [this](const ControlCommand&) -> std::string {
@@ -626,6 +824,16 @@ void Application::registerPlayerVerbs() {
                      "Where the last teleport landed, or (pending).",
                      unanswered("a TeleportSystem: play mode"));
 
+    commandTable.add("input", "input lock|unlock",
+                     "Lock the window's keyboard, mouse and gamepads out (a scripted run's view moves only by the control "
+                     "channel; tap and hold still work), or let them in again. RT_INPUT_LOCK=1 starts locked.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        if (cmd.args.empty() || (cmd.args[0] != "lock" && cmd.args[0] != "unlock")) return "err usage: input lock|unlock";
+        inputLocked_ = cmd.args[0] == "lock";
+        if (inputLocked_) inputMap.releaseAllHeld();   // (what was held as the lock came on: its release would never be heard)
+        return inputLocked_ ? "ok input locked" : "ok input unlocked";
+    });
+
     commandTable.add("tap", "tap <KeyName>",
                      "Press and release a key through the real input path (e.g. tap F).",
                      [this](const ControlCommand& cmd) -> std::string {
@@ -675,6 +883,32 @@ void Application::registerPlayerVerbs() {
     commandTable.add("vehicle_fuel", "vehicle_fuel <litres>",
                      "Set the tank of the car the player drives (0: empty, the engine dies; ADR-0357).",
                      unanswered("a VehicleSystem: play mode"));
+    commandTable.add("rainparts", "rainparts sheets|ends|marks|veil on|off",
+                     "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end "
+                     "heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
+                     unanswered("a RainSystem: play mode"));
+    commandTable.add("lightning", "lightning now [distance m] [bearing deg] [hold] | release",
+                     "A storm's lightning strike at once (ADR-0635/0636): at that distance toward the compass bearing from the "
+                     "camera (else ahead of it; with no distance, anywhere in the storm's ring), its flash, bolt and thunder; "
+                     "`hold` keeps it at its brightest until `lightning release`.",
+                     [this](const ControlCommand& cmd) -> std::string {
+        LightningRequest r;
+        if (!cmd.args.empty() && cmd.args[0] == "release") {
+            r.release = true;
+            return publishRequest(eventBus, r, "lightning", "ok released");
+        }
+        if (cmd.args.empty() || cmd.args[0] != "now") return "err usage: lightning now [distance m] [bearing deg] [hold] | release";
+        std::vector<double> nums;
+        for (std::size_t i = 1; i < cmd.args.size(); ++i) {
+            double v = 0;
+            if (cmd.args[i] == "hold") r.hold = true;
+            else if (num(cmd.args[i], v)) nums.push_back(v);
+            else return "err usage: lightning now [distance m] [bearing deg] [hold] | release";
+        }
+        if (!nums.empty()) r.distanceM = static_cast<float>(nums[0]);
+        if (nums.size() > 1) r.bearingDeg = static_cast<float>(std::fmod(nums[1], 360.0));
+        return publishRequest(eventBus, r, "lightning", r.hold ? "ok strike staged, held" : "ok strike staged");
+    });
     commandTable.add("carry_spawn", "carry_spawn [name]",
                      "Put a carry_items.lua thing (box, crate, ...) down in front of the player, to pick up and stow (ADR-0358).",
                      unanswered("a CarrySystem: play mode"));

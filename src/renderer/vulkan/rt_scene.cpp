@@ -284,8 +284,9 @@ void RtScene::record(VkCommandBuffer cmd, int frame, uint64_t counter, const std
         VkAccelerationStructureInstanceKHR v{};
         std::memcpy(&v.transform, in.transform, sizeof(v.transform));
         v.instanceCustomIndex = in.custom & 0xFFFFFFu;
-        v.mask = 0xFF;
-        v.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        v.mask = in.mask;
+        v.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                  (in.frontOnly ? VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR : 0u);
         v.accelerationStructureReference = it->second.address;
         inst.push_back(v);
     }

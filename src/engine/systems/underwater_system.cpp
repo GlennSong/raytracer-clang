@@ -2,6 +2,7 @@
 
 #include "../components.h"
 #include "../procgen/hydrology.h"
+#include "../procgen/sea_state.h"   // SeaSurface, seaSurfaceWaveAt (ADR-0632)
 #include "../world.h"
 
 #include <cmath>
@@ -26,6 +27,10 @@ UnderwaterSystem::Surface UnderwaterSystem::surfaceAt(World& world, double x, do
     world.each<Sea>([&](Entity, Sea& sea) {
         if (s.kind == Water::None && sea.contains(x, z)) s = {Water::Sea, sea.level};
     });
+    // THE WAVES (ADR-0632): the sea's surface where it is drawn -- the still level plus the wave there, from the very
+    // function and maps the GPU lifts the sea by -- so a swimmer, a floating thing and the camera ride what is seen
+    if (s.kind == Water::Sea)
+        world.each<SeaSurface>([&](Entity, SeaSurface& surface) { s.level += seaSurfaceWaveAt(surface, x, z).height; });
     return s;
 }
 

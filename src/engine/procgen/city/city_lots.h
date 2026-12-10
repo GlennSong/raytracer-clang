@@ -336,6 +336,10 @@ struct LotParams {
         Vec2 at;
         std::string recipe;
         bool whole = true;
+        // (a test world's fixed building, prefab_street's offices: its storeys, 0 the recipe's own; its facade all glass (1), punched
+        //  windows (0) or the recipe's own (-1))
+        int floors = 0;
+        int curtain = -1;
     };
     std::vector<RecipeAt> recipeAt;
     Real recipeCoreness = -1;

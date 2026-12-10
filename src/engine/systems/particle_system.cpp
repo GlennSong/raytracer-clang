@@ -91,6 +91,7 @@ std::array<Entity, ParticleSystem::kOpacitySteps>& ParticleSystem::groupsFor(Fra
         g.material.albedoMap = tex;
         g.material.flags |= RenderMaterial::FLAG_ALPHA_FROM_MAP | RenderMaterial::FLAG_TWO_SIDED;
         g.material.emission = E.glow;
+        if (E.openSky) g.material.setSurface(RenderMaterial::Surface::RainDrop);   // (the shader hides it under cover)
         g.drawClass = DrawClass::Effect;
         g.drawDistance = 400.0;
         row[static_cast<std::size_t>(b)] = ctx.world.create();
@@ -143,7 +144,7 @@ void ParticleSystem::spend(FrameContext& ctx, Real dt) {
             const ParticleEffect& E = book.at(fx);
             Vec3 ball;   // the effect's own up and spread, besides the emitter's velocity
             do ball = Vec3(u(pool_.rng()), u(pool_.rng()), u(pool_.rng())); while (ball.lengthSquared() > 1.0);
-            pool_.emit(fx, at, em.velocity + Vec3(0, E.up, 0) + ball * E.spread, 1.0 + 0.25 * u(pool_.rng()),
+            pool_.emit(fx, at, em.velocity + Vec3(0, E.up, 0) + ball * E.spread, em.size * (1.0 + 0.25 * u(pool_.rng())),
                        em.ceiling, em.relative ? em.entityVelocity : Vec3());
         }
     });

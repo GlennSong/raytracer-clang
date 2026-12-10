@@ -22,6 +22,13 @@ inline void describeProperties(CameraPoseRequest& r, PropertyVisitor& v) {
     v.field(FieldMeta("pitch").units("deg"), r.pitch);
     v.field(FieldMeta("yaw").units("deg"), r.yaw);
 }
+// IS THE VIEW THE PLAYER'S OWN EYE (RenderView::playerEye, #388): only the fly camera pinned to the player, with no
+// placed camera and no chase rig over it. A detached free camera -- the F key, the socket's `camera`, a staged shot --
+// is not, wherever it stands (it may stand at the player's head).
+inline bool viewIsPlayerEye(bool placedCamera, bool chasing, bool flyActive, bool pinnedToPlayer) {
+    return !placedCamera && !chasing && flyActive && pinnedToPlayer;
+}
+
 // CameraDetachRequest: the F key's toggle, from outside. mode 1 = detach, 0 = re-attach (the player comes to the
 // camera), 2 = toggle.
 struct CameraDetachRequest {
@@ -103,6 +110,7 @@ private:
     FlyCameraController fly;
     FollowCameraController follow;
     Entity followTarget;        // valid => chase this entity (vehicle), overrides all
+    Entity followSeen_;         // ...as it was last update: a change is a camera switch (the TAA history goes, ADR-0661)
     CameraController* active = &orbit;
     bool flyActive = false;
     bool freeLook = false;      // detached freecam: mouse looks without a button

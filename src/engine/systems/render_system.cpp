@@ -1,4 +1,6 @@
 #include "render_system.h"
+#include "../terrain_ground.h"
+#include "../asset_manager.h"
 #include "../components.h"
 #include "../../profile.h"
 #include "../occlusion.h"
@@ -6,8 +8,10 @@
 
 #include <chrono>
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <cstdio>
+#include <array>
 #include <cstdlib>
 #include <vector>
 
@@ -23,12 +27,18 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
                           const Vec3& meshCenter, Real meshRadius,
                           const Vec3& cameraPos, Real maxDistance,
                           std::vector<Mat4>& out, Real minDistance,
-                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut) {
+                          const CascadeFit* fits, int fitCount, std::vector<Mat4>* shadowOut, Real shadowOnlyInside,
+                          const std::vector<Mat4>* prevIn, std::vector<Mat4>* prevOut) {
     out.clear();
     if (shadowOut) shadowOut->clear();
+    const bool prev = prevIn && prevOut && prevIn->size() == transforms.size();
+    if (prevOut) prevOut->clear();
+    std::size_t index = 0;
     Real maxDistSq = maxDistance * maxDistance;
     const Real minDistSq = minDistance * minDistance;
+    const Real insideSq = shadowOnlyInside * shadowOnlyInside;
     for (const Mat4& m : transforms) {
+        const std::size_t i = index++;
         const Vec3 center = instanceCentre(m, meshCenter);   // affine: the bottom row is data (rt_math.h)
         const Real d2 = (center - cameraPos).lengthSquared();
         if (maxDistance > 0 && d2 > maxDistSq)
@@ -36,9 +46,11 @@ void frustumCullInstances(const std::vector<Mat4>& transforms,
         if (minDistance > 0 && d2 < minDistSq)   // (a nearer level of detail draws it there)
             continue;
         const Real radius = meshRadius * instanceScale(m);
-        if (frustum.containsSphere(center, radius))
+        const bool nearShadowOnly = shadowOut && shadowOnlyInside > 0 && d2 < insideSq;   // (a far half's, ADR-0584)
+        if (!nearShadowOnly && frustum.containsSphere(center, radius)) {
             out.push_back(m);
-        else if (shadowOut && sphereInAnyCascade(fits, fitCount, center, radius))
+            if (prev) prevOut->push_back((*prevIn)[i]);
+        } else if (shadowOut && sphereInAnyCascade(fits, fitCount, center, radius))
             shadowOut->push_back(m);
     }
 }
@@ -50,12 +62,16 @@ CameraCull cameraCullBox(const Frustum& frustum, const CascadeFit* fits, int fit
 }
 
 bool castsShadow(const RenderMaterial& m) {
-    return m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY));
+    // (a pane casts too, into the glass map: ADR-0658 -- a window behind the camera still lets the sun in tinted)
+    return (m.opacity >= 1.0f && !(m.flags & (RenderMaterial::FLAG_GRASS | RenderMaterial::FLAG_OVERLAY))) ||
+           RenderMaterial::castsGlassShadow(m.opacity, m.flags);
 }
 
 void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCenter, Real meshRadius, const Frustum& frustum,
                         const Vec3& cameraPos, Real maxDistance, Real minDistance, const CascadeFit* fits, int fitCount,
-                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out) {
+                        std::unordered_map<uint64_t, std::size_t>& prevById, std::vector<Mat4>& out,
+                        const std::vector<std::pair<uint32_t, uint32_t>>* ranges, std::vector<Mat4>* prevOut, Real prevAlpha) {
+    if (prevOut) prevOut->clear();
     // (m) how far the pre-blend test is widened: the blended centre worked out two ways differs only by rounding, and a
     // member on the edge must reach the exact test, not be dropped before it
     constexpr Real kBlendSlack = 0.01;
@@ -63,7 +79,9 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
     bool mapped = false;
     const Real maxD = maxDistance > 0 ? maxDistance + kBlendSlack : 0.0;
     const Real minD = minDistance > 0 ? std::max<Real>(0.0, minDistance - kBlendSlack) : 0.0;
-    for (std::size_t i = 0; i < g.transforms.size(); ++i) {
+    const std::vector<std::pair<uint32_t, uint32_t>> all = {{0u, static_cast<uint32_t>(g.transforms.size())}};
+    for (const std::pair<uint32_t, uint32_t>& range : ranges ? *ranges : all)
+    for (std::size_t i = range.first; i < range.second && i < g.transforms.size(); ++i) {
         const Mat4* from = nullptr;
         if (i < g.prevIds.size() && g.prevIds[i] == g.ids[i]) {
             from = &g.prevTransforms[i];
@@ -96,12 +114,44 @@ void blendLikelyMembers(const InstanceGroup& g, Real alpha, const Vec3& meshCent
         if (!frustum.containsSphere(centre, radius) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, centre, radius)))
             continue;
         out.push_back(to);
-        if (!from) continue;
+        if (!from) {
+            if (prevOut) prevOut->push_back(to);
+            continue;
+        }
         Mat4& blended = out.back();
         for (int r = 0; r < 3; ++r)
             for (int c = 0; c < 4; ++c)
                 blended.m[r][c] = from->m[r][c] + (blended.m[r][c] - from->m[r][c]) * alpha;
+        if (prevOut) {   // (last frame: the same two poses at last frame's alpha; may run back past `from`)
+            prevOut->push_back(to);
+            Mat4& was = prevOut->back();
+            for (int r = 0; r < 3; ++r)
+                for (int c = 0; c < 4; ++c) was.m[r][c] = from->m[r][c] + (was.m[r][c] - from->m[r][c]) * prevAlpha;
+        }
     }
+}
+
+bool groupRunsToTest(const InstanceGroup& g, const Frustum& frustum, const Vec3& cameraPos, Real maxDistance, Real minDistance,
+                     const CascadeFit* fits, int fitCount, std::vector<std::pair<uint32_t, uint32_t>>& out, Real meshPad) {
+    out.clear();
+    if (g.runs.empty()) return false;
+    const uint32_t n = static_cast<uint32_t>(g.transforms.size());
+    uint32_t covered = 0;
+    for (const InstanceGroup::Run& r : g.runs) {
+        if (r.begin >= n) continue;
+        const uint32_t end = std::min(r.end, n);
+        covered = std::max(covered, end);
+        const Real d = (r.centre - cameraPos).length();
+        if (maxDistance > 0 && d - r.radius > maxDistance) continue;   // (distances by the origins, as members are)
+        if (minDistance > 0 && d + r.radius < minDistance) continue;   // (all of it nearer: a nearer form draws it)
+        const Real reach = r.radius + meshPad;
+        if (!frustum.containsSphere(r.centre, reach) && !(fitCount > 0 && sphereInAnyCascade(fits, fitCount, r.centre, reach)))
+            continue;
+        if (!out.empty() && out.back().second == r.begin) out.back().second = end;   // (runs side by side: one range)
+        else out.push_back({r.begin, end});
+    }
+    if (covered < n) out.push_back({covered, n});   // (members no run holds: tested one by one)
+    return true;
 }
 
 std::vector<Mat4> frustumCullInstances(const std::vector<Mat4>& transforms,
@@ -163,8 +213,12 @@ void RenderSystem::render(FrameContext& ctx) {
     // THE SHADOWS' REACH (ADR-0581): the cascades just fitted. What the camera does not see but is in one of them is
     // drawn shadow-only. RT_NO_SHADOW_REACH=1: the camera's view only, as before (the A/B).
     static const bool noShadowReach = std::getenv("RT_NO_SHADOW_REACH") != nullptr;
-    CascadeFit shadowFits[4];
-    const int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
+    CascadeFit shadowFits[5];
+    int shadowFitCount = noShadowReach ? 0 : ctx.renderer.shadowCascades(shadowFits);
+    const int sunFitCount = shadowFitCount;   // (the sun's cascades alone: the bodies moving through, a far half's pair)
+    // ...and THE RAIN MAP'S (#377 review 1): what stands in its box round the camera is kept for it, shadow-only, though
+    // the camera does not see it and no sun cascade reaches it (behind, beside, at night) -- a box of its own after them
+    if (ctx.renderer.rainReach(shadowFits[shadowFitCount])) ++shadowFitCount;
     const std::chrono::steady_clock::time_point encTLights = std::chrono::steady_clock::now();
     std::chrono::steady_clock::time_point encTRefresh = encTLights, encTRefreshEnd = encTLights;
 
@@ -184,12 +238,23 @@ void RenderSystem::render(FrameContext& ctx) {
     const double occSlack = occ ? (cam.position - occ->eye).length() + 0.25 : 0.0;
     static const bool occStats = std::getenv("RT_OCC_STATS") != nullptr;
     long occTested = 0, occCulled = 0, grpTested = 0, grpCulled = 0;
+    long memberOccTested = 0, memberOccHidden = 0;   // the sim's bodies one by one (ADR-0585)
 
     // RT_DUMP_DRAWS=1: one-shot draw audit — every Renderable's bounds and the
     // cull verdict, printed once around frame ~60. The tool that ends "the mesh
     // exists but nothing shows" mysteries.
     static int auditFrame = std::getenv("RT_DUMP_DRAWS") ? 60 : -1;
     const bool audit = auditFrame >= 0 && --auditFrame == 0;
+    // RT_DUMP_DRAWS_NEAR=x,z,r[,every]: every `every` frames (30), each drawable whose bounds come within r m of (x, z) -- its class,
+    // mesh and world bounds, and every verdict on it (the frustum, the occlusion, the distance tiers) -- one line each:
+    // what drops a draw out depending on the camera (Glenn, Manoa Market: "the whole front facade seems to vanish")
+    static const std::array<double, 4> dumpNear = [] {
+        std::array<double, 4> v{0, 0, -1, 30};
+        if (const char* e = std::getenv("RT_DUMP_DRAWS_NEAR")) std::sscanf(e, "%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2], &v[3]);
+        return v;
+    }();
+    static long dumpFrame = 0;
+    const bool dumpNow = dumpNear[2] > 0 && (++dumpFrame % std::max<long>(1, static_cast<long>(dumpNear[3]))) == 0;
 
     // CONTENT GATES for attribution: hide a whole class of geometry and read the
     // triangle/draw delta off the next [stats] line. `hiddenLayers` was already
@@ -233,6 +298,21 @@ void RenderSystem::render(FrameContext& ctx) {
                      cam.fovDegrees, cam.farPlane);
 
     Real alpha = ctx.interpolation;
+    // LAST FRAME'S ALPHA (ADR-0662): what a moving thing's pose was then, between the same two step poses -- this frame's
+    // alpha less the simulated time since last frame, in steps (below 0: last frame was before the earlier pose, and the
+    // blend runs back past it). A paused clock: the same alpha, no motion. A first frame or a skip: none either
+    const double fixedStep = ctx.clock.fixedStep();
+    const double drawnTime = ctx.clock.simulatedTime() + alpha * fixedStep;
+    Real prevAlpha = alpha;
+    if (haveLastDrawn_ && fixedStep > 0) {
+        const double back = (drawnTime - lastDrawnTime_) / fixedStep;
+        if (back >= 0.0 && back <= 4.0) prevAlpha = alpha - back;
+    }
+    lastDrawnTime_ = drawnTime;
+    haveLastDrawn_ = true;
+    static const bool noMotionEnv = std::getenv("RT_NO_MOTION") != nullptr;   // (the A/B: every draw still, ADR-0662)
+    const bool noMotion = noMotionEnv || (ctx.renderer.motionSources & 1) == 0;        // (entities)
+    const bool noGroupMotion = noMotionEnv || (ctx.renderer.motionSources & 2) == 0;   // (instance groups)
     // the tier crossfade (TierFade): a fade's step this frame; RT_NO_TIER_FADE=1 pops as before (A/B)
     static const bool noTierFade = std::getenv("RT_NO_TIER_FADE") != nullptr;
     // s; RT_TIER_FADE_S=<s> to look at one (a slow fade shows in a screenshot)
@@ -250,12 +330,14 @@ void RenderSystem::render(FrameContext& ctx) {
     static double encEntMs = 0, encGrpMs = 0;
     static long encEnt = 0, encEntDrawn = 0, encGrp = 0, encGrpIn = 0, encInst = 0, encInstDrawn = 0, encFrames = 0, encFading = 0;
     static long encShadowOnly = 0, encInstShadow = 0;   // out of view, drawn shadow-only (ADR-0581): entities, instances
+    static long encRuns = 0, encRunMembers = 0;   // groups laid out by area (ADR-0587): their runs, and the members left
     // RT_GROUP_STATS=1 (with RT_DUMP_STATS): the group walk by draw class -- groups visited, empty, instances past the
     // group tests, all members, ms. Its own switch: a clock read round every group costs ~1 ms of the walk it measures
     static const bool grpStats = encStats && std::getenv("RT_GROUP_STATS") != nullptr;
     static long grpN[static_cast<int>(DrawClass::Count)] = {}, grpEmpty[static_cast<int>(DrawClass::Count)] = {};
     static long grpInst[static_cast<int>(DrawClass::Count)] = {}, grpAll[static_cast<int>(DrawClass::Count)] = {};
     static double grpMs[static_cast<int>(DrawClass::Count)] = {};
+    static long entN[static_cast<int>(DrawClass::Count)] = {}, entDrawn[static_cast<int>(DrawClass::Count)] = {};   // (the entities)
     static double rayStaticMs = 0, rayMoverMs = 0;
     static long rayStaticPicks = 0;
     const auto encT0 = std::chrono::steady_clock::now();
@@ -266,6 +348,7 @@ void RenderSystem::render(FrameContext& ctx) {
             // 0, the first entity a level makes, and skipping that hid every lab's ground in play since 28fc0763)
             if (ctx.view.activeCameraEntity.valid() && entityIndex == ctx.view.activeCameraEntity.index) return;
             ++encEnt;
+            if (grpStats) ++entN[static_cast<int>(r.drawClass)];
             ctx.renderer.drawClassHint = static_cast<uint8_t>(r.drawClass);
             if (audit) {
                 BoundingSphere ab = ctx.renderer.getMeshBounds(r.mesh);
@@ -281,12 +364,21 @@ void RenderSystem::render(FrameContext& ctx) {
             // Interpolated local matrix, then composed through any parent
             // chain (editor only — PLAY flattens parenting at load, so there
             // parentId is 0 and this is just the interpolated local).
-            Mat4 model = lerp(prev.value, t, alpha).matrix();
+            // (a drawable that stood still since the last step -- nearly every one -- is drawn at its pose, without
+            // the blend's slerp: ADR-0624)
+            const bool stood = std::memcmp(&prev.value, &t, sizeof(Transform)) == 0;
+            Mat4 model = stood ? t.matrix() : lerp(prev.value, t, alpha).matrix();
+            // ...and where it stood LAST FRAME (ADR-0662): the same two poses at last frame's alpha
+            const bool moving = !stood && !noMotion && prevAlpha != alpha;
+            Mat4 prevModel = moving ? lerp(prev.value, t, prevAlpha).matrix() : model;
             SourceSpec* s = sourceSpecs ? sourceSpecs->get(entityIndex) : nullptr;
             if (s && s->parentId != 0) {
                 Entity parent = findByDocumentId(ctx.world, s->parentId);
-                if (parent.valid())
-                    model = worldMatrix(ctx.world, parent) * model;
+                if (parent.valid()) {
+                    const Mat4 pw = worldMatrix(ctx.world, parent);
+                    model = pw * model;
+                    prevModel = pw * prevModel;
+                }
             }
             // Cull against the world-space AABB (tight for large/flat meshes like
             // terrain chunks, where a bounding sphere swallows the sky and culls
@@ -295,8 +387,24 @@ void RenderSystem::render(FrameContext& ctx) {
             Vec3 worldMin, worldMax;
             transformedAABB(model, bounds.boxMin, bounds.boxMax, worldMin, worldMax);
             // out of view but in the shadows' reach: drawn shadow-only, through the same tests as the rest (ADR-0581)
-            CameraCull cull = cameraCullBox(frustum, shadowFits, shadowFitCount, worldMin, worldMax);
+            // (a body moving through is no cover from the rain: the sun's reach alone)
+            CameraCull cull = cameraCullBox(frustum, shadowFits, r.drawClass == DrawClass::SimBody ? sunFitCount : shadowFitCount,
+                                            worldMin, worldMax);
             if (cull == CameraCull::ShadowOnly && !castsShadow(r.material)) cull = CameraCull::Skipped;
+            // (a draw whose BOX comes within r of the point: a building's shell or a tile's merged mesh has its centre far off)
+            const Real dumpDx = std::max<Real>({worldMin.x - dumpNear[0], Real(0), dumpNear[0] - worldMax.x});
+            const Real dumpDz = std::max<Real>({worldMin.z - dumpNear[1], Real(0), dumpNear[1] - worldMax.z});
+            const bool dumpThis = dumpNow && dumpDx * dumpDx + dumpDz * dumpDz <= dumpNear[2] * dumpNear[2];
+            if (dumpThis) {
+                const char* cn = drawClassName(r.drawClass);
+                std::fprintf(stderr, "[draw-near] f%ld e%u %s mesh %u local (%.2f,%.2f,%.2f)-(%.2f,%.2f,%.2f) world (%.2f,%.2f,%.2f)-(%.2f,%.2f,%.2f) "
+                             "frustum %s min %.1f draw %.1f anchored %d cell %.0f flags %08x cam (%.2f,%.2f,%.2f)\n",
+                             dumpFrame, entityIndex, cn ? cn : "-", r.mesh.index, bounds.boxMin.x, bounds.boxMin.y, bounds.boxMin.z,
+                             bounds.boxMax.x, bounds.boxMax.y, bounds.boxMax.z, worldMin.x, worldMin.y, worldMin.z, worldMax.x,
+                             worldMax.y, worldMax.z, cull == CameraCull::Skipped ? "OUT" : cull == CameraCull::ShadowOnly ? "shadow-only" : "in",
+                             r.minDistance, resolveDistance(r.drawDistance, r.drawClass), r.lodAnchored ? 1 : 0, r.lodCell,
+                             r.material.flags, cam.position.x, cam.position.y, cam.position.z);
+            }
             if (cull == CameraCull::Skipped) {
                 if (audit)
                     std::fprintf(stderr, "[draw-audit] e%u FRUSTUM-CULLED world "
@@ -316,6 +424,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 ++occTested;
                 if (occludedBox(*occ, worldMin, worldMax, occSlack)) {
                     ++occCulled;
+                    if (dumpThis) std::fprintf(stderr, "[draw-near] f%ld e%u OCCLUDED\n", dumpFrame, entityIndex);
                     // hidden from the camera, but its shadow may fall where the camera sees
                     if (castsShadow(r.material)) {
                         RenderMaterial shadowOnly = r.material;
@@ -340,6 +449,9 @@ void RenderSystem::render(FrameContext& ctx) {
                 if (r.lodAnchored) c = r.lodAnchor;   // one model, one distance: every piece measures to the model's point
                 const Real dist = (c - cam.position).length();
                 const bool want = !(drawDist > 0 && dist > drawDist) && !(r.minDistance > 0 && dist <= r.minDistance);
+                if (dumpThis)
+                    std::fprintf(stderr, "[draw-near] f%ld e%u tier: measured to (%.1f,%.1f,%.1f), %.2f m, %s\n", dumpFrame, entityIndex,
+                                 c.x, c.y, c.z, dist, want ? "wanted" : "NOT WANTED");
                 const bool fades = (r.lodCell > 0 || r.lodAnchored) && tierFades && !(r.material.flags & (RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_GRASS));
                 if (!fades) {
                     if (!want) return;
@@ -347,31 +459,38 @@ void RenderSystem::render(FrameContext& ctx) {
                     if (tierFade_.size() <= entityIndex) tierFade_.resize(entityIndex + 1);
                     TierFade& f = tierFade_[entityIndex];
                     // off screen last frame, or another drawable in this slot: no fade, it is simply what it is now
-                    if (f.mesh != r.mesh.index || f.seen + 1 != frameNo_) f.a = want ? 1.0f : 0.0f;
+                    // (the mesh by its whole handle: a slot freed and given to another tile's mesh is another drawable, ADR-0641)
+                    if (f.mesh != r.mesh.index || f.meshGeneration != r.mesh.generation || f.seen + 1 != frameNo_) f.a = want ? 1.0f : 0.0f;
                     else f.a = std::clamp(f.a + (want ? 1.0f : -1.0f) * fadeStep, 0.0f, 1.0f);
                     f.mesh = r.mesh.index;
+                    f.meshGeneration = r.mesh.generation;
                     f.seen = frameNo_;
                     if (f.a <= 0.0f) return;
                     if (f.a < 1.0f) {
                         RenderMaterial m = r.material;
                         tierFadeBand(m, dist, f.a, want);
                         if (shadowOnly) m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
-                        ctx.renderer.drawMesh(r.mesh, model, m);
+                        if (moving && !shadowOnly) ctx.renderer.drawMeshMoving(r.mesh, model, prevModel, m);
+                        else ctx.renderer.drawMesh(r.mesh, model, m);
                         ++encEntDrawn;
+                        if (grpStats) ++entDrawn[static_cast<int>(r.drawClass)];
                         ++encFading;
                         return;
                     }
                 }
             }
             if (r.instanceData != 0.0f) model.m[3][0] = r.instanceData;   // (after the culls: data, not geometry)
+            if (r.instanceWet != 0.0f) model.m[3][2] = r.instanceWet;     // (a person's wetness, ADR-0616)
             if (shadowOnly) {
                 RenderMaterial m = r.material;
                 m.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
                 ctx.renderer.drawMesh(r.mesh, model, m);
                 return;
             }
-            ctx.renderer.drawMesh(r.mesh, model, r.material);
+            if (moving) ctx.renderer.drawMeshMoving(r.mesh, model, prevModel, r.material);
+            else ctx.renderer.drawMesh(r.mesh, model, r.material);
             ++encEntDrawn;
+            if (grpStats) ++entDrawn[static_cast<int>(r.drawClass)];
         };
 
     // Instanced groups (static scatter — the forest). Cheap coarse reject on the
@@ -383,9 +502,11 @@ void RenderSystem::render(FrameContext& ctx) {
             ctx.renderer.drawClassHint = static_cast<uint8_t>(g.drawClass);
             if (g.renderLayer & ctx.renderer.hiddenLayers) return;   // debug layer hidden
             // in view, or (some of it) in the shadows' reach (ADR-0581)
-            const bool groupShadows = shadowFitCount > 0 && castsShadow(g.material);
+            // (the sim's bodies moving through are no cover from the rain: the sun's reach alone, #377 review 1)
+            const int fitsHere = g.drawClass == DrawClass::SimBody ? sunFitCount : shadowFitCount;
+            const bool groupShadows = fitsHere > 0 && castsShadow(g.material);
             const bool groupInView = frustum.containsSphere(g.boundsCenter, g.boundsRadius);
-            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, shadowFitCount, g.boundsCenter, g.boundsRadius))) return;
+            if (!groupInView && !(groupShadows && sphereInAnyCascade(shadowFits, fitsHere, g.boundsCenter, g.boundsRadius))) return;
             // Live override (slider) wins over the level's per-group value, which
             // in turn wins over the class policy. Lets draw distance be balanced
             // against fog at runtime.
@@ -414,21 +535,60 @@ void RenderSystem::render(FrameContext& ctx) {
             // entity is between PrevTransform and Transform -- the same `alpha`, so a bus and the rider pinned in it
             // move together
             const std::vector<Mat4>* drawn = &g.transforms;
+            // A SHADOW PAIR'S FAR HALF (ADR-0584): its members nearer than its own draw range are not drawn, but cast for
+            // their trees in the widest cascade (the shadow pass keeps them out of the others), so they are kept,
+            // shadow-only
+            const Real farHalfInside = groupShadows && sunFitCount > 1 && (g.material.flags & RenderMaterial::FLAG_SHADOW_FAR_HALF)
+                                           ? g.minDistance : 0.0;
+            const Real minDist = farHalfInside > 0 ? 0.0 : g.minDistance;
             static const bool noLerp = std::getenv("RT_NO_INSTANCE_LERP") != nullptr;   // the A/B: as baked
+            // ITS AREAS (ADR-0587): a group laid out area by area is tested a run at a time first, and only the members
+            // of the runs that may be drawn go on (RT_NO_GROUP_RUNS=1: every member, the A/B)
+            static const bool noRuns = std::getenv("RT_NO_GROUP_RUNS") != nullptr;
+            const bool byRuns = !noRuns && groupRunsToTest(g, frustum, cam.position, drawDist, minDist, shadowFits,
+                                                           groupShadows ? fitsHere : 0, runRanges_,
+                                                           mb.radius > 0 ? mb.radius + mb.center.length() : 0.0);
+            if (byRuns) {
+                encRuns += static_cast<long>(g.runs.size());
+                for (const std::pair<uint32_t, uint32_t>& rg : runRanges_) encRunMembers += static_cast<long>(rg.second - rg.first);
+            }
+            // (a moving group's members' poses last frame, row for row: ADR-0662)
+            const bool groupMoves = !noGroupMotion && !hidden && prevAlpha != alpha;
+            bool withPrev = false;
             if (!noLerp && !g.ids.empty() && g.ids.size() == g.transforms.size() && !g.prevTransforms.empty() &&
                 g.prevIds.size() == g.prevTransforms.size() && alpha < 1.0) {
-                blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, g.minDistance, shadowFits,
-                                   groupShadows ? shadowFitCount : 0, prevById_, lerpScratch_);
+                blendLikelyMembers(g, alpha, mb.center, mb.radius, frustum, cam.position, drawDist, minDist, shadowFits,
+                                   groupShadows ? fitsHere : 0, prevById_, lerpScratch_, byRuns ? &runRanges_ : nullptr,
+                                   groupMoves ? &prevLerpScratch_ : nullptr, prevAlpha);
+                withPrev = groupMoves;
+                drawn = &lerpScratch_;
+            } else if (byRuns) {
+                lerpScratch_.clear();
+                for (const std::pair<uint32_t, uint32_t>& rg : runRanges_)
+                    lerpScratch_.insert(lerpScratch_.end(), g.transforms.begin() + rg.first, g.transforms.begin() + rg.second);
                 drawn = &lerpScratch_;
             }
-            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, g.minDistance,
-                                 shadowFits, shadowFitCount, groupShadows ? &shadowScratch_ : nullptr);
+            frustumCullInstances(*drawn, frustum, mb.center, mb.radius, cam.position, drawDist, instanceScratch_, minDist,
+                                 shadowFits, fitsHere, groupShadows ? &shadowScratch_ : nullptr, farHalfInside,
+                                 withPrev ? &prevLerpScratch_ : nullptr, withPrev ? &prevScratch_ : nullptr);
+            // the sim's bodies, each tested for occlusion by its own box (their groups span the island, ADR-0585)
+            if (occ && !hidden && g.drawClass == DrawClass::SimBody && !instanceScratch_.empty()) {
+                const std::size_t before = instanceScratch_.size();
+                occlusionCullMembers(instanceScratch_, mb.center, mb.radius,
+                                     [&](const Vec3& lo, const Vec3& hi) { return occludedBox(*occ, lo, hi, occSlack); },
+                                     groupShadows ? &shadowScratch_ : nullptr, withPrev ? &prevScratch_ : nullptr);
+                memberOccTested += static_cast<long>(before);
+                memberOccHidden += static_cast<long>(before - instanceScratch_.size());
+            }
             encInstDrawn += static_cast<long>(instanceScratch_.size());
             RenderMaterial shadowOnly = g.material;
             shadowOnly.flags |= RenderMaterial::FLAG_SHADOW_ONLY;
             if (!instanceScratch_.empty()) {
                 // (hidden from the camera, but its shadow may fall where the camera sees)
-                ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, hidden ? shadowOnly : g.material);
+                if (withPrev && prevScratch_.size() == instanceScratch_.size())
+                    ctx.renderer.drawMeshInstancedMoving(g.mesh, instanceScratch_, prevScratch_, g.material);
+                else
+                    ctx.renderer.drawMeshInstanced(g.mesh, instanceScratch_, hidden ? shadowOnly : g.material);
             }
             if (groupShadows && !shadowScratch_.empty()) {   // out of view, in the shadows' reach
                 encInstShadow += static_cast<long>(shadowScratch_.size());
@@ -437,7 +597,7 @@ void RenderSystem::render(FrameContext& ctx) {
         };
     // THE DRAW INDEX (Glenn: "see what kind of performance you can eke out"): the island visited ~27,000 entities
     // and ~50,000 instance groups a frame to draw ~340 and ~410 -- 6 ms of encode. Static drawables (terrain,
-    // structure, scenery, furniture, ground paint) live in 200 m cells; a frame tests the cells and visits only
+    // structure, scenery, furniture, ground paint) live in 70 m cells (ADR-0625); a frame tests the cells and visits only
     // the members of the visible ones, plus a short list of the rest (bodies, effects, the unclassed). It keeps
     // itself right without help: each frame re-classifies a slice of the pools (new, moved, gone, reclassed), so
     // anything changes cell within a few frames; a member whose index no longer holds a drawable is dropped.
@@ -491,11 +651,26 @@ void RenderSystem::render(FrameContext& ctx) {
         // which leaves room for a tall building's evening shadow.)
         auto cellOk = [&](const Vec3& lo, const Vec3& hi, Real dist) {
             if (!occ) return true;
-            if (shadowFitCount > 0 ? inReach(lo, hi) : dist < 400.0) return true;
+            if (sunFitCount > 0 ? inReach(lo, hi) : dist < 400.0 || inReach(lo, hi)) return true;
             return !occludedBox(*occ, lo, hi, occSlack);
         };
         drawIndex_.visit(frustum, cam.position, static_cast<Real>(ctx.renderer.vegetationDrawDistance), entityAt, groupAt,
                          cellOk, inReach, encT1);
+        // (RT_DUMP_DRAWS_NEAR: the big static drawables near the point, as the index has them -- visited or not)
+        if (dumpNow)
+            ctx.world.each<Transform, Renderable>([&](Entity e, Transform& t, Renderable& r) {
+                if (r.drawClass != DrawClass::Structure) return;
+                const BoundingSphere b = ctx.renderer.getMeshBounds(r.mesh);
+                Vec3 lo, hi;
+                transformedAABB(t.matrix(), b.boxMin, b.boxMax, lo, hi);
+                if (std::max(hi.x - lo.x, hi.z - lo.z) < 60.0) return;
+                const Real dx = std::max<Real>({lo.x - dumpNear[0], Real(0), dumpNear[0] - hi.x});
+                const Real dz = std::max<Real>({lo.z - dumpNear[1], Real(0), dumpNear[1] - hi.z});
+                if (dx * dx + dz * dz > dumpNear[2] * dumpNear[2]) return;
+                std::fprintf(stderr, "[draw-index] f%ld e%u box (%.0f,%.0f)-(%.0f,%.0f) centre cell (%d,%d): %s\n", dumpFrame, e.index, lo.x,
+                             lo.z, hi.x, hi.z, static_cast<int>(std::floor((lo.x + hi.x) * 0.5 / DrawIndex::kCell)),
+                             static_cast<int>(std::floor((lo.z + hi.z) * 0.5 / DrawIndex::kCell)), drawIndex_.explain(e.index, cam.position).c_str());
+            });
     }
     ctx.renderer.drawClassHint = 0;   // (what follows -- terrain, probe faces, debug -- is not the world walk's)
     const std::chrono::steady_clock::time_point encTWalk = std::chrono::steady_clock::now();   // (the walk's end)
@@ -561,6 +736,26 @@ void RenderSystem::render(FrameContext& ctx) {
         }
     }
 
+    // THE GROUND UNDER THE LIGHT PROBES (ADR-0627): each box's probe columns' ground heights, sampled anew when the box
+    // has moved a column (terrain_ground.h: the one ground rule); the renderer lands the probes' downward rays on them
+    {
+        const TerrainLodConfig* tcfg = nullptr;
+        ctx.world.each<TerrainLodConfig>([&](Entity, TerrainLodConfig& c) { if (!tcfg) tcfg = &c; });
+        for (int box = 0; box < 2 && tcfg; ++box) {
+            double x0, z0, sp;
+            int nx, nz;
+            if (!ctx.renderer.giGroundColumns(box, cam.position, x0, z0, sp, nx, nz)) continue;
+            const double key[5] = {x0, z0, sp, static_cast<double>(nx), static_cast<double>(nz)};
+            if (std::equal(key, key + 5, giGroundSent_[box])) continue;
+            std::copy(key, key + 5, giGroundSent_[box]);
+            std::vector<float> h(static_cast<std::size_t>(nx * nz));
+            for (int j = 0; j < nz; ++j)
+                for (int i = 0; i < nx; ++i)
+                    h[static_cast<std::size_t>(j * nx + i)] = static_cast<float>(giGround_.at(*tcfg, x0 + i * sp, z0 + j * sp));
+            ctx.renderer.setGiGround(box, x0, z0, sp, nx, nz, h);
+        }
+    }
+
     // RAY-TRACED REFLECTIONS' NEAR SCENE (ADR-0376): what a reflection ray may hit -- the instances of lights.lua's
     // raytrace `hits` classes within `near`, every way round (a reflection sees behind you), nearest first. The static
     // world again once the camera has moved 5 m, or every 60 frames; what MOVES (simBody: the city's cars, ADR-0381) every
@@ -577,7 +772,9 @@ void RenderSystem::render(FrameContext& ctx) {
         const Vec3 eye = cam.position;
         auto moves = [](DrawClass c) { return c == DrawClass::SimBody; };
         auto takes = [&](DrawClass c, const RenderMaterial& m) {
-            return hits[static_cast<int>(c)] && m.opacity >= 0.999f &&
+            // (glass -- a transparent part -- is in too since ADR-0648, under its own mask bit: the reflections and the sun's
+            // shadow rays pass it, the light probes' rays stop at it, so a probe outside a facade does not see the rooms)
+            return hits[static_cast<int>(c)] &&
                    !(m.flags & (RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_OVERLAY | RenderMaterial::FLAG_GRASS));
         };
         // (the moving or the static ones, into `out`)
@@ -602,7 +799,7 @@ void RenderSystem::render(FrameContext& ctx) {
                 const BoundingSphere mb = ctx.renderer.getMeshBounds(g.mesh);
                 const Real dd = resolveDistance(g.drawDistance, g.drawClass);
                 for (const Mat4& m : g.transforms) {
-                    const Real c = (m.transformPoint(mb.center) - eye).length();
+                    const Real c = (instanceCentre(m, mb.center) - eye).length();   // (affine: a car's lamp mask rides the row)
                     if ((dd > 0 && c > dd) || (g.minDistance > 0 && c < g.minDistance)) continue;
                     const Real d = std::max<Real>(0.0, c - mb.radius);
                     if (d <= near) out.emplace_back(d, Renderer::RayInstance{g.mesh, m, g.material});
@@ -651,17 +848,15 @@ void RenderSystem::render(FrameContext& ctx) {
         }
         rayMoverMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt1).count();
         if (staticDue || movers) {
-            // nearest first: the two sorted lists merged (the static one was copied whole and sorted again with the movers
-            // every frame -- 15,760 instances at the tower view, 3.4 ms)
-            rayList_.clear();
-            const std::size_t nm = movers ? rayMoving_.size() : 0;
-            std::size_t a = 0, b = 0;
-            while (a < rayNear_.size() || b < nm) {
-                const bool fromStatic = b >= nm || (a < rayNear_.size() && !nearer(rayMoving_[b], rayNear_[a]));
-                rayList_.push_back(fromStatic ? rayNear_[a++].second : rayMoving_[b++].second);
-            }
-            const float rayRules[3] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness)};
-            ctx.renderer.setRayInstances(rayList_, static_cast<float>(rules.memoryShare), rayRules);
+            // THE TWO HALVES HANDED OVER AS THEY ARE (ADR-0623): the static one with a revision the backend resolves it
+            // again by (only at a pick), the movers every frame; the backend merges them nearest first. (They were merged
+            // here into one list, copied whole and resolved whole every frame: 15,800 instances at the tower view.)
+            if (staticDue) ++rayStaticRevision_;
+            static const std::vector<std::pair<Real, Renderer::RayInstance>> kNone;
+            const float rayRules[7] = {static_cast<float>(rules.near), static_cast<float>(rules.fade), static_cast<float>(rules.maxRoughness),
+                                       static_cast<float>(rules.glassNear), static_cast<float>(rules.glassFade),
+                                       static_cast<float>(rules.lamps), static_cast<float>(rules.lampShare)};
+            ctx.renderer.setRayScene(rayNear_, rayStaticRevision_, movers ? rayMoving_ : kNone, static_cast<float>(rules.memoryShare), rayRules);
         }
     }
 
@@ -684,6 +879,13 @@ void RenderSystem::render(FrameContext& ctx) {
                          encShadowOnly / 120, encInstShadow / 120, encLightsMs / 120, encRefreshMs / 120, encProbesMs / 120,
                          encRaysMs / 120);
             for (int c = 0; c < static_cast<int>(DrawClass::Count); ++c) {
+                if (entN[c] == 0) continue;
+                const char* name = drawClassName(static_cast<DrawClass>(c));
+                std::fprintf(stderr, "[encode]   entities of class %s: %ld visited a frame, %ld drawn\n",
+                             name ? name : (c == 0 ? "unset" : "unlimited"), entN[c] / 120, entDrawn[c] / 120);
+                entN[c] = entDrawn[c] = 0;
+            }
+            for (int c = 0; c < static_cast<int>(DrawClass::Count); ++c) {
                 if (grpN[c] == 0) continue;
                 const char* name = drawClassName(static_cast<DrawClass>(c));
                 std::fprintf(stderr, "[encode]   groups of class %s: %ld visited a frame (%ld empty), %ld members (%ld past the "
@@ -700,17 +902,22 @@ void RenderSystem::render(FrameContext& ctx) {
             encLightsMs = encRefreshMs = encProbesMs = encRaysMs = 0;
             encEntMs = encGrpMs = 0;
             encEnt = encEntDrawn = encGrp = encGrpIn = encInst = encInstDrawn = encFrames = encFading = 0;
+            if (encRuns) std::fprintf(stderr, "[encode]   groups laid out by area: %ld runs a frame, %ld of their members left to test\n",
+                                      encRuns / 120, encRunMembers / 120);
             encShadowOnly = encInstShadow = 0;
+            encRuns = encRunMembers = 0;
         }
     }
     // RT_OCC_STATS=1: what the occlusion test saved, every 120 frames
     if (occStats) {
-        static long frames = 0, t = 0, c = 0, gt = 0, gc = 0, used = 0;
+        static long frames = 0, t = 0, c = 0, gt = 0, gc = 0, used = 0, mt = 0, mh = 0;
         t += occTested; c += occCulled; gt += grpTested; gc += grpCulled; used += occ ? 1 : 0;
+        mt += memberOccTested; mh += memberOccHidden;
         if (++frames % 120 == 0) {
-            std::fprintf(stderr, "[occlusion] %ld/120 frames used it; entities %ld/%ld culled, groups %ld/%ld culled (per frame)\n",
-                         used, c / 120, t / 120, gc / 120, gt / 120);
-            t = c = gt = gc = used = 0;
+            std::fprintf(stderr, "[occlusion] %ld/120 frames used it; entities %ld/%ld culled, groups %ld/%ld culled, the sim's bodies "
+                         "%ld/%ld culled one by one (per frame)\n",
+                         used, c / 120, t / 120, gc / 120, gt / 120, mh / 120, mt / 120);
+            t = c = gt = gc = used = mt = mh = 0;
         }
     }
 }

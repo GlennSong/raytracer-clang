@@ -249,6 +249,83 @@ TEST_CASE(a_moving_group_draws_the_same_when_only_its_likely_members_are_blended
     CHECK(kept > 100);   // (the cases draw something)
 }
 
+TEST_CASE(a_car_behind_a_wall_is_tested_on_its_own_and_hidden) {
+    // ADR-0585: the sim's bodies are tested for occlusion member by member (their groups' spheres span the island, so
+    // the group test never hid one). Here a "wall" hides everything with x < 0: the members behind it leave the drawn
+    // list for the shadow-only one, the rest stay drawn and in their order; with no shadow list they are just dropped.
+    std::vector<Mat4> drawn = {Mat4::translate(-10, 0, -30), Mat4::translate(5, 0, -30), Mat4::translate(-3, 0, -50),
+                               Mat4::translate(12, 0, -40)};
+    const std::vector<Mat4> all = drawn;
+    auto behindWall = [](const Vec3&, const Vec3& hi) { return hi.x < 0.0; };   // (box wholly at x < 0)
+    std::vector<Mat4> shadowOnly;
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, &shadowOnly);
+    CHECK(drawn.size() == 2);
+    CHECK(shadowOnly.size() == 2);
+    if (drawn.size() == 2) { CHECK_APPROX(drawn[0].m[0][3], 5.0, 1e-9); CHECK_APPROX(drawn[1].m[0][3], 12.0, 1e-9); }
+    if (shadowOnly.size() == 2) { CHECK_APPROX(shadowOnly[0].m[0][3], -10.0, 1e-9); CHECK_APPROX(shadowOnly[1].m[0][3], -3.0, 1e-9); }
+    // a member straddling the wall (its box reaches x >= 0) is not hidden: the test is conservative
+    drawn = {Mat4::translate(-1, 0, -30)};
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, nullptr);
+    CHECK(drawn.size() == 1);
+    // no shadow list: the hidden ones are simply not drawn
+    drawn = all;
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, behindWall, nullptr);
+    CHECK(drawn.size() == 2);
+}
+
+TEST_CASE(a_group_laid_out_by_area_tests_only_the_runs_it_may_draw) {
+    // ADR-0587: the city's car groups hold a model's cars across the island; laid out area by area, each run of members
+    // carries its own sphere (InstanceGroup::runs), and only the members of runs that may be drawn are tested. What is
+    // drawn is what testing every member draws.
+    InstanceGroup g;
+    auto area = [&](Real x, Real z) {
+        const uint32_t b = static_cast<uint32_t>(g.transforms.size());
+        for (int i = 0; i < 5; ++i) g.transforms.push_back(Mat4::translate(x + i * 3.0, 0, z - i * 2.0));
+        InstanceGroup::Run r;
+        r.begin = b;
+        r.end = static_cast<uint32_t>(g.transforms.size());
+        r.centre = Vec3(x + 6.0, 0, z - 4.0);
+        r.radius = 20.0;
+        g.runs.push_back(r);
+    };
+    area(0, -40);      // ahead: in view
+    area(0, 400);      // behind the camera
+    area(900, -900);   // far off, past the draw distance
+    g.transforms.push_back(Mat4::translate(2, 0, -30));   // (one no run holds: always tested)
+    Mat4 view = Mat4::lookAt(Vec3(0, 2, 0), Vec3(0, 2, -1), Vec3(0, 1, 0));
+    Mat4 proj = Mat4::perspective(degreesToRadians(60), 1.0, 0.1, 2000.0);
+    const Frustum f = Frustum::fromViewProjection(proj * view);
+    std::vector<std::pair<uint32_t, uint32_t>> ranges;
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges));
+    CHECK(ranges.size() == 2);   // the run ahead, and the member past the runs
+    if (ranges.size() == 2) {
+        CHECK(ranges[0].first == 0 && ranges[0].second == 5);
+        CHECK(ranges[1].first == 15 && ranges[1].second == 16);
+    }
+    std::vector<Mat4> left, byRuns, every;
+    for (const auto& rg : ranges) left.insert(left.end(), g.transforms.begin() + rg.first, g.transforms.begin() + rg.second);
+    frustumCullInstances(left, f, Vec3(0, 0.7, 0), 2.4, Vec3(0, 2, 0), 1000.0, byRuns);
+    frustumCullInstances(g.transforms, f, Vec3(0, 0.7, 0), 2.4, Vec3(0, 2, 0), 1000.0, every);
+    CHECK(byRuns.size() == every.size());
+    for (std::size_t i = 0; i < std::min(byRuns.size(), every.size()); ++i) CHECK_APPROX(byRuns[i].m[0][3], every[i].m[0][3], 1e-12);
+    // a run wholly nearer than the minimum distance (a farther form's) is passed over too
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 200.0, nullptr, 0, ranges));
+    CHECK(ranges.size() == 1 && ranges[0].first == 15);
+    // the blend takes the same ranges: members outside them are never blended
+    g.ids.clear();
+    for (std::size_t i = 0; i < g.transforms.size(); ++i) g.ids.push_back(i + 1);
+    g.prevTransforms = g.transforms;
+    g.prevIds = g.ids;
+    std::unordered_map<uint64_t, std::size_t> prevById;
+    std::vector<Mat4> blended;
+    CHECK(groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges));
+    blendLikelyMembers(g, 0.5, Vec3(0, 0.7, 0), 2.4, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, prevById, blended, &ranges);
+    CHECK(blended.size() == every.size());
+    // no runs: the group is tested member by member, as before
+    g.runs.clear();
+    CHECK(!groupRunsToTest(g, f, Vec3(0, 2, 0), 1000.0, 0.0, nullptr, 0, ranges) && ranges.empty());
+}
+
 TEST_CASE(draw_policy_resolves_distance_by_class) {
     // The whole point of DrawClass: the distance for a class is stated ONCE and
     // every drawable of that class inherits it, while a site that computed its
@@ -316,4 +393,140 @@ TEST_CASE(a_tier_crossfade_splits_every_pixel_between_the_two_tiers) {
                 CHECK(std::abs(keptIn - a * 16.0f) <= 1.0f);   // the incoming tier's share is the fade's
             }
         }
+}
+
+TEST_CASE(a_near_far_shadow_pair_leaves_the_widest_cascade_to_its_far_half) {
+    // ADR-0584: a forest's near models (FLAG_SHADOW_NEAR_HALF) cast into every cascade but the widest; their impostor's
+    // crossed cards (FLAG_SHADOW_FAR_HALF) cast into the widest from the camera out (their fade-in ignored), and into the
+    // others as before. Anything else, and every cascade when there is only one, as before.
+    const uint32_t nearHalf = RenderMaterial::FLAG_SHADOW_NEAR_HALF | RenderMaterial::FLAG_LOD_BAND;
+    const uint32_t farHalf = RenderMaterial::FLAG_SHADOW_FAR_HALF | RenderMaterial::FLAG_LOD_BAND | RenderMaterial::FLAG_SHADOW_ONLY;
+    const uint32_t plain = RenderMaterial::FLAG_LOD_BAND;
+    for (int count = 1; count <= 4; ++count)
+        for (int c = 0; c < count; ++c) {
+            const bool widest = count > 1 && c == count - 1;
+            CHECK(RenderMaterial::castsInCascade(nearHalf, c, count) == !widest);
+            CHECK(RenderMaterial::castsInCascade(farHalf, c, count));
+            CHECK(RenderMaterial::fadesInInCascade(farHalf, c, count) == !widest);
+            CHECK(RenderMaterial::fadesInInCascade(nearHalf, c, count));
+            CHECK(RenderMaterial::castsInCascade(plain, c, count) && RenderMaterial::fadesInInCascade(plain, c, count));
+        }
+    // the two flags are bits of their own (nothing else in the material's flags or surface id)
+    CHECK((RenderMaterial::FLAG_SHADOW_NEAR_HALF & RenderMaterial::FLAG_SHADOW_FAR_HALF) == 0);
+    CHECK((RenderMaterial::FLAG_SHADOW_NEAR_HALF & (RenderMaterial::FLAG_INDOOR | RenderMaterial::FLAG_LAMP_STATE)) == 0);
+}
+
+TEST_CASE(a_far_half_inside_its_minimum_distance_is_kept_for_the_shadows) {
+    // ADR-0584: a lot tree's light level (the far half) draws from 70 m; nearer, its members are not drawn -- the hero and
+    // mid levels draw those trees -- but they cast for them in the widest cascade, so the camera's cull keeps them
+    // shadow-only (frustumCullInstances' shadowOnlyInside), seen or not. Past 70 m they are drawn as before; without the
+    // shadows' list nothing changes.
+    const Vec3 eye(0, 2, 0);
+    const Mat4 vp = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0) * Mat4::lookAt(eye, Vec3(0, 2, -10), Vec3(0, 1, 0));
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(0.3, 0.8, 0.4));
+    in.camFar = 2000.0;
+    in.cascadeCount = 3;
+    CascadeFit fits[4];
+    const int n = computeCascadeFits(in, fits);
+    // a tree 20 m ahead (in view, inside 70 m), one 20 m behind (out of view, inside), one 100 m ahead (in view, past)
+    const std::vector<Mat4> xf = {Mat4::translate(0, 0, -20), Mat4::translate(0, 0, 20), Mat4::translate(0, 0, -100)};
+    std::vector<Mat4> drawn, shadowOnly;
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 0, fits, n, &shadowOnly, 70.0);
+    CHECK(drawn.size() == 1);
+    if (drawn.size() == 1) CHECK_APPROX(drawn[0].m[2][3], -100.0, 1e-9);
+    CHECK(shadowOnly.size() == 2);   // both near ones, the one in view too
+    // the cull as it was (the minimum distance drops the near ones): only the far one, drawn
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 70.0, fits, n, &shadowOnly);
+    CHECK(drawn.size() == 1);
+    CHECK(shadowOnly.empty());
+    // no shadows' list: nothing is kept shadow-only, and an in-view near one is drawn (the caller asks only with cascades)
+    frustumCullInstances(xf, f, Vec3(0, 3, 0), 4.0, eye, 0, drawn, 0, fits, n, nullptr, 70.0);
+    CHECK(drawn.size() == 2);
+}
+
+TEST_CASE(cover_behind_the_camera_reaches_the_rain_map_by_night) {
+    // #377 review 1: the rain map took its casters from what the camera drew, so a roof behind or beside the camera
+    // covered nothing, and at night (no sun cascades) only what was on screen did. Its box rides after the cascades as one
+    // of its own: what stands in it is kept shadow-only, by day or night; past it, dropped.
+    const Vec3 eye(0, 2, 0);
+    const Mat4 proj = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0);
+    const Mat4 vp = proj * Mat4::lookAt(eye, Vec3(0, 2, -10), Vec3(0, 1, 0));   // looking down -z
+    const Frustum f = Frustum::fromViewProjection(vp);
+    CascadeFit fits[5];
+    int n = 0;   // (night: no sun cascades)
+    fits[n] = computeRainFit(eye, 160.0, 16.0, 600.0, 600.0, nullptr, 2048);
+    fits[n].own = true;
+    ++n;
+    auto box = [](Real x, Real z, Vec3& lo, Vec3& hi) { lo = Vec3(x - 4, 0, z - 4); hi = Vec3(x + 4, 8, z + 4); };
+    Vec3 lo, hi;
+    box(0, 40, lo, hi);    // behind
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::ShadowOnly);
+    box(120, 0, lo, hi);   // beside
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::ShadowOnly);
+    box(0, 400, lo, hi);   // past the box
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Skipped);
+    box(0, -40, lo, hi);   // in view
+    CHECK(cameraCullBox(f, fits, n, lo, hi) == CameraCull::Drawn);
+    // ...and by day, after the sun's cascades: the cascades' own early out does not hide the box
+    CascadeFitInput in;
+    in.camViewProj = vp;
+    in.cameraEye = eye;
+    in.sunDir = normalize(Vec3(0.3, 0.8, 0.4));
+    in.camNear = 0.1;
+    in.camFar = 2000.0;
+    in.shadowDistance = 40.0;   // (short: the box reaches past the widest cascade)
+    in.cascadeCount = 3;
+    CascadeFit day[5];
+    const int c = computeCascadeFits(in, day);
+    day[c] = fits[0];
+    box(150, 150, lo, hi);   // in the rain box's corner, past every cascade
+    CHECK(!sphereInAnyCascade(day, c, (lo + hi) * 0.5, (hi - lo).length() * 0.5));
+    CHECK(cameraCullBox(f, day, c + 1, lo, hi) == CameraCull::ShadowOnly);
+    // the members of a group alike
+    std::vector<Mat4> xf = {Mat4::translate(0, 0, 40), Mat4::translate(0, 0, 400)};
+    std::vector<Mat4> drawn, shadowOnly;
+    frustumCullInstances(xf, f, Vec3(0, 1, 0), 1.0, eye, 0, drawn, 0, fits, n, &shadowOnly);
+    CHECK(drawn.empty());
+    CHECK(shadowOnly.size() == 1);
+}
+
+TEST_CASE(a_moving_groups_last_frame_poses_ride_row_for_row_through_the_culls) {
+    // ADR-0662: the temporal resolve's motion needs each drawn member's pose LAST FRAME beside this frame's. The
+    // blend hands it out at last frame's alpha, and the camera's cull and the occlusion cull keep the two lists in step.
+    InstanceGroup g;
+    for (uint64_t id = 0; id < 300; ++id) {
+        const Real x = static_cast<Real>(id % 20) * 6.0 - 60.0, z = -static_cast<Real>(id / 20) * 8.0 - 5.0;
+        g.prevIds.push_back(id);
+        g.prevTransforms.push_back(Mat4::translate(x, 0.3, z));
+        g.ids.push_back(id);
+        g.transforms.push_back(Mat4::translate(x + 0.4, 0.3, z - 0.2) * Mat4::rotateY(0.03));
+    }
+    const Vec3 eye(0, 2, 0);
+    const Mat4 vp = Mat4::perspective(degreesToRadians(60), 16.0 / 9.0, 0.1, 2000.0) * Mat4::lookAt(eye, eye + Vec3(0, 0, -1), Vec3(0, 1, 0));
+    const Frustum f = Frustum::fromViewProjection(vp);
+    const Real alpha = 0.6, prevAlpha = 0.6 - 0.75;   // (last frame was before this step's start: the blend runs back)
+    std::unordered_map<uint64_t, std::size_t> scratch;
+    std::vector<Mat4> blended, prevBlended, drawn, prevDrawn;
+    blendLikelyMembers(g, alpha, Vec3(0, 0.7, 0), 2.4, f, eye, 0.0, 0.0, nullptr, 0, scratch, blended, nullptr, &prevBlended,
+                       prevAlpha);
+    CHECK(blended.size() == prevBlended.size());
+    frustumCullInstances(blended, f, Vec3(0, 0.7, 0), 2.4, eye, 0.0, drawn, 0.0, nullptr, 0, nullptr, 0.0, &prevBlended, &prevDrawn);
+    CHECK(drawn.size() == prevDrawn.size());
+    CHECK(!drawn.empty() && drawn.size() < g.transforms.size());   // (the cull dropped some: the test means something)
+    occlusionCullMembers(drawn, Vec3(0, 0.7, 0), 2.4, [](const Vec3& lo, const Vec3&) { return lo.x > 0.0; }, nullptr, &prevDrawn);
+    CHECK(drawn.size() == prevDrawn.size());
+    int checked = 0;
+    for (std::size_t i = 0; i < drawn.size(); ++i) {
+        // the member's own two poses: the one drawn and the one last frame are the same member's
+        const Real x0 = drawn[i].m[0][3] - (0.4 * alpha), x1 = prevDrawn[i].m[0][3] - (0.4 * prevAlpha);
+        CHECK(std::fabs(x0 - x1) < 1e-9);
+        const Real z0 = drawn[i].m[2][3] + (0.2 * alpha), z1 = prevDrawn[i].m[2][3] + (0.2 * prevAlpha);
+        CHECK(std::fabs(z0 - z1) < 1e-9);
+        ++checked;
+    }
+    CHECK(checked > 10);
 }

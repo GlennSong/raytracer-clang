@@ -1266,6 +1266,58 @@ TEST_CASE(a_species_grown_once_reads_back_the_same) {
     unsetenv("RT_TREE_CACHE_DIR");
 }
 
+// A RECIPE TREE'S IMPOSTOR PICTURES (ADR-0586: the city's lot trees cast their far shadows as the forest's impostor
+// cards): baked by the forest's one builder from the light level, every view in its own block with the tree in it, and
+// kept beside the species in the tree cache under the same key -- read back the same, missed at another size.
+TEST_CASE(a_recipe_trees_impostor_pictures_bake_once_and_read_back_the_same) {
+    const std::string dir = "test_tree_cache_imp_tmp";
+    setenv("RT_TREE_CACHE_DIR", dir.c_str(), 1);
+    unsetenv("RT_TREE_CACHE");
+    std::string path;
+    const TreeRecipeBook& book = shippedTreeRecipes(&path);
+    const TreeRecipe* r = book.find("birch");
+    CHECK(r != nullptr && !path.empty());
+    if (!r) return;
+    RecipeLodBands bands;
+    const std::vector<uint32_t> seeds = {21u, 22u};
+    std::vector<RealTree> trees;
+    std::vector<std::vector<RecipeTreeLevel>> grown;
+    BranchCardSet cards;
+    for (uint32_t sd : seeds) grown.push_back(growRecipeLevels(*r, sd, {}, bands, true, &cards));
+    for (const auto& lv : grown) trees.push_back(impostorTreeOf(lv.back().tree));
+    std::vector<const RealTree*> tp = {&trees[0], &trees[1]};
+    std::vector<const TextureData*> fol = {&grown[0].back().atlas.albedo, &grown[1].back().atlas.albedo}, bark = {nullptr, nullptr};
+    std::vector<ImpostorSlot> slots;
+    const ImpostorViewAtlas a = bakeImpostorViews(tp, fol, bark, 40, 80, 3.0, slots);
+    CHECK(slots.size() == 2 && a.width > 0 && a.height > 0 && a.colour.size() == static_cast<std::size_t>(a.width) * a.height * 4);
+    CHECK(trees[0].height > 2.0 && trees[0].crownRadius >= 0.5);
+    for (const ImpostorSlot& sl : slots) {
+        CHECK(sl.Rb > 0.1 && sl.Hh > 0.5 && sl.cellU > 0 && sl.cellV > 0);
+        CHECK(sl.vu0 + kImpostorAzimuths * sl.cellU <= 1.0 + 1e-9 && sl.vv0 + kImpostorElevations * sl.cellV <= 1.0 + 1e-9);
+        // the two side views the shadow cards wear (azimuth 0 and a quarter round, at the horizon) hold the tree
+        for (int col : {0, kImpostorAzimuths / 4}) {
+            const int x0 = static_cast<int>(std::lround((sl.vu0 + col * sl.cellU) * a.width)), y0 = static_cast<int>(std::lround(sl.vv0 * a.height));
+            int covered = 0;
+            for (int y = y0; y < y0 + 80; ++y)
+                for (int x = x0; x < x0 + 40; ++x) covered += a.colour[(static_cast<std::size_t>(y) * a.width + x) * 4 + 3] > 128;
+            CHECK(covered > 40 * 80 / 50);   // (a young birch's light level: ~6% of its window)
+        }
+    }
+    const uint64_t key = recipeSpeciesKey(path, "birch", "", seeds, bands);
+    CHECK(key != 0);
+    CHECK(saveImpostorPictures(key, 40, 80, 3.0, a, slots));
+    ImpostorViewAtlas b;
+    std::vector<ImpostorSlot> back;
+    CHECK(loadImpostorPictures(key, 40, 80, 3.0, b, back));
+    CHECK(b.width == a.width && b.height == a.height && b.colour == a.colour && b.normal == a.normal);
+    CHECK(back.size() == slots.size());
+    for (std::size_t i = 0; i < std::min(back.size(), slots.size()); ++i)
+        CHECK(back[i].Rb == slots[i].Rb && back[i].Hh == slots[i].Hh && back[i].vu0 == slots[i].vu0 && back[i].cellV == slots[i].cellV);
+    CHECK(!loadImpostorPictures(key, 80, 160, 3.0, b, back));   // (another size: a miss)
+    std::filesystem::remove_all(dir);
+    unsetenv("RT_TREE_CACHE_DIR");
+}
+
 // A FOREST-GROWN TREE (TreeRecipe::forms.stand, TreeParams::pruneBelow; the island's forests): its lower limbs shaded
 // off the trunk -- its lowest leaves well above the open-grown tree's -- and the form a recipe file reads.
 TEST_CASE(a_stand_grown_tree_has_a_clear_bole) {

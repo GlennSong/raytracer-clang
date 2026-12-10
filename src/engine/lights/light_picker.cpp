@@ -114,14 +114,17 @@ void pickLights(const LightBook& book, const std::vector<LightPool>& pools, cons
         if (k.spot) {
             SpotLight s(c.position + k.offset, c.direction, k.color, intensity, k.inner, k.outer);
             s.range = range;
+            s.shadowSize = k.shadow ? k.size : 0.0f;
             spots.push_back(s);
         } else {
             PointLight pl(c.position + k.offset, k.color, intensity);
             pl.range = range;
+            pl.shadowSize = k.shadow ? k.size : 0.0f;
             if (c.roomBox) {
                 pl.roomBox = true;
                 pl.boxCx = c.boxCx; pl.boxCz = c.boxCz; pl.boxUx = c.boxUx; pl.boxUz = c.boxUz;
                 pl.boxHalfU = c.boxHalfU; pl.boxHalfV = c.boxHalfV; pl.boxFloorY = c.boxFloorY;
+                pl.boxCeilY = c.boxCeilY;
             }
             points.push_back(pl);
         }

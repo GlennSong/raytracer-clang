@@ -136,7 +136,7 @@ void putItem(BinWriter& w, const Path& p) {
     w.put(p.stationTo);
     w.put(p.arm);
 }
-void putItem(BinWriter& w, const Section& s) {
+void putItem(BinWriter& w, const LaneSection& s) {
     putItem(w, s.lanes);
     putItem(w, s.lines);
 }
@@ -226,7 +226,7 @@ bool getItem(BinReader& r, Path& p) {
     p.onSpine = onSpine != 0;
     return ok;
 }
-bool getItem(BinReader& r, Section& s) { return getItem(r, s.lanes) && getItem(r, s.lines); }
+bool getItem(BinReader& r, LaneSection& s) { return getItem(r, s.lanes) && getItem(r, s.lines); }
 bool getItem(BinReader& r, Junction& j) {
     return getItem(r, j.connectors) && getItem(r, j.crossings) && getItem(r, j.crosswalks) &&
            getItem(r, j.box) && getItem(r, j.arriving) && getItem(r, j.leaving) && r.get(j.modelJunction);
@@ -518,7 +518,7 @@ bool operator==(const Path& a, const Path& b) {
            a.modelTurn == b.modelTurn && a.onSpine == b.onSpine && a.stationFrom == b.stationFrom &&
            a.stationTo == b.stationTo && a.arm == b.arm;
 }
-bool operator==(const Section& a, const Section& b) {
+bool operator==(const LaneSection& a, const LaneSection& b) {
     return a.lanes == b.lanes && a.lines == b.lines;
 }
 bool operator==(const CrossingPoint& a, const CrossingPoint& b) {
@@ -680,7 +680,7 @@ std::vector<std::string> validate(const LaneGraph& g) {
                 out.push_back(fmt("%s: its section %u is out of range (%zu sections)", who.c_str(), p.section.index,
                                   g.sections.size()));
             } else {
-                const Section& s = g.sections[p.section.index];
+                const LaneSection& s = g.sections[p.section.index];
                 if (inRange(s.lanes, g.sectionLanes.size()) &&
                     (p.indexInSection >= s.lanes.count || g.sectionLanes[s.lanes.first + p.indexInSection].index != i))
                     out.push_back(fmt("%s says it is lane %u of section %u, but the section does not have it there",
@@ -716,7 +716,7 @@ std::vector<std::string> validate(const LaneGraph& g) {
 
     // Sections.
     for (uint32_t s = 0; s < g.sections.size(); ++s) {
-        const Section& sec = g.sections[s];
+        const LaneSection& sec = g.sections[s];
         if (!inRange(sec.lanes, g.sectionLanes.size())) {
             out.push_back(fmt("section %u: its lanes (%u to %u) are out of range (%zu entries)", s, sec.lanes.first,
                               sec.lanes.end(), g.sectionLanes.size()));
@@ -1089,7 +1089,7 @@ std::vector<PathId> stepsFrom(const LaneGraph& g, PathId from, const ReachRules&
     if (!rules.laneChanges || p.kind != PathKind::Lane || p.length < rules.laneChangeLeast ||
         p.section.index >= g.sections.size())
         return out;
-    const Section& s = g.sections[p.section.index];
+    const LaneSection& s = g.sections[p.section.index];
     if (!inRange(s.lanes, g.sectionLanes.size()) || !inRange(s.lines, g.laneLines.size())) return out;
     const uint32_t k = p.indexInSection;
     // the line on its offside (between lane k - 1 and k), crossed from the kerb side; the one on its kerb side (between
@@ -1207,7 +1207,7 @@ ReachableParts reachableWalks(const LaneGraph& g, const std::vector<uint8_t>& op
 
 std::string dumpSection(const LaneGraph& g, SectionId id) {
     if (id.index >= g.sections.size()) return fmt("section %u: out of range\n", id.index);
-    const Section& s = g.sections[id.index];
+    const LaneSection& s = g.sections[id.index];
     std::string out = fmt("section %u: lanes offside to kerb:", id.index);
     const uint32_t laneEnd = safeEnd(s.lanes, g.sectionLanes.size());
     for (uint32_t k = s.lanes.first; k < laneEnd; ++k)

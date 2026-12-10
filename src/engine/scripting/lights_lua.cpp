@@ -52,6 +52,39 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
     book.emissionScale = static_cast<float>(numField(L, root, "emission_scale", 1.0));
     book.cityGlowNits = static_cast<float>(numField(L, root, "city_glow_nits", 0.0));
     book.moonNits = static_cast<float>(numField(L, root, "moon_nits", 2500.0));
+    lua_getfield(L, root, "moon");   // (the moon's look, ADR-0642)
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        LightBook::MoonLook& m = book.moon;
+        m.radiusDeg = static_cast<float>(numField(L, t, "radius_deg", m.radiusDeg));
+        m.haloDeg = static_cast<float>(numField(L, t, "halo_deg", m.haloDeg));
+        m.halo = static_cast<float>(numField(L, t, "halo", m.halo));
+        m.peakWhite = static_cast<float>(numField(L, t, "peak_white", m.peakWhite));
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, root, "eye");   // (the eye at night, ADR-0643)
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        LightBook::Eye& e = book.eye;
+        lua_getfield(L, t, "night_sun_deg");
+        if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1); e.nightSunDeg = static_cast<float>(luaL_optnumber(L, -1, e.nightSunDeg)); lua_pop(L, 1);
+            lua_rawgeti(L, -1, 2); e.daySunDeg = static_cast<float>(luaL_optnumber(L, -1, e.daySunDeg)); lua_pop(L, 1);
+        }
+        lua_pop(L, 1);
+        e.nightKeyEv = static_cast<float>(numField(L, t, "night_key_ev", e.nightKeyEv));
+        e.meterLow = static_cast<float>(numField(L, t, "meter_low", e.meterLow));
+        e.meterHigh = static_cast<float>(numField(L, t, "meter_high", e.meterHigh));
+        e.centreWeight = static_cast<float>(numField(L, t, "centre_weight", e.centreWeight));
+        e.toBrightS = static_cast<float>(numField(L, t, "to_bright_s", e.toBrightS));
+        e.toDarkS = static_cast<float>(numField(L, t, "to_dark_s", e.toDarkS));
+        e.clampEv = static_cast<float>(numField(L, t, "clamp_ev", e.clampEv));
+        e.anchorS = static_cast<float>(numField(L, t, "anchor_s", e.anchorS));
+        e.resetEv = static_cast<float>(numField(L, t, "reset_ev", e.resetEv));
+        e.resetBrightEv = static_cast<float>(numField(L, t, "reset_bright_ev", e.resetBrightEv));
+        e.resetHoldS = static_cast<float>(numField(L, t, "reset_hold_s", e.resetHoldS));
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "raytrace");
     if (lua_istable(L, -1)) {
         const int t = lua_gettop(L);
@@ -60,6 +93,10 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         r.fade = numField(L, t, "fade", r.fade);
         r.maxRoughness = numField(L, t, "max_roughness", r.maxRoughness);
         r.memoryShare = numField(L, t, "memory_share", r.memoryShare);
+        r.glassNear = numField(L, t, "glass_near", r.glassNear);
+        r.glassFade = numField(L, t, "glass_fade", r.glassFade);
+        r.lamps = static_cast<int>(numField(L, t, "lamps", r.lamps));
+        r.lampShare = numField(L, t, "lamp_share", r.lampShare);
         lua_getfield(L, t, "hits");
         if (lua_istable(L, -1)) {
             r.hits.clear();
@@ -73,8 +110,10 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         }
         lua_pop(L, 1);
         if (r.near <= 0 || r.fade < 0 || r.fade > r.near || r.maxRoughness < 0 || r.maxRoughness > 1 || r.memoryShare < 0 ||
-            r.memoryShare > 0.5)
-            return fail("raytrace: near > 0, 0 <= fade <= near, max_roughness in 0..1, memory_share in 0..0.5");
+            r.memoryShare > 0.5 || r.glassNear < 0 || r.glassNear > r.near || r.glassFade < 0 || r.glassFade > r.glassNear ||
+            r.lamps < 0 || r.lamps > 4 || r.lampShare < 0 || r.lampShare > 1)
+            return fail("raytrace: near > 0, 0 <= fade <= near, max_roughness in 0..1, memory_share in 0..0.5, "
+                        "0 <= glass_near <= near, 0 <= glass_fade <= glass_near, lamps in 0..4, lamp_share in 0..1");
     }
     lua_pop(L, 1);
     lua_getfield(L, root, "probes");
@@ -92,6 +131,17 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         r.indoorHeight = numField(L, t, "indoor_height", r.indoorHeight);
         if (r.spacing < 5 || r.merge < 1 || r.side < 0 || r.below < 0 || r.above <= 0 || r.hysteresis < 0)
             return fail("probes: spacing >= 5, merge >= 1, side/below/hysteresis >= 0, above > 0");
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, root, "room_probes");
+    if (lua_istable(L, -1)) {
+        const int t = lua_gettop(L);
+        RoomGridRules& r = book.roomProbes;
+        r.spacing = numField(L, t, "spacing", r.spacing);
+        r.inset = numField(L, t, "inset", r.inset);
+        r.ramp = numField(L, t, "ramp", r.ramp);
+        if (r.spacing < 0.5 || r.inset < 0.05 || r.inset > 1.0 || r.ramp < 0.0 || r.ramp > 10.0)
+            return fail("room_probes: spacing >= 0.5, inset in 0.05..1, ramp in 0..10");
     }
     lua_pop(L, 1);
     lua_getfield(L, root, "pools");
@@ -162,12 +212,19 @@ bool loadLightsSource(const std::string& code, LightBook& out, std::string* err)
         k.candela = static_cast<float>(numField(L, t, "candela", 0.0));
         k.range = static_cast<float>(numField(L, t, "range", 25.0));
         k.dusk = boolField(L, t, "dusk", false);
+        k.fitting = strField(L, t, "fitting");
+        k.shadow = boolField(L, t, "shadow", false);
+        k.size = static_cast<float>(numField(L, t, "size", k.size));
+        for (const LightKind& o : book.kinds)
+            if (!k.fitting.empty() && o.fitting == k.fitting)
+                return fail("kind `" + name + "`: the fitting `" + k.fitting + "` is already `" + o.name + "`'s");
         const std::string pool = strField(L, t, "pool");
         if (!pool.empty()) {
             k.pool = book.pool(pool);
             if (k.pool < 0) return fail("kind `" + name + "`: no pool `" + pool + "`");
         }
         if (k.range <= 0 || k.intensity < 0) return fail("kind `" + name + "`: range > 0, intensity >= 0");
+        if (k.size <= 0 || k.size > 2) return fail("kind `" + name + "`: size in (0, 2] m");
         if (k.spot && !(k.inner > 0 && k.inner < k.outer)) return fail("kind `" + name + "`: cone needs 0 < inner < outer");
         book.kinds.push_back(k);
         lua_pop(L, 1);

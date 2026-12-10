@@ -19,6 +19,7 @@
 // posted limit (the rule set's, capped by the class's top speed) -- the same time the car's route was chosen by; a leg
 // on foot is at the way's speed.
 
+#include <algorithm>
 #include "../../engine/procgen/city/road_network.h"   // RoadClass
 #include "../../engine/procgen/city/roads/route.h"     // findWalkRoute, WalkRoute, RouteWalker
 
@@ -80,6 +81,17 @@ struct TravelMode {
     // reached and left by the cheapest way on foot the person has (walking, or a board for someone who has one).
     int access = -1;
     Real weight = 1.0;           // how much the person minds a minute of it (1 = a plain minute)
+    // ...and by the weather it sets out in (ADR-0611; travel.lua `rain` and `cold`): the weight times (1 + rainPerMmH x
+    // the rain's mm an hour), going no further from 1 than rainMost; and times (1 + coldPerDegree x the degrees it feels
+    // below coldBelowC), no further than coldMost. (A negative rate and a `most` under 1: a way minded less in the rain.)
+    // Left out: 1 in any weather.
+    Real rainPerMmH = 0, rainMost = 1, coldBelowC = 0, coldPerDegree = 0, coldMost = 1;
+    static Real towardMost(Real f, Real most) { return std::clamp(f, std::min(Real(1), most), std::max(Real(1), most)); }
+    Real weightIn(Real rainMmH, Real feelsLikeC) const {
+        const Real rain = towardMost(1 + rainPerMmH * std::max(Real(0), rainMmH), rainMost);
+        const Real cold = towardMost(1 + coldPerDegree * std::max(Real(0), coldBelowC - feelsLikeC), coldMost);
+        return weight * rain * cold;
+    }
     engine::Vec3 colour{1, 1, 1};   // its colour when a plan is drawn
 };
 
@@ -180,6 +192,8 @@ struct TripRequest {
     std::vector<OwnedVehicle> vehicles;
     std::vector<int> ruledOut;   // rows not to use this time (a leg of it could not be done: the caller re-plans)
     uint32_t traits = 0;         // what the person has: bit i for TravelCatalog::traits[i]
+    // the weather it sets out in (ADR-0611): the rain falling there, mm an hour, and how cold it feels, C
+    Real rainMmH = 0, feelsLikeC = 15;
     int maxLegs = kMaxPlanLegs;  // a way needing more legs than this is refused (never more than kMaxPlanLegs)
 };
 

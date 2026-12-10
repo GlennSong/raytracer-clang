@@ -1,0 +1,655 @@
+{
+  "cameras": [
+    {
+      "forward": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: street outside the glass office",
+      "position": [
+        18.0,
+        1.7,
+        -62.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.7999999999999998,
+        0.6000000000000001,
+        -9.71445146547012e-17
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: ceiling edge at the glass",
+      "position": [
+        27.0,
+        5.6,
+        -82.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.9987523388778445,
+        0.049937616943892225,
+        -1.5276408610320757e-16
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: back of the room",
+      "position": [
+        9.0,
+        5.6,
+        -82.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: elevator doors",
+      "position": [
+        18.0,
+        1.7,
+        -79.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        1.0,
+        0.0,
+        -2.220446049250313e-16
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: window from inside at night",
+      "position": [
+        24.0,
+        5.6,
+        -82.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.19245008972987526,
+        -0.19245008972987526,
+        -0.9622504486493764
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: red wall and green floor",
+      "position": [
+        38.0,
+        1.7,
+        -64.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.9987523388778445,
+        0.049937616943892225,
+        -1.5276408610320757e-16
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "gi: punched windows inside",
+      "position": [
+        -24.0,
+        5.6,
+        -83.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0,
+        0.374595317587795,
+        -0.927188410217308
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: shopfront looking up",
+      "position": [
+        10.0,
+        1.6,
+        -12.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0870989643994699,
+        0.034899585046400686,
+        -0.9955881625271208
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: shop window and door",
+      "position": [
+        8.0,
+        1.6,
+        -17.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0,
+        0.1391950774531272,
+        -0.9902649798982179
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: bike shelter canopy",
+      "position": [
+        -133.0,
+        1.5,
+        19.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        7.872234935483591e-17,
+        -0.7660199780615451,
+        0.6428167648798451
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: kerb and gutter, uncovered",
+      "position": [
+        10.0,
+        1.4,
+        -5.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.978147920640477,
+        -0.20791018576950737,
+        -1.3357370765021415e-16
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: wet sidewalk, puddles and reflections",
+      "position": [
+        10.0,
+        1.0,
+        -6.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0,
+        0.4226062440533842,
+        -0.9063133908792761
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: under a tree (drips)",
+      "position": [
+        -9.0,
+        1.6,
+        27.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.0,
+        -0.2079,
+        0.9781
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "rain: parking bays (the parked sedan)",
+      "position": [
+        -11.0,
+        1.6,
+        -9.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell A: lamp only (21:30), from the red front corner",
+      "position": [
+        -43.7,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell A: from the green front corner, the red wall",
+      "position": [
+        -48.3,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.91865,
+        -0.309017,
+        0.246152
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell B: the sun patch from the back corner (14:00)",
+      "position": [
+        -58.9,
+        1.7,
+        -78.85
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.482963,
+        -0.258819,
+        0.836516
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell B: behind the tall block toward the window",
+      "position": [
+        -60.9,
+        1.7,
+        -79.9
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.704416,
+        0.087156,
+        0.704416
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 50.0,
+        "focusDistance": 10.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell C: the mirror ball",
+      "position": [
+        -75.7,
+        1.7,
+        -80.2
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: sun room (blue floor), from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -81.97
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: dark room, from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -88.0
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9659258262890683,
+        -0.25881904510252074,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: Cornell room (red/green), from its door",
+      "position": [
+        -99.5,
+        3.4,
+        -94.03
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9781476007338057,
+        -0.20791169081775934,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: bounce room (orange floor, upstairs), from its door",
+      "position": [
+        -99.5,
+        7.84,
+        -83.48
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.9781476007338057,
+        -0.20791169081775934,
+        0.0
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: colour room (blue/yellow, upstairs), from its door",
+      "position": [
+        -99.5,
+        7.84,
+        -92.53
+      ],
+      "show_gizmo": false
+    },
+    {
+      "forward": [
+        -0.39870670758235977,
+        0.10252458194974966,
+        -0.911329617331108
+      ],
+      "lens": {
+        "chromaticAberration": 0.0,
+        "fStop": 8.0,
+        "far": 8000.0,
+        "focalLength": 18.0,
+        "focusDistance": 4.0,
+        "k1": 0.0,
+        "k2": 0.0,
+        "near": 0.1,
+        "sensorHeight": 24.0,
+        "vignette": 0.0
+      },
+      "name": "cornell house: outside",
+      "position": [
+        -95.0,
+        1.7,
+        -63.0
+      ],
+      "show_gizmo": false
+    }
+  ],
+  "version": 1
+}

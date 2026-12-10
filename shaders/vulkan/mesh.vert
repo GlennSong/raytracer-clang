@@ -1,4 +1,5 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Phase 1 forward mesh vertex stage (ADR-0057). Ported from the Metal
 // vertexMain (shaders/metal/lighting_entry.metal) + the Vertex layout in common.metal.
 // The viewProjection is uploaded already carrying the Vulkan clip-space Y-flip
@@ -8,6 +9,10 @@
 // (the missing .w reads as 1); the 32-byte standard one feeds octahedral snorm16 pairs in .xy
 // and an 8-bit colour, and its pipeline twin turns kPackedVertex on.
 layout(constant_id = 0) const bool kPackedVertex = false;
+// THE MOTION (ADR-0662): on in the depth prepass's pipelines only -- there each vertex is also placed where it was LAST
+// FRAME (a moving draw's previous pose, the crowd's, the sway at last frame's wind, the sea at last frame's clock), and
+// both clip positions go to mesh.frag, which writes the pixel's motion for the temporal resolve
+layout(constant_id = 1) const bool kMotion = false;
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec4 inNormal;
 layout(location = 2) in vec4 inTangent;
@@ -27,36 +32,11 @@ vec3 octDecode(vec2 e) {
 }
 
 #include "hash.glsl"
+#define SEA_INLINE
+#include "sea_waves.glsl"   // THE SEA'S HEIGHT: the one wave function the CPU runs too (ADR-0632)
 
 // Must match the block layout in mesh.frag and GlobalsUBO in vulkan_renderer.cpp.
-struct Light {
-    vec4 positionIntensity;
-    vec4 directionInner;
-    vec4 colorOuter;
-    vec4 typeRange;
-};
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;          // x lightCount, y cascadeCount, z envMode
-    vec4  shadowParams;    // x normalBias, y pcfRadius, z mapSize, w strength
-    vec4  skySunDir;
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-    vec4  fog;             // rgb fog color, w density (matches GlobalsUBO)
-    vec4  shadowTint;      // rgb artistic tint, w ambientStrength
-    vec4  wind1;           // xyz wind dir, w wind time
-    vec4  wind2;           // xy gust patches' offset (m), z amplitude, w speed
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(push_constant) uniform Push {
     vec4  features[4];     // the material features (ADR-0098); the model is per instance
@@ -67,6 +47,12 @@ layout(push_constant) uniform Push {
     float morphEnd;
 } pc;
 
+// The material's maps (set 1), for the sea's rings: the sea map (AO slot), its open-ocean twin (metallic-roughness)
+// and the sea state map (emissive) -- the waves' height comes from them here (ADR-0632)
+layout(set = 1, binding = 1) uniform sampler2D seaOuterMap;
+layout(set = 1, binding = 3) uniform sampler2D seaMap;
+layout(set = 1, binding = 4) uniform sampler2D seaStateMap;
+
 layout(location = 0) out vec3 outWorldPos;
 layout(location = 1) out vec3 outWorldNormal;
 layout(location = 2) out vec2 outTexcoord;
@@ -76,6 +62,36 @@ layout(location = 5) flat out vec3 outInstanceOrigin;   // per-instance variatio
 layout(location = 6) out vec3 outUvBlend;   // FLAG_UV_BLEND (bit 23): the tangent slot's data -- a second UV and its weight
 layout(location = 7) flat out vec4 outImpA;   // FLAG_IMPOSTOR_VIEWS (bit 24): the tree's centre and yaw; FLAG_GRASS: its ground's normal xz
 layout(location = 8) flat out vec4 outImpB;   // ...its window half extents Rb, Hh and its block's corner in the atlas
+layout(location = 9) flat out float outWet;   // how wet a person is (ADR-0616): the model's bottom row, its third place
+layout(location = 10) out vec4 outCurClip;    // (kMotion) this frame's clip position, not jittered (ADR-0662)
+layout(location = 11) out vec4 outPrevClip;   // (kMotion) last frame's
+// the previous poses (ADR-0662): a moving draw's (binding 24: the instance rows, its own after the frame's) and the
+// crowd's (binding 25: crowd.comp's rows, last frame's after this frame's)
+layout(std430, set = 0, binding = 24) readonly buffer PrevRows { mat4 prevRows[]; };
+layout(std430, set = 0, binding = 25) readonly buffer CrowdRows { mat4 crowdRows[]; };
+
+// THE SWAY (FLAG_WIND): how far the wind pushes a point at `w` (xz), its model's base at `baseY`, under the wind `w1`,
+// `w2` (globals wind1/wind2: this frame's, or last frame's for the motion)
+vec2 windSway(vec3 w, float baseY, bool grass, vec4 w1, vec4 w2) {
+    // grass sways over its own half-metre height, not a tree's
+    float swayHeight = grass ? 0.6 : 2.5;
+    float weight = clamp((w.y - baseY) / max(swayHeight, 0.001), 0.0, 1.0);
+    weight *= weight;
+    const float beat = 1.6 * clamp(sqrt(w2.w / 6.0), 0.6, 1.8);   // faster in a stronger wind
+    // THE RIPPLE runs DOWNWIND: its crests are lines across the wind, travelling with it (0.18 rad/m, about a 35 m
+    // wave). It used to run along one fixed world axis, crossing or meeting the wind it was meant to show.
+    const vec2 wdir = w1.xz;
+    float phase = w1.w * beat - 0.18 * dot(w.xz, wdir);
+    float flutter = sin(phase) + 0.3 * sin(phase * 2.3 + 1.7);   // -1.3..1.3
+    // THE GUSTS (ADR-0337): the wind's own patches of stronger air (engine/wind.h windGustFactor, hash.glsl), carried
+    // downwind as the air goes -- a field bows as a gust crosses it, and it is the gust a glider then meets. The
+    // bend is a LEAN downwind that flutters back toward upright (0.4..1.4 of the lean), never past it into the wind.
+    const float push = windGustFactor(w.xz, w2.xy, w1.y);
+    return wdir * (w2.z * weight * push * (0.9 + 0.38 * flutter));
+}
+// (the depth prepass and the scene pass run this stage in two pipelines and the scene pass tests depth-EQUAL against
+// the prepass: the position must come out bit for bit the same in both, ADR-0651)
+invariant gl_Position;
 
 void main() {
     const bool grass = (pc.surfaceFlags.y & (1u << 17)) != 0u;   // FLAG_GRASS
@@ -85,6 +101,9 @@ void main() {
     float rank = 0.0;
     vec2 groundXZ = vec2(0.0);
     if (grass) { rank = M[0][3]; groundXZ = vec2(M[1][3], M[2][3]); M[0][3] = 0.0; M[1][3] = 0.0; M[2][3] = 0.0; }
+    // HOW WET A PERSON IS (ADR-0616) rides every other mesh's bottom row in its third place (0 for all but people)
+    outWet = grass ? 0.0 : clamp(M[2][3], 0.0, 1.0);
+    if (!grass) M[2][3] = 0.0;
     // FLAG_SIGNAL_STATE (bit 20): a traffic signal whose STATE rides the bottom row (0 none, 1 green, 2 amber,
     // 3 red): the lamp of that colour glows (outColor pushed past 1: mesh.frag reads it as emission). One static
     // model per signal -- nothing about it is rebuilt but that number.
@@ -131,7 +150,54 @@ void main() {
         }
     }
     vec4 world = M * vec4(inPosition, 1.0);
+    float seaPrevDy = 0.0;      // (kMotion: the sea's height last frame less now)
+    vec2 swayPrevDxz = vec2(0.0);   // (kMotion: the sway last frame less now)
+    // FLAG_CAMERA_GRID (bit 31, ADR-0620): the sea's rings, laid about the origin, move with the camera -- each vertex
+    // by the camera's x and z floored to ITS step, the cell of the coarsest ring it belongs to (features[2].yzw: ring
+    // 0's cell, its half-width in cells, the rings; engine seaRingSnap is the same rule). So every vertex stays on its
+    // own ring's world grid, and where a fine ring's outer row meets a coarser ring it only stretches or shrinks by a
+    // cell, never folds or opens.
+    const bool cameraGrid = (pc.surfaceFlags.y & (1u << 31)) != 0u;
+    float ringStep = 0.0;   // (the vertex's ring's cell: the waves below keep only the trains it can carry)
+    if (cameraGrid) {
+        const float cell = pc.features[2].y, half0 = pc.features[2].z * cell;
+        const int levels = int(pc.features[2].w + 0.5);
+        const float d = max(abs(inPosition.x), abs(inPosition.z)) + 0.5 * cell;
+        ringStep = cell;
+        for (int k = 0; k < levels - 1 && d >= half0 * exp2(float(k)); ++k) ringStep *= 2.0;
+        world.xz += floor(g.cameraPosition.xz / ringStep) * ringStep;
+    }
     vec3 normal = kPackedVertex ? octDecode(inNormal.xy) : inNormal.xyz;
+    // THE SEA'S WAVES (ADR-0632): a ring vertex of the sea (surface 12) rises and falls by the shared wave function --
+    // the open sea's height from the state map, carried into the depth here (shoaling, then breaking), the clock and
+    // heading as the CPU's -- so the drawn surface is the one a swimmer rides. Past about a kilometre the waves are
+    // too small to see and the rings too coarse to carry them: they fade flat (the sim keeps them; nobody sees it).
+    if (cameraGrid && pc.surfaceFlags.x == 12u && (pc.surfaceFlags.z & 24u) == 24u) {
+        const vec2 size = vec2(textureSize(seaMap, 0));
+        const vec2 tRaw = (world.xz - pc.features[3].xy) / pc.features[3].z;
+        const vec2 t = clamp(tRaw, vec2(0.5), size - 0.5);
+        float depth;
+        const bool beyond = (pc.surfaceFlags.z & 2u) != 0u && pc.features[2].x > 0.0 &&
+                            (any(lessThan(tRaw, vec2(0.5))) || any(greaterThan(tRaw, size - 0.5)));
+        if (beyond) {
+            const vec2 osize = vec2(textureSize(seaOuterMap, 0));
+            const vec2 oorigin = pc.features[3].xy + size * pc.features[3].z * 0.5 - osize * pc.features[2].x * 0.5;
+            depth = textureLod(seaOuterMap, clamp((world.xz - oorigin) / pc.features[2].x, vec2(0.5), osize - 0.5) / osize, 0.0).r;
+        } else {
+            depth = textureLod(seaMap, t / size, 0.0).r;
+        }
+        const float open = textureLod(seaStateMap, t / size, 0.0).b;
+        const float fade = 1.0 - smoothstep(700.0, 1400.0, distance(world.xz, g.cameraPosition.xz));
+        const float amp = seaWaveAmp(open, depth) * fade;
+        if (amp > 0.0) {
+            const vec3 h = seaWavesOnGrid(world.xz, pc.features[1].w, normalize(g.wind1.xz + vec2(1e-5, 0.0)), amp, ringStep);
+            if (kMotion)   // (the surface last frame: the same point at last frame's wave clock)
+                seaPrevDy = seaWavesOnGrid(world.xz, pc.features[1].w - uintBitsToFloat(g.motionRows.z),
+                                           normalize(g.prevWind1.xz + vec2(1e-5, 0.0)), amp, ringStep).x - h.x;
+            world.y += h.x;
+            normal = normalize(vec3(-h.y, 1.0, -h.z));
+        }
+    }
     vec3 tangent = kPackedVertex ? octDecode(inTangent.xy) : inTangent.xyz;
     // GRASS CARDS (FLAG_GRASS with FLAG_ALPHA_TEST, not clutter; ADR-0329): one quad, turned about its planted
     // origin's vertical to face the camera -- three crossed quads read as six-pointed stars from above. Half of
@@ -167,22 +233,9 @@ void main() {
         world.xyz = origin + (world.xyz - origin) * k;
     }
     if ((pc.surfaceFlags.y & 4u) != 0u) {
-        float baseY = M[3].y;
-        // grass sways over its own half-metre height, not a tree's
-        float swayHeight = grass ? 0.6 : 2.5;
-        float weight = clamp((world.y - baseY) / max(swayHeight, 0.001), 0.0, 1.0);
-        weight *= weight;
-        const float beat = 1.6 * clamp(sqrt(g.wind2.w / 6.0), 0.6, 1.8);   // faster in a stronger wind
-        // THE RIPPLE runs DOWNWIND: its crests are lines across the wind, travelling with it (0.18 rad/m, about a 35 m
-        // wave). It used to run along one fixed world axis, crossing or meeting the wind it was meant to show.
-        const vec2 wdir = g.wind1.xz;
-        float phase = g.wind1.w * beat - 0.18 * dot(world.xz, wdir);
-        float flutter = sin(phase) + 0.3 * sin(phase * 2.3 + 1.7);   // -1.3..1.3
-        // THE GUSTS (ADR-0337): the wind's own patches of stronger air (engine/wind.h windGustFactor, hash.glsl), carried
-        // downwind as the air goes -- a field bows as a gust crosses it, and it is the gust a glider then meets. The
-        // bend is a LEAN downwind that flutters back toward upright (0.4..1.4 of the lean), never past it into the wind.
-        const float push = windGustFactor(world.xz, g.wind2.xy, g.wind1.y);
-        world.xz += wdir * (g.wind2.z * weight * push * (0.9 + 0.38 * flutter));
+        const vec2 sway = windSway(world.xyz, M[3].y, grass, g.wind1, g.wind2);
+        if (kMotion) swayPrevDxz = windSway(world.xyz, M[3].y, grass, g.prevWind1, g.prevWind2) - sway;
+        world.xz += sway;
     }
     // ON A SLOPE every blade stands up from the ground under IT, not from a level plane through the planted origin:
     // a shear by the ground's gradient (its normal rides the bottom row), so a card's foot follows the hill instead
@@ -225,5 +278,30 @@ void main() {
     outColor = signalLit > 0.5 ? inColor.rgb * 8.0 : signalLit < -0.5 ? inColor.rgb * 0.06 : inColor.rgb;   // (a lit signal lamp: see mesh.frag)
     if (lampGain > 0.0) outColor = lampColor * (2.0 + lampGain);   // (a lit vehicle lamp: see mesh.frag)
     if ((pc.surfaceFlags.y & (1u << 24)) != 0u) outColor = vec3(inColor.r);   // (an impostor's shade; g carries its cell)
-    gl_Position = g.viewProjection * world;
+    // (a debug overlay, FLAG_OVERLAY, is drawn after the temporal resolve with the camera as it is, not jittered:
+    // ADR-0661)
+    gl_Position = ((pc.surfaceFlags.y & 8u) != 0u ? g.viewProjectionNoJitter : g.viewProjection) * world;
+    // ...and past the far plane the rings are held ON it (reverse-Z: the far plane is depth 0, which the depth test
+    // passes and every later pass reads as sky), so the sea runs on into the haze instead of ending in a line; the
+    // haze itself reads the true distance (outWorldPos)
+    if (cameraGrid && gl_Position.w > 0.0) gl_Position.z = max(gl_Position.z, 0.0);
+
+    // THE MOTION (ADR-0662): where this vertex was last frame. A moving draw (morphEnd's bits 1: its previous pose in
+    // the instance rows; 2: the crowd's, in crowd.comp's) is placed by its pose then -- the effects above are for still
+    // things -- a still one is where it is now, moved by the sway and the sea's waves at last frame's clocks; camera
+    // cards (grass, impostors) turned to the camera count as still: the camera's motion alone moves them
+    outCurClip = vec4(0.0);
+    outPrevClip = vec4(0.0);
+    if (kMotion) {
+        vec3 prevPos = world.xyz + vec3(swayPrevDxz.x, seaPrevDy, swayPrevDxz.y);
+        const uint source = grass ? 0u : floatBitsToUint(pc.morphEnd);
+        if (source != 0u) {
+            mat4 P = source == 2u ? crowdRows[g.motionRows.y + uint(gl_InstanceIndex)]
+                                  : prevRows[g.motionRows.x + uint(gl_InstanceIndex + floatBitsToInt(pc.morphStart))];
+            P[0][3] = 0.0; P[1][3] = 0.0; P[2][3] = 0.0; P[3][3] = 1.0;   // (the bottom row is data)
+            prevPos = (P * vec4(inPosition, 1.0)).xyz;
+        }
+        outCurClip = g.viewProjectionNoJitter * world;
+        outPrevClip = g.prevViewProjection * vec4(prevPos, 1.0);
+    }
 }

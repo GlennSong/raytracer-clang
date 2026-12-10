@@ -5,6 +5,7 @@
 #include <tinygltf/stb_image_write.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <map>
 
@@ -102,6 +103,79 @@ bool writeGlb(const std::vector<GlbEntry>& entries, const std::string& path, con
     tinygltf::TinyGLTF gltf; const bool ok = gltf.WriteGltfSceneToFile(&model, path, false, true, false, true);
     if (!ok && error) *error = "tinygltf refused to write " + path;
     return ok;
+}
+
+bool writeSceneCaptureGlb(const SceneCapture& capture, const std::string& path, std::string* error) {
+    auto v3 = [](const Vec3& v) { return nlohmann::json::array({v.x, v.y, v.z}); };
+    std::vector<RenderMesh> meshes;   // (a one-colour piece's colour moved onto its material; the entries point here)
+    meshes.reserve(capture.pieces.size());
+    std::vector<GlbEntry> entries;
+    for (const SceneCapture::Piece& p : capture.pieces) {
+        if (p.mesh.vertices.empty()) continue;
+        meshes.push_back(p.mesh);
+        RenderMesh& m = meshes.back();
+        // TRUE glTF: triangles counter-clockwise seen from the normal's side (the engine's are clockwise). A reference
+        // renderer takes the winding as the front: left clockwise, every normal points into its face and Cycles shades
+        // every surface black
+        for (std::size_t t = 0; t + 2 < m.indices.size(); t += 3) std::swap(m.indices[t + 1], m.indices[t + 2]);
+        const Vec3 c0 = m.vertices[0].color;
+        bool uniform = true;
+        for (const Vertex& v : m.vertices) uniform = uniform && v.color.x == c0.x && v.color.y == c0.y && v.color.z == c0.z;
+        GlbEntry e;
+        e.name = "piece" + std::to_string(entries.size()) + (p.terrain ? "_terrain" : "") + "_s" + std::to_string(p.surface);
+        e.mesh = &m;
+        e.color = uniform ? Vec3(p.albedo.x * c0.x, p.albedo.y * c0.y, p.albedo.z * c0.z) : p.albedo;
+        e.metallic = p.metallic;
+        e.roughness = p.roughness;
+        e.materialExtras = {{"emission", v3(p.emission)}, {"opacity", p.opacity}, {"surface", p.surface}, {"flags", p.flags},
+                            {"textured", p.textured}, {"terrain", p.terrain}, {"instances", p.instances}};
+        entries.push_back(std::move(e));
+    }
+    const SceneLighting& L = capture.lighting;
+    nlohmann::json points = nlohmann::json::array(), spots = nlohmann::json::array();
+    auto inBox = [&](const Vec3& q, double r) {
+        return q.x + r >= capture.lo.x && q.x - r <= capture.hi.x && q.y + r >= capture.lo.y && q.y - r <= capture.hi.y &&
+               q.z + r >= capture.lo.z && q.z - r <= capture.hi.z;
+    };
+    for (const PointLight& l : L.pointLights)
+        if (inBox(l.position, l.range))
+            points.push_back({{"position", v3(l.position)}, {"color", v3(l.color)}, {"intensity", l.intensity}, {"range", l.range},
+                              {"room_box", l.roomBox}});
+    for (const SpotLight& l : L.spotLights)
+        if (inBox(l.position, l.range))
+            spots.push_back({{"position", v3(l.position)}, {"direction", v3(l.direction)}, {"color", v3(l.color)},
+                             {"intensity", l.intensity}, {"range", l.range}, {"inner", l.innerConeAngle}, {"outer", l.outerConeAngle}});
+    const PhysicalSkyFrame& s = L.physicalSky;
+    nlohmann::json sh = nlohmann::json::array();
+    for (const Vec3& c : s.irradianceSH) sh.push_back(v3(c));
+    std::string skyFile;
+    if (capture.skyCubeSize > 0 && !capture.skyCube.empty()) {
+        skyFile = path + ".sky.pfm";
+        FILE* f = std::fopen(skyFile.c_str(), "wb");
+        if (f) {
+            std::fprintf(f, "PF\n%d %d\n-1.0\n", capture.skyCubeSize, capture.skyCubeSize * 6);
+            std::fwrite(capture.skyCube.data(), sizeof(float), capture.skyCube.size(), f);
+            std::fclose(f);
+        } else {
+            skyFile.clear();
+        }
+    }
+    const nlohmann::json extras = {
+        {"what", "the drawn world inside a box (scene_glb, ADR-0656)"},
+        {"units", "light in engine units: 1 = 20000 lux (illuminance) or 20000 cd/m2 (radiance); metres; Y up"},
+        {"box", {v3(capture.lo), v3(capture.hi)}},
+        {"eye", v3(capture.eye)},
+        {"sun", {{"toward", v3(L.sun.direction)}, {"color", v3(L.sun.color)}, {"intensity", L.sun.intensity},
+                 {"casts_shadow", L.sun.castsShadow}}},
+        {"physical_sky", {{"on", s.enabled}, {"light_toward", v3(s.lightDir)}, {"light_top", s.lightTop},
+                          {"light_is_sun", s.lightIsSun}, {"ground_albedo", v3(s.groundAlbedo)},
+                          {"emission_scale", s.emissionScale}, {"irradiance_sh_e_over_pi", sh}}},
+        {"sky_cube", skyFile.empty() ? nlohmann::json() : nlohmann::json(skyFile)},
+        {"sky_cube_layout", "faces +X -X +Y -Y +Z -Z stacked from the top; a face texel (i, j) looks along cube_common.glsl cubeDir"},
+        {"exposure", L.exposure},
+        {"point_lights", points},
+        {"spot_lights", spots}};
+    return writeGlb(entries, path, extras, error);
 }
 
 bool writeGlbTree(const std::vector<GlbTreeNode>& nodes, const std::vector<GlbTreeMaterial>& materials, const std::string& path,

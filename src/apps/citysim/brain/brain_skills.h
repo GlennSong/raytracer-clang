@@ -88,6 +88,10 @@ public:
     virtual BrainTime now() const = 0;
     // Where a place is, in plan. False: the world does not know it.
     virtual bool positionOf(PlaceRef place, Vec2& out) const = 0;
+    // THE WEATHER a trip sets out in (ADR-0610, ADR-0611): the rain falling where it sets out (mm an hour) and how cold
+    // it feels there (C, the wind chilling cold air), from the sim's own copy of the weather. A world with none: dry, 15 C.
+    struct WeatherHere { float rainMmH = 0.0f, feelsLikeC = 15.0f; };
+    virtual WeatherHere weatherAt(Vec2 at) const { (void)at; return WeatherHere{}; }
     // Where a person's body is, when one exists (a near person). False: none, and the brain works it out from the plan.
     virtual bool bodyPosition(AgentId who, Vec2& out) const = 0;
 

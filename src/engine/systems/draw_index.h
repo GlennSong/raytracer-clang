@@ -22,14 +22,20 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <algorithm>
 #include <unordered_map>
+#include <string>
 #include <vector>
 
 namespace engine {
 
 class DrawIndex {
 public:
-    static constexpr Real kCell = 200.0;          // metres
+    // metres: 70, not 200 (ADR-0625) -- a frame visits every member of a cell it can see, and in a 200 m cell most of
+    // them it cannot (2,213 of the 3,994 buildings' pieces visited at the tower view were out of view and out of the
+    // shadows' reach); the more cells to test cost less than the members passed over
+    static constexpr Real kCell = 70.0;
     static constexpr std::size_t kSlice = 4000;   // re-classified per frame, per pool
 
     static bool isStatic(DrawClass c) {
@@ -41,17 +47,39 @@ public:
     // of it can be seen from, and is skipped beyond that (a view down an avenue reaches the horizon; scenery does not)
     void refresh(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, SparseSet<InstanceGroup>* gPool,
                  const Renderer& renderer, const DrawPolicy* policy) {
+        refreshWith(tPool, rPool, gPool, [&renderer](MeshHandle m) { return renderer.getMeshBounds(m); }, policy);
+    }
+    // ...with the meshes' bounds from `bounds(mesh)` (a test's own meshes)
+    template <typename Bounds>
+    void refreshWith(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, SparseSet<InstanceGroup>* gPool, Bounds&& bounds,
+                 const DrawPolicy* policy) {
         policy_ = policy;
+        // THE NEW ONES FIRST, the frame they come (ADR-0641's follow-up): a drawable added -- a streamed tile's merged
+        // mesh, likely on a reused entity and mesh slot -- is filed now, not ~7 frames later when the slice comes round
+        // (Manoa's front, gone a moment after each stream-in)
+        rPool.setTrackAdds(true);
+        tPool.setTrackAdds(true);   // (and a pose written: a drawable given its place after its look)
+        rPool.takeAdded(added_);
+        for (uint32_t i : added_) classifyEntity(i, tPool, rPool, bounds);
+        tPool.takeAdded(added_);
+        for (uint32_t i : added_)
+            if (rPool.containsIndex(i)) classifyEntity(i, tPool, rPool, bounds);
         const std::vector<uint32_t>& ents = rPool.entityIndices();
         if (eCount_ < ents.size() * 9 / 10 || ents.size() < kSlice) {
-            for (uint32_t i : ents) classifyEntity(i, tPool, rPool, renderer);
+            for (uint32_t i : ents) classifyEntity(i, tPool, rPool, bounds);
         } else {
             for (std::size_t k = 0; k < kSlice; ++k) {
                 if (eCursor_ >= ents.size()) eCursor_ = 0;
-                classifyEntity(ents[eCursor_++], tPool, rPool, renderer);
+                classifyEntity(ents[eCursor_++], tPool, rPool, bounds);
             }
         }
         if (!gPool) return;
+        // (the new groups the frame they come, as the entities above: a room's furniture, a grass tile's clumps, a
+        //  bolt -- else unfiled, so undrawn, until the slice reached them, up to ~13 frames on the island; a reused
+        //  index is filed again at once, not left in the old group's cell)
+        gPool->setTrackAdds(true);
+        gPool->takeAdded(added_);
+        for (uint32_t i : added_) classifyGroup(i, *gPool);
         const std::vector<uint32_t>& grps = gPool->entityIndices();
         if (gCount_ < grps.size() * 9 / 10 || grps.size() < kSlice) {
             for (uint32_t i : grps) classifyGroup(i, *gPool);
@@ -105,6 +133,53 @@ public:
         for (uint32_t i : drop_) removeFrom(gSlot_, i, false);
     }
 
+    // THE INDEX'S OWN CHECK (a test's): every filed entity is in its cell's list exactly once, at its slot's place; its box,
+    // from `bounds`, lies in its cell's box; and its cell is the one its box's centre falls in. The count of faults.
+    template <typename Bounds>
+    int faults(SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, Bounds&& bounds) const {
+        int bad = 0;
+        std::unordered_map<uint32_t, int> seen;
+        for (const Cell& c : cells_)
+            for (uint32_t i : c.ents) ++seen[i];
+        for (uint32_t i = 0; i < eSlot_.size(); ++i) {
+            const Slot& s = eSlot_[i];
+            if (s.where < 0) continue;
+            const Cell& c = cells_[static_cast<std::size_t>(s.where)];
+            if (seen[i] != 1 || s.pos < 0 || static_cast<std::size_t>(s.pos) >= c.ents.size() || c.ents[static_cast<std::size_t>(s.pos)] != i) {
+                ++bad;
+                continue;
+            }
+            const Transform* t = tPool.get(i);
+            const Renderable* r = rPool.get(i);
+            if (!t || !r) continue;   // (gone since: the next walk drops it)
+            const BoundingSphere b = bounds(r->mesh);
+            Vec3 lo, hi;
+            transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
+            const Vec3 m = (lo + hi) * 0.5;
+            const int64_t cx = static_cast<int64_t>(std::floor(m.x / kCell)), cz = static_cast<int64_t>(std::floor(m.z / kCell));
+            const auto it = cellOf_.find((cx << 32) ^ (cz & 0xffffffff));
+            const bool inBox = lo.x >= c.lo.x - 1e-6 && lo.z >= c.lo.z - 1e-6 && hi.x <= c.hi.x + 1e-6 && hi.z <= c.hi.z + 1e-6;
+            if (it == cellOf_.end() || it->second != s.where || !inBox) ++bad;
+        }
+        return bad;
+    }
+
+    // (RT_DUMP_DRAWS_NEAR's index line, #364 follow-up: where entity i is filed -- its cell, the cell's box and reach,
+    // whether it is in the cell's list and the cell in this frame's visible list)
+    std::string explain(uint32_t i, const Vec3& eye) const {
+        char b[512];
+        if (i >= eSlot_.size() || eSlot_[i].where == -2) return "not filed";
+        const Slot& s = eSlot_[i];
+        if (s.where == -1) return "on the short list";
+        const Cell& c = cells_[static_cast<std::size_t>(s.where)];
+        const bool listed = s.pos >= 0 && static_cast<std::size_t>(s.pos) < c.ents.size() && c.ents[static_cast<std::size_t>(s.pos)] == i;
+        const bool vis = std::find(visible_.begin(), visible_.end(), s.where) != visible_.end();
+        const Real dx = std::max({c.lo.x - eye.x, Real(0), eye.x - c.hi.x}), dz = std::max({c.lo.z - eye.z, Real(0), eye.z - c.hi.z});
+        std::snprintf(b, sizeof b, "cell %d box (%.0f,%.0f,%.0f)-(%.0f,%.0f,%.0f) reach %.0f%s, %zu members, listed %d, visible %d, eye %.1f m from its box (xz)",
+                      s.where, c.lo.x, c.lo.y, c.lo.z, c.hi.x, c.hi.y, c.hi.z, c.reach, c.unlimited ? " (unlimited)" : "",
+                      c.ents.size(), listed ? 1 : 0, vis ? 1 : 0, std::sqrt(dx * dx + dz * dz));
+        return b;
+    }
     std::size_t cellCount() const { return cells_.size(); }
     std::size_t visibleCells() const { return visible_.size(); }
 
@@ -151,7 +226,45 @@ private:
     struct Slot {
         int32_t where = -2;   // -2 nowhere, -1 the dynamic list, else a cell
         int32_t pos = -1;
+        uint64_t stamp = 0;   // what it was filed by (stampOf): the same again, it is where it was (ADR-0588)
     };
+    // WHAT A DRAWABLE WAS FILED BY (ADR-0588): its pose, mesh, class and distances, hashed. The refresh re-files a slice
+    // of 4,000 entities and 4,000 groups a frame, and nearly all of them have not moved: one whose stamp is the one it
+    // was filed by is passed over (no bounds, no box, no cell lookup). A word at a time: a multiply and a rotate each (a
+    // byte at a time cost as much as the filing it saves).
+    static uint64_t stampBytes(uint64_t h, const void* p, std::size_t n) {
+        const unsigned char* b = static_cast<const unsigned char*>(p);
+        for (std::size_t k = 0; k < n; k += 8) {
+            uint64_t w = 0;
+            std::memcpy(&w, b + k, std::min<std::size_t>(8, n - k));
+            h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+            h ^= h >> 29;
+        }
+        return h;
+    }
+    static uint64_t stampOf(const Transform& t, const Renderable& r) {
+        uint64_t h = 14695981039346656037ull;
+        const Real f[] = {t.position.x, t.position.y, t.position.z, t.orientation.x, t.orientation.y, t.orientation.z,
+                          t.orientation.w, t.scale.x, t.scale.y, t.scale.z, r.drawDistance, r.lodCell, r.lodAnchorReach};
+        h = stampBytes(h, f, sizeof f);
+        // (the mesh by its handle WHOLE -- index and generation: a streamed building's merged mesh, freed and its slot given
+        // to the next tile's, has the same index and the same identity pose, and with the index alone it was "filed as is"
+        // in the old tile's cell, kilometres off, and never drawn: Manoa Market's walls, 2026-12-04)
+        const uint32_t u[] = {r.mesh.index, r.mesh.generation, static_cast<uint32_t>(r.drawClass), r.lodAnchored ? 1u : 0u};
+        h = stampBytes(h, u, sizeof u);
+        return h ? h : 1;
+    }
+    static uint64_t stampOf(const InstanceGroup& g) {
+        uint64_t h = 14695981039346656037ull;
+        const Real f[] = {g.boundsCenter.x, g.boundsCenter.y, g.boundsCenter.z, g.boundsRadius, g.drawDistance};
+        h = stampBytes(h, f, sizeof f);
+        const uint32_t u[] = {static_cast<uint32_t>(g.drawClass)};
+        h = stampBytes(h, u, sizeof u);
+        return h ? h : 1;
+    }
+    static bool filedAsIs(const std::vector<Slot>& slots, uint32_t i, uint64_t stamp) {
+        return i < slots.size() && slots[i].where != -2 && slots[i].stamp == stamp;
+    }
 
     int cellFor(const Vec3& p) {
         const int64_t cx = static_cast<int64_t>(std::floor(p.x / kCell)), cz = static_cast<int64_t>(std::floor(p.z / kCell));
@@ -193,28 +306,35 @@ private:
         c.hi = Vec3(std::max(c.hi.x, hi.x), std::max(c.hi.y, hi.y), std::max(c.hi.z, hi.z));
     }
 
-    void classifyEntity(uint32_t i, SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, const Renderer& renderer) {
+    template <typename Bounds>
+    void classifyEntity(uint32_t i, SparseSet<Transform>& tPool, SparseSet<Renderable>& rPool, Bounds& bounds) {
         const Transform* t = tPool.get(i);
         const Renderable* r = rPool.get(i);
         if (!t || !r) { removeFrom(eSlot_, i, true); return; }
-        if (!isStatic(r->drawClass)) { placeIn(eSlot_, i, -1, true); return; }
-        const BoundingSphere b = renderer.getMeshBounds(r->mesh);
+        const uint64_t stamp = stampOf(*t, *r);
+        if (filedAsIs(eSlot_, i, stamp)) return;
+        if (!isStatic(r->drawClass)) { placeIn(eSlot_, i, -1, true); eSlot_[i].stamp = stamp; return; }
+        const BoundingSphere b = bounds(r->mesh);
         Vec3 lo, hi;
         transformedAABB(t->matrix(), b.boxMin, b.boxMax, lo, hi);
         const int c = cellFor((lo + hi) * 0.5);
         grow(cells_[static_cast<std::size_t>(c)], lo, hi);
         note(cells_[static_cast<std::size_t>(c)], r->drawDistance, r->drawClass, std::max(r->lodCell, r->lodAnchored ? r->lodAnchorReach : Real(0)));
         placeIn(eSlot_, i, c, true);
+        eSlot_[i].stamp = stamp;
     }
     void classifyGroup(uint32_t i, SparseSet<InstanceGroup>& gPool) {
         const InstanceGroup* g = gPool.get(i);
         if (!g) { removeFrom(gSlot_, i, false); return; }
-        if (!isStatic(g->drawClass)) { placeIn(gSlot_, i, -1, false); return; }
+        if (!isStatic(g->drawClass)) { placeIn(gSlot_, i, -1, false); return; }   // (a mover's bounds change every bake)
+        const uint64_t stamp = stampOf(*g);
+        if (filedAsIs(gSlot_, i, stamp)) return;
         const Vec3 r(g->boundsRadius, g->boundsRadius, g->boundsRadius);
         const int c = cellFor(g->boundsCenter);
         grow(cells_[static_cast<std::size_t>(c)], g->boundsCenter - r, g->boundsCenter + r);
         note(cells_[static_cast<std::size_t>(c)], g->drawDistance, g->drawClass);
         placeIn(gSlot_, i, c, false);
+        gSlot_[i].stamp = stamp;
     }
 
     std::unordered_map<int64_t, int> cellOf_;
@@ -222,6 +342,7 @@ private:
     std::vector<Slot> eSlot_, gSlot_;
     std::vector<uint32_t> dynEnts_, dynGroups_, drop_;
     std::vector<int> visible_;
+    std::vector<uint32_t> added_;   // (this frame's new drawables, from the pool's notes)
     std::size_t eCursor_ = 0, gCursor_ = 0, eCount_ = 0, gCount_ = 0;
     const DrawPolicy* policy_ = nullptr;
 };

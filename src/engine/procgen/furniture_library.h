@@ -101,7 +101,7 @@ struct FurnMember {
 };
 
 struct FurnStep {
-    enum class Kind : uint8_t { Wall, Grid, Counter, Hang, OneOf };
+    enum class Kind : uint8_t { Wall, Grid, Counter, Hang, OneOf, Place };
     Kind kind = Kind::Wall;
     FurnPick pick;                       // Wall without a set, Grid, Hang
     Real w = 0, d = 0;                   // the footprint against the wall (along x out)
@@ -134,6 +134,10 @@ struct FurnStep {
     FurnPick base, sink, hob, tallUnit, wallUnit;
     std::vector<FurnStep> alternatives;  // OneOf: one per building, by its hash -- the first `choices` of them; the
     std::size_t choices = 0;             // rest (`fallback`) only where none of those fits
+    // Place: the piece at a set spot, as seen from the room's door -- `atAcross` from its left wall (0) to its right
+    // (1), `atDeep` from the door's wall (0) to the far wall (1), the piece's middle there -- facing the door, turned
+    // `turn` degrees (counter-clockwise from above) about its middle
+    Real atAcross = 0.5, atDeep = 0.5, turn = 0;
 };
 
 struct RoomProgram {

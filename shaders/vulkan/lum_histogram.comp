@@ -9,7 +9,8 @@ layout(std430, set = 0, binding = 1) buffer Hist { uint bins[64]; };
 
 layout(push_constant) uniform Push {
     vec4 range;    // x log2 of the lowest bin, y 64 / the range in stops
-    ivec4 size;    // xy the image, z the stride
+    ivec4 size;    // xy the image, z the stride, w the centre's extra weight x16 (ADR-0643: a pixel at the middle counts
+                   // 1 + w/16 times one at the edge, falling off over the frame's half-diagonal)
 } pc;
 
 shared uint local[64];
@@ -23,7 +24,10 @@ void main() {
         vec3 c = texelFetch(hdr, px, 0).rgb;
         float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
         int b = l > 1e-12 ? clamp(int((log2(l) - pc.range.x) * pc.range.y), 0, 63) : 0;
-        atomicAdd(local[b], 1u);
+        // (16 counts a pixel, plus the centre's weight: the CPU's shares are of the weighted count)
+        const vec2 d = (vec2(px) + 0.5) / vec2(pc.size.xy) - 0.5;
+        const float fall = 1.0 - smoothstep(0.0, 0.7071, length(d));
+        atomicAdd(local[b], 16u + uint(float(pc.size.w) * fall + 0.5));
     }
     barrier();
     if (t < 64u && local[t] > 0u) atomicAdd(bins[t], local[t]);

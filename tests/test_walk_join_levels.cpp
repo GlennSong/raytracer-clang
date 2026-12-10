@@ -86,7 +86,7 @@ TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
     // Every level whose first city IS built hands it over, walks and all. The rest have no built model to hand: their
     // road files do not yet state what the lane level needs (lane rules, junction arms in ring order, and on rail_lab every
     // junction's control; the line above names the tool run for each), so the loader publishes only the planned layer and
-    // there are no walks to walk. Measured 2026-11-21: 13 levels, 6 handed. The 7 left stay without walks by Glenn's
+    // there are no walks to walk. Measured 2026-11-21: 13 levels, 6 handed; 2026-12-09: 14 and 7, prefab_street now grows a lane city with a sim (20 walks). The 7 left stay without walks by Glenn's
     // decision (metro_planned is his work in progress). island_8_nature's road file was given its lane facts once (ADR-0480
     // W1b) and its j396 stated as the two junctions it is (ADR-0480 "W1b, j396"): 14,573 walks. When a level gains its
     // lane level, it moves from the list below to the handed ones: take it out of the list.
@@ -95,8 +95,8 @@ TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
                                                              "wheel_lab.json"};
     std::set<std::string> notHandedNames;
     for (const std::string& n : notHanded) notHandedNames.insert(n.substr(0, n.find(' ')));
-    CHECK(lanesLevels == 13);
-    CHECK(handed == 6 && withWalks == handed);
+    CHECK(lanesLevels == 14);
+    CHECK(handed == 7 && withWalks == handed);
     CHECK(notHandedNames == roadFileStatesNoLaneLevel);
     CHECK(walksOf.count("island_8_nature.json") == 1u && walksOf["island_8_nature.json"] == 14573u);
 }

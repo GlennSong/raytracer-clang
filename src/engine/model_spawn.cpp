@@ -65,6 +65,8 @@ MeshHandle ModelDresser::dress(const ProcMaterial& made, const RenderMesh& mesh,
     out.emission = made.emission;
     if (made.twoSided)
         out.flags |= RenderMaterial::FLAG_TWO_SIDED;
+    if (made.indoor)   // a room's own surface (a model's room, ADR-0652)
+        out.flags |= RenderMaterial::FLAG_INDOOR;
     // Analytic surface library (renderer.h Surface): an id evaluated in-shader
     // from the mesh's own UVs — e.g. RoadMarkings paints lane lines from the
     // road-local u/v baked onto the carriageway. Independent of texture maps,

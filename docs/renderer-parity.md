@@ -74,7 +74,7 @@ How to read the columns:
 | Fog | ✅ | ✅ | ⚠️ | Aerial-perspective fog in `mesh.frag` (1-exp(-density·dist)), params via the globals UBO `fog` field. Vulkan fades toward the **sky** the surface occludes (d9003dd7; Metal's scattering sky does the same). WebGPU still fades toward the fixed `fog.rgb` — the old Vulkan behaviour that turned night distances white. |
 | Underwater (#58): absorption, caustics, Snell's window | ✅ | ❌ | ❌ | 2026-09-28, Vulkan only (`composite.frag` `underwaterScene`, driven by `SceneLighting::underwater` from UnderwaterSystem): per-channel absorption along each ray's underwater path, iterated-warp caustics on up-facing bed, the surface from below (sky disc inside ~48.6 deg, the depths mirrored outside). Device-verified on the RTX 3080 in river_valley's sea. Metal and WebGPU ignore the params (surface-level scenes unchanged). |
 | Transparency / alpha blending | 🟡 | ✅ | ❌ | Material `opacity < 1` routes to a blended pipeline (Vulkan: premultiplied, no depth write, normal G-buffer masked), drawn back-to-front after opaque. Vulkan has been in daily use through the glass work (Sept–Oct) but no formal device check is logged. **WebGPU has no transparent pass**: `opacity` is ignored, so glass, water panes and sprites draw opaque. |
-| Alpha-tested foliage + depth prepass | ✅ | ✅ | 🟡 | `mesh.frag` discards under the albedo alpha mask (FLAG_ALPHA_TEST) — the visual cutout. Metal also has the foliage depth prepass (`fragmentFoliageDepthInstanced`); on Vulkan/WebGPU that perf step is still a follow-up. |
+| Alpha-tested foliage + depth prepass | ✅ | ⚠️ | 🟡 | `mesh.frag` discards under the albedo alpha mask (FLAG_ALPHA_TEST) — the visual cutout. Vulkan (ADR-0651): ONE depth + normal prepass for the whole near opaque scene and the terrain (350 m), `mesh.frag` with DEPTH_PREPASS so its cuts match, the scene pass depth-equal over it; it feeds the ambient occlusion. Metal has the foliage-only prepass (`fragmentFoliageDepthInstanced`), owes the rest; WebGPU none. |
 
 ### Shadows
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -123,7 +123,7 @@ How to read the columns:
 | Rivers and lakes: one water mesh with a flow map (Surface::River, id 20) | ✅ | ❌ | ❌ | ADR-0099 (d0818ed8): flow direction in the tangent, speed/fade in colour; two-phase advected noise (Vlachos). Metal/WebGPU have no id 20 and draw the base colour. |
 | Water composite: depth opacity, Fresnel sky, sparkle, shore foam | ✅ | ⚠️ | ❌ | ADR-0099 (3fdcce6a): Beer-Lambert depth over the bed, Fresnel sky, per-cell sun sparkle, shore foam, SSR mirror. Metal has `surfWater` albedo + wave relief (id 12) but not this composite. WebGPU has neither. |
 | Surf: breakers on a signed waterline distance | ✅ | ❌ | ❌ | ADR-0330 (92bc4f73). |
-| SSAO fades with camera distance | ✅ | ❌ | ❌ | ADR-0128: `ssao.frag` fades AO out over 120–350 m so the far kernel stops darkening whole hillsides. Metal's GTAO and `ssao.wgsl` have no distance fade. |
+| SSAO fades with camera distance | ✅ | ❌ | ❌ | ADR-0128: AO fades out over 120–350 m so the far kernel stops darkening whole hillsides (Vulkan: `gtao.frag` since ADR-0651). Metal's GTAO and `ssao.wgsl` have no distance fade. |
 
 ### Foliage & impostors (new since August)
 | Feature | Vulkan | Metal | WebGPU | Notes |
@@ -161,8 +161,16 @@ How to read the columns:
 | Feature | Vulkan | Metal | WebGPU | Notes |
 | --- | --- | --- | --- | --- |
 | Bloom | ✅ | ✅ | 🟡 | Device-verified on Vulkan. WebGPU: bright pass + separable blur. |
-| SSAO | ✅ | ✅ | 🟡 | Base verified; the Vulkan box-blur denoise (`ssao_blur.frag`) + IGN rotation are 🟡 (recent). Metal is GTAO; Vulkan/WebGPU a hemisphere kernel. |
+| SSAO | ✅ | ✅ | 🟡 | Vulkan (ADR-0651): GTAO (`gtao.frag`, multi-bounce + specular occlusion, baked-map objects not self-occluded) from the depth prepass, before the scene pass, applied in `mesh.frag` to the indirect light only; depth-aware blur `gtao_blur.frag`. Metal is GTAO but still multiplies the whole frame in its composite (`aoFloor`); WebGPU a hemisphere kernel, same multiply. Both owe the indirect-only apply. |
+| AO on indirect light only (not sun, moon, lamps) | ✅ | ❌ | ❌ | ADR-0651. Needs the occlusion before the lit pass (a depth prepass). |
 | SSAO temporal reprojection | ❌ | ✅ | ❌ | Vulkan is spatial-only (blur). Needs motion vectors + history. Quality refinement, not a hard gap. |
+| Temporal anti-aliasing (TAA: sub-pixel jitter + history resolve) | ✅ | ❌ | ❌ | ADR-0661 (2026-12-07): Halton jitter in `setCamera`, `taa.frag` after SSR (SSR mixed there), camera-motion reprojection, YCoCg variance clip, clamped sharpen in the composite, overlays after it un-jittered. Metal/WebGPU: `resetTemporalHistory()` is a no-op, no jitter. |
+| Motion vectors (per-pixel motion for the TAA history) | ✅ | ❌ | ❌ | ADR-0662 (2026-12-07): RG16F motion target from the depth prepass; `drawMeshMoving` / `drawMeshInstancedMoving` carry last frame's pose (render system derives it from the step poses); GPU crowd, wind sway and sea from last frame's clocks; debug `view 19`. Metal/WebGPU: the moving draws fall back to `drawMesh` (still). |
+| DLSS upscaling and DLAA (`upscale dlss-quality|dlss-balanced|dlss-performance|dlaa`) | ✅ (NVIDIA RTX, with the fetched SDK) | ❌ | ❌ | ADR-0665 (2026-12-08): NGX behind the same switch as FSR 2, the same inputs; the SDK fetched by `tools/fetch_dlss.sh`, never committed; falls back to FSR 2 (DLAA to native) where NGX cannot start. |
+| Render size apart from display size; FSR 2 upscaling (presets native/quality/balanced/performance) | ✅ | ❌ | ❌ | ADR-0664 (2026-12-08): scene passes at render size, post at display size via `postImage`; FSR 2 v2.2.1 submodule, its GLSL built by our shader build; LOD bias on the material sampler; `upscale <name>`, `RT_UPSCALE`. Metal/WebGPU stay native. |
+| TAA guards (reactive mask, open sky, disocclusion) | ✅ | ❌ | ❌ | ADR-0663 (2026-12-07): the transparent pipeline's alpha blend makes `1 - HDR alpha` the reactive mask (water a fixed 0.35); the resolve stores each pixel's own motion in the history alpha and takes the new frame where it disagrees; debug `view 20`; `overlay taaguards <0-7>`. |
+| Lamp shadows (one shadow ray a lamp, top 4 lamps a froxel) | ✅ | ❌ | ❌ | ADR-0667 (2026-12-08): `lamp_shadow.comp` after the prepass and AO, a quarter of the pixels a frame into a half-size mask, `lampShadowLookup` in the scene pass; lights.lua kinds' `shadow`/`size`, `raytrace.lamps`; `RT_LAMP_SHADOWS=0`, `view 21`. Metal/WebGPU: lamps unshadowed. |
+| Night rain lit by the light near it (probes from behind, froxel lamps through a forward phase) | ✅ | ❌ | ❌ | ADR-0668 (2026-12-08): `rain_light.glsl` rainNearLight for the near drops per pixel, `rain_light.comp`'s eighth-size picture for the sheets (pre-exposed, set 0 binding 27); `RT_RAIN_LIGHT_PASS=0` lights the sheets per pixel. Metal/WebGPU: not done. |
 | SSR | 🟡 | ✅ | 🟡 | Base verified; the binary-search refinement is recent/unverified. |
 | Tonemap (ACES / AgX) + grade | ✅ | ✅ | 🟡 | Device-verified on Vulkan. |
 | Lens (distortion / CA / vignette) | ✅ | ✅ | ❌ | Folded into composite; device-verified on Vulkan. Not in `composite.wgsl`. |
@@ -308,6 +316,30 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   pass. Corrections from code: Vulkan instancing is real GPU instancing
   (ADR-0097), and Vulkan has no atmosphere, water-surface or star-disc shader
   (🟡 → ❌). Nothing was flipped to ✅ on Metal or WebGPU.
+- **2026-12-07 (Linux / RTX 3080):** the depth prepass + GTAO + indirect-only AO
+  (ADR-0651) run validation-clean of new errors (`VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`
+  on prefab_street; the four message kinds left — terrain.vert's location 9, the
+  horizon map's first frames, GENERAL layouts at start — were there before).
+  Shots in ~/Pictures/Raytracer/gtao/.
+- **2026-12-07 (Linux / RTX 3080):** temporal anti-aliasing (ADR-0661) shot on prefab_street and the Saltwood
+  start (island_8_nature), TAA on/off with `overlay taa`, still and moving; debug gizmos after the resolve.
+  Shots in ~/Pictures/Raytracer/taa/.
+- **2026-12-07 (Linux / RTX 3080):** motion vectors (ADR-0662) on prefab_street (view 19 still and strafing,
+  validation layers) and the Saltwood start: `overlay motion off|on` bursts of the street and of walkers at 15 m,
+  view 19, RT_GPU_TIMES on/off. Shots in ~/Pictures/Raytracer/taa/ (near*, ghost_*, motion_view19_*).
+- **2026-12-07 (Linux / RTX 3080):** TAA guards (ADR-0663) at the Saltwood start in a storm: `overlay taaguards 0|7`
+  bursts at the far street and the walkers at 15 m, view 20, RT_GPU_TIMES. Shots far_*, near_*, crop_*guards*.
+- **2026-12-08 (Linux / RTX 3080):** FSR 2 (ADR-0664) on prefab_street and at the Saltwood start: `upscale native |
+  quality | balanced | performance` with a still camera, RT_GPU_TIMES (Saltwood 12.67 / 10.24 / 9.56 / 8.75 ms), the
+  validation layers. Shots in ~/Pictures/Raytracer/taa/ (pf_*, saltwood_*, crop_pf_*, crop_saltwood_*).
+- **2026-12-08 (Linux / RTX 3080, driver 615.71):** DLSS (ADR-0665) on prefab_street and at the Saltwood start:
+  `upscale native | quality | dlss-quality | dlaa | dlss-balanced | dlss-performance`, still camera, RT_GPU_TIMES,
+  the validation layers, `RT_DLSS=0` for the fallback. Shots pf_dlss-*, pf_dlaa, saltwood_dlss-*, saltwood_dlaa,
+  crop_*_native_fsrq_dlssq_dlaa.png.
+- **2026-12-08 (Linux / RTX 3080):** ADR-0666 on prefab_street (and the Saltwood start for frame times): DLSS
+  presets K/M by `RT_DLSS_PRESET`; reflections before vs after the upscale (`RT_SSR_AFTER_UPSCALE=1`), the wet road
+  over 8 still frames; the detail bias vs `RT_FSR_LODBIAS=0`. Shots crop_pf_dlssperf_M_vs_K,
+  crop_pf_ssr_shimmer_std_dlssq_fsrq_old_new, crop_pf_ssr_dlssq_old_new, crop_pf_grain_native_fsrq_bias0_bias.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray

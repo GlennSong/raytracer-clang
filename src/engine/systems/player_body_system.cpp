@@ -52,6 +52,7 @@ void PlayerBodySystem::drawBoards(FrameContext& ctx, const PlayerPose* p, const 
             r.material.roughness = 0.6f;
             r.material.metallic = 0.0f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (a body moving through: no cover in the rain map, #377 review 2)
             world.add<Renderable>(board_[i], r);
         }
         boardsMade_ = true;
@@ -112,6 +113,7 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
             r.material.roughness = 0.9f;
             r.material.metallic = 0.0f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;
             world.add<Renderable>(parts_[i], r);
         }
         meshes_.warm(ctx.assets);
@@ -408,7 +410,11 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
             if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
             continue;
         }
-        if (Renderable* r = world.get<Renderable>(parts_[i])) r->mesh = b.mesh;
+        if (Renderable* r = world.get<Renderable>(parts_[i])) {
+            r->mesh = b.mesh;
+            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+            r->instanceWet = wet ? wet->wet : 0.0f;
+        }
         place(i, b.position, b.orientation, b.scale);
         if (firstShow || snap)
             if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);

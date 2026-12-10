@@ -220,13 +220,14 @@ void CameraSystem::update(FrameContext& ctx) {
         answers_.set("frame?", b);
     }
     frameStaged_.clear();
-    // `lots?`: every recipe the city grew, with how many (the names `frame lot` takes)
-    {
+    // `lots?`: every recipe the city grew, with how many (the names `frame lot` takes) -- counted only while somebody
+    // is asking (ADR-0589: it was counted every frame, every lot site into a map, whether asked or not)
+    if (answers_.secondsSinceAsked() < 5.0) {
         std::map<std::string, int> count;
         ctx.world.each<LotSites>([&](Entity, LotSites& ls) { for (const LotSites::Site& s : ls.sites) ++count[s.recipe]; });
         std::string out;
         for (const auto& [r, n] : count) out += (out.empty() ? "" : " ") + r + "=" + std::to_string(n);
-        if (!out.empty() && answers_.secondsSinceAsked() < 5.0) answers_.set("lots?", out);
+        if (!out.empty()) answers_.set("lots?", out);
     }
 
     if (posePending_) {
@@ -238,6 +239,7 @@ void CameraSystem::update(FrameContext& ctx) {
         setActiveController(true);   // the fly camera, not orbit
         activeCamera = Entity{};     // a placed camera would override the pose
         followTarget = Entity{};     // ...and so would the chase rig: the car drives on, watched from here
+        ctx.renderer.resetTemporalHistory();   // (a cut: the anti-aliasing's history is of another view, ADR-0661)
     }
 
     // Chase camera (ADR-0059): while following a vehicle, the view tracks it and
@@ -246,7 +248,12 @@ void CameraSystem::update(FrameContext& ctx) {
     if (followTarget.valid() &&
         (!ctx.world.alive(followTarget) || !ctx.world.has<Transform>(followTarget)))
         followTarget = Entity{};
+    if (followTarget != followSeen_) {   // (into or out of the chase rig: a switch of camera, ADR-0661)
+        ctx.renderer.resetTemporalHistory();
+        followSeen_ = followTarget;
+    }
     if (followTarget.valid()) {
+        ctx.view.playerEye = false;   // (the chase rig: watched from outside)
         // THE CHASE RIG IS EVALUATED IN render(), after this frame's fixed steps and with this frame's
         // interpolation alpha. Here, in Update, the steps have not run yet: the pose it read was a frame old
         // (v x frameDt behind -- 0.8 m at 170 km/h). The view keeps last frame's camera until then.
@@ -336,6 +343,7 @@ void CameraSystem::update(FrameContext& ctx) {
         active->setOrthographic(!active->isOrthographic());
 
     if (viewBefore != activeCamera) {
+        ctx.renderer.resetTemporalHistory();   // (another camera: a cut, ADR-0661)
         if (activeCamera.valid())
             LOG_INFO << "Viewport: " << ctx.world.get<SceneCamera>(activeCamera)->name;
         else
@@ -358,6 +366,7 @@ void CameraSystem::update(FrameContext& ctx) {
         ctx.view.camera = active->cameraState(aspect);
     }
     ctx.view.activeCameraEntity = activeCamera;
+    ctx.view.playerEye = viewIsPlayerEye(activeCamera.valid(), false, active == &fly, fly.positionLocked);
 }
 
 Entity CameraSystem::placeCameraAtView(FrameContext& ctx) {
@@ -430,6 +439,7 @@ void CameraSystem::render(FrameContext& ctx) {
     follow.update(gatherInput(ctx), ctx.frameDelta);
     ctx.view.camera = follow.cameraState(aspect);
     ctx.view.activeCameraEntity = Entity{};
+    ctx.view.playerEye = false;
 }
 
 void CameraSystem::ensureGizmos(FrameContext& ctx) {

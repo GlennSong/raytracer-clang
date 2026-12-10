@@ -7,6 +7,8 @@
 #include "../procgen/terrain.h"
 #include "../world.h"
 #include "building_interior_system.h"   // storeyOf (the storey the interiors stream)
+#include "../lights/room_grids.h"   // the room probes
+#include "../model_rooms.h"   // ...and a model's own rooms
 #include "../procgen/city/building_records.h"
 #include "../../log.h"
 
@@ -97,7 +99,88 @@ void ProbeSystem::placeStorey(FrameContext& ctx) {
     lastEye_ = Vec3(1e30, 0, 0);   // (the slots are picked again this frame)
 }
 
+// THE ROOMS THE CAMERA IS IN (ADR-0649, ADR-0652): the grids of one source of rooms, again whenever it changes, from
+// either source -- a building's (the floor planner's rooms of the camera's storey and the storeys above and below) or a
+// model's own (model_rooms.h: every room of the copy the camera stands in). Both go into the one table the GPU's lookup
+// reads (giRoomGridAt), by the same rules.
+void ProbeSystem::placeRoomProbes(FrameContext& ctx) {
+    const Vec3 eye = ctx.view.camera.position;
+    const CityBuildings* cb = nullptr;
+    ctx.world.each<CityBuildings>([&](Entity, CityBuildings& b) { if (!cb) cb = &b; });
+    const BuildingRecord* r = cb ? cb->recordAt(Vec2(eye.x, eye.z), eye.y) : nullptr;
+    uint64_t key = 0;
+    int f = -1;
+    if (r && r->enterable && r->plan.size() >= 3) {
+        f = BuildingInteriorSystem::storeyOf(*r, eye.y);
+        if (f >= 0) key = (static_cast<uint64_t>(reinterpret_cast<uintptr_t>(r)) << 8) ^ static_cast<uint64_t>(f + 1);
+    }
+    Entity modelCopy;
+    if (key == 0) {
+        int room = -1;
+        // (the copy, not the room: its rooms come together, so walking between two of them gathers nothing again)
+        if (modelRoomAt(ctx.world, eye, modelCopy, room)) key = (uint64_t(1) << 63) ^ (static_cast<uint64_t>(modelCopy.generation) << 32) ^ (static_cast<uint64_t>(modelCopy.index) << 1);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (key != 0) {
+        roomLeaving_ = false;
+        if (key == roomKey_) return;
+        roomKey_ = key;
+        const RoomGridRules& rules = lightBook().roomProbes;
+        std::vector<RoomGrid> grids;
+        if (r != nullptr && f >= 0) {
+            grids = roomGrids(r->plan, r->params, r->baseY, f - 1, f + 2, rules);
+        } else {
+            const std::vector<ModelRoomBox> boxes = modelRoomsOf(ctx.world, modelCopy);
+            for (std::size_t i = 0; i < boxes.size(); ++i) {
+                const ModelRoomBox& b = boxes[i];
+                grids.push_back(boxRoomGrid(b.centre, b.u, b.halfU, b.halfV, b.floorY, b.ceilY, static_cast<int>(i), rules));
+            }
+        }
+        std::vector<Vec3> positions;
+        std::vector<uint8_t> placed;
+        std::vector<Renderer::RoomProbeGrid> table;
+        std::size_t probes = 0;
+        for (const RoomGrid& g : grids) {
+            Renderer::RoomProbeGrid t;
+            t.centre[0] = static_cast<float>(g.centre.x);
+            t.centre[1] = static_cast<float>(g.centre.y);
+            t.u[0] = static_cast<float>(g.u.x);
+            t.u[1] = static_cast<float>(g.u.y);
+            t.halfU = static_cast<float>(g.halfU);
+            t.halfV = static_cast<float>(g.halfV);
+            t.floorY = static_cast<float>(g.floorY);
+            t.ceilY = static_cast<float>(g.ceilY);
+            t.inset = static_cast<float>(rules.inset);
+            t.ramp = static_cast<float>(rules.ramp);
+            for (int a = 0; a < 3; ++a) t.count[a] = g.count[a];
+            t.first = static_cast<int>(positions.size());
+            table.push_back(t);
+            positions.insert(positions.end(), g.grid.begin(), g.grid.end());
+            placed.insert(placed.end(), g.placed.begin(), g.placed.end());
+            probes += g.probes.size();
+        }
+        ctx.renderer.setRoomProbes(positions, placed, table, key);
+        if (r != nullptr && f >= 0)
+            LOG_INFO << "[gi] room probes: " << probes << " (of " << positions.size() << " grid points) in " << grids.size()
+                     << " rooms and open spaces, storeys " << std::max(0, f - 1) << ".." << (f + 1);
+        else
+            LOG_INFO << "[gi] room probes: " << probes << " in " << grids.size() << " rooms of a model ("
+                     << (ctx.world.get<ModelInstance>(modelCopy) ? ctx.world.get<ModelInstance>(modelCopy)->prefab : std::string("?")) << ")";
+        return;
+    }
+    if (roomKey_ == 0) return;
+    if (!roomLeaving_) {
+        roomLeaving_ = true;
+        roomLeftAt_ = now;
+    } else if (now - roomLeftAt_ > std::chrono::seconds(10)) {   // (out for 10 s: walking straight back in refills nothing)
+        ctx.renderer.setRoomProbes({}, {}, {}, 0);
+        roomKey_ = 0;
+        roomLeaving_ = false;
+    }
+}
+
 void ProbeSystem::render(FrameContext& ctx) {
+    placeRoomProbes(ctx);   // (the light probes' rooms: before the reflection probes' gates, which they do not share)
     ProbeBoard& board = ctx.view.probes;
     board.captures.clear();
     static const bool off = probesOff();

@@ -171,6 +171,11 @@ private:
     InputMap inputMap;
     KeyCode pendingTapRelease_ = KeyCode::Unknown;   // `tap`: release next frame
     std::string pendingTap_, pendingHold_;   // a KeyTapRequest's key / a KeyHoldRequest's "key seconds", for the frame loop
+    // THE INPUT LOCK (RT_INPUT_LOCK=1, `input lock|unlock`): the window's keyboard, mouse and gamepads are not heard -- a
+    // scripted run's camera and player move only by the control channel (`tap` and `hold` still go through), so a hand
+    // on the mouse in its window cannot turn the view between a script's shots. The HUD says so.
+    bool inputLocked_ = false;
+    InputState lockedInput_{};   // (what the frame sees of the window's input while locked: nothing held, nothing moved)
     EventBus::Subscription onTap_, onHold_;
     std::vector<std::pair<KeyCode, double>> heldKeys_;   // `hold`: sim seconds left
     double heldMouseLeft_ = 0;                           // `hold MouseLeft <s>`: the fire button, sim seconds left

@@ -4,6 +4,7 @@
 #include "../log.h"
 #include "asset_manager.h"
 #include "model_motion.h"
+#include "model_rooms.h"
 #include "model_spawn.h"
 #include "prefab_use.h"
 #include "script_assets.h"
@@ -106,6 +107,11 @@ Entity stampPrefab(World& world, ModelDresser* dresser, const Prefab& prefab, co
     }
 #endif
     if (!prefab.lights.empty()) world.add<PrefabLamps>(entity, PrefabLamps{prefab.lights});
+    // ITS ROOMS (model_rooms.h, ADR-0652): a room marker makes the copy rooms for the light probes and its lamps
+    {
+        std::vector<std::string> rooms = modelRoomMarkers(*shown);
+        if (!rooms.empty()) world.add<ModelRooms>(entity, ModelRooms{std::move(rooms)});
+    }
     if (!prefab.free.empty()) {
         FreeTurns turns;
         for (const PrefabFree& f : prefab.free) turns.parts.push_back(FreeTurns::Part{f, 0});

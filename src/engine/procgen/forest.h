@@ -191,6 +191,23 @@ void appendImpostor(RenderMesh& mesh, const ForestTree& t, const ImpostorSlot& s
 void appendImpostorViews(RenderMesh& mesh, const ForestTree& t, const ImpostorSlot& slot, double colour);
 void appendImpostorShadow(RenderMesh& mesh, const ForestTree& t, const ImpostorSlot& slot);
 
+// THE MANY-VIEW PICTURES (ADR-0193; one builder for the forest's far trees and the city's recipe trees' shadows,
+// ADR-0586): every tree of `trees` seen from kImpostorAzimuths round it at kImpostorElevations (renderImpostorView), a
+// block of `cellW` x `cellH` cells a tree, the blocks in a grid; each tree's slot (`slots`, one a tree) gets its block
+// and window -- centreY, Rb, Hh, vu0, vv0, cellU, cellV. A null tree has no block. `foliage` / `bark` one a tree (bark
+// may be null).
+struct ImpostorViewAtlas {
+    int width = 0, height = 0;
+    std::vector<uint8_t> colour, normal;   // RGBA each
+};
+ImpostorViewAtlas bakeImpostorViews(const std::vector<const RealTree*>& trees, const std::vector<const TextureData*>& foliage,
+                                    const std::vector<const TextureData*>& bark, int cellW, int cellH, double colourScale,
+                                    std::vector<ImpostorSlot>& slots);
+
+// THE IMPOSTOR'S TREE: a recipe tree's light level (`light`) measured as real_tree.h measures its own -- its height,
+// crown base and reach, its trunk's radius a metre up -- for its pictures
+RealTree impostorTreeOf(const TreeMesh& light);
+
 }  // namespace engine
 
 #endif

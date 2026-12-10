@@ -15,9 +15,19 @@ concurrency:
 
 jobs:
   levels:
-    name: Linux — every level, heavy ones included
+    # THREE JOBS, one per group of level_tests' source files (ADR-0600, #371): run whole in one 180-minute job, no
+    # nightly from 2026-11-27 to 2026-12-02 finished (those checked were cancelled inside every_shipped_level_loads), so the island and the
+    # river_town crowd cases (nightly-only since ADR-0600) ran nowhere. Each group now has its own job and its own clock.
+    name: Linux — level_tests ${{ matrix.group.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { name: "levels (every level, heavy ones included)", files: "test_levels_playable" }
+          - { name: "river_town crowd", files: "test_river_town_crowd" }
+          - { name: "labs and island", files: "!test_levels_playable,test_river_town_crowd" }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +44,8 @@ jobs:
       - name: Build level_tests
         run: cmake --build build --target level_tests
 
-      - name: Level tests (all levels)
+      - name: Level tests (${{ matrix.group.name }})
         working-directory: ${{ github.workspace }}
+        env:
+          RT_TEST_FILE: ${{ matrix.group.files }}
         run: stdbuf -oL build/level_tests

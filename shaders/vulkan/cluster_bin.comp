@@ -12,6 +12,7 @@ struct Light {
     vec4 directionInner;
     vec4 colorOuter;
     vec4 typeRange;   // y range
+    vec4 shadow;      // (globals_block.glsl's Light: the lamp shadows' radius, unread here)
 };
 layout(std430, set = 0, binding = 0) readonly buffer LightBuf { Light lights[]; };
 layout(std430, set = 0, binding = 1) writeonly buffer CellBuf { uint cells[]; };
@@ -23,6 +24,11 @@ layout(push_constant) uniform Push {
     vec4 viewRow2;
     ivec4 grid;      // tilesX, tilesY, slices, light count
     vec4 depth;      // zNear, zFar, tan(fovX / 2), tan(fovY / 2)
+    // THE WORLD GRID (ADR-0640): w > 0 bins into a grid of world boxes round the camera instead of the froxels -- the
+    // same lights, test, cap and list format -- for the rays' hits and the light probes, which reach points the camera
+    // does not see. xyz its low corner, w a cell's side (m)
+    vec4 world;
+    ivec4 worldGrid; // xyz cells along each axis, w the first cell's index in `cells` (after the froxels and a header)
 } pc;
 
 const uint SLOTS = 64u;      // kept a froxel (ClusterGrid's cap)
@@ -45,8 +51,18 @@ int sliceOf(float depth) {
 }
 
 void main() {
-    const uint cell = gl_WorkGroupID.x;
+    const bool inWorld = pc.world.w > 0.0;
+    const uint cell = gl_WorkGroupID.x + (inWorld ? uint(pc.worldGrid.w) : 0u);   // (where its list goes in `cells`)
     const uint t = gl_LocalInvocationID.x;
+    // (the world grid's header, the 8 words before its first cell, for worldLightCellAt: its corner, side, counts)
+    if (inWorld && gl_WorkGroupID.x == 0u && t < 8u) {
+        const uint h = uint(pc.worldGrid.w) - 8u + t;
+        cells[h] = t < 4u ? floatBitsToUint(pc.world[t]) : t < 7u ? uint(pc.worldGrid[t - 4u]) : 1u;
+    }
+    const uint wc = gl_WorkGroupID.x;
+    const ivec3 wi = ivec3(int(wc) % max(pc.worldGrid.x, 1), (int(wc) / max(pc.worldGrid.x, 1)) % max(pc.worldGrid.y, 1),
+                           int(wc) / max(pc.worldGrid.x * pc.worldGrid.y, 1));
+    const vec3 wLo = pc.world.xyz + vec3(wi) * pc.world.w, wHi = wLo + vec3(pc.world.w);
     const int tilesX = pc.grid.x, tilesY = pc.grid.y;
     const int s = int(cell) / (tilesX * tilesY);
     const int ty = (int(cell) / tilesX) % tilesY;
@@ -68,7 +84,18 @@ void main() {
         const uint i = first + t;
         bool hit = false;
         float d2 = 0.0;
-        if (i < uint(pc.grid.w)) {
+        if (i < uint(pc.grid.w) && inWorld) {
+            // (a world box: the light's sphere against it, as a froxel's below, in world space)
+            const Light L = lights[i];
+            const float r = L.typeRange.y;
+            const vec3 p = L.positionIntensity.xyz;
+            if (r > 0.0) {
+                const vec3 q = clamp(p, wLo, wHi) - p;
+                hit = dot(q, q) <= r * r;
+                const vec3 d = p - 0.5 * (wLo + wHi);
+                d2 = dot(d, d);
+            }
+        } else if (i < uint(pc.grid.w)) {
             const Light L = lights[i];
             const float r = L.typeRange.y;
             const vec4 w = vec4(L.positionIntensity.xyz, 1.0);

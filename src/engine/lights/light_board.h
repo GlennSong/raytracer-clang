@@ -25,11 +25,13 @@ struct LightCandidate {
     // a room's light: lit only inside this box (PointLight::roomBox, ADR-0365)
     bool roomBox = false;
     float boxCx = 0, boxCz = 0, boxUx = 1, boxUz = 0, boxHalfU = 0, boxHalfV = 0, boxFloorY = 0;
+    float boxCeilY = 0;   // the box's top, the room's ceiling (not above the floor: no top)
 };
 
 // The producers, one channel each (Traffic: city cars' head and tail lamps, CityRenderSystem) (static emitters -- street lamps, station lamps -- are read by LightSystem itself).
 // (Prefabs: the lamps of stamped prefabs that are switched on, PrefabUseSystem)
-enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, Prefabs, Count };
+// (Weather: a storm's lightning flash, LightningSystem, ADR-0635)
+enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, Prefabs, Weather, Count };
 
 struct LightBoard {
     std::array<std::vector<LightCandidate>, static_cast<std::size_t>(LightChannel::Count)> channels;

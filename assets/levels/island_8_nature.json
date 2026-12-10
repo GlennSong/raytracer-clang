@@ -5710,6 +5710,15 @@
    -439.58125797554817
   ]
  },
+ "render": {
+  "gi": { "on": true, "_comment": "ADR-0627/0640: the light probes, on for the island (Glenn, 2026-12-04)" },
+  "drawDistances": {
+   "effect": 600.0,
+   "furniture": 600.0,
+   "groundPaint": 500.0,
+   "simBody": 1500.0
+  }
+ },
  "terrain": {
   "cdlod": {
    "baked": true,
@@ -6072,7 +6081,13 @@
    },
    "plainHeight": 12,
    "radius": 5044.0,
-   "shelfDepth": 45
+   "shelfDepth": 45,
+   "seabed": {
+    "barHeight": 2.0,
+    "barWidth": 25.0,
+    "reefCover": 0.12,
+    "reefScale": 0.003
+   }
   },
   "material": {
    "albedo": [

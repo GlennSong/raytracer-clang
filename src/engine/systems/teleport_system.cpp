@@ -105,6 +105,7 @@ std::string TeleportSystem::teleport(FrameContext& ctx, const TeleportPose& pose
         ctx.events.publish(cam);
         what = "camera";
     }
+    ctx.renderer.resetTemporalHistory();   // (a cut: the anti-aliasing's history is of somewhere else, ADR-0661)
     LOG_INFO << "[teleport] " << what << " -> " << formatTeleportPose(pose.position, pose.pitch, pose.yaw)
              << (pose.groundY ? " (on the ground)" : "");
     return what + " -> " + formatTeleportPose(pose.position, pose.pitch, pose.yaw);

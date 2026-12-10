@@ -1,34 +1,12 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
 // Procedural-sky skybox (ADR-0057, Phase 4). Fullscreen triangle, no vertex
 // buffer; reconstructs the world-space view ray via the inverse of the flipped
 // clip transform (so it matches the geometry pass exactly). Drawn first with
 // depth test/write off, so it fills the background. Do NOT normalize the ray
 // here — far-plane offsets are affine in NDC; the fragment normalizes per pixel.
 
-struct Light {
-    vec4 positionIntensity;
-    vec4 directionInner;
-    vec4 colorOuter;
-    vec4 typeRange;
-};
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;
-    vec4  cascadeSplit;
-    ivec4 counts;
-    vec4  shadowParams;
-    vec4  skySunDir;
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-} g;
+#include "globals_block.glsl"   // (the one globals block: never a copy)
 
 layout(location = 0) out vec3 outViewDir;
 

@@ -32,6 +32,28 @@ struct CloudBook {
     float rebuildMetres = 8000.0f;          // the camera's drift in the air that rebakes the map
     // THE WEATHERS (ADR-0388): each state's targets, by WeatherKind (clear, fair, overcast, storm)
     std::array<WeatherTargets, 4> weathers{};
+    // A FRONT COMING IN (#377; clouds.lua `front`): a state eased in (not snapped) brings its weather over the
+    // simulation's grid in `seconds` of weather, a line moving with the wind with a soft edge `edgeM` wide
+    struct Front {
+        float seconds = 180.0f, edgeM = 6000.0f;
+    } front;
+    // LIGHTNING (ADR-0635): where a storm's strikes fall, how they flash and how the bolt is shaped (clouds.lua
+    // `lightning`; the rate is each state's `lightning`)
+    struct Lightning {
+        float nearM = 400.0f, farM = 9000.0f, cloudBaseM = 1200.0f;
+        float flashS = 0.08f, gapS = 0.06f;
+        int restrikesMin = 1, restrikesMax = 3;
+        float candela = 2.0e8f;
+        int segments = 28;
+        float jag = 0.35f, branch = 0.18f, branchLength = 0.35f, widthM = 3.0f, glow = 60.0f;
+        // (seen far, #377: never thinner than `minPx` pixels on screen, and brighter by up to `farGlow` x toward far_m --
+        //  a bolt 3 km off was a hairline under a pixel)
+        float minPx = 1.5f, farGlow = 2.5f;
+        float cloudGlow = 30.0f;   // the cloud lit from inside: x the flash's light at the channel (it scatters about)
+        // the rain lit by it (#377: in a downpour the bolt is lost in the haze, but the flash is seen -- the falling
+        // rain round the camera glows): x the flash's light at the camera's distance from the channel
+        float rainGlow = 150.0f;
+    } lightning;
     bool loaded = false;                    // false: clouds.lua was not read (the built-in cumulus everywhere)
 };
 

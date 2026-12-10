@@ -64,20 +64,29 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
     step(ctx.world, &physics_->physicsWorld(), ctx.assets, &ctx.renderer,
          player);
 
-    // Room lights (ADR-0080, ADR-0365), published on the light board for LightSystem's rooms pool:
-    // - every resident's ceiling fittings, each a light of its fitting's kind kept to its own room's box (the walls stop
-    //   it: room-bounded, no shadow map);
-    // - a dim fill per storey for the resident NEAREST the player, the 4 storeys around them: the light the rooms
-    //   bounce about (corridors and halls have no fittings), until the light probes come.
+    // Room lights (ADR-0080, ADR-0365), published on the light board for LightSystem's rooms pool: every resident's
+    // ceiling fittings, each a light of its fitting's kind kept to its own room's box, floor to ceiling (the walls and
+    // slabs stop it: room-bounded, no shadow map). Nothing else: the light the rooms bounce about is the probes'
+    // (ADR-0657: the per-storey room_fill that stood in for it lit through every wall, and is gone).
     std::vector<LightCandidate>& rooms = ctx.view.lights.channel(LightChannel::Rooms);
     rooms.clear();
     ctx.view.lighting.viewerCeilingY = 0;
     {
-        static const int fittingKind[3] = {lightKindId("room_panel"), lightKindId("room_round"), lightKindId("room_pendant")};
+        // each fitting's light kind is data: the one lights.lua names for it (`fitting = "panel"`), or the room's own
+        // (a room finish's `light`, floor_programs.lua)
+        static const int fittingKind[3] = {lightKindForFitting("panel"), lightKindForFitting("round"), lightKindForFitting("pendant")};
+        std::map<std::string, int> ownKind;
         for (const std::pair<const std::size_t, Resident>& kv : resident_)
             for (const RoomLight& rl : kv.second.lights) {
                 LightCandidate c;
-                c.kind = fittingKind[std::clamp(rl.kind, 0, 2)];
+                if (rl.light.empty()) {
+                    c.kind = fittingKind[std::clamp(rl.kind, 0, 2)];
+                } else {
+                    std::map<std::string, int>::iterator it = ownKind.find(rl.light);
+                    if (it == ownKind.end()) it = ownKind.emplace(rl.light, lightKindId(rl.light.c_str())).first;
+                    c.kind = it->second;
+                }
+                if (c.kind < 0) continue;
                 c.position = rl.at;
                 c.roomBox = true;
                 c.boxCx = static_cast<float>(rl.centre.x);
@@ -87,56 +96,23 @@ void BuildingInteriorSystem::fixedUpdate(FrameContext& ctx) {
                 c.boxHalfU = static_cast<float>(rl.halfU);
                 c.boxHalfV = static_cast<float>(rl.halfV);
                 c.boxFloorY = static_cast<float>(rl.floorY);
+                c.boxCeilY = static_cast<float>(rl.ceilY);
                 rooms.push_back(c);
             }
     }
+    // the ceiling over the player, while they are in a resident building (its windows mirror its panels)
     if (!resident_.empty()) {
         const CityBuildings* cb = nullptr;
         ctx.world.each<CityBuildings>(
             [&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
-        if (cb) {
-            const Vec2 xz(player.x, player.z);
-            std::size_t bestKey = static_cast<std::size_t>(-1);
-            Real bestD = 1e30;
-            for (const auto& kv : resident_) {
-                const BuildingRecord& r = cb->records[kv.first];
-                if (r.plan.size() < 3) continue;
-                Vec2 c(0, 0);
-                for (const Vec2& v : r.plan) c = c + v;
-                c = c * (Real(1.0) / r.plan.size());
-                const Real d = (c - xz).length();
-                if (d < bestD) { bestD = d; bestKey = kv.first; }
-            }
-            if (bestKey != static_cast<std::size_t>(-1)) {
-                const BuildingRecord& r = cb->records[bestKey];
-                Vec2 c(0, 0);
-                Real ext = 1;
-                for (const Vec2& v : r.plan) c = c + v;
-                c = c * (Real(1.0) / r.plan.size());
-                for (const Vec2& v : r.plan)
-                    ext = std::max(ext, (v - c).length());
-                const std::vector<StoreyPlan> storeys =
-                    storeyPlans(r.plan, r.params);
-                // Four storeys around the player's (M5: a tower's lit floors
-                // follow them up).
-                const int nSt = static_cast<int>(storeys.size());
-                const int f = storeyOf(r, player.y);
-                // the ceiling over the player, while they are in this building (its windows mirror its panels)
-                if (cb->recordAt(xz, player.y) == &r && f >= 0 && f < nSt) {
-                    const StoreyPlan& sp = storeys[static_cast<std::size_t>(f)];
-                    ctx.view.lighting.viewerCeilingY = static_cast<float>(r.baseY + sp.y0 + sp.h);
-                }
-                const int kFrom = std::max(0, std::min(f - WINDOW_BELOW, nSt - 4));
-                const int lightCount = std::min(nSt, kFrom + 4);
-                for (int k = kFrom; k < lightCount; ++k) {
-                    const StoreyPlan& sp = storeys[static_cast<std::size_t>(k)];
-                    static const int roomKind = lightKindId("room_fill");   // lights.lua (ADR-0362, 0365)
-                    LightCandidate pl;
-                    pl.kind = roomKind;
-                    pl.position = Vec3(c.x, r.baseY + sp.y0 + sp.h - 0.5, c.y);
-                    pl.range = static_cast<float>(ext * 2.0 + sp.h);
-                    rooms.push_back(pl);
-                }
+        const Vec2 xz(player.x, player.z);
+        const BuildingRecord* in = cb ? cb->recordAt(xz, player.y) : nullptr;
+        if (in && resident_.count(static_cast<std::size_t>(in - cb->records.data()))) {
+            const std::vector<StoreyPlan> storeys = storeyPlans(in->plan, in->params);
+            const int f = storeyOf(*in, player.y);
+            if (f >= 0 && f < static_cast<int>(storeys.size())) {
+                const StoreyPlan& sp = storeys[static_cast<std::size_t>(f)];
+                ctx.view.lighting.viewerCeilingY = static_cast<float>(in->baseY + sp.y0 + sp.h);
             }
         }
     }
@@ -560,6 +536,8 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
     res.holder = world.create();
     world.add<PrefabBatches>(res.holder, PrefabBatches{});
     world.get<PrefabBatches>(res.holder)->building = static_cast<int>(key);   // (whose people sit on its seats: the citysim's)
+    // (every copy is a room's surface, in its group or awake as it is used: below, and ADR-0649)
+    world.get<PrefabBatches>(res.holder)->materialFlags = RenderMaterial::FLAG_INDOOR;
     struct OnTop {
         std::size_t piece;     // an index into bm.furniture as it is after the swap
         uint32_t owner;        // the copy it stands on
@@ -749,6 +727,16 @@ void BuildingInteriorSystem::build(World& world, PhysicsWorld* phys,
         res.body = phys->addMesh(verts, idx, Vec3(0, 0, 0), 0.85);
     }
     const double joltMs = msSince(t1);
+
+    // EVERYTHING AN INTERIOR PLACES IS INDOORS (RenderMaterial::FLAG_INDOOR, ADR-0377; room-probes plan step 3, Glenn's
+    // elevator doors "show the outside and not the inside"): its kit pieces, its furniture's groups and the prefabs
+    // swapped in for kit pieces read the room's light and the storey's reflection probes, never the street's. Set here,
+    // once, for all of them -- not by each kit's materials (a prefab's own are the street's too). The prefab copies
+    // take it from their holder's materialFlags (set where the holder is made), in their groups and when one wakes.
+    for (Entity e : res.entities) {
+        if (Renderable* rd = world.get<Renderable>(e)) rd->material.flags |= RenderMaterial::FLAG_INDOOR;
+        if (InstanceGroup* g = world.get<InstanceGroup>(e)) g->material.flags |= RenderMaterial::FLAG_INDOOR;
+    }
 
     resident_[key] = std::move(res);
     LOG_INFO << "[interior] built " << r.recipe << " (" << r.type << ") storeys ["

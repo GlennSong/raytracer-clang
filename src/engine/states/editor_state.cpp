@@ -24,6 +24,7 @@
 #ifdef __EMSCRIPTEN__
 #include "../systems/day_night_system.h"
 #include "../systems/cloud_map_system.h"
+#include "../systems/sea_state_system.h"
 #include "../systems/weather_sim_system.h"
 #endif
 #include "../../log.h"
@@ -46,6 +47,7 @@ EditorState::EditorState(Window& window, Renderer& renderer,
     addSystem<DayNightSystem>();
     addSystem<WeatherSimSystem>();   // (ADR-0390)
     addSystem<CloudMapSystem>();   // (ADR-0386)
+    addSystem<SeaStateSystem>();   // (ADR-0621)
 #endif
     addSystem<GrassSystem>();
     addSystem<ResidencySystem>();    // what is on the GPU, by where the camera is (ADR-0095)

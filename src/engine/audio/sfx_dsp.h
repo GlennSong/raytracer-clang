@@ -84,6 +84,11 @@ inline std::vector<double> circEnvelope(size_t count, ProcRng& rng, int minCycle
 }
 
 }  // namespace dsp
+
+// Bubbles ringing at their Minnaert pitch, wrapped round a loop of `count` samples (sfx_ground.cpp: the river's and
+// the rain's puddles).
+std::vector<double> bubbleLayer(size_t count, double rate, ProcRng& rng, double bursts, double perBurst,
+                                double rMin, double rMax, double lowpassHz);
 }  // namespace sfx
 }  // namespace engine
 

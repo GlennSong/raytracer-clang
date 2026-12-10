@@ -87,7 +87,7 @@ LaneGraph makeCrossroads() {
     }
     // Sections: one lane each, except section 4 (lane 4 offside, lane 8 kerb, a broken line between).
     for (uint32_t s = 0; s < 2 * kArms; ++s) {
-        Section sec;
+        LaneSection sec;
         sec.lanes.first = static_cast<uint32_t>(g.sectionLanes.size());
         sec.lines.first = static_cast<uint32_t>(g.laneLines.size());
         g.sectionLanes.push_back(PathId(s));
@@ -225,7 +225,7 @@ TEST_CASE(lane_graph_crossroads_is_sound) {
     const std::vector<std::string> problems = validate(g);
     for (const std::string& p : problems) std::printf("    problem: %s\n", p.c_str());
     CHECK(problems.empty());
-    std::printf("    one path %zu bytes, one section %zu, one crossing point %zu\n", sizeof(Path), sizeof(Section),
+    std::printf("    one path %zu bytes, one section %zu, one crossing point %zu\n", sizeof(Path), sizeof(LaneSection),
                 sizeof(CrossingPoint));
 }
 
@@ -603,7 +603,7 @@ namespace {
 LaneGraph reachGraph(const std::vector<uint32_t>& sectionSizes, const LaneLine& line, const std::vector<std::vector<uint32_t>>& next) {
     LaneGraph g;
     for (uint32_t s = 0; s < sectionSizes.size(); ++s) {
-        Section sec;
+        LaneSection sec;
         sec.lanes = Range{static_cast<uint32_t>(g.sectionLanes.size()), sectionSizes[s]};
         sec.lines = Range{static_cast<uint32_t>(g.laneLines.size()), sectionSizes[s] - 1};
         for (uint32_t k = 0; k < sectionSizes[s]; ++k) {

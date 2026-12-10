@@ -20,6 +20,9 @@ constexpr double kLiftMoisture = 0.30;     // how much a unit of lift brings the
 constexpr double kSaturation = 0.91;       // the humidity (with the lift's help) a cloud forms past
 constexpr double kCondense = 600.0;        // s: a cloud forms...
 constexpr double kEvaporate = 1500.0;      // ...and goes, slower: carried downwind meanwhile (the plumes)
+// THE RAIN (ADR-0611): how fast falling rain dries the air, per mm an hour (a heavy shower of ~10 mm/h takes a fifth
+// of the humidity's headroom an hour) [~ estimate]
+constexpr double kRainDry = 0.02 / 3600.0;
 constexpr int kPressureSweeps = 30;        // pressure sweeps a sub-step (warm-started; red-black SOR)
 constexpr double kOverRelax = 1.9;         // the over-relaxation (1: plain Gauss-Seidel)
 }  // namespace
@@ -49,6 +52,9 @@ void WeatherSim::init(const HeightRaster& terrain, double seaLevel, int n) {
     c_.assign(count, 0.0f);
     lift_.assign(count, 0.0f);
     conv_.assign(count, 0.0f);
+    r_.assign(count, 0.0f);
+    w_.assign(count, 0.0f);
+    pud_.assign(count, 0.0f);
     p_.assign(count, 0.0f);
     div_.assign(count, 0.0f);
     tmp_.assign(count, 0.0f);
@@ -86,6 +92,13 @@ void WeatherSim::settle(const WeatherSimInputs& in, double seconds) {
     WeatherSimInputs s = in;
     s.dt = seconds;
     step(s);
+}
+
+void WeatherSim::settleAir(const WeatherSimInputs& in, double seconds) {
+    const std::vector<float> wet = w_, puddles = pud_;
+    settle(in, seconds);
+    w_ = wet;
+    pud_ = puddles;
 }
 
 void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
@@ -179,11 +192,75 @@ void WeatherSim::subStep(const WeatherSimInputs& in, double dt) {
     for (std::size_t k = 0; k < c_.size(); ++k) {
         const double sat = q_[k] + kLiftMoisture * lift_[k] - kSaturation;
         const double above = smoothstep(inv - 250.0, inv + 250.0, h_[k]);
-        const double want = smoothstep(0.0, 0.12, sat) * (1.0 - above);
+        // (a front's deck, ADR-0637: at least that much cloud, over land and sea, by day and night)
+        const double want = std::max(smoothstep(0.0, 0.12, sat), static_cast<double>(w.deck)) * (1.0 - above);
         const double tau = want > c_[k] ? kCondense : kEvaporate;
         c_[k] += static_cast<float>((want - c_[k]) * std::min(1.0, dt / tau));
+        // THE RAIN out of it: thick cloud past the weather's cover, in saturated air; the falling rain dries the air
+        const double thick = smoothstep(static_cast<double>(w.rainCover), 1.0, static_cast<double>(c_[k]));
+        // (under a front's deck the air is saturated: it rains wherever the cloud is thick, ADR-0637)
+        r_[k] = static_cast<float>(w.rainRate * thick * std::max(smoothstep(-0.02, 0.05, sat), static_cast<double>(w.deck)));
+        // CLOUD AND RAIN HERE (ADR-0636): the panel's or the hooks' disc, the cover held up and the rain held, eased
+        // in at its edge and by its strength (letting go eases it back to the weather's)
+        if (in.here.strength > 0.0f) {
+            const double hx = originX_ + (static_cast<double>(k % static_cast<std::size_t>(n_)) + 0.5) * cell_ - in.here.x;
+            const double hz = originZ_ + (static_cast<double>(k / static_cast<std::size_t>(n_)) + 0.5) * cell_ - in.here.z;
+            const double wgt = in.here.strength * smoothstep(in.here.radius, 0.6 * in.here.radius, std::sqrt(hx * hx + hz * hz));
+            if (wgt > 0.0) {
+                if (in.here.cover >= 0.0f) c_[k] = static_cast<float>(c_[k] + (std::max(c_[k], in.here.cover) - c_[k]) * wgt);
+                if (in.here.rainMmH >= 0.0f) r_[k] = static_cast<float>(r_[k] + (in.here.rainMmH - r_[k]) * wgt);
+            }
+        }
+        // RAIN FOLLOWS THE CLOUD OVERHEAD (ADR-0636): no more than the cloud over the cell lets fall -- a sun shower
+        // under thin cloud, a downpour only under thick
+        r_[k] = std::min(r_[k], rainCapByCloud(in.rainCap, c_[k]));
+        q_[k] = static_cast<float>(std::max(0.0, q_[k] - r_[k] * kRainDry * dt));
+        // THE GROUND'S WETNESS (ADR-0613): the rain fills it; sun through the cloud, wind and warmth in dry air
+        // empty it. Dry ground in no rain is left alone (0 stays 0: fair weather costs nothing and changes nothing).
+        if (r_[k] > 0.0f || w_[k] > 0.0f || pud_[k] > 0.0f) {
+            const float sunlight = static_cast<float>(day) * (1.0f - 0.7f * c_[k]);
+            const float wind = std::sqrt(u_[k] * u_[k] + v_[k] * v_[k]);
+            const float airC = temperatureHereC(in.air, c_[k], h_[k]);
+            const float e = evaporationMmH(in.drying, sunlight, wind, airC, q_[k]);
+            w_[k] = wetnessAfter(w_[k], r_[k], e, dt, in.drying);
+            pud_[k] = puddleAfter(pud_[k], w_[k], r_[k], e, dt, in.drying);
+        }
     }
     advect(c_, u_, v_, dt, tmp_);
+    // (and again under the cloud as the wind has carried it: the rain stays where it fell, the cloud moved on -- the
+    //  field handed over never rains past the cloud over it, ADR-0636)
+    for (std::size_t k = 0; k < r_.size(); ++k) r_[k] = std::min(r_[k], rainCapByCloud(in.rainCap, c_[k]));
+}
+
+double WeatherSim::frontPassedAt(double x, double z, double progress, float windX, float windZ, double edgeM) const {
+    // the line runs across the wind; it starts upwind of the whole grid and ends downwind of it, its edge included
+    const double wl = std::max(1e-6, std::hypot(static_cast<double>(windX), static_cast<double>(windZ)));
+    const double wx = windX / wl, wz = windZ / wl;
+    const double cx = originX_ + 0.5 * n_ * cell_, cz = originZ_ + 0.5 * n_ * cell_;
+    const double half = 0.5 * n_ * cell_ * (std::fabs(wx) + std::fabs(wz));   // (the grid's reach along the wind)
+    const double s = (x - cx) * wx + (z - cz) * wz;                             // where (x, z) lies along it
+    const double line = -half + std::clamp(progress, 0.0, 1.0) * (2.0 * half + edgeM);
+    return smoothstep(line, line - edgeM, s);   // (upwind of the line: passed)
+}
+
+WeatherSim WeatherSim::frontBetween(const WeatherSim& from, const WeatherSim& to, double progress, float windX, float windZ,
+                                    double edgeM) {
+    WeatherSim out = to;
+    if (from.n_ != to.n_ || from.c_.size() != to.c_.size()) return out;
+    out.w_ = from.w_;
+    out.pud_ = from.pud_;
+    for (int j = 0; j < out.n_; ++j)
+        for (int i = 0; i < out.n_; ++i) {
+            const std::size_t k = out.at(i, j);
+            const double x = out.originX_ + (i + 0.5) * out.cell_, z = out.originZ_ + (j + 0.5) * out.cell_;
+            const float t = static_cast<float>(out.frontPassedAt(x, z, progress, windX, windZ, edgeM));
+            out.c_[k] = from.c_[k] + (to.c_[k] - from.c_[k]) * t;
+            out.conv_[k] = from.conv_[k] + (to.conv_[k] - from.conv_[k]) * t;
+            out.r_[k] = from.r_[k] + (to.r_[k] - from.r_[k]) * t;
+            out.q_[k] = from.q_[k] + (to.q_[k] - from.q_[k]) * t;
+            out.lift_[k] = from.lift_[k] + (to.lift_[k] - from.lift_[k]) * t;
+        }
+    return out;
 }
 
 }  // namespace engine

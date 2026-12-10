@@ -10,6 +10,7 @@
 #include "../engine/systems/motion_system.h"
 #include "../engine/systems/day_night_system.h"
 #include "../engine/systems/cloud_map_system.h"
+#include "../engine/systems/sea_state_system.h"
 #include "../engine/systems/weather_sim_system.h"
 #include "../engine/systems/teleport_system.h"
 #include "../engine/systems/building_interior_system.h"
@@ -52,11 +53,14 @@
 #include "../engine/systems/debug_draw_system.h"
 #include "../engine/systems/audio_system.h"
 #include "../engine/systems/water_ambience_system.h"
+#include "../engine/systems/lightning_system.h"
 #include "../engine/systems/underwater_system.h"
 #ifdef RT_ENABLE_PHYSICS
 #include "../engine/systems/footstep_system.h"
 #include "../engine/riding.h"
 #include "../engine/systems/particle_system.h"
+#include "../engine/systems/rain_system.h"
+#include "../engine/systems/sea_spray_system.h"
 #include "../engine/systems/motion_audio_system.h"
 #endif
 #include "../engine/audio/sfx.h"
@@ -259,6 +263,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<DayNightSystem>();
     addSystem<WeatherSimSystem>();    // the weather simulated over the land and the sea (ADR-0390)
     addSystem<CloudMapSystem>();      // the clouds' drift and the weather map that places them (ADR-0386)
+    addSystem<SeaStateSystem>();      // the sea's roughness by place from the weather's wind, and the surf's rhythm (ADR-0621)
     addSystem<BeaconLightSystem>();   // aviation-beacon sprites + near point lights (skyscrapers v2 M4)
 #ifdef RT_ENABLE_PHYSICS
     addSystem<ResidencySystem>();           // what is on the GPU, by where the camera is (ADR-0095)
@@ -300,9 +305,12 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
 #ifdef RT_ENABLE_PHYSICS
     addSystem<FootstepSystem>(physSys);    // footsteps by surface, jump + landing, grass swish (#62-#64)
     addSystem<MotionAudioSystem>();        // the moves heard: wind, the grapple, the canopy, boards
+    addSystem<RainSystem>(&physSys);       // the rain round the camera: drops, splashes, its sound (ADR-0618)
+    addSystem<SeaSpraySystem>();           // spray torn off the breaking whitecaps in a strong wind (ADR-0619)
     addSystem<ParticleSystem>();           // dust, smoke, bubbles, sparks: requested bursts + emitters, drawn
 #endif
     addSystem<WaterAmbienceSystem>();      // surf along the coast, rivers running (#65)
+    addSystem<LightningSystem>();          // a storm's lightning and thunder (ADR-0635)
     addSystem<CameraPanelSystem>(camSys);
     addSystem<PlanetLabSystem>();     // Debug > Planet Lab (RT_ENABLE_IMGUI)
 }

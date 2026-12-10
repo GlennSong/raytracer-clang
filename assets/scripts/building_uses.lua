@@ -8,7 +8,8 @@
 -- here is apartments or house must be one the recipe makes residential; a test holds the two together.
 --
 -- defaults   the use of a recipe not listed, by its place type
--- recipes    recipe name = use
+-- recipes    recipe name = use, or { use = use, debug = true }: a DEBUG building, a level's test building placed by
+--            name (citysim.recipeAt) that no city table rolls (the every-recipe-is-rolled test reads the flag)
 
 building_uses = {
   defaults = { home = "apartments", office = "office", shop = "office", civic = "office", park = "office", depot = "none" },
@@ -100,6 +101,9 @@ building_uses = {
     high_school    = "school",
     teaching_hall  = "civic",
     university     = "civic",
+
+    -- debug buildings: placed by a level, never rolled (the Cornell house, prefab_street; ADR-0655)
+    cornell_house = { use = "cornell_house", debug = true },
 
     -- parks, and the open lots a mix or a level names
     pocket_park = "office",

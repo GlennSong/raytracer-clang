@@ -5,7 +5,9 @@
 #include "../handle.h"
 #include "../lens_params.h"
 #include "cascade_fit.h"   // CascadeFit (shadowCascades)
+#include "gi_dump.h"      // GiProbeDump (`gi?`)
 #include <array>
+#include <functional>
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -171,6 +173,41 @@ struct RenderMaterial {
     // street's reflection probes or the open sky's light (Glenn: interior walls "occlude the outside but catch the
     // color of the outside"); indoors the sky reaches it only as a dim, neutral share. Vulkan.
     static constexpr uint32_t FLAG_INDOOR = 1u << 28;
+    // A NEAR/FAR SHADOW PAIR (bits 29, 30; ADR-0584): a near model and the cheap far form that takes over from it (a
+    // forest's trees and their impostors' crossed-card shadow). In the WIDEST shadow cascade -- 23 cm texels, where a
+    // leaf's cut-out is no longer seen -- the far form stands for both: the near half is not drawn there, and the far
+    // half is drawn from the camera out (its fade-in band ignored). The nearer cascades are as before. Set by the
+    // forest on its materials; read by the shadow pass (castsInCascade, fadesInInCascade below).
+    static constexpr uint32_t FLAG_SHADOW_NEAR_HALF = 1u << 29;
+    static constexpr uint32_t FLAG_SHADOW_FAR_HALF = 1u << 30;
+    // FLAG_CAMERA_GRID (bit 31, ADR-0620): a mesh laid about the origin that moves with the camera -- the sea's rings.
+    // Each vertex moves by the camera's x and z floored to its own step: the cell of the coarsest ring it belongs to
+    // (rings of gridCells half-width cells of gridCell metres, doubling, gridLevels of them; engine seaRingSnap is
+    // the same rule), so every vertex stays on its ring's world grid. Past the far plane it is held on it, so the
+    // sea reaches the haze. A Water material with it reads its sea map in the AO slot (waterMapOrigin, waterMapCell:
+    // a texel's centre on each map corner). Vulkan; Metal and WebGPU draw the rings unmoved, with the u/v baked at rest.
+    static constexpr uint32_t FLAG_CAMERA_GRID = 1u << 31;
+    float gridCell = 0.0f, gridCells = 0.0f, gridLevels = 0.0f;
+    float waterMapOrigin[2] = {0.0f, 0.0f};
+    float waterMapCell = 0.0f;
+    // ...and the open ocean's coarse map beyond it (ADR-0631) in the metallic-roughness slot, centred on the fine one: its cell
+    float waterOuterCell = 0.0f;
+    // ...and the surf's phase, in breaker cycles (SeaStateSystem, ADR-0621); its STATE MAP rides the emissive slot
+    float seaSurfPhase = 0.0f;
+    // ...and the body colour's tint by the sky (ADR-0630): the weather's colour over the level's own, per channel
+    float seaTint[3] = {1.0f, 1.0f, 1.0f};
+    // ...and the wave clock (s, wrapped; ADR-0632): the sim's time, the same the CPU's sea height reads
+    float seaWaveTime = 0.0f;
+    // THE GROUND UNDER THE SEA (TerrainLayers only, ADR-0631 follow-up): the sea's level, or -1e30 for no sea. Ground
+    // deep enough under it that the sea above is opaque is filled dark, not shaded layer by layer.
+    float seaLevelOver = -1e30f;
+    // ...the rule: does a draw with `flags` go into cascade `cascade` of `count`, and does its fade-in band hold there
+    static bool castsInCascade(uint32_t flags, int cascade, int count) {
+        return !(flags & FLAG_SHADOW_NEAR_HALF) || count < 2 || cascade < count - 1;
+    }
+    static bool fadesInInCascade(uint32_t flags, int cascade, int count) {
+        return !(flags & FLAG_SHADOW_FAR_HALF) || count < 2 || cascade < count - 1;
+    }
     float lodIn0 = 0.0f, lodIn1 = 0.0f, lodOut0 = 0.0f, lodOut1 = 0.0f;
     float fadeStart = 0.0f, fadeEnd = 0.0f;   // FLAG_GRASS only
     // FLAG_GRASS: grows in over [fadeInStart, fadeInEnd] (the far field's cards, arriving as the
@@ -248,6 +285,12 @@ struct RenderMaterial {
         // shape kit authors them in metres). WoodGrain: fine long grain with the odd ray fleck, satin; Fabric: a
         // plain weave, matte. Both pale and neutral -- the piece's colour is its vertex tint.
         WoodGrain, Fabric,
+        // RAIN (ADR-0618): a sprite -- a falling drop, a splash -- drawn only where the rain map says the sky is open over
+        // it, so no drop falls under an awning or a roof. Nothing else reads it (no albedo, no relief).
+        RainDrop,
+        // THE RAIN SHEET (ADR-0618): a cylinder round the camera on which the far rain's streaks are drawn (rain.glsl),
+        // under the open sky only. Its opacity is the shader's; nothing else reads it.
+        RainSheet,
     };
     static constexpr uint32_t SURFACE_SHIFT = 8;
     static constexpr uint32_t SURFACE_MASK = 0xFF00u;
@@ -259,6 +302,16 @@ struct RenderMaterial {
     }
     void setSurface(Surface s) {
         flags = (flags & ~SURFACE_MASK) | surfaceBits(s);
+    }
+    // THE SUN THROUGH GLASS (ADR-0658): a see-through surface -- a pane, a lens, a bulb's glass -- casts no depth shadow
+    // but goes into the glass map, which takes the sun through it times its transmittance (1 - 0.4 x opacity, ADR-0648).
+    // Not water (it casts as before: its bed's light is the sea's own rule), rain, a sprite (FLAG_ALPHA_FROM_MAP), a
+    // fully clear surface, grass or an overlay.
+    static bool castsGlassShadow(float opacity, uint32_t flags) {
+        if (opacity >= 0.999f || opacity <= 0.0f) return false;
+        if (flags & (FLAG_ALPHA_FROM_MAP | FLAG_GRASS | FLAG_OVERLAY)) return false;
+        const Surface s = static_cast<Surface>((flags & SURFACE_MASK) >> SURFACE_SHIFT);
+        return s != Surface::Water && s != Surface::River && s != Surface::RainDrop && s != Surface::RainSheet;
     }
 
     TextureHandle albedoMap;
@@ -297,6 +350,8 @@ inline RenderMaterial::Surface surfaceFromName(const std::string& s) {
     if (s == "carpet") return S::Carpet;
     if (s == "woodgrain" || s == "wood_grain") return S::WoodGrain;
     if (s == "fabric") return S::Fabric;
+    if (s == "rain") return S::RainDrop;
+    if (s == "rain_sheet") return S::RainSheet;
     return S::None;
 }
 
@@ -325,6 +380,8 @@ inline const char* surfaceName(RenderMaterial::Surface s) {
         case S::Carpet:          return "carpet";
         case S::WoodGrain:       return "woodgrain";
         case S::Fabric:          return "fabric";
+        case S::RainDrop:        return "rain";
+        case S::RainSheet:       return "rain_sheet";
         default:                 return "";
     }
 }
@@ -366,16 +423,28 @@ inline PreparedMesh prepareRawMesh(RenderMesh&& mesh) {
 // Light units (ADR-0017 Phase 1): for the sun, color * intensity is the
 // illuminance arriving from its direction. For point/spot lights it is the
 // illuminance at 1 m; falloff is inverse-square, windowed to zero at `range`.
+// A ROOM LIGHT'S TYPE WORD for the GPU (ADR-0365, ADR-0657): 3, plus its box's height over 64 m in the fraction, so the
+// shader reads the box's top with no other slot (int() of it is still 3; float precision there is ~0.02 mm). A box
+// with no top (the ceiling not above the floor) is 3 exactly. lighting_common.glsl's roomLightInside reads it back.
+inline float roomLightType(float floorY, float ceilY) {
+    const float h = ceilY - floorY;
+    return h > 0.0f ? 3.0f + (h < 63.9f ? h : 63.9f) / 64.0f : 3.0f;
+}
+
 struct PointLight {
     Vec3 position;
     Vec3 color;
     float intensity;
     float range = 25.0f;    // falloff window radius (world units)
     // A ROOM's light (ADR-0365): it lights only inside its room's box -- the walls stop it without a shadow map.
-    // The box: centre (x, z), its axis u (unit, xz), half extents along u and across it, and the floor it stands on.
-    // A renderer without the box test lights it as a plain point.
+    // The box: centre (x, z), its axis u (unit, xz), half extents along u and across it, the floor it stands on and
+    // its ceiling (the box's top: without one a ceiling light shone up through the slab onto the walls of the room
+    // above). A renderer without the box test lights it as a plain point.
     bool roomBox = false;
     float boxCx = 0, boxCz = 0, boxUx = 1, boxUz = 0, boxHalfU = 0, boxHalfV = 0, boxFloorY = 0;
+    float boxCeilY = 0;   // not above boxFloorY: no top
+    // LAMP SHADOWS (ADR-0667): the radius (m) of its glowing part its shadow rays aim over; 0: it casts none
+    float shadowSize = 0.0f;
 
     PointLight() : color(1, 1, 1), intensity(1.0f) {}
     PointLight(const Vec3& pos, const Vec3& col, float intensity)
@@ -406,6 +475,7 @@ struct SpotLight {
     float innerConeAngle;   // radians
     float outerConeAngle;   // radians
     bool castsShadow;
+    float shadowSize = 0.0f;   // LAMP SHADOWS (ADR-0667): as PointLight's
 
     SpotLight()
         : color(1, 1, 1), intensity(1.0f),
@@ -472,6 +542,9 @@ struct ProceduralSky {
     Vec3  sunTrueDirection{0.4, 0.8, -0.3};
     float moonDiscIntensity = 0.0f;
     float moonIllumination = 1.0f;    // lit fraction (glow scale)
+    // ...its look (ADR-0642, lights.lua `moon`): x the disc's angular radius, y its aureole's width (radians), z the
+    // aureole's strength, w the most of the screen's white the disc reaches
+    float moonLook[4] = {0.01309f, 0.00436f, 0.06f, 1.2f};
     // THE STARS: the celestial frame (see DayNightState) and the field's
     // visibility (0 = none drawn). milkyWay scales the band's density + glow.
     Vec3  celestialX{1.0, 0.0, 0.0};
@@ -695,8 +768,29 @@ struct SceneLighting {
     PhysicalSkyFrame physicalSky;           // the physical sky (ADR-0367), written by DayNightSystem
     VolumetricCloudParams volumetricClouds; // cloud-slab opt-in (per level)
     float exposure = 1.0f;
-    float ambientMultiplier = 0.3f;
+    float ambientMultiplier = 0.3f;   // the OLD sky's ambient strength; under the physical sky the cycle writes 1 (or the weather's scale)
     Vec3 ambientTint{1, 1, 1};   // grades the ambient/irradiance term only
+};
+
+// A BOX OF THE DRAWN WORLD, READ BACK (Renderer::requestSceneCapture, ADR-0656): each piece one mesh with all of its
+// instances in the box baked into world space, and the material it was drawn with; the lights as the frame had them;
+// the sky's radiance as the renderer's sky cube holds it (engine units, no sun disc; Vulkan's face order +X -X +Y -Y
+// +Z -Z, each face skyCubeSize square, RGB floats; empty when the sky is not the physical one).
+struct SceneCapture {
+    struct Piece {
+        RenderMesh mesh;             // world space; the vertex colour as drawn (it multiplies the albedo)
+        Vec3 albedo{1, 1, 1}, emission{0, 0, 0};
+        float metallic = 0, roughness = 1, opacity = 1;
+        uint32_t surface = 0, flags = 0;
+        bool textured = false;       // it had an albedo map (not read back: its colour is the albedo alone)
+        bool terrain = false;
+        int instances = 0;
+    };
+    std::vector<Piece> pieces;
+    SceneLighting lighting;
+    Vec3 lo, hi, eye;
+    int skyCubeSize = 0;
+    std::vector<float> skyCube;
 };
 
 struct ReflectionProbe {
@@ -744,6 +838,9 @@ struct RenderStats {
     // colour pass" was an inference rather than a measurement.
     uint32_t shadowCasters = 0;
     uint32_t shadowTerrainNodes = 0;
+    // Draws the depth prepass recorded (ADR-0651: the near opaque scene, drawn again before the colour pass); not in
+    // drawCalls
+    uint32_t prepassDraws = 0;
     // MONOTONIC totals since startup (not per-frame) — the frame ledger diffs
     // them to get "resources created during this frame", the signature of a
     // hitch caused by creating something mid-play rather than by steady cost.
@@ -940,6 +1037,10 @@ public:
     // many. RenderSystem keeps a caster the camera does not see, but whose shadow can fall in one, as a shadow-only
     // draw. 0 (the default): no sun shadows this frame, or a backend that does not say.
     virtual int shadowCascades(CascadeFit* /*out: 4*/) const { return 0; }
+    // THE RAIN MAP'S BOX this frame (ADR-0612; #377 review 1), marked `own`, on a frame the map is drawn: RenderSystem
+    // keeps what stands in it as a shadow-only draw too, so the map sees the cover behind and beside the camera, and at
+    // night with no sun cascades. false: dry, or a backend without one.
+    virtual bool rainReach(CascadeFit& /*out*/) const { return false; }
 
     // Per-frame instance buffer capacities (general/shadow/foliage). A big level
     // (8 km city) raises these at load; small levels keep the lean defaults.
@@ -975,6 +1076,13 @@ public:
     // "unsupported" instead of hanging on a
     // file that will never appear.
     virtual bool requestFrameDump(const std::string& /*path*/) { return false; }
+    // WHAT IS DRAWN INSIDE A BOX, CAPTURED (ADR-0656; the control channel's `scene_glb`): over the next `frames` frames,
+    // every mesh instance drawn whose bounds reach into [lo, hi] is collected once (turn the camera meanwhile: a frame
+    // draws only what it sees, and what casts a shadow into it), read back from the GPU into world space, and handed to
+    // `done` with the frame's lights and sky. Not taken: the GPU crowd, the sea's camera grid, grass. Returns false
+    // when the backend cannot read its meshes back (Vulkan can).
+    virtual bool requestSceneCapture(const Vec3& /*lo*/, const Vec3& /*hi*/, int /*frames*/,
+                                     std::function<void(SceneCapture&&)> /*done*/) { return false; }
     // What the backend holds on the GPU, one line (the control channel's mem?). Empty
     // when it does not count.
     virtual std::string memoryReport() const { return ""; }
@@ -1013,18 +1121,86 @@ public:
         // slope, a signal's state, read only by the Vulkan shaders -- must not reach its model matrix as a w)
         for (Mat4 m : transforms) { m.m[3][0] = m.m[3][1] = m.m[3][2] = 0; drawMesh(handle, m, material); }
     }
+    // A MOVING DRAW (ADR-0662): the same draw, with where it stood LAST FRAME beside it (an instance's pose then, row for
+    // row), so the backend can write each pixel's motion for the temporal resolve. The render system works the last
+    // frame's pose out from the step poses it already blends between. A backend without motion draws it as still.
+    virtual void drawMeshMoving(MeshHandle handle, const Mat4& transform, const Mat4& /*prevTransform*/,
+                                const RenderMaterial& material) {
+        drawMesh(handle, transform, material);
+    }
+    virtual void drawMeshInstancedMoving(MeshHandle handle, const std::vector<Mat4>& transforms,
+                                         const std::vector<Mat4>& /*prevTransforms*/, const RenderMaterial& material) {
+        drawMeshInstanced(handle, transforms, material);
+    }
     virtual void setReflectionProbes(const std::vector<ReflectionProbe>& /*probes*/) {}
     // RAY-TRACED REFLECTIONS (ADR-0376): what a reflection ray may hit -- the near instances, nearest first, as the
     // engine picked them (raytrace rules, lights.lua) -- held until the next call. `memoryShare`: the most of the device
     // memory free at the first call that the structures may ever take (Glenn: "not blow up my gpu"). `rules`: near,
-    // fade (m) and the roughest surface that casts a ray.
+    // fade (m) and the roughest surface that casts a ray; then the viewer's own window glass's near and fade (ADR-0649); then the
+    // lamps a pixel traces a shadow ray to (0..4, ADR-0667) and the least share of its strongest lamp's light another
+    // must bring there to be traced.
     struct RayInstance {
         MeshHandle mesh;
         Mat4 transform;
         RenderMaterial material;   // what the rays' hit shading lights it as
     };
+    // A ray instance's transform as the acceleration structure takes it: its top three rows, 3x4. The bottom row
+    // (data: a lamp mask, a person's wetness) is never part of it.
+    static void rayTransformRows(const Mat4& m, float out[12]) {
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) out[r * 4 + c] = static_cast<float>(m.m[r][c]);
+    }
     virtual bool supportsRayQuery() const { return false; }
-    virtual void setRayInstances(const std::vector<RayInstance>& /*nearestFirst*/, float /*memoryShare*/, const float /*rules*/[3]) {}
+    // ...handed over in its two halves (ADR-0623), each nearest first with its distance: the static world, resolved again
+    // only when `staticRevision` changes (it is picked again every 5 m or 60 frames; its 15,000 instances were copied
+    // and resolved every frame), and the movers, every frame. The backend merges them by distance.
+    using RayNear = std::vector<std::pair<Real, RayInstance>>;
+    // THE LIGHT PROBES (ADR-0627; shaders/vulkan/gi_common.glsl): boxes of probes round the camera, each gathering the
+    // light that reaches it by rays against the near scene, a few a frame, which surfaces take as their indirect light
+    // in place of the sky's alone. A level's `render.gi` block (level_params); off without it, and on backends without
+    // ray queries (Metal) -- the sky's light then, as before.
+    struct GiSettings {
+        bool on = false;
+        Real spacing[2] = {2.5, 7.5};                 // metres between probes, the fine box and the coarse one
+        int counts[2][3] = {{24, 8, 24}, {24, 8, 24}};   // probes along x, y (up), z
+        int probesPerFrame = 1024;                    // updated a frame (each 64 rays)
+        Real hysteresis = 0.97;                       // how much of what a probe held stays at an update
+        Real rayReach = 200.0;                        // metres a probe's ray may go
+        Real normalBias = 0.6, viewBias = 0.3;        // metres a surface's sample point moves off it, and toward the eye
+                                                      // (about a quarter of the fine spacing: DDGI's proportion)
+        Real fadeProbes = 2.0;                        // the coarse box's edge fades to the sky over this many probes
+    };
+    virtual void setGlobalIllumination(const GiSettings& /*settings*/) {}
+    // THE GROUND UNDER THE PROBES (ADR-0627): the terrain is not in the near scene, so a probe's ray that goes down and
+    // meets nothing lands on the ground there -- its height per probe column, which the engine samples (the one ground
+    // rule, terrain_ground.h). giGroundColumns: the columns box `box` wants round `camera` (the first one's x, z, the
+    // spacing, how many along x and z); false when the probes are off. setGiGround: their heights, x fastest.
+    virtual bool giGroundColumns(int /*box*/, const Vec3& /*camera*/, double& /*x0*/, double& /*z0*/, double& /*spacing*/, int& /*nx*/,
+                                 int& /*nz*/) const { return false; }
+    virtual void setGiGround(int /*box*/, double /*x0*/, double /*z0*/, double /*spacing*/, int /*nx*/, int /*nz*/,
+                             const std::vector<float>& /*heights*/) {}
+    // THE PROBES READ BACK (`gi?`, gi_dump.h): requestGiDump copies them once at the next update; giDump hands over the
+    // last copy (false: none yet)
+    virtual void requestGiDump() {}
+    // THE ROOM PROBES (room-probes plan): the light probes inside the rooms round the camera, each room's grid whole
+    // (roomGrids: `positions` every grid point, `placed` which are probes -- the rest are never gathered nor read), the
+    // grids themselves (where each one's points start, its box and its counts: rooms first, each storey's open space
+    // after them), and a key naming the set -- the same key again keeps the probes gathered; an empty set frees them.
+    // A grid in the last set as well (the same box and counts: a storey kept as the camera climbs) keeps its probes and
+    // their light; a new one's light comes in over `ramp` seconds once gathered, and a dropped one's goes over the same.
+    // At most 8,192 points and 128 grids.
+    struct RoomProbeGrid {
+        float centre[2] = {0, 0}, u[2] = {1, 0};   // the box in plan: its middle and its long axis (world XZ)
+        float halfU = 0, halfV = 0, floorY = 0, ceilY = 0, inset = 0.35f;
+        float ramp = 0.5f;
+        int count[3] = {1, 1, 1};                  // points along u, up, across
+        int first = 0;                             // its first point in `positions`
+    };
+    virtual void setRoomProbes(const std::vector<Vec3>& /*positions*/, const std::vector<uint8_t>& /*placed*/,
+                               const std::vector<RoomProbeGrid>& /*grids*/, uint64_t /*key*/) {}
+    virtual bool giDump(GiProbeDump& /*out*/) const { return false; }
+    virtual void setRayScene(const RayNear& /*staticNearestFirst*/, uint64_t /*staticRevision*/, const RayNear& /*moversNearestFirst*/,
+                             float /*memoryShare*/, const float /*rules*/[7]) {}
 
     // THE GPU CROWD (the 100k plan's mid-range band on compute): far travellers placed by a compute shader from their
     // route and clock -- see shaders/vulkan/crowd.comp. The caller keeps the data; a backend copies what changed.
@@ -1044,7 +1220,7 @@ public:
     struct CrowdAgent {   // 32 bytes, as crowd.comp reads it
         uint32_t routeOff = 0, routeLen = 0;
         float dist0 = 0, t0 = 0, speed = 0, side = 0;
-        uint32_t kind = 0, live = 0;
+        uint32_t kind = 0, live = 0;   // live: bit 0; bits 8..15 how wet, 0..255 (ADR-0616)
     };
     // A POSED WALKER (ADR-0528): a near person with no capsule, slid by crowd.comp along the sim's tick from where it
     // was as the tick began to where it is (its heights and headings both ends), drawn as `kind` (one pose of one
@@ -1054,7 +1230,7 @@ public:
         float yawFrom = 0, yawTo = 0;   // atan2(heading.x, heading.y), as the CPU poses
         float scale = 1;
         uint32_t kind = 0;
-        float pad[2] = {0, 0};
+        float pad[2] = {0, 0};   // [0] how wet (ADR-0616)
     };
     virtual bool supportsGpuCrowd() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
@@ -1157,6 +1333,69 @@ public:
     float windSpeed = 6.0f;
     float windGust = 0.35f;
     float windDrift[2] = {0.0f, 0.0f};   // m: how far the air has gone (Wind::drift): the gust patches' offset
+    // THE RAIN AT THE CAMERA (ADR-0612, #377 step 2): set each frame by WeatherSimSystem from the weather's field -- mm an
+    // hour falling where the camera is. Above 0 the rain map is kept (drawn top-down round the camera, again only when
+    // the camera has moved a step); at 0 its pass is skipped and nothing reads it.
+    float rainAtCamera = 0.0f;
+    // THE WAVE CLOCK the shaders drew the last frame with (s: the globals' wind1.w -- the sway, the sea's whitecaps), set
+    // by the backend each frame, so the CPU can read what was drawn (the spray off a breaking whitecap, ADR-0619)
+    float windClock = 0.0f;
+    // THE FALLING RAIN'S LOOK this frame (ADR-0633), set by RainSystem from wetness.lua's `rain` at the rain at the
+    // camera: x how far the rain has fallen (m, on the frame's clock: the far streaks fall with the near drops), y the
+    // far streaks' length, z their brightness, w the share of cells streaked; and rainWind: xy the drops' slope, the
+    // wind's carry over their fall (m across per m down, world x and z: the near drops' own path), z the slant at most,
+    // w how high above the ground under it a far streak may end (a share of its distance)
+    float rainDrops[4] = {0.0f, 1.0f, 1.0f, 0.5f};
+    float rainWind[4] = {0.0f, 0.0f, 1.2f, 0.15f};
+    // which parts of it are drawn (RainSystem: the RT_RAIN_* switches, to price each): x the splash marks on wet ground,
+    // y the far veil (1 drawn, 0 not)
+    float rainParts[4] = {1.0f, 1.0f, 0.0f, 0.0f};
+    // the far rain's sheets' radii (m, RainSystem's rings round the camera): which ring a sheet's pixel is, and where
+    // the backend's rain-light pass works out the light on each ring (ADR-0668)
+    float rainRings[4] = {4.0f, 7.0f, 12.0f, 22.0f};
+    // A LIGHTNING FLASH lighting the clouds from inside (ADR-0635; LightningSystem, this frame): xyz where in the cloud
+    // the channel's light is (m), w its light in engine units (cd / kLuxPerUnit, times the cloud's glow); 0: none
+    float lightningFlash[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // SURFACES WET (ADR-0613/0614, #377 steps 3-4): the ground's wetness where the camera is (the weather's, set each
+    // frame by WeatherSimSystem), 0 dry .. 1 soaked; the rain map is kept while it is above 0, and the shading reads
+    // it with each material's porosity (`wetLook`, wetness.lua). At 0 the wet shading is skipped.
+    float wetAtCamera = 0.0f;
+    float wetForce = -1.0f;    // >= 0: held at that (the `wet` command: shots, tests); < 0 the weather's
+    // ...and its puddles' fill (ADR-0634: filled later and slower than the film, the weather's), 0..1
+    float puddleAtCamera = 0.0f;
+    struct WetLook {
+        float darken = 0.45f;         // a soaked, fully porous surface's albedo, x (water in the pores: darker)
+        float soakedAt = 0.6f;        // the wetness the pores are full at (they fill first)
+        float filmFrom = 0.35f;       // ...and a film of water on top grows from here to soaked
+        float filmRoughness = 0.07f;  // the film's roughness (smooth water: the reflections show it)
+        float wallFilm = 0.4f;        // a wall's share of the film a flat surface gets (the water runs off)
+        float porousSmooth = 0.3f;    // a soaked porous surface's roughness lost before any film (x porosity)
+        float porosity[24] = {};      // by RenderMaterial::Surface id: 0 a sheen only .. 1 soaks and darkens most
+        float metal = 0.0f, glass = 0.0f, paint = 0.1f, foliage = 0.2f, grass = 0.25f;   // ...and with no surface id
+        // how much of the film of water a surface keeps on top (1 all, 0 none: it soaks into soil, grass breaks it up),
+        // by surface id, and for grass and foliage
+        float film[24] = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+        float filmGrass = 0.3f, filmFoliage = 0.6f;
+        // PUDDLES (ADR-0615): from `puddleStart` wetness to soaked they grow to `puddleCover` of a paving's flat ground
+        // (its dips, `puddleDipM` across) and the `puddleGutter` share of a carriageway beside each kerb; `puddleDarken`
+        // the floor seen through; rain rings, `ripple` a second per m^2 per mm/h, `rippleM` across; which surfaces hold
+        // them, by id (0: none)
+        float puddleStart = 0.8f, puddleCover = 0.3f, puddleDipM = 5.0f, puddleGutter = 0.12f, puddleDarken = 0.55f;
+        float ripple = 0.6f, rippleM = 0.18f;
+        float puddleReflect = 0.03f, puddleEdge = 0.006f, puddleRim = 0.35f;   // reflectance, shore, the wet rim
+        float porousFilmRoughness = 0.25f, porousRelief = 0.25f;   // a porous surface's film: rougher, its relief kept
+        float clothes = 0.8f, clothesFilmRoughness = 0.35f;   // a person's clothes and hair wet (ADR-0616)
+        float puddle[24] = {};
+    } wetLook;
+    // WHO IS UNDER COVER (ADR-0616): the rain map asked at points -- the heads of the people nearest the camera, nearest
+    // first, at most kRainQueriesMax a frame -- answered a frame or two later, each with the point it was asked at (so a
+    // reader can tell an answer for someone who has since moved). `open` 1 where the rain reaches, 0 under cover. While
+    // the map is not kept (dry) nothing is asked and nothing comes back.
+    struct RainQuery { float x = 0, y = 0, z = 0; uint32_t id = 0; };
+    struct RainAnswer { float x = 0, y = 0, z = 0; uint32_t id = 0; float open = 1; };
+    static constexpr int kRainQueriesMax = 256;
+    virtual void queryRainCover(const std::vector<RainQuery>& /*nearestFirst*/) {}
+    virtual std::vector<RainAnswer> rainCoverAnswers() { return {}; }   // (the answers back since the last call)
 
     // Resolution scale for the screen-space effect buffers (SSAO + SSR), a
     // fraction of the framebuffer. These effects are low/medium frequency, so
@@ -1170,13 +1409,58 @@ public:
     // "hdr" key clear it on load; this is the live override.
     bool environmentMapEnabled = true;
 
-    // Depth prepass for alpha-cut foliage (perf). Foliage uses discard, which
-    // forces late depth testing — every overlapping leaf card runs the full lit
-    // shader (huge overdraw close-up). When on, foliage is drawn twice: a cheap
-    // depth-only prepass that writes the nearest leaf depth, then the lit pass
-    // with early depth tests + an Equal/no-write depth state, so only the
-    // front-most leaf per pixel is shaded. Off = legacy single-pass foliage.
+    // THE DEPTH PREPASS (ADR-0651). The near opaque scene is drawn once before the
+    // lit pass, writing only depth and its surface normals; the lit pass then
+    // draws those things depth-Equal with no write, so each pixel is shaded once
+    // (alpha-cut foliage's overdraw included), and the ambient occlusion is
+    // computed from it before the lighting, which applies it to indirect light
+    // only. Vulkan: the near opaque scene (within the AO's reach) and the terrain;
+    // off = no prepass and no ambient occlusion. Metal: foliage only (its seed;
+    // the rest is owed). RT_NO_PREPASS=1 turns it off for an A/B.
     bool depthPrepassEnabled = true;
+
+    // TEMPORAL ANTI-ALIASING (ADR-0661). The camera is shifted by a fraction of
+    // a pixel each frame and each frame is blended into the ones before it (the
+    // history), clamped to what the new frame shows round each pixel, so edges
+    // are smooth and thin things stop shimmering. Vulkan only (Metal and WebGPU:
+    // ignored). Off for the debug views and the wireframe. RT_TAA=0 turns it
+    // off for good (the A/B); `overlay taa on|off` and the Debug window's
+    // checkbox switch it live.
+    bool temporalAAEnabled = true;
+    // THE MOTION OF MOVING THINGS (ADR-0662): the render system hands each moving draw's pose last frame to the
+    // backend (drawMeshMoving), so the temporal resolve follows a car or a walker, not only the camera. Off (the A/B,
+    // `overlay motion off`; RT_NO_MOTION=1 at start): every draw counts as still, as in ADR-0661. By source, bits (the
+    // A/B one kind at a time, `overlay motion <0-7>`): 1 entities, 2 instance groups, 4 the GPU crowd.
+    int motionSources = 7;
+    // THE RESOLVE'S GUARDS (ADR-0663), bits: 1 the reactive mask (glass, rain, particles, water take more of the new
+    // frame), 2 the open sky (the clouds keep their own history), 4 disocclusion (what a mover uncovered forgets it).
+    // `overlay taaguards <0-7>` (on: 7) for the A/B.
+    int taaGuards = 7;
+    // THE UPSCALER'S PRESET (ADR-0664, 0665): how big the scene is drawn before it is rebuilt at the window's size --
+    // 0 native (100 %, the engine's own TAA); FSR 2 (AMD's upscaler): 1 quality (67 %), 2 balanced (58 %),
+    // 3 performance (50 %); DLSS (NVIDIA's, RTX GPUs, a build with the fetched SDK): 4 dlss-quality, 5 dlss-balanced,
+    // 6 dlss-performance at the same shares, 7 dlaa (DLSS's anti-aliasing at 100 %). `upscale <name>` live;
+    // RT_UPSCALE=<name> at start. Where DLSS cannot run its presets fall back to FSR 2 at the same size (DLAA to
+    // native); a backend without an upscaler stays native. This field keeps what was asked for.
+    int upscaleMode = 0;
+    static int upscaleModeFromName(const std::string& name) {   // (a name or 0-7; -1: neither)
+        static const char* const names[8] = {"native", "quality", "balanced", "performance",
+                                             "dlss-quality", "dlss-balanced", "dlss-performance", "dlaa"};
+        for (int i = 0; i < 8; ++i)
+            if (name == names[i] || name == std::to_string(i)) return i;
+        return -1;
+    }
+    static const char* upscaleModeName(int mode) {
+        static const char* const names[8] = {"native", "quality", "balanced", "performance",
+                                             "dlss-quality", "dlss-balanced", "dlss-performance", "dlaa"};
+        return names[mode < 0 || mode > 7 ? 0 : mode];
+    }
+    // the preset the renderer is actually running (after any fallback); -1 where a backend does not say
+    virtual int upscaleModeRunning() const { return -1; }
+    // Forget the history: the next frame starts it afresh from itself. Called on
+    // a teleport, a switch of camera and a level load; the backend also calls it
+    // on a resize, a skip of the clock, and when the camera jumps or changes lens.
+    virtual void resetTemporalHistory() {}
 
     // Vegetation draw-distance override (live tuning, to balance against fog).
     // 0 = use each scatter group's level-set drawDistance; >0 overrides all
@@ -1198,6 +1482,26 @@ public:
     // Debug visualization: 0=normal, 1=AO only, 2=SSR only, 3=depth, 4=normals,
     // 5=shadow, 6=albedo, 7=facing (green=front / red=back), 8=shadow cascades
     int debugView = 0;
+    // THE LIGHT PROBES' LIGHT ON SURFACES, live (ADR-0627; `overlay gi on|off`): off, surfaces take the sky's light as
+    // without them, while the probes go on gathering -- the A/B in one viewer, the same moon and clouds either way
+    bool giSurfaces = true;
+    // THE LIGHT PROBES SHOWN (`overlay probes on|off`, the Debug window; room-probes plan step 0): a disc a probe, lit by
+    // its stored light, ringed by its box (cyan fine, yellow coarse), magenta when dead; probesPick (`overlay probes at
+    // x y z`) rings the probes that point reads in white, and probesPickOnly hides the rest
+    bool showProbes = false;
+    bool probesShaded = true;
+    bool probesPickOnly = false;
+    bool probesPickSet = false;
+    float probesPick[3] = {0.0f, 0.0f, 0.0f};
+    // WHAT A RAY'S HIT TAKES OF THE SCENE PASS'S LOOK, live (ADR-0640; `overlay hitlook on|off`): its procedural surface's
+    // colour, the wet's darkening and the lamps round the camera, in the light probes' bounce and the reflections; off,
+    // as before ADR-0640 -- the before/after in one viewer (RT_GI_HIT_SURFACES/WET/WORLD_LIGHTS=0 turn one off for good)
+    bool rayHitLook = true;
+    // THE EYE'S METER (ADR-0368/0643), set by DayNightSystem a frame: the share of the frame's pixels, darkest first,
+    // whose mean luminance is metered (the rest left out), and how much more a pixel at the frame's middle counts
+    float meterLow = 0.35f, meterHigh = 0.95f, meterCentre = 0.0f;
+    // the input lock is on (Application, RT_INPUT_LOCK / `input lock`): the HUD's corner says so
+    bool inputLockedBadge = false;
 
     // Wireframe: 0=off, 1=wireframe only, 2=wireframe overlaid on the shaded image
     int wireframe = 0;
@@ -1261,12 +1565,17 @@ public:
         float maxRoughness  = 0.6f;   // surfaces rougher than this don't reflect
     } ssrParams;
 
-    // SSAO tuning parameters
+    // Ambient occlusion tuning (the `ssao.*` settings keys). Vulkan (GTAO, ADR-0651):
+    // radius is how far (m) a surface looks for what hides its sky, intensity the
+    // share of the computed occlusion applied (1 = all), directions the slices
+    // round each pixel, steps the samples along each side of a slice; bias and
+    // temporal are Metal's only. aoFloor is the Metal and WebGPU interim (their
+    // composite still multiplies the whole frame by the AO); Vulkan has no floor.
     struct SSAOParams {
         float radius    = 1.5f;
         float intensity = 0.8f;
         float bias      = 0.05f;
-        float aoFloor   = 0.15f;   // darkest the composite AO multiply can go
+        float aoFloor   = 0.15f;   // (Metal, WebGPU) darkest the composite AO multiply can go
         int directions  = 4;       // angular samples -> less banding (live-tunable)
         int steps       = 5;       // radial samples -> smoother (live-tunable)
         float temporal  = 0.9f;    // history blend weight: higher = steadier but

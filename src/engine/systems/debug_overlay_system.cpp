@@ -352,15 +352,22 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
             ImGui::SameLine();
             ImGui::TextDisabled("(avg lum %.3f)", avgLum);
         }
-        ImGui::SliderFloat("Ambient", &lit.ambientMultiplier, 0.0f, 1.0f);
+        // (the old sky's only: under the physical sky the sky's own light is the ambient and the day cycle writes 1 --
+        // or the weather's scale -- over it every frame, ADR-0367; a level's ambientMultiplier is the old sky's alone)
+        ImGui::BeginDisabled(lit.physicalSky.enabled);
+        ImGui::SliderFloat(lit.physicalSky.enabled ? "Ambient (old sky only)" : "Ambient", &lit.ambientMultiplier, 0.0f, 1.0f);
+        ImGui::EndDisabled();
         float ambTint[3] = {static_cast<float>(lit.ambientTint.x),
                             static_cast<float>(lit.ambientTint.y),
                             static_cast<float>(lit.ambientTint.z)};
         if (ImGui::ColorEdit3("Ambient Tint", ambTint))
             lit.ambientTint = Vec3(ambTint[0], ambTint[1], ambTint[2]);
 
-        // Artistic shadow response (ADR-0017 Phase 2)
+        // Artistic shadow response (ADR-0017 Phase 2) -- the old sky's only: under the physical sky a shadow takes
+        // none of the sun and keeps all of its sky (ADR-0653), so the sliders are greyed out there
         ImGui::SeparatorText("Shadows");
+        ImGui::BeginDisabled(lit.physicalSky.enabled);
+        if (lit.physicalSky.enabled) ImGui::TextDisabled("(old sky only: the physical sky has no shadow tint)");
         auto& sa = lit.shadowArtistic;
         ImGui::SliderFloat("Strength##shadow", &sa.strength, 0.0f, 1.0f);
         ImGui::SliderFloat("Ambient Occl.##shadow", &sa.ambientStrength, 0.0f, 1.0f);
@@ -369,6 +376,7 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
                          static_cast<float>(sa.tint.z)};
         if (ImGui::ColorEdit3("Tint##shadow", tint))
             sa.tint = Vec3(tint[0], tint[1], tint[2]);
+        ImGui::EndDisabled();
 
         // Aerial-perspective fog (level-owned, like the rest of lighting). Fades
         // distant geometry toward the fog color by 1-exp(-density*dist) — a depth
@@ -459,8 +467,17 @@ void DebugOverlaySystem::render(FrameContext& ctx) {
 
     if (ImGui::CollapsingHeader("Other")) {
         ImGui::Checkbox("Reflection Probes", &ctx.renderer.reflectionProbesEnabled);
+        // the light probes themselves (`overlay probes`): a disc a probe, lit by what it stored, ringed by its box
+        ImGui::Checkbox("Show light probes##giprobes", &ctx.renderer.showProbes);
+        if (ctx.renderer.showProbes) {
+            ImGui::SameLine();
+            ImGui::Checkbox("lit##giprobes", &ctx.renderer.probesShaded);
+        }
         ImGui::Checkbox("HDR Environment", &ctx.renderer.environmentMapEnabled);
-        ImGui::Checkbox("Foliage Depth Prepass", &ctx.renderer.depthPrepassEnabled);
+        // (ADR-0651: on Vulkan the near opaque scene's depth + normals, which the ambient occlusion needs; Metal: foliage)
+        ImGui::Checkbox("Depth Prepass", &ctx.renderer.depthPrepassEnabled);
+        // (ADR-0661: the sub-pixel jitter and the history blend; Vulkan only; off in the debug views; RT_TAA=0 for good)
+        ImGui::Checkbox("Temporal anti-aliasing (TAA)", &ctx.renderer.temporalAAEnabled);
         const char* fpsOptions[] = {"Uncapped", "30", "60"};
         int fpsIdx = (ctx.renderer.targetFps == 30) ? 1 : (ctx.renderer.targetFps == 60) ? 2 : 0;
         if (ImGui::Combo("FPS Cap", &fpsIdx, fpsOptions, 3)) {

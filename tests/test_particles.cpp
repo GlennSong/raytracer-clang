@@ -88,7 +88,8 @@ TEST_CASE(particles_are_requested_by_name_from_any_system) {
 
 #ifdef RT_ENABLE_SCRIPTING
 // THE SHIPPED BOOK (assets/scripts/particles.lua) loads, and is what the built-ins say (the two kept alike); a typo
-// in a field is an error, not a setting quietly lost; an entry naming a built-in edits only what it gives.
+// in a field is an error, not a setting quietly lost; an entry naming a built-in edits only what it gives. Effects
+// newer than the built-ins live in the file alone (data in Lua: the rain's, ADR-0618) -- no second copy in C++.
 TEST_CASE(the_shipped_particle_book_loads_and_matches_the_builtins) {
     std::ifstream in(std::string(RT_SOURCE_DIR) + "/assets/scripts/particles.lua");
     std::stringstream ss;
@@ -99,7 +100,12 @@ TEST_CASE(the_shipped_particle_book_loads_and_matches_the_builtins) {
     const bool ok = loadParticleBookSource(ss.str(), book, &err);
     if (!ok) std::printf("    [particles] %s\n", err.c_str());
     CHECK(ok);
-    CHECK(book.size() == fresh.size());   // the file adds nothing the built-ins lack, and the other way round
+    CHECK(book.size() >= fresh.size());   // every built-in is in the file (and the file may add its own)
+    for (const char* name : {"rain", "rain_splash"}) {   // the rain's: under the open sky only, and no light of its own
+        const int k = book.find(name);                    //   (lit as a drop is, ADR-0668: a fixed glow went white at night)
+        CHECK(k >= 0 && fresh.find(name) < 0);
+        if (k >= 0) CHECK(book.at(k).openSky && book.at(k).glow.x == 0.0 && book.at(k).glow.y == 0.0 && book.at(k).glow.z == 0.0);
+    }
     for (std::size_t i = 0; i < fresh.size(); ++i) {
         const ParticleEffect& a = fresh.at(static_cast<int>(i));
         const int j = book.find(a.name);
@@ -125,5 +131,6 @@ TEST_CASE(the_shipped_particle_book_loads_and_matches_the_builtins) {
     const ParticleEffect& d = edit.at(edit.find("dust"));
     CHECK(d.alpha == 0.9 && d.gravity == fresh.at(fresh.find("dust")).gravity);
     CHECK(edit.find("embers") >= 0 && edit.size() == fresh.size() + 1);
+    CHECK(!edit.at(edit.find("embers")).openSky);   // (seen under a roof too, unless it says)
 }
 #endif

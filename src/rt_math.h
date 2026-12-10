@@ -589,6 +589,8 @@ struct Frustum {
 // World-space AABB of a model-space box transformed by `m`: transform all eight
 // corners and take their min/max. Correct for any affine transform (translation,
 // rotation, scale), so it works for the cull path's per-object world bounds.
+// AFFINE, no divide (instanceCentre): an instance matrix's bottom row may carry data (a lamp mask, a person's
+// wetness, ADR-0616), and a divide by it moved the box.
 inline void transformedAABB(const Mat4& m, const Vec3& boxMin, const Vec3& boxMax,
                             Vec3& outMin, Vec3& outMax) {
     bool first = true;
@@ -596,7 +598,7 @@ inline void transformedAABB(const Mat4& m, const Vec3& boxMin, const Vec3& boxMa
         Vec3 corner((i & 1) ? boxMax.x : boxMin.x,
                     (i & 2) ? boxMax.y : boxMin.y,
                     (i & 4) ? boxMax.z : boxMin.z);
-        Vec3 p = m.transformPoint(corner);
+        Vec3 p = instanceCentre(m, corner);
         if (first) { outMin = outMax = p; first = false; }
         else {
             outMin = Vec3(std::min(outMin.x, p.x), std::min(outMin.y, p.y),

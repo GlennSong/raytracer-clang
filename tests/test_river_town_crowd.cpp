@@ -18,6 +18,7 @@
 #include "test_framework.h"
 
 #include "crowd_test_rig.h"
+#include "level_heavy.h"
 #include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/driving/measure.h"
@@ -58,6 +59,7 @@ double residentMb() {
 }  // namespace
 
 TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
+    if (leveltests::nightlyOnly("level_river_town_crowd_drives_on_the_new_driving")) return;   // too long for push (ADR-0600)
     const double mb0 = residentMb();
     crowdtest::LoadedCrowd lc("river_town.json");
     CHECK(lc.ok);
@@ -688,6 +690,7 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
 // are visited only then. The same day goes on: they set out, arrive, and get to work inside their shift, nobody at a
 // shut place; people come near and go far as the attention allows; nothing errs; and the brain costs less a tick.
 TEST_CASE(level_river_town_far_people_keep_their_day) {
+    if (leveltests::nightlyOnly("level_river_town_far_people_keep_their_day")) return;   // too long for push (ADR-0600)
     crowdtest::LoadedCrowd lc(std::getenv("RT_FAR_LEVEL") ? std::getenv("RT_FAR_LEVEL") : "river_town.json");
     CHECK(lc.ok);
     if (!lc.ok) return;
@@ -866,6 +869,7 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
 // does not drive yet are. The brain runs every household all the same: they walk (and would ride), nobody has a car,
 // and their role's day goes on -- out, to work inside their shift, home.
 TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
+    if (leveltests::nightlyOnly("level_river_town_without_the_driving_the_brain_still_runs_everyone")) return;   // too long for push (ADR-0600)
     crowdtest::LoadedCrowd lc("river_town.json", [](engine::CitySimConfig& c) { c.drivingRules.clear(); });
     CHECK(lc.ok);
     if (!lc.ok) return;
@@ -956,6 +960,7 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
 // the same state hash every time. Any parallel phase that writes shared state outside its apply, or lets thread timing
 // pick an order, shows here. (RT_REPEAT_MINUTES sets another length.)
 TEST_CASE(level_river_town_parallel_is_repeatable) {
+    if (leveltests::nightlyOnly("level_river_town_parallel_is_repeatable")) return;   // too long for push (ADR-0600)
     const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 3;
     const auto runOnce = [minutes](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);
@@ -977,14 +982,16 @@ TEST_CASE(level_river_town_parallel_is_repeatable) {
         }
         const uint64_t hash = crowdtest::crowdHash(*bp, sim, lc.world), drawn = crowdtest::drawnHash(lc.world);
         std::printf("    [repeat] standing cars missed by the poses %llu, kept prefixes unlike a bake anew %llu; passes over every car %llu, "
-                    "over the cars named %llu (%.1f cars a pass); bakes keeping the prefix %llu, anew %llu\n",
+                    "over the cars named %llu (%.1f cars a pass); bakes keeping the prefix %llu (patched %llu), anew %llu\n",
                     static_cast<unsigned long long>(sim.poses().sleepersMissed()), static_cast<unsigned long long>(lc.city.keptMismatches()),
                     static_cast<unsigned long long>(sim.poses().lookCounts().every), static_cast<unsigned long long>(sim.poses().lookCounts().named),
                     static_cast<double>(sim.poses().lookCounts().cars) /
                         static_cast<double>(std::max<uint64_t>(1, sim.poses().lookCounts().every + sim.poses().lookCounts().named)),
-                    static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.anewBakes()));
+                    static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.patchedBakes()),
+                    static_cast<unsigned long long>(lc.city.anewBakes()));
         CHECK(sim.poses().sleepersMissed() == 0u);
         CHECK(lc.city.keptMismatches() == 0u);
+        CHECK(lc.city.patchedBakes() > 0u);   // (#364: cars park and pull out in three minutes, and are patched in)
         std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
                     static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),

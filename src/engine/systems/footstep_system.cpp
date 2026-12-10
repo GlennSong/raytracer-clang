@@ -52,12 +52,6 @@ void FootstepSystem::onStop(FrameContext&) {
     swishLevel_ = 0;
 }
 
-double FootstepSystem::groundHeight(const TerrainLodConfig& cfg, double x, double z) {
-    if (cfg.baked) return cfg.baked->height(x, z);
-    if (!noise_ || noiseSeed_ != cfg.seed) { noise_ = std::make_unique<Noise>(cfg.seed); noiseSeed_ = cfg.seed; }
-    return terrainHeight(cfg.params, *noise_, x, z);
-}
-
 sfx::Ground FootstepSystem::groundAt(World& world, uint8_t surface, double x, double y, double z, double* slopeCos) {
     if (slopeCos) *slopeCos = 1.0;
     if (surface != static_cast<uint8_t>(ColliderSurface::Terrain))

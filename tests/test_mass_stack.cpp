@@ -44,12 +44,12 @@ TEST_CASE(curves_and_transforms_do_what_they_say) {
     CHECK(c.at(-1, 0) == 0 && c.at(2, 0) == 90);
     CHECK(Curve{}.at(0.3, 7) == 7);
     CHECK(Curve{}.flat(0) && !c.flat(0) && Curve::constant(1).flat(1));
-    Transform id;
+    StackTransform id;
     CHECK(id.identity());
     const Section sq = Section::rect(10, 6, Vec2(3, 4));
     CHECK(samePoly(id.apply(sq, 0.5).tessellate(), sq.tessellate()));
     // A quarter turn about the rectangle's own centre swaps its extents.
-    Transform rot;
+    StackTransform rot;
     rot.pivot = Vec2(3, 4);
     rot.rot = Curve::constant(90);
     const Poly2 r = rot.apply(sq, 0).tessellate();
@@ -58,11 +58,11 @@ TEST_CASE(curves_and_transforms_do_what_they_say) {
     CHECK(std::fabs((hi.x - lo.x) - 6.0) < 1e-9 && std::fabs((hi.y - lo.y) - 10.0) < 1e-9);
     CHECK(std::fabs(centroid(r).x - 3.0) < 1e-9 && std::fabs(centroid(r).y - 4.0) < 1e-9);
     // A slide along v moves it, a scale about the pivot shrinks it about the pivot.
-    Transform sl;
+    StackTransform sl;
     sl.pivot = Vec2(3, 4);
     sl.slideV = Curve::constant(2.5);
     CHECK(std::fabs(centroid(sl.apply(sq, 0).tessellate()).y - 6.5) < 1e-9);
-    Transform sc;
+    StackTransform sc;
     sc.pivot = Vec2(3, 4);
     sc.scaleU = Curve::linear(1, 0.5);
     const Poly2 half = sc.apply(sq, 1).tessellate();

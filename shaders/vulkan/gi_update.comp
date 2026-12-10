@@ -1,0 +1,372 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+// THE LIGHT PROBES' UPDATE (ADR-0627; gi_common.glsl says what they are): a workgroup a probe, a thread a ray. This
+// frame's share of the probes (pc.first .. + the dispatch's groups, round the whole set) each cast 64 rays into the
+// near scene (the reflection rays' top level, rt_hit.glsl), in directions turned anew every frame:
+// - a hit is shaded as a reflection's hit is (the frame's lights, the sun's shadow ray) with the probes' own light as
+//   its indirect part -- last frames', so the bounces build up frame by frame;
+// - a miss is the sky's radiance that way.
+// Then the probe's tiles: each irradiance texel the cosine-weighted mean of the rays round its direction, each
+// distance texel the rays' mean distance and its square, both blended with what the tile held (`hysteresis`), and the
+// border copied for the filter. A probe whose rays mostly meet back faces is inside geometry: marked dead, the
+// surfaces leave it out. A probe new to its slot (the box scrolled) starts afresh.
+#define GI_STATE_WRITABLE
+#define GI_READS_PREV
+#define TERRAIN_NO_DERIVATIVES
+// (a probe's hit lit as the probe relight lights a texel: diffuse only -- a highlight is where an eye stands, and a
+// probe's rays are no eye; with it, the sun's glint off a glass facade went into the probes at up to 16x white and
+// flickered as their rays turned, ADR-0645)
+#define SHADE_DIFFUSE_ONLY
+#include "sky_common.glsl"
+#include "globals.glsl"
+#include "lighting_common.glsl"
+#include "gi_common.glsl"
+
+layout(local_size_x = 64) in;
+
+#define RT_SCENE_BINDING 0
+#define RT_INSTS_BINDING 1
+#include "rt_hit.glsl"
+layout(set = 1, binding = 2, rgba16f) uniform coherent image2D irrAtlas;    // rgb E / pi
+layout(set = 1, binding = 3, rg16f) uniform coherent image2D distAtlas;     // r mean distance, g mean square
+// the terrain's layers (grass, dirt, sand, rock), for a ray that lands on the ground (terrain_albedo.glsl)
+layout(set = 1, binding = 4) uniform sampler2D grassTex;
+layout(set = 1, binding = 5) uniform sampler2D dirtTex;
+layout(set = 1, binding = 6) uniform sampler2D sandTex;
+layout(set = 1, binding = 7) uniform sampler2D rockTex;
+
+layout(push_constant) uniform Push {
+    uint first;         // this frame's first probe, in the round of all of them
+    uint total;         // probes in all
+    float hysteresis;   // how much of what a tile held stays (0.97: ~30 updates to settle)
+    float maxDist;      // a ray's reach (m)
+    float glow;         // how much of a hit's own glow (a lit window, a lamp's head) the probes take (1; RT_GI_NO_GLOW=1: 0)
+    float fresh;        // 1: every probe gathered afresh, reading none of their old light (after a probe debug view)
+    float hitLook;      // what a hit takes of the scene pass's look (rt_hit.glsl's rtHitLook bits, ADR-0640)
+    float rooms;        // 1: this dispatch gathers the room probes (their slots from giRooms.x, each holding its own position)
+} pc;
+
+const int RAYS = 64;
+shared vec3 sDir[RAYS];
+shared vec3 sRad[RAYS];
+shared float sDist[RAYS];
+shared int sBack;
+shared uint sBackNear;   // the nearest back face a ray met (its distance's float bits: a positive float orders as a uint)
+shared vec3 sBackDir;    // ...and that ray's direction
+
+// A ROOM PROBE'S OWN GRID POINT (ADR-0654): where room_grids.cpp placed it, worked out from the room table (the slot's
+// grid, its counts and span), so a moved probe is held near it, never drifting; false when no grid holds the slot.
+// `step` the grid's smallest spacing.
+bool giRoomHome(int linear, out vec3 home, out float step) {
+    home = vec3(0.0);
+    step = 0.0;
+    for (int g = 0; g < giRooms.w; ++g) {
+        const vec4 a = giRoomGrid[g * 4], b = giRoomGrid[g * 4 + 1];
+        const ivec4 n = floatBitsToInt(giRoomGrid[g * 4 + 2]);
+        const int k = linear - n.w;
+        if (k < 0 || k >= n.x * n.y * n.z) continue;
+        const int j = k % n.y, kz = (k / n.y) % n.z, i = k / (n.y * n.z);   // (u outermost, then across, then up)
+        const vec3 f = vec3(n.x > 1 ? float(i) / float(n.x - 1) : 0.5, n.y > 1 ? float(j) / float(n.y - 1) : 0.5,
+                            n.z > 1 ? float(kz) / float(n.z - 1) : 0.5);
+        const vec2 u = a.zw, across = vec2(-u.y, u.x);
+        const vec2 xz = a.xy + u * mix(-b.x, b.x, f.x) + across * mix(-b.y, b.y, f.z);
+        home = vec3(xz.x, mix(b.z, b.w, f.y), xz.y);
+        step = 1e9;
+        if (n.x > 1) step = min(step, 2.0 * b.x / float(n.x - 1));
+        if (n.y > 1) step = min(step, (b.w - b.z) / float(n.y - 1));
+        if (n.z > 1) step = min(step, 2.0 * b.y / float(n.z - 1));
+        return step < 1e8;
+    }
+    return false;
+}
+
+// the frame's turn of the ray pattern (a rotation from a hash of the frame number)
+mat3 frameTurn(uint f) {
+    uint h = f * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    float a = float(h & 0xFFFFu) / 65536.0 * 6.2831853, b = float(h >> 16u) / 65536.0 * 2.0 - 1.0;
+    vec3 axis = normalize(vec3(cos(a) * sqrt(1.0 - b * b), b, sin(a) * sqrt(1.0 - b * b)));
+    float ang = float((h * 2654435761u) & 0xFFFFu) / 65536.0 * 6.2831853;
+    float c = cos(ang), s = sin(ang), t = 1.0 - c;
+    vec3 u = axis;
+    return mat3(t * u.x * u.x + c, t * u.x * u.y + s * u.z, t * u.x * u.z - s * u.y,
+                t * u.x * u.y - s * u.z, t * u.y * u.y + c, t * u.y * u.z + s * u.x,
+                t * u.x * u.z + s * u.y, t * u.y * u.z - s * u.x, t * u.z * u.z + c);
+}
+// the i-th of n directions spread evenly over the sphere (the spherical Fibonacci set)
+vec3 fibonacciDir(int i, int n) {
+    float phi = 2.0 * 3.14159265 * fract(float(i) * 0.61803398875);
+    float y = 1.0 - (2.0 * float(i) + 1.0) / float(n);
+    float r = sqrt(max(0.0, 1.0 - y * y));
+    return vec3(cos(phi) * r, y, sin(phi) * r);
+}
+
+void copyBorder(bool irr, ivec2 corner, int T, int lane) {
+    // a tile's border from its inside, mirrored as the octahedron folds (each edge's neighbour across the fold)
+    for (int k = lane; k < 4 * T; k += RAYS) {
+        int side = k / T, i = k % T;
+        ivec2 dst, src;
+        if (side == 0) { dst = ivec2(i, 0);         src = ivec2(T - 1 - i, 1); }
+        else if (side == 1) { dst = ivec2(i, T - 1); src = ivec2(T - 1 - i, T - 2); }
+        else if (side == 2) { dst = ivec2(0, i);     src = ivec2(1, T - 1 - i); }
+        else { dst = ivec2(T - 1, i);                src = ivec2(T - 2, T - 1 - i); }
+        if (i == 0 || i == T - 1) {   // the corners: the opposite inner corner
+            ivec2 c = dst;
+            src = ivec2(c.x == 0 ? T - 2 : 1, c.y == 0 ? T - 2 : 1);
+        }
+        if (irr) imageStore(irrAtlas, corner + dst, imageLoad(irrAtlas, corner + src));
+        else imageStore(distAtlas, corner + dst, imageLoad(distAtlas, corner + src));
+    }
+}
+
+// A HIT'S INDIRECT LIGHT (ambient-scaled): the probes' (last frames') by their coverage, the sky's past them. (A fresh
+// gathering -- pc.fresh, after a debug view that changes what the probes gather -- reads none of their old light: a debug
+// colour would otherwise ride on in the bounce, fading only as slowly as a closed room's bounces do; debug view 15 takes
+// none at all)
+vec3 hitFill(RtSurface s, vec3 probes, float cov) {
+    if (g.counts.w == 15) return vec3(0.0);
+    return mix(rtSkyFill(s), probes, pc.fresh > 0.5 ? 0.0 : cov) * g.ambient.rgb;
+}
+
+void main() {
+    rtHitLook = uint(pc.hitLook);
+    uint linear = (pc.first + gl_WorkGroupID.x) % max(pc.total, 1u);
+    int lane = int(gl_LocalInvocationIndex);
+    // which cascade, and where in its box -- or, gathering the room probes (room-probes plan step 2), which of them: its
+    // slot holds its position, and a new set's are marked unfilled (w -1) for a fresh first gather
+    const bool roomProbe = pc.rooms > 0.5;
+    int c = 0;
+    ivec3 gi = ivec3(0);
+    int slot;
+    vec3 probeP;
+    bool fresh;
+    if (roomProbe) {
+        slot = giRooms.x + int(linear);
+        if (giSlotData[slot].w < -1.5) return;   // (a room grid's point that is no probe: in a wall, a shaft -- never gathered)
+        probeP = giSlotData[slot].xyz;
+        fresh = giSlotData[slot].w < 0.0;
+    } else {
+        int local = int(linear);
+        for (; c < GI_CASCADES - 1; ++c) {
+            int n = giCounts[c].x * giCounts[c].y * giCounts[c].z;
+            if (local < n) break;
+            local -= n;
+        }
+        ivec3 n = giCounts[c].xyz;
+        ivec3 i3 = ivec3(local % n.x, (local / n.x) % n.y, local / (n.x * n.y));
+        gi = ivec3(giOrigin[c].xyz) + i3;               // the probe's grid index
+        slot = giSlot(c, gi);
+        probeP = vec3(gi) * giOrigin[c].w;
+        fresh = any(notEqual(ivec3(giSlotData[slot].xyz), gi)) || giSlotData[slot].w < 0.0;
+    }
+
+    // ITS RAYS
+    if (lane == 0) { sBack = 0; sBackNear = floatBitsToUint(1e30); sBackDir = vec3(0.0); }
+    barrier();
+    // (a probe under the ground -- the terrain is not in the near scene, so its rays would see the sky through it -- is
+    // dead, as one inside a building is)
+    float groundHere;
+    const bool hasGround = giGroundAt(c, probeP.xz, groundHere);
+    const bool underground = hasGround && probeP.y < groundHere - 0.05;
+    vec3 dir = normalize(frameTurn(uint(giAtlas.z)) * fibonacciDir(lane, RAYS));
+    rayQueryEXT q;
+    rayQueryInitializeEXT(q, nearScene, gl_RayFlagsNoneEXT, RT_MASK_OPAQUE, probeP, 0.02, dir, pc.maxDist);
+    RT_TRACE(q, dir);
+    vec3 rad;
+    float dist;
+    float reach = pc.maxDist;   // (how far the ray went before meeting anything solid: the glass's test below)
+    bool backHit = false;
+    float backDist = 1e30;
+    if (rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+        dist = rayQueryGetIntersectionTEXT(q, true);
+        reach = dist;
+        RtSurface hit = rtSurfaceAt(rayQueryGetIntersectionInstanceCustomIndexEXT(q, true),
+                                    rayQueryGetIntersectionPrimitiveIndexEXT(q, true),
+                                    rayQueryGetIntersectionBarycentricsEXT(q, true), rayQueryGetIntersectionObjectToWorldEXT(q, true), dir);
+        if (hit.back) {
+            backHit = true;
+            atomicAdd(sBack, 1);
+            backDist = dist;
+            atomicMin(sBackNear, floatBitsToUint(dist));
+            rad = vec3(0.0);
+            dist *= 0.2;                                    // (a back face: the probe sees into geometry, near)
+        } else {
+            // its indirect light: the probes' (last frames'), the sky's past them
+            // (a room's surface: its room's probes -- the multi-bounce within the room; else the camera's boxes)
+            float cov;
+            vec3 probes;
+            if (hit.indoor) {
+                probes = giRoomIrradiance(hit.P, hit.N, cov);
+            } else {
+                probes = giIrradiance(hit.P, hit.N, -dir, cov);
+            }
+            hit.emission *= pc.glow;
+            // (debug views 15 and 16, #384: what the probes gather with a hit's own bounce left out -- 15 -- or every hit
+            // a neutral grey -- 16 -- shown as view 12 is: a leak through the bounce, or a hit's colour, by elimination)
+            // (a neutral grey is a MATTE grey: a metal's or a glossy facade's own sheen left in made the grey world dark
+            // where the towers are -- the reference grey has no metal, no sheen and no glow, ADR-0657)
+            if (g.counts.w == 16) { hit.albedo = vec3(0.7); hit.metallic = 0.0; hit.rough = 1.0; hit.emission = vec3(0.0); }
+            rad = rtShade(hit, dir, hitFill(hit, probes, cov));
+        }
+    } else {
+        dist = pc.maxDist;
+        rad = skyIsPhysical() ? skyViewRadiance(dir) : mix(g.skyHorizon.rgb, g.skyZenith.rgb, clamp(dir.y, 0.0, 1.0));
+        // THE GROUND (ADR-0627): going down and meeting nothing in the near scene, the ray lands on the terrain -- the
+        // plane at the ground's height under the probe, then once more at the height where it landed (a slope) -- and
+        // takes the ground's own colour (terrain_albedo.glsl: its layers by the cover map, its macro shading), lit as a
+        // hit is: the sun with a shadow ray through the near scene, the sky's light
+        if (hasGround && dir.y < -0.02 && !underground) {
+            float t = (groundHere - probeP.y) / dir.y;
+            float h2;
+            if (giGroundAt(c, (probeP + dir * t).xz, h2)) t = (h2 - probeP.y) / dir.y;
+            if (t > 0.0 && t < pc.maxDist) {
+                RtSurface gnd;
+                gnd.P = probeP + dir * t;
+                float hx0, hx1, hz0, hz1;
+                const float e = giGround[c].z;
+                giGroundAt(c, gnd.P.xz - vec2(e, 0.0), hx0); giGroundAt(c, gnd.P.xz + vec2(e, 0.0), hx1);
+                giGroundAt(c, gnd.P.xz - vec2(0.0, e), hz0); giGroundAt(c, gnd.P.xz + vec2(0.0, e), hz1);
+                gnd.N = normalize(vec3(-(hx1 - hx0) / (2.0 * e), 1.0, -(hz1 - hz0) / (2.0 * e)));
+                vec4 cover, macro;
+                if (!terrainMapsAt(gnd.P, cover, macro)) cover = vec4(1.0, 0.0, 0.0, 0.0);   // (no maps: the grass layer)
+                gRockTone = macro.z;
+                gMacro = macro;
+                gnd.albedo = terrainMacroShade(terrainLayers(grassTex, dirtTex, sandTex, rockTex, cover.rgb, cover.a, gnd.P, gnd.N), macro);
+                if (g.counts.w == 16) gnd.albedo = vec3(0.7);   // (view 16: every hit grey, the ground's too -- ADR-0656)
+                gnd.emission = vec3(0.0);
+                gnd.metallic = 0.0;
+                gnd.rough = 0.95;
+                gnd.back = false;
+                gnd.indoor = false;
+                // (its indirect light as a structure hit's: the probes' where the boxes reach it -- the street's bounce off
+                // the facades, which the sky alone left out: ADR-0657 -- the sky's past them)
+                float gcov;
+                const vec3 gprobes = giIrradiance(gnd.P, gnd.N, -dir, gcov);
+                rad = rtShade(gnd, dir, hitFill(gnd, gprobes, gcov));
+                dist = t;
+                reach = t;
+            }
+        }
+    }
+    // GLASS ON THE WAY (ADR-0648): a window is a wall to the probe's sight -- its distance record ends at the pane, so a
+    // probe outside a facade does not pass the visibility test for the room's ceiling behind it -- while the light that
+    // came through it (the street, the sky, the room) still arrives, dimmed by the pane's own transmittance
+    bool throughGlass = false;
+    if (!backHit && !underground) {
+        rayQueryEXT gq;
+        rayQueryInitializeEXT(gq, nearScene, gl_RayFlagsOpaqueEXT, RT_MASK_GLASS, probeP, 0.02, dir, reach);
+        while (rayQueryProceedEXT(gq)) {}
+        if (rayQueryGetIntersectionTypeEXT(gq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+            const float opacity = uintBitsToFloat(inst[rayQueryGetIntersectionInstanceCustomIndexEXT(gq, true)].opacityBits);
+            rad *= clamp(1.0 - 0.4 * opacity, 0.0, 1.0);   // (the pane's transmittance, the scene pass's rule: mesh.frag's glass as a filter)
+            dist = rayQueryGetIntersectionTEXT(gq, true);
+            throughGlass = true;
+        }
+    }
+    if (underground) {
+        atomicAdd(sBack, 1);
+        rad = vec3(0.0);
+        dist = 0.05;
+    }
+    // THE MISSES VIEW (debug view 14, ADR-0628): what the probe's rays met, in place of their light -- blue a surface
+    // or the ground, red nothing going up (out through a roof or a ceiling), green nothing going sideways (out through
+    // a wall, an open door); cyan through glass (ADR-0648); black a back face. A surface reads the shares of its light by where
+    // it came from.
+    const bool debugMisses = g.counts.w == 14;
+    if (debugMisses && !underground && !backHit) {
+        const bool missed = dist >= pc.maxDist;
+        rad = throughGlass ? vec3(0.0, 1.0, 1.0)
+            : !missed ? vec3(0.0, 0.0, 1.0) : (dir.y > 0.35 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0));
+    }
+    // (a ray's light kept under 16 times the screen's white: a hit beside a lamp -- its own housing a hand's width
+    // from the bulb -- would otherwise flood its probe, and every surface round it, with a lamp's whole glare. Never
+    // under twice a white wall square-on to the sun, though, ADR-0660: the screen's white follows where the camera
+    // looks, and in a dark room or a debug view it fell under the sunlit street -- the probes' sun bounce was cut off)
+    float lum = dot(rad, vec3(0.2126, 0.7152, 0.0722));
+    float cap = 16.0 / max(g.cameraPosition.w, 1e-8);
+    if (g.counts.x > 0 && int(g.lights[0].typeRange.x) == 1)
+        cap = max(cap, 2.0 * dot(g.lights[0].colorOuter.rgb, vec3(0.2126, 0.7152, 0.0722)) * g.lights[0].positionIntensity.w / 3.14159265);
+    if (lum > cap && !debugMisses) rad *= cap / lum;
+    if (any(isnan(rad)) || any(isinf(rad))) rad = vec3(0.0);
+    sDir[lane] = dir;
+    sRad[lane] = rad;
+    // (the distance a ray saw, kept no farther than 2 probe spacings, ADR-0645: a miss stored at the ray's whole reach
+    //  -- 200 m -- made a tile mixing a ceiling at 1.5 m with open sky average out far past any wall, and the visibility
+    //  test passed it: the street's light leaked in along a room's ceiling and wall edges. Two spacings, not less: a
+    //  surface a probe serves is up to sqrt(3) spacings off, and an open probe must still pass for it)
+    sDist[lane] = min(dist, 2.0 * giOrigin[c].w);
+    barrier();
+    if (backHit && floatBitsToUint(backDist) == sBackNear) sBackDir = dir;   // (ties: any of them; read after the next barrier)
+
+    // ITS TILES
+    float keep = fresh ? 0.0 : pc.hysteresis;
+    ivec2 irrCorner = giTileCorner(slot, GI_IRR_TILE), distCorner = giTileCorner(slot, GI_DIST_TILE);
+    if (lane < GI_IRR_IN * GI_IRR_IN) {
+        ivec2 t = ivec2(lane % GI_IRR_IN, lane / GI_IRR_IN);
+        vec3 tdir = giOctDecode((vec2(t) + 0.5) / float(GI_IRR_IN) * 2.0 - 1.0);
+        vec3 sum = vec3(0.0);
+        float wsum = 0.0;
+        for (int r = 0; r < RAYS; ++r) {
+            float w = max(dot(tdir, sDir[r]), 0.0);
+            sum += sRad[r] * w;
+            wsum += w;
+        }
+        vec3 e = wsum > 1e-4 ? sum / wsum : vec3(0.0);
+        ivec2 at = irrCorner + t + 1;
+        vec3 old = imageLoad(irrAtlas, at).rgb;
+        imageStore(irrAtlas, at, vec4(mix(e, old, keep), 1.0));
+    }
+    for (int k = lane; k < GI_DIST_IN * GI_DIST_IN; k += RAYS) {
+        ivec2 t = ivec2(k % GI_DIST_IN, k / GI_DIST_IN);
+        vec3 tdir = giOctDecode((vec2(t) + 0.5) / float(GI_DIST_IN) * 2.0 - 1.0);
+        float m1 = 0.0, m2 = 0.0, wsum = 0.0;
+        for (int r = 0; r < RAYS; ++r) {
+            float w = pow(max(dot(tdir, sDir[r]), 0.0), 50.0);
+            m1 += sDist[r] * w;
+            m2 += sDist[r] * sDist[r] * w;
+            wsum += w;
+        }
+        ivec2 at = distCorner + t + 1;
+        vec2 old = imageLoad(distAtlas, at).rg;
+        vec2 m = wsum > 1e-6 ? vec2(m1, m2) / wsum : old;
+        imageStore(distAtlas, at, vec4(mix(m, old, keep), 0.0, 0.0));
+    }
+    memoryBarrierImage();
+    barrier();
+    copyBorder(true, irrCorner, GI_IRR_TILE, lane);
+    copyBorder(false, distCorner, GI_DIST_TILE, lane);
+    // DEAD OR ALIVE, STICKY (Glenn, 2026-12-05: "the probes are flickering like crazy"): the rays turn every update, so a
+    // probe near a wall saw a quarter of them meet back faces one update and not the next, and flipped dead and alive --
+    // its light dropping out of the lookups and back. Now a live probe dies only past 3/8 of its rays on backs, a dead one
+    // lives again only under 1/8; a probe new to its slot takes the plain quarter
+    if (lane == 0) {
+        const bool wasLive = !fresh && giSlotData[slot].w >= 0.5;
+        const bool wasDead = !fresh && !wasLive;
+        const bool dead = wasLive ? sBack > (RAYS * 3) / 8 : wasDead ? sBack >= RAYS / 8 : sBack > RAYS / 4;
+        // A ROOM PROBE INSIDE GEOMETRY MOVES OUT (ADR-0654; DDGI's probe relocation, Majercik et al. 2021): through the
+        // nearest back face its rays met, a fifth of a grid step past it -- held within 0.45 of a step of its own grid
+        // point -- and gathers afresh there. Left dead, a probe inside a block left the block's sides reading only the
+        // probes beyond, by the room's walls, which see the wall and not the floor the side sees: the Cornell box's
+        // blocks took the walls' colour too dark and too strong. Outdoor boxes' probes keep their grid index (their slot
+        // says which probe it is), and stay where they are.
+        bool moved = false;
+        if (dead && roomProbe && uintBitsToFloat(sBackNear) < 1e29) {
+            vec3 home;
+            float step;
+            if (giRoomHome(int(linear), home, step)) {
+                vec3 to = probeP + sBackDir * (uintBitsToFloat(sBackNear) + 0.2 * step) - home;
+                const float reach = 0.45 * step;
+                if (length(to) > reach) to *= reach / length(to);
+                const vec3 np = home + to;
+                if (distance(np, probeP) > 0.01) {
+                    giSlotData[slot] = vec4(np, -1.0);   // (unfilled: its first gather there is fresh, and no surface reads it before)
+                    moved = true;
+                }
+            }
+        }
+        if (!moved) giSlotData[slot] = vec4(roomProbe ? probeP : vec3(gi), dead ? 0.0 : 1.0);   // (inside geometry: dead)
+    }
+}

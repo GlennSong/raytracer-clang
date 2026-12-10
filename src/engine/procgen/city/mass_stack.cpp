@@ -29,11 +29,11 @@ bool Curve::flat(Real v) const {
 Curve Curve::constant(Real v) { return Curve{{{0, v}}}; }
 Curve Curve::linear(Real v0, Real v1) { return Curve{{{0, v0}, {1, v1}}}; }
 
-bool Transform::identity() const {
+bool StackTransform::identity() const {
     return rot.flat(0) && scaleU.flat(1) && scaleV.flat(1) && slideU.flat(0) && slideV.flat(0);
 }
 
-Section Transform::apply(const Section& s, Real t) const {
+Section StackTransform::apply(const Section& s, Real t) const {
     if (identity()) return s;
     const Real a = rot.at(t, 0) * (3.14159265358979323846 / 180.0);
     const Real sU = scaleU.at(t, 1), sV = scaleV.at(t, 1);

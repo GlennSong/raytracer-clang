@@ -80,9 +80,11 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             if (!player.valid()) player = e;
         });
     const PlayerPose* pose = player.valid() ? world.get<PlayerPose>(player) : nullptr;
-    // ...and only while the view IS the player's eye: a spectate camera, a cutscene, the freecam are elsewhere
+    // ...and only while the view IS the player's eye (#388): the camera pinned to the player (RenderView::playerEye,
+    // CameraSystem) -- a free camera, a `camera` pose, a scripted shot, a spectate view are not, even standing at the
+    // player's head (the Cornell reference shots drew the arms over the floor) -- and near the body (a teleport's frame)
     const Transform* body = player.valid() ? world.get<Transform>(player) : nullptr;
-    const bool atEye = body && (ctx.view.camera.position - body->position).length() < 1.2;
+    const bool atEye = ctx.view.playerEye && body && (ctx.view.camera.position - body->position).length() < 1.2;
     const bool visible = pose && atEye && pose->mode != PlayerPose::Mode::Hidden && !ctx.xr.active &&
                          !ctx.settings.getBool("playerThirdPerson", false) && !world.has<InVehicle>(player) &&
                          !world.has<Seated>(player) && !ctx.view.activeCameraEntity.valid();
@@ -113,6 +115,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
                 r.material.metallic = 0.0f;
             }
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
             world.add<Renderable>(parts_[i], r);
         }
         for (Entity& seg : rope_) {
@@ -127,6 +130,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             r.material.roughness = 0.9f;
             r.material.metallic = 0.0f;
             r.material.opacity = 1.0f;
+            r.drawClass = DrawClass::SimBody;   // (no cover in the rain map, #377 review 2)
             world.add<Renderable>(seg, r);
         }
         arms_.warm(ctx.assets, BodyMeshes::kFirstPersonGirth);
@@ -376,9 +380,12 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         const std::array<PartTransform, BlockBody::kParts> blocks = poseBlocks(arm);
         const PartTransform& upperBlock = blocks[static_cast<std::size_t>(upperArm)];
         const PartTransform& lowerBlock = blocks[static_cast<std::size_t>(BlockBody::lower(k))];
-        if (Renderable* r = world.get<Renderable>(parts_[k]))
+        if (Renderable* r = world.get<Renderable>(parts_[k])) {
             r->mesh = arms_.limb(ctx.assets, k, foldOf(upperBlock.orientation, lowerBlock.orientation),
                                  BodyMeshes::kFirstPersonGirth);
+            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+            r->instanceWet = wet ? wet->wet : 0.0f;
+        }
         place(k, jointOf(upperArm, upperBlock, bodyScale), upperBlock.orientation, Vec3(bodyScale, bodyScale, bodyScale));
         const Vec3 hand = solved.end;
         const Vec3 along = solved.lowerDir;   // the forearm, toward the hand

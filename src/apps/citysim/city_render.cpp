@@ -1,4 +1,6 @@
 #include "city_render.h"
+#include "../../engine/weather_cycle.h"   // WeatherNow: the weather the trips set out in (ADR-0610)
+#include "../../engine/sky/weather_sim.h"   // the weather's field (ADR-0611)
 #include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
 #include "../../sim_phase.h"   // the sim's thread cap (ADR-0560), the bake's phases (ADR-0561)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
@@ -40,6 +42,9 @@
 #include "../../engine/player/driver_seat.h"         // seatedPose: a rider astride a bike
 #include "../../engine/interior_occupants.h"         // people inside a streamed interior (campus M4)
 #include "../../engine/procgen/furniture_kit.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../../engine/scripting/wetness_lua.h"   // how people soak and dry (ADR-0616)
+#endif
 #include "../../engine/furniture_draw.h"
 #include "../../engine/board_meshes.h"   // the boards the riders ride   // spawnFurnitureGroups: the beach's towels and umbrellas
 #include "../../engine/procgen/city/building_records.h"
@@ -105,8 +110,41 @@ constexpr Real kHeadlightDusk = 19.0;
 const Vec3 kNavTint(0.18, 0.32, 0.55);    // faint blue: the road/lane graph
 const Vec3 kConeTint(0.55, 0.36, 0.10);   // dim amber: the sensing wedge
 
+// THE STANDING CARS BY AREA (ADR-0587): a model's group holds its cars across the island, and its one sphere rejects
+// none of them, so every member was tested a frame (45,000 at the tower view). The prefix is laid out area by area
+// (sortByArea, when it is baked anew), and each area's run of it gets its own sphere (InstanceGroup::runs); the cars
+// after it, on a lane or at a wheel, are one more run. kAreaM: an area's side -- big enough that a model has a few
+// runs, not a run a car (the far form draws to 1,500 m: about 20 areas in a view).
+constexpr Real kAreaM = 500.0;
+int64_t areaOf(const Mat4& m) {
+    const int64_t ax = static_cast<int64_t>(std::floor(m.m[0][3] / kAreaM)), az = static_cast<int64_t>(std::floor(m.m[2][3] / kAreaM));
+    return (ax << 32) ^ (az & 0xffffffff);
+}
+// ...one model's standing cars put in area order, the three lists together; within an area they keep their order
+void sortByArea(std::vector<Mat4>& xf, std::vector<uint64_t>& ids, std::vector<int>& keys) {
+    std::vector<uint32_t> order(xf.size());
+    for (uint32_t i = 0; i < order.size(); ++i) order[i] = i;
+    // (area by area, and within an area by instance id: one order whatever the history -- a bake anew and a prefix patched
+    //  one car at a time lay the same cars out the same way, so what is drawn hashes the same, ADR-0629's follow-up)
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        const int64_t aa = areaOf(xf[a]), ab = areaOf(xf[b]);
+        if (aa != ab) return aa < ab;
+        return a < ids.size() && b < ids.size() ? ids[a] < ids[b] : a < b;
+    });
+    std::vector<Mat4> x2;
+    std::vector<uint64_t> i2;
+    std::vector<int> k2;
+    x2.reserve(xf.size()); i2.reserve(ids.size()); k2.reserve(keys.size());
+    for (uint32_t o : order) {
+        x2.push_back(xf[o]);
+        if (o < ids.size()) i2.push_back(ids[o]);
+        if (o < keys.size()) k2.push_back(keys[o]);
+    }
+    xf.swap(x2); ids.swap(i2); keys.swap(k2);
+}
 void refreshBounds(InstanceGroup* g) {
     if (!g) return;
+    g->runs.clear();   // (one sphere: not laid out by area)
     if (g->transforms.empty()) { g->boundsRadius = 0; return; }
     Vec3 c(0, 0, 0);
     for (const Mat4& t : g->transforms) c = c + translationOf(t);
@@ -117,6 +155,93 @@ void refreshBounds(InstanceGroup* g) {
     g->boundsCenter = c;
     g->boundsRadius = r + 5.0;
 }
+
+// ...the sphere round members [b, e), padded as refreshBounds pads
+InstanceGroup::Run runOf(const InstanceGroup& g, uint32_t b, uint32_t e) {
+    InstanceGroup::Run r;
+    r.begin = b;
+    r.end = e;
+    Vec3 c(0, 0, 0);
+    for (uint32_t i = b; i < e; ++i) c = c + translationOf(g.transforms[i]);
+    c = c / static_cast<Real>(std::max<uint32_t>(1, e - b));
+    Real rad = 0;
+    for (uint32_t i = b; i < e; ++i) rad = std::max(rad, (translationOf(g.transforms[i]) - c).length());
+    r.centre = c;
+    r.radius = rad + 5.0;
+    return r;
+}
+// ...a group's runs: its prefix's areas (worked out again only when the prefix was baked anew, `prefixAnew`; else kept),
+// then the rest as one
+void areaRuns(InstanceGroup* g, std::size_t kept, bool prefixAnew) {
+    const uint32_t n = static_cast<uint32_t>(g->transforms.size()), k = static_cast<uint32_t>(std::min<std::size_t>(kept, n));
+    if (prefixAnew) {
+        g->runs.clear();
+        for (uint32_t b = 0; b < k;) {
+            const int64_t a = areaOf(g->transforms[b]);
+            uint32_t e = b + 1;
+            while (e < k && areaOf(g->transforms[e]) == a) ++e;
+            g->runs.push_back(runOf(*g, b, e));
+            b = e;
+        }
+    } else {
+        while (!g->runs.empty() && g->runs.back().end > k) g->runs.pop_back();   // (the rest's run, last bake's)
+    }
+    if (n > k) g->runs.push_back(runOf(*g, k, n));
+}
+
+// ...a static group laid out by area once, where it is filled (the parking spaces' outlines: one ground-paint group of
+// 18,464 across the island, every member tested a frame)
+void layOutByArea(InstanceGroup& g) {
+    std::stable_sort(g.transforms.begin(), g.transforms.end(), [](const Mat4& a, const Mat4& b) { return areaOf(a) < areaOf(b); });
+    areaRuns(&g, g.transforms.size(), true);
+}
+
+// A MODEL'S PREFIX PATCHED (#364): its edits, by index, on one of its groups -- last bake's instances still in it, the
+// prefix first. Last step's poses are patched beside them when they are this step's (the prefix's every bake but the one
+// after a bake anew; beginStepKeeping copies them whole then): a standing car does not move, so both are its pose.
+// `idAdd`: the glass's and the cabin's ids are the body's plus 1 and 2. Then the prefix's runs, by area, anew.
+// `carried` (the body group's): each car erased from the prefix, its last pose and id -- it leaves the kerb and is baked in
+// the moving tail this step, so the renderer still finds where it was (else it would be drawn where it lands, a snap)
+void patchPrefix(InstanceGroup* g, std::size_t& keep, const std::vector<CityRenderSystem::PrefixEdit>& edits, uint64_t idAdd,
+                 std::vector<std::pair<Mat4, uint64_t>>* carried = nullptr) {
+    if (!g) return;
+    const bool prevToo = g->keptSame >= keep && g->prevTransforms.size() >= keep && g->prevIds.size() >= keep;
+    for (const CityRenderSystem::PrefixEdit& e : edits) {
+        const auto at = static_cast<std::ptrdiff_t>(e.at);
+        if (e.kind == CityRenderSystem::PrefixEdit::Erase) {
+            g->transforms.erase(g->transforms.begin() + at);
+            g->ids.erase(g->ids.begin() + at);
+            if (prevToo) {
+                if (carried) carried->push_back({g->prevTransforms[e.at], g->prevIds[e.at]});
+                g->prevTransforms.erase(g->prevTransforms.begin() + at);
+                g->prevIds.erase(g->prevIds.begin() + at);
+            }
+            --keep;
+        } else if (e.kind == CityRenderSystem::PrefixEdit::Insert) {
+            g->transforms.insert(g->transforms.begin() + at, e.xf);
+            g->ids.insert(g->ids.begin() + at, e.id + idAdd);
+            if (prevToo) {
+                // (a car joining the prefix was on a lane or at a wheel last step: its last pose is in the old tail, by id
+                //  -- drawn from there to where it stands, not snapped. The tail of `transforms` is last bake's poses (it is
+                //  baked anew after this); the tail of `prevTransforms` is the bake before, a step too old. The tail
+                //  starts past the one just inserted at `at`, which is before `keep`)
+                Mat4 was = e.xf;
+                for (std::size_t j = keep + 1; j < g->ids.size() && j < g->transforms.size(); ++j)
+                    if (g->ids[j] == e.id + idAdd) { was = g->transforms[j]; break; }
+                g->prevTransforms.insert(g->prevTransforms.begin() + at, was);
+                g->prevIds.insert(g->prevIds.begin() + at, e.id + idAdd);
+            }
+            ++keep;
+        } else {
+            g->transforms[e.at] = e.xf;
+            if (prevToo) g->prevTransforms[e.at] = e.xf;
+        }
+    }
+    // (beginStepKeeping keeps last step's prefix only while it is this step's: patched beside it, it is)
+    if (prevToo) g->keptSame = std::max(g->keptSame, keep);
+    areaRuns(g, keep, true);   // (and the stale rest as one run, replaced once the rest is baked)
+}
+
 
 }  // namespace
 
@@ -1478,6 +1603,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 }
         }
         refreshBounds(&g);
+        layOutByArea(g);   // (area by area: the renderer passes over the areas it cannot see, ADR-0587)
         world.add<InstanceGroup>(parkBayGroup_, g);
     }
 
@@ -2100,8 +2226,10 @@ void CityRenderSystem::syncBusDoors(World& world) {
 }
 
 void CityRenderSystem::syncBusBoards(World& world) {
-    // `buses?` (ADR-0485): every bus, its line and stop and where it is, and the riders' counts
-    if (sim_.buses().any()) {
+    // `buses?` (ADR-0485): every bus, its line and stop and where it is, and the riders' counts -- written every bake
+    // while somebody is asking, else once in 30 bakes (ADR-0622: a line of text a bus, sorted and joined, every bake,
+    // was 0.38 ms of each; a first question finds it at most a second old)
+    if (sim_.buses().any() && (answers_.secondsSinceAsked() < 5.0 || ++busesAnswerBakes_ % 30 == 0)) {
         std::vector<std::pair<uint32_t, std::string>> rows;
         world.each<CityBusRuns, CityCarBody, engine::Transform>([&](Entity e, CityBusRuns& runs, CityCarBody& body, engine::Transform& t) {
             char b[192];
@@ -2290,7 +2418,8 @@ void CityRenderSystem::copyDistantBodies(World& world) {
             if (v >= forms->size() || !(*forms)[v].valid()) continue;
             InstanceGroup* to = world.get<InstanceGroup>((*forms)[v]);
             if (!to) continue;
-            if (kept_.bakesSince <= 1 || keep == 0 || to->transforms.size() < keep || to->prevTransforms.size() < keep) {
+            const bool patchedNow = v < kept_.edits.size() && !kept_.edits[v].empty();   // (#364: copied whole that bake)
+            if (kept_.bakesSince <= 1 || patchedNow || keep == 0 || to->transforms.size() < keep || to->prevTransforms.size() < keep) {
                 to->transforms = near->transforms;
                 to->ids = near->ids;
                 to->prevTransforms = near->prevTransforms;
@@ -2307,6 +2436,7 @@ void CityRenderSystem::copyDistantBodies(World& world) {
             }
             to->boundsCenter = near->boundsCenter;
             to->boundsRadius = near->boundsRadius;
+            to->runs = near->runs;   // (the same members, area by area, ADR-0587)
             // THE CHECK (a test's, setCheckKeptCars): a distant form is the near group's instances, bit for bit
             if (checkKept_) {
                 bool same = to->transforms.size() == near->transforms.size() && to->ids == near->ids &&
@@ -2452,6 +2582,18 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     };
     const auto inKept = [&](uint32_t id) { return id < kept_.bakedVersion.size() && kept_.bakedVersion[id] != 0; };
     bool anew = !some || !kept_.valid || kept_.standing.size() != cars.size();
+    // THE CARS THAT JOIN, LEAVE OR CHANGE IN THE PREFIX (#364): each patched into its model's prefix below
+    struct Change {
+        const CityCarBody* body;
+        const CityCarLink* link;
+        const CityCarPose* pose;
+        bool wants;
+        int v;
+    };
+    std::vector<Change> changes;
+    const auto changed = [&](const CityCarBody& body, bool wants, const CityCarPose* pose) {
+        return wants != inKept(body.id) || (wants && kept_.bakedVersion[body.id] != pose->version);
+    };
     if (!anew && bodies && links && poses)
         for (const Entity e : looked) {
             const CityCarBody* body = world.alive(e) ? bodies->get(e.index) : nullptr;
@@ -2460,10 +2602,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
             const CityCarPose* pose = poses->get(e.index);
             int v = -1;
             const bool wants = link && pose && keptStanding(*body, *link, onLane(e), v) && cars[static_cast<std::size_t>(v)];
-            if (wants != inKept(body->id) || (wants && kept_.bakedVersion[body->id] != pose->version)) {
-                anew = true;
-                break;
-            }
+            if (changed(*body, wants, pose)) changes.push_back({body, link, pose, wants, v});
             // (posed off a lane with somebody at the wheel: baked with the lane cars, every bake)
             if (!wants && pose && !onLane(e) && std::find(kept_.offLane.begin(), kept_.offLane.end(), e) == kept_.offLane.end())
                 kept_.offLane.push_back(e);
@@ -2473,13 +2612,108 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         const Entity e = kept_.offLane[i];
         const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;
         const CityCarLink* link = body && links ? links->get(e.index) : nullptr;
+        const CityCarPose* pose = link && poses ? poses->get(e.index) : nullptr;
         int v = -1;
-        if (link && poses && poses->containsIndex(e.index) && keptStanding(*body, *link, onLane(e), v) && cars[static_cast<std::size_t>(v)])
-            anew = true;
+        if (pose && keptStanding(*body, *link, onLane(e), v) && cars[static_cast<std::size_t>(v)])
+            changes.push_back({body, link, pose, true, v});
+    }
+    // ...PATCHED (#364): in the body group and its keys now, in last bake's instances (the prefix first); the glass and
+    // the distant forms take the model's prefix whole from the body afterwards. A car is found in its model's prefix by
+    // its instance id; one that joins goes in after the last of its area's cars (the prefix stays in area order,
+    // ADR-0587). Anything unlike the record (a car not where it says): the prefix is baked anew.
+    const std::size_t models = cars.size();
+    bool patched = false;
+    if (!anew) {
+        kept_.edits.assign(models, {});
+        kept_.carried.assign(models, {});
+        kept_.before = kept_.standing;
+        if (kept_.bakedModel.size() < kept_.bakedVersion.size()) kept_.bakedModel.resize(kept_.bakedVersion.size(), 0);
+        const auto edit = [&](std::size_t v, const PrefixEdit& pe) {
+            std::vector<int>& keys = carAgentIds_[v];
+            if (pe.kind == PrefixEdit::Erase) keys.erase(keys.begin() + static_cast<std::ptrdiff_t>(pe.at));
+            else if (pe.kind == PrefixEdit::Insert) keys.insert(keys.begin() + static_cast<std::ptrdiff_t>(pe.at), pe.key);
+            patchPrefix(cars[v], kept_.standing[v], {pe}, 0, &kept_.carried[v]);
+            kept_.edits[v].push_back(pe);
+            patched = true;
+        };
+        const auto slotOf = [&](std::size_t v, uint64_t iid) -> int {
+            const InstanceGroup* g = cars[v];
+            if (!g) return -1;
+            for (std::size_t i = 0; i < kept_.standing[v] && i < g->ids.size(); ++i)
+                if (g->ids[i] == iid) return static_cast<int>(i);
+            return -1;
+        };
+        // (its place: in its area, by instance id -- sortByArea's order, so the patched prefix is the one a bake anew makes)
+        const auto insertAt = [&](std::size_t v, const Mat4& xf, uint64_t iid) {
+            const InstanceGroup* g = cars[v];
+            const int64_t a = areaOf(xf);
+            std::size_t i = std::min(kept_.standing[v], g->transforms.size());
+            while (i > 0) {
+                const int64_t ai = areaOf(g->transforms[i - 1]);
+                if (ai < a || (ai == a && g->ids[i - 1] < iid)) break;
+                --i;
+            }
+            return static_cast<uint32_t>(i);
+        };
+        for (const Change& ch : changes) {
+            const CityCarBody& body = *ch.body;
+            if (!changed(body, ch.wants, ch.pose)) continue;   // (named twice: patched already)
+            const uint64_t iid = kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8);
+            const bool was = inKept(body.id);
+            const std::size_t from = was ? kept_.bakedModel[body.id] : 0;
+            int at = -1;
+            if (was && (from >= models || !cars[from] || (at = slotOf(from, iid)) < 0)) { anew = true; break; }
+            const std::size_t to = static_cast<std::size_t>(std::max(ch.v, 0));
+            if (was && ch.wants && from == to && areaOf(cars[from]->transforms[static_cast<std::size_t>(at)]) == areaOf(ch.pose->body)) {
+                PrefixEdit pe;
+                pe.kind = PrefixEdit::Set;
+                pe.at = static_cast<uint32_t>(at);
+                pe.xf = ch.pose->body;
+                pe.id = iid;
+                edit(from, pe);
+            } else {
+                if (was) {
+                    PrefixEdit pe;
+                    pe.kind = PrefixEdit::Erase;
+                    pe.at = static_cast<uint32_t>(at);
+                    pe.id = iid;
+                    edit(from, pe);
+                }
+                if (ch.wants) {
+                    PrefixEdit pe;
+                    pe.kind = PrefixEdit::Insert;
+                    pe.at = insertAt(to, ch.pose->body, iid);
+                    pe.xf = ch.pose->body;
+                    pe.id = iid;
+                    pe.key = entityCarDrawKey(body, *ch.link);
+                    edit(to, pe);
+                }
+            }
+            if (body.id >= kept_.bakedVersion.size()) {
+                kept_.bakedVersion.resize(body.id + 1, 0);
+                kept_.bakedModel.resize(body.id + 1, 0);
+            }
+            kept_.bakedVersion[body.id] = ch.wants ? ch.pose->version : 0;
+            kept_.bakedModel[body.id] = static_cast<uint16_t>(to);
+        }
+        // (each patched model's prefix sphere, anew)
+        for (std::size_t v = 0; !anew && v < models; ++v) {
+            if (kept_.edits[v].empty() || !cars[v]) continue;
+            const std::size_t k = std::min(kept_.standing[v], cars[v]->transforms.size());
+            if (k == 0) { kept_.radius[v] = -1; continue; }
+            Vec3 c(0, 0, 0);
+            for (std::size_t i = 0; i < k; ++i) c = c + translationOf(cars[v]->transforms[i]);
+            c = c / static_cast<Real>(k);
+            Real r = 0;
+            for (std::size_t i = 0; i < k; ++i) r = std::max(r, (translationOf(cars[v]->transforms[i]) - c).length());
+            kept_.centre[v] = c;
+            kept_.radius[v] = r;
+        }
     }
     kept_.rebuilt = anew;
     kept_.bakesSince = anew ? 0 : kept_.bakesSince + 1;
     ++(anew ? anewBakes_ : keptBakes_);
+    if (!anew && patched) ++patchedBakes_;
     // THE STANDING CARS, IN THE WORLD'S ORDER: the prefix of each model's group (all `bakes` of them anew, or just
     // collected into `scratch` for the check)
     const auto bakeStanding = [&](std::vector<std::vector<Mat4>>* xf, std::vector<std::vector<uint64_t>>* ids,
@@ -2504,12 +2738,15 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
             (*ids)[k].push_back(kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
             (*keys)[k].push_back(entityCarDrawKey(body, link));
             if (offLane == &kept_.offLane) {
-                if (body.id >= kept_.bakedVersion.size()) kept_.bakedVersion.resize(body.id + 1, 0);
+                if (body.id >= kept_.bakedVersion.size()) {
+                    kept_.bakedVersion.resize(body.id + 1, 0);
+                    kept_.bakedModel.resize(body.id + 1, 0);
+                }
                 kept_.bakedVersion[body.id] = pose.version;
+                kept_.bakedModel[body.id] = static_cast<uint16_t>(k);
             }
         });
     };
-    const std::size_t models = cars.size();
     if (anew) {
         kept_ = KeptCars{};
         kept_.valid = true;
@@ -2520,14 +2757,29 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         std::vector<std::vector<Mat4>> xf(models);
         std::vector<std::vector<uint64_t>> ids(models);
         std::vector<std::vector<int>> keys(models);
+        using Clock = std::chrono::steady_clock;
+        const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        const Clock::time_point a0 = Clock::now();
         bakeStanding(&xf, &ids, &keys, &kept_.offLane);
+        const Clock::time_point a1 = Clock::now();
+        for (std::size_t v = 0; v < models; ++v) sortByArea(xf[v], ids[v], keys[v]);   // (area by area, ADR-0587)
+        const Clock::time_point a2 = Clock::now();
+        double boundsMs = 0;
+        anewStanding_ = 0;
         for (std::size_t v = 0; v < models; ++v) {
             carAgentIds_[v] = keys[v];
             if (!cars[v]) continue;
             cars[v]->beginStep();
             for (std::size_t i = 0; i < xf[v].size(); ++i) cars[v]->push(xf[v][i], ids[v][i]);
             kept_.standing[v] = xf[v].size();
+            anewStanding_ += xf[v].size();
             if (xf[v].empty()) continue;
+            const Clock::time_point b0 = Clock::now();
+            struct BoundsTimer {
+                double& to;
+                Clock::time_point from;
+                ~BoundsTimer() { to += std::chrono::duration<double, std::milli>(Clock::now() - from).count(); }
+            } boundsTimer{boundsMs, b0};
             Vec3 c(0, 0, 0);
             for (const Mat4& m : xf[v]) c = c + translationOf(m);
             c = c / static_cast<Real>(xf[v].size());
@@ -2536,10 +2788,23 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
             kept_.centre[v] = c;
             kept_.radius[v] = r;
         }
+        const Clock::time_point a3 = Clock::now();
+        anewScanMs_ = ms(a0, a1);
+        anewSortMs_ = ms(a1, a2);
+        anewBoundsMs_ = boundsMs;
+        anewPushMs_ = ms(a2, a3) - boundsMs;
     } else {
         for (std::size_t v = 0; v < models; ++v) {
             carAgentIds_[v].resize(kept_.standing[v]);
-            if (cars[v]) cars[v]->beginStepKeeping(kept_.standing[v]);
+            if (cars[v]) {
+                cars[v]->beginStepKeeping(kept_.standing[v]);
+                // (the cars that left the prefix this step: where they stood, for the renderer to draw them from)
+                if (v < kept_.carried.size())
+                    for (const auto& c : kept_.carried[v]) {
+                        cars[v]->prevTransforms.push_back(c.first);
+                        cars[v]->prevIds.push_back(c.second);
+                    }
+            }
         }
         // THE CHECK (a test's): the prefix a bake anew would make, beside the one kept
         if (checkKept_) {
@@ -2547,11 +2812,20 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
             std::vector<std::vector<uint64_t>> ids(models);
             std::vector<std::vector<int>> keys(models);
             bakeStanding(&xf, &ids, &keys, nullptr);
+            // (since the prefix is patched, #364: the same cars in the same areas, each with its own pose and key, area by area
+            // in order -- within an area a car patched in stands after the rest, where a bake anew puts it in the pools' order)
             for (std::size_t v = 0; v < models; ++v) {
+                sortByArea(xf[v], ids[v], keys[v]);
                 if (!cars[v]) continue;
-                bool same = xf[v].size() == kept_.standing[v] && keys[v] == carAgentIds_[v];
-                for (std::size_t i = 0; same && i < xf[v].size(); ++i)
-                    same = std::memcmp(&xf[v][i], &cars[v]->transforms[i], sizeof(Mat4)) == 0 && ids[v][i] == cars[v]->ids[i];
+                bool same = xf[v].size() == kept_.standing[v] && carAgentIds_[v].size() >= kept_.standing[v] &&
+                            cars[v]->transforms.size() >= kept_.standing[v];
+                std::unordered_map<uint64_t, std::size_t> fresh;
+                for (std::size_t i = 0; same && i < xf[v].size(); ++i) fresh[ids[v][i]] = i;
+                for (std::size_t i = 0; same && i < xf[v].size(); ++i) {
+                    const auto it = fresh.find(cars[v]->ids[i]);
+                    same = it != fresh.end() && std::memcmp(&xf[v][it->second], &cars[v]->transforms[i], sizeof(Mat4)) == 0 &&
+                           keys[v][it->second] == carAgentIds_[v][i] && areaOf(xf[v][i]) == areaOf(cars[v]->transforms[i]);
+                }
                 if (!same) ++keptMismatches_;
             }
         }
@@ -2588,9 +2862,10 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
 // The bounds of a group whose first `kept` instances are the standing cars' prefix (sphere `centre`, `radius`; -1:
 // none): the sphere round the prefix's and the rest's, padded as refreshBounds pads (ADR-0569)
 namespace {
-void keptBounds(InstanceGroup* g, std::size_t kept, Vec3 centre, Real radius) {
+void keptBounds(InstanceGroup* g, std::size_t kept, Vec3 centre, Real radius, bool prefixAnew) {
     if (!g) return;
     if (kept == 0 || radius < 0) { refreshBounds(g); return; }
+    areaRuns(g, kept, prefixAnew);
     Vec3 c(0, 0, 0);
     const std::size_t n = g->transforms.size();
     for (std::size_t i = kept; i < n; ++i) c = c + translationOf(g->transforms[i]);
@@ -2658,10 +2933,14 @@ void CityRenderSystem::syncGroups(World& world) {
     static double secMs[7] = {0, 0, 0, 0, 0, 0, 0};
     static int secCalls = 0;
     auto secT = std::chrono::steady_clock::now();
+    double bakeSec[7] = {0, 0, 0, 0, 0, 0, 0};   // (this bake's, for the spike line)
+    const auto syncT0 = std::chrono::steady_clock::now();
     auto sec = [&](int k) {
         if (!syncStats) return;
         const auto n = std::chrono::steady_clock::now();
-        secMs[k] += std::chrono::duration<double, std::milli>(n - secT).count();
+        const double d = std::chrono::duration<double, std::milli>(n - secT).count();
+        secMs[k] += d;
+        bakeSec[k] += d;
         secT = n;
     };
     const auto& agents = sim_.agents();
@@ -2737,7 +3016,7 @@ void CityRenderSystem::syncGroups(World& world) {
     farDrawn_ = 0;
 
     for (std::size_t v = 0; v < cars.size(); ++v)
-        if (v < kept_.standing.size()) keptBounds(cars[v], kept_.standing[v], kept_.centre[v], kept_.radius[v]);
+        if (v < kept_.standing.size()) keptBounds(cars[v], kept_.standing[v], kept_.centre[v], kept_.radius[v], kept_.rebuilt);
         else refreshBounds(cars[v]);
     refreshBounds(ped);
     refreshBounds(pedSeated);
@@ -2791,7 +3070,8 @@ void CityRenderSystem::syncGroups(World& world) {
             InstanceGroup* cabin = carInteriorGroups_[v].valid() ? world.get<InstanceGroup>(carInteriorGroups_[v]) : nullptr;
             // THE STANDING CARS' GLASS (ADR-0569): the prefix's, kept with their bodies; baked anew with them
             const std::size_t standing = v < kept_.standing.size() ? kept_.standing[v] : 0;
-            const bool anew = kept_.rebuilt || v >= kept_.clear.size();
+            // (a model whose prefix was patched this bake takes its glass's whole: every standing car's, from the body's)
+            const bool anew = kept_.rebuilt || v >= kept_.clear.size() || (v < kept_.edits.size() && !kept_.edits[v].empty());
             if (anew) {
                 if (kept_.clear.size() != cars.size()) {
                     kept_.clear.assign(cars.size(), 0);
@@ -2834,9 +3114,9 @@ void CityRenderSystem::syncGroups(World& world) {
             }
             const Vec3 kc = v < kept_.centre.size() ? kept_.centre[v] : Vec3(0, 0, 0);
             const Real kr = v < kept_.radius.size() ? kept_.radius[v] : Real(-1);
-            keptBounds(clear, kept_.clear[v], kc, kr);
-            keptBounds(opaque, kept_.opaque[v], kc, kr);
-            keptBounds(cabin, kept_.cabin[v], kc, kr);
+            keptBounds(clear, kept_.clear[v], kc, kr, anew);
+            keptBounds(opaque, kept_.opaque[v], kc, kr, anew);
+            keptBounds(cabin, kept_.cabin[v], kc, kr, anew);
             const bool hasDriver = carHasDriver_[v] != 0;
             InstanceGroup* rider = v < carRiderGroups_.size() && carRiderGroups_[v].valid() ? world.get<InstanceGroup>(carRiderGroups_[v]) : nullptr;
             if (rider) rider->beginStep();
@@ -2981,6 +3261,46 @@ void CityRenderSystem::syncGroups(World& world) {
     syncBusBoards(world);
     syncBusDoors(world);
     sec(5);
+    // THE SLOW BAKES (#364; RT_DUMP_STATS, RT_SYNC_SPIKE_MS, default 3): each one, by section, and whether it baked the
+    // standing cars' prefix anew (and that bake's parts); every 300 bakes, how many were slow, the mean and the p99, and
+    // how many bakes baked the prefix anew
+    if (syncStats) {
+        static const double slowMs = std::getenv("RT_SYNC_SPIKE_MS") ? std::atof(std::getenv("RT_SYNC_SPIKE_MS")) : 3.0;
+        static std::vector<double> window;
+        static int slow = 0, slowAnew = 0, anewInWindow = 0;
+        const double total = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - syncT0).count();
+        window.push_back(total);
+        if (kept_.rebuilt) ++anewInWindow;
+        // (RT_SYNC_TRACE=<file>: every bake's time and whether it baked the prefix anew, one line each, for exact counts)
+        static FILE* trace = std::getenv("RT_SYNC_TRACE") ? std::fopen(std::getenv("RT_SYNC_TRACE"), "w") : nullptr;
+        if (trace) {
+            std::fprintf(trace, "%.4f %d\n", total, kept_.rebuilt ? 1 : 0);
+            std::fflush(trace);
+        }
+        if (total >= slowMs) {
+            ++slow;
+            if (kept_.rebuilt) ++slowAnew;
+            LOG_INFO << "[stats] SLOW BAKE " << total << " ms: agents " << bakeSec[0] << ", parked cars " << bakeSec[1]
+                     << ", signals + bounds " << bakeSec[2] << ", see-into " << bakeSec[3] << ", debug " << bakeSec[4]
+                     << ", lamps " << bakeSec[5] << " | prefix "
+                     << (kept_.rebuilt ? "ANEW" : "kept");
+            if (kept_.rebuilt)
+                LOG_INFO << "[stats]   the prefix anew: " << anewStanding_ << " standing; scan " << anewScanMs_ << ", sort "
+                         << anewSortMs_ << ", push " << anewPushMs_ << ", bounds " << anewBoundsMs_ << " ms";
+        }
+        if (window.size() >= 300) {
+            std::vector<double> sorted = window;
+            std::sort(sorted.begin(), sorted.end());
+            double sum = 0;
+            for (double d : sorted) sum += d;
+            LOG_INFO << "[stats] group sync over " << sorted.size() << " bakes: mean " << sum / static_cast<double>(sorted.size())
+                     << " ms, p99 " << sorted[sorted.size() * 99 / 100] << " ms, max " << sorted.back() << " ms; " << slow
+                     << " at or over " << slowMs << " ms (" << slowAnew << " of them baked the prefix anew); " << anewInWindow
+                     << " bakes baked the prefix anew";
+            window.clear();
+            slow = slowAnew = anewInWindow = 0;
+        }
+    }
     if (syncStats && ++secCalls % 300 == 0) {
         LOG_INFO << "[stats] group sync ms per bake: agents " << secMs[0] / secCalls << ", parked cars " << secMs[1] / secCalls
                  << ", signals + bounds " << secMs[2] / secCalls << ", see-into vehicles " << secMs[3] / secCalls
@@ -3203,6 +3523,29 @@ void CityRenderSystem::stepIndoors(World& world, Real dt) {
 
 void CityRenderSystem::step(World& world, Real dt) {
     if (!built_) return;
+    // THE WEATHER the trips set out in (ADR-0610, ADR-0611): the sky's state, the hour's air and the simulation's last
+    // field, copied into the sim's own before its tick (unless a test holds its own)
+    if (!sim_.weatherHeld()) {
+        CitySim::Weather w = sim_.weather();
+        bool any = false;
+        world.each<engine::WeatherNow>([&](Entity, engine::WeatherNow& now) {
+            if (!now.active) return;
+            w.kind = static_cast<int>(now.kind);
+            w.air = now.air;
+            any = true;
+        });
+        world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
+        // (the `rain` command's rain is in the field now, a disc round the camera like the panel's -- ADR-0636: the
+        //  city's people get it from there, as from any rain)
+        if (w.field) w.rainMmH = 0.0f;
+        if (any) sim_.setWeather(std::move(w));
+    }
+#ifdef RT_ENABLE_SCRIPTING
+    {   // HOW PEOPLE SOAK AND DRY (ADR-0616): wetness.lua's (read once, a copy of three numbers a step)
+        const engine::WetBook& b = engine::wetBook();
+        sim_.setPersonWetRules(CitySim::PersonWetRules{b.personSoakMm, b.personDryIndoorsH, b.personDryOutdoorsH});
+    }
+#endif
     stepIndoors(world, dt);
     // THE PLAYER AT A CAR'S WHEEL (ADR-0578): the driver's seat of the car they are in is theirs in the spot book (the
     // car is the group, its driver's seat spot 0) -- a household's, taken with its driver put out, or any other; let
@@ -3278,11 +3621,12 @@ void CityRenderSystem::step(World& world, Real dt) {
     const CitySim::PhaseTimes ph0 = sim_.phaseTimes();
     // THE FIXED STEP'S BILL, BY PART (the 30 fps breakdown): the sim on the steps it ticked and on the others, the
     // car poses, and inside the ticks the crowd's tick, the driving and the brain
-    static double tickSimMs = 0, otherSimMs = 0, posesMs = 0, crowdMs = 0, drivingMs = 0, brainMs = 0;
+    static double tickSimMs = 0, otherSimMs = 0, posesMs = 0, crowdMs = 0, drivingMs = 0, brainMs = 0, wetMs = 0;
     static int tickSteps = 0, otherSteps = 0;
     const double crowd0 = sim_.phaseTimes().total;
     const double driving0 = sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs;
     const double brain0 = sim_.brain() ? sim_.brain()->cost().ms : 0.0;
+    const double wet0 = sim_.wetnessMs();
     auto t0 = std::chrono::steady_clock::now();
     sim_.step(dt, params_.hoursPerSecond);
     auto tSim = std::chrono::steady_clock::now();
@@ -3296,14 +3640,16 @@ void CityRenderSystem::step(World& world, Real dt) {
         crowdMs += (sim_.phaseTimes().total - crowd0) / 1000.0;
         drivingMs += sim_.drivingHost().cost().modelMs + sim_.drivingHost().cost().watchMs + sim_.drivingHost().cost().hostMs - driving0;
         brainMs += (sim_.brain() ? sim_.brain()->cost().ms : 0.0) - brain0;
+        wetMs += sim_.wetnessMs() - wet0;
         if (tickSteps + otherSteps >= 600) {
             const double n = tickSteps + otherSteps, tn = std::max(1, tickSteps);
             LOG_INFO << "[stats] fixed-step parts (ms a step, over " << n << " steps): the sim on its " << tickSteps << " ticks "
                      << tickSimMs / tn << " (the crowd's tick " << crowdMs / tn << ", the driving " << drivingMs / tn
-                     << ", the brain " << brainMs / tn << ", the rest " << (tickSimMs - crowdMs - drivingMs - brainMs) / tn
+                     << ", the brain " << brainMs / tn << ", people getting wet " << wetMs / tn << " (" << sim_.wetPeopleCount()
+                     << " wet), the rest " << (tickSimMs - crowdMs - drivingMs - brainMs - wetMs) / tn
                      << "), on its " << otherSteps << " other steps " << otherSimMs / std::max(1, otherSteps)
                      << "; car poses " << posesMs / n;
-            tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = 0;
+            tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = wetMs = 0;
             tickSteps = otherSteps = 0;
         }
     }
@@ -3535,12 +3881,45 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         const engine::roads::WalkStep& s0 = a.route.steps[static_cast<std::size_t>(a.leg)];
         r.side = static_cast<float>(dot(a.pos - G.pointAt(s0.walk, cur), Vec2(dir.y, -dir.x)));
         r.kind = kPedKind;
-        r.live = 1;
+        r.live = 1u | (static_cast<uint32_t>(std::lround(std::clamp(a.wet, 0.0f, 1.0f) * 255.0f)) << 8);   // (+ how wet: ADR-0616)
         crowdRec_[static_cast<std::size_t>(slot)] = r;
         crowdDirtySlots_.push_back(static_cast<uint32_t>(slot));
     };
     if (all) for (int i = 0; i < static_cast<int>(agents.size()); ++i) refresh(i);
     else for (int i : crowdChanges_) if (i >= 0 && i < static_cast<int>(agents.size())) refresh(i);
+    // HOW WET THE FAR PEOPLE ARE (ADR-0616/0617): a record is written when its trip changes; its wetness is brought up
+    // to date a slice of the records a frame (all of them every 120 frames, in slot order), each rewritten only if its
+    // 8-bit wetness changed -- no frame pays for the whole crowd at once (it was a 3.8 ms spike every two seconds)
+    {
+        static const bool timeIt = std::getenv("RT_DUMP_STATS") != nullptr;
+        const auto w0 = std::chrono::steady_clock::now();
+        const std::size_t total = crowdRec_.size();
+        const std::size_t slice = (total + 119) / 120;
+        std::size_t rewritten = 0;
+        for (std::size_t k = 0; k < slice && total > 0; ++k) {
+            const std::size_t slot = crowdWetCursor_++ % total;
+            engine::Renderer::CrowdAgent& r = crowdRec_[slot];
+            const int owner = crowdOwner_[slot];
+            if (!(r.live & 1u) || owner < 0 || owner >= static_cast<int>(agents.size())) continue;
+            const uint32_t want = static_cast<uint32_t>(std::lround(std::clamp(agents[static_cast<std::size_t>(owner)].wet, 0.0f, 1.0f) * 255.0f));
+            if (want == ((r.live >> 8) & 255u)) continue;
+            r.live = 1u | (want << 8);
+            crowdDirtySlots_.push_back(static_cast<uint32_t>(slot));
+            ++rewritten;
+        }
+        if (timeIt) {
+            static double ms = 0;
+            static std::size_t frames = 0, written = 0;
+            ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count();
+            written += rewritten;
+            if (++frames == 600) {
+                LOG_INFO << "[stats] far people's wetness re-sync " << ms / frames << " ms a frame, " << static_cast<double>(written) / frames
+                         << " records rewritten a frame (a slice of " << slice << " of " << total << ")";
+                ms = 0;
+                frames = written = 0;
+            }
+        }
+    }
     // the arena: compacted when its garbage outweighs what is live (every record's route re-laid, every record sent)
     bool relaid = false;
     if (crowdGarbage_ > 1000000 && crowdGarbage_ * 2 > crowdArena_.size() / 2) {
@@ -4303,12 +4682,86 @@ bool CityRenderSystem::setWorldClock(Real hour, Real hoursPerSecond) {
     return true;
 }
 
+// WHO IS UNDER COVER (ADR-0616): the rain map's answers for the people asked a frame or two ago, handed to the sim as
+// its cover input for the next tick (serially, here, between ticks: like the weather) -- each kept only if it is for
+// the same person, still within kCoverStale of where they were asked; then the next questions, the street's people
+// nearest the camera first (the cap is the renderer's). While it is dry nothing is asked. The input depends on where
+// the camera is, as the near tier does; headless (no answers) nobody is under cover but by the sim's own rules.
+void CityRenderSystem::exchangeCover(engine::FrameContext& ctx) {
+    constexpr Real kCoverStale = 1.5;   // m: an answer for someone since moved further than this is dropped
+    constexpr uint32_t kPlayerCover = 0xFFFFFFFFu;   // (the player's question: not an agent's index)
+    const std::vector<engine::Renderer::RainAnswer> back = ctx.renderer.rainCoverAnswers();
+    const std::vector<Agent>& agents = sim_.agents();
+    // the player (ADR-0616): their Wetness's cover, from the answer at their head (still within kCoverStale of it)
+    engine::Entity player;
+    Vec3 playerAt;
+    ctx.world.each<engine::Transform, engine::CharacterController, engine::ControlledBy>(
+        [&](engine::Entity e, engine::Transform& t, engine::CharacterController&, engine::ControlledBy&) {
+            if (!player.valid()) { player = e; playerAt = t.position; }
+        });
+    engine::Wetness* playerWet = player.valid() ? ctx.world.get<engine::Wetness>(player) : nullptr;
+    if (!back.empty()) {
+        std::vector<AgentId> covered;
+        for (const engine::Renderer::RainAnswer& a : back) {
+            if (a.id == kPlayerCover) {
+                if (playerWet && (Vec2(playerAt.x, playerAt.z) - Vec2(a.x, a.z)).length() <= kCoverStale) playerWet->covered = a.open < 0.5f;
+                continue;
+            }
+            if (a.open >= 0.5f || a.id >= agents.size()) continue;
+            const Agent& g = agents[a.id];
+            if ((g.pos - Vec2(a.x, a.z)).length() > kCoverStale) continue;
+            covered.push_back(g.uid);
+        }
+        // (every half minute of the city's while it rains: how many came back, how many covered, how many people wet)
+        static double lastLog = -1e9;
+        if (sim_.seconds() - lastLog > 30.0) {
+            lastLog = sim_.seconds();
+            int wet = 0, soaked = 0;
+            for (const Agent& g : agents) { wet += g.wet > 0.0f; soaked += g.wet > 0.5f; }
+            LOG_INFO << "[wet] cover: " << covered.size() << " of " << back.size() << " asked are under cover; people wet "
+                     << wet << ", over half soaked " << soaked;
+        }
+        sim_.setCovered(std::move(covered));
+    }
+    if (!(ctx.renderer.rainAtCamera > 0.0f || ctx.renderer.wetAtCamera > 0.0f)) {
+        if (back.empty()) {   // (dry: nothing asked, nobody held covered)
+            sim_.setCovered({});
+            if (playerWet) playerWet->covered = false;
+        }
+        return;
+    }
+    const Vec2 cam(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    constexpr Real kReach = 150.0;   // m: within the rain map's square (160 m each way)
+    std::vector<std::pair<Real, int>> near;
+    for (int i : sim_.streetAgents()) {
+        if (i < 0 || i >= static_cast<int>(agents.size())) continue;
+        const Real d2 = (agents[static_cast<std::size_t>(i)].pos - cam).lengthSquared();
+        if (d2 < kReach * kReach) near.emplace_back(d2, i);
+    }
+    std::vector<engine::Renderer::RainQuery> ask;
+    // (the player first, always asked -- just ABOVE their head: their own body is drawn into the rain map, as the city's
+    //  moving people are not, so a point inside it read as covered by itself)
+    if (player.valid())
+        ask.push_back(engine::Renderer::RainQuery{static_cast<float>(playerAt.x), static_cast<float>(playerAt.y + 1.3),
+                                                  static_cast<float>(playerAt.z), kPlayerCover});
+    const std::size_t n = std::min<std::size_t>(near.size(), engine::Renderer::kRainQueriesMax - ask.size());
+    std::partial_sort(near.begin(), near.begin() + static_cast<std::ptrdiff_t>(n), near.end());
+    ask.reserve(ask.size() + n);
+    for (std::size_t k = 0; k < n; ++k) {
+        const Agent& g = agents[static_cast<std::size_t>(near[k].second)];
+        ask.push_back(engine::Renderer::RainQuery{static_cast<float>(g.pos.x), static_cast<float>(groundAt(g.pos.x, g.pos.y) + 1.6),
+                                                  static_cast<float>(g.pos.y), static_cast<uint32_t>(near[k].second)});
+    }
+    ctx.renderer.queryRainCover(ask);
+}
+
 void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
     adoptWorldClock(ctx);   // see worldClockHour_: the sky's clock is the city's
     if (!built_) {
         build(ctx.world, &ctx.assets);   // lazy: retry until the level's roads exist
         return;
     }
+    exchangeCover(ctx);   // who is under cover, for this step's tick (ADR-0616)
     // Feed the live player to the sim so AI cars brake for (and hold short of) it,
     // whether the player is on foot or driving. The player is the entity with a
     // CharacterController under host control (PlayerSystem).

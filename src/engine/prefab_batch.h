@@ -89,6 +89,9 @@ struct PrefabBatches {
     Real bodiesWithin = 0;
     // What dresses a copy that wakes (shared with whoever made the copies).
     std::shared_ptr<ModelDresser> dresser;
+    // RenderMaterial flags every copy's surfaces take, drawn in a group or awake: an interior's holder says
+    // FLAG_INDOOR, so a door that wakes as it is used is still a room's surface (ADR-0649)
+    uint32_t materialFlags = 0;
     // THE COLLISION of the copies at rest: two bodies the holder's owner makes from batchCollisionTriangles and
     // lets go with the holder. `restingStale`: a copy has woken or gone back to sleep since the second was made.
     PhysicsBodyId fixedBody = INVALID_PHYSICS_BODY, restingBody = INVALID_PHYSICS_BODY;

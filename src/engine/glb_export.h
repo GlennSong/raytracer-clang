@@ -34,6 +34,14 @@ struct GlbEntry {
 
 bool writeGlb(const std::vector<GlbEntry>& entries, const std::string& path, const nlohmann::json& sceneExtras, std::string* error);
 
+// A BOX OF THE DRAWN WORLD AS A glTF FILE (ADR-0656; the control channel's `scene_glb`): one node per captured piece,
+// its material's colour the albedo times the vertex colour when that is one colour (else COLOR_0 carries it); the
+// material's extras what glTF has no word for (emission in engine units, opacity, surface, flags, textured, terrain).
+// The scene's extras: the box, the eye, the sun and the physical sky's light (engine units: 1 = 20000 lux), and the
+// point and spot lights in the box. When the capture holds the sky, `<path>.sky.pfm` beside it: the sky cube's six
+// faces stacked (+X -X +Y -Y +Z -Z from the top), RGB radiance in engine units, rows top-down (not PFM's bottom-up).
+bool writeSceneCaptureGlb(const SceneCapture& capture, const std::string& path, std::string* error);
+
 // --- A TREE OF NODES AS A glTF FILE (#191: a model written out) --------------------------------------------------------
 // `writeGlb` above writes a flat list for looking at. This writes what a model is: nodes under nodes, each with its
 // own position, turn and scale, several meshes on one node (one glTF primitive per material), nodes with no mesh

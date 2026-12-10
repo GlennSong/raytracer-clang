@@ -1091,6 +1091,8 @@ full-screen stylization passes).
 
 *Since then (#117 wave 0):* SSAO still darkens the whole HDR colour, not indirect light only -- both composites multiply by max(ao, aoFloor) (shaders/vulkan/composite.frag, shaders/metal/post_composite.metal); the interim route stayed.
 
+*Since then (2026-12-07, ADR-0651):* the honest route is built on Vulkan -- a depth + normal prepass, GTAO before the lit pass, applied to the indirect light only; the Vulkan composite multiply and its floor are gone. Metal and WebGPU keep the interim multiply (owed).
+
 ---
 
 ## ADR-0018 — The property layer: components describe their editable fields once
@@ -27575,3 +27577,3314 @@ So every spot a body takes has one occupancy record, for the city's people and t
 **Not yet:**
 - Outdoor kerb machines (a vending machine on a street) take no people: the city's outdoor people use sit spots only.
 - People inside now also stand at fridges, cupboards and lockers, wherever the planner's draw puts them. This has not been looked at in the viewer.
+
+## ADR-0610 — The weather prices the way: walking costs more in a storm, and the bus, the train and the car look better (2026-12-02)
+
+**What it does:** a person choosing how to get somewhere now minds the weather. A minute on foot counts for more under a grey sky and much more in a storm. A minute on a skateboard or scooter counts for more again. A minute in a car, on a bus or on a train is as in fair weather, or a little less in a storm. So in rain the bus, the train and the car win trips that walking wins on a fine day. Glenn (2026-12-02): "If it's cold or raining, a bus is more pleasant than walking."
+
+**Words:**
+- *The weather a trip sets out in:* the sim's own weather state, `CitySim::weather()`: an `engine::WeatherKind` (clear, fair, overcast, storm).
+  - Each frame, the city's step copies it from the sky's state (`WeatherNow::kind`, published by DayNightSystem beside the wind, new) into the sim before the sim's tick. A test sets it (`setWeather`).
+  - It is written only between ticks and read during them. So every plan in a tick reads one value, at 1 thread or 24.
+  - The planner reads it when the trip is planned, which is when it sets out (`brain::World::weatherAt`, from the person's place). It is one value for the island: the weather sim's cloud cover differs by place, but the state does not.
+- *Weather weights* (travel.lua `weather = { overcast = x, storm = x }` on a way's row): the way's weight times x in that weather (`TravelMode::weightIn`). A weather not named counts 1. A name that is not a weather is refused.
+
+**What the weather sim gives, and what it does not:**
+- It gives a state (clear, fair, overcast, storm) and its wind.
+- It has no rain intensity and no temperature yet ("rain and sound to come", weather_cycle.h). So a storm stands for rain here, and cold is not priced.
+- When rain or a temperature is simulated, they belong in this same table, as more keys.
+
+**The weights** (travel.lua) [~ estimates, none measured]:
+
+| way | overcast | storm |
+|---|---|---|
+| walk | 1.1 | 1.8 |
+| skateboard, scooter | 1.15 | 2.2 |
+| car | 1 | 0.95 |
+| bus, train | 1 | 0.95 |
+
+- Fair and clear weather keep every weight as it was.
+- The walks to a stop, to a station or to the car are walking's, so a storm prices those too. The bus wins a trip in the rain only where its ride is a good part of it.
+
+**Where it is read** (C++, one place each):
+- `TripRequest::weather`, set by `brain::TripPlanner` from `World::weatherAt`.
+- The planner's four weighings use `weightIn(req.weather)`: a leg's weighted minutes, a transit way's least bound, the cheapest way on foot to a vehicle, and the walk the "no quicker" bound is measured against.
+
+**Measured** (`level_island_bus_study`: the island, every household on the brain, 20 minutes from 07:30, every plan watched):
+
+| plans | fair (as before) | storm (`RT_STUDY_WEATHER=storm`) |
+|---|---|---|
+| all | 38,100 | 38,140 |
+| bus | 746 | 3,435 (4.6 times) |
+| train | 3,680 | 4,317 |
+| car | 2,489 | 3,397 |
+| walk | 26,113 | 22,499 |
+| skateboard | 2,655 | 2,301 |
+| scooter | 1,876 | 1,627 |
+
+- In a storm the bus is possible on 10,876 trips (4,732 in fair weather) and "no quicker" on 25,375 (31,516).
+- The fair column is the bus study's run before this change. Fair weights are unchanged, and the hashes below say the fair runs are the same.
+
+**1-vs-N:** river_town is the same at 1, 4 and 24 threads: state 0x8da1f14007bf9fe5, drawn 0xdf29071268a2534d, unchanged. The tests run in fair weather: no WeatherNow, the sim's default.
+
+**No re-pins:** river_town's crowd and far cases pass, near_tier's driving hash is unchanged (0x4e4475a04782eb31), and river_town's 3 bus cases pass.
+
+**Tests:**
+- New: `trip_plan_a_storm_sends_a_walk_onto_the_bus`. The same trip, from a stop to a door 500 m on, walks in fair weather (walk 6.1 min against the bus's 7.0) and takes the bus in a storm (walk weighted 1.8, ride 0.95).
+- Unit tests 1590/1590.
+
+**Next:** rain and temperature are issue #377. The weather sim gives a state and its wind; when it gives a rain intensity and a temperature, they become keys of this same table (a minute on foot minded more as the rain grows heavier or the air colder), read the same way at setting out.
+
+## ADR-0600 — Push CI made honest again: one name per type in `engine`, level_tests split in two, kerb parking read from the road model, the load budget and the census residue re-pinned (2026-12-02, #371)
+
+**Words used here:**
+- *Push CI*: the "Build & Test" GitHub workflow that runs on every push, with the heavy levels left out (`RT_LEVEL_TESTS_SKIP_HEAVY=1`).
+- *Kerb parking band*: the strip along a kerb where cars park. The road model states it on each street's cross-section (`ModelSection::parking`, from the road class's `parking` in assets/data/road_classes.json, ADR-0418) and cuts it into spaces (`kerbSpaceCounts`, ADR-0439).
+- *Census residue*: the number of known faults a census case lets through while the fix is owed.
+- *One-definition rule (ODR)*: C++ allows a type name to mean only one thing across the whole program. When two files each define a different `engine::Section`, the compiler does not notice, and the linker may keep one type's generated code (a vector's destructor, say) for both.
+
+**Context.** Push CI had been red since 2026-11-12, and two failures hid most of the others:
+- On Linux, unit_tests aborted in `the_complex_is_a_mass_of_its_cells` (`free(): invalid pointer`) on every run, so no unit case after it ran. The cause was an ODR break. `engine::Section` was both the building toolkit's outline (section.h, holding vectors) and, since c9792897 (2026-11-11), the lane graph's section (roads/lane_graph.h, holding two ranges). GCC's link kept the wrong `vector<Section>` code for the test's slices. clang (macOS, local builds) happened to link it the other way. Reproduced on a local GCC 16 Release build; gdb showed `~Slice -> vector<Section> -> ~Edge -> free`. A scan of the headers found one more pair of the same kind: `engine::Transform`, both the entity component (components.h) and the mass stack's transform (mass_stack.h, since 2026-10-15).
+- level_tests hit ctest's 1800 s cap on both platforms on every run from 2026-11-25. It stopped in `level_traffic_lab_v2_the_signal_heads_show_the_new_drivings_lamps`, so 22 later cases (brain_lab, river_town_crowd, island_brain, bus_study, walk_join) never ran.
+
+Three of the red cases that did run measured things a later design had replaced:
+- `every_builder_publishes_a_complete_city` counted kerb parking on `RoadEdge::parkWidth`. That field was a copy of the band, made when the old sampled road graph was built (`sampleNetGraph`, road_entity.cpp). Since the street map went (#306), the test's graph is the road model's streets, which never fill it. The test read 0 of 1044 on river_town, and nothing else in the engine read the field.
+- `level_census_every_floorplan_conforms_to_the_drawn_ground` allowed river_town its one known house gap by name. agent_lab, whose road file is a near copy of river_town's, carries the same house: one gap of 1.59-1.71 m at (-426.4, 506.5) on every run since 2026-11-13.
+- `every_shipped_level_loads` held each level to 300 s cold on a runner. Since river_town took the island's forest (ADR-0511), it loads in 301-381 s there.
+
+**Decision.**
+- Each type name in `engine` means one type. The lane graph's struct is `LaneSection`, and the mass stack's is `StackTransform`; each carries a comment saying why. Nothing baked changes: the lane graph cache writes a LaneSection field by field, as before.
+- level_tests is two ctest entries, split by source file. A case now records its file (`__FILE__`), and `RT_TEST_FILE=<substring>` runs only the cases from matching files (`!<substring>` runs the others):
+  - `level_tests_levels` runs test_levels_playable.cpp: the shipped levels loaded once, about 800 s cold on a runner, and the cities' cases;
+  - `level_tests_labs` runs the rest.
+  - Each keeps the 1800 s cap. The nightly still runs the binary whole.
+- The parking check asks the road model:
+  - at least a quarter of its car streets (not freeway, not ramp) state a parking band (the old ratio, per street now, not per graph edge);
+  - and the band is cut into at least one space.
+- `RoadEdge::parkOffset` and `parkWidth` are deleted, with the code that filled them (road_entity.cpp `epark`, road_network.cpp's stub bridge). `roadSpecParkingBand` stays: the road model and the lane layout use it.
+- The census lets agent_lab have the same one gap as river_town, keyed by the two level names. It is not keyed by the house's position, because the house moves per compiler and per lots bake.
+- `kPushLoadBudget` goes from 300 s to 450 s. river_town stays off the heavy list, because the census and the kCities cases need a current city on push. A small CI city (owed, #371) is to replace river_town in those cases; the budget then comes back down.
+
+**Not changed:** no generated output. RoadEdge was never written into a bake, and the lane graph cache's bytes are unchanged, so no tag moves.
+
+**Owed:** a small CI city (ci_town, ADR-0601) to take river_town's and metro_v2_test's place in the push cases. metro_v2_test's road file predates the stated lane rules (ADR-0426/0427), so it publishes no road model. Its cases stay red until they move.
+
+## ADR-0601 — ci_town: a small current city for push CI, in place of metro_v2_test (2026-12-02, #371)
+
+**Words used here:**
+- *Push CI*: the "Build & Test" workflow run on every push, heavy levels left out.
+- *The metro cases*: the level_tests cases that load `simLevelPath()` (pedestrians, signal poles, the map, street signs, ground probes, deck pokes, the spawn's door, the day census), and the `kCities` lists that hold one city per builder.
+- *Stated road file*: a road file that states its junctions and streets, junction points, lane rules, arm order, controls and bus lines, as the road model has required since ADR-0426/0427. Without these, a level gets no lane level.
+
+**Context.** The metro cases ran on metro_v2_test. Its road file was planned on 2026-10-29 (ADR-0266) and never re-laid with the stated facts. So since 2026-11-14 it publishes no road model, which means no signals, no lamps, no street trees and no city sim. About ten push cases were red for that reason alone. river_town is current, but it loads in 301-381 s cold on a runner.
+
+**Decision.**
+- **A new level, ci_town**, grown by today's pipeline from a brief:
+  1. Brief: `assets/city_plans/ci_town.json`. 1000 m across, relief 12, seed 371, no freeway, a gentle world with no erosion bake and no sea in view.
+  2. `city_plan scene` writes the road file, `assets/lanelab/planned/ci_town_lanelab.json` (173 edges, 71 blocks).
+  3. `city_plan controls ... rules/lab.lua --layout --write` plans the controls: 83 junctions; 15 signals, 23 all-way stops, 44 stops, 1 give way.
+  4. `lanes_tool layout --write --names --nodes --lane-rules 20 --arm-order` lays the layout.
+  5. `lanes_tool buslines assets/levels/ci_town.json --write` lays 3 bus lines (8, 6 and 7 stops; 97.5% of sidewalk streets within 220 m of a stop).
+  6. `city_plan level-world` writes the level's terrain and water blocks.
+- **The level** `assets/levels/ci_town.json`:
+  - citysim settings from metro_v2_test, with river_town's agent brain and driving keys;
+  - bus lines from the road file;
+  - the spawn 1.5 m out from an enterable door at (16.45, 53.25).
+- **What it measures locally:**
+  - load: 15.6 s cold, 5.8 s warm;
+  - 230 enterable doors, all walkable from both sides;
+  - 57 signal poles and 820 lamps, none in a carriageway;
+  - parking on 83 of 161 streets, 602 kerb spaces;
+  - 1948 street trees;
+  - about 300 walkers moving and 1170 indoors within 200 m;
+  - 2 buried plates;
+  - 0 floating hedges.
+- **The move:**
+  - `simLevelPath()` defaults to ci_town;
+  - the eight `metro_*` cases are renamed `ci_town_*`;
+  - every `kCities` list names ci_town where it named metro_v2_test.
+- **One re-pin:** the map's close view must draw under half of the city's shapes, not under a fifth. On a 1 km town the 420 x 270 m street view covers a tenth of the area and stands downtown, and draws 253 of 723 (35%).
+- **One ratchet dropped:** the foliage allowance of 3 that existed only for metro_v2_test's park beds. ci_town floats 0.
+- **Not changed:** metro_v2_test's files stay as Glenn's. It is still a shipped level and still loads in every_shipped_level_loads.
+
+**Owed:** river_town leaves the kCities cases once the census has a second current city with lot buildings. Then `kPushLoadBudget` (ADR-0600) comes back down.
+
+**ADR-0600 addendum (2026-12-02, #371): one heavy rule, the crowd cases nightly-only, the nightly split.**
+- **The push run after the split (cc5a4328):**
+  - level_tests_levels took 1604 s, inside the 1800 s cap;
+  - level_tests_labs timed out at 1800 s on both platforms, inside `level_river_town_crowd_drives_on_the_new_driving`.
+- **That case is slow, not hung.** It simulates 30 minutes of river_town's day and runs 7 min 07 s on 24 cores (it passes). On a runner it would take about 30-40 min, and its file has three more long cases. Also, island_brain and bus_study load island_8_nature, a heavy level, and nothing skipped them on push.
+- **One rule:** `tests/level_heavy.h` now holds the heavy list and `skipHeavy` (moved out of test_levels_playable.cpp). It adds `skippedAsHeavy(level)` for a case that loads one level by name, and `nightlyOnly(what)` for a case too long for push whatever it loads.
+  - island_brain's two cases and bus_study return at once on push (island_8_nature is heavy).
+  - **river_town's four crowd cases are nightly-only:** crowd_drives, far_people, without_the_driving and parallel_is_repeatable.
+  - Push keeps the unit-level 1-vs-N hash cases in run_tests.
+- **ctest:** two entries. `level_tests_levels` runs test_levels_playable.cpp; `level_tests_labs` runs the rest. `RT_TEST_FILE` takes a comma list.
+- **The nightly** (levels-nightly.yml) runs three jobs of up to 360 min each, with no skip:
+  - the levels walk;
+  - the river_town crowd file;
+  - labs and island.
+  Run as one 180-minute job, no nightly from 2026-11-27 to 2026-12-02 finished; those checked were cancelled inside every_shipped_level_loads. So the cases above would otherwise run nowhere. The nightly runs on main, so it sees this after the next merge.
+
+## ADR-0584 — In the widest shadow cascade a tree casts from its far form: its near levels leave it to their lightest one, or to the forest's impostor (2026-12-02)
+
+**Words:**
+- *Cascade*: one of the sun's shadow maps (ADR-0580..0583). The *widest* covers about 475 m with 23 cm texels, where a leaf card's cut-out no longer shows.
+- *A tree's levels*: a recipe tree is drawn as a few levels of detail -- hero, mid, light -- each from its own distance, crossfading (`FLAG_LOD_BAND`). A forest tree past those is its impostor (crossed cards).
+- *Shadow pair*: a tree's near levels (the *near half*) and the one form that casts for the whole tree in the widest cascade (the *far half*).
+
+**Why:** the trees' shadows cost 1–1.3 ms of GPU at Coldwell and Carrcombe, most of it in the widest cascade, which took every tree's full near levels: 6.9 M triangles of leaf cards at Carrcombe.
+
+**What happens -- one rule for every recipe tree:**
+- **The flags** (`RenderMaterial::FLAG_SHADOW_NEAR_HALF`, `FLAG_SHADOW_FAR_HALF`; `castsInCascade`, `fadesInInCascade`): in the widest cascade a near half is not drawn, and a far half draws from the camera out (its fade-in band ignored). The nearer cascades, and any level with one cascade, are as before.
+- **Who is which** (`recipeTreeParts`, the one place a recipe tree's levels are made): every level is a near half and the last, lightest level the far half -- or, for a forest tree (`impostorCasts`), its impostor's crossed-card shadow is the far half and every level is near. A forest bush has no impostor: its light level casts.
+- **The far half's near trees:** a lot tree's light level is drawn only past its minimum distance, so RenderSystem's cull used to drop its nearer members. A far half's members inside that distance are now kept shadow-only (`frustumCullInstances`' `shadowOnlyInside`), seen or not; the shadow pass leaves them out of every cascade but the widest (cutting them before they are sent, where the band would cut them fragment by fragment).
+
+**Checks:**
+- `a_near_far_shadow_pair_leaves_the_widest_cascade_to_its_far_half`: the rule for one to four cascades, the bits their own;
+- `a_far_half_inside_its_minimum_distance_is_kept_for_the_shadows`: trees 20 m ahead and behind, inside a 70 m minimum, kept shadow-only; one at 100 m drawn; the old cull and the no-shadow-list case unchanged;
+- the cascade, cull and instance cases.
+
+**Measured** (Carrcombe, the widest cascade, the same settings.json, base cc5a4328): **small.**
+- GPU 1.78 → 1.65 ms;
+- leaf cards 6.92 → 5.77 M triangles (553 → 503 instances);
+- solid scenery 1.35 → 1.13 M.
+
+A lot tree's light level is itself about 11,500 triangles, nearly what it stands in for. A first version that swapped only the forest's trees changed nothing at these spots: the trees there are the towns' lot trees.
+
+**Next:** lot trees get the forest's crossed-card impostors as their far half (approved as the next step), and `impostorCasts` turns on for them. The forest half is not yet measured on a forest view.
+
+## ADR-0585 — The island stops drawing what is too far to see: draw distances by class, lot pads as ground paint, each car tested for occlusion (2026-12-02)
+
+**Words:**
+- *Draw class* (`DrawClass`): what a drawable is -- structure, scenery, furniture, ground paint, sim body (cars, buses, trains), effect -- so one table says how far each kind draws (`DrawPolicy`, a level's `render.drawDistances`). A class not in the table, or a level with no table, draws at any distance.
+- *Occlusion test*: a drawable whose box lies wholly behind what a recent frame drew (the reduced depth, engine/occlusion.h) is not drawn; it may still cast its shadow (shadow-only).
+
+**Why:** from the mountainside spot (teleport -1000 1500) the island drew things kilometres away that are a few pixels or less across, because the island had no draw-distance table at all:
+- 3,724 parked cars' far stand-ins past 3 km (2.5 M triangles);
+- about 630 lot pads -- the draped plaza and path pieces of the lots, each its own draw, with no draw class;
+- 944 small unclassed draws in all past 3 km.
+
+And Glenn asked of the cars: "A lot of them should be occluded?" They were never tested. The occlusion test looks at a group's one sphere, and a car group's sphere spans the island.
+
+**What happens:**
+- **The island's table** (data: `island_8_nature.json` `render.drawDistances`, approved by Glenn): sim bodies 1,500 m, ground paint 500 m, furniture and effects 600 m. Structure, scenery, terrain and roads stay unlimited, for the skyline.
+  - An explicit distance still wins: the near car bodies keep 50 and 150 m, so the table ends only the far stand-in.
+  - The draw index already skips whole cells past their members' reach.
+  - The level is written by `city_plan island-cities`, which re-plans the island from itself. It now carries the nature level's `render` block over, as it does its grass and lighting, so a re-plan keeps the table.
+- **Lot pads are ground paint** (`level_loader`, the pad's `drawClass`). They are draped flat on the ground and end at 500 m.
+- **Each sim body is tested for occlusion on its own** (`occlusionCullMembers`, render_system.h). After the frustum cull, each car the camera sees is tested by its own box; a hidden one is drawn shadow-only. No new structure: the occlusion depth RenderSystem already reads. `RT_OCC_STATS` counts them.
+- **Not done: the terrain's level of detail by 3D distance.** At the mountainside the camera stands on the slope, so its height adds nothing. A per-node height breaks the rule that neighbouring terrain nodes differ by at most one level (a shared edge must have one distance). The mountainside's terrain cost is per pixel instead: its cover and normal maps cost about 7.7 ms across a full-screen slope. That is its own item.
+
+**Checks:**
+- `a_car_behind_a_wall_is_tested_on_its_own_and_hidden` (unit): members behind a stand-in wall leave the drawn list for the shadow-only one, the rest keep their order; one straddling the wall stays; with no shadow list the hidden are dropped;
+- the cull and instance cases;
+- nothing here runs in the sim (the table is read by RenderSystem and the draw index alone).
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, base 12770b84 + ADR-0584 against this, 150 s each, medians):
+
+| Spot | fps | GPU (ms) | triangles | draws | cars hidden one by one |
+|---|---|---|---|---|---|
+| Mountainside | 23.3 → 23.9 | 41.2 → 40.7 | 9.5 → 6.7 M | 1,387 → 878 | 0 of 0 |
+| Saltwood start | 34.0 → 38.7 | 11.3 → 10.7 | 13.3 → 10.0 M | 946 → 924 | 1,027 of 1,097 |
+| Carrcombe | 37.4 → 45.5 | 11.1 → 9.5 | 16.4 → 11.1 M | 782 → 752 | 316 of 362 |
+| Coldwell | 47.7 → 47.8 | 10.6 → 9.7 | 11.9 → 10.6 M | 866 → 753 | 247 of 273 |
+| Tower view | 28.0 → 29.8 | 13.3 → 12.9 | 13.0 → 9.9 M | 797 → 778 | 1,037 of 1,106 |
+
+- **In the towns,** nine in ten of the cars the camera's view takes in are behind buildings, and are now not drawn: Saltwood +4.7 fps, Carrcombe +8.
+- **At the mountainside** the draws fall by a third and the triangles by 2.8 M, but the frame barely moves. Its cost is the terrain's shading across a full-screen slope and the sea, per pixel, not what is far away.
+
+**Left:** the terrain material's per-pixel cost on large slopes; the sea's 1.4 M-triangle transparent mesh; road paint drawn as structure (unlimited) where it could be ground paint.
+
+## ADR-0586 — The city's lot trees cast their far shadows from the forest's impostor cards: one picture builder, the pictures kept in the tree cache (2026-12-03)
+
+**Words:**
+- *Impostor picture*: a tree drawn once, on the CPU, as a flat picture seen from one direction. The forest's far trees are cards wearing these pictures (ADR-0193): 8 directions round the tree at 3 heights.
+- *Crossed shadow cards*: two of those pictures, side views a quarter turn apart, stood up crossed through the tree's centre. They cast a crown-shaped shadow for 4 triangles (`appendImpostorShadow`).
+- *Shadow pair* (ADR-0584): a tree's near levels cast in the near cascades. In the widest cascade one far form casts for the whole tree instead.
+
+**Why:** in ADR-0584 the lot trees' far form was their own lightest level, about 11,500 triangles a tree, because they had no impostor. Their light level cast for every one of the 10,733 lot trees inside the widest cascade, so ADR-0584 gained little in the towns (Carrcombe's widest cascade 1.78 → 1.65 ms).
+
+**What happens:**
+- **One picture builder** (`bakeImpostorViews`, procgen/forest.h). The forest's many-view atlas loop moved out of `loadForest` into it. The forest and the city's recipe trees both call it, with the same 80 × 160 cells.
+- **One impostor measurement** (`impostorTreeOf`): a recipe tree's light level measured as real_tree.h measures its own trees (height, crown base, reach, trunk). It is also moved out of `loadForest`, not copied.
+- **The pictures are kept beside the trees** (tree_cache.h `loadImpostorPictures` / `saveImpostorPictures`). They go in a `.imp` file next to the species' `.tree` file, under the same key: the recipe file's bytes, its name and age, the seeds and bands, the cache version and the engine build. So a recipe edit is a new key and bakes again. The file also records its cell size and colour scale, and a file of another size is a miss. The cache's size limit (`RT_TREE_CACHE_MAX_GB`) counts and prunes both kinds of file. The island's six lot kinds are 2.4 MB each.
+- **The lot trees use them** (`cityRecipeKits(..., impostors=true)`, the lot mix only):
+  - every level, the light one included, is now a near half;
+  - the far half is crossed cards, merged into one shadow-only mesh per 280 m cell and kind (1,776 meshes);
+  - each tree's place, turn and size are read back from its own instance transform, so nothing is stored twice.
+- **Street trees are unchanged.** They are few, and they draw only to the kerb distance.
+- **No tag bump.** The pictures are made at load from the tree cache. Nothing in the lots or bake bundles changed.
+
+**Checks:**
+- `a_recipe_trees_impostor_pictures_bake_once_and_read_back_the_same` (unit): a birch's two variants baked by the builder, each slot's block inside the atlas, the two shadow views holding the tree; saved and read back byte for byte, and missed at another cell size;
+- the forest, instancing and species-cache cases.
+
+**Measured** (the viewer, island_8_nature, the same settings.json, base e11cde31 against this, 150 s each, medians; GPU ms from RT_GPU_TIMES):
+
+| Spot | fps | widest cascade (ms) | all shadows (ms) | GPU total (ms) |
+|---|---|---|---|---|
+| Carrcombe | 42.8 → 42.7 | 1.69 → 1.45 | 3.43 → 3.20 | 5.75 → 5.62 |
+| Coldwell | 49.6 → 49.1 | 1.29 → 1.03 | 2.89 → 2.65 | 5.87 → 5.71 |
+| Tower view | 28.9 → 29.0 | 1.39 → 1.35 | 3.50 → 3.45 | 8.18 → 8.10 |
+
+- **The widest cascade costs a quarter less in the towns** (about 0.25 ms). At the tower view, which looks over the downtown with few lot trees, it barely changes.
+- **The frame rate does not move.** At these spots the GPU finishes in under 6 ms of a 20 ms frame, so the frame is set by the CPU. The saving is GPU headroom, not frames, until the CPU side is cut.
+
+**Left:** street trees could take the same cards if a street view ever shows their shadow cost. The CPU side of these frames is what limits them now.
+
+## ADR-0611 — It rains out of the simulated clouds, the air has a temperature, and a trip minds the rain and the cold where it sets out (step 1 of #377) (2026-12-03)
+
+**What it does:**
+- The weather simulation (ADR-0390) now rains. Where its cloud is thick and the air saturated, rain falls at the weather's rate. The rain takes its water out of the air, so a shower thins downwind.
+- The air has a temperature by the hour: from the season, the latitude and the time of day, held back under cloud, and colder with height. The wind chills cold air.
+- A person choosing how to go minds the rain falling and the cold they feel where and when they set out. Walking costs more in rain and in cold; the bus, the train and the car cost a little less. This replaces ADR-0610's island-wide storm weights.
+- Glenn (2026-12-02): "If it's cold or raining, a bus is more pleasant than walking." This is step 1 of the rain plan on #377. Steps 2 to 7 (the rain map, wetness, materials, puddles, people getting wet, drops and sound) follow, each with its own ADR.
+
+**Words:**
+- *Rain* (`WeatherSim::rainAt`, the field `rain()`): mm an hour falling, on the simulation's grid (256 cells a side over the island).
+  - A cell rains when its cloud is past the weather's `rain_cover` (clouds.lua) in saturated air: `rain rate × smoothstep(rain_cover, 1, cloud) × smoothstep(-0.02, 0.05, saturation)`.
+  - It dries the air: humidity falls by 0.02 an hour per mm an hour [~].
+  - The rates [~ estimates, set against the AMS glossary's bands: light 1, moderate 2.5–7.6, heavy over 7.6 mm/h]: storm 10 mm/h from a cover of 0.6, overcast 1.5 from 0.75, fair and clear none.
+- *Air temperature* (weather_cycle.h): one formula, worked out where it is asked, not a stepped field.
+  - `airTemperature(climate, day, latitude, hour)` gives the day's mean at sea level, blended from midsummer to midwinter as the weather's odds are. The level's climate sets them: `summerMeanC` 22, `winterMeanC` 10 [~ a mild coast].
+  - It also gives the hour's swing: half the day's range (`dayRangeC` 8) times a cosine peaking at 15:00 and lowest at 03:00.
+  - `temperatureHereC(air, cloud, height)`: the swing held back by up to 60% under cloud (a grey day stays near the mean; a cloudy night does not cool), less 6.5 C a kilometre up (the standard lapse rate).
+  - `feelsLikeC(air, wind)`: the North American wind chill index (Environment Canada) for air at 10 C or under and wind over 4.8 km/h; else the air's own.
+- *The weather a trip sets out in* (`CitySim::weatherAt(place)`): the rain falling there and how cold it feels there. It is read from the sim's own copy (`CitySim::Weather`): the sky's state, the hour's air, and the simulation's last field.
+  - The city's step copies them in before each tick, from `WeatherNow` and `WeatherField`. A test holds its own (`holdWeather`).
+  - The copy is written only between ticks and read during them, so every plan in a tick reads the same weather, at 1 thread or 24.
+  - With no field (no simulation running, as in the tests), it is the same everywhere: the given rain and wind, the air's own temperature. Its default is dry, 15 C and still.
+
+**Published** (`WeatherNow`, beside `kind`):
+- `air`: the hour's mean and swing (DayNightSystem).
+- `rainMmH` and `temperatureC`: the island's means over the simulation's land (WeatherSimSystem, at each handover; `meansIn` once it has).
+- The weather sim takes the weather's `rain` and `rain_cover` as inputs, eased between states like its humidity.
+
+**The travel choice** (travel.lua, data):
+
+| way | rain | cold |
+|---|---|---|
+| walk | ×(1 + 0.15 per mm/h), at most 2.5 | ×(1 + 0.03 per degree it feels under 12 C), at most 1.6 |
+| skateboard, scooter | ×(1 + 0.25 per mm/h), at most 3.0 | ×(1 + 0.04 per degree), at most 1.8 |
+| car, bus, train | ×(1 − 0.01 per mm/h), down to 0.95 | ×(1 − 0.005 per degree), down to 0.95 |
+
+- Light rain (1 mm/h) makes walking 1.15; moderate (4) 1.6; heavy (10) 2.5. At 2 C walking is 1.3.
+- The walks to a stop and from a car are walking's.
+- In dry, mild weather (no rain, feels 12 C or more) every factor is exactly 1, so fair-weather plans are byte for byte as before.
+- `TravelMode::weightIn(rain, feels)` is read at the planner's four weighings. `brain::World::weatherAt` gives the planner the weather; `TripRequest` carries it.
+- **Deleted:** ADR-0610's `weather = { overcast, storm }` weights and `TravelMode::weatherWeight`. A row that still says `weather` is refused with a pointer to `rain` and `cold`.
+
+## ADR-0620 — The sea reaches the horizon: rings round the camera, fine near and coarse far, reading one sea map per pixel (2026-12-03, #380)
+
+**Words:**
+- *Sea map*: one bake of the water over the level's water region. Per corner of its grid (20 m on the island) it holds the depth below sea level and the signed shore distance (metres from the waterline, + out to sea), and per cell whether the cell is water. It is the old sea grid's numbers, kept as a picture instead of as vertices.
+- *Rings* (a *geometry clipmap*, after Losasso and Hoppe 2004): squares of triangles nested round the camera, each ring's cells twice the size of the one inside it. Near the camera the cells are 8 m; the outermost ring's are 8 km.
+- *Snapping*: the rings move with the camera in whole cells, never by a fraction of one, so a vertex always sits on a fixed world grid.
+- *T-junction*: a vertex of one triangle lying in the middle of another triangle's edge. The rasterizer can leave pixel-wide cracks there.
+
+**Why:** the island's sea was one transparent mesh of about 1.4 M triangles: a 20 m grid over the whole ±10 km region, every cell with a corner below sea level. And it stopped at the region's edge, ±10 km, where the camera saw the sky's ground colour below the horizon beyond (#380, seen in the ADR-0585 A/B).
+
+**What happens:**
+- **One bake** (`buildSeaMap`, water_mesh.cpp): the same depth, chamfered and blurred shore distance and wet-cell rule as before, pulled out of the grid mesher. Everything reads it:
+  - the sea's cells (`seaMapCells`), so the swimmer's `Sea`, the surf sound and the rivers' clip are cell for cell what they were;
+  - the grid mesh (`buildWaterMesh`), now kept only for pools and the offline tracer's scene, which need a finite mesh;
+  - the rings' texture (`seaMapTexels`: one RGBA half-float texture, r depth, g shore distance, b the cell is water).
+- **The rings** (`seaRings`): 11 rings, about 18 k triangles, reaching 131 km. Ring 0 is 32 x 32 cells of 8 m. Each further ring is the square annulus out to twice the half-width, in cells twice as big. Along the edge where a ring meets the finer one inside it, each of its cells fans to the finer ring's midpoint, so every edge is shared whole by the triangles either side: no T-junctions. Tuning is data, the level's `water.rings` {`cell`, `cells`, `reach`}; the defaults serve every level.
+- **Moving with the camera** (`FLAG_CAMERA_GRID`, bit 31, mesh.vert): the mesh sits about the origin. Each vertex moves by the camera's x and z floored to its own step: the cell of the coarsest ring it belongs to (`seaRingSnap` is the same rule on the CPU). So each ring snaps on its own grid. Where a fine ring's outer row meets the coarser ring, that row only stretches or shrinks by up to one cell; it never folds over or opens a gap.
+- **Past the far plane** (35 km on the island) the vertex shader holds the rings on it. With reverse-Z the far plane is depth 0, which the depth test (greater-or-equal, cleared to 0) passes. So the sea runs on to 131 km and meets the haze instead of ending in a line. The far plane did not move. Every later pass reads depth 0 as sky. SSR and the ray-traced reflections start nothing there, which is right that far out: the water's own Fresnel sky reflection, in mesh.frag, still shades it. The haze (the aerial-perspective volume, 120 km) reads the fragment's true world distance, not the depth.
+- **The look reads the map per pixel** (mesh.frag): a Water material with the flag carries the map in its AO slot and its window in the push features. Depth and shore distance are sampled bilinearly, with texel centres on the corners. A cell that is not water is discarded, which is exactly the cells the old grid left out, so coverage under the coast is unchanged. Past the map's edge the edge runs on: an island's open sea continues, and a land-locked level's dry edge stays dry. The waves, foam, surf, depth colour, glints and Fresnel are the same code, fed the same numbers. They are computed per pixel from world position, so nothing the mesh does can make them swim.
+- **Deleted:** the viewer's sea grid mesh, `waterMeshCells` (now `seaMapCells` on the map) and the per-vertex bake as the viewer's sea.
+
+**Not changed:**
+- **Sim, physics, swimming:** the `Sea` component, `UnderwaterSystem::surfaceAt`, buoyancy and the surf audio read the map's cells, built by the same rule. No mesh is read by the sim. Past the region the `Sea` still says dry (nobody can get there); the rings draw open sea there.
+- **Rivers and lakes** keep their own polygon mesh (Surface::River, ADR-0099) and its clip against the sea cells. They meet the sea where they did.
+- **Shadows and the rays' near scene:** water was never in either (opacity < 1); it only receives.
+
+**Owed (#382):** Metal and WebGPU. They draw the rings unmoved about the origin, with depth and shore baked into each vertex's u/v at rest. That is a working but coarse sea: right near the island's centre, with blocky shore foam far off. They need the vertex move, the far-plane hold and the per-pixel map.
+
+**Checks:**
+- `sea_rings_cover_their_square_with_no_gap_overlap_or_t_junction`: the triangle count; every triangle the grid's winding; areas summing to the square; every edge met by its twin except the outer square's;
+- `sea_rings_stay_whole_and_on_their_grids_as_the_camera_moves`: six camera positions, no triangle turned over, the area still the square, every vertex on its ring's world grid, nothing moving within a cell;
+- `the_sea_map_is_the_one_bake_of_cells_mesh_and_texture`: the wet rule, cells, grid mesh, texels and the rings' rest u/v all agree;
+- the winding audit's `buildWaterMesh`.
+
+**The far sea costs less than it would have.** Drawn to the horizon, the far sea covers what used to be cheap haze, and the sea's shading was computing terms there that had already faded to nothing. In the first A/B, the 3 km-high view cost +3 ms. Now:
+- the chop mottling and the whitecaps (their noise) fade out over 2.5–4 km and are not computed past it;
+- the shore foam's band noise is computed only within 13 m of the waterline (it ran on every sea pixel);
+- the sun's sparkle (30 cm cells) fades over 1.5–3 km and is skipped past it.
+
+A far sea pixel went from six noise sums to one. Wave trains and micro-ripple already skipped themselves by distance.
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, RT_VSYNC=0, base 116e67e8 against this patch alone on it, medians of 120-frame windows over 40 s; another helper's tests and a Blender render shared the CPU):
+
+| Spot | camera | GPU scene (ms) | GPU total (ms) | fps | triangles | draws |
+|---|---|---|---|---|---|---|
+| Mountainside | -1000 905 1500, -6, 0 | 29.46 → 29.37 | 31.63 → 31.31 | 28.9 → 29.0 | 8.00 → 6.66 M | 1,457 → 1,456 |
+| Beach | -1000 2.5 -6130, -4, 0 | 3.17 → 3.31 | 5.40 → 5.32 | 58.2 → 57.9 | 2.63 → 1.29 M | 161 → 158 |
+| High over the old edge | -1000 3000 -4000, -22, 0 | 4.78 → 4.26 | 6.01 → 5.40 | 94.8 → 92.5 | 4.65 → 3.31 M | 548 = 548 |
+| River mouth | -5770 330 870, -35, 45 | 6.40 → 6.18 | 7.71 → 7.25 | 66.6 → 66.0 | 6.77 → 5.43 M | 1,133 = 1,133 |
+
+- 1.34 M fewer triangles in every view; the sea is 18,048 of them.
+- **Discarding the land cells costs nothing measurable:** at the beach, the sea pass's share of the scene is within noise (3.17 → 3.31 ms).
+- **The horizon:** the old edge, a sand-coloured strip of sea bed and then brown haze at ±10 km, is gone. The sea meets the sky's haze. The river mouth and the surf read as before. Shots: `~/Pictures/Raytracer/sea/base2_*.png`, `sea2_*.png`.
+- **The mountainside's frame is still the terrain's shading** (#379), not the sea.
+
+**Measured** (`level_island_bus_study`: the island, every household on the brain, 20 minutes from 07:30, every plan watched; the weather held everywhere: fair is dry, 15 C and still; the rainy cold morning is 4 mm/h, 3 C and wind 8 m/s, which feels like −2.4 C):
+
+| plans | fair | rainy, cold |
+|---|---|---|
+| all | 38,100 | 37,990 |
+| bus | 746 | 5,263 (7.1 times) |
+| train | 3,680 | 4,350 |
+| car | 2,489 | 3,603 |
+| walk | 26,113 | 20,689 |
+| skateboard | 2,655 | 2,071 |
+| scooter | 1,876 | 1,462 |
+
+- The bus is possible on 12,845 trips (4,732 fair) and "no quicker" on 23,291 (31,516).
+- Between towns: bus 345 (239 fair), train 901 (1,037), car 293 (285).
+- **The fair run is byte for byte the run before this change**: every count the same.
+
+**1-vs-N** (the tests run with no weather simulation, so dry, 15 C and still): the same at 1, 4 and 24 threads, and unchanged.
+- river_town: state 0x8da1f14007bf9fe5, drawn 0xdf29071268a2534d.
+- The island: 0x724fda9392ab37f3, drawn 0x455abba4f7d85e87.
+
+**No re-pins:**
+- river_town's crowd and far cases and its 3 bus cases pass, and near_tier's driving hash is unchanged (0x4e4475a04782eb31).
+- near_tier's crowd case holds its weather fair (`holdWeather`, was `setWeather(1)`, #371).
+
+**Tests:**
+- `weather_sim_rains_out_of_thick_cloud_and_not_on_a_fair_day` (new): no rain anywhere on a fair afternoon. A storm rains 7.8 mm/h over the land against none over the sea upwind, never more than its 10, and leaves the air drier than the same storm with no rain.
+- `air_temperature_follows_the_hour_the_season_the_cloud_and_the_height` (new):
+  - ±4 C at 15:00 and 03:00;
+  - summer more than 10 C over winter, and the south's seasons flipped;
+  - a cloudy night between a clear one and the mean;
+  - 6.5 C colder a kilometre up;
+  - wind chill only in cold air: 0 C in 10 m/s feels like −7 C.
+- `trip_plan_rain_and_cold_send_a_walk_onto_the_bus` (was the storm case):
+  - the same trip walks when fair;
+  - it takes the bus in 4 mm/h (walking weighted exactly 1.6) and on a −8 C morning (1.6, the most);
+  - it still walks in a 0.5 mm/h shower.
+- Unit tests 1596/1596.
+
+**The weather step's cost:** one more pass over the grid per sub-step (the rain and the drying beside the cloud's update), and one pass at each handover for the land means. These are small beside the 30 pressure sweeps a sub-step already makes.
+- Measured afterwards (2026-12-03, `weather_sim_a_step_costs`): a 10-minute step of the 256² grid takes about 256 ms with the rain and 249 ms with its lines taken out, so about +7 ms (+3%).
+- This is on the weather sim's worker, not the frame.
+- The numbers are noisy: another build was running at the time.
+
+**Not yet** (#377's plan, steps 2–7, each its own ADR): the rain map from above, wetness and drying, materials by porosity, puddles, people getting wet, drops and sound. Snow, umbrellas and sheltering are later.
+
+## ADR-0587 — The island's car groups and parking outlines are laid out area by area, so the renderer passes over the areas it cannot see (2026-12-03, #364)
+
+**Words:**
+- *Run*: a stretch of a group's members that stand in one 500 m square of the island, with the sphere round them (`InstanceGroup::runs`).
+- *Standing prefix* (ADR-0569): the first members of each car model's group, its parked cars, kept from bake to bake while none of them changes.
+
+**Why:** each car model has one group per form (near body, glass, cabin, mid, far), and each holds that model's cars across the whole island. A group's one sphere spans the island and rejects nothing, so every member was tested every frame: at the tower view 140 groups and 45,522 members, 1.09 ms. The parking spaces' outlines are one ground-paint group of 18,464 across the island, every member tested too (0.19 ms). #364 put the car groups at ~1.7 ms; the measured cost was 1.09 ms.
+
+**What happens:**
+- **The standing cars are put in area order** when the prefix is baked anew (city_render.cpp `sortByArea`), in 500 m squares. Within an area they keep the world's order. Their glass and cabin groups follow, since they are filled from the body group in its order, and the mid and far forms copy the near group's runs with its members.
+- **Each area's run gets its sphere** (`areaRuns`, worked out only when the prefix is baked anew, then kept). The cars after the prefix, those on a lane or with somebody at the wheel, are one more run, measured every bake.
+- **The renderer tests the runs before the members** (render_system `groupRunsToTest`): a run past the draw distance, wholly nearer than the minimum distance, or neither seen nor in the shadows' reach is passed over. Only the members of the runs left are blended (`blendLikelyMembers` takes the ranges) and culled one by one. Members past the last run's end are always tested.
+- **The parking outlines are laid out the same way**, once, where they are filled (`layOutByArea`).
+- No new index: the members stay in their own groups, and the runs are part of the group. `RT_NO_GROUP_RUNS=1` tests every member (the A/B).
+- `RT_GROUP_STATS` now also counts the entity walk by draw class (the entities visited and drawn), for #364's item 2.
+
+**Checks:**
+- `a_group_laid_out_by_area_tests_only_the_runs_it_may_draw` (unit): of three areas, only the one in view and the member past the runs are left; what is drawn is what testing every member draws; a run wholly nearer than the minimum distance is passed over; the blend takes the same ranges; a group with no runs is tested member by member.
+- `level_river_town_parallel_is_repeatable`: the state hash 8da1f14007bf9fe5 at 1, 4 and 24 threads, before and after. The drawn hash is the same at every thread count but changed (df29071268a2534d -> 4c267ae6f24dcd09): it hashes each group's members in order, and the standing cars and outlines are now in area order. No standing car missed, no kept prefix unlike a bake anew.
+- `near_tier_walkers_are_repeatable`: 897fcec871a0548b before and after. `near_tier_in_the_crowd_follows_the_player` (red, #373): the same five checks fail with the same numbers before and after, and its kept-prefix check holds.
+- traffic_lab_v2's parking check compared the outlines with the model's spaces in order; it now compares them with no order (sorted), since the outlines are in area order.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 116e67e8 against it, 150 s each, medians):
+
+| Spot | instance groups (ms) | car members tested | with RT_NO_GROUP_RUNS=1 |
+|---|---|---|---|
+| Tower view | 3.53 -> 2.81 | 45,522 -> ~6,650 (plus ~5,300 runs) | 3.49 |
+| Carrcombe | 3.03 -> 2.42 | | 3.10 |
+
+## ADR-0588 — The draw index passes over a drawable that has not moved since it was filed (2026-12-03, #364)
+
+**Words:**
+- *Stamp*: a hash of what a drawable was filed by -- its pose, mesh, draw class and distances -- kept in its slot of the draw index.
+
+**Why:** the draw index (ADR-0583's) re-files a slice of 4,000 entities and 4,000 groups every frame, so that a static thing that moves reaches its new cell within a few frames. Nearly all of them have not moved, and each was filed again all the same: its mesh bounds, its world box, the cell lookup. 0.79 ms a frame at the tower view.
+
+**What happens:**
+- **Each slot keeps its stamp** (draw_index.h `Slot::stamp`, `stampOf`). A drawable whose stamp is the one it was filed by, and which is still filed, is passed over. A moved, re-meshed, reclassed or re-distanced one has another stamp and is filed again as before. A mover's group (a sim body) goes to the short list as before, without a stamp: its bounds change every bake.
+- **The stamp is cheap**: the fields mixed a 64-bit word at a time. A first version hashed them a byte at a time, which cost what it saved (0.79 -> 0.76 ms).
+- Not caught: a mesh re-uploaded with new bounds under the same handle keeps its old cell box until it moves.
+
+**Checks:** the instancing, cull and group unit cases; the hash cases of ADR-0587 (this change was in the same build).
+
+**Measured** (as ADR-0587): the draw index's refresh 0.79 -> 0.27 ms at the tower view, 0.78 -> 0.26 at Carrcombe.
+
+## ADR-0589 — Three systems stop doing every frame what changes only when something does: the camera's lot count, the traffic sound's car list, the grass's tile scan (2026-12-03, #364)
+
+**Why:** #364 found CameraSystem::update at a flat 1 ms, grass at 0.85 ms and traffic audio at 0.8 ms in update(). The causes:
+- **The camera** counted every lot site of the city into a map, by recipe name, every frame, for the `lots?` answer, and then threw the count away unless somebody had asked in the last 5 s.
+- **Traffic audio** listed every car near the ear, the island's ~16,000 standing ones included (each looked up for its lane, its vehicle, whether it is anywhere), then skipped every one not on a lane: a standing car's engine is off.
+- **Grass**, with the camera still and every tile built, still asked every tile's distance and ground span of the camera every frame (the drop), then every tile round the camera again (the scan), and found what it had found the frame before.
+
+**What happens:**
+- **The camera** counts the lots only while somebody is asking (`answers_.secondsSinceAsked() < 5`). The answer is what it was.
+- **Traffic audio** asks `carsNear` for the cars on a lane only (`CarsListed::OnLane`): the same cars are heard.
+- **Grass** passes over the drop and the scan while it is still: the camera within a quarter metre of where it last scanned, no result arriving, nothing wanted at that scan, the same fields and generation. Any of those changing scans as before.
+
+**Checks:** the hash cases of ADR-0587 (the camera and audio changes were in that build; the grass change is render-side only). The grass's own log (`RT_GRASS_LOG=1`) shows no bare tiles.
+
+**Measured** (as ADR-0587, the per-system update times; under 0.05 ms the stats line does not print the system at all):
+
+| | Tower view | Carrcombe |
+|---|---|---|
+| CameraSystem | 1.03 -> under 0.05 ms | 1.03 -> under 0.05 ms |
+| Traffic audio | 0.58 -> under 0.05 ms | 0.58 -> under 0.05 ms |
+| Grass | 0.85 -> 0.005 ms | 0.85 -> under 0.05 ms |
+
+**ADR-0587 to 0589 together** (fps, noisy, the sim's step is most of the tower's frame): the tower view 31.5 -> 36.9 fps, Carrcombe 42.7 -> 62.1 fps.
+
+**Left (#364):** the entity walk (1.58 ms at the tower, 5,632 visited for ~417 drawn); the rays' hand-over (1.49 ms at the tower); CityRenderSystem::syncGroups (~8% of the tower's main thread, its own section timers ~1 ms a bake); command recording (1.94 ms) last.
+
+## ADR-0621 — The sea is as rough as its wind and its fetch make it: local wind, calm lees and bays, surf from the sea state, wind streaks, foam that lingers (2026-12-03, #380)
+
+**What it does:**
+- **The wind over each part of the sea** sets how rough that water is: the weather simulation's wind there (`WeatherSim::windAt`, ADR-0390/0611), not one wind for the whole sea.
+- **Sheltered water is calmer.** A bay, or the sea in the lee of the island, is gentler than the sea the wind brings in from the open ocean.
+- **The surf follows the sea state.** Breakers keep the island's one rhythm. Their spacing, how deep they break and how white they are come from the sea where they break. A windward beach rolls big; a lee shore barely laps.
+- **Foam streaks** lie along the wind in a strong wind.
+- **Foam lingers.** After a crest breaks, its foam spreads and thins over seconds, both on the beach and in the open sea's whitecaps, instead of switching off.
+- Glenn approved the work (2026-12-03).
+
+**Words:**
+- *Fetch*: how far the wind has blown over open water to reach a place. It is measured upwind to the first land on the sea map; with no land within `maxFetch` (20 km) it is the open ocean, unlimited.
+- *Development*: how far the sea has grown toward the sea that wind would raise given unlimited room, a *fully developed sea* (Pierson & Moskowitz 1964). How it grows with fetch is JONSWAP's measured law (Hasselmann et al. 1973): gH/U² = 0.0016 (gF/U²)^½, up to the fully developed 0.2433. At 6 m/s the sea is 60% grown after 30 km and full after 85 km.
+- *Sea state map*: a 256² texture over the sea map's square. Per texel: the wind's speed, the development, the fetch, and the breakers' spacing.
+- *Whitecap*: a wave crest breaking white in open water.
+
+**What happens:**
+- **The bake** (procgen/sea_state.h: `seaFetch`, `seaDevelopment`, `bakeSeaState`): for each texel, the local wind, then a march upwind in 50 m steps along that wind through the sea map's wet cells. It is pure and testable.
+- **SeaStateSystem** (after CloudMapSystem):
+  - It re-bakes on a worker when the weather's field hands over (at most every 10 s). With no simulation, it bakes from the one wind, again when that wind turns 10° or changes by 1 m/s.
+  - It puts the map in the sea material's emissive slot, which the sea's shader reads as its state.
+  - The sea entity carries a `SeaSurface`: the shared sea map and the bake's numbers (the level's `water.state`).
+- **The surf's rhythm is the island's, integrated.** The breakers' period comes from the island's wind (`surfPeriod`: 8 s at 6 m/s, growing as the square root of the wind, 5 to 14 s). The system advances the phase each frame and hands it to the shader in features[3].w.
+  - Why one rhythm: a period that varied by place would shear the crests further every minute, because time multiplies the difference.
+  - Why integrated: a period that changed while time/period was still read would jump every crest at once.
+  - Spacing may vary by place. It is static in time, so it doesn't shear.
+- **The shader** (mesh.frag):
+  - *Roughness* (`seaRoughness`): the wave trains' height, as authored at 6 m/s over an open sea, clamped 0.35–2.3 by the local wind, then times 0.3–1 by the development. It drives the wave normals and the surf.
+  - *Directions* stay the island's wind's. A heading that varied by place would bend any pattern laid along it by the distance from the origin, kilometres here.
+  - *Whitecaps* are cells of 9 m carried downwind. In each 5.5 s cycle a cell may break. The odds grow with the wind (none below 2.5 m/s) over a developed sea, as ADR-0337's were. A broken cell's patch grows from its centre while it fades (e^(−3.2·age)), and is broken into lace that coarsens as it ages. These replace the two noise sums the caps were thresholded from.
+  - *Streaks*: lanes along the wind, nearly straight, from noise that varies fast across the wind and barely along it. Each lane is broken into 5–20 m dashes carried downwind, in patches. They fade in between 8 and 14 m/s (Beaufort 5 to 7), scaled by the development, and only in open water (over 4 m deep, 60 m off the shore). A first cut stretched 2D noise twenty to one, which drew wavy wires.
+  - *Surf*:
+    - breakers break in water up to 4·√roughness m deep (4 m as authored at 6 m/s, 1 to 7 m), and are as white as the roughness makes them;
+    - their spacing comes from the map;
+    - behind each crest, the foam it broke into lingers through most of the cycle: e^(−2.5·age), in lace that coarsens and thins, seeded by the crest that left it.
+
+**Not changed:**
+- The sea's colour (step B) and its height (step C, vertex waves shared with the swimmer).
+- The rivers.
+- The sim: nothing in the sim reads the state map.
+- With no state map (pools, the offline tracer's scene, Metal/WebGPU), the sea reads the one wind, a developed sea, 24 m spacing and 8 s breakers, as before.
+
+**Checks:**
+- `the_sea_develops_with_its_fetch_as_jonswap_has_it`: 0.595 at 6 m/s over 30 km; full when unlimited; growing with fetch; slower in a gale;
+- `the_fetch_runs_upwind_to_the_land_and_the_lee_is_calmer`: an offshore wind 1 km out has 1 km of fetch; an onshore one has the open ocean's; the lee near the shore is less developed than farther out; the onshore sea is developed everywhere; the wind and the spacing are in the map;
+- `the_surf_period_follows_the_wind`: 8 s as authored, longer in a gale, clamped.
+
+**Measured** (the viewer, island_8_nature at 07:45, the same settings.json, RT_VSYNC=0, HEAD f4cdd695 against this patch alone, medians of 120-frame windows over 25 s; storm set by `weather storm now`):
+
+| Spot | camera | GPU scene (ms) | GPU total (ms) |
+|---|---|---|---|
+| Beach, fair | -1000 2.5 -6130, -4, 0 | 3.44 → 3.18 | 5.47 → 4.92 |
+| Mountainside, fair | -1000 905 1500, -6, 0 | 29.39 → 30.59 | 31.38 → 32.66 |
+| Windward beach, storm | -5700 25 2660, -14, 245 | 3.05 → 3.44 | 5.07 → 5.46 |
+| Lee beach, storm | 5790 25 -2700, -14, 65 | 3.20 → 3.59 | 5.20 → 5.61 |
+| Windward open sea, storm | -5700 80 2660, -12, 245 | 3.19 → 3.56 | 5.07 → 5.45 |
+| Lee open sea, storm | 5790 80 -2700, -12, 65 | 2.93 → 3.19 | 4.88 → 5.12 |
+
+- In a storm the whitecap cells and the streaks cost ~0.3–0.4 ms of a full screen of sea. In fair weather (no streaks, few caps) the sea is no dearer: the caps' two noise sums are gone.
+- The mountainside's +1.2 ms is within its noise: 6 windows, the terrain's shading.
+- The sea state map bakes in 50–67 ms on a worker.
+- **Shots:** `~/Pictures/Raytracer/sea/A_base_*.png` and `A_new_*.png` (fair beach, fair mountainside; storm windward and lee, beach and open). In the storm the windward sea has whitecaps, wind lanes and big surf, while the lee shore's sea is calm with a small surf.
+
+**Since then (2026-12-03, after review): whitecaps on the crests, lanes without a lattice.** Looking at the windward storm shot, the coordinator found three problems:
+- the caps and streaks sat on a visible grid receding to the horizon;
+- the caps were evenly spread round dots;
+- the overlay read 18.7 ms where the base read 9.4 ms.
+
+Fixed:
+- **The caps break on the long wave trains' crests**, the very crests the normals draw. One train helper, `seaTrain`, gives the normals and the caps the same phase, heading, crest bend and wave-group patch.
+  - Most break on a group's big crests.
+  - The foam rises just before a crest and spreads and thins behind it until the next one: e^(−3.5·age), with a coarser, sparser lace as it ages.
+  - Nothing jumps where the cycle wraps: the threshold's spread term is 0 at the crest from either side. A first cut keyed on the raw age drew hard crest-line edges.
+  - Their shape is a domain-warped fbm sheared against the wind's frame, plus a finer noise. It comes out ragged, stretched downwind, with no lattice line-up.
+  - The 9 m cell hash (the grid, and the dots) is gone.
+- **The streak lanes** come from two octaves of noise across the wind, bent by a slow warp, widened to the pixel (`fwidth`). Their dashes are an fbm on a sheared domain, so no row of value-noise cells lines up across the lanes.
+- **Both were prototyped offline** by emulating the shader's hash, value noise and fbm in numpy (bit-exact float hashing), rendered as top-down 300 m tiles before building.
+- **The overlay's 18.7 ms** is the whole frame's time, which here is CPU-bound and varies from run to run (68–131 fps between runs at the same pose). RT_GPU_TIMES at that pose reads 5.31 ms GPU total.
+- **Cost:** the crest-tied caps run two train phases plus one fbm. The storm's windward open sea is 5.88 ms GPU total against the first cut's 5.45 (+0.4 ms); fair weather is unchanged.
+- **Shots:** `~/Pictures/Raytracer/sea/F_island_storm_*.png` against `A_new_storm_*.png`.
+
+## ADR-0622 — The `buses?` answer is written when somebody asks, not every bake (2026-12-03, #364)
+
+**Why:** CityRenderSystem::syncGroups, the bake of what the city draws, ran on the frame's last two fixed steps and cost ~1.2 ms a bake at the tower view. Its largest part was the `buses?` answer (ADR-0485): a line of text for every bus, sorted and joined into one string, 0.38 ms a bake, written whether anybody was asking or not.
+
+**What happens:** the answer is written every bake while somebody has asked one of the system's questions in the last 5 s, else once in 30 bakes, so a first question finds it at most about a second old. The bus boards themselves are drawn every bake as before. No test reads the answer.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 556ed29c against it, 150 s each, medians): the bake's lamps-and-boards section (car lamps, the distant forms' copy, bus boards, bus doors) 0.58 -> 0.36 ms a bake at the tower view, 0.60 -> 0.38 at Carrcombe.
+
+**Profiled, left:** the rest of the bake at the tower view, a bake: the parked cars' bake (syncCarEntities) 0.27-0.45 ms, the signal heads 0.27 ms (already a parallel phase), the distant forms' copy 0.11 ms.
+
+## ADR-0623 — The rays' near scene is handed over in its two halves: the static one resolved again only when it is picked again (2026-12-03, #364)
+
+**Words:**
+- *The rays' near scene* (ADR-0376, ADR-0583): the instances a reflection ray may hit, nearest first -- the static world near the camera, picked again every 5 m or 60 frames, and the movers (the city's cars), every frame.
+- *Resolving* an instance: the backend finds its mesh's buffers, their device addresses and its material's row for the rays' hit shading.
+
+**Why:** every frame the engine merged the two halves into one list -- 15,800 instances at the tower view, each a mesh handle, a matrix and a whole material -- and the backend resolved every one again, two device-address queries each. The static half had not changed since its pick. 1.59 ms a frame at the tower view.
+
+**What happens:**
+- **The engine hands over both halves as they are** (`Renderer::setRayScene`): the static half with a revision, bumped at each pick, and the movers.
+- **The backend keeps the static half resolved** (vulkan_renderer.cpp: `rtStatic`, its rows and distances in step) and resolves it again only when the revision changes; the movers are resolved every call. It merges the two by distance into the list RtScene builds from, nearest first as before (a static instance ahead of a mover at the same distance, as the engine merged them), each instance's custom index its row's.
+- **A removed mesh leaves the kept half too** (`removeMesh`), as it leaves the merged list.
+- `setRayInstances` and the engine's merged `rayList_` are gone.
+
+**Checks:** the viewer at the tower view and Carrcombe draws the reflections as before (the A/B's runs); the backend's instance counts are on the RT_DUMP_STATS `[rt] near scene` line.
+
+**Measured** (as ADR-0622): the rays' near scene 1.59 -> 0.78 ms a frame at the tower view, 0.59 -> 0.53 at Carrcombe (fewer static instances there). The backend's share of the main thread's samples 4.4% -> 2.5% at the tower view.
+
+**Left:** the merged list and its rows are still written whole each frame (16k instances, ~2.5 MB), and the rows uploaded whole; and memcpy is still 4-7% of the main thread's samples, mostly not here.
+
+## ADR-0624 — A drawable that stood still since the last step is drawn at its pose, without the blend (2026-12-03, #364)
+
+**Why:** the entity walk (#364's item 2: 1.58 ms at the tower view, 5,634 entities visited for ~417 drawn) blends every entity between its last step's pose and this one's by the frame's interpolation (`lerp`: a slerp of the orientation) before it tests it. Nearly every one it visits is a building piece, a lot's ground or furniture that never moves, and the blend of a pose with itself is the pose.
+
+**What happens:** when the entity's PrevTransform is the same as its Transform, byte for byte, it is drawn at its Transform's matrix; otherwise it is blended as before.
+
+**Measured** (as ADR-0622): the entity walk 1.58 -> 1.47 ms at the tower view, 1.37 -> 1.29 at Carrcombe.
+
+**Profiled, left (item 2):** at the tower view the walk visits 3,994 structure entities to draw 320, 698 unclassed ones (on the index's short list, visited every frame) to draw 9, and 435 lot pads (ground paint) to draw none.
+
+## ADR-0612 — The rain map: what the rain reaches, drawn from straight above with the shadow machinery (step 2 of #377) (2026-12-03)
+
+**What it does:** while it rains where the camera is, the renderer keeps one picture of the world drawn from straight above, round the camera: a rain map. Where the map sees a point, the rain reaches it. Under a roof, an awning, a bus shelter or a tree's canopy, it stays dry. Every later step of the rain plan reads this one answer: wetness (step 3), puddles (5) and people getting wet (6). While it is dry the map is not drawn and nothing reads it.
+
+**Words:**
+- *Rain map:* the shadow depth array's one extra layer (`RAIN_LAYER`, after the four cascades). It is drawn by the same shadow pipelines, from an orthographic box looking straight down (`computeRainFit`, cascade_fit.h):
+  - 160 m each way round the camera, 2048² (about 16 cm a texel);
+  - its eye 600 m over the camera, reaching 600 m under it.
+- *Under the open sky* (`rainOpen(worldPos, N)`, lighting_common.glsl): 1 where a point is the first thing the rain map saw there, to 0.3 m of depth; 0 under cover. Outside the map's square, or while it is dry, it is 1 (open). It reads the shadow array 3x3 (PCF, as the cascades do), so a roof's edge is a straight soft line, not the texels' steps.
+  - *Off the surface:* it reads 0.25 m out along the normal (as the shadows' normal bias), so a roof reads the air just over it, not its own depth. The normal is the surface's own (`geomN`), not the normal-mapped one: a brick's relief scattered a wall's push outward into speckle.
+  - *A wall* (steep: |N.y| under 0.3, blended out by 0.5) can't be judged at its own point: seen from above it is edge-on, and the first try (0.25 m out) striped facades orange and blue. It reads the air outside it instead, pushed out level along its normal by max(0.6 m, 4 texels), at the same height. The question is "is the sky open outside this wall?": a facade under the open sky is open, one under an eave or an awning covered. How wet a wall gets (the rain the wind drives on it) is step 3's.
+- *A step:* the map's centre snaps to a 16 m grid. It is drawn again only when the camera has moved onto another grid point, or when the rain has just begun. Between draws it is left as it is: no pass at all.
+
+**What covers:** what stands still.
+- The ground, buildings and their roofs and awnings, scenery (trees, with their alpha-cut leaves), furniture and prefabs (a shelter's roof).
+- Not the sim's moving bodies (cars, buses, trains), walkers, ground paint, overlays or grass: a car passing would leave a dry patch where the map was last drawn.
+- Each draw whose sphere meets the square goes in whole (no per-member cull; it is drawn rarely).
+
+**Where it is:**
+- vulkan_renderer.cpp: the shadow image has one more layer, with its own view and framebuffer.
+- `buildShadowDraws` makes the rain list, only on a frame it is drawn.
+- `recordShadowPass` draws it, or skips it, after the cascades. The cascades and the rain share one depth-list recorder (`recordShadowList`, split out of `recordShadowPass`).
+- `setLights` makes the fit and fills the globals (`rainVP`, `rainMap`: on, mm/h, the depth bias, the layer).
+- The rain at the camera reaches the renderer as `Renderer::rainAtCamera`. WeatherSimSystem sets it each frame from the weather's field at the camera (ADR-0611).
+- `rain <mm/h>|off` holds it for shots and tests (`Renderer::rainForce`).
+- Debug view 11 (`view 11`): blue where the rain reaches, orange under cover, grey while it is dry.
+
+**Tests:**
+- `rain_fit_looks_straight_down_round_the_camera_on_a_grid` (new):
+  - the centre snaps to the 16 m grid;
+  - two cameras within a step get the same box, and one a step on gets the next;
+  - the camera's ground is the map's middle;
+  - a roof is nearer the eye than the ground under it;
+  - the map's +y is north;
+  - a sphere 150 m off is in the box and one 200 m off is not.
+- Unit tests: `rain_fit` 1/1, `weather_sim` 6/6. The command list (web/engine/commands.json) gains `rain`, and `view` gains 11.
+
+**Measured** (island_8_nature, the viewer with RT_GPU_TIMES=1 and RT_VSYNC=0, at the bus shelter (-3929.5 14.6 -503, pitch -12, yaw -20), still; medians of 120-frame windows):
+
+| | shadow stage (GPU ms) | the cascades' sum |
+|---|---|---|
+| dry (`rain 0`) | 2.53 | 2.53 |
+| raining (`rain 3`), the map kept | 2.52 | 2.53 |
+| raining, the map drawn every frame (`RT_RAIN_EVERY_FRAME=1`) | 3.40 | 2.59 |
+
+- **Dry, it costs nothing:** there is no pass, no draw list and no read.
+- **Raining, between draws, it costs nothing:** the map is kept as it is.
+- **One draw of the map costs about 0.8 ms of GPU.** It is drawn when the rain begins and again only when the camera moves a 16 m step: about one frame in a hundred at walking pace, more often from a car.
+- The scene stage does not change: debug view 11 is the map's only reader so far.
+- The earlier 2 fps and 16 fps on the overlay were not the pass: they were teleport frames (streaming at the new place) and another viewer running at the same time.
+
+**Seen** (`view 11` with `rain 3`; ~/Pictures/Raytracer/rain/):
+- `rainmap_bus_shelter_v2.png`: under the shelter roof the ground, the back panel and the bench are covered. The roof's edge on the ground is a straight soft line, no longer the texels' steps (the first try, `rainmap_bus_shelter.png`, read one texel unfiltered).
+- `rainmap_street_trees_v2.png`: under the trees, dappled covered patches where the leaves are. The facades now read open; only the window bays recessed under the floor above read covered. In the first try (`rainmap_street_trees.png`) they read orange striped with blue.
+- `rainmap_street_eaves_v2.png`: the street's facades read open. The near building's wall reads covered under its deep cornice, while the pilasters standing out from it read open. The first try's speckle there, the normal map, is gone (`rainmap_street_eaves.png`).
+- `rainmap_awning.png` and `rainmap_awning_normal.png`: a shop awning over a pavement covers the ground under it (taken before the wall fix).
+- Seen in passing: people standing under the shelter read blue in view 11. They are not in the map (they move), and whether a person is under cover is step 6's question, to be answered from the map at their head, not from their own surface.
+
+**Not yet** (#377's plan, steps 3–7): wetness and drying that read the map, then materials by porosity, puddles, people getting wet, drops and sound.
+
+## ADR-0630 — The sea takes the colour of its sky: blue in sun, grey-green under an overcast, near black in a storm (2026-12-03, #380)
+
+**What it does:** the deep water's body colour follows the weather. It is the level's water colour under a fair sky, a grey-green under an overcast and near black in a storm, blending as the weather eases from one to the next. Before, it was the level's one colour in every weather, so a storm's sea stayed holiday blue.
+
+**Words:**
+- *Body colour*: the colour of the water itself, which the depth grading (shallow teal to deep), the foam and the sky's reflection sit on. The reflection already followed the sky; the water's own colour did not.
+- *WeatherNow*: the weather's eased state, what the sky draws (weather_cycle.h). The sea reads its cloud cover (`live.coverage`) and its rain where the cloud is whole (`live.rainRate`). It doesn't do a second weather lookup.
+
+**What happens:**
+- `seaBodyColor` (procgen/sea_state.h) blends three colours. The storm weight is smoothstep(3, 9 mm/h) of the rain rate. The overcast weight is smoothstep(0.45, 0.85) of the cloud cover, times one minus the storm weight. The clear weight is the rest.
+- **The colours are data** in the level's `water.weatherColors`: `overcast` and `storm` as [r g b], with `overcastCover` and `stormRain` as [lo hi]. Clear is the level's `water.color`. Defaults:
+  - overcast (0.022, 0.034, 0.030): a little darker than the island's clear (0.012, 0.05, 0.08), the blue taken out and the green kept;
+  - storm (0.006, 0.009, 0.010).
+- **It tints the whole palette, not only the deep water.** The sea's depth grading puts most of its colour in its own constants (the teal of the shallows and the mid-depths), not in the material's colour. A first cut that changed only the albedo left a storm's sea holiday blue. So SeaStateSystem hands the shader the weather's colour divided by the level's, per channel (`seaTint`, features[1].xyz for the sea's rings, which have no top layer), and surfWater multiplies the graded colour by it before the foam. The foam stays white.
+- The material's albedo stays the level's colour, so the blend never feeds on itself.
+- With no weather (WeatherNow inactive), the sea is the level's colour, as before.
+
+**Checks:** `the_sea_takes_the_colour_of_its_sky`: fair gives the level's own colour, overcast (cover 0.95, a 1.5 mm/h drizzle) the overcast colour, a storm the storm colour; a blend lies between its ends; the storm is the darkest.
+
+**Shots:** `~/Pictures/Raytracer/sea/F_island_{fair,overcast,storm}_windward_open.png`, the same pose (-5700 80 2660, pitch -12, yaw 245) under `weather fair|overcast|storm now`: a blue-teal sea, then grey-green, then near black. The sky's own clouds lag the switch, and that is the cloud map's (CloudMapSystem), not the sea's. GPU cost: none measurable (one multiply).
+
+## ADR-0625 — The draw index's cells are 70 m, not 200 m: a frame passes over fewer drawables it cannot see (2026-12-03, #364)
+
+**Words:**
+- *The draw index* (ADR-0583): the static drawables -- buildings' pieces, scenery, furniture, ground paint, and the static instance groups -- filed by where they stand in square cells; a frame tests each cell's box and visits only the members of the cells it can see or whose shadows can reach what it sees.
+
+**Why:** #364's item 2, the entity walk: at the tower view it visited 5,652 entities a frame to draw ~417. Of the 3,994 buildings' pieces it visited, 2,213 were out of view and out of the shadows' reach: they stood in a 200 m cell the camera could see a corner of. At Carrcombe the lot pads (908 visited, 4 drawn) were the same.
+
+**What happens:** the cell is 70 m on a side (draw_index.h `kCell`). More cells are tested a frame, each a box against the view, and far fewer members are visited for nothing. The groups filed in cells (the lot trees, the furniture) gain the same way.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, base0564 at 583e55dd with the cell size switched for the A/B, 120 s each, medians, ms a frame):
+
+| Cell | Tower: entities visited | entity walk | group walk | Carrcombe: entities visited | entity walk | group walk |
+|---|---|---|---|---|---|---|
+| 200 m | 5,632 | 1.50 | 2.83 | 4,752 | 1.30 | 2.39 |
+| 100 m | 4,224 | 1.48 | 2.56 | 3,475 | 1.16 | 1.90 |
+| 70 m | 3,797 | 1.51 | 2.48 | 2,915 | 1.11 | 1.70 |
+
+The two walks together: 4.33 -> 3.99 ms at the tower view, 3.69 -> 2.81 ms at Carrcombe. At the tower view the entity walk itself does not move: the visits saved are paid for by the more cells tested.
+
+**Left (item 2):** the 698 unclassed drawables on the index's short list, visited every frame (9 drawn at the tower view); classifying them is their owners' job (a draw class per kind).
+
+## ADR-0631 — The island stands on a real seabed: a beach's shelf, the continental slope, the ocean floor, sandbars and reefs (2026-12-03, #380)
+
+**What it does:** past the coast, the island's ground is a real sea floor instead of one flat shelf 45 m down. It has:
+- a beach that deepens the way beaches do;
+- a shelf out to about 1.5 km;
+- the continental slope down to an ocean floor 3 km deep, which runs on past the old ±10 km edge;
+- sandbars along the coast and reefs on the shelf.
+
+The waves break over the bars and reefs as well as at the shore, and the floor looks the part: sand in the shallows, rock on the reefs, silt deeper down. The land is exactly as it was. Glenn approved it (2026-12-03).
+
+**Words:**
+- *Shelf*: the shallow floor fringing a coast, here 0 to `shelfDepth` (45 m) over `shelfWidth`. *Continental slope*: the steeper drop from the shelf's edge to the ocean floor (`oceanDepth`, 3 km) over `slopeWidth` (8 km).
+- *Dean's profile* (Dean 1991, the equilibrium beach): depth grows as the distance offshore to the power 2/3, so a beach shoals quickly at the waterline and flattens out to sea. Here it is softened at the face (`faceSoft`, 60 m) so the beach face isn't a cliff.
+- *Sandbar*: a low ridge of sand parallel to the coast, where the surf breaks first. Here there are `bars` of them, the first `barFirst` (120 m) out and each next `barGrowth` (1.9) times as far, `barHeight` (2 m) high and `barWidth` (25 m) wide, broken along the shore. A bar has to outgrow the beach's own slope to leave a trough behind it. At 1.4 m by 35 m it was only a bump on the slope and broke nothing.
+- *Reef*: a patch of rock on the shelf rising to `reefTop` below the surface. Here the reefs are the upper tail of a warped fbm, over `reefCover` (12%) of the shelf between `reefFrom` and `reefTo` offshore, their edges broken by a finer noise. The cut for that share is the noise's quantile (its value is about 0.5 ± 0.07). The first cut used ridged noise, which drew winding worms across the shelf in the lab, not reefs.
+- *Offshore distance* (`islandOffshore`): metres out from the coast. The island's land field couldn't give it, because it saturates at the open sea's −0.12 a few hundred metres out (the peninsula's lobe sets it there).
+
+**What happens:**
+- **One seabed: terrainBaseHeight's sea branch** (terrain.cpp `seabedHeight`), when the level's `terrain.island.seabed` block is present. The terrain mesh, the baked pyramid, the colliders, the sea map, the swimmer's water and the shading all read that one function. All the numbers are data in that block; the defaults are above.
+- **The land does not move.** Only the branch for land ≤ 0 changes, so every point above the sea is bit for bit what it was. The coast, the beaches and the lots stay put.
+- **The rivers' mouths** keep their carved shelf channels (hydrology onShelf, ADR-0114). The carve comes after the base height, so a channel cuts through the bars.
+- **The open ocean beyond** (`SeaMap::outer`): the sea map gains a coarse twin, 200 m cells out to ±60 km, sampled from the same terrainBaseHeight. Past the fine map's edge the shader and the CPU read it, rather than running the edge texel on. It is drawn from the metallic-roughness slot, its cell in features[2].x. On by default with a seabed; `water.outer` {cell, halfWidth} tunes it.
+- **Breaking over the bars and reefs:**
+  - the sea map's alpha now holds the distance offshore uncapped (to 4 km; the shore distance stops at the surf's 120 m band);
+  - the surf breaks wherever the water is shallower than its breaking depth (ADR-0621), and lays its crests along that distance;
+  - a bar or a reef far out gets its own lines of white water.
+- **The floor's look** (ground_cover.cpp): with a seabed, the reefs are rock (`seabedReefAt`), and below about 8 m the sand gathers silt, the dirt layer, by 25 m.
+- **Harbours are not here.** Deep water to moor in is dredged by the harbour itself, as earthwork when it is placed (#383). The base terrain can't depend on the towns, because the towns are planned from it.
+
+**The rebake:** the ground's cache key hashes the terrain block (ADR-0113), so a level gets the seabed, and rebakes, only when its JSON gains `island.seabed`. No code tag is bumped.
+- island_8_nature gains it in this commit: one rebake, which I pre-bake with rt_bake.
+- The island planner (island_world.cpp `islandTerrainBlock`) now writes the same block, so a re-plan keeps it.
+- Tuned first on a lab level, island_8's shape without towns, forest or weathering. It was for tuning only and is not committed.
+- Other island levels (island_8_rocky, island_8_weathered) are untouched until re-planned.
+
+**Not changed:** levels without `island.seabed`; the land; the rivers; the sim (the swimmer reads the same sea cells).
+
+**Checks:**
+- `the_seabed_leaves_the_land_exactly_as_it_was`: on and off, every land point of island_8 on a 97 m grid is bit for bit the same, the open sea is deeper, and no sea point stands above the water.
+- `the_seabed_is_a_shelf_a_slope_and_an_ocean_with_bars_and_reefs`: out from the windward coast, the beach face, the shelf edge, the ocean floor (also at 40 km), a bar near the first or second, and reefs on the shelf.
+
+**Measured:** the seabed adds no per-pixel work beyond the surf's own, which now also runs where bars and reefs make the water shallow enough far from the shore. Island numbers follow the rebake.
+
+**Shots** (the lab, `~/Pictures/Raytracer/sea/`):
+- `F_island_fair_shelf_above.png` is the old flat shelf;
+- `L_lab_*` shows the first reefs, winding worms;
+- `L2_lab_*` shows the patch reefs and the bars, with breakers over them in a storm (`L2_lab_storm_shelf_above.png`);
+- `L2_lab_fair_edge_high.png` shows the ocean floor past ±10 km, no edge.
+
+**Follow-up (2026-12-03, after the island's first runs; the review, and Glenn seeing 7–11 fps over the waves):**
+- **The "Measured" line above was wrong.** On the island, the seabed made a sea view's scene pass 3.8 → 6.7 ms (fair, windward, open sea) and 4.1 → 7.2 ms (storm). The cost was shading the sea floor, not the surf. The floor under the sea is ground (TerrainLayers), so it was shaded layer by layer (sand, rock reefs, silt, the macro relief) and then the sea drew over it. The sea absorbs 0.6 a metre, so under about 9 m of water none of that shows. The old flat shelf was one cheap sand layer. A split with the floor below −1 m left unshaded put the scene pass at 2.6 ms, and with the far surf off at 6.46 against 6.49 ms, so the surf over bars and reefs costs about nothing. (The 7–11 fps itself was the city reopening while another program held the GPU: every pass ran 3–4× slow, and the same views ran 56–117 fps a minute later.)
+- **Ground the sea hides is filled dark** (mesh.frag, at the top of main): a TerrainLayers fragment more than `SEA_HIDDEN` under the sea's level is written black, with its normal kept for the G-buffer, and returns. `SEA_HIDDEN` = ln 255 / `SEA_ABSORB` + 3 m ≈ 12 m: through that much water less than 1/255 of the floor shows, and the 3 m allows for a storm's trough. `SEA_ABSORB` is now the one constant the sea's own opacity reads too. The sea level reaches the shader as the ground material's `seaLevelOver` (features[2].w, from TerrainParams::seaLevel; −1e30 without a sea). The fill applies only while the camera is more than 5 m above the sea, so a swimmer sees the whole floor. The reflection probes' capture (PROBE_CAPTURE) still shades everything.
+- **Measured, island, GPU per frame, seabed before → after the fill:** fair windward open 7.85 → 5.47 ms, storm windward open 9.07 → 6.56 ms, fair shelf from above 9.04 → 6.52 ms. Before the seabed these were 6.07, 5.90 and 5.72 ms.
+- **The staircase:** a sea-map cell the map called dry was discarded whole, so along a shallow coast the sea's edge drew in 25 m steps. A dry cell is now left out only where the ground is clearly above the water, and the wet-or-dry edge between cells follows the bilinear shore (`storm_shelf_low`).
+- **A calm leaves the reefs alone:** beyond the beach's own 110 m, only a sea rough enough breaks on a bar or a reef (smoothstep 0.6–1 of the roughness), and the faint broken-water wash belongs to the beach. In a calm, wide pale washes had lain over reefs a kilometre out.
+- **Can show:** looking out from shallow water over a steep drop (a reef's edge), a floor point deeper than 12 m can lie behind a sea pixel whose own depth is shallow. It then shows dark rather than as a dimmed floor. The shelf and low shots show none.
+- **Shots** (`~/Pictures/Raytracer/sea/`): `B2_island_*` is the seabed before this follow-up and `C3_island_*` after it (C3 also has ADR-0632's waves), at the same poses. `S_{BASE,SPLIT_NO_UNDERSEA,SPLIT_NO_FARSURF,BOTH}_island.json` hold the split's numbers.
+
+## ADR-0613 — The ground gets wet in the rain and dries after it: one wetness an area, in the weather simulation (step 3 of #377) (2026-12-03)
+
+**What it does:** while it rains, the ground and everything standing on it gets wetter, soaked within a quarter of an hour of moderate rain. After the rain it dries: in about an hour on a mild, breezy, sunny afternoon, all night on a still humid one, not at all in a frost. Where the rain map (ADR-0612) says a point is covered (under a roof, an awning, a shelter, a canopy), it stays dry. Step 4 (ADR-0614) is how that looks.
+
+**Words:**
+- *Wetness:* one number, 0 dry .. 1 soaked: the water a surface holds as a share of what it holds soaked (`soak_mm`, 0.6 mm [~]). More rain runs off.
+- *Evaporation* (`evaporationMmH`, sky/wetness.h): mm an hour leaving a wet surface. Dalton's law's shape: the air's dryness (1 − relative humidity) × (1 + 0.15 per m/s of wind) × (1 + 2 in full sun) × doubling every 10 C warmer, at 0.32 mm/h for still dry air at 15 C in the dark [~]. None at or below freezing (snow is later).
+- *Sunlight* here: the sun's height (the simulation's `sunUp`) × (1 − 0.7 × the cell's cloud).
+
+**Where it is kept:** one value a cell of the weather simulation (`WeatherSim::wet`, 256² over the island, ~250 m cells), not one an object. Each sub-step a cell is filled by its rain and emptied by its evaporation, in its own air: its humidity, its wind, its cloud, and the hour's air temperature at its height (`temperatureHereC`, ADR-0611; the hour's air now rides `WeatherSimInputs::air`). A dry cell in no rain is left alone, so on a fair day the field stays exactly 0 and nothing else changes. Teleporting, the camera finds the place's own wetness at once.
+
+**How it reaches the screen:**
+- WeatherSimSystem sets `Renderer::wetAtCamera` each frame from the camera's cell (bilinear), beside the rain (ADR-0612).
+- The rain map is kept while the ground is wet, not only while it rains, so a drying street still knows what was covered.
+- `wet <0-1>|off` holds it, for shots and tests (`Renderer::wetForce`).
+
+**The data** (assets/scripts/wetness.lua, read once; scripting/wetness_lua.cpp): `soak_mm` and `dry` = { base_mm_h, wind_per_ms, sun, double_per_c }. Bad values are refused with what is wrong, and the defaults stand.
+
+**Tests** (tests/test_wetness.cpp; the unit suite passes):
+- `wetness_soaks_in_minutes_of_rain_and_dries_by_the_weather`: 3 mm/h soaks it in 12 minutes; a soaked street dries (to 0.05) in 55 minutes on a mild breezy sunny afternoon (18 C, 5 m/s, 65%), in 22 hours on a still humid night (10 C, 1 m/s, 90%), never in a frost; sun, wind, warmth and dry air each hasten it; saturated air dries nothing.
+- `weather_sim_the_ground_wets_in_a_storm_and_dries_after`: a fair day leaves every cell exactly 0; two hours of storm wet the island's land to 0.65 on average, soaked where it pours; three sunny hours after, 0.12.
+- `wetness_lua_reads_and_refuses_what_is_wrong`.
+
+**Cost:** the weather step on its worker thread: one more pass inside the cloud loop, only over wet or raining cells. Nothing on a fair day.
+
+## ADR-0614 — Materials look wet by their porosity: porous ones darken and smooth, the rest take a sheen, and the reflections show it (step 4 of #377) (2026-12-03)
+
+**What it does:** a wet surface looks wet. Brick, concrete, asphalt, pavement and soil darken a lot and lose their roughness as water fills their pores; once soaked, a film of water on top makes them smooth enough that the street reflects (the reflections already there: SSR, the probes, the rays). Grass and leaves darken a little. Glass, metal and paint do not darken: they take the film from the first drops, a sheen. A wall keeps less of the film than a flat surface, since the water runs off it. Under cover nothing changes.
+
+**Words:**
+- *Porosity* (wetness.lua `porosity`, by the material's `surface`; `classes` for a material with none): 0 takes no water in (a sheen only), 1 soaks and darkens most. Brick 0.85, concrete and pavement 0.75, asphalt 0.7, cobbles 0.65, stucco and roof tiles 0.6, wood 0.45, the natural ground 0.8, grass 0.25, foliage 0.2, paint 0.1, marble 0.15, metal and glass 0 [~ estimates, ordered as Lagarde's table].
+- *Soak:* `smoothstep(0, soaked_at, wetness) × porosity`, the pores filling first (full at 0.6).
+- *Film:* `smoothstep(film_from × porosity, 1, wetness)`: a porous surface's film forms once its pores are full (from 0.35), a sealed one's from the start; times `wall_film` (0.4) on a wall, 1 on the flat (by the geometric normal's y); times the surface's share of it (`film`: the natural ground 0.1, grass 0.3, foliage 0.6, carpet and fabric 0, the rest 1). Soil soaks the water in and grass blades break it up: the first shots, with every flat surface keeping the whole film, turned a soaked lawn into a pond.
+
+**The shading** (mesh.frag, after the material's roughness is final, before the specular anti-aliasing; Lagarde, "Water drop 2: rendering wet surfaces", 2013):
+- the albedo × mix(1, `darken` 0.45, soak);
+- the roughness × (1 − `porous_smooth` 0.3 × soak);
+- then toward the film's roughness (`film_roughness` 0.07) by the film, never rougher than it was;
+- and the shading normal back toward the face's by the film: the water fills the fine relief. Without it, bumpy asphalt under a mirror-smooth film glittered like sequins (the first shots); with it, the street mirrors the cars.
+- The wetness at a point is the camera's area's (ADR-0613) × the rain map's `rainOpen` there (ADR-0612). So a covered point stays dry, the edge of a shelter's roof is soft, and a wall under an eave stays dry while the one beside it in the open is wet.
+- Not the sea or a river (already water), not indoors (FLAG_INDOOR), not when dry: the whole block is skipped while `g.wet.x` is 0, which it is unless the ground is wet at the camera.
+- A material with no surface id: grass by FLAG_GRASS, foliage by FLAG_FOLIAGE or an alpha-cut card, glass by metallic > 0.85 at roughness < 0.1 (curtain-wall glass), metal by metallic > 0.5, else paint.
+
+**The rain map's read** (`rainOpen`, ADR-0612) went from 9 compare reads to 4, each 0.75 texel off the point: each is the hardware's bilinear 2x2, so the footprint is still 3x3 texels, and every wet pixel pays it. The shelter's dry patch keeps its soft straight edge.
+
+**The data:** wetness.lua `look`, `porosity`, `classes` (scripting/wetness_lua.cpp checks each: 0..1, a surface that exists, the film's roughness 0.02..1). WeatherSimSystem hands the look to the renderer once (`Renderer::wetLook`); setLights packs it into the globals (`wet`, `wetLook`, `wetClass`, `porosity[6]`, by surface id).
+
+**Measured** (island_8_nature, RT_GPU_TIMES=1, RT_VSYNC=0, a street at -3940 16 -535 looking along it, still; medians of 120-frame windows):
+
+| | scene (GPU ms) | SSR + rays | total |
+|---|---|---|---|
+| dry (`wet 0`) | 6.25 | 0.44 | 9.65 |
+| soaked (`wet 1`) | 6.80 | 1.19 | 11.0 |
+
+- Soaked costs about +0.55 ms of shading (the rain map's read on every outdoor pixel, then the few lines of the look; 9 reads cost +0.7) and +0.75 ms of reflections: the wet surfaces are smooth enough that SSR traces them. That second cost is the wet look itself.
+- Dry, the whole block is skipped: the frame is as before step 3.
+
+**Seen** (~/Pictures/Raytracer/rain/wet/; `wet` held, `rain 0`, overcast at 11:00):
+- `shelter_dry` / `shelter_soaked` / `shelter_drying` (0.4): the pavement darkens, the lawn darkens a little, and the ground under the shelter's roof stays dry, its edge soft. The steel frame and the glass take only a sheen.
+- `street_dry` / `street_soaked`: the wet asphalt mirrors the parked cars; the stucco wall and the pavement darken; the glass towers do not.
+- `brick_street_dry` / `brick_street_soaked` / `brick_street_drying_0.5` / `_0.2`: brick, stucco and pavement darken; the street mirrors the cars; the lawn darkens without turning into a mirror. Drying, the film goes first (at 0.5 the street no longer mirrors) and the darkening last.
+- `cars_dry` / `cars_soaked`: the cars' paint and chrome take a sheen and do not darken; the asphalt mirrors them.
+- The first tries, kept: `street_soaked_glitter` (before the film flattened the normal) and `brick_street_soaked_lawn_too_glossy` (before the film's share by surface).
+- People are not shaded wet yet: step 6.
+
+**Follow-up (2026-12-03, from the coordinator's look at the street pair):** soaked paving read lighter and hazier than dry, its tile bevels and grout gone.
+- **The bevels:** the film now evens out only the procedural micro-relief (asphalt's, the terrain's, `applySurfaceRelief`) and keeps the material's own normal: a paving's baked bevels and joints stay, the grout darker. The asphalt still mirrors the cars.
+- **The haze:** the film reflects as water does, 2% head-on instead of a dielectric's 4%, so a steep look shows the darkening, the sky mostly at grazing angles.
+- **The lighting:** the first pair was shot while the weather was still easing from sun to overcast, so the whole scene changed between the shots. Reshot with clouds off and the clock held, in the order dry, soaked, dry: the near paving's mean is 84 dry, 59 soaked, 90 dry again (the two dry shots differ by ~5, the exposure settling). `street_dry_v2`, `street_soaked_v2`, `street_dry_v2_after`.
+- **The frame time:** the overlay's 22 against 49 ms were the frames after the camera's jump to the pose. At the pose, held: the frame 16.2-18.2 ms dry and 16.5-18.2 soaked (CPU-bound: the city sim's step), the GPU 9.9 against 11.1 ms (RT_DUMP_STATS, RT_GPU_TIMES).
+
+## ADR-0615 — Puddles: standing water in the gutters and the dips once the ground is soaked, mirrors with rain rings (step 5 of #377) (2026-12-03)
+
+**What it does:** once the ground is soaked (ADR-0613), water stands where it pools: along a street's gutters beside each kerb, and in the low spots of pavements, plazas and lots. A puddle is a flat mirror of water. The floor shows darker through it, the existing reflections (SSR, the probes, the rays) show the street in it, and while it rains, rings spread on it. As the ground dries the puddles shrink back into the gutters and the dips, then go. Under a roof, where the rain map (ADR-0612) says no rain reached, there are none.
+
+**Words:**
+- *Level:* `smoothstep(start, 1, wetness) × the surface's share` (wetness.lua `puddles`): 0 until the ground is soaked past `start` (0.8), full when soaked.
+- *Dips:* slow noise over the ground, `dip_m` (5 m) across. A point is under water where the noise passes a threshold that falls as the level rises, to about `cover` (0.3) of a paving's flat ground at the most [~ the threshold is tuned to the look, not measured].
+- *Gutters:* on a carriageway (its mesh's mu runs 1 at one kerb to 3 at the other), a band beside each kerb as wide as `gutter` (0.12) of the half-width × the level, its width varying along the street by noise. The camber sends water there first.
+- *Rings:* each 0.5 m cell starts one ring at a random moment, `ripple` (0.6) a second per m² per mm/h of rain at the camera; a ring grows to `ripple_m` (0.18 m) and fades in 0.7 s; two offset grids, so rings overlap.
+
+**Which surfaces:** wetness.lua `puddles.by_surface`: the carriageway and asphalt 1, cobbles 1, pavement 0.7, concrete 0.6; none on lawns, soil, roofs or walls. Only flat ground (the face's normal within ~15° of up).
+
+**The shading** (mesh.frag, inside the wet block of ADR-0614, after the film): the albedo × mix(1, `darken` 0.55, puddle), the roughness toward 0.03, the normal toward the face's tilted by the rings, and the reflectance water's (2%, ADR-0614's follow-up). A dry frame runs none of it, and a soaked one only where a surface can hold a puddle.
+
+**Not stored:** no puddle state anywhere. Everything is worked out per pixel from the one wetness (ADR-0613), the rain map and the rain at the camera, so puddles appear and dry with the ground, and a teleport finds the place's own.
+
+**The data** (wetness.lua `puddles`, checked by scripting/wetness_lua.cpp): start, cover, dip_m, gutter, darken, ripple, ripple_m, by_surface.
+
+**Measured** (island_8_nature, RT_GPU_TIMES, a street at -3588 13.9 -1462 looking along it, clouds off, the clock held, raining 4 mm/h): puddles on (`wet 1`) against just under them (`wet 0.79`): scene 5.85 against 5.83 ms, total 8.9 both. About 0.05 ms: the block runs only on the surfaces that hold puddles, once soaked.
+
+**Seen** (~/Pictures/Raytracer/rain/wet/, clouds off, 11:00 held):
+- `puddles_grazing_dry` / `puddles_grazing_raining` (soaked, 4 mm/h) / `puddles_grazing_drying_0.9`: the street mirrors the buildings and cars, rings spread over the water, and the pavement's dips stand dark. At 0.9 the pavement's puddles have shrunk to spots.
+- `puddles_gutter_soaked`: from above, the pavement's puddles read dark (2% reflectance head-on: real puddles look dark from above too).
+
+**Not good yet (for review):**
+- On a soaked carriageway the film (ADR-0614) already makes a mirror, so the gutters' puddles barely stand out from it. The film may want to stay rougher on asphalt, so that standing water reads as the smooth part.
+- The pavement's puddles have soft edges (a 0.03 band of the noise), so from above they read more as stains than as water. Crisper edges and a faint rim are the next things to try.
+
+**Follow-up (2026-12-03, from the coordinator's look at the first shots):** the whole soaked road was a perfect mirror, the gutters' puddles did not stand out, and the pavement's puddles were hard to see.
+- **A porous surface's film is rougher** (`porous_film_roughness` 0.25 on a fully porous one, so asphalt's is about 0.2) and keeps half its fine relief (`porous_relief`): a wet street's reflections blur, streak and break up. Only standing water is a mirror. Glass, metal and paint keep the smooth film.
+- **A puddle's shore is crisp** (`edge` in the dips' noise, plus a pixel's own width) with a darker wet **rim** just outside it (`rim` 0.35, its roughness the film's), along the gutters too.
+- **Inside a puddle** the floor is darker (`darken` 0.55 -> 0.4) and the water reflects 3% head-on (`reflect`), so the pavement's puddles show from above.
+- Reshot at the same poses (clouds off, 11:00 held): `puddles_grazing_raining_v2`, `puddles_gutter_soaked_v2`, `puddles_grazing_drying_0.9_v2`. The road's reflections are blurred and broken except in the puddles and gutters; the pavement's puddles are crisp dark pools with rings.
+
+## ADR-0632 — The sea rises and falls: real wave height, one wave function shared by the drawn sea and the swimmer (2026-12-03, #380)
+
+**What it does:** the sea's surface now moves up and down with its waves. It is nearly glassy in a calm, about a metre from trough to crest in a moderate breeze over open water, and 3–4 m in a storm, much less in a sheltered bay or the lee of the island. Swimmers, the camera's "am I under water", the splash, and later boats ride exactly the surface that is drawn: one wave function, the same text, runs on the GPU and the CPU. Glenn (2026-12-03): "we should be able to have both calm and rough waters"; and boats (canoes, speedboats, moored at harbours) are coming.
+
+**Words:**
+- *Vertex displacement*: moving the mesh's own vertices (here up and down), rather than only bending the lighting's normals as before.
+- *Shared text*: shaders/vulkan/sea_waves.glsl is written in the subset that GLSL and C++ share (floats, vec2/vec3 construction, + − ×, dot, sin, cos, pow, min, max, clamp). mesh.vert includes it. engine/sea_waves.h includes the same file through a few C++ stand-ins for those types and functions.
+- *Shoaling* (Green's law): a wave's height grows as the water shallows, as the depth to the −1/4, here from 30 m in, at most ×1.6.
+- *Breaking cap*: a wave can't stand taller than 0.78 of the water under it (the breaker index). Past that it has broken, and what's left is the surf's foam.
+- *Wave clock*: the sim's time (`SimClock::simulatedTime`), wrapped every 8192 s.
+
+**What happens:**
+- **The function** (`seaWaves`): the normals' three long trains (58, 47, 21 m) as plain sines, turned to the island's wind. Heights are 0.24, 0.18 and 0.08 m at amp 1, about a metre trough to crest. It returns the height and its slope. Plain sines, not Gerstner waves, so the CPU reads a height at (x, z) directly, with no inverse of a sideways shift. The 8.5 m chop stays normals only.
+- **The height by the wind is data** (the level's `water.state`):
+  - `waveWind` / `waveHeight`: metres trough to crest of a fully developed sea at each wind, 0 / 0.05 / 0.4 / 1.0 / 1.9 / 3.2 / 4.0 / 4.5 m at 0 / 2 / 4 / 6 / 10 / 16 / 22 / 30 m/s;
+  - times the development (the fetch: ADR-0621);
+  - times `heightScale`.
+  The sea state map's b channel now carries that height (it held the fetch, which nothing drew).
+- **On the GPU** (mesh.vert):
+  - a sea ring vertex (FLAG_CAMERA_GRID, surface 12) reads the depth (the sea map, or the open ocean's beyond it) and the open sea's height (the state map) at its snapped position, and goes up by `seaWaves(…, seaWaveAmp(height, depth))`;
+  - its normal is the slope;
+  - the material's maps are visible to the vertex stage now (the material set's bindings, vertex and fragment);
+  - the clock rides features[1].w (`seaWaveTime`).
+  - Ring 0's cell is 2 m (it was 8), so the 21 m train has 10 vertices a wave: 13 rings, about 21 k triangles.
+  - Past 0.7–1.4 km the displacement fades flat: the waves are below a pixel and the rings too coarse to carry them. The per-ring snapping (ADR-0620) keeps every vertex on a fixed world lattice, so displaced waves don't swim.
+- **On the CPU** (`seaSurfaceWaveAt`, procgen/sea_state.h):
+  - the same height from the same inputs: the state map's texels kept by SeaStateSystem (the very ones uploaded), sampled bilinearly as the GPU samples them; the sea map's depth; the clock; the heading;
+  - `UnderwaterSystem::surfaceAt` adds it to the sea's level, for the sea only (not pools, lakes or rivers). Swimming, the camera's underwater test and the splash read it.
+  - It returns the slope too, and costs a few sines: a hull can sample several points for its pitch and roll.
+  - The CPU doesn't fade with distance; it can't depend on the camera. A boat a kilometre off bobs on a sea drawn flat, which is invisible at that range.
+- **`sea?`** (control channel) answers the CPU's height under the camera and the one the last frame drew at the screen's centre (the occlusion depth's centre tile, unprojected). **tools/sea_wave_probe.py** uses it: storm, sim paused, the camera 8 m over open water looking straight down at four points, the two within 3 cm. It needs a GPU.
+
+**Determinism:** the clock is the sim's. The state map arrives from a worker, so a sea height read before the first bake is flat. Only the player (swimming, footsteps, gear) reads the sea's height; the citysim's agents don't, so the 1-vs-N hash cases don't see it.
+
+**Not changed:** the waves' look (normals, foam, surf: ADR-0621), the rivers, lakes and pools, Metal and WebGPU (#382: they draw the rings flat).
+
+**Checks:**
+- `the_shared_wave_text_matches_its_reference`: the shared text, run in floats on the CPU, against the three trains written out again in doubles at four points and times, and its slope against its own finite differences. A change to the C++ stand-ins that bent the text would show here.
+- `waves_shoal_and_break_in_the_shallows`;
+- `the_waves_height_follows_the_wind_as_data`: glassy, a metre, 3–4 m, a bay less, linear between, the scale;
+- `a_swimmer_rides_the_drawn_sea`: flat before a state map, the shared function's height and slope with one, inside the waves' reach, 0 on the beach;
+- the sea_rings, sea state and seabed cases.
+
+**Measured** (island, GPU per frame, the seabed alone (`B2_island`) → with the waves (`C_island`), same poses and weather): fair windward open 7.85 → 7.71 ms, fair low 6.75 → 6.73, storm windward open 9.07 → 8.77, storm shelf low 8.56 → 8.28, storm low 7.40 → 7.29, calm low 7.17 → 8.01 (the one outlier, within the run's spread). The 2 m ring 0, the displacement and the vertex-stage map reads cost nothing measurable. With the floor fill (ADR-0631's follow-up), `C3_island`: fair windward open 5.47 ms, storm 6.56, fair low 3.72, storm low 4.36. **`sea?`** in a storm, the sim paused, at three points: cpu 0.131 / drawn 0.129 m, −1.431 / −1.440, −0.050 / −0.051, all within 1 cm.
+
+**Shots** (`~/Pictures/Raytracer/sea/`): `C3_island_{calm,fair,storm}_low.png`, the same pose 6 m up in a calm, a breeze and a storm; `C_island_storm_lee_low.png`, a storm in the island's lee; `C3_island_probe_*.png`, straight down over the probe's points.
+
+## ADR-0626 — The distant buildings' stand-ins are structure: the draw index files them in its cells (2026-12-04, #364)
+
+**Why:** the entity walk (#364 item 2) visited every unclassed drawable every frame, wherever it stood: the draw index keeps them on its short list, since an unclassed thing might move. At the tower view 698 were on it, 9 drawn. Dumped by mesh and class, 458 of them were the distant tier's stand-ins -- the far buildings merged per cell (the lots' HLOD proxies), standing still at the identity transform -- made with no draw class. The rest are bodies that move (walkers, wheels, the player's arms and canopy), which belong on the short list whatever their class.
+
+**What happens:** the stand-ins are `DrawClass::Structure` where they are made (level_loader, the HLOD proxies; and the old Living City box of a place), so the draw index files them in the cells they stand in, and the walk visits them only with a cell it can see.
+
+**Measured** (the viewer, island_8_nature, buildings' settings.json, GI off, base0564 at c9d6681d before and after, 120 s each, medians): entities visited a frame 3,750 -> 3,356 at the tower view, 2,831 -> 2,481 at Carrcombe; the unclassed visited 665 -> 219; the entity walk 1.52 -> 1.47 ms and 1.21 -> 1.17 ms (a stand-in was cheap to pass over: the gain is mostly the visits).
+
+## ADR-0627 — Light probes round the camera, gathered by rays: a surface's shady side is lit by what is round it (2026-12-04, #384)
+
+**Words:**
+- *Light probe*: a point that records the light arriving from every direction. Here a grid of them in two boxes round the camera -- 24 x 8 x 24 probes 2.5 m apart, and 24 x 8 x 24 at 7.5 m -- each box scrolling with the camera a probe at a time (a probe keeps its slot, and what it gathered, while the camera moves).
+- *Irradiance* (here E / pi): the cosine-weighted mean of the light arriving round a normal; what a surface's diffuse indirect light is (mesh.frag's `irradiance`, until now the sky's alone, its nine harmonics).
+- *The near scene*: the reflection rays' acceleration structure (ADR-0376, rt_scene.h): the structure, furniture and cars within 150 m.
+- *DDGI*: dynamic diffuse global illumination (Majercik et al., 2019): probes updated by rays every frame, with a distance record per probe so light does not leak through walls. This is that scheme.
+
+**Why:** Glenn chose global illumination as the next realism step. A surface's indirect light was the open sky's everywhere: the shady side of a street lit as if nothing stood across it, a room lit by a flat stand-in, no lamp's light bouncing off the pavement onto a wall.
+
+**What happens:**
+- **The update** (gi_update.comp): a share of the probes each frame (1,024 of 9,216: the whole set every ~9 frames), a workgroup a probe, 64 rays each in directions turned every frame, against the near scene -- the same top level the reflections use, no second scene.
+  - A hit is shaded as a reflection's hit is (rt_hit.glsl, now shared by both): its material, the frame's lights, the sun with a shadow ray and the clouds' shadow; its own indirect light is the probes' (last frames'), so bounces build up frame by frame.
+  - A ray going down that meets nothing lands on THE GROUND: the terrain is not in the near scene, so its height under each probe column is sampled by the engine (terrain_ground.h, the one ground rule, now also the footsteps') and handed to the renderer (Renderer::giGroundColumns / setGiGround); the ray meets that plane and takes the ground's own colour -- its layers by the cover map and its macro shading, moved whole out of mesh.frag into terrain_albedo.glsl, shared -- lit as a hit is.
+  - A miss otherwise is the sky's radiance that way.
+  - Each probe's tiles: irradiance on an 8 x 8 octahedral tile (6 x 6 inside a one-texel border), distance (mean and mean square) on 16 x 16, blended with what they held (hysteresis 0.97). A ray's light is held under 16 times the screen's white, and a lamp is measured from no nearer than 0.3 m at a hit (a hit on a lamp's own housing flooded its probe at night).
+  - A probe whose rays mostly meet back faces is inside geometry, and one under the ground is underground: both are dead, and surfaces leave them out.
+- **The surfaces** (mesh.frag, gi_common.glsl): the eight probes round a point in the finest box holding it, weighted by distance, by which side of the surface each is on, and by whether its rays could reach the point (Chebyshev's bound on its distance tile: no light through walls), the point moved 0.6 m off the surface and 0.3 m toward the eye first. That light replaces the sky's where the boxes reach, fading to the sky's over the coarse box's last two probes. Indoors it replaces the flat stand-in where the boxes reach; a room outside them keeps it (a detached camera can leave a resident interior outside the boxes).
+- **The coarse box blends four probes** (its nearest layer of them), not eight: far off, the eight-probe blend over every lit pixel was most of the cost.
+- **Data:** a level's `render.gi` block (spacing, counts, probes a frame, hysteresis, reach, biases); off without one, so no level changes until its data says so -- island_8_nature has none yet: turning it on there is Glenn's call once he has seen the shots. `RT_GI=0` turns it off, `RT_GI=1` on with the defaults (the A/B and the shots).
+- **Live switches, for A/Bs in one viewer:** `overlay gi on|off` (the surfaces take the probes' light or the sky's; the probes go on gathering, so turning back is instant), `overlay roomlights on|off` (the streamed interiors' room lights: a `LightPoolRequest`, which turns any lights.lua pool off where LightSystem sets the budgets), with `overlay lamplights` as before; `RT_GI_NO_GLOW=1` (the probes ignore the glows they hit). `view 12` shows the probes' light, `view 13` where they reach.
+- **Vulkan only:** the probes need ray queries; on a backend without them (Metal, or a GPU without ray queries) setGlobalIllumination keeps them off and surfaces take the sky's light as before.
+- **The near scene is built for the probes too**, now that they need it with the reflection rays off; `RT_GPU_TIMES` times its build and the probes' update apart (`[gi]`).
+
+**Checks:**
+- The diagnostic shots at Carrcombe: view 12 shows the road lit by the sky, the sunlit street's warm bounce on the building opposite; at night the lamps' bounce on the facades beside them, no blotches.
+- A first version's ground was dark: its back-face test read the cross of a clockwise-wound triangle as its outward normal (the engine's front faces wind clockwise: mesh_builder.h), so every front face counted as a back face. Fixed in rt_hit.glsl; the reflections, which only turn the normal toward the ray, were never affected.
+
+**Measured** (the viewer, island_8_nature, GPU ms a frame, GI on against off, medians; RT_GPU_TIMES):
+- Saltwood start, with the four-probe coarse blend: 6.57 -> 7.91 ms, **+1.34 ms** (the scene pass 3.99 -> 5.12; the near scene's build 0.15; the probes' update 0.15). Under the 1.5 ms aimed for (with the eight-probe blend it was +1.58).
+- With the eight-probe blend, before that change: the tower view 8.68 -> 8.86, Carrcombe 6.33 -> 7.47 (the build 0.17-0.25, the update 0.13-0.22).
+
+**At night** (Carrcombe's street, 21:30: ONE viewer, the sim paused, the clock held, the weather clear, GI toggled live with `overlay gi`; the mean of the screen's walls and road, 0-255, GI off -> on):
+
+| Lights | Walls | Road |
+|---|---|---|
+| All | 51.7 -> 59.0 (+7.3) | 39.7 -> 36.6 (-3.1) |
+| Street lamps off | 42.2 -> 47.4 (+5.2) | 15.2 -> 10.9 (-4.2) |
+| Room lights off | 51.4 -> 56.5 (+5.1) | 39.8 -> 38.2 (-1.5) |
+| Both off | 41.2 -> 45.9 (+4.6) | 15.2 -> 11.9 (-3.3) |
+
+The probes add a modest bounce to the facades -- the lamps' share of it ~3, the room lights' ~2, the moonlit sky's and the windows' the rest -- and darken the street a little: between its walls a road sees less sky than the sky's harmonics assume. (An earlier finding, walls 52 -> 90 with GI on, came from two separate viewers whose moon, clouds and exposure differed: WITHDRAWN.) (Each pair is GI off and on 3 s apart under the eye's auto-exposure, which may have followed a little of the difference; the light meter alone, RT_EXPOSURE=meter, cannot hold a night frame -- it exposes by the ground's illuminance and left this street white -- so the pairs stand with that caveat.)
+
+**Left:** the sky through shopfront glass inside a store (#384: glass is out of the near scene, so probes inside see the open sky -- glass as a filter in the ray scene, or the indoor fallback); the procedural surfaces' colour at a ray's hit (a hit takes its material's albedo and vertex tint, not mesh.frag's asphalt or brick: shared like the ground's, if the bounce off them proves too bright); the wet ground's darkening in the bounce (one shared wet rule for mesh.frag and the probes, with the rain helper); roomBounce, to be replaced indoors (ADR-0628); the probes' night light comes from the frame's first 32 lights and the camera's froxels, so a lamp behind the camera lights its probes only if it is among the first 32.
+
+## ADR-0616 — People get wet in the rain and dry out of it: one wetness a person, kept by the sim; cover from the rain map near the camera (step 6 of #377) (2026-12-03)
+
+**What it does:** every person in the city, and the player, carries one wetness, 0 dry to 1 soaked through. Out on the street in the rain it rises with the rain falling where they are; indoors, riding, on a shelter's bench, or under a roof, an awning or a tree the rain map sees over their head, it does not. Out of the rain they dry: within the hour indoors, in a couple of hours outside. Every way a person is drawn reads this one value: their clothes and hair darken as they soak and take a sheen soaked through. No plan reads it yet: people do not shelter or hurry (#377's "later").
+
+**Words:**
+- *Wetness* (`Agent::wet`): `soak_mm` (1.5 mm) of rain soaks someone through [~ a light jacket: a quarter of an hour of moderate rain]; drying takes `dry_indoors_h` (0.75) indoors or riding, `dry_outdoors_h` (2) outside out of the rain (wetness.lua `people`, handed to the sim by the city's step).
+- *Out on the street:* the sim's own list of people walking or standing outside this tick (`streetAgents`, ADR-0499). Everyone else (indoors, in a car, on a bus or a train) dries.
+- *Under cover:* on a bus shelter's bench (the stop's own seats, `spot_tag::kTransit`, ADR-0575), anywhere; or covered by the rain map's answer near the camera (below).
+
+**One rule** (`personWetAfter`, sky/wetness.h): the city's people (`CitySim::stepWetness`, on `Agent::wet`) and the player (WeatherSimSystem, on the player's `Wetness` component: the rain where they stand, inside while in a vehicle or aboard one, covered by the rain map's answer at their head) are stepped by the same function and rates.
+
+**Where it is stepped:** `CitySim::stepWetness`, serially after each tick's phases, never inside a decide phase, so it is the same at 1 thread or 24. On a fair day with nobody wet it returns at once (whether it rains anywhere is looked over once a handed-over field). Nothing in a plan or the random draws reads it.
+
+**The cover input, from the GPU** (`rain_cover.comp`, `Renderer::queryRainCover` / `rainCoverAnswers`):
+- Each fixed step the city asks the rain map (ADR-0612) at the player's head first, then at the heads (ground + 1.6 m) of the street's people within 150 m of the camera, nearest first, at most `kRainQueriesMax` (256) in all.
+- The renderer answers a frame or two later, filtered as `rainOpen` is, each answer with the point it was asked at.
+- The city keeps an answer only for the same person still within 1.5 m of that point, and hands the covered ones to the sim by agent id between ticks (`CitySim::setCovered`), as the weather copy is: they hold until the next answers replace them, and are cleared while it is dry.
+- **This input depends on the camera,** as the near tier does: people near it are covered by awnings and trees, people far off only by the sim's own rules. Headless (no GPU, no answers) is the same as nobody covered by the map.
+
+**Tests:**
+- `city_people_get_wet_in_the_rain_and_dry_after` (the grid town, 40 people): after ten minutes of 6 mm/h, 39 of the 39 uncovered walkers are over half soaked and the one held covered is dry; the fair city's people are all exactly 0 and stand exactly where the rainy city's do (no plan reads the wetness); an hour after the rain the total wetness falls 28.6 to 9.1.
+- The 1-vs-N cases, with this in: river_town 8da1f14007bf9fe5 at 1, 4 and 24 threads (the hash before step 6), the island f463cdd7afaa175d at 1, 4 and 24.
+- The viewer (rain held at the camera): `[wet] cover: 4 of 78 asked are under cover` -- the query runs and answers.
+
+**The look** (mesh.frag, before the surfaces' wet block): the albedo × mix(1, `darken`, smoothstep(0, 0.7, wetness) × `people.clothes` 0.8), and the roughness toward `people.film_roughness` (0.35: cloth and hair break the film up, no mirror) once over half soaked. One porosity serves clothes and hair: the people's meshes do not mark their hair apart.
+
+**How the value reaches the drawing:** on the instance's bottom row, third place (`Mat4::m[3][2]`; GLSL `M[2][3]`), as the grass's rank and a car's lamp mask ride the same row.
+- Near bodies and the player's (body and first-person arms): `Renderable::instanceWet`, put on the model by RenderSystem after the culls, as `instanceData` is.
+- Posed walkers: `CrowdPosed::pad[0]`; far records: bits 8..15 of `CrowdAgent::live` (bit 0 stays "live"), brought up to date every two of the city's seconds where they drift by a sixteenth. crowd.comp writes either into the instance's row.
+- mesh.vert reads it off every mesh but grass (whose row is its own) and zeroes it before the transform; it goes to mesh.frag at location 9 (agreed with the sea's work in the same shader).
+
+**The bottom row, checked** (the bus board's stretched triangles came from a lamp mask read off this row as a transform):
+- the shadow passes' vertex shaders zero the row; mesh.vert zeroes the wetness before any use of the matrix (the signal and lamp paths zero their own place);
+- the ray-traced scene's instances are made from the clean Transform and take only the top three rows (`Renderer::rayTransformRows`, now the one place that does it);
+- the Vulkan draw's bounds are affine (`instanceCentre`);
+- **fixed:** `transformedAABB` divided by the bottom row, and the ray scene's instance-group gather placed a group's instance with `transformPoint` (a divide by a car's lamp mask). Both are affine now.
+- `a_wet_value_on_the_bottom_row_moves_no_bounds_and_no_ray_transform`: with a wetness and a lamp mask on the row, the centre, scale, world box and ray rows are exactly as without.
+
+**`rain` holds the city's rain too:** while `rain <mm/h>` holds the rain at the camera, the city's copy of the weather holds the same rate everywhere (no field), so the people and the player soak from it: one rain source, for shots and tests. Let go, the weather's again. (`weather storm now` snaps the sky but not the weather simulation's field, whose humidity takes hours of the weather's time to bring rain: its re-settle on a snap is a follow-up on #377.)
+
+**Seen** (~/Pictures/Raytracer/rain/wet/, a storm deck, 11:00 held, `rain 40`, `wet 1`):
+- `people_dry_v2` / `people_soaked_v2`: the player in third person, dry, then after three minutes of 40 mm/h: the shirt from salmon to a deeper red, the trousers darker. The street shows its grain with patchy pools; the pavement darker with a sheen.
+- The log at the same time: `[wet] cover: 2 of 85 asked are under cover; people wet 1558, over half soaked 1119`.
+- The first try (`people_soaked`, a clear sky) found two faults, both fixed here: the player's cover question was asked inside their own head (their body is drawn into the rain map, as the city's moving people are not), so the map said they were covered by themselves -- it is asked just above the head now; and the puddles' cover was mapped onto the noise far too generously (half of every surface that holds them under water at full wetness): ADR-0615's dips now take about `cover` of the ground, none before the level rises, and the road's share is 0.5 (its camber sheds water to the gutters).
+- Also with this: ADR-0615's `porous_relief` 0.5 -> 0.25 (the coordinator's look at the v2 shots: the asphalt's kept relief sparkled).
+
+**Not yet:** the people choosing to shelter or hurry (#377's later list).
+
+
+**Measured, the GPU** (island_8_nature, RT_GPU_TIMES, RT_VSYNC=0, the people_soaked spot in third person, 11:00 held; medians of 120-frame windows):
+
+| case | shadows | scene | clouds | SSR + rays | total |
+|---|---|---|---|---|---|
+| clear, dry | 2.27 | 7.15 | 0.21 | 0.50 | 10.5 ms |
+| storm, dry | 2.30 | 7.37 | 0.22 | 0.51 | 10.8 ms |
+| storm, `rain 40`, `wet 1` | 2.34 | 7.88 | 0.23 | 1.43 | 12.25 ms |
+
+- Soaked: +0.5 ms of shading (the wet block and the puddles) and +0.9 ms of reflections (wet surfaces smooth enough to trace): the wet look itself. The people's look and the cover query do not show. Dry, none of it runs.
+- **Not measured: the CPU.** The shots' overlays read 93 fps for the clear dry pair and 39 for the storm with rain held at the same spot, a gap the GPU does not explain. It is CPU-side or the overlay's own noise (teleports, exposure). Suspects: the city's 1,500 people soaking, and every trip's rain pricing under 40 mm/h held. An RT_DUMP_STATS run (the frame and the city's step, rain held against not) is owed before a CPU cost is stated.
+
+## ADR-0617 — People getting wet costs a slice, not a sweep: only who can change is stepped, the far crowd's wetness is brought up to date a slice a frame (#377, after ADR-0616) (2026-12-04)
+
+**What it does:** ADR-0616's wetness walked all of the city's ~115,000 people every tick while anyone was wet, and brought the far crowd's records up to date all at once every two seconds. Now:
+- `CitySim::stepWetness` steps only who can change: the people out on the street (they may be rained on) and the people still wet (they dry). A dry person indoors, or dry and out of the rain, is never visited. It reads the rain where a person stands, not `weatherAt`'s wind and warmth too. The people still wet are kept in agent order (`wetPeople_`), so the result is the same at any thread count.
+- The far crowd's wetness is brought up to date a slice a frame (all its records every 120 frames, in slot order), and a record is rewritten only when its 8-bit wetness changed.
+- Both are timed under their own names in RT_DUMP_STATS: "people getting wet" in the fixed step's parts (out of "the rest"), and "far people's wetness re-sync", a line every 600 frames.
+
+**Measured** (island_8_nature, the people_soaked spot in third person, a storm deck, 11:00 held, RT_DUMP_STATS; about 2.5 minutes each):
+
+| part | storm, dry | storm, `rain 40`, `wet 1` |
+|---|---|---|
+| people getting wet | 0 (nobody wet) | 0.063-0.065 ms a tick (1,426-1,484 wet) |
+| the far crowd's re-sync | 0.004 ms a frame | 0.012 ms a frame (0.09 records rewritten a frame) |
+| the rest of a tick | 1.05 ms | 1.18-1.20 ms |
+| the driving, a tick | 0.51 ms | 1.80-1.90 ms |
+| GPU crowd travellers | 6,800-10,000 | 18,700-19,200 |
+| group sync, a fixed step | 0.50 ms | 1.35-1.56 ms |
+| RenderSystem | 3.7 ms | 4.2-4.6 ms |
+
+- ADR-0616's first cut cost about +1.2 ms a tick in "the rest" and a re-sync spike every two seconds; the wetness now costs 0.065 ms a tick with everyone out on the street soaked (below the 0.3 ms that would have put it on SimPhase) and the re-sync no spike.
+- **What still grows under 40 mm/h held everywhere is the trips, not the wetness:** the trip choice (ADR-0611) prices a walk in heavy rain up to 2.5x, so more people drive or ride: 2.5x the travellers, 3.5x the driving, more cars to bake into groups (group sync 3x, its spikes over 3 ms 23 -> 98 in the window) and to draw. That is the city's answer to a downpour, at a rate no weather state makes (a storm rains 10 mm/h). The group bakes' spikes are there when dry too and grow with the cars: they are syncGroups' (#364), not the rain's.
+
+**Tests:** the wetness cases give the same numbers as before (39 of 39 soaked, 28.60 -> 9.10 an hour after); the 1-vs-N cases byte-identical at 1, 4 and 24 threads (river_town 8da1f14007bf9fe5, the island f463cdd7afaa175d).
+
+## ADR-0618 — The rain falls and is heard: near drops, far rain sheets and splashes round the camera, none under cover, and the street's, the roof's and the drips' sound (step 7 of #377) (2026-12-04)
+
+**What it does:** while rain falls where the camera is (`Renderer::rainAtCamera`, the weather's or the `rain` command's), you see it fall and hear it. One new system, `RainSystem` (src/engine/systems/rain_system.cpp), shows what the weather says and decides nothing about it.
+
+- **Near drops.** One `ParticleEmitter` of the `rain` effect is kept just over the camera: 1-9 m up, 3 m ahead (the view is ahead), and upwind by half a drop's fall, so the slanted drops cross the view. A drop is a thin, faint streak falling at 8 m/s, a raindrop's terminal speed, carried sideways by half the wind (at most 6 m/s). How many are in the air grows as the rain's square root: about 700 at a storm's 10 mm/h, 1,400 at 40 mm/h. (The pool's cap goes 4,000 -> 8,000 so a downpour does not push out the dust and smoke.)
+- **Far rain: the rain sheets.** Particles alone could not fill the view: 3,200 of them read as a light shower, and the pool's CPU grows with every drop. The far rain is three open cylinders round the camera instead (5, 11 and 24 m, from 12 m under it to 28 m over it), a new surface id `RainSheet` (24). The shader draws their streaks (shaders/vulkan/rain.glsl, `rainSheet`):
+  - Each ring is cut into cells, a whole number round it, so the seam behind you is just another cell boundary. Each cell holds a streak or none: more of them the harder it rains.
+  - A streak is long, thin and soft-edged, about 1:60 to 1:140. It falls at 8 m/s and is slanted by the wind. A far ring's cells are wider and taller, so a streak is about a pixel across at any distance, and fainter. The far ring adds a faint grey veil over what is behind it.
+  - **Its own path.** The sheets cover the screen three times over. Lit the scene's way they cost 2.2 ms of GPU, so at the top of mesh.frag's `main()` a sheet pixel takes its own path. Where no streak falls (most of a sheet) it is discarded. Where one does, it is masked by the rain map and shaded by the sky alone: the environment over it and the horizon behind it, plus the material's faint emission. No lights, shadows, probes or reflections run for it.
+  - Two mistakes found on the way, now kept out:
+    - The ring is read round its own centre (the instance origin), not the camera's. RainSystem runs after RenderSystem, so the sheet trails the camera by a frame. Any offset made the distance, and so the column count, change from pixel to pixel everywhere but straight ahead: speckle, with a band of true streaks at the middle of the view.
+    - The wind shears the streaks by the height over the camera, never by the fall itself. The slant changes round the ring, and a shear growing with the clock crushed the columns.
+- **None under cover.** The rain effects are marked `open_sky = true` in particles.lua. Their sprites carry a new surface id, `RainDrop` (23), and the sprite branch of mesh.frag multiplies a drop's opacity by `rainOpen` (the rain map, ADR-0612) at its own pixel; the sheets are masked the same way. So the rain stops exactly at an awning's or an eave's edge, and a room seen through an arch stays dry. No query is asked: the 16-column cover ring first planned for the cover batch would have been ~6 m a column. The id does nothing else (no albedo, no relief, no wetness).
+- **Splashes.** `rain_splash`: a little crown thrown a hand's height and gone in a quarter second. They land on random points within 14 m of the camera. Each point is found by one ray cast down from 30 m above it, so the first thing the rain meets takes the splash: a roof, an awning, the street. Over the sea the splash is held to the water's surface, not its bed. There are 250 a second at 10 mm/h, also growing with the square root and capped at 560 a second and 16 rays a frame. That is a few rays a frame, never one a drop.
+- **Heard.** `sfx::rain` (src/engine/audio/sfx_rain.cpp) makes three seamless looping beds, played unplaced on the ambient bus (the rain is all round):
+  - the street in the rain: near drops ticking, the hiss of the rain further off, a low wash, small bubbles in the puddles. A drizzle's bed and a storm's are crossfaded over 1-20 mm/h.
+  - the patter on a roof over your head: taps ringing the sheet at 280-1800 Hz, heard through it, so little top.
+  - the drips after the rain: plinks into puddles, a few a second.
+  In the open you hear the street. Under cover (the player's `Wetness.covered`, the rain map's answer at their head, ADR-0616) the roof comes up and the street drops to 40 %. In a building or a car (the listener's audio enclosure) you hear the roof only, at 35 %. The drips play while the ground is still wet and the rain has all but stopped. Loudness goes as the rain's square root.
+- **Measured against recordings** (CREDITS.md, measured, not shipped): Extemporalist's "Urban Street on a Rainy Afternoon" (CC0) for the street, ezwa's "Rain on a veranda and thunder" (public domain) for the roof. Spectral centroids by FFT: the street bed 1,780 Hz against the recording's 1,843 Hz; the roof 1,324 Hz against 1,467 Hz. The test (`rain_beds_are_seamless_and_sound_like_their_references`) holds each bed's four-band voiceprint near the recording's. The distances are 0.113 (storm, below 0.15), 0.174 (drizzle, below 0.20) and 0.117 (roof, below 0.15). The roof must also be darker than the street, and the drips must have no wash under them.
+
+**Data, not C++:** the two effects live in particles.lua alone. `the_shipped_particle_book_loads_and_matches_the_builtins` now lets the file add effects the C++ built-ins lack, and checks that the rain's two are `open_sky`. RT_RAIN_DROPS=0 turns the drops, the sheets and the splashes off and leaves the sound, which is the A/B for their cost. RT_DUMP_STATS prints `[stats] rain at X mm/h: N drops aloft, R splash rays a frame costing M ms, the rain system T ms a frame` every 600 frames.
+
+**Measured** (river_town, the street junction at Sequoia Blvd at eye level, the ground held wet (`wet 1`); RT_GPU_TIMES, RT_VSYNC=0, RT_DUMP_STATS; 11:00 held; medians of 25 s after 8 s to settle; one viewer, nothing else on the GPU). The budget was drops plus splashes under ~0.5 ms of GPU at a storm's 10 mm/h, and the sheets under 0.3 ms at 40:
+
+| | rain off | 10 mm/h | 40 mm/h |
+|---|---|---|---|
+| GPU "scene" | 7.28 ms | 7.49 ms | 7.45 ms |
+| near drops aloft | 0 | 700 | 1,400 |
+| splash rays a frame (and their CPU) | 0 | 3.4 (0.026 ms) | 6.9 (0.040 ms) |
+| RainSystem CPU, a frame | 0.003 ms | 0.029 ms | 0.043 ms |
+| ParticleSystem CPU, a frame | -- | 0.10 ms | 0.21 ms |
+
+- Drops, sheets and splashes together cost the GPU +0.2 ms at either rate (the sheets' streak pixels are a few per cent of the screen; the rest is discarded before any lighting). Lit the scene's way, the first sheets cost 2.2 ms.
+- The CPU is the particle pool's: half what 3,200 particles cost (0.41 ms) before the far rain moved to the sheets.
+- Particles only (the first cut, the same junction, the ground dry): GPU +0.01 ms at 10 mm/h, +0.06 at 40, but too sparse to read as heavy rain.
+- Shots: ~/Pictures/Raytracer/adr0618_rain40.png (40 mm/h, the ground wet: long slanted streaks across the junction, the road's reflections) and adr0618_rain40_indoors.png (inside an arcade: the room dry, the rain only through the arches). The sound beds in order (drizzle, storm, roof, drips, 37 s): ~/Pictures/Raytracer/adr0618_rain_tour.wav.
+
+**Owed:**
+- The night: a lamp's tint on the streaks (the sheets read only the sky).
+- Metal: its sprite branch reads no rain map, and it has no sheet path.
+- Gusts do not swirl the drops.
+- The roof bed has one timbre (a tin awning and a tiled roof sound alike).
+- The sky in the shots: `weather storm now` with `clouds on` and full coverage still left river_town's sky mostly blue, so the shots show rain under a clear sky.
+
+## ADR-0628 — Indoors is lit by indoors: the probes carry a room's bounce, and every ray's hit in a room takes the rooms' sky (2026-12-04, #384)
+
+(It does not cure the blue cast in shop interiors that started it: see **Result**. #384 now tracks that cast.)
+
+**Words:**
+- *roomBounce* (lighting_common.glsl, 2026-11-08): a guess at the light a room's walls and floor throw back from its lamps -- each room light at half strength, softened by the room's height, kept to its room's box -- added to every indoor surface.
+- *The rooms' sky* (ADR-0377): what an indoor surface takes in place of the open sky's light -- a dim, neutral 30% of the day's light, since the sky reaches a room only through its windows.
+- *Coverage*: how far a point is inside the light probes' boxes (ADR-0627): 1 inside, fading to 0 at the coarse box's edge.
+- *Fill*: the light a surface takes from round about before the probes are counted -- the sky's, the open one outdoors or the rooms' indoors.
+
+**Why:** with the light probes on, the inside of Manoa Market (a supermarket with a glass shopfront) was lit blue: its white walls took a blue-violet cast that the probes off did not have (#384). And roomBounce, a guess, added a room's bounce on top of the probes, which now gather the real one.
+
+**What we found (one viewer, island_8_nature, 14:00 clear, the sim paused, debug view 14 settled 45 s):**
+- The probes' rays inside the store meet the store's own surfaces: 98% just inside the front, 96% looking out through the shopfront, 90% at the back (the rest of that frame is mostly the coolers' glass, which the view cannot read), 100% deeper in. Nothing leaks through its ceiling or walls; the shopfront lets in 2-5% open sky near the front only.
+- So the glass is not the cause. The next suspect was the fill: every ray's hit, a room's ceiling and walls among them, took the OPEN sky's harmonics as its fill (ADR-0627: `mix(skyIrradianceSH(N), probes, coverage)`) wherever coverage was under 1, and the reflection rays the open sky on every indoor hit. That is wrong whatever the cast's cause, and is fixed here -- but it is not the cause (**Result**).
+- The walls are white (albedo view: 229, 226, 217). Back wall, GI off: (77, 75, 73); GI on before this ADR: (73, 69, 98).
+
+**What happens:**
+- **One rule for the rooms' sky:** `indoorSkyFill()` in sky_physical.glsl, beside `skyIrradianceSH`. mesh.frag's indoor branch and probe_relight.comp each had a hand copy of it; both now call it.
+- **A ray's hit knows it is indoors:** `RtSurface.indoor` is the hit material's FLAG_INDOOR (bit 28, already in its row's flags), and `rtSkyFill(hit)` (rt_hit.glsl) gives the rooms' sky indoors and the open sky outdoors. The light probes' hits and ground ray (gi_update.comp) and the reflection rays' hits (rt_reflect.comp) take their fill from it.
+- **The probes carry a room's bounce:** mesh.frag looks the probes up before the light loop (it did after), and `evaluateLighting` takes a `roomBounceShare` in place of its `indoor` flag: 1 - coverage on a room's surface, 0 outdoors, 1 in the street probes' relight of a room. Where the probes hold a room, roomBounce gives way to them; past their boxes (a detached camera, a far room) and with GI off it is as before. The probes' hits take no roomBounce (share 0): their bounce is the probes'.
+- **Debug view 14** (`view 14`): what the light probes' rays met, in place of their light -- blue a surface or the ground, red nothing going up, green nothing going sideways, black a back face -- shown unexposed, so a surface's colour is the shares of its light by where it came from. Give it ~45 s to settle (each probe is renewed every ~9 frames at 0.97).
+
+**Result** (the same viewer, poses and settling, before and after; sRGB):
+- Back wall, GI on: (73, 69, 98) before, (72, 68, 92) after; GI off (77, 75, 73) both. Deep wall, GI on: (52, 48, 67) before, (53, 48, 64) after; GI off (70, 69, 66). The probes' light alone (view 12) on the deep wall: (33, 29, 36) before, (33, 29, 35) after. The rays' shares do not move (96-100% surfaces).
+- Inside the store the probes' coverage is about 1, so the fill only ever had the (1 - coverage) share: the cast comes from what lights the store's surfaces as the rays see them, or from those surfaces' colour. Suspects, for #384: a leak through the probes' own bounce (a hit on the store's wall reads probes from earlier frames, and the coarse 7.5 m box's cells span the facade, its outdoor probes sky-lit -- Chebyshev visibility can fail at a thin wall); a hit's colour (its material's albedo and vertex tint, not mesh.frag's procedural surface: the store's deep-blue fridge frames, shelving and counter trim would bleed at full strength); the room lights' own colour; sunlight through the shopfront onto the blue fittings. The test: a debug view of a hit's direct light and its bounce apart, or hits reading the fine box alone.
+
+**Cost:** nothing measurable expected: one lookup moved, not added; the fill is a branch on a flag. Not measured on its own.
+
+**Left:** the blue cast in shop interiors (#384, re-scoped, the suspects above); the shopfront's glass as a filter in the ray scene (lower priority, on #384: it would trim the 2-5% of open sky near the front); GI stays off by default and Vulkan only (ADR-0627).
+
+**Correction (later the same day):** in the current build, the store has no blue cast. The cast reported under **Result** above came from my own debug view 14, not from the lighting.
+- View 14 writes pure blue into the probes' stored light. In a closed white room the probes feed back on each other with a gain of about 0.85, so that colour took about 30 s per e-fold to fade. The back and deep readings above were taken right after an earlier pose's view 14 in the same store. Their "GI on" colours, before the fix and after, carried that blue.
+- Clean runs (a fresh viewer that never entered view 14 before reading; island_8_nature, 14:00 clear, sim paused, each view settled 60 s) give the probes' light alone, sRGB:
+  - Back wall: view 12 (51, 46, 41); with the hits' fill as it was before this ADR, (51, 45, 40).
+  - Deep wall: (57, 50, 43); with the old fill, (55, 50, 46).
+  - The old and new fill are the same within noise: inside the store the probes' coverage is about 1.
+  - The walls' probe light is warm. The warmth comes from the store's own surface colours: with every hit grey, the back wall reads (42, 44, 49), the daylight coming in. With the hits' bounce left out it reads (43, 43, 41), so the bounce shows no sign of leaking light through the walls.
+- #384's first shot came from an earlier GI build (in the base0564 worktree, before ADR-0627's back-face and lamp fixes). The 2-5% of open sky through the shopfront is real but small. #384 is closed; reopen it if a cast is seen again.
+- The fill rule above still stands: one rule for the rooms' sky, and reflection hits indoors no longer take the open sky.
+
+**Debug views made harmless:** a debug view that changes what the probes gather (14; and 15, the probes with each hit's bounce left out, and 16, every hit grey -- both shown as view 12 is) no longer leaves its colour behind.
+- On entering one, leaving one, or moving between them, every probe is gathered afresh once: hysteresis 0 for one full pass (about 9 frames).
+- That pass reads none of the probes' old light (push constant `fresh`), so a debug colour cannot carry on in the bounce.
+- Checked: back wall, view 12 before view 14 (53, 47, 42), after it (50, 45, 40).
+
+## ADR-0619 — Rain rings on open water, and spray torn off the whitecaps: one ring function, the whitecaps shared with the CPU (step 7 of #377, after ADR-0618) (2026-12-04)
+
+**What it does:**
+- **Rings on the sea.** While it rains, drops strike the sea, rivers and lakes as they strike the puddles: rings spreading and fading. It is the puddles' own ring function (ADR-0615), not a second one.
+- **Spray off the whitecaps.** In a strong wind, the crest of a breaking whitecap is torn off as white spray and carried downwind. The spray rises exactly where the shader draws a cap breaking, because the CPU now runs the very text the GPU draws the whitecaps with.
+
+**Words:**
+- *Shared text*: a shader file written in the subset GLSL and C++ share, so the GPU and the CPU run the same lines (ADR-0632's sea_waves.glsl was the first). The CPU includes them through `src/engine/glsl_shared.h`, which holds the few stand-ins for GLSL they use (vec2, vec3, floor, fract, smoothstep, floatBitsToUint...).
+- *Whitecap*: a wave crest breaking white in open water (ADR-0621). Here they break on the crests of the sea's two long wave trains, cut into lace by noise carried downwind, more of them the stronger the wind over a developed sea.
+
+**What happens:**
+- **One ring function** (`rainRings` in shaders/vulkan/rain.glsl, beside the rain sheets): moved whole from the puddle code. Two layers of 0.5 m cells, each starting a ring at its own moment, `ripple` rings a second per m² per mm/h (wetness.lua). It returns the tilt the rings give a normal.
+  - The puddles call it as before (the same rings).
+  - Open water calls it after its own relief: within 60 m (past that a ring is under a pixel), masked by the rain map (none under a pier), and none on the foam.
+- **The whitecaps, shared** (shaders/vulkan/sea_caps.glsl): moved whole from mesh.frag.
+  - The sea's wave trains' headings, wavelengths and speeds (`seaTrainDirLen`, `seaTrainSpeed`), their heading turned to the wind (`seaTrainDir`), their wave groups (`seaTrainGroup`) and phases (`seaTrainPhase`).
+  - The whitecap test itself (`seaWhitecap`).
+  - Arrays and out parameters became small functions, so both languages read them.
+  - mesh.frag's `seaTrain` (the normals' four trains) and its whitecaps now call these; the normals' slope amplitudes stay in mesh.frag.
+- **The noise, shared** (shaders/vulkan/noise2.glsl): `hash21`, `vnoise2` and `fbm2`, moved whole from terrain_albedo.glsl, which now includes it. The whitecaps' lace is made of this noise, so the CPU needs the same noise, not an equivalent. Metal keeps its own copy in common.metal, as before.
+- **Which time the whitecaps are at:** the shaders' wave clock (the globals' wind1.w) is the renderer's own. `Renderer::windClock` now carries the value the last frame drew with, set by the backend each frame.
+- **`seaWhitecapAt`** (procgen/sea_state.h): how white the sea is at a point, as drawn. It reads the wind and the development from the state map, bilinear as the GPU samples it (with no map, the one wind over a developed sea). It runs the shared `seaWhitecap` with the wind clock and the island's heading, and fades it in the shallows as surfWater does. The state map's bilinear read is one helper now, used by `seaSurfaceWaveAt` too.
+- **SeaSpraySystem** (src/engine/systems/sea_spray_system.cpp):
+  - Each frame it asks 24 points of sea round the camera how white they are: a 90 m disc centred 30 m ahead, where the view is.
+  - Where a cap is breaking hard (whiter than 0.35) and the wind at the camera is 7–14 m/s or more (Beaufort 4 to 7; a stronger wind makes spray likelier), it sets off a `sea_spray` burst (particles.lua): white wisps rising off the wave's surface there (`seaSurfaceWaveAt`) and blown downwind.
+  - At most 2 bursts a frame. A level without a sea, or a breeze, costs nothing.
+
+**Checks:**
+- `the_whitecaps_the_cpu_reads_are_the_drawn_ones`:
+  - `hash21` against the GPU hash worked out by hand from its constants;
+  - the trains' headings stay unit;
+  - the share of the sea white: none in a calm (2 m/s) or over a young sea, 0.3 % in a breeze, 5 % in a gale;
+  - `seaWhitecapAt` equals the shared function at 400 points of deep water, and is 0 on the beach.
+- The sea cases (42) and the shared wave text's are unchanged.
+
+**Looks as before, as a test:** the whitecaps moved into shared text must draw the same picture. The same sea pose was taken from two builds of one side worktree: the tip before this change (cb0d1523), and the same tip with only this change. Settings: island_8_nature, open sea at (-6400, 25, 2950), pitch -35, the frame full of whitecaps; RT_WIND_TIME=1000 (the wave clock and the waves pinned), the sim paused, `weather storm now`, 11:00 held, `rain 0`, `wet 0`, RT_SEA_SPRAY=0, 40 s to settle.
+- The difference is at most 1 of 255 on a channel; the mean is 0.0000.
+- 0.004 % of the pixels differ at all, none by more than 2: rounding.
+- Shots: ~/Pictures/Raytracer/adr0619_caps_before.png, adr0619_caps_after.png.
+
+**Measured** (island_8_nature, buildings, RT_GPU_TIMES, RT_VSYNC=0, RT_DUMP_STATS; `weather storm now`, 11:00 held, `wet 1`; GPU "scene" medians of 25 s; nothing else running):
+
+| pose | `rain 0` | `rain 40` |
+|---|---|---|
+| low over open sea (-6400, 4, 2950), pitch -22: the water near, rings on it | 13.25 ms | 13.64 ms (+0.39) |
+| on the horizon (6 m up, pitch -6): sky and far sea | 5.58 ms | 6.09 ms (+0.51) |
+
+- The rise is the whole rain: rings, sheets, drops and splashes together. On the horizon there are few rings, so most of its +0.51 ms is the sheets over a wide sky, more than ADR-0618's +0.2 ms over a street. Thinning the far ring over open sky is a follow-up.
+- SeaSpraySystem: under 0.05 ms a frame. (The per-system table lists only systems over 0.05 ms, and it never appeared.) ParticleSystem 0.13-0.16 ms with the spray and the near drops.
+- Shots: ~/Pictures/Raytracer/adr0619_sea_rain40.png (40 mm/h on a storm sea, low: streaks, rings near the camera, the caps) and adr0619_sea_spray.png (the storm sea dry: spray lifting off the breaking caps, downwind).
+- The sky stayed blue under `weather storm now` here (as on river_town in ADR-0618); the island's storm deck came in at the bus shelter in the city.
+
+**Owed:**
+- Metal: no rings on water, no shared whitecaps (its common.metal noise is its own).
+- Spray off the surf's breakers on a beach (only open-water caps throw it).
+- Spray in the rain map (it is not open_sky: spray under a pier shows).
+- The sheets over wide open sky (+0.5 ms on the sea's horizon): thin the far ring there.
+
+**Also here:** ADR-0618's storm shots, taken after it was pushed: ~/Pictures/Raytracer/adr0618_island_storm_street.png (the island_8 bus shelter, the storm deck, `rain 40`, `wet 1`: slanted streaks, the wet road, none under the shelter) and adr0618_island_storm_player.png (the player in third person beside a ring-line bus).
+
+## ADR-0629 — One car pulling out from the kerb is patched into the standing cars, not baked anew with all of them (2026-12-04, #364)
+
+**Words:**
+- *The standing cars' prefix* (ADR-0569): each car model's instance group begins with its cars standing off a lane with nobody at the wheel. They are kept from bake to bake, in area order (ADR-0587). The cars on a lane are baked after them every bake.
+- *A bake*: the city's render poses written into the instance groups on the frame's last fixed step (syncGroups).
+- *Baked anew*: the prefix rebuilt from every car in the world: a scan of every car, a sort by area, a push, the bounds.
+
+**Why:** syncGroups spiked to 3 ms and more (#364). Measured at the people_soaked shelter (island_8_nature, storm deck, 11:00 held, third person, RT_VSYNC=0; every bake's time from RT_SYNC_TRACE), 150 s each:
+- dry: 8,944 bakes, mean 0.719 ms, p99 3.851 ms, max 4.35 ms. 352 bakes took 3 ms or more, and all 352 had baked the prefix anew; 352 bakes baked it anew in all.
+- at 40 mm/h: 8,987 bakes, mean 1.344 ms, p99 4.072 ms, max 4.77 ms. 1,340 bakes took 3 ms or more, all of them baked anew; 1,340 anew in all.
+- So every slow bake was a bake anew, and every bake anew was slow.
+- Baking anew 12,146 standing cars: the sort 1.50 ms, the scan 0.67, the push 0.14-0.20, the bounds 0.04. The standing count fell by one each time. One car pulling out from the kerb rebuilt every model's prefix, about 9 times a second in rain.
+
+**What happens:** a car that joins the prefix, leaves it or changes in it is patched into its own model's prefix.
+- The car is found by its instance id in the model its per-body record names. The record (`bakedVersion`) gains `bakedModel`.
+- A car that leaves is erased. One that joins is inserted after the last car of its area, so the prefix stays in area order. One whose pose changed within its area is overwritten. If it moved to another area, or to another model, it is erased and inserted.
+- Each edit is applied by index (`patchPrefix`) to the body group's poses and ids, and to last step's beside them (a standing car does not move: both are its pose), and to the model's keys. The model's runs by area and its prefix sphere are then worked out again.
+- The model's glass, opaque glass and cabin groups, and its mid and far forms, are taken whole from the body group that bake. That costs one model's cars, not all of them.
+- The prefix is still baked anew when the cars' pools change (a car made or gone), when the models do, or when a car is not where its record says.
+- `patchedBakes()` counts the bakes that patched.
+
+**Checks:**
+- The kept-prefix check (`setCheckKeptCars`): within an area, a car patched in stands after the rest, where a bake anew puts it in the pools' order. So the check now asks for the same cars in the same areas, area by area in order, each with its own pose and key.
+- `level_river_town_parallel_is_repeatable`: no kept prefix unlike a bake anew. Prefixes baked anew went 38 -> 2 (36 bakes patched instead), and the case now checks that some were patched.
+  - The state hash is 8da1f14007bf9fe5 at 1, 4 and 24 threads, before and after.
+  - The drawn hash is the same at every thread count but changed (4c267ae6f24dcd09 -> a5343d3e6fd1d2c1): it hashes each group's members in order, and a car patched in stands at its area's end, not in the pools' order.
+- The near-tier crowd case: no kept prefix unlike a bake anew. Its five known failures (#373) are unchanged.
+
+**Result** (the same run, spot and settings.json after the change, 150 s each):
+
+| | bakes | mean | p99 | max | bakes of 3 ms or more | prefix baked anew |
+|---|---|---|---|---|---|---|
+| dry, before | 8,944 | 0.719 ms | 3.851 ms | 4.35 ms | 352 | 352 |
+| dry, after | 8,946 | 0.598 ms | 0.853 ms | 1.74 ms | 0 | 0 |
+| 40 mm/h, before | 8,987 | 1.344 ms | 4.072 ms | 4.77 ms | 1,340 | 1,340 |
+| 40 mm/h, after | 8,320 | 0.823 ms | 1.118 ms | 1.90 ms | 0 | 0 |
+
+The one bake anew of the run came at the load, before either window.
+
+**Follow-up (review, later the same day):**
+- A car leaving the prefix now carries its last pose into the previous step's list, and one joining it takes its previous pose from the old tail by its id. Neither is drawn snapping to its new place.
+- Within an area the prefix is in instance-id order, both when it is baked anew (sortByArea) and when a car is patched in. So the prefix is the same whatever its history.
+- The drawn hash moved again, a5343d3e6fd1d2c1 -> 8c98b199a280dc29. It is the same at 1, 4 and 24 threads, and the state hash is unchanged at 8da1f14007bf9fe5.
+
+## ADR-0641 — A mesh slot given to the next tile is another drawable: the draw index files by the whole handle (2026-12-04, #364)
+
+**Words:**
+- *The draw index* (ADR-0583/0625): the static drawables filed in 70 m cells. A frame visits only the members of the cells it can see.
+- *The filing stamp* (ADR-0588): a hash of what a drawable was filed by: its pose, mesh, class and distances. The refresh passes over a drawable whose stamp has not changed, so it does not recompute its bounds or cell.
+- *A handle*: a mesh's slot number (`index`) and the slot's `generation`, bumped each time the slot is freed and given out again.
+
+**Why:** Glenn, at Manoa Market on island_8_nature, saw "the whole front facade seems to vanish based on how I move", and "a lot of occlusion issues". The store's walls were missing and its stand-in was drawn at 8 m. Through its glass you saw the lawn behind it. The mid-rise above it showed only its window frames and balconies, floating.
+
+**What we found** (a camera walk toward and along the front, a shot a step; the RT_DUMP_DRAWS_NEAR dump below):
+- With the index off (RT_NO_DRAW_INDEX=1), the store's building drew whole. With it on, the merged chunk meshes over the store were visited in 89 of 2,151 frames, and the chunks to its north in every frame.
+- The index's own lines showed why. The store's chunk (box x 4,230..4,518, z -518..-225) was listed in a cell whose box lies at x -4,001..-3,826, 8,112 m from the camera, so that cell was never visible. Five more chunks over the store were filed the same way.
+- The cause: a streamed tile at x -3,900 left, and its merged mesh's slot and its entity's index both went to the next tile at x +4,300. The new tile had the same identity pose and the same mesh index, so with the stamp hashing the mesh's index alone it was "filed as is", in the old tile's cell, for good. Which tiles had been streamed out and back decided what was missing, so it followed where the camera had been.
+
+**What happens:**
+- The stamp hashes the mesh handle whole, index and generation. A reused slot is another drawable, filed by its own box.
+- The same mistake in the tier crossfade (render_system's `tierFade_`, kept per entity index and keyed by the mesh's index) is fixed the same way: a reused slot no longer inherits the old drawable's fade.
+- **Checked and already right:**
+  - the ray scene's static half and its rows (ADR-0623);
+  - the BLAS cache (rt_scene.h, keyed by generation and index, and forgotten on removeMesh);
+  - the groups' stamps (they hash their bounds);
+  - handle equality (it compares both);
+  - the "stood still" check (ADR-0624: a per-entity component, made with the entity);
+  - the car prefix's records (by body id).
+- **Not affected:** one diagnostic key (the reflection rays' near-collection window) uses the mesh index alone. It changes no draw. No shadow-caster cache is keyed by mesh.
+- **A test seam:** `DrawIndex::refreshWith(…, bounds, …)` takes the meshes' bounds from a function (`refresh` passes the renderer's). `faults()` is the index's own check: every filed member is in its cell's list exactly once at its slot's place, in the cell its box's centre falls in, inside that cell's box.
+- **The dump:** RT_DUMP_DRAWS_NEAR=x,z,r[,every] logs, every `every` frames, each drawable whose box comes within r m of (x, z), with its class, mesh and world bounds, and its frustum, occlusion and tier verdicts (`[draw-near]`). For the big structures it also logs where the index files them: their cell, the cell's box, reach and members, whether they are listed, and whether the cell is visible (`[draw-index]`).
+
+**Checks:**
+- tests/test_draw_index.cpp:
+  - `draw_index_files_a_reused_mesh_slot_where_its_new_box_is`: Manoa's case.
+  - `draw_index_keeps_every_member_listed_once_through_churn`: 400 frames of drawables made, gone and given another mesh in the same slot.
+  - Both pass. With the generation taken out of the stamp they fail: 1, then 24 members filed wrong.
+- The same walk after the fix: all 37,825 index lines for the big structures near the store show a visible cell, and the store draws whole.
+
+## ADR-0640 — A ray's hit takes the scene pass's look: its surface's colour, the wet, and the lamps round the camera (2026-12-04, ADR-0627 follow-ups)
+
+**Words:**
+- *A ray's hit*: where a light probe's ray (gi_update.comp, ADR-0627) or a reflection ray (rt_reflect.comp, ADR-0376) meets the near scene, shaded by rt_hit.glsl.
+- *Froxels*: the camera's light grid (ADR-0361/0364). Each cell of the view holds the lights that reach it; a point the camera does not see has none, and falls back to the frame's first 32 lights.
+- *The procedural surfaces*: what mesh.frag paints by a material's surface id: brick, concrete, stucco, roof tiles, shingles, corrugated sheet, asphalt, paving, cobbles, wood, and the road's markings.
+- *Porosity*: how much water a surface's pores take (wetness.lua), darkening it.
+
+**Why:** Glenn's notes on the light probes.
+- A lamp behind the camera did not light its probes: probe hits off the camera's view took the first 32 lights.
+- Wet ground did not darken in the bounce.
+- The bounce off red brick was not red: a hit took its material's flat colour, not mesh.frag's brick.
+
+**What happens:**
+- **The lights round the camera in world boxes.**
+  - cluster_bin.comp gains a world mode. It uses the same light list, the same sphere-against-box test, the same 64-light cap and the same list format as the froxels, so there is no second light-gathering code.
+  - It bins every point and spot light into a grid of 16 x 6 x 16 boxes of 8 m round the camera (+-64 m across, +-24 m up), on the boxes' own lattice. The grid is written after the froxels' cells, behind an 8-word header.
+  - `worldLightCellAt()` (globals.glsl) reads it. evaluateLighting asks it first when `lightWorldFirst` is set, which rtShade sets for every hit.
+  - The scene pass keeps its froxels. Lights binned on the CPU (RT_GPU_CLUSTERS=0) leave the header zero, and the hits fall back as before.
+- **One wet rule.** The porosity pick (by surface id, else grass, foliage, glass, metal, paint) and the soak's darkening move out of mesh.frag into `wetPorosity()` and `wetSoak()` (lighting_common.glsl). mesh.frag and the hits both call them.
+  - A hit out under the open sky (rainOpen) on wet ground darkens as the scene pass darkens it.
+  - The film, the puddles (they need a pixel's footprint) and a person's wetness are left out of the bounce, which is diffuse.
+- **The surfaces shared.** applySurface's ids 1-11 move whole into surfaces.glsl with `surfaceAlbedo()`. mesh.frag calls it, and so does a hit.
+  - The hit reads the road's own coordinates off its triangle for the markings (id 11).
+  - `SURF_NO_DERIVATIVES` (as TERRAIN_NO_DERIVATIVES does for the ground) fades each surface's fine detail, the flecks and cracks, as far road's is faded. A bounce takes the average colour.
+  - Water and the terrain's grain stay the scene pass's own.
+- **The switches.**
+  - `overlay hitlook on|off`, live: the three together in the probes' bounce and the reflections; off is as before this ADR. It is the before/after in one viewer.
+  - RT_GI_HIT_SURFACES=0, RT_GI_HIT_WET=0, RT_GI_HIT_WORLD_LIGHTS=0 turn one off for good.
+  - Both ray shaders take the switches through push constants.
+- `daynight?` also reports the adapted exposure (`exposure=`).
+
+**Checks:**
+- **The move out of mesh.frag is pixel-neutral.** Two builds were compared at a pinned clock, wind time and camera, with GI and the hit looks off: mesh.frag's shaders as moved, against the same text with the two moves undone. Below the skyline, at street_a by day, at night and wet, A against B differs no more than B against itself: 0.07-0.34% of pixels against 0.35% by day, all pairs at or under 0.4% by more than 8 levels. The rest is moving people, cars and clouds.
+- **Cost.** Saltwood, light probe update, hitlook off -> on: day dry 0.148 -> 0.158 ms, day wet 0.150 -> 0.164, night 0.157 -> 0.180, about 0.35 ns a ray. The GI total stays within its 1.5 ms budget.
+- **The look.** Glenn's before/after are in ~/Pictures/Raytracer/gi/adr0640_*.jpg.
+  - By day, little changes.
+  - By night the street round the camera is lit by its lamps in the bounce, the near pavement and road brighter. The exposure adapts to that, so the far brick facades read darker in the same frame.
+- **Not GI: the dimming as you turn at night.** A 360 at street_a, 21:30, swings the adapted exposure 2,166-6,611 with the view, and the same way with GI on, off or without these looks (within 3-7%). It is the eye's adaptation (ADR-0368), not the probes.
+
+**Left:** the puddles and the film in the bounce; the textured materials' own maps at a hit.
+
+**Correction (later the same day):** the night street's before/after above was wrong. The "before" was taken within a minute of jumping the clock from the afternoon to 21:30, while the light probes still held the afternoon's light (ADR-0644 fixes that). The scene darkened over that minute whatever ADR-0640's switches were: in a test of on, off, on, off, the first shot was the odd one out (exposure 1,876, then 3,509-3,599 whichever way).
+- Taken again after a 90 s settle with the input locked: hitlook off 3,606, on 3,513, off again 3,601 -- this ADR moves the night street's exposure by about 2.5%, not 1.8x.
+- The near pavement and road do not go milky, and the far brick does not go dark.
+- Glenn's pairs in ~/Pictures/Raytracer/gi/adr0640_*.jpg are replaced with the settled ones.
+
+## ADR-0633 — The rain looks as hard as it rains: a drizzle's fine slow drops to a downpour's, four staggered sheets with no hem, one slant for near and far, splash marks on wet ground (#377, after ADR-0618) (2026-12-04)
+
+**What it does:** Glenn watched ADR-0618's rain at 40 mm/h: "cool but looks a bit fake". He gave four notes:
+- the far streaks ended along a line, as if painted on a plane;
+- rain should splash wherever it hits the ground;
+- a drizzle should not look like a storm;
+- the wind should lean the rain.
+This ADR answers all four. It also fixes two faults Glenn saw while watching: the far rain stood still in shots, and it leaned the other way from the near drops.
+
+**Words:**
+- *Rain sheet*: one of the open cylinders round the camera whose streaks the shader draws (rain.glsl, ADR-0618).
+- *Hem*: the line where a sheet meets the ground, along which all its streaks ended.
+- *Terminal speed*: how fast a falling drop settles to falling. About 4 m/s for a drizzle's 0.5 mm drops and about 9 m/s for a downpour's 3–4 mm drops (Gunn & Kinzer 1949).
+
+**What happens:**
+- **The rain by how hard it rains is data** (wetness.lua `rain.drops`). Each point, by mm/h, gives:
+  - the drops' fall speed, size, streak length and brightness;
+  - the share of far cells streaked;
+  - how many near drops are in the air.
+  `rainDropsAt` (sky/wetness.h) only reads between the points. RainSystem reads it once a frame at the rain at the camera, for the near drops (fall, size, count) and for the far sheets through the renderer (`rainDrops`). One curve, no C++ copy.
+- **No hem.**
+  - Four rings (4, 7, 12, 22 m) instead of three. Six fainter ones cost more and read thinner.
+  - Each streak ends at its own height above whatever is under it (the ground, an awning, a roof: the rain map). The streak's rain-map read is lowered by up to `end_jitter` × its distance. This is done only below the camera's height + 2 m, where the ground can be; higher up it is the same single read as before.
+- **One slant for near and far.**
+  - RainSystem gives the shader the near drops' own slope: the wind's carry (`carry` × the wind, at most `carry_max_ms`) over the fall speed. The sheets shear the world along that path: a point is moved back up its drop's path to the camera's height, so every streak leans as its drop falls, the same way as the drops round the camera, up to `slant_max`.
+  - The old shear leaned by the ring's own angle and had the wrong sign, so the far rain leaned the other way.
+  - The sheets now fall on the frame's clock: the distance fallen at the drops' speed, accumulated by RainSystem. The wind clock, which RT_WIND_TIME pins for shots, no longer freezes them.
+- **Splash marks** on every wet open-sky surface that faces up, within 25 m: the puddles' rings, smaller (7 cm) and fainter (`rainRingsSized`), carried by the wet film. Covered ground has no film, so no marks. The near splash particles now land mostly at the player's feet (60 % within 6 m), with the cap at 24 a frame.
+- **The far veil** (the 22 m ring's faint grey) no longer reads the rain map. Read there, it was most of the first cut's extra cost.
+- **Pricing:** `rainparts sheets|ends|marks|veil on|off` (or RT_RAIN_<PART>=0) turns one part off to price it.
+
+**Checks:**
+- `the_rain_looks_as_hard_as_it_rains`:
+  - 1.5, 7 and 40 mm/h each slower, smaller, shorter, fainter and sparser than the next;
+  - a downpour's far rain several times a drizzle's;
+  - linear between points, held at the ends;
+  - a slant past 1 at a 10+ m/s wind;
+  - out-of-order or out-of-range data refused.
+- Unchanged: rain_beds, particles, wetness.
+
+**Measured:** island_8_nature, the bus shelter's street pose; storm, 11:00 held, `wet 1`, the sim paused after a 45 s settle; GPU "scene" medians:
+
+| | rain 0 | 40 mm/h |
+|---|---|---|
+| this ADR | 9.92 ms | 10.52 ms (+0.60) |
+| sheets off (`rainparts`) | | 10.07 ms (the sheets: 0.45) |
+| splash marks off | | 10.43 ms (0.09) |
+| ragged ends off / veil off | | 10.52 ms (nothing measurable) |
+| ADR-0618's build (19b676c2), same pose | 3.96 ms | 4.05 ms (+0.09) |
+
+- The rain costs +0.60 ms at 40 mm/h, under the ~1.0 ms set for it. The first cut of this ADR (six rings, the veil's rain-map read) cost +1.62 ms.
+- (The two builds' baselines differ by the work merged between them; compare each build's own rise.)
+
+**Shots:** before/after pairs at the same pose, before on the left: ~/Pictures/Raytracer/rain/realism/rain_{street,shelter}_{1.5,7,40}mmh_before_after.jpg. The after's far rain is 1.7x the first cut's brightness (the first cut read too faint against the old).
+
+**Owed:**
+- The night's lamp tint on the streaks.
+- Metal (no sheet path).
+- The roof bed's one timbre.
+
+## ADR-0634 — A storm looks like one and comes on like one: grey closed skies where it rains, the far city hazed by the rain, the rain building and the ground wetting in stages (#377) (2026-12-04)
+
+**What it does:** Glenn's notes on the storm:
+- "grey, heavy skies": a downpour fell from a blue sky with cumulus;
+- the far city should fade in the rain;
+- "the rain and wetness should increase over time instead of suddenly popping in as wet".
+
+**Words:**
+- *Snap*: `weather storm now`, a level's restore: the weather set to a state at once, not eased.
+- *Settle*: running the weather simulation for hours of weather time so its fields reach the steady state for their inputs (ADR-0390).
+- *Mie haze*: the air's grey haze (particles and drops scattering every colour alike). The aerial perspective thins the far view by it (ADR-0370).
+- *Nimbostratus*: the closed grey deck steady rain falls from.
+
+**What happens:**
+- **A snap settles the sky** (#377's follow-up). WeatherCycle counts its snaps onto WeatherNow. When WeatherSimSystem sees a new count, it settles its field afresh from the new state's inputs on its worker: about 18 s on the island (it runs 4 h of weather; the frame rate is unaffected).
+  - It settles the AIR only (`WeatherSim::settleAir`): the clouds, the humidity and the rain falling. The ground keeps its water, because hours of settling would soak the street at once.
+  - A level's first settle still includes the ground (it starts in its weather). Its own restore snap is recorded first, so it never settles twice.
+- **Where it rains, a closed base.**
+  - The storm state's cloud types span the whole axis ({0, 1}; they were cumulus to cumulonimbus only).
+  - Where the simulation rains past clouds.lua `rain_base` {0.5, 3.0} mm/h, the cloud map lays one closed low mass: the stratus slot (a nimbostratus base) where the air is steady, a cumulonimbus where it convects.
+- **The rain builds.** WeatherSimSystem feeds the simulation a rain rate that rises toward the weather's over wetness.lua `rain.onset_s` (300 s of weather) and falls at once. A storm starts as a drizzle, for snaps and natural changes alike. The `rain <mm/h>` test hook stays instant.
+- **The ground wets in stages:**
+  - First the drops' marks: below 0.6 wetness, flat ground within 40 m darkens mark by mark (about 5 cm, each at its own threshold), the marks joining into an even wet by 0.6.
+  - Then the film (ADR-0614).
+  - Then the puddles, from their own slower fill in the simulation. Only the runoff past 0.9 wetness fills them, against wetness.lua `puddles.fill_mm` (4 mm), and they dry over their own depth. The shader reads that fill (Renderer::puddleAtCamera), not the wetness.
+  - Nothing in play sets the wetness directly: only the `wet` test hook does.
+- **The air thick with rain.** The drops' extinction, wetness.lua `rain.haze_per_km` × (mm/h)^`haze_power` (0.25 R^0.63 per km, the measured law), is added to the physical sky's Mie scatter and extinction in DayNightSystem. The aerial perspective then greys the far city as hard as it rains: visibility (3.9 ÷ the extinction) is about 12 km at 1.5 mm/h and 1.5 km at 40. No second fog.
+
+**Checks:**
+- `weather_sim_a_snap_to_a_storm_settles_the_field_afresh`: a fair field settled afresh rains like a fresh storm (7.83 mm/h, cover 0.90, against 4.18 and 0.75 after ten minutes' drift), and its ground stays dry.
+- `a_storm_builds_and_the_ground_wets_in_stages`:
+  - 4 mm/h after 30 s, 16 after 2 min, the full rate after 5;
+  - soaked at 178 s, puddles from 180 s, full at 557 s (40 mm/h);
+  - dry at 3560 s, the puddles gone at 23750 s.
+- The rain look case's visibility: 12.1 km at 1.5 mm/h, 1.5 km at 40.
+- Unchanged: weather_sim, cloud.
+
+**Measured:** the snap's air-only settle: ~18 s on the island's worker (render-perf helper's measure: frame rate unaffected, 46-59 fps through it). The rain look's visibility: 12.1 km at 1.5 mm/h, 1.5 km at 40.
+
+**Shots:** ~/Pictures/Raytracer/rain/realism/storm_onset_sequence.jpg (the street, dry -> +30 s -> 2 min -> 5 min after `weather storm now`, nothing forced), ~/Pictures/Raytracer/rain/realism/storm_onset_paving.jpg (the paving and kerb from standing height, the same times), ~/Pictures/Raytracer/rain/realism/storm_haze_dry_vs_40.jpg (the storm with no rain at the camera against 40 mm/h: the rain's haze); the grey sky against the old blue in the before/after pairs (ADR-0633's).
+
+**Owed:**
+- The puddles' stage in a shot (the +25 min street shot had parked cars over the gutter; the stage is shown by its test).
+- Haze for the non-physical sky.
+- The `rain` hook's own cloud (ADR-0636).
+
+## ADR-0635 — A storm strikes: lightning that lights the street and the cloud, a bolt to the ground, thunder at the speed of sound (#377) (2026-12-04)
+
+**What it does:** a severe enough storm throws lightning. Each strike flashes: it lights the street and the walls facing it from its side, it lights the cloud from inside round its channel, and its jagged, forking bolt is seen from the cloud base to the ground. Its thunder arrives after the distance ÷ 343 m/s: a near strike's crack against a far one's rumble, quieter the farther. Plain rain has none.
+
+**Words:**
+- *Return stroke*: one discharge down the channel. A flash is a few, 40–60 ms apart (the restrikes).
+- *Candela*: luminous intensity. A lightning stroke's is about 1e8–1e9 cd at its peak.
+
+**What happens:**
+- **Data** (clouds.lua):
+  - each weather state's `lightning`: strikes a minute round the camera, 4 in the storm and none in the others, eased like every other target;
+  - a `lightning` table: where strikes fall (0.4–9 km), the cloud base (1.2 km over the ground there), the stroke's length and the restrikes, the candela, the cloud's glow, and the bolt's shape rules (segments, jag, branch chance, branch length, width, glow).
+- **The rules** (sky/lightning.h, pure, seeded):
+  - Poisson waits at the rate;
+  - strikes even over the ring round the camera;
+  - each stroke rises in about 2 ms and falls over flash_s;
+  - thunder delay = distance / 343;
+  - a jagged forking bolt landing on its strike point.
+- **LightningSystem:**
+  - The flash's light is a `lightning` light (lights.lua, 1 cd × each strike's candela and envelope) on the light board's new Weather channel, so the frame's lights carry it like any other.
+  - The cloud lit from inside: Renderer::lightningFlash and a `flash` term in clouds.frag's march, the light falling off from the channel.
+  - The bolt is emissive camera-facing ribbons, drawn while it flashes.
+  - The thunder: clips queued for distance / 343 s, a crack within 2 km and a rumble beyond, gain ∝ 1/distance.
+  - `lightning now [distance m] [hold] | release` strikes ahead of the camera, for shots and tests.
+- **Thunder sounds** (sfx::thunder): a near clap (a tearing run of broadband impulses, a ~50 Hz boom, a rolling rumble) and a far one (no crack, a slow swell, darker). They are measured against two recordings (CREDITS.md, measure-only):
+  - Jud McCranie's "Thunder crack 2B" (CC BY-SA 4.0): centroid 403 Hz against its 399, voiceprint distance 0.06;
+  - User:Caesar's "Rain and thunder" (public domain): 305 Hz against 274, 0.07.
+
+**Checks:**
+- `a_storm_strikes_and_its_thunder_follows_at_the_speed_of_sound`:
+  - the storm's rate, none in the others;
+  - 239 strikes in an hour at 4 a minute;
+  - the ring;
+  - the flash's rise and end;
+  - 3.43 km → 10 s;
+  - the bolt from the cloud base to the strike point, jagged and forking.
+- `thunder_claps_sound_like_their_references`: three seeds, both claps within 0.15 of their recordings, the near one brighter and at its loudest within 0.3 s.
+
+**Measured:** a flash held at its brightest (`lightning now 900 hold`), 40 mm/h, the street pose: GPU "scene" 10.91 ms against 10.52 without (+0.39: the flash's light and the cloud's glow); between strikes, nothing.
+
+**Shots:** ~/Pictures/Raytracer/rain/realism/lightning_street.png and lightning_haze.png, a flash held: the bolts fell behind the towers in both -- a shot of the bolt in open view is owed.
+
+**Owed:**
+- The flash in the light probes' bounce (probe_relight lights only from the sun: not free).
+- The thunder placed in space (it plays unplaced, by distance).
+- Metal's cloud flash.
+
+## ADR-0636 — Rain follows the cloud overhead, and the weather by hand: a Weather panel, the `rain` hook bringing its cloud, "Back to the weather" (#377) (2026-12-04)
+
+**What it does:** no downpour falls from a blue sky. Under thin or no cloud the most that can fall is a sun shower (a light drizzle). Harder rain needs thick grey cloud over it, and the simulation holds every cell to that. Asking for rain by hand (the `rain` command, or the new Weather panel) no longer paints rain onto the camera: it holds the rain over a disc round the camera inside the weather's own field, and the cloud that rain needs comes with it. Letting go ("Back to the weather", or `rain off` / `cloud off`) eases the disc back into the weather's over two minutes of weather, without a pop.
+
+**Words:**
+- *Sun shower*: rain falling while the sun shines, from thin or broken cloud. Light by nature.
+- *The disc* (the hold here): a circle round the camera, 1.5 km by default, where the cloud and the rain are held to what was asked. It fades out over its outer 40% so it has no edge.
+- *Control-bus request* (ADR-0253): a typed message one system listens for. The console verb and the panel's button publish the same one, so there is one path.
+
+**What happens:**
+- **Data** (wetness.lua `rain`):
+  - `sun_shower_mm_h` 1.0: the most rain under thin cloud;
+  - `thick_cloud` {0.5, 0.85}: the cover at which the cap starts to rise, and where it reaches `heaviest_mm_h` (100);
+  - `here_radius_m` 1500 and `here_fade_s` 120: the disc's size and how long letting go takes, in weather seconds.
+- **The rule** (sky/wetness.h, pure): `rainCapByCloud(cover)` gives the most rain a cover allows (a smooth rise between the two thick-cloud covers). `cloudForRain(mm/h)` is its inverse: the cover a rate needs (none for a sun shower).
+- **One place enforces it:** WeatherSim's sub-step caps each cell's rain by the cloud over it, after everything else that sets it (the disc included).
+- **The hold here** (WeatherSimSystem):
+  - CloudHereRequest {cover} and RainHereRequest {mm/h}, < 0 to let go;
+  - each step's inputs carry the disc: centred on the camera, its cover the larger of the cloud asked and the cloud the rain asked needs;
+  - a new hold asks for a step at once, so the field shows it within one step rather than after the next 30 s;
+  - letting go lowers the disc's strength over `here_fade_s`; the cloud and the rain then relax back to the weather's by their own rates;
+  - a WeatherHere component says what is held (the panel's badge).
+- **The wind by hand** (DayNightSystem): WindRequest {speed, from bearing, off}; while held it replaces the weather's speed and the day's slow veer.
+- **Lightning by request:** LightningRequest {distance, bearing, hold, release}; the bearing is new, a strike at a set compass bearing from the camera (for the bolt-in-open-view shot).
+- **The `rainForce` mailbox is gone** (Renderer, WeatherSimSystem, the city's copy of it). The people in the city get the held rain from the field like any other rain. The `wet` hook stays a test hook.
+- **Verbs** (application_commands.cpp; the command page regenerated):
+  - `rain <mm/h>|off` → RainHereRequest;
+  - `cloud <0-1>|off` → CloudHereRequest (new);
+  - `wind <m/s> [from <deg>] | from <deg> | off` → WindRequest (new);
+  - `lightning now [distance m] [bearing deg] [hold] | release` → LightningRequest (it was bound inside LightningSystem; now it is listed and published like the rest).
+- **The Weather panel** (the Debug window, beside Day / Night):
+  - the state (clear, fair, overcast, storm), eased or snapped (WeatherRequest);
+  - cloud here and rain here (drizzle → downpour, a log slider), each with a Hold button;
+  - "Back to the weather" (both let go);
+  - the wind's speed and bearing, held or given back;
+  - read-outs, never forced: rain here, cloud here, wetness, puddle fill;
+  - "OVERRIDE ACTIVE" in amber while a hold is on, "easing back" while it lets go, "WIND HELD";
+  - Lightning now (a strike 1.5 km ahead).
+
+**Checks:**
+- `weather_sim_rain_follows_the_cloud_overhead`:
+  - the cap is a sun shower to thick_cloud[1] and the heaviest at thick_cloud[2], rising between; cloudForRain inverts it;
+  - a storm settled with rain allowed from thin cloud: no cell rains past its cloud's cap;
+  - 40 mm/h held over a fair afternoon: 40 at the point from the field, under at least the cloud it needs, dry 9 km off;
+  - letting go at half strength lands between, and let go it falls further.
+- `control_weather_by_hand_publishes_requests`: each verb's request and its fields, `off`, and bad input refused.
+
+**Shots (owed, on a GPU slot):** `rain 40` over a fair sky (the deck arriving with it), "Back to the weather" easing out, and the bolt in open view (over the harbour, `lightning now <m> <bearing> hold` with the bearing in front of the camera).
+
+## ADR-0644 — A skip of the clock gathers the light probes afresh: the old hour's light is not carried into the new one (2026-12-04)
+
+**Words:**
+- *A skip of the clock*: the hour changing at once rather than running: `daynight <hour>`, a night slept through, a save loaded.
+- *Hysteresis* (ADR-0627): each probe update keeps 0.97 of what the probe held. The probes also light each other (a hit reads the probes' old light), so in a closed street old light fades over tens of seconds.
+
+**Why:** a probe holds the light it gathered. After `daynight 21.5` from 14:00 at street_a (one viewer, GI on, input locked, the exposure every 5 s), the probes still held the day.
+- The eye's exposure crawled up as the daylight faded out of them: 24 at 5 s, 905 at 30 s, 2,818 at 50 s, and level only at about 75 s (3,509).
+- With GI off, it was level by 10 s (3,912).
+- Glenn saw the street "dim and change" for a minute after each jump. It also spoiled a day's before/after shots: the "before" was taken while the street still held the afternoon.
+
+**What happens:**
+- `lightJumped()` (src/renderer/light_jump.h) asks whether the sun or the moon moved more than 3 degrees between one frame and the next. Even the fastest day the engine runs moves the sun a fraction of a degree a frame.
+- When it did, every probe gathers afresh: one full pass at hysteresis 0, reading none of the old light. This is the path debug views have used since ADR-0628.
+- A change in the light set is not a trigger. The lamps switching on at dusk all come on in one frame in normal play, and the probes follow them at their usual pace.
+
+**Checks:**
+- The unit case `light_jump_sees_a_clock_skip_and_not_a_running_day`: a 24-minute day at 30 fps does not trigger it; `daynight` from 14:00 to 21:30 does, and so does a jump of the moon alone.
+- The same jump in a viewer: the exposure is level by 10 s, at 3,478 at 10 s and 3,506-3,515 from 15 s to 95 s.
+
+## ADR-0642 — The moon reads as the Moon: about three times its real size, a tight aureole, its seas, and never a white blob (2026-12-04)
+
+**Words:**
+- *Aureole*: the faint glow right round a bright disc in the sky, a fraction of a degree wide.
+- *Maria*, the Moon's seas: the dark basalt plains on its near side (Procellarum, Imbrium, Serenitatis, Tranquillitatis, Crisium, Nubium, Fecunditatis, Nectaris).
+- *Peak white*: the share of the screen's white a pixel reaches before the tone curve. Past 1 it clips, and the bloom spreads it.
+
+**Why:** Glenn, at night: the moon was "a big white glowy splotch, way too big". He chose "more like the moon": a halo tight to the disc, and a face that shows its seas and its phase, not clipped to white. He first took twice the real size (1 deg across), then, having seen it: "a bit bigger would be nice, and brighter but not so washed out that the details are impossible to see" -- 1.5 deg across.
+
+Three things made the splotch:
+- the disc was drawn at 1.5 deg radius, 5.7 times the real 0.26 deg;
+- its halo, `pow(cos, 300)`, was half-strength about 3.9 deg out;
+- the full moon's real 2,500 cd/m^2 at a night street's exposure is far past white, and the bloom spread it into a blob.
+
+**What happens:**
+- **The moon's look is data,** in lights.lua `moon`, read into LightBook::MoonLook and handed to sky.frag through one new vec4 in the globals, `skyMoonLook`:
+  - `radius_deg` (0.75, so 1.5 deg across, about three times the real moon): the disc's angular radius;
+  - `halo_deg` (0.25) and `halo` (0.06): the aureole's width and its strength against the disc's: a faint glow;
+  - `peak_white` (1.2): the most of the screen's white the disc reaches.
+- **The disc's light** is still the full moon's real luminance (`moon_nits`, through the air). It is held at `peak_white` of white at the frame's own exposure, so the face reads at any exposure instead of clipping.
+- **The aureole** falls off with the angle past the limb, over `halo_deg`, and belongs to the lit fraction, as before: no halo round a new moon.
+- **The seas** are laid out as the near side's, north up and east on the right: eight soft-edged ellipses with shores broken by noise, darkening the lit face by up to 40%, plus fine grey mottling. The terminator still falls where the phase puts it, and the dark limb keeps its whisper of earthshine.
+
+**Checks:** one viewer each side, input locked, 30 m over street_a, the moon at 45-49% of the way up:
+- the full moon at 04:30;
+- a crescent (21% lit) at 18:30.
+
+Before: a white blob, and close up solid white. After: a small bright disc, and close up the seas and the crescent's curve. On the full disc, 754 pixels, none clip; the 10th/50th/90th percentile is 137/173/203 of 255, so the seas sit about 60 levels under the highlands. On the crescent, 109 pixels, none clip. Glenn's pairs, with 4x close-ups, are in ~/Pictures/Raytracer/gi/adr0642_moon_{full,crescent}.jpg.
+
+With the blob gone, the night eye no longer holds the exposure down for the moon. The full moon's frame metered 3,245 before and 6,643 after. ADR-0643's night eye is what keys a night down.
+
+**Left:**
+- the Metal backend's moon (environment.metal) keeps its old disc and halo;
+- the disc's seas are drawn in the disc's frame (world up for north), not the Moon's true libration and position angle.
+- a photographic moon (a real albedo map in place of the drawn seas) would need a source whose licence allows it, credited in CREDITS.md.
+
+## ADR-0637 — A storm is a front: a grey closed sky over land and sea at any hour, at once on a snap, its rain building under it (#377) (2026-12-04)
+
+**What it does:** setting the weather to storm now closes the sky. Within one step of the simulation (seconds, on a snap) the cloud over the land and the sea is a solid grey deck, by day and by night, and the rain builds under it over the onset (ADR-0634). Before this, Glenn snapped a storm at 7:48 on the island's west coast and still had blue sky and fair cumulus minutes later.
+
+**Words:**
+- *Front*: the boundary between two air masses. Air rising over it for hundreds of kilometres makes a wide, even deck of cloud (nimbostratus), whatever the ground below is doing.
+- *Deck* (clouds.lua `deck`): a weather state's front. The least cloud the simulation keeps everywhere.
+- *Closed base*: the cloud map's single solid low mass, drawn instead of separate puffs.
+
+**Why it failed (three causes, found in his viewer with `cloudmap`):**
+1. **The storm's numbers only made cloud where the ground heated the air.** The simulation forms cloud where humidity plus lift passes 0.91. A storm's 0.95 humidity and 0.20 lift barely did that over the sea. Over land the air dries toward 0.88 of the sea's humidity, so cloud there came from the sun heating the ground. Settled on the test island: land cover 0.90 at a high sun, 0.77 at Glenn's morning sun, 0.46 by night; the sea about 0.40 at every hour. ADR-0634's shots were at 11:00 inland, where it looked right.
+2. **The closed base was keyed on the rain falling, not on the cloud.** It needed 0.5–3 mm/h in the field, and rain needs cover past 0.6, so a part-cloudy field drew fair puffs under a storm.
+3. **The onset ramp held the rain low for minutes after a snap**, and with it the base (cause 2).
+
+**What happens:**
+- **Data** (clouds.lua `weathers`): a new required key, `deck`. The storm's is 0.92 (its coverage); clear, fair and overcast have 0.
+- **The simulation** (WeatherSim's sub-step): a cell wants at least the deck's cloud, over land and sea, except ground above the inversion. Under a deck the air counts as saturated, so the rain falls wherever the cloud is thick (and the rain cap of ADR-0636 still holds it to the cloud).
+- **The closed base comes from the cloud** (cloud_map.cpp): where a state that rains past a sun shower has thick cloud, the map lays the base. "Thick" is the rain cap's own range (wetness.lua `rain.thick_cloud`, 0.5 → 0.85). CloudMapSystem passes the weather's live rain and that range in. clouds.lua's `rain_base` is retired.
+- **A snap's re-settle still feeds the onset's drizzle.** The rain's drying of the air is tiny (0.02 per hour per mm/h), so the cloud settles to the storm's either way. Only the rain falling ramps, so the onset of ADR-0634 is kept.
+
+**Checks:**
+- `weather_sim_a_storm_closes_the_sky_over_land_and_sea_at_any_hour`: clouds.lua's storm, snapped from a fair afternoon at the onset's first drizzle, at sunUp 0.9, 0.3 and −0.5:
+
+  | sunUp | Cover, land | Cover, sea | Base closed, land | Base closed, sea | Rain over land |
+  |---|---|---|---|---|---|
+  | +0.9 | 0.99 | 0.92 | 100% | 100% | 10.0 mm/h |
+  | +0.3 | 0.98 | 0.92 | 100% | 100% | 9.6 mm/h |
+  | −0.5 | 0.92 | 0.92 | 100% | 100% | 8.6 mm/h |
+
+  It needs cover ≥ 0.85 on both, ≥ 90% closed on both, and the land raining past half the storm's rate.
+- The cloud, weather, wet, rain, storm, light, day_night, sky and control test sets pass unchanged.
+
+**Overcast too** (follow-up): an overcast day is a grey sheet by definition, so its `deck` is 0.88. Its rain stays its own drizzle: about 1.3–1.4 mm/h over the land at every hour, against its `rain` of 1.5, and the rain cap still holds. `weather_sim_an_overcast_closes_the_sky_over_land_and_sea_at_any_hour` runs the same any-hour check: cover land 0.96–0.97 and sea 0.88, the base closed over all of both.
+
+**Owed:** a shot of the snap in island_8 at Glenn's pose and hour, once the viewer can be relinked. Separately, the cloud map bake took about 4.1 s after his snap against 0.6 s before; it's filed as #385.
+
+## ADR-0645 — The light probes keep the street's light out of rooms: honest ray distances, no light through a wall, and no glint baked in (2026-12-04, review of ADR-0627)
+
+**Words:**
+- *Chebyshev visibility* (ADR-0627): each probe keeps the mean and the mean square of the distance its rays travelled in each direction. A surface farther from the probe than that mean, by more than the spread allows, is taken to be behind something, and the probe counts for little there.
+- *The fine and coarse boxes*: the light probes round the camera, 2.5 m apart and 7.5 m apart.
+
+**Why:** Glenn: "outside light peeks through near the ceiling edges". A cold review of ADR-0627 found four causes:
+1. **A ray that met nothing was stored at the ray's whole reach, 200 m.** A probe tile mixing a ceiling 1.5 m off with open sky then averaged out far past any wall, so the visibility test passed a probe on the street for a surface inside.
+2. **A probe behind a surface still counted at a floor of 0.2.** So a probe on a roof lit a top floor's ceiling through it.
+3. **When every fine probe round a room's surface was ruled out**, the lookup fell through to the coarse box, whose 7.5 m cells reach out of the room.
+4. **A probe's ray hits were lit with their specular highlight.** The sun's glint off a glass facade went into the probes at up to 16x white, and flickered as the rays turned. This feeds Glenn's overcast glare.
+
+**What happens:**
+- **Ray distances:** a ray's distance is kept to no more than 2 probe spacings. That is far enough for an open probe to serve a surface sqrt(3) spacings off, but a miss no longer swamps a near wall.
+- **A probe behind the surface:** its weight floor falls from 0.2 to 0.02.
+- **Rooms and the coarse box:** `giIrradiance` takes the surface's indoor flag. When the fine box rules out every probe round a room's surface, it returns no probe light (coverage 0), and the surface keeps the rooms' sky and its own lamps. The probes' own hits pass their indoor flag too.
+- **No glints in the probes:** gi_update.comp is built with SHADE_DIFFUSE_ONLY, as probe_relight.comp is: a probe's hits are lit diffuse only.
+
+**Glenn's window frames** (lit oddly from inside) are partly these leaks. The rest:
+- the reflections near the camera take the street probe's light on an indoor surface (rt_reflect: the G-buffer has no indoor bit -- ADR-0646);
+- the glass is not in the ray scene;
+- the 0.6 m normal bias on jambs thinner than that.
+
+**Checks:** to come in a GPU slot -- the store interior and a top floor's ceiling edge, before and after; Glenn's window frames from inside.
+
+## ADR-0646: The light probes, second pass: no seam at the fine box's edge, the update reads last frame's probes, and rooms keep their own reflections
+
+**Date:** 2026-12-04. **Status:** done; checks on screen to come.
+
+**Words used here:**
+- *Light probes:* points on a grid that each record the light arriving from every direction (ADR-0627).
+- *Fine box / coarse box:* the two grids round the camera. The fine one is 2.5 m between probes, the coarse one 7.5 m.
+- *Atlas:* the one image that holds every probe's record, one tile a probe.
+- *Dispatch:* one run of the compute shader that updates this frame's share of the probes.
+- *G-buffer:* the second image the scene pass writes, holding each pixel's normal, roughness and reflection weight for the later passes.
+
+**What was wrong** (cold review of ADR-0627 and ADR-0645, items 5 to 8):
+
+5. **A seam where the fine box ends.** A surface used the fine box whenever it was inside it, and the coarse box otherwise. Each box faded only toward its own edge, so there was a step in brightness at the fine box's edge.
+6. **The update read probes it was writing.** A probe ray that hits a surface lights it with the probes' own light (the bounce). It read the atlas that the same dispatch was writing, so a ray could read a neighbour's tile half written. The result depended on which group ran first.
+7. **Reflections near the camera took the street's light indoors.** The reflection rays (rt_reflect) fall back to the reflection probes when they miss. They could not tell a room's surface from the street's, so a room's floor reflected the street probe.
+8. **Two rules for a room's sky.** mesh.frag worked out the sky light inside a room with its own formula rather than `indoorSkyFill()`, the one rule in sky_physical.glsl.
+
+**What changed:**
+
+5. The lookup is split per box (`giCascadeAt`). Well inside the fine box, only the fine box is read. Over the fine box's fade band, its light is blended into the coarse box's by the fine box's fade. A room's surface that the fine box rules out still takes no probe light (ADR-0645).
+6. Before the dispatch, the two atlases and the slot table are copied into last frame's copies, and the update's bounce reads those (`GI_READS_PREV`, set 1 bindings 8 to 10). The copies cost about 14 MB of video memory and two image copies a frame at the default 24 x 8 x 24 boxes.
+7. The G-buffer's roughness channel keeps roughness in its low 7 bits and a room bit in its top bit (`gbufEncode(..., indoor)`, `gbufIndoor`). SSR, the reflection rays and the debug view read that channel at its nearest texel (`gbufFetch`), because a filtered read would mix the bit into the roughness at an edge. The rays' miss now passes the room bit to `probeReflection`, as mesh.frag does.
+8. `roomDay` in mesh.frag is now `indoorSkyFill() * 0.7`.
+
+**Not done:** the sky items from the same review are ADR-0647.
+
+## ADR-0648: Daylight through the windows: the rays see out through a facade from inside, and glass stops a light probe's sight but not its light
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *Ray scene:* the one set of nearby geometry that every traced ray meets: the light probes' rays, the reflection rays, and the sun's shadow rays (ADR-0376).
+- *Light probe:* a point that records the light arriving from every direction by casting rays (ADR-0627).
+- *Front-face-only pane* (`FLAG_FRONT_ONLY`): a facade's exterior window. The eye skips it from behind, so from inside a room you see out through the room's own clear pane.
+- *Mask bit:* a per-instance label that a ray can ask to meet or ignore.
+
+**What was wrong:**
+1. **No daylight came in through any curtain wall.** The ray scene had back-face culling off, so a probe's ray from inside a room met the exterior pane's back. It took that as the inside of a wall: no light, and a vote toward "dead". Every glass office was lit only through its doors. Measured in prefab_street's glass office at 14:00: a ceiling 1.5 m from the glass got 0.002 (display value at the room's exposure), where the street seen through the pane should give about 0.1. The ceilings were black even with the eye adapted to the room. It was so before ADR-0645 and 0646 too, which is why their before/after shots looked equally dark.
+2. **Transparent glass was missing from the ray scene** (opacity < 0.999 was left out). So a probe outside a facade saw straight into the room behind it and lit its ceiling (the ragged patches along the glass, ADR-0645).
+
+**What changed:**
+1. A front-face-only pane goes into the ray scene as a non-opaque instance (`RtScene::Instance::frontOnly`). Every trace runs through one loop, `RT_TRACE` in rt_hit.glsl, which keeps such a pane's triangle only when the ray meets its front, the eye's rule. This applies to the probe gather, the reflection rays and the sun's shadow ray.
+2. Transparent glass is in the ray scene under its own mask bit (`kGlass`; everything else is `kSolid`).
+   - The reflection rays and the sun's shadow rays trace the solid bit only, so nothing changes for them.
+   - A probe's ray traces the solid bit, then the glass bit up to its solid hit. A pane on the way ends the ray's distance record there, so a probe outside a facade fails the visibility test for the room behind it. The light that came through (the street, the sky, the room) still arrives, times the pane's transmittance, 1 − 0.4 × opacity: the scene pass's own glass rule.
+   - The material's opacity rides in the hit row's spare word.
+   - Debug view 14 shows rays that passed glass in cyan.
+
+**Measured** (prefab_street, glass office, 14:00 clear, 60 s settled, `gi?`): light on a ceiling 0.002 → 0.11 at 1.5 m from the glass, 0.0015 → 0.054 mid-room, 0.0024 → 0.22 by the stair. That is 6–25% of the outdoor ground-lit value, as expected near a full-height glass wall. The room's exposure is 2.9; the ceiling reads a warm grey. Shots in ~/Pictures/Raytracer/gi/frontonly_*.png.
+
+**Cost:** the three solid traces lose the "all opaque" flag, so the driver hands the shader the front-only panes' candidate triangles. A probe ray adds one glass-only trace. The ray scene grows by the transparent parts within reach.
+
+## ADR-0643: The eye at night: a darker key, a meter that ignores the lamps, and an exposure that holds while you look round
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *The eye:* the automatic exposure (ADR-0368). Each frame it measures the frame's brightness and moves the exposure toward a target.
+- *Key:* the grey the eye aims the measured brightness at.
+- *Meter:* which pixels the measurement uses: a share of the frame's pixels, darkest first, with the darkest and brightest left out.
+- *EV / stop:* a doubling of light.
+
+**What was wrong** (Glenn: "as I look around at night things dim and change intensity"): at night the brightest part of the frame (lamp heads, signs, the moon) and the darkest (unlit sky) swung the meter as the view turned. The exposure moved 1.26 stops over a turn of a night street, and the whole scene brightened and dimmed with it.
+
+**What changed:** by day the eye is as it was. As the sun goes down (lights.lua `eye.night_sun_deg`: full night at −6°, full day at 4°), the eye eases to the night's rules, all data in lights.lua `eye`:
+- The key drops `night_key_ev` = 1.75 stops, so a night street reads dark with pools of lamplight.
+- The meter leaves out the darkest 10% and the brightest 3% of the frame (by day 35% and 5%), so the lamps and signs no longer steer it. A pixel at the frame's middle counts up to 4× one at its edge (`centre_weight`).
+- The eye follows into the light in about 1 s and into the dark in about 4 s.
+- The eye stays within `clamp_ev` = 0.5 stops of its own slow average, which follows over `anchor_s` = 60 s. A look round therefore moves it little.
+- The average starts again at a new place: darker than it by more than 2 stops (`reset_ev`); brighter by more than 1.25 stops (`reset_bright_ev`, into a lit shop); or outside the clamp for longer than 1.5 s (`reset_hold_s`, out of a lit shop into the street, a lasting change where a look round passes in under a second). It also starts again after a skip of the clock (`lightJumped`, ADR-0644).
+- The meter shares and centre weight reach lum_histogram.comp as the renderer's `meterLow`, `meterHigh` and `meterCentre`.
+- `RT_EYE_NIGHT=0` keeps the old eye at any hour, for the A/B.
+
+**Measured:**
+- island_8_nature, street_a at 21:30, a 360° turn in 30° steps held 6 s each: 1.26 stops before, 0.97 after.
+- prefab_street, 21:30, a continuous turn of the street in 12 s: 0.22 stops (344..401).
+- The door, from prefab_street's night street into a lit shop and back:
+  - in: 716 → 62 in 2 s;
+  - out: 41 → 561 in 10 s and 695 of 716 in 20 s.
+  - Before `reset_hold_s` the way out crept to 60% in 20 s and stayed there.
+- Glenn's shots: night street 1,706 (mean grey 35), bus shelter 879 (33); the day street unchanged at 0.79 (73).
+
+## ADR-0649: Light probes inside the rooms you are in, the real room in your windows, and no pop at doors and stairs
+
+**Date:** 2026-12-05. **Status:** done (the room-probes plan, steps 0–6; ~/.claude/plans/room-probes.md).
+
+**Words used here:**
+- *Light probe:* a point that records the light arriving at it from every direction by casting rays (ADR-0627). A surface nearby takes its soft, all-round light from the probes round it.
+- *Camera grid:* the probes in two boxes that move with the camera (2.5 m and 7.5 m apart). Outdoor surfaces read these.
+- *Room grid:* a small grid of probes filling one room's box, about 1.25 m apart. Indoor surfaces read only their own room's grid.
+- *Ready weight:* how far a room's surfaces take their grid's light over the cheap estimate they had before (0 to 1).
+- *G-buffer:* the second image the scene pass writes beside the colour: each pixel's surface direction, roughness and how much it reflects. The reflection rays read it to know where to start.
+- *Fresnel weight:* how much of the light a pane reflects rather than lets through; about 15% head-on for double glazing, rising toward 100% at a grazing look.
+
+**What was wrong:** the camera grid's probes stand wherever its spacing falls: outside facades, inside slabs, half in one room and half in the next. Four rounds of fixes (ADR-0645, 0646, 0648) could not keep the street's light out of rooms reliably, and ceilings stayed nearly black. Separately, a window of the building you stand in reflected a painted stand-in for the room (a flat glow plus a procedural grid of ceiling panels), not the room itself.
+
+**What changed, step by step:**
+1. **Room grids** (steps 1–3, commits fdfbddeb, 6d07fb78, 74331aba). While the camera is in a building, each room of its storey and the storeys above and below gets a grid, built from the floor planner's own rooms (`roomGrids`, lights.lua `room_probes`). They are gathered by the same probe update as the camera grid. An indoor surface reads only its room's grid; with none (another building, another storey) it keeps the cheap estimate. Outdoor surfaces keep the camera grid. Daylight enters a room only through its windows and doors, where the probes' rays pass on purpose (ADR-0648). The room lights are in the gather, so a room's lamps light its ceiling through its own probes.
+2. **Everything an interior places is indoors** (b6a7d7ab, and now its prefab copies too). The interior's prefab holder carries `materialFlags = FLAG_INDOOR`; its batch groups take it when made and a copy that wakes (a door being used) takes it when stamped. Before, a woken copy kept its prefab's outdoor materials until it slept again.
+3. **The room in the window glass** (step 4b). Panes of the building or vehicle you are in, within `glass_near` = 30 m (lights.lua `raytrace`), now reflect the real room by the same reflection rays every shiny surface uses (ADR-0376). One reflection system, not a second one:
+   - A glass pre-pass draws those panes, back to front over the scene's depth, into a glass G-buffer and a glass depth image (mesh.frag compiled with `GLASS_GBUF`, `mesh_glass.frag.spv`). It writes the pane's normal turned to the viewer, its roughness and its Fresnel weight.
+   - rt_reflect, rt_denoise and rt_apply run a second time over those targets (push `mode` 1), with the same resolution, denoise and miss fallback (the storey's reflection probe), and add the result into the scene's colour after the transparent pass. The screen-space reflection of the surface behind the glass is left alone.
+   - The scene pass takes the room's stand-in out of those panes by exactly the share the rays put in (`glassMode.z/w`: the reach and its 5 m fade). Past 30 m, in another building, or when the rays are off, the stand-in stays.
+   - No day/night rule: the pane shows the room times its Fresnel weight, plus the outside times what it lets through. At 21:30 the outside is dark, so the ceiling lamps, window frames and room read in the glass; at 14:00 the bright street swamps them.
+   - `RT_GLASS_RAYS=0` keeps the stand-in (the A/B).
+4. **No pop** (step 5). The renderer keeps the room probes in one pool of 8,192 slots and treats each grid by identity (same box and counts):
+   - A grid that is in the next set too keeps its slots and its light. Climbing a storey hands over storeys k−1..k+1 → k..k+2; the two shared storeys are not gathered again.
+   - A new grid's light comes in over `ramp` = 0.5 s (lights.lua `room_probes`) once the probe update has gone once round the pool; its surfaces blend from the cheap estimate by the ready weight.
+   - A dropped grid's light goes over the same 0.5 s before its slots are written as "no probe" and freed. A grid coming back while it fades turns back up from where it was.
+   - The 10 s grace after leaving a building (ProbeSystem) stays: walking straight back in refills nothing.
+5. **Cleanup** (step 6). The room lookup is one function, `giRoomGridAt` (which grid holds a point), used by the lighting and by debug view 13. View 13 now shows, on indoor surfaces, the grid each pixel reads (one colour per grid) dimmed by its ready weight, and grey where none (the cheap estimate); outdoors it shows the camera grid's reach as before. The last comment about ADR-0645's indoor rule in the camera grid's lookup is gone (the rule went in step 3).
+
+**Measured** (prefab_street, glass office, RTX 3080, 2560×1366):
+- The glass, RT_GPU_TIMES, facing the west curtain wall from inside (glass on about half the screen): the "ssr+rays" stage 0.32 ms with `RT_GLASS_RAYS=0`, 0.75 ms with the glass rays: +0.43 ms for the pre-pass and the second dispatch. Panes off screen or out of reach cost nothing (no pre-pass, no dispatch). Shots: ~/Pictures/Raytracer/gi/glass4b/glass4b_sheet.jpg (left the stand-in, right the rays; rows 21:30, 14:00).
+- The storey change, 14:00, the camera moved one storey up in the office and a frame grabbed every 0.1 s for 3 s: the frame's mean grey moved by at most 0.10 of 255 between frames (the eye settling); no step when the new set arrived.
+- Leaving: looking back at the office from the street for 13 s, past the 10 s grace when its grids are let go: the frame's mean grey held at 66.4 ± 0.02.
+- Room probes' update: 0.29 ms for 1,024 camera probes plus the room dispatch (`[gi]` line), as in step 2.
+
+**Not done / owed:**
+- The side-weight floor for outdoor corners (0.02 against 0.2, the plan's "to decide") was not measured; it stays 0.02.
+- The office stairs walk was replaced by a camera jump between storeys (the same hand-over of sets).
+- **The orange discs at the glass** (Glenn's question: placed outside the facade, or the storey above showing through?). Neither, as measured, but the probes did stand in the facade:
+  - The cause: the room planner's rectangles run to the storey's outline, the facade's OUTER face. A room with an outside wall had its outer row of probes only the 0.35 m inset in from that face: in a punched wall's thickness, or in the 0.55 m band between a curtain wall's glass and the line the room's skin and the camera's collider keep to. The open-space grid already kept `interiorWallInset` + inset in; the room grids did not.
+  - The fix (room_grids.cpp `interiorOf`): each side of a room's rectangle lying on the outline moves in by `interiorWallInset`, and every room probe keeps that plus its inset from the outline.
+  - The test: tests/room_grid_checks.h counts room probes outside the storey's real interior (less than `interiorWallInset` in from its outline, or above the building's top). test_room_grids asserts none for its made-up punched and glass offices, and test_prefab_street_gi for the test world's punched office, glass office and glass tower. Before the fix each failed on its outside-wall rooms (probes 0.35 m in).
+  - The magenta cloud of dead discs in my first shots (~/Pictures/Raytracer/gi/discs/) was my test's own setup: the camera was moved in while the player stayed on the street, so the interior (slabs, rooms) was not grown and the probes stood in an empty glass box. With the player in the office no probe reads dead past the glass (~/Pictures/Raytracer/gi/discs_after2/sheet.jpg); the orange discs seen against the windows are the room's own probes in front of the glass.
+
+## ADR-0650: Overcast light is soft light, not a lifted shadow; the sun's disc no longer shows through cloud
+
+**Date:** 2026-12-05. **Status:** done.
+
+**Words used here:**
+- *Shadow softening* (`shadow_soften` in clouds.lua): how much of the sun a cloud deck spreads out, 0 on a clear day, 0.6 overcast, 0.85 in a storm.
+- *Harmonics:* the nine numbers that describe the sky's light from every direction (ADR-0371); a surface takes the sky's light from them by its facing.
+- *Transmittance:* the share of what is behind a cloud that still shows through it.
+
+**What was wrong:**
+1. **Glare under overcast.** The softening was applied by weakening the shadows: under overcast 60% of the sun's light reached shaded faces and rooms as if they were in the sun, with its sharp highlight. A shaded wall, an indoor floor near a window, showed a crisp sun glint on a grey day.
+2. **The sun's disc through cloud.** The disc is drawn at up to 2000× the sky's top light (sky_physical.glsl), and the cloud march stopped once 1% of the sky behind still showed, leaving that 1%: 20× the sky's light, a bright spot in a storm deck. Far clouds also had their transmittance raised by up to 35% for the haze, which showed the disc through them at sunrise and sunset.
+
+**What changed:**
+1. The shadows keep their full strength. The softened share of the sun leaves the sharp light (`sun.intensity × (1 − soften)`) and comes back as soft light: under the physical sky it is added to the sky's harmonics as a broad glow from the sun's side, E(n) = E0 × max(0, n·L), with the same energy (day_night_system.cpp, applyPhysicalSky). It reaches shaded faces as sky light does: no highlight, no shadow line. Under the old sky the ambient strength takes it (× (1 + soften)).
+2. The cloud march counts the cloud past its stopping point as opaque (transmittance 0, not 0.01). The far haze is now light added in front of a cloud, not a hole in it: the 35% lift of its transmittance is replaced by the same amount of the haze's colour.
+
+**Measured:** prefab_street, `weather storm now` and `weather overcast now` at 08:00, a sweep of eight directions 20° up: no pixel at full white but the HUD's text in any of the sixteen frames (~/Pictures/Raytracer/gi/sky650/). Overcast 14:00 on the street: soft, lighter shadows with no sun glint on the shaded side (sky650/new_overcast_14_street.png).
+
+## ADR-0651: Ambient occlusion darkens only the light from all round: a depth prepass, GTAO before the lighting (Vulkan)
+
+**Date:** 2026-12-07. **Status:** done on Vulkan; Metal and WebGPU owe it. Plan: ~/.claude/plans/gtao-prepass.md.
+
+**Words used here:**
+- *Ambient occlusion (AO):* how much of the sky and the surroundings a point can see: 1 in the open, about 0.5 in a corner.
+- *Indirect light:* light from all round at once: the sky's, the light probes' (light bounced off walls), reflections. *Direct* light comes from one source: the sun, the moon, a lamp.
+- *Depth prepass:* a cheap first drawing of the scene that writes only how far each pixel is (depth) and which way its surface faces (its normal), no lighting.
+- *Depth-equal:* the lit pass then draws a pixel only where its depth is exactly the prepass's, so each pixel is lit once.
+- *GTAO* (ground-truth ambient occlusion, Jimenez et al. 2016): AO worked out from the depth image. For a few directions round each pixel it finds the highest the surroundings rise on each side (the horizons) and how much of the sky between them a matte surface faces.
+- *Multi-bounce* (Jimenez 2016): a bright corner gets light back off its own walls, so it darkens less than a dark one.
+- *Specular occlusion* (Lagarde & de Rousiers 2014): the same loss for reflections, by the viewing angle and the roughness.
+- *Baked occlusion map:* a texture some models carry with their own crevices already dark (mesh_bake.h, ADR-0350).
+
+**What was wrong:** the AO was worked out after the picture was drawn and multiplied into the whole finished frame, sunlight and lamps included, down to a floor of 15% (`aoFloor`, composite.frag). A sunlit kerb took a grey smudge; the old hemisphere kernel (ssao.frag) also streaked (fans of grey along poles, a black wedge on the road at the kerb spot). ADR-0017's honest route (AO on the ambient term only) needs the AO before the lighting, which a forward renderer has only with a prepass.
+
+**What changed (Vulkan):**
+1. **One depth prepass** (f5dec60e). Every opaque item and terrain node within 350 m (the AO's reach) is drawn first by the scene pass's own vertex stage (wind, waves, crowd instances: mesh.vert, terrain.vert, `invariant gl_Position`) and mesh.frag compiled with `DEPTH_PREPASS`, which makes exactly the scene pass's cuts (alpha, LOD dither, sea map, front-only) and then writes depth and, into the normal target, the surface's own normal, whether its material has a baked occlusion map, and an 8-bit tag of its object (gbuffer.glsl `prepassEncode`). Grass is left out (a lawn's blades would hide the ground they stand on). The scene pass loads that depth and draws those items depth-equal with no write; far, transparent, water and overlay items draw as before. Each item's material set is made once a frame and shared by both passes. This is the one prepass: `Renderer::depthPrepassEnabled` (the old foliage-only flag, which only Metal implemented) now switches it; `RT_NO_PREPASS=1` is the A/B (no prepass, no AO). The prepass render pass has room for a second colour target: the TAA plan's motion vectors go there.
+2. **GTAO** (90d02509, 381e36df) replaces ssao.frag and ssao_blur.frag: gtao.frag at half resolution between the prepass and the scene pass, a port of shaders/metal/post_ao.metal's slice integral with XeGTAO's falloff and sample spread. Out: the visibility and the view depth it was found at (RG16F). Its sample pattern turns per pixel and moves on every frame (64 turns), ready for a temporal filter's history; until there is one, gtao_blur.frag smooths it (9 taps across, then down, weighted by depth within 3%, so a wall's occlusion does not bleed onto the street in front). It fades out over 120-350 m as ADR-0128 had it.
+3. **Baked maps are not darkened twice:** where the centre pixel's material has a baked occlusion map, samples carrying its own object tag are no horizon. Another object's still are: a crate's contact shadow on a baked floor stays.
+4. **Indirect light only** (a3fe3b9c). mesh.frag reads the AO (set 0 binding 19) as a bilinear upsample that keeps only texels found at its own depth (glass in front of a wall, water, things past the prepass take none), multiplies it with the material's own map, and applies it to the sky's and the probes' diffuse through multi-bounce, to the environment reflection and the reflection rays' weight through specular occlusion, and to a room's guessed lamp bounce. The sun, the moon and the lamps' own light are untouched. The composite's multiply and its floor are gone on Vulkan; debug view 1 still shows the AO.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, 11:00 held; before = a 6bd01d77 build in a side worktree with the same settings.json):
+- prefab_street, the street spot (18 1.7 -62), the level as it was (with its ground box): GPU 5.06 -> 4.94 ms a frame, 184.6 -> 187.5 fps. Before: scene 3.35 (probe captures included) + ssao 0.15. After: probes+rays 0.41, prepass+ao 0.62, scene 2.37 (each pixel lit once). Render CPU (record) 0.27 -> 0.31 ms: the prepass's 30 draws. `RT_NO_PREPASS=1`: 4.96 ms, scene 2.99. With 2b13b275 (the level's coplanar ground box gone): 3.96 ms, 231 fps.
+- island_8_nature, the Saltwood start (`teleport -4057.90 14.54 -439.58 10.41 23.91`): GPU 12.92 -> 9.98 ms a frame. Before: scene 9.74 (probe captures included) + ssao 0.17. After: probes+rays 0.50, prepass+ao 1.96 (about 510 prepass draws), scene 4.54: each pixel is lit once (the overdraw saved is mostly the near trees' leaf cards, by the plan; not measured per kind). fps 50-52 -> 53-55; the frame is the simulation's there (18-19 ms), not the GPU's. Render CPU (record) 1.09 -> 1.23 ms; endFrame in all 3.48 -> 2.89 ms (less waiting for the GPU).
+- Shots (~/Pictures/Raytracer/gtao/, beforeplay_* against after_*, each with its `_ao` debug view): the kerb's streaks and its black wedge are gone and the pole bases take a soft contact shadow; the sunlit sidewalk is a little brighter (mean grey of the lower half 81.7 -> 82.0, the office 60.2 -> 61.8); desk and partition corners darken softly, not to black; under the sedan stays dark (its sun shadow, which AO no longer touches, and a contact shadow at the wheels). Office spots are shot with the player inside, so the interiors and their room probes exist.
+
+**Not done / owed:**
+- Metal: has GTAO but still multiplies the whole frame (post_composite.metal, `aoFloor`); owes the indirect-only apply and a full prepass (its foliage prepass is the seed). WebGPU: a hemisphere kernel and the same multiply. Nothing built on Linux changed for either (renderer.h's AO fields are as they were).
+- TAA: when it lands its history replaces the blur, and the prepass writes its motion vectors.
+- The object tag is the instance origin hashed to 8 bits: one-in-256 collisions, and a merged static mesh is one object.
+
+**Since then (2026-12-07, "the GTAO maps look a lot better, but when they're composited I don't see them"):** the AO
+does reach the lighting; a light the AO was never meant to touch drowns it. Two debug views were added to show it
+(21a69eeb): **view 17, the AO as applied** (the visibility mesh.frag multiplied the indirect light by; magenta where
+the upsample found no AO texel at the surface's depth and so gave none) and **view 18, the light by source** (each
+source's share of a surface's lit brightness: red the light from all round, green the lamps, blue the sun and moon).
+Measured at the office and kerb spots above, on the pixels whose AO is under 0.8:
+- view 17 matches view 1 (office: GTAO 0.68, applied 0.61 with the material maps; magenta only on glass and the
+  panes' edges), so the depth-matched upsample, the AO target's binding and size and the on switch are all right;
+- yet the frame with AO on is only 4% darker there than with it off (office; kerb 8%), because view 18 shows the
+  **sun** is 69% of that light indoors (kerb 44%) while view 5 shows those surfaces in full sun shadow. That light is
+  ADR-0017's artistic shadow tint: a shadowed point takes `mix(1, tint, strength)` of the sun, about 15% of full
+  sunlight with the defaults (strength 0.95, tint 0.09/0.11/0.17), through walls and ceilings alike, as direct light
+  that the AO does not darken. Before this ADR the composite's multiply darkened it too, which is why the AO showed.
+- With the tint off (strength 1, tint black: the debug panel's Shadows sliders) the same pixels are 94% light from
+  all round and the AO darkens them 15% (office; 22% at the kerb, 25% where AO is under 0.6); auto exposure keeps the
+  frame's brightness (office mean grey 84 -> 82), the room shades from its windows, and the kerb's open shade turns
+  sky-blue. Shots: ~/Pictures/Raytracer/gtao/apply_a_* (as is) and apply_notint_* (tint off), each with views 1,
+  17, 18. Whether the physical sky drops the tint is Glenn's call (it changes every level's shadows).
+
+*Since then (2026-12-07, ADR-0653):* Glenn's call: the physical sky drops the tint.
+
+---
+
+## ADR-0652: A model can have rooms of its own; three Cornell boxes in the test world
+
+**Date:** 2026-12-07. **Status:** done (the prefab rooms). A Cornell house grown by the building grammar follows.
+
+**Words used here:**
+- *Cornell box:* the standard test scene for light bouncing between surfaces (Goral et al. 1984; the Cornell Program
+  of Computer Graphics' measurements, CREDITS.md). It is a room about 5.5 m each way: white floor, ceiling and back
+  wall, a red wall on the left and a green one on the right, a square light in the ceiling, and a tall and a short
+  white block turned opposite ways. Light bounced off the coloured walls tints the white blocks: *colour bleed*.
+- *Room grid:* the light probes filling one room's box, about 1.25 m apart (ADR-0649). A surface marked indoors reads
+  only the grid of the room it is in.
+- *Marker:* a named point on a model (ProcMarker), with a role ("seat", "lamp") that a system looks for.
+- *Room-bounded light:* a lamp whose light stops at its room's box (ADR-0365): the walls stop it, with no shadow map.
+
+**What was wrong:** Glenn: "We should have some obvious test rooms to really test the idea of GI ... Could we make a
+cornell box setup as a room with interior objects?" Only buildings the city grows had rooms. The probe system found a
+room by asking the city's building records which building the camera stands in, and rebuilt that building's rooms
+from its floor plan. A box placed by hand in a level got the coarse 2.5 m camera grid, its surfaces were outdoor
+surfaces (they took the open sky's light), and a lamp in it shone through its walls.
+
+**What changed (one rule, in the existing systems; no kind is named in C++):**
+1. **A room marker.** A marker's `size` may be a box `{ w, h, d }` (Lua `m:marker`; a glTF marker's `size` property as
+   `[w, h, d]`). A marker of role `room` with a box is a room: the box stands on the marker's point, centred across
+   its x and z, rising h. `model_rooms.h` reads them: a stamped prefab whose model has any carries `ModelRooms`
+   (stampPrefab), and `modelRoomsOf` gives their boxes where the copy is now.
+2. **Indoor materials.** `material.new{ indoor = true }` (and a glTF material's `indoor` property) gives the surface
+   FLAG_INDOOR, as a building's interior has. So a room's lining is indoors and its outside skin stays outdoors.
+3. **The probes: one table, two sources.** `ProbeSystem::placeRoomProbes` asks first for the building the camera is
+   in. In none, it asks `modelRoomAt` for a copy whose room holds the camera, and gives each of that copy's rooms a
+   grid (`boxRoomGrid`: the same rules, `room_probes` in lights.lua, every probe placed). Both go through the same
+   `setRoomProbes` table, so the shader's one lookup (`giRoomGridAt`), view 13, the 0.5 s ramp and the 10 s grace
+   serve both.
+4. **Its lamps.** A prefab lamp (prefabs.lua `lights`, or a use's `light`) standing in one of its copy's rooms is
+   held to that room's box, by the same `LightCandidate::roomBox` the ceiling fittings use (PrefabUseSystem).
+5. **The Cornell box as data.** `cornell_box.lua`: the room at the paper's measurements (5.56 x 5.49 x 5.59 m), the
+   reflectances renderers use for it (white 0.73; red 0.63, 0.065, 0.05; green 0.14, 0.45, 0.09), matte, a 0.2 m grey
+   outer skin and a painted lining. The light's 1.30 x 1.05 m panel glows; the blocks are at the paper's corners
+   (tall +17.3 degrees, short -17 degrees), solid. Arguments: `front` door / window / open, `ceiling` light / plain,
+   `short` block / mirror (a mirror ball). models.lua and prefabs.lua lines `cornell_box` (lit, a doorway),
+   `cornell_box_sun` (a 2.8 x 2.6 m window, no lamp), `cornell_box_mirror` (lit, the mirror ball). lights.lua kind
+   `cornell_panel` (8000 cd, range 10 m, the `rooms` pool).
+6. **The test world.** prefab_street has the three west of the punched office: A at (-46, -78), its doorway to the
+   north, away from the afternoon sun; B at (-62, -78), turned 150 degrees so its window faces the 14:00 sun; C at
+   (-78, -78). Five camera spots "cornell ..." in prefab_street.json.cameras.json; the same poses as teleports:
+   A `teleport -43.7 0.3 -80.2 5 225` (and `-48.3 0.3 -80.2 5 135`), B `teleport -58.9 0.3 -78.85 -18 255`,
+   C `teleport -75.7 0.3 -80.2 5 225`.
+7. **The test** (level_tests, `prefab_street_cornell_boxes_are_rooms_with_room_probes`): the three copies each have
+   one room of the paper's size; standing in its middle finds that copy's room; its grid is 125 probes (5 x 5 x 5),
+   all in the box; A's and C's lamps stand in their rooms (so they are held to them); each copy has indoor and outdoor
+   surfaces.
+
+**Measured** (RTX 3080, the viewer with RT_INPUT_LOCK=1; shots and sheets of views 0, 1, 12, 13, 17, 18 and
+`overlay probes on` in ~/Pictures/Raytracer/cornell/, `*_sheet.jpg`). These were shot with the working tree's
+mesh.frag, which had ADR-0653 (no shadow tint) in it:
+- Walking into A logs `[gi] room probes: 125 in 1 rooms of a model (cornell_box)`; 117 live, 8 dead (inside the
+  blocks). View 13 is one colour over the whole room: every surface reads the room's grid. The probe overlay shows
+  the orange room probes.
+- A at 21:30, lit only by its lamp (A_night): the walls' colours reach the probes. On the green wall the probes'
+  light (view 12) is red, (37, 6, 3) of 255, the light off the red wall across the room; on the red wall it is
+  green-tinted. On the tall block the red-facing face reads (28.9, 24.0, 19.0) and the front face (21.9, 19.0,
+  14.0): red over green 1.20 against 1.15. That is a visible tint on the walls and only a faint one on the blocks.
+  On the short block's green-facing side no green could be measured: weaker bleed than a path-traced Cornell box.
+- B at 14:00 (B_day): the window lays a patch of sun on the floor between the blocks. At the room's middle 4.9 m up,
+  `gi?` gives the room probes' light on a ceiling (facing down) 0.236 and on a floor (facing up) 0.098: the sunlit
+  floor lights the ceiling 2.4 times as much as the sky through the window lights the floor. View 12 shows a hot spot
+  on the short block, where one probe stands in the sunbeam.
+- C (C_night): the mirror ball reflects the red wall, the blocks and the lamp by the ray-traced reflections.
+- A at 14:00 (A_day): the daylight through the doorway, behind the camera, lights the blocks' front faces brighter
+  than the lamp does (pale blue-grey). The lamp-only test is at night, or with the doorway away from the view.
+
+**Not done / owed:**
+- Why the blocks show so little bleed: the 1.25 m grid smearing the wall light over a 1.65 m block, the point lamp
+  lighting the walls at a grazing angle (a real Cornell light is a panel), or the probes' sideways weighting. Not
+  chased.
+- A copy's rooms are found by looping over every copy with rooms each frame (three here). A level with many would
+  want a spatial lookup.
+- A moved copy (the editor's gizmo) keeps its old grid until the camera leaves and comes back: the key is the copy,
+  not where it is.
+- Copies drawn in batches (PrefabBatches: a lot's prefabs) carry no ModelRooms; only stamped ones have rooms.
+
+---
+
+## ADR-0653: Under the physical sky a shadow is where the sun is not: no artistic shadow tint
+
+**Date:** 2026-12-07. **Status:** done (Vulkan; the physical sky is Vulkan's only).
+
+**Words used here:**
+- *Shadow tint* (ADR-0017 Phase 2, "artistic shadow response"): three numbers that decided how dark a sun shadow is.
+  *Strength* (default 0.95) and *tint* (a colour, default deep blue 0.09/0.11/0.17): a shadowed point took
+  `mix(1, tint, strength)` of the sun, about 15% of full sunlight. *Ambient strength* (default 0.25): the same shadow
+  also took that share off the sky's light.
+- *Direct light:* light from one source (the sun, the moon, a lamp). *Light from all round* (indirect): the sky's,
+  the light probes' (GI, global illumination: light bounced off the world), reflections.
+- *Physical sky* (ADR-0367): the sky worked out from an atmosphere model; its light is the ambient. On by default
+  (`RT_SKY=classic` is the old sky); off on a level with the day/night cycle disabled or an HDR environment.
+- *View 18* (ADR-0651): the debug view of light by source, red the light from all round, green the lamps, blue the sun
+  and moon.
+
+**What was wrong:** the tint was a stand-in for sky light from before there was any: it kept a shadow from going black
+by letting a share of the sun into it. Under the physical sky the sky's own light fills shadows, so the tint's share was
+light counted twice -- and as *direct* light it ignored walls and ceilings and was not darkened by the ambient
+occlusion (ADR-0651). Measured with view 18 (below): a ground-floor cafe at noon took 23% of its light from the sun, all
+of it the tint through the ceiling, lighting the floor and table tops from straight above.
+
+**What changed:**
+1. mesh.frag: under the physical sky (`skyIsPhysical()`) a shadowed point takes none of the sun
+   (`directShadow = sunVis * cloudVis`, strength 1) and keeps all of its sky (`ambientShadow = 1`). What lights it is
+   the sky's light, the probes' and the room's, darkened only by the occlusion. The old sky keeps ADR-0017's tint
+   unchanged; so do Metal and WebGPU, which have no physical sky.
+2. DayNightSystem no longer captures the level's shadow tint and re-writes it every frame. Nothing has changed it
+   since ADR-0650 took the weather's shadow-lift out, and the re-write undid the debug panel's Shadows sliders as soon
+   as they were let go. The sliders are greyed out under the physical sky, with a note why.
+3. Nothing in the level data went dead: the only level that authors `lighting.shadow.{strength, tint,
+   ambientStrength}` is piedmont, whose day/night cycle is off, so it runs the old sky and still uses them. No
+   settings key ever held them.
+
+**Measured** (island_8_nature, GI on, Saltwood: before = the build as it was; after = the same level with strength 1,
+tint black, ambient strength 0, which is exactly what the shader now does; same pose, hour, weather, sim held; mean
+grey of the 2560x1366 frame, auto exposure settled; shots in ~/Pictures/Raytracer/tint/, `NN_name_{on,off,compare}.png`):
+
+| Shot | Mean grey before -> after | What changes |
+|---|---|---|
+| 01 start street, noon | 75.6 -> 75.2 | shaded sides of the van and car a little deeper; view 18 sun share 63% -> 61% |
+| 02 same, 17:00 low sun | 77.1 -> 65.8 | the street is in the towers' shadow: the tint lit the van's side orange (RGB 164/110/57), now dark (24/20/15); facades in sun unchanged |
+| 03 same, overcast | 77.1 -> 76.9 | none (overcast's light is already fill, ADR-0650) |
+| 04 cafe interior (player inside, room probes) | 83.2 -> 73.8 | the floor was lit from above by the tint (grey 138), now its own dark wood under window light (37); the walls brighten 57 -> 90 as the exposure stops chasing the false floor; view 18 sun 23% -> 0%, light from all round 76% -> 100% |
+| 05 night, 22:00 | 42.7 -> 42.7 | none: the moon's shadows, the lamps and windows carry the frame |
+
+GI off (prefab_street with `RT_GI=0`, the after only -- the before needs the old shader): a sunlit street 75.8, a
+tree-shaded crossing 45.5, the glass office's ground floor at noon 76.5 (view 18: 100% light from all round, the room
+lit from its windows by `indoorSkyFill`, the floor dark wood, not black), the street at 22:00 35.0. No interior went
+black or flat; none needed a new fill.
+
+**Still to watch:** open shade under a low sun is now much darker than it was (shot 02). That is what the probes and
+the sky give; if it reads too dark, the fix is in the sky light reaching street level (the probes' coverage between
+towers), not a new tint.
+
+## ADR-0654: The light probes measured against a path tracer: the room grids were mirrored, and probes inside the blocks now step out
+
+**Words used here.** *Light probes*: points that each gather the light arriving from every direction, so a surface can
+take its bounced light (*indirect light*) from the probes around it (ADR-0627). *Room probes*: a small grid of probes
+per room, about 1.25 m apart (ADR-0649). *Colour bleed*: light that takes the colour of the surface it bounced off, the
+red wall tinting the floor beside it. *Cycles*: Blender's path tracer, which follows light through as many bounces as
+asked and so serves as the right answer. *Linear*: light values before the tone map turns them into screen colours.
+
+**What it does.** Three things. (1) `shot x.pfm` saves the frame's light *before* the tone map, as floating-point
+numbers, with a `.json` beside it holding the camera, the exposure and the tone map (vulkan_renderer.cpp), so a frame
+can be compared number for number with another renderer. (2) The room grids are now laid out along the same "across"
+direction the shader reads them by (room_grids.cpp `gridOver`, `RoomGrid::across()`). (3) A room probe that finds
+itself inside geometry moves out through the nearest back face it saw and gathers there (gi_update.comp).
+
+**The reference.** Cornell box A in prefab_street (at -46, -78) was exported with `rt_model_sheet cornell_box --glb`,
+then rendered in Blender 5.2 Cycles from the camera in the shot's `.json`, at 16 bounces and 2048 samples per pixel, with
+no clamping, a black world, and our materials (vertex colours, roughness, the panel's glow). Two lamps were used. One is
+the engine's own point lamp: no shadow, and the window falloff (1-(d/r)^4)^2/d² rebuilt in the lamp's node tree from its
+ray length. The other is a real lamp, with shadows and inverse-square falloff. Lamp power is 4π times the engine's
+intensity, checked on a plane against our direct light (floor 1.03). The pose was `teleport -43.7 0.3 -80.2 5 225` at
+21:30 (night: only the lamp lights the room). The scripts are kept outside the repo, in ~/Claude/cornell-ref
+(cornell_cycles.py, compare.py). The sheets and point tables are in ~/Pictures/Raytracer/cornell/ref_A_*.
+
+**The cause.** `gridOver` placed each grid's second index along `ob.axis[b]`, the box's other axis. The lookup
+(`giRoomIrradiance`) reads it along u turned a quarter left, (-u.y, u.x). When the room's long axis is the box's second
+axis, those two directions point opposite ways. The Cornell box is 5.59 m deep and 5.56 m wide, so it is one of those
+rooms, and every surface in it read the probes from the far side of the room. The "green wall reads red" that ADR-0652
+called faint bleed was this mirror: the green wall took the red wall's light. A new test,
+`room_grid_lookup_finds_every_probe_at_its_own_index`, repeats the shader's arithmetic over three box rooms and an
+office's grids: 836 grid points were found at another probe's index before the fix, and 0 after (28 grids).
+
+**The second cause.** Eight of the box's 125 probes stand inside the two blocks. They were judged dead and left out of
+the lookup, so a block's face read only the live probes 0.35 m from the coloured walls, and those probes see the wall
+and little floor. Now a room probe that is inside geometry moves out through the nearest back face its rays met. It goes
+a fifth of a grid step past that face, but never more than 0.45 of a step from its own grid point (which is worked out
+from the room table, so the probe cannot drift), and it gathers there. This is the probe relocation idea of Majercik
+et al. 2021. Camera-grid probes outdoors are unchanged.
+
+Ours divided by Cycles (engine lamp) at the same pixels, R/G/B:
+
+| point | before | grid fix (b3fac4fd) | + step out (c6f324bd) |
+|---|---|---|---|
+| floor, middle | 0.90 1.04 1.07 | 1.07 1.12 1.12 | 1.10 1.12 1.12 |
+| tall block, red side | 0.94 **3.45 3.66** | 0.84 0.57 0.55 | 0.92 0.85 0.84 |
+| tall block, front | 0.70 0.84 0.86 | 1.00 1.00 1.04 | 1.08 1.06 1.09 |
+| short block, front | 0.74 0.98 1.02 | 1.01 1.03 1.05 | 1.05 1.05 1.06 |
+| short block, right side | 0.68 0.76 0.82 | 0.73 0.75 0.77 | 0.76 0.78 0.77 |
+| green wall | 0.63 **0.46 0.48** | 1.08 1.13 1.07 | 1.10 1.15 1.08 |
+| back wall, left | 0.78 1.24 1.21 | 0.94 0.93 0.94 | 0.99 0.97 0.98 |
+| ceiling | 0.88 0.65 0.67 | 1.04 1.06 1.02 | 1.04 1.06 1.02 |
+| short block, green side (pose B) | | | 0.88..0.91 0.92..0.97 0.83..0.88 |
+
+Before the fix, the tall block's red side was 3.5 times too green and blue, and the green wall had half its green. After
+both fixes, every point is within 0.76..1.15 of Cycles. The real lamp's render (ref_A_night_physical.png) differs from
+the engine lamp's mainly in the blocks' cast shadows on the floor: that comes from point lights casting no shadow, not
+from GI.
+
+**Saltwood, low sun** (island_8_nature, `teleport -4057.90 14.54 -439.58 10.41 23.91`, hour 17): the van's shaded side
+reads 22/18/14 on screen (it was 24/20/15). Neither fix touches outdoor probes, so it is the same as before, within
+noise. In linear terms, the probes give that side about a third of the light the open-sky harmonics would
+(E/π 0.013/0.016/0.022 against 0.037/0.040/0.047), and GI off reads 55/42/29. Whether that third is right between those
+towers is not settled here: the Cornell box shows the gather and the lookup are right, so if the street is too dark, the
+question is how much sky the street probes see (as ADR-0653 says). It would need its own reference.
+
+**Not done / owed:**
+- The short block's side facing the lamp's far side still reads 0.76 of Cycles: its nearest probes are about a grid
+  step away, and the lookup has no visibility weight (the Chebyshev test) inside rooms.
+- The floor reads 1.10..1.12 (a little bright), perhaps from our GGX against Cycles' Principled. Not chased.
+- Point lights cast no shadow, so the blocks throw none (the "physical" sheet).
+- In first person, a shot still shows the arms. The floor corners in pose A are behind them and were left out of the
+  table.
+
+## ADR-0655: The Cornell house: a strip of rooms, a room's own fit-out, the fittings' light kinds as data, pieces at set spots
+
+**Date:** 2026-12-07. **Status:** done. Follows ADR-0652 (the Cornell boxes as prefab rooms).
+
+**Words used here:**
+- *Cornell box / colour bleed:* as in ADR-0652: the test room of bounced light, a red wall and a green one tinting
+  the white blocks between them.
+- *Floor program:* a storey's layout as Lua data (floor_programs.lua, ADR-0258): which rooms a floor gets and where.
+- *Strip:* a floor program laid as rooms in a row, front to back, along one hall (new here).
+- *Fit-out (room finish):* what one room wears of its own: the paint of each side, its floor and ceiling, its light,
+  its furniture program (new here; floor_zones.h `RoomFinish`).
+- *Fitting:* a ceiling light the furniture hangs (a panel, a round flush fitting, a pendant), each a room-bounded
+  light (ADR-0365).
+- *Debug building:* a recipe a level places by name for testing, never rolled into a city.
+
+**What was wrong:** Glenn: "could you make a special cornell house? Use the shape grammar and build buildings with
+the walls colored a certain way ... a special debug building with maybe a couple rooms that show off the GI." The
+building systems could not say any of it:
+1. the floor planner cut every plate into lots and placed rooms by `near` lobby/core/far -- no way to say "these rooms
+   in this order";
+2. a room's walls were one colour picked by dice (a shop's trade) or the floor's paint, and an outside wall's inside
+   face took no room's colour at all (except a ground-floor shop's);
+3. which light a ceiling fitting is was a fixed C++ table of three names (building_interior_system.cpp);
+4. room programs could place pieces only against walls, so no turned block in the middle of a room.
+
+**What changed (each a general feature, data-driven; nothing names the Cornell house in C++ but its recipe):**
+1. **A strip layout** (`layout = "strip"` in a floor program, `hall` its width). The storey's rules are its rooms, in
+   order from the entrance edge back, each its `share` of the depth, side by side along a hall down the side the
+   stair's well is on (widened to walk 1.1 m past the flight); each room's door is onto the hall, and a rule with
+   `through = true` also opens a doorway into the room before it. A rule's `storey` keeps it to one storey. A plate
+   that is not a rectangle gets nothing and falls through to the other planners (floor_zones.cpp stripFloorPlan).
+2. **A room's own fit-out** (a zone's `finish = {...}`): `door`, `far`, `left`, `right` (seen from the room's door:
+   its frame's side 2 looking to side 0), `floor`, `ceiling` colours; `light` (a lights.lua kind, or "none"),
+   `fitting` ("panel", "round", "pendant"), `lights` ("middle" one, or "grid"), `furnish` (a furniture_rooms.lua
+   program in place of its kind's). `Room::finish` carries it. The interior paints the partitions' faces from it
+   (paintFinishedRooms, beside the shops' own), lays a lining 1 cm in front of each outside wall the room stands
+   against, cut round that wall's doors and windows, and a floor and ceiling just proud of the slab's
+   (emitRoomFinishes). It is all runtime interior, grown when you come near: nothing baked.
+3. **The fittings' light kinds are data.** A lights.lua kind may say `fitting = "panel"` (one kind a fitting; the load
+   fails on two); the interior lights each fitting with the kind lights.lua names for it, or with its room's
+   `finish.light`. The fixed table is gone; room_panel / room_round / room_pendant carry the fields.
+4. **A piece at a set spot:** a room-program step `{ at = { across, deep }, turn = deg, pick = ... }` -- seen from the
+   door, across from the left wall (0) to the right (1), deep from the door's wall (0) to the far wall (1), the
+   piece's middle there, facing the door, turned counter-clockwise from above.
+5. **Debug buildings:** building_uses.lua may give a recipe a table, `{ use = ..., debug = true }`. The
+   every-recipe-is-rolled test reads the flag (`recipeIsDebug`): a debug recipe needs no table, and must not be
+   rolled by one.
+
+**The house** (recipe `cornell_house` in architect.cpp; use and program `cornell_house`; placed only by
+prefab_street's `citysim.recipeAt` on a new block at (-102, -88)): a plain painted box 9.6 x 19.2 m, two storeys
+(the ground 5.54 m), a straight stair in the hall on the east side. Ground floor, from the street door back (north):
+- the *sun room* (white, a blue floor, no light: the sun through its windows on the west wall);
+- the *dark room* (white, no light: lit only through the doorway in its north wall);
+- the *Cornell room* (6.0 x 6.0 m under a 5.3 m ceiling, near the box's 5.56 x 5.59 x 5.49): red on the left seen from
+  its door (its south wall, with the doorway into the dark room), green on the right (the back facade's inside), the
+  rest white; one `cornell_panel` panel in the middle; the box's two blocks at their own spots and sizes
+  (`cornell_tall_block` 1.65 x 3.30 x 1.65 turned +17.3 degrees, `cornell_short_block` a 1.65 m cube turned -17;
+  cornell_block.lua, prefab furniture pieces).
+Upstairs: a white room on an orange floor under one round fitting (the floor's bounce on the ceiling), and a
+blue-and-yellow room with no light through a doorway from it. The reflectances are the box's (white 0.73; red 0.63
+0.065 0.05; green 0.14 0.45 0.09; CREDITS.md's Cornell line).
+
+**The rt-new-place checklist, and what does not apply:** grammar (the recipe), interior (the strip program), bake (the
+lots bake, as every recipe; no tag bump: no other level rolls it) and site (its block) apply. *Staff and visitors do
+not*: it is a test building with no trade and no role. Its place type is "office" so the lot machinery treats it as
+an ordinary building; the sim could send a worker there by day -- prefab_street has 8 pedestrians. *No city table
+rolls it* (the debug flag).
+
+**Measured:**
+In the viewer, 2026-12-07. The player was teleported into each room, and every teleport landed where it was sent:
+- the ground storey at y 0.30;
+- the upper storey at y 5.84.
+
+Each room was then shot from its door through a placed camera: five `cornell house: ...` spots in
+prefab_street.json.cameras.json, 18 mm, cycled with V. The shots are in ~/Pictures/Raytracer/cornell/:
+- `house_<room>_<day|night>_v{0,1,12,13,17,18}.png` and `_probes.png`, at 14:00 and 21:30;
+- a `_sheet.jpg` for each room and time;
+- `house_overview.jpg`, the normal view of all five rooms at both hours;
+- `house_log.txt`, the teleport and `gi?` answers.
+
+The paints, floors and blocks read as written. The first-person arms are gone from these shots (#388).
+
+`gi?` at each room's centre, 1.5 m up. "Floor" is what a 0.7 surface facing up shows, before the tone map. These
+are the camera grid's numbers. `gi?` then reported nothing else, but inside a room the shader reads the room's own
+grid. Since 60562b41 `gi?` reports that grid first. At 21:30, every room grid's eight probes round the point are
+live, and they read:
+- colour room 0.041;
+- Cornell room 0.078.
+
+| Room | Day: probes live | Day: floor | Night: floor |
+| --- | --- | --- | --- |
+| sun | 4 of 8 | 0.112 | 0.058 |
+| dark | 4 of 8 | 0.136 | 0.039 |
+| Cornell (panel lamp) | 3 of 8 | 0.162 | 0.081 |
+| bounce (round lamp) | 6 of 8 | 0.126 | 0.048 |
+| colour | 8 of 8 | 0.116 | 0.078 |
+
+At night the Cornell room, which has the lamp, is the brightest, as it should be. But the colour room has no lamp
+and reads 0.078, above the lit bounce room's 0.048.
+
+The cause: the colour room stands over the Cornell room, and a room light's box has no top in the shader
+(roomLightInside). The Cornell panel shines up through the slab: view 18 shows lamp green at the foot of the colour
+room's walls, and none in the bounce room, which stands over the unlit sun room. The box's ceiling now reaches
+PointLight (ded04568). The shader clip that uses it is owed.
+
+**Why the ground storey is 5.54 m, not GROUND_HEIGHT 4.5:** the recipe sets `placeType = "office"` and leaves
+`groundHeight` at its default. `storeyHeightsByUse` (architect.cpp) gives any office still on the default a 5.0-5.6 m
+ground storey and a 3.9-4.1 m floor, each from its own dice. The blocks were sized to the 5.54 m storey, so the recipe
+keeps it.
+
+**Export for Blender:** the GI helper's `scene_glb` (ADR-0656) captured the house's box over 2400 frames. The player
+stood inside while the camera visited every room and both hall floors, at 8 yaws and 3 pitches. It wrote 88 pieces with
+4 point lights and 1 spot:
+- `~/Pictures/Raytracer/cornell/cornell_house.glb`, at 21:30;
+- `cornell_house_day.glb`, at 14:00;
+- a `.sky.pfm` beside each.
+
+A piece crossing the box comes whole, so the bounds reach far past the house (x -424..276).
+
+**Other levels' bakes are unchanged:** river_town baked before and after (`rt_bake --force` under `ulimit -v
+30000000`): the bundle key is the same (7780617c89bb1550), and all 2034 sections hash alike but `city/e0/report`,
+which differs only in its timings.
+
+**Tests:** level_tests `prefab_street_cornell_house_has_its_rooms_finishes_and_light`: one cornell_house record,
+enterable; two storeys, 4 rooms and 4 doors on the ground, 3 and 3 upstairs, all 7 finished; exactly two room lights,
+one `cornell_panel` and one `room_round`; red and green vertices in the interior; the two blocks stood; 7 room grids
+with no probe outside the facade. The every-recipe test prints `1 debug`.
+
+**Not done / owed:**
+- The facade's windows are the house's ordinary ones: no "big window" for the sun room; a room's wall cannot ask the
+  facade for an opening.
+- The blocks' faint bleed found in ADR-0652 is not chased here.
+- A finish's colours are matte paint only (no roughness or metal per side).
+
+## ADR-0656: The drawn world inside a box as glTF (`scene_glb`), and the Saltwood street measured against Cycles
+
+**Words used here.** *Light probes*: points that gather the light from every direction, and nearby surfaces take
+their bounced light (*indirect light*) from them (ADR-0627). *Bounce*: light that reached a surface after hitting
+another one first. *Cycles*: Blender's path tracer, used as the right answer. *E/π*: the light arriving on a surface
+divided by π. A white matte surface shows exactly this much brightness, so it is the natural unit for comparing light
+without the materials getting in the way. *Grey world*: every surface given the same matte grey, so that only the
+lighting is being compared.
+
+**What it does.** The `scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]` command works like this:
+- Over the next N frames it collects every mesh instance drawn whose bounds reach into the box, once each. Turn the
+  camera while it collects, because a frame draws only what it sees.
+- It reads the meshes back from the GPU (mesh buffers gain TRANSFER_SRC), bakes them into world space and writes true
+  glTF, with triangles counter-clockwise.
+- Each material keeps its albedo, roughness and metallic, plus a one-colour vertex tint folded in. Emission, opacity,
+  surface and flags go in the material's extras.
+- The scene's extras hold the box, the eye, the sun, the physical sky's light and its harmonics, and the lamps in the
+  box, all in engine units. The sky cube's radiance is written beside the file as `<path>.sky.pfm`.
+- Left out: the GPU crowd, the sea's camera grid, grass, and shadow-only casters. Shadow-only casters are never seen,
+  and in Cycles they enclose and bury what they stand for.
+- A piece that crosses the box comes out whole.
+
+The code is `VulkanRenderer::requestSceneCapture` and `glb_export.cpp writeSceneCaptureGlb`. The loader is
+~/Claude/cornell-ref/scene_cycles.py, outside the repo. It sets up the sun at the capture's strength, the engine's own
+sky cube as the world, the lamps and the shot's camera, and writes the passes to an npz. It also has switches: grey
+world, no foliage, a 150 m crop, a panorama at a point, and sky seen but not lighting.
+
+**What went wrong on the way.**
+- The first captures shaded every surface black in Cycles, because they were written clockwise (the engine's winding).
+  Cycles then took every normal as pointing into its face.
+- They also included the shadow-only proxies, which enclose the buildings and vehicles.
+
+**The Saltwood low-sun shade** (island_8_nature, `teleport -4057.90 14.54 -439.58 10.41 23.91`, hour 17; the sun is
+7° up). The capture holds 1593 pieces and 13.8 M triangles in a 600 m box, collected over 32 camera directions.
+
+With the materials as captured, Cycles reads the shaded street, the van's side and the garage brighter than ours. But
+the captured albedos are not the engine's: the procedural facades are about 0.3 in our view 6 and 0.5 in the capture,
+and the lawn's terrain layers come out red. So that comparison overstates the bounce, and the grey-world comparison is
+the one to trust.
+
+Grey world, the probes' E/π. Ours is view 16, where every probe ray's hit is grey 0.7, now including the ground
+fallback (this ADR's shader line). Cycles has every surface grey 0.7, no foliage, and glass passing 1 - 0.4 × its
+opacity, as the probes' rays do. Ours / Cycles, R/G/B:
+
+| point | ours / Cycles |
+|---|---|
+| van's shaded side | 0.30 / 0.46 / 0.65 |
+| shaded pavement | 0.28..0.31 / 0.43..0.46 / 0.60..0.63 |
+| garage in shade | 0.29..0.33 / 0.42..0.48 / 0.54..0.65 |
+| facade in shade | 0.50 / 0.71 / 0.90 |
+
+At the probe (-4055, 15, -447.5), comparing `gi?` with a Cycles panorama taken at that point (luminance E/π):
+
+| facing | ours | Cycles |
+|---|---|---|
+| up | 0.043 | 0.073 |
+| down | 0.031 | 0.049 |
+| sideways | 0.044 | 0.064 |
+
+The sky plus sunlit surfaces with no bounce (our view 15, against Cycles with the sky seen but not lighting and no
+bounces):
+
+| facing | ours | Cycles |
+|---|---|---|
+| up | 0.034 | 0.047 |
+| sideways | 0.027 | 0.022 |
+| down | 0.005 | 0 |
+
+So ours is low, and it is low in the warm light: the bounce of the 7° sun off sunlit faces. Ruled out with evidence:
+- **The near scene's 150 m reach.** Cropping Cycles to what render_system.cpp's pick would hold changes every point
+  by under 1%.
+- **The glass.** Making it pass light in Cycles changes the points by under 1%.
+- **The level's `ambientMultiplier` 0.75.** Under the physical sky the renderer runs with ambient 1.00 (`gi?`), and a
+  run with the level at 1.0 moved view 16 by about 7%.
+- **The probes' lookup.** The probe's own gather is already low: up 0.59, down 0.63, sideways 0.69 of Cycles.
+
+What is left is the gather's bounce. With no bounce ours is 0.72 of Cycles upward, and the bounce adds +0.009 to ours
+against +0.026 in Cycles. The ground under the probes reads 0.044 where Cycles' reads 0.070, so the shortfall goes
+round the loop. Not settled here, and next: hits outside the probe boxes take the sky's fill (`rtSkyFill`) and no
+bounce; the street's sunlit tops and upper facades lie outside the boxes vertically; and the lower layer of fine
+probes (12.5 m) is under the street (13.07 m) and dead, so street surfaces read only the layer 1.9 m above.
+
+**Saltwood with real materials:** the van's side reads 22/18/14 on screen, as before. No engine change here alters
+it.
+
+Shots are in ~/Pictures/Raytracer/cornell/:
+- ref_saltwood_lowsun_sheet.png: Cycles with captured materials | ours.
+- ref_saltwood_lowsun_grey.png: the grey world.
+- ref_saltwood_probe_pano_cycles.png: what the probe sees, one bounce.
+
+**Not done / owed:**
+- The cause of the low bounce (above). Each candidate can be measured with these tools.
+- The captured albedo is not the engine's for procedural surfaces (facades, terrain layers). A capture could carry
+  view 6's colour per piece.
+- `scene_glb` does not crop pieces to the box.
+
+## ADR-0657: Interiors are lit by their own lights: a room light stops at its ceiling
+
+**Glossary.** A *room light* is a ceiling fitting's light, kept to its room's box (ADR-0365). *View 18* is the debug
+view of light by source: red from all round, green from lamps, blue from the sun.
+
+**What was wrong.** A room light's box had sides and a floor but no top. A ground-floor panel shone up through the
+slab onto the lower walls of the room above. In the Cornell house the colour room has no lamp of its own, yet at
+21:30 view 18 showed lamp green at the foot of its walls. It stands over the Cornell room's panel. The bounce room
+stands over the unlit sun room and showed none.
+
+**The box top.** The room's ceiling (the underside the fitting hangs from) travels with the light:
+RoomLight::ceilY, LightCandidate::boxCeilY, then PointLight::boxCeilY. Model rooms take their ModelRoomBox's
+ceiling. The GPU light record has no free slot, so the box's height rides in the type word's fraction:
+`roomLightType`, 3 + height/64. `int()` of it still reads 3, and float precision there is about 0.02 mm.
+`roomLightInside` (lighting_common.glsl) reads the height back and stops the light 5 cm above the ceiling. The
+ceiling's own underside stays lit; the slab's top and the room above do not. A box with no top is exactly 3, so
+nothing changes for it.
+
+**Measured.** Shots are in ~/Pictures/Raytracer/interior_light/: `before_1_leak.jpg` and `after1_1_leak.jpg`.
+- The colour room at 21:30: before, view 18 has lamp green at the foot of the walls and over the upper wall;
+  after, it has none.
+- An office room on storey 1 over its lit ground floor (the punched office at (-18, -84)) reads the same before
+  and after: its own panels light it.
+
+**Tests.**
+- run_tests `a_room_light_keeps_its_box_floor_and_ceiling_to_the_gpu`: the picker passes floor and ceiling
+  through, and the type word round-trips the height.
+- level_tests `prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling`: 2870 room lights in 28
+  buildings, each with a whole box.
+
+**No fill light (Glenn: "No fake room fills. Use the actual lights inside a building.").** Each storey near the player
+had a `room_fill`: one dim point light (250 cd, 20 m) at the building's middle, kept to no room, standing in for the
+light rooms bounce about and lighting the halls, which hung no fittings. It is deleted with its lights.lua kind (replace,
+don't preserve). The bounce is the light probes' job (ADR-0649), and the halls now hang lights of their own.
+- *Halls.* A hall room (RoomKind::Hall: a corridor, an office floor's leftover round its rooms, a house's hall) used to
+  be skipped by the furnisher. `hangHallLights` (furniture.cpp) hangs round fittings down it: one every 4 m along its
+  longest side and one a 3 m band across, each over a point at least 0.5 m from its walls. A hall is often not a
+  rectangle (an L round a core), so each light's box is the largest box round its fitting that the hall holds, cast
+  to the hall's outline along its axis and across. A room finish may name the hall's light, its fitting, or "none",
+  as for any room. The fitting and its light are one helper now, `hangFitting`, shared with the rooms' grid.
+- *Stairs and cores* are not rooms and hang nothing; the hall lights round a stair's foot and the probes light them.
+- *Closets and other small rooms* already hang a round fitting (every finished room has one fitting per 4 m).
+
+**Tests.** level_tests `prefab_street_every_hall_hangs_its_own_lights`: 22 halls in prefab_street's enterable
+buildings, all 22 hang fittings, no light's box corner outside its hall. The Cornell house now has 10 room lights:
+its panel, the round fitting upstairs, and 8 in its two halls. run_tests `lights_lua_reads_every_kind_the_producers_name`
+no longer names room_fill.
+
+**Measured** (shots `before_2_halls.jpg` and `after2_2_halls.jpg`): the house's halls at 21:30 now show their own
+ceiling fittings down their length, and no hall or stair is black, day or night. The eye adapts, so the frames' mean
+grey moves little: house hall 37 to 39 at night, the house stair 37 to 38, the upper hall 34 to 35; the office stair
+42 before and 41 after, lit by its storey's panels.
+
+## ADR-0659: A level's ambientMultiplier is the old sky's only
+
+**Glossary.** *ambientMultiplier* is a level's `lighting` setting that scaled the light from all round (the sky's
+light, the probes' and the reflections') by a hand-set factor: island_8_nature's 0.75, prefab_street's 0.7.
+
+**Checked.** Under the physical sky (ADR-0367) the setting already has no effect: `applyPhysicalSky` writes
+`ambientMultiplier = 1` (or the weather's `ambientScale`) every frame, after the old sky's day-shape scaling of the
+level's value. The level's number reaches the renderer only with `RT_SKY=classic` or on a level with no day cycle,
+where it is still the old sky's strength. So the level values are not dead and stay in the files.
+
+**Changed.** The debug panel's Ambient slider, which the cycle overwrote every frame under the physical sky, is greyed
+out there and labelled "old sky only", as the Shadows sliders already were (ADR-0653). SceneLighting's field says so.
+
+**Bake key.** Editing island_8_nature.json's ambientMultiplier does not change its bundle key (`rt_bake --status`
+named the same current bundle with 0.75 changed to 0.76), so a later edit there costs no rebake.
+
+## ADR-0658: The sun through glass: panes cast a partial shadow, frames a whole one
+
+**Glossary.**
+- *Cascades:* the sun's shadow maps, depth seen from the sun, one per distance band round the camera.
+- *Transmittance (T):* the share of light a pane lets through: 1 − 0.4 × opacity, the scene pass's glass rule
+  (ADR-0648).
+- *Front-only pane* (`FLAG_FRONT_ONLY`): a facade's outside window, which the eye skips from behind.
+- *View 5:* the debug view of the sun's visibility, white where the sun reaches fully.
+
+**What was wrong** (Glenn: "shouldn't the windows also cast a shadow on the floor?"). No sun patch reached any office
+floor: every pane was drawn into the cascades as a solid caster. That covered the interiors' clear panes (opacity
+0.18), storefront glass (0.75) and the facades' front-only panes. Unglazed openings passed the sun; glazed ones did not.
+
+**What changed.**
+1. *The glass map.* A see-through surface (`RenderMaterial::castsGlassShadow`: opacity below 1; not water, which keeps
+   its old rule, nor rain, a glow sprite, grass or an overlay) leaves the cascades. It is drawn instead into the glass
+   map: an R32G32 uint array, 1024² a layer, one layer per cascade (32 MB, plus a 4 MB depth image the passes share).
+   - Each texel holds the light depth of the pane nearest the sun (the depth test keeps the nearest) and what it lets
+     through: T × (1 − F), with F the Schlick reflectance of a glass face (4 % head-on) at the sun's angle.
+     mesh_shadow_glass.frag writes it.
+   - mesh.frag's `glassSunShadow` (lighting_common.glsl) reads the cascade computeShadow reads, 2×2 texels, each its
+     own depth test. A point farther from the sun than the pane (by 3e-4 of the cascade's depth) takes the sun times
+     that share; a point in front of it, or the pane itself, takes the whole sun. Frames and mullions stay in the
+     cascades, so the patch has crisp dark bars in it.
+   - The pane is grey: no glass tints what it lets through in the scene pass either. The map is RGB, so a tint is one
+     rule in both places.
+   - Panes off camera still cast: render_system's `castsShadow` keeps them as shadow-only draws.
+2. *Front-only panes cast from behind only*, as the rays take them (ADR-0648). The panes that face the sun are culled
+   in the cascades; a building's far panes still cast its shadow on the street. In the light's raster a sun-facing pane
+   comes out a back face. That was measured, not derived: culling the front faces let no sun into prefab_street's
+   glass office; culling the back faces did. The rain map keeps every pane.
+3. A/B: `RT_GLASS_SHADOW=0` puts every pane back in the cascades as a solid caster, as before;
+   `RT_GLASS_SHADOW_CULL=front|none` changes the front-only culling.
+
+**Measured** (prefab_street, clear sky; view 5, where a sunlit outdoor surface reads 1.00):
+- Glass office, storey 1, 15:00: before 0 everywhere on the floor; after, a patch with the mullions' shadows in it at
+  0.87, and 0.88 at 11:00. The light passes the interior's clear pane, opacity 0.18, T 0.928, less 6 % Fresnel.
+- Cornell house sun room, 16:00: before 0; after, patches at 0.67 on the floor and the wall.
+- At 17:00 the glass office's patch reads 0.89. Stripes still show at that low sun on the panes themselves and on a
+  glazed screen, which face away from or graze the sun; the floor patch is clean.
+- Shots in ~/Pictures/Raytracer/interior_light/: `after3_3_sun.jpg` (the final build) and `before3_3_sun.jpg` (taken
+  with the RT_GLASS_SHADOW=0 switch on an earlier build of this change).
+
+**Tests.** run_tests `a_pane_casts_into_the_glass_map_and_water_and_sprites_do_not`.
+
+**Not done.**
+- The traced rays' sun shadows (the light probes' sun) still skip transparent glass entirely, with no T. That is in
+  the GI code.
+- At a low sun (17:00) stripes showed on the panes themselves. Fixed in the addendum below.
+
+**Addendum (2026-12-08): the low-sun stripes were two kinds of self-shadowing ("acne"), both fixed.**
+
+*Glossary.*
+- *Acne:* a surface shadowing itself in fine stripes. It reads its own depth in the shadow map at a neighbouring
+  texel, where that depth differs from its own by the slope across the texel.
+- *PCF:* the 3×3 shadow-map taps averaged for a soft edge. Each tap is a texel from the point.
+- *Normal offset:* how far a point moves off its surface, along its normal, before it looks itself up in the maps.
+
+*How it was found.* A temporary view 5 wrote the sun's visibility to red, the glass map's share to green, and the
+surface class to blue (1 transparent, 0.5 front-only, 0 opaque), and the stripe pixels were read row by row.
+- On the transparent panes, red was 1. Green ran in a texel-wide sawtooth, 0.81 → 0.94, then jumped back. That was
+  the glass map: the pane shadowing itself.
+- On the opaque spandrel under the glazing and a chair back, green was 1. Red ran in a sawtooth, 0.73 → 1. That was
+  the depth cascades' acne, on ordinary surfaces the sun skims. It was not glass, and it was there before ADR-0658.
+- `overlay taa off` left every stripe as it was. TAA was neither smearing nor hiding them.
+
+*What changed.*
+1. *The pane's own slope* (mesh_shadow_glass.frag). The depth stored in the glass map is pushed away from the sun by
+   1.5 × the sum of its x and y depth slopes, the depth change across one texel. This is the cascades' raster slope
+   bias, which the glass pass had none of. The flat 3e-4 margin was far smaller than one texel's depth on a pane
+   grazing the sun.
+2. *One lookup point for both maps* (`shadowLookup`, lighting_common.glsl). computeShadow and glassSunShadow both use
+   it.
+   - The offset is the level's normalBias plus 1.5 of the cascade's own texels × the sine of the sun's angle to the
+     normal. The texel size comes from the cascade's ortho scale. The flat 2 cm was under one near-cascade texel at a
+     low sun.
+   - The normal is sided toward the sun, not the eye, so a pane or leaf seen from its unlit side looks up toward the
+     sun.
+   - A side effect: in view 5, a surface facing away from the sun can now read lit where it read shadowed. Its N·L is
+     at or below zero, so the shading does not change.
+
+*Measured* (prefab_street, clear sky, the glass office's storey 1 at `camera 14 7.6 -78 -30 200`):
+- Panes at 17:00: the glass share on the sunlit pane row went from a mean of 0.88 (sawtooth) to 0.98. What is left
+  below 1 is panes seen through another pane. They are clean at 18:00 too, with TAA on and off.
+- Spandrel and chair back at 17:00: smooth, at 1.
+- The floor sun patch is unchanged: a median of 0.867 at 15:00 and 0.89 at 17:00 (0.89 with TAA off too). At 17:00
+  the patch is 17 % larger in area, since acne no longer eats its edges.
+- The beauty frame at 17:00 with TAA on differs from before by a mean of 2/255. The difference is at sub-pixel edges.
+- Shots in ~/Pictures/Raytracer/interior_light/:
+  - after, in the real view 5: `fix_after_stripes.jpg` (15:00, 17:00 and 18:00, TAA on and off) and
+    `fix_after_3_sun.jpg`;
+  - the diagnosis view (red sun, green glass, blue class) before and after: `fix_before_diag_stripes.jpg`,
+    `fix_after_diag_stripes.jpg`.
+
+*Still there.*
+- A faint sawtooth on the chair back at 15:00, at most 7 % (0.93–1). It does not show in the beauty frame.
+- The staircase along the glazed screen's shadow edge at 15:00. This is resolution, not acne: the glass map is
+  1024², half the cascades' 2048. A 2048 map would cost 128 MB, against 32 MB now.
+
+## ADR-0660: The Saltwood street against Cycles again: the reference was wrong twice, the probes' grey world was not matte, and the probes' sun now goes through glass
+
+**Words used here.** *Light probes*: points that gather the light from every direction; nearby surfaces take their
+bounced light (*indirect light*) from them (ADR-0627). *Cycles*: Blender's path tracer, used as the right answer.
+*E/π*: the light arriving on a surface divided by π, which is what a white matte surface shows. *Grey world*: every
+surface the same matte grey 0.7, so only the lighting is compared. *Firefly cap*: an upper limit on how bright a
+single probe ray's light may be, so one ray that lands next to a lamp cannot flood its probe.
+
+**What it does.** This follows up ADR-0656, where ours read about 0.6 of Cycles in the street's shade at 17:00.
+Most of that gap was in the reference, not the engine. What changed:
+- **The reference had the sky turned 180°.** The Cycles loader (~/Claude/cornell-ref/scene_cycles.py, outside the
+  repo) mapped the engine's sky cube onto Blender's equirect world the wrong way round. The low sun's warm glow sat on
+  the side away from the sun. Checked by looking the cube up along the shot camera's own rays: that matches the
+  engine's sky pixels to 3 digits, and the old Cycles frame matched the cube turned 180°. Fixed in the loader.
+- **The reference was missing every building the occlusion pass hid.** The occlusion pass is the step that skips
+  drawing what is hidden behind nearer things. A hidden building is still drawn for its shadow, as a shadow-only
+  draw, and `scene_glb` (ADR-0656) leaves shadow-only draws out. So Cycles lacked those buildings, along with their
+  shadows and their bounce. Now `occlusionDepth()` answers none while a capture runs, so every building is drawn
+  whole. (This line went in with ADR-0658's commit, 5f41db54; this ADR is its record.)
+- **View 16 was not a matte grey world.** It set every probe hit's colour to grey 0.7 but kept each material's
+  metallic, roughness and glow. Cycles' grey world has none of those. Now view 16 sets metallic 0, roughness 1 and no
+  glow too.
+- **The probes' rays that land on the ground take the probes' light as well as the sky's,** as every other hit
+  does. Before, that hit took the sky's light alone. Both now go through one function, `hitFill` in gi_update.comp.
+  The effect at this street is small.
+- **The firefly cap is never under twice a white wall square-on to the sun.** The cap was 16 times the screen's
+  white, and the screen's white depends on where the camera looks. Up in the air or in a debug view the exposure
+  went to 61, the cap fell to 0.26, and the sunlit facades' bounce was cut off. Measured: unshadowed and with no
+  bounce, the street probe's upward light went 0.0625 → 0.075 once the cap was fixed.
+- **The probes' sun goes through glass the way the screen's does.** This is ADR-0658's rule. A ray's hit takes the
+  sun times the transmittance (how much light gets through) of the pane nearest the sun: 1 − 0.4 × its opacity,
+  less its Fresnel reflection, which is the share of light a glass face bounces off at that angle (Schlick's
+  formula). A facade's front-only pane counts only when the sun ray meets its front. Before, the rays' sun passed
+  every pane without dimming. The code is `rtSunThrough` in rt_hit.glsl, used by the probes and the reflections alike.
+- **`gi?` prints each camera-grid probe's colour facing up** (`up rgb r g b`). This shows whether a probe's light is
+  sky-blue or warm sun bounce.
+
+**Measured.** Recapture: `saltwood2.glb` (1166 pieces). Cycles grey world at 256 samples, 16 bounces, no foliage,
+glass passing 1 − 0.4 × opacity. Ours: island_8_nature, hour 17, `teleport -4057.90 14.54 -439.58 10.41 23.91`, view 16.
+
+Shaded points: ours / Cycles. The Cycles side counts the sky's light too: DiffDir + DiffInd, where ADR-0656's table
+took DiffInd alone.
+
+| point | before (ADR-0656 code) lum | now lum | now R / G / B |
+|---|---|---|---|
+| van's side | 0.88 | 0.89 | 0.68 / 0.93 / 1.19 |
+| van's side, low | 0.83 | 0.85 | 0.65 / 0.88 / 1.13 |
+| shaded pavement | 0.76 | 0.83 | 0.65 / 0.87 / 1.08 |
+| shaded pavement 2 | 0.72 | 0.77 | 0.59 / 0.81 / 1.03 |
+| garage in shade | 0.83 | 0.88 | 0.67 / 0.92 / 1.18 |
+| garage in shade 2 | 0.80 | 0.91 | 0.74 / 0.95 / 1.09 |
+
+The "before" column is measured against the corrected reference. Against the old reference, the same shot read
+0.30-0.65.
+
+The gather itself was checked at a probe 400 m up, in open sky. Facing up, ours is 0.0452 / 0.0651 / 0.1053 (R/G/B)
+against the sky cube's 0.046 / 0.0669 / 0.1062. So the rays' sky is right.
+
+With the real materials (Cycles' captured albedos, `cyc3_salt`), the shade points read 0.71-1.47. The captured
+albedos are not the engine's procedural ones (ADR-0656), so the grey world is the one to trust.
+
+Cornell box A (prefab_street, 21:30) still matches: 0.75-1.16 at its points, as in ADR-0654.
+
+**What is left.** Brightness is now within about 0.77-0.91, but the shade is too blue: red reads 0.6-0.75 of Cycles
+and blue 1.0-1.2. The warm part is the low sun bouncing off sunlit facades, and the probes gather too little of it.
+The cause is narrowed down as follows:
+- At the street probe, with the sun unshadowed and no bounce, the up-facing texel reads 0.075 against Cycles' 0.094
+  to 0.124. (A texel is one cell of the probe's small direction map; this one faces up.)
+- The ground under the probe matches, at 0.069 against 0.072-0.080.
+- The screen's sunlit surfaces match Cycles (median 1.03).
+- The terrain, the 150 m near-scene crop and back faces each change Cycles by under 1%.
+
+So sunlit facades are about 0.6-0.8 as bright as seen by a probe's ray as they are in Cycles, while the same
+facades on screen match. That is open. Next is a per-direction comparison of one probe's whole 6×6 tile against the
+Cycles panorama; the pano's left/right orientation must be pinned first.
+
+**Not changed.** No second probe system and no second lighting path: the rays still shade through rt_hit.glsl's
+`rtShade` and lighting_common's `evaluateLighting`.
+
+---
+
+## ADR-0661: Temporal anti-aliasing, step 1: the camera nudged a fraction of a pixel each frame, and the frames blended
+
+**Status:** Accepted (2026-12-07). Step 1 of the plan in `~/.claude/plans/temporal-aa-upscaling.md` (Vulkan).
+
+**Words used here.**
+- *Aliasing*: stair steps along edges, and thin things (wires, railings, twigs) that break up and shimmer as the
+  camera moves, because each pixel samples the scene at one point only.
+- *Jitter*: a shift of the whole image by less than a pixel, a different one each frame. Over eight frames every
+  pixel has sampled eight points inside itself. The points are the first eight of the *Halton (2, 3)* sequence, an
+  even spread that no short run of frames clumps.
+- *History*: last frame's finished image. *Resolve*: the pass that blends the new frame into it.
+- *Reprojection*: working out where a point seen at a pixel now was on the screen last frame, from its depth and the
+  camera's motion, so the history is read at the right place after the camera moves.
+- *Neighbourhood clip*: before blending, the history colour is pulled into the range of colours the new frame shows
+  around the pixel (its 3×3), so stale history (a thing that moved away, a light that changed) cannot linger. The
+  range is the mean ± 1.25 standard deviations, measured in *YCoCg* (a brightness axis and two colour-difference axes,
+  where the box fits real colours tightly).
+- *Motion vectors*: per-pixel motion of things that move on their own (cars, people). Not in step 1.
+
+**Context.** The renderer had no anti-aliasing at all. Glenn: "TAA sounds more important" (than upscaling), 2026-12-07.
+
+**Decision.**
+1. **Jitter in `VulkanRenderer::setCamera`.** The packed `viewProjection` is shifted by the frame's Halton point (a
+   clip-space translation in front of the projection). Everything that must not wobble keeps the un-jittered matrix:
+   the shadow cascades, the glass map (ADR-0658), the occlusion readback, the clouds, the light probes. The globals
+   block's tail gains `viewProjectionNoJitter`, `prevViewProjection`, `taaReproject` and `taaJitter`
+   (append-only, as the block requires). The CPU half is backend-neutral in `src/renderer/temporal_aa.h`.
+2. **The reprojection is one matrix**, last frame's view-projection times the inverse of this frame's, worked in
+   double on the CPU. When the camera has not moved the two are bit-equal and the function returns exactly the
+   identity, so a still camera reads its history at its own texel: no drift, no blur creeping in
+   (`tests/test_temporal_aa.cpp`, `taa_still_camera_is_exact`).
+3. **The resolve, `taa.frag`**, runs after SSR and the ray-traced reflections and before the exposure meter, bloom,
+   DOF and the composite. It mixes the SSR in itself (so reflections are smoothed too; the composite then skips
+   them). History is read with a 5-tap Catmull-Rom filter (a sharp resample, so moving does not blur it a little
+   each frame), clipped as above, and blended at 1/10 new. Colours are compressed by brightness (c / (1 + luma))
+   while they are clipped and blended, so one blazing glint does not flicker its neighbours. The history is scaled
+   by the change in pre-exposure. The result goes to a history image and is copied back over the HDR image, so every
+   later pass reads the smoothed frame without being told.
+4. **Debug gizmos after the resolve.** Overlay draws (`FLAG_OVERLAY`) leave the scene pass when the resolve runs and
+   are drawn after it, in a render pass compatible with the scene's, with the un-jittered matrix. Otherwise they
+   would trail and shimmer. The HUD and ImGui were already after it.
+5. **A light sharpen in the composite.** The blend of jittered frames is roughly a one-pixel box filter and softens
+   fine texture. The composite adds back half of each pixel's difference from its four neighbours, clamped to their
+   range so no edge gets a halo. `RT_TAA_SHARPEN=<0..1>` sets it (default 0.5). Off when DOF is on.
+6. **One `Renderer::resetTemporalHistory()`** throws the history away: teleport, a camera switch (placed camera,
+   pose, a change of chase target), level load, resize, a jump of the clock (now one check per frame, shared with the
+   light probes' fresh start), a camera move of more than 25 m in one frame, and a change of lens (projection, field
+   of view, near or far). It also drops the clouds' history. Metal and WebGPU get the do-nothing default.
+7. **Switches.** `RT_TAA=0` turns it off for a run; `overlay taa on|off` and the Debug window's "Temporal
+   anti-aliasing (TAA)" checkbox switch it live. Debug views (`view N`) and the wireframe turn it off, so they stay
+   readable. `RT_TAA_WEIGHT` overrides the new frame's share. `RT_GPU_TIMES` gains a `taa` bucket.
+
+**Measured** (RTX 3080, 2560×1366, RT_VSYNC=0).
+- Cost, prefab_street, street outside the glass office, four alternating on/off readings: `taa` 0.26 ms; the frame
+  4.19 ms on against 3.90 off (+0.29 ms, of which the sharpen is 0.02). The Saltwood start (island_8_nature,
+  `teleport -4057.90 14.54 -439.58 10.41 23.91`): `taa` 0.26 ms, the frame 10.56-10.61 on against 10.26-10.28 off
+  (+0.3 ms). The pass costs the same anywhere, since it touches each pixel once.
+- Saltwood: the broken, dashed window sills and ledges of the towers become whole lines
+  (crop_salt_windows.png); strafing past the parking garage, its rails and lamp strings stay crisp
+  (crop_walk_salt_garage.png).
+- Validation layers on prefab_street, TAA toggled, gizmos on, the camera moving: only the four message kinds
+  already logged for ADR-0651; none from the resolve or the overlays' pass.
+- *Ghosting, as expected before step 2:* the people walking and the bus passing about 80 m away are soft and
+  partly see-through with TAA on (crop_salt_ghost_bus_4x.png: off, on, on 0.6 s later). Trees swaying in the wind
+  look slightly softer but do not trail.
+- Edges: the bike racks, the car's window frames, the fire-escape ladder and the twigs lose their stair steps
+  (crops in ~/Pictures/Raytracer/taa/crop_*.png: left off, right on, at 2×).
+- Moving: strafing at about 10 m/s past the ladder, the ladder stays sharp and its rungs whole
+  (crop_walk_ladder.png).
+- Texture sharpness, still camera, variance of the Laplacian (a measure of fine detail) on off / on:
+  stone band 151 / 93 before the sharpen, 151 / 139 after; the shop's stucco front 712 / 365, then 712 / 480; the far
+  facade 292 / 123, then 292 / 166. Part of what "off" counts is aliasing itself, so on will never reach it.
+- Still camera, two shots 0.6 s apart with TAA on: mean difference 0.2-0.6 grey levels in 255, 1-4% of pixels over 2.
+  The reprojection is exactly the identity; what remains is the eight-frame jitter cycle seen through a 1/10 blend,
+  plus wind in the trees. No drift or creeping blur showed in repeated shots.
+
+**Owed.**
+- *Moving objects ghost or blur* until step 2 (motion vectors from the depth prepass): the resolve follows the
+  camera's motion only. The neighbourhood clip limits the trail to a smear about the object's edge.
+- The pass-matrix SVG on web/engine/renderer.html (pinned at e55dfaaa) does not show the resolve yet; a note above it
+  says so.
+- Metal and WebGPU have no jitter and no resolve.
+- The GI fresh start on a clock jump is now decided every frame, not only on frames the GI pass runs; a jump during a
+  frame GI skips is now seen.
+- Bloom now sees the SSR (it is mixed in before bloom when TAA is on, as it always should have been).
+
+**Not changed.** One full-screen pipeline maker (the clouds' lambda, hoisted to a member) builds the resolve; no
+second render-target system; the composite's SSR mix is the same mix, moved.
+
+## ADR-0662: Temporal anti-aliasing, step 2: each pixel's own motion, so the blend follows moving things
+
+**Status:** Accepted (2026-12-07). Step 2 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661.
+
+**Glossary.**
+- *Motion (motion vector):* how far a pixel's point moved on screen since last frame, the camera's motion and the
+  thing's own together, in screen units (uv).
+- *History:* last frame's resolved image, which the temporal resolve blends the new frame into (ADR-0661).
+- *Step pose:* where a thing stood at a fixed simulation step; the render system draws a blend of the last two
+  (`alpha` of the way between them).
+- *Prepass:* the depth-and-normals pass that runs before the scene pass.
+- *Disocclusion:* background uncovered this frame by a thing that moved away; it has no history of its own.
+
+**Context.** ADR-0661 reads the history where the camera's motion says the pixel's point was, so anything moving on
+its own (a walker, a bus, a swaying branch) was blended with what stood there before: soft, partly see-through,
+trailing.
+
+**Decision.** The depth prepass writes each pixel's motion into a two-channel half-float image (its second colour
+output); the resolve reads the history at `uv - motion`, taken at the nearest-depth pixel in the 3×3 so edges follow
+the thing in front. Where the prepass drew nothing the image holds "none", and the camera's motion is used as before.
+
+Where each thing stood last frame comes from what already exists, never from a new cache:
+- *Entities and instance groups:* the render system already blends step poses with `alpha`. Last frame was drawn
+  `frameDelta` earlier, so its pose is the same blend at `alpha - frameDelta/fixedStep` (applied when that is within
+  four steps back; otherwise the draw counts as still). It hands that pose beside the current one through
+  `drawMeshMoving` / `drawMeshInstancedMoving`; the instance-group culls keep the two lists row for row. The renderer
+  only consumes it. A still draw goes on through `drawMesh`.
+- *In the Vulkan renderer:* last frame's rows are appended after the frame's instance rows in the same per-frame
+  buffer (set 0 binding 24). The push constant's morph fields, unused outside grass, say a draw has them and where
+  (no push-constant growth).
+- *The GPU crowd:* `crowd.comp` evaluates each agent again at last frame's crowd clock and posed-tick fraction (in
+  the cull push's far-plane slot, so the crowd now culls on five planes) and writes that pose beside its rows
+  (binding 25).
+- *Wind sway and the sea:* the vertex shader evaluates them again with last frame's clocks, kept in the globals.
+- *Grass cards and impostors:* camera motion only.
+- The motion shader path is a specialisation constant switched on only in the prepass pipelines; the scene pass is
+  unchanged.
+
+Debug `view 19` shows the motion: red sideways, green up/down (full at 8 px), dark blue where only the camera's
+motion is known. `overlay motion on|off` is the A/B (or `0-7` by source: 1 entities, 2 instance groups, 4 the crowd);
+`RT_NO_MOTION=1` turns it off for good.
+
+**Skinned bodies.** The plan expected a skinning palette. This engine has none: limbs are pre-built meshes per fold
+angle, drawn as rigid draws, so they get their motion through the entity path like everything else.
+
+**Measured** (Linux, RTX 3080, 2560×1366, RT_VSYNC=0; shots in ~/Pictures/Raytracer/taa/).
+- *Cost:* Saltwood start, motion on/off alternated twice: total 11.05 / 10.96 and 11.10 / 11.03 ms; prepass+ao
+  2.38 / 2.35 and 2.39 / 2.40; taa 0.27 both. About +0.05 ms (one extra colour output in the prepass), within noise.
+- *Correctness:* a still camera's view 19 is exactly zero (motion_view19_still.png); strafing gives smooth parallax
+  (motion_view19_strafe.png). At Saltwood, walkers about 100 m away move 0.3-0.9 px a frame in view 19, which matches
+  1.4 m/s at that range.
+- *Walkers at 15 m* (crop_nearA_walkers_3x_off_motionoff_motionon.png; rows TAA off, motion off, motion on): with
+  motion off a striding walker's legs and arms smear into a double image; with motion on they stay solid.
+- *The far street* (crop_ghost_salt_street_rows_off_motionoff_motionon.png, the step-1 bus/people crop): variance of
+  the Laplacian (a measure of fine detail) TAA off 9306, motion off 3643, motion on 3456: no measurable change. Those
+  figures are a few pixels wide and move under a pixel a frame; what remains is disocclusion (the background they
+  uncover has no history) plus the TAA softness of tiny figures, which motion vectors do not fix.
+- A first run measured 5482 there with motion on. That turned out to be a bug: after the instance buffer grew, the
+  rows' binding was not rewritten because the new buffer reused the old handle's value, so parked cars read stale
+  rows and showed false motion (view 19 was a third yellow). It is fixed (the binding is forgotten on regrow) and
+  the figure above is after the fix.
+- Validation layers on prefab_street: no new messages. The old terrain `outWet` location mismatch (08743) is gone,
+  because terrain.vert now writes it.
+
+**Owed.**
+- *Disocclusion trails* behind small far movers: the neighbourhood clip still decides those. A depth-based
+  rejection or a faster blend where the motion changes between neighbours would be the next lever.
+- A fold-mesh swap on a limb changes the mesh while its pose blends, so a limb moving between fold angles has a
+  small motion error for one frame.
+- Things drawn after the prepass (glass, transparent surfaces, particles) and grass cards are camera-motion only.
+- When last frame is more than four steps back (a hitch), moving draws count as still for that frame.
+- The crowd no longer culls on the far plane (its slot carries last frame's clocks); the crowd's own distance limit
+  bounds it.
+- Metal and WebGPU draw moving draws as still (the defaults forward to `drawMesh`).
+
+**Not changed.** No renderer-side map keyed by draw; the prepass's render pass and framebuffer gained one attachment;
+the instance buffer, the crowd buffer and the globals carry the rest; one TAA resolve.
+
+## ADR-0663: Temporal anti-aliasing, step 3: where the history must not be trusted (reactive mask, open sky, disocclusion)
+
+**Status:** Accepted (2026-12-07). Step 3 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661/0662.
+
+**Glossary.**
+- *Reactive mask:* a per-pixel value telling the temporal resolve how much of the pixel is something its memory
+  cannot follow (a pane of glass whose reflection slides as the camera moves, a rain streak, a particle, a wave); the
+  resolve takes more of the new frame there. FSR 2 takes the same kind of mask as an input (step 4).
+- *Disocclusion:* background uncovered this frame by something that moved away. Its pixel's history holds the mover,
+  not the background.
+- *Own motion:* a pixel's motion with the camera's share taken out (zero for everything standing still, however the
+  camera moves).
+
+**Context.** After ADR-0662 the resolve follows moving things, but three cases still smeared: transparent surfaces
+(they draw no motion and no depth, so the history under a pane is read where the room behind it was), small far
+movers' trails (the wall a walker uncovers remembers the walker), and drifting cloud edges.
+
+**Decision.** Three guards, each pulling the new frame's weight toward 1, in taa.frag:
+- *The reactive mask, in the HDR image's alpha (no new target).* The opaque scene and the sky already write alpha 1.
+  The transparent pipeline's alpha blend becomes `dst.a *= 1 - src.a` (source factor zero), so each layer of glass,
+  rain sheet or particle over a pixel lowers it, and `1 - alpha` is its coverage. Water marks a fixed 0.35 (the blend
+  constant) rather than its own alpha: its waves move with no motion of their own, but a near-opaque sea that lost all
+  its history would shimmer. The resolve widens the mask to the 3×3 so a pane's edge is marked on both sides. Pull:
+  0.6 (`RT_TAA_REACTIVE`).
+- *The open sky:* all nine neighbours at the far plane. The clouds keep their own temporal history (ADR-0328, 0334) and
+  drift with no motion here, so the resolve lets the new frame through (pull 0.5, `RT_TAA_SKY`). Silhouettes against
+  the sky are not affected (a pixel touching geometry is not "open").
+- *Disocclusion:* the resolve writes each pixel's own motion (in pixels) into the history's alpha. Next frame it reads
+  that alpha where it fetches the history; if it differs from this pixel's own motion by more than about 0.15-0.6 px,
+  the memory is of something else, so the weight is pulled toward the new frame (0.8, `RT_TAA_DISOCC`) and the colour
+  box the history is clipped to shrinks to half its width. Comparing own motion, not total motion, keeps a turning
+  camera from tripping it.
+
+*Exposure hand-over:* already done. The HDR image is pre-exposed (ADR-0366) and the resolve rescales the history by
+this frame's exposure over the last one's (ADR-0661). FSR 2 gets the same pre-exposure value in step 4.
+
+*Debug overlays after the upscale:* the gizmos already draw after the resolve (ADR-0661); step 4 keeps them after
+the upscaler, at display size.
+
+Debug `view 20` shows the guards: red the reactive mask, green the open sky, blue disocclusion (the resolve runs and
+draws them instead of the frame; leaving the view restarts the history). `overlay taaguards <0-7>` switches them for
+the A/B (bits 1 reactive, 2 sky, 4 disocclusion; on = 7).
+
+**Measured** (Linux, RTX 3080, 2560×1366, the Saltwood start in a storm, RT_VSYNC=0; shots in
+~/Pictures/Raytracer/taa/).
+- *Cost:* the resolve 0.30-0.31 ms with the guards on or off (0.27 ms before this step: the extra alpha reads).
+  Frame totals equal within noise (13.23 / 13.26 ms far street; 14.75 / 14.75 ms near).
+- *Far street (the step-1 bus/people crop), variance of the Laplacian (fine detail):* TAA off 5776, guards off 1644,
+  guards on 2305 (+40 %). The walkers and the bus no longer trail
+  (crop_far_street_off_guards0_guards7.png; rows TAA off, guards off, guards on).
+- *Walkers at 15 m:* 394 off, 663 on (crop_near_walkers_guards0_guards7.png).
+- view 20 (near_view20_*.png): car windows and the rain streaks red, the moving car's uncovered road blue.
+
+**Owed.**
+- A pane wide enough to fill the screen (a tower's curtain wall close up) loses some anti-aliasing at its edges: the
+  mask is coverage, not "is this reflection moving". A finer mask would weigh the pane by its reflection's strength.
+- Rain streaks mark the mask everywhere it rains, so the whole frame is a little less stable in a downpour.
+- Additive particles that write no alpha are not marked.
+- The disocclusion test reads a bilinear history alpha, so its edge is soft by a pixel.
+
+**Not changed.** No new render target, pass or binding: the HDR alpha (unused until now) and the history's alpha carry
+the mask and the own motion; one resolve.
+
+## ADR-0664: Temporal anti-aliasing, step 4: the scene drawn smaller and rebuilt at the window's size (FSR 2)
+
+**Status:** Accepted (2026-12-08). Step 4 of ~/.claude/plans/temporal-aa-upscaling.md; follows ADR-0661..0663.
+
+**Glossary.**
+- *Render size / display size:* the size the scene is drawn at, and the size of the window.
+- *Upscaler:* a pass that rebuilds a full-size picture from small jittered frames and their history, so a frame
+  drawn at about half the pixels looks nearly as sharp as one drawn at all of them.
+- *FSR 2:* AMD's upscaler (FidelityFX Super Resolution 2), shader code under the MIT licence that runs on any GPU.
+- *Permutation:* one compiled variant of a shader, picked by switches such as "HDR colour" or "reverse-Z depth".
+- *LOD bias:* a nudge to the choice of texture mip level; negative keeps textures as sharp as at display size when
+  the scene is drawn smaller.
+- *Lanczos:* the resampling filter FSR 2 uses to read its history; it ships an exact one and a lookup-table one.
+
+**Context.** After ADR-0663 the engine's own temporal anti-aliasing is good at native size, but every pass ran at
+the window's size (`swapchainExtent`, about 60 uses), so the GI, ray-traced reflections, rain and clouds cost the
+full 2560x1366. The plan's step 4: draw at a smaller size and let an upscaler rebuild the frame.
+
+**Decision.**
+1. **One size became two.** `renderExtent` (the scene's size) sits beside `swapchainExtent` (the window's).
+   - At render size: depth, the prepass and its motion, the scene, AO, SSR, glass, clouds, rays, occlusion, clusters
+     and the TAA resolve.
+   - At display size: bloom, DOF, the brightness histogram, the composite, the UI and the `shot` dump.
+   - The display-size passes read `postImage`: the HDR image itself at native, the upscaler's display-size output
+     when upscaling. The composite and UI set the display-size viewport.
+2. **Presets.** `Renderer::upscaleMode` with four values:
+   - 0 native: 100 %, the engine's own TAA as before.
+   - 1 quality: 67 %. 2 balanced: 58 %. 3 performance: 50 %.
+   - The last three are drawn by FSR 2. `upscale <name>` switches live (a new preset recreates the swapchain), and
+     `RT_UPSCALE=<name>` sets it at start. A build or device without FSR 2 stays native.
+3. **FSR 2 v2.2.1 as a pinned submodule** (`third_party/FidelityFX-FSR2`, tag v2.2.1 = 1680d1e, MIT, CREDITS.md row).
+   - Upstream's core and Vulkan backend are compiled unchanged into `rt_fsr2` (C++17, `FFX_GCC`). A force-included
+     compat header supplies the Windows-only calls it makes (`_countof`, `wcscpy_s`, `wcstombs_s`), and its assert
+     hook logs through ours.
+   - Its Windows shader tool is not used. CMake compiles the submodule's own GLSL with glslc, one permutation:
+     HDR colour, motion at render size, motion not jittered, reverse-Z, the exact Lanczos for the history.
+   - `fsr2_shaders.cpp` answers the backend's permutation query: it loads that SPIR-V and reads each pass's image and
+     buffer names and bindings out of the SPIR-V itself, so no hand-copied table can drift from the submodule tag.
+     The SPIR-V is optimised (`-O`, so each pass lists only what it uses) with debug names kept (`-g`).
+   - The device asks for format-less storage images where it has them: FSR 2's passes need them.
+4. **Its inputs from what exists.** One small compute pass, `fsr2_inputs.comp`, writes three render-size images:
+   - Motion everywhere: the prepass's where it drew, the camera's alone where it drew nothing. That camera-motion
+     helper moved to `taa_common.glsl`, shared with taa.frag.
+   - The reactive mask from ADR-0663: `1 - HDR alpha` times the reactive pull, and the sky pull over open sky. One
+     table of pulls serves both the resolve and FSR 2.
+   - Depth as a 32-bit float image.
+5. **The conventions, measured not guessed.**
+   - Motion scale `(-renderW, -renderH)`: the engine keeps "this frame's uv less last frame's"; FSR 2 wants last
+     less this, in pixels.
+   - The jitter is FSR 2's own sequence (longer as more display pixels share a render pixel), passed as it gives it.
+     All four sign pairs were tried on a still camera. With the exact Lanczos the signs as given are right.
+   - `preExposure` 1: the colour is already exposed (ADR-0366).
+   - The near and far planes are swapped for reverse-Z.
+   - Sharpening on at 0.3 (`RT_FSR_SHARPNESS`).
+   - The reset flag rides on `resetTemporalHistory()`.
+6. **LOD bias.** The materials' textures sample through a second sampler with bias `log2(render / display) - 1`
+   (FSR 2's guidance; -1.58 at quality). `RT_FSR_LODBIAS` overrides it for the A/B.
+7. **Overlays after the upscale.** The debug gizmos draw over FSR 2's output, in a one-attachment pass at display
+   size. The debug views and the wireframe skip FSR 2: they draw at render size and are stretched to the window by
+   a linear blit, so they never show a stale frame.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, RT_GPU_TIMES; the TAA column is the resolve at native, FSR 2's
+inputs pass plus FSR 2 otherwise):
+- *island_8_nature, the Saltwood start* (`teleport -4057.90 14.54 -439.58 10.41 23.91`):
+  - native TAA 12.67 ms a frame (scene 5.60, prepass+ao 2.24, clouds 0.87, ssr+rays 0.93, taa 0.31).
+  - quality 10.24 ms (scene 3.86, prepass+ao 1.73, ssr+rays 0.49, taa 0.80): -19 %.
+  - balanced 9.56 ms (-25 %). performance 8.75 ms (-31 %).
+  - The shadow cascades (1.9 ms) do not shrink: they are drawn at their own size.
+- *prefab_street:* native 5.67 ms; quality 4.26 (-25 %); balanced 4.00; performance 3.62.
+- FSR 2 itself costs 0.6-0.8 ms against the resolve's 0.3.
+- Validation layers clean apart from the warnings already there before this step (the terrain horizon map never
+  written, 08114; four first-frame 09600 layout reports, at native too).
+
+**The lookup-table Lanczos.** With FSR 2's lookup-table Lanczos for the history (the permutation upstream picks
+by default), a still camera converged to a soft image, softer than box-shrinking the native frame and stretching it
+back. That held for every jitter sign, with the reactive mask off, with a flat depth and with zero motion. The
+exact Lanczos fixed it at once. The table's upload goes through the backend's own path; why it reads wrong here
+was not tracked down. The exact filter costs a little more ALU.
+
+**Owed.**
+- SSR is still mixed in by the composite on FSR frames, from the render-size image, after the upscale. It is not
+  stabilised by FSR's history the way the native resolve stabilises it (ADR-0661).
+- Terrain, road and cloud textures sample through `textureSampler`, without the LOD bias. The asphalt grain on
+  prefab_street did not change between bias 0 and -3: it comes from that path, or from detail that fades by
+  `fwidth` and so fades sooner at render size.
+- The composite's TAA sharpen (0.5) applies at native only. FSR frames use FSR's own RCAS at 0.3.
+- Metal and WebGPU stay native: `upscaleMode` is a field they ignore. MetalFX is step 6.
+- DLSS behind the same switch is step 5.
+- The far walkers smear a little at performance (50 %): fewer render pixels per walker.
+
+**Not changed.** The native path is the step-3 resolve as it was (the 5 taa_ cases and render tests pass). No test
+hash was re-pinned.
+
+## ADR-0665: Temporal anti-aliasing, step 5: DLSS beside FSR 2, behind the same switch, its SDK never in git
+
+**Status:** Accepted (2026-12-08, Glenn approved the terms). Step 5 of ~/.claude/plans/temporal-aa-upscaling.md;
+follows ADR-0664.
+
+**Glossary.**
+- *DLSS:* NVIDIA's upscaler. It rebuilds the window-size frame from small jittered frames with a trained network that
+  runs on the tensor cores of RTX GPUs.
+- *DLAA:* the same network with no upscaling: the scene is drawn at the window's size and DLSS only anti-aliases it.
+- *NGX:* NVIDIA's runtime that finds and loads DLSS. Our code links its small loader (`libnvsdk_ngx.a`). The
+  network itself is `libnvidia-ngx-dlss.so.<version>`, placed beside the viewer.
+- *Bias mask:* DLSS's name for the reactive mask (ADR-0663): pixels whose history it should trust less.
+- *OTA update:* "over the air". The NVIDIA driver may swap in a newer DLSS model than the one shipped.
+
+**Context.** ADR-0664 split the render size from the display size and added FSR 2. The plan's step 5 puts DLSS
+behind the same switch. Its SDK is under the NVIDIA RTX SDKs License (version of 14 March 2024, `LICENSE.txt` in
+github.com/NVIDIA/DLSS), not an open-source licence. This repository is public and MIT.
+
+**The licence in plain words** (what binds this project; the licence text is the authority):
+- *Never commit the SDK.* Clause 4e: we may not use the SDK in any way that makes it subject to an open-source
+  licence. Our repository is MIT, so no header, library or runtime from the SDK goes into git.
+  `tools/fetch_dlss.sh` downloads it, and `.gitignore` keeps `third_party/dlss/` out.
+- *Shipping it inside an application is allowed* (1c, 2): in object form, inside an application that does more
+  than the SDK, under terms at least as protective as NVIDIA's. Not as a stand-alone product.
+- *NVIDIA GPUs only* (supplement 1): DLSS may be built only for systems with NVIDIA GPUs. The code asks for NGX's
+  device extensions on an NVIDIA GPU only, and falls back to FSR 2 elsewhere.
+- *No endorsement* (3c): we may not say or suggest that NVIDIA sponsors or endorses the engine.
+- *Tell NVIDIA before any commercial release* (supplement 4): before a commercial release of anything that uses
+  DLSS, notify NVIDIA at developer.nvidia.com/sw-notification. The notice gives company, publisher and developer,
+  the SDK, the application's name, the platform, the ship date and a link.
+- *Attribution in a released game* (supplement 7.1b): a released application must credit the SDK and show NVIDIA's
+  marks on its splash screen, its about box and its credits. CREDITS.md covers the repository today. A game
+  release owes the in-game credit.
+- *OTA updates* (supplement 6.1): by using the SDK we agree that NVIDIA may update it over the air on systems that
+  have it.
+- *No reverse engineering, no removing NVIDIA's notices* (3a).
+- *Integration quality* (6.2): if a public DLSS integration is broken, NVIDIA may, as a last resort, disable it
+  until it is fixed.
+
+**Decision.**
+1. **The SDK is fetched, not committed.**
+   - `tools/fetch_dlss.sh` downloads NVIDIA/DLSS at tag v310.9.16: all of `include/`, the static loader
+     `lib/Linux_x86_64/libnvsdk_ngx.a`, the release runtime of the upscaler only
+     (`lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16`) and `LICENSE.txt`. Each file is checked against a
+     pinned sha256.
+   - It goes into `third_party/dlss/`, which git ignores.
+   - CMake builds `rt_dlss` and defines `RT_HAVE_DLSS` only when that folder holds the SDK. Without it the build and
+     CI are exactly as they were (FSR 2 only). With it, the runtime is copied beside the viewer after each link.
+2. **Behind the upscale switch.**
+   - New presets: `upscale dlss-quality | dlss-balanced | dlss-performance` at FSR 2's shares (67 / 58 / 50 %), and
+     `dlaa` at 100 %. `Renderer::upscaleMode` 4-7; `RT_UPSCALE=<name>` at start.
+   - The same inputs as FSR 2, from the same pass (fsr2_inputs.comp): the jittered HDR colour; depth; motion scaled
+     to "last frame less this, in pixels" (`-render size`, as FSR 2); the reactive mask as the bias mask.
+   - Pre-exposure 1 (the colour is already exposed, ADR-0366). The reset rides on `resetTemporalHistory()`.
+   - The jitter is a Halton sequence of FSR 2's length rule, 8 x (display / render)^2, passed as the camera moved
+     it. All four sign pairs were tried on a still camera. The others show jagged diagonals (x flipped) or dotted
+     horizontal edges (y flipped).
+   - The LOD bias, the overlays after the upscale and the stretched debug views are ADR-0664's, unchanged.
+3. **Extensions at creation.** NGX's instance extensions (`NVSDK_NGX_VULKAN_RequiredExtensions`) are enabled where
+   the loader has them. Its device extensions are enabled on an NVIDIA GPU where the driver has them, each name once.
+   One exception: NGX lists `VK_EXT_buffer_device_address`. With Vulkan 1.2's own buffer-address feature already on
+   (the ray tracing turns it on), the spec forbids both, so the EXT is dropped.
+4. **NGX starts lazily and falls back.**
+   - NGX is initialised the first time a DLSS preset is asked for, with a project id (a GUID of our own; NVIDIA
+     hands application ids only to registered titles) and engine type "custom". The DLSS feature is made for the
+     current sizes and remade on a resize or a change of preset.
+   - If NGX will not start (a non-NVIDIA GPU, an old driver, a missing runtime, or `RT_DLSS=0` for the A/B), one
+     warning is logged. The DLSS presets then run as FSR 2 at the same size, and DLAA as native TAA.
+   - `upscale` with no argument reports both the preset asked for and the one running.
+   - `RT_DLSS_LOG=1` passes NGX's own log lines through, for a failure.
+5. **OTA model updates: the SDK's default.** The render preset stays NGX's default, which, per the SDK header, "may
+   or may not change after OTA". To opt out of the driver swapping models, pin a render preset hint
+   (`NVSDK_NGX_Parameter_DLSS_Hint_Render_Preset_*`) per quality mode. Not done.
+6. **Upscaler only.** Not ray reconstruction (`dlssd`: DLSS denoising the ray-traced reflections and GI itself) and
+   not frame generation (`dlssg`: interpolated frames, 40-series GPUs and later). Both are later options; the
+   fetch script would gain their runtimes.
+
+**Measured** (RTX 3080, driver 615.71, 2560x1366, RT_VSYNC=0, RT_GPU_TIMES; the TAA column is the resolve at native
+and the inputs pass plus the upscaler otherwise):
+- *prefab_street:*
+  - native TAA 5.36 ms a frame (taa 0.30).
+  - FSR 2 quality 4.16 ms (taa 0.75).
+  - DLSS quality 4.66 ms (taa 1.24).
+  - DLAA 6.63 ms (taa 1.41).
+  - DLSS balanced 4.41 ms (1.22); DLSS performance 5.11 ms (2.13).
+- *Saltwood start* (`teleport -4057.90 14.54 -439.58 10.41 23.91`):
+  - native TAA 12.46 ms. FSR 2 quality 10.02 (-20 %). DLSS quality 10.41 (-16 %).
+  - DLSS balanced 9.71; DLSS performance 9.87; DLAA 13.82 (+11 %, DLSS at full size).
+  - The look (crop_saltwood_native_fsrq_dlssq_dlaa.png): FSR 2 quality and DLSS quality are close on the towers'
+    windows. Far walkers come out a little fainter under DLSS quality and DLAA, a faint trail. DLAA has the
+    smoothest edges on prefab_street's crossing (crop_pf_native_fsrq_dlssq_dlaa.png).
+- DLSS itself costs about 1.2-1.4 ms at this size on the 3080, against FSR 2's 0.75. At quality it is slower than
+  FSR 2 by about half a millisecond. DLSS performance measured slower still than balanced (2.1 ms): not explained.
+- Validation layers: no new messages (the existing 08114 and first-frame 09600 only).
+
+**Owed.**
+- A pinned render preset (the OTA opt-out), if Glenn wants the model fixed.
+- `dlssd` (ray reconstruction) once the ray-traced reflections and GI want a learned denoiser; `dlssg` needs a
+  40-series GPU.
+- The in-game NVIDIA attribution and the pre-release notice, before any commercial release (see the licence above).
+- SSR on upscaled frames is mixed in after the upscale, as ADR-0664 owes. *(Done: ADR-0666.)*
+- DLSS performance's unexplained cost. *(Explained and fixed: ADR-0666, NVIDIA's default preset M for that mode.)*
+- Metal and WebGPU stay native.
+
+## ADR-0666: Temporal anti-aliasing, step 5 follow-ups: DLSS performance's network, reflections before the upscale, one detail bias
+
+**Status:** Accepted (2026-12-08). Glenn: "Can you fix the smaller things on that list?" Closes three of ADR-0664's
+and ADR-0665's owed items.
+
+**Glossary.**
+- *Preset (DLSS):* which of NVIDIA's trained networks a quality mode runs. K is the "transformer" network; M and L
+  are a newer generation that NVIDIA's SDK 310.9 picks by default for performance and ultra performance.
+- *SSR:* screen-space reflections, the reflections worked out from the picture itself. The image also carries the
+  ray-traced reflections where they run (ADR-0661's chain).
+- *LOD bias:* a nudge to the choice of texture mip level. Negative values keep textures sharper.
+- *Pixel footprint:* how much of the scene one pixel covers (`fwidth`). Procedural surfaces fade their fine detail
+  as it grows, so far detail settles to its average instead of shimmering.
+
+**1. DLSS performance ran slower than balanced: NVIDIA's default network for that mode.**
+- *Found:* with `RT_DLSS_LOG=1`, NGX logs which network each mode takes: K for DLAA, quality and balanced, M for
+  performance, L for ultra performance. The quality mode was right (`MaxPerf`), and so was the render size
+  (1280x683 at performance).
+- *Measured* on prefab_street (RTX 3080; the `taa` column is the inputs pass plus DLSS):
+
+  | network | quality | balanced | performance |
+  |---|---|---|---|
+  | NVIDIA's default (K, K, M) | 1.25 ms | 1.23 | 2.13 |
+  | K everywhere (`RT_DLSS_PRESET=K`) | 1.27 | 1.24 | 1.22 |
+  | M everywhere (`RT_DLSS_PRESET=M`) | 3.40 | 2.79 | 2.15 |
+
+  M costs the 3080 about 1 ms more than K at performance, and nearly 3x at quality. M is the heavier network,
+  so NGX's choice explains the cost, not a bug of ours.
+- *Decision:* the engine hints K for performance. The other modes keep NVIDIA's default (0, which the driver may
+  update over the air). `RT_DLSS_PRESET=<J|K|L|M>` puts every mode on one network, and `RT_DLSS_PRESET=default`
+  gives NVIDIA's defaults back. This is also the OTA opt-out ADR-0665 named.
+- *The look:* crop_pf_dlssperf_M_vs_K.png. M is a touch crisper on the asphalt grain, and K a touch softer. Both
+  are clean.
+
+**2. Reflections go into the upscaler, not after it.**
+- *Before:* on FSR 2 and DLSS frames the composite mixed the half-size SSR image in after the upscale. So the
+  upscaler's history never saw the reflections. The native resolve does see them (ADR-0661).
+- *Now:* the inputs pass (fsr2_inputs.comp) also writes the colour the upscaler takes. That colour is the frame with
+  the reflection mixed in, exactly as the native resolve mixes it (taa.frag's `fetchNew`). The composite skips its
+  mix on those frames (`upscaleSsrFrame`). It costs one more render-size RGBA16F image.
+- `RT_SSR_AFTER_UPSCALE=1` is the A/B (the old way).
+- *Measured* on prefab_street with the road wet (`wet 1`), clear weather, the sim, clock, wind and clouds held. The
+  shimmer is each pixel's spread over 8 still frames, 0-255 sRGB. The figures are the 99th percentile over the wet
+  road's reflection band (the kerbs, bins and frontages reflected in it):
+  - FSR 2 quality: 2.6 before, 2.0 after (an earlier run without the world held: 4.1 and 2.0).
+  - DLSS quality: 5.2 before, 1.4 after (earlier run: 5.3 and 1.4).
+  - native TAA: 4.0-4.2 either way (unchanged path).
+  - The band's mean barely moves (0.5-0.6), because a noise floor of about 0.5 is there at native too. The gain is
+    the bright reflected edges that flickered.
+  - Shots: crop_pf_ssr_shimmer_std_dlssq_fsrq_old_new.png (spread maps, 8x: DLSS old, DLSS new, FSR 2 old, FSR 2
+    new) and crop_pf_ssr_dlssq_old_new.png.
+
+**3. One detail bias, from one place.**
+- *Before:* only the materials' sampler had the LOD bias (ADR-0664). The terrain's normal, cover and macro maps
+  sampled through the plain `textureSampler`. The asphalt grain did not change with the bias at all, because it is
+  procedural (surfaces.glsl) and fades by the pixel footprint, which is bigger at render size.
+- *Now:* `upscaleLodBias()` is the one value: `log2(render / display) - 1`, 0 at native, `RT_FSR_LODBIAS` for the
+  A/B.
+  - The screen's sampler (`materialSampler`) uses it for the materials, the terrain layers among them, and now for
+    the terrain's normal, cover and macro maps (bindings 5-7, rewritten when the sampler is remade).
+  - 2^bias goes to the shaders as `g.taaJitter.w` (`detailFootprint()` in globals.glsl). The procedural surfaces'
+    footprint macros (`SURF_FWIDTH`, `TERRAIN_PIXEL`) and the ground's relief fades in mesh.frag scale by it.
+  - The compute passes that include those files define no-derivative versions, and are unchanged.
+- *Clouds are left as they were:* they sample their noise and weather map at explicit mip 0 (`textureLod(..., 0)`),
+  so a negative bias has nothing finer to reach. They keep their own history (ADR-0663's sky mask).
+- *Measured* (the asphalt's fine-detail energy, mean |image - its 3 px blur|, prefab_street's middle distance):
+  native 1.79; FSR 2 quality with bias 0 1.49 (-17 %); with the bias 1.86. DLSS quality: 1.50 with bias 0, 1.81
+  with it. The grain is back to native's.
+  - The reflection band's shimmer did not rise with it (DLSS quality p99 1.3 at bias 0, 1.4 with it).
+  - Shot: crop_pf_grain_native_fsrq_bias0_bias.png (native, FSR 2 quality bias 0, FSR 2 quality with the bias).
+  - The A/B's "before" is bias 0 everywhere, which also unbiases the materials. ADR-0664's state was the materials
+    biased and the procedural detail not.
+
+**Frame times after all three** (RTX 3080, 2560x1366, RT_VSYNC=0; ADR-0665's numbers in brackets):
+- *prefab_street:* native 5.52 ms (5.36); FSR 2 quality 4.20 (4.16); DLSS quality 4.76 (4.66); DLSS balanced 4.46
+  (4.41); DLSS performance 4.19 (5.11); DLAA 6.80 (6.63).
+- *Saltwood start:* native 12.62 (12.46); FSR 2 quality 9.91 (10.02); DLSS quality 10.56 (10.41); DLSS balanced
+  9.93 (9.71); DLSS performance 9.03 (9.87); DLAA 13.79 (13.82).
+- DLSS performance is now the fastest preset, as it should be. Elsewhere the change is within about 0.1-0.2 ms.
+  That is the extra colour write and the run-to-run spread, which is as large: native moved by as much, and its
+  path is unchanged.
+
+**Not changed.** The native path; no test hash re-pinned (taa 5/5, render 10/10, control_site 1/1). No new verbs:
+the command page stands.
+
+**Owed.**
+- Whether M is worth it on a 40/50-series GPU, where NVIDIA tuned it: `RT_DLSS_PRESET=default` to try.
+- The rest of ADR-0665's list: `dlssd`/`dlssg`, the in-game NVIDIA attribution and the pre-release notice, the
+  far walkers' faint trail under DLSS, Metal and WebGPU native.
+
+## ADR-0667: Lamps cast shadows: one ray a lamp from a quarter of the pixels, traced through the near scene
+
+**Status:** Accepted (2026-12-08). Glenn: "Okay let's try it." Plan: ~/.claude/plans/lamp-shadows.md.
+
+**Glossary.**
+- *Lamp:* any light that is not the sun or the moon: street lamps, room fittings, desk lamps, headlights.
+- *Shadow ray:* a straight line from a point on a surface toward a lamp. If it hits anything solid on the way, that
+  lamp's light is taken off there.
+- *The near scene (TLAS):* the copy of the world within about 150 m that the GPU can trace rays through
+  (rt_scene.h, ADR-0375/0376). The reflections and the light probes already trace it, and so do these rays. Nothing
+  new is built.
+- *Froxel list:* the view is cut into small boxes (froxels), each listing the lamps that reach it (ADR-0361). A
+  pixel's lamps are its froxel's list.
+- *Prepass:* the depth-only draw before the scene pass (ADR-0651). It leaves each pixel's depth and surface normal.
+- *TAA:* the temporal resolve (ADR-0661). It blends each frame with the last ones, so noise that changes every frame
+  averages out. One ray per lamp becomes a soft shadow edge over a few frames.
+- *Penumbra:* the soft edge of a shadow. It is wider for a bigger lamp.
+
+**Before.** Only the sun cast shadows (its cascades, plus ray-traced sun rays for the probes). Every lamp lit through
+walls, cars and furniture: a street lamp lit the road on the far side of a parked van, and a ceiling panel lit the
+floor under a desk.
+
+**What it does.**
+1. *Which lamps cast (data):* lights.lua kinds get `shadow = true` and `size` (the glowing part's radius, m). On:
+   street, station, park, globe and car-park lamps, floodlights, headlights, room panels, round fittings and pendants,
+   desk lamps, cabs and bus cabins. Off: the torch, tail and brake lights, beacons, lightning, bollards.
+   `raytrace.lamps = 4` is the most lamps one pixel traces, and `raytrace.lamp_share = 0.1` is explained in 4.
+   LightKind carries the two fields, PointLight/SpotLight `shadowSize` carries the size to the renderer, and
+   the GPU light gets a fifth vec4 (`shadow`, x the radius, 0 casts none).
+2. *The pass:* lamp_shadow.comp runs between the prepass (and its ambient occlusion) and the scene pass. It has its own
+   line in RT_GPU_TIMES, "lamp shadows". Each thread takes a 2x2 block of pixels and traces for one of them a frame,
+   the four in turn (block*2 + (0,0), (1,1), (1,0), (0,1)). For that pixel it:
+   - rebuilds the world position from the prepass depth and reads the geometric normal;
+   - ranks its froxel's shadow-casting lamps by the light each brings here (`lampWeight` in lamp_shadows.glsl, shared
+     with the C++ tests: falloff x brightness x the surface's cosine x the spot cone or room box);
+   - keeps the strongest 4 and traces one ray to each, to a point on the lamp's disc (radius `size`) that moves
+     every frame. Interleaved gradient noise picks the point, shifted per lamp and per frame. The ray starts a little
+     off the surface (2 cm + 0.04 % of the camera distance) and stops `size` short of the lamp, so a fitting never
+     shadows its own light. It stops at the first hit;
+   - fades the answer to "clear" over the near scene's last 25 m (the point's or the lamp's distance, whichever is
+     greater).
+   - The answer goes into a half-size mask (RG32UI, one texel a block): four 16-bit slots, each a 12-bit lamp index
+     and a 4-bit visibility, dithered so the 16 steps do not band.
+3. *The scene pass:* the surfaces the prepass drew (a specialization constant on the depth-equal pipelines) read
+   their block's texel. The clustered loop multiplies each lamp's light (diffuse and highlight) by its slot's
+   visibility; a lamp not in the slots is unshadowed. Glass, grass, particles and anything the prepass did not draw
+   stay unshadowed, as before.
+4. *Fewer rays where they would not show:* a lamp after the first is traced only if it brings at least `lamp_share`
+   (0.1) of the first one's light at that pixel. A far or dim lamp's shadow is too faint to see beside a strong one's.
+5. *What the rays hit:* solid things only. Glass never shadows a lamp. Alpha-cut parts (leaf cards; FLAG_ALPHA_TEST)
+   now have their own mask bit (RtScene::kCutout, rt_hit.glsl RT_MASK_CUTOUT). The lamps' rays pass it because a ray
+   query does not cut the card to its leaves, so the whole quad would shadow. Every other ray (reflections, probes,
+   the sun's) traces RT_MASK_OPAQUE = solid | cutout, which is what "solid" meant before.
+
+**Switches.** `RT_LAMP_SHADOWS=0` turns the pass off (the A/B). `view 21` shows the lamps' shadows: grey is the share
+of the lamps' light that gets past their rays, dark blue is no lamp. The view is raw, without TAA, so the 2x2 turn and
+the disc noise show as a fine dither. It is a ratio, so on a bumpy surface between a blocked lamp and a clear one it
+follows the bumps.
+
+**Choices and why.**
+- *A compute pass after the prepass, not ray queries in mesh.frag:* mesh.frag is very large, every draw would carry
+  the ray state, and set 0 would need the near scene always bound. The prepass already gives depth and normal, as for
+  the ambient occlusion.
+- *The strongest few, fixed, not a random pick over all lamps:* a weighted random pick must divide by its own chance
+  to stay right on average. That makes large frame-to-frame swings that TAA's colour clamp partly keeps, so shadows
+  would crawl. A fixed top 4 is steady. The lamps it leaves out are the weakest at that pixel.
+- *A quarter of the pixels a frame:* the first build traced every pixel. Saltwood's night start cost 6.6 ms, and one
+  lamp a pixel was already 1.3 ms there (the island's near scene is large). Tracing one pixel of each 2x2 block a
+  frame and letting TAA gather the four cut the pass to 1.3 ms with all four lamps. A quarter-rate edge is softer
+  in motion and sharp again within four still frames.
+- *A bug found on the way:* the frame number went into the push constants' fourth float, but the shader read the
+  fifth (always 0), so the disc noise never moved and TAA could not soften the edges. Fixed with `lamp_share` taking
+  the fourth.
+
+**Measured** (RTX 3080, 2560x1366, RT_VSYNC=0, night 22:00, clear weather, RT_GPU_TIMES; the 1-minute load average at
+each run's start in brackets. The GPU passes' times held steady whatever the load):
+
+| scene | upscale | off: total ms | on: total ms | the lamp shadow pass |
+|---|---|---|---|---|
+| Saltwood start (island_8_nature) | native | 13.19 (1.70) | 14.52 (7.71) | 1.32 |
+| Saltwood start | DLSS quality | 10.69 (3.90) | 10.99 (2.21) | 0.61 |
+| prefab_street start | native | 6.85 (1.23) | 7.27 (1.89) | 0.42 |
+| prefab_street parking bay | native | 6.99 | 7.45 | 0.41 |
+| prefab_street start | DLSS quality | 5.47 (0.96) | 5.70 (0.95) | 0.20 |
+| prefab_street parking bay | DLSS quality | 5.57 | 5.78 | 0.19 |
+
+The first build (every pixel, `lamp_share` 0) cost 6.6 ms at Saltwood native, 3.0 ms DLSS quality, and 1.9 / 0.85
+ms on prefab_street.
+
+**Shots** (~/Pictures/Raytracer/lamp_shadows/; before = RT_LAMP_SHADOWS=0, same camera, clock and held weather):
+lamp_shadows_before_after.png (the sheet), and a before, after and view 21 shot of Saltwood's street (parked cars'
+shadows on the road), prefab_street's parking bay (the bin's and the sedan's), the Cornell box, the Cornell house's
+Cornell room and a bar counter. The island's weather sim brings local rain and fog that `weather clear now` does not
+hold: shots hold `rain 0` and `wet` as well.
+
+**Tests.** test_lights.cpp: the kinds' data reaches the renderer's light, and an out-of-range size, lamp count or
+lamp share is refused (`lamp_shadows_are_a_kinds_data_and_reach_the_light`). The ranking puts a near lamp over a far
+one and a bright one over a dim one, and the light is what ranks, not the distance
+(`lamp_shadow_pick_ranks_the_lamps_by_their_light_here`). The mask's slots pack and find each lamp
+(`lamp_shadow_mask_slots_pack_and_find_each_lamp`). Command page regenerated (`view <0-21>`).
+
+**Owed.**
+- People (the GPU crowd) are not in the near scene, so they cast no lamp shadows.
+- Leaf cards cast none either: dappled shadows need the rays to cut the card (an any-hit alpha test).
+- Lamps past each pixel's 4th, or under `lamp_share`, are unshadowed. Beyond the near scene (~150 m) nothing is.
+- The reflections, the light probes' bounce and the room probes still light with unshadowed lamps.
+- Glass, grass and particles (not in the prepass) take lamps unshadowed.
+- A wider denoise than TAA, if a fast camera shows the quarter-rate edge.
+
+## ADR-0668: Night rain is lit by what is near it: no glow of its own, the lamps through a drop's forward scatter, the sheets' light from a small picture
+
+**Status:** Accepted (2026-12-08). Issue #391 ("Night rain and fog: white glow, and rain that doesn't read as rain").
+The cause was diagnosed and reported before the look was changed.
+
+**Glossary.**
+- *The sheets:* the far rain. Four open cylinders round the camera (radii 4, 7, 12 and 22 m, RainSystem, ADR-0618 and
+  ADR-0633), surface 24. rain.glsl `rainSheet` draws streaks on the inner ring and a moving veil of curtains on the
+  others. Most of each sheet's pixels are discarded.
+- *The drops:* the near rain and its splashes. These are particles (particles.lua `rain`, `rain_splash`), surface 23.
+- *Exposure:* the camera's brightness scale (`g.cameraPosition.w`). At night it is many times the day's, so a faint
+  light that is hidden by day shows at night.
+- *Froxel list:* the view is cut into small boxes, each listing the lamps that reach it (ADR-0361).
+- *The probes:* the light probes (ADR-0627). They hold the light arriving at points in space from every direction,
+  including from lit windows and lit streets.
+- *Phase function (Henyey-Greenstein, g 0.6):* how much light a drop throws on in each direction. With g 0.6, a lamp
+  BEHIND the rain (as you look) lights it about ten times as much as a lamp behind you. This is why rain shows in a
+  headlight beam and round a street lamp you look toward.
+
+**The cause (the white night fog).** It was not fog. With `rainparts veil off` the white went away; with `clouds off`
+nothing changed. The aerial volume is dark at night. The sheets were shaded as albedo times the sky, plus a fixed
+material emission (0.04, 0.045, 0.05). At night the sky term is close to 0, so the emission was all of their light,
+and night's exposure turned it white: a white wall of veil and white streaks. The near drops and splashes had the same
+fault through particles.lua `glow` (0.04 and 0.08). Nothing read the lamps. That was owed since ADR-0618/0633.
+
+**What it does.**
+1. *No light of its own.* The sheets' emission is deleted (rain_system.cpp), and so is `glow` from particles.lua's
+   `rain` and `rain_splash`. test_particles checks that both are zero.
+2. *Lit as a drop is* (rain_light.glsl `rainNearLight`, rain.glsl `rainLightWith` / `rainLight`):
+   - the probes' light arriving from behind the drop (the side away from the eye), so rain in front of lit windows or
+     a bright street takes their light. Where the probes don't reach, the sky over the drop and the horizon behind
+     it are used, as before;
+   - every point and spot lamp in the drop's froxel list (street lamps, headlights, cabs: rooms' lights are skipped,
+     since no rain falls in a room). Each lamp's light comes through the phase function. lighting_common.glsl's
+     `lightReach` (split out of shadeLight, so there is one falloff) gives how much light arrives. Rain passes
+     `widen = 1.0`, which opens a spot's cone right out: otherwise each ring cut the cone's outline as a hard lit
+     crescent in front of a headlight;
+   - the sun's forward glow, and a lightning flash, as before.
+3. *The sheets' light from a small picture* (rain_light.comp, new). Lit per pixel, the four overlapping rings cost
+   2-3 ms of scene pass at 2560x1366. Of that, the probes were 1.0-1.5 ms and the lamp loop 0.8-1.2 ms. Instead,
+   before the scene pass, while the far rain falls, one compute pass works out `rainNearLight` for each texel of a
+   picture an eighth of the render size each way. There is one picture per ring, side by side (RGBA16F). Each texel
+   is lit at the point where its ray from the camera crosses that ring. mesh.frag's sheet path reads it filtered
+   (`rainSheetNearLight`: the ring is the one nearest the pixel's distance from the centre, `g.rainRings`). The
+   drops are few pixels, so they still work their light per pixel. Set 0 binding 27 holds the picture, and
+   `g.rainLit.x` says it was written this frame. `RT_RAIN_LIGHT_PASS=0` turns the pass off, so the sheets light per
+   pixel (the A/B switch).
+
+**Measured against.** Four night-rain photos from Wikimedia Commons (CREDITS.md). Streak energy is the mean of |Y
+minus its 15-px horizontal blur|, in linear luminance. Near a light it is 0.16-0.29 of the mean brightness there, and
+lit streaks are 3-16 times the streak energy against dark things (ref1 15.7, ref2 7.5, ref3 2.9). Before this ADR,
+the renders had lit/dark ratios of 0.9-1.2: the same streaks everywhere, white on black. After: 4.5 in the car bay
+(the headlight) and 1.7 under the prefab-street lamp (its dark box takes some lit veil).
+
+**Cost** (RT_GPU_TIMES, 2560x1366 native, `rain 20`, `wet 1`. Both sides read the same settings.json. A first run
+compared 1280x720 against 2560x1366 and is void. Load 1.0-1.7 on every run; blender-anim was told before and after.)
+
+| pose | night before | night after | day before | day after |
+|---|---|---|---|---|
+| Saltwood start, street | 18.15 | 18.16 | 14.25 | 14.54 |
+| Saltwood start, eye | 17.56 | 17.91 | 14.79 | 15.11 |
+| prefab street, car bay | 8.77 | 8.94 | 6.83 | 6.91 |
+| prefab street, lamp | 8.64 | 8.72 | 6.88 | 7.02 |
+
+The change is +0.01 to +0.35 ms (ms per frame, total). The compute pass itself shows inside the "lamp shadows" line,
+which it follows: +0.02 to +0.06 ms. (Since the review below, that line is labelled "lamp shadows+rain light".) Lit per pixel instead (`RT_RAIN_LIGHT_PASS=0`), the prefab street's two poses
+were 10.41 and 11.37 ms.
+
+**Shots.** ~/Pictures/Raytracer/night_fog/night_rain_before_after.png. It has four poses: night before and after, day
+rain before and after, and the refs below. By day the look is unchanged.
+
+**Tests.** `particle` (the glow is gone), `rain`, `light`, `lighting`, `render`, `wetness`, `taa`, `globals`,
+`vulkan`: all pass.
+
+**Owed.**
+- Saltwood's near streaks are faint, even close to its lamps. The refs show more there (long exposures, partly).
+  Tune it with the streaks' brightness, `wetness.lua rain`, not a glow.
+- Shafts or sheets of light through the rain (a lamp's cone as a volume) are not drawn. The aerial volume is lit by
+  the sun and moon only.
+- Lit windows reach the rain only through the probes, at the probes' spacing. A window's own glow on rain right in
+  front of it is missing.
+- The compute pass has no RT_GPU_TIMES line of its own. It shares one with the lamp shadows.
+- The pass runs whenever it rains, even with the sheets switched off by `rainparts`. Pricing the sheets alone that way
+  understates their saving slightly.
+
+**Review fixes (2026-12-09).**
+- The picture is RGBA16F. On a dark night the raw light sat in fp16's subnormals and banded, so it is now stored
+  pre-exposed and the lookup takes the exposure back out.
+- With `RT_CLUSTERED=0`, or outside the froxel grid, the rain took no lamp light at all. It now falls back to the
+  frame's 32 lights, as `evaluateLighting` does.
+- The lamp mask and this picture leave UNDEFINED before the depth prepass, which binds set 0 first.
+- mesh.frag's probe, glass and prepass variants rebuild when rain_light.glsl changes.
+- Parity rows were added for ADR-0667 and this one.
+
+## ADR-0669: The branch reviewed before merging: what was wrong, what was fixed, what is owed
+
+**Status:** Accepted (2026-12-09). Glenn: "can you do a self review and fix p1-p3 bugs?"
+
+**What was done.** Before merging claude/island8-batch into main (167 commits, ADR-0584..0668), six reviewers each read
+one area at HEAD: weather and rain, the sea and the draw index, the light and room probes, TAA and the upscalers and
+lamp shadows, CI and tests and input, and the night rain. Each finding was checked against the code before it was fixed.
+None was a P1 (a crash, or a wrong picture on the default path). The night rain's fixes are in ADR-0668.
+
+**Fixed (P2).**
+- *Room probes outlived a level.* A level load built a new ProbeSystem at key 0, so the last level's room grids were
+  never let go. They kept their gathers and lit the new level's rooms inside their old boxes. `setGlobalIllumination`
+  now drops them.
+- *New instance groups went undrawn for up to ~13 frames.* The draw index filed new entities the frame they came
+  (ADR-0641's follow-up) but filed groups only when its slice came round: 50,000 groups at 4,000 a frame on the island.
+  A room's furniture, a grass tile's clumps and the bolt were missing. Groups are now tracked as entities are.
+- *The rain map was drawn again only on a 16 m step.* Roofs streamed in round a still camera stayed out of it, so rain
+  fell under them. It is now also drawn every 2 s while it rains.
+- *The drawn sea aliased from 128 m.* A ring vertex's cell carried fewer than two points a wave for the 21, 47 and 58 m
+  trains, which made slow false swells that jumped at the ring edges. sea_waves.glsl `seaWavesOnGrid` fades each train
+  by the vertex's cell (whole at four points a wave, none at two). The CPU's `seaWaves` is unchanged (cell 0).
+- *Shaders kept stale code on an incremental build.* mesh.vert did not depend on sea_waves.glsl, rt_reflect and
+  lamp_shadow did not depend on noise2.glsl, and mesh.frag's variants did not depend on rain_light.glsl.
+
+**Fixed (P3).**
+- *Room probes and their slots.* `giRoomIrradiance` reads last frame's slot copy, which the update writes, and no
+  longer reads the live slots it races. The probe barriers include the vertex stage, for `overlay probes`.
+- *The input lock.* It forgets the pad's last frame too. Before, the locked frames' empty pad fired a release edge for
+  what was held.
+- *Test filters.* A filter (`RT_TEST_FILTER`, `RT_TEST_FILE`) that matches no case now fails the run, so a renamed
+  file can't leave its CI job green.
+- *Wetness data.* wetness.lua `film` and `puddles.by_surface` check the surface id against the 24-entry table, as
+  `porosity` did (`rain_sheet`, id 24, wrote past it).
+- *Lightning and lamp glows.* DrawClass Effect (glows, lenses, halos, the bolt) casts no sun shadow and goes into no
+  rain map. Before, each strike left a dry strip.
+- *Puddle shores.* The dip noise's and the gutter's derivatives are now taken outside the per-pixel puddle test,
+  because a quad split by that test gave undefined values and speckled shores.
+- *Weather and rain.* `rainingAnywhere` holds the field it looked at, not its address, because a freed field's
+  address can come back.
+- *Standing cars.* A car joining the standing prefix takes its last bake's pose from `transforms`, not the bake
+  before from `prevTransforms`, which made it hitch back a step.
+- *Area runs.* An area run's view and cascade test is padded by the mesh's reach. A lone bus or semi was dropped
+  while its ends were still on screen.
+- *Upscaling.* Under DLSS and DLAA the debug gizmos draw over the output, not through its history. An FSR 2 that
+  cannot start (`fsrBroken`) runs its presets native, not as a low-res frame stretched.
+- *Lamp shadows.* They need a temporal pass (TAA, FSR 2, DLSS) to average the one-in-four tracing. Without one the
+  lamps go unshadowed (debug views keep the raw mask).
+- *A flaky timing test.* `cloud_map_bakes_a_storm_about_as_fast_as_a_fair_day` takes the best of three bakes.
+
+**Owed (found, not fixed).**
+- *The upscalers' pre-exposure.* FSR 2 and DLSS are told 1. Passing the camera's exposure alone would be wrong:
+  FSR 2 divides by it and, with no exposure texture of ours, works on raw radiance, deep in fp16's subnormals at
+  night. The fix is an exposure texture equal to it. Until then, an adapting exposure blends history of another
+  brightness.
+- *Trips and the weather.* City trips price rain from the weather field handed over when the worker happens to
+  finish (wall clock), so two runs of a seed in rain can choose different trips. Hand fields over on the weather
+  clock instead.
+- *The sea's wave clock* is written once a frame, after physics steps, so the swimmer reads last frame's clock. It
+  should come from the step clock.
+- *Smaller items.* `scene_glb` probably turns a mirrored instance inside out (no mirrored instance was found to
+  check). PlayerInputs slots are frozen, not cleared, under the input lock (nothing reads them yet). The rain-light
+  pass runs with the sheets off. Children of moving parents get camera-only motion. Rain and thunder clips leak per
+  level load. `wetForce` persists across loads.
+
+**Tests.** Every filter of the areas touched passes: draw_index, test_instancing, test_city_render,
+test_weather_sim, weather, sea, wet, rain, input, gi, room, render, light, taa, prefix, standing, particle, globals,
+vulkan; physics_tests sea, swim, rain. A shot over Saltwood in four directions shows nothing broken.

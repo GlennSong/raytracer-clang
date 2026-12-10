@@ -718,6 +718,13 @@
     SSAO, and the <code>RT_GPU_TIMES</code> buckets read <code>ssr+rays</code>, <code>bloom</code>, <code>ssao</code>.
     Whether the rays run is also decided once, when the frame's globals are written (<code>raysFrame</code>), so the
     ray pass and the composite's SSR mute can no longer disagree within a frame.</p></div>
+  <div class="note"><p><b>Changed since this page's commit: the temporal resolve.</b> Since 2026-12-07
+    (ADR-0661) each frame is drawn with the camera nudged by a fraction of a pixel, and a pass right after SSR and the
+    rays blends it into the frames before it (<b>temporal anti-aliasing</b>, TAA): edges come out smooth and thin
+    things stop shimmering. It writes its own history image and copies the result back over the HDR image, so
+    everything after it (exposure, bloom, DOF, the composite) reads the smoothed frame. Its <code>RT_GPU_TIMES</code>
+    bucket is <code>taa</code>, between <code>ssr+rays</code> and <code>bloom</code>; debug gizmos are drawn after
+    it. The matrix above does not show it yet.</p></div>
   <p>Each <code>record…</code> call decides for itself whether it has anything to do this frame: the sky passes
     return at once unless the physical sky is on, the probe passes when no face is queued or no probe is placed, the
     ray pass unless <code>raysThisFrame()</code> says yes. So the code always reads as the full frame, and a switch
@@ -778,8 +785,15 @@
       (ADR-0368, 0378).</td></tr>
     <tr><td>Bloom</td><td>Three half-resolution draws: a soft-threshold bright pass (its threshold in pre-exposed units),
       then a horizontal and a vertical blur. The composite adds the result.</td></tr>
-    <tr><td>SSAO</td><td><b>Screen-space ambient occlusion</b>: darkening creases and contact points by testing a
-      hemisphere of samples round each pixel against the depth buffer. Half resolution, then a blur.</td></tr>
+    <tr><td>Depth prepass + ambient occlusion</td><td>Since ADR-0651 these run <i>before</i> the scene pass. The
+      <b>depth prepass</b> draws every opaque thing within 350 m once, writing only its depth and its surface's facing
+      (the same vertex stage and the same alpha cuts as the scene pass, <code>mesh.frag</code> compiled with
+      <code>DEPTH_PREPASS</code>); the scene pass then draws those things depth-equal, so each pixel is shaded once.
+      <b>Ambient occlusion</b> (how much of the sky a point can see) is computed from that depth by GTAO
+      (<code>gtao.frag</code>: for a few directions round each pixel, the highest the surroundings rise on each side,
+      and how much of the sky between them the surface faces), at half resolution, then a depth-aware blur
+      (<code>gtao_blur.frag</code>). <code>mesh.frag</code> applies it to the light from all round only (sky, probes,
+      reflections), never to the sun, the moon or a lamp.</td></tr>
     <tr><td>SSR</td><td><b>Screen-space reflections</b>: each pixel's reflection ray is marched against the depth
       buffer; where it hits, the HDR colour there is the reflection, with a confidence that fades at screen edges and
       on rough surfaces. This is what puts the mountains in the lake below.</td></tr>
@@ -788,12 +802,57 @@
       half resolution). A hit is shaded from its own triangle with <code>shadeLight</code>, the sun's shadow by a
       second ray; a miss takes the probe. <code>rt_denoise.comp</code> filters it and mutes SSR where the rays
       answer, <code>rt_apply.comp</code> adds it to the HDR image (ADR-0376). Measured: +0.56 ms of GPU.</td></tr>
+    <tr><td>Temporal anti-aliasing (TAA)</td><td>Since ADR-0661. Without it each pixel samples the scene at one point,
+      so edges stair-step and thin things (wires, railings, grass, a chrome glint) shimmer as the camera moves. Every
+      frame the camera is shifted by a different fraction of a pixel (the <b>jitter</b>: eight points of the Halton
+      sequence, an even spread over the pixel), and <code>taa.frag</code> blends the new frame into the
+      <b>history</b>, last frame's result: a tenth of the new, nine tenths of the old. The history is read where the
+      pixel's point was last frame, found from its depth and the camera's motion (a matrix the CPU works out in double,
+      exactly the identity when the camera is still, so nothing drifts), and is first clipped to the spread of colours
+      the new frame shows round the pixel, so a thing that moved away cannot leave a ghost for long. It runs after the
+      reflections (SSR is mixed in here rather than in the composite) and before the exposure meter, bloom and the
+      composite, then is copied back over the HDR image. The shadow cascades, the glass map, the occlusion readback and
+      the clouds keep the un-jittered camera. Off in the debug views and the wireframe; <code>overlay taa on|off</code>
+      switches it live, <code>RT_TAA=0</code> for good. Since ADR-0662 it also follows things that move on their own:
+      the depth prepass writes each pixel's <b>motion</b> (how far it moved on screen since last frame, camera and
+      object together) into a two-channel image, from where each draw stood last frame (the render system works that
+      out from the step poses it already blends; the GPU crowd from last frame's crowd clock; wind sway and the sea
+      from last frame's clocks), and the resolve reads the history there. Where the prepass drew nothing (sky, grass
+      cards beyond it) it falls back to the camera's motion. <code>view 19</code> shows the motion;
+      <code>overlay motion on|off</code> (or <code>0-7</code> by source) is the A/B, <code>RT_NO_MOTION=1</code> for
+      good. Since ADR-0663 three guards make it take more of the new frame where its memory cannot be trusted: the
+      <b>reactive mask</b> (glass, rain, particles and water lower the HDR image's alpha as they blend, so one minus
+      the alpha says how much of the pixel they cover), the open sky (the clouds keep their own history), and
+      <b>disocclusion</b> (each pixel's own motion is kept in the history's alpha; where what is remembered moved
+      differently, it was something else, such as the wall a walker has just uncovered). <code>view 20</code> shows them,
+      <code>overlay taaguards &lt;0-7&gt;</code> switches them.</td></tr>
+    <tr><td>Upscale (FSR 2)</td><td>Optional since ADR-0664: the scene is drawn smaller than the window and rebuilt at
+      the window's size from its jittered frames and their history by <b>FSR 2</b> (AMD's upscaler, MIT, a pinned
+      submodule whose own GLSL our shader build compiles). Everything up to here runs at the <b>render size</b>;
+      everything after it (bloom, DOF, the composite, the UI) at the <b>display size</b>, reading the upscaled image.
+      A small compute pass hands FSR 2 the motion, the depth and the reactive mask the resolve above already uses.
+      Presets: <code>upscale native</code> (100 %, the resolve above), <code>quality</code> (67 %),
+      <code>balanced</code> (58 %), <code>performance</code> (50 %); <code>RT_UPSCALE=&lt;name&gt;</code> at start.
+      Textures get a negative LOD bias so they stay as sharp as at display size, and the same bias scales how soon
+      procedural detail (asphalt grain, the ground's relief) fades (ADR-0666). The screen-space and ray-traced
+      reflections are mixed into the upscaler's input, so its history steadies them as the native resolve does. Debug gizmos draw over the upscaled
+      image; debug views and the wireframe are stretched up instead. At the Saltwood start quality cuts the frame
+      from 12.7 to 10.2 ms.</td></tr>
+    <tr><td>Upscale (DLSS)</td><td>Since ADR-0665 the same place can hold <b>DLSS</b>, NVIDIA's upscaler (a trained
+      network on an RTX GPU's tensor cores), fed the same inputs: <code>upscale dlss-quality</code>,
+      <code>dlss-balanced</code>, <code>dlss-performance</code> (67 / 58 / 50 %) and <code>dlaa</code> (DLSS's
+      anti-aliasing at the window's size). Its SDK is not in the repository: its licence forbids committing it, so
+      <code>tools/fetch_dlss.sh</code> downloads a pinned release into the git-ignored <code>third_party/dlss/</code>,
+      and the build has DLSS only when that folder is there. Where NVIDIA's runtime will not start (another GPU, an
+      old driver) the DLSS presets run as FSR 2 at the same size and DLAA as native; <code>upscale</code> says which
+      is running. Each mode runs NVIDIA's default network, except performance, which runs the same network as
+      quality (K): NVIDIA's default there (M) cost the 3080 2.1 ms against 1.2 (ADR-0666).</td></tr>
     <tr><td>Occlusion reduce</td><td>The renderer's first compute pass: depth reduced to 16 px tiles for the CPU's
       occlusion culling (its own section below).</td></tr>
     <tr><td>DOF</td><td>Depth of field, a thin-lens circle of confusion gathered at full resolution. Skipped unless the
       camera has a real aperture.</td></tr>
     <tr><td>Composite</td><td>One full-screen draw into the swapchain: lens distortion and chromatic aberration, then
-      AO (with a floor), SSR mixed in by its confidence, the underwater view (lit, under the physical sky, by the light
+      SSR mixed in by its confidence unless the TAA resolve already did (the ambient occlusion is already in the scene: ADR-0651), the underwater view (lit, under the physical sky, by the light
       coming down into the water, ADR-0383), bloom, the grade and the tone map (ACES or AgX). Exposure here is 1: the
       scene was exposed as it was drawn. Then the game UI layer (ADR-0088) and the ImGui debug overlay, in the same
       render pass.</td></tr>
@@ -1662,6 +1721,11 @@ RenderMesh buildDebugLineMesh(const std::vector&lt;DebugDraw::Line&gt;&amp; line
     <tr><td><code>RT_NO_ROADS</code> / <code>_BUILDINGS</code> / <code>_SIM</code> / <code>_FOLIAGE</code></td><td>hide a class of geometry and read the difference off the stats</td></tr>
     <tr><td><code>mem?</code> (control channel)</td><td>GPU heaps, mesh bytes per vertex layout, upload totals</td></tr>
     <tr><td><code>view 9</code>, <code>view 10</code></td><td>debug views: roughness; the environment reflection alone (ADR-0376)</td></tr>
+    <tr><td><code>upscale native|quality|balanced|performance</code>, <code>RT_UPSCALE</code></td><td>the scene drawn at 100 / 67 / 58 / 50 % and rebuilt at the window's size by FSR 2 (ADR-0664); <code>RT_FSR_SHARPNESS</code>, <code>RT_FSR_LODBIAS</code> tune it</td></tr>
+    <tr><td><code>upscale dlss-quality|dlss-balanced|dlss-performance|dlaa</code>, <code>RT_DLSS=0</code>, <code>RT_DLSS_LOG=1</code></td><td>DLSS in the upscaler's place (ADR-0665; a build with the fetched SDK, an NVIDIA RTX GPU); <code>RT_DLSS=0</code> forces the FSR 2 fallback, <code>RT_DLSS_LOG=1</code> passes NGX's own log through, <code>RT_DLSS_PRESET=J|K|L|M|default</code> picks the network every mode runs (ADR-0666)</td></tr>
+    <tr><td><code>RT_SSR_AFTER_UPSCALE=1</code></td><td>the reflections mixed in after FSR 2 / DLSS, by the composite, as before ADR-0666 (the A/B)</td></tr>
+    <tr><td><code>view 20</code></td><td>debug view: the temporal resolve's guards (red the reactive mask, green the open sky, blue disocclusion) (ADR-0663)</td></tr>
+    <tr><td><code>view 19</code></td><td>debug view: each pixel's motion since last frame (red sideways, green up/down, full at 8 px; dark blue where only the camera's motion is known) (ADR-0662)</td></tr>
     <tr><td><code>tools/walk_probe.py</code>, <code>tools/fly_probe.py</code></td><td>walk or fly the camera along a path and list the frames that hitch</td></tr>
     <tr><td><code>assets/levels/river_town.json</code>, <code>cloud_lab.json</code></td><td>the bench the November ADRs measure on (towers and a street at 22:00 and noon), and the cloud lab</td></tr>
     <tr><td><code>assets/levels/instancing_forest.json</code>, <code>forest.json</code></td><td>many light instances (draw-call bound) vs a few heavy trees (GPU bound)</td></tr>

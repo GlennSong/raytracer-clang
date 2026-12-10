@@ -1799,6 +1799,7 @@ static bool applyGroundLayers(RenderMaterial& m, const TerrainParams& p, Rendere
     m.roughness = 0.95f;
     m.metallic = 0.0f;
     m.setSurface(RenderMaterial::Surface::TerrainLayers);
+    m.seaLevelOver = static_cast<float>(p.seaLevel);   // (-1e30 with no sea: nothing is under it)
     return true;
 }
 
@@ -2163,11 +2164,14 @@ static void loadTerrain(const TerrainParams& p, const Noise& noise, const json& 
 // and drawn to lastDrawM -- the bark in `wood` (its trunk zone's bark crossfading), the leaves in their level's atlas,
 // uploaded once a species by foliage mode (`leafTex`)
 struct RecipeTreePart { MeshHandle mesh; RenderMaterial mat; double drawM = 0, minM = 0; };
+// THE SHADOW PAIR (ADR-0584): every level is the near half of its tree's shadow pair, and the far half -- what casts
+// for the whole tree in the widest cascade -- is its last (lightest) level; or, with `impostorCasts`, the forest's
+// impostor cards (flagged where they are made), and then the last level is a near half too
 static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeLevel>& levels, const std::string& key,
                                                    const RenderMaterial& wood, const RenderMaterial& leafBase,
                                                    std::map<int, std::pair<TextureHandle, TextureHandle>>& leafTex,
                                                    double lastOut0, double lastOut1, double lastDrawM, Renderer& renderer,
-                                                   AssetManager& assets) {
+                                                   AssetManager& assets, bool impostorCasts) {
     auto uploadTex = [&](const TextureData& td) -> TextureHandle {
         if (td.pixels.empty()) return TextureHandle{};
         return renderer.uploadTexture(td.width, td.height, td.channels, td.pixels.data());
@@ -2178,6 +2182,7 @@ static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeL
         const bool last = li + 1 == levels.size();
         auto band = [&](RenderMaterial& m) {
             m.flags |= RenderMaterial::FLAG_LOD_BAND;
+            m.flags |= last && !impostorCasts ? RenderMaterial::FLAG_SHADOW_FAR_HALF : RenderMaterial::FLAG_SHADOW_NEAR_HALF;
             m.lodIn0 = L.in0; m.lodIn1 = L.in1;
             m.lodOut0 = last ? static_cast<float>(lastOut0) : L.out0;
             m.lodOut1 = last ? static_cast<float>(lastOut1) : L.out1;
@@ -2226,10 +2231,21 @@ static bool cityRecipeTrees(const json& root) {
 // "everything needs to be in proportion"): a recipe at an age grown from each of `seeds` at the city's bands (hero to
 // 24 m, mid to 60, light to 130, the last level out to `drawTo`), kept in the tree cache, as drawable parts and the
 // tree's height. Empty: no such recipe.
-struct CityRecipeKit { std::vector<RecipeTreePart> parts; double height = 9.0; };
+// With `impostors` (the lot trees, ADR-0586): the far half of each tree's shadow pair is the forest's crossed impostor
+// cards (appendImpostorShadow), not its light level -- the kit's `slot` in the variants' many-view pictures
+// (bakeImpostorViews, the forest's builder), kept in the tree cache beside the levels under the same key, worn by
+// `shadowMat`; the caller lays the cards per cell.
+struct CityRecipeKit {
+    std::vector<RecipeTreePart> parts;
+    double height = 9.0;
+    bool impostor = false;
+    ImpostorSlot slot;
+    RenderMaterial shadowMat;
+};
 static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, const std::string& age,
                                                  const std::vector<uint32_t>& seeds, const std::string& label, double drawTo,
-                                                 Renderer& renderer, AssetManager& assets, bool* fromCache = nullptr) {
+                                                 Renderer& renderer, AssetManager& assets, bool* fromCache = nullptr,
+                                                 bool impostors = false) {
     std::vector<CityRecipeKit> kits;
     std::string path;
     const TreeRecipeBook& book = shippedTreeRecipes(&path);
@@ -2252,18 +2268,58 @@ static std::vector<CityRecipeKit> cityRecipeKits(const std::string& recipe, cons
     wood.albedo = Vec3(1, 1, 1);
     wood.roughness = 1.0f;
     BarkKind bk;
+    TextureData barkAlbedo;
     if (barkKindFromName(rr.bark, bk)) {
         const BarkTextures bt = barkTextures(bk, 1u);
+        barkAlbedo = bt.albedo;
         wood.albedoMap = renderer.uploadTexture(bt.albedo.width, bt.albedo.height, bt.albedo.channels, bt.albedo.pixels.data());
         wood.normalMap = renderer.uploadTexture(bt.normal.width, bt.normal.height, bt.normal.channels, bt.normal.pixels.data());
     }
     RenderMaterial leafBase;
     leafBase.albedo = Vec3(1, 1, 1);
     std::map<int, std::pair<TextureHandle, TextureHandle>> leafTex;
+    // THE IMPOSTORS' PICTURES (ADR-0586): from the tree cache, or baked by the forest's builder and kept there
+    std::vector<ImpostorSlot> slots;
+    RenderMaterial shadowMat;
+    if (impostors) {
+        constexpr int kCellW = 80, kCellH = 160;   // (the forest's view cells)
+        constexpr double kColour = 3.0;            // (the forest's colour scale: the shadow reads only the alpha)
+        ImpostorViewAtlas views;
+        if (!loadImpostorPictures(ckey, kCellW, kCellH, kColour, views, slots) || slots.size() != levels.size()) {
+            std::vector<RealTree> trees;
+            trees.reserve(levels.size());
+            for (const auto& lv : levels) trees.push_back(impostorTreeOf(lv.back().tree));
+            std::vector<const RealTree*> tp;
+            std::vector<const TextureData*> fol, bark;
+            for (std::size_t v = 0; v < levels.size(); ++v) {
+                tp.push_back(&trees[v]);
+                fol.push_back(&levels[v].back().atlas.albedo);
+                bark.push_back(barkAlbedo.pixels.empty() ? nullptr : &barkAlbedo);
+            }
+            views = bakeImpostorViews(tp, fol, bark, kCellW, kCellH, kColour, slots);
+            if (ckey) saveImpostorPictures(ckey, kCellW, kCellH, kColour, views, slots);
+        }
+        shadowMat.albedo = Vec3(1, 1, 1);
+        shadowMat.roughness = 0.95f;
+        shadowMat.albedoMap = renderer.uploadTexture(views.width, views.height, 4, views.colour.data());
+        // the far half of the shadow pair (ADR-0584): fading in where the light level fades out, and in the widest
+        // cascade casting for every tree, near ones too
+        shadowMat.flags = RenderMaterial::FLAG_ALPHA_TEST | RenderMaterial::FLAG_TWO_SIDED | RenderMaterial::FLAG_LOD_BAND |
+                          RenderMaterial::FLAG_SHADOW_ONLY | RenderMaterial::FLAG_SHADOW_FAR_HALF;
+        shadowMat.lodIn0 = static_cast<float>(drawTo - 40.0);
+        shadowMat.lodIn1 = static_cast<float>(drawTo);
+        shadowMat.lodOut0 = static_cast<float>(drawTo);
+        shadowMat.lodOut1 = static_cast<float>(drawTo + 10.0);
+    }
     for (std::size_t v = 0; v < levels.size(); ++v) {
         CityRecipeKit k;
         k.parts = recipeTreeParts(levels[v], label + ":" + std::to_string(v), wood, leafBase, leafTex, drawTo - 40.0, drawTo,
-                                  drawTo + 10.0, renderer, assets);
+                                  drawTo + 10.0, renderer, assets, /*impostorCasts=*/impostors);
+        if (impostors) {
+            k.impostor = true;
+            k.slot = slots[v];
+            k.shadowMat = shadowMat;
+        }
         k.height = 0.0;
         for (const RenderMesh* mm : {&levels[v].front().tree.branches, &levels[v].front().tree.leaves})
             for (const Vertex& vx : mm->vertices) k.height = std::max(k.height, static_cast<double>(vx.position.y));
@@ -2442,32 +2498,10 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
                         : growRecipeLevels(variantRecipes[static_cast<std::size_t>(v)], seed, {}, bands, true, &branchCards);
                 if (!hit && cacheKey) grown.push_back(levels);
                 const std::string key = "forest:recipe:" + fs.recipe + ":" + std::to_string(fp.seed) + ":" + std::to_string(v);
+                // (a forest tree's impostor casts for it in the widest cascade; a bush has none: its light level does)
                 var.parts = recipeTreeParts(levels, key, wood, barkMat, leafTex, reach - reachFade, reach, reach + 10.0,
-                                            renderer, assets);
-                // the impostor's tree: the light level, measured as real_tree.h measures its own
-                const TreeMesh& lt = levels.back().tree;
-                RealTree& rt = var.tree;
-                rt.bark = lt.branches;
-                rt.foliage = lt.leaves;
-                double top = 0, base = 1e9, reach = 0;
-                for (const Vertex& vx : lt.branches.vertices) top = std::max(top, static_cast<double>(vx.position.y));
-                for (const Vertex& vx : lt.leaves.vertices) {
-                    top = std::max(top, static_cast<double>(vx.position.y));
-                    base = std::min(base, static_cast<double>(vx.position.y));
-                    reach = std::max(reach, std::hypot(static_cast<double>(vx.position.x), static_cast<double>(vx.position.z)));
-                }
-                double trunkR = 0.1;
-                for (const TreeMesh::Limb& lm : lt.limbs) {   // the trunk's radius a metre up
-                    const double y0 = std::min(lm.a.y, lm.b.y), y1 = std::max(lm.a.y, lm.b.y);
-                    if (y0 <= 1.0 && y1 >= 1.0 && y1 > y0) {
-                        const double t = (1.0 - lm.a.y) / (lm.b.y - lm.a.y);
-                        trunkR = std::max(trunkR, lm.ra + (lm.rb - lm.ra) * std::clamp(t, 0.0, 1.0));
-                    }
-                }
-                rt.height = top;
-                rt.crownBase = base < 1e8 ? std::max(0.0, base) : 0.5 * top;
-                rt.crownRadius = std::max(0.5, reach);
-                rt.trunkRadius = trunkR * 1.45;
+                                            renderer, assets, /*impostorCasts=*/!fs.understory);
+                var.tree = impostorTreeOf(levels.back().tree);   // (the impostor's tree: the light level)
                 if (folData[s].pixels.empty()) folData[s] = levels.back().atlas.albedo;
             }
             if (!hit && cacheKey && grown.size() == seeds.size()) saveRecipeSpecies(cacheKey, grown);
@@ -2540,35 +2574,29 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     // RT_IMPOSTOR_VIEWS=0 for the crossed cards above (the A/B)
     const bool impViews = !(std::getenv("RT_IMPOSTOR_VIEWS") && std::string(std::getenv("RT_IMPOSTOR_VIEWS")) == "0");
     if (impViews) {
-        const int vcw = 80, vch = 160;   // (the impostors start nearer now: 150 m in recipe_forest)
-        const int bw = kImpostorAzimuths * vcw, bh = kImpostorElevations * vch;
-        const int perRow = std::max(1, static_cast<int>(std::ceil(std::sqrt(nVar * static_cast<double>(bh) / bw))));
-        const int vw = perRow * bw, vh = ((nVar + perRow - 1) / perRow) * bh;
-        std::vector<uint8_t> vcol(static_cast<std::size_t>(vw) * vh * 4, 0), vnrm(static_cast<std::size_t>(vw) * vh * 4, 0);
-        for (std::size_t q = 0; q < vnrm.size(); q += 4) { vnrm[q] = 128; vnrm[q + 1] = 128; vnrm[q + 2] = 255; vnrm[q + 3] = 255; }
-        const double maxEl = (kImpostorElevations - 1) * kImpostorElevationStep;
+        // (bakeImpostorViews, the one builder: the city's recipe trees bake theirs with it too, ADR-0586)
+        std::vector<const RealTree*> viewTrees(nVar, nullptr);
+        std::vector<const TextureData*> viewFol(nVar, nullptr), viewBark(nVar, nullptr);
         for (int i = 0; i < nVar; ++i) {
-            Var& var = vars[i];
+            const Var& var = vars[i];
             if (var.species < 0) continue;
             if (fp.species[static_cast<std::size_t>(var.species)].understory) continue;   // (bushes have no impostor)
-            ImpostorSlot& sl = var.slot;
-            sl.centreY = 0.5 * var.tree.height;
-            double rb = 0.1;
-            for (const RenderMesh* m : {&var.tree.bark, &var.tree.foliage})
-                for (const Vertex& vx : m->vertices) rb = std::max(rb, std::hypot(vx.position.x, vx.position.z));
-            sl.Rb = rb * 1.03 + 0.05;
-            sl.Hh = impostorViewHalfHeight(var.tree, sl.centreY, maxEl) * 1.03 + 0.05;
-            const int bx = (i % perRow) * bw, by = (i / perRow) * bh;
-            for (int e = 0; e < kImpostorElevations; ++e)
-                for (int a = 0; a < kImpostorAzimuths; ++a) {
-                    const std::size_t off = (static_cast<std::size_t>(by + e * vch) * vw + bx + a * vcw) * 4;
-                    renderImpostorView(var.tree, folData[var.species], a * 2.0 * PI / kImpostorAzimuths, e * kImpostorElevationStep,
-                                       sl.centreY, sl.Rb, sl.Hh, vcw, vch, colourScale, vcol.data() + off, vw * 4, vnrm.data() + off,
-                                       &barkData[static_cast<std::size_t>(var.species)]);
-                }
-            sl.vu0 = static_cast<double>(bx) / vw; sl.vv0 = static_cast<double>(by) / vh;
-            sl.cellU = static_cast<double>(vcw) / vw; sl.cellV = static_cast<double>(vch) / vh;
+            viewTrees[i] = &var.tree;
+            viewFol[i] = &folData[var.species];
+            viewBark[i] = &barkData[static_cast<std::size_t>(var.species)];
         }
+        std::vector<ImpostorSlot> viewSlots;
+        const ImpostorViewAtlas views = bakeImpostorViews(viewTrees, viewFol, viewBark, 80, 160, colourScale, viewSlots);
+        for (int i = 0; i < nVar; ++i) {
+            if (!viewTrees[i]) continue;
+            ImpostorSlot& sl = vars[i].slot;
+            const ImpostorSlot& vs = viewSlots[static_cast<std::size_t>(i)];
+            sl.centreY = vs.centreY; sl.Rb = vs.Rb; sl.Hh = vs.Hh;
+            sl.vu0 = vs.vu0; sl.vv0 = vs.vv0; sl.cellU = vs.cellU; sl.cellV = vs.cellV;
+        }
+        const int vw = views.width, vh = views.height;
+        const std::vector<uint8_t>& vcol = views.colour;
+        const std::vector<uint8_t>& vnrm = views.normal;
         if (const char* dump = std::getenv("RT_IMPOSTOR_DUMP")) {   // the views, over grey (a look at what the far trees wear)
             std::vector<uint8_t> rgb(static_cast<std::size_t>(vw) * vh * 3);
             for (std::size_t q = 0, n = static_cast<std::size_t>(vw) * vh; q < n; ++q) {
@@ -2737,6 +2765,10 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
                 InstanceGroup g;
                 g.mesh = part.mesh;
                 g.material = part.mat;
+                // the near half of a shadow pair: its impostor's crossed cards cast for it in the widest cascade
+                // (ADR-0584) -- not a bush's, which has no impostor
+                if (!fp.species[static_cast<std::size_t>(vars[v].species)].understory)
+                    g.material.flags |= RenderMaterial::FLAG_SHADOW_NEAR_HALF;
                 g.transforms = per[v];
                 g.boundsCenter = cen;
                 g.boundsRadius = spread + vars[v].tree.height * 1.3;
@@ -2767,6 +2799,9 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     }
     RenderMaterial farShadowMat = farMat;   // (a many-view impostor's shadow: crossed cards, nothing else)
     farShadowMat.flags = (farMat.flags & ~RenderMaterial::FLAG_IMPOSTOR_VIEWS) | RenderMaterial::FLAG_SHADOW_ONLY;
+    // ...the far half of the shadow pair: in the widest cascade it casts for every tree, near ones too (ADR-0584)
+    if (impViews) farShadowMat.flags |= RenderMaterial::FLAG_SHADOW_FAR_HALF;
+    else farMat.flags |= RenderMaterial::FLAG_SHADOW_FAR_HALF;
     std::map<std::pair<int, int>, RenderMesh> farCells, farShadowCells;
     for (const ForestTree& t : trees) {
         if (vars[t.variant].species < 0) continue;
@@ -4549,6 +4584,7 @@ bool LevelLoader::load(const std::string& path,
     // terrain block below, invoked after loadEntities.
     std::function<void()> plantScatter;
     RT_PROFILE_ZONE_NAMED("levelLoad");
+    renderer.resetTemporalHistory();   // (another world: the anti-aliasing's history is of the last one, ADR-0661)
     g_loadedScriptFiles.clear();
     g_treeTextures.clear();
     const auto tLoad0 = std::chrono::steady_clock::now();
@@ -5176,11 +5212,11 @@ bool LevelLoader::load(const std::string& path,
         // rebuild flatten = base + fresh roads without double-applying or leaving ghosts.
         world.each<TerrainLodConfig>(
             [&](Entity, TerrainLodConfig& c) { c.baseFlatten = baseFlatten; });
-        // Water surface (ocean / lake): a flat plane at seaLevel emitted only where
-        // the NATURAL terrain floor dips below it. Drawn with the Water surface
-        // shader (waves + depth-graded colour + shoreline foam baked into UV,
-        // animated on windTime; low roughness + <1 opacity for SSR reflection and
-        // fresnel). Uses levelGround (the un-carved floor) so it fills real basins.
+        // THE SEA (ADR-0620): one bake of the water over the region (the sea map: depth, shore distance and which cells
+        // are wet, where the NATURAL terrain floor dips below the sea), drawn as rings that follow the camera out to the
+        // horizon -- fine near, coarse far -- which read the map per pixel. The map's cells are also the swimmer's Sea
+        // and where the rivers stop. Shaded by the Water surface (waves + depth-graded colour + shoreline foam,
+        // animated on windTime; low roughness + <1 opacity for SSR reflection and fresnel).
         std::vector<std::vector<Vec2>> seaCells;   // the ocean's cells: the rivers stop at them
         if (root["terrain"].contains("water") || root.contains("water")) {
             const json& w = root.contains("water") ? root["water"]
@@ -5210,8 +5246,27 @@ bool LevelLoader::load(const std::string& path,
                     return hyp->onShelf(x, z) ? std::min(h, terrainHeight(*wet, *dn, x, z)) : h;
                 };
             }
-            RenderMesh wmesh = engine::buildWaterMesh(waterFloor, wp);
-            seaCells = engine::waterMeshCells(waterFloor, wp);
+            engine::SeaMap fineMap = engine::buildSeaMap(waterFloor, wp);
+            // THE OPEN OCEAN BEYOND (ADR-0631): with a real seabed, the same floor (terrainBaseHeight, the one seabed)
+            // on a coarse square past the region, so the sea's depth runs on out there rather than its edge's
+            if ((terrainParams.island.on && terrainParams.island.seabed.on) || w.contains("outer")) {
+                const json outerJ = w.value("outer", json::object());
+                engine::WaterMeshParams wo = wp;
+                const double half = outerJ.value("halfWidth", 60000.0);
+                const Vec2 mid((wp.lo.x + wp.hi.x) * 0.5, (wp.lo.y + wp.hi.y) * 0.5);
+                wo.lo = Vec2(mid.x - half, mid.y - half);
+                wo.hi = Vec2(mid.x + half, mid.y + half);
+                wo.cell = outerJ.value("cell", 200.0);
+                wo.extent = nullptr;
+                const auto baseTp = std::make_shared<TerrainParams>(terrainParams);
+                const auto baseN = std::make_shared<Noise>(root["terrain"].value("seed", 0u));
+                const HeightField baseFloor = [baseTp, baseN](double x, double z) { return terrainBaseHeight(*baseTp, *baseN, x, z); };
+                fineMap.outer = std::make_shared<const engine::SeaMap>(engine::buildSeaMap(baseFloor, wo));
+                std::fprintf(stderr, "[water] the open ocean beyond: %d x %d at %.0f m\n", fineMap.outer->nx, fineMap.outer->nz, wo.cell);
+            }
+            const std::shared_ptr<const engine::SeaMap> seaMapPtr = std::make_shared<const engine::SeaMap>(std::move(fineMap));
+            const engine::SeaMap& seaMap = *seaMapPtr;
+            seaCells = engine::seaMapCells(seaMap);
             if (!seaCells.empty()) {   // where the sea is, for whatever needs to know (the surf you hear, #65)
                 std::vector<std::array<double, 4>> boxes;
                 for (const auto& cell : seaCells) {
@@ -5231,7 +5286,11 @@ bool LevelLoader::load(const std::string& path,
                 if (!boxes.empty()) world.add<Sea>(world.create(), std::move(sea));
                 std::fprintf(stderr, "[water] %zu sea cells, %zu of them open sea\n", boxes.size(), openCount);
             }
-            if (!wmesh.vertices.empty()) {
+            if (!seaCells.empty()) {
+                const engine::SeaRingParams rp = readSeaRingParams(w);
+                RenderMesh wmesh = engine::seaRings(rp, wp.seaLevel, &seaMap);
+                std::fprintf(stderr, "[water] sea rings: %d rings, %zu triangles, reaching %.0f m; sea map %d x %d at %.0f m\n",
+                             rp.levels(), wmesh.indices.size() / 3, rp.halfWidth(rp.levels() - 1), seaMap.nx, seaMap.nz, seaMap.cell);
                 Entity we = world.create();
                 world.add<Transform>(we, Transform{});
                 world.add<PrevTransform>(we, PrevTransform{Transform{}});
@@ -5244,8 +5303,30 @@ bool LevelLoader::load(const std::string& path,
                 wr.material.roughness = static_cast<float>(w.value("roughness", 0.06));
                 wr.material.opacity = static_cast<float>(w.value("opacity", 0.72));
                 wr.material.setSurface(RenderMaterial::Surface::Water);
+                // the rings move with the camera (mesh.vert), and read the sea map per pixel (mesh.frag)
+                wr.material.flags |= RenderMaterial::FLAG_CAMERA_GRID;
+                wr.material.gridCell = static_cast<float>(rp.cell);
+                wr.material.gridCells = static_cast<float>(rp.ringCells());
+                wr.material.gridLevels = static_cast<float>(rp.levels());
+                const std::vector<float> texels = engine::seaMapTexels(seaMap);
+                wr.material.aoMap = renderer.uploadTextureHDR(seaMap.nx + 1, seaMap.nz + 1, 4, texels.data());
+                wr.material.waterMapOrigin[0] = static_cast<float>(seaMap.lo.x - 0.5 * seaMap.cell);
+                wr.material.waterMapOrigin[1] = static_cast<float>(seaMap.lo.y - 0.5 * seaMap.cell);
+                wr.material.waterMapCell = static_cast<float>(seaMap.cell);
+                if (seaMap.outer) {   // ...and the coarse map beyond it, centred on it (ADR-0631)
+                    const std::vector<float> ot = engine::seaMapTexels(*seaMap.outer);
+                    wr.material.metallicRoughnessMap = renderer.uploadTextureHDR(seaMap.outer->nx + 1, seaMap.outer->nz + 1, 4, ot.data());
+                    wr.material.waterOuterCell = static_cast<float>(seaMap.outer->cell);
+                }
                 wr.mesh = assets.acquireMesh(wmesh, "water");
                 world.add<Renderable>(we, wr);
+                // ...and its state, place by place, from the weather's wind (SeaStateSystem, ADR-0621)
+                engine::SeaSurface surface{seaMapPtr, readSeaStateParams(w)};
+                surface.clearColor[0] = static_cast<float>(wr.material.albedo.x);
+                surface.clearColor[1] = static_cast<float>(wr.material.albedo.y);
+                surface.clearColor[2] = static_cast<float>(wr.material.albedo.z);
+                readSeaWeatherColors(w, surface);
+                world.add<engine::SeaSurface>(we, surface);
             }
         }
         // RIVERS AND LAKES (procgen/hydrology.h, ADR-0099): the network the terrain drains into,
@@ -6466,6 +6547,7 @@ bool LevelLoader::load(const std::string& path,
                     world.add<PrevTransform>(b, PrevTransform{t});
                     Renderable r;
                     r.mesh = assets.acquirePrimitive("box", bs);
+                    r.drawClass = engine::DrawClass::Structure;   // (a building: in the draw index's cells, ADR-0626)
                     r.material.albedo = p.buildingColor;
                     r.material.metallic = 0.0f;
                     r.material.roughness = 0.9f;
@@ -6685,7 +6767,7 @@ bool LevelLoader::load(const std::string& path,
                 for (std::size_t m = 0; m < sizeof(mix) / sizeof(mix[0]); ++m) {
                     std::vector<CityRecipeKit> k = cityRecipeKits(mix[m].first, mix[m].second, {0xF00Du + static_cast<uint32_t>(m) * 977u},
                                                                   std::string("lotTree:recipe:") + mix[m].first + ":" + mix[m].second, 600.0,
-                                                                  renderer, assets);
+                                                                  renderer, assets, nullptr, /*impostors=*/true);
                     if (!k.empty()) lotRecipeKits.push_back(std::move(k.front()));
                 }
             }
@@ -7304,6 +7386,9 @@ bool LevelLoader::load(const std::string& path,
                         r.material.albedo = lb.color;
                         r.material.roughness = 1.0f;
                         r.renderLayer = engine::LayerBuildings;   // debug layer toggle
+                        // ground paint: draped flat on the ground, drawn to the level's groundPaint distance (ADR-0585;
+                        // the island's ~630 pads past 3 km were each a draw a few pixels across, with no class at all)
+                        r.drawClass = engine::DrawClass::GroundPaint;
                         world.add<Renderable>(e, r);
                         // A park's plaza and walking paths: the dressing gate reads them as Path.
                         if (lb.type == "park" && !lb.padMesh.vertices.empty())
@@ -7372,7 +7457,7 @@ bool LevelLoader::load(const std::string& path,
                 }
             }
             {   // (the recipe lot trees: a group a cell, a kit and a level part)
-                std::size_t planted = 0, groups = 0;
+                std::size_t planted = 0, groups = 0, cardMeshes = 0;
                 for (auto& [cell, byKit] : lotRecipeCells)
                     for (auto& [ki, xf] : byKit) {
                         planted += xf.size();
@@ -7395,8 +7480,34 @@ bool LevelLoader::load(const std::string& path,
                             world.add<InstanceGroup>(world.create(), g);
                             ++groups;
                         }
+                        // ...and the far half of their shadows, the impostor's crossed cards, one mesh a cell and kit
+                        // (ADR-0586): each tree's place, turn and size read back from its own transform
+                        const CityRecipeKit& kit = lotRecipeKits[ki];
+                        if (!kit.impostor) continue;
+                        RenderMesh cards;
+                        for (const Mat4& m : xf) {
+                            ForestTree t;
+                            t.scale = static_cast<float>(std::hypot(m.m[0][0], m.m[2][0]));   // (local x: (cos, 0, sin) x scale)
+                            t.yaw = static_cast<float>(std::atan2(m.m[2][0], m.m[0][0]));
+                            t.pos = Vec3(m.m[0][3], m.m[1][3] + 0.15 * t.scale, m.m[2][3]);   // (the cards sit 0.15 down, as the forest's)
+                            appendImpostorShadow(cards, t, kit.slot);
+                        }
+                        cards.materialIndex = 0;
+                        Entity e = world.create();
+                        world.add<Transform>(e, Transform{});
+                        world.add<PrevTransform>(e, PrevTransform{Transform{}});
+                        Renderable r;
+                        r.mesh = assets.acquireMesh(cards, "lotTree:cards:" + std::to_string(cell.first) + ":" + std::to_string(cell.second) +
+                                                               ":" + std::to_string(ki));
+                        r.material = kit.shadowMat;
+                        r.drawDistance = 610.0;
+                        r.drawClass = engine::DrawClass::Scenery;
+                        r.renderLayer = engine::LayerFoliage;
+                        world.add<Renderable>(e, r);
+                        ++cardMeshes;
                     }
-                if (planted) LOG_INFO << "[trees] lot trees as recipe trees: " << planted << " in " << groups << " groups";
+                if (planted) LOG_INFO << "[trees] lot trees as recipe trees: " << planted << " in " << groups << " groups, "
+                                      << cardMeshes << " impostor shadow meshes";
             }
             LOG_INFO << "[trees] scatter: " << treesOnPad << " on pad, "
                      << treesOffPad << " skipped (not placeable on their pad), "
@@ -7947,6 +8058,9 @@ bool LevelLoader::load(const std::string& path,
                     const bool glass = std::get<2>(key) == 1;
                     Renderable r;
                     r.renderLayer = engine::LayerBuildings;
+                    // structure: they stand still, so the draw index files them in its cells (ADR-0626; unclassed, all
+                    // 458 at the tower view were on its short list, visited every frame wherever they stood)
+                    r.drawClass = engine::DrawClass::Structure;
                     r.material.albedo = Vec3(1, 1, 1);   // colour rides the verts
                     // Glass proxies are MATTE and dark, not metallic: a metallic box mirrors
                     // the sky — pale by day, and pale at night under the six-fold exposure,
@@ -8050,6 +8164,9 @@ bool LevelLoader::load(const std::string& path,
             odds("winter", dc.climate.winter);
             dc.climate.prevailingFromDeg = cj.value("prevailingFrom", dc.climate.prevailingFromDeg);
             dc.climate.windScale = cj.value("windScale", dc.climate.windScale);
+            dc.climate.summerMeanC = cj.value("summerMeanC", dc.climate.summerMeanC);   // (the air's warmth, ADR-0611)
+            dc.climate.winterMeanC = cj.value("winterMeanC", dc.climate.winterMeanC);
+            dc.climate.dayRangeC = cj.value("dayRangeC", dc.climate.dayRangeC);
         }
         world.add<DayNightConfig>(world.create(), dc);
     }
@@ -9219,6 +9336,30 @@ bool LevelLoader::load(const std::string& path,
                 if (const char* key = drawClassName(static_cast<DrawClass>(c))) p.distance[c] = d.value(key, 0.0);
             world.add<DrawPolicy>(world.create(), p);
         }
+    }
+    // "render.gi": the light probes (ADR-0627): on with the block, off without it (a level loaded after one that had
+    // them does not keep them). Each key optional; the defaults are Renderer::GiSettings'.
+    {
+        Renderer::GiSettings gi;
+        if (root.contains("render") && root["render"].is_object() && root["render"].contains("gi") && root["render"]["gi"].is_object()) {
+            const auto& j = root["render"]["gi"];
+            gi.on = j.value("on", true);
+            if (j.contains("spacing") && j["spacing"].is_array() && j["spacing"].size() == 2)
+                for (int c = 0; c < 2; ++c) gi.spacing[c] = j["spacing"][c].get<Real>();
+            if (j.contains("counts") && j["counts"].is_array() && j["counts"].size() == 2)
+                for (int c = 0; c < 2; ++c)
+                    if (j["counts"][c].is_array() && j["counts"][c].size() == 3)
+                        for (int k = 0; k < 3; ++k) gi.counts[c][k] = std::clamp(j["counts"][c][k].get<int>(), 2, 64);
+            gi.probesPerFrame = std::max(1, j.value("probesPerFrame", gi.probesPerFrame));
+            gi.hysteresis = std::clamp(j.value("hysteresis", gi.hysteresis), 0.0, 0.995);
+            gi.rayReach = j.value("rayReach", gi.rayReach);
+            gi.normalBias = j.value("normalBias", gi.normalBias);
+            gi.viewBias = j.value("viewBias", gi.viewBias);
+            gi.fadeProbes = j.value("fadeProbes", gi.fadeProbes);
+        }
+        // (RT_GI=0: off, the A/B; RT_GI=1: on with the defaults where the level has no block -- shots before the data)
+        if (const char* e = std::getenv("RT_GI")) gi.on = std::string(e) == "1" ? true : gi.on && std::string(e) != "0";
+        renderer.setGlobalIllumination(gi);
     }
 
     // Report drawables that never declared a content class. They resolve to

@@ -5,7 +5,14 @@
 #include "../procgen/terrain.h"          // terrainHeight: the horizon raster
 #include "../vehicle_lamps.h"   // duskRamp: night glow shares the lamp boundary
 #include "../lights/light_kinds.h"   // lightBook: the glows' emission scale (ADR-0369)
+#include "../../renderer/light_jump.h"   // lightJumped: a skip of the clock (ADR-0644), the eye's average starts afresh
 #include "../sky/cloud_book.h"   // cloudBook: the deck's span comes from its types (the clouds panel)
+#include "../sky/wetness.h"      // rainHazePerM: the air thick with rain (ADR-0634)
+#include "weather_sim_system.h"     // CloudHereRequest, RainHereRequest, WeatherHere (the Weather panel, ADR-0636)
+#include "lightning_system.h"       // LightningRequest (the Weather panel, ADR-0636)
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/wetness_lua.h"   // wetness.lua `rain`
+#endif
 
 #include "../../log.h"
 
@@ -28,6 +35,11 @@ void DayNightSystem::onStart(FrameContext& ctx) {
         weatherPending_ = true;
     });
     onClouds_ = ctx.events.listen<CloudsRequest>([this](const CloudsRequest& r) { cloudRequests_.push_back(r); });
+    onWind_ = ctx.events.listen<WindRequest>([this](const WindRequest& r) {   // (ADR-0636)
+        if (r.off) { windHeldMs_ = windHeldFromDeg_ = -1.0f; return; }
+        if (r.speedMs >= 0.0f) windHeldMs_ = r.speedMs;
+        if (r.fromDeg >= 0.0f) windHeldFromDeg_ = std::fmod(r.fromDeg, 360.0f);
+    });
     if (ctx.commands != nullptr) {
         // The clock as numbers: the sky's hour, the loop length, today's sunrise/sunset, and the city sim's own hour
         // beside it -- with a staged cycle the two must agree (one clock). Two reads a real minute apart MEASURE the
@@ -300,11 +312,15 @@ void DayNightSystem::seedFromConfig(const DayNightConfig& c) {
     if (c.newMoonDay >= 0.0f) cycle.newMoonDay = c.newMoonDay;
     if (c.lightPollution >= 0.0f) lightPollution_ = c.lightPollution;
     if (c.pollutionFalloff >= 0.0f) pollutionFalloff_ = c.pollutionFalloff;
-    // The weather policy: a persisted state (yesterday's storm) still wins;
-    // otherwise the level's word, and a level that says nothing gets AUTO
-    // if it has a volumetric deck (applied in update, where the deck is known).
+    // The weather policy: a level that NAMES a weather (clear, fair, overcast, storm, or off) holds it -- a test level's
+    // shots repeat whatever the last session left in settings.json (Glenn, 2026-12-05: prefab_street came up in the
+    // rain helper's storm); a persisted state (yesterday's storm) wins only over a level that says auto or nothing,
+    // and a level that says nothing gets AUTO if it has a volumetric deck (applied in update, where the deck is known).
+    // The sim varies the cloud within the state; only AUTO rolls the state itself.
     if (c.hasClimate) climate_ = c.climate;   // ADR-0340
-    if (!weatherFromSettings_ && c.weather >= 0) {
+    const bool levelFixed = c.weather == 0 || c.weather >= 2;
+    if (c.weather >= 0 && (levelFixed || !weatherFromSettings_)) {
+        weatherFromSettings_ = false;
         weatherDefaulted_ = true;
         if (c.weather == 0) {
             weatherActive = false;
@@ -426,13 +442,13 @@ void DayNightSystem::publishStatus(FrameContext& ctx, bool active) {
         ctx.world.each<GameClock>([&](Entity e, GameClock& c) { holder = e; c.hour = cycle.timeOfDay * 24.0; });
         if (!holder.valid()) ctx.world.add<GameClock>(ctx.world.create(), GameClock{cycle.timeOfDay * 24.0});
     }
-    char buf[384];
+    char buf[448];
     const DayNightState st = cycle.evaluate();
     std::snprintf(buf, sizeof(buf),
                   "hour=%.4f tod=%.6f dayMinutes=%.2f sunrise=%.3f sunset=%.3f "
                   "daylight=%.3f latitude=%.1f dayOfYear=%d year=%d sunY=%.3f "
                   "moonAge=%.2f moonIllum=%.3f moonY=%.3f moonX=%.3f moonZ=%.3f "
-                  "moonDisc=%.2f stars=%.3f pollution=%.2f ridge=%.3f behind=%.2f phase=%s paused=%d active=%d",
+                  "moonDisc=%.2f stars=%.3f pollution=%.2f ridge=%.3f behind=%.2f phase=%s paused=%d active=%d exposure=%.6g",
                   cycle.timeOfDay * 24.0, cycle.timeOfDay, cycle.dayMinutes,
                   cycle.sunriseHour(), cycle.sunsetHour(), cycle.daylightFraction(),
                   cycle.latitudeDeg, cycle.dayOfYear, cycle.year,
@@ -441,7 +457,7 @@ void DayNightSystem::publishStatus(FrameContext& ctx, bool active) {
                   st.moonDiscIntensity, stars_ ? st.starVisibility : 0.0f,
                   ctx.view.lighting.sky.lightPollution, ridgeAtCamera_, lightBehindRidge_,
                   DayNightCycle::phaseName(st.moonAgeDays),
-                  cycle.paused ? 1 : 0, active ? 1 : 0);
+                  cycle.paused ? 1 : 0, active ? 1 : 0, static_cast<double>(autoExposure_));
     status_ = buf;
 }
 
@@ -508,10 +524,12 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         // (the climate's prevailing wind, ADR-0340: it comes FROM that compass bearing, so it goes toward the opposite;
         // north is -z, east +x)
         const double hours = cycle.absoluteDay() * 24.0;
-        const double toward = (climate_.prevailingFromDeg + 180.0) * 0.017453292519943295 +
-                              0.52 * std::sin(hours * 6.283185307 / 26.0) + 0.17 * std::sin(hours * 6.283185307 / 7.3);
+        double toward = (climate_.prevailingFromDeg + 180.0) * 0.017453292519943295 +
+                        0.52 * std::sin(hours * 6.283185307 / 26.0) + 0.17 * std::sin(hours * 6.283185307 / 7.3);
+        if (windHeldFromDeg_ >= 0.0f) toward = (windHeldFromDeg_ + 180.0) * 0.017453292519943295;   // (held, ADR-0636)
         wind.dir = Vec3(std::sin(toward), 0.0, -std::cos(toward));
-        wind.speed = (weatherActive ? weather.windSpeed : 6.0) * climate_.windScale;
+        wind.speed = windHeldMs_ >= 0.0f ? static_cast<double>(windHeldMs_)
+                                         : (weatherActive ? weather.windSpeed : 6.0) * climate_.windScale;
         wind.gust = weatherActive ? weather.windGust : 0.35;
         wind.drift += wind.dir * (wind.speed * ctx.clock.fixedStep());
         if (!ctx.world.alive(windEntity_)) {
@@ -524,7 +542,18 @@ void DayNightSystem::fixedUpdate(FrameContext& ctx) {
         WeatherNow now;
         now.live = weatherActive ? weather.live() : weatherTargets(WeatherKind::Fair);
         now.active = weatherActive;
-        if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) *wn = now;
+        now.kind = weatherActive ? weather.state : WeatherKind::Fair;
+        now.snaps = weather.snaps;
+        now.air = airTemperature(climate_, cycle.dayOfYear, cycle.latitudeDeg, cycle.timeOfDay * 24.0);   // (ADR-0611)
+        now.temperatureC = now.air.meanC + now.air.swingC;   // (until the simulation's means are in)
+        if (WeatherNow* wn = ctx.world.get<WeatherNow>(windEntity_)) {
+            if (wn->meansIn) {   // (the simulation's means, WeatherSimSystem's: kept)
+                now.rainMmH = wn->rainMmH;
+                now.temperatureC = wn->temperatureC;
+                now.meansIn = true;
+            }
+            *wn = now;
+        }
         else ctx.world.add<WeatherNow>(windEntity_, now);
         ctx.renderer.windDir[0] = static_cast<float>(wind.dir.x);
         ctx.renderer.windDir[1] = static_cast<float>(wind.dir.z);
@@ -598,7 +627,6 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
     // 5.0 / 0.34, which is most of "the daytime lighting seems really harsh".
     if (baseSunIntensity_ < 0.0f) baseSunIntensity_ = lit.sun.intensity;
     if (baseAmbient_ < 0.0f) baseAmbient_ = lit.ambientMultiplier;
-    if (!shadowCaptured_) { baseShadow_ = lit.shadowArtistic; shadowCaptured_ = true; }
     // Weather dims the light (overcast halves it, storm guts it) — and raises
     // the ambient fill + softens shadows below: an overcast sky is a giant
     // diffuser, not a dimmer switch.
@@ -653,14 +681,16 @@ void DayNightSystem::applyLighting(FrameContext& ctx) {
 
     lit.ambientMultiplier = baseAmbient_ * (st.ambient / kCycleNoonAmbient) *
                             (weatherActive ? weather.ambientScale : 1.0f);
-    // Shadow response follows the weather: soften toward shadowless as the
-    // deck closes (direct light under full overcast is barely directional).
+    // OVERCAST LIGHT IS SOFT LIGHT, NOT A LIFTED SHADOW (ADR-0650): the share of the sun a deck spreads out
+    // (weather.shadowSoften) leaves the sharp sun, whose shadows stay whole -- lifting them put a sharp sun highlight
+    // on shaded and indoor faces -- and comes back as fill. Under the physical sky it is a broad glow from the sun's
+    // side in the sky's harmonics (applyPhysicalSky); under the old sky the ambient strength takes it. (The cycle no
+    // longer re-writes the level's shadow tint each frame: nothing changes it any more, and the re-write undid the
+    // debug panel's Shadows sliders -- ADR-0653.)
     {
-        const float soften = weatherActive ? weather.shadowSoften : 0.0f;
-        lit.shadowArtistic = baseShadow_;
-        lit.shadowArtistic.strength = baseShadow_.strength * (1.0f - soften);
-        lit.shadowArtistic.ambientStrength =
-            baseShadow_.ambientStrength * (1.0f - soften);
+        const float soften = weatherActive ? std::clamp(weather.shadowSoften, 0.0f, 1.0f) : 0.0f;
+        lit.sun.intensity *= 1.0f - soften;
+        lit.ambientMultiplier *= 1.0f + soften;
     }
 
     // Night exposure adaptation (see header): scale the authored exposure as
@@ -718,7 +748,9 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     const float weatherSun = weatherActive ? weather.sunScale : 1.0f;
     lit.sun.direction = sunActive ? st.sunDirection : st.moonDirection;
     lit.sun.color = act.lightColor;
-    lit.sun.intensity = static_cast<float>(act.lightIntensity) * weatherSun;
+    // (the deck's spread share leaves the sharp light and joins the sky's harmonics below: ADR-0650)
+    const float soft = weatherActive ? std::clamp(weather.shadowSoften, 0.0f, 1.0f) : 0.0f;
+    lit.sun.intensity = static_cast<float>(act.lightIntensity) * weatherSun * (1.0f - soft);
     lit.sky.sunDirection = lit.sun.direction;
     lit.sky.sunColor = act.lightColor;
     lit.sky.zenithColor = sunReading_.zenith + moonReading_.zenith;
@@ -741,6 +773,19 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     f.rayleighHeight = static_cast<float>(a.rayleighHeight);
     f.mieScatter = static_cast<float>(a.mieScatter);
     f.mieExtinction = static_cast<float>(a.mieExtinction);
+    {   // THE AIR THICK WITH RAIN (ADR-0634): the falling drops scatter the light grey and take the far view with it --
+        // their extinction (wetness.lua `rain` haze, by the rain at the camera) added to the air's grey haze, so the
+        // aerial perspective (ADR-0370) fades the far streets and towers into grey as hard as it rains. No second fog.
+#ifdef RT_ENABLE_SCRIPTING
+        const RainLook& rl = wetBook().rain;
+#else
+        static const RainLook rl;
+#endif
+        const float haze = rainHazePerM(rl, std::max(0.0f, ctx.renderer.rainAtCamera));
+        f.mieScatter += haze;
+        f.mieExtinction += haze;
+        rainHaze_ = haze;
+    }
     f.mieHeight = static_cast<float>(a.mieHeight);
     f.mieG = static_cast<float>(a.mieG);
     f.ozone = a.ozoneAbsorb;
@@ -750,6 +795,23 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     f.celestialScale = 1.0e-5f;   // (the stars and the moon's disc were tuned at the old night exposure; ADR-0367)
     f.emissionScale = lightBook().emissionScale;   // (ADR-0369)
     for (int k = 0; k < 9; ++k) f.irradianceSH[k] = (sunSH_[k] + moonSH_[k]) * static_cast<double>(lit.ambientMultiplier);
+    // THE SPREAD SUN (ADR-0650): the share of the active light the deck spreads out, as light from the sun's side of
+    // the sky -- E(n) = E0 max(0, n.L) in the harmonics' E / pi form: E0 Y(L) times the clamped cosine's 1, 2/3, 1/4 by
+    // band. It reaches shaded faces as a sky does (no shadow, no highlight); the sharp rest keeps its whole shadow.
+    if (soft > 0.0f) {
+        const Vec3 L = normalize(lit.sun.direction);
+        const Vec3 e0 = act.lightColor * (act.lightIntensity * static_cast<double>(weatherSun * soft));
+        const double y[9] = {0.282095,
+                             0.488603 * L.y * (2.0 / 3.0),
+                             0.488603 * L.z * (2.0 / 3.0),
+                             0.488603 * L.x * (2.0 / 3.0),
+                             1.092548 * L.x * L.y * 0.25,
+                             1.092548 * L.y * L.z * 0.25,
+                             0.315392 * (3.0 * L.z * L.z - 1.0) * 0.25,
+                             1.092548 * L.x * L.z * 0.25,
+                             0.546274 * (L.x * L.x - L.y * L.y) * 0.25};
+        for (int k = 0; k < 9; ++k) f.irradianceSH[k] = f.irradianceSH[k] + e0 * y[k];
+    }
     {
         static int dbg = 0;
         if (std::getenv("RT_SKY_DEBUG") && ++dbg % 120 == 1)
@@ -766,6 +828,11 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
         const double moonUnits = lb.moonNits / kLuxPerUnit * std::max(tm.x, std::max(tm.y, tm.z));
         if (lit.sky.moonDiscIntensity > 0.0f)
             lit.sky.moonDiscIntensity = static_cast<float>(moonUnits / std::max(1e-12f, f.celestialScale));
+        constexpr float kDeg = 3.14159265f / 180.0f;   // (the moon's look, ADR-0642)
+        lit.sky.moonLook[0] = lb.moon.radiusDeg * kDeg;
+        lit.sky.moonLook[1] = lb.moon.haloDeg * kDeg;
+        lit.sky.moonLook[2] = lb.moon.halo;
+        lit.sky.moonLook[3] = lb.moon.peakWhite;
         f.cityGlowScale = static_cast<float>(lb.cityGlowNits / kLuxPerUnit / 0.06);
     }
     {   // the deck's own sun: from the middle of the cloud layer, whichever of the sun and the moon lights it more
@@ -792,12 +859,24 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
     // toward over a second or so (faster into the light than out of it), within EV100 -3 .. 17.
     // RT_EXPOSURE=meter: the meter alone (the A/B).
     static const bool meterOnly = [] { const char* e = std::getenv("RT_EXPOSURE"); return e && std::string(e) == "meter"; }();
+    // THE EYE AT NIGHT (ADR-0643, lights.lua `eye`): `night` runs 0 by day to 1 at full night with the sun's elevation;
+    // the meter's shares, its centre weight, the key and the eye's speeds ease from the day's to the night's by it, and
+    // at night the eye keeps within clamp_ev stops of its own slow average. By day (night 0) all is as it was.
+    // RT_EYE_NIGHT=0: the eye as before ADR-0643 at any hour (the A/B).
+    static const bool eyeNightOff = [] { const char* e = std::getenv("RT_EYE_NIGHT"); return e && e[0] == '0'; }();
+    const LightBook::Eye& eye = lightBook().eye;
+    const double sunDeg = static_cast<double>(lit.solarElevation) * 180.0 / 3.14159265358979;
+    const double night = eyeNightOff ? 0.0
+                         : 1.0 - smoothstep(static_cast<double>(eye.nightSunDeg), static_cast<double>(eye.daySunDeg), sunDeg);
+    ctx.renderer.meterLow = static_cast<float>(0.35 + (eye.meterLow - 0.35) * night);
+    ctx.renderer.meterHigh = static_cast<float>(0.95 + (eye.meterHigh - 0.95) * night);
+    ctx.renderer.meterCentre = static_cast<float>(eye.centreWeight * night);
     float log2L = 0.0f;
     if (!meterOnly && ctx.renderer.measuredSceneLuminance(log2L)) {
         const double L = std::exp2(static_cast<double>(log2L));   // units
         const double nits = L * kLuxPerUnit;
         const double s = std::clamp((std::log10(std::max(nits, 1e-6)) + 2.0) / 4.0, 0.0, 1.0);   // 0.01 .. 100 cd/m^2
-        const double key = 0.18 * (0.25 + 0.75 * s * s * (3.0 - 2.0 * s));
+        const double key = 0.18 * (0.25 + 0.75 * s * s * (3.0 - 2.0 * s)) * std::exp2(-static_cast<double>(eye.nightKeyEv) * night);
         double target = key / std::max(L, 1e-12) * bias;
         // HIGHLIGHT PROTECTION (ADR-0378; Glenn: the towers' lit windows "bright white and too harsh"): never brighter
         // than puts the frame's brightest 3% at kHighlightCeiling before the tone curve -- by day that is the sky, which
@@ -812,11 +891,39 @@ void DayNightSystem::applyPhysicalSky(FrameContext& ctx, const DayNightState& st
             target = std::min(target, kHighlightCeiling / std::max(std::exp2(static_cast<double>(highLog2)), 1e-12) * bias);
         const double lo = kLuxPerUnit / (1.2 * std::exp2(17.0)), hi = kLuxPerUnit / (1.2 * std::exp2(-3.0));
         target = std::clamp(target, lo, hi);
+        const double dt = std::max(0.0f, std::min(lastDt_, 0.25f));
+        // ...the slow average the night eye keeps near (ADR-0643): it follows the target over anchor_s
+        // (a change of scene past reset_ev -- a door into a lit shop, a teleport -- starts it afresh; and so does a skip
+        // of the clock, by the same rule the light probes take, ADR-0644)
+        const float sunNow[3] = {static_cast<float>(st.sunDirection.x), static_cast<float>(st.sunDirection.y), static_cast<float>(st.sunDirection.z)};
+        const float moonNow[3] = {static_cast<float>(st.moonDirection.x), static_cast<float>(st.moonDirection.y), static_cast<float>(st.moonDirection.z)};
+        const bool clockSkipped = eyeHaveLight_ && lightJumped(eyePrevSun_, sunNow, eyePrevMoon_, moonNow, 3.0f);
+        for (int k = 0; k < 3; ++k) { eyePrevSun_[k] = sunNow[k]; eyePrevMoon_[k] = moonNow[k]; }
+        eyeHaveLight_ = true;
+        // (the scene brighter than the average past reset_bright_ev -- into a lit shop -- also starts it afresh: so the eye
+        //  follows into the light at its own speed, while a look round, never that much brighter, stays held)
+        // (and the scene outside the clamp for longer than reset_hold_s: a look round passes a bright or dark view in under
+        //  a second and stays held; a doorway -- out of a lit shop into the night street -- is a lasting change)
+        const double offEv = std::log2(target / std::max(1e-30f, eyeAnchor_));   // (> 0: the scene darker than the average)
+        eyeOutsideS_ = (eyeAnchor_ > 0.0f && std::abs(offEv) > static_cast<double>(eye.clampEv)) ? eyeOutsideS_ + static_cast<float>(dt) : 0.0f;
+        if (eyeAnchor_ <= 0.0f || clockSkipped || offEv > static_cast<double>(eye.resetEv) || -offEv > static_cast<double>(eye.resetBrightEv) ||
+            eyeOutsideS_ > eye.resetHoldS) {
+            eyeAnchor_ = static_cast<float>(target);
+            eyeOutsideS_ = 0.0f;
+        }
+        else eyeAnchor_ = static_cast<float>(std::exp(std::log(eyeAnchor_) + (std::log(target) - std::log(eyeAnchor_)) *
+                                                      (1.0 - std::exp(-dt / std::max(0.1f, eye.anchorS)))));
+        if (night > 0.0) {   // within clamp_ev stops of it at full night, unbounded by day
+            const double span = std::exp2(static_cast<double>(eye.clampEv) + 20.0 * (1.0 - night));
+            target = std::clamp(target, static_cast<double>(eyeAnchor_) / span, static_cast<double>(eyeAnchor_) * span);
+        }
         if (autoExposure_ <= 0.0f) {
             autoExposure_ = static_cast<float>(target);
         } else {
-            const double tau = target > autoExposure_ ? 1.2 : 0.5;   // into the dark slower, into the light faster
-            const double k = 1.0 - std::exp(-std::max(0.0f, std::min(lastDt_, 0.25f)) / tau);
+            // into the dark slower, into the light faster: by day 1.2 s and 0.5 s, at night lights.lua's
+            const double toDark = 1.2 + (eye.toDarkS - 1.2) * night, toBright = 0.5 + (eye.toBrightS - 0.5) * night;
+            const double tau = target > autoExposure_ ? toDark : toBright;
+            const double k = 1.0 - std::exp(-dt / std::max(0.05, tau));
             autoExposure_ = static_cast<float>(std::exp(std::log(autoExposure_) + (std::log(target) - std::log(autoExposure_)) * k));
         }
         lit.exposure = autoExposure_;
@@ -1064,6 +1171,67 @@ void DayNightSystem::drawSkyHud(FrameContext& ctx) {
 }
 #endif
 
+// THE WEATHER PANEL (ADR-0636; Glenn): the weather by hand, every control the same typed request the console's verbs
+// publish (ADR-0253) -- the state (eased or snapped), cloud and rain held round the player (a disc in the simulation's
+// own field: rain past a sun shower brings its cloud), the wind, "Back to the weather" -- and what the weather is doing
+// here, read only, never forced: the rain, the cloud, the ground's wetness and its puddles. A lightning button.
+void DayNightSystem::drawWeatherPanel(FrameContext& ctx) {
+#ifdef RT_ENABLE_IMGUI
+    if (!ImGui::CollapsingHeader("Weather")) return;
+    static const char* kStates[] = {"clear", "fair", "overcast", "storm"};
+    static int pick = 3;
+    ImGui::Text("Now: %s%s", weatherActive ? weatherKindName(weather.state) : "off (the panel's clouds)",
+                weatherActive && weather.autoMode ? " (auto)" : "");
+    ImGui::Combo("State##wx", &pick, kStates, 4);
+    WeatherRequest wr;
+    wr.state = kStates[pick];
+    if (ImGui::Button("Ease to it##wx")) ctx.events.publish(wr);
+    ImGui::SameLine();
+    if (ImGui::Button("Snap to it##wx")) { wr.now = true; ctx.events.publish(wr); }
+    // held here
+    WeatherHere here;
+    ctx.world.each<WeatherHere>([&](Entity, WeatherHere& h) { here = h; });
+    if (here.strength > 0.0f) {
+        const bool held = here.cloud >= 0.0f || here.rain >= 0.0f;
+        ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "%s: cloud %s, rain %s, within %.0f m%s",
+                           held ? "OVERRIDE ACTIVE" : "Override easing back", here.cloud >= 0.0f ? "held" : "the weather's",
+                           here.rain >= 0.0f ? "held" : "the weather's", here.radius,
+                           held ? "" : " (the weather taking over)");
+    }
+    static float cloudV = 0.9f, rainV = 10.0f;
+    ImGui::SliderFloat("Cloud here##wx", &cloudV, 0.0f, 1.0f, "%.2f");
+    ImGui::SameLine();
+    if (ImGui::Button("Hold##cloud")) { CloudHereRequest r; r.cover = cloudV; ctx.events.publish(r); }
+    ImGui::SliderFloat("Rain here (mm/h)##wx", &rainV, 0.2f, 60.0f, "%.1f", ImGuiSliderFlags_Logarithmic);
+    ImGui::SameLine();
+    if (ImGui::Button("Hold##rain")) { RainHereRequest r; r.mmH = rainV; ctx.events.publish(r); }
+    ImGui::TextDisabled("(drizzle 1-2, moderate 5-10, a downpour 25+: past a sun shower the cloud thickens with it)");
+    if (ImGui::Button("Back to the weather##wx")) {
+        ctx.events.publish(CloudHereRequest{});
+        ctx.events.publish(RainHereRequest{});
+    }
+    // the wind
+    static float windV = 10.0f, fromV = 270.0f;
+    ImGui::SliderFloat("Wind (m/s)##wx", &windV, 0.0f, 40.0f, "%.0f");
+    ImGui::SliderFloat("From (deg)##wx", &fromV, 0.0f, 359.0f, "%.0f");
+    if (ImGui::Button("Hold the wind##wx")) { WindRequest r; r.speedMs = windV; r.fromDeg = fromV; ctx.events.publish(r); }
+    ImGui::SameLine();
+    if (ImGui::Button("Wind: the weather's##wx")) { WindRequest r; r.off = true; ctx.events.publish(r); }
+    if (windHeldMs_ >= 0.0f || windHeldFromDeg_ >= 0.0f) ImGui::TextColored(ImVec4(1.0f, 0.75f, 0.3f, 1.0f), "WIND HELD");
+    // what the weather is doing here (read only)
+    float cloudHere = 0.0f;
+    ctx.world.each<WeatherField>([&](Entity, WeatherField& f) {
+        if (f.sim && f.sim->ready()) cloudHere = f.sim->coverAt(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    });
+    ImGui::Separator();
+    ImGui::Text("Here: rain %.1f mm/h  cloud %.2f  wetness %.2f  puddles %.2f", ctx.renderer.rainAtCamera, cloudHere,
+                ctx.renderer.wetAtCamera, ctx.renderer.puddleAtCamera);
+    if (ImGui::Button("Lightning now##wx")) { LightningRequest r; r.distanceM = 1500.0f; ctx.events.publish(r); }
+#else
+    (void)ctx;
+#endif
+}
+
 void DayNightSystem::render(FrameContext& ctx) {
 #ifdef RT_ENABLE_IMGUI
     if (ImGui::GetCurrentContext() == nullptr) return;
@@ -1073,6 +1241,7 @@ void DayNightSystem::render(FrameContext& ctx) {
     if (!ctx.debugOverlayActive) return;
     if (skyHud_) drawSkyHud(ctx);
     ImGui::Begin("Debug");
+    drawWeatherPanel(ctx);   // (ADR-0636: beside the day and the sky)
     if (ImGui::CollapsingHeader("Day / Night")) {
         ImGui::Checkbox("Sky HUD (compass + chart)", &skyHud_);
         bool hdrActive = hdrEnvironmentActive(ctx);

@@ -4,72 +4,13 @@
 
 const float PI = 3.14159265359;
 
-struct Light {
-    vec4 positionIntensity;   // xyz position (point/spot), w intensity
-    vec4 directionInner;      // xyz direction (dir/spot), w innerCosAngle
-    vec4 colorOuter;          // rgb color, w outerCosAngle
-    vec4 typeRange;           // x type (0 point,1 directional,2 spot), y range
-};
-
-layout(set = 0, binding = 0) uniform Globals {
-    mat4  viewProjection;
-    mat4  view;
-    mat4  invViewProjection;
-    mat4  cascadeVP[4];
-    vec4  cameraPosition;
-    vec4  ambient;            // rgb = ambient tint * multiplier (IBL strength), w = facade glass reflectance scale
-    vec4  cascadeSplit;       // far view-space depth of cascades 0..3
-    ivec4 counts;             // x lightCount, y cascadeCount, z envMode, w debugView
-    vec4  shadowParams;       // x normalBias, y pcfRadius, z mapSize, w strength
-    vec4  skySunDir;          // xyz dir, w disc intensity
-    vec4  skySunColor;
-    vec4  skyZenith;
-    vec4  skyHorizon;
-    vec4  skyGround;
-    vec4  skyCloud;
-    Light lights[32];
-    vec4  fog;                // rgb fog color, w density (0 = off)
-    vec4  shadowTint;         // rgb artistic shadow tint, w ambientStrength
-    vec4  wind1;              // xyz wind dir, w time (used by mesh.vert)
-    vec4  wind2;              // xy gust patches' offset (m), z amplitude, w speed
-    vec4  skyMoonDir;         // (sky.frag's members, declared to reach the tail)
-    vec4  skyMoonSun;
-    vec4  skyCelX;
-    vec4  skyCelY;
-    vec4  skyCelZ;
-    vec4  skyStars;
-    vec4  skyCity;
-    vec4  terrainHorizon;     // xy world origin, z 1/extent, w enabled
-    vec4  terrainHorizon2;    // x encodeLo, y encodeHi - encodeLo, z 1: no impostor self-shadow (RT_IMPOSTOR_SELF_SHADOW=0),
-                              // w 1: grass bent to the sky, not its ground (RT_GRASS_GROUND=0)
-    vec4  viewerBoxA;         // the viewer's enclosure (SceneLighting::viewerBox*): xyz centre, w half along u (0: none)
-    vec4  viewerBoxB;         // xy its axis u (x, z), z half across it, w half up
-    vec4  glassMode;          // x 1: glass as a filter (0: the old glass, RT_GLASS=old; 2: none, RT_GLASS=none),
-                              // y the ceiling over the viewer (0: none)
-    vec4  terrainNormal;      // the terrain normal map (binding 5, ADR-0205): xy world origin, z 1/extent, w enabled
-    vec4  terrainNormal2;     // x the camera distance it blends in from, y 1/(the blend's length),
-                              // z 1: no surface relief (RT_TERRAIN_DETAIL=0, ADR-0207)
-    vec4  terrainSurface;     // the cover + macro maps (bindings 6, 7, ADR-0208): xy world origin, z 1/extent, w enabled
-    vec4  terrainSurface2;    // x the camera distance the cover map blends in from, y 1/(the blend's length)
-    ivec4 clusterGrid;        // CLUSTERED LIGHTS (default; RT_CLUSTERED=0 off): x tilesX, y tilesY, z slices, w 1: on (bindings 8-10)
-    vec4  clusterDepth;       // x the slices' near depth, y 1/log(far/near), z framebuffer width, w height
-    vec4  skyPhysical;        // THE PHYSICAL SKY (ADR-0367; envMode 2): x ground radius, y camera height, z the active
-    vec4  skyPhysical2;       //   light's top illuminance, w cos(sun radius); x disc visibility, y the other light's,
-    vec4  skyPhysical3;       //   z top radius; x 1: the active light is the sun, y the celestial scale, z the glows'
-                              //   emission into units (ADR-0369)
-    vec4  skyPhysical4;       // the air for the aerial perspective: rgb Rayleigh /m, w its scale height;
-    vec4  skyPhysical5;       //   x Mie extinction /m, y its scale height, z the air's density scale (RT_AERIAL, 1)
-    vec4  skySH[9];           // the sky's light on surfaces: E / pi, order-2 spherical harmonics (ADR-0371)
-    vec4  cloudShadow;        // THE CLOUDS' SHADOW (ADR-0387; the weather map, binding 18): xy its corner in the air, z
-    vec4  cloudShadow2;       //   1/extent, w how much of the sun a cloud's heart takes (0: off); x, y the drift, z the
-                              //   height the sun's line is read at (the deck's middle)
-    vec4  cloudTypeBase;      // each cloud type's base and middle (m; middle <= base: not in this weather): the
-    vec4  cloudTypeMid;       //   sun's line crosses each type at its own height (cloudShadow)
-    vec4  aerialRange;        // x how far the aerial volume reaches (m: aerial_volume.comp's last slice)
-    vec4  shadowBand;         // x the share of a cascade's depth range, at its far end, blended into the next
-                              //   (cascade_fit.h kCascadeBlendBand, ADR-0582: its casters are culled by the same value)
-} g;
+#include "globals_block.glsl"
 #include "sky_physical.glsl"
+// THE UPSCALE'S DETAIL BIAS (ADR-0666): what a pixel's footprint is scaled by before procedural detail fades by it --
+// 2^(the textures' LOD bias) upscaling, so asphalt grain and the ground's relief keep as at the window's size; 1 native.
+// The procedural surfaces' derivative macros (surfaces.glsl, terrain_albedo.glsl) take it as DETAIL_FOOTPRINT.
+float detailFootprint() { return g.taaJitter.w > 0.0 ? g.taaJitter.w : 1.0; }
+#define DETAIL_FOOTPRINT detailFootprint()
 // the clustered lights (light_clusters.h): every point and spot, each froxel's offset (low 24 bits) | count (high 8),
 // and the froxels' index lists
 layout(std430, set = 0, binding = 8) readonly buffer ClusterLightBuf { Light clusterLights[]; };
@@ -100,6 +41,28 @@ bool clusterCellAt(vec3 worldPos, out uint off, out uint n) {
     return true;
 }
 
+// THE LIGHTS ROUND THE CAMERA IN WORLD BOXES (ADR-0640): the same lights binned (cluster_bin.comp's world mode) into a grid
+// of boxes round the camera -- every lamp in a box whatever way the camera faces -- written after the froxels' cells
+// with an 8-word header (its low corner, a box's side, the boxes along each axis, 1: written). For the points a ray's hit
+// or a light probe reaches, which the camera may not see. False past the grid, or when it is not binned (the lights
+// binned on the CPU, RT_GPU_CLUSTERS=0): the caller then asks the froxels, then takes the frame's 32.
+bool worldLightCellAt(vec3 worldPos, out uint off, out uint n) {
+    off = 0u;
+    n = 0u;
+    if (g.clusterGrid.w == 0) return false;
+    const uint h = uint(g.clusterGrid.x * g.clusterGrid.y * g.clusterGrid.z);
+    if (clusterCells[h + 7u] != 1u) return false;
+    const vec3 lo = vec3(uintBitsToFloat(clusterCells[h]), uintBitsToFloat(clusterCells[h + 1u]), uintBitsToFloat(clusterCells[h + 2u]));
+    const float side = uintBitsToFloat(clusterCells[h + 3u]);
+    const ivec3 dims = ivec3(clusterCells[h + 4u], clusterCells[h + 5u], clusterCells[h + 6u]);
+    const ivec3 c = ivec3(floor((worldPos - lo) / side));
+    if (side <= 0.0 || any(lessThan(c, ivec3(0))) || any(greaterThanEqual(c, dims))) return false;
+    const uint oc = clusterCells[h + 8u + uint((c.z * dims.y + c.y) * dims.x + c.x)];
+    off = oc & 0xFFFFFFu;
+    n = oc >> 24;
+    return true;
+}
+
 layout(set = 0, binding = 1) uniform sampler2DArrayShadow shadowMap;
 layout(set = 0, binding = 2) uniform sampler2D envEquirect;   // HDR env (counts.z==1)
 layout(set = 0, binding = 3) uniform sampler2D brdfLut;       // split-sum BRDF LUT
@@ -108,6 +71,8 @@ layout(set = 0, binding = 5) uniform sampler2D terrainNormalMap;    // the groun
 layout(set = 0, binding = 6) uniform sampler2D terrainCoverMap;     // its cover weights per texel (ADR-0208)
 layout(set = 0, binding = 7) uniform sampler2D terrainMacroMap;     // its convexity, wetness, rock tone, hardness (ADR-0208, -0209)
 layout(set = 0, binding = 18) uniform sampler2D cloudShadowMap;     // the clouds' weather map (ADR-0386, -0387)
+layout(set = 0, binding = 19) uniform sampler2D sceneOcclusionMap;  // the ambient occlusion (gtao.frag, ADR-0651): r, g its depth
+layout(set = 0, binding = 23) uniform usampler2DArray glassShadowMap;  // the sun through glass, a layer a cascade (ADR-0658)
 
 // THE REFLECTION PROBES (ADR-0373): their count (x), then each one's position (w 1: relit), box min, box max; and their
 // relit cubes, a cube array with GGX mips (roughness 0 .. 1 over 5)

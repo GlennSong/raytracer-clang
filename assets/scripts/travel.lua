@@ -29,29 +29,44 @@
 --   longest_leg_minutes  OPTIONAL: the longest leg it suits. A leg that would take longer is not made this way
 --   begins_in      what a person is doing when a leg of it begins: a state of brain.lua (the agent brain, ADR-0440)
 --   weight         how much the person minds a minute of it (1 = a plain minute)
+--   rain           OPTIONAL: { per_mm_h = x, most = y }: the weight times (1 + x per mm an hour of rain falling where
+--                  the trip sets out), no further from 1 than y (a negative x and a y under 1: minded LESS in the rain)
+--   cold           OPTIONAL: { below_c = t, per_degree = x, most = y }: the weight times (1 + x per degree it FEELS
+--                  below t there -- the air's temperature, the wind chilling cold air), no further from 1 than y.
+--                  Both read the weather simulation where and when the trip sets out (ADR-0611). Left out: 1 always
 --   colour         the plan's line for it, drawn in the world (r, g, b in 0..1)
 
 travel = {
   -- WHAT A PERSON CAN HAVE that a way requires (at most 8). Who has which is dealt with the population.
   traits = { "has_board", "has_scooter" },
   modes = {
+    -- IN THE RAIN AND THE COLD (Glenn, 2026-12-02: "If it's cold or raining, a bus is more pleasant than walking"): a
+    -- minute on foot is minded more as the rain falls harder (light rain, 1 mm/h, 1.15; moderate, 4 mm/h, 1.6; heavy,
+    -- 10 mm/h and over, 2.5) and as it feels colder under 12 C (3% a degree: at 2 C, 1.3); a minute on small wheels more
+    -- again (wet decks, spray, cold hands); a minute in a car, on a bus or a train, dry and warm, a little less. Every
+    -- walk to a stop or from a car is walking's, so the rain prices those too. [~ ESTIMATES, to tune by watching: none
+    -- measured]
     { name = "walk", network = "footpaths", speed_kmh = 5.0, start_minutes = 0.0, end_minutes = 0.0,
-      own_vehicle = false, weight = 1.0, begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
+      own_vehicle = false, weight = 1.0, rain = { per_mm_h = 0.15, most = 2.5 },
+      cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 }, begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
     -- (set_off_wait_minutes is an ESTIMATE, not measured: about one cycle of a traffic light, after which a queue
     -- standing beside the space has had its chance to move on)
     -- (start and end minutes: two each, the owner's choice of 2026-11-16 -- they were 2 and 3. They decide when a
     -- car is worth taking: at a minute each the car beat a 4.6-minute walk to the shop in brain_lab)
     { name = "car", network = "roads", start_minutes = 2.0, end_minutes = 2.0, set_off_wait_minutes = 1.5,
-      own_vehicle = true, weight = 1.0, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
+      own_vehicle = true, weight = 1.0, rain = { per_mm_h = -0.01, most = 0.95 },
+      cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
     -- SMALL WHEELS: a faster way of doing a leg on foot, not a vehicle to be parked (agent-brain-design.md section
     -- 12). The numbers are ESTIMATES, not measured: a skateboard cruises at 10 to 14 km/h and a kick scooter a
     -- little faster, less the crossings; a minute of either is minded a little more than a minute of walking (the
     -- effort, the pavement); and neither is taken for a long leg.
     { name = "skateboard", network = "footpaths", speed_kmh = 10.0, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_board", longest_leg_minutes = 15.0, weight = 1.2,
+      rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       begins_in = "on_small_wheels", colour = { 0.95, 0.45, 0.85 } },
     { name = "scooter", network = "footpaths", speed_kmh = 12.0, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_scooter", longest_leg_minutes = 20.0, weight = 1.2,
+      rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       begins_in = "on_small_wheels", colour = { 0.60, 0.90, 0.95 } },
     -- BY BUS (ADR-0484) AND BY TRAIN (step 4f): a ride's minutes are its line's timetable -- the mean wait at the stop,
     -- HALF THE LINE'S HEADWAY (bus_service.json `headway_minutes`; a rail line's lap over its trains), the way in and
@@ -59,9 +74,9 @@ travel = {
     -- A minute aboard is minded as a plain minute. (ESTIMATES: the wait is the textbook half headway when people do not
     -- time their arrival; TCRP Report 165, chapter 4.) A station is worth a longer walk than a bus stop: 2 km.
     { name = "bus", network = "bus", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
-      stop_reach_m = 800, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
+      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, stop_reach_m = 800, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
     { name = "train", network = "rail", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
-      stop_reach_m = 2000, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
+      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, stop_reach_m = 2000, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
   },
   -- THE KINDS OF ROAD a drive is told apart by: the plan says each leg's metres on each kind ("420 m streets,
   -- 1,350 m freeway, 2 ramps") and draws each kind's part of the line in its colour (none: the way's own).

@@ -10,7 +10,9 @@
 #include "../src/renderer/settings.h"
 #include "../src/engine/audio/audio_engine.h"   // PlaySound
 #include "../src/engine/systems/camera_system.h"   // CameraPoseRequest
-#include "../src/engine/systems/day_night_system.h"   // DayNightRequest, WeatherRequest
+#include "../src/engine/systems/day_night_system.h"   // DayNightRequest, WeatherRequest, WindRequest
+#include "../src/engine/systems/weather_sim_system.h"   // CloudHereRequest, RainHereRequest
+#include "../src/engine/systems/lightning_system.h"   // LightningRequest
 #include "../src/engine/systems/player_system.h"   // PersonRequest
 #include "../src/engine/systems/teleport_pose.h"   // TeleportRequest, TeleportPanelRequest
 #include "../src/engine/systems/render_system.h"   // LampLightsRequest
@@ -463,4 +465,41 @@ TEST_CASE(control_settings_save_preferences_only) {
     CHECK(text.str().find("telemetry") == std::string::npos);
     CHECK(!Settings::persists("clouds.apply") && Settings::persists("clouds.coverage"));
     CHECK(!Settings::persists("playFromHere") && !Settings::persists("citysim.plan"));
+}
+
+// The weather by hand (ADR-0636): the console's `rain`, `cloud`, `wind` and `lightning` publish the same typed requests
+// the Weather panel does -- nothing written to a Settings or Renderer mailbox -- and `off` lets go.
+TEST_CASE(control_weather_by_hand_publishes_requests) {
+    Application app;
+    CHECK(app.commands().run(parseControlCommand("rain 40")).rfind("err rain: nothing here", 0) == 0);
+    std::vector<RainHereRequest> rains;
+    std::vector<CloudHereRequest> clouds;
+    std::vector<WindRequest> winds;
+    std::vector<LightningRequest> strikes;
+    EventBus::Subscription a = app.events().listen<RainHereRequest>([&](const RainHereRequest& r) { rains.push_back(r); });
+    EventBus::Subscription b = app.events().listen<CloudHereRequest>([&](const CloudHereRequest& r) { clouds.push_back(r); });
+    EventBus::Subscription c = app.events().listen<WindRequest>([&](const WindRequest& r) { winds.push_back(r); });
+    EventBus::Subscription d = app.events().listen<LightningRequest>([&](const LightningRequest& r) { strikes.push_back(r); });
+    CHECK(app.commands().run(parseControlCommand("rain 40")) == "ok rain held");
+    CHECK(app.commands().run(parseControlCommand("rain off")).rfind("ok rain off", 0) == 0);
+    CHECK(app.commands().run(parseControlCommand("rain lots")).rfind("err usage", 0) == 0);
+    CHECK(rains.size() == 2 && rains[0].mmH == 40.0f && rains[1].mmH < 0.0f);
+    CHECK(app.commands().run(parseControlCommand("cloud 0.9")) == "ok cloud held");
+    CHECK(app.commands().run(parseControlCommand("cloud off")).rfind("ok cloud off", 0) == 0);
+    CHECK(app.commands().run(parseControlCommand("cloud 2")).rfind("err usage", 0) == 0);
+    CHECK(clouds.size() == 2 && std::fabs(clouds[0].cover - 0.9f) < 1e-6f && clouds[1].cover < 0.0f);
+    CHECK(app.commands().run(parseControlCommand("wind 12 from 270")) == "ok wind held");
+    CHECK(app.commands().run(parseControlCommand("wind from 90")) == "ok wind held");
+    CHECK(app.commands().run(parseControlCommand("wind off")).rfind("ok wind off", 0) == 0);
+    CHECK(winds.size() == 3);
+    CHECK(winds[0].speedMs == 12.0f && winds[0].fromDeg == 270.0f && !winds[0].off);
+    CHECK(winds[1].speedMs < 0.0f && winds[1].fromDeg == 90.0f);
+    CHECK(winds[2].off);
+    CHECK(app.commands().run(parseControlCommand("lightning now 3000 135 hold")) == "ok strike staged, held");
+    CHECK(app.commands().run(parseControlCommand("lightning now")) == "ok strike staged");
+    CHECK(app.commands().run(parseControlCommand("lightning release")) == "ok released");
+    CHECK(strikes.size() == 3);
+    CHECK(strikes[0].distanceM == 3000.0f && strikes[0].bearingDeg == 135.0f && strikes[0].hold);
+    CHECK(strikes[1].distanceM < 0.0f && strikes[1].bearingDeg < 0.0f && !strikes[1].hold);
+    CHECK(strikes[2].release);
 }

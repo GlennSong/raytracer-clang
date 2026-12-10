@@ -1,0 +1,38 @@
+#version 450
+// WHO IS UNDER COVER (ADR-0616, #377 step 6): the rain map (ADR-0612) asked at a few hundred points -- the heads of the
+// people nearest the camera, and the player's -- one invocation each. 1 where the rain reaches the point (it is the
+// first thing the map saw there, to the depth bias), 0 under a roof, an awning, a shelter or a canopy; as mesh.frag's
+// rainOpen reads it (lighting_common.glsl), filtered the same way. The answers are read back a frame or two later
+// (Renderer::rainCoverAnswers) and handed to the city sim between its ticks.
+layout(local_size_x = 64) in;
+
+layout(set = 0, binding = 0) uniform sampler2DArrayShadow shadowMap;
+struct Query { float x, y, z; uint id; };
+layout(std430, set = 0, binding = 1) readonly buffer Queries { Query Q[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Answers { float A[]; };
+
+layout(push_constant) uniform Push {
+    mat4 rainVP;
+    vec4 rainMap;   // as the globals': x 1 kept, y mm/h, z the depth bias, w the layer
+    uvec4 counts;   // x queries
+} pc;
+
+void main() {
+    const uint i = gl_GlobalInvocationID.x;
+    if (i >= pc.counts.x) return;
+    float open = 1.0;
+    if (pc.rainMap.x > 0.5) {
+        const vec4 clip = pc.rainVP * vec4(Q[i].x, Q[i].y, Q[i].z, 1.0);
+        const vec3 ndc = clip.xyz / clip.w;
+        const vec2 uv = ndc.xy * 0.5 + 0.5;
+        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && ndc.z >= 0.0 && ndc.z <= 1.0) {
+            const float size = float(textureSize(shadowMap, 0).x);
+            const float o = 0.75 / size, d = ndc.z - pc.rainMap.z;
+            open = 0.25 * (texture(shadowMap, vec4(uv + vec2(-o, -o), pc.rainMap.w, d)) +
+                           texture(shadowMap, vec4(uv + vec2(o, -o), pc.rainMap.w, d)) +
+                           texture(shadowMap, vec4(uv + vec2(-o, o), pc.rainMap.w, d)) +
+                           texture(shadowMap, vec4(uv + vec2(o, o), pc.rainMap.w, d)));
+        }
+    }
+    A[i] = open;
+}

@@ -412,6 +412,7 @@ void makeVehicle(World& world, AssetManager& assets, const VehicleSpec& spec, En
         r.material.metallic = spec.metallic;
         r.material.roughness = spec.roughness;
         r.material.opacity = 1.0f;
+        r.drawClass = DrawClass::SimBody;   // (a body moving through: no cover in the rain map, #377 review 2)
         world.add<Renderable>(e, r);
     }
 
@@ -446,6 +447,7 @@ void makeVehicle(World& world, AssetManager& assets, const VehicleSpec& spec, En
         pr.material.roughness = part.roughness;
         pr.material.opacity = part.opacity;
         pr.material.emission = part.emission;
+        pr.drawClass = DrawClass::SimBody;
         world.add<Renderable>(pe, pr);
         v.bodyParts.push_back(pe);
         v.bodyPartPanel.push_back(part.panel);

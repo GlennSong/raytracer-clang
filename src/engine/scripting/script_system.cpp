@@ -246,8 +246,10 @@ void ScriptSystem::update(FrameContext& ctx) {
     });
     setHandsFree(handsFree);
     pointerFree_ = !ctx.input.uiWantsMouse;   // a click on a panel is not a shot
-    setFirstPersonView(!ctx.settings.getBool("playerThirdPerson", false) &&
-                       !inVehicle);
+    // ...and only while the view IS the player's eye (#388, the arms' gate in PlayerArmsSystem): a free camera, a
+    // `camera` pose or a spectate view standing at the player's head is not, so no viewmodel floats in its shot
+    setFirstPersonView(!ctx.settings.getBool("playerThirdPerson", false) && !inVehicle && ctx.view.playerEye &&
+                       !ctx.view.activeCameraEntity.valid());
     if (ctx.commands != nullptr && commands_ == nullptr) setCommands(ctx.commands);
     tick(ctx.world, ctx.frameDelta);
 }

@@ -793,7 +793,9 @@ public:
     <code>PlayerBodySystem</code> poses it for every mode in third person, walking in the crowd's stride
     (<code>walkBodyPose</code> at the exact swing of <code>advanceStride</code>, procgen/person.h). First person draws
     its arms (<code>PlayerArmsSystem</code>, at 0.6 of their girth so they read at 0.3 m from the eye), reaching to the
-    hands by <code>reachTo</code>. A seated person (a driver, a rider, a bench sitter) is <code>seatedPose</code> of it,
+    hands by <code>reachTo</code>, and only while the view is the player's own eye: <code>RenderView::playerEye</code>,
+    which <code>CameraSystem</code> sets when the fly camera is pinned to the player with no placed camera or chase rig
+    over it. A free camera, a <code>camera</code> pose or a scripted shot draws no arms, even at the player's head (#388). A seated person (a driver, a rider, a bench sitter) is <code>seatedPose</code> of it,
     built from the SAE manikin's numbers (<code>buildSeatedOccupant</code>). Only the far crowd keeps the six-block
     <code>buildStandingPerson</code> (144 vertices, so the 515k-agent crowd costs what it did).</p>
 

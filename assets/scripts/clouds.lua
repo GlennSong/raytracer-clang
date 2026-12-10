@@ -36,6 +36,14 @@
 --   inversion      m above the sea: the cap cumulus cannot rise through (ground above it stays clear)
 --   convection     how strongly sunlit land heats and lifts the air
 --   lift           large-scale lift everywhere (a front; < 0 a high's sinking air)
+--   rain           mm an hour that falls where the simulation's cloud is whole (ADR-0611): a cell's cloud past
+--                  `rain_cover` rains, more as it thickens; the rain takes its water out of the air. [~ estimates: light
+--                  rain is about 1 mm/h, moderate 2.5-7.6, heavy over 7.6 (the AMS glossary's bands)]
+--   rain_cover     the cloud, 0..1, a cell must have before any falls
+--   deck           a front's deck (ADR-0637): the least cloud, 0..1, the simulation keeps over land and sea alike at any
+--                  hour, its air saturated (it rains from it) -- a storm is a front, not an afternoon's convection
+--                  (0: none). Where a raining state's cloud is thick (wetness.lua rain.thick_cloud) the map lays one
+--                  closed low base under it: nimbostratus where the air is steady, cumulonimbus where it convects
 
 return {
   shape_scale = 3.0,
@@ -47,20 +55,52 @@ return {
     -- a clear day is a few small puffs at most (Glenn, 2026-09-14: "can we see different weather?"), a light breeze
     clear = { coverage = 0.04, density = 0.25, scale = 0.90, sun = 1.00, ambient = 1.00, shadow_soften = 0.00,
               types = { 0.62, 0.70 }, wind = 3.0, gust = 0.20,
-              humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10 },
+              humidity = 0.74, inversion = 1600, convection = 0.6, lift = -0.10, rain = 0.0, rain_cover = 0.9,
+              lightning = 0, deck = 0 },
     -- the everyday sky: a fifth of it under fair-weather cumulus, a little stratocumulus, a moderate breeze
     fair = { coverage = 0.22, density = 0.45, scale = 1.10, sun = 1.00, ambient = 1.05, shadow_soften = 0.08,
              types = { 0.47, 0.75 }, wind = 6.0, gust = 0.35,
-             humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0 },
+             humidity = 0.80, inversion = 2000, convection = 1.0, lift = 0.0, rain = 0.0, rain_cover = 0.9,
+             lightning = 0, deck = 0 },
     -- a stratus deck closing over (stratocumulus breaking it), a fresh wind
     overcast = { coverage = 0.90, density = 0.60, scale = 1.90, sun = 0.55, ambient = 1.35, shadow_soften = 0.60,
                  types = { 0.00, 0.40 }, wind = 9.0, gust = 0.40,
-                 humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35 },
+                 humidity = 0.92, inversion = 2500, convection = 0.3, lift = 0.35, rain = 1.5, rain_cover = 0.75,
+                 lightning = 0, deck = 0.88 },   -- (a grey sheet by definition, at any hour: ADR-0637)
     -- towers among cumulus, a gale gusting ("most of the time the clouds shouldn't be that dramatic unless there's
     -- a storm")
+    -- (its types span the whole axis, ADR-0634: where the air is steady its cloud is the closed nimbostratus deck rain
+    --  falls from, where it convects the towers -- Glenn: "gray skies and heavy with clouds" when it rains hard)
     storm = { coverage = 0.92, density = 1.00, scale = 1.60, sun = 0.28, ambient = 1.45, shadow_soften = 0.85,
-              types = { 0.60, 1.00 }, wind = 16.0, gust = 0.70,
-              humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20 },
+              types = { 0.00, 1.00 }, wind = 16.0, gust = 0.70,
+              humidity = 0.95, inversion = 9000, convection = 1.6, lift = 0.20, rain = 10.0, rain_cover = 0.6,
+              lightning = 4, deck = 0.92 },
+  },
+  -- LIGHTNING (ADR-0635): how a storm's strikes look and sound. A state's `lightning` is strikes a minute round the
+  -- camera [~ a thunderstorm's cloud-to-ground rate within 10 km: a few a minute at its height]; none in plain rain.
+  --   near_m, far_m    where they strike, round the camera (none nearer than near_m)
+  --   cloud_base_m     the bolt's top, over the ground there (the storm cloud's base)
+  --   flash_s          one return stroke's light, seconds; restrikes {min, max} more strokes down the same channel,
+  --                    gap_s apart [~ a flash is 3-4 strokes, 40-60 ms apart]
+  --   candela          the flash's light, cd at its brightest [~ a return stroke's luminous intensity; the `lightning`
+  --                    light kind in lights.lua carries it]; cloud_glow the cloud round the channel lit from inside, x
+  --                    that light (it scatters about the cloud many times); rain_glow the falling rain round the
+  --                    camera lit by it, x its light at the camera's distance (seen in a downpour though the bolt
+  --                    is lost in the haze)
+  --   bolt             its shape: segments down the channel, jag (a segment's sideways step, a share of its length),
+  --                    branch (a segment's chance to fork), branch_length (a fork's share of what is left below),
+  --                    width_m (the channel's glow across), glow (its emission); seen far, never thinner than
+  --                    min_px pixels on screen and brighter by up to far_glow x toward far_m (a channel kilometres off
+  --                    still reads as a bright line, as the eye's and a camera's blur make it)
+  -- A FRONT COMING IN: a weather eased in (the panel's Ease, `weather storm`, the auto walk; not snapped) sweeps over
+  -- the simulation's grid in `seconds` of weather -- a line moving with the wind, `edge_m` of soft edge, the sky
+  -- changing overhead as it passes -- rather than the hours the air would take to drift there
+  front = { seconds = 180, edge_m = 6000 },
+  lightning = {
+    near_m = 400, far_m = 9000, cloud_base_m = 1200, flash_s = 0.08, restrikes = { 1, 3 }, gap_s = 0.06,
+    candela = 2.0e8, cloud_glow = 30.0, rain_glow = 150.0,
+    bolt = { segments = 28, jag = 0.35, branch = 0.18, branch_length = 0.35, width_m = 3.0, glow = 60.0,
+             min_px = 1.5, far_glow = 2.5 },
   },
   types = {
     { name = "stratus", base = 500, top = 1100, profile = { 0.00, 0.20, 0.55, 1.00 }, density = 0.70, erosion = 0.40,

@@ -7,6 +7,8 @@
 #include "../lights/light_kinds.h"   // LightBook
 #include <cstdint>
 #include <unordered_map>
+#include <set>
+#include <string>
 #include <vector>
 
 namespace engine {
@@ -30,6 +32,8 @@ private:
 
     bool lampLights_ = true;
     EventBus::Subscription onLampLights_;
+    std::set<std::string> poolsOff_;   // (LightPoolRequest: the pools not published)
+    EventBus::Subscription onLightPool_;
     std::vector<LightCandidate> cands_;   // reused
     // the static emitters, by cell
     std::vector<LightCandidate> statics_;

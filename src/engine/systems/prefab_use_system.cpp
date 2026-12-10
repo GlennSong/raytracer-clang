@@ -10,6 +10,7 @@
 #include "../lights/light_board.h"
 #include "../lights/light_kinds.h"
 #include "../model_motion.h"
+#include "../model_rooms.h"   // a lamp in a model's room is kept to it (ADR-0652)
 #include "../audio/sfx.h"
 #include "../../log.h"
 #include "../prefab_use.h"
@@ -249,6 +250,12 @@ void PrefabUseSystem::sounds(FrameContext& ctx) {
 void PrefabUseSystem::render(FrameContext& ctx) {
     std::vector<LightCandidate>& lamps = ctx.view.lights.channel(LightChannel::Prefabs);
     lamps.clear();
+    // (a lamp of a copy with rooms, standing in one, is kept to that room's box: model_rooms.h, ADR-0652)
+    auto keepToRoom = [&](Entity e, LightCandidate& c) {
+        if (ctx.world.get<ModelRooms>(e) == nullptr) return;
+        for (const ModelRoomBox& b : modelRoomsOf(ctx.world, e))
+            if (b.holds(c.position)) { holdLightToRoom(b, c); return; }
+    };
     ctx.world.each<PrefabLamps>([&](Entity e, PrefabLamps& own) {   // (a lamp post's: always there, its kind rides dusk)
         for (const PrefabLamp& l : own.lamps) {
             Vec3 at;
@@ -258,6 +265,7 @@ void PrefabUseSystem::render(FrameContext& ctx) {
             if (c.kind < 0 || !modelMarkerWorld(ctx.world, e, l.at, at, turn)) continue;
             c.position = at;
             c.direction = turn.rotate(Vec3(0, 0, 1));
+            keepToRoom(e, c);
             lamps.push_back(c);
         }
     });
@@ -292,6 +300,7 @@ void PrefabUseSystem::render(FrameContext& ctx) {
             if (c.kind < 0) continue;
             c.position = at;
             c.direction = turn.rotate(Vec3(0, 0, 1));
+            keepToRoom(e, c);
             lamps.push_back(c);
         }
     });

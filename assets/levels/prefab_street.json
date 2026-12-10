@@ -1,5 +1,5 @@
 {
- "_note": "PREFAB STREET (#191): four hand-drawn blocks either side of a street and a cross street, grown by the city's own lot and building machinery (citysim.blocks), one quarter of each kind. The buildings, their rooms, stairs and furniture are the city's. Four more blocks to the east are each named a recipe (citysim.recipeAt): a hospital, a school, a mall, and a block of ranch houses lot by lot. The test bed for placing prefabs in real interiors (docs/model-record-design.md, \"One catalog\"). West of the buildings: a playground and a park laid out by hand from prefabs (swings, slides, a roundabout, seesaws; a fountain, benches, picnic tables).",
+ "_note": "PREFAB STREET (#191): four hand-drawn blocks either side of a street and a cross street, grown by the city's own lot and building machinery (citysim.blocks), one quarter of each kind. The buildings, their rooms, stairs and furniture are the city's. Four more blocks to the east are each named a recipe (citysim.recipeAt): a hospital, a school, a mall, and a block of ranch houses lot by lot. The test bed for placing prefabs in real interiors (docs/model-record-design.md, \"One catalog\"). West of the buildings: a playground and a park laid out by hand from prefabs (swings, slides, a roundabout, seesaws; a fountain, benches, picnic tables). THE TEST WORLD for GI, rain and ray tracing (room-probes plan step 0): south of the street two three-storey offices, one all glass (the block at 18, -82) and one with punched windows (at -18, -82), each by its block's recipeAt floors and curtain, a green floor and a red wall beside it for colour bleed, two street lamps; the island's sky and cloud deck (the weather sim brings its storms here too; scripts set `weather clear now` for a repeatable shot), a parked sedan by the parking bays, the clock at 14:00 (speed 0). Named spots in prefab_street.json.cameras.json. West of the offices, three CORNELL BOXES (cornell_box.lua, ADR-0652), each a model's own room with room probes: A the classic, its doorway to the north, lit only by its ceiling lamp; B with a window turned to the 14:00 sun and no lamp (the sun's bounce); C lit, with a mirror ball for the short block. West of the boxes, the CORNELL HOUSE (recipe cornell_house, ADR-0655): a debug building of the city's own grammar, two storeys of rooms in a row down a hall (floor_programs.lua cornell_house) -- a sun room on a blue floor, a dark room lit only through its doorway, the Cornell room (red and green walls, one ceiling panel, the turned blocks); upstairs a room on an orange floor and an unlit blue-and-yellow one.",
  "citysim": {
   "blocks": [
    [
@@ -163,6 +163,60 @@
      -172,
      12
     ]
+   ],
+   [
+    [
+     30.0,
+     -70.0
+    ],
+    [
+     6.0,
+     -70.0
+    ],
+    [
+     6.0,
+     -94.0
+    ],
+    [
+     30.0,
+     -94.0
+    ]
+   ],
+   [
+    [
+     -6.0,
+     -70.0
+    ],
+    [
+     -30.0,
+     -70.0
+    ],
+    [
+     -30.0,
+     -94.0
+    ],
+    [
+     -6.0,
+     -94.0
+    ]
+   ],
+   [
+    [
+     -90.0,
+     -70.0
+    ],
+    [
+     -114.0,
+     -70.0
+    ],
+    [
+     -114.0,
+     -106.0
+    ],
+    [
+     -90.0,
+     -106.0
+    ]
    ]
   ],
   "buildLots": true,
@@ -235,7 +289,7 @@
     }
    ]
   },
-  "pedestrians": 0,
+  "pedestrians": 8,
   "prefabDoors": "building_doors.lua",
   "prefabSwaps": "prefab_swaps.lua",
   "recipeAt": [
@@ -278,48 +332,43 @@
     ],
     "recipe": "high_school",
     "whole": true
+   },
+   {
+    "at": [
+     18.0,
+     -82.0
+    ],
+    "recipe": "office_midrise",
+    "whole": true,
+    "floors": 3,
+    "curtain": true
+   },
+   {
+    "at": [
+     -18.0,
+     -82.0
+    ],
+    "recipe": "office_midrise",
+    "whole": true,
+    "floors": 3,
+    "curtain": false
+   },
+   {
+    "at": [
+     -102.0,
+     -88.0
+    ],
+    "recipe": "cornell_house",
+    "whole": true,
+    "floors": 1
    }
   ],
   "seed": 11,
-  "sidewalk": 0.0
+  "sidewalk": 0.0,
+  "graph": "assets/lanelab/prefab_street.json",
+  "vehicles": "vehicles.lua"
  },
  "entities": [
-  {
-   "id": 1,
-   "material": {
-    "albedo": [
-     0.42,
-     0.44,
-     0.4
-    ],
-    "checkerboard": false,
-    "emission": [
-     0,
-     0,
-     0
-    ],
-    "metallic": 0.0,
-    "opacity": 1.0,
-    "roughness": 1.0
-   },
-   "name": "ground",
-   "physics": {
-    "friction": 0.9,
-    "motion": "static",
-    "restitution": 0.0
-   },
-   "position": [
-    -60,
-    -0.2,
-    -10
-   ],
-   "shape": "box",
-   "size": [
-    760,
-    0.4,
-    290
-   ]
-  },
   {
    "file": "prefab_town.lua",
    "id": 2,
@@ -327,45 +376,73 @@
    "opts": {
     "grounds": [
      {
-      "d": 112,
-      "kind": "paving",
-      "w": 8,
-      "x": 0,
-      "z": 0
-     },
-     {
-      "d": 132,
+      "d": 58,
       "kind": "paving",
       "w": 8,
       "x": 78,
-      "z": 0
+      "z": -37
      },
      {
-      "d": 172,
+      "d": 58,
+      "kind": "paving",
+      "w": 8,
+      "x": 78,
+      "z": 37
+     },
+     {
+      "d": 88,
       "kind": "paving",
       "w": 8,
       "x": 156,
-      "z": -10
+      "z": -52
+     },
+     {
+      "d": 68,
+      "kind": "paving",
+      "w": 8,
+      "x": 156,
+      "z": 42
      },
      {
       "x": -74,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -74,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
       "x": -122,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -122,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
       "x": -164,
-      "z": 0,
+      "z": -32,
       "w": 8,
-      "d": 112,
+      "d": 48,
+      "kind": "paving"
+     },
+     {
+      "x": -164,
+      "z": 32,
+      "w": 8,
+      "d": 48,
       "kind": "paving"
      },
      {
@@ -475,16 +552,29 @@
      }
     ],
     "rooms": [],
-    "street": {
-     "half": 4,
-     "walk": 4,
-     "x0": -424,
-     "x1": 276
-    },
+    "street": false,
     "style": "stucco"
    },
    "seed": 1,
    "shape": "script"
+  },
+  {
+   "id": 202,
+   "name": "the roads",
+   "shape": "road",
+   "position": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "road": {
+    "builder": "lanes",
+    "graph": "assets/lanelab/prefab_street.json",
+    "sidewalks": {
+     "collector": 4.0,
+     "local": 3.0
+    }
+   }
   },
   {
    "name": "site / playground / fence (iron)",
@@ -3446,9 +3536,162 @@
     12
    ],
    "id": 197
+  },
+  {
+   "id": 198,
+   "name": "gi_green_floor",
+   "shape": "box",
+   "position": [
+    38.0,
+    0.02,
+    -82.0
+   ],
+   "size": [
+    8.0,
+    0.04,
+    14.0
+   ],
+   "material": {
+    "albedo": [
+     0.1,
+     0.55,
+     0.12
+    ],
+    "metallic": 0.0,
+    "roughness": 0.9,
+    "opacity": 1.0,
+    "emission": [
+     0,
+     0,
+     0
+    ],
+    "checkerboard": false
+   },
+   "physics": {
+    "motion": "static",
+    "friction": 0.9,
+    "restitution": 0.0
+   }
+  },
+  {
+   "id": 199,
+   "name": "gi_red_wall",
+   "shape": "box",
+   "position": [
+    44.5,
+    2.0,
+    -82.0
+   ],
+   "size": [
+    0.4,
+    4.0,
+    14.0
+   ],
+   "material": {
+    "albedo": [
+     0.7,
+     0.06,
+     0.05
+    ],
+    "metallic": 0.0,
+    "roughness": 0.85,
+    "opacity": 1.0,
+    "emission": [
+     0,
+     0,
+     0
+    ],
+    "checkerboard": false
+   },
+   "physics": {
+    "motion": "static",
+    "friction": 0.9,
+    "restitution": 0.0
+   }
+  },
+  {
+   "id": 200,
+   "name": "gi_lamp_north",
+   "shape": "prefab",
+   "prefab": "street_lamp",
+   "position": [
+    36.0,
+    0,
+    -72.0
+   ]
+  },
+  {
+   "id": 201,
+   "name": "gi_lamp_south",
+   "shape": "prefab",
+   "prefab": "street_lamp",
+   "position": [
+    36.0,
+    0,
+    -92.0
+   ]
+  },
+  {
+   "id": 203,
+   "name": "cornell / A classic, lit by its lamp",
+   "shape": "prefab",
+   "prefab": "cornell_box",
+   "position": [
+    -46.0,
+    0.0,
+    -78.0
+   ]
+  },
+  {
+   "id": 204,
+   "name": "cornell / B the sun through its window, no lamp",
+   "shape": "prefab",
+   "prefab": "cornell_box_sun",
+   "position": [
+    -62.0,
+    0.0,
+    -78.0
+   ],
+   "orientation": {
+    "axis": [
+     0,
+     1,
+     0
+    ],
+    "angleDeg": 150
+   }
+  },
+  {
+   "id": 205,
+   "name": "cornell / C lit, a mirror ball",
+   "shape": "prefab",
+   "prefab": "cornell_box_mirror",
+   "position": [
+    -78.0,
+    0.0,
+    -78.0
+   ]
   }
  ],
  "environment": {
+  "clouds": {
+   "bottom": 900,
+   "coverage": 0.38,
+   "density": 0.05,
+   "lightSteps": 6,
+   "noiseScale": 0.0007,
+   "steps": 96,
+   "top": 1600,
+   "wind": 14
+  },
+  "fog": {
+   "density": 0.00016
+  },
+  "sky": {
+   "aerial": 4.0,
+   "model": "scattering",
+   "turbidity": 2.0
+  },
   "skyColor": [
    0.55,
    0.68,
@@ -3488,5 +3731,27 @@
   ]
  },
  "version": 1,
- "watch_scripts": true
+ "watch_scripts": true,
+ "dayNight": {
+  "timeOfDay": 0.5833,
+  "speed": 0.0,
+  "weather": "clear"
+ },
+ "render": {
+  "gi": {
+   "on": true
+  }
+ },
+ "vehicles": [
+  {
+   "position": [
+    -11.0,
+    0.5,
+    -2.6
+   ],
+   "recipe": "sedan",
+   "seed": 1,
+   "yaw": 90
+  }
+ ]
 }

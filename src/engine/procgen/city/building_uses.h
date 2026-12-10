@@ -21,6 +21,10 @@ std::string floorUseFor(const std::string& recipe, const std::string& placeType)
 // Whether building_uses.lua lists the recipe by name (else its place type's default stands).
 bool floorUseListed(const std::string& recipe);
 
+// Whether building_uses.lua marks the recipe a DEBUG building (`debug = true`): a test building a level places by name
+// (citysim.recipeAt), which no city table rolls (the Cornell house).
+bool recipeIsDebug(const std::string& recipe);
+
 // Bumped each time building_uses.lua is (re)read: an interior grown before a change can be grown again.
 int buildingUsesGeneration();
 

@@ -234,6 +234,20 @@ struct TerrainParams {
         double penDeg = -1e9, penLength = 2600.0, penWidth = 900.0;   // penDeg < -1e8: none
         double cliffFromDeg = 0.0, cliffToDeg = 0.0, cliffHeight = 0.0;
         double plainHeight = 14.0, shelfDepth = 45.0;
+        // THE SEABED (ADR-0631): when on, the sea floor is a real one instead of the one flat shelf -- the beach's
+        // concave equilibrium profile (Dean 1991: depth grows as the distance offshore to the 2/3) out across the
+        // shelf to shelfDepth at shelfWidth, then the continental slope down to the ocean floor at oceanDepth over
+        // slopeWidth; on the shelf, sandbars along the coast (the first barFirst out, each next barGrowth times as far,
+        // barHeight high and barWidth wide, broken along the shore) and reefs (patches of a warped fbm rising to reefTop below the
+        // surface over reefCover of the shelf between reefFrom and reefTo offshore, in patches). Off: the flat shelf, as before.
+        // Land (above the sea) is untouched either way.
+        struct Seabed {
+            bool on = false;
+            double shelfWidth = 1500.0, slopeWidth = 8000.0, oceanDepth = 3000.0, faceSoft = 60.0;
+            int bars = 2;
+            double barFirst = 120.0, barGrowth = 1.9, barHeight = 2.0, barWidth = 25.0, barBreak = 0.45;   // (a bar must outgrow the beach's slope to leave a trough behind it)
+            double reefCover = 0.12, reefScale = 0.003, reefTop = 1.2, reefFrom = 150.0, reefTo = 1400.0;
+        } seabed;
     } island;
 
     // Cut/fill footprints (ADR-0038): where a city road or block sits, the raw
@@ -302,6 +316,12 @@ double terrainBaseHeight(const TerrainParams& params, const Noise& noise,
 // The island's land field at (x, z): 0 on the coast, positive inland (about 1 at the centre),
 // negative at sea. Meaningful only with params.island.on.
 double islandLand(const TerrainParams& params, const Noise& noise, double worldX, double worldZ);
+// ...and how far out to sea (x, z) lies, metres from the coast (about: the outline's field scaled by the radius; the
+// peninsula's by its width), 0 on land. The land field saturates a little way out (the lobe's open sea), so it cannot
+// say how far out the sea is; this can (the seabed, ADR-0631).
+double islandOffshore(const TerrainParams& params, const Noise& noise, double worldX, double worldZ);
+// The seabed's reefs at (x, z): 0..1, 0 off the reefs or with no seabed (ADR-0631; the ground cover's rock)
+double seabedReefAt(const TerrainParams& params, const Noise& noise, double worldX, double worldZ);
 
 // Sample a smooth spine polyline from authored control points (Catmull-Rom) for
 // TerrainParams::rangeSpine. Points are (x, 0, z).
