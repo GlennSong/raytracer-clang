@@ -412,6 +412,8 @@ public:
     // lane car looks for them along its way. Replaced whole; written before the tick.
     void setThingsOnRoad(std::vector<RoadThing> things) { things_ = std::move(things); }
     const std::vector<RoadThing>& thingsOnRoad() const { return things_; }
+    // ...and everything the drivers looked for this tick: those, and the undriven cars standing on lanes (plan)
+    const std::vector<RoadThing>& seenThings() const { return seenThings_; }
     // WHAT A CARRIED CAR SEES IN ITS WAY this tick, as the host's physics found it (not found: nothing). Written before
     // the tick, read by the car's next decision; a carried car with nothing written sees nothing.
     void seeAhead(CarId car, const ThingAhead& seen) { seen_[car] = seen; }

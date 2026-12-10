@@ -539,18 +539,6 @@
       "seed": 71
     }
   ],
-  "vehicles": [
-    {
-      "position": [
-        70.0,
-        12.0,
-        70.0
-      ],
-      "recipe": "sedan",
-      "seed": 1,
-      "yaw": 0
-    }
-  ],
   "terrain": {
     "_comment": "Written by `city_plan level-world assets/city_plans/ci_town.json`: the brief's world, which the city's ground grid is built on. Edit the brief, not this. The forest block is river_town's (ADR-0511) made small: one wood of 450 m outside the ring to the north-west, 4 species and 4 rock families, one variant each, so it loads in seconds; added by hand (ADR-0670).",
     "cdlod": {
