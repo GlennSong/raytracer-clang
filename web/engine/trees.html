@@ -709,9 +709,9 @@
     with the city's bands, through the same <code>recipeTreeParts</code> path the forest uses, and from the same tree
     cache. Street trees use the oak and beech at young age (about 10 m, three storeys), the maple and the coconut palm.
     Parks get a mix. ADR-0201 filled out the young broadleaves, which had looked like tufts on bare forks, and
-    ADR-0218 added the royal palm and made the switch a level setting: <code>citysim.recipeTrees</code>, with
-    <code>RT_STREET_RECIPES=1/0</code> to override it for an A/B. Kinds with no recipe yet (monkeypod, poinciana,
-    jacaranda, plumeria) stay real_tree.</p>
+    ADR-0218 added the royal palm. Since ADR-0670 every level's city trees are recipes: the old switch
+    (<code>citysim.recipeTrees</code>, <code>RT_STREET_RECIPES</code>) is gone with the old palms. Kinds with no recipe
+    yet (monkeypod, poinciana, jacaranda, plumeria) stay real_tree.</p>
 
   <h2>Tools and labs</h2>
   <ul>
@@ -746,7 +746,6 @@
     <tr><th>Switch</th><th>What it does</th></tr>
     <tr><td><code>RT_FOREST_RECIPES=1 / 0.5 / 0</code></td><td>Grow a real_tree forest's kinds as recipes, a share of them, or none</td></tr>
     <tr><td><code>RT_FOREST_RECIPE_AGE</code></td><td>Pin one age for a recipes forest</td></tr>
-    <tr><td><code>RT_STREET_RECIPES=1 / 0</code></td><td>City street and park trees as recipes (over <code>citysim.recipeTrees</code>)</td></tr>
     <tr><td><code>RT_TREE_CACHE=0</code>, <code>RT_TREE_CACHE_MAX_GB</code>, <code>RT_TREE_CACHE_DIR</code></td><td>The tree cache</td></tr>
     <tr><td><code>RT_IMPOSTOR_VIEWS=0</code>, <code>RT_IMPOSTOR_SELF_SHADOW=0</code>, <code>RT_IMPOSTOR_DUMP=path.png</code></td><td>Impostor A/Bs and the atlas dump</td></tr>
     <tr><td><code>RT_FOREST_DUMP=path</code>, <code>RT_FOREST_WHY=1</code></td><td>Every tree as <code>x z alt species</code>; density factors per 100 m of altitude</td></tr>

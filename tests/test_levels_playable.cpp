@@ -725,14 +725,14 @@ TEST_CASE(level_census_every_floorplan_conforms_to_the_drawn_ground) {
         // agent_lab is river_town's town (its road file a near copy of river_town's since a348ed61) and carries the same house:
         // on CI since 2026-11-13 both levels report one gap of 1.59-1.71 m at (-426.4, 506.5). Keyed by the two names,
         // not by the house's place, because the house moves per compiler and per lots bake (see above).
-        const int residue = (f.name == "river_town.json" || f.name == "agent_lab.json") ? 1 : 0;
+        const int residue = (f.name == "river_town.json" || f.name == "agent_lab.json") ? 1 : 0;   // (labs since ADR-0670: run only by name)
         CHECK(f.censusBurials <= residue);
         CHECK(f.censusGaps <= residue);
     }
     std::printf("    [census] %d levels carry lot buildings:%s\n", lotLevels, lotNames.c_str());
-    // the census must run on real cities, not pass on none: 5 until ADR-0267 deleted the grown levels; the push
-    // run (heavy levels skipped) has metro_v2_test and river_town left of the tracked levels
-    CHECK(lotLevels >= 2);
+    // the census must run on a real city, not pass on none: 5 until ADR-0267 deleted the grown levels; since ADR-0670
+    // the tests' one city is ci_town
+    CHECK(lotLevels >= 1);
 }
 
 // THE MARKER TEST (ground-probes round, device: "if we place these markers in
@@ -1835,7 +1835,7 @@ void printCityFacts(const CityFacts& f) {
 // Every shipped city, whichever builder paved it, publishes what the engine reads.
 TEST_CASE(every_builder_publishes_a_complete_city) {
     // One level per builder. Adding a builder means adding a level here.
-    const char* kCities[] = {"ci_town.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         const CityFacts f = gatherCityFacts(name);
@@ -1961,7 +1961,7 @@ void note(RoadIntrusion& r, const std::vector<const engine::RoadDeckField*>& dec
 }  // namespace
 
 TEST_CASE(city_furniture_never_stands_in_a_road) {
-    const char* kCities[] = {"ci_town.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2018,6 +2018,9 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
             std::set<std::pair<long long, long long>> seen;
             world.each<Renderable, Transform>([&](Entity, Renderable& r, Transform& t) {
                 if (r.drawClass != DrawClass::Scenery || !(r.renderLayer & engine::LayerFoliage)) return;
+                // (a WORLD-SPACE mesh stands at the origin: the forest's far cells and their shadow cards, many trees'
+                // impostors in one mesh, not a tree -- read as "a tree at (0, 0)" once ci_town grew a wood, ADR-0670)
+                if (t.position.x == 0.0 && t.position.y == 0.0 && t.position.z == 0.0) return;
                 if (!seen.insert({std::llround(t.position.x * 100), std::llround(t.position.z * 100)}).second)
                     return;   // the leaves of a tree already counted
                 note(scatter, decks, t.position.x, t.position.z, 0.0, &plan);
@@ -2076,15 +2079,15 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
 // against the road as drawn (DrawnRoad::topAt: the highest drawn surface at or below a metre over the foot), a second
 // producer. A foot more than kFootOff off the surface is sunk or floating; one more than kOnADeck over the
 // terrain stands on a deck, and those are counted on their own so the deck case is seen to be measured.
-TEST_CASE(level_river_town_street_furniture_and_probes_stand_on_the_drawn_road) {
-    if (!levelPicked("river_town.json")) return;
+TEST_CASE(level_ci_town_street_furniture_and_probes_stand_on_the_drawn_road) {
+    if (!levelPicked("ci_town.json")) return;
     constexpr double kFootOff = 0.30, kOnADeck = 2.0;
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(levelsDir() + "/river_town.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(levelsDir() + "/ci_town.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     const engine::DrawnRoad drawn = engine::gatherDrawnRoad(world, true);
@@ -2151,7 +2154,7 @@ TEST_CASE(level_river_town_street_furniture_and_probes_stand_on_the_drawn_road) 
 // ============================================================================
 
 TEST_CASE(front_doors_face_their_street) {
-    const char* kCities[] = {"ci_town.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2258,7 +2261,7 @@ TEST_CASE(front_doors_face_their_street) {
 // ============================================================================
 
 TEST_CASE(scenery_is_planted_on_the_ground) {
-    const char* kCities[] = {"ci_town.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2320,6 +2323,9 @@ TEST_CASE(scenery_is_planted_on_the_ground) {
             std::set<std::pair<long long, long long>> seen;
             world.each<Renderable, Transform>([&](Entity, Renderable& r, Transform& t) {
                 if (r.drawClass != DrawClass::Scenery || !(r.renderLayer & engine::LayerFoliage)) return;
+                // (a WORLD-SPACE mesh stands at the origin: the forest's far cells and their shadow cards, many trees'
+                // impostors in one mesh, not a tree -- read as "a tree at (0, 0)" once ci_town grew a wood, ADR-0670)
+                if (t.position.x == 0.0 && t.position.y == 0.0 && t.position.z == 0.0) return;
                 if (!seen.insert({std::llround(t.position.x * 100), std::llround(t.position.z * 100)}).second)
                     return;
                 const double ground = engine::lodSurfaceHeight(cfg->params, noise, t.position.x, t.position.z,
@@ -2413,7 +2419,7 @@ std::vector<std::vector<uint32_t>> meshPieces(const RenderMesh& m) {
 }  // namespace
 
 TEST_CASE(lot_dressing_is_planted_on_the_ground) {
-    const char* kCities[] = {"ci_town.json", "river_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2681,7 +2687,7 @@ TEST_CASE(lot_dressing_is_planted_on_the_ground) {
 // laid, how many buildings stand, and what share of the block they cover — so a thin block names
 // itself with its size and shape.
 TEST_CASE(block_census_lots_per_block) {
-    const char* kCities[] = {"river_town.json", "ci_town.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!levelPicked(name)) continue;   // RT_LEVELS=a,b picks among them
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2787,11 +2793,10 @@ TEST_CASE(editor_save_keeps_the_road_signs_entity) {
 // rivers and lakes with a level per vertex. A triangle whose corners disagree by metres is a spike -- a
 // sheet of water tilted down into the ground. Rivers fall gently and a lake is flat, so no triangle of the
 // island's water may span more than a few metres of level.
-TEST_CASE(island_water_surface_has_no_spikes) {
-    if (skipHeavy()) { std::printf("    skipped: loads island_8_nature (heavy, RT_LEVEL_TESTS_SKIP_HEAVY)\n"); return; }
-    // (RT_WATER_LEVEL=name: another level's water, for the debug reports below -- island_8_nature's rivers, say)
+TEST_CASE(water_surface_has_no_spikes) {
+    // (RT_WATER_LEVEL=name: another level's water, for the debug reports below -- river_town's rivers, say)
     const char* waterLevel = std::getenv("RT_WATER_LEVEL");
-    std::ifstream in(levelsDir() + "/" + (waterLevel ? std::string(waterLevel) : std::string("island_8_nature")) + ".json");
+    std::ifstream in(levelsDir() + "/" + (waterLevel ? std::string(waterLevel) : std::string("ci_town")) + ".json");
     CHECK(in.good());
     if (!in.good()) return;
     const json root = json::parse(in);
@@ -2857,9 +2862,8 @@ TEST_CASE(island_water_surface_has_no_spikes) {
 // in the level's graph, every 4 m along its planned profile, where it is inside a river's banks -- its height against
 // the water there. A road lower than the water is under the river. Printed, not gated: where to stand.
 TEST_CASE(level_print_roads_under_the_water) {
-    if (skipHeavy()) { std::printf("    skipped: island_8_nature (heavy, RT_LEVEL_TESTS_SKIP_HEAVY)\n"); return; }
     const char* other = std::getenv("RT_UNDER_LEVEL");   // (another level by name: a re-plan before it is merged)
-    std::ifstream in(levelsDir() + "/" + (other ? std::string(other) : std::string("island_8_nature")) + ".json");
+    std::ifstream in(levelsDir() + "/" + (other ? std::string(other) : std::string("ci_town")) + ".json");
     CHECK(in.good());
     if (!in.good()) return;
     const json root = json::parse(in);
@@ -2911,7 +2915,7 @@ TEST_CASE(level_print_roads_under_the_water) {
 // height with the DRAWN ground half a metre past it. Printed, not gated, until the grading is fixed:
 // counts, the worst gaps and where to stand.
 TEST_CASE(level_print_road_edges_meet_the_ground) {
-    const char* kCities[] = {"river_town.json", "ci_town.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3117,7 +3121,7 @@ TEST_CASE(level_print_road_edges_meet_the_ground) {
 // OUTERMOST tread against what is really there: the drawn terrain (finest leaf tile) or a paved plate /
 // sidewalk collider at most 0.5 m over the step's bottom, whichever is higher. Printed, not gated.
 TEST_CASE(level_print_entrance_steps_meet_the_ground) {
-    const char* kCities[] = {"river_town.json", "ci_town.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3172,7 +3176,7 @@ TEST_CASE(level_print_entrance_steps_meet_the_ground) {
 // lot remains there"). Every building whose plan comes within 5 m of a freeway or ramp carriageway edge (at-grade
 // or not), nearest first. Printed, not gated.
 TEST_CASE(level_print_buildings_by_the_freeway) {
-    const char* kCities[] = {"ci_town.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3222,7 +3226,7 @@ TEST_CASE(level_print_buildings_by_the_freeway) {
 // above the ground storey, from the records' params), their tallest, and how many of them kept a door
 // (enterable = the core fit every tier). Printed, not gated.
 TEST_CASE(level_print_skyline_by_recipe) {
-    const char* kCities[] = {"ci_town.json", "island_8_nature.json"};
+    const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
         if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
@@ -3514,7 +3518,7 @@ TEST_CASE(level_print_shop_interiors) {
     World world;
     RenderView view;
     const char* lvl = std::getenv("RT_CENSUS_LEVEL");
-    CHECK(LevelLoader::load(lvl ? std::string(lvl) : std::string("assets/levels/island_8_nature.json"), world, *renderer,
+    CHECK(LevelLoader::load(lvl ? std::string(lvl) : std::string("assets/levels/ci_town.json"), world, *renderer,
                             view, assets, false));
     const CityBuildings* cb = nullptr;
     world.each<CityBuildings>([&](Entity, CityBuildings& c) { cb = &c; });
@@ -3630,13 +3634,13 @@ TEST_CASE(level_print_shop_interiors) {
 // is not one a car drives up. A RATCHET (2026-11-07): river_town's worst is 65.5 % at (393, 274), where a viaduct
 // comes down into an at-grade junction in a few metres (the roads' to fix: the elevated street needs its ramp before
 // the junction); the check holds it from getting worse until then, and the 15 % line is owed.
-TEST_CASE(level_river_town_streets_are_drivable_grades) {
+TEST_CASE(level_ci_town_streets_are_drivable_grades) {
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    CHECK(LevelLoader::load(levelsDir() + "/river_town.json", world, *renderer, view, assets, /*editorMode=*/false));
+    CHECK(LevelLoader::load(levelsDir() + "/ci_town.json", world, *renderer, view, assets, /*editorMode=*/false));
     const engine::RoadGraph nav = modelStreetGraph(world);
     std::vector<const engine::RoadDeckField*> decks;
     world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { decks.push_back(&d.field); });

@@ -1,10 +1,13 @@
 #include "tree_cache.h"
 
+#include <array>
+
 #include "../bundle/binary_stream.h"
 #include "../bundle/bundle.h"
 #include "../bundle/codecs.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -93,7 +96,7 @@ bool cacheOff() {
 std::string pathFor(uint64_t key) { return treeCacheDir() + "/" + bundle::hex16(key) + ".tree"; }
 std::string impostorPathFor(uint64_t key) { return treeCacheDir() + "/" + bundle::hex16(key) + ".imp"; }
 const char kImpostorMagic[4] = {'I', 'M', 'P', 'V'};
-constexpr uint32_t kImpostorCacheVersion = 1;
+constexpr uint32_t kImpostorCacheVersion = 2;   // 2: every slot field (the forest's crossed cards too, ADR-0670)
 
 // KEPT TO A SIZE (a commit is a new key: an island's species are ~1 GB a build, and nothing else deletes them -- the
 // level bundles once reached 517 GB that way): after a write, the least recently USED files (a read touches its file)
@@ -196,6 +199,12 @@ bool saveRecipeSpecies(uint64_t key, const std::vector<std::vector<RecipeTreeLev
     return writeWhole(pathFor(key), w.bytes);
 }
 
+// every field of a slot, in the file's order: the crossed cards' pictures and the many views'
+static std::array<double*, 20> slotFields(ImpostorSlot& sl) {
+    return {&sl.u0, &sl.v0, &sl.u1, &sl.v1, &sl.sv0, &sl.sv1, &sl.tu0, &sl.tv0, &sl.tu1, &sl.tv1, &sl.halfW, &sl.height,
+            &sl.crownBase, &sl.vu0, &sl.vv0, &sl.cellU, &sl.cellV, &sl.Rb, &sl.Hh, &sl.centreY};
+}
+
 bool loadImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale, ImpostorViewAtlas& atlas,
                           std::vector<ImpostorSlot>& slots) {
     if (key == 0) return false;
@@ -216,9 +225,8 @@ bool loadImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale
     if (got.colour.size() != static_cast<std::size_t>(w) * h * 4 || got.normal.size() != got.colour.size()) return false;
     std::vector<ImpostorSlot> s(n);
     for (ImpostorSlot& sl : s)
-        if (!r.get(sl.centreY) || !r.get(sl.Rb) || !r.get(sl.Hh) || !r.get(sl.vu0) || !r.get(sl.vv0) || !r.get(sl.cellU) ||
-            !r.get(sl.cellV))
-            return false;
+        for (double* v : slotFields(sl))
+            if (!r.get(*v)) return false;
     atlas = std::move(got);
     slots = std::move(s);
     std::error_code ec;   // (used: the pruning keeps it)
@@ -236,8 +244,8 @@ bool saveImpostorPictures(uint64_t key, int cellW, int cellH, double colourScale
     w.putVec(atlas.colour);
     w.putVec(atlas.normal);
     w.put<uint32_t>(static_cast<uint32_t>(slots.size()));
-    for (const ImpostorSlot& sl : slots)
-        for (double v : {sl.centreY, sl.Rb, sl.Hh, sl.vu0, sl.vv0, sl.cellU, sl.cellV}) w.put<double>(v);
+    for (ImpostorSlot sl : slots)
+        for (double* v : slotFields(sl)) w.put<double>(*v);
     return writeWhole(impostorPathFor(key), w.bytes);
 }
 

@@ -1,7 +1,7 @@
 {
   "version": 1,
   "name": "ci_town",
-  "_comment": "CI TOWN (ADR-0601, #371): the push CI's city, from assets/city_plans/ci_town.json. The terrain and water blocks are written by `city_plan level-world assets/city_plans/ci_town.json` (edit the brief, not them). The player starts beside an enterable building; the spot is set once the lots are baked.",
+  "_comment": "CI TOWN (ADR-0601, #371): the push CI's city, from assets/city_plans/ci_town.json. The terrain and water blocks are written by `city_plan level-world assets/city_plans/ci_town.json` (edit the brief, not them). The player starts beside an enterable building; the spot is set once the lots are baked. ADR-0670: the island's features at a town's size (coast, river, forest, ring freeway with a spur to Southby, rail loop) so the cases that loaded island_8_nature run here.",
   "citysim": {
     "buildChance": 0.9,
     "buildLots": true,
@@ -10,7 +10,7 @@
     "busStops": 16,
     "buses": 0,
     "cars": -1,
-    "carsPerLaneKm": 35.0,
+    "carsPerLaneKm": 10.0,
     "debugWidgets": false,
     "detailDistance": 300,
     "dormancy": true,
@@ -41,7 +41,140 @@
             0.0,
             0.0
           ],
-          "kind": "financial"
+          "kind": "financial",
+          "_place": "ci_town",
+          "limits": [
+            [
+              [
+                400.0,
+                0.0
+              ],
+              [
+                392.3,
+                78.0
+              ],
+              [
+                369.6,
+                153.1
+              ],
+              [
+                332.6,
+                222.2
+              ],
+              [
+                282.8,
+                282.8
+              ],
+              [
+                222.2,
+                332.6
+              ],
+              [
+                153.1,
+                369.6
+              ],
+              [
+                78.0,
+                392.3
+              ],
+              [
+                0.0,
+                400.0
+              ],
+              [
+                -78.0,
+                392.3
+              ],
+              [
+                -153.1,
+                369.6
+              ],
+              [
+                -222.2,
+                332.6
+              ],
+              [
+                -282.8,
+                282.8
+              ],
+              [
+                -332.6,
+                222.2
+              ],
+              [
+                -369.6,
+                153.1
+              ],
+              [
+                -392.3,
+                78.0
+              ],
+              [
+                -400.0,
+                0.0
+              ],
+              [
+                -392.3,
+                -78.0
+              ],
+              [
+                -369.6,
+                -153.1
+              ],
+              [
+                -332.6,
+                -222.2
+              ],
+              [
+                -282.8,
+                -282.8
+              ],
+              [
+                -222.2,
+                -332.6
+              ],
+              [
+                -153.1,
+                -369.6
+              ],
+              [
+                -78.0,
+                -392.3
+              ],
+              [
+                -0.0,
+                -400.0
+              ],
+              [
+                78.0,
+                -392.3
+              ],
+              [
+                153.1,
+                -369.6
+              ],
+              [
+                222.2,
+                -332.6
+              ],
+              [
+                282.8,
+                -282.8
+              ],
+              [
+                332.6,
+                -222.2
+              ],
+              [
+                369.6,
+                -153.1
+              ],
+              [
+                392.3,
+                -78.0
+              ]
+            ]
+          ]
         },
         {
           "at": [
@@ -56,6 +189,146 @@
             -160.0
           ],
           "kind": "residential"
+        },
+        {
+          "_place": "Southby",
+          "at": [
+            -62.0,
+            1118.0
+          ],
+          "kind": "oldtown",
+          "limits": [
+            [
+              [
+                258.0,
+                1118.0
+              ],
+              [
+                251.9,
+                1180.4
+              ],
+              [
+                233.6,
+                1240.5
+              ],
+              [
+                204.1,
+                1295.8
+              ],
+              [
+                164.3,
+                1344.3
+              ],
+              [
+                115.8,
+                1384.1
+              ],
+              [
+                60.5,
+                1413.6
+              ],
+              [
+                0.4,
+                1431.9
+              ],
+              [
+                -62.0,
+                1438.0
+              ],
+              [
+                -124.4,
+                1431.9
+              ],
+              [
+                -184.5,
+                1413.6
+              ],
+              [
+                -239.8,
+                1384.1
+              ],
+              [
+                -288.3,
+                1344.3
+              ],
+              [
+                -328.1,
+                1295.8
+              ],
+              [
+                -357.6,
+                1240.5
+              ],
+              [
+                -375.9,
+                1180.4
+              ],
+              [
+                -382.0,
+                1118.0
+              ],
+              [
+                -375.9,
+                1055.6
+              ],
+              [
+                -357.6,
+                995.5
+              ],
+              [
+                -328.1,
+                940.2
+              ],
+              [
+                -288.3,
+                891.7
+              ],
+              [
+                -239.8,
+                851.9
+              ],
+              [
+                -184.5,
+                822.4
+              ],
+              [
+                -124.4,
+                804.1
+              ],
+              [
+                -62.0,
+                798.0
+              ],
+              [
+                0.4,
+                804.1
+              ],
+              [
+                60.5,
+                822.4
+              ],
+              [
+                115.8,
+                851.9
+              ],
+              [
+                164.3,
+                891.7
+              ],
+              [
+                204.1,
+                940.2
+              ],
+              [
+                233.6,
+                995.5
+              ],
+              [
+                251.9,
+                1055.6
+              ]
+            ]
+          ]
         }
       ]
     },
@@ -279,10 +552,10 @@
     }
   ],
   "terrain": {
-    "_comment": "Written by `city_plan level-world assets/city_plans/ci_town.json`: the brief's world, which the city's ground grid is built on. Edit the brief, not this.",
+    "_comment": "Written by `city_plan level-world assets/city_plans/ci_town.json`: the brief's world, which the city's ground grid is built on. Edit the brief, not this. The forest block is river_town's (ADR-0511) made small: one wood of 450 m outside the ring to the north-west, 4 species and 4 rock families, one variant each, so it loads in seconds; added by hand (ADR-0670).",
     "cdlod": {
       "baked": true,
-      "worldHalf": 800.0
+      "worldHalf": 1600.0
     },
     "erode": false,
     "groundCover": {
@@ -326,22 +599,141 @@
     "noiseScale": 0.003,
     "octaves": 4,
     "resolution": 400,
+    "rivers": {
+      "auto": false,
+      "bankSteep": 4.0,
+      "cell": 16,
+      "courses": [
+        {
+          "_comment": "One river from the west across the town, north of the centre, to the sea in the east.",
+          "points": [
+            [
+              -1500,
+              420
+            ],
+            [
+              -900,
+              380
+            ],
+            [
+              -400,
+              260
+            ],
+            [
+              0,
+              200
+            ],
+            [
+              400,
+              180
+            ],
+            [
+              900,
+              140
+            ],
+            [
+              1500,
+              100
+            ]
+          ],
+          "width": [
+            20,
+            90
+          ]
+        }
+      ],
+      "incisionMax": 4.0,
+      "incisionMin": 2.5,
+      "lakeMinArea": 1000000000000.0,
+      "region": 3600
+    },
     "seed": 371,
-    "size": 1600,
-    "tiltX": -0.004,
-    "warp": 0.2
+    "size": 3200,
+    "tiltX": -0.007,
+    "warp": 0.2,
+    "forest": {
+      "recipes": 0.5,
+      "cell": 256,
+      "coverage": 0.42,
+      "far": 2500,
+      "maxSlopeDeg": 40,
+      "near": 150,
+      "nearFade": 40,
+      "rocks": [
+        {
+          "density": 0.9,
+          "draw": 700,
+          "family": "boulder",
+          "ground": "scree",
+          "size": 2.2,
+          "spacing": 7,
+          "stone": "granite",
+          "variants": 1
+        },
+        {
+          "density": 0.8,
+          "draw": 700,
+          "family": "slab",
+          "ground": "scree",
+          "size": 2.8,
+          "spacing": 14,
+          "stone": "granite",
+          "variants": 1
+        }
+      ],
+      "seed": 8,
+      "shoreClear": 4,
+      "spacing": 7.5,
+      "species": [
+        {
+          "altHi": 600,
+          "altLo": -20,
+          "kind": "oak",
+          "variants": 1,
+          "weight": 1.0
+        },
+        {
+          "altHi": 600,
+          "altLo": -20,
+          "kind": "pine",
+          "variants": 1,
+          "weight": 0.5
+        },
+        {
+          "altHi": 600,
+          "altLo": -20,
+          "kind": "shrub",
+          "understory": true,
+          "variants": 1,
+          "weight": 1.0
+        }
+      ],
+      "standScale": 60,
+      "treeline": 640,
+      "understoryDensity": 0.3,
+      "understorySpacing": 5.0,
+      "within": {
+        "at": [
+          -700,
+          -500
+        ],
+        "radius": 70,
+        "edge": 30
+      },
+      "_comment": "ci_town's wood (ADR-0670): the forest system on a small scale -- one broadleaf, one conifer and the understory, one variant each, every altitude band opened, stands 60 m across so all three grow in a wood of ~200 trees. Every species is the tree fixture's (a variant costs ~0.27 s a load even cached; this level loads ~20 times a run)"
+    }
   },
   "water": {
-    "cell": 12,
+    "cell": 20,
     "color": [
       0.012,
       0.05,
       0.08
     ],
-    "foamBand": 40,
+    "foamBand": 36,
     "opacity": 0.82,
-    "region": 1200,
+    "region": 6000,
     "roughness": 0.04,
-    "seaLevel": -30.0
+    "seaLevel": -8.0
   }
 }

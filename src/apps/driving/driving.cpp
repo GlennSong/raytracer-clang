@@ -170,8 +170,8 @@ RouteClass Driving::routeClass(uint32_t vehicleClass) const {
     cls.laneChanges = settings_.laneChanges;
     // (with the lane change step: no move across planned in a lane too short to make one in, a lane's width over)
     if (changingLanes() && vehicleClass < vehicleClasses_.size())
-        cls.laneChangeLeast = vehicleClasses_.at(vehicleClass).length +
-                              laneMoveShortest(kWidestLaneAcross, vehicleClasses_.at(vehicleClass).tightestTurnRadius);
+        cls.laneChangeLeast = laneChangeLeast(vehicleClasses_.at(vehicleClass).length,
+                                              vehicleClasses_.at(vehicleClass).tightestTurnRadius);
     if (hasRules_) cls.limits = &roadRules_.limitOfPath;   // timed as its cars drive: the rules' limit on each path
     return cls;
 }

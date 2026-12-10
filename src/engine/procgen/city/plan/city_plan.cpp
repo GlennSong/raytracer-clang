@@ -1007,7 +1007,10 @@ CityPlan generatePlan(const Brief& B) {
         landHy = hy;
         const Real sea = B.world.value("seaLevel", 0.0) + landSpec.value("minHeight", 1.5);
         const Real maxSlope = landSpec.value("maxSlope", 0.08), maxRise = landSpec.value("maxRise", 50.0);
-        const Real half = B.size * 0.5 + 200;
+        // the mask reaches the city and 200 m past it -- and, when the brief sites towns at the expressways' ends, the
+        // whole ground grid they are sited in: a town past the mask was "not land" and lost every street (ADR-0670)
+        const Real half = std::max(Real(B.size * 0.5 + 200),
+                                   B.world.contains("towns") ? Real(B.world.value("grid", B.size * 0.5 + 60)) : Real(0));
         land.o = B.center - Vec2(half, half);
         land.n = static_cast<int>(std::ceil(2 * half / land.cell)) + 1;
         const int N = land.n;

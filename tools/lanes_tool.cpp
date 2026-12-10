@@ -39,6 +39,7 @@
 //   lanes_tool junctions <graph.json> [--top N]   the junctions the file's grouping makes (the control plan's where the file
 //                      plans controls, else the layout's), each with its nodes and its size (the most any two nodes lie
 //                      apart), the biggest first (ADR-0418)
+#include "apps/driving/lane_change.h"
 #include "engine/procgen/city/roads/lanes/control_plan.h"   // junctions: findJunctions, the one grouping
 #include "engine/procgen/city/roads/lanes/lanes.h"
 #include "engine/procgen/city/roads/lanes/road_design.h"
@@ -979,11 +980,12 @@ int main(int argc, char** argv) {
             if (model.laneLevel.vehicleTagNames[t] == bv.tag) busClass.tags |= TagMask(1) << t;
         busClass.tightestTurnRadius = bv.turningRadius;
         busClass.topSpeed = 28.0;   // (vehicles.lua's bus)
-        // (as the city sim drives: no lane changes yet, city_sim.cpp DrivingSettings::laneChanges; --lane-changes to plan
-        // for a driving that has them)
+        // --lane-changes: routes may change lanes as the sim's do (city_sim.cpp DrivingSettings::laneChanges), never in a
+        // lane shorter than the sim allows (laneChangeLeast, the driving's own rule: a leg laid here is one it drives)
         busClass.laneChanges = false;
         for (int i = 3; i < argc; ++i)
             if (std::strcmp(argv[i], "--lane-changes") == 0) busClass.laneChanges = true;
+        if (busClass.laneChanges) busClass.laneChangeLeast = driving::laneChangeLeast(bv.length, bv.turningRadius);
         bool where = false;
         for (int i = 3; i < argc; ++i)
             if (std::strcmp(argv[i], "--where") == 0) where = true;

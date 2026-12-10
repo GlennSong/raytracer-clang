@@ -30888,3 +30888,52 @@ None was a P1 (a crash, or a wrong picture on the default path). The night rain'
 **Tests.** Every filter of the areas touched passes: draw_index, test_instancing, test_city_render,
 test_weather_sim, weather, sea, wet, rain, input, gi, room, render, light, taa, prefix, standing, particle, globals,
 vulkan; physics_tests sea, swim, rain. A shot over Saltwood in four directions shows nothing broken.
+
+## ADR-0670: One small test city: ci_town grows the island's features, the island cases move onto it
+
+**What it does.** The tests' city is ci_town alone: a small planned town that now carries every feature the island
+cases tested, so no push test needs island_8_nature (or river_town) loaded. Glenn, 2026-12-09: "we should not use
+saltwood and pick a much smaller level to test all feature/", and of its size: "it's fine if parts of the city are
+sparse and that the freeway ring or train ring is smaller. It's a test after all."
+
+**Glossary.**
+- *ci_town*: the push CI's city (ADR-0601), grown from `assets/city_plans/ci_town.json`.
+- *Spur town*: a second town the planner sites at the end of a freeway spur (`world.towns`); here Southby.
+- *Regional lines*: the X1/X2 bus lines between towns (`lanes_tool buslines --towns --regional`).
+- *Impostor pictures*: the far trees' card images, drawn from each tree variant (ADR-0586).
+
+**ci_town now has.** A city of ~256 buildings inside a 500 m freeway ring; a river through it with 3 bridges and
+quays, running out to a sea coast and beach on the east; Southby, a few blocks at the spur's end; a rail loop on a
+viaduct inside the ring with two stations; one town bus line and X1/X2 calling at both towns; a small wood (oak,
+pine, shrub, ~100 trees). Traffic 10 cars per lane-km (35 filled the ring and spur with 1,778 cars: 78 ms a tick).
+It loads in ~8.4 s warm. The rebuild, in order: `city_plan scene`, `city_plan controls`, `lanes_tool layout`,
+`city_plan level-world`, `city_plan island-rail GRAPH HUBS --offset -45 --write`, `lanes_tool buslines LEVEL --towns
+--regional --lane-changes --write`.
+
+**Fixed on the way.**
+- *A spur town lost every street*: the planner's land mask reached only 200 m past the city, so a town sited at a
+  spur's end was "not land". The mask now covers the towns' grid (`city_plan.cpp`).
+- *Bus lines the sim could not drive*: `lanes_tool buslines --lane-changes` planned lane changes in lanes shorter
+  than the sim allows. Both now use one rule, `driving::laneChangeLeast` (lane_change.h).
+- *The forest drew its impostor pictures on the CPU at every load*, the trees themselves read from the cache:
+  ~0.27 s a variant, most of a small forest's load. Both atlases now live in the tree cache under a key of the
+  forest block, the recipe file, the variant count and the build (tree_cache.h, slot format 2: every field). A load
+  from the cache matches a fresh draw pixel for pixel. Every forest level gains.
+- *The old palms*: the city's trees are recipe trees on every level; `citysim.recipeTrees` and
+  `RT_STREET_RECIPES` are gone (Glenn: "we really need to get rid of these old palm trees").
+- *A tree "in a road" at (0, 0)*: the furniture checks counted the forest's far-cell mesh (world space, at the
+  origin) as a tree. They skip it.
+- *The brain cases' player*: the city's step centres attention on the player's body, over setTierCenter; the cases
+  now move the body (`standPlayerAt`).
+
+**Cases moved.** `test_island_brain.cpp` is `test_city_brain.cpp` (`level_city_brain_runs_every_household`,
+`level_city_parallel_is_repeatable`), `level_island_bus_study` is `level_bus_study`, both on ci_town
+(RT_BRAIN_LEVEL / RT_STUDY_LEVEL run the island as a study). The water, print and kCities cases, and river_town's
+grades and street-furniture cases, run on ci_town.
+
+**Not in ci_town, on purpose.** Every tree species: a species costs about 1 s a load even cached, and ci_town loads
+~20 times a run; species belong to one tree fixture loaded once.
+
+**Owed.** #393 (small blocks leave buses 60% of the lanes: one town line), #394 (cached trees differ slightly from
+fresh), #395 (driving costs ~29 µs a car a tick). The level folders (scenes / tests / labs), river_town's remaining
+cases (near tier, bus rides, road model, crowd), and the walk over every shipped level are the next step.

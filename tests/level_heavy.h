@@ -1,7 +1,7 @@
 #ifndef RT_TESTS_LEVEL_HEAVY_H
 #define RT_TESTS_LEVEL_HEAVY_H
 // THE PUSH RUN'S HEAVY-LEVEL RULE, one list for every level_tests file (ADR-0600, #371): the shipped levels walk
-// (test_levels_playable.cpp) and the crowd and island cases (test_island_brain.cpp, test_bus_study.cpp) skip the same
+// (test_levels_playable.cpp) and the crowd and island cases (test_city_brain.cpp, test_bus_study.cpp) skip the same
 // levels on push.
 #include <cstdio>
 #include <cstdlib>

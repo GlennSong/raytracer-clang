@@ -1169,7 +1169,7 @@ add_executable(level_tests
     tests/test_prefab_street_gi.cpp # the test world grows its glass office and punched ones, with lit rooms (room-probes step 0)
     tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
     tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
-    tests/test_island_brain.cpp     # the brain runs every household of island_8_nature, far by attention (ADR-0496)
+    tests/test_city_brain.cpp       # the brain runs every household of ci_town (RT_BRAIN_LEVEL: the island), far by attention (ADR-0496, 0670)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
     tests/test_walk_join_levels.cpp # where a place joins the walks: the street map's look-ups beside the one query (ADR-0468)
     # Drives the real LevelLoader, which needs a Renderer. NullRenderer

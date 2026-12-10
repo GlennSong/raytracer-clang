@@ -1,7 +1,6 @@
 {
  "_comment": "Written by `city_plan island-cities 8 OUT --level island_8_nature` (ADR-0112): the island, its places, roads and signs. Edit the generator, not this.",
  "citysim": {
-  "recipeTrees": true,
   "buildChance": 0.9,
   "buildLots": true,
   "busCommuteShare": 0.1,
