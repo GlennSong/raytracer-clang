@@ -1173,25 +1173,48 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // has its own cases: near_tier_walkers_are_repeatable, level_city_parallel_is_repeatable.)
 }
 
-// THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at
-// `sim speed 16`, on traffic_lab (300 cars, no near tier), with the viewer's kinematic boxes. Each step, every lane
-// car's box moves by what the car moved (the bridge sets the box's target in one step and the next physics step
-// carries it there, so the box's move this step is the car's move the step before). Before ADR-0454 the boxes were
-// read from the drawing's bake, which ran only on a frame's last two steps: they stood still for six steps and then
-// jumped six steps' worth.
-// THE WALKERS ARE A NEAR LOD (ADR-0538): on ci_town, with CityWalkerSystem stepped as the viewer steps it, the people
-// with a walker entity are the ones out on the street within the brain's near ring of the player, never one past its
-// leaving radius. The island's viewer ran at 5 fps when every person out on the street island-wide had one (8,652).
-// Counted with the player in the busiest part of town, then at its south-west edge.
-TEST_CASE(near_tier_walkers_are_a_near_lod) {
+// THE WALKERS ON ONE ci_town (ADR-0672: three cases that each loaded the town, one load now; #398 the knock counts), with CityWalkerSystem
+// stepped as the viewer steps it and the posed records asked for (the viewer has them where the renderer has the GPU
+// crowd). In order, the player in the busiest part of town:
+// - A NEAR LOD (ADR-0538): the people with a walker are the ones out on the street within the brain's near ring of the
+//   player, never one past its leaving radius. The island's viewer ran at 5 fps when every person out on the street
+//   island-wide had one (8,652). Counted here, and again at the town's south-west edge at the end: fewer there.
+// - POSED WALKERS (ADR-0528): a near person with no capsule is a record, not an entity: every record's agent out on the
+//   street within the near ring, records and agents one to one. A record starts where the entities' own slide has the
+//   walker as its tick begins (CityRenderSystem::drawnAgentPos) and ends where the sim has it, and between ticks the
+//   slide over it (tick_slide.h, the rule crowd.comp copies) is drawnAgentPos. `who?` knows a posed walker; `knock`
+//   gives the nearest posed one a capsule and throws it.
+// - THE PLAYER'S CAR KNOCKS A WALKER DOWN (ADR-0569): a car the player drives is an engine::Vehicle, which the walkers
+//   list from the Vehicles themselves, not from the city's cars (carsNear asks only the cars on a lane). A Jolt car set
+//   going at a walker with a capsule from behind it, at 12 m/s, throws it: `knock?` counts one more.
+TEST_CASE(near_tier_walkers_near_lod_posed_and_knocked) {
     Rig rig("ci_town", false, kFewCars);
     CHECK(rig.ok);
     if (!rig.ok) return;
     citysim::CityWalkerSystem walkers(rig.city, rig.physics);
+    walkers.forcePosedRecords(true);
+    // (the verbs the engine lists, which the walker system answers: application_commands.cpp)
+    for (const char* v : {"who?", "knock?", "walkers?"})
+        rig.commands.add(v, v, "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
     FrameContext c = rig.ctx();
     walkers.onStart(c);
     const Entity player = standInPlayer(rig, kCiTownBusy);
     const citysim::CitySim& sim = rig.city.sim();
+    const auto step = [&]() {
+        rig.frame();
+        FrameContext f = rig.ctx();
+        walkers.fixedUpdate(f);
+    };
+    const auto run = [&](Vec2 at, Real seconds) {
+        rig.world.get<Transform>(player)->position = Vec3(at.x, 1.0, at.y);
+        for (int t = 0; t < static_cast<int>(seconds / kStep); ++t) step();
+    };
+    const auto knocks = [&]() {
+        const std::string a = rig.commands.run(engine::parseControlCommand("knock?"));
+        return std::atoi(a.c_str() + (a.rfind("ok ", 0) == 0 ? 3 : 0));
+    };
+
+    // A NEAR LOD: who has a walker, by distance
     const auto count = [&](const char* where, Vec2 at) {
         int out = 0, total = 0;
         Real farthest = 0;
@@ -1204,27 +1227,138 @@ TEST_CASE(near_tier_walkers_are_a_near_lod) {
         }
         int street = 0;
         for (const int i : sim.streetAgents()) street += sim.pedVisible(i) ? 1 : 0;
-        std::printf("    [walkers] %s: %d walker entities of %d people out on the street (the near ring %.0f m, leaving at %.0f m); "
+        std::printf("    [walkers] %s: %d walkers of %d people out on the street (the near ring %.0f m, leaving at %.0f m); "
                     "the farthest %.0f m, past the leaving radius %d\n",
                     where, total, street, sim.pedPromoteRadius, sim.pedDemoteRadius, farthest, out);
         CHECK(out == 0);
         CHECK(total < street);
         return total;
     };
-    const auto run = [&](Vec2 at, int seconds) {
-        rig.world.get<Transform>(player)->position = Vec3(at.x, 1.0, at.y);
-        for (int t = 0; t < static_cast<int>(seconds / kStep); ++t) {
-            rig.frame();
-            FrameContext f = rig.ctx();
-            walkers.fixedUpdate(f);
-        }
-    };
     run(kCiTownBusy, 120);
+    while (!sim.tickedLastStep()) step();   // (just after a tick: the records are this tick's)
     const int inTown = count("the busiest part of town", kCiTownBusy);
+    CHECK(inTown > 0);
+
+    // POSED WALKERS: the records, at a tick
+    {
+        const std::vector<int>& ids = walkers.posedAgents();
+        const std::vector<engine::Renderer::CrowdPosed>& recs = walkers.posedRecords();
+        const int entities = static_cast<int>(walkers.walkerAgents().size()) - static_cast<int>(ids.size());   // (the walkers with one)
+        CHECK(ids.size() == recs.size());
+        CHECK(!ids.empty());
+        int startsOnSlide = 0, endsAtSim = 0, out = 0;
+        for (std::size_t k = 0; k < ids.size() && k < recs.size(); ++k) {
+            const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(ids[k])];
+            out += (!sim.pedVisible(ids[k]) || (a.pos - kCiTownBusy).length() > sim.pedDemoteRadius) ? 1 : 0;
+            const Vec2 drawn = rig.city.drawnAgentPos(ids[k]);
+            startsOnSlide += (Vec2(recs[k].from[0], recs[k].from[2]) - drawn).length() < 1e-3 ? 1 : 0;
+            endsAtSim += (Vec2(recs[k].to[0], recs[k].to[2]) - a.pos).length() < 1e-3 ? 1 : 0;
+        }
+        std::printf("    [posed] %zu posed walkers (records %zu, %zu kinds) and %d walker entities; %d begin on the entities' slide, %d end "
+                    "where the sim has them, %d out of the near ring or off the street\n",
+                    ids.size(), recs.size(), rig.city.nearCrowd().kinds.size(), entities, startsOnSlide, endsAtSim, out);
+        CHECK(out == 0);
+        // (a body just given up eases from where its capsule was: those few are off by its handoff)
+        CHECK(startsOnSlide * 10 >= static_cast<int>(ids.size()) * 9);
+        CHECK(endsAtSim * 10 >= static_cast<int>(ids.size()) * 9);
+        // between ticks: the slide over a record is drawnAgentPos
+        const std::vector<int> idsAtTick = ids;
+        const std::vector<engine::Renderer::CrowdPosed> recsAtTick = recs;
+        step();
+        CHECK(!sim.tickedLastStep());
+        const Real frac = citysim::tickSlideFraction(sim.secondsSinceTick(), sim.tickPeriod());
+        CHECK(frac > 0.0 && frac < 1.0);
+        int slidAlike = 0, slid = 0;
+        for (std::size_t k = 0; k < idsAtTick.size(); ++k) {
+            const Vec2 from(recsAtTick[k].from[0], recsAtTick[k].from[2]), to(recsAtTick[k].to[0], recsAtTick[k].to[2]);
+            if ((from - rig.city.drawnAgentPos(idsAtTick[k])).length() > 5.0) continue;   // (a handoff's)
+            ++slid;
+            const Vec2 onRecord = citysim::tickSlidePos(from, to, frac);
+            // (drawnAgentPos at this step: the agent's own tick ends, which a record without a handoff is)
+            slidAlike += (onRecord - rig.city.drawnAgentPos(idsAtTick[k])).length() < 0.05 ? 1 : 0;
+        }
+        std::printf("    [posed] between ticks (%.2f of the tick): %d of %d records slide where the entities' rule draws them\n", frac,
+                    slidAlike, slid);
+        CHECK(slid > 0 && slidAlike * 10 >= slid * 9);
+        // who? knows a posed walker: the sim's description, and how it is drawn
+        const int asked = walkers.posedAgents().empty() ? idsAtTick.front() : walkers.posedAgents().front();
+        rig.commands.run(engine::parseControlCommand("who? " + std::to_string(asked)));
+        step();
+        const std::string who = rig.commands.run(engine::parseControlCommand("who?"));
+        std::printf("    [posed] who? %d: %s\n", asked, who.substr(0, 160).c_str());
+        CHECK(who.find("posed by the GPU crowd") != std::string::npos);
+        // knock: the walker nearest the player is thrown -- a posed one is given a capsule first (within 2 s). (Capsules
+        // only within a metre of the player, so the nearest is a posed one.)
+        walkers.setBodyRadius(1.0);
+        run(kCiTownBusy, 1.0);
+        int capsules = 0;
+        rig.world.each<engine::CharacterController>([&](Entity, engine::CharacterController&) { ++capsules; });
+        std::printf("    [posed] with capsules only within a metre: %d capsules, %zu posed\n", capsules, walkers.posedAgents().size());
+        const int before = knocks();
+        rig.events.publish(engine::KnockRequest{});
+        run(kCiTownBusy, 2.5);
+        const int after = knocks();
+        std::printf("    [posed] knocks before %d, after %d\n", before, after);
+        CHECK(after > before);
+    }
+
+    // THE PLAYER'S CAR: capsules back at their usual reach, then a walker with one, walking, come at from behind
+    walkers.setBodyRadius(140.0);
+    run(kCiTownBusy, 10.0);
+    {
+        // where each capsule is and which way it goes (over a quarter of a second)
+        const auto capsulesNow = [&]() {
+            std::vector<std::pair<Entity, Vec3>> out;
+            rig.world.each<Transform, engine::CharacterController>(
+                [&](Entity e, Transform& t, engine::CharacterController&) { out.push_back({e, t.position}); });
+            return out;
+        };
+        const std::vector<std::pair<Entity, Vec3>> before = capsulesNow();
+        run(kCiTownBusy, 0.25);
+        Entity target;
+        Vec3 at, vel;
+        for (const std::pair<Entity, Vec3>& b : before) {
+            const Transform* t = rig.world.get<Transform>(b.first);
+            if (!t || !rig.world.has<engine::CharacterController>(b.first)) continue;
+            const Vec3 v = (t->position - b.second) * (1.0 / 0.25);
+            if (std::sqrt(v.x * v.x + v.z * v.z) < 0.8) continue;   // (walking, so it has a way to be come at from behind)
+            target = b.first;
+            at = t->position;
+            vel = v;
+            break;
+        }
+        CHECK(target.valid());
+        if (target.valid()) {
+            const int knocksBefore = knocks();
+            // the car: 6 m behind it on its way, aimed at where it will be, going at 12 m/s
+            const Vec2 dir = engine::normalize(Vec2(vel.x, vel.z));
+            constexpr Real kCarSpeed = 12.0;
+            const Vec2 from = Vec2(at.x, at.z) - dir * 6.0;
+            const Vec2 aim = Vec2(at.x, at.z) + Vec2(vel.x, vel.z) * (6.0 / kCarSpeed);
+            const Vec2 heading = engine::normalize(aim - from);
+            const Entity car = rig.world.create();
+            Transform t;
+            t.position = Vec3(from.x, at.y + 0.2, from.y);
+            t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(heading.x, heading.y));
+            rig.world.add<Transform>(car, t);
+            rig.world.add<engine::PrevTransform>(car, engine::PrevTransform{t});
+            Vehicle v;
+            v.startMoving = true;
+            v.startVelocity = Vec3(heading.x * kCarSpeed, 0, heading.y * kCarSpeed);
+            rig.world.add<Vehicle>(car, v);
+            run(kCiTownBusy, 2.0);
+            const int knocksAfter = knocks();
+            std::printf("    [knock] the car made: %d; knocks before %d, after %d\n",
+                        rig.world.get<Vehicle>(car) && rig.world.get<Vehicle>(car)->vehicleId != PhysicsWorld::INVALID_VEHICLE ? 1 : 0,
+                        knocksBefore, knocksAfter);
+            CHECK(knocksAfter > knocksBefore);
+        }
+    }
+
+    // A NEAR LOD, at the edge of town
     const Vec2 edge(-900, -300);
     run(edge, 30);
     const int atEdge = count("the town's south-west edge", edge);
-    CHECK(inTown > 0);
     CHECK(atEdge < inTown);
     FrameContext f = rig.ctx();
     walkers.onStop(f);
@@ -1288,162 +1422,12 @@ TEST_CASE(near_tier_walkers_are_repeatable) {
     engine::sim_phase::setThreads(0);
 }
 
-// THE POSED WALKERS (ADR-0528): on ci_town, with CityWalkerSystem stepped as the viewer steps it and the posed records
-// asked for (the viewer has them where the renderer has the GPU crowd), a near person with no capsule is a record, not an
-// entity: every record's agent out on the street within the near ring, records and agents one to one. A record starts
-// where the entities' own slide has the walker as its tick begins (CityRenderSystem::drawnAgentPos) and ends where the
-// sim has it, and between ticks the slide over it (tick_slide.h, the rule crowd.comp copies) is drawnAgentPos. `who?`
-// knows a posed walker; `knock` gives the nearest posed one a capsule and throws it.
-TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
-    Rig rig("ci_town", false, kFewCars);
-    CHECK(rig.ok);
-    if (!rig.ok) return;
-    citysim::CityWalkerSystem walkers(rig.city, rig.physics);
-    walkers.forcePosedRecords(true);
-    // (the verbs the engine lists, which the walker system answers: application_commands.cpp)
-    for (const char* v : {"who?", "knock?", "walkers?"})
-        rig.commands.add(v, v, "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
-    FrameContext c = rig.ctx();
-    walkers.onStart(c);
-    const Entity player = standInPlayer(rig, kCiTownBusy);
-    const citysim::CitySim& sim = rig.city.sim();
-    rig.world.get<Transform>(player)->position = Vec3(kCiTownBusy.x, 1.0, kCiTownBusy.y);
-    const auto step = [&]() {
-        rig.frame();
-        FrameContext f = rig.ctx();
-        walkers.fixedUpdate(f);
-    };
-    for (int t = 0; t < static_cast<int>(90.0 / kStep); ++t) step();
-    while (!sim.tickedLastStep()) step();   // (just after a tick: the records are this tick's)
-    const std::vector<int>& ids = walkers.posedAgents();
-    const std::vector<engine::Renderer::CrowdPosed>& recs = walkers.posedRecords();
-    const int entities = static_cast<int>(walkers.walkerAgents().size()) - static_cast<int>(ids.size());   // (the walkers with one)
-    CHECK(ids.size() == recs.size());
-    CHECK(!ids.empty());
-    int startsOnSlide = 0, endsAtSim = 0, out = 0;
-    for (std::size_t k = 0; k < ids.size() && k < recs.size(); ++k) {
-        const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(ids[k])];
-        out += (!sim.pedVisible(ids[k]) || (a.pos - kCiTownBusy).length() > sim.pedDemoteRadius) ? 1 : 0;
-        const Vec2 drawn = rig.city.drawnAgentPos(ids[k]);
-        startsOnSlide += (Vec2(recs[k].from[0], recs[k].from[2]) - drawn).length() < 1e-3 ? 1 : 0;
-        endsAtSim += (Vec2(recs[k].to[0], recs[k].to[2]) - a.pos).length() < 1e-3 ? 1 : 0;
-    }
-    std::printf("    [posed] %zu posed walkers (records %zu, %zu kinds) and %d walker entities; %d begin on the entities' slide, %d end "
-                "where the sim has them, %d out of the near ring or off the street\n",
-                ids.size(), recs.size(), rig.city.nearCrowd().kinds.size(), entities, startsOnSlide, endsAtSim, out);
-    CHECK(out == 0);
-    // (a body just given up eases from where its capsule was: those few are off by its handoff)
-    CHECK(startsOnSlide * 10 >= static_cast<int>(ids.size()) * 9);
-    CHECK(endsAtSim * 10 >= static_cast<int>(ids.size()) * 9);
-    // between ticks: the slide over a record is drawnAgentPos
-    const std::vector<int> idsAtTick = ids;
-    const std::vector<engine::Renderer::CrowdPosed> recsAtTick = recs;
-    step();
-    CHECK(!sim.tickedLastStep());
-    const Real frac = citysim::tickSlideFraction(sim.secondsSinceTick(), sim.tickPeriod());
-    CHECK(frac > 0.0 && frac < 1.0);
-    int slidAlike = 0, slid = 0;
-    for (std::size_t k = 0; k < idsAtTick.size(); ++k) {
-        const Vec2 from(recsAtTick[k].from[0], recsAtTick[k].from[2]), to(recsAtTick[k].to[0], recsAtTick[k].to[2]);
-        if ((from - rig.city.drawnAgentPos(idsAtTick[k])).length() > 5.0) continue;   // (a handoff's)
-        ++slid;
-        const Vec2 onRecord = citysim::tickSlidePos(from, to, frac);
-        // (drawnAgentPos at this step: the agent's own tick ends, which a record without a handoff is)
-        slidAlike += (onRecord - rig.city.drawnAgentPos(idsAtTick[k])).length() < 0.05 ? 1 : 0;
-    }
-    std::printf("    [posed] between ticks (%.2f of the tick): %d of %d records slide where the entities' rule draws them\n", frac, slidAlike,
-                slid);
-    CHECK(slid > 0 && slidAlike * 10 >= slid * 9);
-    // who? knows a posed walker: the sim's description, and how it is drawn
-    const int asked = walkers.posedAgents().empty() ? idsAtTick.front() : walkers.posedAgents().front();
-    rig.commands.run(engine::parseControlCommand("who? " + std::to_string(asked)));
-    step();
-    const std::string who = rig.commands.run(engine::parseControlCommand("who?"));
-    std::printf("    [posed] who? %d: %s\n", asked, who.substr(0, 160).c_str());
-    CHECK(who.find("posed by the GPU crowd") != std::string::npos);
-    // knock: the walker nearest the player is thrown -- a posed one is given a capsule first (within 2 s). (Capsules
-    // only within a metre of the player, so the nearest is a posed one.)
-    walkers.setBodyRadius(1.0);
-    for (int t = 0; t < static_cast<int>(1.0 / kStep); ++t) step();
-    int capsules = 0;
-    rig.world.each<engine::CharacterController>([&](Entity, engine::CharacterController&) { ++capsules; });
-    std::printf("    [posed] with capsules only within a metre: %d capsules, %zu posed\n", capsules, walkers.posedAgents().size());
-    const std::string before = rig.commands.run(engine::parseControlCommand("knock?"));
-    rig.events.publish(engine::KnockRequest{});
-    for (int t = 0; t < static_cast<int>(2.5 / kStep); ++t) step();
-    const std::string after = rig.commands.run(engine::parseControlCommand("knock?"));
-    std::printf("    [posed] knock? before: %s | after: %s\n", before.substr(0, 40).c_str(), after.substr(0, 40).c_str());
-    CHECK(std::atoi(after.c_str() + (after.rfind("ok ", 0) == 0 ? 3 : 0)) > std::atoi(before.c_str() + (before.rfind("ok ", 0) == 0 ? 3 : 0)));
-}
-
-// THE PLAYER'S CAR KNOCKS A WALKER DOWN (ADR-0569): a car the player drives is an engine::Vehicle, which the walkers
-// list from the Vehicles themselves, not from the city's cars (carsNear asks only the cars on a lane). On river_town,
-// a Jolt car set going at a walker with a capsule from behind it, at 12 m/s, throws it: `knock?` counts one more.
-TEST_CASE(near_tier_the_players_car_knocks_a_walker_down) {
-    Rig rig("ci_town", false, kFewCars);
-    CHECK(rig.ok);
-    if (!rig.ok) return;
-    citysim::CityWalkerSystem walkers(rig.city, rig.physics);
-    rig.commands.add("knock?", "knock?", "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
-    FrameContext c = rig.ctx();
-    walkers.onStart(c);
-    const Entity player = standInPlayer(rig, kCiTownBusy);
-    rig.world.get<Transform>(player)->position = Vec3(kCiTownBusy.x, 1.0, kCiTownBusy.y);
-    const auto step = [&]() {
-        rig.frame();
-        FrameContext f = rig.ctx();
-        walkers.fixedUpdate(f);
-    };
-    for (int t = 0; t < static_cast<int>(30.0 / kStep); ++t) step();
-    // a walker with a capsule, walking: where it is and which way it goes (over a quarter of a second)
-    const auto capsules = [&]() {
-        std::vector<std::pair<Entity, Vec3>> out;
-        rig.world.each<Transform, engine::CharacterController>(
-            [&](Entity e, Transform& t, engine::CharacterController&) { out.push_back({e, t.position}); });
-        return out;
-    };
-    const std::vector<std::pair<Entity, Vec3>> before = capsules();
-    for (int t = 0; t < static_cast<int>(0.25 / kStep); ++t) step();
-    Entity target;
-    Vec3 at, vel;
-    for (const std::pair<Entity, Vec3>& b : before) {
-        const Transform* t = rig.world.get<Transform>(b.first);
-        if (!t || !rig.world.has<engine::CharacterController>(b.first)) continue;
-        const Vec3 v = (t->position - b.second) * (1.0 / 0.25);
-        if (std::sqrt(v.x * v.x + v.z * v.z) < 0.8) continue;   // (walking, so it has a way to be come at from behind)
-        target = b.first;
-        at = t->position;
-        vel = v;
-        break;
-    }
-    CHECK(target.valid());
-    if (!target.valid()) return;
-    const std::string knocksBefore = rig.commands.run(engine::parseControlCommand("knock?"));
-    // the car: 6 m behind it on its way, aimed at where it will be, going at 12 m/s
-    const Vec2 dir = engine::normalize(Vec2(vel.x, vel.z));
-    constexpr Real kCarSpeed = 12.0;
-    const Vec2 from = Vec2(at.x, at.z) - dir * 6.0;
-    const Vec2 aim = Vec2(at.x, at.z) + Vec2(vel.x, vel.z) * (6.0 / kCarSpeed);
-    const Vec2 heading = engine::normalize(aim - from);
-    const Entity car = rig.world.create();
-    Transform t;
-    t.position = Vec3(from.x, at.y + 0.2, from.y);
-    t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(heading.x, heading.y));
-    rig.world.add<Transform>(car, t);
-    rig.world.add<engine::PrevTransform>(car, engine::PrevTransform{t});
-    Vehicle v;
-    v.startMoving = true;
-    v.startVelocity = Vec3(heading.x * kCarSpeed, 0, heading.y * kCarSpeed);
-    rig.world.add<Vehicle>(car, v);
-    for (int k = 0; k < static_cast<int>(2.0 / kStep); ++k) step();
-    const std::string knocksAfter = rig.commands.run(engine::parseControlCommand("knock?"));
-    const auto count = [](const std::string& a) { return std::atoi(a.c_str() + (a.rfind("ok ", 0) == 0 ? 3 : 0)); };
-    std::printf("    [knock] the car made: %d; knock? before: %s | after: %s\n", rig.world.get<Vehicle>(car) &&
-                rig.world.get<Vehicle>(car)->vehicleId != PhysicsWorld::INVALID_VEHICLE ? 1 : 0, knocksBefore.substr(0, 40).c_str(),
-                knocksAfter.substr(0, 40).c_str());
-    CHECK(count(knocksAfter) > count(knocksBefore));
-}
-
+// THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at
+// `sim speed 16`, on traffic_lab (300 cars, no near tier), with the viewer's kinematic boxes. Each step, every lane
+// car's box moves by what the car moved (the bridge sets the box's target in one step and the next physics step
+// carries it there, so the box's move this step is the car's move the step before). Before ADR-0454 the boxes were
+// read from the drawing's bake, which ran only on a frame's last two steps: they stood still for six steps and then
+// jumped six steps' worth.
 TEST_CASE(near_tier_boxes_follow_their_cars_every_fixed_step) {
     Rig rig("traffic_lab", false);
     CHECK(rig.ok);

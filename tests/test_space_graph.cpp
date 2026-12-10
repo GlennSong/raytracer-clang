@@ -163,27 +163,6 @@ TEST_CASE(a_void_portal_is_never_passable) {
     CHECK(!reachable(g, -1, 1, WalkerCaps{}));
 }
 
-TEST_CASE(storey_view_equals_storey_plans_every_recipe) {
-    int buildings = 0, mismatches = 0;
-    everyRecipe([&](const char* name, uint32_t seed, const Poly2& plan, const BuildingParams& params) {
-        const SpaceGraph g = spaceGraphOf(plan, params, 0.0);
-        if (!g.modelled) return;
-        ++buildings;
-        Poly2 ccw = plan;
-        ensureCCW(ccw);
-        const std::vector<StoreyPlan> sps = storeyPlans(ccw, params);
-        const std::vector<StoreyPlan> view = storeyView(g, 0.0);
-        bool ok = view.size() == sps.size();
-        for (std::size_t k = 0; ok && k < sps.size(); ++k)
-            ok = samePlan(view[k].plan, sps[k].plan) && std::fabs(view[k].y0 - sps[k].y0) < 1e-9 &&
-                 std::fabs(view[k].h - sps[k].h) < 1e-9 && view[k].tier == sps[k].tier;
-        if (!ok) { ++mismatches; std::printf("    [view] MISMATCH %s seed %u (%zu-gon)\n", name, seed, plan.size()); }
-    });
-    std::printf("    [view] %d buildings, %d mismatches\n", buildings, mismatches);
-    CHECK(buildings > 0);
-    CHECK(mismatches == 0);
-}
-
 // THE GATE over every recipe (the brief on #105, step 1b): every cell of every building reachable from the street.
 // THE FIX LIST (step 1c) is the recipes it fails today, each with its one cause, written here so the suite stays
 // green and honest: a recipe not on the list must pass; a recipe on it must still fail, and leaves the list the day
@@ -196,12 +175,27 @@ namespace {
 const std::map<std::string, const char*> kFixList = {};
 }  // namespace
 
+// ...and THE STOREY VIEW on the same graphs (ADR-0672: this was its own sweep, growing every graph a second time): the
+// storeys the graph gives back (storeyView) are the storey plans it was built from, plan, height and tier.
 TEST_CASE(graph_gate_every_recipe) {
     struct Tally { int buildings = 0, failing = 0, cells = 0, portals = 0; std::map<std::string, int> why; };
     std::map<std::string, Tally> byRecipe;
+    int viewed = 0, mismatches = 0;
     everyRecipe([&](const char* name, uint32_t seed, const Poly2& plan, const BuildingParams& params) {
         const SpaceGraph g = spaceGraphOf(plan, params, 0.0);
         if (!g.modelled) return;
+        {
+            ++viewed;
+            Poly2 ccw = plan;
+            ensureCCW(ccw);
+            const std::vector<StoreyPlan> sps = storeyPlans(ccw, params);
+            const std::vector<StoreyPlan> view = storeyView(g, 0.0);
+            bool ok = view.size() == sps.size();
+            for (std::size_t k = 0; ok && k < sps.size(); ++k)
+                ok = samePlan(view[k].plan, sps[k].plan) && std::fabs(view[k].y0 - sps[k].y0) < 1e-9 &&
+                     std::fabs(view[k].h - sps[k].h) < 1e-9 && view[k].tier == sps[k].tier;
+            if (!ok) { ++mismatches; std::printf("    [view] MISMATCH %s seed %u (%zu-gon)\n", name, seed, plan.size()); }
+        }
         Tally& t = byRecipe[name];
         ++t.buildings;
         t.cells += static_cast<int>(g.cells.size());
@@ -210,7 +204,6 @@ TEST_CASE(graph_gate_every_recipe) {
         if (bad.empty()) return;
         ++t.failing;
         for (int i : bad) ++t.why[describe(g, i)];
-        (void)seed;
     });
     int failingRecipes = 0, unlisted = 0;
     for (const auto& [name, t] : byRecipe) {
@@ -235,6 +228,9 @@ TEST_CASE(graph_gate_every_recipe) {
                 static_cast<int>(byRecipe.size()), total, passing, failingRecipes);
     CHECK(total > 0);
     CHECK(unlisted == 0);   // nothing fails that the fix list does not name, and the list names nothing that passes
+    std::printf("    [view] %d buildings, %d mismatches\n", viewed, mismatches);
+    CHECK(viewed > 0);
+    CHECK(mismatches == 0);
 }
 
 // THE STAIR MOVES INBOARD (issue #105, step 1c): a coreless setback tower's straight stair ran out at the first

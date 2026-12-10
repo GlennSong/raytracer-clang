@@ -31037,5 +31037,31 @@ stays in physics_tests).
 
 **Consequences.** A level a test needs is in `tests/` and small; the walk no longer grows with every lab added. A
 case's time is on its line, so a slow one shows itself. Owed: the walker cases could share one ci_town load (three
-loads, ~15 s each); the building sweeps (`mesh_audit_every_building_recipe`, the two space-graph sweeps, the shaft
+loads, ~15 s each: done in ADR-0672); the building sweeps (`mesh_audit_every_building_recipe`, the two space-graph sweeps, the shaft
 case) grow the same buildings three times; an ancient tree's 85 s growth will matter the day a level grows one.
+
+## ADR-0672: Walker cases on one ci_town load; the storey view checked inside the graph gate's sweep
+
+**Context.** ADR-0671 left two repeats owed:
+- Three physics cases each loaded ci_town and stepped its walkers at the same spot:
+  - `near_tier_walkers_are_a_near_lod`;
+  - `near_tier_posed_walkers_are_the_gpu_crowds`;
+  - `near_tier_the_players_car_knocks_a_walker_down`.
+- Two unit sweeps built the same space graph for every recipe, seed and plan: `storey_view_equals_storey_plans_every_recipe` and `graph_gate_every_recipe`.
+
+**Decision.**
+- **Walkers:** one case, `near_tier_walkers_near_lod_posed_and_knocked`, on one ci_town load with the posed records on. In order:
+  1. 120 s at the busy spot, then the near-LOD count;
+  2. the posed records at a tick and between ticks, `who?`, and the socket's knock with capsules held to 1 m;
+  3. capsules back to 140 m, then the player's car into a walking capsule;
+  4. 30 s at the south-west edge, counted again, fewer than in town.
+
+  Every check of the three cases is kept. `near_tier_walkers_are_repeatable` stays apart: it needs fresh loads at two thread counts.
+- **Space graph:** `graph_gate_every_recipe` checks the storey view on each graph it already builds; the separate sweep is gone.
+- **Left alone:** the other building sweeps (mesh audit, undersides, shafts, crack audit). Each grows its own lots, sizes or seeds, so none repeats another.
+
+**Found.** One car into one walker counts 47 to 435 "thrown" in 2 s: a downed ragdoll under a moving car is thrown again on every step (#398). The merged case keeps the old check (more knocks after than before), and #398 owes a stricter one.
+
+**Measured.**
+- The three walker cases took 84.6 s locally (96.4 s on CI); the merged case takes 67.6 s.
+- The merged graph sweep is 13.8 s (468 buildings, all reachable, 0 view mismatches). The two sweeps weren't timed apart before the merge.
