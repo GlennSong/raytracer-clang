@@ -45,6 +45,9 @@ struct TreeParams {
     // --- Gnarl (Glenn, 2026-10-17: "trees aren't just tubes, there's all kinds of craggly movement in a tree
     //     branch/trunk"). The centreline's wander and the cross-section's shape; 0 = the plain swept tube. ---
     float light         = 0.0f;     // phototropism: the thin ends turn back up toward the sky (the S of a sagging limb)
+    float leaderUp      = 0.0f;     // gravitropism of the MAIN STEM (the trunk's straightest chain from the foot): no droop on it,
+                                    // and each node turned this much back toward vertical -- a conifer's leader stays plumb
+                                    // over its 50-70 whorls instead of the meander and the sag adding up to a banana (ADR-0673)
     float crookChance   = 0.0f;     // per node, the chance a limb kinks (a lost leader, a lateral taking over)
     float crookAngle    = 25.0f;    // ...by this much (deg)
     float meander       = 0.0f;     // smooth multi-octave meander, as a fraction of the internode length

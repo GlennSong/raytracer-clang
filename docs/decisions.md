@@ -31065,3 +31065,36 @@ case) grow the same buildings three times; an ancient tree's 85 s growth will ma
 **Measured.**
 - The three walker cases took 84.6 s locally (96.4 s on CI); the merged case takes 67.6 s.
 - The merged graph sweep is 13.8 s (468 buildings, all reachable, 0 view mismatches). The two sweeps weren't timed apart before the merge.
+
+## ADR-0673: Derived tree species keep their own shape at every age; a conifer's leader stands plumb
+
+**Glossary.**
+- **Derived species:** a tree recipe built in `tree_recipes.lua` as a copy of a near relative (its *kin*) with what makes it itself laid over: beech from oak, fir from spruce, aspen and alder from birch (`derive`).
+- **Ages:** the `ages` block that grows a recipe young, mature, old or ancient (`agedRecipe`). It overrides some of the recipe's numbers.
+- **Leader:** a tree's main stem, the straightest chain of limbs up from the foot.
+
+**Context.** ADR-0671 noticed that beech's aged trees matched oak's limb for limb, and fir's matched spruce's. Two faults were behind it, plus one shared by every conifer:
+1. **The kin's ages won.** `derive` copied the kin's `ages` block whole. Any number the species set that the kin's age also set (oak's ages set the limbs' pitch at every age, and the flare and lobes when old; spruce's set the droop) was put back to the kin's value once the age was applied. An old beech grew an oak's spread, and a fir's limbs swept down like a spruce's.
+2. **Beech had oak's crown.** Its crown at each age was oak's, so even with its limbs fixed it read as an oak with grey bark.
+3. **The leader curled over.** Every spruce and fir past young bent over near the top like a banana: a mature spruce's top was 12° off its foot, an old one's 15°. The small wobble (`meander`) carried from node to node with nothing pulling back to vertical, and the sag (`droop`) on the thin top pushed further any tilt it found, over 50–70 whorls. With droop at zero the lean halved; it didn't go away.
+
+**Decision.**
+- **`derive`:** any var or param the species sets is taken out of the kin's ages, so the species' value holds at every age. An age of the species' own (`over.ages`) still sets what it names. Beech drops its own `$crown`: that number is a size oak's ages grow, and setting it would have held an ancient beech at a sapling's size.
+- **Beech's crown, per age:** taller, higher off the ground, narrower:
+
+  | age | crown radius | crown bottom | crown top |
+  |---|---|---|---|
+  | mature | 6.5 m | 5.5 m | 22 m |
+  | old | 8.5 m | 6.0 m | 26 m |
+  | ancient | 11.0 m | 6.0 m | 29 m |
+
+  Oak's are 7.5/4.0/18, 10/3.8/21.5 and 15/3.5/23. The European beech is ~25–30 m tall to the oak's ~20–25 m, on a longer clear bole.
+- **`leaderUp`:** a new tree param (`TreeParams::leaderUp`, default 0). The main stem takes no droop, and each node turns that much back toward vertical. It's a number in the recipe, not a conifer branch in C++. Spruce sets 0.3, and fir inherits it. At 0.1 the lean is already 2–4°; 0.3 and 0.6 give the same. The 2–3° left is the recipe's own whole-tree `lean`.
+- **tree_lab:** beech and fir rows of all four ages, beside the oak and spruce rows (x 100–200, z −110 and −150).
+
+**Tests.**
+- `a_derived_species_keeps_its_own_numbers_at_every_age`: beech's pitch, pitch2, flare and lobeDepth, and fir's droop and pitch, are its own at every age. Against the old `derive` it fails on each: beech's pitch was 36–50°, 44–58°, 50–66° and 58–74° by age, against its own 34–48°.
+- `a_conifers_leader_stands_plumb`: spruce and fir, mature and old, top within 5° of the foot; it measures 1.8° and 2.9°.
+- The tree file (28 cases) passes, budgets included. The ages case still samples oak, spruce and sakura.
+
+**Consequences.** Trees are grown at load: no bake key moves. Every level with spruce, fir or beech changes how they look, the island's forests included (they grow mature). The other species are untouched: `leaderUp` is 0 for them, and only beech and fir derive from a kin with ages. Pictures: `~/Pictures/Raytracer/fir_before_after.png` and `beech_vs_oak.png`.
