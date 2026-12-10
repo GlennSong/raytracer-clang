@@ -31098,3 +31098,24 @@ case) grow the same buildings three times; an ancient tree's 85 s growth will ma
 - The tree file (28 cases) passes, budgets included. The ages case still samples oak, spruce and sakura.
 
 **Consequences.** Trees are grown at load: no bake key moves. Every level with spruce, fir or beech changes how they look, the island's forests included (they grow mature). The other species are untouched: `leaderUp` is 0 for them, and only beech and fir derive from a kin with ages. Pictures: `~/Pictures/Raytracer/fir_before_after.png` and `beech_vs_oak.png`.
+
+## ADR-0674: Buses are tested in a bus lab, not in a town
+
+**Glossary.** *Near tier*: the cars within 150 m of the player that run as Jolt physics cars instead of lane cars (ADR-0447). *Emergent*: what a whole town does when every driver and walker decides for themselves; no one car's outcome is promised.
+
+**Context.** The bus-ride case ran on ci_town and had failed since ADR-0671 (#397). Two things were wrong with that. First, ci_town carried a stray level sedan parked in a junction mouth, which jammed one street for good (removed in 8d969889; the wait-forever half is #399). Second, a town is emergent. Glenn: "if we are specifically testing buses we should do that in isolation. The simulation is meant to have emergent behavior so you will never 100% of the time have it do the right thing." A bus test in a town fails whenever any car on the bus's way does something odd. It also costs minutes per run.
+
+**Decision.** A level of its own for buses: `labs/bus_lab.json`, built on `assets/lanelab/bus_lab.json`.
+- The roads are two blocks of two-way local streets, 300 m by 160 m, with the outer corners turned on a 20 m radius a bus can drive.
+- One line of 7 stops, laid by `lanes_tool buslines` (its `kind` set to `local` by hand).
+- 6 cars, nobody on foot, no lots, and the near tier on, with ci_town's numbers.
+
+The bus cases that test buses move there. ci_town keeps the cases about its own buses: the boards (its regional buses, lowered onto the timetable clock beyond the ring) and the shelter seats (it has shelters).
+
+**Tests** (tests/test_bus_ride_level.cpp).
+- `bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop` (was `ci_town_…`). It passes in 8 s.
+- `bus_lab_a_bus_the_near_tier_carries_calls_at_every_stop` (new). The player stands mid-lab, so the bus is a physics car for most of its loop, and it must call at all 7 stops in 420 s. `RT_BUS_RIDE_LOG=1` prints a line every 10 s, and the driver card and pedals once the bus has stood 10 s off its stops. **It fails today** (2 stops, then stuck 79 s), and that failure is the rest of #397. Two causes were found:
+  1. The AI steering controller steers from the chassis middle, not the front axle, so a long vehicle over-steers into the kerb. Moving it to the front axle got the bus to 6 stops but broke a near-tier hand-back case (#400).
+  2. A braked physics bus creeps sideways toward the kerb while standing at a stop. When it sets off, its steered wheel catches the kerb and Jolt shoves it sideways. Holding the handbrake made it worse.
+
+**Open.** Whether buses belong in the near tier at all. A bus the player rides is already kept off physics. A data flag on the bus class would keep every bus a lane car, which is kinematic and still pushes things.

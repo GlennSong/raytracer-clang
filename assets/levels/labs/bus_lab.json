@@ -1,0 +1,124 @@
+{
+  "version": 1,
+  "name": "bus_lab",
+  "_comment": "THE BUS LAB (#397): buses on their own. Two blocks of local streets (assets/lanelab/bus_lab.json) with its bus lines, a handful of cars, nobody on foot, the near tier on round the player, who stands by a stop. Bus behaviour is tested here, where it is the only thing happening; ci_town is the emergent city and does not promise any one bus gets anywhere.",
+  "entities": [
+    {
+      "id": 1,
+      "name": "ground",
+      "shape": "box",
+      "position": [
+        150.0,
+        -0.3,
+        80.0
+      ],
+      "size": [
+        600.0,
+        0.4,
+        500.0
+      ],
+      "material": {
+        "albedo": [
+          0.36,
+          0.42,
+          0.3
+        ],
+        "metallic": 0.0,
+        "roughness": 1.0,
+        "opacity": 1.0,
+        "emission": [
+          0,
+          0,
+          0
+        ],
+        "checkerboard": false
+      },
+      "physics": {
+        "motion": "static",
+        "friction": 0.9,
+        "restitution": 0.0
+      }
+    },
+    {
+      "id": 2,
+      "name": "streets",
+      "shape": "road",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "road": {
+        "builder": "lanes",
+        "graph": "assets/lanelab/bus_lab.json",
+        "sidewalks": {
+          "local": 3.0
+        }
+      }
+    }
+  ],
+  "citysim": {
+    "seed": 397,
+    "vehicles": "vehicles.lua",
+    "cars": 6,
+    "pedestrians": 0,
+    "wander": false,
+    "buildLots": false,
+    "buses": 0,
+    "busRoutes": 0,
+    "taxiFraction": 0.0,
+    "tiered": false,
+    "debugWidgets": false,
+    "perceptionReliability": 1.0,
+    "dormancy": false,
+    "drivingRules": "rules/lab.lua",
+    "near": {
+      "cap": 100,
+      "enter": 150,
+      "leave": 180,
+      "per_step": 3
+    }
+  },
+  "dayNight": {
+    "dayMinutes": 1440.0,
+    "timeOfDay": 0.5
+  },
+  "player": {
+    "position": [
+      75.0,
+      1.2,
+      -6.0
+    ],
+    "collider": {
+      "shape": "capsule",
+      "radius": 0.3,
+      "halfHeight": 0.6
+    },
+    "friction": 0.5
+  },
+  "environment": {
+    "skyColor": [
+      0.55,
+      0.68,
+      0.86
+    ]
+  },
+  "lighting": {
+    "ambientMultiplier": 0.7,
+    "exposure": 0.7,
+    "sun": {
+      "castsShadow": true,
+      "color": [
+        1,
+        0.98,
+        0.94
+      ],
+      "direction": [
+        0.4,
+        0.72,
+        -0.32
+      ],
+      "intensity": 6.0
+    }
+  }
+}
