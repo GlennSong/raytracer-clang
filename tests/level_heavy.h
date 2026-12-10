@@ -27,8 +27,7 @@ inline bool skipHeavy() {
     return e && *e && std::string(e) != "0";
 }
 inline bool isHeavyLevel(const std::string& name) {
-    static const char* kHeavy[] = {"metro_mountain.json", "metro_planned.json", "island_8_weathered.json", "piedmont.json",
-                                   "island_8_rocky.json", "island_8_nature.json",
+    static const char* kHeavy[] = {"metro_mountain.json", "metro_planned.json", "piedmont.json", "island_8_nature.json",
                                    "tree_lab.json", "scale_lab.json", "mountain_town_lab.json"};
     for (const char* h : kHeavy) if (name == h || (name.size() > std::strlen(h) && name.compare(name.size() - std::strlen(h), std::string::npos, h) == 0 && name[name.size() - std::strlen(h) - 1] == '/')) return true;
     return false;
