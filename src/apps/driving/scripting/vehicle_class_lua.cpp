@@ -19,6 +19,7 @@ constexpr const char* kKeyHardestBrake = "hardest_brake";
 constexpr const char* kKeyTopSpeed = "top_speed";
 constexpr const char* kKeyTags = "tags";
 constexpr const char* kKeyTrailer = "trailer";
+constexpr const char* kKeyLaneOnly = "lane_only";
 constexpr const char* kKeyTrailerLength = "length";
 constexpr const char* kKeyTrailerHitch = "hitch_ahead";
 
@@ -111,12 +112,16 @@ bool readVehicleClassBlock(lua_State* L, int t, const std::string& where, Vehicl
         return false;
     }
     VehicleClass c = out;
-    r.checkKeys(t, "", {kKeyBrake, kKeyHardestBrake, kKeySpeedUp, kKeyTags, kKeyTopSpeed, kKeyTrailer});
+    r.checkKeys(t, "", {kKeyBrake, kKeyHardestBrake, kKeyLaneOnly, kKeySpeedUp, kKeyTags, kKeyTopSpeed, kKeyTrailer});
     r.number(t, kKeySpeedUp, true, c.speedUp);
     r.number(t, kKeyBrake, true, c.brake);
     r.number(t, kKeyHardestBrake, true, c.hardestBrake);
     r.number(t, kKeyTopSpeed, true, c.topSpeed);
     r.tags(t, c.tags);
+    lua_getfield(L, t, kKeyLaneOnly);
+    if (lua_isboolean(L, -1)) c.laneOnly = lua_toboolean(L, -1) != 0;
+    else if (!lua_isnil(L, -1)) r.fail(kKeyLaneOnly, "is not true or false");
+    lua_pop(L, 1);
     lua_getfield(L, t, kKeyTrailer);
     const int trailer = lua_gettop(L);
     if (lua_istable(L, trailer)) {

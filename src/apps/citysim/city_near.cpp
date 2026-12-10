@@ -883,6 +883,7 @@ bool CityNearSystem::toPhysics(engine::World& world, engine::AssetManager& asset
     if (!c || !c->driven) return refuse("the driving has it on no trip");
     if (d->atTheKerb(lane->car, kKerbHandBack)) return refuse("pulling out of or into a kerb space");
     if (c->vehicleClass >= d->vehicleClasses().size()) return refuse("its vehicle class is unknown");
+    if (d->vehicleClasses().at(c->vehicleClass).laneOnly) return refuse("its vehicle class keeps to its lane");
     const SlotCar& slotted = slotCar(body->slot);
     if (!slotted.why.empty() || !slotted.spec) return refuse("its slot has no Jolt car", slotted.why);
     const engine::VehicleSpec& spec = *slotted.spec;

@@ -6,7 +6,8 @@
 // it pulls one. The block sits on each fleet entry in assets/scripts/vehicles.lua:
 //
 //   driving = { speed_up = 1.5, brake = 2.0, hardest_brake = 8.0, top_speed = 50, tags = { "car" },
-//               trailer = { length = 13.6, hitch_ahead = 0.5 } }   -- (trailer optional)
+//               trailer = { length = 13.6, hitch_ahead = 0.5 },    -- (trailer optional)
+//               lane_only = true }                                  -- (optional: never a physics car, ADR-0675)
 //
 // Units: m/s2 and m/s. The sizes (length, width, wheelbase, turning radius) are NOT here: they are derived from the
 // body and the wheels (vehicle_class.h deriveVehicleClass), never written twice.

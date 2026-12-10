@@ -232,13 +232,14 @@ TEST_CASE(driving_vehicle_block_reads_every_field) {
     std::string err;
     const bool ok = readBlock(R"LUA(block = { speed_up = 0.8, brake = 1.5, hardest_brake = 5.5, top_speed = 25,
                                     tags = { "truck", "goods", "truck" },
-                                    trailer = { length = 13.6, hitch_ahead = 0.4 } })LUA",
+                                    trailer = { length = 13.6, hitch_ahead = 0.4 }, lane_only = true })LUA",
                               c, err);
     if (!ok) std::printf("    %s\n", err.c_str());
     CHECK(ok);
     CHECK(c.speedUp == 0.8 && c.brake == 1.5 && c.hardestBrake == 5.5 && c.topSpeed == 25);
     CHECK(c.tags.size() == 2u && c.tags[0] == "goods" && c.tags[1] == "truck");   // sorted, repeats dropped
     CHECK(c.hasTrailer() && c.trailerLength == 13.6 && c.hitchAheadOfBackAxle == 0.4);
+    CHECK(c.laneOnly);
     // The sizes are not the block's: they stay as derived.
     CHECK(c.length == kLength && c.wheelbase == kWheelbase);
     CHECK(validate(c).empty());
@@ -249,7 +250,7 @@ TEST_CASE(driving_vehicle_block_refused_whole_with_every_fault) {
     const VehicleClass before = c;
     std::string err;
     CHECK(!readBlock(R"LUA(block = { speed_up = 0, brake = "hard", top_speed = 30, tags = { "car", 3 },
-                                     breaks = 2, trailer = { length = 5 } })LUA",
+                                     breaks = 2, trailer = { length = 5 }, lane_only = 1 })LUA",
                      c, err));
     std::printf("    %s\n", err.c_str());
     CHECK(err.find("block.speed_up is 0, expected a number above zero") != std::string::npos);
@@ -258,6 +259,7 @@ TEST_CASE(driving_vehicle_block_refused_whole_with_every_fault) {
     CHECK(err.find("block.tags[2] is not a tag name") != std::string::npos);
     CHECK(err.find("block has the key \"breaks\"") != std::string::npos);
     CHECK(err.find("block.trailer.hitch_ahead is missing") != std::string::npos);
+    CHECK(err.find("block.lane_only is not true or false") != std::string::npos);
     // Untouched on a fault.
     CHECK(c.speedUp == before.speedUp && c.tags == before.tags && c.topSpeed == before.topSpeed);
     CHECK(!readBlock("block = 5", c, err));

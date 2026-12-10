@@ -694,6 +694,8 @@ local FLEET_SLOTS = {
 --   top_speed       m/s    (km/h in the comment)
 --   tags            names a lane's `open_to` / `closed_to` is matched against (design 5.4): what kind of service it is in
 --   trailer         { length = m, hitch_ahead = m ahead of the back axle's middle } -- only a vehicle that pulls one
+--   lane_only       true: it keeps to its lane even near the player; the near tier never makes it a physics car
+--                   (ADR-0675: a bus's physics car cannot yet stand at a stop and pull out again, #397 #400)
 -- SOURCING, as in vehicle_classes.lua: [J] a figure verified from a primary standard; [~] a plausible default, good
 -- enough to drive from, not good enough to cite. Every number here is [~]. The bands they were picked from: comfortable
 -- speeding-up 1-2 m/s2 for a car, under 1 for a heavy vehicle, and comfortable braking 1.5-2 m/s2 (the usual values in
@@ -711,7 +713,7 @@ local DRIVING = {
   step_van    = { speed_up = 1.0, brake = 1.8, hardest_brake = 6.5, top_speed = 33, tags = { "van", "goods" } },   -- [~] 120 km/h
   small_truck = { speed_up = 0.8, brake = 1.6, hardest_brake = 6.0, top_speed = 31, tags = { "truck", "goods" } },   -- [~] 110 km/h
   fire_engine = { speed_up = 1.0, brake = 1.6, hardest_brake = 5.5, top_speed = 31, tags = { "truck", "emergency" } },   -- [~] 110 km/h
-  bus         = { speed_up = 0.8, brake = 1.3, hardest_brake = 5.0, top_speed = 28, tags = { "bus" } },   -- [~] 100 km/h
+  bus         = { speed_up = 0.8, brake = 1.3, hardest_brake = 5.0, top_speed = 28, tags = { "bus" }, lane_only = true },   -- [~] 100 km/h
   motorcycle  = { speed_up = 2.0, brake = 2.0, hardest_brake = 7.0, top_speed = 50, tags = { "motorcycle" } },   -- [~] 180 km/h
   moped       = { speed_up = 1.2, brake = 1.8, hardest_brake = 5.5, top_speed = 12.5, tags = { "moped" } },   -- [~] 45 km/h, the usual moped class limit
 }

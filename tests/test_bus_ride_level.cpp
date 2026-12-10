@@ -426,61 +426,45 @@ TEST_CASE(bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next
     CHECK(floorY - feetY > -0.2 && floorY - feetY < 1.0);
 }
 
-// A BUS THE NEAR TIER CARRIES KEEPS TO ITS LINE (#397, ADR-0674): the player stood in the middle of the bus lab, every
-// bus within the near tier's 150 m becomes a Jolt car for the stretch it is near, and is handed back beyond it. Over seven
-// minutes the bus goes round its whole line -- every stop called at -- and is a physics car for part of it. On ci_town a
-// physics bus stood for good on a free road (bus 695: 0 m/s, 1.56 m off its lane); here it is the only thing happening.
-TEST_CASE(bus_lab_a_bus_the_near_tier_carries_calls_at_every_stop) {
+// A BUS NEAR THE PLAYER KEEPS TO ITS LANE AND ITS LINE (#397, ADR-0674, ADR-0675): the player stood in the middle of the
+// bus lab, the near tier hands the cars within 150 m to the physics engine -- but not the bus, whose class is
+// `lane_only` (vehicles.lua): a physics bus could not stand at a stop and pull out again (it crept into the kerb while
+// braked and caught it with a steered wheel on setting off; on ci_town one stood for good on a free road). Over seven
+// minutes the bus goes round its whole line -- every stop called at -- and is never a physics car, while the near tier
+// does carry the lab's other cars.
+TEST_CASE(bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_stop) {
     Rig r("bus_lab");
     CHECK(r.ok);
     if (!r.ok) return;
-    const bool log = std::getenv("RT_BUS_RIDE_LOG") != nullptr;
     const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
     r.place(Vec3(150, 0.5, 80));   // (the middle of the two blocks: the near ring reaches most of the loop)
     std::map<uint32_t, uint64_t> callsAtStart, callsNow;
-    std::map<uint32_t, int> physicalSteps, stillSteps, stillWorst;
+    std::map<uint32_t, int> physicalSteps, nearSteps;
+    int physicalCarSteps = 0;
     for (int i = 0; i < 420 * perSecond; ++i) {
         r.frame();
-        r.world.each<citysim::CityBusRuns, citysim::CityCarBody>([&](Entity e, citysim::CityBusRuns& runs, citysim::CityCarBody& body) {
-            if (!callsAtStart.count(body.id)) callsAtStart[body.id] = runs.calls;
-            callsNow[body.id] = runs.calls;
-            if (!r.world.has<Vehicle>(e)) { stillSteps[body.id] = 0; return; }
-            ++physicalSteps[body.id];
-            const citysim::CityNearCar* n = r.world.get<citysim::CityNearCar>(e);
-            const driving::Car* c = n ? r.city.sim().drivingV2()->car(n->car) : nullptr;
-            // (a physics bus off its stops and not moving: how long it stands so at worst)
-            if (c && !runs.standing && std::fabs(r.world.get<Vehicle>(e)->speed) < 0.05) stillWorst[body.id] = std::max(stillWorst[body.id], ++stillSteps[body.id]);
-            else stillSteps[body.id] = 0;
-            if (log && i % (10 * perSecond) == 0) {   // (a line every ten seconds)
-                const Transform* t = r.world.get<Transform>(e);
-                std::printf("    [near bus] t %.0f: stop %u standing %d calls %llu at %.1f %.1f speed %.2f | %s\n", r.time, runs.stop, runs.standing ? 1 : 0,
-                            static_cast<unsigned long long>(runs.calls), t->position.x, t->position.z, c ? c->speed : -1.0,
-                            c ? driving::describeCar(*r.city.sim().drivingV2(), n->car).substr(0, 400).c_str() : "");
-            }
-            if (log && stillSteps[body.id] == 10 * perSecond) {   // (stood ten seconds off its stops: what holds it)
-                const Vehicle* v = r.world.get<Vehicle>(e);
-                const engine::AgentDriver* ad = r.world.get<engine::AgentDriver>(e);
-                const Transform* t = r.world.get<Transform>(e);
-                std::printf("    [near bus] STILL t %.1f: at %.2f %.2f %.2f; vehicle speed %.2f throttle %.2f brake %.2f hand %.2f steer %.2f; "
-                            "command speed %.2f ff %.2f lane %.1f %.1f -> %.1f %.1f\n%s\n", r.time, t->position.x, t->position.y, t->position.z,
-                            v->speed, v->throttle, v->brake, v->handBrake, v->steer, ad ? ad->command.desiredSpeed : -1.0,
-                            ad ? ad->command.feedForward : 0.0, ad ? ad->command.laneA.x : 0.0, ad ? ad->command.laneA.y : 0.0,
-                            ad ? ad->command.laneB.x : 0.0, ad ? ad->command.laneB.y : 0.0,
-                            driving::describeCar(*r.city.sim().drivingV2(), n->car).substr(0, 900).c_str());
-            }
-        });
+        r.world.each<citysim::CityBusRuns, citysim::CityCarBody, Transform>(
+            [&](Entity e, citysim::CityBusRuns& runs, citysim::CityCarBody& body, Transform& t) {
+                if (!callsAtStart.count(body.id)) callsAtStart[body.id] = runs.calls;
+                callsNow[body.id] = runs.calls;
+                if (r.world.has<Vehicle>(e)) ++physicalSteps[body.id];
+                const Vec3 off = t.position - r.centre();
+                if (std::sqrt(off.x * off.x + off.z * off.z) < 150) ++nearSteps[body.id];
+            });
+        r.world.each<citysim::CityNearCar>([&](Entity, citysim::CityNearCar&) { ++physicalCarSteps; });
     }
     CHECK(!callsNow.empty());
-    int physicalBuses = 0;
     for (const auto& [id, calls] : callsNow) {
         const uint64_t called = calls - callsAtStart[id];
-        std::printf("    [near bus] bus %u: called at %llu stops in 420 s; a physics car %.1f s, stood still off its stops %.1f s "
-                    "at worst\n", id, static_cast<unsigned long long>(called), physicalSteps[id] / static_cast<double>(perSecond),
-                    stillWorst[id] / static_cast<double>(perSecond));
+        std::printf("    [near bus] bus %u: called at %llu stops in 420 s; within the near ring %.1f s, a physics car %.1f s\n",
+                    id, static_cast<unsigned long long>(called), nearSteps[id] / static_cast<double>(perSecond),
+                    physicalSteps[id] / static_cast<double>(perSecond));
         CHECK(called >= 7);   // (the lab's line has 7 stops: once round)
-        if (physicalSteps[id] > 0) ++physicalBuses;
+        CHECK(nearSteps[id] > 0);
+        CHECK(physicalSteps[id] == 0);
     }
-    CHECK(physicalBuses > 0);
+    std::printf("    [near bus] the near tier carried the other cars for %.1f car-seconds\n", physicalCarSteps / static_cast<double>(perSecond));
+    CHECK(physicalCarSteps > 0);
 }
 
 // THE BOARDS STAY ON THEIR BUSES (ADR-0574 step 3): every board instance a bake puts on a bus -- front, rear, side and the

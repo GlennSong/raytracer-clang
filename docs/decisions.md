@@ -31118,4 +31118,16 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
   1. The AI steering controller steers from the chassis middle, not the front axle, so a long vehicle over-steers into the kerb. Moving it to the front axle got the bus to 6 stops but broke a near-tier hand-back case (#400).
   2. A braked physics bus creeps sideways toward the kerb while standing at a stop. When it sets off, its steered wheel catches the kerb and Jolt shoves it sideways. Holding the handbrake made it worse.
 
-**Open.** Whether buses belong in the near tier at all. A bus the player rides is already kept off physics. A data flag on the bus class would keep every bus a lane car, which is kinematic and still pushes things.
+**Open.** Whether buses belong in the near tier at all. A bus the player rides is already kept off physics. A data flag on the bus class would keep every bus a lane car, which is kinematic and still pushes things. Answered by ADR-0675: not for now.
+
+## ADR-0675: Buses keep to their lanes near the player
+
+**Glossary.** *Lane car*: a car the driving model moves along its lane every step; its box is kinematic, so it pushes the player and physics cars but is never pushed. *Physics car*: a Jolt vehicle steered by the AI driver (ADR-0447's near tier).
+
+**Context.** ADR-0674's lab showed a physics bus cannot yet run its line: it over-steers from its middle (#400), creeps into the kerb while braked at a stop, and catches the kerb pulling out. Glenn, asked whether buses should be physics cars: "for now no because there some game breaking issues".
+
+**Decision.** A vehicle's `driving` block (assets/scripts/vehicles.lua) takes an optional `lane_only = true`. The reader sets `VehicleClass::laneOnly`, and the near tier's `toPhysics` refuses such a car ("its vehicle class keeps to its lane"). The bus class carries it. Nothing in C++ names buses: any class can be made lane-only, and taking the flag off the bus puts buses back into the near tier once #400 and the kerb creep are fixed.
+
+**This is a stopgap, not the design.** Glenn: "eventually yes because they are a car type and should be drivable. So the physics have to be fixed in the end." A bus is a car type the player can drive, so its physics car has to work. The flag comes off when the bus-lab case passes with buses in the near tier (#401).
+
+**Tests.** `bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_stop` replaces ADR-0674's near-tier bus case: over 420 s with the player mid-lab, the bus is within the near ring for about 260 s, is never a physics car, and calls at 9 stops (at least 7 asked), while the near tier carries the lab's other cars. `driving_vehicle_block_reads_every_field` and `…_refused_whole_with_every_fault` cover the key and a non-boolean value. #397 closes.
