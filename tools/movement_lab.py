@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Writes assets/levels/movement_lab.json: the player-movement tuning course (engine/locomotion.h).
+"""Writes assets/levels/tests/movement_lab.json: the player-movement tuning course (engine/locomotion.h).
 
-    python3 tools/movement_lab.py          # then: ./build-viewer/viewer assets/levels/movement_lab.json
+    python3 tools/movement_lab.py          # then: ./build-viewer/viewer assets/levels/tests/movement_lab.json
 
 Glenn, 2026-10-24: "some kind of player movement lab where we have different lengths and heights to jump on,
 ledges to climb up and walls to climb ... Also a pool for swimming ... like the arena, not very big". You start in
@@ -226,7 +226,7 @@ level = {
     "pools": [{"min": [px0 + L, pz0 + L], "max": [px1 - L, pz1 - L], "level": -0.25, "depth": POOL_DEPTH - 0.25}],
 }
 
-out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "levels", "movement_lab.json")
+out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets", "levels", "tests", "movement_lab.json")
 with open(out, "w") as f:
     json.dump(level, f, indent=1)
     f.write("\n")

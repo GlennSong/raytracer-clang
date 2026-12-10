@@ -6443,7 +6443,7 @@
   }
  ],
  "environment": {
-  "hdr": "../env/tree_lined_driveway_1k.hdr",
+  "hdr": "../../env/tree_lined_driveway_1k.hdr",
   "skyColor": [
    0.05,
    0.05,

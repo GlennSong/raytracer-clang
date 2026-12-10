@@ -25,9 +25,9 @@ jobs:
       fail-fast: false
       matrix:
         group:
-          - { name: "levels (every level, heavy ones included)", files: "test_levels_playable" }
-          - { name: "river_town crowd", files: "test_river_town_crowd" }
-          - { name: "labs and island", files: "!test_levels_playable,test_river_town_crowd" }
+          - { name: "levels (the tests' levels and the scenes)", files: "test_levels_playable" }
+          - { name: "ci_town crowd", files: "test_city_crowd" }
+          - { name: "the rest", files: "!test_levels_playable,test_city_crowd" }
     steps:
       - uses: actions/checkout@v4
         with:

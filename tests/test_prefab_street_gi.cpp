@@ -1,4 +1,4 @@
-// THE TEST WORLD (assets/levels/prefab_street.json, room-probes plan step 0): the GI, rain and ray-tracing test bed loads
+// THE TEST WORLD (assets/levels/tests/prefab_street.json, room-probes plan step 0): the GI, rain and ray-tracing test bed loads
 // and grows what the plan's steps test against -- the three-storey glass office south of the street (its block's
 // recipeAt: floors 3, curtain) and offices with punched windows among the street's own, each with rooms lit by ceiling
 // fittings and doors between them.
@@ -35,7 +35,7 @@ TEST_CASE(prefab_street_grows_a_glass_office_and_punched_ones_with_lit_rooms) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_street.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     // (the buildings are the level load's own: the city sim's build is not needed for them)
@@ -81,7 +81,7 @@ TEST_CASE(prefab_street_cornell_boxes_are_rooms_with_room_probes) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_street.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     int boxes = 0, lit = 0;
@@ -133,7 +133,7 @@ TEST_CASE(prefab_street_cornell_house_has_its_rooms_finishes_and_light) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_street.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     const CityBuildings* cb = nullptr;
@@ -224,7 +224,7 @@ TEST_CASE(prefab_street_every_room_light_carries_its_rooms_box_floor_to_ceiling)
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_street.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     const CityBuildings* cb = nullptr;
@@ -265,7 +265,7 @@ TEST_CASE(prefab_street_every_hall_hangs_its_own_lights) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_street.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_street.json", world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     const CityBuildings* cb = nullptr;

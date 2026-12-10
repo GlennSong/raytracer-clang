@@ -779,6 +779,10 @@ TEST_CASE(every_built_lot_touches_a_road) {
         lotParams.seed = 11;
         std::vector<LotBuilding> buildings = growLotBuildings(blocks, lotParams);
         CHECK(!buildings.empty());
+        // no degenerate building: its OBB is the hard limit of what a lot holds (test_city_stages' case, folded in here
+        // at ADR-0671: the same three cities grown the same way)
+        for (const LotBuilding& b : buildings)
+            if (b.type != "park" && b.type != "green") CHECK(b.width < 1000 && b.depth < 1000);
 
         // For each built (non-park/non-green) lot, compute the minimum distance from
         // the lot's OBB to any road edge in the graph. The lot's rectangle is defined

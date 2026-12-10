@@ -21,7 +21,6 @@ using namespace engine;
 
 namespace {
 
-
 // vehicles.lua, class sedan: 4.60 x 1.82 x 1.45 m, wheel 0.62 m, track 1.56,
 // wheelbase 4.35 wd, overhangs 1.45 / 1.61 wd, mass = volume * 120,
 // com = -(0.23 + 0.22 * 1.45/1.45), torque = mass * 0.46, coupe steer 32 deg,
@@ -166,25 +165,6 @@ Probe drive(PhysicsWorld& world, PhysicsWorld::VehicleId car, Real seconds, Real
 
 Real stepSteer(Real t) { return t < 0.6 ? 1.0 : 0.0; }
 
-void trace(PhysicsWorld& world, PhysicsWorld::VehicleId car, Real throttle, Real steerConst,
-           Real seconds, const char* tag) {
-    SteerShaper shaper;
-    for (int i = 0; i < static_cast<int>(seconds * 60); ++i) {
-        const Vec3 v = world.vehicleVelocity(car);
-        const Quat q = world.vehicleOrientation(car);
-        const Vec2 f = forward2(q);
-        const Real fwdSpeed = v.x * f.x + v.z * f.y;
-        const Real steer = shaper.step(i < 36 ? steerConst : 0.0, fwdSpeed, 1.0 / 60.0);
-        world.setVehicleInput(car, throttle, steer, 0);
-        world.update(1.0 / 60.0);
-        if (i % 15 == 0) {
-            Probe p;
-            sample(p, world, car);
-            std::printf("[trace %s] t=%.2f steer=%.3f speed=%.1f slip=%.1f heading=%.1f\n", tag,
-                        i / 60.0, steer, p.endSpeed, p.endSlipDeg, headingDeg(world.vehicleOrientation(car)));
-        }
-    }
-}
 Real slalomSteer(Real t) {
     const int k = static_cast<int>(t / 0.7);
     return t < 5.6 ? (k % 2 == 0 ? 1.0 : -1.0) : 0.0;
@@ -192,121 +172,6 @@ Real slalomSteer(Real t) {
 
 }  // namespace
 
-Real brakeSteer(Real t) { return t < 1.5 ? 1.0 : 0.0; }
-
-TEST_CASE(handling_probe_sweep_prints) {
-    // Diagnosis only: step steer at rising speeds, trail braking, the
-    // handbrake, full throttle for 20 s (top speed), and a kerb at speed.
-    for (Real speed : {25.0, 40.0, 55.0, 70.0}) {
-        PhysicsWorld world;
-        world.initialize();
-        const PhysicsWorld::VehicleId car = launch(world, playerSedan(), speed);
-        char tag[64];
-        std::snprintf(tag, sizeof tag, "step %.0f m/s", speed);
-        drive(world, car, 5.0, 0.6, stepSteer, false, tag);
-        world.shutdown();
-        PhysicsWorld w2;
-        w2.initialize();
-        const PhysicsWorld::VehicleId car2 = launch(w2, playerSedan(), speed);
-        drive(w2, car2, 5.0, 0.6, stepSteer, true, tag);
-        w2.shutdown();
-    }
-    {
-        PhysicsWorld world;
-        world.initialize();
-        const PhysicsWorld::VehicleId car = launch(world, playerSedan(), 40.0);
-        trace(world, car, 0.6, 1.0, 3.0, "40 throttle");
-        world.shutdown();
-        PhysicsWorld w2;
-        w2.initialize();
-        const PhysicsWorld::VehicleId car2 = launch(w2, playerSedan(), 40.0);
-        trace(w2, car2, 0.0, 1.0, 3.0, "40 coast");
-        w2.shutdown();
-    }
-    for (Real speed : {20.0, 35.0}) {
-        PhysicsWorld world;
-        world.initialize();
-        const PhysicsWorld::VehicleId car = launch(world, playerSedan(), speed);
-        Probe p;
-        for (int i = 0; i < 60 * 5; ++i) {
-            const Real t = i / 60.0;
-            world.setVehicleInput(car, 0.0, brakeSteer(t), t < 1.5 ? 1.0 : 0.0);
-            world.update(1.0 / 60.0);
-            sample(p, world, car);
-        }
-        std::printf("[handling] trail brake %.0f m/s: maxSlip=%.1f endSlip=%.1f maxRoll=%.1f minUp=%.2f\n",
-                    speed, p.maxSlipDeg, p.endSlipDeg, p.maxRollDeg, p.minUp);
-        world.shutdown();
-    }
-    {
-        PhysicsWorld world;
-        world.initialize();
-        const PhysicsWorld::VehicleId car = launch(world, playerSedan(), 20.0);
-        Probe p;
-        for (int i = 0; i < 60 * 5; ++i) {
-            const Real t = i / 60.0;
-            world.setVehicleInput(car, 0.0, brakeSteer(t), 0.0, t < 1.5 ? 1.0 : 0.0);
-            world.update(1.0 / 60.0);
-            sample(p, world, car);
-        }
-        std::printf("[handling] handbrake 20 m/s: maxSlip=%.1f endSlip=%.1f maxRoll=%.1f minUp=%.2f\n",
-                    p.maxSlipDeg, p.endSlipDeg, p.maxRollDeg, p.minUp);
-        world.shutdown();
-    }
-    {
-        PhysicsWorld world;
-        world.initialize();
-        world.addBox(Vec3(3000, 1, 3000), Vec3(0, -1, 0), Quat::identity(), BodyMotion::Static, 0.0, 0.85);
-        world.optimizeBroadPhase();
-        const PhysicsWorld::VehicleId car = world.addVehicle(playerSedan(), Vec3(0, 0.9, 0), Quat::identity());
-        Real top = 0;
-        for (int i = 0; i < 60 * 25; ++i) {
-            world.setVehicleInput(car, 1.0, 0, 0);
-            world.update(1.0 / 60.0);
-            top = std::max(top, world.vehicleVelocity(car).length());
-            if (i == 60 * 5 || i == 60 * 10)
-                std::printf("[handling] full throttle %ds: %.1f m/s\n", i / 60, world.vehicleVelocity(car).length());
-        }
-        std::printf("[handling] top speed after 25 s: %.1f m/s (%.0f km/h)\n", top, top * 3.6);
-        world.shutdown();
-    }
-    struct Case { const char* name; Rig rig; };
-    const Rig old{0.05, 0.15, 1.5, 0.5, 0.075, 180.0, 0.0};
-    Rig oldCone = old; oldCone.cone = 65.0;
-    Rig oldArb = old; oldArb.arb = 6000.0;
-    Rig street{}; street.cone = 180.0; street.arb = 0.0;
-    Rig streetCone = street; streetCone.cone = 65.0;
-    Rig all{};
-    const Case cases[] = { {"old rig", old}, {"old+cone", oldCone}, {"old+arb", oldArb},
-                           {"street", street}, {"street+cone", streetCone}, {"street+cone+arb", all} };
-    for (const Case& cs : cases)
-    for (Real speed : {10.0, 18.0, 28.0}) {
-        // A 0.15 m kerb crossed at 25 degrees (one front wheel first).
-        PhysicsWorld world;
-        world.initialize();
-        world.addBox(Vec3(3000, 1, 3000), Vec3(0, -1, 0), Quat::identity(), BodyMotion::Static, 0.0, 0.85);
-        const Quat kerbRot = Quat::fromAxisAngle(Vec3(0, 1, 0), 25.0 * PI / 180.0);
-        world.addBox(Vec3(80, 0.075, 40), kerbRot.rotate(Vec3(0, 0, 40)) + Vec3(0, 0.075, 60), kerbRot,
-                     BodyMotion::Static, 0.0, 0.85);
-        world.optimizeBroadPhase();
-        const PhysicsWorld::VehicleId car = world.addVehicle(playerSedan(cs.rig), Vec3(0, 0.9, 0), Quat::identity());
-        for (int i = 0; i < 60; ++i) world.update(1.0 / 60.0);
-        world.setLinearVelocity(world.vehicleBody(car), Vec3(0, 0, speed));
-        Probe p;
-        Real maxY = -1e9, minY = 1e9;
-        for (int i = 0; i < 60 * 6; ++i) {
-            world.setVehicleInput(car, 0.3, 0, 0);
-            world.update(1.0 / 60.0);
-            sample(p, world, car);
-            const Real y = world.vehiclePosition(car).y;
-            maxY = std::max(maxY, y);
-            minY = std::min(minY, y);
-        }
-        std::printf("[handling] kerb %-16s at %.0f m/s: maxSlip=%.1f maxRoll=%.1f minUp=%.2f hop=%.2f\n",
-                    cs.name, speed, p.maxSlipDeg, p.maxRollDeg, p.minUp, maxY - minY);
-        world.shutdown();
-    }
-}
 
 // THE FISHTAIL: a dab of steering at 140 km/h and a lifted throttle. Without
 // the yaw assist the sideslip grew from 3 to 22 degrees in two seconds with
@@ -374,44 +239,6 @@ TEST_CASE(handling_yaw_assist_lets_the_car_turn_as_steered) {
     }
     CHECK(std::fabs(turned[1]) > 0.85 * std::fabs(turned[0]));
     CHECK(std::fabs(turned[1]) > 60.0);
-}
-
-// Diagnosis (Glenn's drive, 2026-09-14: "the turn radius is really bad"):
-// the steady turn radius against speed, full lock held, raw + no assist
-// (the car before tonight) beside shaped + assist (the car now).
-TEST_CASE(handling_probe_turn_radius_prints) {
-    for (Real speed : {5.0, 8.0, 12.0, 16.0, 22.0, 28.0}) {
-        for (int mode = 0; mode < 2; ++mode) {
-            PhysicsWorld world;
-            world.initialize();
-            PhysicsWorld::VehicleConfig cfg = playerSedan();
-            cfg.yawAssist = mode ? 3.0 : 0.0;
-            const PhysicsWorld::VehicleId car = launch(world, cfg, speed);
-            SteerShaper shaper;
-            Real prev = headingDeg(world.vehicleOrientation(car)), total = 0, vsum = 0;
-            int n = 0;
-            for (int i = 0; i < 60 * 4; ++i) {
-                const Vec3 v = world.vehicleVelocity(car);
-                const Vec2 f = forward2(world.vehicleOrientation(car));
-                const Real fwdSpeed = v.x * f.x + v.z * f.y;
-                const Real steer = mode ? shaper.step(1.0, fwdSpeed, 1.0 / 60.0) : 1.0;
-                // Hold the speed: a little throttle when under, none when over.
-                world.setVehicleInput(car, fwdSpeed < speed ? 0.5 : 0.0, steer, 0);
-                world.update(1.0 / 60.0);
-                const Real h = headingDeg(world.vehicleOrientation(car));
-                Real d = h - prev;
-                while (d > 180) d -= 360;
-                while (d < -180) d += 360;
-                prev = h;
-                if (i >= 60) { total += d; vsum += fwdSpeed; ++n; }
-            }
-            const Real yawRate = std::fabs(total) / (n / 60.0) * PI / 180.0;   // rad/s
-            const Real vAvg = vsum / n;
-            std::printf("[handling] radius %-14s at %4.1f m/s: v=%.1f yaw=%.2f rad/s radius=%.1f m\n",
-                        mode ? "shaped+assist" : "raw", speed, vAvg, yawRate, yawRate > 1e-3 ? vAvg / yawRate : 0.0);
-            world.shutdown();
-        }
-    }
 }
 
 TEST_CASE(handling_step_steer_at_90kmh_settles_straight) {

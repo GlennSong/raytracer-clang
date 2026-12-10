@@ -1,6 +1,6 @@
 // ONE RESIDENT WITH THE AGENT BRAIN MAKES A WHOLE TRIP (docs/agent-brain-design.md section 9; ADR-0441).
 //
-// Loads assets/levels/brain_lab.json through the real LevelLoader and CityRenderSystem (a NullRenderer underneath, as
+// Loads assets/levels/tests/brain_lab.json through the real LevelLoader and CityRenderSystem (a NullRenderer underneath, as
 // every level test): the traffic lab's roads and markers, one resident driven by the brain library, their car in a
 // kerb space by the marker `home`, and no other traffic. The city is stepped the way the viewer steps it, 60 times a
 // second. Run one case at a time:
@@ -34,6 +34,7 @@
 //
 // RT_BRAIN_LAB_LOG=1 prints `brain?` at every change of state and every 30 s.
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
 
 #include "../src/apps/citysim/city_brain.h"
@@ -88,7 +89,7 @@ struct LoadedCity {
     explicit LoadedCity(const std::string& level) {
         uploader = std::make_unique<RendererMeshUploader>(*renderer);
         assets = std::make_unique<AssetManager>(*uploader);
-        if (!LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/" + level, world, *renderer, view, *assets, false))
+        if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view, *assets, false))
             return;
         ok = city.build(world, assets.get(), nullptr);
     }

@@ -2,8 +2,8 @@
 """PREFAB TOWN: write the test level that stands prefabs in rooms, on a street and in a park (#191;
 docs/model-record-design.md, "The test level").
 
-    python3 tools/prefab_town.py            writes assets/levels/prefab_town.json (every piece still)
-                                            and assets/levels/prefab_town_busy.json (each piece's `_in_use`
+    python3 tools/prefab_town.py            writes assets/levels/labs/prefab_town.json (every piece still)
+                                            and assets/levels/labs/prefab_town_busy.json (each piece's `_in_use`
                                             prefab where it has one: every moving part working at once)
 
 The level is two things, both from the tables below:
@@ -252,7 +252,7 @@ def build(busy):
                      "sun": {"castsShadow": True, "color": [1, 0.98, 0.94], "direction": [0.4, 0.72, -0.32], "intensity": 6.0}},
         "entities": entities,
     }
-    path = os.path.join(ROOT, "assets/levels", name + ".json")
+    path = os.path.join(ROOT, "assets/levels/labs", name + ".json")
     with open(path, "w") as out:
         json.dump(level, out, indent=1)
         out.write("\n")

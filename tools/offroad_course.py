@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Off-road test course (ADR-0141, #41; Glenn: "could that offroader climb over rocks, steep hills? Could we
-make an obstacle course for that vehicle to test 4wd?"). Writes assets/levels/offroad_course.json:
+make an obstacle course for that vehicle to test 4wd?"). Writes assets/levels/tests/offroad_course.json:
 
   start       the off-roader (part-time 4WD: Z engages it) and a street sedan, facing down the course (-z)
   hills       two ladders of ramps, each rising 6 m to a flat top and back down:
@@ -111,7 +111,7 @@ level = {
     ],
     "entities": ents,
 }
-out = sys.argv[1] if len(sys.argv) > 1 else "assets/levels/offroad_course.json"
+out = sys.argv[1] if len(sys.argv) > 1 else "assets/levels/tests/offroad_course.json"
 with open(out, "w") as f:
     json.dump(level, f, indent=1)
 print(f"{out}: {len(ents)} entities")

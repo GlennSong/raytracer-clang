@@ -32,6 +32,12 @@ const std::string& assetRoot();
 // set or when `relative` is already absolute. Never emits a doubled separator.
 std::string assetPath(const std::string& relative);
 
+// THE LEVEL CALLED `name` (ADR-0671): "ci_town" or "ci_town.json" -> its file. The levels live in three folders --
+// assets/levels/ (the game's scenes), assets/levels/tests/ (what the tests load: ci_town and the small fixtures) and
+// assets/levels/labs/ (benches to look at, not tested) -- searched in that order under `root` (default: the asset
+// root, as assetPath). Returns "" when no folder holds it. A name with a slash is a path: returned as assetPath gives it.
+std::string levelFile(const std::string& name, const std::string& root = "");
+
 }  // namespace engine
 
 #endif

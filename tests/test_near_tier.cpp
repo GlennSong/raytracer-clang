@@ -1,7 +1,7 @@
 // THE NEAR TIER'S TEST BED (ADR-0447; docs/two-drivers-meeting-design.md section 7): a physics car carrying out the new
 // driving's intent, against a lane car, before any car of the crowd switches tiers.
 //
-// The traffic lab's roads (assets/levels/brain_lab.json, its residents' days off, so its roads are empty) through the
+// The traffic lab's roads (assets/levels/tests/brain_lab.json, its residents' days off, so its roads are empty) through the
 // real LevelLoader, CityRenderSystem, PhysicsSystem, VehicleSystem and CityNearSystem, stepped as the viewer steps
 // them, 60 times a second. One route: from 60 m before a junction with traffic lights, round its tightest turn, to 40 m
 // along the lane out (city_near.h labRoutes). Each car sets out the moment its light turns red, so it stops at the line,
@@ -14,6 +14,7 @@
 // (both orders) the closest gap; switching mid-route each way, the jump in where the car is drawn, its vertical speed
 // and acceleration, and the speed kept; what a physics car costs a step.
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
 #include "../src/engine/spot_book.h"
 
@@ -121,10 +122,12 @@ struct Rig {
                            players, xr, quit, transition, &commands)
             .context(1280, 720, 1280, 720, clock.fixedStep(), 1.0, false);
     }
-    explicit Rig(const std::string& level = "brain_lab", bool daysOff = true) {
-        if (!LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/" + level + ".json", world, *renderer, view,
+    // carsPerLaneKm > 0: the town's ambient traffic for this rig (kTestTraffic below), not the level's
+    explicit Rig(const std::string& level = "brain_lab", bool daysOff = true, float carsPerLaneKm = 0.0f) {
+        if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view,
                                assets, false))
             return;
+        if (carsPerLaneKm > 0.0f) world.each<CitySimConfig>([&](Entity, CitySimConfig& c) { c.carsPerLaneKm = carsPerLaneKm; });
         if (!city.build(world, &assets, nullptr)) return;
         if (citysim::CityBrain* b = city.simMutable().brain(); b && daysOff) b->setDay(false);
         physics.initialize(nullptr);
@@ -868,10 +871,16 @@ constexpr Real kOffLaneKnownWorst = 5;      // s: kSteerBack, the time a car pus
 
 // THE STAND-IN PLAYER'S ROUTE: lane centre lines end to end from the lane nearest `from`, each the first lane on from
 // the last (a busy part of the lab: its signalled junction at -270, 0 that the crowd's cars cross at the busy minute)
-// Where the player's route starts on river_town (the crowd test's level since brain_crowd went, ADR-0492): the lane
-// nearest where its cars are most, over its first twelve minutes (100 m cells, a sample every 10 s: x -100..0, z
-// 700..800 had 527 car-samples, the next 281), north of the river by junction 62
-const Vec2 kRiverTownBusy(-50, 750);
+// Where the player's route starts on ci_town (the crowd test's level since ADR-0671; river_town's before, ADR-0492):
+// the lane nearest downtown's centre, where the town's hubs put its busiest streets
+const Vec2 kCiTownBusy(0, 0);
+// THE TRAFFIC THESE RIGS RUN ci_town WITH: the near tier is about the cars and people round the player, and the rig runs
+// the whole town's driving on one thread at 60 Hz (~29 us a car a tick, #395) -- the level's 10 cars a lane-km (~700) cost
+// over a second a simulated second. 2 a lane-km (~140) still sends cars past the player every few seconds.
+constexpr float kTestTraffic = 2.0f;
+// ...and the cases about the walkers, whose subject is the people: a handful of cars (~9). The driving's look ahead is
+// most of a ci_town rig's time (#395): 2 a lane-km made the near-LOD case 104 s, this 35 s.
+constexpr float kFewCars = 0.1f;
 // ...and on traffic_lab (its 300 cars that drive round for ever): beside the signalled junction at -270, 0
 const Vec2 kTrafficLabJunction(-270, 0);
 
@@ -991,7 +1000,7 @@ TEST_CASE(near_tier_the_kerb_lane_keeps_clear_of_parked_cars) {
 }
 
 TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
-    Rig rig("river_town", false);
+    Rig rig("ci_town", false, kTestTraffic);
     CHECK(rig.ok);
     if (!rig.ok) return;
     // THE WEATHER HELD FAIR (ADR-0610): the trips set out in the sim's own weather, which only the sky's copy changes.
@@ -1004,7 +1013,7 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     if (!std::getenv("RT_NEAR_STEPS_PER_FRAME")) rig.stepsPerFrame = kProbeStepsPerFrame;
     CitySimConfig::NearTier rules;
     rig.world.each<CitySimConfig>([&](Entity, CitySimConfig& c) { rules = c.near; });
-    CHECK(rules.cap == 100);   // (the level's data: river_town.json citysim.near)
+    CHECK(rules.cap == 100);   // (the level's data: ci_town.json citysim.near)
     // A NEAR CAR STANDING OFF ITS LANE: each one's seconds at rest with its front more than kOffLane from its lane's
     // centre, and the worst
     std::map<uint32_t, Real> offFor;
@@ -1014,7 +1023,7 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     // cars going in and out of physics)
     rig.city.simMutable().poses().setCheckSleepers(true);
     rig.city.setCheckKeptCars(true);
-    const std::vector<Vec2> route = playerRoute(rig, kRiverTownBusy);
+    const std::vector<Vec2> route = playerRoute(rig, kCiTownBusy);
     CHECK(route.size() >= 2);
     const Entity player = standInPlayer(rig, route.front());
     const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
@@ -1157,131 +1166,11 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
     CHECK(c.mostThisStep <= rules.perStep);      // a few switches a step, never a burst
     CHECK(c.slotsMeasured > 0);                  // the slots measured as the level loads...
     CHECK(c.intoPhysics > 0 && c.intoLane > 0);  // ...and cars came and went
-    // PINNED from the run looked at (2026-11-17): brain_crowd never fills the cap of 100 within 150 m. Re-pinned the
-    // same day (ADR-0449) from 24 at minute 12, in 86, out 60, 0x7e9a72ab10d087d5: the drawn cars' kinematic boxes are
-    // now in the run, as in the viewer (they were missing, so the near cars met nothing the viewer's meet), and a car
-    // switched in loses its box at once
-    // Re-pinned again (ADR-0450) from 34 at minute 12, in 77, out 46, 0x317e4d66f3504130: the kerb lanes are driven
-    // clear of the parking band, so every car's line, and every car's day, moved; and the city is stepped as the app
-    // steps it, eight steps a frame. And again (ADR-0451) from 16 at minute 11, in 82, out 66, 0x30470fc2f83cc7c7:
-    // drivers stop for what is in their way. And again (ADR-0452) from 14 at minute 11, in 91, out 76,
-    // 0x9699075db5940e90: people wait at crosswalks' kerb ends and cross on WALK or in a gap, and drivers give way to them.
-    // And again (ADR-0454) from 0xb80206dda672d5d5, every count the same: a car is switched into physics where its body
-    // is this step (CityCarPose: its middle and heading as fitted on its wheels) instead of at its plan place and heading
-    // (with the old switch-in pose, and nothing else changed, the run gives 0xb80206dda672d5d5 again). And again (ADR-0454,
-    // the pose moved to the sim, city_poses.h) from 0x032b5fd2c2071980, every count the same: a car's four-wheel fit
-    // memory (its tilt low-pass) now lasts while the car is posed, not until the drawing's cache had gone 600 bakes
-    // without it (with that sweep put back, and nothing else changed, the run gives 0x032b5fd2c2071980 again). And again
-    // (ADR-0456) from 12 at minute 7, 0xdf46fdec96641d00, in and out the same: the old signal clock went, so a walker at a
-    // junction the model's crosswalks do not rule judges the gap instead of waiting for that clock's WALK.
-    // RE-PINNED (#306 piece 6 W3, ADR-0480) from 13 at minute 12, in 83, out 63, 0x59168988decd4c99 to 11 at minute 8,
-    // in 81, out 71, 0xb182a398296f4017: the people walk the road model's walks by the one router (their own file across
-    // the sidewalk, crossing where their routes cross, waiting at the crosswalk's kerb end), so every walker's line, and
-    // every driver's stops for them, moved. STILL FAILING, not loosened: one touch on a walker (and one on another
-    // thing) -- car 220 stands 1.47 m off its lane on s20, 9.63 m from the centre line, so the car is off its
-    // carriageway when it meets the walker on the pavement.
-    // And again (ADR-0480 W3b) from 11 at minute 8, in 81, out 71, 0xb182a398296f4017 to 11 at minute 6, in 52, out 48,
-    // 0x0fb18ec83c665a00: the crowd maker puts places where the sim's walks and the brain's kerb spaces serve them (see
-    // test_brain_crowd), so brain_crowd's households, cars and days are other ones (cars 229 -> 209, the most on the road
-    // 80 -> 57). The touches above went with that day: on walkers 1 -> 0, on other things 1 -> 0.
-    // And again (#306, the street map's deletion) from 11 at minute 6, in 52, out 48, 0x0fb18ec83c665a00 to 20 at
-    // minute 12, in 120, out 90, 0xed4281eb889d8e9b: the sim's own walkers rest at and go to walk points on the road
-    // model's walks (city_walk_points.h), not street-map nodes, so every walker's day, and every driver's stops for
-    // them, moved. STILL FAILING, not loosened, on the known-bugs list: car 10 stands 0.56 m off its lane for 14.8 s
-    // (kOffLaneKnownWorst).
-    // And its second half (the street furniture planned on the road model -- one signal pole per arriving arm, a
-    // sidewalk's width back from its mouth; lamps, trees and kerb props along each kerb -- so what the cars and walkers
-    // meet stands elsewhere): in 120 -> 113, out 90 -> 77, 0xed4281eb889d8e9b -> 0x3c4be4561e729e50 (the most near the
-    // same, 20 at minute 12). WORSE, on the known-bugs list, not loosened: contacts 0 -> 7, hits on parked cars 0 -> 1,
-    // on walkers 0 -> 5, on other things 0 -> 14, the longest off its lane 14.8 s -> 18.7 s (car 1, 1.95 m off).
-    // And again (ADR-0480, the sweep's bugs, 1: every crosswalk's walk signal walks in some phase; a near turn no longer
-    // holds its green through every phase) from out 77, 0x3c4be4561e729e50 to out 82, 0x73ed4bc5b6d8b7fd (the most near
-    // 20 at minute 12 and in 113 the same): the lights' phases moved, so every driver's day did. Contacts 7 -> 0, hits on
-    // parked cars 1 -> 0, on walkers 5 -> 0, on other things 14 -> 0. STILL FAILING, not loosened: the longest off its
-    // lane 18.7 s -> 5.6 s (car 191, 0.94 m off), against kOffLaneKnownWorst's 5 s.
-    // And again (ADR-0480, the sweep's bugs, 3: a car following another along a split's stretch can never be put before
-    // it) from 20 at minute 12, in 113, out 82, 0x73ed4bc5b6d8b7fd to 18 at minute 12, in 115, out 85,
-    // 0x53bbbe48fe67229c. Contacts and every kind of hit still 0; the longest off its lane the same (car 191, 5.6 s: the
-    // pursuit's 4 m look-ahead cutting a 7 m turn as it stops in it, left as it is by Glenn's call).
-    // And again (ADR-0480, the sweep's bugs, 4: drives priced by the driving's router, so the residents' choices of
-    // walking or driving moved) from in 115, out 85, 0x53bbbe48fe67229c to in 117, out 80, 0x2bad62395eeaee44 (the most
-    // near the same, 18 at minute 12). The collisions are BACK: contacts 0 -> 3, hits on walkers 0 -> 14, on other things
-    // 0 -> 14, the longest off its lane 5.6 s -> 38.0 s (car 10, 0.53 m). Nothing in the near cars' driving changed:
-    // the clean runs after bugs 1 and 3 were trajectories that happened to miss, not a fix. Bug 2 stays open.
-    // And again (sitting 5: parking on the driving's curve, lane changes on by default, and a car pulling out of or into
-    // a kerb space left to the driving, never taken into physics: Driving::atTheKerb, kKerbHandBack) from 18 at minute
-    // 12, in 117, out 80, 0x2bad62395eeaee44 to 20 at minute 9, in 111, out 91, 0x268c4405c1d0db48. Contacts 0, and every
-    // kind of hit 3/14/14 -> 0. STILL FAILING, not loosened: the longest off its lane 38.0 s -> 7.9 s (car 204, 1.12 m).
-    // And again (sitting 6: junctions by judgement) to in 113, out 92, 0xe9fff1fe55f83570 (the most near the same, 20
-    // at minute 9). Contacts 0; the longest off its lane 7.9 -> 2.9 s (passes); hits on walkers 0 -> 12 and on other
-    // things 0 -> 19 are BACK, as at bug 4 above: trajectories, not the change (#329).
-    // And again (sitting 7: contact and crashes; a car nobody drives standing on a lane is a thing in drivers' way) to 23
-    // at minute 12, in 113, out 89, 0xa1a0f672f35848e0. Contacts 0; hits on walkers 12 -> 8, on other things 19 -> 10 (#329).
-    // And again (the alpha review, P1-1: the lane-change safety check reads the real follower behind a gap, not a car
-    // at that record index) to in 114, out 90, 0x03fb7f921747f374 (the most near the same). STILL FAILING, not
-    // loosened: contacts 0 -> 5, the longest off its lane back over -- a lane car's box shoves physics car 204 standing
-    // inside the box at 12:21, into car 14 waiting at its line (#332).
-    // MOVED TO RIVER_TOWN (ADR-0492: brain_crowd, its level until now, was deleted with the crowd generator), the route
-    // from the busiest cell (kRiverTownBusy): the most near 23 at minute 12 -> 12 at minute 12, in 114 -> 22, out 90 ->
-    // 9, hash 0x4e80967d762cb46f -> 0xcf97ef5254ff6375. River_town is a real town -- slopes, bridges, built lots, street
-    // furniture -- and the near tier was only ever run on traffic_lab's flat roads: 19 cars refused as not upright, hits
-    // on things that are no car, one contact (#336).
-    // And again at the mesh-tools merge (its prefab parks and street things on river_town's lots: other bodies along
-    // the way): 12 at minute 12, in 22, out 9, 0xcf97ef5254ff6375 -> 10 at minute 12, in 17, out 7, 0x6f2308fc5a28ca03;
-    // contacts 1 -> 0. And again when the brain runs every household of river_town (ADR-0493; 630 -> 5115 people, the
-    // player's near ring theirs; a day that gives up a trip wants to be where it is): 14 at minute 7, in 27, out 15,
-    // 0xc67ebf2c5dd82500; contacts 0 -> 68, all car 3 grinding on car 194 at -192, 874 (the first contact's place) from
-    // minute 4 to 12, and a 130 ms physics step (#336).
-    // And again when far walkers are drawn along their routes (ADR-0495: raised where the crowd had them, so the
-    // walkers near the route stand elsewhere): 14 at minute 7 -> 13 at minute 12, in 27, out 15 the same,
-    // 0xc67ebf2c5dd82500 -> 0xe1ebb1c928285069; contacts 68 -> 232, still all car 3 on car 194 at -192, 874 (#336).
-    // And again when resting days sleep and far people are visited from compact arrays (ADR-0496): 13 -> 14 at minute
-    // 12, in 27 -> 28, out 15 the same, 0xe1ebb1c928285069 -> 0xc8ce00bf216e0269; contacts 232 -> 5 (the grinding pair
-    // of #336 met only briefly this time: which trajectories meet is chance, the fault is not fixed).
-    // And again when the old sim's people went (ADR-0499: the 34 people the brain does not run no longer walk its days):
-    // 14 -> 16 at minute 12, in 28 the same, out 15 -> 13, 0xc8ce00bf216e0269 -> 0x7caa9eaebc49437d; contacts 5 -> 0 (chance, as
-    // above: #336 is not fixed).
-    // And again after every lot was regrown (ADR-0503/0504, not re-pinned then) and river_town took the island's trees
-    // and grass (ADR-0511), the two not told apart: 16 -> 15 at minute 12, in 28 -> 27, out 13 -> 12,
-    // 0x7caa9eaebc49437d -> 0xa9d0a7f101cf1cd2; contacts 0 (#336 is not fixed).
-    // And again when a far person's drive moves their car and a car leg ahead no longer keeps a driver near (ADR-0516:
-    // fewer of the town's cars on the road round the player): 15 at minute 12 -> 10 at minute 7, in 27 -> 21, out 12 ->
-    // 11, 0xa9d0a7f101cf1cd2 -> 0xaede09446c72904f; contacts 0 (the hit checks above still fail, #336).
-    // (ADR-0539, a park visit goes into the park, a seat or out of sight: 10 at minute 7 -> 15 at minute 12, in 29 -> 30,
-    // out 19 -> 15, 0xec0bc88842764973 -> 0x3b90333213fb213b; contacts 0; the hit checks above still fail, #336, now with
-    // the driven cars' boxes among them, 0 -> 52, #349; car 9 off its lane 686 -> 700 s, failing before too)
-    // (ADR-0525, a city box not moved again while its pose stands: 15 -> 18 at minute 12, in 30 -> 33, out 15 the same,
-    // 0x3b90333213fb213b -> 0xb5c2c1e0507be8dc; contacts 0; fewer hits of every kind -- parked 40 -> 19, driven boxes 52
-    // -> 20 (#349), walkers 223 -> 94, other things 4255 -> 2416 -- the checks above still failing, #336)
-    // (ADR-0560, the tick's plans made at once, every kerb space's handle given at build: 18 at minute 12 -> 14 at
-    // minute 7, in 33 -> 35, out 15 -> 21, 0xb5c2c1e0507be8dc -> 0x07f8162b0cce574f; contacts 0; hits parked 19 -> 11,
-    // driven boxes 20 -> 3, walkers 94 -> 51 -- the checks above still failing, #336, #349)
-    // (ADR-0565 and ADR-0568, the off-ramps' turns at their terminals and the kerb returns on one level -- river_town's
-    // corners and kerb spaces moved, its household cars 851 -> 867: 14 at minute 7 -> 12 at minute 12, in 35 -> 32,
-    // out 21 -> 20, 0x07f8162b0cce574f -> 0x48ecaf37ec2bf0f9; contacts 0; hits parked 11 -> 12, driven boxes 3 -> 2,
-    // walkers 51 -> 52 -- the checks above still failing, #336, #349)
-    // (ADR-0524's gardens and fountains as prefabs -- one walker fewer, the households drawn again -- and ADR-0571's
-    // marker spots on their own sidewalk: 12 at minute 12 -> 11 at minute 7, in 32 -> 24, out 20 -> 13,
-    // 0x48ecaf37ec2bf0f9 -> 0xc7532da29ec2f79e; contacts 0 -> 1 -- with the hit checks above, still failing, #336, #349)
-    // (ADR-0573, cars by kind of home dealt their kerb spaces with the households, and jobs by kind of work -- household
-    // cars 881 -> 747, jobs no longer all 300-900 m from home: 11 at minute 7 -> 13 at minute 12, in 24 -> 22, out 13 ->
-    // 9, 0xc7532da29ec2f79e -> 0x36cd4ea1bb4517b8; contacts 1 -> 5 (car 9 on car 0 four times by -12 14 735, car 12 on
-    // car 362), with the hit checks above, failing as before, #336, #349)
-    // (ADR-0574, the buses far from the player on the clock: the same counts, contacts 5 -> 4; 0x36cd4ea1bb4517b8 ->
-    // 0x4a97b4ca37c919e8)
-    // (ADR-0574 step 3, a far bus raised where the clock has it along its route: the most near 13 -> 14 (minute 12), in
-    // 22 -> 23, out 9, contacts 4; 0x4a97b4ca37c919e8 -> 0x2c5c668d51091cc3)
-    // (ADR-0575, the covered shelters in the walkers' way: the most near 14 -> 15, out 9 -> 8, contacts 4;
-    // 0x2c5c668d51091cc3 -> 0x4e4475a04782eb31)
-    CHECK(mostNear == 15);
-    CHECK(mostNearAt == 12);
-    CHECK(c.intoPhysics == 23u);
-    CHECK(c.intoLane == 8u);
-    CHECK(c.mostOverCap == 0);
-    // (ADR-0517, drivers lowered like anyone: the same counts, 0xaede09446c72904f -> 0x12420e766d0aab9e)
-    // (ADR-0518, a far driver raised mid-drive drives on near: more cars round the player, into physics 21 -> 29, back
-    // 11 -> 19, 0x12420e766d0aab9e -> 0xec0bc88842764973; the most near 10 at minute 7 the same, contacts 0)
-    CHECK(hash == 0x4e4475a04782eb31ull);
+    CHECK(c.mostOverCap == 0);                   // the near tier never holds more than its cap
+    // (Until ADR-0671 the case also pinned the most near, the minute of it, the counts into and out of physics and the
+    // driving's state hash: river_town's numbers, re-pinned some thirty times as other work moved the trajectories. A
+    // pin told that something changed, not that anything was wrong; the checks above are the properties. Repeatability
+    // has its own cases: near_tier_walkers_are_repeatable, level_city_parallel_is_repeatable.)
 }
 
 // THE DRAWN CARS' BOXES FOLLOW THEIR CARS EVERY FIXED STEP (ADR-0454): eight fixed steps a frame, as the viewer runs at
@@ -1290,18 +1179,18 @@ TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
 // carries it there, so the box's move this step is the car's move the step before). Before ADR-0454 the boxes were
 // read from the drawing's bake, which ran only on a frame's last two steps: they stood still for six steps and then
 // jumped six steps' worth.
-// THE WALKERS ARE A NEAR LOD (ADR-0538): on river_town, with CityWalkerSystem stepped as the viewer steps it, the people
+// THE WALKERS ARE A NEAR LOD (ADR-0538): on ci_town, with CityWalkerSystem stepped as the viewer steps it, the people
 // with a walker entity are the ones out on the street within the brain's near ring of the player, never one past its
 // leaving radius. The island's viewer ran at 5 fps when every person out on the street island-wide had one (8,652).
 // Counted with the player in the busiest part of town, then at its south-west edge.
 TEST_CASE(near_tier_walkers_are_a_near_lod) {
-    Rig rig("river_town", false);
+    Rig rig("ci_town", false, kFewCars);
     CHECK(rig.ok);
     if (!rig.ok) return;
     citysim::CityWalkerSystem walkers(rig.city, rig.physics);
     FrameContext c = rig.ctx();
     walkers.onStart(c);
-    const Entity player = standInPlayer(rig, kRiverTownBusy);
+    const Entity player = standInPlayer(rig, kCiTownBusy);
     const citysim::CitySim& sim = rig.city.sim();
     const auto count = [&](const char* where, Vec2 at) {
         int out = 0, total = 0;
@@ -1330,8 +1219,8 @@ TEST_CASE(near_tier_walkers_are_a_near_lod) {
             walkers.fixedUpdate(f);
         }
     };
-    run(kRiverTownBusy, 120);
-    const int inTown = count("the busiest part of town", kRiverTownBusy);
+    run(kCiTownBusy, 120);
+    const int inTown = count("the busiest part of town", kCiTownBusy);
     const Vec2 edge(-900, -300);
     run(edge, 30);
     const int atEdge = count("the town's south-west edge", edge);
@@ -1341,21 +1230,21 @@ TEST_CASE(near_tier_walkers_are_a_near_lod) {
     walkers.onStop(f);
 }
 
-// THE WALKERS' CAPSULES MOVED ON THE JOB POOL (ADR-0562): river_town's busiest street for a minute, CityWalkerSystem
-// stepped as the viewer steps it, at 1, 8 and 24 threads (RT_REPEAT_THREADS for others) -- every walker's capsule where
+// THE WALKERS' CAPSULES MOVED ON THE JOB POOL (ADR-0562): ci_town's downtown for a minute, CityWalkerSystem
+// stepped as the viewer steps it, at 1 thread and the viewer's count (RT_REPEAT_THREADS for others) -- every walker's capsule where
 // it ended, bit for bit, and the driving's state, the same each time.
 TEST_CASE(near_tier_walkers_are_repeatable) {
     const int seconds = std::getenv("RT_REPEAT_SECONDS") ? std::atoi(std::getenv("RT_REPEAT_SECONDS")) : 60;
     const auto runOnce = [seconds](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);
-        Rig rig("river_town", false);
+        Rig rig("ci_town", false, kFewCars);
         CHECK(rig.ok);
         if (!rig.ok) return 0;
         citysim::CityWalkerSystem walkers(rig.city, rig.physics);
         FrameContext c = rig.ctx();
         walkers.onStart(c);
-        const Entity player = standInPlayer(rig, kRiverTownBusy);
-        rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+        const Entity player = standInPlayer(rig, kCiTownBusy);
+        rig.world.get<Transform>(player)->position = Vec3(kCiTownBusy.x, 1.0, kCiTownBusy.y);
         for (int t = 0; t < static_cast<int>(seconds / kStep); ++t) {
             rig.frame();
             FrameContext f = rig.ctx();
@@ -1383,7 +1272,9 @@ TEST_CASE(near_tier_walkers_are_repeatable) {
         walkers.onStop(f);
         return h;
     };
-    std::vector<int> counts = {1, engine::sim_phase::kDefaultSimThreads, 24};
+    // one thread against the viewer's own count (ADR-0671: 24 as well was a third town load, ~70 s, for an order bug
+    // that shows at any count over one); RT_REPEAT_THREADS=1,8,24 for more
+    std::vector<int> counts = {1, engine::sim_phase::kDefaultSimThreads};
     if (const char* e = std::getenv("RT_REPEAT_THREADS")) {
         counts.clear();
         for (const char* c = e; *c;) {
@@ -1397,14 +1288,14 @@ TEST_CASE(near_tier_walkers_are_repeatable) {
     engine::sim_phase::setThreads(0);
 }
 
-// THE POSED WALKERS (ADR-0528): on river_town, with CityWalkerSystem stepped as the viewer steps it and the posed records
+// THE POSED WALKERS (ADR-0528): on ci_town, with CityWalkerSystem stepped as the viewer steps it and the posed records
 // asked for (the viewer has them where the renderer has the GPU crowd), a near person with no capsule is a record, not an
 // entity: every record's agent out on the street within the near ring, records and agents one to one. A record starts
 // where the entities' own slide has the walker as its tick begins (CityRenderSystem::drawnAgentPos) and ends where the
 // sim has it, and between ticks the slide over it (tick_slide.h, the rule crowd.comp copies) is drawnAgentPos. `who?`
 // knows a posed walker; `knock` gives the nearest posed one a capsule and throws it.
 TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
-    Rig rig("river_town", false);
+    Rig rig("ci_town", false, kFewCars);
     CHECK(rig.ok);
     if (!rig.ok) return;
     citysim::CityWalkerSystem walkers(rig.city, rig.physics);
@@ -1414,9 +1305,9 @@ TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
         rig.commands.add(v, v, "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
     FrameContext c = rig.ctx();
     walkers.onStart(c);
-    const Entity player = standInPlayer(rig, kRiverTownBusy);
+    const Entity player = standInPlayer(rig, kCiTownBusy);
     const citysim::CitySim& sim = rig.city.sim();
-    rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+    rig.world.get<Transform>(player)->position = Vec3(kCiTownBusy.x, 1.0, kCiTownBusy.y);
     const auto step = [&]() {
         rig.frame();
         FrameContext f = rig.ctx();
@@ -1432,7 +1323,7 @@ TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
     int startsOnSlide = 0, endsAtSim = 0, out = 0;
     for (std::size_t k = 0; k < ids.size() && k < recs.size(); ++k) {
         const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(ids[k])];
-        out += (!sim.pedVisible(ids[k]) || (a.pos - kRiverTownBusy).length() > sim.pedDemoteRadius) ? 1 : 0;
+        out += (!sim.pedVisible(ids[k]) || (a.pos - kCiTownBusy).length() > sim.pedDemoteRadius) ? 1 : 0;
         const Vec2 drawn = rig.city.drawnAgentPos(ids[k]);
         startsOnSlide += (Vec2(recs[k].from[0], recs[k].from[2]) - drawn).length() < 1e-3 ? 1 : 0;
         endsAtSim += (Vec2(recs[k].to[0], recs[k].to[2]) - a.pos).length() < 1e-3 ? 1 : 0;
@@ -1489,15 +1380,15 @@ TEST_CASE(near_tier_posed_walkers_are_the_gpu_crowds) {
 // list from the Vehicles themselves, not from the city's cars (carsNear asks only the cars on a lane). On river_town,
 // a Jolt car set going at a walker with a capsule from behind it, at 12 m/s, throws it: `knock?` counts one more.
 TEST_CASE(near_tier_the_players_car_knocks_a_walker_down) {
-    Rig rig("river_town", false);
+    Rig rig("ci_town", false, kFewCars);
     CHECK(rig.ok);
     if (!rig.ok) return;
     citysim::CityWalkerSystem walkers(rig.city, rig.physics);
     rig.commands.add("knock?", "knock?", "listed for the walker system", [](const engine::ControlCommand&) { return std::string("err none"); });
     FrameContext c = rig.ctx();
     walkers.onStart(c);
-    const Entity player = standInPlayer(rig, kRiverTownBusy);
-    rig.world.get<Transform>(player)->position = Vec3(kRiverTownBusy.x, 1.0, kRiverTownBusy.y);
+    const Entity player = standInPlayer(rig, kCiTownBusy);
+    rig.world.get<Transform>(player)->position = Vec3(kCiTownBusy.x, 1.0, kCiTownBusy.y);
     const auto step = [&]() {
         rig.frame();
         FrameContext f = rig.ctx();
@@ -1631,14 +1522,20 @@ TEST_CASE(near_tier_holds_its_cap) {
     const Entity player = standInPlayer(rig, route.front());
     Real travelled = 0;
     int mostNear = 0;
-    for (int t = 0; t < static_cast<int>(10 * 60 / kStep); ++t) {
+    // up to ten minutes, but done two minutes after the tier first fills: two minutes of cars arriving at a full tier
+    // is the test of "never more" (the full ten were a fixed length, not a need: ADR-0671)
+    int fullAt = -1;
+    const int kHeldFull = static_cast<int>(2 * 60 / kStep);
+    for (int t = 0; t < static_cast<int>(10 * 60 / kStep) && (fullAt < 0 || t - fullAt < kHeldFull); ++t) {
         travelled += (t * kStep < 6 * 60 ? kWalkSpeed : kDriveSpeed) * kStep;
         const Vec2 at = onRoute(route, travelled);
         rig.world.get<Transform>(player)->position = Vec3(at.x, 1.0, at.y);
         rig.frame();
         const citysim::NearCounts& c = rig.near.counts();
         mostNear = std::max(mostNear, c.nearNow);
+        if (fullAt < 0 && c.nearNow >= kSmallCap) fullAt = t;
     }
+    std::printf("    [near-cap] full at %.0f s\n", fullAt < 0 ? -1.0 : fullAt * kStep);
     const citysim::NearCounts& c = rig.near.counts();
     std::printf("    [near-cap] cap %d: the most near %d, over the cap at most %d, in %u, out %u, refused %u\n", kSmallCap,
                 mostNear, c.mostOverCap, c.intoPhysics, c.intoLane, c.refused);

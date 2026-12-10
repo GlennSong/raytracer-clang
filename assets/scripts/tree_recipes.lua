@@ -57,7 +57,7 @@
 --     stem_color, stem_width, cup (a leaf's curl about its midrib, 0 flat), shade_jitter, tip_bright (lighter new
 --     growth toward the card's far end), variants (cards a side of the atlas)
 --
--- The tree lab (assets/levels/tree_lab.json) grows each in a row of seeds; this file hot-reloads there.
+-- The tree lab (assets/levels/labs/tree_lab.json) grows each in a row of seeds; this file hot-reloads there.
 
 tree_recipes = {
 

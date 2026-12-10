@@ -291,7 +291,7 @@ Original design notes:
   `Transform.orientation`; clouds and gas bands on their own clocks.
 - **Orbit camera** ✅ `OrbitCameraController` targets the origin; clamp near/far
   around the body + starfield.
-- **Scene** ✅ (Tier 1) — `assets/levels/planet_demo.json` spawns the planet via the
+- **Scene** ✅ (Tier 1) — `assets/levels/tests/planet_demo.json` spawns the planet via the
   `../scripts/planet.lua` recipe (`planet.rocky`), lit by an authored sun, with an
   axial spin (`angularVelocity` — new loader hook → `Velocity`, integrated by
   MotionSystem). Renders on the **existing PBR path** (vertex-colour biomes), so it

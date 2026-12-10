@@ -1039,7 +1039,6 @@ add_executable(run_tests
     tests/test_regrade.cpp
     tests/test_earthwork.cpp
     tests/test_winding.cpp
-    tests/test_city_stages.cpp
     tests/test_road_semantics.cpp
     tests/test_road_layers.cpp
     tests/test_road_offset.cpp
@@ -1156,7 +1155,7 @@ add_test(NAME unit_tests COMMAND run_tests WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
 # Content gate: every SHIPPED level is playable (AGENTS.md § Playable Scenes)
 # ============================================================
 # Its own binary, and its own ctest entry, because it is a different KIND of
-# test: it runs the real procgen for all ~54 levels in assets/levels, which
+# test: it runs the real procgen for the levels (assets/levels/tests/ on push, the scenes nightly: ADR-0671), which
 # costs minutes where the unit suite costs seconds. Folding it into run_tests
 # would make the fast loop slow enough that people stop running it — and a gate
 # nobody runs is the failure this whole file guards against. CI runs `ctest`,
@@ -1168,7 +1167,7 @@ add_executable(level_tests
     tests/test_brain_lab.cpp        # one resident with the agent brain makes a whole trip between markers (ADR-0441)
     tests/test_prefab_street_gi.cpp # the test world grows its glass office and punched ones, with lit rooms (room-probes step 0)
     tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
-    tests/test_river_town_crowd.cpp # river_town's crowd on the new driving; the old drives nothing (ADR-0457)
+    tests/test_city_crowd.cpp       # ci_town's crowd on the new driving (river_town's until ADR-0671; ADR-0457)
     tests/test_city_brain.cpp       # the brain runs every household of ci_town (RT_BRAIN_LEVEL: the island), far by attention (ADR-0496, 0670)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
     tests/test_walk_join_levels.cpp # where a place joins the walks: the street map's look-ups beside the one query (ADR-0468)
@@ -1333,9 +1332,9 @@ if(RT_ENABLE_PHYSICS)
         tests/main.cpp
         tests/test_physics.cpp
         tests/test_locomotion.cpp
-        tests/test_driver_seat.cpp      # the player at the wheel: the jolt, the sway, the seated pose (ADR-0252)
         tests/test_two_wheelers.cpp
         tests/test_drift.cpp
+        tests/test_driver_seat.cpp      # the player at the wheel: the jolt, the sway, the seated pose (ADR-0252)
         tests/test_rollover.cpp         # every drivable car held at full lock: it may slide, not go over
         tests/test_driving_lab.cpp
         tests/test_vehicle_handling.cpp
@@ -1346,7 +1345,7 @@ if(RT_ENABLE_PHYSICS)
         tests/test_prefab_motion_physics.cpp   # a crane's boom, swung, sweeps a box off a post (#191 step 8)
         tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
         tests/test_near_tier.cpp        # a physics car carrying out the new driving, against a lane car (ADR-0447)
-        tests/test_bus_ride_level.cpp   # river_town: the player walks onto a bus, rides it, walks off (ADR-0486)
+        tests/test_bus_ride_level.cpp   # ci_town: the player walks onto a bus, rides it, walks off (ADR-0486)
         tests/test_city_map.cpp
         tests/test_building_collider.cpp
         tests/test_building_interior.cpp

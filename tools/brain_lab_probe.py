@@ -316,7 +316,7 @@ def wait_until_near(sock, test, timeout):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--viewer", default="build-viewer/viewer")
-    ap.add_argument("--level", default="assets/levels/brain_lab.json")
+    ap.add_argument("--level", default="assets/levels/tests/brain_lab.json")
     ap.add_argument("--to", default="work", help="the marker to send the resident to")
     ap.add_argument("--trait", default="", help="a trait to give them first (has_board)")
     ap.add_argument("--wait-speed", type=float, default=8.0, help="sim speed while they sit in the parked car")

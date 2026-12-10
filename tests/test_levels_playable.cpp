@@ -17,6 +17,7 @@
 // on GPU state or mesh BOUNDS (NullRenderer returns unit bounds for everything).
 // Colliders are CPU-side components, which is exactly what the rule is about.
 
+#include "../src/engine/asset_root.h"   // levelFile: the level folders (ADR-0671)
 #include "test_framework.h"
 #include "level_heavy.h"   // the push run's heavy-level rule (ADR-0600)
 
@@ -87,6 +88,21 @@ std::string levelsDir() {
 #endif
 }
 
+// THE LEVEL CALLED `name` (ADR-0671): a bare name looked up in the level folders -- the scenes, tests/, labs/
+// (engine::levelFile) -- a name with a folder in it ("tests/ci_town.json", "../lanelab/levels/ring.json") under
+// assets/levels as it stands.
+std::string levelPath(const std::string& name) {
+    if (name.find('/') == std::string::npos) {
+#ifdef RT_SOURCE_DIR
+        const std::string found = engine::levelFile(name, RT_SOURCE_DIR);
+#else
+        const std::string found = engine::levelFile(name);
+#endif
+        if (!found.empty()) return found;
+    }
+    return levelsDir() + "/" + name;
+}
+
 // WHICH CITY THE SIM CASES DRIVE. These cases measure BEHAVIOUR — traffic on the
 // road, buses that serve the city, cars that clear a junction — against the shipped
 // metro, and they say "metro" rather than "this one particular file". A second city
@@ -144,8 +160,7 @@ bool levelPicked(const std::string& name) {
 std::string simLevelPath() {
     const char* only = std::getenv("RT_CITYSIM_LEVEL");
     const std::string name = only && *only ? std::string(only) : std::string("ci_town");   // the push CI's city (ADR-0601); was metro_v2_test
-    return levelsDir() + "/" + name + (name.size() > 5 && name.compare(name.size() - 5, 5, ".json") == 0
-                                           ? "" : ".json");
+    return levelPath(name);   // (levelFile adds the .json)
 }
 
 // Every shipped level, sorted so a failure names the same file run to run.
@@ -162,10 +177,11 @@ constexpr double kPushLoadBudget = 450.0;   // s, cold on a runner
 std::vector<std::string> shippedLevels() {
     std::vector<std::string> out;
     std::error_code ec;
-    // Every directory of shipped levels, as paths relative to levelsDir(). The lab levels live
-    // apart from the game's (ADR-0085) but are held to the same gates when the loader knows the
-    // shape — a lanelab level with no collider or no ground under its spawn is as broken as any.
-    std::vector<std::string> dirs = {""};
+    // THE LEVELS WALKED (ADR-0671), as paths relative to levelsDir(): the tests' levels (tests/: ci_town and the small
+    // fixtures) and the road labs (ADR-0085: held to the same gates) on every run; the scenes (assets/levels itself: the
+    // game's and the web gallery's) nightly, to show they still load; the benches in labs/ never -- opened by name.
+    std::vector<std::string> dirs = {"tests/"};
+    if (!skipHeavy()) dirs.push_back("");
 #ifdef RT_ROADS_LANES
     dirs.push_back("../lanelab/levels/");
 #endif
@@ -340,7 +356,7 @@ LevelFacts inspect(const std::string& name) {
     RenderView view;
 
     const auto t0 = std::chrono::steady_clock::now();
-    f.loaded = LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view,
+    f.loaded = LevelLoader::load(levelPath(name), world, *renderer, view,
                                  assets, /*editorMode=*/false);
     f.loadSeconds = std::chrono::duration<double>(
                         std::chrono::steady_clock::now() - t0).count();
@@ -457,7 +473,7 @@ LevelFacts inspect(const std::string& name) {
             // plinth from the level JSON (the prism base = baseY - 0.5).
             double plinth = 0.15;
             {
-                std::ifstream jf(levelsDir() + "/" + name);
+                std::ifstream jf(levelPath(name));
                 if (jf) {
                     json root = json::parse(jf, nullptr, false);
                     if (root.is_object() && root.contains("citysim"))
@@ -684,7 +700,7 @@ TEST_CASE(every_shipped_level_spawns_outside_every_building) {
 TEST_CASE(ci_town_spawn_building_has_a_walkable_door) {
     bool sawTown = false;
     for (const LevelFacts& f : allLevels()) {
-        if (f.name != "ci_town.json" || !f.loaded) continue;
+        if (f.name != "tests/ci_town.json" || !f.loaded) continue;
         sawTown = true;
         std::printf("    [doors] enterable doors=%d outsideOk=%d insideOk=%d "
                     "spawn->door=%.2f m; door foot (%.2f, %.2f) n (%.2f, %.2f)\n",
@@ -725,7 +741,7 @@ TEST_CASE(level_census_every_floorplan_conforms_to_the_drawn_ground) {
         // agent_lab is river_town's town (its road file a near copy of river_town's since a348ed61) and carries the same house:
         // on CI since 2026-11-13 both levels report one gap of 1.59-1.71 m at (-426.4, 506.5). Keyed by the two names,
         // not by the house's place, because the house moves per compiler and per lots bake (see above).
-        const int residue = (f.name == "river_town.json" || f.name == "agent_lab.json") ? 1 : 0;   // (labs since ADR-0670: run only by name)
+        const int residue = f.name == "agent_lab.json" ? 1 : 0;
         CHECK(f.censusBurials <= residue);
         CHECK(f.censusGaps <= residue);
     }
@@ -768,7 +784,7 @@ TEST_CASE(level_print_buildings_in_the_carriageway) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + f.name, world, *renderer, view, assets, false))
+        if (!LevelLoader::load(levelPath(f.name), world, *renderer, view, assets, false))
             continue;
         const CityBuildings* cb = nullptr;
         world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
@@ -814,7 +830,7 @@ TEST_CASE(level_blueprints_and_graph_gate) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         const CityBuildings* cbp = nullptr;
         world.each<CityBuildings>([&](Entity, CityBuildings& cb) { cbp = &cb; });
         if (!cbp) continue;
@@ -850,7 +866,7 @@ TEST_CASE(level_blueprints_and_graph_gate) {
 TEST_CASE(level_print_landmarks_by_place) {
     const char* lv = std::getenv("RT_PRINT_LANDMARKS");
     if (!lv) return;
-    const std::string path = levelsDir() + "/" + lv;
+    const std::string path = levelPath(lv);
     nlohmann::json root;
     { std::ifstream in(path); if (in) in >> root; }
     std::vector<std::pair<std::string, Vec2>> places;
@@ -906,7 +922,7 @@ TEST_CASE(level_print_tower_cores) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         struct Tower { std::size_t idx; int floors; };
         std::vector<Tower> towers;
         const CityBuildings* cbp = nullptr;
@@ -1730,7 +1746,7 @@ CityFacts gatherCityFacts(const std::string& levelName) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    f.loaded = LevelLoader::load(levelsDir() + "/" + levelName, world, *renderer, view,
+    f.loaded = LevelLoader::load(levelPath(levelName), world, *renderer, view,
                                  assets, /*editorMode=*/false);
     if (!f.loaded) return f;
 
@@ -1969,7 +1985,7 @@ TEST_CASE(city_furniture_never_stands_in_a_road) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        const bool loaded = LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view,
+        const bool loaded = LevelLoader::load(levelPath(name), world, *renderer, view,
                                               assets, /*editorMode=*/false);
         CHECK(loaded);
         if (!loaded) continue;
@@ -2087,7 +2103,7 @@ TEST_CASE(level_ci_town_street_furniture_and_probes_stand_on_the_drawn_road) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(levelsDir() + "/ci_town.json", world, *renderer, view, assets, false);
+    const bool loaded = LevelLoader::load(levelPath("ci_town.json"), world, *renderer, view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
     const engine::DrawnRoad drawn = engine::gatherDrawnRoad(world, true);
@@ -2162,7 +2178,7 @@ TEST_CASE(front_doors_face_their_street) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) {
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) {
             CHECK(false);
             continue;
         }
@@ -2269,7 +2285,7 @@ TEST_CASE(scenery_is_planted_on_the_ground) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) {
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) {
             CHECK(false);
             continue;
         }
@@ -2427,7 +2443,7 @@ TEST_CASE(lot_dressing_is_planted_on_the_ground) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) {
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) {
             CHECK(false);
             continue;
         }
@@ -2695,7 +2711,7 @@ TEST_CASE(block_census_lots_per_block) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) {
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) {
             CHECK(false);
             continue;
         }
@@ -2796,7 +2812,7 @@ TEST_CASE(editor_save_keeps_the_road_signs_entity) {
 TEST_CASE(water_surface_has_no_spikes) {
     // (RT_WATER_LEVEL=name: another level's water, for the debug reports below -- river_town's rivers, say)
     const char* waterLevel = std::getenv("RT_WATER_LEVEL");
-    std::ifstream in(levelsDir() + "/" + (waterLevel ? std::string(waterLevel) : std::string("ci_town")) + ".json");
+    std::ifstream in(levelPath((waterLevel ? std::string(waterLevel) : std::string("ci_town")) + ".json"));
     CHECK(in.good());
     if (!in.good()) return;
     const json root = json::parse(in);
@@ -2863,7 +2879,7 @@ TEST_CASE(water_surface_has_no_spikes) {
 // the water there. A road lower than the water is under the river. Printed, not gated: where to stand.
 TEST_CASE(level_print_roads_under_the_water) {
     const char* other = std::getenv("RT_UNDER_LEVEL");   // (another level by name: a re-plan before it is merged)
-    std::ifstream in(levelsDir() + "/" + (other ? std::string(other) : std::string("ci_town")) + ".json");
+    std::ifstream in(levelPath((other ? std::string(other) : std::string("ci_town")) + ".json"));
     CHECK(in.good());
     if (!in.good()) return;
     const json root = json::parse(in);
@@ -2917,7 +2933,7 @@ TEST_CASE(level_print_roads_under_the_water) {
 TEST_CASE(level_print_road_edges_meet_the_ground) {
     const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
-        if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
+        if (!std::filesystem::exists(levelPath(name))) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
         if (skipHeavy() && isHeavyLevel(name)) continue;
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -2925,7 +2941,7 @@ TEST_CASE(level_print_road_edges_meet_the_ground) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         const engine::TerrainLodConfig* cfg = nullptr;
         world.each<engine::TerrainLodConfig>([&](Entity, engine::TerrainLodConfig& c) { cfg = &c; });
         if (!cfg) continue;
@@ -3123,7 +3139,7 @@ TEST_CASE(level_print_road_edges_meet_the_ground) {
 TEST_CASE(level_print_entrance_steps_meet_the_ground) {
     const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
-        if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
+        if (!std::filesystem::exists(levelPath(name))) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
         if (skipHeavy() && isHeavyLevel(name)) continue;
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -3131,7 +3147,7 @@ TEST_CASE(level_print_entrance_steps_meet_the_ground) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         const engine::TerrainLodConfig* cfg = nullptr;
         world.each<engine::TerrainLodConfig>([&](Entity, engine::TerrainLodConfig& c) { cfg = &c; });
         if (!cfg) continue;
@@ -3178,7 +3194,7 @@ TEST_CASE(level_print_entrance_steps_meet_the_ground) {
 TEST_CASE(level_print_buildings_by_the_freeway) {
     const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
-        if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
+        if (!std::filesystem::exists(levelPath(name))) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
         if (skipHeavy() && isHeavyLevel(name)) continue;
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -3186,7 +3202,7 @@ TEST_CASE(level_print_buildings_by_the_freeway) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         const CityBuildings* cb = nullptr;
         world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
         if (!cb) continue;
@@ -3228,7 +3244,7 @@ TEST_CASE(level_print_buildings_by_the_freeway) {
 TEST_CASE(level_print_skyline_by_recipe) {
     const char* kCities[] = {"ci_town.json"};
     for (const char* name : kCities) {
-        if (!std::filesystem::exists(levelsDir() + "/" + name)) continue;
+        if (!std::filesystem::exists(levelPath(name))) continue;
         if (const char* only = std::getenv("RT_LEVELS"); only && *only && std::string(name).find(only) == std::string::npos) continue;
         if (skipHeavy() && isHeavyLevel(name)) continue;
         std::unique_ptr<Renderer> renderer = Renderer::create();
@@ -3236,7 +3252,7 @@ TEST_CASE(level_print_skyline_by_recipe) {
         AssetManager assets(uploader);
         World world;
         RenderView view;
-        if (!LevelLoader::load(levelsDir() + "/" + name, world, *renderer, view, assets, false)) continue;
+        if (!LevelLoader::load(levelPath(name), world, *renderer, view, assets, false)) continue;
         const CityBuildings* cb = nullptr;
         world.each<CityBuildings>([&](Entity, CityBuildings& c) { if (!cb) cb = &c; });
         if (!cb) continue;
@@ -3518,7 +3534,7 @@ TEST_CASE(level_print_shop_interiors) {
     World world;
     RenderView view;
     const char* lvl = std::getenv("RT_CENSUS_LEVEL");
-    CHECK(LevelLoader::load(lvl ? std::string(lvl) : std::string("assets/levels/ci_town.json"), world, *renderer,
+    CHECK(LevelLoader::load(lvl ? std::string(lvl) : std::string("assets/levels/tests/ci_town.json"), world, *renderer,
                             view, assets, false));
     const CityBuildings* cb = nullptr;
     world.each<CityBuildings>([&](Entity, CityBuildings& c) { cb = &c; });
@@ -3640,7 +3656,7 @@ TEST_CASE(level_ci_town_streets_are_drivable_grades) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    CHECK(LevelLoader::load(levelsDir() + "/ci_town.json", world, *renderer, view, assets, /*editorMode=*/false));
+    CHECK(LevelLoader::load(levelPath("ci_town.json"), world, *renderer, view, assets, /*editorMode=*/false));
     const engine::RoadGraph nav = modelStreetGraph(world);
     std::vector<const engine::RoadDeckField*> decks;
     world.each<engine::RoadDeck>([&](Entity, engine::RoadDeck& d) { decks.push_back(&d.field); });
@@ -3691,7 +3707,7 @@ TEST_CASE(level_traffic_lab_cars_do_not_freeze_in_a_junction) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/traffic_lab.json", world, *renderer,
+    const bool loaded = LevelLoader::load(levelPath("traffic_lab.json"), world, *renderer,
                                           view, assets, false);
     CHECK(loaded);
     if (!loaded) return;
@@ -3780,7 +3796,7 @@ TEST_CASE(level_traffic_lab_cars_do_not_spin_on_the_spot) {
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    const bool loaded = LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/traffic_lab.json", world, *renderer,
+    const bool loaded = LevelLoader::load(levelPath("traffic_lab.json"), world, *renderer,
                                           view, assets, false);
     CHECK(loaded);
     if (!loaded) return;

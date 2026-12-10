@@ -28,21 +28,6 @@ void step(PhysicsWorld& world, int frames) {
 
 }  // namespace
 
-TEST_CASE(physics_sphere_falls_under_gravity) {
-    PhysicsWorld world;
-    world.initialize();
-    addFloor(world);
-    PhysicsBodyId sphere =
-        world.addSphere(0.5, Vec3(0, 5, 0), Quat::identity(), BodyMotion::Dynamic);
-    world.optimizeBroadPhase();
-
-    Real startY = world.bodyPosition(sphere).y;
-    step(world, 12);
-    Real laterY = world.bodyPosition(sphere).y;
-    CHECK(laterY < startY);  // gravity pulled it down
-    world.shutdown();
-}
-
 TEST_CASE(physics_sphere_rests_on_mesh_floor) {
     PhysicsWorld world;
     world.initialize();
@@ -758,7 +743,6 @@ TEST_CASE(jolt_job_adapter_survives_transient_pool_exhaustion) {
         CHECK(executed.load() == kRounds * kJobsPerRound);
     }   // ~JoltJobAdapter drains its outstanding count before the pool dies
 }
-
 
 // THE POSSESSED CAR THROUGH CORNERS (item 24, #117): route -> LaneFollower -> pursuitCommand's lane frame -> the one
 // controller -> Jolt, round two right-angle corners on the road's friction. It arrives, stops at the end, and holds

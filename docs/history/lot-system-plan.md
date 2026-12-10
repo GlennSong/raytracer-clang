@@ -1188,7 +1188,7 @@ Most of this already exists and should be **wired, not rebuilt** (AGENTS.md:
 |---|---|
 | Hot-reload watching | **exists** — `ScriptWatch` was deliberately moved out of `ArenaState` so the Qt editor could drive it |
 | Lua recipe → mesh | **exists** — `building.grow_plan_parts`, `assets/scripts/building_lab.lua` |
-| A lab scene | **exists** — `assets/levels/building_lab.json` |
+| A lab scene | **exists** — `assets/levels/labs/building_lab.json` |
 | Qt shell + engine viewport | **exists** — `src/editor_app/` |
 | Reseed / re-run | partly — the viewer rewrites `opts`; needs a real control |
 | **A lot with editable tags** | **new** |

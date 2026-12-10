@@ -1,13 +1,13 @@
 // RIVER TOWN ON THE NEW DRIVING (ADR-0457; #306, deleting the old driving, piece B).
 //
-// Loads assets/levels/river_town.json through the real LevelLoader and CityRenderSystem (a NullRenderer underneath): the
+// Loads assets/levels/tests/ci_town.json (river_town's until ADR-0671) through the real LevelLoader and CityRenderSystem (a NullRenderer underneath): the
 // town's roads and lots, and 630 of the people its dwellings were filled with, whole households of them, run by the agent
 // brain (ADR-0490, brain_people.h; the level's `citysim.brainPeople`): each at home in their real building, the households'
 // cars in kerb spaces near home, a worker's day to their own job and home again. The new driving drives their cars;
 // the old driving drives nothing (no v1 cars, buses or cabs). The city is stepped as the viewer steps it, 60 times a
 // second, for kRiverMinutes of the day (RT_CROWD_MINUTES for another stretch; the pins then do not apply).
 //
-//   RT_TEST_FILTER=level_river_town_crowd ./build-viewer/level_tests
+//   RT_TEST_FILTER=level_city_crowd_crowd ./build-viewer/level_tests
 //
 // Every simulated minute it reports: the residents by state, the cars on the road and those waiting, rings of waits,
 // trips begun, parked, plans that found no way and walks blocked, the longest a car has stood still on the road (and
@@ -58,10 +58,10 @@ double residentMb() {
 
 }  // namespace
 
-TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
-    if (leveltests::nightlyOnly("level_river_town_crowd_drives_on_the_new_driving")) return;   // too long for push (ADR-0600)
+TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
+    if (leveltests::nightlyOnly("level_city_crowd_crowd_drives_on_the_new_driving")) return;   // too long for push (ADR-0600)
     const double mb0 = residentMb();
-    crowdtest::LoadedCrowd lc("river_town.json");
+    crowdtest::LoadedCrowd lc("ci_town.json");
     CHECK(lc.ok);
     if (!lc.ok) return;
     citysim::CitySim& sim = lc.city.simMutable();
@@ -689,9 +689,9 @@ TEST_CASE(level_river_town_crowd_drives_on_the_new_driving) {
 // pedPromoteRadius are near and the rest far: no skill moves a far person, the brain's clock ends their legs, and they
 // are visited only then. The same day goes on: they set out, arrive, and get to work inside their shift, nobody at a
 // shut place; people come near and go far as the attention allows; nothing errs; and the brain costs less a tick.
-TEST_CASE(level_river_town_far_people_keep_their_day) {
-    if (leveltests::nightlyOnly("level_river_town_far_people_keep_their_day")) return;   // too long for push (ADR-0600)
-    crowdtest::LoadedCrowd lc(std::getenv("RT_FAR_LEVEL") ? std::getenv("RT_FAR_LEVEL") : "river_town.json");
+TEST_CASE(level_city_crowd_far_people_keep_their_day) {
+    if (leveltests::nightlyOnly("level_city_crowd_far_people_keep_their_day")) return;   // too long for push (ADR-0600)
+    crowdtest::LoadedCrowd lc(std::getenv("RT_FAR_LEVEL") ? std::getenv("RT_FAR_LEVEL") : "ci_town.json");
     CHECK(lc.ok);
     if (!lc.ok) return;
     citysim::CitySim& sim = lc.city.simMutable();
@@ -868,9 +868,9 @@ TEST_CASE(level_river_town_far_people_keep_their_day) {
 // WITH NO DRIVING (ADR-0494): the same town with its rule set taken away, as the island and every level the new driving
 // does not drive yet are. The brain runs every household all the same: they walk (and would ride), nobody has a car,
 // and their role's day goes on -- out, to work inside their shift, home.
-TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
-    if (leveltests::nightlyOnly("level_river_town_without_the_driving_the_brain_still_runs_everyone")) return;   // too long for push (ADR-0600)
-    crowdtest::LoadedCrowd lc("river_town.json", [](engine::CitySimConfig& c) { c.drivingRules.clear(); });
+TEST_CASE(level_city_crowd_without_the_driving_the_brain_still_runs_everyone) {
+    if (leveltests::nightlyOnly("level_city_crowd_without_the_driving_the_brain_still_runs_everyone")) return;   // too long for push (ADR-0600)
+    crowdtest::LoadedCrowd lc("ci_town.json", [](engine::CitySimConfig& c) { c.drivingRules.clear(); });
     CHECK(lc.ok);
     if (!lc.ok) return;
     citysim::CitySim& sim = lc.city.simMutable();
@@ -959,12 +959,12 @@ TEST_CASE(level_river_town_without_the_driving_the_brain_still_runs_everyone) {
 // far), 3 minutes from load, run three times over -- its phases on 1 thread, on the default cap (8) and on 24 -- with
 // the same state hash every time. Any parallel phase that writes shared state outside its apply, or lets thread timing
 // pick an order, shows here. (RT_REPEAT_MINUTES sets another length.)
-TEST_CASE(level_river_town_parallel_is_repeatable) {
-    if (leveltests::nightlyOnly("level_river_town_parallel_is_repeatable")) return;   // too long for push (ADR-0600)
+TEST_CASE(level_city_crowd_parallel_is_repeatable) {
+    if (leveltests::nightlyOnly("level_city_crowd_parallel_is_repeatable")) return;   // too long for push (ADR-0600)
     const int minutes = std::getenv("RT_REPEAT_MINUTES") ? std::atoi(std::getenv("RT_REPEAT_MINUTES")) : 3;
     const auto runOnce = [minutes](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);
-        crowdtest::LoadedCrowd lc("river_town.json");
+        crowdtest::LoadedCrowd lc("ci_town.json");
         CHECK(lc.ok);
         if (!lc.ok) return 0;
         citysim::CitySim& sim = lc.city.simMutable();

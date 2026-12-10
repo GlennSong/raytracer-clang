@@ -84,7 +84,7 @@ TEST_CASE(field_report_writes_its_folder) {
     r.dir = d1;
     r.shot = (std::filesystem::path(d1) / "shot.png").string();
     r.note = "The sofa blocks the door";
-    r.level = "assets/levels/metro_v2_test.json";
+    r.level = "assets/levels/tests/ci_town.json";
     r.build = "abc123 Release";
     r.pose = "10.00 2.00 -5.00 -12.00 90.00";
     r.aimHit = true;

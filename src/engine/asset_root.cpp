@@ -1,5 +1,7 @@
 #include "asset_root.h"
 
+#include <fstream>
+
 namespace engine {
 
 namespace {
@@ -28,6 +30,17 @@ std::string assetPath(const std::string& relative) {
     // lets a caller pass a user-supplied path straight through.
     if (relative.front() == '/') return relative;
     return root + "/" + relative;
+}
+
+std::string levelFile(const std::string& name, const std::string& root) {
+    if (name.find('/') != std::string::npos) return assetPath(name);
+    const std::string file = name.size() > 5 && name.compare(name.size() - 5, 5, ".json") == 0 ? name : name + ".json";
+    const std::string base = root.empty() ? assetPath("assets/levels") : root + "/assets/levels";
+    for (const char* dir : {"/", "/tests/", "/labs/"}) {
+        const std::string p = base + dir + file;
+        if (std::ifstream(p).good()) return p;
+    }
+    return "";
 }
 
 }  // namespace engine

@@ -704,7 +704,7 @@ material dressing and the collider building inside it. Both moved to `engine/mod
 **The crane** is `assets/scripts/crane.lua`, in `models.lua`: boxes on the crane rig, a collision shape on each
 solid node, a far level at 120 m. It is boxes on purpose; see "The crane Glenn asked for" below.
 
-**Proof.** `assets/levels/prefab_lab.json`: four cranes (one turned a quarter, one 200 m off) and four parked kit
+**Proof.** `assets/levels/tests/prefab_lab.json`: four cranes (one turned a quarter, one 200 m off) and four parked kit
 cars. `tests/test_prefab.cpp` (unit): the list and its refusals, the draw bands against `flattenModel` at every
 distance, the stamp's pieces and bodies, the renderer's fields, shared meshes across copies, the sedan with its
 used tires, and the lab level loaded and saved back. `tests/test_prefab_physics.cpp` (physics): a box dropped over a
@@ -1321,7 +1321,7 @@ each dressed from its own size, and the flat in one style and the office in anot
 
 ### The test level: prefab_town (2026-11-21)
 
-A small place to stand prefabs in before the city does it: `assets/levels/prefab_town.json`.
+A small place to stand prefabs in before the city does it: `assets/levels/labs/prefab_town.json`.
 
 - **The place** is one script, `assets/scripts/prefab_town.lua`: a street 84 m long with a pavement each side, eleven
   rooms along it (floor, four walls, a doorway to the street, no ceiling), a park and a paved square. It makes no
@@ -1349,7 +1349,7 @@ What it showed:
   picture. That is the argument for sites and the floor planner placing prefabs from tags.
 
 What it is not: the rooms are stand-ins, not rooms grown by the building grammar, and nothing here is chosen by
-the city. To see it: `./build-viewer/viewer assets/levels/prefab_town.json --play`.
+the city. To see it: `./build-viewer/viewer assets/levels/labs/prefab_town.json --play`.
 
 ### What step 9 must build on: the furniture kit already has seats and verbs
 
@@ -1584,7 +1584,7 @@ in a washing machine, a toaster's pop, a clock's tick, a creak for a swing); and
 Glenn: "make a street of actual buildings ... and then allow me to enter into them and see the prefabs populating
 apartments, houses, offices, restaurants, schools."
 
-**The street.** `assets/levels/prefab_street.json` is four hand-drawn blocks either side of a street and a cross
+**The street.** `assets/levels/tests/prefab_street.json` is four hand-drawn blocks either side of a street and a cross
 street, one quarter of each kind (commercial, old town, residential, financial). It is grown by the city's own
 machinery, not a stand-in: a level may list `citysim.blocks` (the lab levels `tower_core_lab`, `stairs_lab` and
 `toolkit_lab` already did) and the same parceller, architect, building records, stairs, lifts and streamed

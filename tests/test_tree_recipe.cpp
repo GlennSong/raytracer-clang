@@ -1082,9 +1082,15 @@ TEST_CASE(a_trees_trunk_zone_is_one_closed_surface) {
 // tree ... we need height and oldness in our variety"): a recipe's ages grow it older -- each age taller (or as
 // tall), wider in the crown, thicker in the trunk than the one before -- and the old ones carry dead limbs. Printed:
 // the height, crown width, trunk radius a metre up, limbs, dead limbs, bark and foliage triangles of the hero.
+// THE CROWN'S STRUCTURE too (colonize = 2, TreeParams::lobeSize; Glenn, 2026-10-18: "can we build the major branches with
+// the space colonization and see what the branching structure looks like?"), on the old and ancient oaks grown here:
+// at least six lobes, and seven in ten grown into (four limb ends inside 1.2 lobe radii).
+// THE SPECIES: one of each skeleton -- a broadleaf, a conifer, a spreading small tree. (ADR-0671: beech's ages grew
+// oak's limbs exactly -- the ancient 27.4 m tall, 40.2 m wide, 15,531 limbs, 405 dead, both -- and fir's spruce's at
+// every age, so the two were 143 s of growing the same skeletons again; an ancient broadleaf is 85 s on its own.)
 TEST_CASE(a_trees_ages_grow_older) {
     const TreeRecipeBook book = shipped();
-    for (const char* name : {"oak", "spruce", "sakura", "beech", "fir"}) {
+    for (const char* name : {"oak", "spruce", "sakura"}) {
         const TreeRecipe* r = book.find(name);
         CHECK(r != nullptr);
         if (!r) continue;
@@ -1114,6 +1120,17 @@ TEST_CASE(a_trees_ages_grow_older) {
             CHECK(h >= 0.95 * lastH && 2.0 * w >= 0.95 * lastW && tr >= 0.95 * lastR);
             if (std::string(age) == "old" || std::string(age) == "ancient") CHECK(deadLimbs > 0);
             CHECK(!t.leaves.indices.empty());   // (every age in leaf: a bigger crown's twigs can eat the budget the leaves need)
+            if (std::string(name) == "oak" && (std::string(age) == "old" || std::string(age) == "ancient")) {
+                int reached = 0;   // each lobe: grown into when four limb ends lie inside it
+                for (const TreeMesh::Lobe& lb : t.lobes) {
+                    int inside = 0;
+                    for (const TreeMesh::Limb& l : t.limbs) inside += (l.b - lb.centre).length() < 1.2 * lb.radius;
+                    reached += inside >= 4;
+                }
+                std::printf("    [crown] oak %-8s %zu lobes, %d grown into\n", age, t.lobes.size(), reached);
+                CHECK(t.lobes.size() >= 6);
+                CHECK(reached * 10 >= static_cast<int>(t.lobes.size()) * 7);
+            }
             lastH = h; lastW = 2.0 * w; lastR = tr;
         }
     }
@@ -1122,8 +1139,12 @@ TEST_CASE(a_trees_ages_grow_older) {
 // THE CROWN'S STRUCTURE (colonize = 2, TreeParams::lobeSize; Glenn, 2026-10-18: "can we build the major branches with
 // the space colonization and see what the branching structure looks like?"): the old and ancient oaks' lobes -- one a
 // limb end, none swallowing another -- and every lobe grown into (its limb's branches reach into it). RT_TREE_WIRE
-// renders the bare branching from the side and from above, the lobes drawn as circles: crown_<age>.png.
+// renders the bare branching from the side and from above, the lobes drawn as circles: crown_<age>.png. (Checked in
+// a_trees_ages_grow_older; this case is the drawing.)
 TEST_CASE(a_crowns_lobes_are_grown_into) {
+    // THE DRAWING of the crown's structure, an instrument (RT_TREE_WIRE=<dir>): its checks run in a_trees_ages_grow_older
+    // on the oaks grown there (ADR-0671: this grew the old and ancient oak a second time, 151 s)
+    if (!std::getenv("RT_TREE_WIRE")) { std::printf("    [crown] skipped (RT_TREE_WIRE=<dir> draws it)\n"); return; }
     const TreeRecipeBook book = shipped();
     const TreeRecipe* r = book.find("oak");
     CHECK(r != nullptr);

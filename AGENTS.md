@@ -206,8 +206,11 @@ This is a game engine: a level is a world you move through, not a diorama you fl
 over. Every scene you build is playable by construction.
 
 > **These two bullets are gates, not advice.** `tests/test_levels_playable.cpp`
-> (ctest target `level_tests`) loads every `assets/levels/*.json` through the real
-> `LevelLoader` and fails on a violation. Break one and the build goes red — which
+> (ctest target `level_tests`) loads the levels through the real `LevelLoader` and
+> fails on a violation: `assets/levels/tests/` on every push, the scenes in
+> `assets/levels/` nightly; `assets/levels/labs/` is benches, never walked (ADR-0671).
+> A new test level goes in `tests/` and loads in seconds; a feature to test goes in
+> ci_town, not a new big level. Break one and the build goes red — which
 > is the only reason to believe a rule survives. See
 > `docs/knowledge-retention-plan.md` for why this file grew teeth.
 

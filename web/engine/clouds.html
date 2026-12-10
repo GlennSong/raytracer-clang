@@ -813,7 +813,7 @@
     found (ADR-0333: when it was mixed into empty rays too, it drew the old map's 320 m texels as pale squares round far clouds).
     The deck ends softly between 0.75 and 1 × the far distance (30 km by default).</p>
   <div class="note history"><p><b>"The clouds look blocky" (ADR-0332, 2026-11-05).</b> Far banks came out in shelves,
-    stair-steps and plates. A cloud lab was built (<code style="overflow-wrap:anywhere">assets/levels/cloud_lab.json</code>,
+    stair-steps and plates. A cloud lab was built (<code style="overflow-wrap:anywhere">assets/levels/labs/cloud_lab.json</code>,
     <code>tools/cloud_lab.py</code>: ten fixed poses, the wind pinned by <code>RT_WIND_TIME</code>, side-by-side A/B
     sheets). Ten fixes were ruled out one by one, among them quintic noise reads, no Worley remap, 384 steps,
     mipmapped noise and a band-limited bake. The first cause found: the start offset moved only the <i>first</i>
@@ -1142,7 +1142,7 @@ T latticeValueNoise(T x, T y, Node&amp;&amp; node, Blend blend = {}) {
       <code style="overflow-wrap:anywhere">cloud_map_bakes_agree_where_they_meet</code> (two windows 9 km apart, identical where they overlap; another
       seed is another sky). It bakes the shipped book on a 40 km, 512² map: the same texel, a quarter of the work.</li>
     <li><b>tests/test_weather_sim.cpp</b>: <code style="overflow-wrap:anywhere">weather_sim_places_the_maps_clouds_over_the_land</code> (above).</li>
-    <li><b>assets/levels/cloud_lab.json</b> + <b>tools/cloud_lab.py OUT [--against DIR] [--env K=V]</b>: twelve fixed
+    <li><b>assets/levels/labs/cloud_lab.json</b> + <b>tools/cloud_lab.py OUT [--against DIR] [--env K=V]</b>: twelve fixed
       poses (overhead, mid, horizon, sunward, inside, above, the far deck to four quarters, the island's beach camera,
       near), each a PNG and its <code>RT_GPU_TIMES</code> line, with the wind pinned; <code>--against</code> builds A/B
       sheets.</li>
@@ -1187,7 +1187,7 @@ T latticeValueNoise(T x, T y, Node&amp;&amp; node, Blend blend = {}) {
     <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/renderer/cloud_noise.h">src/renderer/cloud_noise.h</a> — the Perlin-Worley base and Worley detail volumes, baked and cached</li>
     <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/engine/procgen/noise.h">src/engine/procgen/noise.h</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/hash.h">src/hash.h</a> — the one value noise, curl2, the frozen hashes and blends</li>
     <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/tests/test_cloud_map.cpp">tests/test_cloud_map.cpp</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/tests/test_weather_sim.cpp">tests/test_weather_sim.cpp</a></li>
-    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/levels/cloud_lab.json">assets/levels/cloud_lab.json</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/tools/cloud_lab.py">tools/cloud_lab.py</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/tools/cloud_flicker.py">tools/cloud_flicker.py</a></li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/levels/labs/cloud_lab.json">assets/levels/labs/cloud_lab.json</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/tools/cloud_lab.py">tools/cloud_lab.py</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/tools/cloud_flicker.py">tools/cloud_flicker.py</a></li>
   </ul>
   <p>Neighbours: <a href="sky.html">the sky and atmosphere</a>, <a href="weather.html">the weather simulation</a>,
     <a href="lighting.html">lights</a>, <a href="reflections.html">reflections</a>, and

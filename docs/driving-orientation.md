@@ -165,7 +165,7 @@ Build with `cmake --build build-viewer --target driving_tests level_tests physic
   the longest-standing car's way, tick cost and memory). Pins its hash. (`tests/crowd_test_rig.h` is its rig.)
 - `RT_TEST_FILTER=near_tier ./build-viewer/physics_tests`: contacts and hits on walkers.
 - `RT_TEST_FILTER=v2_drives ./build-viewer/level_tests`: traffic_lab, 300 cars, 5 minutes; two known failures.
-- Viewer: `tools/rtctl.py` launches `build-viewer/viewer assets/levels/river_town.json`; `tools/brain_lab_probe.py`
+- Viewer: `tools/rtctl.py` launches `build-viewer/viewer assets/levels/labs/river_town.json`; `tools/brain_lab_probe.py`
   drives it (`brain labels off`, `near marks on`, `brain follow rN`, `sim speed 16`, `near?`, `things?`). Stop only the
   viewers you started, by PID.
 

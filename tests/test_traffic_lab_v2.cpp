@@ -34,6 +34,7 @@
 // The lab's cars are car entities that drive round for ever (city_car.h CityCarRoams; ADR-0453), not drivers of the
 // old sim.
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
 
 #include "../src/apps/citysim/city_render.h"
@@ -79,7 +80,7 @@ struct LoadedCity {
     explicit LoadedCity(const std::string& level, const std::string& rules = std::string()) {
         uploader = std::make_unique<RendererMeshUploader>(*renderer);
         assets = std::make_unique<AssetManager>(*uploader);
-        if (!LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/" + level, world, *renderer, view, *assets,
+        if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view, *assets,
                                false))
             return;
         world.each<CitySimConfig>([&](Entity, CitySimConfig& c) {
@@ -1558,7 +1559,7 @@ TEST_CASE(level_traffic_lab_v2_one_road_model_is_published_and_driven_on) {
     // the vehicles the roads were checked against: the level's own fleet, read by the roads themselves
     engine::bundle::LevelInputs in;
     std::string err;
-    CHECK(engine::bundle::loadLevelInputs(std::string(RT_SOURCE_DIR) + "/assets/levels/traffic_lab.json", in, &err));
+    CHECK(engine::bundle::loadLevelInputs(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/traffic_lab.json", in, &err));
     std::vector<std::string> notes;
     const engine::roads::lanes::LaneGraphOptions fleet = engine::roads::lanes::levelVehicles(in, &notes);
     CHECK(notes.empty());

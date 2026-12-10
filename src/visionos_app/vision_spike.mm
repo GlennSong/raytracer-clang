@@ -168,9 +168,8 @@ std::unique_ptr<engine::Application> bootEngine(cp_layer_renderer_t layerRendere
         std::lock_guard<std::mutex> lock(gLevelMutex);
         levelName = gLevelName;
     }
-    std::string levelPath =
-        engine::assetPath("assets/levels/" + levelName + ".json");
-    if (!std::ifstream(levelPath).good()) {
+    std::string levelPath = engine::levelFile(levelName);   // (scenes, tests, labs: ADR-0671)
+    if (levelPath.empty() || !std::ifstream(levelPath).good()) {
         NSLog(@"[vision] level '%s' not found — falling back to arena",
               levelName.c_str());
         levelPath = engine::assetPath("assets/levels/arena.json");

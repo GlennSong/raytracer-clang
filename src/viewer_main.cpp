@@ -1,3 +1,4 @@
+#include "engine/asset_root.h"
 #include "engine/application.h"
 #include "engine/states/editor_state.h"
 #include "game/arena_state.h"
@@ -28,7 +29,7 @@ int main(int argc, char** argv) {
     }
 
     // Resolve the level the way the docs write it: a BARE NAME ("metropolis")
-    // means assets/levels/<name>.json; an existing path is taken as-is. A
+    // is looked up in assets/levels/ and its tests/ and labs/ folders; an existing path is taken as-is. A
     // level that resolves to nothing is a HARD ERROR — booting the empty
     // editor on a bad path used to SAVE an empty level to that literal path
     // on the play-toggle, silently creating a junk file that made every later
@@ -37,13 +38,11 @@ int main(int argc, char** argv) {
     {
         auto exists = [](const std::string& p) { return std::ifstream(p).good(); };
         if (!exists(levelPath)) {
-            const std::string byName = "assets/levels/" + levelPath;
-            const std::string byJson = byName + ".json";
-            if (exists(byJson))      levelPath = byJson;
-            else if (exists(byName)) levelPath = byName;
+            // a bare name is looked up in the level folders: scenes, tests, labs (engine::levelFile, ADR-0671)
+            const std::string byName = engine::levelFile(levelPath);
+            if (!byName.empty()) levelPath = byName;
             else {
-                LOG_ERROR << "Level not found: '" << levelPath << "' (also tried "
-                          << byJson << " and " << byName << ")";
+                LOG_ERROR << "Level not found: '" << levelPath << "' (looked in assets/levels/, tests/ and labs/)";
                 return 1;
             }
         }

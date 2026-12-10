@@ -30937,3 +30937,105 @@ grades and street-furniture cases, run on ci_town.
 **Owed.** #393 (small blocks leave buses 60% of the lanes: one town line), #394 (cached trees differ slightly from
 fresh), #395 (driving costs ~29 µs a car a tick). The level folders (scenes / tests / labs), river_town's remaining
 cases (near tier, bus rides, road model, crowd), and the walk over every shipped level are the next step.
+
+## ADR-0671: Levels sorted into scenes, tests and labs; the tests audited for what they prove and what they cost
+
+**Status:** Accepted (2026-12-10)
+
+**Words used here.**
+- *Scene*: a level someone plays or the web gallery shows (island_8_nature, metro_planned, the planets, arena).
+- *Test level*: a small level a test loads (ci_town, traffic_lab, brain_lab, prefab_street, movement_lab, ...).
+- *Lab*: a bench for looking at one system by hand (tree_lab, wheel_lab, store_lab, river_town, ...).
+- *Push run*: the tests CI runs on every push (`RT_LEVEL_TESTS_SKIP_HEAVY=1`); *nightly*: the full run once a day.
+- *Pin*: a check that a number equals the value it had once (`CHECK(mostNear == 15)`), as against a *property*, a
+  check of what must be true (`CHECK(mostNear <= cap)`).
+- *Print-only case*: a test case with no check that can fail; it prints numbers for a person to read.
+
+**Context.** Glenn: "slim down the testing so that they are using the fast levels and the new ci_town ... labs that
+aren't used to be tucked in a lab folder ... Anything that's useful for testing maybe move to a test folder", and
+then "Ensure that the tests actually test real things and are honestly useful, and if we can reduce the amount of
+time it takes to run that test then that would be better." `assets/levels` held 67 levels in one folder, and the
+level walk loaded every one of them; river_town's cases were still on river_town.
+
+**Decision.**
+
+*The folders.* `assets/levels/` keeps the scenes (19, every one in `web/scenes.json` or the game's). Test levels go in
+`assets/levels/tests/` (9 and traffic_lab's markers), benches in `assets/levels/labs/` (39, river_town and
+metro_v2_test among them). Nothing was deleted. A bare name still opens from any folder: `engine::levelFile(name)`
+(asset_root.h) looks in the three, and the viewer, the web build and the visionOS shell use it (`viewer ci_town`,
+`?level=tree_lab`). The level walk (`shippedLevels`, test_levels_playable.cpp) walks `tests/` and the road labs on
+push, the scenes nightly, the labs never. "Heavy" (level_heavy.h) is now "not in `tests/`", in place of a list of
+seven names. AGENTS.md's gate rule says the same: a new test level goes in `tests/` and loads in seconds; a feature to
+test goes in ci_town.
+
+*river_town's cases on ci_town.* The bus rides (test_bus_ride_level.cpp), the near tier's five ci_town cases
+(test_near_tier.cpp) and the crowd's four nightly cases (test_river_town_crowd.cpp, now test_city_crowd.cpp) load
+ci_town. The walk-join case counts `tests/` (5 lane levels, 4 handed their road model; light_rail_lab's road file
+states no lane level). test_field_report names ci_town.
+
+*Each case's time on its line.* test_framework.h prints a case's wall time on its OK / FAIL line. Every number
+below is from it.
+
+*What the audit kept, changed and cut.* Two read-only reviews listed candidates; each was checked against the code,
+the linker and the clock before anything changed. One claim was wrong (test_driver_seat.cpp links `rideStep`, so it
+stays in physics_tests).
+
+1. **Two tree cases were 43% of the unit suite.** `a_trees_ages_grow_older` 299 s and `a_crowns_lobes_are_grown_into`
+   151 s. An ancient oak takes 85 s to grow; the lobes case grew the old and ancient oak a second time. The lobe
+   checks now run on the oaks the ages case grows (same tree: 33 and 39 lobes, all grown into, both ways); the lobes
+   case is the `RT_TREE_WIRE` drawing only. The ages case samples oak, spruce and sakura: beech's ages grew oak's
+   skeleton exactly (ancient: 15,531 limbs, 405 dead, both) and fir's spruce's at every age, 143 s of growing the
+   same trees again. 450 s -> 160 s.
+2. **ci_town's traffic in the physics rigs.** On river_town these rigs ran 11 cars (13 drivers were handed to the
+   driving); on ci_town every ambient car drives, ~700, and the driving's look ahead (`findThingAhead`, #395) is ~85%
+   of a rig's time. The rigs thin the town for themselves (`CitySimConfig::carsPerLaneKm` before the build): 2 a
+   lane-km (~140) for the cases about cars near the player, 0.1 (~9) for the walkers' and the buses'. The level keeps
+   10 for the viewer. The near-LOD case: 104 s at 2, 35 s at 0.1.
+3. **Pins out, properties kept.** `near_tier_in_the_crowd_follows_the_player` pinned the most near, its minute, the
+   counts into and out of physics and the driving's state hash -- river_town's numbers, re-pinned some thirty times
+   ("trajectories, not a fix"). They went; the properties beside them stay (no contacts, no hits on people or parked
+   cars, horns, the cap and the per-step limit held, cars in and out).
+4. **Print-only cases.** Five vehicle probes went (handling sweep and turn radius, drivetrain hill sweep, the
+   differential sweep, cornering roll -- the last measured by rollover's asserting case too). Two became tests:
+   `drivable_cars_brake_from_100_and_turn_tight_at_walking_pace` (Glenn's "the brakes are really soft and the turn
+   radius feels really wide": under 55 m from 100 km/h on Space, measured 45-51; under 6.5 m of radius at 10 km/h,
+   measured ~5) and `driving_lab_plus_steer_turns_toward_minus_x` (it checked only "it drove somewhere"; the sign is
+   driver_agent.h's convention). `weather_sim_a_step_costs` (a benchmark: `CHECK(ms > 0)`) went. The two mesh-hash
+   censuses (`CHECK(lines > 0)`, `CHECK(true)`: refactor A/B instruments) run under `RT_MESH_CENSUS=1` only.
+5. **A C++ copy of a Lua car.** `offroader_climbs_what_the_course_asks_in_four_wheel_drive` drove a hand-written copy
+   of vehicles.lua's offroader; the offroad course drives the shipped recipe over the same hills, mud and ledges.
+   Deleted with the copy.
+6. **The same thing built twice.** The two city-plan promises (no hanging loop, no street ending inside another) plan
+   the 16 cities once; `stage5_buildings_fit_their_lots` (test_city_stages.cpp, deleted) grew the same three cities'
+   lots as `every_built_lot_touches_a_road`, which now holds its check; the households case uses one road grid for
+   every sim seed (six grids were 11 s of road surfacing); the walkers' repeat case compares 1 thread with the
+   viewer's count (24 too was a third town load); the cap case stops two minutes after the tier fills (was ten
+   minutes whatever); `physics_sphere_falls_under_gravity` went (resting at 0.5 above the floor needs the fall).
+7. **The shaft case's loop.** `no_slab_covers_a_shaft_on_any_recipe` tested every triangle of both meshes per probe
+   per storey; it sorts the level triangles by height once per building. 62 s -> 48 s (the rest is growing 470
+   buildings).
+
+**Found on the way, filed, not fixed here.**
+- #397: ci_town's buses jam for good -- three of four stand still away from any stop within two minutes; the
+  regional bus the player boards stops 38 m on. `ci_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop`
+  fails on it (on river_town it passed); the case is doing its job. ADR-0670's gate on the brain case's bus calls
+  (3+ minutes only) may have been hiding the same thing.
+- #396: the handling cases drive a hand-built sedan; the shipped sedans roll 35.7° on the kerb trip the copy is held
+  under 32° on.
+- Still red, already filed: `near_tier_in_the_crowd_follows_the_player`'s hit checks (#336, #349),
+  `near_tier_a_near_car_with_no_way_past_finds_another_way` (#328), `level_traffic_lab_v2_drives` and its rebuild
+  case (#372).
+
+**Measured (push mode, this machine, niced, one suite at a time).**
+
+| suite | before | after |
+|---|---|---|
+| run_tests | 1,058 s (1,657 cases) | 747 s (1,654) |
+| physics_tests | 765 s on river_town's 11 cars; 1,009 s on ci_town before thinning | ~550 s (161 cases: the full run 1,009 s, less the six re-thinned cases' 589 -> 128 s) |
+| level_tests, the levels walk | 454 s | 420 s |
+| level_tests, the rest | 344 s | 341 s |
+
+**Consequences.** A level a test needs is in `tests/` and small; the walk no longer grows with every lab added. A
+case's time is on its line, so a slow one shows itself. Owed: the walker cases could share one ci_town load (three
+loads, ~15 s each); the building sweeps (`mesh_audit_every_building_recipe`, the two space-graph sweeps, the shaft
+case) grow the same buildings three times; an ancient tree's 85 s growth will matter the day a level grows one.

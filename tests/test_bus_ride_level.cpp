@@ -1,4 +1,4 @@
-// THE PLAYER RIDES A BUS ON RIVER_TOWN (ADR-0486; the level test ADR-0459 deleted with the old buses, back on the new).
+// THE PLAYER RIDES A BUS ON CI_TOWN (river_town until ADR-0671; ADR-0486; the level test ADR-0459 deleted with the old buses, back on the new).
 // The real level through LevelLoader on the NullRenderer, Jolt, the real PlayerSystem walking the player, the city
 // stepped as the app steps it (its kinematic boxes, the near tier and the VehicleSystem in the arena's order), and the
 // BusRideSystem. A script on the pad: wait for a bus to stand at a stop, walk to its doorway from the pavement and in
@@ -18,6 +18,7 @@
 //
 //   RT_BUS_RIDE_LOG=1   a line a second: the bus, its stop, where you are in it
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
 
 #include "../src/apps/citysim/city_bus_ride.h"
@@ -109,9 +110,12 @@ struct Rig {
     FlyCameraController& fly() { return cameras.flyController(); }
 
     Rig() {
-        if (!LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/river_town.json", world, *renderer, view, assets,
+        if (!LevelLoader::load(engine::levelFile("ci_town", RT_SOURCE_DIR), world, *renderer, view, assets,
                                false))
             return;
+        // the town's ambient cars thinned to a handful (0.1 a lane-km, from 10: ~9 cars): the buses are what is ridden,
+        // and the driving's look ahead over every car of the town is most of a ci_town rig's time (#395)
+        world.each<CitySimConfig>([](Entity, CitySimConfig& c) { c.carsPerLaneKm = 0.1f; });
         if (!city.build(world, &assets, nullptr)) return;
         pad.connected = true;
         actions.bindAxis("cam_forward", GamepadAxis::LeftY, -1.0);   // (CameraSystem's movement axes, as the trace test)
@@ -214,13 +218,12 @@ const citysim::CityBusRuns* runsOf(Rig& r, Entity b) { return r.world.get<citysi
 
 }  // namespace
 
-TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop) {
+TEST_CASE(ci_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop) {
     Rig r;
     CHECK(r.ok);
     if (!r.ok) return;
     const bool log = std::getenv("RT_BUS_RIDE_LOG") != nullptr;
     const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
-
     // 1. A BUS JUST ARRIVED AT A STOP: the first bus seen to go from driving to standing (its whole dwell ahead)
     Entity b;
     std::map<uint32_t, bool> wasStanding;
@@ -234,6 +237,7 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
                 b = e;
         });
     }
+    // (FAILING on ci_town since ADR-0671: its buses jam for good away from their stops, #397 -- the test doing its job)
     CHECK(b.valid());
     if (!b.valid()) return;
     const uint32_t busId = r.world.get<citysim::CityCarBody>(b)->id;
@@ -423,9 +427,9 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
 // THE BOARDS STAY ON THEIR BUSES (ADR-0574 step 3): every board instance a bake puts on a bus -- front, rear, side and the
 // one inside -- is a plain pose (its bottom row 0 0 0 1: no lamp mask carried over from the body, which projected the
 // board's triangles out across the town while the brake lamps or indicators were lit) whose middle lies inside its own
-// bus's box (half its length, a metre to spare), every second of three minutes of river_town round the player's start:
+// bus's box (half its length, a metre to spare), every second of three minutes of ci_town round the player's start:
 // buses braking at their stops, lowered onto the clock beyond the ring and raised back onto the road.
-TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
+TEST_CASE(ci_town_bus_boards_stay_on_their_buses) {
     Rig r;
     CHECK(r.ok);
     if (!r.ok) return;
@@ -469,15 +473,15 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
     CHECK(lit > 0);
     CHECK(unplain == 0);
     CHECK(outside == 0);
-    CHECK(stopRows > 0);   // (river_town's stops have their timetables)
+    CHECK(stopRows > 0);   // (ci_town's stops have their timetables)
 }
 
 // THE SPOT BOOK (ADR-0576): the player sitting on a shelter's seat is one of the city's bookings. The player sits on a
-// free seat of a river_town shelter (its E offer, PrefabUseSystem); one of the city's people waiting there then takes
+// free seat of a ci_town shelter (its E offer, PrefabUseSystem); one of the city's people waiting there then takes
 // another seat (the city's own pick, CitySim::pickSpot, the riders' query); the seat that person holds is not offered
 // to the player, and E on it does nothing; standing up lets the player's seat go. The group's queries: free seats,
 // two side by side, who is in it.
-TEST_CASE(river_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book) {
+TEST_CASE(ci_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book) {
     Rig r;
     CHECK(r.ok);
     if (!r.ok) return;

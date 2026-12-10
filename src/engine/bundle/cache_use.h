@@ -4,7 +4,7 @@
 // WHICH LEVELS USE A CACHE FILE (ADR-0256). The terrain files (weather, maps, pyramid, world maps) and the
 // population are named by a content hash, so levels that build the same ground share one file, and nothing in the
 // name says whose it is. Each now has a record beside it, `<file>.uses`:
-//     {"kind": "pyramid", "levels": {"/abs/assets/levels/river_town.json": 1761555600, ...}}
+//     {"kind": "pyramid", "levels": {"/abs/assets/levels/labs/river_town.json": 1761555600, ...}}
 // stamped with the time the level's load began each time a load reads or writes the file. A file is stale once,
 // for every level that used it, a newer file of its kind has been used since (the level moved on) or the level file
 // is gone; `rt_bake --prune` deletes those. A file without a record (written before ADR-0256, or by a test) is never pruned here.

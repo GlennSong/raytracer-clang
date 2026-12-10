@@ -41,9 +41,9 @@ namespace {
 
 std::string labPath() {
 #ifdef RT_SOURCE_DIR
-    return std::string(RT_SOURCE_DIR) + "/assets/levels/movement_lab.json";
+    return std::string(RT_SOURCE_DIR) + "/assets/levels/tests/movement_lab.json";
 #else
-    return "assets/levels/movement_lab.json";
+    return "assets/levels/tests/movement_lab.json";
 #endif
 }
 

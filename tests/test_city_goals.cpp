@@ -159,7 +159,9 @@ TEST_CASE(students_fill_every_hall_and_take_classes_in_every_teaching_hall) {
 TEST_CASE(households_fill_the_dwellings_one_to_each) {
     for (int perBlock : {6, 40})
         for (uint32_t seed = 1; seed <= 4; ++seed) {
-            const citytest::ModelScene& scene = citytest::gridScene(800.0, 80.0, seed);
+            // one road scene for every sim seed (the file's, cached): the households come from the places and the sim's
+            // seed, not from how the grid's streets are jittered -- six grids were 11 s of road surfacing
+            const citytest::ModelScene& scene = citytest::gridScene(800.0, 80.0, 3);
         const engine::RoadModel* nav = scene.model.get();
             CitySim sim;
             scene.build(sim,480, seed);
@@ -210,7 +212,7 @@ TEST_CASE(households_fill_the_dwellings_one_to_each) {
         }
     // the same city houses the same people the same way
     auto who = [](uint32_t seed) {
-        const citytest::ModelScene& scene = citytest::gridScene(800.0, 80.0, seed);
+        const citytest::ModelScene& scene = citytest::gridScene(800.0, 80.0, 3);
         const engine::RoadModel* nav = scene.model.get();
         CitySim sim;
         scene.build(sim,260, seed);
