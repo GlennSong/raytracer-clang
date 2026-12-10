@@ -90,6 +90,12 @@
   "usage": "clip?"
  },
  {
+  "name": "cloud",
+  "owner": "engine",
+  "summary": "Hold the cloud round the camera, 0 clear .. 1 closed (ADR-0636: a disc in the weather's own field), or off to ease back to the weather's.",
+  "usage": "cloud <0-1>|off"
+ },
+ {
   "name": "cloudmap",
   "owner": "engine",
   "summary": "Write the clouds' weather map as a picture (ADR-0386): every cloud from above, tinted by its type (stratus grey .. cumulonimbus red), the cirrus faint blue, the camera a red dot.",
@@ -222,6 +228,12 @@
   "usage": "get <key>"
  },
  {
+  "name": "gi?",
+  "owner": "engine",
+  "summary": "The light probes round a point, read back from the GPU. First the room grid the shader reads there (which grid, its box, its eight probes round the point live or dead, and what a 0.7 surface would show from them); then the camera grid's fine box: its eight, the light each holds up, down and sideways, and their mean before the tone map. Each call reads the copy the last one asked for and asks for a fresh one: call twice.",
+  "usage": "gi? <x y z>"
+ },
+ {
   "name": "ground?",
   "owner": "engine",
   "summary": "With x z, ask about the ground there (carved field, road lift, nearest deck height); alone, read the answer.",
@@ -238,6 +250,12 @@
   "owner": "engine",
   "summary": "The level, frame number, paused/overlay/hud/ui flags and the engine version.",
   "usage": "info"
+ },
+ {
+  "name": "input",
+  "owner": "engine",
+  "summary": "Lock the window's keyboard, mouse and gamepads out (a scripted run's view moves only by the control channel; tap and hold still work), or let them in again. RT_INPUT_LOCK=1 starts locked.",
+  "usage": "input lock|unlock"
  },
  {
   "name": "interact",
@@ -292,6 +310,12 @@
   "owner": "engine",
   "summary": "The frame-time ledger: capture to CSV, stop, or a summary now.",
   "usage": "ledger start <csv> | stop | summary"
+ },
+ {
+  "name": "lightning",
+  "owner": "engine",
+  "summary": "A storm's lightning strike at once (ADR-0635/0636): at that distance toward the compass bearing from the camera (else ahead of it; with no distance, anywhere in the storm's ring), its flash, bolt and thunder; `hold` keeps it at its brightest until `lightning release`.",
+  "usage": "lightning now [distance m] [bearing deg] [hold] | release"
  },
  {
   "name": "look?",
@@ -356,8 +380,8 @@
  {
   "name": "overlay",
   "owner": "engine",
-  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
-  "usage": "overlay <hud|ui|debug|lamplights|master|agents|cones|nav|plan|brain> <on|off>"
+  "summary": "Show or hide an overlay: the HUD, the UI, the debug overlay, street-lamp lights, room lights, the light probes' light on surfaces (gi), what a ray's hit takes of the scene's look (hitlook: its surface's colour, the wet, the lamps round the camera; ADR-0640), the temporal anti-aliasing (taa: the camera's sub-pixel jitter and the history blend, ADR-0661; motion: the moving things' own motion, ADR-0662, or 0-7 by source; taaguards: what makes the resolve take more of the new frame, ADR-0663, or 0-7: 1 the reactive mask of glass/rain/particles/water, 2 the open sky, 4 disocclusion), the light probes themselves (probes: a disc a probe, lit by its stored light, ringed cyan in the fine box, yellow in the coarse, magenta when dead; `overlay probes at x y z` rings in white the probes that point reads, `only on` hides the rest, `shaded off` shows the rings' colours flat), or a city sim layer (brain: the agent brain's markers, plan line, panel and names; the / key).",
+  "usage": "overlay <hud|ui|debug|lamplights|roomlights|gi|hitlook|taa|motion|taaguards|probes|master|agents|cones|nav|plan|brain> <on|off> | overlay probes at <x y z> | overlay probes only|shaded <on|off>"
  },
  {
   "name": "panels",
@@ -438,6 +462,18 @@
   "usage": "ragdoll"
  },
  {
+  "name": "rain",
+  "owner": "engine",
+  "summary": "Hold the rain round the camera at so many mm an hour (ADR-0636: a disc in the weather's own field, so it brings the thick cloud it needs -- no downpour from a blue sky), or off to ease back to the weather's.",
+  "usage": "rain <mm/h>|off"
+ },
+ {
+  "name": "rainparts",
+  "owner": "engine",
+  "summary": "Draw or leave out one part of the falling rain (ADR-0633): the far rain's sheets, their streaks' own end heights, the splash marks on wet ground, the far veil -- to price each alone (RT_RAIN_<PART>=0 at start).",
+  "usage": "rainparts sheets|ends|marks|veil on|off"
+ },
+ {
   "name": "recipes?",
   "owner": "engine",
   "summary": "The level's buildings counted by architect recipe, each with its tallest one's place and height.",
@@ -468,6 +504,18 @@
   "usage": "report [note]"
  },
  {
+  "name": "scene_glb",
+  "owner": "engine",
+  "summary": "Write every mesh drawn inside the box over the next N frames (default 1) to a .glb, in world space, with the materials as drawn (emission, opacity and surface in each material's extras) and the sun, the physical sky's light and the lamps in the scene's extras (engine units); the sky's radiance as <path>.sky.pfm beside it. A frame draws only what it sees: turn the camera round while it collects. Not taken: the GPU crowd, the sea, grass. Poll for the file (Vulkan).",
+  "usage": "scene_glb <path.glb> <x0 y0 z0 x1 y1 z1> [frames]"
+ },
+ {
+  "name": "sea?",
+  "owner": "engine",
+  "summary": "The sea's height under the camera two ways (ADR-0632): the CPU's, what a swimmer rides, and the one the last frame drew at the screen's centre -- tools/sea_wave_probe.py checks they agree.",
+  "usage": "sea?"
+ },
+ {
   "name": "set",
   "owner": "engine",
   "summary": "Set any Settings key (the generic knob; `render apply` pushes render keys live).",
@@ -476,8 +524,8 @@
  {
   "name": "shot",
   "owner": "engine",
-  "summary": "Save the next composited frame as a PNG; poll for the file.",
-  "usage": "shot <path.png>"
+  "summary": "Save the next composited frame as a PNG; poll for the file. A .pfm path saves the HDR scene instead (linear, engine units: before bloom and the tone map), with a .pfm.json beside it holding the camera (eye, forward, vertical fov) and the exposure (Vulkan).",
+  "usage": "shot <path.png|path.pfm>"
  },
  {
   "name": "shots",
@@ -564,6 +612,12 @@
   "usage": "unwatch [Event ...]"
  },
  {
+  "name": "upscale",
+  "owner": "engine",
+  "summary": "The upscaler's preset (ADR-0664, 0665): how big the scene is drawn before it is rebuilt at the window's size -- native 100 % (the engine's own temporal anti-aliasing); FSR 2 (AMD's upscaler) quality 67 %, balanced 58 %, performance 50 %; DLSS (NVIDIA's, RTX GPUs, a build with the fetched SDK) dlss-quality, dlss-balanced, dlss-performance at the same sizes and dlaa at 100 %. Where DLSS cannot run, its presets fall back to FSR 2 (dlaa to native). With no argument, the preset asked for and the one running. RT_UPSCALE=<name> at start.",
+  "usage": "upscale [native|quality|balanced|performance|dlss-quality|dlss-balanced|dlss-performance|dlaa]"
+ },
+ {
   "name": "vehicle?",
   "owner": "engine",
   "summary": "The player's vehicle: speed, rpm, gear, drive mode, position, and the sim speed.",
@@ -590,8 +644,8 @@
  {
   "name": "view",
   "owner": "engine",
-  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone; plus wireframe.",
-  "usage": "view <0-10> [wire 0-2]"
+  "summary": "Debug view: 0 normal, 1 AO, 2 SSR (rays muted), 3 depth, 4 normals, 5 shadow, 6 albedo, 7 facing, 8 cascades, 9 roughness (what reflects), 10 environment reflection alone, 11 the rain map (blue open sky, orange covered, grey dry), 12 the light probes' light, 13 where the light probes reach (ADR-0627), 14 what the probes' rays met (blue surfaces, red open sky above, green open sky sideways; ADR-0628), 15 and 16 the probes' light gathered with a hit's bounce left out / every hit grey (ADR-0628), 17 the ambient occlusion as the lighting applied it (magenta: no occlusion found at that depth), 18 the light by source (red from all round, green lamps, blue sun incl. its shadow tint; ADR-0651), 19 the motion the temporal resolve follows (red/green how far a pixel moved, 8 px full; blue: the camera's motion alone; ADR-0662), 20 the temporal resolve's guards (red the reactive mask: glass, rain, particles, water; green the open sky; blue disocclusion; ADR-0663), 21 the lamps' shadows (grey: the share of the lamps' light that gets past their shadow rays; dark blue: no lamp; ADR-0667); plus wireframe.",
+  "usage": "view <0-21> [wire 0-2]"
  },
  {
   "name": "waiting?",
@@ -630,6 +684,12 @@
   "usage": "weather?"
  },
  {
+  "name": "wet",
+  "owner": "engine",
+  "summary": "Hold the ground's wetness at the camera, 0 dry .. 1 soaked (the wet shading, ADR-0613/0614), or off to let the weather say again.",
+  "usage": "wet <0-1>|off"
+ },
+ {
   "name": "where?",
   "owner": "engine",
   "summary": "The viewpoint as x y z pitch yaw, the format teleport takes.",
@@ -640,5 +700,11 @@
   "owner": "engine",
   "summary": "With an id, ask about any agent; alone, read the answer (refreshed every step).",
   "usage": "who? [agent id]"
+ },
+ {
+  "name": "wind",
+  "owner": "engine",
+  "summary": "Hold the wind's speed and the bearing it comes from (north 0, east 90; ADR-0636), or off to give both back to the weather.",
+  "usage": "wind <m/s> [from <deg>] | from <deg> | off"
  }
 ]

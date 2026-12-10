@@ -206,7 +206,6 @@
     <tr><td>headlight</td><td>spot</td><td>15,000</td><td>45 m</td><td>headlights</td><td>VehicleSystem (physics vehicles, yours marked), CityRenderSystem (traffic)</td></tr>
     <tr><td>flashlight</td><td>spot</td><td>2,000</td><td>60 m</td><td>none: always lit</td><td>FlashlightSystem</td></tr>
     <tr><td>room_panel / room_round / room_pendant</td><td>point, room-bounded</td><td>1,300 / 700 / 250</td><td>6 / 6 / 4 m</td><td>rooms</td><td>BuildingInteriorSystem, one per ceiling fitting</td></tr>
-    <tr><td>room_fill</td><td>point</td><td>250</td><td>20 m</td><td>none</td><td>BuildingInteriorSystem, one per storey</td></tr>
     <tr><td>cab</td><td>point</td><td>300</td><td>6 m</td><td>none</td><td>ElevatorSystem</td></tr>
     <tr><td>tail_light / brake_light</td><td>point</td><td>15 / 80</td><td>4 / 6 m</td><td>tails</td><td>CityRenderSystem</td></tr>
     <tr><td>bus_cabin</td><td>point</td><td>800</td><td>7 m</td><td>cabins</td><td>CityRenderSystem, three per bus</td></tr>
@@ -381,8 +380,9 @@ enum class LightChannel : int { Vehicles, Tool, Rooms, Cabs, Beacons, Traffic, C
     emission, a shading model on top of today's normal and roughness), <code>mesh.frag</code> (1,722 lines, every surface)
     split into material and lighting halves, grass and leaf transmission and the impostors' self-shadow turned into special
     shading models, and three backends restructured. The ADR keeps the door open: the froxel lists would serve a
-    deferred lighting pass unchanged, and deferred is worth revisiting for decals, for AO on the ambient term only
-    (today AO darkens direct light and emission too), or if a TAA velocity target makes a G-buffer nearly free.</p>
+    deferred lighting pass unchanged, and deferred is worth revisiting for decals or if a TAA velocity target makes a
+    G-buffer nearly free. (AO on the ambient term only did not need it: a depth prepass computes the occlusion before
+    the forward pass, which applies it to the indirect light alone, ADR-0651.)</p>
 
   <h2>Clustered lights</h2>
   <p>A <b>froxel</b> (frustum voxel) is one cell of the view frustum cut into a grid: screen tiles across, depth slices
@@ -740,8 +740,11 @@ vec3 roomBounce(Light light, vec3 worldPos) {
 }</pre>
   </div>
   <p>The fittings pick from the <code>rooms</code> pool (forward: 8 within 15 m; many: 600 within 45 m). The storey
-    light did not go away. It stayed as a dim <code>room_fill</code> (intensity 5 instead of 22), standing in for the
-    light rooms bounce about and lighting the corridors, which hang no fittings.</p>
+    light stayed for a while as a dim <code>room_fill</code> (intensity 5 instead of 22), standing in for the light
+    rooms bounce about and lighting the corridors, which hung no fittings. ADR-0657 deleted it: a hall now hangs its
+    own round fittings, one every 4 m down its length, each light boxed to the part of the hall round it, and the
+    bounce is the light probes' job. Each room light's box also has a top now (its room's ceiling), so a lamp no
+    longer shines up through the floor into the storey above.</p>
   <div class="note history"><p><b>Found on the way.</b> Inside at 22:00 the rooms came out brighter than at noon. The
     night exposure lift (×6) applied indoors as well, so a lit room saturated to flat white and no fitting's pool could
     show. ADR-0365 recorded that as the exposure work's problem, not the lights', and it is what ADR-0366 and the
@@ -991,6 +994,39 @@ Vec3 glowEmission(const NightGlow&amp; glow, double perNit) {
     and a new consumer that does not will be wrong by a factor of 250 without any error. The reflections themselves
     are <a href="reflections.html">their own page</a>.</p>
 
+  <h2>A shadow is where the sun is not (ADR-0653)</h2>
+  <p>ADR-0017 gave the sun's shadows an <em>artistic tint</em>: a strength (0.95), a colour (a deep blue) and an
+    ambient strength (0.25). A shadowed point took <code>mix(1, tint, strength)</code> of the sun, about 15% of full
+    sunlight, so shadows never went black at a time when nothing else lit them. Under the physical sky the sky's own
+    light fills a shadow, so that 15% was light counted twice, and because it was <em>direct</em> light it went through
+    walls and ceilings and the ambient occlusion (ADR-0651) could not darken it. Debug view 18 (light by source) showed
+    it: a cafe at noon took 23% of its light from the sun, all through its ceiling.</p>
+  <p>Now, under the physical sky, a shadowed point takes none of the sun and keeps all of its sky; what lights it is the
+    sky, the light probes and the room, darkened only by the occlusion. The old sky (and Metal and WebGPU, which have no
+    physical sky) keep the tint.</p>
+<div class="code">
+    <div class="hd"><span>mesh.frag: the sun's share in shadow</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/main/shaders/vulkan/mesh.frag">shaders/vulkan/mesh.frag</a></div>
+<pre>    const bool tintedShadow = !skyIsPhysical();
+    float strength = tintedShadow ? g.shadowParams.w : 1.0;
+    float sunShadow = mix(1.0, sunVis, strength) * cloudVis;   <span class="c">// scalar form for the shadow debug view (5)</span>
+    vec3 directShadow  = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * strength) * cloudVis
+                                      : vec3(sunShadow);
+    vec3 ambientShadow = tintedShadow ? mix(vec3(1.0), g.shadowTint.rgb, (1.0 - sunVis) * g.shadowTint.w)
+                                      : vec3(1.0);</pre>
+  </div>
+  <figure class="shot">
+    <img src="img/lighting/shadow-tint-cafe.webp" alt="A cafe interior side by side. Left, with the tint: a bright pink-beige floor and pale table tops, dark walls. Right, without: a dark wood floor and tables, lighter walls lit from the windows">
+    <figcaption>island_8_nature, a Saltwood cafe at noon with the player inside. Left the tint: the floor and table tops
+      lit from straight above, through the ceiling. Right none: the floor is its own dark wood, the walls take the
+      window light (mean grey 83 -> 74).</figcaption>
+  </figure>
+  <figure class="shot">
+    <img src="img/lighting/shadow-tint-lowsun.webp" alt="A street at 17:00 side by side. Left: the van's shaded side glows orange. Right: the van's side is dark; the sunlit facades are the same">
+    <figcaption>The same street at 17:00, in the towers' shadow. The tint lit the van's side orange with the low sun's
+      colour; without it the side is dark (mean grey 77 -> 66). Open shade under a low sun is the case to watch.</figcaption>
+  </figure>
+
   <h2>Who reads the lights</h2>
   <p>"One picker chooses" holds on the CPU. On the GPU the picked lights arrive in two forms, and not every shader
     reads the same one.</p>
@@ -1098,7 +1134,7 @@ Vec3 glowEmission(const NightGlow&amp; glow, double perNit) {
   </table>
 
   <footer>Code excerpts from commit <code>e55dfaaa</code> (2026-11-09). Drawn from ADR-0017, 0361, 0362, 0363, 0364,
-    0365, 0366, 0369, 0377, 0378, 0382, 0383, 0385 (and, where they meet, 0367, 0368); commits <code>723b3d77</code>,
+    0365, 0366, 0369, 0377, 0378, 0382, 0383, 0385, 0653 (and, where they meet, 0367, 0368, 0651); commits <code>723b3d77</code>,
     <code>1ecef860</code>, <code>c1529809</code>, <code>57ee888b</code>, <code>8a8693a4</code>, <code>43d4e81f</code>,
     <code>0ac70577</code>, <code>38276bb5</code>, <code>c7393489</code>; tests <code>test_lights.cpp</code> and
     <code>test_light_clusters.cpp</code>.</footer>
