@@ -27,12 +27,18 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "plan_budget_ms", "plan_estimate_ms", "intents",
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "plan_budget_ms", "plan_estimate_ms", "warm_start_hours", "intents",
                                 "events", "states"});
         {
             const int estimate = pushField(bt, "plan_estimate_ms");
             if (lua_type(L, estimate) == LUA_TNUMBER) spec.planEstimateMs = lua_tonumber(L, estimate);
             else if (!lua_isnil(L, estimate)) fail("brain.plan_estimate_ms", "is " + describe(estimate) + ", expected a number of milliseconds");
+            lua_pop(L, 1);
+        }
+        {
+            const int warm = pushField(bt, "warm_start_hours");
+            if (lua_type(L, warm) == LUA_TNUMBER) spec.warmStartHours = lua_tonumber(L, warm);
+            else if (!lua_isnil(L, warm)) fail("brain.warm_start_hours", "is " + describe(warm) + ", expected a number of hours");
             lua_pop(L, 1);
         }
         {
