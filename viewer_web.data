@@ -1486185,6 +1486185,12 @@ brain = {
   -- 0 or left out: no budget.
   plan_budget_ms = 2.4,
   plan_estimate_ms = 0.3,
+  -- A DAY ALREADY UNDER WAY WHEN THE LEVEL STARTS (ADR-0678; Glenn, 2026-12-10: "all of the npcs in saltwood seem to
+  -- start together on one block"): someone whose day had them leave home more than this many hours before the start
+  -- hour begins there already -- at work, at the cafe, on the park bench -- arrived; only those who left in the last
+  -- quarter hour are still on their way out. (Everyone began at home, and every departure since 6:30 set out at once:
+  -- a 73-storey tower's morning through one door.) -1 or left out: everyone starts at home.
+  warm_start_hours = 0.25,
 
   intents = {
     { name = "be_at", arrive = "indoors" },
