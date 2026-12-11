@@ -263,6 +263,19 @@ struct Agent {
     // Continuous sideways lean off the path (ADR-0061), rate-limited, so a walker
     // steers smoothly around what it sees instead of popping. Decays back to 0.
     Real lateralOffset = 0;
+    // ...moved smoothly (#406, Glenn 2026-12-11: "People move out of the way of the obstacle and it would all flow
+    // smoothly as they walk"): its sideways speed, eased toward what the lean needs with a bounded acceleration; the
+    // side it chose to pass on (+1 / -1 of its right; 0 none), kept until nothing is in the way; and how far its body
+    // is turned off its path (radians), turned toward its motion at a bounded rate and never far
+    float lateralSpeed = 0;
+    int8_t passSide = 0;
+    float faceOff = 0;
+    // the right of the path the lean was last measured from: at a corner the lean is measured afresh from the new path
+    // and the body stays where it was (a 1 m lean to the old right, kept as a lean to the new right, jumped 1.4 m)
+    engine::Vec2 leanRight{0, 0};
+    // the way its body faced last tick: it turns from there toward its motion at a bounded rate (a corner taken over a
+    // few tenths of a second, not in one frame)
+    engine::Vec2 faceDir{0, 0};
     // Where the CROWD has put it off its path (the overlap floor's push, KEPT): re-applied each tick, so a packed
     // doorway is spaced out once and stays spaced, rather than snapped back onto the path line and shoved apart
     // afresh every tick (1.5-3 m hops at 13 m/s, the speed watchdog's "avoiding" walkers). Eases back to the path.

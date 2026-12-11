@@ -64,6 +64,7 @@ TEST_CASE(pedestrians_react_and_walk_around_each_other) {
     Real minPedDist = 1e9, maxLeanJump = 0;
     bool anyArrived = false, anyAvoided = false;
     std::vector<Real> prevLean(a.agents().size(), 0.0);
+    std::vector<Vec2> prevRight(a.agents().size(), Vec2(0, 0));
     std::vector<bool> wasMoving(a.agents().size(), false);
     for (int i = 0; i < 8000; ++i) {
         citytest::keepEveryoneWalking(a, i / 600);   // (no day walks them: ADR-0499)
@@ -75,10 +76,12 @@ TEST_CASE(pedestrians_react_and_walk_around_each_other) {
             if (wasMoving[p] && !ag[p].moving) anyArrived = true;   // a walk ended where it was sent
             if (ag[p].state == Agent::State::Avoiding) anyAvoided = true;
             // The sideways lean only ever changes by a bounded amount per step
-            // (continuous steer, never a discrete pop) while the ped keeps walking.
-            if (ag[p].moving && wasMoving[p])
+            // (continuous steer, never a discrete pop) while the ped keeps walking -- on a straight: where the path turns
+            // the lean is measured afresh from the new path, the body staying put (#406)
+            if (ag[p].moving && wasMoving[p] && dot(ag[p].leanRight, prevRight[p]) > 0.9999)
                 maxLeanJump = std::max(maxLeanJump, std::fabs(ag[p].lateralOffset - prevLean[p]));
             prevLean[p] = ag[p].lateralOffset;
+            prevRight[p] = ag[p].leanRight;
             wasMoving[p] = ag[p].moving;
             if (!ag[p].moving || ag[p].speed < 0.3) continue;   // actually walking
             for (std::size_t q = p + 1; q < ag.size(); ++q) {
@@ -93,7 +96,8 @@ TEST_CASE(pedestrians_react_and_walk_around_each_other) {
     CHECK(minPedDist > 0.45);
     CHECK(anyAvoided);          // walkers really did react to someone they saw
     CHECK(anyArrived);          // and still reached their destinations
-    CHECK(maxLeanJump < 0.17);  // ~kPedLateralRate * dt: continuous, never a pop
+    std::printf("    lean change per step at most %.3f m\n", maxLeanJump);
+    CHECK(maxLeanJump < 0.065);  // kPedLateralRate * dt (0.6 m/s, #406): continuous, never a pop
     bool same = true;           // deterministic
     for (std::size_t i = 0; i < a.agents().size(); ++i)
         if (a.agents()[i].pos.x != b.agents()[i].pos.x ||

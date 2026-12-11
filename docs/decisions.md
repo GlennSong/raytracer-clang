@@ -31221,3 +31221,23 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 - **Refill timing.** A refill is added all at once on arrival, not over the stay.
 - **Kids, students, workers.** Kids' days out now choose from every row a child may take, not only the playground menu. Students' breaks can take a coffee near class. Workers on lunch break still take only the lunch row (their want is "lunch").
 - **Still owed.** The other duties (work, home, class) are still the role's day table and not wants (step 3, the agenda). Editing the Lua while the viewer runs is owed.
+
+## ADR-0681: A walker steps aside in one smooth movement and keeps facing down its path (#406)
+
+**Glossary.** *Lean*: how far a walker has moved sideways off its path line to get round something (`Agent::lateralOffset`). *Think*: the walker's look round, every 0.35 s, which decides the lean it wants. *Facing*: which way its body points (`Agent::heading`, what the crowd is drawn with).
+
+**Context.** Glenn, 2026-12-11, watching day_lab: "the walking is crazy since there's a lot of wiggle left and right over and over", "why does the agent flicker as he walks?", and "People move out of the way of the obstacle and it would all flow smoothly as they walk." Measured (r7 on a sidewalk past a lamp post and a bin, sampled five times a second):
+- **The facing snapped.** It jumped between the path, about 45° right and about 50° left, every 0.2–0.4 s. 23 of 120 samples turned more than 20°, 1212° of turning in 7 s.
+  - The body faced its actual motion, and the lean moved at 1.6 m/s, faster than walking (1.37 m/s). So any change of lean turned the body about 49° off its path.
+  - The side to pass on was chosen afresh at every think, from the sum of what was ahead. It flipped as the walker drifted across a pole's line, or as a pole on one side and a bin on the other came nearer in turn.
+- **The body jumped at corners.** It jumped 1.4–2.4 m where the path turned. The lean was kept as metres to the walker's right, and the right turns with the path.
+
+**Decision.**
+- **One side, kept.** The side to pass on (`Agent::passSide`) is chosen when something first comes into view and kept while anything is in view. With nothing in view the lean wants 0.
+- **The step aside is eased.** The lean moves at most at 0.6 m/s (`kPedLateralRate`, was 1.6). Its sideways speed (`Agent::lateralSpeed`) builds and dies at 1.2 m/s² and is asked for in proportion to the distance still to go. So it starts and ends softly.
+- **The body turns gently.** It turns toward its motion by no more than 0.3 rad (about 17°) off its path, at 1.2 rad/s (`Agent::faceOff`). Its whole facing turns at most 4 rad/s (`Agent::faceDir`), so a corner is taken over a few tenths of a second.
+- **A turn of the path keeps the body where it is.** The lean is measured afresh against the new path (`Agent::leanRight`), and what is left over, along the new path, goes to the crowd's offset, which already eases back to the path.
+
+**Result.** The same walk: no sample turned more than 20° (the most was 16°), 342° of turning in all, and no jumps (the largest step between samples was 0.22 m, against 1.4–2.4 m). The lean changes by at most 0.060 m per 0.1 s step (test_city_flow, now bounded at 0.065 on straights). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, test_city_perception, test_city_possess, test_city_spectate, test_agent_memory: all green; level_tests test_prefab_street_crowd 1/1, test_city_brain 2/2, test_brain_lab 14/14, test_walk_join_levels 1/1; physics_tests walk* 11/11.
+
+**Known.** A walker now passes a pole or a person more slowly sideways, and so begins the step earlier or brushes closer. The overlap floor still keeps bodies 0.5 m apart. Nothing yet keeps the new line once clear: the lean still eases back to the path when nothing is in view, though now slowly and without a snap.

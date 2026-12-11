@@ -71,7 +71,16 @@ constexpr Real kPedVisionHalfAngle = 1.2;  // ~69 deg to each side (wide periphe
 constexpr Real kPedMaxLateral = 1.6;       // furthest a walker leans off its path (m)
 // (...toward the road, only as far as the walk's own kerb allows: Agent::kerbRoom, #314. kPedRoadsideRoom, a 0.7 m
 // limit for every pavement from an assumed 1 m verge, went with it.)
-constexpr Real kPedLateralRate = 1.6;      // how fast that lean changes (m/s) — smooth, not a pop
+// THE STEP ASIDE FLOWS (#406): the lean moves at most at a stepping-aside pace, its speed eased in and out (1.6 m/s,
+// faster than walking, turned the body 49 degrees off its path whenever the lean changed, and the lean flipped every
+// think: the body swung left and right several times a second); the body turns toward its motion gently and no more
+// than about 17 degrees off its path
+constexpr Real kPedLateralRate = 0.6;      // the fastest the lean changes (m/s)
+constexpr Real kPedLateralAccel = 1.2;     // how quickly that sideways speed builds or dies (m/s^2)
+constexpr Real kPedLateralGain = 1.5;      // the sideways speed wanted per metre still to go (1/s)
+constexpr Real kPedFaceOffMax = 0.3;       // the furthest the body turns off its path (rad, ~17 degrees)
+constexpr Real kPedFaceTurnRate = 1.2;     // how fast it turns toward that (rad/s)
+constexpr Real kPedBodyTurnRate = 4.0;     // the fastest its body turns at all, a corner too (rad/s: 90 degrees in 0.4 s)
 constexpr Real kPedBodyMin = 0.5;          // hard floor: bodies never closer than this
 constexpr Real kPoleClearance = 0.7;       // a walker keeps its centre this far from a pole
 constexpr Real kPlayerClearance = 1.1;     // ...and this far from the PLAYER (a wide berth,
@@ -3915,7 +3924,10 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     else for (int k : street_) crowdHas_[static_cast<std::size_t>(k)] = 0;   // (set only for walkers out on the street)
     for (int ki : street_) {
         Agent& a = agents_[static_cast<std::size_t>(ki)];
-        if (!a.moving) { a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0); }
+        if (!a.moving) {
+            a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0);
+            a.lateralSpeed = 0; a.passSide = 0; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
+        }
     }
     // THE LEAN, A PHASE ON THE JOB POOL (ADR-0567): each walker looks round from the sensed snapshot (made above) and the
     // grid (not moved here), and writes its own Agent and its crowd base: no walker reads another's place in it.
@@ -3992,7 +4004,13 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
                 consider(t.pos + t.vel * kPedAnticipation);
             }
             forObstaclesNear(a.pos, kPedVisionRange + 1.0, [&](const StaticObstacle& o) { consider(o.p); });   // poles, furniture
-            a.leanTarget = std::max(Real(-1), std::min(Real(1), bias)) * kPedMaxLateral;
+            // ONE SIDE, KEPT (#406): the side to pass on is chosen when something first comes into view, and kept while
+            // anything is in view -- re-chosen every think from the sum of what is ahead, it flipped as the walker
+            // drifted across a pole's line, or as a pole on one side and a bin on the other came nearer in turn
+            if (!saw) a.passSide = 0;
+            else if (a.passSide == 0) a.passSide = static_cast<int8_t>(bias >= 0 ? 1 : -1);
+            a.leanTarget = a.passSide == 0 ? Real(0)
+                                           : static_cast<Real>(a.passSide) * std::clamp(std::fabs(bias), Real(0.35), Real(1)) * kPedMaxLateral;
             // Held at a signal (advance() parked us at the kerb, speed 0,
             // Waiting): keep the honest red ring rather than repainting Walking.
             if (!(a.speed == 0 && a.state == Agent::State::Waiting))
@@ -4003,8 +4021,21 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         // (continuous, not a pop): grows while the decision says "step aside",
         // decays back to the path once a think says clear. This is what lets you
         // herd a walker like a boid.
+        // A TURN IN THE PATH (a corner, the next step of its route): the lean it had is where its body is, not a number
+        // of metres to its new right -- so its sideways part is measured afresh from the new path, and the rest (along
+        // the new path) is handed to the crowd's offset, which eases it back (#406)
+        if (a.leanRight.lengthSquared() > 0.5 && (a.lateralOffset != 0 || a.lateralSpeed != 0)) {
+            const Real same = dot(a.leanRight, rightv);
+            if (same < 0.9999) {
+                const Vec2 world = a.leanRight * a.lateralOffset;
+                const Real kept = dot(world, rightv);
+                a.crowdOffset = a.crowdOffset + (world - rightv * kept);
+                a.lateralOffset = kept;
+                a.lateralSpeed = static_cast<float>(a.lateralSpeed * same);
+            }
+        }
+        a.leanRight = rightv;
         Real prev = a.lateralOffset;
-        Real maxDelta = kPedLateralRate * dt;
         // TOWARD THE ROAD (its side of the walk: Agent::roadSide, + its right) only as far as its walk's kerb allows
         // (Agent::kerbRoom, #314) -- a full 1.6 m lean put a walker stepping round someone 0.6 m into the carriageway
         // (walkersInRoad: "avoiding, in the street it walks along"); toward the buildings, the whole lean -- and where the
@@ -4013,7 +4044,12 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         const Real leanGoal = onStreet(a) && towardRoad > a.kerbRoom
                                   ? -static_cast<Real>(a.roadSide) * std::min(std::fabs(a.leanTarget), kPedMaxLateral)
                                   : a.leanTarget;
-        Real delta = std::max(-maxDelta, std::min(maxDelta, leanGoal - prev));
+        // the sideways speed it wants (more the further it has to go, no more than a stepping-aside pace), reached with
+        // a bounded acceleration, so the step aside starts and ends softly
+        const Real wantSpeed = std::clamp((leanGoal - prev) * kPedLateralGain, -kPedLateralRate, kPedLateralRate);
+        const Real dv = std::clamp(wantSpeed - static_cast<Real>(a.lateralSpeed), -kPedLateralAccel * dt, kPedLateralAccel * dt);
+        a.lateralSpeed = static_cast<float>(a.lateralSpeed + dv);
+        Real delta = static_cast<Real>(a.lateralSpeed) * dt;
         a.lateralOffset = prev + delta;
 
         a.pos.x += rightv.x * a.lateralOffset;
@@ -4025,11 +4061,23 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         // Turn to face where it's actually moving (forward walk + the sideways
         // drift), so the body visibly rotates as it steers away. Uses the ped's
         // OWN speed (personality-scaled), not the nominal walk speed.
+        // (#406: toward it gently, never far off the path -- a person stepping round a pole still faces down the street)
         Real walk = a.speed > 0.1 ? a.speed : kWalkSpeed * a.speedFactor;
-        Vec2 vel(travel.x * walk + rightv.x * (delta / dt),
-                 travel.y * walk + rightv.y * (delta / dt));
-        Real vl = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-        if (vl > 1e-6) a.heading = Vec2(vel.x / vl, vel.y / vl);
+        const Real wantOff = std::clamp(std::atan2(static_cast<Real>(a.lateralSpeed), walk), -kPedFaceOffMax, kPedFaceOffMax);
+        const Real turn = std::clamp(wantOff - static_cast<Real>(a.faceOff), -kPedFaceTurnRate * dt, kPedFaceTurnRate * dt);
+        a.faceOff = static_cast<float>(a.faceOff + turn);
+        // (an angle off `travel` toward its right: rightv is travel turned a quarter clockwise)
+        const Real co = std::cos(static_cast<Real>(a.faceOff)), si = std::sin(static_cast<Real>(a.faceOff));
+        Vec2 face(travel.x * co + rightv.x * si, travel.y * co + rightv.y * si);
+        if (a.faceDir.lengthSquared() > 0.5) {
+            // from where it faced, turned toward that by no more than the body's turn rate
+            const Real cross = a.faceDir.x * face.y - a.faceDir.y * face.x, d = dot(a.faceDir, face);
+            const Real ang = std::atan2(cross, d), step = std::clamp(ang, -kPedBodyTurnRate * dt, kPedBodyTurnRate * dt);
+            const Real c2 = std::cos(step), s2 = std::sin(step);
+            face = Vec2(a.faceDir.x * c2 - a.faceDir.y * s2, a.faceDir.x * s2 + a.faceDir.y * c2);
+        }
+        a.faceDir = face;
+        a.heading = face;
     });
     // Hard body-overlap floor: several symmetric relaxation passes so two people
     // (whether or not they saw each other) never interpenetrate.
