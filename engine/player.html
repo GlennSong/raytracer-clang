@@ -1021,11 +1021,11 @@ constexpr int kToolSlots = 8;</pre>
   <p><code>move?</code> on the socket returns the telemetry PlayerSystem writes each frame: mode name, ground state,
     position, velocity, stamina, tool slot, hook state, rope length/span/sag, and the last event ("pull up onto a ledge
     1.24 m above the feet").</p>
-  <p><b>movement_lab</b> (<code>assets/levels/movement_lab.json</code>, written by <code>tools/movement_lab.py</code>;
+  <p><b>movement_lab</b> (<code>assets/levels/tests/movement_lab.json</code>, written by <code>tools/movement_lab.py</code>;
     edit the script and re-run, never the JSON): ledges 0.3–3.0 m coloured by how you get up them, gaps 1–5 m, climbing
     walls, slopes 30–70°, a tiled pool with 3 and 6 m boards, a 72 m jump tower with a spiral ramp, the playground, a
     skate run, and a swing park of grapple gantries. Run it with
-    <code>./build-viewer/viewer assets/levels/movement_lab.json</code>.</p>
+    <code>./build-viewer/viewer assets/levels/tests/movement_lab.json</code>.</p>
   <p><b>The trace harness</b> (<code>tests/test_player_trace.cpp</code>, in physics_tests) runs the real
     <code>PlayerSystem</code> on movement_lab headless (NullRenderer, Jolt single-threaded, a scripted pad) through 17
     scenarios, writing every fixed step's position, pose numbers, mode, ground, hook and last event. Runs are
