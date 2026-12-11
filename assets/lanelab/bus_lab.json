@@ -1,0 +1,455 @@
+{
+ "_comment": "THE BUS LAB's road file: two blocks of plain two-way local streets, 300 m by 160 m, its outer corners turned on a 20 m radius a bus can drive, so a bus line loops them with a few stops and nothing else in the way (labs/bus_lab.json). Laid by `lanes_tool layout` (junctions, streets, lane rules, ring order), `city_plan controls`, then `lanes_tool buslines assets/levels/labs/bus_lab.json --lines 1 --spacing 120 --write` (kind local added by hand).",
+ "arms_in_ring": true,
+ "classes": {
+  "local": {
+   "back": 1,
+   "fwd": 1,
+   "g_max": 0.09,
+   "sidewalk": 3.0,
+   "w": 3.5
+  }
+ },
+ "edges": [
+  {
+   "class": "local",
+   "id": "west",
+   "path": {
+    "points": [
+     [
+      0,
+      20
+     ],
+     [
+      0,
+      140
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "middle",
+   "path": {
+    "points": [
+     [
+      150,
+      0
+     ],
+     [
+      150,
+      160
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "east",
+   "path": {
+    "points": [
+     [
+      300,
+      20
+     ],
+     [
+      300,
+      140
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "north",
+   "path": {
+    "points": [
+     [
+      20,
+      0
+     ],
+     [
+      280,
+      0
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "south",
+   "path": {
+    "points": [
+     [
+      20,
+      160
+     ],
+     [
+      280,
+      160
+     ]
+    ],
+    "type": "polyline"
+   }
+  },
+  {
+   "class": "local",
+   "id": "nw",
+   "path": {
+    "points": [
+     [
+      0,
+      20
+     ],
+     [
+      0,
+      9
+     ],
+     [
+      9,
+      0
+     ],
+     [
+      20,
+      0
+     ]
+    ],
+    "type": "bezier"
+   }
+  },
+  {
+   "class": "local",
+   "id": "ne",
+   "path": {
+    "points": [
+     [
+      280,
+      0
+     ],
+     [
+      291,
+      0
+     ],
+     [
+      300,
+      9
+     ],
+     [
+      300,
+      20
+     ]
+    ],
+    "type": "bezier"
+   }
+  },
+  {
+   "class": "local",
+   "id": "se",
+   "path": {
+    "points": [
+     [
+      300,
+      140
+     ],
+     [
+      300,
+      151
+     ],
+     [
+      291,
+      160
+     ],
+     [
+      280,
+      160
+     ]
+    ],
+    "type": "bezier"
+   }
+  },
+  {
+   "class": "local",
+   "id": "sw",
+   "path": {
+    "points": [
+     [
+      20,
+      160
+     ],
+     [
+      9,
+      160
+     ],
+     [
+      0,
+      151
+     ],
+     [
+      0,
+      140
+     ]
+    ],
+    "type": "bezier"
+   }
+  }
+ ],
+ "junctions": [
+  {
+   "arms": [
+    {
+     "at": 130.0,
+     "heading": 0.0,
+     "road": "north",
+     "spine": "out",
+     "street": "north/1"
+    },
+    {
+     "at": 0.0,
+     "heading": 90.0,
+     "regulations": [
+      "give_way"
+     ],
+     "road": "middle",
+     "spine": "out",
+     "street": "middle"
+    },
+    {
+     "at": 130.0,
+     "heading": 180.0,
+     "road": "north",
+     "spine": "in",
+     "street": "north/0"
+    }
+   ],
+   "at": [
+    150.0,
+    0.0
+   ],
+   "control": "give_way",
+   "id": "j0",
+   "through": [
+    [
+     0,
+     2
+    ]
+   ],
+   "why": "a local street ends on another: it gives way"
+  },
+  {
+   "arms": [
+    {
+     "at": 130.0,
+     "heading": 0.0,
+     "road": "south",
+     "spine": "out",
+     "street": "south/1"
+    },
+    {
+     "at": 130.0,
+     "heading": 180.0,
+     "road": "south",
+     "spine": "in",
+     "street": "south/0"
+    },
+    {
+     "at": 160.0,
+     "heading": 270.0,
+     "regulations": [
+      "give_way"
+     ],
+     "road": "middle",
+     "spine": "in",
+     "street": "middle"
+    }
+   ],
+   "at": [
+    150.0,
+    160.0
+   ],
+   "control": "give_way",
+   "id": "j1",
+   "through": [
+    [
+     0,
+     1
+    ]
+   ],
+   "why": "a local street ends on another: it gives way"
+  }
+ ],
+ "bus_lines": [
+    {"id":"B1","kind":"local","label":"1","name":"Line 1","stops":[{"id":"B1-01","kerb":1,"name":"east","station":95.0,"street":"east"},{"id":"B1-02","kerb":-1,"name":"south/1","station":195.0,"street":"south/1"},{"id":"B1-03","kerb":-1,"name":"south/0","station":71.3,"street":"south/0"},{"id":"B1-04","kerb":-1,"name":"west","station":95.0,"street":"west"},{"id":"B1-05","kerb":1,"name":"north/0","station":25.0,"street":"north/0"},{"id":"B1-06","kerb":1,"name":"north/1","station":163.7,"street":"north/1"},{"id":"B1-07","kerb":1,"name":"east 2","station":25.0,"street":"east"}]}
+  ],
+ "lane_rules": {
+  "solid_before_stop_line": 20.0
+ },
+ "name": "bus_lab",
+ "rules": {
+  "closing": 3.0
+ },
+ "streets": [
+  {
+   "carries_on": [
+    "nw",
+    "sw"
+   ],
+   "from": 0.0,
+   "id": "west",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "west",
+   "to": 120.0
+  },
+  {
+   "from": 0.0,
+   "id": "middle",
+   "junctions": [
+    "j0",
+    "j1"
+   ],
+   "road": "middle",
+   "to": 160.0
+  },
+  {
+   "carries_on": [
+    "ne",
+    "se"
+   ],
+   "from": 0.0,
+   "id": "east",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "east",
+   "to": 120.0
+  },
+  {
+   "carries_on": [
+    "nw",
+    null
+   ],
+   "from": 0.0,
+   "id": "north/0",
+   "junctions": [
+    null,
+    "j0"
+   ],
+   "road": "north",
+   "to": 130.0
+  },
+  {
+   "carries_on": [
+    null,
+    "ne"
+   ],
+   "from": 130.0,
+   "id": "north/1",
+   "junctions": [
+    "j0",
+    null
+   ],
+   "road": "north",
+   "to": 260.0
+  },
+  {
+   "carries_on": [
+    "sw",
+    null
+   ],
+   "from": 0.0,
+   "id": "south/0",
+   "junctions": [
+    null,
+    "j1"
+   ],
+   "road": "south",
+   "to": 130.0
+  },
+  {
+   "carries_on": [
+    null,
+    "se"
+   ],
+   "from": 130.0,
+   "id": "south/1",
+   "junctions": [
+    "j1",
+    null
+   ],
+   "road": "south",
+   "to": 260.0
+  },
+  {
+   "carries_on": [
+    "west",
+    "north/0"
+   ],
+   "from": 0.0,
+   "id": "nw",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "nw",
+   "to": 31.4
+  },
+  {
+   "carries_on": [
+    "north/1",
+    "east"
+   ],
+   "from": 0.0,
+   "id": "ne",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "ne",
+   "to": 31.4
+  },
+  {
+   "carries_on": [
+    "east",
+    "south/1"
+   ],
+   "from": 0.0,
+   "id": "se",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "se",
+   "to": 31.4
+  },
+  {
+   "carries_on": [
+    "south/0",
+    "west"
+   ],
+   "from": 0.0,
+   "id": "sw",
+   "junctions": [
+    null,
+    null
+   ],
+   "road": "sw",
+   "to": 31.4
+  }
+ ],
+ "terrain": {
+  "bounds": [
+   -60,
+   360,
+   -60,
+   220
+  ],
+  "type": "flat"
+ }
+}

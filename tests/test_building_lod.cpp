@@ -288,6 +288,8 @@ TEST_CASE(building_facades_have_no_cracks_every_recipe) {
 }
 
 TEST_CASE(building_mesh_hash_census_every_recipe) {
+    // a refactor's A/B instrument, not a test (it checks nothing: run it into a file before and after, diff): RT_MESH_CENSUS=1
+    if (!std::getenv("RT_MESH_CENSUS")) { std::printf("    [census] skipped (RT_MESH_CENSUS=1 runs it)\n"); return; }
     auto hashOf = [](const BuildingMesh& bm, std::size_t& nv, std::size_t& nt) {
         uint64_t h = 1469598103934665603ull;
         nv = nt = 0;
@@ -368,6 +370,8 @@ TEST_CASE(building_mesh_hash_census_every_recipe) {
 }
 
 TEST_CASE(building_mesh_hash_census) {
+    // a refactor's A/B instrument, not a test (it checks nothing: run it into a file before and after, diff): RT_MESH_CENSUS=1
+    if (!std::getenv("RT_MESH_CENSUS")) { std::printf("    [census] skipped (RT_MESH_CENSUS=1 runs it)\n"); return; }
     Poly2 plan = {{0, 0}, {22, 0}, {26, 14}, {11, 20}, {0, 14}};
     for (int v = 0; v < 6; ++v) {
         BuildingParams p = midriseParams();

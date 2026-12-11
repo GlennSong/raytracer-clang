@@ -124,7 +124,7 @@ float gnarlNoise(const Vec3& p, uint32_t seed) {
 // a limb wanders in curves, not per-node jitter).
 void shapeBranches(std::vector<SkeletonNode>& nodes, const TreeParams& p, ProcRng& rng, uint32_t seed) {
     if (nodes.empty() || (p.droop <= 0.0f && p.wander <= 0.0f && p.light <= 0.0f && p.crookChance <= 0.0f &&
-                          p.meander <= 0.0f)) return;
+                          p.meander <= 0.0f && p.leaderUp <= 0.0f)) return;
 
     // Apical (straightest) child per node, from the original geometry.
     std::vector<int> cont(nodes.size(), -1);
@@ -141,6 +141,11 @@ void shapeBranches(std::vector<SkeletonNode>& nodes, const TreeParams& p, ProcRn
         double dp = dot(d * (1.0 / L), inDir);
         if (dp > best[par]) { best[par] = dp; cont[par] = static_cast<int>(i); }
     }
+
+    // THE MAIN STEM: the straightest chain from the foot (leaderUp holds it to vertical)
+    std::vector<char> onStem(nodes.size(), 0);
+    if (p.leaderUp > 0.0f)
+        for (int k = 0; k >= 0 && k < static_cast<int>(nodes.size()); k = cont[static_cast<std::size_t>(k)]) onStem[static_cast<std::size_t>(k)] = 1;
 
     std::vector<Vec3> orig(nodes.size());
     for (size_t i = 0; i < nodes.size(); i++) orig[i] = nodes[i].pos;
@@ -171,8 +176,9 @@ void shapeBranches(std::vector<SkeletonNode>& nodes, const TreeParams& p, ProcRn
                 base = normalize(base * std::cos(ang) + (s0 * std::cos(az) + u0 * std::sin(az)) * std::sin(ang));
             }
         }
-        Vec3 bent = normalize(base + Vec3(0, -1, 0) * static_cast<double>(p.droop * thin) +
-                              Vec3(0, 1, 0) * static_cast<double>(p.light * thin * thin));
+        Vec3 bent = onStem[i] ? normalize(base + Vec3(0, 1, 0) * static_cast<double>(p.leaderUp))
+                              : normalize(base + Vec3(0, -1, 0) * static_cast<double>(p.droop * thin) +
+                                          Vec3(0, 1, 0) * static_cast<double>(p.light * thin * thin));
         Vec3 ref = std::abs(bent.y) < 0.95 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
         Vec3 side = normalize(cross(bent, ref));
         Vec3 up = normalize(cross(side, bent));

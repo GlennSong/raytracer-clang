@@ -2,7 +2,7 @@
 
 Trees are defined as **data in the level JSON** (no code). In a level's
 `vegetation.species` array, a `"kind": "tree"` entry holds the grammar and the
-turtle parameters. Example (`assets/levels/forest.json`):
+turtle parameters. Example (`assets/levels/labs/forest.json`):
 
 ```json
 {

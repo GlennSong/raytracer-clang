@@ -2217,17 +2217,8 @@ static std::vector<RecipeTreePart> recipeTreeParts(const std::vector<RecipeTreeL
     return parts;
 }
 
-// THE CITY'S RECIPE TREES, ON OR OFF: the level's `citysim.recipeTrees` (Glenn, 2026-10-20: the island's street palms
-// "replace them with the new palms"), RT_STREET_RECIPES=1 / =0 over it (the A/B). Off by default: a city grown before
-// keeps its trees.
-static bool cityRecipeTrees(const json& root) {
-    bool on = root.contains("citysim") && root["citysim"].is_object() && root["citysim"].value("recipeTrees", false);
-    if (const char* e = std::getenv("RT_STREET_RECIPES")) on = std::string(e) == "1";
-    return on;
-}
-
 #ifdef RT_ENABLE_SCRIPTING
-// THE CITY'S RECIPE TREES (RT_STREET_RECIPES=1: the street trees and the parks' and yards'; Glenn, 2026-10-18:
+// THE CITY'S RECIPE TREES (the street trees and the parks' and yards', on every level since ADR-0670; Glenn, 2026-10-18:
 // "everything needs to be in proportion"): a recipe at an age grown from each of `seeds` at the city's bands (hero to
 // 24 m, mid to 60, light to 130, the last level out to `drawTo`), kept in the tree cache, as drawable parts and the
 // tree's height. Empty: no such recipe.
@@ -2525,6 +2516,16 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
             var.parts.push_back({assets.acquireMesh(var.tree.foliage, key + ":leaves"), leafMat, fp.nearM + 10.0});
         }
     }
+    // THE FOREST'S PICTURES FROM THE TREE CACHE (ADR-0670): both atlases below were drawn on the CPU at every load, the
+    // trees themselves read back from the cache -- ~0.27 s a variant, the larger part of a small forest's load. Kept
+    // beside the trees (tree_cache.h, as the city's recipe trees keep theirs, ADR-0586), keyed by everything that draws
+    // them: the forest block, the recipe file, the variant count, the switches that change them, the engine's build.
+    std::string recipeFileForKey;
+    shippedTreeRecipes(&recipeFileForKey);
+    const char* normalsEnv = std::getenv("RT_IMPOSTOR_NORMALS");
+    const uint64_t picturesKey =
+        recipeSpeciesKey(recipeFileForKey, "forest-pictures", fj.dump() + "|normals:" + (normalsEnv ? normalsEnv : ""),
+                         {static_cast<uint32_t>(nVar)}, RecipeLodBands());
     // THE IMPOSTOR ATLAS: a column per variant, two side pictures (the second the tree turned a quarter, for the
     // crossed card) over the top picture
     const int cw = 128, sh = 256, th = 128, colourScale = 3;
@@ -2544,7 +2545,16 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
     std::vector<uint8_t> normalAtlas(static_cast<std::size_t>(aw) * ah * 4, 0);   // #93: the crowns' normals
     for (std::size_t q = 0; q < normalAtlas.size(); q += 4) { normalAtlas[q] = 128; normalAtlas[q + 1] = 128; normalAtlas[q + 2] = 255; normalAtlas[q + 3] = 255; }
     const char* normalsMode = std::getenv("RT_IMPOSTOR_NORMALS");   // 0: none (A/B), side: the side cards only
-    for (int i = 0; i < nVar; ++i) {
+    ImpostorViewAtlas crossedKept;
+    std::vector<ImpostorSlot> crossedSlots;
+    const bool crossedHit = loadImpostorPictures(picturesKey, cw, sh, colourScale, crossedKept, crossedSlots) &&
+                            crossedSlots.size() == static_cast<std::size_t>(nVar) && crossedKept.width == aw && crossedKept.height == ah;
+    if (crossedHit) {
+        atlas = std::move(crossedKept.colour);
+        normalAtlas = std::move(crossedKept.normal);
+        for (int i = 0; i < nVar; ++i) vars[i].slot = crossedSlots[static_cast<std::size_t>(i)];
+    }
+    for (int i = 0; i < nVar && !crossedHit; ++i) {
         Var& var = vars[i];
         if (var.species < 0) continue;
         uint8_t* col = atlas.data() + static_cast<std::size_t>(i) * cw * 4;
@@ -2567,6 +2577,12 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
         sl.tu0 = sl.u0; sl.tu1 = sl.u1;
         sl.tv0 = (2 * sh + eps) / ah; sl.tv1 = (2 * sh + th - eps) / ah;
     }
+    if (!crossedHit && picturesKey) {
+        ImpostorViewAtlas keep{aw, ah, atlas, normalAtlas};
+        std::vector<ImpostorSlot> slots;
+        for (int i = 0; i < nVar; ++i) slots.push_back(vars[i].slot);
+        saveImpostorPictures(picturesKey, cw, sh, colourScale, keep, slots);
+    }
     TextureHandle atlasTex = renderer.uploadTexture(aw, ah, 4, atlas.data());
     TextureHandle normalAtlasTex = renderer.uploadTexture(aw, ah, 4, normalAtlas.data());
     // MANY-VIEW IMPOSTORS (Glenn, 2026-10-18: "So can we make multi angle imposter cards"; forest.h): each variant
@@ -2586,7 +2602,12 @@ static void loadForest(const json& fj, const TerrainParams& terrain, const Noise
             viewBark[i] = &barkData[static_cast<std::size_t>(var.species)];
         }
         std::vector<ImpostorSlot> viewSlots;
-        const ImpostorViewAtlas views = bakeImpostorViews(viewTrees, viewFol, viewBark, 80, 160, colourScale, viewSlots);
+        ImpostorViewAtlas views;   // (from the tree cache, under the pictures' key turned: ADR-0670)
+        const uint64_t viewsKey = picturesKey ? (picturesKey ^ 0x9e3779b97f4a7c15ull) : 0;
+        if (!loadImpostorPictures(viewsKey, 80, 160, colourScale, views, viewSlots) || viewSlots.size() != viewTrees.size()) {
+            views = bakeImpostorViews(viewTrees, viewFol, viewBark, 80, 160, colourScale, viewSlots);
+            if (viewsKey) saveImpostorPictures(viewsKey, 80, 160, colourScale, views, viewSlots);
+        }
         for (int i = 0; i < nVar; ++i) {
             if (!viewTrees[i]) continue;
             ImpostorSlot& sl = vars[i].slot;
@@ -6755,13 +6776,14 @@ bool LevelLoader::load(const std::string& path,
                              RenderMaterial barkMat, leafMat;
                              double height = 9.0; };   // the grown model's top, for what may stand over it
             std::vector<TreeKit> treeKits;
-            // ...or, RT_STREET_RECIPES=1, the recipe trees (cityRecipeKits): a park's mix -- oaks young and grown, a maple,
-            // a sakura, a birch, a young beech -- instanced by 280 m cell, each level a group, as the street trees are
-            const bool lotRecipes = cityRecipeTrees(root);
+            // ...the recipe trees (cityRecipeKits): a park's mix -- oaks young and grown, a maple, a sakura, a birch, a
+            // young beech -- instanced by 280 m cell, each level a group, as the street trees are. The grown trees above
+            // only where the recipes are not built in (no Lua). The level's citysim.recipeTrees switch went with ADR-0670
+            // (Glenn, 2026-12-09: "we really need to get rid of these old palm trees")
             std::vector<CityRecipeKit> lotRecipeKits;
             std::map<std::pair<int, int>, std::map<std::size_t, std::vector<Mat4>>> lotRecipeCells;
 #ifdef RT_ENABLE_SCRIPTING
-            if (lotRecipes) {
+            {
                 const std::pair<const char*, const char*> mix[] = {{"oak", "young"}, {"oak", "mature"}, {"maple", ""},
                                                                    {"sakura", "mature"}, {"birch", ""}, {"beech", "young"}};
                 for (std::size_t m = 0; m < sizeof(mix) / sizeof(mix[0]); ++m) {
@@ -8716,12 +8738,11 @@ bool LevelLoader::load(const std::string& path,
                 std::vector<char> used(static_cast<std::size_t>(kKinds), 0);
                 for (const engine::StreetTree& st : fplan.trees) used[static_cast<std::size_t>(st.species) % used.size()] = 1;
                 auto streetHeight = streetTreeHeight;
-                // RECIPE STREET TREES (RT_STREET_RECIPES=1; Glenn, 2026-10-18: "everything needs to be in proportion" --
+                // RECIPE STREET TREES (every level since ADR-0670; Glenn, 2026-10-18: "everything needs to be in proportion" --
                 // the city's street trees as the island's forests grow, ADR-0196..0199): the kinds a recipe grows, at a
                 // street age (an oak or a beech young, ~10 m: three storeys), at their levels, banded out to the kerb's
                 // draw distance and kept in the tree cache; the kinds with none (the island's palms and flowering trees)
                 // stay real_tree.h's
-                const bool streetRecipes = cityRecipeTrees(root);
                 static const std::map<std::string, std::pair<std::string, std::string>> kStreetRecipe = {
                     {"oak", {"oak", "young"}}, {"beech", {"beech", "young"}}, {"maple", {"maple", ""}},
                     {"coconut_palm", {"coconut_palm", ""}}, {"royal_palm", {"royal_palm", ""}},
@@ -8732,7 +8753,7 @@ bool LevelLoader::load(const std::string& path,
                     if (!used[static_cast<std::size_t>(kd)]) continue;
                     const engine::StreetSpecies ss = static_cast<engine::StreetSpecies>(kd);
 #ifdef RT_ENABLE_SCRIPTING
-                    if (streetRecipes) {
+                    {
                         const auto mt = kStreetRecipe.find(engine::streetSpeciesName(ss));
                         const uint32_t texSeed = 0x57EE7u + static_cast<uint32_t>(kd) * 7919u;
                         std::vector<uint32_t> seeds;

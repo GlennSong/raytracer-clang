@@ -319,6 +319,29 @@ std::string describeCar(const Driving& d, CarId id) {
         }
     }
     out += "\n";
+    // THE THINGS NEAR ITS FRONT (#397): what a driver held by "something in the way" may be looking at -- a person, the
+    // player, a car nobody drives (kCarThingBit over its car id) -- the nearest few within 25 m, where each stands
+    if (c->held.decided && b.by == Limit::Stop && roads && c->vehicleClass < d.vehicleClasses().size()) {
+        const CarPose pose = carPose(*roads, d.vehicleClasses(), d.ruleSet(), *c);
+        const engine::Vec2 front(pose.front.x, pose.front.z);
+        std::vector<std::pair<Real, const RoadThing*>> near;
+        for (const RoadThing& th : d.seenThings()) {
+            const Real far = (th.at - front).length();
+            if (far < 25) near.push_back({far, &th});
+        }
+        std::sort(near.begin(), near.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        if (!near.empty()) {
+            out += "things near its front:";
+            for (std::size_t k = 0; k < near.size() && k < 4; ++k) {
+                const RoadThing& th = *near[k].second;
+                out += " " + ((th.id & kCarThingBit) ? "car " + std::to_string(th.id & ~kCarThingBit) + " (nobody drives it)"
+                                                    : "thing " + std::to_string(th.id)) +
+                       " at " + one(th.at.x) + " " + one(th.at.y) + " (" + one(near[k].first) + " m, " +
+                       one(th.velocity.length()) + " m/s);";
+            }
+            out += "\n";
+        }
+    }
 
     // What its driver holds, and why.
     out += "held: ";

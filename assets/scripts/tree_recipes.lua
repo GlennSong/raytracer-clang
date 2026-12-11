@@ -12,7 +12,7 @@
 --                       $name is one of the recipe's vars, drawn per tree.
 --   vars                the grammar's own numbers: a value, or {lo, hi} drawn per seed
 --   params              the grower's knobs (tree.h TreeParams, by name), each a value or {lo, hi}:
---     shape    droop light crookChance crookAngle meander wander lean angleJitter
+--     shape    droop light leaderUp crookChance crookAngle meander wander lean angleJitter
 --     trunk    flare lobes lobeDepth lobeHeight nodeSwell barkNoise twist rootCount rootSpread
 --     joints   joints = 1: every fork of wood (jointMinRadius on) one surface -- each limb cut back and the end rings
 --              joined by their hull (ADR-0181); collar (a twig still welds into its parent, flaring by this);
@@ -57,7 +57,7 @@
 --     stem_color, stem_width, cup (a leaf's curl about its midrib, 0 flat), shade_jitter, tip_bright (lighter new
 --     growth toward the card's far end), variants (cards a side of the atlas)
 --
--- The tree lab (assets/levels/tree_lab.json) grows each in a row of seeds; this file hot-reloads there.
+-- The tree lab (assets/levels/labs/tree_lab.json) grows each in a row of seeds; this file hot-reloads there.
 
 tree_recipes = {
 
@@ -211,6 +211,7 @@ tree_recipes = {
       joints = 1,
       droop = {0.06, 0.12}, light = {0.10, 0.18}, crookChance = 0.0, crookAngle = 10,
       meander = 0.012, lean = {0, 2}, angleJitter = {6, 10},
+      leaderUp = 0.3,   -- (its leader plumb over 50-70 whorls: without it the meander and the sag bent an old one 15 deg, ADR-0673)
       flare = 0.6, lobes = {5, 8}, lobeDepth = 0.10, lobeHeight = 1.0, nodeSwell = 0.04, barkNoise = 0.05,
       twist = 0, rootCount = 4, rootSpread = 2.0, collar = 0.3,
       tipRadius = 0.010, pipeExponent = 2.4, radiusScale = 1.4, ringSegments = 8,
@@ -981,7 +982,11 @@ tree_recipes = {
 -- DERIVED SPECIES (Glenn, 2026-10-18: the island's beech, fir, aspen and alder, grown till now as an oak, a spruce, a
 -- river birch and a multistem): each its nearest kin -- its grammar, ages and forms -- with what makes it itself laid
 -- over. `derive`: a copy of the kin; a table in `over` merges into the kin's key by key, a list (a range, the rules)
--- replaces it.
+-- replaces it. What the species says of itself holds at EVERY age (ADR-0673): a var or param it sets is taken out of
+-- the kin's ages, so the kin's age can't put the kin's own value back (the oak's ages set the limbs' pitch, so a beech
+-- grew the oak's spread at every age; the spruce's set the droop, so the fir's limbs swept down). An age of the species'
+-- own (`over.ages`) still sets what it names. A size the kin's ages grow (the oak's $crown) is left to the ages: a
+-- species that sets it would hold an ancient tree at a sapling's size.
 local function copy(t)
   if type(t) ~= "table" then return t end
   local o = {}
@@ -990,6 +995,13 @@ local function copy(t)
 end
 local function derive(kin, over)
   local o = copy(kin)
+  for _, age in pairs(o.ages or {}) do
+    for _, part in ipairs({"vars", "params"}) do
+      if age[part] and over[part] then
+        for name in pairs(over[part]) do age[part][name] = nil end
+      end
+    end
+  end
   for k, v in pairs(over) do
     if type(v) == "table" and type(o[k]) == "table" and v[1] == nil and next(v) ~= nil then o[k] = derive(o[k], v)
     else o[k] = copy(v) end
@@ -1001,11 +1013,14 @@ local R = tree_recipes
 -- BEECH: the oak's frame grown straight -- a smooth grey column, hardly a crook, limbs climbing into a dense dome --
 -- its leaves oval, wavy-edged, alternate along the shoot; in a stand the longest clear bole of them all
 R.beech = derive(R.oak, {
-  vars = { pitch = {34, 48}, pitch2 = {26, 40}, crown = {0.80, 1.02} },   -- (straight: its seeds differ in size instead)
+  vars = { pitch = {34, 48}, pitch2 = {26, 40} },   -- (its limbs climb at every age; its size the oak's ages')
   params = { crookChance = {0.02, 0.06}, crookAngle = {6, 12}, meander = {0.03, 0.06}, lobeDepth = {0.02, 0.05},
              flare = {0.30, 0.45}, barkNoise = 0.02, twist = 0, nodeSwell = 0.04 },
-  ages = { mature = { params = { crookChance = {0.04, 0.08} } }, old = { params = { crookChance = {0.05, 0.10} } },
-           ancient = { params = { crookChance = {0.06, 0.12} } } },
+  -- (its crown grown to its own shape, not the oak's: a beech stands taller on a longer clear bole, its dome higher and
+  -- narrower -- European beech ~25-30 m to the oak's ~20-25 m, the crown ~13-22 m across to the oak's 15-30, ADR-0673)
+  ages = { mature  = { params = { crookChance = {0.04, 0.08}, crownRadius = 6.5, crownBottom = 5.5, crownTop = 22.0 } },
+           old     = { params = { crookChance = {0.05, 0.10}, crownRadius = 8.5, crownBottom = 6.0, crownTop = 26.0 } },
+           ancient = { params = { crookChance = {0.06, 0.12}, crownRadius = 11.0, crownBottom = 6.0, crownTop = 29.0 } } },
   bark = "smooth",
   bark_color = { {0.40, 0.40, 0.38}, {0.50, 0.50, 0.47} },
   leaf_color = { {0.15, 0.32, 0.08}, {0.23, 0.42, 0.12} },

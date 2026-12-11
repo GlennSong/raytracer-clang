@@ -38,7 +38,7 @@ struct VehiclesVM {
 
 // THE COURSE, DRIVEN (Glenn, after the first drive: "if I go over slabs and rocks even with 4WD I get stuck. I
 // thought the idea was that I didn't."). The REAL vehicle.offroad spec on the REAL course geometry
-// (assets/levels/offroad_course.json: ground, ledges, rock garden, twister, logs), full throttle -- the key is
+// (assets/levels/tests/offroad_course.json: ground, ledges, rock garden, twister, logs), full throttle -- the key is
 // digital -- down each lane from before the ledges to past the logs. (The logs were added after Glenn parked
 // across a 0.56 m one: the body on it, the tyres unloaded, spinning in place both ways.) The first cut failed twice over:
 // boulders up to 1.35 m (walls), and a square collision box whose floor sat 14 cm under the drawn belly and a
@@ -47,7 +47,7 @@ namespace {
 struct CourseRun { Real reachedZ; bool through; };
 CourseRun driveCourseLane(const VehicleSpec& spec, bool fourWheel, Real laneX, Real startZ = -30.0,
                           Real goalZ = -170.0, Real seconds = 45.0, Real throttle = 1.0) {
-    std::ifstream f(std::string(RT_SOURCE_DIR) + "/assets/levels/offroad_course.json");
+    std::ifstream f(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/offroad_course.json");
     const nlohmann::json level = nlohmann::json::parse(f);
     PhysicsWorld w;
     w.initialize();
@@ -202,7 +202,6 @@ TEST_CASE(offroader_with_an_axle_hanging_still_drives_the_wheels_on_the_ground) 
     CHECK(groundedSpin(fixedRun) < 1.0);   // what Glenn saw: starved
 }
 
-
 // ROLLING IT (Glenn: "how come I can't flip my car? ... if I go off a ramp with half my wheels on it I should be
 // able to flip my vehicle", then "rolling over should be allowed for active drivers, everyone"). No car has a
 // roll cone now (ADR-0087's 65 degrees held every one there). A ramp under one track, hit at speed.
@@ -284,23 +283,6 @@ RollProbe rollProbe(const PhysicsWorld::VehicleConfig& cfg, int kind, Real kmh) 
 }
 }  // namespace
 
-TEST_CASE(drivable_cars_probe_cornering_roll_prints) {
-    VehiclesVM v;
-    for (const char* recipe : {"sedan", "kit_sedan", "kit_hatchback", "kit_suv", "kit_step_van", "offroad"}) {
-        VehicleSpec spec;
-        std::string err;
-        if (!loadVehicleSpec(v.vm, std::string("return vehicle.") + recipe + "(seed, {})", 3u, spec, &err)) continue;
-        std::printf("    %-14s turn:", recipe);
-        for (const Real kmh : {40.0, 60.0, 80.0, 100.0, 120.0}) {
-            const RollProbe r = rollProbe(spec.config, 0, kmh);
-            std::printf(" %3.0f:%4.1f%s", kmh, r.maxRoll, r.over ? "OVER" : "");
-        }
-        const RollProbe k1 = rollProbe(spec.config, 1, 65.0), k2 = rollProbe(spec.config, 2, 29.0);
-        std::printf("  | slanted kerb 65: %4.1f%s  side trip 29: %4.1f%s\n", k1.maxRoll, k1.over ? "OVER" : "",
-                    k2.maxRoll, k2.over ? "OVER" : "");
-    }
-}
-
 // BRAKES AND TURNING (Glenn: "the brakes are really soft and the turn radius feels really wide"). Each drivable
 // spec, through the player's own input path (the keyboard steering assist, vehicle_steering.h):
 //   stop     from 100 km/h: Space (brake pedal = 1) and S (throttle -1), metres to a stop. A real car: ~36-40 m.
@@ -349,17 +331,21 @@ Real turnRadius(const PhysicsWorld::VehicleConfig& cfg, Real kmh) {
 }
 }  // namespace
 
-TEST_CASE(drivable_cars_probe_brakes_and_turning_prints) {
+
+TEST_CASE(drivable_cars_brake_from_100_and_turn_tight_at_walking_pace) {
+    // Glenn: "the brakes are really soft and the turn radius feels really wide". Measured then (the brakes-and-turning
+    // ADR): 100-0 km/h on Space in 45-51 m once the front took two thirds of the braking (a real car ~36-40; it was 48-54),
+    // and 5 m of radius at walking pace (a real sedan ~5.5). Held there, through the real specs and the keyboard assist.
     VehiclesVM v;
     for (const char* recipe : {"sedan", "kit_sedan", "kit_suv", "kit_convertible", "offroad"}) {
         VehicleSpec spec;
         std::string err;
-        if (!loadVehicleSpec(v.vm, std::string("return vehicle.") + recipe + "(seed, {})", 3u, spec, &err)) continue;
-        std::printf("    %-16s stop 100->0: Space %5.1f m  S %5.1f m  | radius:", recipe, stopDistance(spec.config, true),
-                    stopDistance(spec.config, false));
-        for (const Real kmh : {10.0, 30.0, 50.0, 80.0})
-            std::printf("  %2.0f km/h %5.1f m", kmh, turnRadius(spec.config, kmh));
-        std::printf("   [brake %.0f Nm, steer %.0f deg, mass %.0f]\n", spec.config.brakeTorque, spec.config.maxSteerDegrees, spec.config.mass);
+        CHECK(loadVehicleSpec(v.vm, std::string("return vehicle.") + recipe + "(seed, {})", 3u, spec, &err));
+        if (!err.empty()) continue;
+        const Real stop = stopDistance(spec.config, true), slowRadius = turnRadius(spec.config, 10.0);
+        std::printf("    %-16s stop 100->0 on Space %5.1f m, radius at 10 km/h %4.1f m\n", recipe, stop, slowRadius);
+        CHECK(stop < 55.0);
+        CHECK(slowRadius < 6.5);
     }
 }
 

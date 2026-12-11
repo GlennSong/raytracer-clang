@@ -13,6 +13,7 @@
 // the level from the URL: ?level=<name> loads assets/levels/<name>.json. Default
 // is a self-contained procedural scene (no external glTF/HDR to 404).
 
+#include "engine/asset_root.h"
 #include "engine/application.h"
 #include "engine/control/city_requests.h"
 #include "engine/states/editor_state.h"
@@ -49,11 +50,15 @@ std::string levelFromUrl() {
     char* c = static_cast<char*>(EM_ASM_PTR({
         var p = new URLSearchParams(location.search).get('level') || 'arena';
         if (!p.endsWith('.json')) p += '.json';
-        if (p.indexOf('/') < 0) p = 'assets/levels/' + p;
         return stringToNewUTF8(p);
     }));
-    std::string path = c ? c : "assets/levels/arena.json";
+    std::string path = c ? c : "arena.json";
     std::free(c);
+    // a bare name is looked up in the level folders (scenes, tests, labs: engine::levelFile, ADR-0671)
+    if (path.find('/') == std::string::npos) {
+        const std::string found = engine::levelFile(path);
+        path = found.empty() ? "assets/levels/" + path : found;
+    }
     return path;
 }
 

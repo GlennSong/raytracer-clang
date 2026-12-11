@@ -314,9 +314,9 @@ TEST_CASE(driving_lab_arc_without_flipping) {
     world.shutdown();
 }
 
-TEST_CASE(driving_lab_steer_sign_probe) {
-    // Ground truth for the steering convention: constant +steer, gentle
-    // throttle, from rest — which way does the nose go?
+TEST_CASE(driving_lab_plus_steer_turns_toward_minus_x) {
+    // The steering convention everything that steers relies on (driver_agent.h): constant +steer (setVehicleInput's
+    // `right`), gentle throttle, from rest facing +z, and the car turns toward -x.
     PhysicsWorld world;
     world.initialize();
     world.addBox(Vec3(200, 1, 200), Vec3(0, -1, 0), Quat::identity(),
@@ -332,7 +332,9 @@ TEST_CASE(driving_lab_steer_sign_probe) {
     const Vec2 f = forward2(world.vehicleOrientation(car));
     std::printf("[lab] +steer probe: pos (%.1f, %.1f) fwd (%.2f, %.2f)\n",
                 p.x, p.z, f.x, f.y);
-    CHECK(p.z > 2.0);   // it drove somewhere
+    CHECK(p.z > 2.0);    // it drove forward...
+    CHECK(p.x < -5.0);   // ...and turned toward -x (measured: -22.0 after 4 s)
+    CHECK(f.x < 0.0);    // nose pointing that way
     world.shutdown();
 }
 

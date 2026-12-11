@@ -69,8 +69,7 @@
   "vehicles": "vehicles.lua",
   "wander": false,
   "busCommuteShare": 0.1,
-  "graph": "assets/lanelab/planned/river_town_lanelab.json",
-  "recipeTrees": true
+  "graph": "assets/lanelab/planned/river_town_lanelab.json"
  },
  "dayNight": {
   "dayMinutes": 1440.0,

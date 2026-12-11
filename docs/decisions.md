@@ -30888,3 +30888,258 @@ None was a P1 (a crash, or a wrong picture on the default path). The night rain'
 **Tests.** Every filter of the areas touched passes: draw_index, test_instancing, test_city_render,
 test_weather_sim, weather, sea, wet, rain, input, gi, room, render, light, taa, prefix, standing, particle, globals,
 vulkan; physics_tests sea, swim, rain. A shot over Saltwood in four directions shows nothing broken.
+
+## ADR-0670: One small test city: ci_town grows the island's features, the island cases move onto it
+
+**What it does.** The tests' city is ci_town alone: a small planned town that now carries every feature the island
+cases tested, so no push test needs island_8_nature (or river_town) loaded. Glenn, 2026-12-09: "we should not use
+saltwood and pick a much smaller level to test all feature/", and of its size: "it's fine if parts of the city are
+sparse and that the freeway ring or train ring is smaller. It's a test after all."
+
+**Glossary.**
+- *ci_town*: the push CI's city (ADR-0601), grown from `assets/city_plans/ci_town.json`.
+- *Spur town*: a second town the planner sites at the end of a freeway spur (`world.towns`); here Southby.
+- *Regional lines*: the X1/X2 bus lines between towns (`lanes_tool buslines --towns --regional`).
+- *Impostor pictures*: the far trees' card images, drawn from each tree variant (ADR-0586).
+
+**ci_town now has.** A city of ~256 buildings inside a 500 m freeway ring; a river through it with 3 bridges and
+quays, running out to a sea coast and beach on the east; Southby, a few blocks at the spur's end; a rail loop on a
+viaduct inside the ring with two stations; one town bus line and X1/X2 calling at both towns; a small wood (oak,
+pine, shrub, ~100 trees). Traffic 10 cars per lane-km (35 filled the ring and spur with 1,778 cars: 78 ms a tick).
+It loads in ~8.4 s warm. The rebuild, in order: `city_plan scene`, `city_plan controls`, `lanes_tool layout`,
+`city_plan level-world`, `city_plan island-rail GRAPH HUBS --offset -45 --write`, `lanes_tool buslines LEVEL --towns
+--regional --lane-changes --write`.
+
+**Fixed on the way.**
+- *A spur town lost every street*: the planner's land mask reached only 200 m past the city, so a town sited at a
+  spur's end was "not land". The mask now covers the towns' grid (`city_plan.cpp`).
+- *Bus lines the sim could not drive*: `lanes_tool buslines --lane-changes` planned lane changes in lanes shorter
+  than the sim allows. Both now use one rule, `driving::laneChangeLeast` (lane_change.h).
+- *The forest drew its impostor pictures on the CPU at every load*, the trees themselves read from the cache:
+  ~0.27 s a variant, most of a small forest's load. Both atlases now live in the tree cache under a key of the
+  forest block, the recipe file, the variant count and the build (tree_cache.h, slot format 2: every field). A load
+  from the cache matches a fresh draw pixel for pixel. Every forest level gains.
+- *The old palms*: the city's trees are recipe trees on every level; `citysim.recipeTrees` and
+  `RT_STREET_RECIPES` are gone (Glenn: "we really need to get rid of these old palm trees").
+- *A tree "in a road" at (0, 0)*: the furniture checks counted the forest's far-cell mesh (world space, at the
+  origin) as a tree. They skip it.
+- *The brain cases' player*: the city's step centres attention on the player's body, over setTierCenter; the cases
+  now move the body (`standPlayerAt`).
+
+**Cases moved.** `test_island_brain.cpp` is `test_city_brain.cpp` (`level_city_brain_runs_every_household`,
+`level_city_parallel_is_repeatable`), `level_island_bus_study` is `level_bus_study`, both on ci_town
+(RT_BRAIN_LEVEL / RT_STUDY_LEVEL run the island as a study). The water, print and kCities cases, and river_town's
+grades and street-furniture cases, run on ci_town.
+
+**Not in ci_town, on purpose.** Every tree species: a species costs about 1 s a load even cached, and ci_town loads
+~20 times a run; species belong to one tree fixture loaded once.
+
+**Owed.** #393 (small blocks leave buses 60% of the lanes: one town line), #394 (cached trees differ slightly from
+fresh), #395 (driving costs ~29 µs a car a tick). The level folders (scenes / tests / labs), river_town's remaining
+cases (near tier, bus rides, road model, crowd), and the walk over every shipped level are the next step.
+
+## ADR-0671: Levels sorted into scenes, tests and labs; the tests audited for what they prove and what they cost
+
+**Status:** Accepted (2026-12-10)
+
+**Words used here.**
+- *Scene*: a level someone plays or the web gallery shows (island_8_nature, metro_planned, the planets, arena).
+- *Test level*: a small level a test loads (ci_town, traffic_lab, brain_lab, prefab_street, movement_lab, ...).
+- *Lab*: a bench for looking at one system by hand (tree_lab, wheel_lab, store_lab, river_town, ...).
+- *Push run*: the tests CI runs on every push (`RT_LEVEL_TESTS_SKIP_HEAVY=1`); *nightly*: the full run once a day.
+- *Pin*: a check that a number equals the value it had once (`CHECK(mostNear == 15)`), as against a *property*, a
+  check of what must be true (`CHECK(mostNear <= cap)`).
+- *Print-only case*: a test case with no check that can fail; it prints numbers for a person to read.
+
+**Context.** Glenn: "slim down the testing so that they are using the fast levels and the new ci_town ... labs that
+aren't used to be tucked in a lab folder ... Anything that's useful for testing maybe move to a test folder", and
+then "Ensure that the tests actually test real things and are honestly useful, and if we can reduce the amount of
+time it takes to run that test then that would be better." `assets/levels` held 67 levels in one folder, and the
+level walk loaded every one of them; river_town's cases were still on river_town.
+
+**Decision.**
+
+*The folders.* `assets/levels/` keeps the scenes (19, every one in `web/scenes.json` or the game's). Test levels go in
+`assets/levels/tests/` (9 and traffic_lab's markers), benches in `assets/levels/labs/` (39, river_town and
+metro_v2_test among them). Nothing was deleted. A bare name still opens from any folder: `engine::levelFile(name)`
+(asset_root.h) looks in the three, and the viewer, the web build and the visionOS shell use it (`viewer ci_town`,
+`?level=tree_lab`). The level walk (`shippedLevels`, test_levels_playable.cpp) walks `tests/` and the road labs on
+push, the scenes nightly, the labs never. "Heavy" (level_heavy.h) is now "not in `tests/`", in place of a list of
+seven names. AGENTS.md's gate rule says the same: a new test level goes in `tests/` and loads in seconds; a feature to
+test goes in ci_town.
+
+*river_town's cases on ci_town.* The bus rides (test_bus_ride_level.cpp), the near tier's five ci_town cases
+(test_near_tier.cpp) and the crowd's four nightly cases (test_river_town_crowd.cpp, now test_city_crowd.cpp) load
+ci_town. The walk-join case counts `tests/` (5 lane levels, 4 handed their road model; light_rail_lab's road file
+states no lane level). test_field_report names ci_town.
+
+*Each case's time on its line.* test_framework.h prints a case's wall time on its OK / FAIL line. Every number
+below is from it.
+
+*What the audit kept, changed and cut.* Two read-only reviews listed candidates; each was checked against the code,
+the linker and the clock before anything changed. One claim was wrong (test_driver_seat.cpp links `rideStep`, so it
+stays in physics_tests).
+
+1. **Two tree cases were 43% of the unit suite.** `a_trees_ages_grow_older` 299 s and `a_crowns_lobes_are_grown_into`
+   151 s. An ancient oak takes 85 s to grow; the lobes case grew the old and ancient oak a second time. The lobe
+   checks now run on the oaks the ages case grows (same tree: 33 and 39 lobes, all grown into, both ways); the lobes
+   case is the `RT_TREE_WIRE` drawing only. The ages case samples oak, spruce and sakura: beech's ages grew oak's
+   skeleton exactly (ancient: 15,531 limbs, 405 dead, both) and fir's spruce's at every age, 143 s of growing the
+   same trees again. 450 s -> 160 s.
+2. **ci_town's traffic in the physics rigs.** On river_town these rigs ran 11 cars (13 drivers were handed to the
+   driving); on ci_town every ambient car drives, ~700, and the driving's look ahead (`findThingAhead`, #395) is ~85%
+   of a rig's time. The rigs thin the town for themselves (`CitySimConfig::carsPerLaneKm` before the build): 2 a
+   lane-km (~140) for the cases about cars near the player, 0.1 (~9) for the walkers' and the buses'. The level keeps
+   10 for the viewer. The near-LOD case: 104 s at 2, 35 s at 0.1.
+3. **Pins out, properties kept.** `near_tier_in_the_crowd_follows_the_player` pinned the most near, its minute, the
+   counts into and out of physics and the driving's state hash -- river_town's numbers, re-pinned some thirty times
+   ("trajectories, not a fix"). They went; the properties beside them stay (no contacts, no hits on people or parked
+   cars, horns, the cap and the per-step limit held, cars in and out).
+4. **Print-only cases.** Five vehicle probes went (handling sweep and turn radius, drivetrain hill sweep, the
+   differential sweep, cornering roll -- the last measured by rollover's asserting case too). Two became tests:
+   `drivable_cars_brake_from_100_and_turn_tight_at_walking_pace` (Glenn's "the brakes are really soft and the turn
+   radius feels really wide": under 55 m from 100 km/h on Space, measured 45-51; under 6.5 m of radius at 10 km/h,
+   measured ~5) and `driving_lab_plus_steer_turns_toward_minus_x` (it checked only "it drove somewhere"; the sign is
+   driver_agent.h's convention). `weather_sim_a_step_costs` (a benchmark: `CHECK(ms > 0)`) went. The two mesh-hash
+   censuses (`CHECK(lines > 0)`, `CHECK(true)`: refactor A/B instruments) run under `RT_MESH_CENSUS=1` only.
+5. **A C++ copy of a Lua car.** `offroader_climbs_what_the_course_asks_in_four_wheel_drive` drove a hand-written copy
+   of vehicles.lua's offroader; the offroad course drives the shipped recipe over the same hills, mud and ledges.
+   Deleted with the copy.
+6. **The same thing built twice.** The two city-plan promises (no hanging loop, no street ending inside another) plan
+   the 16 cities once; `stage5_buildings_fit_their_lots` (test_city_stages.cpp, deleted) grew the same three cities'
+   lots as `every_built_lot_touches_a_road`, which now holds its check; the households case uses one road grid for
+   every sim seed (six grids were 11 s of road surfacing); the walkers' repeat case compares 1 thread with the
+   viewer's count (24 too was a third town load); the cap case stops two minutes after the tier fills (was ten
+   minutes whatever); `physics_sphere_falls_under_gravity` went (resting at 0.5 above the floor needs the fall).
+7. **The shaft case's loop.** `no_slab_covers_a_shaft_on_any_recipe` tested every triangle of both meshes per probe
+   per storey; it sorts the level triangles by height once per building. 62 s -> 48 s (the rest is growing 470
+   buildings).
+
+**Found on the way, filed, not fixed here.**
+- #397: ci_town's buses jam for good -- three of four stand still away from any stop within two minutes; the
+  regional bus the player boards stops 38 m on. `ci_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop`
+  fails on it (on river_town it passed); the case is doing its job. ADR-0670's gate on the brain case's bus calls
+  (3+ minutes only) may have been hiding the same thing.
+- #396: the handling cases drive a hand-built sedan; the shipped sedans roll 35.7° on the kerb trip the copy is held
+  under 32° on.
+- Still red, already filed: `near_tier_in_the_crowd_follows_the_player`'s hit checks (#336, #349),
+  `near_tier_a_near_car_with_no_way_past_finds_another_way` (#328), `level_traffic_lab_v2_drives` and its rebuild
+  case (#372).
+
+**Measured (push mode, this machine, niced, one suite at a time).**
+
+| suite | before | after |
+|---|---|---|
+| run_tests | 1,058 s (1,657 cases) | 747 s (1,654) |
+| physics_tests | 765 s on river_town's 11 cars; 1,009 s on ci_town before thinning | ~550 s (161 cases: the full run 1,009 s, less the six re-thinned cases' 589 -> 128 s) |
+| level_tests, the levels walk | 454 s | 420 s |
+| level_tests, the rest | 344 s | 341 s |
+
+**Consequences.** A level a test needs is in `tests/` and small; the walk no longer grows with every lab added. A
+case's time is on its line, so a slow one shows itself. Owed: the walker cases could share one ci_town load (three
+loads, ~15 s each: done in ADR-0672); the building sweeps (`mesh_audit_every_building_recipe`, the two space-graph sweeps, the shaft
+case) grow the same buildings three times; an ancient tree's 85 s growth will matter the day a level grows one.
+
+## ADR-0672: Walker cases on one ci_town load; the storey view checked inside the graph gate's sweep
+
+**Context.** ADR-0671 left two repeats owed:
+- Three physics cases each loaded ci_town and stepped its walkers at the same spot:
+  - `near_tier_walkers_are_a_near_lod`;
+  - `near_tier_posed_walkers_are_the_gpu_crowds`;
+  - `near_tier_the_players_car_knocks_a_walker_down`.
+- Two unit sweeps built the same space graph for every recipe, seed and plan: `storey_view_equals_storey_plans_every_recipe` and `graph_gate_every_recipe`.
+
+**Decision.**
+- **Walkers:** one case, `near_tier_walkers_near_lod_posed_and_knocked`, on one ci_town load with the posed records on. In order:
+  1. 120 s at the busy spot, then the near-LOD count;
+  2. the posed records at a tick and between ticks, `who?`, and the socket's knock with capsules held to 1 m;
+  3. capsules back to 140 m, then the player's car into a walking capsule;
+  4. 30 s at the south-west edge, counted again, fewer than in town.
+
+  Every check of the three cases is kept. `near_tier_walkers_are_repeatable` stays apart: it needs fresh loads at two thread counts.
+- **Space graph:** `graph_gate_every_recipe` checks the storey view on each graph it already builds; the separate sweep is gone.
+- **Left alone:** the other building sweeps (mesh audit, undersides, shafts, crack audit). Each grows its own lots, sizes or seeds, so none repeats another.
+
+**Found.** One car into one walker counts 47 to 435 "thrown" in 2 s: a downed ragdoll under a moving car is thrown again on every step (#398). The merged case keeps the old check (more knocks after than before), and #398 owes a stricter one.
+
+**Measured.**
+- The three walker cases took 84.6 s locally (96.4 s on CI); the merged case takes 67.6 s.
+- The merged graph sweep is 13.8 s (468 buildings, all reachable, 0 view mismatches). The two sweeps weren't timed apart before the merge.
+
+## ADR-0673: Derived tree species keep their own shape at every age; a conifer's leader stands plumb
+
+**Glossary.**
+- **Derived species:** a tree recipe built in `tree_recipes.lua` as a copy of a near relative (its *kin*) with what makes it itself laid over: beech from oak, fir from spruce, aspen and alder from birch (`derive`).
+- **Ages:** the `ages` block that grows a recipe young, mature, old or ancient (`agedRecipe`). It overrides some of the recipe's numbers.
+- **Leader:** a tree's main stem, the straightest chain of limbs up from the foot.
+
+**Context.** ADR-0671 noticed that beech's aged trees matched oak's limb for limb, and fir's matched spruce's. Two faults were behind it, plus one shared by every conifer:
+1. **The kin's ages won.** `derive` copied the kin's `ages` block whole. Any number the species set that the kin's age also set (oak's ages set the limbs' pitch at every age, and the flare and lobes when old; spruce's set the droop) was put back to the kin's value once the age was applied. An old beech grew an oak's spread, and a fir's limbs swept down like a spruce's.
+2. **Beech had oak's crown.** Its crown at each age was oak's, so even with its limbs fixed it read as an oak with grey bark.
+3. **The leader curled over.** Every spruce and fir past young bent over near the top like a banana: a mature spruce's top was 12° off its foot, an old one's 15°. The small wobble (`meander`) carried from node to node with nothing pulling back to vertical, and the sag (`droop`) on the thin top pushed further any tilt it found, over 50–70 whorls. With droop at zero the lean halved; it didn't go away.
+
+**Decision.**
+- **`derive`:** any var or param the species sets is taken out of the kin's ages, so the species' value holds at every age. An age of the species' own (`over.ages`) still sets what it names. Beech drops its own `$crown`: that number is a size oak's ages grow, and setting it would have held an ancient beech at a sapling's size.
+- **Beech's crown, per age:** taller, higher off the ground, narrower:
+
+  | age | crown radius | crown bottom | crown top |
+  |---|---|---|---|
+  | mature | 6.5 m | 5.5 m | 22 m |
+  | old | 8.5 m | 6.0 m | 26 m |
+  | ancient | 11.0 m | 6.0 m | 29 m |
+
+  Oak's are 7.5/4.0/18, 10/3.8/21.5 and 15/3.5/23. The European beech is ~25–30 m tall to the oak's ~20–25 m, on a longer clear bole.
+- **`leaderUp`:** a new tree param (`TreeParams::leaderUp`, default 0). The main stem takes no droop, and each node turns that much back toward vertical. It's a number in the recipe, not a conifer branch in C++. Spruce sets 0.3, and fir inherits it. At 0.1 the lean is already 2–4°; 0.3 and 0.6 give the same. The 2–3° left is the recipe's own whole-tree `lean`.
+- **tree_lab:** beech and fir rows of all four ages, beside the oak and spruce rows (x 100–200, z −110 and −150).
+
+**Tests.**
+- `a_derived_species_keeps_its_own_numbers_at_every_age`: beech's pitch, pitch2, flare and lobeDepth, and fir's droop and pitch, are its own at every age. Against the old `derive` it fails on each: beech's pitch was 36–50°, 44–58°, 50–66° and 58–74° by age, against its own 34–48°.
+- `a_conifers_leader_stands_plumb`: spruce and fir, mature and old, top within 5° of the foot; it measures 1.8° and 2.9°.
+- The tree file (28 cases) passes, budgets included. The ages case still samples oak, spruce and sakura.
+
+**Consequences.** Trees are grown at load: no bake key moves. Every level with spruce, fir or beech changes how they look, the island's forests included (they grow mature). The other species are untouched: `leaderUp` is 0 for them, and only beech and fir derive from a kin with ages. Pictures: `~/Pictures/Raytracer/fir_before_after.png` and `beech_vs_oak.png`.
+
+## ADR-0674: Buses are tested in a bus lab, not in a town
+
+**Glossary.** *Near tier*: the cars within 150 m of the player that run as Jolt physics cars instead of lane cars (ADR-0447). *Emergent*: what a whole town does when every driver and walker decides for themselves; no one car's outcome is promised.
+
+**Context.** The bus-ride case ran on ci_town and had failed since ADR-0671 (#397). Two things were wrong with that. First, ci_town carried a stray level sedan parked in a junction mouth, which jammed one street for good (removed in 8d969889; the wait-forever half is #399). Second, a town is emergent. Glenn: "if we are specifically testing buses we should do that in isolation. The simulation is meant to have emergent behavior so you will never 100% of the time have it do the right thing." A bus test in a town fails whenever any car on the bus's way does something odd. It also costs minutes per run.
+
+**Decision.** A level of its own for buses: `labs/bus_lab.json`, built on `assets/lanelab/bus_lab.json`.
+- The roads are two blocks of two-way local streets, 300 m by 160 m, with the outer corners turned on a 20 m radius a bus can drive.
+- One line of 7 stops, laid by `lanes_tool buslines` (its `kind` set to `local` by hand).
+- 6 cars, nobody on foot, no lots, and the near tier on, with ci_town's numbers.
+
+The bus cases that test buses move there. ci_town keeps the cases about its own buses: the boards (its regional buses, lowered onto the timetable clock beyond the ring) and the shelter seats (it has shelters).
+
+**Tests** (tests/test_bus_ride_level.cpp).
+- `bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop` (was `ci_town_…`). It passes in 8 s.
+- `bus_lab_a_bus_the_near_tier_carries_calls_at_every_stop` (new). The player stands mid-lab, so the bus is a physics car for most of its loop, and it must call at all 7 stops in 420 s. `RT_BUS_RIDE_LOG=1` prints a line every 10 s, and the driver card and pedals once the bus has stood 10 s off its stops. **It fails today** (2 stops, then stuck 79 s), and that failure is the rest of #397. Two causes were found:
+  1. The AI steering controller steers from the chassis middle, not the front axle, so a long vehicle over-steers into the kerb. Moving it to the front axle got the bus to 6 stops but broke a near-tier hand-back case (#400).
+  2. A braked physics bus creeps sideways toward the kerb while standing at a stop. When it sets off, its steered wheel catches the kerb and Jolt shoves it sideways. Holding the handbrake made it worse.
+
+**Open.** Whether buses belong in the near tier at all. A bus the player rides is already kept off physics. A data flag on the bus class would keep every bus a lane car, which is kinematic and still pushes things. Answered by ADR-0675: not for now.
+
+## ADR-0675: Buses keep to their lanes near the player
+
+**Glossary.** *Lane car*: a car the driving model moves along its lane every step; its box is kinematic, so it pushes the player and physics cars but is never pushed. *Physics car*: a Jolt vehicle steered by the AI driver (ADR-0447's near tier).
+
+**Context.** ADR-0674's lab showed a physics bus cannot yet run its line: it over-steers from its middle (#400), creeps into the kerb while braked at a stop, and catches the kerb pulling out. Glenn, asked whether buses should be physics cars: "for now no because there some game breaking issues".
+
+**Decision.** A vehicle's `driving` block (assets/scripts/vehicles.lua) takes an optional `lane_only = true`. The reader sets `VehicleClass::laneOnly`, and the near tier's `toPhysics` refuses such a car ("its vehicle class keeps to its lane"). The bus class carries it. Nothing in C++ names buses: any class can be made lane-only, and taking the flag off the bus puts buses back into the near tier once #400 and the kerb creep are fixed.
+
+**This is a stopgap, not the design.** Glenn: "eventually yes because they are a car type and should be drivable. So the physics have to be fixed in the end." A bus is a car type the player can drive, so its physics car has to work. The flag comes off when the bus-lab case passes with buses in the near tier (#401).
+
+**Tests.** `bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_stop` replaces ADR-0674's near-tier bus case: over 420 s with the player mid-lab, the bus is within the near ring for about 260 s, is never a physics car, and calls at 9 stops (at least 7 asked), while the near tier carries the lab's other cars. `driving_vehicle_block_reads_every_field` and `…_refused_whole_with_every_fault` cover the key and a non-boolean value. #397 closes.
+
+## ADR-0676: Each thing on the road is measured against the paths beside it once a tick
+
+**Glossary.** *Thing*: anything on the road a lane car must not drive into that is not a lane car: a person out of doors, a physics car, the player, a car nobody drives (things.h RoadThing). *Measuring* a thing against a path: finding the nearest point of the path's centre line to it (`nearestOn`), which walks every segment of the line.
+
+**Context.** Glenn: ci_town's frame rate "is also really bad ... it's way too slow in a fully loaded city." Measured with `RT_DUMP_STATS` and `RT_FRAME_STATS_LOG` (2026-12-10, nothing else running): 12 fps. 77 ms of the 82 ms frame was fixed steps, and in each sim tick the driving took 45 ms, against 0.1 ms for the brain and 0.5 ms for the crowd. Stack samples put 47 of 80 main-thread samples in `Driving::decideCar` → `findThingAhead` → `nearestOn` (#395). Every lane car, every tick, measured every thing near each path it looked along. Cars in one lane look along the same paths at the same things, so the same measurement was made many times over: the cost was cars × things × segments.
+
+**Decision.** `ThingGrid::build`, which already runs once a tick before the drivers decide, also measures each thing against every path whose line comes within reach of it. The reach is the widest vehicle class's half width plus the pass clearance, the thing's own half across, and `kComingWiden`. Each path gets a list of the things beside it, with where each lies on its line, in the things' order. `findThingAhead` reads the path's list (`ThingGrid::onPath`) instead of measuring. A driver reaching farther than the lists were made for, or a call with no grid, measures as before, so the answer never depends on the lists. The cost is now things × the paths beside each, once a tick, whatever the number of cars. A road's paths are indexed by the 32 m cells their segments touch, once per road.
+
+**Result.** ci_town, the same probe before and after (693 vs 695 cars, 266 vs 270 people out): the driving went from 44.2 to 5.1 ms a tick, the fixed steps from 77 to 2.6 ms a frame, and the frame from 82 ms (12 fps) to 7 ms (about 145 fps). What is left is spread out: rendering (a third of samples wait on the GPU), Jolt, car poses, walkers.
+
+**Tests.** `driving_thing_ahead_same_from_the_grids_lists` (driving_tests): 400 things over a 3×3 grid's roads, every path looked along from three places with a path after it, at three body widths (one wider than the lists, which takes the old way). The lists, the grid without lists, and no grid give the same thing, distance, side, speed and pass offset every time (612 looks, 425 finding something). A whole-city A/B confirms it: river_town's crowd case (`level_city_crowd_crowd_drives_on_the_new_driving`) ends on the same final state hash, `bf5b695b36a8c759`, with the lists on and off, and it took 411 s instead of 1755 s. That case is red either way, on counts pinned when river_town was bigger (#402). #395 closes.

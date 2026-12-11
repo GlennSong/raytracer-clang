@@ -653,26 +653,32 @@ TEST_CASE(no_slab_covers_a_shaft_on_any_recipe) {
                 pts.push_back(st.shaft.frame.toWorld({st.flightWidth * 0.5, st.shaft.depth * 0.5}));
                 pts.push_back(st.shaft.frame.toWorld({st.shaft.width - st.flightWidth * 0.5, st.shaft.depth * 0.5}));
             }
+            // the level triangles of both meshes once, by height (a slab's probes look only at those near its line:
+            // the same test as every triangle per probe, which was most of the case's minute -- ADR-0671)
+            struct Flat { Real y; Vec2 a, b, c; const char* mesh; int part; };
+            std::vector<Flat> flats;
+            for (const BuildingMesh* bm : {&ext, &in})
+                for (const RenderMesh& part : bm->parts)
+                    for (std::size_t t = 0; t + 2 < part.indices.size(); t += 3) {
+                        const Vec3 a = part.vertices[part.indices[t]].position;
+                        const Vec3 b = part.vertices[part.indices[t + 1]].position;
+                        const Vec3 c = part.vertices[part.indices[t + 2]].position;
+                        if (std::fabs(a.y - b.y) > 1e-3 || std::fabs(a.y - c.y) > 1e-3) continue;
+                        flats.push_back({a.y, {a.x, a.z}, {b.x, b.z}, {c.x, c.z}, bm == &ext ? "exterior" : "interior",
+                                         part.materialIndex});
+                    }
+            std::sort(flats.begin(), flats.end(), [](const Flat& x, const Flat& y) { return x.y < y.y; });
             for (std::size_t k = 1; k < sps.size(); ++k) {
                 const Real ySlab = sps[k].y0 + 0.05;
+                const Real lo = ySlab - 0.32, hi = ySlab + 0.06;
+                const auto first = std::lower_bound(flats.begin(), flats.end(), lo, [](const Flat& f, Real y) { return f.y < y; });
                 for (const Vec2& q : pts) {
                     ++probes;
                     const char* hit = nullptr;
                     int hitPart = -1;   // (the part and its height off the slab line say which emitter laid it)
                     Real hitDy = 0;
-                    for (const BuildingMesh* bm : {&ext, &in}) {
-                        for (const RenderMesh& part : bm->parts) {
-                            for (std::size_t t = 0; t + 2 < part.indices.size() && !hit; t += 3) {
-                                const Vec3 a = part.vertices[part.indices[t]].position;
-                                const Vec3 b = part.vertices[part.indices[t + 1]].position;
-                                const Vec3 c = part.vertices[part.indices[t + 2]].position;
-                                const Real lo = ySlab - 0.32, hi = ySlab + 0.06;
-                                if (a.y < lo || a.y > hi || std::fabs(a.y - b.y) > 1e-3 || std::fabs(a.y - c.y) > 1e-3) continue;
-                                const Poly2 tri = {{a.x, a.z}, {b.x, b.z}, {c.x, c.z}};
-                                if (pointInPolygon(tri, q)) { hit = bm == &ext ? "exterior" : "interior"; hitPart = part.materialIndex; hitDy = a.y - ySlab; }
-                            }
-                        }
-                    }
+                    for (auto f = first; f != flats.end() && f->y <= hi && !hit; ++f)
+                        if (pointInPolygon(Poly2{f->a, f->b, f->c}, q)) { hit = f->mesh; hitPart = f->part; hitDy = f->y - ySlab; }
                     if (hit) {
                         if (covered < 40)
                             std::printf("    [holes] %s seed %u lot %.0fx%.0f storey %zu/%zu: %s slab over (%.1f, %.1f) part %d dy %.2f\n", name,

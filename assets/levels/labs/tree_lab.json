@@ -1870,6 +1870,126 @@
         "seed": 3,
         "age": "ancient"
       }
+    },
+    {
+      "id": 125,
+      "name": "beech_age_young",
+      "shape": "tree",
+      "position": [
+        100.0,
+        0,
+        -110.0
+      ],
+      "tree": {
+        "recipe": "beech",
+        "seed": 3,
+        "age": "young"
+      }
+    },
+    {
+      "id": 126,
+      "name": "beech_age_mature",
+      "shape": "tree",
+      "position": [
+        124.0,
+        0,
+        -110.0
+      ],
+      "tree": {
+        "recipe": "beech",
+        "seed": 3,
+        "age": "mature"
+      }
+    },
+    {
+      "id": 127,
+      "name": "beech_age_old",
+      "shape": "tree",
+      "position": [
+        154.0,
+        0,
+        -110.0
+      ],
+      "tree": {
+        "recipe": "beech",
+        "seed": 3,
+        "age": "old"
+      }
+    },
+    {
+      "id": 128,
+      "name": "beech_age_ancient",
+      "shape": "tree",
+      "position": [
+        200.0,
+        0,
+        -110.0
+      ],
+      "tree": {
+        "recipe": "beech",
+        "seed": 3,
+        "age": "ancient"
+      }
+    },
+    {
+      "id": 129,
+      "name": "fir_age_young",
+      "shape": "tree",
+      "position": [
+        100.0,
+        0,
+        -150.0
+      ],
+      "tree": {
+        "recipe": "fir",
+        "seed": 3,
+        "age": "young"
+      }
+    },
+    {
+      "id": 130,
+      "name": "fir_age_mature",
+      "shape": "tree",
+      "position": [
+        124.0,
+        0,
+        -150.0
+      ],
+      "tree": {
+        "recipe": "fir",
+        "seed": 3,
+        "age": "mature"
+      }
+    },
+    {
+      "id": 131,
+      "name": "fir_age_old",
+      "shape": "tree",
+      "position": [
+        154.0,
+        0,
+        -150.0
+      ],
+      "tree": {
+        "recipe": "fir",
+        "seed": 3,
+        "age": "old"
+      }
+    },
+    {
+      "id": 132,
+      "name": "fir_age_ancient",
+      "shape": "tree",
+      "position": [
+        190.0,
+        0,
+        -150.0
+      ],
+      "tree": {
+        "recipe": "fir",
+        "seed": 3,
+        "age": "ancient"
+      }
     }
   ],
   "terrain": {

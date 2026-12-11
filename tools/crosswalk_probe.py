@@ -67,7 +67,7 @@ def find(sock, want, timeout):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--viewer", default="build-viewer/viewer")
-    ap.add_argument("--level", default="assets/levels/river_town.json")
+    ap.add_argument("--level", default="assets/levels/labs/river_town.json")
     ap.add_argument("--shots", default=os.path.expanduser("~/Pictures/Raytracer/brain"))
     ap.add_argument("--log", default="out/zz_4b/crosswalk_probe_viewer.log")
     ap.add_argument("--suffix", default="_4b")

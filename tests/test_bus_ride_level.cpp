@@ -1,4 +1,7 @@
-// THE PLAYER RIDES A BUS ON RIVER_TOWN (ADR-0486; the level test ADR-0459 deleted with the old buses, back on the new).
+// THE PLAYER RIDES A BUS IN THE BUS LAB (ci_town until ADR-0674, river_town before ADR-0671; ADR-0486; the level test ADR-0459
+// deleted with the old buses, back on the new). The ride is a bus test, so it runs where buses are all that happens: a
+// town's emergent traffic promises no one bus reaches its next stop in time (ADR-0674). The boards case stays on ci_town
+// for its regional buses, lowered onto the clock beyond the ring and raised back.
 // The real level through LevelLoader on the NullRenderer, Jolt, the real PlayerSystem walking the player, the city
 // stepped as the app steps it (its kinematic boxes, the near tier and the VehicleSystem in the arena's order), and the
 // BusRideSystem. A script on the pad: wait for a bus to stand at a stop, walk to its doorway from the pavement and in
@@ -18,6 +21,7 @@
 //
 //   RT_BUS_RIDE_LOG=1   a line a second: the bus, its stop, where you are in it
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
 
 #include "../src/apps/citysim/city_bus_ride.h"
@@ -108,10 +112,13 @@ struct Rig {
     }
     FlyCameraController& fly() { return cameras.flyController(); }
 
-    Rig() {
-        if (!LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/river_town.json", world, *renderer, view, assets,
+    explicit Rig(const char* level) {
+        if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view, assets,
                                false))
             return;
+        // the town's ambient cars thinned to a handful (0.1 a lane-km, from 10: ~9 cars): the buses are what is ridden,
+        // and the driving's look ahead over every car of the town is most of a ci_town rig's time (#395)
+        world.each<CitySimConfig>([](Entity, CitySimConfig& c) { c.carsPerLaneKm = 0.1f; });
         if (!city.build(world, &assets, nullptr)) return;
         pad.connected = true;
         actions.bindAxis("cam_forward", GamepadAxis::LeftY, -1.0);   // (CameraSystem's movement axes, as the trace test)
@@ -214,13 +221,12 @@ const citysim::CityBusRuns* runsOf(Rig& r, Entity b) { return r.world.get<citysi
 
 }  // namespace
 
-TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop) {
-    Rig r;
+TEST_CASE(bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next_stop) {
+    Rig r("bus_lab");
     CHECK(r.ok);
     if (!r.ok) return;
     const bool log = std::getenv("RT_BUS_RIDE_LOG") != nullptr;
     const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
-
     // 1. A BUS JUST ARRIVED AT A STOP: the first bus seen to go from driving to standing (its whole dwell ahead)
     Entity b;
     std::map<uint32_t, bool> wasStanding;
@@ -420,13 +426,54 @@ TEST_CASE(river_town_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_n
     CHECK(floorY - feetY > -0.2 && floorY - feetY < 1.0);
 }
 
+// A BUS NEAR THE PLAYER KEEPS TO ITS LANE AND ITS LINE (#397, ADR-0674, ADR-0675): the player stood in the middle of the
+// bus lab, the near tier hands the cars within 150 m to the physics engine -- but not the bus, whose class is
+// `lane_only` (vehicles.lua): a physics bus could not stand at a stop and pull out again (it crept into the kerb while
+// braked and caught it with a steered wheel on setting off; on ci_town one stood for good on a free road). Over seven
+// minutes the bus goes round its whole line -- every stop called at -- and is never a physics car, while the near tier
+// does carry the lab's other cars.
+TEST_CASE(bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_stop) {
+    Rig r("bus_lab");
+    CHECK(r.ok);
+    if (!r.ok) return;
+    const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
+    r.place(Vec3(150, 0.5, 80));   // (the middle of the two blocks: the near ring reaches most of the loop)
+    std::map<uint32_t, uint64_t> callsAtStart, callsNow;
+    std::map<uint32_t, int> physicalSteps, nearSteps;
+    int physicalCarSteps = 0;
+    for (int i = 0; i < 420 * perSecond; ++i) {
+        r.frame();
+        r.world.each<citysim::CityBusRuns, citysim::CityCarBody, Transform>(
+            [&](Entity e, citysim::CityBusRuns& runs, citysim::CityCarBody& body, Transform& t) {
+                if (!callsAtStart.count(body.id)) callsAtStart[body.id] = runs.calls;
+                callsNow[body.id] = runs.calls;
+                if (r.world.has<Vehicle>(e)) ++physicalSteps[body.id];
+                const Vec3 off = t.position - r.centre();
+                if (std::sqrt(off.x * off.x + off.z * off.z) < 150) ++nearSteps[body.id];
+            });
+        r.world.each<citysim::CityNearCar>([&](Entity, citysim::CityNearCar&) { ++physicalCarSteps; });
+    }
+    CHECK(!callsNow.empty());
+    for (const auto& [id, calls] : callsNow) {
+        const uint64_t called = calls - callsAtStart[id];
+        std::printf("    [near bus] bus %u: called at %llu stops in 420 s; within the near ring %.1f s, a physics car %.1f s\n",
+                    id, static_cast<unsigned long long>(called), nearSteps[id] / static_cast<double>(perSecond),
+                    physicalSteps[id] / static_cast<double>(perSecond));
+        CHECK(called >= 7);   // (the lab's line has 7 stops: once round)
+        CHECK(nearSteps[id] > 0);
+        CHECK(physicalSteps[id] == 0);
+    }
+    std::printf("    [near bus] the near tier carried the other cars for %.1f car-seconds\n", physicalCarSteps / static_cast<double>(perSecond));
+    CHECK(physicalCarSteps > 0);
+}
+
 // THE BOARDS STAY ON THEIR BUSES (ADR-0574 step 3): every board instance a bake puts on a bus -- front, rear, side and the
 // one inside -- is a plain pose (its bottom row 0 0 0 1: no lamp mask carried over from the body, which projected the
 // board's triangles out across the town while the brake lamps or indicators were lit) whose middle lies inside its own
-// bus's box (half its length, a metre to spare), every second of three minutes of river_town round the player's start:
+// bus's box (half its length, a metre to spare), every second of three minutes of ci_town round the player's start:
 // buses braking at their stops, lowered onto the clock beyond the ring and raised back onto the road.
-TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
-    Rig r;
+TEST_CASE(ci_town_bus_boards_stay_on_their_buses) {
+    Rig r("ci_town");
     CHECK(r.ok);
     if (!r.ok) return;
     const int perSecond = static_cast<int>(std::lround(1.0 / r.clock.fixedStep()));
@@ -469,16 +516,16 @@ TEST_CASE(river_town_bus_boards_stay_on_their_buses) {
     CHECK(lit > 0);
     CHECK(unplain == 0);
     CHECK(outside == 0);
-    CHECK(stopRows > 0);   // (river_town's stops have their timetables)
+    CHECK(stopRows > 0);   // (ci_town's stops have their timetables)
 }
 
 // THE SPOT BOOK (ADR-0576): the player sitting on a shelter's seat is one of the city's bookings. The player sits on a
-// free seat of a river_town shelter (its E offer, PrefabUseSystem); one of the city's people waiting there then takes
+// free seat of a ci_town shelter (its E offer, PrefabUseSystem); one of the city's people waiting there then takes
 // another seat (the city's own pick, CitySim::pickSpot, the riders' query); the seat that person holds is not offered
 // to the player, and E on it does nothing; standing up lets the player's seat go. The group's queries: free seats,
 // two side by side, who is in it.
-TEST_CASE(river_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book) {
-    Rig r;
+TEST_CASE(ci_town_the_player_and_a_rider_book_the_shelter_seats_in_one_book) {
+    Rig r("ci_town");
     CHECK(r.ok);
     if (!r.ok) return;
     r.withPrefabs = true;

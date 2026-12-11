@@ -211,7 +211,7 @@ the log (`[probes]`, `[furniture]` lines) or open the file it wrote.
 
 Example — the metro's city map, plus a PNG preview:
 ```bash
-RT_CITY_SVG=metro.svg ./build/viewer --edit assets/levels/metro_v2_test.json
+RT_CITY_SVG=metro.svg ./build/viewer --edit assets/levels/labs/metro_v2_test.json
 RT_CITY_SVG=walks.svg RT_CITY_SVG_LAYERS=roads,curbs,sidewalks,furniture ./build/viewer ...
 magick metro.svg -resize 2400x2400 metro.png     # ImageMagick; any SVG viewer works too
 ```

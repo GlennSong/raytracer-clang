@@ -3,7 +3,7 @@
 on the same skies -- near, mid-distance, at the horizon (where they went blocky), from inside the deck and from above it
 -- with the GPU's time for each.
 
-  python3 tools/cloud_lab.py OUT [--level assets/levels/cloud_lab.json] [--only NAME,...] [--env K=V ...]
+  python3 tools/cloud_lab.py OUT [--level assets/levels/labs/cloud_lab.json] [--only NAME,...] [--env K=V ...]
                                  [--wind 400] [--hour 15] [--against DIR] [--cmd 'weather off' ...]
 
 OUT/<pose>.png for every pose, OUT/gpu.txt (RT_GPU_TIMES per pose), OUT/sheet.png (all poses, labelled). With --against
@@ -51,7 +51,7 @@ def sheet(paths, labels, out, cols=3, w=853):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--level", default="assets/levels/cloud_lab.json")
+    ap.add_argument("--level", default="assets/levels/labs/cloud_lab.json")
     ap.add_argument("--only", default="")
     ap.add_argument("--env", nargs="*", default=[])
     ap.add_argument("--wind", type=float, default=400.0, help="the pinned wind time (s)")

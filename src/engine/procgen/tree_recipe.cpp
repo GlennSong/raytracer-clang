@@ -27,7 +27,7 @@ const std::vector<Field>& fields() {
         {"branchesPerNode", nullptr, &TreeParams::branchesPerNode}, {"phyllotaxis", &TreeParams::phyllotaxis},
         {"terminalFraction", &TreeParams::terminalFraction}, {"terminalForks", nullptr, &TreeParams::terminalForks},
         {"droop", &TreeParams::droop}, {"wander", &TreeParams::wander},
-        {"light", &TreeParams::light}, {"crookChance", &TreeParams::crookChance}, {"crookAngle", &TreeParams::crookAngle},
+        {"light", &TreeParams::light}, {"leaderUp", &TreeParams::leaderUp}, {"crookChance", &TreeParams::crookChance}, {"crookAngle", &TreeParams::crookAngle},
         {"meander", &TreeParams::meander}, {"lean", &TreeParams::lean}, {"flare", &TreeParams::flare},
         {"lobes", nullptr, &TreeParams::lobes}, {"lobeDepth", &TreeParams::lobeDepth}, {"lobeHeight", &TreeParams::lobeHeight},
         {"nodeSwell", &TreeParams::nodeSwell}, {"barkNoise", &TreeParams::barkNoise}, {"twist", &TreeParams::twist},

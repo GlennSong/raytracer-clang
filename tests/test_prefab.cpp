@@ -488,13 +488,13 @@ TEST_CASE(a_model_with_used_pieces_stamps_every_copy_at_every_level) {
 }
 
 TEST_CASE(a_level_places_prefabs_and_saves_them_back) {
-    // assets/levels/prefab_lab.json: three cranes and five parked kit cars, each { "shape": "prefab", "prefab": name }.
+    // assets/levels/tests/prefab_lab.json: three cranes and five parked kit cars, each { "shape": "prefab", "prefab": name }.
     std::unique_ptr<Renderer> renderer = Renderer::create();
     RendererMeshUploader uploader(*renderer);
     AssetManager assets(uploader);
     World world;
     RenderView view;
-    CHECK(LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/prefab_lab.json", world, *renderer, view, assets, false));
+    CHECK(LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/tests/prefab_lab.json", world, *renderer, view, assets, false));
     int cranes = 0, cars = 0;
     Entity turned;
     world.each<ModelInstance, SourceSpec>([&](Entity e, ModelInstance& mi, SourceSpec& spec) {

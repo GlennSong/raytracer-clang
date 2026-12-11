@@ -33,10 +33,9 @@ using namespace engine;
 // (obtainLevelRoadModel, from its cache or built). Every shipped level with a lane-built city and a city sim is asked,
 // and the ones that have no built model to hand are named.
 TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
-    // Glenn's levels in progress (untracked in the repository): not shipped, and not read here
-    const std::set<std::string> inProgress = {"island_8_beach.json", "metro_rivers.json", "zz_mtn_window.json"};
+    const std::set<std::string> inProgress;   // (Glenn's untracked levels in progress sit in the scenes' folder, not here)
     std::vector<std::filesystem::path> files;
-    for (const std::filesystem::directory_entry& f : std::filesystem::directory_iterator(std::string(RT_SOURCE_DIR) + "/assets/levels"))
+    for (const std::filesystem::directory_entry& f : std::filesystem::directory_iterator(std::string(RT_SOURCE_DIR) + "/assets/levels/tests"))   // (the tests' levels, ADR-0671)
         if (f.path().extension() == ".json" && !inProgress.count(f.path().filename().string())) files.push_back(f.path());
     std::sort(files.begin(), files.end());
     int lanesLevels = 0, handed = 0, withWalks = 0;
@@ -83,20 +82,16 @@ TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
     std::printf("    [lanes levels] %d levels with a lane-built city and a city sim; %d hand the sim their road model, %d with walks\n",
                 lanesLevels, handed, withWalks);
     for (const std::string& n : notHanded) std::printf("        not handed: %s\n", n.c_str());
-    // Every level whose first city IS built hands it over, walks and all. The rest have no built model to hand: their
-    // road files do not yet state what the lane level needs (lane rules, junction arms in ring order, and on rail_lab every
-    // junction's control; the line above names the tool run for each), so the loader publishes only the planned layer and
-    // there are no walks to walk. Measured 2026-11-21: 13 levels, 6 handed; 2026-12-09: 14 and 7, prefab_street now grows a lane city with a sim (20 walks). The 7 left stay without walks by Glenn's
-    // decision (metro_planned is his work in progress). island_8_nature's road file was given its lane facts once (ADR-0480
-    // W1b) and its j396 stated as the two junctions it is (ADR-0480 "W1b, j396"): 14,573 walks. When a level gains its
-    // lane level, it moves from the list below to the handed ones: take it out of the list.
-    const std::set<std::string> roadFileStatesNoLaneLevel = {"light_rail_lab.json", "metro_mountain.json", "metro_planned.json",
-                                                             "metro_v2_test.json",  "piedmont.json",       "rail_lab.json",
-                                                             "wheel_lab.json"};
+    // Every test level whose first city IS built hands it over, walks and all (ADR-0671: the tests' levels; the scenes and
+    // labs are not walked here). light_rail_lab's road file does not state what the lane level needs (lane rules, junction
+    // arms in ring order, every junction's control), so the loader publishes only the planned layer and it has no walks: a
+    // rail lab, its roads are scenery. Measured 2026-12-10 over tests/: 5 levels, 4 handed. When a level gains its lane
+    // level, take it out of the list below.
+    const std::set<std::string> roadFileStatesNoLaneLevel = {"light_rail_lab.json"};
     std::set<std::string> notHandedNames;
     for (const std::string& n : notHanded) notHandedNames.insert(n.substr(0, n.find(' ')));
-    CHECK(lanesLevels == 14);
-    CHECK(handed == 7 && withWalks == handed);
+    CHECK(lanesLevels == 5);
+    CHECK(handed == 4 && withWalks == handed);
     CHECK(notHandedNames == roadFileStatesNoLaneLevel);
-    CHECK(walksOf.count("island_8_nature.json") == 1u && walksOf["island_8_nature.json"] == 14573u);
+    CHECK(walksOf.count("ci_town.json") == 1u && walksOf["ci_town.json"] > 0u);   // (the test city: 730 walks at ADR-0671)
 }

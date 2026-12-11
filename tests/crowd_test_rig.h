@@ -1,8 +1,9 @@
 // A LEVEL WITH A CROWD OF RESIDENTS, LOADED AND BUILT (ADR-0446), and one number over a crowd run's end state: what
-// test_river_town_crowd.cpp's cases share (test_brain_crowd.cpp's too, until brain_crowd went, ADR-0492).
+// test_city_crowd.cpp's cases share (test_brain_crowd.cpp's too, until brain_crowd went, ADR-0492).
 #ifndef RAYTRACER_TESTS_CROWD_TEST_RIG_H
 #define RAYTRACER_TESTS_CROWD_TEST_RIG_H
 
+#include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "../src/apps/citysim/city_brain.h"
 #include "../src/apps/citysim/city_render.h"
 #include "../src/engine/asset_manager.h"
@@ -37,7 +38,7 @@ struct LoadedCrowd {
     explicit LoadedCrowd(const std::string& level, const std::function<void(engine::CitySimConfig&)>& edit = nullptr) {
         uploader = std::make_unique<engine::RendererMeshUploader>(*renderer);
         assets = std::make_unique<engine::AssetManager>(*uploader);
-        if (!engine::LevelLoader::load(std::string(RT_SOURCE_DIR) + "/assets/levels/" + level, world, *renderer, view,
+        if (!engine::LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view,
                                        *assets, false))
             return;
         if (edit) world.each<engine::CitySimConfig>([&](engine::Entity, engine::CitySimConfig& c) { edit(c); });

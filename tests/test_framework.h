@@ -6,6 +6,7 @@
 // A case passes if it logs no failed checks. main() lives in tests/main.cpp and
 // just calls runAllTests(), which returns nonzero if any check failed.
 
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -104,6 +105,11 @@ inline int runAllTests() {
         currentCaseFailedChecks() = 0;
         std::printf("[ RUN  ] %s\n", testCase.name.c_str());
         std::fflush(stdout);  // flush before the case so a crash names the culprit
+        // each case's wall time on its OK / FAIL line, so the slow cases can be found (sort the log by it)
+        const std::chrono::steady_clock::time_point caseStart = std::chrono::steady_clock::now();
+        const auto caseSeconds = [&caseStart]() {
+            return std::chrono::duration<double>(std::chrono::steady_clock::now() - caseStart).count();
+        };
         try {
             testCase.fn();
         } catch (const std::exception& e) {
@@ -119,11 +125,11 @@ inline int runAllTests() {
             continue;
         }
         if (currentCaseFailedChecks() == 0) {
-            std::printf("[  OK  ] %s\n", testCase.name.c_str());
+            std::printf("[  OK  ] %s (%.2f s)\n", testCase.name.c_str(), caseSeconds());
             ++passedCases;
         } else {
-            std::printf("[ FAIL ] %s (%d checks failed)\n", testCase.name.c_str(),
-                        currentCaseFailedChecks());
+            std::printf("[ FAIL ] %s (%d checks failed) (%.2f s)\n", testCase.name.c_str(),
+                        currentCaseFailedChecks(), caseSeconds());
         }
     }
     std::printf("\n%d/%d cases passed, %d checks failed\n", passedCases,

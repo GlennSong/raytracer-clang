@@ -32,7 +32,7 @@ once the new one carries river_town; until then leave it running and do not patc
 | States, events, transitions (data) | `assets/scripts/brain.lua` |
 | Ways of travelling (data) | `assets/scripts/travel.lua` |
 | Glue between brain, citysim and driving | `src/apps/citysim/city_brain.*`, `city_brain_system.*` |
-| The test level and its markers | `assets/levels/brain_lab.json`, `assets/levels/markers/traffic_lab.json` |
+| The test level and its markers | `assets/levels/tests/brain_lab.json`, `assets/levels/markers/traffic_lab.json` |
 | Tests | `tests/test_brain_*.cpp`, `tests/test_brain_lab.cpp`, `tests/brain_fakes.*` |
 | Unattended run with pictures | `tools/brain_lab_probe.py` |
 
@@ -142,7 +142,7 @@ cmake --build build-viewer
 RT_TEST_FILTER=level_brain_lab ./build-viewer/level_tests
 RT_TEST_FILTER=level_traffic_lab_first_cars ./build-viewer/level_tests
 RT_TEST_FILTER=level_traffic_lab_v2_drives ./build-viewer/level_tests
-./build-viewer/rt_bake --status assets/levels/traffic_lab.json
+./build-viewer/rt_bake --status assets/levels/tests/traffic_lab.json
 ```
 
 `run_tests` filters that cover this area: `trip_plan`, `goal`, `role`, `_lua`, `parking`, `schedule`,
@@ -153,7 +153,7 @@ RT_TEST_FILTER=level_traffic_lab_v2_drives ./build-viewer/level_tests
 ```
 cd /home/glennsong/Projects/raytracer-clang/.claude/worktrees/buildings
 cmake --build build-viewer --target viewer
-./build-viewer/viewer assets/levels/brain_lab.json --play
+./build-viewer/viewer assets/levels/tests/brain_lab.json --play
 ```
 
 Six residents in three households (ADR-0443): ana and ben share a car at `home`; cat, dan (a board) and eve

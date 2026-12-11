@@ -112,9 +112,9 @@ TEST_CASE(planet_demo_level_loads_and_bakes_a_planet) {
     // runs only when scripting is compiled in (the Lua-free `make test` skips it and
     // just checks the level parses + the sun loads).
 #ifdef RT_SOURCE_DIR
-    const std::string path = std::string(RT_SOURCE_DIR) + "/assets/levels/planet_demo.json";
+    const std::string path = std::string(RT_SOURCE_DIR) + "/assets/levels/tests/planet_demo.json";
 #else
-    const std::string path = "assets/levels/planet_demo.json";
+    const std::string path = "assets/levels/tests/planet_demo.json";
 #endif
     Scene scene;
     CHECK(LevelScene::load(path, scene));

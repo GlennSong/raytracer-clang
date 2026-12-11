@@ -1,5 +1,6 @@
 // WHY SO FEW RIDE THE BUSES (a study, 2026-12-02; Glenn's question after ADR-0577: 17 riders on 160 buses at 07:57).
-// island_8_nature with every household on the agent brain, from 07:30 for RT_STUDY_MINUTES (default 20) of the sim's
+// A level (ci_town since ADR-0670; RT_STUDY_LEVEL=island_8_nature.json for the island) with every household on the
+// agent brain, from 07:30 for RT_STUDY_MINUTES (default 20) of the sim's
 // time, every plan the planner makes watched (CityBrain::watchPlans): where from, where to, each way's minutes or why
 // not, and the choice. It prints, and checks nothing but that it ran:
 //   - the choices, and what the bus said on each trip (possible, no stop near both ends, no quicker, ...);
@@ -9,9 +10,9 @@
 //   - the trips within one town and between towns, by the town of each end (the town of the nearest local stop), and
 //     whether the regional lines' stops are near both ends of a trip between towns.
 //
-//   RT_TEST_FILTER=level_island_bus_study ./build-viewer/level_tests
+//   RT_TEST_FILTER=level_bus_study ./build-viewer/level_tests
 //
-// A HEAVY level case: the island's lots must be baked.
+// On the island, a HEAVY level case: its lots must be baked first.
 
 #include "test_framework.h"
 
@@ -80,9 +81,12 @@ std::map<std::string, Way> parseReason(const std::string& reason, std::string& c
 
 }  // namespace
 
-TEST_CASE(level_island_bus_study) {
-    if (leveltests::skippedAsHeavy("island_8_nature.json")) return;   // a heavy level: nightly only (ADR-0600)
-    crowdtest::LoadedCrowd lc("island_8_nature.json", [](CitySimConfig& c) {
+TEST_CASE(level_bus_study) {
+    if (leveltests::nightlyOnly("level_bus_study")) return;   // a study, ~14 min: nightly (ADR-0670)
+    const char* studyLevel = std::getenv("RT_STUDY_LEVEL");
+    const std::string level = studyLevel ? std::string(studyLevel) : std::string("ci_town.json");
+    if (leveltests::skippedAsHeavy(level)) return;   // a heavy level: nightly only (ADR-0600)
+    crowdtest::LoadedCrowd lc(level, [](CitySimConfig& c) {
         c.brainPeople = -1;
         c.startHour = 7.5f;
     });
@@ -100,7 +104,8 @@ TEST_CASE(level_island_bus_study) {
         if (const char* t = std::getenv("RT_STUDY_TEMP")) w.air.meanC = static_cast<float>(std::atof(t));
         if (const char* v = std::getenv("RT_STUDY_WIND")) w.windMs = static_cast<float>(std::atof(v));
         sim.holdWeather(w);
-        const citysim::CitySim::WeatherHere here = sim.weatherAt(Vec2(-4057.9, -439.6));   // (Saltwood)
+        const Vec2 at = level == "island_8_nature.json" ? Vec2(-4057.9, -439.6) : Vec2(0, 0);   // (Saltwood, or the city's centre)
+        const citysim::CitySim::WeatherHere here = sim.weatherAt(at);
         std::printf("    [study] the weather: rain %.1f mm/h, %.1f C, wind %.1f m/s: feels like %.1f C\n", w.rainMmH, w.air.meanC,
                     w.windMs, here.feelsLikeC);
     }

@@ -103,7 +103,7 @@ later. Suburbs get house/duplex/low-rise tables with their own massing
 
 ## The building lab (P1 — the tool, shipped with this plan)
 
-* `assets/levels/building_lab.json` — a pedestal scene with ONE script
+* `assets/levels/labs/building_lab.json` — a pedestal scene with ONE script
   entity running `assets/scripts/building_lab.lua`, `"watch_scripts": true`.
 * `building_lab.lua` — the recipe: a `LOT` preset table (rect / L / wedge /
   flatiron / curved-corner), an archetype switch, seed — grows the building

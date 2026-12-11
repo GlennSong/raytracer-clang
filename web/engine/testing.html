@@ -142,6 +142,12 @@
     <code>assets/levels</code> at the pinned commit, plus the lanelab levels) through the real
     <code>LevelLoader</code> and holds each to the "Playable Scenes" rule: it loads, it has exactly one player, it has
     a collider, there is collidable ground under the spawn and not a building on top of it.</p>
+  <p><strong>Since ADR-0671</strong> the levels sit in three folders, and the folder says what is tested:
+    <code>assets/levels/tests/</code> (ci_town, one small city with every city feature, and a handful of fixtures that
+    load in seconds) is walked on every push; <code>assets/levels/</code> itself (the game's cities and the web
+    gallery's scenes) is walked nightly, to show they still load; <code>assets/levels/labs/</code> (benches) is never
+    walked. A heavy level is now simply one outside <code>tests/</code>. A bare name still opens from any folder
+    (<code>engine::levelFile</code>): <code>viewer ci_town</code>, <code>viewer tree_lab</code>.</p>
   <div class="code">
     <div class="hd"><span>a level gate: the rule, stated as a loop over every level</span>
       <a href="https://github.com/GlennSong/raytracer-clang/blob/47d587f31769b795527e22ef848a82f6401ad112/tests/test_levels_playable.cpp#L599-L608">tests/test_levels_playable.cpp</a></div>

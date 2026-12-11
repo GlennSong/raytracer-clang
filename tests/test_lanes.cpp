@@ -484,7 +484,7 @@ TEST_CASE(lot_citysim_the_lot_pass_reads_only_what_its_key_hashes) {
     using namespace engine::bundle;
     int levels = 0, refused = 0;
     std::string firstRefusal;
-    for (const char* dir : {"assets/levels", "assets/lanelab/levels"}) {
+    for (const char* dir : {"assets/levels", "assets/levels/tests", "assets/levels/labs", "assets/lanelab/levels"}) {
         for (const std::filesystem::directory_entry& f : std::filesystem::directory_iterator(std::string(RT_SOURCE_DIR) + "/" + dir)) {
             if (f.path().extension() != ".json") continue;
             std::ifstream in(f.path());

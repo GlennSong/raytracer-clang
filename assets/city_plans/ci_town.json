@@ -1,38 +1,181 @@
 {
-  "_comment": "CI TOWN (ADR-0601, #371): the push CI's city. Small and gentle so it loads in under a minute cold on a GitHub runner, and current: grown by today's planner (`city_plan scene`), its road file laid with lane rules, arm order, junction points and controls (`lanes_tool layout`), its bus lines laid by `lanes_tool buslines`. It has signals, lamps, kerb parking, bus lines, households and an enterable building at the spawn: everything the metro_* cases and the kCities lists measure. No freeway (freeway radius 0), no erosion, no sea in view. Built into assets/lanelab/planned/ci_town_lanelab.json; the level's terrain and water blocks come from `city_plan level-world` on this brief.",
+  "_comment": "CI TOWN (ADR-0601, #371; ADR-0670): the CI's city. Small so it loads in about a minute cold on a GitHub runner, current (grown by today's planner, `city_plan scene`; its road file laid by `city_plan controls`, `lanes_tool layout` and `lanes_tool buslines`), and with the island's features at a town's size, so no case needs island_8_nature: a coast (the ground tilts east to a sea at -8 m, about 1.1 km out, past the ring), one river across the town to the sea, the ring freeway with one spur to a second small town, Southby, the rail loop inside the ring (`city_plan island-rail`, two stations), town and regional bus lines (`lanes_tool buslines --towns --regional`), and the level's forest block. Built into assets/lanelab/planned/ci_town_lanelab.json; the level's terrain and water blocks come from `city_plan level-world` on this brief.",
   "name": "ci_town",
-  "center": [0.0, 0.0],
-  "size": 1000.0,
+  "center": [
+    0.0,
+    0.0
+  ],
+  "size": 850.0,
   "relief": 12.0,
   "seed": 371,
-  "core": { "angle": 8.0, "arterialEvery": 3, "block": [90.0, 62.0], "radius": 200.0 },
-  "midtown": { "block": [140.0, 96.0], "radius": 360.0, "warp": 10.0 },
-  "outskirts": { "curvature": 10.0, "margin": 60.0, "ringSpacing": 140.0, "spokes": 6, "streetSpacing": 95.0 },
-  "freeway": { "radials": 0, "radius": 0.0, "wobble": 0.0 },
-  "roads": { "arterial": 22.0, "collector": 16.0, "freeway": 30.0, "local": 12.0, "sidewalk": 5.0 },
+  "core": {
+    "angle": 8.0,
+    "arterialEvery": 3,
+    "block": [
+      90.0,
+      62.0
+    ],
+    "radius": 170.0
+  },
+  "midtown": {
+    "block": [
+      140.0,
+      96.0
+    ],
+    "radius": 300.0,
+    "warp": 10.0
+  },
+  "outskirts": {
+    "curvature": 10.0,
+    "margin": 60.0,
+    "ringSpacing": 140.0,
+    "spokes": 6,
+    "streetSpacing": 95.0
+  },
+  "freeway": {
+    "radials": 1,
+    "radius": 500.0,
+    "wobble": 30.0
+  },
+  "roads": {
+    "arterial": 22.0,
+    "collector": 16.0,
+    "freeway": 30.0,
+    "local": 12.0,
+    "sidewalk": 5.0
+  },
   "world": {
     "_comment": "A gentle rolling shelf, tilted a little east, no mountains, no erosion bake: the ground costs seconds, not minutes.",
     "base": {
-      "cdlod": { "worldHalf": 800 },
+      "cdlod": {
+        "worldHalf": 1600
+      },
       "erode": false,
       "heightScale": 3.0,
-      "material": { "albedo": [1.0, 1.0, 1.0], "roughness": 1.0 },
+      "material": {
+        "albedo": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "roughness": 1.0
+      },
       "noiseScale": 0.003,
       "octaves": 4,
       "resolution": 400,
       "seed": 371,
-      "size": 1600,
-      "tiltX": -0.004,
+      "size": 3200,
+      "tiltX": -0.007,
       "warp": 0.2,
       "groundCover": {
-        "beachHeight": 3, "dirt": [0.12, 0.085, 0.05], "dirtPatches": 0.15, "grass": [0.055, 0.085, 0.018],
-        "grassDry": [0.1, 0.1, 0.04], "mountainHeight": 300, "rock": [0.15, 0.14, 0.12], "rockSlopeDeg": 42,
-        "seed": 5, "snowHeight": 720, "uplandHeight": 90
+        "beachHeight": 3,
+        "dirt": [
+          0.12,
+          0.085,
+          0.05
+        ],
+        "dirtPatches": 0.15,
+        "grass": [
+          0.055,
+          0.085,
+          0.018
+        ],
+        "grassDry": [
+          0.1,
+          0.1,
+          0.04
+        ],
+        "mountainHeight": 300,
+        "rock": [
+          0.15,
+          0.14,
+          0.12
+        ],
+        "rockSlopeDeg": 42,
+        "seed": 5,
+        "snowHeight": 720,
+        "uplandHeight": 90
+      },
+      "rivers": {
+        "region": 3600,
+        "cell": 16,
+        "auto": false,
+        "lakeMinArea": 1000000000000.0,
+        "bankSteep": 4.0,
+        "incisionMin": 2.5,
+        "incisionMax": 4.0,
+        "courses": [
+          {
+            "_comment": "One river from the west across the town, north of the centre, to the sea in the east.",
+            "points": [
+              [
+                -1500,
+                420
+              ],
+              [
+                -900,
+                380
+              ],
+              [
+                -400,
+                260
+              ],
+              [
+                0,
+                200
+              ],
+              [
+                400,
+                180
+              ],
+              [
+                900,
+                140
+              ],
+              [
+                1500,
+                100
+              ]
+            ],
+            "width": [
+              20,
+              90
+            ]
+          }
+        ]
       }
     },
-    "grid": 560,
-    "land": { "maxSlope": 0.25, "minHeight": 2.0 },
-    "reliefFade": [480, 540],
-    "seaLevel": -30.0
+    "grid": 1450,
+    "land": {
+      "maxSlope": 0.25,
+      "minHeight": 2.0
+    },
+    "reliefFade": [
+      480,
+      540
+    ],
+    "seaLevel": -8.0,
+    "towns": {
+      "_comment": "One small town at the spur's end: a second hub for the rail loop and the line between towns.",
+      "depth": 260,
+      "halfWidth": 160,
+      "gap": 250,
+      "block": [
+        90,
+        70
+      ]
+    },
+    "water": {
+      "region": 6000,
+      "cell": 20,
+      "foamBand": 36,
+      "color": [
+        0.012,
+        0.05,
+        0.08
+      ],
+      "roughness": 0.04,
+      "opacity": 0.82
+    }
   }
 }

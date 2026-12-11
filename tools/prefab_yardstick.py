@@ -6,7 +6,7 @@ the camera at a fixed place, leaves the clock at the level's own hour, lets the 
 and the GPU memory's first line. Run it before and after a change, on the same machine with nothing else running.
 
     python3 tools/prefab_yardstick.py                       # the island, from the player's start in Saltwood
-    python3 tools/prefab_yardstick.py assets/levels/prefab_street.json --camera "45 9 -20 -25 0" --teleport "45 1.7 -40"
+    python3 tools/prefab_yardstick.py assets/levels/tests/prefab_street.json --camera "45 9 -20 -25 0" --teleport "45 1.7 -40"
 
 Prints one line: the level, frame avg / p95 / max in ms, and the memory line. The capture is also written as a CSV
 beside the log (build-viewer/yardstick/), for tools/frame-report.py.

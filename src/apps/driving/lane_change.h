@@ -103,6 +103,12 @@ constexpr Real kMergeWaitWithin = 5.0;
 inline Real laneMoveShortest(Real across, Real tightestRadius) {
     return kMoveMargin * std::sqrt(6 * std::fabs(across) * std::max(tightestRadius, Real(1)));
 }
+// The shortest lane a route may plan a lane change in (RouteClass::laneChangeLeast): the vehicle's length and the
+// widest move across its turning circle allows. ONE rule for the sim's routes (Driving::routeClass) and the routes the
+// tools lay bus lines along (lanes_tool buslines --lane-changes), so a line laid is a line the sim can drive (ADR-0670).
+inline Real laneChangeLeast(Real length, Real tightestRadius) {
+    return length + laneMoveShortest(kWidestLaneAcross, tightestRadius);
+}
 // ...and done before the lane it moves into ends (`room` metres on), so it never carries a move into a junction: shorter
 // to fit, never below the shortest its turning circle allows (no room for that: it does not begin, `ok` false).
 inline Real laneMoveLength(Real across, Real speed, Real seconds, Real tightestRadius, Real room, bool* ok = nullptr) {

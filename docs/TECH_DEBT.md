@@ -97,7 +97,7 @@ level census above — a C++-caller search alone will lie to you.
    CPU core (selection + morph) is unit-tested, but the Metal terrain pipeline /
    morph vertex shader, the engine `TerrainLodSystem`, and the level wiring are
    **Metal/viewer-only and unverified on Linux** — needs a viewer pass on
-   `assets/levels/cdlod.json` (morphing should be seamless, no popping/cracks at LOD
+   `assets/levels/labs/cdlod.json` (morphing should be seamless, no popping/cracks at LOD
    boundaries; the far field should coarsen). Closed since the first cut (each
    viewer-verified): terrain **shadow casting** (morphing caster pipeline) + the
    empty-cascade/depth-range artifact; **seamless normals** across LOD (world-

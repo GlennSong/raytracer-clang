@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Walk the camera along a path and report the frame times: where does it HITCH?
 
-    python3 tools/walk_probe.py assets/levels/river_valley.json out/walk \
+    python3 tools/walk_probe.py assets/levels/labs/river_valley.json out/walk \
         --path -560,330:-400,150:-250,250 --speed 5
 
 Launches the viewer (--play) with RT_FRAME_STATS=<out>/frames.csv, waits for the level,

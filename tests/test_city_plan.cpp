@@ -217,46 +217,28 @@ Brief coastBrief() {
 }
 }  // namespace
 
-TEST_CASE(city_plan_never_hangs_a_loop_off_one_junction) {
-    // Glenn, 2026-10-29: "We should prune weird looped single roads." A cycle of streets whose only way
-    // to the rest of the city is one junction -- a scrap of a crossing the planariser left, or a street
-    // round a block a keep-out cut every other link to -- is pruned (dropHangingLoops). Every seed:
-    // before, 9 of 18 seeds across three briefs had one (river_town's seed 41 a 526 m one).
+// Two promises over the same sixteen plans (one generation each: ADR-0671 merged two cases that planned them twice).
+// NO HANGING LOOP. Glenn, 2026-10-29: "We should prune weird looped single roads." A cycle of streets whose only way
+// to the rest of the city is one junction -- a scrap of a crossing the planariser left, or a street round a block a
+// keep-out cut every other link to -- is pruned (dropHangingLoops). Before, 9 of 18 seeds across three briefs had one
+// (river_town's seed 41 a 526 m one).
+// NO STREET ENDS INSIDE ANOTHER. A street that stopped 1-5 m short of the one it ran into ended inside that street's
+// pavement and was never joined to it: 13 of metro_v2_test's 17 dead ends, 20 of metro_planned's 29. Now it is carried
+// straight on to a T, or -- where a T would stand too near a junction and be fused into it -- pruned back to its own
+// last junction.
+// Every seed of the round brief and of a coast-clipped one.
+TEST_CASE(city_plan_never_hangs_a_loop_and_never_ends_a_street_inside_another) {
     int seeds = 0;
-    for (int seed = 1; seed <= 12; ++seed) {
-        Brief b = testBrief();
-        b.seed = static_cast<uint32_t>(seed * 7919);
-        const CityPlan plan = generatePlan(b);
-        CHECK(hangingLoops(plan.streets) == 0);
-        ++seeds;
-    }
-    for (int seed = 1; seed <= 4; ++seed) {
-        Brief b = coastBrief();
-        b.seed = static_cast<uint32_t>(seed * 104729);
-        const CityPlan plan = generatePlan(b);
-        CHECK(hangingLoops(plan.streets) == 0);
-        ++seeds;
-    }
+    for (int brief = 0; brief < 2; ++brief)
+        for (int seed = 1; seed <= (brief == 0 ? 12 : 4); ++seed) {
+            Brief b = brief == 0 ? testBrief() : coastBrief();
+            b.seed = static_cast<uint32_t>(seed * (brief == 0 ? 7919 : 104729));
+            const CityPlan plan = generatePlan(b);
+            CHECK(hangingLoops(plan.streets) == 0);
+            CHECK(endsInsideAStreet(plan.streets) == 0);
+            ++seeds;
+        }
     CHECK(seeds == 16);
-}
-
-TEST_CASE(city_plan_never_ends_a_street_inside_another) {
-    // A street that stopped 1-5 m short of the one it ran into ended inside that street's pavement and was
-    // never joined to it: 13 of metro_v2_test's 17 dead ends, 20 of metro_planned's 29. Now it is carried
-    // straight on to a T, or -- where a T would stand too near a junction and be fused into it -- pruned
-    // back to its own last junction. Every seed of the round brief and of a coast-clipped one.
-    for (int seed = 1; seed <= 12; ++seed) {
-        Brief b = testBrief();
-        b.seed = static_cast<uint32_t>(seed * 7919);
-        const CityPlan plan = generatePlan(b);
-        CHECK(endsInsideAStreet(plan.streets) == 0);
-    }
-    for (int seed = 1; seed <= 4; ++seed) {
-        Brief b = coastBrief();
-        b.seed = static_cast<uint32_t>(seed * 104729);
-        const CityPlan plan = generatePlan(b);
-        CHECK(endsInsideAStreet(plan.streets) == 0);
-    }
 }
 
 // NO RAMP LEAVES OR JOINS PAST THE END OF ITS ROAD (ADR-0269). metro_v2_test's radial expressway crossed the ring

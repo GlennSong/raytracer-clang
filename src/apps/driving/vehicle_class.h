@@ -65,6 +65,9 @@ struct VehicleClass {
     Real topSpeed = kUnauthoredTopSpeed;            // m/s
     // Tag NAMES, sorted and without repeats, matched against a lane's allowed tags (design 5.4).
     std::vector<std::string> tags;
+    // It keeps to its lane however near the player it comes: the near tier never hands it to the physics engine
+    // (ADR-0675). For a vehicle whose physics car cannot yet drive its service well (a bus stopping at a kerb).
+    bool laneOnly = false;
 
     // A TRAILER it pulls, when it pulls one (nothing reads these yet). Zero length: no trailer.
     Real trailerLength = 0;      // the trailer's own nose to tail

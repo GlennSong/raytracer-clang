@@ -433,9 +433,9 @@ one scale and fatal at another does not belong in a default.
 
 ```sh
 cmake --build build --target curb_weld_probe
-./build/curb_weld_probe assets/levels/metro_v2_test.json --top 20 --csv /tmp/curb.csv
+./build/curb_weld_probe assets/levels/labs/metro_v2_test.json --top 20 --csv /tmp/curb.csv
 ./build/curb_weld_probe --arena                     # synthetic stars, no level
-./build/curb_weld_probe assets/levels/metro_v2_test.json \
+./build/curb_weld_probe assets/levels/labs/metro_v2_test.json \
     --focus 137.88 205.30 30 --svg /tmp/curb.svg    # look at one junction
 ```
 

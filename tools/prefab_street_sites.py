@@ -7,7 +7,7 @@ along a path. Run it again after changing a layout: it replaces only the entitie
 """
 import json, os
 
-LEVEL = os.path.join(os.path.dirname(__file__), "..", "assets", "levels", "prefab_street.json")
+LEVEL = os.path.join(os.path.dirname(__file__), "..", "assets", "levels", "tests", "prefab_street.json")
 Y = 0.03                      # the paving's top
 FACE = {"+z": 0, "+x": 90, "-z": 180, "-x": 270}   # which way a thing's front (its own +z) points
 

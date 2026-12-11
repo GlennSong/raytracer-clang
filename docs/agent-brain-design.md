@@ -207,7 +207,7 @@ Road-model work this stands on (agreed 2026-11-16):
 
 ### Built (ADR-0441, then ADR-0442, 2026-11-16)
 
-Where to see it: the level `assets/levels/brain_lab.json` (the traffic lab's roads with one resident and no other
+Where to see it: the level `assets/levels/tests/brain_lab.json` (the traffic lab's roads with one resident and no other
 traffic). The glue between the brain library and the city sim is `src/apps/citysim/city_brain.h`; the verbs and the
 drawing are `city_brain_system.h`; the test is `tests/test_brain_lab.cpp`. `python3 tools/brain_lab_probe.py` runs
 the trip in the viewer and takes the pictures, from behind and, where it matters, from above.
@@ -232,7 +232,7 @@ To watch it:
 ```
 cd /home/glennsong/Projects/raytracer-clang/.claude/worktrees/buildings
 cmake --build build-viewer --target viewer
-./build-viewer/viewer assets/levels/brain_lab.json --play
+./build-viewer/viewer assets/levels/tests/brain_lab.json --play
 ```
 
 Console (`<who>` is a resident's name or number; with none, the followed resident): `residents?`, `brain? ana`,

@@ -1,37 +1,36 @@
 #ifndef RT_TESTS_LEVEL_HEAVY_H
 #define RT_TESTS_LEVEL_HEAVY_H
-// THE PUSH RUN'S HEAVY-LEVEL RULE, one list for every level_tests file (ADR-0600, #371): the shipped levels walk
-// (test_levels_playable.cpp) and the crowd and island cases (test_island_brain.cpp, test_bus_study.cpp) skip the same
-// levels on push.
+// THE PUSH RUN'S HEAVY-LEVEL RULE, one rule for every level_tests file (ADR-0600, #371; since ADR-0671 the folder): the
+// shipped levels walk (test_levels_playable.cpp) and the city cases (test_city_brain.cpp, test_bus_study.cpp) skip the
+// same levels on push.
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <string>
+
+#include "../src/engine/asset_root.h"   // levelFile: which folder a level is in
 
 namespace leveltests {
 
-// THE HEAVY LEVELS: over a minute each to build cold on a CI runner (measured on the 2026-09-26 macOS run:
-// metro_mountain 366 s, metro_planned 323 s, island_8_weathered 168 s, island_8_saltwood 159 s, piedmont 99 s --
-// with them the gate never finished inside ctest's 30 minutes, so CI was red on a timeout, not on a finding).
-// island_8_rocky (tracked 2026-10-19) and island_8_nature (2026-10-21) joined them when the push runs timed out
-// again: the island's cold bake is minutes, and four print cases in test_levels_playable.cpp load island_8_nature once it exists.
-// Then (2026-10-22 run, cold, Linux / macOS) piedmont_roads 578 / 418 s, tree_lab 193 s (macOS), scale_lab 169 /
-// 172 s -- and scale_lab grows its hero trees on EVERY load (156 s again warm), in every case that walks the levels.
-// mountain_town_lab (ADR-0323, 2026-11-04) bakes island 8's weathered ground like the island levels: 1093-1134 s
-// cold on Linux, two thirds of the 1800 s cap on its own, and every push run timed out from then until it joined
-// (2026-11-10). The regrade it shows is unit-tested on small ground (test_regrade.cpp); the lab is the island view.
-// RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly workflow runs everything. A level that
-// the push run loads for longer than kPushLoadBudget fails every_shipped_level_loads (kPushLoadBudget, test_levels_playable.cpp), naming itself: join it here.
+// THE HEAVY LEVELS (ADR-0671): every level outside assets/levels/tests/. The tests' levels are ci_town and the small
+// fixtures, built to load in seconds; the scenes (the game's cities, the web gallery) are loaded nightly to show they
+// still load, and the benches in labs/ are never walked. (Was a list of seven by name, measured cold on runners:
+// metro_mountain 366 s, island_8_nature's minutes of bake, mountain_town_lab 1093-1134 s, scale_lab growing its trees
+// on every load -- ADR-0600.) RT_LEVEL_TESTS_SKIP_HEAVY=1 (the push workflow) leaves them out; the nightly runs the
+// scenes. A test level the push run loads for longer than kPushLoadBudget fails every_shipped_level_loads: make it
+// smaller, or it is not a test level.
 inline bool skipHeavy() {
     const char* e = std::getenv("RT_LEVEL_TESTS_SKIP_HEAVY");
     return e && *e && std::string(e) != "0";
 }
 inline bool isHeavyLevel(const std::string& name) {
-    static const char* kHeavy[] = {"metro_mountain.json", "metro_planned.json", "island_8_weathered.json", "piedmont.json",
-                                   "island_8_rocky.json", "island_8_nature.json",
-                                   "tree_lab.json", "scale_lab.json", "mountain_town_lab.json"};
-    for (const char* h : kHeavy) if (name == h || (name.size() > std::strlen(h) && name.compare(name.size() - std::strlen(h), std::string::npos, h) == 0 && name[name.size() - std::strlen(h) - 1] == '/')) return true;
-    return false;
+    if (name.rfind("tests/", 0) == 0) return false;                     // (a walked name: "tests/ci_town.json")
+    if (name.find("lanelab/levels/") != std::string::npos) return false;   // (the road labs: small, walked on push)
+#ifdef RT_SOURCE_DIR
+    const std::string found = engine::levelFile(name, RT_SOURCE_DIR);
+#else
+    const std::string found = engine::levelFile(name);
+#endif
+    return found.find("/levels/tests/") == std::string::npos;
 }
 // A case that loads one level by name: true (and a printed line) when the push run leaves that level out, so the
 // case returns before loading it. The nightly runs it.

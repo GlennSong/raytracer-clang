@@ -5,7 +5,7 @@ Every tool that talks to a viewer imports this -- viewer_ctl, viewer-mcp, citywa
 instead of carrying its own socket code:
 
     import rtctl
-    proc, sock = rtctl.launch("build-viewer/viewer", "assets/levels/river_town.json", log=open("v.log", "wb"))
+    proc, sock = rtctl.launch("build-viewer/viewer", "assets/levels/labs/river_town.json", log=open("v.log", "wb"))
     print(rtctl.send(sock, "camera?", timeout=900))    # the first reply waits out the level load
     rtctl.stop(proc)
 

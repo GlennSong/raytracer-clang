@@ -8,6 +8,7 @@
 
 #include "driving_test_roads.h"   // modelOf: the road model of a lane table laid by hand
 #include "apps/driving/driving.h"
+#include "apps/driving/things.h"
 #include "apps/driving/traffic_state.h"
 #include "engine/procgen/city/polyline.h"
 
@@ -597,4 +598,65 @@ TEST_CASE(driving_traffic_same_whatever_the_storage_order) {
     for (const std::vector<Car>& order : orders) CHECK(placeAll(order) == hash);
     std::vector<Car> fewer(cars.begin() + 1, cars.end());
     CHECK(placeAll(fewer) != hash);
+}
+
+// THE THINGS BESIDE EACH PATH, MEASURED ONCE A TICK (#395, things.h ThingGrid::onPath): a driver reading the grid's lists
+// sees exactly the thing it saw measuring every thing near its path itself, and the thing it sees with no grid at all.
+// 400 things scattered over a 3 by 3 grid's roads (people, cars, some moving across), every lane and connector looked
+// along from three places, with a path after it, at three body widths -- one wider than the lists were made for, which
+// looks the old way.
+TEST_CASE(driving_thing_ahead_same_from_the_grids_lists) {
+    const driving_test::TestRoads t = driving_test::gridRoads(3, 3);
+    const engine::LaneGraph& roads = t.model.laneLevel;
+    engine::Vec2 lo(1e9, 1e9), hi(-1e9, -1e9);
+    for (const engine::Vec2& q : roads.points) {
+        lo = engine::Vec2(std::min(lo.x, q.x), std::min(lo.y, q.y));
+        hi = engine::Vec2(std::max(hi.x, q.x), std::max(hi.y, q.y));
+    }
+    uint64_t rng = 395;
+    const auto next = [&]() {
+        rng = rng * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<Real>((rng >> 11) & 0xFFFFF) / Real(0xFFFFF);
+    };
+    std::vector<RoadThing> things;
+    for (uint32_t i = 0; i < 400; ++i) {
+        RoadThing th;
+        th.id = 1000 + i;
+        th.at = engine::Vec2(lo.x - 10 + next() * (hi.x - lo.x + 20), lo.y - 10 + next() * (hi.y - lo.y + 20));
+        th.halfAcross = next() < 0.7 ? Real(0.3) : Real(0.9);
+        if (next() < 0.5) th.velocity = engine::Vec2(next() * 3 - 1.5, next() * 3 - 1.5);
+        things.push_back(th);
+    }
+    const Real clearance = 0.5, listedFor = 1.2 + clearance;
+    ThingGrid listed, unlisted;
+    listed.build(things, roads, listedFor);
+    unlisted.build(things, roads);
+    int looks = 0, found = 0, differ = 0, fromLists = 0;
+    for (uint32_t p = 0; p < roads.paths.size(); ++p) {
+        const engine::PathId pid(p);
+        if (roads.paths[p].curve.count < 2) continue;
+        if (listed.onPath(pid, listedFor)) ++fromLists;
+        const std::vector<engine::PathId> after{engine::PathId((p * 7 + 3) % static_cast<uint32_t>(roads.paths.size()))};
+        for (const Real half : {Real(0.9), Real(1.2), Real(1.6)})
+            for (const Real frac : {Real(0), Real(0.4), Real(0.8)}) {
+                const Real along = roads.paths[p].length * frac;
+                const ThingAhead a = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, &listed);
+                const ThingAhead b = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, &unlisted);
+                const ThingAhead c = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, nullptr);
+                ++looks;
+                found += a.found ? 1 : 0;
+                for (const ThingAhead* o : {&b, &c})
+                    if (a.found != o->found || a.id != o->id || a.distance != o->distance || a.side != o->side ||
+                        a.speed != o->speed || a.roomToPass != o->roomToPass || a.passOffset != o->passOffset || a.path != o->path)
+                        ++differ;
+            }
+    }
+    std::printf("    [things] %d looks along %zu paths (%d with a list), %d found a thing, %d differ\n", looks,
+                roads.paths.size(), fromLists, found, differ);
+    CHECK(looks > 100);
+    CHECK(found > looks / 10);
+    CHECK(differ == 0);
+    CHECK(fromLists > 0);
+    CHECK(!listed.onPath(engine::PathId(0), listedFor + 0.1));   // (wider than the lists were made for: none)
+    CHECK(!unlisted.onPath(engine::PathId(0), 0));
 }

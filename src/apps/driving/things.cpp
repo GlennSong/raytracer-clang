@@ -184,11 +184,12 @@ OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engi
     return best;
 }
 
-void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads) {
+void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach) {
     if (roads_ != &roads || pathCount_ != roads.paths.size()) {
         roads_ = &roads;
         pathCount_ = roads.paths.size();
         pathBoxes_.resize(pathCount_);
+        pathCells_.clear();
         for (std::size_t i = 0; i < pathCount_; ++i) {
             const engine::Path& P = roads.paths[i];
             PathBox b;
@@ -198,7 +199,24 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
                 b.hi = engine::Vec2(std::max(b.hi.x, q.x), std::max(b.hi.y, q.y));
             }
             pathBoxes_[i] = b;
+            if (P.curve.count < 2) continue;
+            // (its segments' cells, each path once in a cell)
+            std::vector<uint64_t> keys;
+            for (uint32_t k = P.curve.first; k + 1 < P.curve.end(); ++k) {
+                const engine::Vec2 a = roads.points[k], e = roads.points[k + 1];
+                boxCells(static_cast<int64_t>(std::floor(std::min(a.x, e.x) / kCell)),
+                         static_cast<int64_t>(std::floor(std::max(a.x, e.x) / kCell)),
+                         static_cast<int64_t>(std::floor(std::min(a.y, e.y) / kCell)),
+                         static_cast<int64_t>(std::floor(std::max(a.y, e.y) / kCell)), keys);
+            }
+            std::sort(keys.begin(), keys.end());
+            keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+            for (const uint64_t key : keys) pathCells_[key].push_back(static_cast<uint32_t>(i));
         }
+        onPath_.assign(pathCount_, {});
+        listed_.clear();
+        stamp_.assign(pathCount_, 0);
+        stampNow_ = 0;
     }
     for (std::pair<const uint64_t, std::vector<uint32_t>>& c : cells_) c.second.clear();
     count_ = things.size();
@@ -208,6 +226,40 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
         widest_ = std::max(widest_, th.halfAcross);
         cells_[key(static_cast<int64_t>(std::floor(th.at.x / kCell)), static_cast<int64_t>(std::floor(th.at.y / kCell)))].push_back(i);
     }
+    // THE LISTS (onPath): each thing measured once against each path whose line comes within reach of it
+    for (const uint32_t p : listed_) onPath_[p].clear();
+    listed_.clear();
+    driverReach_ = driverReach;
+    if (driverReach < 0) return;
+    for (uint32_t i = 0; i < things.size(); ++i) {
+        const RoadThing& th = things[i];
+        const Real reach = driverReach + th.halfAcross + kComingWiden;
+        if (++stampNow_ == 0) {   // (the stamps wrapped: start them again)
+            std::fill(stamp_.begin(), stamp_.end(), 0);
+            stampNow_ = 1;
+        }
+        const int64_t x0 = static_cast<int64_t>(std::floor((th.at.x - reach) / kCell)), x1 = static_cast<int64_t>(std::floor((th.at.x + reach) / kCell));
+        const int64_t z0 = static_cast<int64_t>(std::floor((th.at.y - reach) / kCell)), z1 = static_cast<int64_t>(std::floor((th.at.y + reach) / kCell));
+        for (int64_t x = x0; x <= x1; ++x)
+            for (int64_t z = z0; z <= z1; ++z) {
+                const std::unordered_map<uint64_t, std::vector<uint32_t>>::const_iterator cell = pathCells_.find(key(x, z));
+                if (cell == pathCells_.end()) continue;
+                for (const uint32_t p : cell->second) {
+                    if (stamp_[p] == stampNow_) continue;
+                    stamp_[p] = stampNow_;
+                    if (beyond(engine::PathId{p}, th.at, reach)) continue;
+                    const OnLine on = nearestOn(roads, engine::PathId{p}, th.at);
+                    if (on.away < 0 || on.away > reach) continue;
+                    if (onPath_[p].empty()) listed_.push_back(p);
+                    onPath_[p].push_back({i, on});
+                }
+            }
+    }
+}
+
+const std::vector<ThingGrid::OnPath>* ThingGrid::onPath(engine::PathId path, Real reach) const {
+    if (driverReach_ < 0 || reach > driverReach_ || path.index >= onPath_.size()) return nullptr;
+    return &onPath_[path.index];
 }
 
 // A HAIR OF SLACK in ThingGrid::beyond (ADR-0534): a point the centre line itself would measure exactly at the reach is
@@ -275,37 +327,29 @@ ThingAhead findThingAhead(const engine::LaneGraph& roads, engine::PathId path, R
             continue;
         }
         const engine::Vec2 first = roads.points[P.curve.first];
-        // (only the things near the path's line can be in its way: no farther from it than my reach across and the
-        // coming widening, nearestOn's test below; a metre of slack over the cells' edges. A disc round the path's start
-        // as wide as the path is long, ADR-0534, held every one of them too, and twice as many more: ADR-0564)
-        const bool someOnly = grid && grid->nearPath(pid, myHalfWidth + clearance + grid->widest() + kComingWiden + kNearPathSlack, nearby);
-        const std::size_t looked = someOnly ? nearby.size() : things.size();
-        for (std::size_t n = 0; n < looked; ++n) {
-            const RoadThing& th = things[someOnly ? nearby[n] : n];
+        // ONE THING, where it lies on this path's line: is it in my way, nearer than the best so far?
+        const auto consider = [&](const RoadThing& th, const OnLine& on) {
             const Real across = myHalfWidth + th.halfAcross + clearance;
-            if ((th.at - first).length() > P.length + across) continue;
-            // (farther from the path's box than across and the coming widening: nearestOn would put it beyond them too)
-            if (grid && grid->beyond(pid, th.at, across + kComingWiden)) continue;
-            const OnLine on = nearestOn(roads, pid, th.at);
-            if (on.away < 0 || on.away > across + kComingWiden) continue;
+            if ((th.at - first).length() > P.length + across) return;
+            if (on.away < 0 || on.away > across + kComingWiden) return;
             // beside the path's stretch, not off one of its ends
-            if (on.away > std::fabs(on.side) + clearance) continue;
+            if (on.away > std::fabs(on.side) + clearance) return;
             const Real lateral = on.side - myOffset;
             const Real d = start + on.along - th.halfAcross;
             if (std::fabs(lateral) > across) {
                 // not in my way yet: is it coming into it? Moving toward my line, reaching my side of it before I reach
                 // it, and a little after (kComingMargin)
-                if (std::fabs(lateral) > across + kComingWiden) continue;
+                if (std::fabs(lateral) > across + kComingWiden) return;
                 const engine::Vec2 dir = roads.directionAt(pid, on.along);
                 const Real toward = th.velocity.x * dir.y - th.velocity.y * dir.x;   // (+ toward the kerb side)
-                if (!(lateral * toward < 0)) continue;
+                if (!(lateral * toward < 0)) return;
                 const Real theirs = (std::fabs(lateral) - across) / std::fabs(toward);
                 const Real mine = std::max(Real(0), d) / std::max(mySpeed, kComingSlowest);
-                if (theirs > mine + kComingMargin) continue;
+                if (theirs > mine + kComingMargin) return;
             }
-            if (start + on.along + th.halfAcross < 0) continue;   // behind my front
-            if (d > reach) continue;
-            if (best.found && d >= best.distance) continue;
+            if (start + on.along + th.halfAcross < 0) return;   // behind my front
+            if (d > reach) return;
+            if (best.found && d >= best.distance) return;
             const engine::Vec2 dir = roads.directionAt(pid, on.along);
             best.found = true;
             best.id = th.id;
@@ -325,6 +369,25 @@ ThingAhead findThingAhead(const engine::LaneGraph& roads, engine::PathId path, R
             best.passOffset = !best.roomToPass ? Real(0)
                               : leftFits && (!rightFits || std::fabs(left) <= std::fabs(right)) ? left
                                                                                                   : right;
+        };
+        // (the things beside the path, measured once this tick by the grid, #395; otherwise measured here)
+        if (const std::vector<ThingGrid::OnPath>* listed = grid ? grid->onPath(pid, myHalfWidth + clearance) : nullptr) {
+            for (const ThingGrid::OnPath& o : *listed) consider(things[o.thing], o.on);
+            start += P.length;
+            continue;
+        }
+        // (only the things near the path's line can be in its way: no farther from it than my reach across and the
+        // coming widening, nearestOn's test below; a metre of slack over the cells' edges. A disc round the path's start
+        // as wide as the path is long, ADR-0534, held every one of them too, and twice as many more: ADR-0564)
+        const bool someOnly = grid && grid->nearPath(pid, myHalfWidth + clearance + grid->widest() + kComingWiden + kNearPathSlack, nearby);
+        const std::size_t looked = someOnly ? nearby.size() : things.size();
+        for (std::size_t n = 0; n < looked; ++n) {
+            const RoadThing& th = things[someOnly ? nearby[n] : n];
+            const Real across = myHalfWidth + th.halfAcross + clearance;
+            if ((th.at - first).length() > P.length + across) continue;
+            // (farther from the path's box than across and the coming widening: nearestOn would put it beyond them too)
+            if (grid && grid->beyond(pid, th.at, across + kComingWiden)) continue;
+            consider(th, nearestOn(roads, pid, th.at));
         }
         start += P.length;
     }
