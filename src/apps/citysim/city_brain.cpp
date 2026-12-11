@@ -1,4 +1,5 @@
 #include "city_brain.h"
+#include "needs.h"
 #include "../../sim_phase.h"   // the guard on shared mutators, the tick's plans at once (ADR-0560)
 
 #include "brain_people.h"   // placeMarkerSpec: a place's marker (ADR-0491)
@@ -17,6 +18,7 @@
 #include "../../engine/scripting/script_vm.h"
 #include "brain/scripting/brain_lua.h"
 #include "scripting/travel_lua.h"
+#include "scripting/needs_lua.h"
 #endif
 
 #include <algorithm>
@@ -143,6 +145,8 @@ struct CityBrain::Impl {
     const engine::RoadModel* model = nullptr;
     driving::Driving* d = nullptr;
     TravelCatalog travel;
+    // EVERY PERSON'S METERS AND TRAITS (needs.lua, ADR-0679): kept lazily, settled when what they do changes
+    citysim::Needs needs;
     brain::BehaviourSet behaviours;
     brain::BrainTable table;
     // the intents a day's trip to a seat, a group or a park wants (brain.lua; -1: the table has none, ADR-0512)
@@ -2058,6 +2062,7 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     p.setOutTick = tickNumber;
     p.dayMarker = marker;
     a.activity = s.activity;
+    needs.setActivity(who, a.activity, sim.clockTotalHours_);
     // WHAT THEY WANT AT IT (ADR-0512): on the pick's seat or track (use_spot), in its group (join_group), outside at a
     // park (be_outside_at); else their own intent, indoors at a place
     brain::IntentKind kind = p.intentKind;
@@ -2089,6 +2094,7 @@ bool CityBrain::Impl::fireDay(AgentId who, GoalEvent e) {
     a.goal = next;
     a.goalHours = 0;
     a.activity = t.state(next).activity;
+    needs.setActivity(who, a.activity, sim.clockTotalHours_);
     people[who].dayMarker = -1;
     people[who].dayAsleep = false;
     dayGateOf[who] = 0;
@@ -2275,6 +2281,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     }
 
     // THE DATA: the ways of travelling and the states
+    im.needs.setCatalog(citysim::defaultNeedsCatalog());   // (needs.lua's, read below where there is scripting)
 #ifdef RT_ENABLE_SCRIPTING
     {
         const std::string code = engine::loadScriptCode("travel.lua", "");
@@ -2282,6 +2289,17 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         std::string err;
         if (code.empty() || !vm.doString(code, &err) || !engine::loadTravelCatalog(vm, im.travel, &err))
             return refuse("travel.lua: " + (code.empty() ? std::string("not found") : err));
+    }
+    {   // THE METERS (needs.lua, ADR-0679): the built-in catalog when the file is not there or does not read
+        const std::string code = engine::loadScriptCode("needs.lua", "");
+        engine::ScriptVM vm;
+        std::string err;
+        citysim::NeedsCatalog cat;
+        if (!code.empty() && vm.doString(code, &err) && engine::loadNeedsCatalog(vm, cat, &err)) {
+            im.needs.setCatalog(std::move(cat));
+        } else if (!code.empty()) {
+            LOG_WARN << "[brain] " << err << " (using the built-in needs)";
+        }
     }
     brain::BrainSpec spec;
     {
@@ -2559,6 +2577,16 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     // EACH BODY SHOWN OR HIDDEN BY THE STATE IT BEGINS IN (indoors at home: hidden). It was done by each tick's step of
     // everybody; since ADR-0496 a person at home with nothing to do is never stepped, and stood on their spot all day.
     for (AgentId who = 0; who < im.people.size(); ++who) im.showBody(who);
+    // THEIR METERS, from who they are (the same person, the same start), doing what their day begins with
+    im.needs.resize(im.people.size());
+    for (AgentId who = 0; who < im.people.size(); ++who) {
+        if (im.people[who].agent < 0) {
+            im.needs.begin(who, static_cast<uint32_t>(who), sim.clockTotalHours_, Agent::Activity::AtHome);
+            continue;
+        }
+        const Agent& a = im.agentOf(who);
+        im.needs.begin(who, a.brain, sim.clockTotalHours_, a.activity);
+    }
     if (im.counts.warmStarted > 0)
         LOG_INFO << "[brain] " << im.counts.warmStarted << " of " << im.people.size()
                  << " residents begin already where their day sent them (left home before the start hour, ADR-0678)";
@@ -2644,6 +2672,12 @@ std::string CityBrain::attentionText() const {
     return std::to_string(far) + " far; near: " + std::to_string(inRing) + " within " + fmt("%.0f m", im.sim.pedPromoteRadius) +
            ", " + std::to_string(between) + " not yet lowered, " + std::to_string(held) + " held by a director; " +
            std::to_string(car) + " of the near in a car";
+}
+
+std::string CityBrain::needsText() const {
+    const Impl& im = *impl_;
+    if (!im.machine) return "no brain";
+    return im.needs.census(im.sim.clockTotalHours_);
 }
 
 std::string CityBrainCost::describe() const {
@@ -2948,6 +2982,7 @@ std::string CityBrain::describe(int who) const {
         ++bit;
     }
     s += " | traits: " + (has.empty() ? std::string("none") : has);
+    s += " | needs: " + im.needs.line(static_cast<std::size_t>(who), im.sim.clockTotalHours_);
     if (im.machine->counts().errors > 0) s += std::string(" | last error: ") + im.machine->lastError();
     if (!person.reason.empty()) s += " | planned because: " + person.reason;
     return s;

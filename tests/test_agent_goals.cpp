@@ -7,6 +7,7 @@
 #include "../src/apps/citysim/scripting/place_kinds_lua.h"
 #include "../src/apps/citysim/scripting/people_lua.h"
 #include "../src/apps/citysim/scripting/travel_lua.h"
+#include "../src/apps/citysim/scripting/needs_lua.h"
 #include "../src/engine/scripting/script_vm.h"
 
 #include <cmath>
@@ -421,4 +422,79 @@ TEST_CASE(people_lua_carries_the_dodge_tuning) {
     CHECK(loadPeopleCatalog(plain, d, &err));
     CHECK_APPROX(d.dodge.freezeShare, engine::DodgeTuning().freezeShare, 1e-12);
     CHECK_APPROX(d.dodge.throwCap, engine::DodgeTuning().throwCap, 1e-12);
+}
+
+// A PERSON'S METERS (needs.h, ADR-0679): needs.lua is the built-in catalog, read the same; a broken file refuses.
+TEST_CASE(needs_lua_is_the_built_in_needs) {
+    ScriptVM vm;
+    std::string err;
+    std::ifstream f("assets/scripts/needs.lua");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    CHECK(!ss.str().empty());
+    CHECK(vm.doString(ss.str(), &err));
+    citysim::NeedsCatalog lua;
+    const bool ok = loadNeedsCatalog(vm, lua, &err);
+    if (!ok) std::printf("    %s\n", err.c_str());
+    CHECK(ok);
+    const std::string a = lua.describe(), b = citysim::defaultNeedsCatalog().describe();
+    if (a != b) std::printf("    LUA:\n%s\n    C++:\n%s\n", a.c_str(), b.c_str());
+    CHECK(a == b);
+    CHECK(lua.need("hunger") >= 0 && lua.trait("discipline") >= 0);
+    // refused: an activity that does not exist, a mark outside 0..1, a meter listed twice
+    for (const char* bad : {"needs = { order = {'x'}, x = { per_hour = { at_the_moon = 1 } } }",
+                            "needs = { order = {'x'}, x = { low = 1.5 } }",
+                            "needs = { order = {'x', 'x'}, x = {} }",
+                            "needs = { order = {} }"}) {
+        ScriptVM v;
+        std::string e;
+        citysim::NeedsCatalog c;
+        CHECK(v.doString(bad, &e));
+        CHECK(!loadNeedsCatalog(v, c, &e));
+    }
+    // a new meter is a line of Lua
+    ScriptVM v;
+    std::string e;
+    citysim::NeedsCatalog c;
+    CHECK(v.doString("needs = { order = {'hygiene'}, hygiene = { low = 0.2, per_hour = { default = -0.1, at_home = 0.5 } } }", &e));
+    CHECK(loadNeedsCatalog(v, c, &e) && c.needs.size() == 1 && c.needs[0].perHour[0] == 0.5f && c.needs[0].perHour[2] == -0.1f);
+}
+
+TEST_CASE(meters_run_on_by_what_a_person_does) {
+    citysim::Needs n;
+    n.setCatalog(citysim::defaultNeedsCatalog());
+    n.resize(1000);
+    const int hunger = n.catalog().need("hunger"), energy = n.catalog().need("energy");
+    const int discipline = n.catalog().trait("discipline");
+    for (std::size_t who = 0; who < 1000; ++who) n.begin(who, static_cast<uint32_t>(who * 2654435761u), 8.0, citysim::Activity::AtWork);
+    // the same person, the same start
+    citysim::Needs m;
+    m.setCatalog(citysim::defaultNeedsCatalog());
+    m.resize(1);
+    m.begin(0, 7u * 2654435761u, 8.0, citysim::Activity::AtWork);
+    CHECK(m.value(0, hunger, 8.0) == n.value(7, hunger, 8.0) && m.trait(0, discipline) == n.trait(7, discipline));
+    // traits in their range, most near `mostly`
+    double sum = 0;
+    for (std::size_t who = 0; who < 1000; ++who) {
+        const float d = n.trait(who, discipline);
+        CHECK(d >= 0.2f && d <= 1.0f);
+        sum += d;
+    }
+    CHECK(sum / 1000.0 > 0.6 && sum / 1000.0 < 0.8);   // (a triangle on 0.2..1 peaking at 0.85: mean 0.68)
+    // at work hunger drains at its default rate; it never goes below 0
+    m.set(0, hunger, 0.8f, 8.0);
+    CHECK(std::fabs(m.value(0, hunger, 10.0) - (0.8f - 2 * 0.15f)) < 1e-4);
+    CHECK(m.value(0, hunger, 30.0) == 0.0f);
+    // when it will be low: (0.8 - 0.3) / 0.15 hours from 8:00
+    CHECK(std::fabs(m.lowAt(0, hunger, 8.0) - (8.0 + 0.5 / 0.15)) < 1e-4);
+    // lunch refills it; the change is settled at the moment they switch
+    m.setActivity(0, citysim::Activity::Lunch, 10.0);
+    CHECK(std::fabs(m.value(0, hunger, 10.5) - (0.5f + 0.5f * 0.9f)) < 1e-4);
+    CHECK(m.value(0, hunger, 20.0) == 1.0f);
+    // at home energy comes back, and it is not falling there: never low at this rate
+    m.set(0, energy, 0.2f, 20.0);
+    m.setActivity(0, citysim::Activity::AtHome, 20.0);
+    CHECK(m.low(0, energy, 20.0) && !m.low(0, energy, 21.0));
+    CHECK(m.lowAt(0, energy, 21.0) > 1e30);
+    CHECK(n.census(8.0).find("hunger mean") != std::string::npos);
 }

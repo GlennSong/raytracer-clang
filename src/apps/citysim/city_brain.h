@@ -369,6 +369,8 @@ public:
     void insidePlaces(std::unordered_map<PlaceId, PlaceInside>& out) const;
     // Who is far, and why each near person is near (`brain? attention`).
     std::string attentionText() const;
+    // EVERYONE'S METERS (needs?, ADR-0679): each meter's mean and how many are low, each trait's mean and range
+    std::string needsText() const;
     brain::BrainTime now() const;
     std::vector<BrainPlanLeg> planLegs(int who = 0) const;
 

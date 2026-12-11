@@ -102,6 +102,13 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
     ctx.commands->add("residents?", "residents?",
                       "Every resident with the agent brain: name, household, what they are doing and where.",
                       [this](const engine::ControlCommand&) { return residentsLine(); }, kOwner);
+    ctx.commands->add("needs?", "needs?",
+                      "Everyone's meters (needs.lua, ADR-0679): each one's mean and how many are low, each trait's mean "
+                      "and range. One person's: brain? <who>.",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          return b && b->hasResident() ? "ok " + b->needsText() : std::string(kNoBrain);
+                      }, kOwner);
     ctx.commands->add("markers?", "markers?",
                       "Every marker of the level: its name, street, station, kerb and where a person stands at it.",
                       [this](const engine::ControlCommand&) { return markersLine(); }, kOwner);

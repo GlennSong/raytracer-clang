@@ -654,6 +654,7 @@ add_library(citysim STATIC
     src/apps/citysim/control_policy_file.cpp   # the shared control placement policy, read from its files (ADR-0422)
     src/apps/citysim/city_goals.cpp
     src/apps/citysim/city_roles.cpp
+    src/apps/citysim/needs.cpp          # a person's meters and traits (needs.lua, ADR-0679)
     src/apps/citysim/activities.cpp
     src/apps/citysim/rail_sim.cpp   # trains on the road builder's tracks: lines, timetable, carriage poses
     src/apps/citysim/city_rail_riders.cpp   # people taking the train: stations on the streets, who is where
@@ -690,6 +691,7 @@ if(RT_ENABLE_SCRIPTING)
         src/apps/citysim/scripting/agent_goals.cpp
         src/apps/citysim/scripting/activities_lua.cpp
         src/apps/citysim/scripting/roles_lua.cpp
+        src/apps/citysim/scripting/needs_lua.cpp
         src/apps/citysim/scripting/place_kinds_lua.cpp
         src/apps/citysim/scripting/people_lua.cpp
         # (travel_lua.cpp, travel.lua's reader, is compiled in the `brain` library with the planner it reads for)

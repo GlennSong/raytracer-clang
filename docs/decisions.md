@@ -31173,3 +31173,20 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 **Known.** A driver warm-started at work has left the household car at home: their trip home is planned from where the car stands. Nobody begins part-way along a trip; the quarter hour's leavers are the street's first walkers.
 
 **Result.** ci_town: 763 of 1,823 residents begin where their day sent them. test_city_brain passes (2/2). Runs that start before 6:30 are unchanged; runs that start later no longer match their earlier final state hashes.
+
+## ADR-0679: Every person has meters (energy, hunger, social, fun) and a discipline, named in needs.lua
+
+**Glossary.** *Meter*: a number per person from 0 (empty) to 1 (full) that rises or falls by the hour depending on what they are doing, with a *low mark* below which the need presses. *Trait*: a fixed number per person, drawn once with the population. *Discipline*: the trait for doing the necessary things (work, school, getting home); in place of money. *Activity*: the day's seven labels (at home, commuting, at work, returning, shopping, outing, lunch).
+
+**Context.** The first step of the fluid-days plan (`~/.claude/plans/fluid-goals.md`). Glenn, 2026-12-11: "we should have meters like the ones in the sims... energy (tiredness), social (meeting up with people), hunger (go out to cafes), fun (shopping, sunbathing, etc)", and "a discipline for doing the necessary things in life which would mostly drive the agents to go to work or school". He agreed the meters live in C++ and the data names them, "because then we could add new meters down the line".
+
+**Decision.**
+- `assets/scripts/needs.lua` names the meters and traits and gives each meter's low mark, start range and rate per hour for each activity (`default` for the rest). It names each trait's range and where most people are. A new meter is a new entry in the file. `defaultNeedsCatalog` is the built-in copy, and a test keeps the two equal (`needs_lua_is_the_built_in_needs`). The loader refuses an unknown activity, a mark outside 0..1, or a meter listed twice.
+- `citysim::Needs` (`needs.h`) stores everyone's meters together and lazily. Each person's values are kept as of one moment, along with the activity they have been doing since. A read adds the rate times the hours since, clamped to 0..1. A change of activity settles the meters and starts the new rates. When a meter will cross its low mark is worked out by arithmetic (`lowAt`), so the later steps can wake a person then instead of checking each tick. Nothing is done a tick for anyone: the island's 100k cost nothing.
+- Starting values and traits come from the person's own hash (`Agent::brain`) on the engine's one random stream (`ProcRng`, its own salt). The same person starts the same. A trait is drawn on a triangle over its range peaking at `mostly`: discipline is 0.2..1, mostly 0.85, mean about 0.68.
+- The brain (`CityBrain`) holds them. It loads needs.lua beside travel.lua, begins everyone after the setup (after the warm start, ADR-0678, so a warm-started worker begins at work), and settles them where it changes a person's activity (`setOut`, `fireDay`).
+- Seen: `brain? <who>` ends with their meters and traits; `needs?` gives each meter's mean and how many are low, and each trait's mean and range.
+
+**Known.** The rates hang off the day's seven activities for now. The plan's next step moves refilling onto the activities (`refills` on each `activities.lua` row: a cafe refills hunger, a bar social), leaving these rates as the steady drain. Nothing reads the meters yet to choose; that is the next step (the one chooser). needs.lua is read at load; editing it while the viewer runs is owed (with the rest of the brain's files).
+
+**Result.** ci_town at 7:45: 1,823 people, energy mean 0.80, hunger 0.65, social 0.71, fun 0.64, none low; discipline mean 0.68 (0.22..1.00). After an hour at 24-minute days: 35 hungry, 107 low on fun. Behaviour and final state hashes are unchanged (nothing chooses by the meters yet). test_agent_goals 13/13.
