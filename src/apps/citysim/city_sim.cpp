@@ -3926,7 +3926,7 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         Agent& a = agents_[static_cast<std::size_t>(ki)];
         if (!a.moving) {
             a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0);
-            a.lateralSpeed = 0; a.passSide = 0; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
+            a.lateralSpeed = 0; a.passSide = 0; a.passWhat = -1; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
         }
     }
     // THE LEAN, A PHASE ON THE JOB POOL (ADR-0567): each walker looks round from the sensed snapshot (made above) and the
@@ -3989,28 +3989,49 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             // snapshot last had it — so two approaching walkers part early and
             // smoothly. The answer is COMMITTED (leanTarget) until the next
             // think. Poles are static and eternal: no memory needed.
-            Real bias = 0; bool saw = false;
-            auto consider = [&](const Vec2& p) {
+            // ONLY WHAT IS IN THE WAY (#406; Glenn: "he's really hellbent on walking into the path of every tree on the
+            // street"): a thing counts when it stands on the line the walker is walking now (its lean), within its own
+            // clearance and half a body of it -- a lamp or a tree beside the line is walked past, not steered from. The
+            // nearest such thing is passed on the side away from it (the side with more room), by just enough to clear
+            // it, and that side is KEPT while it is that thing being passed. (Every body and pole in the 69-degree cone
+            // pushed the walker before, summed into one side: a tree row by the kerb and a lamp opposite set it leaning,
+            // and it went on leaning into the next tree.)
+            constexpr Real kHalfBody = 0.3;
+            bool saw = false, anyInView = false;
+            Real bestFd = kPedVisionRange, bestS = 0, bestNeed = 0;
+            int32_t bestId = -1;
+            const auto consider = [&](const Vec2& p, Real clearance, int32_t id) {
                 if (!engine::sees(cone, p)) return;
-                Real fd = engine::forwardDistance(cone, p);
+                const Real fd = engine::forwardDistance(cone, p);
                 if (fd <= 0.1 || fd >= kPedVisionRange) return;
+                anyInView = true;
+                const Real s = dot(p - a.pos, rightv);   // where it stands across the path line (+ to the right)
+                const Real need = clearance + kHalfBody;
+                if (std::fabs(s - a.lateralOffset) >= need) return;   // (beside the line it walks: no matter)
                 saw = true;
-                Real side = (a.pos.x - p.x) * rightv.x + (a.pos.y - p.y) * rightv.y;
-                Real w = (kPedVisionRange - fd) / kPedVisionRange;   // nearer -> stronger
-                bias += (side >= 0 ? 1.0 : -1.0) * w;                // pass on the side I'm on
+                if (fd < bestFd) { bestFd = fd; bestS = s; bestNeed = need; bestId = id; }
             };
             for (const engine::TrackedBody& t : a.memory.tracks()) {
                 if (t.confidence < kMemoryActConfidence) continue;
-                consider(t.pos + t.vel * kPedAnticipation);
+                consider(t.pos + t.vel * kPedAnticipation, kPedBodyMin, t.id);
             }
-            forObstaclesNear(a.pos, kPedVisionRange + 1.0, [&](const StaticObstacle& o) { consider(o.p); });   // poles, furniture
-            // ONE SIDE, KEPT (#406): the side to pass on is chosen when something first comes into view, and kept while
-            // anything is in view -- re-chosen every think from the sum of what is ahead, it flipped as the walker
-            // drifted across a pole's line, or as a pole on one side and a bin on the other came nearer in turn
-            if (!saw) a.passSide = 0;
-            else if (a.passSide == 0) a.passSide = static_cast<int8_t>(bias >= 0 ? 1 : -1);
-            a.leanTarget = a.passSide == 0 ? Real(0)
-                                           : static_cast<Real>(a.passSide) * std::clamp(std::fabs(bias), Real(0.35), Real(1)) * kPedMaxLateral;
+            forObstaclesNear(a.pos, kPedVisionRange + 1.0, [&](const StaticObstacle& o) {   // poles, furniture, trees
+                consider(o.p, o.clearance, (1 << 30) + static_cast<int32_t>(&o - staticObstacles_.data()));
+            });
+            if (saw) {
+                if (bestId != a.passWhat) {   // a new thing in the way: the side away from it
+                    a.passWhat = bestId;
+                    a.passSide = static_cast<int8_t>(bestS >= a.lateralOffset ? -1 : 1);
+                }
+                const Real clear = a.passSide > 0 ? bestS + bestNeed : bestS - bestNeed;
+                a.leanTarget = std::clamp(clear, -kPedMaxLateral, kPedMaxLateral);
+            } else {
+                // CLEAR: keep the line it is on while there is anything about (step aside and walk on straight), drift
+                // back to the path only once nothing is in view
+                a.passSide = 0;
+                a.passWhat = -1;
+                a.leanTarget = anyInView ? a.lateralOffset : Real(0);
+            }
             // Held at a signal (advance() parked us at the kerb, speed 0,
             // Waiting): keep the honest red ring rather than repainting Walking.
             if (!(a.speed == 0 && a.state == Agent::State::Waiting))
@@ -4292,12 +4313,27 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             clearOfPolesAndPlayer(agents_[static_cast<std::size_t>(active_[static_cast<std::size_t>(k)])]);
         });
     };
+    // (where each walker stood before the berth passes: what they move it by is KEPT below)
+    pushedFrom_.resize(agents_.size());
+    for (int k : active_) pushedFrom_[static_cast<std::size_t>(k)] = agents_[static_cast<std::size_t>(k)].pos;
     clearAll();
     // ...a pass at a time with the poles' and the player's berth, which hold last (a hard rule:
     // walkers_keep_a_wide_berth_around_the_player); the two settle together
     for (int pass = 0; pass < 4; ++pass) {
         relaxWalkers(kRelaxPassesWithPoles);
         clearAll();
+    }
+    // THE BERTH IS KEPT (#406): its sideways part goes into the walker's lean, and its sideways speed toward what pushed
+    // it stops. A walker's place is rebuilt from its path and lean every tick, so a push left out of the lean was undone
+    // on the next tick and done again on the one after: a walker brushing a tree pit was shoved 0.5 m off it and back
+    // in a few frames
+    for (int k : active_) {
+        Agent& a = agents_[static_cast<std::size_t>(k)];
+        if (!a.moving || a.leanRight.lengthSquared() < 0.5) continue;
+        const Real side = dot(a.pos - pushedFrom_[static_cast<std::size_t>(k)], a.leanRight);
+        if (std::fabs(side) < 1e-6) continue;
+        a.lateralOffset += side;
+        if (static_cast<Real>(a.lateralSpeed) * side < 0) a.lateralSpeed = 0;
     }
 
 

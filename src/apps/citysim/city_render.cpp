@@ -1643,6 +1643,17 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             if (r.drawClass == engine::DrawClass::Furniture) furniture.push_back(engine::Vec2(t.position.x, t.position.z));
         });
         sim_.addStaticObstacles(furniture, 0.75);
+        // ...and the STREET TREES in their pits (drawn as scenery, so not furniture above: walkers went straight through
+        // them, #406; Glenn: "he's really hellbent on walking into the path of every tree on the street"). A pit is
+        // 1.4 m square: its half for clearance
+        std::size_t treeCount = 0;
+        world.each<engine::StreetFurniture>([&](Entity, engine::StreetFurniture& f) {
+            std::vector<engine::Vec2> trees;
+            trees.reserve(f.streetTrees.size());
+            for (const Vec3& t : f.streetTrees) trees.push_back(engine::Vec2(t.x, t.z));
+            sim_.addStaticObstacles(trees, 0.7);
+            treeCount += trees.size();
+        });
         // ...and the walls and posts of the kerb props that stand by their own shapes (a bus shelter, ADR-0575): a point
         // every 0.8 m along each, with a narrow clearance, so a walker goes round the shelter, not through its glass
         {
@@ -1652,7 +1663,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             furniture.insert(furniture.end(), walls.begin(), walls.end());
         }
         LOG_INFO << "[citysim] walkers steer round " << sim_.staticObstacleCount() << " static obstacles ("
-                 << poleCount << " signal poles, " << furniture.size() << " pieces of street furniture)";
+                 << poleCount << " signal poles, " << furniture.size() << " pieces of street furniture, " << treeCount
+                 << " street trees)";
     }
 
     // Crosswalks are painted into the ROAD TEXTURE now (ADR-0062): the road mesher

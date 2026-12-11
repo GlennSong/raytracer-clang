@@ -269,6 +269,7 @@ struct Agent {
     // is turned off its path (radians), turned toward its motion at a bounded rate and never far
     float lateralSpeed = 0;
     int8_t passSide = 0;
+    int32_t passWhat = -1;   // what it is passing (a remembered body's id, or 2^30 + a static obstacle's index), -1 none
     float faceOff = 0;
     // the right of the path the lean was last measured from: at a corner the lean is measured afresh from the new path
     // and the body stays where it was (a 1 m lean to the old right, kept as a lean to the new right, jumped 1.4 m)
@@ -1307,6 +1308,7 @@ private:
     std::vector<driving::RoadThing> thingsScratch_;
     std::vector<Real> externalHalf_;                // parallel: a vehicle's half length, 0 = a person
     struct StaticObstacle { engine::Vec2 p; Real clearance; };
+    std::vector<engine::Vec2> pushedFrom_;            // each walker's place before the berth passes (step scratch)
     std::vector<StaticObstacle> staticObstacles_;     // host-injected, static (setStaticObstacles / addStaticObstacles)
     std::unordered_map<int64_t, std::vector<int>> obstacleCells_;   // by 8 m cell
     Real obstacleMaxClearance_ = 0;

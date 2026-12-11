@@ -31241,3 +31241,29 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 **Result.** The same walk: no sample turned more than 20° (the most was 16°), 342° of turning in all, and no jumps (the largest step between samples was 0.22 m, against 1.4–2.4 m). The lean changes by at most 0.060 m per 0.1 s step (test_city_flow, now bounded at 0.065 on straights). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, test_city_perception, test_city_possess, test_city_spectate, test_agent_memory: all green; level_tests test_prefab_street_crowd 1/1, test_city_brain 2/2, test_brain_lab 14/14, test_walk_join_levels 1/1; physics_tests walk* 11/11.
 
 **Known.** A walker now passes a pole or a person more slowly sideways, and so begins the step earlier or brushes closer. The overlap floor still keeps bodies 0.5 m apart. Nothing yet keeps the new line once clear: the lean still eases back to the path when nothing is in view, though now slowly and without a snap.
+
+## ADR-0682: Walkers see street trees, step round only what is on their line, and keep their berth (#406)
+
+**Context.** Glenn, 2026-12-11, watching r7 on day_lab after ADR-0681: "he's really hellbent on walking into the path of every tree on the street", "why is the agent so focused keeping only that line?", "he was doing so good walking away from the trees, but then he just had to walk right back into the path of the trees". Found:
+- **Trees were not obstacles.** Walkers steered round signal poles, things drawn as furniture and shelter walls. Street trees are drawn as scenery, so the 962 in day_lab were invisible to them, though the loader records every trunk (`StreetFurniture::streetTrees`).
+- **Everything in view pushed.** Every body and fixed thing in the 69° cone pushed the walker toward "the side I'm on", things beside the line included. Then, once the cone was clear, the walker eased back to the sidewalk's middle line.
+- **Pushes were forgotten.** The push that keeps a walker out of a pole or pit moved them, but a walker's place is rebuilt from its path and lean every tick. So it was undone on the next tick and done again on the one after: 0.5–0.9 m shoves back and forth.
+
+**Decision.**
+- **Trees count.** city_render hands the sim every street tree as an obstacle with clearance 0.7 m (half the 1.4 m pit).
+- **Only what is in the way.**
+  - A thing counts only when it stands on the line the walker is walking now (its lean), within its clearance plus half a body (0.3 m).
+  - The nearest such thing is passed on the side away from it, by just enough to clear it.
+  - That side is kept while it is that thing being passed (`Agent::passWhat`).
+- **Keep the line.** With nothing in the way, the walker keeps the line it is on while anything is in view, and drifts back to the path only on a clear stretch.
+- **The berth is kept.** The sideways part of the berth passes (poles, trees, the player, and bodies settled with them) goes into the lean, and any sideways speed toward the pusher stops.
+
+**Result.** r7's walk on day_lab, 120 samples:
+- steering 55% of the time (was 90%);
+- 250° of turning in all (was 342°);
+- no sample turned more than 20°;
+- the largest step between samples was 0.32 m (0.89 m before the berth was kept).
+
+Tests: test_city_flow bounds the lean's change per step at 0.15 m (the 0.6 m/s pace plus a kept bump off another body; 0.143 measured). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, perception, possess, spectate and agent_memory are green; test_prefab_street_crowd 1/1 and physics walk* 11/11 too.
+
+**Known.** The sidewalk's walking line is its middle, 2.5 m from the kerb on a 5 m sidewalk, 1 m from the tree line. A walker who steps toward the kerb for something at the shop side can meet the trees, and then steps back.

@@ -97,7 +97,9 @@ TEST_CASE(pedestrians_react_and_walk_around_each_other) {
     CHECK(anyAvoided);          // walkers really did react to someone they saw
     CHECK(anyArrived);          // and still reached their destinations
     std::printf("    lean change per step at most %.3f m\n", maxLeanJump);
-    CHECK(maxLeanJump < 0.065);  // kPedLateralRate * dt (0.6 m/s, #406): continuous, never a pop
+    // kPedLateralRate * dt (0.6 m/s, #406), plus a bump off another body KEPT in the lean (#406: undone every tick
+    // before, the bump came back the tick after): continuous, never a pop
+    CHECK(maxLeanJump < 0.15);
     bool same = true;           // deterministic
     for (std::size_t i = 0; i < a.agents().size(); ++i)
         if (a.agents()[i].pos.x != b.agents()[i].pos.x ||
