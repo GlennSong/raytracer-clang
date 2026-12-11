@@ -628,14 +628,19 @@ TEST_CASE(driving_thing_ahead_same_from_the_grids_lists) {
         things.push_back(th);
     }
     const Real clearance = 0.5, listedFor = 1.2 + clearance;
-    ThingGrid listed, unlisted;
+    ThingGrid listed, unlisted, near;
     listed.build(things, roads, listedFor);
     unlisted.build(things, roads);
-    int looks = 0, found = 0, differ = 0, fromLists = 0;
+    // (lists only round one corner of the grid: the paths away from it are looked along the old way, ADR-0677)
+    const std::vector<engine::Vec2> around{lo};
+    const Real aroundReach = (hi.x - lo.x) * Real(0.3);
+    near.build(things, roads, listedFor, &around, aroundReach);
+    int looks = 0, found = 0, differ = 0, fromLists = 0, fromNear = 0;
     for (uint32_t p = 0; p < roads.paths.size(); ++p) {
         const engine::PathId pid(p);
         if (roads.paths[p].curve.count < 2) continue;
         if (listed.onPath(pid, listedFor)) ++fromLists;
+        if (near.onPath(pid, listedFor)) ++fromNear;
         const std::vector<engine::PathId> after{engine::PathId((p * 7 + 3) % static_cast<uint32_t>(roads.paths.size()))};
         for (const Real half : {Real(0.9), Real(1.2), Real(1.6)})
             for (const Real frac : {Real(0), Real(0.4), Real(0.8)}) {
@@ -643,20 +648,22 @@ TEST_CASE(driving_thing_ahead_same_from_the_grids_lists) {
                 const ThingAhead a = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, &listed);
                 const ThingAhead b = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, &unlisted);
                 const ThingAhead c = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, nullptr);
+                const ThingAhead d = findThingAhead(roads, pid, along, after, 60, half, 0.2, clearance, things, 8, &near);
                 ++looks;
                 found += a.found ? 1 : 0;
-                for (const ThingAhead* o : {&b, &c})
+                for (const ThingAhead* o : {&b, &c, &d})
                     if (a.found != o->found || a.id != o->id || a.distance != o->distance || a.side != o->side ||
                         a.speed != o->speed || a.roomToPass != o->roomToPass || a.passOffset != o->passOffset || a.path != o->path)
                         ++differ;
             }
     }
-    std::printf("    [things] %d looks along %zu paths (%d with a list), %d found a thing, %d differ\n", looks,
-                roads.paths.size(), fromLists, found, differ);
+    std::printf("    [things] %d looks along %zu paths (%d with a list, %d near the one corner), %d found a thing, %d differ\n",
+                looks, roads.paths.size(), fromLists, fromNear, found, differ);
     CHECK(looks > 100);
     CHECK(found > looks / 10);
     CHECK(differ == 0);
     CHECK(fromLists > 0);
+    CHECK(fromNear > 0 && fromNear < fromLists);   // (some paths listed round the corner, not all)
     CHECK(!listed.onPath(engine::PathId(0), listedFor + 0.1));   // (wider than the lists were made for: none)
     CHECK(!unlisted.onPath(engine::PathId(0), 0));
 }

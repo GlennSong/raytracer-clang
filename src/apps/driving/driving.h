@@ -385,6 +385,16 @@ public:
     void tick(Real dt);
     uint64_t tickCount() const { return tickCount_; }
     double clockSeconds() const { return clockSeconds_; }
+    // WHAT EACH PART OF THE TICKS COST, wall-clock milliseconds summed since the start: the profile's split of a tick
+    // (lists rebuilt, junctions announced, the things drivers see laid out, who is due, their decisions on the job pool,
+    // the decisions carried out, claims settled, the move, crashes). Nothing the tick does reads it; not in the hash.
+    struct TickParts {
+        double lists = 0, announce = 0, things = 0, due = 0, decide = 0, apply = 0, settle = 0, move = 0, crash = 0;
+        double thingsIndex = 0, thingsLists = 0;   // ...of `things`: the grid's cells, and the lists (ThingGrid::build)
+        uint64_t ticks = 0, decided = 0;   // ticks timed; drivers who decided over them
+        uint64_t thingsSeen = 0;           // things on the road over them (the host's, and cars nobody drives)
+    };
+    const TickParts& tickParts() const { return tickParts_; }
 
     // ---- A CAR CARRIED OUT BY PHYSICS (design section 7; ADR-0447) ----
     // Its driver perceives and decides as every driver does, and what it decides is kept as its INTENT (intent()); but
@@ -719,6 +729,7 @@ private:
     PathLists pathLists_;       // rebuilt from cars_ whenever a car is placed or removed, and after every move
     uint64_t tickCount_ = 0;
     double clockSeconds_ = 0;
+    TickParts tickParts_;
     engine::SlotMap<Trip, TripTag> trips_;
     std::map<CarId, TripId> tripOfCar_;   // each car's trip, in car order (the hash walks the trips by it)
     std::vector<Event> events_;           // queued since the last drain, in the order they happened
@@ -821,6 +832,10 @@ private:
     std::vector<BodyContact> crashContacts_;
     std::vector<RoadThing> seenThings_;              // the host's things and the undriven cars standing on the roads
     ThingGrid seenThingGrid_;                        // ...by where they are (ADR-0534)
+    std::vector<engine::Vec2> driversAt_;            // ...the lane drivers' fronts, the lists made near them (ADR-0677)
+    // m: how far round a driver the things' lists are made (ThingGrid::build `around`). Past it a driver looks along a
+    // path the old way and finds the same, so this is a cost, never an answer: it covers a look-ahead at speed.
+    static constexpr Real kThingListsAround = 300.0;
     // the cars moving across into the lane beside, or out of or into a kerb space, and each one's move
     std::map<CarId, LaneMove> laneMoves_;
     std::set<CarId> inSpace_;   // the undriven cars whose last trip ended in a kerb space (they drive out of it first)

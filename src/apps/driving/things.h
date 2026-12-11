@@ -108,7 +108,10 @@ struct ThingAhead {
 struct OnLine {
     Real along = 0, away = 0, side = 0;
 };
-OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engine::Vec2& p);
+// `within` (>= 0): only a nearest point no farther than this is wanted -- segments whose box lies farther off are
+// passed over unmeasured, and a line nowhere within it answers away -1, as a path with no segment does. The answer
+// within reach is the same as without it (ADR-0677).
+OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engine::Vec2& p, Real within = -1);
 
 // THE THING AHEAD OF A LANE CAR, from the things on the road: along my path from `along` and then `pathsAfter`, no
 // further than `reach` metres from my front, the nearest whose middle lies within `myHalfWidth` + its half across +
@@ -126,14 +129,23 @@ public:
     // m: a cell (8 m cells, nearer the reach a thing is looked for across a line, were slower: twice the grid's making
     // and more cells looked up a path, for no fewer things beside it -- the people on the pavement, ADR-0564)
     static constexpr Real kCell = 32.0;
+    // m: the coarse cell the paths given lists are chosen by (build's `around`)
+    static constexpr Real kAroundCell = 128.0;
     // `driverReach`: the most any driver reaches across its line (half its width and the clearance it keeps). Given
     // (>= 0), the build also measures each thing against the paths near it, once (onPath); below zero it does not.
-    void build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach = -1);
+    // `around` (with `aroundReach`): where the drivers are -- lists are made only for the paths with a cell within
+    // aroundReach of one of these points, and the things near those paths; every other path has none (onPath null: the
+    // driver looks along it the old way, nearPath, and finds the same). Null: every path's list. (On the island, about
+    // forty cars drive round the player while a thousand people walk the whole island: measuring them all against every
+    // lane beside them was most of the driving's tick, for lists no driver read.)
+    void build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach = -1,
+               const std::vector<engine::Vec2>* around = nullptr, Real aroundReach = 0);
     // THE THINGS BESIDE EACH PATH, MEASURED ONCE A TICK (#395): every thing whose middle lies within the build's
     // driverReach + its own half across + kComingWiden of path `path`'s centre line, with where it lies on that line
     // (nearestOn), ascending by index. A driver looking along the path reads these instead of measuring each thing
     // again: before, every car measured every thing near each path it looked along (most of ci_town's tick). Null when
-    // the build made no lists or `reach` (the asking driver's half width and clearance) is more than it made them for.
+    // the build made no lists, made none for this path (not near `around`), or `reach` (the asking driver's half width
+    // and clearance) is more than it made them for.
     struct OnPath {
         uint32_t thing = 0;
         OnLine on;
@@ -143,7 +155,10 @@ public:
     // reaches within `reach` (each segment's box, widened by `reach`), ascending, each once. False where those are more
     // cells than there are things (the caller looks at them all).
     bool nearPath(engine::PathId path, Real reach, std::vector<uint32_t>& out) const;
-    Real widest() const { return widest_; }   // the most any thing reaches either side of its middle (m)
+    Real widest() const { return widest_; }
+    // What the last build cost on the wall clock (ms): its cells, and its lists. Reporting only.
+    double lastIndexMs() const { return lastIndexMs_; }
+    double lastListsMs() const { return lastListsMs_; }   // the most any thing reaches either side of its middle (m)
     // Is `p` farther than `reach` from every point of path `path`'s centre line (measured to the line's box)? False when
     // it may be within reach, or the path has no box.
     bool beyond(engine::PathId path, engine::Vec2 p, Real reach) const;
@@ -166,11 +181,18 @@ private:
     // (the lists: the paths by the cells their segments' boxes touch, made once for the road; the lists themselves,
     // per path, and the paths given one this tick, to clear them by)
     std::unordered_map<uint64_t, std::vector<uint32_t>> pathCells_;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> pathCoarse_;   // (the same, by kAroundCell cells)
     std::vector<std::vector<OnPath>> onPath_;
     std::vector<uint32_t> listed_;
     std::vector<uint32_t> stamp_;
     uint32_t stampNow_ = 0;
     Real driverReach_ = -1;
+    double lastIndexMs_ = 0, lastListsMs_ = 0;
+    // (with `around`: the paths given lists this build, by the build's number)
+    bool everyPath_ = true;
+    std::vector<uint32_t> pathListed_;
+    uint32_t buildNo_ = 0;
+    bool listedThisBuild(uint32_t p) const { return everyPath_ || pathListed_[p] == buildNo_; }
 };
 
 constexpr Real kComingWiden = 5.0;      // m: what a person walking covers in the few seconds a car takes to stop
