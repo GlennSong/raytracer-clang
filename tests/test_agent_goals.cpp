@@ -424,8 +424,8 @@ TEST_CASE(people_lua_carries_the_dodge_tuning) {
     CHECK_APPROX(d.dodge.throwCap, engine::DodgeTuning().throwCap, 1e-12);
 }
 
-// A PERSON'S METERS (needs.h, ADR-0679): needs.lua is the built-in catalog, read the same; a broken file refuses.
-TEST_CASE(needs_lua_is_the_built_in_needs) {
+// A PERSON'S METERS (needs.h, ADR-0679): needs.lua reads as written; a broken file refuses.
+TEST_CASE(needs_lua_reads_and_refuses_what_is_wrong) {
     ScriptVM vm;
     std::string err;
     std::ifstream f("assets/scripts/needs.lua");
@@ -437,10 +437,10 @@ TEST_CASE(needs_lua_is_the_built_in_needs) {
     const bool ok = loadNeedsCatalog(vm, lua, &err);
     if (!ok) std::printf("    %s\n", err.c_str());
     CHECK(ok);
-    const std::string a = lua.describe(), b = citysim::defaultNeedsCatalog().describe();
-    if (a != b) std::printf("    LUA:\n%s\n    C++:\n%s\n", a.c_str(), b.c_str());
-    CHECK(a == b);
-    CHECK(lua.need("hunger") >= 0 && lua.trait("discipline") >= 0);
+    CHECK(lua.need("energy") == 0 && lua.need("hunger") == 1 && lua.need("social") == 2 && lua.need("fun") == 3);
+    CHECK(lua.trait("discipline") == 0 && lua.traits[0].lo == 0.2f && lua.traits[0].mostly == 0.85f);
+    // (a rate the file does not name is its default: hunger at work drains at -0.15 an hour)
+    CHECK(lua.needs[1].perHour[static_cast<int>(citysim::Activity::AtWork)] == -0.15f);
     // refused: an activity that does not exist, a mark outside 0..1, a meter listed twice
     for (const char* bad : {"needs = { order = {'x'}, x = { per_hour = { at_the_moon = 1 } } }",
                             "needs = { order = {'x'}, x = { low = 1.5 } }",
@@ -460,16 +460,26 @@ TEST_CASE(needs_lua_is_the_built_in_needs) {
     CHECK(loadNeedsCatalog(v, c, &e) && c.needs.size() == 1 && c.needs[0].perHour[0] == 0.5f && c.needs[0].perHour[2] == -0.1f);
 }
 
+namespace {
+citysim::NeedsCatalog shippedNeeds() {
+    ScriptVM vm;
+    std::string err;
+    citysim::NeedsCatalog c;
+    CHECK(vm.doString(readFile("assets/scripts/needs.lua"), &err) && loadNeedsCatalog(vm, c, &err));
+    return c;
+}
+}  // namespace
+
 TEST_CASE(meters_run_on_by_what_a_person_does) {
     citysim::Needs n;
-    n.setCatalog(citysim::defaultNeedsCatalog());
+    n.setCatalog(shippedNeeds());
     n.resize(1000);
     const int hunger = n.catalog().need("hunger"), energy = n.catalog().need("energy");
     const int discipline = n.catalog().trait("discipline");
     for (std::size_t who = 0; who < 1000; ++who) n.begin(who, static_cast<uint32_t>(who * 2654435761u), 8.0, citysim::Activity::AtWork);
     // the same person, the same start
     citysim::Needs m;
-    m.setCatalog(citysim::defaultNeedsCatalog());
+    m.setCatalog(shippedNeeds());
     m.resize(1);
     m.begin(0, 7u * 2654435761u, 8.0, citysim::Activity::AtWork);
     CHECK(m.value(0, hunger, 8.0) == n.value(7, hunger, 8.0) && m.trait(0, discipline) == n.trait(7, discipline));

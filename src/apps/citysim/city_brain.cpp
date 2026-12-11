@@ -2281,7 +2281,6 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     }
 
     // THE DATA: the ways of travelling and the states
-    im.needs.setCatalog(citysim::defaultNeedsCatalog());   // (needs.lua's, read below where there is scripting)
 #ifdef RT_ENABLE_SCRIPTING
     {
         const std::string code = engine::loadScriptCode("travel.lua", "");
@@ -2290,16 +2289,14 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         if (code.empty() || !vm.doString(code, &err) || !engine::loadTravelCatalog(vm, im.travel, &err))
             return refuse("travel.lua: " + (code.empty() ? std::string("not found") : err));
     }
-    {   // THE METERS (needs.lua, ADR-0679): the built-in catalog when the file is not there or does not read
+    {   // THE METERS (needs.lua, ADR-0679)
         const std::string code = engine::loadScriptCode("needs.lua", "");
         engine::ScriptVM vm;
         std::string err;
         citysim::NeedsCatalog cat;
-        if (!code.empty() && vm.doString(code, &err) && engine::loadNeedsCatalog(vm, cat, &err)) {
-            im.needs.setCatalog(std::move(cat));
-        } else if (!code.empty()) {
-            LOG_WARN << "[brain] " << err << " (using the built-in needs)";
-        }
+        if (code.empty() || !vm.doString(code, &err) || !engine::loadNeedsCatalog(vm, cat, &err))
+            return refuse("needs.lua: " + (code.empty() ? std::string("not found") : err));
+        im.needs.setCatalog(std::move(cat));
     }
     brain::BrainSpec spec;
     {

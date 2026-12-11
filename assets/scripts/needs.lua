@@ -6,8 +6,8 @@
 -- adult might skip work or a child plays hooky and plays outside really late."
 --
 -- The meters live in C++ (src/apps/citysim/needs.h: every person's values, kept lazily, so they cost nothing a tick);
--- this file only names them and tunes them. A new meter is a new entry here. With no file the citysim uses the same
--- catalog built into C++ (defaultNeedsCatalog -- a test keeps the two describing identically).
+-- this file only names them and tunes them. A new meter is a new entry here. There is no C++ copy (#192): the brain
+-- does not start without this file.
 --
 -- needs = {
 --   order = { names },              the meters, in this order

@@ -1,13 +1,11 @@
 #include "needs.h"
 
-#include "../../proc_rng.h"
+#include "../../hash.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <initializer_list>
 #include <limits>
-#include <utility>
 
 namespace citysim {
 
@@ -19,7 +17,7 @@ std::string num(double v) {
     return b;
 }
 
-constexpr uint64_t kNeedsSalt = 0x4E454544535F3031ull;   // "NEEDS_01": the draws' own stream, apart from any other
+constexpr uint32_t kNeedsSalt = 0x4E454544u;   // "NEED": the draws' own key, apart from any other of the person's
 
 }  // namespace
 
@@ -59,34 +57,6 @@ std::string NeedsCatalog::describe() const {
     return s;
 }
 
-NeedsCatalog defaultNeedsCatalog() {
-    // (needs.lua, the same numbers: a test keeps them equal)
-    NeedsCatalog c;
-    auto need = [&](const char* name, float low, float lo, float hi, float dflt,
-                    std::initializer_list<std::pair<Activity, float>> rates) {
-        NeedDef n;
-        n.name = name;
-        n.low = low;
-        n.startLo = lo;
-        n.startHi = hi;
-        for (float& r : n.perHour) r = dflt;
-        for (const std::pair<Activity, float>& r : rates) n.perHour[static_cast<int>(r.first)] = r.second;
-        c.needs.push_back(n);
-    };
-    need("energy", 0.25f, 0.6f, 1.0f, -0.05f, {{Activity::AtWork, -0.06f}, {Activity::AtHome, 0.06f}});
-    need("hunger", 0.3f, 0.4f, 0.9f, -0.15f, {{Activity::Lunch, 0.9f}, {Activity::AtHome, 0.05f}});
-    need("social", 0.3f, 0.4f, 1.0f, -0.03f,
-         {{Activity::AtWork, 0.01f}, {Activity::Lunch, 0.15f}, {Activity::Outing, 0.1f}, {Activity::AtHome, 0.0f}});
-    need("fun", 0.3f, 0.3f, 1.0f, -0.04f, {{Activity::AtWork, -0.05f}, {Activity::Outing, 0.15f}, {Activity::Shopping, 0.08f}});
-    TraitDef d;
-    d.name = "discipline";
-    d.lo = 0.2f;
-    d.hi = 1.0f;
-    d.mostly = 0.85f;
-    c.traits.push_back(d);
-    return c;
-}
-
 void Needs::resize(std::size_t people) {
     values_.assign(people * needCount(), 0.0f);
     stamp_.assign(people, 0.0);
@@ -95,16 +65,18 @@ void Needs::resize(std::size_t people) {
 }
 
 void Needs::begin(std::size_t who, uint32_t seed, double nowHours, Activity a) {
-    engine::ProcRng r(seed, kNeedsSalt);
+    // (a roll keyed on who they are and which draw it is: src/hash.h, #195)
+    uint32_t draw = 0;
+    const auto roll = [&]() { return engine::unit24(engine::hashPair(seed ^ kNeedsSalt, draw++)); };
     for (std::size_t n = 0; n < needCount(); ++n) {
         const NeedDef& d = catalog_.needs[n];
-        const double u = r.next();
+        const double u = roll();
         values_[who * needCount() + n] = static_cast<float>(d.startLo + (d.startHi - d.startLo) * u);
     }
     for (std::size_t t = 0; t < traitCount(); ++t) {
         // a triangular spread over lo..hi peaking at `mostly`
         const TraitDef& d = catalog_.traits[t];
-        const double u = r.next();
+        const double u = roll();
         const double lo = d.lo, hi = d.hi, m = std::clamp(static_cast<double>(d.mostly), lo, hi);
         const double f = hi > lo ? (m - lo) / (hi - lo) : 0.5;
         const double x = u < f ? lo + std::sqrt(u * (hi - lo) * (m - lo)) : hi - std::sqrt((1.0 - u) * (hi - lo) * (hi - m));

@@ -19,7 +19,8 @@ namespace citysim {
 // TRAIT IS: a fixed number per person drawn with the population (discipline: most people steady, some not).
 //
 // WHICH meters and traits there are, and their numbers, are DATA: assets/scripts/needs.lua names them (a new meter is a
-// line of Lua). This file is only the machinery, and stores every person's meters together.
+// line of Lua). This file is only the machinery, and stores every person's meters together. There is no C++ copy of the
+// file (#192): the brain refuses to start without it, as it does without travel.lua and brain.lua.
 //
 // LAZY, so it costs nothing a tick (the island's 100k+): each person's meters are stored as their values at one moment
 // with the activity they were doing since. A value is read as the stored one plus the rate times the hours since,
@@ -52,8 +53,6 @@ struct NeedsCatalog {
     std::string describe() const;                // the canonical dump (the Lua file and the built-in agree by test)
 };
 
-// The built-in catalog: what needs.lua says, for builds and runs without the file (a test keeps them equal).
-NeedsCatalog defaultNeedsCatalog();
 
 // Every person's meters and traits.
 class Needs {
