@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <string>
 #include <tuple>
 
@@ -21,19 +22,37 @@ Driving::Driving(const engine::RoadModel* model) : model_(model), roads_(model ?
     if (model_) routeBounds_ = studyRoads(*model_);
 }
 
+namespace {
+// Milliseconds since `t`, and `t` moved on to now: the tick's parts timed one after another (tickParts).
+double lap(std::chrono::steady_clock::time_point& t) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - t).count();
+    t = now;
+    return ms;
+}
+}  // namespace
+
 void Driving::tick(Real dt) {
+    std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
     if (listsStale_ && roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);   // (carriedAt wrote)
     listsStale_ = false;
     horns_.clear();
+    tickParts_.lists += lap(t);
     if (hasRules_ && roads_ && dt > 0) {
         step_ = dt;
-        plan();
+        plan();   // (times its own parts)
+        t = std::chrono::steady_clock::now();
         if (listsStale_ && roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);   // (a lane change began)
         listsStale_ = false;
+        tickParts_.lists += lap(t);
         settleClaims();
+        tickParts_.settle += lap(t);
         move(dt);
+        tickParts_.move += lap(t);
         if (crashesOn_) crash();
+        tickParts_.crash += lap(t);
     }
+    ++tickParts_.ticks;
     ++tickCount_;
     clockSeconds_ += dt;
     if (measurements_) measurements_->observe(*this);   // it only watches
@@ -1058,8 +1077,10 @@ void Driving::applyDecisions() {
 }
 
 void Driving::plan() {
+    std::chrono::steady_clock::time_point clock = std::chrono::steady_clock::now();
     findTripsOfRecords();
     if (junctionsOn_) announce();
+    tickParts_.announce += lap(clock);
     const uint32_t every = settings_.decideEveryTicks(step_);   // the decide interval in ticks of this tick's length
     planned_.clear();
     if (thingsOn_) crosswalkPeople_.fill(things_, model_ ? model_->crosswalks.size() : 0);   // (ADR-0452)
@@ -1081,11 +1102,21 @@ void Driving::plan() {
             th.halfAcross = vehicleClasses_.at(c.vehicleClass).width * Real(0.5);
             seenThings_.push_back(th);
         }
-        // (each thing measured once against the paths beside it, for the widest driver's reach: things.h onPath, #395)
+        // (each thing measured once against the paths beside it, for the widest driver's reach: things.h onPath, #395;
+        // only the paths near a driver who looks along lanes for things -- every other path is looked along the old way)
         Real widestHalf = 0;
         for (const VehicleClass& cls : vehicleClasses_.all()) widestHalf = std::max(widestHalf, cls.width * Real(0.5));
-        seenThingGrid_.build(seenThings_, *roads_, widestHalf + passClearance_);
+        driversAt_.clear();
+        for (const Car& c : cars_)
+            if (c.driven && !carried_.count(c.id) && c.path.valid() && c.path.index < roads_->paths.size() &&
+                c.vehicleClass < vehicleClasses_.size())
+                driversAt_.push_back(roads_->pointAt(c.path, c.along));
+        seenThingGrid_.build(seenThings_, *roads_, widestHalf + passClearance_, &driversAt_, kThingListsAround);
+        tickParts_.thingsIndex += seenThingGrid_.lastIndexMs();
+        tickParts_.thingsLists += seenThingGrid_.lastListsMs();
+        tickParts_.thingsSeen += seenThings_.size();
     }
+    tickParts_.things += lap(clock);
     // THE DRIVERS DUE TO DECIDE, each on its own on the job pool (ADR-0566, sim_phase.h): what it reads -- the cars, their
     // lists, the trips' routes and plans, the board, the resolver, the things -- is not written while they decide; what
     // it would write is its own slot, and what other drivers read (who is indicating, letting in, dropping back) is
@@ -1107,9 +1138,12 @@ void Driving::plan() {
         decideSlots_[k].watch = &watch_[id];
         decideSlots_[k].crosswalkWas = &crosswalkOf_[id];
     }
+    tickParts_.due += lap(clock);
+    tickParts_.decided += dueToDecide_.size();
     engine::sim_phase::decide(static_cast<int>(dueToDecide_.size()), [this](int k) {
         decideCar(dueToDecide_[static_cast<std::size_t>(k)], decideSlots_[static_cast<std::size_t>(k)]);
     });
+    tickParts_.decide += lap(clock);
     applyDecisions();
 
     decideNext_.clear();
@@ -1190,6 +1224,7 @@ void Driving::plan() {
             }
         }
     }
+    tickParts_.apply += lap(clock);
 }
 
 // MOVE: every driven car's new speed from its held answers and a fresh look at the car ahead (act.h), then along its

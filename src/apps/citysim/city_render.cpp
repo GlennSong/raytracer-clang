@@ -3649,6 +3649,24 @@ void CityRenderSystem::step(World& world, Real dt) {
                      << " wet), the rest " << (tickSimMs - crowdMs - drivingMs - brainMs - wetMs) / tn
                      << "), on its " << otherSteps << " other steps " << otherSimMs / std::max(1, otherSteps)
                      << "; car poses " << posesMs / n;
+            // the driving's tick, part by part (Driving::tickParts), over the same window
+            static driving::Driving::TickParts partsWere;
+            if (const driving::Driving* d = sim_.drivingV2()) {
+                const driving::Driving::TickParts& p = d->tickParts();
+                const double dn = static_cast<double>(std::max<uint64_t>(1, p.ticks - partsWere.ticks));
+                LOG_INFO << "[stats] the driving's tick (ms a tick, over " << (p.ticks - partsWere.ticks) << " ticks, "
+                         << d->cars().size() << " cars, " << (p.decided - partsWere.decided) / dn << " deciding a tick): lists "
+                         << (p.lists - partsWere.lists) / dn << ", announce " << (p.announce - partsWere.announce) / dn
+                         << ", things " << (p.things - partsWere.things) / dn << " (" << (p.thingsSeen - partsWere.thingsSeen) / dn
+                         << " things; their cells " << (p.thingsIndex - partsWere.thingsIndex) / dn << ", lists "
+                         << (p.thingsLists - partsWere.thingsLists) / dn << "), due " << (p.due - partsWere.due) / dn
+                         << ", decide " << (p.decide - partsWere.decide) / dn << ", apply " << (p.apply - partsWere.apply) / dn
+                         << ", settle " << (p.settle - partsWere.settle) / dn << ", move " << (p.move - partsWere.move) / dn
+                         << ", crash " << (p.crash - partsWere.crash) / dn;
+                partsWere = p;
+            }
+            // the brain's own split (CityBrainCost, since the start)
+            if (sim_.brain()) LOG_INFO << "[stats] the brain since the start: " << sim_.brain()->cost().describe();
             tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = wetMs = 0;
             tickSteps = otherSteps = 0;
         }

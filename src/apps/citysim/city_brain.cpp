@@ -164,6 +164,28 @@ struct CityBrain::Impl {
     uint32_t firstCar = 0;
     std::map<uint32_t, uint32_t> occupant;   // kerb space (place id) -> the car in it
     std::map<AgentId, uint32_t> held;        // person -> the kerb space (place id) held for them
+    // ...and by space, how many hold it: whether a space is free is one look, not a walk over everyone's hold (a plan
+    // asks it of space after space near its door: ADR-0677). Changed only through hold / unhold, beside `held`.
+    std::unordered_map<uint32_t, uint32_t> holders;
+    void hold(AgentId who, uint32_t space) {
+        unhold(who);
+        held[who] = space;
+        ++holders[space];
+    }
+    void unhold(AgentId who) {
+        const std::map<AgentId, uint32_t>::iterator h = held.find(who);
+        if (h == held.end()) return;
+        const std::unordered_map<uint32_t, uint32_t>::iterator n = holders.find(h->second);
+        if (n != holders.end() && --n->second == 0) holders.erase(n);
+        held.erase(h);
+    }
+    // Does anyone but `who` hold `space`?
+    bool heldByAnother(uint32_t space, AgentId who) const {
+        const std::unordered_map<uint32_t, uint32_t>::const_iterator n = holders.find(space);
+        if (n == holders.end()) return false;
+        const std::map<AgentId, uint32_t>::const_iterator mine = held.find(who);
+        return n->second > (mine != held.end() && mine->second == space ? 1u : 0u);
+    }
 
     // THE HOUSEHOLDS: who lives together, and the cars they share (by CarRef id).
     struct Household {
@@ -567,9 +589,7 @@ struct CityBrain::Impl {
     bool spaceFree(PlaceRef space, CarRef carRef, AgentId who) const {
         const std::map<uint32_t, uint32_t>::const_iterator in = occupant.find(space.id);
         if (in != occupant.end() && in->second != carRef.id) return false;
-        for (const std::pair<const AgentId, uint32_t>& h : held)
-            if (h.second == space.id && h.first != who) return false;
-        return true;
+        return !heldByAnother(space.id, who);
     }
     void leaveEverySpace(Car c) {
         const uint32_t number = numberOf(c);
@@ -658,7 +678,7 @@ struct CityBrain::Impl {
     Vec2 farWalkPoint(const Agent& a) const;
     void showBody(AgentId who);
     uint32_t detailTurn = 0;
-    void setOut(AgentId who, const GoalState& s);
+    void setOut(AgentId who, const GoalState& s, bool arriveNow = false);
     bool fireDay(AgentId who, GoalEvent e);
     void tickChoice(AgentId who);
     void parkInSpace(Car c, PlaceRef space);
@@ -855,7 +875,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         k.heldBy = brain::kNoAgent;
         k.tripWanted = false;
         im.setPhase(c, CarPhase::Standing);
-        im.held.erase(who);   // (a space they were driving to is free again)
+        im.unhold(who);   // (a space they were driving to is free again)
         im.tellHousehold(c, who);
     }
     void carDrivenByClock(CarRef ref, AgentId who) override {
@@ -876,7 +896,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.occupant[space.id] = ref.id;
         im.getOut(who, c);
         if (im.keptOf(c).heldBy == who) im.keptOf(c).heldBy = brain::kNoAgent;
-        im.held.erase(who);
+        im.unhold(who);
         im.tellHousehold(c, who);
     }
     bool spaceNear(PlaceRef door, CarRef ref, AgentId who, PlaceRef& out) const override {
@@ -898,17 +918,15 @@ struct CityBrain::Impl::LabWorld : brain::World {
     }
     void holdSpace(PlaceRef space, AgentId who) override {
         engine::sim_phase::guard("holdSpace");
-        if (im.isSpace(space)) im.held[who] = space.id;
+        if (im.isSpace(space)) im.hold(who, space.id);
     }
     void dropHold(AgentId who) override {
         engine::sim_phase::guard("dropHold");
-        im.held.erase(who);
+        im.unhold(who);
     }
     bool mayHold(PlaceRef space, AgentId who) const override {
         if (!im.isSpace(space)) return true;
-        for (const std::pair<const AgentId, uint32_t>& h : im.held)
-            if (h.second == space.id && h.first != who) return false;
-        return true;
+        return !im.heldByAnother(space.id, who);
     }
     // A DAY'S SET-OUT WHOSE TURN HAS COME (ADR-0529): its day read now, its trip begun (its time in a rest is not
     // running: it is on its way out)
@@ -1186,7 +1204,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         k.tripFrom = fromSpace;
         k.tripTo = toSpace;
         // (the space it drives to is held for its driver from now, so nobody else pulls into it first)
-        if (im.isSpace(toSpace) && person != brain::kNoAgent) im.held[person] = toSpace.id;
+        if (im.isSpace(toSpace) && person != brain::kNoAgent) im.hold(person, toSpace.id);
         if (im.onRoad(c)) {
             im.setPhase(c, CarPhase::OnRoad);
             k.tripWanted = false;
@@ -1240,7 +1258,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         }
         if (!im.onRoad(c) || !im.skill->changeDestination(ref, toSpace)) return false;
         k.tripTo = toSpace;
-        if (im.isSpace(toSpace) && k.tripPerson != brain::kNoAgent) im.held[k.tripPerson] = toSpace.id;
+        if (im.isSpace(toSpace) && k.tripPerson != brain::kNoAgent) im.hold(k.tripPerson, toSpace.id);
         ++im.counts.redirected;
         return true;
     }
@@ -1973,7 +1991,7 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
 }
 
 // A GoTo STATE BEGINS: where it goes, as a marker, and they want to be there.
-void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
+void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     Person& p = people[who];
     Agent& a = agentOf(who);
     int marker = -1;
@@ -2046,7 +2064,20 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
     if (a.session >= 0 && groupIntent >= 0) kind = static_cast<brain::IntentKind>(groupIntent);
     else if (a.tripSeat >= 0 && spotIntent >= 0) kind = static_cast<brain::IntentKind>(spotIntent);
     else if (outdoors && outsideIntent >= 0) kind = static_cast<brain::IntentKind>(outsideIntent);
-    machine->setIntent(who, kind, to);
+    if (!arriveNow) {
+        machine->setIntent(who, kind, to);
+        return;
+    }
+    // ALREADY THERE (ADR-0678): on their spot at the marker, arrived; their day reads them arrived at its next turn
+    const BrainMarker& m = markers[static_cast<std::size_t>(marker)];
+    a.pos = spotAt(m, spotFor(marker, who));
+    a.tickFromPos = a.pos;
+    a.heading = unit(m.frontage.on - m.stand, a.heading);
+    a.tickFromHeading = a.heading;
+    sim.grid_.place(p.agent, a.pos);
+    machine->placeAt(who, kind, to);
+    p.atMarker = marker;
+    ++counts.warmStarted;
 }
 
 // The event moves their goal state, when their table has a row for it.
@@ -2507,6 +2538,17 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             a.tripVenue = -1;
             a.tripActivity = -1;
             a.activity = Agent::Activity::AtHome;
+            // A DAY ALREADY UNDER WAY (ADR-0678): left home more than warm_start_hours before the start hour -- they are
+            // there now, arrived, not walking out of their door with everyone else who left since dawn
+            if (im.table.warmStartHours >= 0 && a.home != a.work && sim.inWorkWindow(a)) {
+                const Real since = std::fmod(sim.clockHours_ - sim.departWorkHour(a) + 48.0, 24.0);
+                const GoalTable& t = sim.tableFor(a);
+                const int out = t.onEvent(a.goal, GoalEvent::DepartWork);
+                if (since > im.table.warmStartHours && out >= 0 && t.state(out).action == GoalAction::GoTo) {
+                    im.fireDay(id, GoalEvent::DepartWork);
+                    im.setOut(id, t.state(a.goal), true);
+                }
+            }
         }
         line += "; " + resident.name + " is the sim's agent " + std::to_string(person.agent) + ", at home at \"" + resident.home + "\"" +
                 (person.household >= 0 ? " in household " + im.households[static_cast<std::size_t>(person.household)].name
@@ -2517,6 +2559,9 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     // EACH BODY SHOWN OR HIDDEN BY THE STATE IT BEGINS IN (indoors at home: hidden). It was done by each tick's step of
     // everybody; since ADR-0496 a person at home with nothing to do is never stepped, and stood on their spot all day.
     for (AgentId who = 0; who < im.people.size(); ++who) im.showBody(who);
+    if (im.counts.warmStarted > 0)
+        LOG_INFO << "[brain] " << im.counts.warmStarted << " of " << im.people.size()
+                 << " residents begin already where their day sent them (left home before the start hour, ADR-0678)";
     if (report) *report = line;
     return true;
 }

@@ -1234,32 +1234,6 @@ bool RoadModel::kerbSpacePose(const KerbSpace& space, KerbSpacePose& out) const 
     return true;
 }
 
-KerbLanePlace RoadModel::kerbLaneAt(ModelStreetId street, int dir, Real station) const {
-    KerbLanePlace out;
-    if (street.index >= streets.size()) return out;
-    const ModelSection& sec = streets[street.index].section;
-    // A one-way street asked for the kerb its traffic does not run beside: its lanes all run the other way, and the one
-    // nearest THAT kerb is the first of its section (the centre-line side of the way it runs), not the last.
-    const bool runsThatWay = (dir > 0 ? sec.lanesForward : sec.lanesBackward) > 0;
-    if (!runsThatWay && !sec.oneWay()) return out;
-    const bool along = runsThatWay ? dir > 0 : dir < 0;
-    for (std::size_t i = 0; i < laneLevel.paths.size(); ++i) {
-        const Path& p = laneLevel.paths[i];
-        if (p.kind != PathKind::Lane || p.street != street.index || !p.onSpine || p.alongSpine() != along) continue;
-        if (strictlyBefore(station, std::min(p.stationFrom, p.stationTo), kWrittenStation) ||
-            strictlyPast(station, std::max(p.stationFrom, p.stationTo), kWrittenStation))
-            continue;
-        if (p.section.index >= laneLevel.sections.size()) continue;
-        const uint32_t lanesBeside = laneLevel.sections[p.section.index].lanes.count;
-        if (p.indexInSection != (runsThatWay ? lanesBeside - 1 : 0u)) continue;
-        out.path = PathId(static_cast<uint32_t>(i));   // (the first in id order, where two paths meet at the station)
-        out.along = alongPathAt(out.path, station);
-        out.at = laneLevel.pointAt(out.path, out.along);
-        return out;
-    }
-    return out;
-}
-
 KerbSpaceNear RoadModel::nearestKerbSpace(const Vec2& p, Real reach) const {
     KerbSpaceNear best;
     best.distance = reach;
@@ -1319,6 +1293,11 @@ struct RoadModelLookups {
     // walkJoinOn's scan: each street's walks of the lane level, ascending (street s's are walksOf[walkFirst[s] ..
     // walkFirst[s + 1]])
     std::vector<uint32_t> walkFirst, walksOf;
+    // kerbLaneAt's scan: each street's lane paths on its spine, ascending (street s's are lanesOf[laneFirst[s] ..
+    // laneFirst[s + 1]]): a plan asks it of every kerb space it weighs, and it walked every path of the island (ADR-0677)
+    std::size_t pathCount = 0;
+    const Path* pathData = nullptr;
+    std::vector<uint32_t> laneFirst, lanesOf;
 };
 
 void RoadModelLookupSlot::clear() {
@@ -1330,7 +1309,8 @@ void RoadModelLookupSlot::clear() {
 namespace {
 bool lookupsFit(const RoadModel& m, const RoadModelLookups& l) {
     return l.streetCount == m.streets.size() && l.junctionCount == m.junctions.size() && l.pointCount == m.linePoints.size() &&
-           l.points == m.linePoints.data() && l.walkCount == m.laneLevel.walks.size() && l.walkData == m.laneLevel.walks.data();
+           l.points == m.linePoints.data() && l.walkCount == m.laneLevel.walks.size() && l.walkData == m.laneLevel.walks.data() &&
+           l.pathCount == m.laneLevel.paths.size() && l.pathData == m.laneLevel.paths.data();
 }
 RoadModelLookups* makeLookups(const RoadModel& m) {
     RoadModelLookups* l = new RoadModelLookups();
@@ -1353,6 +1333,19 @@ RoadModelLookups* makeLookups(const RoadModel& m) {
         const uint32_t st = m.laneLevel.walks[w].street;
         if (st < m.streets.size()) l->walksOf[l->walkFirst[st] + filled[st]++] = w;
     }
+    l->pathCount = m.laneLevel.paths.size();
+    l->pathData = m.laneLevel.paths.data();
+    l->laneFirst.assign(m.streets.size() + 1, 0);
+    const auto spineLane = [&](const Path& p) { return p.kind == PathKind::Lane && p.onSpine && p.street < m.streets.size(); };
+    for (const Path& p : m.laneLevel.paths)
+        if (spineLane(p)) ++l->laneFirst[p.street + 1];
+    for (std::size_t i = 0; i < m.streets.size(); ++i) l->laneFirst[i + 1] += l->laneFirst[i];
+    l->lanesOf.resize(l->laneFirst.back());
+    std::fill(filled.begin(), filled.end(), 0);
+    for (uint32_t i = 0; i < m.laneLevel.paths.size(); ++i) {
+        const Path& p = m.laneLevel.paths[i];
+        if (spineLane(p)) l->lanesOf[l->laneFirst[p.street] + filled[p.street]++] = i;
+    }
     return l;
 }
 // The model's look-ups: made the first time, and again when the model has changed since.
@@ -1360,6 +1353,34 @@ const RoadModelLookups& lookupsOf(const RoadModel& m) {
     return *m.lookups.getOrMake([&] { return makeLookups(m); }, [&](const RoadModelLookups& l) { return lookupsFit(m, l); });
 }
 }  // namespace
+
+KerbLanePlace RoadModel::kerbLaneAt(ModelStreetId street, int dir, Real station) const {
+    KerbLanePlace out;
+    if (street.index >= streets.size()) return out;
+    const ModelSection& sec = streets[street.index].section;
+    // A one-way street asked for the kerb its traffic does not run beside: its lanes all run the other way, and the one
+    // nearest THAT kerb is the first of its section (the centre-line side of the way it runs), not the last.
+    const bool runsThatWay = (dir > 0 ? sec.lanesForward : sec.lanesBackward) > 0;
+    if (!runsThatWay && !sec.oneWay()) return out;
+    const bool along = runsThatWay ? dir > 0 : dir < 0;
+    const RoadModelLookups& ix = lookupsOf(*this);   // (the street's own lane paths, ascending: ADR-0677)
+    for (uint32_t k = ix.laneFirst[street.index]; k < ix.laneFirst[street.index + 1]; ++k) {
+        const std::size_t i = ix.lanesOf[k];
+        const Path& p = laneLevel.paths[i];
+        if (p.kind != PathKind::Lane || p.street != street.index || !p.onSpine || p.alongSpine() != along) continue;
+        if (strictlyBefore(station, std::min(p.stationFrom, p.stationTo), kWrittenStation) ||
+            strictlyPast(station, std::max(p.stationFrom, p.stationTo), kWrittenStation))
+            continue;
+        if (p.section.index >= laneLevel.sections.size()) continue;
+        const uint32_t lanesBeside = laneLevel.sections[p.section.index].lanes.count;
+        if (p.indexInSection != (runsThatWay ? lanesBeside - 1 : 0u)) continue;
+        out.path = PathId(static_cast<uint32_t>(i));   // (the first in id order, where two paths meet at the station)
+        out.along = alongPathAt(out.path, station);
+        out.at = laneLevel.pointAt(out.path, out.along);
+        return out;
+    }
+    return out;
+}
 
 RoadFrontage RoadModel::frontageAt(const Vec2& door) const {
     RoadFrontage f;

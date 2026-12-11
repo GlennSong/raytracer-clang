@@ -100,6 +100,9 @@ public:
     // A NEW INTENT: `who` now wants `kind` at `target`. The ways ruled out for the last intent are allowed again. It
     // arrives as the table's intent event, so the person's current state says what happens.
     void setIntent(AgentId who, IntentKind kind, PlaceRef target);
+    // ALREADY THERE (ADR-0678): they want to be at `target` and are, in the intent's arriving state, as addAgent puts a
+    // new person at home -- no event, no plan. For a day already under way when the level starts.
+    void placeAt(AgentId who, IntentKind kind, PlaceRef target);
     // AN EVENT for `who`, answered at the next tick.
     void post(AgentId who, EventId kind, uint32_t payload = 0);
     // The same by the event's name in the data. False: no such event.

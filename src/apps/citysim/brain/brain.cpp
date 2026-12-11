@@ -88,6 +88,28 @@ void Machine::setIntent(AgentId who, IntentKind kind, PlaceRef target) {
     post(who, table_.intentEvent);
 }
 
+void Machine::placeAt(AgentId who, IntentKind kind, PlaceRef target) {
+    engine::sim_phase::guard("Machine::placeAt");
+    AgentBrain& a = agents_[who];
+    const BrainTime now = world_.now();
+    a.intentKind = kind;
+    a.intentTarget = target.id;
+    a.intentBegan = now;
+    a.ruledOut = 0;
+    const StateId there = kind < table_.intents.size() ? table_.intents[kind].arrive : kNoId;
+    a.state = there != kNoId && table_.states[there].fns.built ? there : table_.start;
+    a.stateEntered = now;
+    a.stateDue = kNever;
+    a.heldState = kNoId;
+    a.legCount = 0;
+    a.legNow = 0;
+    Vec2 at;
+    if (world_.positionOf(target, at)) {
+        a.originX = toCentimetres(at.x);
+        a.originZ = toCentimetres(at.y);
+    }
+}
+
 void Machine::post(AgentId who, EventId kind, uint32_t payload) {
     engine::sim_phase::guard("Machine::post");
     BrainEvent e;

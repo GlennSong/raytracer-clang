@@ -85,6 +85,10 @@ struct BrainSpec {
     // ...and what one turn costs it (`plan_estimate_ms`): a set-out with its plan, or another plan. An estimate, not the
     // wall clock, so a tick plans the same whatever the machine (the island's measured average: 0.3 ms)
     double planEstimateMs = 0.3;
+    // A DAY ALREADY UNDER WAY AT THE START (`warm_start_hours`, ADR-0678): someone whose day had them leave more than this
+    // many hours before the level's start hour begins at the place it sent them, arrived; the rest leave from home. -1:
+    // nobody does (everyone starts at home and the whole morning's backlog sets out at once).
+    double warmStartHours = -1;
     std::vector<StateSpec> states;
     std::vector<EventSpec> events;
     std::vector<IntentSpec> intents;
@@ -198,6 +202,7 @@ struct BrainTable {
     EventId changedEvent = kNoId;   // kNoId: the data names none
     double planBudgetMs = 0;        // BrainSpec::planBudgetMs
     double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
+    double warmStartHours = -1;     // BrainSpec::warmStartHours
 
     int state(const std::string& name) const;     // -1: none
     int event(const std::string& name) const;

@@ -1,6 +1,7 @@
 #include "apps/driving/things.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -162,12 +163,20 @@ CrosswalkAhead findCrosswalkAhead(const engine::RoadModel& model, engine::PathId
     return best;
 }
 
-OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engine::Vec2& p) {
+OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engine::Vec2& p, Real within) {
     OnLine best;
     best.away = -1;
     const engine::Path& P = roads.paths[path.index];
+    // (a segment's box farther than `within` holds no point within it; a hair of slack, so one measured at exactly
+    // `within` is never passed over)
+    const Real farD2 = within >= 0 ? within * within * (Real(1) + Real(1e-9)) + Real(1e-9) : Real(-1);
     for (uint32_t k = P.curve.first; k + 1 < P.curve.end(); ++k) {
         const engine::Vec2 a = roads.points[k], b = roads.points[k + 1];
+        if (farD2 >= 0) {
+            const Real dx = std::max(Real(0), std::max(std::min(a.x, b.x) - p.x, p.x - std::max(a.x, b.x)));
+            const Real dy = std::max(Real(0), std::max(std::min(a.y, b.y) - p.y, p.y - std::max(a.y, b.y)));
+            if (dx * dx + dy * dy > farD2) continue;
+        }
         const engine::Vec2 ab = b - a;
         const Real len2 = ab.lengthSquared();
         const Real s = len2 > 0 ? std::clamp(((p - a).x * ab.x + (p - a).y * ab.y) / len2, Real(0), Real(1)) : Real(0);
@@ -184,12 +193,14 @@ OnLine nearestOn(const engine::LaneGraph& roads, engine::PathId path, const engi
     return best;
 }
 
-void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach) {
+void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGraph& roads, Real driverReach,
+                      const std::vector<engine::Vec2>* around, Real aroundReach) {
     if (roads_ != &roads || pathCount_ != roads.paths.size()) {
         roads_ = &roads;
         pathCount_ = roads.paths.size();
         pathBoxes_.resize(pathCount_);
         pathCells_.clear();
+        pathCoarse_.clear();
         for (std::size_t i = 0; i < pathCount_; ++i) {
             const engine::Path& P = roads.paths[i];
             PathBox b;
@@ -212,12 +223,34 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
             std::sort(keys.begin(), keys.end());
             keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
             for (const uint64_t key : keys) pathCells_[key].push_back(static_cast<uint32_t>(i));
+            // ...and in the coarse cells, for choosing which paths get lists (`around`)
+            keys.clear();
+            for (uint32_t k = P.curve.first; k + 1 < P.curve.end(); ++k) {
+                const engine::Vec2 a = roads.points[k], e = roads.points[k + 1];
+                boxCells(static_cast<int64_t>(std::floor(std::min(a.x, e.x) / kAroundCell)),
+                         static_cast<int64_t>(std::floor(std::max(a.x, e.x) / kAroundCell)),
+                         static_cast<int64_t>(std::floor(std::min(a.y, e.y) / kAroundCell)),
+                         static_cast<int64_t>(std::floor(std::max(a.y, e.y) / kAroundCell)), keys);
+            }
+            std::sort(keys.begin(), keys.end());
+            keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+            for (const uint64_t key : keys) pathCoarse_[key].push_back(static_cast<uint32_t>(i));
         }
         onPath_.assign(pathCount_, {});
         listed_.clear();
         stamp_.assign(pathCount_, 0);
         stampNow_ = 0;
+        pathListed_.assign(pathCount_, 0);
+        buildNo_ = 0;
     }
+    std::chrono::steady_clock::time_point clock = std::chrono::steady_clock::now();
+    const auto lap = [&clock]() {
+        const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(now - clock).count();
+        clock = now;
+        return ms;
+    };
+    lastListsMs_ = 0;
     for (std::pair<const uint64_t, std::vector<uint32_t>>& c : cells_) c.second.clear();
     count_ = things.size();
     widest_ = 0;
@@ -229,8 +262,36 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
     // THE LISTS (onPath): each thing measured once against each path whose line comes within reach of it
     for (const uint32_t p : listed_) onPath_[p].clear();
     listed_.clear();
+    lastIndexMs_ = lap();
     driverReach_ = driverReach;
     if (driverReach < 0) return;
+    // WHICH PATHS GET LISTS: every one, or those with a cell near where the drivers are (around)
+    everyPath_ = around == nullptr;
+    if (++buildNo_ == 0) {   // (the numbers wrapped: start them again)
+        std::fill(pathListed_.begin(), pathListed_.end(), 0);
+        buildNo_ = 1;
+    }
+    if (around) {
+        // (the drivers' coarse cells, each once, and those within aroundReach of them: in a full city hundreds of cars
+        // share a few dozen)
+        std::vector<uint64_t> at, keys;
+        for (const engine::Vec2 p : *around)
+            at.push_back(key(static_cast<int64_t>(std::floor(p.x / kAroundCell)), static_cast<int64_t>(std::floor(p.y / kAroundCell))));
+        std::sort(at.begin(), at.end());
+        at.erase(std::unique(at.begin(), at.end()), at.end());
+        const int64_t pad = static_cast<int64_t>(std::ceil(aroundReach / kAroundCell));
+        for (const uint64_t c : at) {
+            const int64_t cx = static_cast<int64_t>(static_cast<int32_t>(c >> 32)), cz = static_cast<int64_t>(static_cast<int32_t>(c & 0xffffffff));
+            boxCells(cx - pad, cx + pad, cz - pad, cz + pad, keys);
+        }
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        for (const uint64_t k : keys) {
+            const std::unordered_map<uint64_t, std::vector<uint32_t>>::const_iterator cell = pathCoarse_.find(k);
+            if (cell == pathCoarse_.end()) continue;
+            for (const uint32_t p : cell->second) pathListed_[p] = buildNo_;
+        }
+    }
     for (uint32_t i = 0; i < things.size(); ++i) {
         const RoadThing& th = things[i];
         const Real reach = driverReach + th.halfAcross + kComingWiden;
@@ -245,20 +306,22 @@ void ThingGrid::build(const std::vector<RoadThing>& things, const engine::LaneGr
                 const std::unordered_map<uint64_t, std::vector<uint32_t>>::const_iterator cell = pathCells_.find(key(x, z));
                 if (cell == pathCells_.end()) continue;
                 for (const uint32_t p : cell->second) {
-                    if (stamp_[p] == stampNow_) continue;
+                    if (stamp_[p] == stampNow_ || !listedThisBuild(p)) continue;
                     stamp_[p] = stampNow_;
                     if (beyond(engine::PathId{p}, th.at, reach)) continue;
-                    const OnLine on = nearestOn(roads, engine::PathId{p}, th.at);
+                    const OnLine on = nearestOn(roads, engine::PathId{p}, th.at, reach);
                     if (on.away < 0 || on.away > reach) continue;
                     if (onPath_[p].empty()) listed_.push_back(p);
                     onPath_[p].push_back({i, on});
                 }
             }
     }
+    lastListsMs_ = lap();
 }
 
 const std::vector<ThingGrid::OnPath>* ThingGrid::onPath(engine::PathId path, Real reach) const {
-    if (driverReach_ < 0 || reach > driverReach_ || path.index >= onPath_.size()) return nullptr;
+    if (driverReach_ < 0 || reach > driverReach_ || path.index >= onPath_.size() || !listedThisBuild(path.index))
+        return nullptr;
     return &onPath_[path.index];
 }
 

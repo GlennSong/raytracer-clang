@@ -199,6 +199,7 @@ struct CityBrainCounts {
     uint32_t trainRides = 0;       // ...and came out at the far station
     // ADR-0491: their role's day
     uint32_t daySetOut = 0;        // trips the day began (a GoTo state given a marker)
+    uint32_t warmStarted = 0;      // ...of them, begun at the level's start already there, arrived (ADR-0678)
     uint32_t dayArrivals = 0;      // ...that arrived
     uint32_t dayNowhere = 0;       // GoTo states with nowhere to go: no place picked, or no street beside it (NoRoute)
     uint32_t dayNoWay = 0;         // trips the brain found no way for (NoRoute)
