@@ -391,3 +391,89 @@ TEST_CASE(city_people_get_wet_in_the_rain_and_dry_after) {
     CHECK(rebuiltDry);
 
 }
+
+// THE ONE CHOOSER (ADR-0680): a want is served from the activities.lua rows that serve it -- by name, that row; a
+// meter, only the rows that refill it; "any", whichever the scorer weighs -- and a row's `only_for` / `not_for` keep
+// a child out of a bar and an adult off the playground.
+#include "../src/apps/citysim/scripting/activities_lua.h"
+#include "../src/engine/scripting/script_vm.h"
+#include <fstream>
+#include <sstream>
+namespace {
+struct Favour final : ActivityScorer {
+    std::string row;
+    const ActivityCatalog* cat = nullptr;
+    void score(const Agent&, const std::string&, const std::vector<int>& rows, std::vector<double>& w) const override {
+        w.assign(rows.size(), 0.0);
+        for (std::size_t k = 0; k < rows.size(); ++k) w[k] = cat->defs[static_cast<std::size_t>(rows[k])].name == row ? 1.0 : 0.0;
+    }
+};
+}  // namespace
+TEST_CASE(one_chooser_serves_a_want_from_the_rows_that_serve_it) {
+    const citytest::ModelScene& scene = citytest::gridScene(1200, 90, 5);
+    const engine::RoadModel* nav = scene.model.get();
+    CitySim sim;
+    scene.build(sim, 300, 13);
+    PlaceMap places;
+    for (int i = 0; i < 10; ++i) places.add(PlaceType::Home, Vec2(-450 + i * 60.0, -400), nav);
+    for (int i = 0; i < 4; ++i) places.add(PlaceType::Office, Vec2(-300 + i * 90.0, 400), nav, 9, 17);
+    places.add(PlaceType::Park, Vec2(-300, -280), nav);
+    places.add(PlaceType::Cafe, Vec2(-200, -280), nav, 7, 19);
+    places.add(PlaceType::Restaurant, Vec2(-100, -280), nav, 11, 23);
+    {
+        engine::ScriptVM vm;
+        std::string err;
+        std::ifstream f("assets/scripts/activities.lua");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        ActivityCatalog cat;
+        CHECK(vm.doString(ss.str(), &err) && engine::loadActivityCatalog(vm, cat, &err));
+        sim.setActivityCatalog(std::move(cat));
+    }
+    sim.assignPlaces(places);
+    sim.setClock(12.5);
+    const ActivityCatalog& cat = sim.activityCatalog();
+    const int adultRole = sim.roles().find("at_home"), childRole = sim.roles().find("child");
+    CHECK(adultRole >= 0 && childRole >= 0);
+    Agent proto = sim.agents()[0];
+    proto.role = static_cast<RoleId>(adultRole);
+    // by name: that row
+    Agent a = proto;
+    CHECK(sim.chooseActivity(a, a.home, "coffee", nullptr) >= 0);
+    CHECK(a.tripActivity == cat.find("coffee") && a.tripVenue >= 0);
+    // a meter: only rows that refill it
+    int found = 0;
+    for (int k = 0; k < 20; ++k) {
+        Agent b = proto;
+        if (sim.chooseActivity(b, b.home, "hunger", nullptr) < 0) continue;
+        ++found;
+        bool refillsHunger = false;
+        for (const std::pair<std::string, double>& r : cat.defs[static_cast<std::size_t>(b.tripActivity)].refills)
+            refillsHunger = refillsHunger || r.first == "hunger";
+        if (!refillsHunger) std::printf("    hunger chose %s\n", cat.defs[static_cast<std::size_t>(b.tripActivity)].name.c_str());
+        CHECK(refillsHunger);
+    }
+    CHECK(found > 0);
+    // "any": the scorer decides
+    Favour park;
+    park.row = "park_visit";
+    park.cat = &cat;
+    for (int k = 0; k < 5; ++k) {
+        Agent c = proto;
+        CHECK(sim.chooseActivity(c, c.home, "any", &park) >= 0);
+        CHECK(c.tripActivity == cat.find("park_visit"));
+    }
+    // ...and a scorer that weighs nothing sends them nowhere
+    Favour none;
+    none.row = "no_such_row";
+    none.cat = &cat;
+    Agent d = proto;
+    CHECK(sim.chooseActivity(d, d.home, "any", &none) < 0);
+    // who may: a child no bar, an adult no playground
+    Agent kid = proto;
+    kid.role = static_cast<RoleId>(childRole);
+    const ActivityDef& drinks = cat.defs[static_cast<std::size_t>(cat.find("drinks"))];
+    const ActivityDef& play = cat.defs[static_cast<std::size_t>(cat.find("play"))];
+    CHECK(!sim.rowFor(kid, drinks) && sim.rowFor(proto, drinks));
+    CHECK(sim.rowFor(kid, play) && !sim.rowFor(proto, play));
+}

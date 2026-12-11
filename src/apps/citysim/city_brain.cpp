@@ -147,6 +147,23 @@ struct CityBrain::Impl {
     TravelCatalog travel;
     // EVERY PERSON'S METERS AND TRAITS (needs.lua, ADR-0679): kept lazily, settled when what they do changes
     citysim::Needs needs;
+#ifdef RT_ENABLE_SCRIPTING
+    // HOW THEY WEIGH A CHOICE (needs.lua `score`, ADR-0680), in its own VM, on this thread only
+    engine::NeedsScore score;
+    bool scoreFailed = false;   // (a Lua error is told once)
+#endif
+    // The weigher the one chooser (CitySim::chooseActivity) asks, for one person: their meters through needs.lua
+    struct Scorer final : ActivityScorer {
+        Impl& im;
+        AgentId who;
+        Scorer(Impl& i, AgentId w) : im(i), who(w) {}
+        void score(const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights) const override {
+            im.weigh(who, a, want, rows, weights);
+        }
+    };
+    void weigh(AgentId who, const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights);
+    // ARRIVED AT A STOP (ADR-0680): what its activity refills (activities.lua `refills`) is added to their meters
+    void refill(AgentId who, int activity);
     brain::BehaviourSet behaviours;
     brain::BrainTable table;
     // the intents a day's trip to a seat, a group or a park wants (brain.lua; -1: the table has none, ADR-0512)
@@ -207,6 +224,7 @@ struct CityBrain::Impl {
         BrainTime dwell = 0;
     };
     struct Person {
+        std::string lastChoice;   // their last choice told in a line (CitySim::chooseActivity, ADR-0680): brain?
         int agent = -1;
         std::string name;
         int household = -1;
@@ -1869,6 +1887,45 @@ void CityBrain::Impl::setLevel(AgentId who, brain::Detail level) {
     dayGateOf[who] = 0;
 }
 
+void CityBrain::Impl::weigh(AgentId who, const Agent& a, const std::string& want, const std::vector<int>& rows,
+                            std::vector<double>& weights) {
+    weights.assign(rows.size(), 0.0);
+#ifdef RT_ENABLE_SCRIPTING
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    engine::NeedsScore::Person p;
+    p.want = want;
+    p.role = sim.roleName(a);
+    p.hour = sim.clockHours_;
+    const double now = sim.clockTotalHours_;
+    const citysim::NeedsCatalog& c = needs.catalog();
+    for (std::size_t n = 0; n < c.needs.size(); ++n) {
+        p.meters.push_back({c.needs[n].name, needs.value(who, static_cast<int>(n), now)});
+        p.lows.push_back({c.needs[n].name, c.needs[n].low});
+    }
+    for (std::size_t t = 0; t < c.traits.size(); ++t) p.traits.push_back({c.traits[t].name, needs.trait(who, static_cast<int>(t))});
+    std::string err;
+    score.score(p, sim.activityCatalog(), rows, weights, &err);
+    if (!err.empty() && !scoreFailed) {
+        scoreFailed = true;
+        LOG_WARN << "[citybrain] " << err << " (that choice, and any like it, goes unweighed: nowhere)";
+    }
+    ++cost.choices;
+    cost.chooseMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+#else
+    (void)who; (void)a; (void)want;
+#endif
+}
+
+void CityBrain::Impl::refill(AgentId who, int activity) {
+    const ActivityCatalog& cat = sim.activityCatalog();
+    if (activity < 0 || activity >= static_cast<int>(cat.defs.size()) || who >= needs.people()) return;
+    const double now = sim.clockTotalHours_;
+    for (const std::pair<std::string, double>& r : cat.defs[static_cast<std::size_t>(activity)].refills) {
+        const int n = needs.catalog().need(r.first);
+        if (n >= 0) needs.set(who, n, needs.value(who, n, now) + static_cast<float>(r.second), now);
+    }
+}
+
 // THEIR ROLE'S DAY (ADR-0491): the sim's own table for their role (roles.lua, buildDayTable), run here on the sim's
 // clock with the sim's own reading of it (CitySim::restEvents: the work window, the evening, the stop's length) and the
 // sim's own choosers (choosePickedNode: lunch, an outing, a campus break, an activity, the errand). A GoTo state is a
@@ -1942,6 +1999,7 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
             a.tripActivity = -1;
             a.outingTo = -1;
             p.atMarker = p.dayMarker;
+            refill(who, a.atActivity);
             fireDay(who, GoalEvent::Arrived);
             // ON THE PICK'S SEAT, TRACK OR GROUP (ADR-0512): near, they walk onto it; far, they are put on it
             if (sim.beginSpotUse(a, p.level == brain::Detail::Far)) ++counts.daySpots;
@@ -2002,7 +2060,12 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     p.dayVenue = -1;
     sim.releaseSeat(a);   // (off the seat or out of the group they were at: ADR-0512)
     const int origin = sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
-    const int picked = origin >= 0 ? sim.choosePickedNode(a, origin, s) : -1;
+    // (weighed by their meters -- except at a warm start, set out before anyone's meters are begun: the plain weighing)
+    const Impl::Scorer scorer(*this, who);
+    const ActivityScorer* weigher = who < needs.people() ? &scorer : nullptr;
+    std::string why;
+    const int picked = origin >= 0 ? sim.choosePickedNode(a, origin, s, weigher, &why) : -1;
+    if (!why.empty()) p.lastChoice = why;
     bool outdoors = false;   // the pick is out of doors: a park, a seat, a track, a group's area
     if (picked >= 0) {
         // (the pick's seat or place in a group, if it held one, is theirs from now: they go to it, ADR-0512)
@@ -2296,6 +2359,14 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         citysim::NeedsCatalog cat;
         if (code.empty() || !vm.doString(code, &err) || !engine::loadNeedsCatalog(vm, cat, &err))
             return refuse("needs.lua: " + (code.empty() ? std::string("not found") : err));
+        // ...every meter a row refills is one of them (activities.lua `refills`)
+        for (const ActivityDef& d : sim.activityCatalog().defs)
+            for (const std::pair<std::string, double>& r : d.refills)
+                if (cat.need(r.first) < 0) return refuse("activities." + d.name + ".refills: no meter `" + r.first + "` in needs.lua");
+        // ...and how a person weighs a choice by them (`score`), with the activities to read
+        const std::string acts = engine::loadScriptCode("activities.lua", "");
+        if (acts.empty() || !im.score.load(acts, code, &err))
+            return refuse("needs.lua score: " + (acts.empty() ? std::string("activities.lua not found") : err));
         im.needs.setCatalog(std::move(cat));
     }
     brain::BrainSpec spec;
@@ -2685,7 +2756,8 @@ std::string CityBrainCost::describe() const {
            fmt("%.0f plans", static_cast<double>(plans)) + ", the worst " + fmt("%.1f ms", worstPlanMs) + "), days " + fmt("%.3f", daysMs / n) + " (setting out " +
            fmt("%.3f", setOutMs / n) + "; " + fmt("%.0f", static_cast<double>(dayReads) / n) + " days read a tick, " +
            fmt("%.0f", static_cast<double>(goToReads) / n) + " on their way, " + fmt("%.0f", static_cast<double>(restReads) / n) +
-           " rests read; the worst setting out " + fmt("%.1f ms", worstSetOutMs) + "), the rest " + fmt("%.3f", (ms - walksMs - machineMs - daysMs) / n) +
+           " rests read; the worst setting out " + fmt("%.1f ms", worstSetOutMs) + "; " + fmt("%.0f", static_cast<double>(choices)) +
+           " choices weighed in Lua, " + fmt("%.3f ms", chooseMs) + " all told), the rest " + fmt("%.3f", (ms - walksMs - machineMs - daysMs) / n) +
            "; waiting to plan " + fmt("%.0f", static_cast<double>(planQueueNow)) + " (at most " + fmt("%.0f", static_cast<double>(planQueueMost)) +
            ", the longest wait " + fmt("%.1f s", planWaitWorstS) + ", a near person's " + fmt("%.1f s", planWaitWorstNearS) + ", " + fmt("%.1f", static_cast<double>(planServed) / n) + " served a tick)";
 }
@@ -2969,6 +3041,12 @@ std::string CityBrain::describe(int who) const {
         const GoalTable& t = impl_->sim.tableFor(agent);
         s += std::string(" | role day ") + (person.dayOn ? "on" : "off (brain day on)") + ", " +
              (agent.goal >= 0 && agent.goal < t.stateCount() ? t.state(agent.goal).name : std::string("?"));
+        // ...and the stop the one chooser gave them (ADR-0680): on the way to, or at
+        const ActivityCatalog& cat = impl_->sim.activityCatalog();
+        const auto rowName = [&](int i) { return i >= 0 && i < static_cast<int>(cat.defs.size()) ? cat.defs[static_cast<std::size_t>(i)].name : std::string(); };
+        if (agent.tripActivity >= 0) s += " (choosing " + rowName(agent.tripActivity) + ")";
+        else if (agent.atActivity >= 0) s += " (at " + rowName(agent.atActivity) + ")";
+        if (!person.lastChoice.empty()) s += " | last choice: " + person.lastChoice;
     } else {
         s += std::string(" | day table ") + (person.day.empty() ? "none" : person.dayOn ? "on" : "off (brain day on)");
     }

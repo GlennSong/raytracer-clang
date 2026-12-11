@@ -84,10 +84,10 @@ bool loadRoleCatalog(ScriptVM& vm, citysim::RoleCatalog& out, std::string* err) 
         d.commute = flag(L, dt, "commute", true);
         d.roam = flag(L, dt, "roam", false);
         d.outingPause = num(L, dt, "outing_pause", d.outingPause);
-        { const std::string om = str(L, dt, "outings"); if (!om.empty()) d.outingMenu = om; }
+        { const std::string ow = str(L, dt, "outings"); if (!ow.empty()) d.outingWant = ow; }
         d.workBeforeBreak = num(L, dt, "work_before_break", 0);
         d.errand = flag(L, dt, "errand", false);
-        d.eveningMenu = str(L, dt, "evening");
+        d.eveningWant = str(L, dt, "evening");
         lua_getfield(L, dt, "pause");   // the break (`break` is a Lua keyword)
         if (lua_istable(L, -1)) {
             const int bt = lua_gettop(L);
@@ -95,7 +95,7 @@ bool loadRoleCatalog(ScriptVM& vm, citysim::RoleCatalog& out, std::string* err) 
                 lua_settop(L, base);
                 return fail(err, "roles." + name + ".day.pause: target must be lunch, campus or activity");
             }
-            d.breakMenu = str(L, bt, "menu");
+            d.breakWant = str(L, bt, "want");
             const std::string lb = str(L, bt, "label");
             if (!lb.empty() && !label(lb, d.breakActivity)) {
                 lua_settop(L, base);

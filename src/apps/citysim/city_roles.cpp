@@ -29,17 +29,17 @@ const char* targetLabel(GoalTarget t) {
 }
 
 // A NIGHT OUT (Glenn, 2026-10-06: "we would want restaurants and clubs and such for a night life"): from home when
-// its evening begins (GoalEvent::Evening), stop to stop off `menu` -- dinner, a bar, a club -- and home when the
+// its evening begins (GoalEvent::Evening), stop to stop, each chosen for `want` -- dinner, a bar, a club -- and home when the
 // evening is over. Appended after the day's own states, so a clock jump still seats an agent on the first state
 // wearing a label (ReturnHome before HomeTonight).
-void addNightOut(GoalTable& t, const std::string& menu) {
+void addNightOut(GoalTable& t, const std::string& want) {
     // the first stop leaves FROM HOME: nowhere to go is simply a night in (no trip home from the doorstep -- that
     // failed trip re-posed a stranded agent 21 m, agents_never_teleport); a later stop with nowhere to go goes home
     t.addState("GoOut", GoalAction::GoTo, GoalTarget::Activity, Activity::Outing);
-    t.setMenu("GoOut", menu);
+    t.setWant("GoOut", want);
     t.addState("OutTonight", GoalAction::Rest, GoalTarget::None, Activity::Outing, 0.05);   // the stop sets its own
     t.addState("NextStop", GoalAction::GoTo, GoalTarget::Activity, Activity::Outing);
-    t.setMenu("NextStop", menu);
+    t.setWant("NextStop", want);
     t.addState("HomeTonight", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
     t.addTransition("AtHome", GoalEvent::Evening, "GoOut");
     t.addTransition("GoOut", GoalEvent::Arrived, "OutTonight");
@@ -94,9 +94,9 @@ std::string RoleCatalog::describe() const {
         const RoleDay& d = r.day;
         std::snprintf(b, sizeof b,
                       "role %s commute=%d roam=%d pause=%g outings=%s work=%g break=%s/%s/%s/%g repeat=%d errand=%d evening=%s share=%g\n",
-                      r.name.c_str(), d.commute ? 1 : 0, d.roam ? 1 : 0, d.outingPause, d.outingMenu.c_str(), d.workBeforeBreak, targetLabel(d.breakTarget),
-                      d.breakMenu.c_str(), activityLabel(d.breakActivity), d.breakHours, d.breaksRepeat ? 1 : 0,
-                      d.errand ? 1 : 0, d.eveningMenu.c_str(), r.nightOutShare);
+                      r.name.c_str(), d.commute ? 1 : 0, d.roam ? 1 : 0, d.outingPause, d.outingWant.c_str(), d.workBeforeBreak, targetLabel(d.breakTarget),
+                      d.breakWant.c_str(), activityLabel(d.breakActivity), d.breakHours, d.breaksRepeat ? 1 : 0,
+                      d.errand ? 1 : 0, d.eveningWant.c_str(), r.nightOutShare);
         out += b;
         if (r.job.search) {
             out += "  job";
@@ -136,6 +136,7 @@ GoalTable buildDayTable(const RoleDay& d) {
         // spaces"): from home, a chain of nearby stops -- park, cafe, store, a walk round the block -- each with a
         // pause, until the outing window closes and they head home.
         t.addState("Outing", GoalAction::GoTo, GoalTarget::Outing, Activity::Outing);
+        t.setWant("Outing", d.outingWant);
         t.addState("OutAndAbout", GoalAction::Rest, GoalTarget::None, Activity::Outing, d.outingPause);
         t.addState("ReturnHome", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
         t.addTransition("AtHome", GoalEvent::DepartWork, "Outing");
@@ -153,7 +154,7 @@ GoalTable buildDayTable(const RoleDay& d) {
         t.addState("AtWork", GoalAction::Rest, GoalTarget::None, Activity::AtWork, breaks ? d.workBeforeBreak : 0.0);
         if (breaks) {
             t.addState("GoBreak", GoalAction::GoTo, d.breakTarget, d.breakActivity);
-            if (d.breakTarget == GoalTarget::Activity && !d.breakMenu.empty()) t.setMenu("GoBreak", d.breakMenu);
+            if (!d.breakWant.empty()) t.setWant("GoBreak", d.breakWant);
             // the stop sets its own length when it has one (a library session, a coffee); this is the fallback
             t.addState("OnBreak", GoalAction::Rest, GoalTarget::None, d.breakActivity, d.breakHours);
             t.addState("BackToWork", GoalAction::GoTo, GoalTarget::Work, Activity::Commuting);
@@ -190,7 +191,7 @@ GoalTable buildDayTable(const RoleDay& d) {
         t.addTransition("ReturnHome", GoalEvent::Arrived, "AtHome");
         t.addTransition("ReturnHome", GoalEvent::NoRoute, breaks ? (once ? "AtWorkPM" : "OnBreak") : "AtWork");
     }
-    if (!d.eveningMenu.empty()) addNightOut(t, d.eveningMenu);
+    if (!d.eveningWant.empty()) addNightOut(t, d.eveningWant);
     t.setEntry("AtHome");
     return t;
 }
@@ -211,7 +212,7 @@ RoleCatalog defaultRoleCatalog() {
     work.breakActivity = Activity::Lunch;
     work.breakHours = 0.6;
     work.errand = true;
-    work.eveningMenu = "evening";
+    work.eveningWant = "any";
     add("shopkeeper", work, 0.15);
     c.roles.back().job = {true, {"shop", "cafe", "restaurant", "supermarket", "bar", "club"}, true};
     // THE WORKER: any other job -- to work, lunch about four hours in (a cafe or restaurant near work, or brought, and
@@ -227,7 +228,7 @@ RoleCatalog defaultRoleCatalog() {
     study.breakActivity = Activity::Outing;
     study.breakHours = 0.25;
     study.breaksRepeat = true;
-    study.eveningMenu = "student_evening";
+    study.eveningWant = "any";
     add("student", study, 0.40);
     // ...and three in ten work evenings: a cafe, a restaurant, a bar or a shop near the hall, 17:30-23:00, on three
     // nights in five
@@ -236,10 +237,8 @@ RoleCatalog defaultRoleCatalog() {
     RoleDay out;
     out.commute = false;
     out.outingPause = 0.05;
-    out.outingMenu = "kid_outing";   // (the playground, a game of tag, a skateboard round the block)
     add("child", out, 0.0);
-    out.outingMenu = "outing";
-    out.eveningMenu = "evening";
+    out.eveningWant = "any";
     add("at_home", out, 0.30);
     add("retired", out, 0.15);
 
@@ -262,7 +261,7 @@ RoleCatalog defaultRoleCatalog() {
     staff("manager", work, 0.12, {"shop", "supermarket", "cafe", "restaurant", "bar", "club"}, 1, true, 2500.0);
     // the floor: on the place's hours, no break out (they eat at work), straight home
     RoleDay floor;
-    floor.eveningMenu = "evening";
+    floor.eveningWant = "any";
     staff("waiter", floor, 0.10, {"restaurant", "cafe"}, 3, true, 1500.0);
     staff("cook", floor, 0.08, {"restaurant"}, 2, true, 2000.0);
     staff("clerk", floor, 0.15, {"supermarket", "shop"}, 2, true, 1500.0);

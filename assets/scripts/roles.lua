@@ -18,12 +18,13 @@
 --   day = {
 --     commute           = true | false   to work and back; false: a day OUT instead (stop to stop off the outing table)
 --     outing_pause      = hours          (a day out) the pause at each stop, when the stop sets none
---     outings           = "<menu>"       (a day out) the activity menu its stops come from (default "outing")
+--     outings           = "<want>"       (a day out) what its stops are for (default "any": whatever the meters say;
+--                                        a meter's name, or an activity's) -- chosen by the one chooser, ADR-0680
 --     work_before_break = hours          at work before the first break (0: no break)
---     pause = { target = "lunch" | "campus" | "activity", menu = "<activity menu>", label = "Lunch" | "Outing" | ...,
+--     pause = { target = "lunch" | "campus" | "activity", want = "<want>", label = "Lunch" | "Outing" | ...,
 --               hours = h, repeats = true }   -- the break; repeats: work, break, work, break... else one, then the PM
 --     errand            = true           the errand on the way home
---     evening           = "<menu>"       a night out's activity menu (activities.lua); none: never goes out
+--     evening           = "<want>"       what a night out is for ("any": whatever the meters say); none: never goes out
 --     roam              = true           ALWAYS DRIVING: a trip and straight on to the next, for ever (the traffic lab's
 --                                        driver); overrides the rest of the day
 --   },
@@ -49,14 +50,14 @@ roles = {
   -- keeps a shop whose hours the level wrote: a worker's day, on the shop's hours
   shopkeeper = {
     day = { work_before_break = 4.0, pause = { target = "lunch", label = "Lunch", hours = 0.6 }, errand = true,
-            evening = "evening" },
+            evening = "any" },
     night_out = 0.15,
     job = { places = { "shop", "cafe", "restaurant", "supermarket", "bar", "club" }, hours = "authored" },
   },
   -- any other job: to work, lunch about four hours in (or brought, and stays in), the afternoon, the errand home
   worker = {
     day = { work_before_break = 4.0, pause = { target = "lunch", label = "Lunch", hours = 0.6 }, errand = true,
-            evening = "evening" },
+            evening = "any" },
     night_out = 0.22,
     job = {},
     -- HOW FAR THEIR JOB IS (ADR-0573; Glenn, 2026-12-01: "an office worker would have to go downtown ... other people
@@ -70,7 +71,7 @@ roles = {
   -- to class in the teaching hall, a break between classes (the quad, the library, a run), back to class
   student = {
     day = { work_before_break = 0.9, pause = { target = "campus", label = "Outing", hours = 0.25, repeats = true },
-            evening = "student_evening" },
+            evening = "any" },
     night_out = 0.40,
     -- three in ten work evenings near the hall, on three nights in five
     side_job = { share = 0.3, places = { "cafe", "restaurant", "bar", "shop", "supermarket" },
@@ -79,15 +80,15 @@ roles = {
   -- no job: a day out instead (the park, a cafe, the shops, round the block). A child is never out at night alone.
   -- ...the playground, a game of tag, a skateboard round the block (activities.lua kid_outing)
   child = {
-    day = { commute = false, outing_pause = 0.05, outings = "kid_outing" },
+    day = { commute = false, outing_pause = 0.05, outings = "any" },
     night_out = 0,
   },
   at_home = {
-    day = { commute = false, outing_pause = 0.05, evening = "evening" },
+    day = { commute = false, outing_pause = 0.05, evening = "any" },
     night_out = 0.30,
   },
   retired = {
-    day = { commute = false, outing_pause = 0.05, evening = "evening" },
+    day = { commute = false, outing_pause = 0.05, evening = "any" },
     night_out = 0.15,
   },
 
@@ -95,7 +96,7 @@ roles = {
   -- a teacher's and a librarian's day is a worker's, on the campus's hours
   teacher = {
     day = { work_before_break = 4.0, pause = { target = "lunch", label = "Lunch", hours = 0.6 }, errand = true,
-            evening = "evening" },
+            evening = "any" },
     night_out = 0.15,
     staff = { places = { "teaching" }, per_place = 4, hours = { start = { 7.5, 8.5 }, finish = { 16.0, 17.5 } } },
     -- (a staff role's commute: how far on foot it hires from, most_m [~ estimate]; was 1.5 km for every role)
@@ -103,7 +104,7 @@ roles = {
   },
   librarian = {
     day = { work_before_break = 4.0, pause = { target = "lunch", label = "Lunch", hours = 0.6 }, errand = true,
-            evening = "evening" },
+            evening = "any" },
     night_out = 0.15,
     staff = { places = { "library" }, per_place = 2, hours = { start = { 8.5, 9.0 }, finish = { 17.0, 18.5 } } },
     commute = { most_m = 2500 },
@@ -111,32 +112,32 @@ roles = {
   -- a manager runs the place: its hours, lunch out, the errand home
   manager = {
     day = { work_before_break = 4.0, pause = { target = "lunch", label = "Lunch", hours = 0.6 }, errand = true,
-            evening = "evening" },
+            evening = "any" },
     night_out = 0.12,
     staff = { places = { "shop", "supermarket", "cafe", "restaurant", "bar", "club" }, per_place = 1, hours = "place" },
     commute = { most_m = 2500 },
   },
   -- the floor: on the place's hours, no break out (they eat at work), straight home
   waiter = {
-    day = { evening = "evening" },
+    day = { evening = "any" },
     night_out = 0.10,
     staff = { places = { "restaurant", "cafe" }, per_place = 3, hours = "place" },
     commute = { most_m = 1500 },
   },
   cook = {
-    day = { evening = "evening" },
+    day = { evening = "any" },
     night_out = 0.08,
     staff = { places = { "restaurant" }, per_place = 2, hours = "place" },
     commute = { most_m = 2000 },
   },
   clerk = {
-    day = { evening = "evening" },
+    day = { evening = "any" },
     night_out = 0.15,
     staff = { places = { "supermarket", "shop" }, per_place = 2, hours = "place" },
     commute = { most_m = 1500 },
   },
   bartender = {
-    day = { evening = "evening" },
+    day = { evening = "any" },
     night_out = 0.05,
     staff = { places = { "bar", "club" }, per_place = 2, hours = "place" },
     commute = { most_m = 2000 },

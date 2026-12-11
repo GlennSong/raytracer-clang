@@ -7,8 +7,8 @@
 // one offs").
 //
 // A ROLE is data: a name and the parts of its DAY -- whether it goes to work, how long it works before a break, what
-// the break is (lunch, a campus break, a menu of the activity catalog) and whether breaks repeat (class, break,
-// class...), the errand on the way home, a day out instead of work, its evening menu and how often it goes out. ONE
+// the break is (lunch, a campus break, a chosen activity) and whether breaks repeat (class, break,
+// class...), the errand on the way home, a day out instead of work, whether it goes out at night and how often. ONE
 // composer, buildDayTable, turns any role's day into its goal table: every resident runs a table built the same way
 // from the same vocabulary of states, never a table written by hand for one kind of person.
 //
@@ -29,24 +29,25 @@ namespace citysim {
 // The parts of a day (buildDayTable's input).
 struct RoleDay {
     // To work and back (AtHome -> ToWork -> AtWork ... -> ReturnHome). False: a day OUT instead -- from home, stop
-    // to stop off the outing table (pickOuting), a pause at each (`outingPause` hours, the stop's own length when it
+    // to stop, each chosen by the one chooser (CitySim::chooseActivity, ADR-0680), a pause at each (`outingPause` hours, the stop's own length when it
     // sets one), until the window closes.
     bool commute = true;
     double outingPause = 0.05;
-    std::string outingMenu = "outing";   // the day out's stops: this activity menu (a child's: kid_outing)
+    std::string outingWant = "any";   // what the day out's stops are for (GoalState::want): whatever the meters say
     // At work: hours before the first break (0: no break -- at work until the window closes).
     double workBeforeBreak = 0;
-    // The break: where it goes (Lunch, Campus, or Activity with `breakMenu`), the label it wears, how long it lasts,
+    // The break: where it goes (Lunch, Campus, or Activity with `breakWant`), the label it wears, how long it lasts,
     // and whether breaks REPEAT (a class, a break, a class...) or there is one, then the afternoon (AtWorkPM).
     GoalTarget breakTarget = GoalTarget::None;
-    std::string breakMenu;
+    std::string breakWant;
     Activity breakActivity = Activity::Lunch;
     double breakHours = 0;
     bool breaksRepeat = false;
     // The errand on the way home (a supermarket or a store near home; half an hour).
     bool errand = false;
-    // The evening (addNightOut): the activity menu a night out picks from; empty = never goes out.
-    std::string eveningMenu;
+    // The evening (addNightOut): what a night out is for (GoalState::want, "any": what the meters say); empty = never
+    // goes out.
+    std::string eveningWant;
     // ALWAYS DRIVING (the traffic lab's driver, #214): no home, work or hours -- from the start, a trip to a destination
     // and straight on to the next, for ever (the agent lab's perpetual trip, wanderGoals, as a role). Overrides the rest.
     bool roam = false;

@@ -7,13 +7,45 @@
 // listed twice or with no table, a mark or a start outside 0..1, a start or range whose ends are out of order, or a
 // per_hour key that names no activity.
 
+#include "../activities.h"
 #include "../needs.h"
 
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace engine {
 class ScriptVM;
 bool loadNeedsCatalog(ScriptVM& vm, citysim::NeedsCatalog& out, std::string* err);
+
+// THE CHOOSER'S WEIGHING (ADR-0680): needs.lua's `score(person, activity)`, run in its own VM that holds activities.lua
+// too (so the function reads a row's `refills` from the file itself). Called only at a decision moment -- a person
+// choosing where to go next -- once per row they could take, and only on the thread that runs the brain's days.
+//   person = { want = "any" | <meter> | <activity>, role = "<roles.lua name>", hour = h,
+//              meters = { <meter> = value, ... }, low = { <meter> = mark, ... }, traits = { <trait> = value, ... } }
+// It returns a weight (0 or less: not this). A Lua error or a missing function is reported and weighs every row 0.
+class NeedsScore {
+public:
+    struct Person {
+        std::string want, role;
+        double hour = 0;
+        std::vector<std::pair<std::string, float>> meters, lows, traits;
+    };
+    NeedsScore();
+    ~NeedsScore();
+    NeedsScore(NeedsScore&&) noexcept;
+    NeedsScore& operator=(NeedsScore&&) noexcept;
+    // Both files' code into one VM; refused without a `score` function.
+    bool load(const std::string& activitiesCode, const std::string& needsCode, std::string* err);
+    bool loaded() const { return vm_ != nullptr; }
+    // Each of `rows` (indices into `catalog`): its weight for this person.
+    void score(const Person& p, const citysim::ActivityCatalog& catalog, const std::vector<int>& rows,
+               std::vector<double>& out, std::string* err) const;
+
+private:
+    std::unique_ptr<ScriptVM> vm_;
+};
 }  // namespace engine
 
 #endif

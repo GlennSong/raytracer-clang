@@ -76,11 +76,15 @@ struct GoalState {
     GoalTarget target = GoalTarget::None;
     Activity activity = Activity::AtHome;
     double dwellHours = 0;   // 0 = rest forever (only events can end it)
-    // GoalTarget::Activity: the spot kinds it takes (spotKindBit) and the tags the spot must carry (spot_tag) -- or,
-    // when `menu` names one, a pick from that menu of the activity catalog (activities.h)
-    uint32_t spotKinds = 0, spotTags = 0;
-    std::string menu;
+    // A chosen stop (an outing's, a break's, a night out's: GoalTarget::Activity and the rest the one chooser serves,
+    // CitySim::chooseActivity, ADR-0680): what they want there -- a meter's name ("hunger"), "any" (whatever their
+    // meters say), or an activity's own name (activities.lua) for that one. Empty: the target's own (lunch: hunger).
+    std::string want;
 };
+
+// What a GoTo state wants (GoalState::want, else its target's: lunch -> "lunch", the shop -> "errand", an outing, a
+// campus break or an activity -> "any"); empty: its target is fixed (home, work).
+std::string goalWant(const GoalState& s);
 
 // The table itself: states + transitions over an engine::StateMachine, shared
 // by every agent of an archetype — each agent holds only a current-state int
@@ -97,10 +101,8 @@ public:
     bool addTransition(const std::string& from, GoalEvent event,
                        const std::string& to);
     bool setEntry(const std::string& name);   // false when unknown
-    // An Activity state's ask: which spot kinds, carrying which tags. False when the state is unknown.
-    bool setActivity(const std::string& name, uint32_t spotKinds, uint32_t spotTags);
-    // An Activity state that picks from a MENU of the activity catalog. False when the state is unknown.
-    bool setMenu(const std::string& name, const std::string& menu);
+    // A chosen stop's want (GoalState::want). False when the state is unknown.
+    bool setWant(const std::string& name, const std::string& want);
 
     int entry() const { return entry_; }
     int stateCount() const { return static_cast<int>(states_.size()); }

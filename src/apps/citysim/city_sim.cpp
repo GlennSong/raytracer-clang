@@ -1717,7 +1717,6 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         }
     }
     assignSideJobs();     // the students' evening jobs (before the staffing: their shifts staff the place)
-    indexNightVenues();   // where the sleepers go out to (eveningVenue)
     indexVenueStaffing();   // ...and only to places somebody is working at
 }
 
@@ -1821,45 +1820,6 @@ CitySim::VenueStaffing CitySim::venueStaffing(Real clock) const {
         if (v.staffed >> hr & 1u) ++s.staffedNow;
     }
     return s;
-}
-
-void CitySim::indexNightVenues() {
-    nightVenues_.clear();
-    for (int vi = 0; vi < static_cast<int>(venues_.size()); ++vi) {
-        const Venue& v = venues_[static_cast<std::size_t>(vi)];
-        if (v.type != PlaceType::Restaurant && v.type != PlaceType::Bar && v.type != PlaceType::Club) continue;
-        const int64_t cx = static_cast<int64_t>(std::floor(v.door.x / 250.0)), cz = static_cast<int64_t>(std::floor(v.door.y / 250.0));
-        nightVenues_[(cx << 32) ^ (cz & 0xffffffff)].push_back(vi);
-    }
-}
-
-int CitySim::eveningVenue(const Agent& a, Real eveningStart) const {
-    Real ss = 0, se = 0;
-    if (sideShiftTonight(a, ss, se)) return a.sideVenue;   // a shift night: at the evening job
-    if (nightVenues_.empty() || walkPoints_.empty() || a.home < 0) return -1;
-    constexpr Real kReach = 1200.0;
-    const Vec2 p = a.homeDoor;
-    const Real at = std::fmod(eveningStart + 0.3, Real(24));
-    std::vector<std::pair<Real, int>> near;
-    const int64_t cx = static_cast<int64_t>(std::floor(p.x / 250.0)), cz = static_cast<int64_t>(std::floor(p.y / 250.0));
-    for (int64_t x = cx - 5; x <= cx + 5; ++x)
-        for (int64_t z = cz - 5; z <= cz + 5; ++z) {
-            auto it = nightVenues_.find((x << 32) ^ (z & 0xffffffff));
-            if (it == nightVenues_.end()) continue;
-            for (int vi : it->second) {
-                const Venue& v = venues_[static_cast<std::size_t>(vi)];
-                const Real d2 = (v.door - p).lengthSquared();
-                if (d2 > kReach * kReach || v.node == a.home || !v.openAt(at)) continue;
-                near.push_back({d2, vi});
-            }
-        }
-    if (near.empty()) return -1;
-    const std::size_t k = std::min<std::size_t>(6, near.size());
-    std::partial_sort(near.begin(), near.begin() + static_cast<long>(k), near.end());
-    const long night = static_cast<long>(std::floor((clockTotalHours_ - 12.0) / 24.0));
-    uint32_t h = a.brain * 0x2545F491u ^ static_cast<uint32_t>(night) * 0x9E3779B9u;
-    h ^= h >> 15; h *= 0x846ca68bU; h ^= h >> 16;
-    return near[h % k].second;
 }
 
 Ride CitySim::rideOf(int i) const {
@@ -1992,21 +1952,17 @@ Vec2 CitySim::idlePose(int node, uint32_t brain) const {
 // chosen once per trip and kept in outingTo (a trip resumed after a bus leg keeps it), the pick's venue, seat or
 // session held as the pickers hold them. -1: nothing to pick for this state (its target is fixed, or none was found).
 // The one chooser: the sim's own trips (startGoalTrip) and the brain's day (CityBrain, ADR-0491).
-int CitySim::choosePickedNode(Agent& a, int origin, const GoalState& s) {
-    const bool errandMenu = s.target == GoalTarget::Shop && catalog_.menu("errand");
-    if (!(s.target == GoalTarget::Outing || s.target == GoalTarget::Lunch || s.target == GoalTarget::Campus ||
-          s.target == GoalTarget::Activity || errandMenu)) {
+
+int CitySim::choosePickedNode(Agent& a, int origin, const GoalState& s, const ActivityScorer* scorer, std::string* why) {
+    const std::string want = goalWant(s);
+    // (the shop's errand only when the catalog has one: else the agent's own shop, a fixed target)
+    if (want.empty() || (s.target == GoalTarget::Shop && catalog_.find(want) < 0)) {
         a.tripVenue = -1;
         a.outingTo = -1;
         return -1;
     }
     if (a.outingTo >= 0) return a.outingTo;
-    const int chosen = s.target == GoalTarget::Outing ? pickOuting(a, origin)
-                       : errandMenu ? pickFromMenu(a, origin, *catalog_.menu("errand"))
-                       : s.target == GoalTarget::Lunch ? pickLunch(a, origin)
-                       : s.target == GoalTarget::Campus ? pickCampusBreak(a, origin)
-                       : !s.menu.empty() && catalog_.menu(s.menu) ? pickFromMenu(a, origin, *catalog_.menu(s.menu))
-                                                                  : pickActivity(a, origin, s);
+    const int chosen = chooseActivity(a, origin, want, scorer, why);
     a.outingTo = chosen;
     return chosen;
 }
@@ -2144,17 +2100,6 @@ engine::Vec2 CitySim::freeStandingSpot(const Agent& a, engine::Vec2 want,
     return roomiest;
 }
 
-// Somewhere NEAR to go next on an outing: an open park, cafe, store,
-// supermarket, restaurant or civic building within a short walk -- or just a
-// walk round the block (a random street corner 150-450 m off). Weighted so a
-// park or a coffee is likelier than the town hall; never straight back to
-// the stop just left. Sets a.tripVenue (-1 for the plain walk).
-int CitySim::pickOuting(Agent& a, int origin) {
-    // the role's own day out (roles.lua `outings`: a child's kid_outing), else the outing menu
-    const Menu* m = a.role < roles_.roles.size() ? catalog_.menu(roles_.roles[a.role].day.outingMenu) : nullptr;
-    if (!m) m = catalog_.menu("outing");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 // ---- THE CATALOG'S CHOOSER (activities framework, step A) --------------------------------------------------------
 
@@ -2348,58 +2293,112 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
     return -1;
 }
 
-int CitySim::pickFromMenu(Agent& a, int origin, const Menu& m) {
+const std::string& CitySim::roleName(const Agent& a) const {
+    static const std::string none;
+    return a.role < roles_.roles.size() ? roles_.roles[a.role].name : none;
+}
+
+bool CitySim::rowFor(const Agent& a, const ActivityDef& d) const {
+    const std::string& role = roleName(a);
+    for (const std::string& r : d.notForRoles)
+        if (r == role) return false;
+    if (d.forRoles.empty()) return true;
+    for (const std::string& r : d.forRoles)
+        if (r == role) return true;
+    return false;
+}
+
+int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const ActivityScorer* scorer, std::string* why) {
     const int prev = a.tripVenue;
     a.tripVenue = -1;
     a.tripActivity = -1;
     releaseSeat(a);
     if (walkPoints_.empty() || origin < 0 || origin >= walkPoints_.nodeCount()) return -1;
-    const MenuBand* band = nullptr;
-    for (const MenuBand& b : m.bands)
-        if (hourIn(clockHours_, b.hourLo, b.hourHi)) { band = &b; break; }
-    if (!band) return -1;
-    // FIRST: tried in order, each with its chance
-    for (const MenuEntry& e : band->first) {
-        if (static_cast<Real>(rnd() % 1000u) >= e.chance * 1000.0) continue;
-        const int node = tryActivity(a, origin, catalog_.find(e.activity), prev, false, nullptr);
-        if (node >= 0) return node;
+    // WHICH ROWS: theirs to take, serving the want
+    const int named = catalog_.find(want);
+    std::vector<int> rows;
+    for (int di = 0; di < static_cast<int>(catalog_.defs.size()); ++di) {
+        const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(di)];
+        if (!rowFor(a, d)) continue;
+        if (named >= 0) {
+            if (di != named) continue;
+        } else if (!d.first) {
+            bool serves = false;
+            for (const std::pair<std::string, double>& r : d.refills)
+                serves = serves || (r.second > 0 && (want == "any" || r.first == want));
+            if (!serves) continue;
+        }
+        rows.push_back(di);
     }
-    // THEN a weighted pick: a per-site activity weighs as much again for every site it could go to
-    std::vector<std::pair<Real, int>> cum;   // cumulative weight -> entry
-    Real total = 0;
-    for (std::size_t k = 0; k < band->pick.size(); ++k) {
-        const MenuEntry& e = band->pick[k];
-        const int di = catalog_.find(e.activity);
-        if (di < 0) continue;
+    // FIRST: a row that is taken whenever it has a site for them (an evening shift on a shift night)
+    for (int di : rows)
+        if (catalog_.defs[static_cast<std::size_t>(di)].first) {
+            const int node = tryActivity(a, origin, di, prev, false, nullptr);
+            if (node >= 0) {
+                if (why) *why = "want " + want + ": first " + catalog_.defs[static_cast<std::size_t>(di)].name;
+                return node;
+            }
+        }
+    // THEN WEIGHED: the rows with a site, each by the scorer (a per-site row once for every site), one drawn by weight
+    std::vector<int> open, sites;
+    for (int di : rows) {
+        if (catalog_.defs[static_cast<std::size_t>(di)].first) continue;
         int n = 0;
         tryActivity(a, origin, di, prev, true, &n);
         if (n <= 0) continue;
-        const Real w = e.weight * (catalog_.defs[static_cast<std::size_t>(di)].perSite ? n : 1);
-        if (w <= 0) continue;
-        total += w;
+        open.push_back(di);
+        sites.push_back(n);
+    }
+    if (open.empty()) {
+        if (why) *why = "want " + want + ": " + std::to_string(rows.size()) + " rows, none with a site now";
+        return -1;
+    }
+    std::vector<double> w;
+    if (scorer) {
+        scorer->score(a, want, open, w);
+    } else {
+        w.assign(open.size(), 0.0);
+        for (std::size_t k = 0; k < open.size(); ++k) {
+            for (const std::pair<std::string, double>& r : catalog_.defs[static_cast<std::size_t>(open[k])].refills) w[k] += r.second;
+            if (open[k] == named) w[k] = std::max(w[k], 1.0);
+        }
+    }
+    std::vector<std::pair<Real, int>> cum;   // cumulative weight -> index into open
+    Real total = 0;
+    for (std::size_t k = 0; k < open.size(); ++k) {
+        if (k >= w.size() || !(w[k] > 0)) continue;
+        total += w[k];   // (one offer, however many sites: which cafe is the row's own pick, not more coffee)
         cum.push_back({total, static_cast<int>(k)});
     }
-    if (cum.empty()) return -1;
+    if (why) {
+        *why = "want " + want + ":";
+        char b[96];
+        for (std::size_t k = 0; k < open.size(); ++k) {
+            std::snprintf(b, sizeof b, " %s %.3g", catalog_.defs[static_cast<std::size_t>(open[k])].name.c_str(), k < w.size() ? w[k] : 0.0);
+            *why += b;
+            *why += "/" + std::to_string(sites[k]);
+        }
+    }
+    if (cum.empty()) {
+        if (why) *why += " -> nothing weighs";
+        return -1;
+    }
     const Real roll = static_cast<Real>(rnd() % 100000u) / 100000.0 * total;
     std::size_t at = 0;
     while (at + 1 < cum.size() && roll > cum[at].first) ++at;
-    // the chosen one, then (if its site has gone) the others in order
+    // the drawn one, then (if its site has gone) the others in order
     for (std::size_t t = 0; t < cum.size(); ++t) {
-        const MenuEntry& e = band->pick[static_cast<std::size_t>(cum[(at + t) % cum.size()].second)];
-        const int node = tryActivity(a, origin, catalog_.find(e.activity), prev, false, nullptr);
-        if (node >= 0) return node;
+        const int di = open[static_cast<std::size_t>(cum[(at + t) % cum.size()].second)];
+        const int node = tryActivity(a, origin, di, prev, false, nullptr);
+        if (node >= 0) {
+            if (why) *why += " -> " + catalog_.defs[static_cast<std::size_t>(di)].name;
+            return node;
+        }
     }
+    if (why) *why += " -> no site left";
     return -1;
 }
 
-// A STUDENT'S BREAK between classes (campus milestone 4): a session in the
-// library, a sit on a bench on the quad or a bleacher by the pitch, a walk
-// across the quad -- and at midday, lunch out like anyone. Sets tripVenue or
-// tripSeat; -1 = no stop (the table's NoRoute row: straight back to class).
-int CitySim::pickCampusBreak(Agent& a, int origin) {
-    const Menu* m = catalog_.menu("student_break");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 int CitySim::pickCampusSeat(Agent& a, Vec2 here) {
     // a free seat on the campus (within 120 m of the quad or the field: tagSpots), one of the nearest six to here
@@ -2474,14 +2473,6 @@ void CitySim::assignStudents(const PlaceMap& places) {
     }
 }
 
-// Lunch OUT: a walker at work, in its shift, goes to one of the few nearest
-// open cafes or restaurants. About three in eight brought lunch and stay in;
-// a car commuter stays in too (its car is parked at work -- a lunch trip
-// would drive it round the block). -1 = no trip (the table's NoRoute row).
-int CitySim::pickLunch(Agent& a, int origin) {
-    const Menu* m = catalog_.menu("lunch");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 // WHERE A WALKER ON ITS ROUTE STANDS (W3): on its step's walk at the metres walked (LaneGraph::pointAt), at the walk's
 // own height (heightAt), facing the way it walks; on a street's walk, in its own file across the walk -- its distance in
@@ -2951,19 +2942,6 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
     return pick;
 }
 
-int CitySim::pickActivity(Agent& a, int origin, const GoalState& st) {
-    a.tripVenue = -1;
-    releaseSeat(a);
-    if (walkPoints_.empty() || origin < 0 || origin >= walkPoints_.nodeCount()) return -1;
-    ActivityQuery q;
-    q.kinds = st.spotKinds ? st.spotKinds : spotKindBit(SpotKind::Sit);
-    q.tags = st.spotTags;
-    q.exclude = (st.spotTags & spot_tag::kTransit) ? 0u : spot_tag::kTransit;   // (a bus stop's seats only when asked for, ADR-0575)
-    const int s = pickSpot(a, walkPoints_.nodes[static_cast<std::size_t>(origin)], q);
-    if (s < 0) return -1;
-    a.tripSeat = s;
-    return seats_[static_cast<std::size_t>(s)].node;
-}
 
 const CitySim::ActivitySpot* CitySim::usingSpot(int i) const {
     if (i < 0 || i >= static_cast<int>(agents_.size())) return nullptr;

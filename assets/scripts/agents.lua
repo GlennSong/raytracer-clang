@@ -8,7 +8,7 @@
 -- A table is:
 --   entry       = "StateName"          -- where every agent's day starts
 --   states      = { { name=, action=("rest"|"goto"), target=("work"|"home"|
---                     "random"|"shop"|"lunch"|"outing"|"activity"), menu=, activity=("AtHome"|
+--                     "random"|"shop"|"lunch"|"outing"|"activity"), want=, activity=("AtHome"|
 --                     "Commuting"|"AtWork"|"Returning"|"Shopping"|"Lunch"|
 --                     "Outing"), dwell=<hours> }, ... }
 --   transitions = { { from=, event=, to= }, ... }   -- first matching row wins

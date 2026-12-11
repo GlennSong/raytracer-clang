@@ -920,20 +920,18 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         LOG_INFO << "[citysim] driving v2: no rule set named (citysim.drivingRules), so it drives no cars";
     }
 #ifdef RT_ENABLE_SCRIPTING
-    // THE ACTIVITY CATALOG (activities framework): what there is to go and do, and the menus that choose -- from
-    // assets/scripts/activities.lua when it is there (the built-in catalog otherwise: the same, by test)
+    // THE ACTIVITY CATALOG (activities framework): what there is to go and do, who may and what it refills -- from
+    // assets/scripts/activities.lua; no C++ copy (#192): without it nobody goes anywhere chosen
     {
         const std::string code = engine::loadScriptCode("activities.lua", "");
-        if (!code.empty()) {
-            engine::ScriptVM vm;
-            std::string err;
-            citysim::ActivityCatalog cat;
-            if (vm.doString(code, &err) && engine::loadActivityCatalog(vm, cat, &err)) {
-                LOG_INFO << "[citysim] activities: " << cat.defs.size() << " activities, " << cat.menus.size() << " menus (activities.lua)";
-                sim_.setActivityCatalog(std::move(cat));
-            } else {
-                LOG_WARN << "[citysim] activities.lua: " << err << " (using the built-in catalog)";
-            }
+        engine::ScriptVM vm;
+        std::string err;
+        citysim::ActivityCatalog cat;
+        if (!code.empty() && vm.doString(code, &err) && engine::loadActivityCatalog(vm, cat, &err)) {
+            LOG_INFO << "[citysim] activities: " << cat.defs.size() << " activities (activities.lua)";
+            sim_.setActivityCatalog(std::move(cat));
+        } else {
+            LOG_ERROR << "[citysim] activities.lua: " << (code.empty() ? std::string("not found") : err) << " (no chosen stops)";
         }
     }
     {   // THE ROLES (roles.lua): every resident's day, built from its role's parts

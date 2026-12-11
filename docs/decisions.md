@@ -31190,3 +31190,34 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 **Known.** The rates hang off the day's seven activities for now. The plan's next step moves refilling onto the activities (`refills` on each `activities.lua` row: a cafe refills hunger, a bar social), leaving these rates as the steady drain. Nothing reads the meters yet to choose; that is the next step (the one chooser). needs.lua is read at load; editing it while the viewer runs is owed (with the rest of the brain's files).
 
 **Result.** ci_town at 7:45: 1,823 people, energy mean 0.80, hunger 0.65, social 0.71, fun 0.64, none low; discipline mean 0.68 (0.22..1.00). After an hour at 24-minute days: 35 hungry, 107 low on fun. Behaviour and final state hashes are unchanged (nothing chooses by the meters yet). test_agent_goals 13/13.
+
+## ADR-0680: One chooser: a person wants by their meters, activities.lua rows say what they refill, needs.lua `score` weighs
+
+**Glossary.** *Want*: what a person going out is after: a meter's name ("hunger"), an activity's name ("lunch"), or "any" (whatever their meters say). *Row*: one entry of `activities.lua` (a coffee, a bench, a game of tag). *Refills*: a row's list of meters it does good, each with an amount from 0 to 1. *Scorer*: the thing that gives each row a weight for one person; the brain's calls a Lua function. *Menu*: the old hand-weighted lists of rows per role and hour, now gone.
+
+**Context.** Step 1b of the fluid-days plan (`~/.claude/plans/fluid-goals.md`). Six pickers chose where people went: `pickOuting`, `pickLunch`, `pickCampusBreak`, `pickFromMenu`, `pickActivity`, and `eveningVenue`. Five of them were wrappers that picked a menu by name, and the menus were hand weights per role and hour, unmoved by anything the person felt. `eveningVenue` had no callers left. Glenn, 2026-12-11: "those seem very specific, so a generalized approach is better", "please try and not duplicate agent brain functionality", and the choosing should be Lua so it "can be tuned on the fly". `activities.lua` also had a C++ copy (`defaultActivityCatalog`, against #192).
+
+**Decision.**
+- **One chooser.** `CitySim::chooseActivity(agent, origin, want, scorer)` replaces the six pickers. It is still called through `choosePickedNode`, which the brain's day calls at set-out.
+  1. **Which rows.** It offers the rows the person's role may take that serve the want. A row can be limited with `only_for` or `not_for` (roles.lua names; `for` is a Lua keyword). A meter want takes the rows that refill that meter. An activity want takes that one row. "any" takes every row that refills something.
+  2. **First rows.** A row marked `first` (the evening shift) is taken outright when it has a site.
+  3. **Weighing.** Every other row with a site open to them now is weighed by the scorer. The site rules are `tryActivity`'s, unchanged: hours, distance band, tags, walkers only, in shift. A row is weighed once however many sites it has; `per_site`, which multiplied it by its sites, is deleted (watching day_lab, 34 shops made browsing outweigh a child's game of tag twenty to one when fun was low). One row is drawn by weight, and its site is booked as before.
+- **What a stop wants is data.** `GoalState::want`, from `want =` in agents.lua or roles.lua (`outings`, `evening`, `pause.want`), replaces `menu`. With none given, `goalWant` takes it from the target: lunch → "lunch", the shop → "errand", an outing, a campus break or an activity → "any". The goal-state spot query (`spot = { kinds, tags }`) is gone: a row does that job.
+- **`activities.lua` rows say what they refill**, for example `coffee = { refills = { hunger = 0.3, social = 0.3, energy = 0.2 }, ... }`. The menus are deleted: a row's own `hours` and the person's meters do their job. There is no C++ copy of the file now. City rendering loads it, and the brain refuses to start if a row refills a meter needs.lua does not name.
+- **needs.lua `score(person, name)` weighs.**
+  - It runs in its own Lua VM that holds activities.lua too, on the brain's thread, only at a choice.
+  - `person` carries the want, the role, the hour, the meters with their low marks, and the traits.
+  - As shipped: each refilled meter (only the wanted one, unless the want is "any") counts its amount times how empty the meter is, squared. Below its low mark that emptiness counts three times over (`choosing.below_low`). A small `choosing.floor` keeps a full person going somewhere.
+  - With no scorer (a sim without the brain, in tests), a row weighs the sum of its refills.
+- **Arriving refills.** When the brain's day arrives at a stop, the row's refills are added to the person's meters. The per-hour rates that stood in for this (lunch +0.9 hunger, outing social and fun, shopping fun) are removed. The rates are now the steady drain, plus what home and work do.
+- **Seen in the cost line.** `brain cost` adds how many choices were weighed in Lua and their total time.
+- **Seen per person.** `brain? <who>` shows the stop being chosen or used and their last choice in a line: every row offered with its weight and number of sites, and the one drawn.
+
+**Result.** day_lab over an afternoon: a child low on fun (0.10) weighed tag 5.9, skate 5.1, catch 4.4, browse 2.9, and drew catch; a hungry worker (0.24) weighed a meal 4.6 and a coffee 1.6, and drew the meal, arriving with hunger 0.88; an adult low on social drew dinner. ci_town: 42 choices weighed in Lua in 0.7 ms all told. test_agent_goals 13/13, test_city_sim 10/10 (with the new `one_chooser_serves_a_want_from_the_rows_that_serve_it`), test_city_goals 9/9, the citysim files of run_tests green; level_tests test_city_brain 2/2, test_brain_lab 14/14. test_city_crowd (river_town, nightly) was red before on pins set before anyone chooses (residents 5106, households 2715); its trip pins will move with the choosing and are re-pinned once the behaviour is agreed.
+
+**Known.**
+- **Walking and the clock.** Near bodies walk at real speed while a 24-minute day runs the clock 60 times faster, so a 2.5-minute walk takes 2.5 game hours of draining meters (r7's lunch break). Not this change's; owed.
+- **Choices.** A row's reach is still its distance band. The plan's distance falloff, how full a place is, and a person's taste come with the offer boards (step 2). The refill amounts are first guesses, to be tuned by watching day_lab.
+- **Refill timing.** A refill is added all at once on arrival, not over the stay.
+- **Kids, students, workers.** Kids' days out now choose from every row a child may take, not only the playground menu. Students' breaks can take a coffee near class. Workers on lunch break still take only the lunch row (their want is "lunch").
+- **Still owed.** The other duties (work, home, class) are still the role's day table and not wants (step 3, the agenda). Editing the Lua while the viewer runs is owed.

@@ -353,6 +353,14 @@ struct SensedGhost {
     int id = -1;
 };
 
+// WHO WEIGHS A CHOICE (ADR-0680): for one person, each catalog row's weight (0 or less: not this). The brain's weighs
+// by the person's meters through needs.lua `score`; CitySim::chooseActivity asks it once per choice.
+class ActivityScorer {
+public:
+    virtual ~ActivityScorer() = default;
+    virtual void score(const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights) const = 0;
+};
+
 class CitySim {
 public:
     // THE PEOPLE ON THE BUSES (ADR-0484)
@@ -488,10 +496,6 @@ public:
     // home two to five and a half hours later (by 02:30 at the latest). Its own bits and the night's number: a
     // different crowd every night, the same one for the same night. The share is the role's (ResidentRole::nightOutShare).
     bool eveningPlan(const Agent& a, Real& start, Real& end) const;
-    // WHERE TONIGHT, for an agent nobody is simulating (a sleeper, a city seeded at 21:00): one of the six nearest
-    // restaurants, bars or clubs to home, in its own town, within 1.2 km and open when its evening starts -- which
-    // one, from its own bits and the night's number (the same place all evening). -1: nowhere (a night in).
-    int eveningVenue(const Agent& a, Real eveningStart) const;
     // Whether tonight (noon to noon) is one of agent a's evening shifts (its role's side_job `nights`), and the shift's
     // hours if so.
     bool sideShiftTonight(const Agent& a, Real& start, Real& end) const;
@@ -914,6 +918,17 @@ public:
     }
     void setActivityCatalog(ActivityCatalog c) { catalog_ = std::move(c); }
     const ActivityCatalog& activityCatalog() const { return catalog_; }
+    // THE ONE CHOOSER (ADR-0680): the catalog's rows this person may take (the row's `only_for` / `not_for` roles) that serve
+    // `want` -- a meter's name: the rows that refill it; an activity's name: that row; "any": every row that refills
+    // something -- with a site open to them now (tryActivity's rules: hours, distance, who). A `first` row with a site
+    // is taken outright; else each row is weighed (`scorer`; none: the sum of its refills) -- once, however many sites it has --
+    // and one drawn by weight. Its site is booked (tripVenue / tripSeat / a session) and its node returned;
+    // -1: nothing.
+    // `why`, when given: the choice told in a line -- each row with a site, its weight and sites, and the one drawn.
+    int chooseActivity(Agent& a, int origin, const std::string& want, const ActivityScorer* scorer, std::string* why = nullptr);
+    // May this agent's role take this row (`only_for` / `not_for`)?
+    bool rowFor(const Agent& a, const ActivityDef& d) const;
+    const std::string& roleName(const Agent& a) const;
     // Debug: agent i's follow gap and its minimum (computeGaps), +inf with no leader.
     Real debugGap(int i) const { return i >= 0 && i < static_cast<int>(gaps_.size()) ? gaps_[static_cast<std::size_t>(i)] : -1; }
     Real debugMinGap(int i) const { return i >= 0 && i < static_cast<int>(minGaps_.size()) ? minGaps_[static_cast<std::size_t>(i)] : -1; }
@@ -1147,9 +1162,10 @@ private:
     int indexOf(const Agent& a) const {
         return static_cast<int>(&a - agents_.data());
     }
-    // The node a picked GoTo goes to (an outing, lunch, a campus break, an activity, the errand menu), its venue, seat
-    // or session held; -1: the state's target is fixed, or nothing was found. Shared with the brain's day (ADR-0491).
-    int choosePickedNode(Agent& a, int origin, const GoalState& s);
+    // The node a chosen GoTo goes to (an outing, lunch, a campus break, a night out, the errand: chooseActivity with
+    // the state's want), its venue, seat or session held; -1: the state's target is fixed, or nothing was found. Shared
+    // with the brain's day (ADR-0491); `scorer` weighs the rows for this person (the brain's: needs.lua `score`).
+    int choosePickedNode(Agent& a, int origin, const GoalState& s, const ActivityScorer* scorer = nullptr, std::string* why = nullptr);
     // A resting agent's events this tick in the order they are tried; how many (shared with the brain's day).
     static constexpr int kRestEvents = 4;
     // Is the clock inside the agent's work window [the hour it leaves for work, departHome)?
@@ -1173,18 +1189,14 @@ private:
         return r;
     }
     bool outingStroller(const Agent& a) const { return daysOut(a) && dayRoleOf(a) == static_cast<int>(a.role); }
-    int pickOuting(Agent& a, int origin);   // GoalTarget::Outing -> a node (sets tripVenue)
-    int pickCampusBreak(Agent& a, int origin);   // GoalTarget::Campus -> a node (tripVenue / tripSeat)
     // Free seats near the campus (quad benches, bleachers): the seats within reach of a quad or field venue.
     int pickCampusSeat(Agent& a, engine::Vec2 here);
-    int pickActivity(Agent& a, int origin, const GoalState& s);   // GoalTarget::Activity -> the spot's node (tripSeat)
     // Tags each spot by where it stands, once the places are known (assignPlaces): campus (near a quad or a
     // field), sports (near a field).
     void tagSpots();
-    // THE CATALOG (activities.h): what there is to go and do, and the menus that choose. pickFromMenu chooses an
-    // activity and its site -- a place, a spot or a street corner -- and returns the node to walk to (tripVenue /
-    // tripSeat / tripActivity set), -1 for nothing.
-    int pickFromMenu(Agent& a, int origin, const Menu& m);
+    // THE CATALOG (activities.h): what there is to go and do. tryActivity books one row's site -- a place, a spot, a
+    // group's area or a street corner -- and returns the node to walk to (tripVenue / tripSeat / tripActivity set), -1
+    // for nothing; with countOnly, it counts the row's sites instead.
     int tryActivity(Agent& a, int origin, int def, int prevVenue, bool countOnly, int* count);
     std::string venueKind(const Venue& v) const;
     // THE PICKERS' INDEXES (ADR-0513): seats and venues by 256 m cell, and each venue's kind name worked out once, so a
@@ -1207,7 +1219,6 @@ private:
     mutable uint64_t venueKindNamesFor_ = ~uint64_t(0);
     uint64_t seatsVersion_ = 0, venuesVersion_ = 0;   // (moved on whenever the seats or the venues are made again)
     std::string siteKindOf(const Agent& a) const;   // the kind of site the agent's trip is for (arrival's dwell)
-    int pickLunch(Agent& a, int origin);    // GoalTarget::Lunch  -> a node, or -1
     engine::Vec2 freeStandingSpot(const Agent& a, engine::Vec2 want, engine::Vec2 along) const;
     void rebuildRoleTables();   // every role's day, from roles_
     // A walker on a walk beside a road (a street's sidewalk or footway stretch, or a corner walk round a junction's kerb:
@@ -1345,12 +1356,9 @@ private:
         for (const ResidentRole& r : defaultRoleCatalog().roles) v.push_back(buildDayTable(r.day));
         return v;
     }();
-    ActivityCatalog catalog_ = defaultActivityCatalog();
+    ActivityCatalog catalog_;   // (activities.lua, setActivityCatalog: no C++ copy, #192)
     int students_ = 0;
     std::vector<Venue> venues_;
-    // the night's venues (restaurants, bars, clubs) by 250 m cell, for eveningVenue (indexNightVenues)
-    std::unordered_map<int64_t, std::vector<int>> nightVenues_;
-    void indexNightVenues();
     // THE EVENING JOBS (roles.lua side_job): each holder of a role with one, by its share, takes one of the four nearest
     // venues of its kinds open through its shift, within reach of home. Before indexVenueStaffing: their shifts staff it.
     void assignSideJobs();
