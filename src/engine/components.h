@@ -1301,6 +1301,9 @@ struct CitySimConfig {
     // added to what the level states. -1 (the default since ADR-0499, the old sim's people gone): every household.
     // 0: none -- the city's people stand where they were made.
     int brainPeople = -1;
+    // `"brainHouseholds": ["family", ...]`: people.lua household kinds the brain takes first, in the order named (each
+    // kind's households in the seeded order), before any other (a lab of a few people that are one family: day_lab). Empty: every kind alike.
+    std::vector<std::string> brainHouseholds;
     // `"drivableSpacesOnly": true` (ADR-0446): the brain offers its households only kerb spaces a car can drive away
     // from and back to (apps/citysim/city_brain.h). brain_lab, built before it, does not ask.
     bool drivableSpacesOnly = false;

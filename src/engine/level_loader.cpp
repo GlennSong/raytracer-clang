@@ -266,6 +266,8 @@ static void readCityMarkers(const json& cs, const std::string& levelPath, CitySi
     // A CROWD MADE FROM THE ROADS (ADR-0446): the file under assets/scripts that says what to make
     // THE CITY'S OWN HOUSEHOLDS, RUN BY THE BRAIN (ADR-0490): how many of their people
     cfg.brainPeople = std::max(-1, cs.value("brainPeople", -1));   // (every household, unless the level says: ADR-0499)
+    if (cs.contains("brainHouseholds") && cs["brainHouseholds"].is_array())
+        for (const auto& k : cs["brainHouseholds"]) if (k.is_string()) cfg.brainHouseholds.push_back(k.get<std::string>());
     cfg.drivableSpacesOnly = cs.value("drivableSpacesOnly", false);
     if (cs.contains("near") && cs["near"].is_object()) {   // the near tier (ADR-0448)
         const json& n = cs["near"];

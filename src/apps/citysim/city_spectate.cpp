@@ -209,9 +209,13 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
         worldPos = t->position;
         heading = carHeading(*t);
     } else if (!render_.agentWorldPose(current_, worldPos, heading)) {
-        if (held_) return;   // the agent we were asked to follow: wait for its body
-        advance(ctx.world, +1);
-        return;
+        // the agent we were asked to follow, with no body drawn (indoors): where the sim has them, so the camera waits at
+        // their building and picks them up as they come out
+        if (!held_) {
+            advance(ctx.world, +1);
+            return;
+        }
+        if (!render_.agentGhostPose(current_, worldPos, heading)) return;
     } else if (spectateFraming(agents[static_cast<std::size_t>(current_)]) != framedFor_) {
         // In or out of a car: the chase framed for what it is now.
         configureFollowFor(spectateFraming(agents[static_cast<std::size_t>(current_)]));

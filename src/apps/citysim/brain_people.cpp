@@ -115,7 +115,7 @@ engine::RoadFrontage placeFrontage(const Place& p, PlaceId id, const engine::Roa
 
 bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const engine::RoadModel& model, int most,
                                const BrainPlaceWalkPart& walkPart, uint32_t seed,
-                               BrainPeople& out, std::string* why) {
+                               BrainPeople& out, std::string* why, const std::vector<std::string>& firstKinds) {
     out = BrainPeople{};
     const PeopleCatalog& people = sim.people();
     const BrainPeopleRules& rules = people.brain;
@@ -161,6 +161,17 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
     std::vector<std::size_t> order(plan.households.size());
     for (std::size_t h = 0; h < order.size(); ++h) order[h] = h;
     for (std::size_t i = order.size(); i > 1; --i) std::swap(order[i - 1], order[static_cast<std::size_t>(rng.below(static_cast<int>(i)))]);
+    // ...the kinds the level asks for first, in the order it names them (day_lab: a family, then a couple), each kind's
+    // households still in the seeded order
+    if (!firstKinds.empty()) {
+        const std::vector<HouseholdType>& kinds = sim.people().households;
+        const auto rank = [&](std::size_t h) {
+            const uint16_t t = plan.households[h].type;
+            if (t >= kinds.size()) return firstKinds.size();
+            return static_cast<std::size_t>(std::find(firstKinds.begin(), firstKinds.end(), kinds[t].name) - firstKinds.begin());
+        };
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rank(a) < rank(b); });
+    }
     std::map<int, int> byPart;   // households by their home's walk part
     using SpaceKey = std::tuple<uint32_t, int, uint32_t>;
     std::set<SpaceKey> heldSpaces;

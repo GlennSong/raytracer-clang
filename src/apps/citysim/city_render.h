@@ -98,6 +98,7 @@ struct CityRenderParams {
     std::vector<engine::CityMarker> markers;   // named points beside streets (CitySimConfig::markers, ADR-0441)
     std::vector<engine::CityResident> residents;     // the people with the agent brain (CitySimConfig::residents; city_brain.h)
     std::vector<engine::CityHousehold> households;   // ...and the households whose cars they share (ADR-0443)
+    std::vector<std::string> brainHouseholds;   // (CitySimConfig::brainHouseholds: kinds taken first)
     int brainPeople = 0;   // the city's own households' people the brain runs (CitySimConfig::brainPeople; ADR-0490)
     bool drivableSpacesOnly = false;   // kerb spaces a car can drive from and back to only (CitySimConfig, ADR-0446)
     bool ambientBus = false;               // ambient rotation includes the bus body (wheel_lab)
@@ -170,6 +171,9 @@ public:
     // false for an out-of-range / released / unreported (no external body) agent.
     bool agentWorldPose(int agentId, engine::Vec3& outPos,
                         engine::Vec2& outHeading) const;
+    // ...where the sim has them whether or not a body is drawn (indoors, hidden): the ghost's pos on the ground. For a
+    // camera asked to follow someone who is inside (brain follow): it frames their building until they come out.
+    bool agentGhostPose(int agentId, engine::Vec3& outPos, engine::Vec2& outHeading) const;
 
     // A HANDOFF FOR PEDESTRIANS (ADR-0062): when a CityWalkerSystem owns them
     // as physics characters, this bridge stops baking the instanced ped boxes

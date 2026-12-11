@@ -100,7 +100,8 @@ PlaceId placeOfMarkerName(const std::string& name);
 // at most `most` people, seeded by `seed`. False, with the reason in `why`, when people.lua has no `people.brain`.
 bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const engine::RoadModel& model, int most,
                                const BrainPlaceWalkPart& walkPart, uint32_t seed,
-                               BrainPeople& out, std::string* why);
+                               BrainPeople& out, std::string* why,
+                               const std::vector<std::string>& firstKinds = {});   // people.lua kinds taken first
 
 }  // namespace citysim
 

@@ -314,6 +314,15 @@ bool CityRenderSystem::agentWorldPose(int agentId, Vec3& outPos,
     return true;
 }
 
+bool CityRenderSystem::agentGhostPose(int agentId, Vec3& outPos, Vec2& outHeading) const {
+    if (agentId < 0 || agentId >= static_cast<int>(sim_.agents().size())) return false;
+    const Agent& a = sim_.agents()[static_cast<std::size_t>(agentId)];
+    if (a.released) return false;
+    outPos = Vec3(a.pos.x, groundAt(a.pos.x, a.pos.y) + a.elevation, a.pos.y);
+    outHeading = a.heading;
+    return true;
+}
+
 bool CityRenderSystem::build(World& world, AssetManager* assets,
                              std::function<double(double, double)> ground) {
     struct StartupTotal {
@@ -361,6 +370,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         params_.residents = c.residents;
         params_.households = c.households;
         params_.brainPeople = c.brainPeople;
+        params_.brainHouseholds = c.brainHouseholds;
         params_.drivableSpacesOnly = c.drivableSpacesOnly;
         params_.ambientBus = c.ambientBus;
         params_.agentScript = c.agentScript;
@@ -1839,7 +1849,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             BrainPeople made;
             std::string err;
             if (!brainPeopleFromHouseholds(sim_, places_, model,
-                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, params_.seed, made, &err)) {
+                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, params_.seed, made, &err,
+                                           params_.brainHouseholds)) {
                 LOG_WARN << "[citysim] the brain's people from the households: " << err;
             } else {
                 LOG_INFO << "[citysim] the brain's people from the households: " << made.describe();
