@@ -610,27 +610,31 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             engine::MeshHandle mesh;
             const Real s = sim.bodyScale(w.agentId);   // (how tall: about the hip on a seat, else the ground)
             t->scale = Vec3(s, s, s);
+            // (the kit person the walker is, at rest: keyed by outfit and body type, like its walking poses)
+            const int body = bodyKindOf(sim, w.agentId);
             if (rp.kind == CitySim::RestPose::Kind::Seat) {
-                auto it = seatedMeshes_.find(w.outfit);
+                const int key = w.outfit * 3 + body;
+                auto it = seatedMeshes_.find(key);
                 if (it == seatedMeshes_.end())
-                    it = seatedMeshes_.emplace(w.outfit, ctx.assets.acquireMesh(buildSeatedPersonMesh(w.outfit),
-                                                                               "citywalk:seated" + std::to_string(w.outfit))).first;
+                    it = seatedMeshes_.emplace(key, ctx.assets.acquireMesh(buildSeatedPersonMesh(w.outfit, body),
+                                                                           "citywalk:seated" + std::to_string(key))).first;
                 mesh = it->second;
                 t->position = Vec3(rp.pos.x, rp.hip, rp.pos.y);
                 t->orientation = yaw;
             } else if (rp.kind == CitySim::RestPose::Kind::SitGround) {
-                auto it = groundSitMeshes_.find(w.outfit);
+                const int key = w.outfit * 3 + body;
+                auto it = groundSitMeshes_.find(key);
                 if (it == groundSitMeshes_.end())
-                    it = groundSitMeshes_.emplace(w.outfit, ctx.assets.acquireMesh(buildGroundSittingPersonMesh(w.outfit),
-                                                                                  "citywalk:groundsit" + std::to_string(w.outfit))).first;
+                    it = groundSitMeshes_.emplace(key, ctx.assets.acquireMesh(buildGroundSittingPersonMesh(w.outfit, body),
+                                                                              "citywalk:groundsit" + std::to_string(key))).first;
                 mesh = it->second;
                 t->position = Vec3(rp.pos.x, gy + kGroundSitHip * s, rp.pos.y);
                 t->orientation = yaw;
             } else {   // lying on its back, feet the way it faces, in the pose the crowd draws it in (by its agent)
-                const int v = w.agentId % engine::kLiePoses, key = w.outfit * engine::kLiePoses + v;
+                const int v = w.agentId % engine::kLiePoses, key = (w.outfit * engine::kLiePoses + v) * 3 + body;
                 auto it = lieMeshes_.find(key);
                 if (it == lieMeshes_.end())
-                    it = lieMeshes_.emplace(key, ctx.assets.acquireMesh(buildLyingPersonMesh(w.outfit, v),
+                    it = lieMeshes_.emplace(key, ctx.assets.acquireMesh(buildLyingPersonMesh(w.outfit, v, body),
                                                                         "citywalk:lie" + std::to_string(key))).first;
                 mesh = it->second;
                 t->position = Vec3(rp.pos.x, (rp.raised ? rp.hip : gy) + kLieHalfDepth * s, rp.pos.y);

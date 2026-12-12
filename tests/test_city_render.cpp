@@ -593,6 +593,53 @@ TEST_CASE(kit_walkers_stride_with_their_clip) {
     CHECK_APPROX(phase, 0.25, 1e-9);
 }
 
+TEST_CASE(kit_people_rest_on_what_they_rest_on) {
+    // The kit people sitting and lying (#407, ADR-0686), framed to the boxes' contracts and measured: on a seat the
+    // origin is the seat under the hips and the feet are at or a little above the floor 0.45 m below; on the grass the
+    // body's lowest point is kGroundSitHip under the origin and the feet are down there too; lying, turned over as
+    // the walkers turn it, nothing is under the ground and the body is not standing up off it.
+    for (int body : {kKitAdult, kKitChild, kKitElder}) {
+        for (int outfit : {0, 5, 11}) {
+            const engine::RenderMesh seat = buildSeatedPersonMesh(outfit, body);
+            Real low = 1e9, top = -1e9;
+            for (const engine::Vertex& v : seat.vertices) {
+                low = std::min(low, v.position.y);
+                top = std::max(top, v.position.y);
+            }
+            if (outfit == 0) std::printf("    body %d seated: feet %.3f, head %.3f\n", body, low, top);
+            // the adult's feet reach the floor or hang a hand above it; a child's dangle (scaled down after, too)
+            if (body != kKitChild) CHECK(low > -0.47 && low < -0.30);
+            CHECK(top > 0.9 && top < 1.2);   // sitting height, 1.8 m person (the kit's big head and hair)
+
+            const engine::RenderMesh grass = buildGroundSittingPersonMesh(outfit, body);
+            Real glow = 1e9, feet = 1e9;
+            for (const engine::Vertex& v : grass.vertices) {
+                glow = std::min(glow, v.position.y);
+                if (v.position.z > 0.45) feet = std::min(feet, v.position.y);   // forward of the knees: the feet
+            }
+            if (outfit == 0) std::printf("    body %d on the grass: lowest %.3f, feet %.3f\n", body, glow, feet);
+            CHECK_APPROX(glow, -kGroundSitHip, 1e-6);
+            CHECK(feet < -kGroundSitHip + 0.06);   // the feet on the ground, not held up
+
+            for (int v = 0; v < engine::kLiePoses; ++v) {
+                engine::RenderMesh lie = buildLyingPersonMesh(outfit, v, body);
+                // turned onto its back as the walkers turn it, its middle kLieHalfDepth up
+                const engine::Mat4 turn = engine::Mat4::translate(0, kLieHalfDepth, 0) *
+                                          engine::Mat4::rotateX(-engine::PI * 0.5);
+                Real under = 1e9, up = -1e9;
+                for (const engine::Vertex& p : lie.vertices) {
+                    const engine::Vec3 q = turn.transformPoint(p.position);
+                    under = std::min(under, q.y);
+                    up = std::max(up, q.y);
+                }
+                if (outfit == 0) std::printf("    body %d lying %d: lowest %.3f, highest %.3f\n", body, v, under, up);
+                CHECK(under > -0.005 && under < 0.02);   // on the ground
+                CHECK(up < 0.65);                        // a knee up at most
+            }
+        }
+    }
+}
+
 TEST_CASE(walk_pose_index_tracks_real_speed) {
     // The shared walk cycle (walkers AND the third-person player body): below
     // the stand threshold the phase holds and the body stands (pose 0)...

@@ -53,14 +53,16 @@ int personOutfitCount();
 // The same person SITTING (the furniture library, M5): the SAE manikin the bus riders use, posed for a bench or a
 // chair -- seat height 0.45, upright back, hands in the lap -- in `outfit`'s colours. ORIGIN IS THE HIP, facing
 // +Z: put the hip on the seat.
-engine::RenderMesh buildSeatedPersonMesh(int outfit);
+// THE KIT PEOPLE AT REST (#407, ADR-0686): the same person as the walker (outfit + body, KitBody) posed by the kit's
+// "sit", "sit_ground" and "lie_N" clips, framed to the same contracts as the boxes they replace (no kit: the boxes).
+engine::RenderMesh buildSeatedPersonMesh(int outfit, int body = 0);
 // Sitting on the ground (origin at the hip, kGroundSitHip above the grass). LYING DOWN (buildLyingPersonMesh): one of
 // engine::lieBodyPose's poses, centred like the standing body, to be turned onto its back -- its middle kLieHalfDepth
 // above the grass.
 constexpr engine::Real kGroundSitHip = 0.10;
 constexpr engine::Real kLieHalfDepth = 0.13;
-engine::RenderMesh buildGroundSittingPersonMesh(int outfit);
-engine::RenderMesh buildLyingPersonMesh(int outfit, int variant);
+engine::RenderMesh buildGroundSittingPersonMesh(int outfit, int body = 0);
+engine::RenderMesh buildLyingPersonMesh(int outfit, int variant, int body = 0);
 int playerOutfit();
 
 // The shared walk cycle (one for everyone who walks: the walkers and the player's body) is the engine's,

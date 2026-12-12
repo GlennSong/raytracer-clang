@@ -31368,3 +31368,40 @@ scale. Measured that way, the clips were short: hip and knee alone, with no pelv
 the adult only 0.81 m a cycle, which works out to about 200 steps a minute at walking pace. So `anim_walk.py` now
 uses more than the reference gait's range (adult 1.25, child 1.30, elder 0.90). The strides are now 1.27, 1.18 and
 0.86 m. Test: `kit_walkers_stride_with_their_clip`.
+
+## ADR-0686: The kit people sit and lie too (#407)
+
+**Status:** Accepted (2026-12-11). Follows ADR-0685.
+
+**Glossary.**
+- *Held clip:* a clip on the kit's rig that is one pose held (two keys a second apart), not a motion: "sit",
+  "sit_ground", "lie_0", "lie_1", "lie_2".
+- *Seat contact:* the point under the hips where a seat meets the body: the lowest point of the buttocks and the backs
+  of the thighs near the hip.
+
+**Context.** After ADR-0685 the city's walkers and standers were the low-poly kit people, but anyone resting -- on a
+bench or a café chair, on the grass at a picnic, lying in the sun -- was still the old box person (the seated
+manikin, or the jointed box body posed by `lieBodyPose`). Next to the kit people they read as a different species.
+
+**Decision.**
+- *The poses are made in Blender with the rest of the kit* (`~/Claude/characters/lowpoly-person/anim_rest.py`, run
+  between the walk and the export): legs and spine joint by joint, the arms reaching for points with a two-bone IK,
+  baked back to plain rotations so the clip carries no constraints. The lying ones are posed in the standing frame,
+  as `lieBodyPose` was, so the walkers' turn onto the back is unchanged. character.lua names the clips.
+- *One posing helper* in `city_meshes.cpp` (`posedKitPerson`) skins a dealt person at a clip's time, scaled to the
+  1.8 m person; the walking/standing builder and the three resting builders all use it.
+- *Each resting builder keeps the box's contract*, so no caller changed its placement: the seated person's origin
+  is the seat contact (measured on the body in trousers: a skirt's hem hangs lower than what sits on the seat); the
+  grass sitter's lowest point is `kGroundSitHip` under the origin; the lying person is centred like the standing
+  body with its backmost point `kLieHalfDepth` behind the origin. No kit: the boxes, as before.
+- *The walkers' resting meshes are keyed by body type* as well as outfit (and lie variant), like their walking poses.
+  The city render's far-band groups take the adult of outfit 0, as they took the box of outfit 0.
+
+**Measured** (`kit_people_rest_on_what_they_rest_on`, every body type and three outfits): on a 0.45 m seat the
+adult's feet hang 6 cm above the floor (the kit's knee is 0.44 m up: shorter-legged than a seat is built for, so the
+toes are pointed a little); on the grass the buttocks and the feet are both on the ground; lying, turned over, nothing
+is under the ground and a raised knee is at most 0.51 m up.
+
+**Owed.** The chat group's talking idle (they stand stock still); a skirt seated hangs its hem through a bench's
+slats; the arm poses in "lie_0" and "lie_2" are rough at close range.
+

@@ -35,7 +35,9 @@ void addQuadXZ(engine::RenderMesh& m, Vec3 a, Vec3 b, Vec3 c, Vec3 d) {
 
 int personOutfitCount() { return kNumOutfits - 1; }   // last slot = the player's
 
-engine::RenderMesh buildSeatedPersonMesh(int outfit) {
+namespace {
+// THE BOXES' RESTING POSES: what the kit's stand in for when there is no kit (missing or broken, logged)
+engine::RenderMesh boxSeatedPerson(int outfit) {
     const PersonOutfit& o = engine::personOutfit(outfit);
     engine::OccupantParams op = engine::chairOccupant();
     op.shirt = o.shirt;
@@ -45,7 +47,7 @@ engine::RenderMesh buildSeatedPersonMesh(int outfit) {
 }
 // SITTING ON THE GRASS (a picnic): the seated body with its hip a hand off the ground, knees drawn up, feet flat in
 // front, leaning back a touch, hands round the knees. Origin at the hip, like the bench sitter's.
-engine::RenderMesh buildGroundSittingPersonMesh(int outfit) {
+engine::RenderMesh boxGroundSittingPerson(int outfit) {
     const PersonOutfit& o = engine::personOutfit(outfit);
     engine::OccupantParams op;
     op.hipToHeel = kGroundSitHip - 0.02;
@@ -58,9 +60,10 @@ engine::RenderMesh buildGroundSittingPersonMesh(int outfit) {
     op.skin = o.skin;
     return engine::buildSeatedOccupant(op);
 }
-engine::RenderMesh buildLyingPersonMesh(int outfit, int variant) {
+engine::RenderMesh boxLyingPerson(int outfit, int variant) {
     return engine::buildPosedPerson(engine::lieBodyPose(variant), outfit);
 }
+}  // namespace
 int playerOutfit() { return kNumOutfits - 1; }
 
 namespace {
@@ -147,38 +150,103 @@ int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real
     return 1 + static_cast<int>(stridePhase * engine::kWalkPoses) % engine::kWalkPoses;
 }
 
-engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
+namespace {
+// ONE KIT PERSON POSED BY A CLIP: `outfit`'s person of body type `body`, skinned at `seconds` into `clip`, scaled so
+// the body type's standing height is 1.8 m, in the file's frame (feet on y = 0, facing +Z). `hip` (if asked): where
+// the hips joint ended up, in the same metres. False with nothing made when there is no kit or no such clip.
+// (`bottom`: wear this bottom instead of the dealt one -- a measurement made on the body, not on a skirt's hem)
+bool posedKitPerson(int outfit, int body, const char* clip, engine::Real seconds, engine::RenderMesh& out,
+                    engine::Vec3* hip = nullptr, const char* bottom = nullptr) {
     namespace anim = engine::anim;
     const anim::CharacterKit& kit = lowpolyKit();
-    static const char* kBodyName[3] = {"adult", "child", "elder"};
-    const std::string bodyName = kBodyName[body < 0 || body > 2 ? 0 : body];
-    if (!kit.valid() || !kit.bodies.count(bodyName)) {
-        static bool warned = false;
-        if (!warned) LOG_WARN << "[citywalk] no low-poly kit: the walkers are the ten boxes";
-        warned = true;
-        return buildPersonMesh(pose == 0 ? 0 : engine::walkPoseSwing(pose - 1), outfit,
-                               body == kKitChild ? 1.15 : 1.0);
-    }
+    const std::string bodyName = kitBodyName(body);
+    if (!kit.valid() || !kit.bodies.count(bodyName)) return false;
     const anim::CharacterKit::Body& b = kit.bodies.at(bodyName);
     const anim::Skeleton& sk = b.model.skeleton;
-    anim::Pose p = anim::Pose::bind(sk);
-    if (pose == 0) {
-        if (const anim::Clip* stand = kit.clip(bodyName, "stand")) p = anim::sampleClip(sk, *stand, 0);
-    } else if (const anim::Clip* walk = kit.clip(bodyName, "walk")) {
-        // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clip's 0 is the left heel striking,
-        // a quarter of a stride before they cross
-        engine::Real phase = static_cast<engine::Real>(pose - 1) / engine::kWalkPoses + 0.25;
-        phase -= std::floor(phase);
-        p = anim::sampleClip(sk, *walk, phase * walk->duration);
-    }
-    const std::vector<engine::Mat4> skin = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, p));
-    const anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
-    engine::RenderMesh out;
+    const anim::Clip* c = kit.clip(bodyName, clip);
+    if (!c) return false;
+    const std::vector<engine::Mat4> world = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, seconds));
+    const std::vector<engine::Mat4> skin = anim::skinningMatrices(sk, world);
+    anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    if (bottom && kit.bottoms.count(bottom)) person.bottom = bottom;
+    out = engine::RenderMesh{};
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::skinMesh(m, skin));
-    // frame it like the boxes: the body type's own standing height to 1.8 m, centred on y = 0
     const engine::Real k = 1.8 / kitBodyHeight(body);
-    MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0) * engine::Mat4::scale(k, k, k));
+    MeshBuilder::transform(out, engine::Mat4::scale(k, k, k));
+    const int h = sk.find("hips");
+    if (hip) *hip = h < 0 ? Vec3(0, 0.9, 0) : world[static_cast<std::size_t>(h)].transformPoint(Vec3(0, 0, 0)) * k;
+    return true;
+}
+
+void warnNoKit() {
+    static bool warned = false;
+    if (!warned) LOG_WARN << "[citywalk] no low-poly kit: the walkers are the ten boxes";
+    warned = true;
+}
+}  // namespace
+
+engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
+    engine::RenderMesh out;
+    bool made = false;
+    if (pose == 0) {
+        made = posedKitPerson(outfit, body, "stand", 0, out);
+    } else {
+        const engine::anim::CharacterKit& kit = lowpolyKit();
+        const engine::anim::Clip* walk = kit.valid() ? kit.clip(kitBodyName(body), "walk") : nullptr;
+        if (walk) {
+            // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clip's 0 is the left heel
+            // striking, a quarter of a stride before they cross
+            engine::Real phase = static_cast<engine::Real>(pose - 1) / engine::kWalkPoses + 0.25;
+            phase -= std::floor(phase);
+            made = posedKitPerson(outfit, body, "walk", phase * walk->duration, out);
+        }
+    }
+    if (!made) {
+        warnNoKit();
+        return buildPersonMesh(pose == 0 ? 0 : engine::walkPoseSwing(pose - 1), outfit, body == kKitChild ? 1.15 : 1.0);
+    }
+    // frame it like the boxes: centred on y = 0
+    MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0));
     return out;
+}
+
+// SITTING ON A SEAT: origin where the seat meets the body under the hips -- the lowest point of the buttocks and
+// the backs of the thighs near the hip (the shins and feet hang forward of that, out of the reckoning), measured on
+// the body in trousers: a skirt's hem hangs lower than what sits on the seat.
+engine::RenderMesh buildSeatedPersonMesh(int outfit, int body) {
+    engine::RenderMesh m, bare;
+    Vec3 hip;
+    if (!posedKitPerson(outfit, body, "sit", 0, m, &hip) || !posedKitPerson(outfit, body, "sit", 0, bare, nullptr, "trousers")) {
+        warnNoKit();
+        return boxSeatedPerson(outfit);
+    }
+    engine::Real seat = hip.y;
+    for (const engine::Vertex& v : bare.vertices)
+        if (v.position.z > hip.z - 0.22 && v.position.z < hip.z + 0.15) seat = std::min(seat, v.position.y);
+    MeshBuilder::transform(m, engine::Mat4::translate(-hip.x, -seat, -hip.z));
+    return m;
+}
+// SITTING ON THE GRASS: origin under the hip, kGroundSitHip above the body's lowest point (the ground).
+engine::RenderMesh buildGroundSittingPersonMesh(int outfit, int body) {
+    engine::RenderMesh m;
+    Vec3 hip;
+    if (!posedKitPerson(outfit, body, "sit_ground", 0, m, &hip)) { warnNoKit(); return boxGroundSittingPerson(outfit); }
+    engine::Real low = 1e9;
+    for (const engine::Vertex& v : m.vertices) low = std::min(low, v.position.y);
+    MeshBuilder::transform(m, engine::Mat4::translate(-hip.x, -(low + kGroundSitHip), -hip.z));
+    return m;
+}
+// LYING (posed in the standing frame): centred on y = 0 like the standing body, its backmost point kLieHalfDepth
+// behind the origin -- the plane the caller turns down onto the ground.
+engine::RenderMesh buildLyingPersonMesh(int outfit, int variant, int body) {
+    const int v = ((variant % engine::kLiePoses) + engine::kLiePoses) % engine::kLiePoses;
+    static const char* kClips[3] = {"lie_0", "lie_1", "lie_2"};
+    engine::RenderMesh m;
+    if (!posedKitPerson(outfit, body, kClips[v], 0, m)) { warnNoKit(); return boxLyingPerson(outfit, v); }
+    engine::Real back = 1e9;
+    for (const engine::Vertex& p : m.vertices) back = std::min(back, p.position.z);
+    MeshBuilder::transform(m, engine::Mat4::translate(0, -0.9, -(back + kLieHalfDepth)));
+    return m;
 }
 
 engine::RenderMesh buildPersonMesh(Real swing, int outfit, Real headScale) {

@@ -11,7 +11,10 @@ character = {
   rig = "ours",
   forward = "+z",                 -- which way the files' people face (Blender -Y, exported Y-up)
   bodies = { adult = "adult.glb", child = "child.glb", elder = "elder.glb" },
-  clips = { walk = "walk", stand = "stand" },   -- the engine's clip name = the file's animation name
+  -- the engine's clip name = the file's animation name. walk loops; the rest are held poses (sitting on a seat, on
+  -- the grass, lying on the back three ways -- the lying ones in the standing frame, the engine turns them over)
+  clips = { walk = "walk", stand = "stand", sit = "sit", sit_ground = "sit_ground",
+            lie_0 = "lie_0", lie_1 = "lie_1", lie_2 = "lie_2" },
 
   pieces = { "head", "neck" },    -- on everyone
   tops = {
