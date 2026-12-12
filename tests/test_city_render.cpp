@@ -567,8 +567,9 @@ TEST_CASE(walk_pose_index_tracks_real_speed) {
     // ...and at stride speed (kStrideLength m/s = one cycle per second) the
     // pose index sweeps every pose and the phase stays wrapped to [0, 1).
     bool seen[kWalkPoses] = {};
-    for (int i = 0; i < 10; ++i) {
-        int pose = walkPoseIndex(phase, kStrideLength, 0.1);
+    // (one tick per pose over a cycle: every pose seen whatever kWalkPoses is)
+    for (int i = 0; i < kWalkPoses; ++i) {
+        int pose = walkPoseIndex(phase, kStrideLength, 1.0 / kWalkPoses);
         CHECK(pose >= 0);
         CHECK(pose < kWalkPoses);
         seen[pose] = true;
