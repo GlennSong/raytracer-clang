@@ -73,6 +73,22 @@ int walkerPose(Real& stridePhase, Real& stillFor, Real speed, Real dt, const Cit
     const Real offset = std::fmod(static_cast<Real>(agentId) * 0.6180339887, 1.0) * 30.0;
     return kitIdlePose(*idle, stillFor + offset, bodyKindOf(sim, agentId));
 }
+// WHICH WAY A WALKER FACES this step: its way while it moves; stood still, it turns (kStillTurn rad/s, not a snap)
+// to the way the sim holds it -- a ring's member to the middle, a pair to each other -- where it used to keep the
+// way it walked in, so a chat stood about facing every which way
+void turnFacing(Vec2& facing, const Agent& g, Real dt) {
+    constexpr Real kStillTurn = 4.0;
+    if (g.speed > 0.05) { facing = g.heading; return; }
+    const Real L = g.heading.length();
+    if (L < 0.5) return;   // (no way held)
+    const Vec2 want = g.heading * (1.0 / L);
+    const Real have = std::atan2(facing.x, facing.y), to = std::atan2(want.x, want.y);
+    Real d = std::remainder(to - have, 2.0 * engine::PI);
+    const Real step = kStillTurn * std::max(dt, Real(0));
+    if (std::fabs(d) <= step) { facing = want; return; }
+    const Real a = have + (d > 0 ? step : -step);
+    facing = Vec2(std::sin(a), std::cos(a));
+}
 }  // namespace
 
 // The walk cycle (kWalkPoses / walkPoseSwing / walkPoseIndex, city_meshes.h) is
@@ -191,7 +207,10 @@ void CityWalkerSystem::writePosed(Walker& w, engine::AssetManager& assets, Real 
         yawTo = std::atan2(g.heading.x, g.heading.y);
         w.facing = g.heading;
     } else {
-        yawFrom = yawTo = std::atan2(w.facing.x, w.facing.y);
+        yawFrom = std::atan2(w.facing.x, w.facing.y);
+        turnFacing(w.facing, g, wholeDt);
+        yawTo = std::atan2(w.facing.x, w.facing.y);
+        if (snap) yawFrom = yawTo;
     }
     const Real s = sim.bodyScale(w.agentId);
     // (the floor asked again once it has walked kPosedFloorStep from where it was last asked: a posed walker is 140 m off
@@ -234,6 +253,7 @@ bool CityWalkerSystem::lightStep(Walker& w, World& world, Transform& t, Real dt,
     t.position = Vec3(dp.x, t.position.y, dp.y);
     const Agent& g = city_.sim().agents()[static_cast<std::size_t>(w.agentId)];
     if (g.speed > 0.05) w.facing = hd;
+    else turnFacing(w.facing, g, dt);
     t.orientation = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
     widgetPoses.push_back(CityRenderSystem::ExternalAgentPose{w.agentId, dp, w.facing, g.pos, -1});
     return true;
@@ -698,6 +718,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             if (PrevTransform* pt = world.get<PrevTransform>(w.entity)) pt->value = *t;
             t->position = Vec3(dp.x, floorOf(w, dp) + kCapsuleHalf + kCapsuleRadius, dp.y);
             if (g.speed > 0.05) w.facing = hd;
+            else turnFacing(w.facing, g, wholeDt);
             t->orientation = Quat::fromAxisAngle(
                 Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
             const int pose = walkerPose(w.stride, w.stillFor, g.speed, wholeDt, sim, w.agentId);
@@ -882,12 +903,12 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             ++tel_.steps;
         }
 
-        // Face the actual travel direction once really moving.
+        // Face the actual travel direction once really moving; held still by the sim (a group's place), the way it
+        // holds it, whatever the capsule is nudged by (the ring's neighbours shoving it turned it every which way)
         Vec3 vel = pw.characterVelocity(cc->characterId);
         Real hSpeed = std::sqrt(vel.x * vel.x + vel.z * vel.z);
-        if (hSpeed > kFaceSpeed) {
-            w.facing = Vec2(vel.x / hSpeed, vel.z / hSpeed);
-        }
+        if (g.speed <= 0.05 && !down) turnFacing(w.facing, g, dt);
+        else if (hSpeed > kFaceSpeed) w.facing = Vec2(vel.x / hSpeed, vel.z / hSpeed);
 
         // WALK CYCLE: the stride phase advances with the body's REAL speed, so
         // the legs move exactly as fast as the ground goes by — a held body
