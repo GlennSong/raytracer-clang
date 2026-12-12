@@ -70,9 +70,79 @@ const engine::anim::CharacterKit& lowpolyKit() {
 }
 }  // namespace
 
-int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt) {
-    if (engine::advanceStride(stridePhase, speed, dt)) stillFor = 0;
-    else stillFor += dt;
+
+namespace {
+const char* kitBodyName(int body) {
+    static const char* kNames[3] = {"adult", "child", "elder"};
+    return kNames[body < 0 || body > 2 ? 0 : body];
+}
+}  // namespace
+
+engine::Real kitBodyHeight(int body) {
+    namespace anim = engine::anim;
+    static engine::Real heights[3] = {0, 0, 0};
+    engine::Real& h = heights[body < 0 || body > 2 ? 0 : body];
+    if (h > 0) return h;
+    const anim::CharacterKit& kit = lowpolyKit();
+    const std::string name = kitBodyName(body);
+    h = 1.8;
+    if (!kit.valid() || !kit.bodies.count(name)) return h;
+    const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
+    const std::vector<engine::Mat4> bind = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)));
+    engine::Real top = 0;
+    for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, anim::dealKitPerson(kit, name, 17u)))
+        for (const engine::Vertex& v : anim::skinMesh(m, bind).vertices) top = std::max(top, v.position.y);
+    if (top > 0) h = top;
+    return h;
+}
+
+engine::Real kitStrideLength(int body) {
+    // THE CLIP'S OWN STRIDE (Glenn, 2026-12-11: "their feet are slidey"): the legs ran on the engine's 1.5 m a cycle,
+    // whatever the clip's steps were. The clip walks in place, so a planted foot slides back under the body at the
+    // speed the clip walks; that speed over one cycle is the distance a cycle covers. Measured on the left ankle
+    // while it is within 2 cm of its lowest (its stance), in the 1.8 m person's metres.
+    namespace anim = engine::anim;
+    static engine::Real strides[3] = {0, 0, 0};
+    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
+    if (L > 0) return L;
+    L = engine::kStrideLength;
+    const anim::CharacterKit& kit = lowpolyKit();
+    const std::string name = kitBodyName(body);
+    if (!kit.valid() || !kit.bodies.count(name)) return L;
+    const anim::Clip* walk = kit.clip(name, "walk");
+    const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
+    const int foot = sk.find("foot.L");
+    if (!walk || foot < 0) return L;
+    constexpr int kSamples = 240;
+    std::vector<engine::Vec3> at(kSamples);
+    engine::Real lowest = 1e9;
+    for (int i = 0; i < kSamples; ++i) {
+        const std::vector<engine::Mat4> w = anim::worldJointMatrices(sk, anim::sampleClip(sk, *walk, walk->duration * i / kSamples));
+        at[static_cast<std::size_t>(i)] = w[static_cast<std::size_t>(foot)].transformPoint(engine::Vec3(0, 0, 0));
+        lowest = std::min(lowest, at[static_cast<std::size_t>(i)].y);
+    }
+    const engine::Real dt = walk->duration / kSamples;
+    engine::Real back = 0, time = 0;
+    for (int i = 0; i < kSamples; ++i) {
+        const engine::Vec3& a = at[static_cast<std::size_t>(i)];
+        const engine::Vec3& b = at[static_cast<std::size_t>((i + 1) % kSamples)];
+        if (a.y > lowest + 0.02 || b.y > lowest + 0.02) continue;
+        back += a.z - b.z;   // (forward is +Z: a planted foot goes back)
+        time += dt;
+    }
+    if (time > 0.05 * walk->duration && back > 0) L = back / time * walk->duration * (1.8 / kitBodyHeight(body));
+    LOG_INFO << "[citywalk] " << name << " walk clip: " << L << " m a stride (as drawn, 1.8 m tall)";
+    return L;
+}
+
+int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, engine::Real stride) {
+    if (speed > engine::kWalkAnimMinSpeed && stride > 0) {
+        stridePhase += speed * dt / stride;
+        stridePhase -= std::floor(stridePhase);
+        stillFor = 0;
+    } else {
+        stillFor += dt;
+    }
     if (stillFor >= kKitStandAfter) return 0;
     return 1 + static_cast<int>(stridePhase * engine::kWalkPoses) % engine::kWalkPoses;
 }
@@ -106,16 +176,7 @@ engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
     engine::RenderMesh out;
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::skinMesh(m, skin));
     // frame it like the boxes: the body type's own standing height to 1.8 m, centred on y = 0
-    static engine::Real heights[3] = {0, 0, 0};
-    engine::Real& h = heights[body < 0 || body > 2 ? 0 : body];
-    if (h <= 0) {
-        engine::RenderMesh standing;
-        const std::vector<engine::Mat4> bind = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)));
-        for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(standing, anim::skinMesh(m, bind));
-        for (const engine::Vertex& v : standing.vertices) h = std::max(h, v.position.y);
-        if (h <= 0) h = 1.8;
-    }
-    const engine::Real k = 1.8 / h;
+    const engine::Real k = 1.8 / kitBodyHeight(body);
     MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0) * engine::Mat4::scale(k, k, k));
     return out;
 }

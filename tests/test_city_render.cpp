@@ -578,6 +578,21 @@ TEST_CASE(kit_walkers_stand_only_after_being_still) {
     for (int i = 0; i < 200; ++i) CHECK(kitPoseIndex(phase, still, kStrideLength, tick) >= 1);
 }
 
+TEST_CASE(kit_walkers_stride_with_their_clip) {
+    // "Their feet are slidey" (2026-12-11): the legs ran on the engine's 1.5 m a cycle, not the clip's own steps. Each
+    // body's stride is measured off its walk clip (a planted foot's slide back, over a cycle) in the drawn 1.8 m person's
+    // metres: a believable adult stride, and the phase advances by exactly speed x time over it.
+    for (int body : {kKitAdult, kKitChild, kKitElder}) {
+        const Real L = kitStrideLength(body);
+        std::printf("    body %d: %.2f m a stride\n", body, L);
+        CHECK(L > 0.8 && L < 2.0);
+    }
+    Real phase = 0.0, still = 1.0;
+    const Real L = kitStrideLength(kKitAdult);
+    kitPoseIndex(phase, still, 1.4, L / 4.0 / 1.4, L);   // a quarter of a stride's distance
+    CHECK_APPROX(phase, 0.25, 1e-9);
+}
+
 TEST_CASE(walk_pose_index_tracks_real_speed) {
     // The shared walk cycle (walkers AND the third-person player body): below
     // the stand threshold the phase holds and the body stands (pose 0)...

@@ -31355,8 +31355,16 @@ with one warning in the log.
 
 **Still owed.** Step 2 poses on the GPU (compute skinning), so the stride is continuous instead of 16 steps, and the
 crowd's kinds become one per outfit and body instead of one per outfit, pose and body. Step 1f puts the player and the
-ragdolls on the skeleton. Sitting, sitting on the grass and lying down still use the old meshes. The walk clip's stride
-length has not been matched to the engine's 1.5 m, so feet may skate a little.
+ragdolls on the skeleton. Sitting, sitting on the grass and lying down still use the old meshes. The stride is now matched (below).
 
 **Tests.** `test_city_render`: `kit_walkers_stand_only_after_being_still`. A dip of a few ticks holds the stride pose,
 walking again resets the clock, half a second still stands, and a walking stride never lands on pose 0.
+
+**Feet that keep pace (same day).** Glenn: "their feet are slidey". The legs ran on the engine's shared 1.5 m a cycle
+(`kStrideLength`), whatever distance the clip's steps covered. Now `kitStrideLength` measures each body's stride from
+its own walk clip, in the 1.8 m person's metres. It takes how fast a planted foot slides back under the body and
+multiplies by one cycle's length. Each walker's phase then advances by its speed over that stride times its body
+scale. Measured that way, the clips were short: hip and knee alone, with no pelvis travel or heel-to-toe roll, gave
+the adult only 0.81 m a cycle, which works out to about 200 steps a minute at walking pace. So `anim_walk.py` now
+uses more than the reference gait's range (adult 1.25, child 1.30, elder 0.90). The strides are now 1.27, 1.18 and
+0.86 m. Test: `kit_walkers_stride_with_their_clip`.

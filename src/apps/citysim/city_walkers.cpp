@@ -57,6 +57,9 @@ int bodyKindOf(const CitySim& sim, int agentId) {
     }
     return kKitAdult;
 }
+// the metres one walk cycle covers for this walker as drawn: its body's clip stride at its body scale (feet that keep
+// pace with the ground)
+Real strideOf(const CitySim& sim, int agentId) { return kitStrideLength(bodyKindOf(sim, agentId)) * sim.bodyScale(agentId); }
 // a baked pose mesh's key: its outfit, its pose (0 stands, 1.. the walk) and its body (poseMesh's cache; the kinds)
 int poseMeshKey(int outfit, int pose, int body) { return (outfit * kKitPoses + pose) * 3 + body; }
 }  // namespace
@@ -188,7 +191,7 @@ void CityWalkerSystem::writePosed(Walker& w, engine::AssetManager& assets, Real 
     const Real yFrom = w.posedYValid && !snap ? w.posedY : yTo;
     w.posedY = yTo;
     w.posedYValid = true;
-    const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt);
+    const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt, strideOf(sim, w.agentId));
     engine::Renderer::CrowdPosed rec;
     rec.from[0] = static_cast<float>(from.x); rec.from[1] = static_cast<float>(yFrom); rec.from[2] = static_cast<float>(from.y);
     rec.to[0] = static_cast<float>(to.x); rec.to[1] = static_cast<float>(yTo); rec.to[2] = static_cast<float>(to.y);
@@ -682,7 +685,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             if (g.speed > 0.05) w.facing = hd;
             t->orientation = Quat::fromAxisAngle(
                 Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
-            const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt);
+            const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt, strideOf(sim, w.agentId));
             if (Renderable* r = world.get<Renderable>(w.entity))
                 r->mesh = poseMesh(ctx.assets, w.outfit, pose, bodyKindOf(sim, w.agentId));
             watchDrawn(w, Vec2(t->position.x, t->position.z), 1, wholeDt, sim);
@@ -876,7 +879,7 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         // stands (pose 0), a knocked-down one keeps whatever it fell in.
         const Ride ride = sim.rideOf(w.agentId);   // on a board: standing on it, rolling
         if (!down) {
-            int pose = ride != Ride::None ? 0 : kitPoseIndex(w.stride, w.stillFor, hSpeed, dt);
+            int pose = ride != Ride::None ? 0 : kitPoseIndex(w.stride, w.stillFor, hSpeed, dt, strideOf(sim, w.agentId));
             if (Renderable* r = world.get<Renderable>(w.entity))
                 r->mesh = poseMesh(ctx.assets, w.outfit, pose, bodyKindOf(sim, w.agentId));
         }

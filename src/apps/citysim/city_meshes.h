@@ -36,7 +36,14 @@ engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body);
 // kKitStandAfter seconds still does it stand (arms down: a different shape, so swapping every tick read as flicker).
 // `stillFor` is the walker's own clock of that.
 constexpr engine::Real kKitStandAfter = 0.5;
-int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt);
+// `stride`: the metres one walk cycle covers for this walker as drawn (kitStrideLength x its body scale), so the
+// feet keep pace with the ground.
+int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt,
+                 engine::Real stride = engine::kStrideLength);
+// The body type's standing height in the kit's file (metres), and the distance its walk clip's cycle covers, in the
+// drawn 1.8 m person's metres (scale by the walker's body scale).
+engine::Real kitBodyHeight(int body);
+engine::Real kitStrideLength(int body);
 
 // Outfits a WALKER may be dealt (deterministic per walker). The table holds one
 // extra slot past this count — the player's fixed, distinctive outfit
