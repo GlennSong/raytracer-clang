@@ -170,6 +170,7 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
     // Every skinned primitive (JOINTS_0 + WEIGHTS_0) becomes a SkinnedMesh.
     for (const auto& mesh : model.meshes) {
         for (const auto& prim : mesh.primitives) {
+            const std::string meshName = mesh.name;
             if (prim.mode != -1 && prim.mode != TINYGLTF_MODE_TRIANGLES)
                 continue;
             auto posIt = prim.attributes.find("POSITION");
@@ -289,11 +290,76 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
                 out.baseColor = Vec3(pbr.baseColorFactor[0],
                                      pbr.baseColorFactor[1],
                                      pbr.baseColorFactor[2]);
+                out.material = model.materials[prim.material].name;
             }
+            out.name = meshName;
             MeshBuilder::paint(out.bind, out.baseColor);
 
             result.meshes.push_back(std::move(out));
         }
+    }
+
+    // Animations -> clips: each channel's target node, if it is a joint, keys that joint's T / R / S.
+    for (const tinygltf::Animation& anim : model.animations) {
+        Clip clip;
+        clip.name = anim.name;
+        Real first = 1e30, last = -1e30;
+        std::unordered_map<int, size_t> byJoint;   // skeleton joint -> channel index
+        for (const tinygltf::AnimationChannel& ch : anim.channels) {
+            std::unordered_map<int, int>::const_iterator js = jointSet.find(ch.target_node);
+            if (js == jointSet.end() || ch.sampler < 0 ||
+                ch.sampler >= static_cast<int>(anim.samplers.size()))
+                continue;
+            const int joint = jointToSkeleton[js->second];
+            const tinygltf::AnimationSampler& smp = anim.samplers[ch.sampler];
+            const tinygltf::Accessor& inAcc = model.accessors[smp.input];
+            const tinygltf::Accessor& outAcc = model.accessors[smp.output];
+            if (inAcc.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT ||
+                outAcc.componentType != TINYGLTF_COMPONENT_TYPE_FLOAT)
+                continue;   // (quantised keys: not written by Blender's exporter; refuse rather than misread)
+            const bool cubic = smp.interpolation == "CUBICSPLINE";
+            const size_t keys = inAcc.count;
+            std::vector<Real> times(keys);
+            {
+                const uint8_t* d = accessorData(model, inAcc);
+                const size_t st = accessorStride(model, inAcc);
+                for (size_t k = 0; k < keys; k++)
+                    times[k] = *reinterpret_cast<const float*>(d + k * st);
+            }
+            if (keys == 0) continue;
+            first = std::min(first, times.front());
+            last = std::max(last, times.back());
+            std::pair<std::unordered_map<int, size_t>::iterator, bool> slot =
+                byJoint.try_emplace(joint, clip.channels.size());
+            if (slot.second) {
+                clip.channels.emplace_back();
+                clip.channels.back().joint = joint;
+            }
+            ClipChannel& c = clip.channels[slot.first->second];
+            const uint8_t* d = accessorData(model, outAcc);
+            const size_t st = accessorStride(model, outAcc);
+            // CUBICSPLINE stores (in-tangent, value, out-tangent) per key: take the value.
+            auto element = [&](size_t k) {
+                return reinterpret_cast<const float*>(d + (cubic ? 3 * k + 1 : k) * st);
+            };
+            if (ch.target_path == "translation" || ch.target_path == "scale") {
+                std::vector<Vec3> v(keys);
+                for (size_t k = 0; k < keys; k++) v[k] = readVec3(reinterpret_cast<const uint8_t*>(element(k)));
+                if (ch.target_path == "translation") { c.tT = times; c.T = std::move(v); }
+                else { c.tS = times; c.S = std::move(v); }
+            } else if (ch.target_path == "rotation") {
+                c.tR = times;
+                c.R.resize(keys);
+                for (size_t k = 0; k < keys; k++) {
+                    const float* f = element(k);
+                    c.R[k] = Quat(f[0], f[1], f[2], f[3]);
+                }
+            }
+        }
+        if (clip.channels.empty() || last <= first) continue;
+        clip.start = first;
+        clip.duration = last - first;
+        result.clips.push_back(std::move(clip));
     }
 
     if (result.meshes.empty()) {
@@ -302,7 +368,8 @@ SkinnedModel loadSkinnedModel(const std::string& path) {
     }
     LOG_INFO << "glTF skin: '" << path << "' -> "
              << result.skeleton.jointCount() << " joints, "
-             << result.meshes.size() << " skinned mesh(es)";
+             << result.meshes.size() << " skinned mesh(es), "
+             << result.clips.size() << " clip(s)";
     return result;
 }
 

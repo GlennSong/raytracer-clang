@@ -31287,3 +31287,44 @@ Tests: test_city_flow bounds the lean's change per step at 0.15 m (the 0.6 m/s p
 **Result.** r7 on day_lab: 80% of samples on a line off the middle, 222° of turning in all (was 250°), no sample turned more than 20°. In the shot he walks the open middle of the sidewalk with the tree row at the kerb.
 
 Tests: test_city 40/40, test_city_flow 4/4 (lean change per step at most 0.101 m), test_city_sim 10/10, perception, possess, spectate and agent_memory green; test_prefab_street_crowd 1/1, test_walk_join_levels 1/1, physics walk* 11/11.
+
+## ADR-0684: The low-poly people come in as an asset: a character kit, the humanoid in the rig tables, clips (#407 step 1a-1d)
+
+**Context.** #407 makes `anim::Skeleton` the one rig and brings authored characters into the engine. Glenn had the
+low-poly people made in Blender first (`~/Claude/characters/lowpoly-person`: box-modelled, one welded body, kids and
+elders, outfits by region, a gait-curve walk) and wanted to see them move there before they became game assets. He
+accepted them on 2026-12-11. Their 21 bones are already named by role, so they replace "the procedural block body
+rebuilt as a skinned mesh" in the plan, and the walk needs clips (step 3) pulled forward.
+
+**Decision.**
+- **The kit is a folder:** `assets/characters/lowpoly/` holds one `.glb` per body type (adult, child, elder; about
+  120 KB each) and `character.lua`, the manifest. Each `.glb` holds the rig, the body with one material per body
+  REGION (`region.torso_hi`), every piece with one material per colour SLOT (`slot.hair`: heads, neck, four hairs,
+  skirt, two shoes), and the `walk` clip (one stride, loops). Blender writes them: `build_v2.py` → `anim_walk.py`
+  → `export_kit.py` (`rebuild_all.sh`, `KIT_ONLY=1`). The `.blend` stays outside the repo.
+- **A person is dealt from the manifest** (`anim::dealKitPerson`, `kitPersonMeshes`): a body type, top, bottom,
+  hair, shoe and a colour per slot, from a seed. The tops and bottoms say which regions they colour, which they hide
+  (a skirt hides the pelvis and upper thighs, so nothing under it pokes through) and which pieces they add. A new
+  top, hair or colour is a manifest edit (kinds are data).
+- **The standard humanoid is a kind in the rig tables** (`assets/scripts/rigs.lua`, #191, where the car and crane
+  already list their joints): `rigs.kinds.humanoid` lists the joints parent-first (`need` marks the ones a character
+  must have), and the new `rigs.sources.humanoid` gives each source tool's names for them: `ours`, `rigify` (DEF-
+  bones), `mixamo`. One table of a kind's joints, not a second file; no C++ copy. `anim::humanoidRig` reads the
+  module's returned table; `anim::mapRoles` maps a loaded skeleton onto the joints; a body lacking a needed one is
+  refused, logged. Code that poses people will ask for these names, not a file's own. (`rigs.apply` now tolerates a
+  joint with no `motion`: the humanoid's are ball joints until the ragdoll limits come in step 1f.)
+- **Clips:** `skin_import` reads glTF animations into `anim::Clip` (per joint T / R / S keys; LINEAR and STEP as
+  keyed, CUBICSPLINE by its values; quantised keys refused); `anim::sampleClip` interpolates (rotation by slerp) and
+  loops. The importer also keeps each primitive's mesh and material name.
+- **Seen in the engine:** `character_demo` (headless) deals ten people, poses each by the walk clip, skins on the
+  CPU and path-traces the frames.
+
+**What is not done (the rest of step 1).** 1e: the walkers drawn from the kit (posed by the clip; then step 2 moves
+skinning to compute, one kind per outfit × head bin, not × pose). 1f: the player and ragdolls onto the skeleton,
+`BodyPose` and the per-pose meshes deleted. Facing: the files' people face +Z (`forward` in the manifest); the walkers
+will turn them to the engine's convention when they draw them.
+
+**Tests.** `test_character_kit.cpp` (run_tests): rigs.lua's humanoid sources name every needed joint; the kit loads three
+body types with every needed role and weights that sum to one; each walk clip loops and moves the foot more than
+25 cm front to back; the people stand 1.80 / 1.23 / 1.72 m; dealing is repeatable, deals every top, bottom, hair
+and shoe, and a skirt hides its regions and adds its piece.

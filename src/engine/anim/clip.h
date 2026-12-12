@@ -1,0 +1,39 @@
+#ifndef RAYTRACER_ENGINE_ANIM_CLIP_H
+#define RAYTRACER_ENGINE_ANIM_CLIP_H
+
+#include "skeleton.h"
+
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace anim {
+
+// AN ANIMATION CLIP (ADR-0684, #407 step 1c): keyed joint-local transforms over time, as a glTF animation holds
+// them. One channel per animated joint; each of translation / rotation / scale has its own keys (a file may key
+// only rotations). Joints a clip does not key keep their bind local. Sampling interpolates linearly (rotation by
+// slerp) between the keys either side; a looping clip wraps, and its first and last keys are the same pose.
+struct ClipChannel {
+    int joint = -1;                 // skeleton index
+    std::vector<Real> tT, tR, tS;   // key times (seconds, the file's own clock)
+    std::vector<Vec3> T, S;
+    std::vector<Quat> R;
+};
+
+struct Clip {
+    std::string name;
+    Real start = 0;                 // the first key's time (Blender exports start at frame 1 = 1/30 s)
+    Real duration = 0;              // last key - first key
+    std::vector<ClipChannel> channels;
+
+    bool valid() const { return duration > 0 && !channels.empty(); }
+};
+
+// The pose `seconds` into the clip (0 = its first key). Looping wraps the time into [0, duration); otherwise it
+// holds the last key.
+Pose sampleClip(const Skeleton& skeleton, const Clip& clip, Real seconds, bool loop = true);
+
+}  // namespace anim
+}  // namespace engine
+
+#endif

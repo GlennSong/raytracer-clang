@@ -1,6 +1,7 @@
 #ifndef RAYTRACER_ENGINE_ANIM_SKIN_IMPORT_H
 #define RAYTRACER_ENGINE_ANIM_SKIN_IMPORT_H
 
+#include "clip.h"
 #include "skeleton.h"
 #include "skinned_mesh.h"
 
@@ -19,6 +20,13 @@ namespace anim {
 struct SkinnedModel {
     Skeleton skeleton;
     std::vector<SkinnedMesh> meshes;
+    std::vector<Clip> clips;   // the file's animations on this skeleton (ADR-0684); channels on non-joints dropped
+
+    const Clip* clip(const std::string& name) const {
+        for (const Clip& c : clips)
+            if (c.name == name) return &c;
+        return nullptr;
+    }
 
     bool valid() const { return skeleton.jointCount() > 0 && !meshes.empty(); }
 };
@@ -26,7 +34,8 @@ struct SkinnedModel {
 // Load the FIRST skin of a .gltf/.glb (multi-skin files: one character per
 // file is the supported shape for now). Returns an invalid model on any
 // failure (missing file, no skin, no skinned primitives), with the reason
-// logged. P2 scope, documented in ADR-0073: node transforms above the
+// logged. Animations come in as clips (ADR-0684: LINEAR and STEP keys as
+// keyed, CUBICSPLINE by its key values). P2 scope, documented in ADR-0073: node transforms above the
 // skeleton's root joint and on the mesh node are ignored (exporters bake
 // these for character rigs); materials contribute baseColorFactor only.
 SkinnedModel loadSkinnedModel(const std::string& path);

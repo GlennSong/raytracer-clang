@@ -266,6 +266,9 @@ add_library(engine_core STATIC
     src/engine/anim/mannequin.cpp
     src/engine/anim/skinned_mesh.cpp
     src/engine/anim/skin_import.cpp
+    src/engine/anim/clip.cpp
+    src/engine/anim/rig_roles.cpp
+    src/engine/anim/character_kit.cpp
     src/engine/audio/audio_engine.cpp
     src/engine/audio/sfx.cpp
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
@@ -967,6 +970,7 @@ add_executable(run_tests
     tests/test_debug_draw.cpp
     tests/test_skeleton.cpp
     tests/test_skin.cpp
+    tests/test_character_kit.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)
     src/renderer/null_renderer.cpp   # Renderer::create (the UI kit's textures, uploaded nowhere)
@@ -1221,6 +1225,12 @@ if(RT_BUILD_DEMOS)
     target_include_directories(skin_demo PRIVATE src)
     target_compile_options(skin_demo PRIVATE -Wall -Wextra)
     target_link_libraries(skin_demo PRIVATE engine_core)
+
+    # the low-poly people walking through the engine's skinning (ADR-0684)
+    add_executable(character_demo tools/character_demo.cpp ${CORE_SOURCES})
+    target_include_directories(character_demo PRIVATE src)
+    target_compile_options(character_demo PRIVATE -Wall -Wextra)
+    target_link_libraries(character_demo PRIVATE engine_core)
 
     if(RT_ENABLE_AUDIO AND NOT EMSCRIPTEN)
         add_executable(audio_demo tools/audio_demo.cpp)

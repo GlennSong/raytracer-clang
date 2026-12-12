@@ -5,6 +5,7 @@
 #include "../../renderer/renderer.h"
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace engine {
@@ -26,6 +27,8 @@ struct SkinnedMesh {
     RenderMesh bind;
     std::vector<VertexWeights> influences;   // one per bind vertex
     Vec3 baseColor{1, 1, 1};                 // glTF baseColorFactor (P2 scope)
+    std::string name;                        // the glTF mesh's name ("body", "hair_bob": a character kit's piece)
+    std::string material;                    // its material's name ("region.torso_hi", "slot.hair")
 };
 
 // CPU linear-blend skinning: deform the bind mesh by the pose's skinning
