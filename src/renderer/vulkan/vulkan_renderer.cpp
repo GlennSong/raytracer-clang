@@ -1705,6 +1705,13 @@ struct VulkanRenderer::Impl {
     };
     CrowdBuf crowdLinks, crowdRoutes, crowdAgents, crowdKindBuf, crowdCmds, crowdInst;
     CrowdBuf crowdPosed;                                          // the posed walkers (ADR-0528)
+    // THE KIND TABLE AND THE POSED RECORDS, KEPT HERE AND COPIED IN BY THE FRAME'S OWN COMMANDS (recordCrowd). They were
+    // written into their mapped buffers the moment the city sent them -- while the frame before could still be on the GPU
+    // reading them: that frame's crowd pass met this tick's runs and records with last tick's draw commands, people landed
+    // in another kind's run or past their own, and were not drawn that frame (shadow and all). Glenn, 2026-12-11: "blinking
+    // in and out ... the shadow for the person blink as well". One copy per frame, in the command stream, in order.
+    std::vector<float> crowdKindTable;
+    std::vector<Renderer::CrowdPosed> crowdPosedHost;
     uint32_t crowdPosedCount = 0;
     float crowdPosedFrac = 0;
     std::vector<uint32_t> crowdFarCount, crowdPosedKindCount;    // each kind's records: far, posed
@@ -14295,7 +14302,26 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
         cmds[k * 5 + 0] = m ? m->indexCount : 0;
         cmds[k * 5 + 4] = k < crowdKindBase.size() ? crowdKindBase[k] : 0;
     }
-    vkCmdUpdateBuffer(cmd, crowdCmds.buf, 0, cmds.size() * sizeof(uint32_t), cmds.data());
+    // (the frame before may still be reading these: its compute, its draws -- wait for it in the stream, then write)
+    {
+        VkMemoryBarrier war{};
+        war.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        war.srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
+                            VK_ACCESS_TRANSFER_READ_BIT;
+        war.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &war, 0, nullptr, 0, nullptr);
+    }
+    // vkCmdUpdateBuffer takes at most 64 KB a call, in whole words
+    const auto updateChunked = [&](VkBuffer dst, const void* src, VkDeviceSize bytes) {
+        const char* p = static_cast<const char*>(src);
+        for (VkDeviceSize off = 0; off < bytes; off += 65536)
+            vkCmdUpdateBuffer(cmd, dst, off, std::min<VkDeviceSize>(65536, bytes - off), p + off);
+    };
+    if (!crowdKindTable.empty()) updateChunked(crowdKindBuf.buf, crowdKindTable.data(), crowdKindTable.size() * sizeof(float));
+    if (!crowdPosedHost.empty())
+        updateChunked(crowdPosed.buf, crowdPosedHost.data(), crowdPosedHost.size() * sizeof(Renderer::CrowdPosed));
+    updateChunked(crowdCmds.buf, cmds.data(), cmds.size() * sizeof(uint32_t));
     VkMemoryBarrier toCompute{};
     toCompute.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     toCompute.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
@@ -14393,8 +14419,8 @@ void VulkanRenderer::setCrowdKinds(const std::vector<CrowdKind>& kinds) {
     impl->crowdGrow(impl->crowdCmds, kinds.size() * 20 + 20,
                     VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT, false);   // (SRC: its counts are copied back for the telemetry)
-    impl->crowdGrow(impl->crowdKindBuf, kinds.size() * 16 + 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
-    impl->crowdGrow(impl->crowdPosed, sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);   // (bound even when empty)
+    impl->crowdGrow(impl->crowdKindBuf, kinds.size() * 16 + 16, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    impl->crowdGrow(impl->crowdPosed, sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);   // (bound even when empty)
     impl->layoutCrowdRuns();   // (kinds added: the runs laid again over the counts kept)
 }
 
@@ -14428,8 +14454,9 @@ void VulkanRenderer::setCrowdAgents(const std::vector<CrowdAgent>& agents, const
 
 void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed) {
     static_assert(sizeof(CrowdPosed) == 48, "crowd.comp reads 48-byte posed walkers");
-    impl->crowdGrow(impl->crowdPosed, std::max<std::size_t>(posed.size(), 1) * sizeof(CrowdPosed) + 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
-    if (!posed.empty()) impl->crowdWrite(impl->crowdPosed, 0, posed.data(), posed.size() * sizeof(CrowdPosed));
+    impl->crowdGrow(impl->crowdPosed, std::max<std::size_t>(posed.size(), 1) * sizeof(CrowdPosed) + 64,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    impl->crowdPosedHost = posed;   // (copied in by the next frame's crowd pass, not now: a frame in flight reads it)
     impl->crowdPosedCount = static_cast<uint32_t>(posed.size());
     impl->crowdPosedNew = true;   // (a new tick's records: last frame's fraction was the tick before's, ADR-0662)
     const std::size_t nk = impl->crowdKinds.size();
@@ -14463,7 +14490,7 @@ void VulkanRenderer::Impl::layoutCrowdRuns() {
         kinds[k * 4 + 2] = crowdKinds[k].maxDistance;
         kinds[k * 4 + 3] = crowdKinds[k].minDistance;
     }
-    if (nk > 0) crowdWrite(crowdKindBuf, 0, kinds.data(), kinds.size() * sizeof(float));
+    crowdKindTable = std::move(kinds);   // (copied in by the next frame's crowd pass, with the commands it goes with)
     // (the run's rows, then each one's pose last frame: crowd.comp writes both, mesh.vert's motion reads the second, ADR-0662)
     crowdRunRows = std::max<uint32_t>(run, 1);
     crowdGrow(crowdInst, VkDeviceSize(crowdRunRows) * 2 * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
