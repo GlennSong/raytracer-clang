@@ -11,7 +11,7 @@ character = {
   rig = "ours",
   forward = "+z",                 -- which way the files' people face (Blender -Y, exported Y-up)
   bodies = { adult = "adult.glb", child = "child.glb", elder = "elder.glb" },
-  clips = { walk = "walk" },      -- the engine's clip name = the file's animation name
+  clips = { walk = "walk", stand = "stand" },   -- the engine's clip name = the file's animation name
 
   pieces = { "head", "neck" },    -- on everyone
   tops = {

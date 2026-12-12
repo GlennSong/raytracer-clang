@@ -21,6 +21,23 @@ namespace citysim {
 // shirt/pants/skin combination.
 engine::RenderMesh buildPersonMesh(engine::Real swing, int outfit, engine::Real headScale = 1);   // (headScale: a child's, BodyPose::headScale)
 
+// THE KIT PEOPLE (ADR-0685, #407 step 1e): a walker drawn from the low-poly character kit (assets/characters/lowpoly,
+// anim/character_kit.h) instead of the ten boxes: the person dealt from the kit by `outfit` (the same outfit, the same
+// person), of body type `body` (kKitAdult / kKitChild / kKitElder), posed by the kit's clips and skinned on the CPU,
+// then framed like the boxes -- y in [-0.9, 0.9] (scaled to 1.8 m whatever the body type's own height: the walker's
+// body scale sets the height, the type the proportions), facing +Z. Pose 0 stands (the "stand" clip); poses 1 ..
+// kWalkPoses are points through the "walk" clip's stride. No kit (missing or broken): the ten boxes, logged once.
+enum KitBody { kKitAdult = 0, kKitChild = 1, kKitElder = 2 };
+constexpr int kKitPoses = engine::kWalkPoses + 1;
+engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body);
+// Advance the stride like walkPoseIndex, but 0 only while standing: walking runs through poses 1 .. kWalkPoses.
+// STANDING IS EARNED (Glenn, 2026-12-11: "the people still flicker"): a walker whose speed dips under the walking
+// threshold for a tick or two -- easing round someone, a group shuffling -- holds the stride pose it was in; only after
+// kKitStandAfter seconds still does it stand (arms down: a different shape, so swapping every tick read as flicker).
+// `stillFor` is the walker's own clock of that.
+constexpr engine::Real kKitStandAfter = 0.5;
+int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt);
+
 // Outfits a WALKER may be dealt (deterministic per walker). The table holds one
 // extra slot past this count — the player's fixed, distinctive outfit
 // (playerOutfit()) — so walkers dealing `hash % personOutfitCount()` can never

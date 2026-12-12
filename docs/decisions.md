@@ -31328,3 +31328,35 @@ will turn them to the engine's convention when they draw them.
 body types with every needed role and weights that sum to one; each walk clip loops and moves the foot more than
 25 cm front to back; the people stand 1.80 / 1.23 / 1.72 m; dealing is repeatable, deals every top, bottom, hair
 and shoe, and a skirt hides its regions and adds its piece.
+
+## ADR-0685: The city's walkers are the kit people (#407 step 1e)
+
+**What it does.** Every walker in the city, whether it has a physics body near the player or is posed by the GPU crowd
+further out, is now drawn as a person dealt from the low-poly character kit (ADR-0684) instead of the ten-box person.
+Each one keeps its outfit number, and that number is the seed for the kit's deal (top, bottom, hair, shoes, colours).
+It is drawn with one of three body types: a child when the sim gives it a body scale under 0.88, an elder at 65 or
+older, otherwise an adult.
+
+**How (for now: baked poses).** The renderer still draws walkers as fixed meshes, one per (outfit, pose, body). So
+`buildKitPersonMesh` samples the kit's clips, skins the person on the CPU and bakes the result. Pose 0 is the "stand"
+clip. Poses 1 to 16 are evenly spaced points through one "walk" stride; the kit's clip starts at a heel strike, a
+quarter of a stride before the engine's legs-together frame. Each mesh is scaled to the engine's 1.8 m person,
+centred on the capsule and faces +Z, the way the old person mesh did. A mesh is built the first time a walker needs
+it, then shared. The far band (the box stand-ins past 60 m) is unchanged.
+
+**Standing is earned.** The kit's stand pose is a different shape from every stride pose (arms down). A walker whose
+speed dips under the walking threshold for a tick or two used to flash between standing and striding. Glenn saw it in
+the viewer: "the people still flicker". `kitPoseIndex` now holds the stride pose until the walker has been still for
+`kKitStandAfter` (0.5 s), and each walker keeps its own clock of how long it has been still. (The old box person did
+not show this because its pose 0 was the same as its legs-together walk frame.)
+
+**No kit, no crash.** If `assets/characters/lowpoly` is missing or broken, the walkers fall back to the ten-box person,
+with one warning in the log.
+
+**Still owed.** Step 2 poses on the GPU (compute skinning), so the stride is continuous instead of 16 steps, and the
+crowd's kinds become one per outfit and body instead of one per outfit, pose and body. Step 1f puts the player and the
+ragdolls on the skeleton. Sitting, sitting on the grass and lying down still use the old meshes. The walk clip's stride
+length has not been matched to the engine's 1.5 m, so feet may skate a little.
+
+**Tests.** `test_city_render`: `kit_walkers_stand_only_after_being_still`. A dip of a few ticks holds the stride pose,
+walking again resets the clock, half a second still stands, and a walking stride never lands on pose 0.

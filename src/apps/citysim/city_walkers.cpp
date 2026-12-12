@@ -46,10 +46,19 @@ constexpr Real kBackoffTime = 0.8;      // blocked -> stand still this long, re-
 constexpr Real kPosedSlack = 100.0;     // m: the posed walkers' kinds are drawn this far past the near ring's edge
 constexpr Real kPosedFloorStep = 1.0;   // m: a posed walker's floor is asked again once it has walked this far
 constexpr Real kKnockWait = 2.0;        // s: `knock` on a walker with no capsule waits this long for one (ADR-0528)
-// A CHILD'S HEAD (poseMesh): three heads by how tall -- an adult's, an older child's, a small child's
-int headBinOf(Real bodyScale) { return bodyScale >= 0.88 ? 0 : bodyScale >= 0.7 ? 1 : 2; }
-// a baked pose mesh's key: its outfit, its walk pose and its head (poseMesh's cache; the posed walkers' kinds)
-int poseMeshKey(int outfit, int pose, Real bodyScale) { return (outfit * engine::kWalkPoses + pose) * 3 + headBinOf(bodyScale); }
+// WHICH OF THE KIT'S BODIES a walker wears (ADR-0685): a child's below 0.88 of a grown adult's height (people.lua's
+// heights by age; the walker's body scale still sets how tall), an elder's from 65, else an adult's
+int bodyKindOf(const CitySim& sim, int agentId) {
+    const Real s = sim.bodyScale(agentId);
+    if (s < 0.88) return kKitChild;
+    if (agentId >= 0 && agentId < static_cast<int>(sim.agents().size())) {
+        const Agent& a = sim.agents()[static_cast<std::size_t>(agentId)];
+        if (a.stage >= 0 && a.age >= 65) return kKitElder;
+    }
+    return kKitAdult;
+}
+// a baked pose mesh's key: its outfit, its pose (0 stands, 1.. the walk) and its body (poseMesh's cache; the kinds)
+int poseMeshKey(int outfit, int pose, int body) { return (outfit * kKitPoses + pose) * 3 + body; }
 }  // namespace
 
 // The walk cycle (kWalkPoses / walkPoseSwing / walkPoseIndex, city_meshes.h) is
@@ -104,7 +113,7 @@ void CityWalkerSystem::makeEntity(Walker& w, World& world, engine::AssetManager&
     world.add<Transform>(e, t);
     world.add<PrevTransform>(e, PrevTransform{t});
     Renderable r;
-    r.mesh = poseMesh(assets, w.outfit, 0, s);
+    r.mesh = poseMesh(assets, w.outfit, 0, bodyKindOf(sim, w.agentId));
     r.material.albedo = Vec3(1, 1, 1);
     r.material.metallic = 0.0f;
     r.material.roughness = 0.9f;
@@ -121,13 +130,13 @@ void CityWalkerSystem::dropEntity(Walker& w, World& world) {
     w.posedYValid = false;
 }
 
-uint32_t CityWalkerSystem::nearKind(engine::AssetManager& assets, int outfit, int pose, Real bodyScale) {
-    const int key = poseMeshKey(outfit, pose, bodyScale);
+uint32_t CityWalkerSystem::nearKind(engine::AssetManager& assets, int outfit, int pose, int body) {
+    const int key = poseMeshKey(outfit, pose, body);
     std::unordered_map<int, uint32_t>::const_iterator it = nearKindOf_.find(key);
     CityRenderSystem::NearCrowd& nc = city_.nearCrowd();
     if (it != nearKindOf_.end()) return city_.nearKindBase() + it->second;
     engine::Renderer::CrowdKind k;
-    k.mesh = poseMesh(assets, outfit, pose, bodyScale);
+    k.mesh = poseMesh(assets, outfit, pose, body);
     k.material.albedo = Vec3(1, 1, 1);
     k.material.metallic = 0.0f;
     k.material.roughness = 0.9f;
@@ -179,14 +188,14 @@ void CityWalkerSystem::writePosed(Walker& w, engine::AssetManager& assets, Real 
     const Real yFrom = w.posedYValid && !snap ? w.posedY : yTo;
     w.posedY = yTo;
     w.posedYValid = true;
-    const int pose = walkPoseIndex(w.stride, g.speed, wholeDt);
+    const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt);
     engine::Renderer::CrowdPosed rec;
     rec.from[0] = static_cast<float>(from.x); rec.from[1] = static_cast<float>(yFrom); rec.from[2] = static_cast<float>(from.y);
     rec.to[0] = static_cast<float>(to.x); rec.to[1] = static_cast<float>(yTo); rec.to[2] = static_cast<float>(to.y);
     rec.yawFrom = static_cast<float>(yawFrom);
     rec.yawTo = static_cast<float>(yawTo);
     rec.scale = static_cast<float>(s);
-    rec.kind = nearKind(assets, w.outfit, pose, s);
+    rec.kind = nearKind(assets, w.outfit, pose, bodyKindOf(sim, w.agentId));
     rec.pad[0] = g.wet;   // (how wet: crowd.comp puts it on the instance's bottom row, ADR-0616)
     city_.nearCrowd().posed.push_back(rec);
     posedAgents_.push_back(w.agentId);
@@ -227,20 +236,16 @@ Real CityWalkerSystem::floorOf(Walker& w, Vec2 p) {
     return w.floorY;
 }
 
-engine::MeshHandle CityWalkerSystem::poseMesh(engine::AssetManager& assets,
-                                              int outfit, int pose, Real bodyScale) {
-    // A CHILD'S HEAD (Glenn, 2026-11-05: "Children tend to have slightly bigger heads and smaller bodies. Maybe their
-    // heads aren't the size of a full on adult's head but I think there's a proportion to keep in mind"): scaled with
-    // the body, a 1.15 m six-year-old's head came out 64 % of an adult's; a real one is about 90 %. Three heads, by
-    // how tall: an adult's, an older child's (x1.15 before the scale), a small child's (x1.4)
-    const int bin = headBinOf(bodyScale);
-    static const Real kHead[3] = {1.0, 1.15, 1.4};
-    int key = poseMeshKey(outfit, pose, bodyScale);
-    auto it = poseMeshes_.find(key);
+engine::MeshHandle CityWalkerSystem::poseMesh(engine::AssetManager& assets, int outfit, int pose, int body) {
+    // THE KIT PEOPLE (ADR-0685): the walker dealt from the low-poly kit by its outfit, in its body (an adult's, a
+    // child's -- bigger head, shorter legs -- or an elder's stoop), at this pose; baked once, shared by everyone
+    // wearing it (the posed crowd's kinds are these meshes)
+    const int key = poseMeshKey(outfit, pose, body);
+    std::unordered_map<int, engine::MeshHandle>::const_iterator it = poseMeshes_.find(key);
     if (it != poseMeshes_.end()) return it->second;
-    engine::MeshHandle h = assets.acquireMesh(
-        buildPersonMesh(walkPoseSwing(pose), outfit, kHead[bin]),
-        "citywalk:person" + std::to_string(outfit) + ":" + std::to_string(pose) + (bin ? ":child" + std::to_string(bin) : ""));
+    static const char* kBody[3] = {"", ":child", ":elder"};
+    engine::MeshHandle h = assets.acquireMesh(buildKitPersonMesh(outfit, pose, body),
+                                              "citywalk:kit" + std::to_string(outfit) + ":" + std::to_string(pose) + kBody[body]);
     poseMeshes_[key] = h;
     return h;
 }
@@ -677,9 +682,9 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
             if (g.speed > 0.05) w.facing = hd;
             t->orientation = Quat::fromAxisAngle(
                 Vec3(0, 1, 0), std::atan2(w.facing.x, w.facing.y));
-            const int pose = walkPoseIndex(w.stride, g.speed, wholeDt);
+            const int pose = kitPoseIndex(w.stride, w.stillFor, g.speed, wholeDt);
             if (Renderable* r = world.get<Renderable>(w.entity))
-                r->mesh = poseMesh(ctx.assets, w.outfit, pose, sim.bodyScale(w.agentId));
+                r->mesh = poseMesh(ctx.assets, w.outfit, pose, bodyKindOf(sim, w.agentId));
             watchDrawn(w, Vec2(t->position.x, t->position.z), 1, wholeDt, sim);
             // ...and where it is DRAWN is where it is: the spectate camera follows it there (a walker past the body
             // radius was a pose nobody reported, so a followed person walking away from the player lost the camera)
@@ -871,9 +876,9 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
         // stands (pose 0), a knocked-down one keeps whatever it fell in.
         const Ride ride = sim.rideOf(w.agentId);   // on a board: standing on it, rolling
         if (!down) {
-            int pose = ride != Ride::None ? 0 : walkPoseIndex(w.stride, hSpeed, dt);
+            int pose = ride != Ride::None ? 0 : kitPoseIndex(w.stride, w.stillFor, hSpeed, dt);
             if (Renderable* r = world.get<Renderable>(w.entity))
-                r->mesh = poseMesh(ctx.assets, w.outfit, pose, sim.bodyScale(w.agentId));
+                r->mesh = poseMesh(ctx.assets, w.outfit, pose, bodyKindOf(sim, w.agentId));
         }
 
         // Pose write-back. Standing: the box rides the capsule centre. Down: lay

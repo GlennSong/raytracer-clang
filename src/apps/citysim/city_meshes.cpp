@@ -4,6 +4,9 @@
 #include "../../engine/mesh_builder.h"
 #include "../../engine/block_body.h"
 #include "../../engine/procgen/person.h"
+#include "../../engine/anim/character_kit.h"
+#include "../../engine/anim/clip.h"
+#include "../../log.h"
 
 #include <cmath>
 
@@ -59,6 +62,63 @@ engine::RenderMesh buildLyingPersonMesh(int outfit, int variant) {
     return engine::buildPosedPerson(engine::lieBodyPose(variant), outfit);
 }
 int playerOutfit() { return kNumOutfits - 1; }
+
+namespace {
+const engine::anim::CharacterKit& lowpolyKit() {
+    static const engine::anim::CharacterKit kit = engine::anim::loadCharacterKit("lowpoly");
+    return kit;
+}
+}  // namespace
+
+int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt) {
+    if (engine::advanceStride(stridePhase, speed, dt)) stillFor = 0;
+    else stillFor += dt;
+    if (stillFor >= kKitStandAfter) return 0;
+    return 1 + static_cast<int>(stridePhase * engine::kWalkPoses) % engine::kWalkPoses;
+}
+
+engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
+    namespace anim = engine::anim;
+    const anim::CharacterKit& kit = lowpolyKit();
+    static const char* kBodyName[3] = {"adult", "child", "elder"};
+    const std::string bodyName = kBodyName[body < 0 || body > 2 ? 0 : body];
+    if (!kit.valid() || !kit.bodies.count(bodyName)) {
+        static bool warned = false;
+        if (!warned) LOG_WARN << "[citywalk] no low-poly kit: the walkers are the ten boxes";
+        warned = true;
+        return buildPersonMesh(pose == 0 ? 0 : engine::walkPoseSwing(pose - 1), outfit,
+                               body == kKitChild ? 1.15 : 1.0);
+    }
+    const anim::CharacterKit::Body& b = kit.bodies.at(bodyName);
+    const anim::Skeleton& sk = b.model.skeleton;
+    anim::Pose p = anim::Pose::bind(sk);
+    if (pose == 0) {
+        if (const anim::Clip* stand = kit.clip(bodyName, "stand")) p = anim::sampleClip(sk, *stand, 0);
+    } else if (const anim::Clip* walk = kit.clip(bodyName, "walk")) {
+        // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clip's 0 is the left heel striking,
+        // a quarter of a stride before they cross
+        engine::Real phase = static_cast<engine::Real>(pose - 1) / engine::kWalkPoses + 0.25;
+        phase -= std::floor(phase);
+        p = anim::sampleClip(sk, *walk, phase * walk->duration);
+    }
+    const std::vector<engine::Mat4> skin = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, p));
+    const anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    engine::RenderMesh out;
+    for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::skinMesh(m, skin));
+    // frame it like the boxes: the body type's own standing height to 1.8 m, centred on y = 0
+    static engine::Real heights[3] = {0, 0, 0};
+    engine::Real& h = heights[body < 0 || body > 2 ? 0 : body];
+    if (h <= 0) {
+        engine::RenderMesh standing;
+        const std::vector<engine::Mat4> bind = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)));
+        for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(standing, anim::skinMesh(m, bind));
+        for (const engine::Vertex& v : standing.vertices) h = std::max(h, v.position.y);
+        if (h <= 0) h = 1.8;
+    }
+    const engine::Real k = 1.8 / h;
+    MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0) * engine::Mat4::scale(k, k, k));
+    return out;
+}
 
 engine::RenderMesh buildPersonMesh(Real swing, int outfit, Real headScale) {
     engine::BodyPose pose = engine::walkBodyPose(swing);   // knees and elbows (block_body.h)

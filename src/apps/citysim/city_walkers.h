@@ -68,7 +68,7 @@ private:
     bool forcePosed_ = false, posedOn_ = false;
     std::vector<int> posedAgents_;
     std::unordered_map<int, uint32_t> nearKindOf_;   // a pose mesh's key (poseMesh) -> its near kind
-    uint32_t nearKind(engine::AssetManager& assets, int outfit, int pose, engine::Real bodyScale);
+    uint32_t nearKind(engine::AssetManager& assets, int outfit, int pose, int body);
     engine::ControlAnswers answers_;   // walkers? knock? flicker? activities? speeders?
     std::string whoQuery_, whoResult_ = "none";   // `who? <id>`: asked once, answered every step
     engine::ControlCommands::Binding answerWho_;
@@ -120,6 +120,7 @@ private:
         engine::Vec2 facing{0, 1};         // last real travel direction (render yaw)
         int outfit = 0;                    // deterministic shirt/pants/skin pick
         engine::Real stride = 0;           // walk-cycle phase (advances with speed)
+        engine::Real stillFor = 1.0;       // seconds under walking speed (kitPoseIndex: stands after kKitStandAfter)
         engine::Vec2 lastStep{0, 0};       // last step's horizontal velocity (the jitter telemetry)
         bool haveLast = false;
         engine::Real heldFor = 0;          // seconds its plan has been leashed
@@ -220,7 +221,7 @@ private:
     // a handful of pre-built limb-swing poses the walkers hop between by phase.
     // (`bodyScale`: how tall the walker is against an adult -- a child's mesh has its head bigger, as a child's is, before
     // the whole body is scaled down)
-    engine::MeshHandle poseMesh(engine::AssetManager& assets, int outfit, int pose, engine::Real bodyScale = 1);
+    engine::MeshHandle poseMesh(engine::AssetManager& assets, int outfit, int pose, int body = 0);   // body: KitBody
     std::unordered_map<int, engine::MeshHandle> poseMeshes_;
     std::unordered_map<int, engine::MeshHandle> seatedMeshes_;   // by outfit: the walker sitting (M5)
     // THE BOARDS under the walkers riding one (activities.lua `ride`): a skateboard group and a scooter group,

@@ -3,6 +3,7 @@
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment, distToPolyline
 #include "../src/apps/citysim/city_render.h"
+#include "../src/apps/citysim/city_meshes.h"   // kitPoseIndex
 #include "../src/apps/citysim/city_vehicles.h"   // promotedLamps (pure mapping)
 #include "../src/engine/asset_manager.h"
 #include "../src/engine/block_body.h"   // skinnedLimb
@@ -554,6 +555,27 @@ TEST_CASE(player_outfit_is_reserved_and_distinct) {
                 differs = true;
         CHECK(differs);
     }
+}
+
+TEST_CASE(kit_walkers_stand_only_after_being_still) {
+    // The kit's stand pose is a different shape from any stride pose (arms down), so a walker whose speed dips under
+    // the walking threshold for a tick -- easing round someone -- must hold its stride, not flash to standing and back
+    // ("the people still flicker", 2026-12-11). Only kKitStandAfter seconds still makes it stand.
+    Real phase = 0.3, still = 0.0;
+    const Real tick = 1.0 / 30.0;
+    const int walking = kitPoseIndex(phase, still, kStrideLength, tick);
+    CHECK(walking >= 1);
+    // a dip of a few ticks: the same pose held, the phase frozen
+    for (int i = 0; i < 5; ++i) CHECK(kitPoseIndex(phase, still, 0.0, tick) == walking);
+    // walking again resets the clock: another short dip still holds
+    CHECK(kitPoseIndex(phase, still, kStrideLength, tick) >= 1);
+    CHECK(kitPoseIndex(phase, still, 0.0, tick) >= 1);
+    // still long enough: it stands
+    int pose = -1;
+    for (int i = 0; i < 30; ++i) pose = kitPoseIndex(phase, still, 0.0, tick);
+    CHECK(pose == 0);
+    // a stride never lands on 0 while walking
+    for (int i = 0; i < 200; ++i) CHECK(kitPoseIndex(phase, still, kStrideLength, tick) >= 1);
 }
 
 TEST_CASE(walk_pose_index_tracks_real_speed) {
