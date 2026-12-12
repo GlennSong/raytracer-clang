@@ -159,6 +159,7 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
                 else if (ps == "sit_ground") r.pose = citysim::Pose::SitGround;
                 else if (ps == "lie") r.pose = citysim::Pose::Lie;
                 else { lua_settop(L, base); return fail(err, "activities." + name + ": unknown pose `" + ps + "`"); }
+                r.idle = str(L, ri, "idle");
                 d.roles.push_back(r);
                 lua_pop(L, 1);
             }
@@ -176,6 +177,7 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
         else if (fm == "spread") d.formation = citysim::Formation::Spread;
         else { lua_settop(L, base); return fail(err, "activities." + name + ": unknown formation `" + fm + "`"); }
         d.radius = num(L, dt, "radius", 0);
+        d.spacing = num(L, dt, "spacing", 0.75);
         // WHAT IT REFILLS (ADR-0680): refills = { <meter> = amount (0..1), ... }, the meters needs.lua names
         lua_getfield(L, dt, "refills");
         if (lua_istable(L, -1)) {

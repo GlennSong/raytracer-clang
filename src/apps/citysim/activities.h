@@ -99,6 +99,9 @@ struct RoleDef {
     double speedLo = 1.2, speedHi = 1.6;
     int zone = -1;
     Pose pose = Pose::Stand;   // held in its place (formations other than Roam)
+    // THE IDLE (ADR-0686): a kit clip the body plays on the spot while it is held in its place standing ("talk": a
+    // chat's weight shifting, looking about, a hand making a point). Empty: it stands still.
+    std::string idle;
 };
 
 struct ActivityDef {
@@ -126,6 +129,9 @@ struct ActivityDef {
     // (a ring's least radius, the pair's distance apart, the spread's spacing; 0 the formation's own).
     Formation formation = Formation::Roam;
     double radius = 0;
+    // A ring's rim per member (Circle): the ring grows past `radius` to give each this much (0.75 m: shoulder to
+    // shoulder; a chat stands wider, ADR-0686).
+    double spacing = 0.75;
     // Offered only while a session of this activity is running within `distHi` (watching a game).
     std::string during;
     // ON A BOARD (Glenn, 2026-11-02: "roam around the neighborhood on skateboards"): its trips ridden, at paceLo..paceHi

@@ -1032,6 +1032,9 @@ public:
         bool raised = false;   // Lie on furniture (a sun lounger): `hip` is its bed's height, not the ground
     };
     bool restPose(int agentIndex, RestPose& out) const;
+    // The idle clip a body plays while it stands held in its group's place (its role's `idle`, activities.lua), or
+    // nullptr: walking there, not in a group, in a group that runs about, or one whose role has none.
+    const std::string* idleOf(int agentIndex) const;
     // EVERYTHING ABOUT ONE AGENT, on one line (the `who?` and `speeders?` debug commands): tier, where, how fast,
     // what it is doing (trip, seat, activity, session), its route leg and link, its rest, its leash.
     std::string describeAgent(int agentIndex) const;

@@ -8,6 +8,7 @@
 #include "../../engine/anim/clip.h"
 #include "../../log.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace citysim {
@@ -185,11 +186,48 @@ void warnNoKit() {
 }
 }  // namespace
 
+namespace {
+std::vector<std::string>& idleSlots() {
+    static std::vector<std::string> slots;
+    return slots;
+}
+}  // namespace
+
+int kitIdlePose(const std::string& clip, engine::Real seconds, int body) {
+    const engine::anim::CharacterKit& kit = lowpolyKit();
+    const engine::anim::Clip* c = kit.valid() ? kit.clip(kitBodyName(body), clip) : nullptr;
+    if (!c || c->duration <= 0) return 0;
+    std::vector<std::string>& slots = idleSlots();
+    std::vector<std::string>::iterator it = std::find(slots.begin(), slots.end(), clip);
+    if (it == slots.end()) {
+        if (static_cast<int>(slots.size()) >= kKitIdleClips) {
+            static bool warned = false;
+            if (!warned) LOG_WARN << "[citywalk] more than " << kKitIdleClips << " idle clips: `" << clip << "` stands still";
+            warned = true;
+            return 0;
+        }
+        slots.push_back(clip);
+        it = slots.end() - 1;
+    }
+    engine::Real u = seconds / c->duration;
+    u -= std::floor(u);
+    const int k = std::min(kKitIdlePoses - 1, static_cast<int>(u * kKitIdlePoses));
+    return 1 + engine::kWalkPoses + static_cast<int>(it - slots.begin()) * kKitIdlePoses + k;
+}
+
 engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
     engine::RenderMesh out;
     bool made = false;
     if (pose == 0) {
         made = posedKitPerson(outfit, body, "stand", 0, out);
+    } else if (pose > engine::kWalkPoses) {   // an idle's
+        const int i = pose - 1 - engine::kWalkPoses, slot = i / kKitIdlePoses, k = i % kKitIdlePoses;
+        const engine::anim::CharacterKit& kit = lowpolyKit();
+        if (slot < static_cast<int>(idleSlots().size()) && kit.valid())
+            if (const engine::anim::Clip* c = kit.clip(kitBodyName(body), idleSlots()[static_cast<std::size_t>(slot)]))
+                made = posedKitPerson(outfit, body, idleSlots()[static_cast<std::size_t>(slot)].c_str(),
+                                      c->duration * k / kKitIdlePoses, out);
+        if (!made) made = posedKitPerson(outfit, body, "stand", 0, out);
     } else {
         const engine::anim::CharacterKit& kit = lowpolyKit();
         const engine::anim::Clip* walk = kit.valid() ? kit.clip(kitBodyName(body), "walk") : nullptr;

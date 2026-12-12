@@ -1,6 +1,7 @@
 #ifndef RAYTRACER_APPS_CITYSIM_CITY_MESHES_H
 #define RAYTRACER_APPS_CITYSIM_CITY_MESHES_H
 
+#include <string>
 #include "../../renderer/renderer.h"   // RenderMesh, RenderMaterial
 #include "city_sim.h"                  // VehicleType, Agent::State, fleet table
 #include "../../engine/procgen/person.h"   // the walk cycle
@@ -28,8 +29,14 @@ engine::RenderMesh buildPersonMesh(engine::Real swing, int outfit, engine::Real 
 // body scale sets the height, the type the proportions), facing +Z. Pose 0 stands (the "stand" clip); poses 1 ..
 // kWalkPoses are points through the "walk" clip's stride. No kit (missing or broken): the ten boxes, logged once.
 enum KitBody { kKitAdult = 0, kKitChild = 1, kKitElder = 2 };
-constexpr int kKitPoses = engine::kWalkPoses + 1;
+// THE IDLES (ADR-0686): after the walk's poses, kKitIdlePoses points through each idle clip a role names (activities.lua
+// `idle`, "talk"), kKitIdleClips of them at most -- slots handed out by name as they are first asked for.
+constexpr int kKitIdleClips = 4;
+constexpr int kKitIdlePoses = 12;
+constexpr int kKitPoses = 1 + engine::kWalkPoses + kKitIdleClips * kKitIdlePoses;
 engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body);
+// The pose for `seconds` into idle clip `clip` (looping), or 0 (stand) when the kit lacks it or the slots are full.
+int kitIdlePose(const std::string& clip, engine::Real seconds, int body);
 // Advance the stride like walkPoseIndex, but 0 only while standing: walking runs through poses 1 .. kWalkPoses.
 // STANDING IS EARNED (Glenn, 2026-12-11: "the people still flicker"): a walker whose speed dips under the walking
 // threshold for a tick or two -- easing round someone, a group shuffling -- holds the stride pose it was in; only after

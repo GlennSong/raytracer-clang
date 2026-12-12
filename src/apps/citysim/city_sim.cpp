@@ -3147,6 +3147,18 @@ bool CitySim::restPose(int i, RestPose& out) const {
     return true;
 }
 
+const std::string* CitySim::idleOf(int i) const {
+    if (i < 0 || i >= static_cast<int>(agents_.size())) return nullptr;
+    const Agent& a = agents_[static_cast<std::size_t>(i)];
+    if (a.seatPhase != 2 || a.speed > 0 || a.session < 0 || a.session >= static_cast<int>(sessions_.size())) return nullptr;
+    const Session& se = sessions_[static_cast<std::size_t>(a.session)];
+    if (se.formation == Formation::Roam || se.def < 0) return nullptr;
+    const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(se.def)];
+    if (a.sessionRole < 0 || a.sessionRole >= static_cast<int>(d.roles.size())) return nullptr;
+    const RoleDef& r = d.roles[static_cast<std::size_t>(a.sessionRole)];
+    return r.pose == Pose::Stand && !r.idle.empty() ? &r.idle : nullptr;
+}
+
 const CitySim::SeatSpot* CitySim::seatedOn(int i) const {
     const ActivitySpot* s = usingSpot(i);
     return s && (s->kind == SpotKind::Sit || s->kind == SpotKind::Lie) ? s : nullptr;
@@ -3422,7 +3434,7 @@ Vec2 CitySim::memberPlace(const Session& se, int agentIndex, Vec2* face) const {
     Vec2 p = se.center, f = se.axis;
     switch (se.formation) {
         case Formation::Circle: {
-            const Real r = std::max(static_cast<Real>(d.radius), Real(0.75) * n / Real(6.2831853));
+            const Real r = std::max(static_cast<Real>(d.radius), static_cast<Real>(d.spacing) * n / Real(6.2831853));
             const Real ang = 6.2831853 * k / n + static_cast<Real>(se.def) * 0.7;
             const Vec2 out(std::cos(ang), std::sin(ang));
             p = se.center + out * (n == 1 ? 0.0 : r);

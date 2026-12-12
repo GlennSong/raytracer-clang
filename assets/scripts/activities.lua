@@ -27,6 +27,9 @@
 --   perform    = inside | outside | spot | wander | roam
 --   a GROUP (perform = roam, sites = { "pitch" }): roles = { { name, n, speed = { lo, hi }, zone = -1 | 0 | 1 } },
 --     min_players (it starts with them), gather_minutes (given up after), swap_at (0..1: the zones swap)
+--     formation = roam | circle | pair | spread, radius (a ring's least radius, a pair's distance, a spread's
+--     spacing), spacing (a ring's rim per member, 0.75 m); a role's pose = stand | sit_ground | lie, and idle = a kit
+--     clip played on the spot while held standing ("talk")
 --   during     = "activity"   only offered while that activity is running within reach (watching it)
 -- }
 -- [~ estimate: the refill amounts are first guesses, to be tuned by watching day_lab.]
@@ -130,8 +133,9 @@ activities = {
   -- by side; CATCH -- two, ten metres apart, stepping about
   chat             = { refills = { social = 0.8 },
                        sites = { "lawn", "plaza", "beach" }, hours = { 7, 22 }, distance = { 0, 650 }, nearest = 4, perform = "roam",
-                       formation = "circle", radius = 0.8, minutes = { 10, 25 }, min_players = 2, gather_minutes = 12,
-                       roles = { { name = "talker", n = 6, speed = { 1.1, 1.6 }, pose = "stand" } } },
+                       -- (a ring as people stand to talk: a pair 1.4 m apart, a metre and more between neighbours)
+                       formation = "circle", radius = 0.7, spacing = 1.1, minutes = { 10, 25 }, min_players = 2, gather_minutes = 12,
+                       roles = { { name = "talker", n = 6, speed = { 1.1, 1.6 }, pose = "stand", idle = "talk" } } },
   picnic           = { refills = { hunger = 0.5, social = 0.6, fun = 0.3 },
                        sites = { "lawn", "beach" }, hours = { 11, 15.5 }, distance = { 0, 650 }, nearest = 4, perform = "roam",
                        formation = "circle", radius = 0.85, minutes = { 30, 60 }, min_players = 1, gather_minutes = 15,

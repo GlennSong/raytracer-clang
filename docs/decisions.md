@@ -31402,6 +31402,16 @@ adult's feet hang 6 cm above the floor (the kit's knee is 0.44 m up: shorter-leg
 toes are pointed a little); on the grass the buttocks and the feet are both on the ground; lying, turned over, nothing
 is under the ground and a raised knee is at most 0.51 m up.
 
-**Owed.** The chat group's talking idle (they stand stock still); a skirt seated hangs its hem through a bench's
-slats; the arm poses in "lie_0" and "lie_2" are rough at close range.
+*Idles: a group that talks* (Glenn, of a chat ring: "I don't know what they're doing"). A role in activities.lua
+may name an `idle`, a kit clip played on the spot while the body stands held in its group's place; the chat's talkers
+play "talk" (4.8 s: the weight from foot to foot, the head from face to face, a hand up to make a point).
+`CitySim::idleOf` answers it; the walkers' pose (`walkerPose`) turns a standing pose into the idle's, on the walker's
+own still-clock offset by who it is, so a ring is not in step. The kit's poses grow by `kKitIdlePoses` (12) per idle
+clip, slots handed out by name (`kitIdlePose`, at most `kKitIdleClips`), so a new idle is a Blender clip and a data
+edit. A ring's rim per member is data too (`spacing`, 0.75 m as before): the chat stands at 1.1 m, a pair 1.4 m
+apart (radius 0.7), six about 2.1 m across, where before neighbours stood shoulder to shoulder. Test
+`a_chat_talks_on_the_spot`.
+
+**Owed.** A skirt seated hangs its hem through a bench's slats; the arm poses in "lie_0" and "lie_2" are rough at
+close range; the idle steps between 12 held poses (smooth once the GPU poses people, step 2).
 

@@ -1,4 +1,7 @@
 #include "test_framework.h"
+#include <set>
+#include "../src/engine/scripting/script_vm.h"
+#include "../src/apps/citysim/scripting/activities_lua.h"
 #include "model_scene.h"   // keepEveryoneWalking
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment, distToPolyline
@@ -637,6 +640,46 @@ TEST_CASE(kit_people_rest_on_what_they_rest_on) {
                 CHECK(up < 0.65);                        // a knee up at most
             }
         }
+    }
+}
+
+TEST_CASE(a_chat_talks_on_the_spot) {
+    // "I don't know what they're doing" (Glenn, 2026-12-11, a chat ring standing stock still): a role names an idle
+    // clip it plays held in its place (activities.lua `idle`, ADR-0686). The chat's talkers have "talk"; the kit
+    // carries it; it runs through kKitIdlePoses poses after the walk's, each a different shape from standing.
+    {
+        engine::ScriptVM vm;
+        std::string err;
+        std::ifstream f("assets/scripts/activities.lua");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        citysim::ActivityCatalog cat;
+        CHECK(vm.doString(ss.str(), &err) && engine::loadActivityCatalog(vm, cat, &err));
+        const int chat = cat.find("chat"), picnic = cat.find("picnic");
+        CHECK(chat >= 0 && picnic >= 0);
+        if (chat >= 0) CHECK(cat.defs[static_cast<std::size_t>(chat)].roles.at(0).idle == "talk");
+        if (picnic >= 0) CHECK(cat.defs[static_cast<std::size_t>(picnic)].roles.at(0).idle.empty());
+    }
+    CHECK(kitIdlePose("no_such_clip", 1.0, kKitAdult) == 0);
+    for (int body : {kKitAdult, kKitChild, kKitElder}) {
+        std::set<int> seen;
+        for (int i = 0; i < 240; ++i) {
+            const int pose = kitIdlePose("talk", 4.8 * i / 240.0, body);
+            CHECK(pose > kWalkPoses && pose < kKitPoses);
+            seen.insert(pose);
+        }
+        CHECK(static_cast<int>(seen.size()) == kKitIdlePoses);
+        // the hand up to make a point is not the stand
+        const engine::RenderMesh stand = buildKitPersonMesh(3, 0, body);
+        Real most = 0;
+        for (int pose : seen) {
+            const engine::RenderMesh m = buildKitPersonMesh(3, pose, body);
+            CHECK(m.vertices.size() == stand.vertices.size());
+            for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
+                most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
+        }
+        std::printf("    body %d: talk moves a vertex up to %.2f m from the stand\n", body, most);
+        CHECK(most > 0.15);
     }
 }
 
