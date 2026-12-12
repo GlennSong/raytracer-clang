@@ -70,10 +70,12 @@ brain = {
   -- tick ... It's fine if an agent is a bit late"): milliseconds of planning a tick, after which everyone else wanting
   -- to plan (a day setting out, a try again) waits their turn -- near people first, then far in the order they asked.
   -- Each turn is counted at plan_estimate_ms (the island's measured average for a set-out with its plan), not timed on
-  -- the wall clock, so a run plans the same on any machine: 2.4 / 0.3 = 8 turns a tick, the island's pace before.
-  -- 0 or left out: no budget.
+  -- the wall clock, so a run plans the same on any machine. Re-measured when ways came to be chosen by estimate
+  -- (ADR-0689; island_8_nature, 2026-12-12): a plan 0.20 ms (0.115 the world's look-ups -- where the car stands, a kerb
+  -- space near the door -- and 0.083 the pricing), the place's choice weighed in Lua 0.02: 2.4 / 0.22 = about 11 turns
+  -- a tick (8 before, at 0.3). 0 or left out: no budget.
   plan_budget_ms = 2.4,
-  plan_estimate_ms = 0.3,
+  plan_estimate_ms = 0.22,
   -- A DAY ALREADY UNDER WAY WHEN THE LEVEL STARTS (ADR-0678; Glenn, 2026-12-10: "all of the npcs in saltwood seem to
   -- start together on one block"): someone whose day had them leave home more than this many hours before the start
   -- hour begins there already -- at work, at the cafe, on the park bench -- arrived; only those who left in the last

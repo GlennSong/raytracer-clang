@@ -30,14 +30,12 @@ public:
     // The last plan noted: its one-line reason ("walk 18.0 min, car 8.6 min (...): car"), and, when it was refused, why.
     const std::string& lastReason() const { return lastReason_; }
     const std::string& lastError() const { return lastError_; }
-    const PlanRoadCounts& roadCounts() const { return roadCounts_; }
 
 private:
     TripNetwork nav_;   // the road model and the walker every leg is routed on (trip_plan.h)
     const TravelCatalog& travel_;
     const World& world_;
     std::string lastReason_, lastError_;
-    PlanRoadCounts roadCounts_;
 };
 
 }  // namespace brain

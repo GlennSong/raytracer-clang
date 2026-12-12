@@ -31524,3 +31524,50 @@ checks only the free hours, not the trip; at real speed a trip is a small part o
 - The plan's later steps: ways and stretches, check-ins, late place choice, warm start by replaying the agenda, far
   people on a coarse agenda.
 
+## ADR-0689: A way is chosen by estimate; only the stretch being started is routed (fluid days step 2)
+
+**What it does.** When a person sets out, the trip planner weighs every way (walk, board, scooter, the household's
+car, bus, train) and picks the quickest. Until now it found a real route for every option just to price it, then
+threw all of them away: the brain routes each stretch (a *leg*: one way from one point to the next) only when the
+person starts it. Now the planner prices each option by an **estimate**: the straight-line distance times the way's
+**detour** (how much longer a real route is than the straight line), at the way's speed, plus its start and end
+minutes. Nothing is routed until the stretch begins, so the car's stretch is the driving's own route.
+
+**Measured, not guessed.** `travel.lua` gains two values per way: `detour` (every way but transit) and `estimate_kmh`
+(roads only: the car's average speed along a real route, junctions and limits included). A new level case,
+`level_trip_estimates_fit_the_routes`, routes 400 pairs of the brain's stands on ci_town both ways and prints the
+medians. On ci_town (2026-12-12): on foot 1.39, by car 1.70 at 54.4 km/h; the table says 1.4, 1.7 and 54. The
+estimate is within a median 8% of the routed time on foot and 4% by car. On river_town and brain_lab the detours are
+a little lower (foot 1.34 to 1.36, car 1.51 to 1.52), and do not change with distance much. The case fails if
+either median error passes 15%. Pricing all 400 pairs both ways: routed 45 ms, by estimate 0.9 ms.
+
+**The one cheap check left: footpaths that do not meet.** On ci_town 167 of 339 foot pairs had no route at all:
+every one lay between two *walk parts* (groups of footpaths that join each other but no other group). The estimate
+would price those walks as fine. So the planner still asks which walk part each end is on (`walkJoinNear`, the
+parts the sim already keeps), and a walk between parts is refused: "no way on foot (no footpath joins the two)".
+Cars need no such check: the brain only drives between kerb spaces in the car's own road part (ADR-0563). A stretch
+that still fails when it starts falls back on the failed-leg rule that was already there (`no_route`, `blocked`:
+plan again without that way).
+
+**What it costs now, and why the planning budget stays.** On island_8_nature a plan costs 0.20 ms (0.115 the
+world's look-ups: where the car stands, a kerb space near the door; 0.083 the pricing), and choosing the place
+0.02 ms more. The old budget counted 0.3. The routing was not most of the cost, so the queue and budget
+(ADR-0529) stay: the island's first minute still has 2,777 people waiting to plan at once. `plan_estimate_ms` is
+set to the new measure, 0.22, so about 11 plans fit a tick instead of 8.
+
+**What changed in the choices.** Estimates are right on average but not for each trip. A short walk along one
+straight street is priced longer than it is. In the brain lab, Ana's hop to the shop is now 6.1 minutes on foot and
+4.8 by car, so she drives it; the lab's pinned plans are re-pinned (walks 10.5 to 11.9 min and so on), and the
+possession case moved to Fay, who has no car. A far person's stretch lasts its estimated time. On ci_town's first
+five minutes nobody chose the car (by the routes' prices one 411 m trip did); the brain test now checks that a car
+plan is driven only when one was chosen, and prints the ways chosen. For the same reason the crowd's repeatability
+case checks that parked and pulled-out cars are patched in (#364) only when a drive began, so on ci_town that check
+no longer runs; the island test still drives. (The crowd's other three cases were already red, #410.)
+
+**Removed.** The planner's road counts (`PlanRoadCounts`, `planRoadCounts()`) and the crowd test's "what the plans
+put on the freeway" print: they counted roads on routes that are no longer found.
+
+**Owed.**
+- A far walk is already routed when it starts (to place the body along it); its time could replace the estimate.
+- Per-level detours, if a level is found far from the table.
+

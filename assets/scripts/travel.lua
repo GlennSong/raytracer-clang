@@ -1,7 +1,7 @@
 -- HOW PEOPLE GET ABOUT (the trip planner: src/apps/citysim/trip_plan.h; ADR-0415, ADR-0440)
 --
--- One row per way of travelling. A person going somewhere prices every row they can use as a whole trip, and takes the
--- fewest weighted minutes (a minute of a way counts `weight` minutes). Ties go to the earlier row. A way that needs a
+-- One row per way of travelling. A person going somewhere prices every row they can use as a whole trip, BY ESTIMATE
+-- (straight lines and detours: nothing is routed until a leg begins, ADR-0689), and takes the fewest weighted minutes (a minute of a way counts `weight` minutes). Ties go to the earlier row. A way that needs a
 -- vehicle they own starts with getting to it and ends with getting from where they leave it to the door, each by the
 -- cheapest way on foot the person has (walking, or a board for someone who has one). Adding a way is a row here, plus
 -- its execution where it moves a person differently.
@@ -12,6 +12,12 @@
 --                  on foot to a station, its way in, the wait on the platform, the ride, the way out, on foot on)
 --   stop_reach_m   BUS AND RAIL ONLY: a stop is considered only this far (straight line) from where a trip begins or
 --                  ends. Left out: 800
+--   detour         FOOTPATHS AND ROADS: how much longer the route is than the straight line (ADR-0689). A way is CHOSEN
+--                  by estimate -- each leg's straight line times its detour, at its speed -- and each leg is routed only
+--                  when it begins. MEASURED, not guessed: the medians of level_trip_estimates_fit_the_routes over 400 pairs
+--                  of ci_town's markers, 2026-12-12 (on foot 1.39; by car 1.70)
+--   estimate_kmh   ROADS ONLY: the speed along the route the estimate drives at -- the lane router's own time over the
+--                  route's metres, measured as above (54.4 km/h: the posted limits, freeways included)
 --   speed_kmh      FOOTPATHS ONLY: average door-to-door speed, crossings included. A way on the roads has none:
 --                  its minutes are the driving's lane router's own time for the route it takes -- each lane at its
 --                  posted limit (rules/control_policy.lua, capped by the vehicle's top speed) -- the time the route
@@ -46,25 +52,25 @@ travel = {
     -- again (wet decks, spray, cold hands); a minute in a car, on a bus or a train, dry and warm, a little less. Every
     -- walk to a stop or from a car is walking's, so the rain prices those too. [~ ESTIMATES, to tune by watching: none
     -- measured]
-    { name = "walk", network = "footpaths", speed_kmh = 5.0, start_minutes = 0.0, end_minutes = 0.0,
+    { name = "walk", network = "footpaths", speed_kmh = 5.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, weight = 1.0, rain = { per_mm_h = 0.15, most = 2.5 },
       cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 }, begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
     -- (set_off_wait_minutes is an ESTIMATE, not measured: about one cycle of a traffic light, after which a queue
     -- standing beside the space has had its chance to move on)
     -- (start and end minutes: two each, the owner's choice of 2026-11-16 -- they were 2 and 3. They decide when a
     -- car is worth taking: at a minute each the car beat a 4.6-minute walk to the shop in brain_lab)
-    { name = "car", network = "roads", start_minutes = 2.0, end_minutes = 2.0, set_off_wait_minutes = 1.5,
+    { name = "car", network = "roads", detour = 1.7, estimate_kmh = 54, start_minutes = 2.0, end_minutes = 2.0, set_off_wait_minutes = 1.5,
       own_vehicle = true, weight = 1.0, rain = { per_mm_h = -0.01, most = 0.95 },
       cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
     -- SMALL WHEELS: a faster way of doing a leg on foot, not a vehicle to be parked (agent-brain-design.md section
     -- 12). The numbers are ESTIMATES, not measured: a skateboard cruises at 10 to 14 km/h and a kick scooter a
     -- little faster, less the crossings; a minute of either is minded a little more than a minute of walking (the
     -- effort, the pavement); and neither is taken for a long leg.
-    { name = "skateboard", network = "footpaths", speed_kmh = 10.0, start_minutes = 0.0, end_minutes = 0.0,
+    { name = "skateboard", network = "footpaths", speed_kmh = 10.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_board", longest_leg_minutes = 15.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       begins_in = "on_small_wheels", colour = { 0.95, 0.45, 0.85 } },
-    { name = "scooter", network = "footpaths", speed_kmh = 12.0, start_minutes = 0.0, end_minutes = 0.0,
+    { name = "scooter", network = "footpaths", speed_kmh = 12.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_scooter", longest_leg_minutes = 20.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       begins_in = "on_small_wheels", colour = { 0.60, 0.90, 0.95 } },

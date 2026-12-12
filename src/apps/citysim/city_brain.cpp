@@ -2588,7 +2588,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     }
 
     im.world = std::make_unique<Impl::LabWorld>(im);
-    im.planner = std::make_unique<Impl::NotingPlanner>(im, TripNetwork{sim.roads(), &sim.walker_, im.d, &sim.transit_},
+    im.planner = std::make_unique<Impl::NotingPlanner>(im, TripNetwork{sim.roads(), &sim.walker_, im.d, &sim.transit_, &sim.walkParts_},
                                                        im.travel, *im.world);
     im.fronts = std::make_unique<Impl::FrontPoints>(im);
     if (im.d) im.room = std::make_unique<brain::LaneRoom>(*im.d);
@@ -3015,9 +3015,6 @@ const std::vector<brain::Transition>& CityBrain::trace(int who) const {
 }
 const brain::Machine* CityBrain::machine() const { return impl_->machine.get(); }
 const CityBrainCounts& CityBrain::counts() const { return impl_->counts; }
-brain::PlanRoadCounts CityBrain::planRoadCounts() const {
-    return impl_->planner ? impl_->planner->inner.roadCounts() : brain::PlanRoadCounts();
-}
 const CityBrainCost& CityBrain::cost() const { return impl_->cost; }
 bool CityBrain::takeTouchedCars(std::vector<engine::Entity>& out) {
     out.insert(out.end(), impl_->touched.begin(), impl_->touched.end());

@@ -257,14 +257,6 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
                     static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), b.counts().busRides,
                     b.counts().busWaits);
     }
-    // WHAT THE PLANS PUT ON THE FREEWAY (#306 sweep bug 4): legs by car priced and chosen, and those with metres on it
-    {
-        const citysim::brain::PlanRoadCounts rc = b.planRoadCounts();
-        std::printf("    [river] legs by car: priced %llu (on the freeway %llu, %.1f km), chosen %llu (on the freeway %llu, %.1f km)\n",
-                    static_cast<unsigned long long>(rc.pricedLegs), static_cast<unsigned long long>(rc.pricedOnFreeway),
-                    rc.pricedFreewayMetres / 1000.0, static_cast<unsigned long long>(rc.chosenLegs),
-                    static_cast<unsigned long long>(rc.chosenOnFreeway), rc.chosenFreewayMetres / 1000.0);
-    }
     const driving::WaitReport end = d.waitReport();
     const uint64_t hash = crowdtest::crowdHash(b, sim, world);
     std::printf("    [river] at the end: %zu rings of waits (%u gridlocks, %u deadlocks); the most cars on the road at once %d "
@@ -991,7 +983,9 @@ TEST_CASE(level_city_crowd_parallel_is_repeatable) {
                     static_cast<unsigned long long>(lc.city.anewBakes()));
         CHECK(sim.poses().sleepersMissed() == 0u);
         CHECK(lc.city.keptMismatches() == 0u);
-        CHECK(lc.city.patchedBakes() > 0u);   // (#364: cars park and pull out in three minutes, and are patched in)
+        // (#364: cars that park or pull out are patched in. ADR-0689: priced by estimate, ci_town's first three minutes
+        // may have no drive at all -- its one drive by the routes' prices was a 411 m trip a hair quicker than walking)
+        if (bp->counts().tripsBegun > 0u) CHECK(lc.city.patchedBakes() > 0u);
         std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
                     static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),

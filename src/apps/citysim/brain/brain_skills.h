@@ -210,25 +210,12 @@ struct PlanLegs {
     uint16_t seconds[kMaxLegs] = {};
     uint8_t count = 0;
 };
-// WHAT THE PLANS PUT ON THE ROADS, counted over every plan made: the legs by a way on the roads in every option priced
-// (whether or not it was chosen), and in the plans chosen; of each, those with metres on the freeway kind of road
-// (travel.lua road_kinds "freeway"), and those metres.
-struct PlanRoadCounts {
-    uint64_t pricedLegs = 0, pricedOnFreeway = 0;
-    uint64_t chosenLegs = 0, chosenOnFreeway = 0;
-    double pricedFreewayMetres = 0, chosenFreewayMetres = 0;
-    void add(const PlanRoadCounts& o) {
-        pricedLegs += o.pricedLegs; pricedOnFreeway += o.pricedOnFreeway; chosenLegs += o.chosenLegs;
-        chosenOnFreeway += o.chosenOnFreeway; pricedFreewayMetres += o.pricedFreewayMetres; chosenFreewayMetres += o.chosenFreewayMetres;
-    }
-};
-// What one plan says about itself: its one-line reason, why it was refused, what it put on the roads, its wall-clock
+// What one plan says about itself: its one-line reason, why it was refused, its wall-clock
 // cost. Written by the plan (its own slot: plans may be made at once on several threads, ADR-0560), taken in by the
 // planner's owner afterwards, in order (Planner::noted).
 struct PlanNote {
     bool ok = false;   // the plan's answer (set by whoever asked it)
     std::string reason, error;
-    PlanRoadCounts roads;
     double ms = 0;
 };
 class Planner {

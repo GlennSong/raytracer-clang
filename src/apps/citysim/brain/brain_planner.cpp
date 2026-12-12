@@ -8,7 +8,6 @@ static_assert(kMaxLegs == kMaxPlanLegs, "the brain's record and the trip planner
 void TripPlanner::noted(const PlanAsk&, const PlanNote& note) {
     lastReason_ = note.reason;
     lastError_ = note.error;
-    roadCounts_.add(note.roads);
 }
 
 bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const {
@@ -51,21 +50,6 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
     }
     const TripPlan trip = planTrip(nav_, travel_, req);
     note.reason = trip.reason;
-    for (std::size_t o = 0; o < trip.options.size(); ++o) {
-        if (!trip.options[o].possible) continue;
-        const bool chosen = static_cast<int>(o) == trip.chosen;
-        for (const TripLeg& leg : trip.options[o].legs) {
-            if (leg.mode < 0 || !travel_.modes[static_cast<std::size_t>(leg.mode)].roads) continue;
-            const Real onFreeway = kindMetres(travel_, leg, "freeway");
-            ++note.roads.pricedLegs;
-            note.roads.pricedOnFreeway += onFreeway > 0 ? 1 : 0;
-            note.roads.pricedFreewayMetres += onFreeway;
-            if (!chosen) continue;
-            ++note.roads.chosenLegs;
-            note.roads.chosenOnFreeway += onFreeway > 0 ? 1 : 0;
-            note.roads.chosenFreewayMetres += onFreeway;
-        }
-    }
     if (!trip.valid()) {
         note.error = "no way there (" + trip.reason + ")";
         return false;

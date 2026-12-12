@@ -70,6 +70,12 @@ struct TravelMode {
     // driving router's own time for the route (Driving::routeBetween: each lane and turn at its free-flow speed), the
     // time it chose the route by.
     Real speed = 1.4;
+    // THE ESTIMATE A WAY IS CHOSEN BY (ADR-0689; travel.lua `detour`, `estimate_kmh`): a leg of it is its straight line
+    // times `detour` -- the route's metres over the straight line's, measured on the levels -- at its speed: on the
+    // footpaths the way's own, on the roads `estimate_kmh` (the lane router's time over the route's metres, measured).
+    // Not used by a transit way (its walks are walking's, its rides the timetable's).
+    Real detour = 1;
+    Real estimateSpeed = 0;      // m/s (the table says km/h); the roads only
     Real startMinutes = 0;       // fixed minutes at the start of a leg of it (unlocking, pulling out)
     Real endMinutes = 0;         // ...and at its end (finding the space, parking, locking)
     // THE LONGEST A LEG OF IT WAITS TO SET OFF, in minutes (travel.lua `set_off_wait_minutes`): a car ready to leave
@@ -280,16 +286,20 @@ TransitJourney bestJourney(const TransitTimetable& tt, const std::vector<std::pa
 
 // The network a plan is routed on: the road model, the walker on its walks (route.h bindWalker), the driving, whose
 // router prices a leg on the roads (none: no leg on the roads can be made), and the transit timetable (none: no bus,
-// no train).
+// no train). THE PARTS OF THE WALKS (ADR-0689): which walks a walker can get between (reachableWalks over the walker's
+// open walks): a leg on foot whose ends join different parts is no leg (none: not checked) -- the one thing about a walk
+// the estimate cannot see, two towns no footpath joins.
 struct TripNetwork {
     const engine::RoadModel* model = nullptr;
     const engine::roads::RouteWalker* walker = nullptr;
     const driving::Driving* driving = nullptr;
     const TransitTimetable* transit = nullptr;
+    const engine::ReachableParts* walkParts = nullptr;
     bool valid() const;
 };
 
-// One leg by `mode` from `from` to `to`. ON FOOT: each end joined to the walks by position (RoadModel::walkJoinNear),
+// One leg by `mode` from `from` to `to`, ROUTED (what a leg's estimate is measured against: the level test
+// level_trip_estimates_fit_the_routes). ON FOOT: each end joined to the walks by position (RoadModel::walkJoinNear),
 // routed between them by the walker. ON THE ROADS: each end at the kerb lane beside it (frontageAt, kerbLaneBeside),
 // routed between them by the driving's router for a car of `vehicleClass` (Driving::routeBetween): its lanes, its
 // turns and its free-flow time, freeways included; a car already on the road from where it is (`fromLane`). False (leg
@@ -297,7 +307,13 @@ struct TripNetwork {
 bool planLeg(const TripNetwork& net, const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, TripLeg& out,
              uint32_t vehicleClass = 0, const engine::PathPoint* fromLane = nullptr);
 
-// Every option, and the choice.
+// ONE LEG BY ESTIMATE (ADR-0689): `mode` from `from` to `to` without routing -- the straight line times the way's
+// detour at its speed (on the roads its estimate_kmh), plus its start and end minutes. What a way is chosen by; the
+// leg's real route is found when the leg begins, by whatever carries it out. No route, no road kinds.
+TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to);
+
+// Every option, PRICED BY ESTIMATE (estimateLeg; a ride by the timetable and straight walks), and the choice. Nothing is
+// routed: a person sets out choosing only a way, and each leg is routed as it begins (ADR-0689).
 TripPlan planTrip(const TripNetwork& net, const TravelCatalog& cat, const TripRequest& req);
 
 // "car 6.0 min (2.0 walk + 3.0 car + 1.0 walk)", or "car -- no car" when it is not possible.

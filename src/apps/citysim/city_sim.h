@@ -775,6 +775,8 @@ public:
     // it, keeping its vehicle classes; it has no cars yet, so nothing else is lost. Null: the level has no built model.
     void setRoads(std::shared_ptr<const engine::RoadModel> roads, std::string report);
     const engine::RoadModel* roads() const { return roads_.get(); }
+    const engine::roads::RouteWalker& walker() const { return walker_; }   // (people on foot, as the router sees them)
+    const engine::ReachableParts& walkParts() const { return walkParts_; }   // (...and the parts of the walks they can get round)
     const std::string& roadsReport() const { return roadsReport_; }
     // The new model, read-only; null when the level drives v1.
     const driving::Driving* drivingV2() const { return drivingV2_ ? &*drivingV2_ : nullptr; }

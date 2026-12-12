@@ -442,6 +442,8 @@ TravelCatalog testTravel() {
     car.name = "car";
     car.roads = true;
     car.speed = 0;
+    car.detour = 1.0;           // (a straight street: the estimate is the straight line...)
+    car.estimateSpeed = 8.0;    // (...at the local street's speed, as the router drives it)
     car.startMinutes = 1.0;
     car.endMinutes = 1.5;
     car.setOffWaitMinutes = 2.0;

@@ -94,6 +94,22 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
             if (!(kmh > 0)) return fail(L, base, err, "`" + m.name + "`: speed_kmh must be positive");
             m.speed = kmh / 3.6;
         }
+        // THE ESTIMATE IT IS CHOSEN BY (ADR-0689): a way on the footpaths or the roads says its detour (the route's
+        // metres over the straight line's, measured), and a way on the roads its estimate_kmh (the router's time over
+        // the route's metres, measured) -- never assumed
+        if (!m.isTransit()) {
+            m.detour = numField(L, mt, "detour", 0.0);
+            if (!(m.detour >= 1.0)) return fail(L, base, err, "`" + m.name + "`: detour must be given, and at least 1");
+        } else if (numField(L, mt, "detour", 0.0) != 0.0) {
+            return fail(L, base, err, "`" + m.name + "`: a " + net + " way has no detour -- its walks are walking's");
+        }
+        const double estimateKmh = numField(L, mt, "estimate_kmh", 0.0);
+        if (m.roads) {
+            if (!(estimateKmh > 0)) return fail(L, base, err, "`" + m.name + "`: a way on the roads needs estimate_kmh");
+            m.estimateSpeed = estimateKmh / 3.6;
+        } else if (estimateKmh != 0.0) {
+            return fail(L, base, err, "`" + m.name + "`: only a way on the roads has estimate_kmh");
+        }
         m.startMinutes = numField(L, mt, "start_minutes", 0.0);
         m.endMinutes = numField(L, mt, "end_minutes", 0.0);
         if (m.startMinutes < 0 || m.endMinutes < 0)

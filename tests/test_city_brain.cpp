@@ -18,6 +18,11 @@
 #include "level_heavy.h"
 #include "../src/sim_phase.h"
 #include "../src/apps/citysim/city_car.h"
+#include "../src/apps/citysim/trip_plan.h"
+#include "../src/apps/citysim/scripting/travel_lua.h"
+#include "../src/engine/script_assets.h"
+#include "../src/engine/scripting/script_vm.h"
+#include "../src/hash.h"
 
 #include <algorithm>
 #include <chrono>
@@ -101,6 +106,17 @@ TEST_CASE(level_city_brain_runs_every_household) {
         CHECK(faults.empty());
         CHECK(sim.drivingHost().counts().buses > 0u);
     }
+    // THE WAYS CHOSEN (ADR-0689): every plan's choice, the last word of its reason, and one reason a car was weighed in
+    std::map<std::string, int> chosen;
+    std::vector<std::string> carWeighed;
+    b.watchPlans([&](engine::Vec2, engine::Vec2, const std::string& why) {
+        const std::size_t colon = why.rfind(": ");
+        ++chosen[colon == std::string::npos ? std::string("(none)") : why.substr(colon + 2)];
+
+        if (carWeighed.size() < 4 && why.find(", car ") != std::string::npos && why.find("no car") == std::string::npos &&
+            why.find("in use") == std::string::npos)
+            carWeighed.push_back(why);
+    });
     const engine::Vec2 player = lv.player;
     const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
     // (5 minutes nightly; 1 on push, ADR-0670: the whole sim runs, ~10 min of a push job spared)
@@ -156,6 +172,10 @@ TEST_CASE(level_city_brain_runs_every_household) {
                     minute, sim.clockHours(), b.attentionText().c_str(), c.daySetOut, c.dayArrivals, c.dayNowhere, c.dayNoWay,
                     c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift, b.cost().ms / std::max<uint64_t>(1, b.cost().ticks),
                     b.cost().worstMs, stepMs / (static_cast<double>(minute) * ticksPerMinute), stepWorst, residentMb());
+        // WHAT SETTING OUT COSTS (ADR-0689: a way chosen by estimate): the choice of place and the plan together
+        std::printf("    [brain] %2d min: set-outs %u, %.2f ms each (worst %.2f); planner calls %llu, %.3f ms each\n", minute,
+                    c.daySetOut, b.cost().setOutMs / std::max<uint32_t>(1, c.daySetOut), b.cost().worstSetOutMs,
+                    static_cast<unsigned long long>(b.cost().plans), b.cost().planMs / std::max<double>(1, static_cast<double>(b.cost().plans)));
         // THE AGENDA'S CHOICES (ADR-0688): firm entries put off an hour, loose ends gone out for
         std::printf("    [brain] %2d min: put off %u, loose ends %u\n", minute, c.dayPutOff, c.dayLooseEnds);
         // THE PLANNING QUEUE (ADR-0529): waiting now, the most, the longest wait, served
@@ -254,17 +274,132 @@ TEST_CASE(level_city_brain_runs_every_household) {
                     minutes * ticksPerMinute, static_cast<double>(book.books()) / std::max(1, minutes * ticksPerMinute));
         if (minutes >= 3) CHECK(sim.drivingHost().counts().busCalls > 0u);   // (a first call takes a few minutes)
     }
+    {
+        std::string line;
+        for (const std::pair<const std::string, int>& e : chosen) line += " " + e.first + " " + std::to_string(e.second);
+        std::printf("    [brain] ways chosen:%s\n", line.c_str());
+        for (const std::string& w : carWeighed) std::printf("    [brain]   e.g. %s\n", w.c_str());
+    }
+    b.watchPlans(nullptr);
     CHECK(b.residentCount() > static_cast<int>(sim.agents().size()) * 9 / 10);   // (the brain runs nearly everyone)
     // THE ISLAND DRIVES (ADR-0533): its households have cars in kerb spaces, and the far car tier holds
     std::printf("    [brain] cars: %zu household cars; the most on the road at once %d\n", b.cars().size(), mostOnRoad);
     CHECK(!b.cars().empty());
-    if (minutes >= 3) CHECK(c.drivenByClock > 0u);   // (the first drives set out in the third minute)
+    // (a plan by car is driven: ci_town's first five minutes may have none worth it -- its one drive, by the routes'
+    // pricing, was 411 m, 6.9 min against a 7.4 min walk; by estimate that walk is 6.9 min and walked, ADR-0689)
+    if (minutes >= 3 && chosen["car"] > 0) CHECK(c.drivenByClock > 0u);
     CHECK(awayDrawn == 0 && awayNotDriving == 0 && farOnRoad == 0);
     CHECK(c.raisedAtStart == 0u);
     CHECK(b.farCount() > b.residentCount() / 2);                                 // (most of the city is far)
     CHECK(c.dayArrivals > 0u);
     CHECK(c.dayArrivedShut == 0u && c.dayToWorkOffShift == 0u);
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
+}
+
+// A WAY IS CHOSEN BY ESTIMATE (ADR-0689): a leg's straight line times its way's detour at its speed (travel.lua
+// `detour`, a road way's `estimate_kmh`). Measured here against the routes themselves, between 400 pairs of the brain's
+// markers on ci_town (RT_BRAIN_LEVEL: another level): on foot the walker's route, by car the driving's lane route.
+// The table's numbers are the medians this prints; a change to the roads that moves them shows here.
+TEST_CASE(level_trip_estimates_fit_the_routes) {
+    const BrainLevel lv = brainLevel();
+    if (leveltests::skippedAsHeavy(lv.file)) return;
+    crowdtest::LoadedCrowd lc(lv.file, [](CitySimConfig& c) { c.brainPeople = -1; });
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    const citysim::CitySim& sim = lc.city.sim();
+    citysim::TravelCatalog travel;
+    {
+        engine::ScriptVM vm;
+        std::string err;
+        const std::string code = engine::loadScriptCode("travel.lua", "");
+        CHECK(!code.empty() && vm.doString(code, &err) && engine::loadTravelCatalog(vm, travel, &err));
+        if (!err.empty()) std::printf("    %s\n", err.c_str());
+    }
+    const int walk = travel.find("walk"), car = travel.find("car");
+    CHECK(walk >= 0 && car >= 0);
+    if (walk < 0 || car < 0) return;
+    const citysim::TripNetwork net{sim.roads(), &sim.walker(), sim.drivingV2(), &sim.transit(), &sim.walkParts()};
+    // (where trips begin and end: the brain's markers, people's stands beside each place)
+    const citysim::CityBrain* bp = sim.brain();
+    CHECK(bp != nullptr);
+    if (!bp) return;
+    std::vector<Vec2> at;
+    for (const citysim::BrainMarker& m : bp->markers()) at.push_back(m.stand);
+    CHECK(at.size() > 100);
+    // (the median of `v`)
+    const auto median = [](std::vector<Real> v) {
+        if (v.empty()) return Real(0);
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    };
+    std::vector<Real> footDetour, carDetour, carKmh, footOff, carOff;
+    std::vector<Real> footBand[4], carBand[4];   // (the detours by straight-line distance: under 400 m, 800, 1600, over)
+    const auto band = [](Real m) { return m < 400 ? 0 : m < 800 ? 1 : m < 1600 ? 2 : 3; };
+    int footNone = 0, carNone = 0, footApart = 0;
+    double routedMs = 0, estimatedMs = 0;   // (what pricing a pair costs each way: both ways' legs)
+    const auto ms = [](std::chrono::steady_clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    };
+    for (uint32_t i = 0; i < 400; ++i) {
+        const Vec2 a = at[engine::hashPair(i, 1u) % at.size()], b = at[engine::hashPair(i, 2u) % at.size()];
+        const Real straight = (b - a).length();
+        if (straight < 150) continue;
+        {
+            const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+            citysim::TripLeg l;
+            citysim::planLeg(net, travel, walk, a, b, l);
+            citysim::planLeg(net, travel, car, a, b, l);
+            routedMs += ms(t0);
+            const std::chrono::steady_clock::time_point t1 = std::chrono::steady_clock::now();
+            const engine::WalkJoin ja = sim.roads()->walkJoinNear(a, sim.walker().open, &sim.walkParts());
+            const engine::WalkJoin jb = sim.roads()->walkJoinNear(b, sim.walker().open, &sim.walkParts());
+            l = citysim::estimateLeg(travel, ja.part == jb.part ? walk : car, a, b);
+            l = citysim::estimateLeg(travel, car, a, b);
+            estimatedMs += ms(t1);
+        }
+        citysim::TripLeg routed;
+        if (citysim::planLeg(net, travel, walk, a, b, routed)) {
+            footDetour.push_back(routed.metres / straight);
+            footBand[band(straight)].push_back(routed.metres / straight);
+            footOff.push_back(std::fabs(citysim::estimateLeg(travel, walk, a, b).minutes / routed.minutes - 1));
+        } else {
+            ++footNone;
+            // (a pair the estimate's one check, the parts of the walks, already refuses)
+            const engine::WalkJoin ja = sim.roads()->walkJoinNear(a, sim.walker().open, &sim.walkParts());
+            const engine::WalkJoin jb = sim.roads()->walkJoinNear(b, sim.walker().open, &sim.walkParts());
+            footApart += ja.valid() && jb.valid() && ja.part != jb.part ? 1 : 0;
+        }
+        if (citysim::planLeg(net, travel, car, a, b, routed)) {
+            const citysim::TravelMode& m = travel.modes[static_cast<std::size_t>(car)];
+            const Real driving = routed.minutes - m.startMinutes - m.endMinutes;
+            if (driving > 0) {
+                carDetour.push_back(routed.metres / straight);
+                carBand[band(straight)].push_back(routed.metres / straight);
+                carKmh.push_back(routed.metres / (driving * 60.0) * 3.6);
+                carOff.push_back(std::fabs(citysim::estimateLeg(travel, car, a, b).minutes / routed.minutes - 1));
+            }
+        } else {
+            ++carNone;
+        }
+    }
+    std::printf("    [estimate] on foot: of the %d not routed, %d are between parts no footpath joins\n", footNone, footApart);
+    std::printf("    [estimate] on foot %zu routed (%d not): detour %.2f (median; table %.2f), estimate off by %.0f%% (median)\n",
+                footDetour.size(), footNone, median(footDetour), travel.modes[static_cast<std::size_t>(walk)].detour,
+                100.0 * median(footOff));
+    std::printf("    [estimate] by car %zu routed (%d not): detour %.2f (table %.2f), %.1f km/h along the route (table %.1f), "
+                "estimate off by %.0f%%\n",
+                carDetour.size(), carNone, median(carDetour), travel.modes[static_cast<std::size_t>(car)].detour, median(carKmh),
+                travel.modes[static_cast<std::size_t>(car)].estimateSpeed * 3.6, 100.0 * median(carOff));
+    std::printf("    [estimate] detour by distance (under 400 m / 800 / 1600 / over): on foot %.2f (%zu) %.2f (%zu) %.2f (%zu) "
+                "%.2f (%zu); by car %.2f (%zu) %.2f (%zu) %.2f (%zu) %.2f (%zu)\n",
+                median(footBand[0]), footBand[0].size(), median(footBand[1]), footBand[1].size(), median(footBand[2]),
+                footBand[2].size(), median(footBand[3]), footBand[3].size(), median(carBand[0]), carBand[0].size(),
+                median(carBand[1]), carBand[1].size(), median(carBand[2]), carBand[2].size(), median(carBand[3]), carBand[3].size());
+    std::printf("    [estimate] pricing both ways for every pair: routed %.2f ms, by estimate %.2f ms (the parts' look-ups "
+                "included)\n", routedMs, estimatedMs);
+    CHECK(footDetour.size() > 100 && carDetour.size() > 100);
+    CHECK(median(footOff) < 0.15);   // (measured 8%: a way chosen by a minute or two either way is the same choice)
+    CHECK(median(carOff) < 0.15);    // (measured 4%)
 }
 
 // THE AGENDA'S MORNING (ADR-0688): ci_town opened at 06:30 and run at six times real speed (an hour every ten minutes:

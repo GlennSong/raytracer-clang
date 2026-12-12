@@ -162,7 +162,8 @@ struct StreetNet {
     TripNetwork net() const;
 };
 StreetNet longStreetNet();
-// The ways of travelling, as numbers: walk 5 km/h (100 m in 72 s); car at the router's speeds (a local street 8 m/s),
+// The ways of travelling, as numbers (each priced by estimate, ADR-0689: on this straight street, detour 1): walk 5 km/h
+// (100 m in 72 s); car at the local street's 8 m/s, the router's speed for it,
 // 1 minute to pull out, 1.5 to park, and at most 2 minutes waiting for a clear lane to set off into; skateboard 10 km/h (100 m in 36 s), for someone with a board, a leg of at most 6
 // minutes (1000 m), a minute of it minded as 1.2; scooter the same at 12 km/h, at most 6 minutes. Each begins in the
 // state travel.lua says.

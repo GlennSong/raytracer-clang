@@ -544,10 +544,12 @@ TEST_CASE(level_brain_lab_a_board_makes_the_short_hop_one_leg) {
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
     std::string why;
-    // without a board the short hop is walked; with one it is one leg on the board
+    // without a board the short hop goes by the household's car; with one it is one leg on the board
+    // (walked until ADR-0689: priced by estimate, the walk is 6.1 min -- the routed path along the street was shorter
+    // than the island-wide detour says -- and the car 4.8)
     CHECK(b.goTo("shop", &why));
     r.step();
-    CHECK(b.planText() == "walk>shop");
+    CHECK(b.planText() == "walk>space s19 along 3, car>space s106 along 2, walk>shop");
     CHECK(b.setTrait("has_board", true, &why));
     CHECK(!b.setTrait("has_wings", true, &why));
     CHECK(b.goTo("shop", &why));   // (a new intent on foot plans again at once)
@@ -564,11 +566,11 @@ TEST_CASE(level_brain_lab_a_board_makes_the_short_hop_one_leg) {
     if (!arrived) return;
     CHECK(stateNames(b) == "standing walking on_small_wheels standing");
     CHECK(onBoard);
-    // the leg took about what the plan said: within a fifth of it (the planner prices the footpaths' route at the
-    // board's speed; the walk follows the pavements and takes the last steps off them)
+    // the leg took about what the plan said (ADR-0689: the plan's time is the estimate -- the straight line times the
+    // way's detour -- and this street is straighter than most: planned 184 s, took 144; within a third of it)
     const double took = stateLasted(b, 2) / 1000.0;
     std::printf("    [brain-lab] the board leg: planned %u s, took %.1f s\n", planned, took);
-    CHECK(took > planned * 0.8 && took < planned * 1.2);
+    CHECK(took > planned * 0.67 && took < planned * 1.33);
     CHECK((r.person().pos - b.markers()[static_cast<std::size_t>(b.markerNamed("shop"))].stand).length() <= kStandsWithin);
     // NO CAR MOVED: nobody got in, nothing was ever on the driving's road, and the car stands where it stood
     const citysim::CityBrainCounts& c = b.counts();
@@ -830,7 +832,8 @@ TEST_CASE(level_brain_lab_six_residents_in_three_households) {
     CHECK(b.planText(kCat) == "walk>space s229 along 3, car>space s288 along 1, walk>far");
     // (re-pinned at ADR-0500, failing since before ADR-0489: walk 4.6 -> 4.8 min, scooter 1.9 -> 2.0 -- the walks a
     // little longer from where the household's people now stand, the walks laid since)
-    CHECK(b.planReason(kFay) == "walk 4.8 min, car -- no car, scooter 2.0 min: scooter");
+    // (re-pinned at ADR-0689, priced by estimate: walk 4.8 -> 6.2 min, scooter 2.0 -> 2.6)
+    CHECK(b.planReason(kFay) == "walk 6.2 min, car -- no car, scooter 2.6 min: scooter");
     CHECK(b.heldSpace(kCat).valid() && !b.heldSpace(kDan).valid() && !b.heldSpace(kFay).valid());
     CHECK(b.stateName(kAna) == "standing" && b.stateName(kBen) == "standing" && b.stateName(kEve) == "standing");
     CHECK(r.holdFaults == 0);
@@ -862,7 +865,8 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     // little longer, the drive quicker by the driving's router as it is now)
     // (re-pinned at ADR-0571: the last walk 0.1 -> 0.0 min, Ben's spot at the ramp now on its own sidewalk, beside
     // where he leaves the car)
-    CHECK(b.planReason(kBen) == "walk 10.5 min, car 5.4 min (0.1 walk + 5.3 car + 0.0 walk): car");
+    // (re-pinned at ADR-0689, priced by estimate: walk 10.5 -> 11.9 min, car 5.4 -> 5.5)
+    CHECK(b.planReason(kBen) == "walk 11.9 min, car 5.5 min (0.1 walk + 5.3 car + 0.1 walk): car");
     CHECK(model.kerbSpaceName(b.heldSpace(kAna)) == "s182 against 3" && model.kerbSpaceName(b.heldSpace(kBen)) == "s223 against 3");
     // BEN IS AT THE CAR FIRST and takes it; ANA, at the kerb a second later, finds it taken: `vehicle_gone`, and a
     // plan without it
@@ -877,7 +881,7 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     CHECK(approxEqual(benTook, 1.88, 0.02) && approxEqual(anaFound, 2.53, 0.02));
     CHECK(stateNames(b, kAna) == "standing walking pulling_out walking");
     CHECK(b.planText(kAna) == "walk>work");
-    CHECK(b.planReason(kAna) == "walk 9.7 min, car -- the car is in use: walk");   // (9.3 -> 9.7 min, as above)
+    CHECK(b.planReason(kAna) == "walk 11.0 min, car -- the car is in use: walk");   // (9.3 -> 9.7 -> 11.0 min, as above)
     CHECK(!b.heldSpace(kAna).valid() && model.kerbSpaceName(b.heldSpace(kBen)) == "s223 against 3");
     CHECK(!b.inCar(kAna) && b.inCar(kBen));
     // BOTH ARRIVE: ben by car, ana on foot. The car is where ben left it, free.
@@ -1097,48 +1101,51 @@ TEST_CASE(level_brain_lab_a_possessed_resident_is_held_and_carries_on_when_let_g
     citysim::CityBrain& b = *r.b;
     citysim::CitySim& sim = r.lc.city.simMutable();
     std::string why;
-    CHECK(b.goTo(kAna, "shop", &why));
+    // (Fay, from the shop to home on foot: she lives alone with no car, and her scooter is put away -- the hop walked,
+    // whatever its estimate makes of the ways, ADR-0689)
+    CHECK(b.setTrait(kFay, "has_scooter", false, &why));
+    CHECK(b.goTo(kFay, "home", &why));
     r.run(20.0);
-    CHECK(b.stateName(kAna) == "walking" && b.planText(kAna) == "walk>shop");
-    const int agent = b.residentAgent(kAna);
+    CHECK(b.stateName(kFay) == "walking" && b.planText(kFay) == "walk>home");
+    const int agent = b.residentAgent(kFay);
     sim.brainNoteHeld(agent, true);
     r.step();
-    CHECK(stateNames(b, kAna) == "standing walking possessed" && b.stateLabel(kAna) == "held by the player");
+    CHECK(stateNames(b, kFay) == "standing walking possessed" && b.stateLabel(kFay) == "held by the player");
     CHECK(b.counts().held == 1u);
-    // THE DIRECTOR WALKS THEM BACK TOWARD HOME for 30 s; the brain's record is the same bytes throughout
-    const citysim::brain::AgentBrain held = b.machine()->agent(kAna);
-    const Vec2 from = r.person(kAna).pos;
-    CHECK(sim.sendAgentTo(agent, b.standSpot(kAna, b.markerNamed("home"))));
+    // THE DIRECTOR WALKS THEM BACK TOWARD THE SHOP for 30 s; the brain's record is the same bytes throughout
+    const citysim::brain::AgentBrain held = b.machine()->agent(kFay);
+    const Vec2 from = r.person(kFay).pos;
+    CHECK(sim.sendAgentTo(agent, b.standSpot(kFay, b.markerNamed("shop"))));
     bool same = true;
     for (int i = 0; i < 30 * 60; ++i) {
         r.step();
-        const citysim::brain::AgentBrain& now = b.machine()->agent(kAna);
+        const citysim::brain::AgentBrain& now = b.machine()->agent(kFay);
         same = same && std::equal(reinterpret_cast<const unsigned char*>(&held), reinterpret_cast<const unsigned char*>(&held) + sizeof(held),
                                   reinterpret_cast<const unsigned char*>(&now));
     }
     CHECK(same);
-    const Vec2 movedTo = r.person(kAna).pos;
+    const Vec2 movedTo = r.person(kFay).pos;
     std::printf("    [brain-lab] held at %.1f %.1f; the director walked them %.1f m to %.1f %.1f\n", from.x, from.y,
                 (movedTo - from).length(), movedTo.x, movedTo.y);
     CHECK((movedTo - from).length() > 15.0);   // (the director really moved them: about 1.4 m/s for 30 s, less the turn)
-    CHECK(b.wantedMarker(kAna) == b.markerNamed("shop") && b.stateName(kAna) == "possessed");
-    CHECK(r.person(kAna).brainOwned);
-    // LET GO: released, then at once planning from where they stand, for the shop they still want
+    CHECK(b.wantedMarker(kFay) == b.markerNamed("home") && b.stateName(kFay) == "possessed");
+    CHECK(r.person(kFay).brainOwned);
+    // LET GO: released, then at once planning from where they stand, for the home they still want
     sim.setAgentDirected(agent, false);   // (what the possession channel does on release, before it tells the brain)
     sim.brainNoteHeld(agent, false);
     r.step();
-    CHECK(stateNames(b, kAna) == "standing walking possessed released walking");
-    CHECK(b.planText(kAna) == "walk>shop" && b.counts().letGo == 1u);
+    CHECK(stateNames(b, kFay) == "standing walking possessed released walking");
+    CHECK(b.planText(kFay) == "walk>home" && b.counts().letGo == 1u);
     CHECK(r.sim().agentDirected(agent));
     {
-        const citysim::brain::AgentBrain& a = b.machine()->agent(kAna);
+        const citysim::brain::AgentBrain& a = b.machine()->agent(kFay);
         const Vec2 origin(citysim::brain::fromCentimetres(a.originX), citysim::brain::fromCentimetres(a.originZ));
         CHECK((origin - movedTo).length() < 0.5);   // planned from where the director left them
     }
-    const bool arrived = r.until([&] { return r.there("shop", kAna); });
-    std::printf("    [brain-lab] t=%.1f ana: %s\n", r.seconds(), b.traceText(kAna).c_str());
+    const bool arrived = r.until([&] { return r.there("home", kFay); });
+    std::printf("    [brain-lab] t=%.1f ana: %s\n", r.seconds(), b.traceText(kFay).c_str());
     CHECK(arrived);
-    CHECK(stateNames(b, kAna) == "standing walking possessed released walking standing");
+    CHECK(stateNames(b, kFay) == "standing walking possessed released walking standing");
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
 }
 
