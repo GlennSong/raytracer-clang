@@ -1304,6 +1304,10 @@ struct CitySimConfig {
     // `"brainHouseholds": ["family", ...]`: people.lua household kinds the brain takes first, in the order named (each
     // kind's households in the seeded order), before any other (a lab of a few people that are one family: day_lab). Empty: every kind alike.
     std::vector<std::string> brainHouseholds;
+    // `"followOnLoad": true`: the camera starts on the brain's first resident (`brain follow`), indoors or out -- a lab
+    // that is about watching them (brain_lab, day_lab). Off (the default), the level starts on the player: with every
+    // household on the brain (ADR-0499) the first resident was usually at home, and the view stayed locked on their house.
+    bool followOnLoad = false;
     // `"drivableSpacesOnly": true` (ADR-0446): the brain offers its households only kerb spaces a car can drive away
     // from and back to (apps/citysim/city_brain.h). brain_lab, built before it, does not ask.
     bool drivableSpacesOnly = false;

@@ -240,8 +240,8 @@ void CityBrainSystem::update(engine::FrameContext& ctx) {
         return;
     }
     if (b->hasResident() && followed_ >= b->residentCount()) followed_ = 0;
-    // the camera on the followed resident: once when the level comes up, and when asked
-    if (b->hasResident() && (!camOnce_ || followAsked_)) {
+    // the camera on the followed resident: once when the level comes up (a lab that asks: followOnLoad), and when asked
+    if (b->hasResident() && ((!camOnce_ && city_.params().followOnLoad) || followAsked_)) {
         spectate_.follow(b->residentAgent(followed_));
         camOnce_ = true;
         followAsked_ = false;

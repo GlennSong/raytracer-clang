@@ -60,6 +60,7 @@
     }
   ],
   "citysim": {
+    "followOnLoad": true,
     "seed": 214,
     "vehicles": "vehicles.lua",
     "fleet": "fleet_lab",

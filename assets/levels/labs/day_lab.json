@@ -3,6 +3,7 @@
   "name": "day_lab",
   "_comment": "THE DAY LAB (fluid-days plan, ~/.claude/plans/fluid-goals.md; Glenn, 2026-12-11: \"day_lab with just like 5 agents ... we'd follow one around. The other agents should be friends or family\"): ci_town's streets and buildings with the agent brain running FIVE people, a family's household taken first (citysim.brainHouseholds). Everyone else is made but not run. Follow one with `brain follow`, read them with `brain? <who>` (their meters at the end) and `needs?`. Friends are owed (the plan's ties step); until then the five are a family and whoever fills the rest.",
   "citysim": {
+    "followOnLoad": true,
     "buildChance": 0.9,
     "buildLots": true,
     "busMaxWalk": 220.0,

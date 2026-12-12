@@ -100,6 +100,7 @@ struct CityRenderParams {
     std::vector<engine::CityHousehold> households;   // ...and the households whose cars they share (ADR-0443)
     std::vector<std::string> brainHouseholds;   // (CitySimConfig::brainHouseholds: kinds taken first)
     int brainPeople = 0;   // the city's own households' people the brain runs (CitySimConfig::brainPeople; ADR-0490)
+    bool followOnLoad = false;         // the camera starts on the brain's first resident (CitySimConfig::followOnLoad)
     bool drivableSpacesOnly = false;   // kerb spaces a car can drive from and back to only (CitySimConfig, ADR-0446)
     bool ambientBus = false;               // ambient rotation includes the bus body (wheel_lab)
     // Scripted goal tables (ADR-0064): the SOURCE of an agents.lua-style script

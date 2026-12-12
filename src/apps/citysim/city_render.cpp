@@ -372,6 +372,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         params_.brainPeople = c.brainPeople;
         params_.brainHouseholds = c.brainHouseholds;
         params_.drivableSpacesOnly = c.drivableSpacesOnly;
+        params_.followOnLoad = c.followOnLoad;
         params_.ambientBus = c.ambientBus;
         params_.agentScript = c.agentScript;
         params_.vehicleScript = c.vehicleScript;
