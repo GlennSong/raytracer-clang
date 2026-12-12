@@ -264,12 +264,9 @@ struct Agent {
     // steers smoothly around what it sees instead of popping. Decays back to 0.
     Real lateralOffset = 0;
     // ...moved smoothly (#406, Glenn 2026-12-11: "People move out of the way of the obstacle and it would all flow
-    // smoothly as they walk"): its sideways speed, eased toward what the lean needs with a bounded acceleration; the
-    // side it chose to pass on (+1 / -1 of its right; 0 none), kept until nothing is in the way; and how far its body
-    // is turned off its path (radians), turned toward its motion at a bounded rate and never far
+    // smoothly as they walk"): its sideways speed, eased toward what the lean needs with a bounded acceleration; and
+    // how far its body is turned off its path (radians), turned toward its motion at a bounded rate and never far
     float lateralSpeed = 0;
-    int8_t passSide = 0;
-    int32_t passWhat = -1;   // what it is passing (a remembered body's id, or 2^30 + a static obstacle's index), -1 none
     float faceOff = 0;
     // the right of the path the lean was last measured from: at a corner the lean is measured afresh from the new path
     // and the body stays where it was (a 1 m lean to the old right, kept as a lean to the new right, jumped 1.4 m)

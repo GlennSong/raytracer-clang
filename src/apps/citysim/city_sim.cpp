@@ -3926,7 +3926,7 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         Agent& a = agents_[static_cast<std::size_t>(ki)];
         if (!a.moving) {
             a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0);
-            a.lateralSpeed = 0; a.passSide = 0; a.passWhat = -1; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
+            a.lateralSpeed = 0; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
         }
     }
     // THE LEAN, A PHASE ON THE JOB POOL (ADR-0567): each walker looks round from the sensed snapshot (made above) and the
@@ -3989,49 +3989,68 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             // snapshot last had it — so two approaching walkers part early and
             // smoothly. The answer is COMMITTED (leanTarget) until the next
             // think. Poles are static and eternal: no memory needed.
-            // ONLY WHAT IS IN THE WAY (#406; Glenn: "he's really hellbent on walking into the path of every tree on the
-            // street"): a thing counts when it stands on the line the walker is walking now (its lean), within its own
-            // clearance and half a body of it -- a lamp or a tree beside the line is walked past, not steered from. The
-            // nearest such thing is passed on the side away from it (the side with more room), by just enough to clear
-            // it, and that side is KEPT while it is that thing being passed. (Every body and pole in the 69-degree cone
-            // pushed the walker before, summed into one side: a tree row by the kerb and a lamp opposite set it leaning,
-            // and it went on leaning into the next tree.)
+            // A CLEAR LINE DOWN THE SIDEWALK (#406; Glenn, 2026-12-11: "it makes no sense for him to walk right where the
+            // trees and other street objects are and then turn away to avoid them and then turn right back into said
+            // obstacles especially when there's so much more space on the sidewalk"). The walker does not dodge what
+            // comes along its path line: it looks down the sidewalk ahead, scores each sideways line it could walk
+            // (from the kerb's limit to the far side of its room) by what stands on it -- the street's fixed things for
+            // kPedLineLookahead metres, the people it remembers where they will be -- and walks the clearest, the least
+            // move from where it is. It keeps that line until another is clearly better (kPedLineSwitchGain), so a row
+            // of trees is walked past on one line, not dodged tree by tree.
             constexpr Real kHalfBody = 0.3;
-            bool saw = false, anyInView = false;
-            Real bestFd = kPedVisionRange, bestS = 0, bestNeed = 0;
-            int32_t bestId = -1;
-            const auto consider = [&](const Vec2& p, Real clearance, int32_t id) {
-                if (!engine::sees(cone, p)) return;
-                const Real fd = engine::forwardDistance(cone, p);
-                if (fd <= 0.1 || fd >= kPedVisionRange) return;
-                anyInView = true;
-                const Real s = dot(p - a.pos, rightv);   // where it stands across the path line (+ to the right)
-                const Real need = clearance + kHalfBody;
-                if (std::fabs(s - a.lateralOffset) >= need) return;   // (beside the line it walks: no matter)
-                saw = true;
-                if (fd < bestFd) { bestFd = fd; bestS = s; bestNeed = need; bestId = id; }
-            };
+            constexpr Real kPedLineLookahead = 12.0;   // how far down the sidewalk a line is judged (m)
+            constexpr Real kPedLineStep = 0.2;         // the lines tried, this far apart (m)
+            constexpr Real kPedLineSwitchGain = 0.3;   // how much clearer another line must be to move to it
+            struct Thing { Real ahead, across, need; };
+            thread_local std::vector<Thing> things;   // (the lean may run on the job pool: each thread its own)
+            things.clear();
+            bool anyInView = false;
             for (const engine::TrackedBody& t : a.memory.tracks()) {
                 if (t.confidence < kMemoryActConfidence) continue;
-                consider(t.pos + t.vel * kPedAnticipation, kPedBodyMin, t.id);
+                const Vec2 p = t.pos + t.vel * kPedAnticipation;
+                if (!engine::sees(cone, p)) continue;
+                const Real fd = engine::forwardDistance(cone, p);
+                if (fd <= 0.1 || fd >= kPedVisionRange) continue;
+                anyInView = true;
+                things.push_back({fd, dot(p - a.pos, rightv), kPedBodyMin + kHalfBody});
             }
-            forObstaclesNear(a.pos, kPedVisionRange + 1.0, [&](const StaticObstacle& o) {   // poles, furniture, trees
-                consider(o.p, o.clearance, (1 << 30) + static_cast<int32_t>(&o - staticObstacles_.data()));
+            const Vec2 mid = a.pos + travel * (kPedLineLookahead * 0.5);
+            forObstaclesNear(mid, kPedLineLookahead * 0.5 + kPedMaxLateral + 1.0, [&](const StaticObstacle& o) {
+                const Vec2 d = o.p - a.pos;
+                const Real fd = dot(d, travel);
+                if (fd <= -0.3 || fd >= kPedLineLookahead) return;   // (behind, or too far down the street to matter yet)
+                const Real across = dot(d, rightv);
+                if (std::fabs(across) > kPedMaxLateral + o.clearance + kHalfBody) return;   // (off any line it could walk)
+                if (fd < kPedVisionRange) anyInView = true;
+                things.push_back({fd, across, o.clearance + kHalfBody});
             });
-            if (saw) {
-                if (bestId != a.passWhat) {   // a new thing in the way: the side away from it
-                    a.passWhat = bestId;
-                    a.passSide = static_cast<int8_t>(bestS >= a.lateralOffset ? -1 : 1);
-                }
-                const Real clear = a.passSide > 0 ? bestS + bestNeed : bestS - bestNeed;
-                a.leanTarget = std::clamp(clear, -kPedMaxLateral, kPedMaxLateral);
-            } else {
-                // CLEAR: keep the line it is on while there is anything about (step aside and walk on straight), drift
-                // back to the path only once nothing is in view
-                a.passSide = 0;
-                a.passWhat = -1;
-                a.leanTarget = anyInView ? a.lateralOffset : Real(0);
+            // the lines it may walk: no nearer the road than its kerb allows
+            Real lo = -kPedMaxLateral, hi = kPedMaxLateral;
+            if (onStreet(a)) {
+                const Real kerb = static_cast<Real>(a.kerbRoom);
+                if (a.roadSide > 0) hi = std::min(hi, kerb); else lo = std::max(lo, -kerb);
             }
+            const auto cost = [&](Real line) {
+                Real c = 0;
+                for (const Thing& t : things) {
+                    const Real gap = std::fabs(t.across - line);
+                    if (gap >= t.need) continue;
+                    // in the way: more the more squarely, and the nearer it is
+                    c += (1.0 + (t.need - gap) / t.need) * (1.0 + (kPedLineLookahead - std::max(Real(0), t.ahead)) / kPedLineLookahead);
+                }
+                return c + 0.25 * std::fabs(line - a.lateralOffset) + 0.05 * std::fabs(line);
+            };
+            Real best = std::clamp(a.leanTarget, lo, hi), bestCost = cost(best);
+            const Real keepCost = bestCost;
+            for (Real line = lo; line <= hi + 1e-6; line += kPedLineStep) {
+                const Real c = cost(line);
+                if (c < bestCost) { bestCost = c; best = line; }
+            }
+            if (keepCost - bestCost > kPedLineSwitchGain) a.leanTarget = best;
+            else a.leanTarget = std::clamp(a.leanTarget, lo, hi);
+            // (with nothing about at all, back to the path's line)
+            if (things.empty() && !anyInView) a.leanTarget = 0;
+            const bool saw = anyInView && std::fabs(a.leanTarget) > 0.05;
             // Held at a signal (advance() parked us at the kerb, speed 0,
             // Waiting): keep the honest red ring rather than repainting Walking.
             if (!(a.speed == 0 && a.state == Agent::State::Waiting))

@@ -31267,3 +31267,23 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 Tests: test_city_flow bounds the lean's change per step at 0.15 m (the 0.6 m/s pace plus a kept bump off another body; 0.143 measured). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, perception, possess, spectate and agent_memory are green; test_prefab_street_crowd 1/1 and physics walk* 11/11 too.
 
 **Known.** The sidewalk's walking line is its middle, 2.5 m from the kerb on a 5 m sidewalk, 1 m from the tree line. A walker who steps toward the kerb for something at the shop side can meet the trees, and then steps back.
+
+## ADR-0683: A walker picks a clear line down the sidewalk and walks it (#406)
+
+**Glossary.** *Line*: how far to one side of the sidewalk's middle a walker walks (its lean, `Agent::lateralOffset`).
+
+**Context.** After ADR-0682 Glenn saw r7 still walk toward each tree, step round it, and come back: "why not walk on the part of the sidewalk without obstacles?", and "it's not a matter of rigid distance, but of the avoidance". The walker only reacted to the next thing on its line. Nothing made it look for a line that was clear all the way.
+
+**Decision.** This replaces ADR-0682's "only what is in the way" and its pass side.
+- **Score each line.** At each think, the walker scores every line from its kerb limit to the far side of its room, 0.2 m apart.
+- **What a line costs:**
+  - each fixed thing (poles, furniture, trees, shelter walls) standing on that line within the next 12 m;
+  - each remembered person on it, where they will be;
+  - more the more squarely the thing stands on the line, and the nearer it is;
+  - plus a little for moving off the present line, and less for leaving the middle.
+- **Keep the line.** The walker moves only when another line is clearly better (by 0.3). So a row of trees is walked past on one line, not dodged tree by tree.
+- With nothing about at all, the line goes back to the path's middle.
+
+**Result.** r7 on day_lab: 80% of samples on a line off the middle, 222° of turning in all (was 250°), no sample turned more than 20°. In the shot he walks the open middle of the sidewalk with the tree row at the kerb.
+
+Tests: test_city 40/40, test_city_flow 4/4 (lean change per step at most 0.101 m), test_city_sim 10/10, perception, possess, spectate and agent_memory green; test_prefab_street_crowd 1/1, test_walk_join_levels 1/1, physics walk* 11/11.
