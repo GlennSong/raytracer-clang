@@ -106,6 +106,15 @@ bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::st
     lua_getfield(L, -1, "clips");
     kit.clipNames = stringMap(L, -1);
     lua_pop(L, 1);
+    lua_getfield(L, -1, "idles");   // idles = { wait = { "look_about", ... } }
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING) kit.idleSets[lua_tostring(L, -2)] = stringList(L, -1);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
     lua_getfield(L, -1, "pieces");
     kit.pieces = stringList(L, -1);
     lua_pop(L, 1);

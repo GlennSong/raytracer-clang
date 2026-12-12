@@ -2,6 +2,7 @@
 #define RAYTRACER_APPS_CITYSIM_CITY_MESHES_H
 
 #include <string>
+#include <vector>
 #include "../../renderer/renderer.h"   // RenderMesh, RenderMaterial
 #include "city_sim.h"                  // VehicleType, Agent::State, fleet table
 #include "../../engine/procgen/person.h"   // the walk cycle
@@ -29,28 +30,40 @@ engine::RenderMesh buildPersonMesh(engine::Real swing, int outfit, engine::Real 
 // body scale sets the height, the type the proportions), facing +Z. Pose 0 stands (the "stand" clip); poses 1 ..
 // kWalkPoses are points through the "walk" clip's stride. No kit (missing or broken): the ten boxes, logged once.
 enum KitBody { kKitAdult = 0, kKitChild = 1, kKitElder = 2 };
-// THE IDLES (ADR-0686): after the walk's poses, kKitIdlePoses points through each idle clip a role names (activities.lua
-// `idle`, "talk"), kKitIdleClips of them at most -- slots handed out by name as they are first asked for.
-constexpr int kKitIdleClips = 4;
-constexpr int kKitIdlePoses = 12;
-constexpr int kKitPoses = 1 + engine::kWalkPoses + kKitIdleClips * kKitIdlePoses;
+// THE IDLES (ADR-0686, ADR-0687): after the walk's poses, kKitIdlePoses points through each loop on the spot a
+// person plays (a chat role's `idle` in activities.lua, the kit's `idles.wait` in character.lua), kKitIdleClips of
+// them at most -- slots handed out by name as they are first asked for. Then THE RUN: kKitRunPoses points through
+// the "run" clip's stride, for anyone moving faster than kKitRunFrom.
+constexpr int kKitIdleClips = 8;
+constexpr int kKitIdlePoses = 16;
+constexpr int kKitRunPoses = 16;
+constexpr int kKitFirstRunPose = 1 + engine::kWalkPoses + kKitIdleClips * kKitIdlePoses;
+constexpr int kKitPoses = kKitFirstRunPose + kKitRunPoses;
+constexpr engine::Real kKitRunFrom = 2.2;   // m/s: a brisk walk tops out near 2; a jog is 2.8
 engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body);
 // The pose for `seconds` into idle clip `clip` (looping), or 0 (stand) when the kit lacks it or the slots are full.
 int kitIdlePose(const std::string& clip, engine::Real seconds, int body);
-// Advance the stride like walkPoseIndex, but 0 only while standing: walking runs through poses 1 .. kWalkPoses.
+// ONE LOOP AFTER ANOTHER from `clips` (each the same length, starting and ending on the stand): the turn `seconds`
+// falls in, its clip picked by `who` and the turn (a name listed twice, twice as often), and the pose in it.
+int kitIdlePose(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who);
+// The kit's loops for a person stood still on its own (character.lua `idles.wait`); null without a kit or the set.
+const std::vector<std::string>* kitWaitIdles();
+// Advance the stride like walkPoseIndex, but 0 only while standing: walking runs through poses 1 .. kWalkPoses,
+// and over kKitRunFrom (when the body's run stride `runStride` is known) the run's kKitFirstRunPose ...
 // STANDING IS EARNED (Glenn, 2026-12-11: "the people still flicker"): a walker whose speed dips under the walking
 // threshold for a tick or two -- easing round someone, a group shuffling -- holds the stride pose it was in; only after
 // kKitStandAfter seconds still does it stand (arms down: a different shape, so swapping every tick read as flicker).
 // `stillFor` is the walker's own clock of that.
 constexpr engine::Real kKitStandAfter = 0.5;
 // `stride`: the metres one walk cycle covers for this walker as drawn (kitStrideLength x its body scale), so the
-// feet keep pace with the ground.
+// feet keep pace with the ground; `runStride` the same for the run (0: never runs).
 int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt,
-                 engine::Real stride = engine::kStrideLength);
-// The body type's standing height in the kit's file (metres), and the distance its walk clip's cycle covers, in the
-// drawn 1.8 m person's metres (scale by the walker's body scale).
+                 engine::Real stride = engine::kStrideLength, engine::Real runStride = 0);
+// The body type's standing height in the kit's file (metres), and the distance its walk (run) clip's cycle covers,
+// in the drawn 1.8 m person's metres (scale by the walker's body scale); the run's 0 when the kit has none.
 engine::Real kitBodyHeight(int body);
 engine::Real kitStrideLength(int body);
+engine::Real kitRunStrideLength(int body);
 
 // Outfits a WALKER may be dealt (deterministic per walker). The table holds one
 // extra slot past this count — the player's fixed, distinctive outfit

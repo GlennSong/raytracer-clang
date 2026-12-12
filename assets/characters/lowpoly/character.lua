@@ -11,10 +11,20 @@ character = {
   rig = "ours",
   forward = "+z",                 -- which way the files' people face (Blender -Y, exported Y-up)
   bodies = { adult = "adult.glb", child = "child.glb", elder = "elder.glb" },
-  -- the engine's clip name = the file's animation name. walk loops; the rest are held poses (sitting on a seat, on
-  -- the grass, lying on the back three ways -- the lying ones in the standing frame, the engine turns them over)
-  clips = { walk = "walk", stand = "stand", sit = "sit", sit_ground = "sit_ground",
-            lie_0 = "lie_0", lie_1 = "lie_1", lie_2 = "lie_2" },
+  -- the engine's clip name = the file's animation name. walk and run loop (a stride each); sit, sit_ground and lie_*
+  -- are held poses (sitting on a seat, on the grass, lying on the back three ways -- the lying ones in the standing
+  -- frame, the engine turns them over); the rest are LOOPS ON THE SPOT, 5 s each, starting and ending on the stand
+  -- (anim_idle.py): talk, listen and laugh for a chat (activities.lua roles' `idle`), the others for waiting.
+  -- (A clip not named here is still found by its own name.)
+  clips = { walk = "walk", run = "run", stand = "stand", sit = "sit", sit_ground = "sit_ground",
+            lie_0 = "lie_0", lie_1 = "lie_1", lie_2 = "lie_2",
+            talk = "talk", listen = "listen", laugh = "laugh",
+            look_about = "look_about", watch = "watch", arms_folded = "arms_folded", hands_behind = "hands_behind" },
+  -- what a person does stood still a while on its own (waiting at a crossing, a stop, a door): one loop after another,
+  -- each picked by who it is and which turn it is on. A name twice is picked twice as often.
+  idles = {
+    wait = { "look_about", "look_about", "watch", "arms_folded", "hands_behind" },
+  },
 
   pieces = { "head", "neck" },    -- on everyone
   tops = {

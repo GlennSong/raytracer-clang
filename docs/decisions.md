@@ -31415,3 +31415,44 @@ apart (radius 0.7), six about 2.1 m across, where before neighbours stood should
 **Owed.** A skirt seated hangs its hem through a bench's slats; the arm poses in "lie_0" and "lie_2" are rough at
 close range; the idle steps between 12 held poses (smooth once the GPU poses people, step 2).
 
+## ADR-0687: The kit people run, wait and chat with expression (#407)
+
+**Status:** accepted, 2026-12-12
+
+**Context.** The kit people had one animated loop besides the walk: the chat's "talk". Joggers and a kickabout's
+players ran with the walk sped up; anyone stood still on their own was a statue; every member of a chat ring played
+the same talk. Glenn: "add more animations and make them more expressive". (A ring also stood facing every which way:
+the drawn walker kept the way it walked in. Fixed just before this, 0e375322: a walker the sim holds still turns to
+the sim's heading.)
+
+**Decision.**
+- *Eight new clips in the kit* (Blender, ~/Claude/characters/lowpoly-person): "run" (anim_walk.py: running
+  curves from the same gait-lab references as the walk -- a short stance under a bent knee, a long swing with the heel
+  folding high, arms pumping from bent elbows, a forward lean and a lift through the flight; one stride per body
+  type: adult 21 frames, child 17, elder 26) and seven LOOPS ON THE SPOT (anim_idle.py, new): talk (rewritten: a point
+  made and pressed, then both hands open), listen (hands clasped, nodding, looking round), laugh (head back, bent over a
+  hand on the belly), look_about, watch (a look at the wrist), arms_folded and hands_behind. Every loop is 5 s and
+  starts and ends on the stand, so a person cuts from one to another at a loop's end, and stopping never jumps. Their
+  keys are whole poses (the arms by IK against the shoulder, read back as plain rotations: kitpose.py, shared with
+  anim_rest.py), half a second apart or more, since the engine samples a loop at 16 points.
+- *Who plays what is data.* A role's `idle` in activities.lua may be a list, one picked per turn by who and which
+  turn (a name twice is picked twice as often): the chat's talkers listen most, talk often, laugh now and then. A
+  person stood still on their own plays character.lua's `idles.wait` the same way (`kitWaitIdles`). One picker,
+  `kitIdlePose(clips, seconds, body, who)`, serves both.
+- *The run takes over past `kKitRunFrom` (2.2 m/s)*, with its own stride measured off the clip as the walk's is
+  (`kitRunStrideLength`: adult 1.89 m, about 178 steps a minute at a jog). A walker runs when the SIM means it to (its
+  planned speed): a shove that speeds its capsule for a step does not flash it into a run. The stride phase is
+  shared, so breaking into a run keeps the feet where they were.
+- *The pose table grows*: 8 loop slots of 16 poses (was 4 of 12), then 16 run poses (`kKitFirstRunPose`); 161 poses
+  in all. The GPU crowd makes a kind only for an outfit, pose and body somebody near is in.
+
+**Measured.** `kit_people_run_over_a_brisk_walk`: every body runs a longer stride than it walks, over kKitRunFrom the
+poses are the run's, and a running pose reaches 0.76 m from the stand where the walk's furthest is 0.52 m.
+`kit_people_wait_with_loops_from_the_stand`: a turn's first moment is within 3 cm of the stand; a minute plays more
+than one loop. `a_chat_talks_on_the_spot` now covers talk, listen and laugh (0.40-0.59 m from the stand). Seen in
+ci_town: a ring's members listening, then laughing, while others talk.
+
+**Owed.** Sitters and liers are still held poses (a fidget needs the resting path to pose by time, as the standing one
+does). People drawn by other systems (bus stops, staff behind counters) do not wait with loops yet. No props: the
+watch is a wrist, there is no phone. Loops step between 16 held poses until step 2 (GPU skinning). The mesh audit's
+kit people have inward triangles from before this (#411).

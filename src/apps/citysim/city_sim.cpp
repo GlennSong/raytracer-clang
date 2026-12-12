@@ -3147,7 +3147,7 @@ bool CitySim::restPose(int i, RestPose& out) const {
     return true;
 }
 
-const std::string* CitySim::idleOf(int i) const {
+const std::vector<std::string>* CitySim::idleOf(int i) const {
     if (i < 0 || i >= static_cast<int>(agents_.size())) return nullptr;
     const Agent& a = agents_[static_cast<std::size_t>(i)];
     if (a.seatPhase != 2 || a.speed > 0 || a.session < 0 || a.session >= static_cast<int>(sessions_.size())) return nullptr;
@@ -3156,7 +3156,7 @@ const std::string* CitySim::idleOf(int i) const {
     const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(se.def)];
     if (a.sessionRole < 0 || a.sessionRole >= static_cast<int>(d.roles.size())) return nullptr;
     const RoleDef& r = d.roles[static_cast<std::size_t>(a.sessionRole)];
-    return r.pose == Pose::Stand && !r.idle.empty() ? &r.idle : nullptr;
+    return r.pose == Pose::Stand && !r.idles.empty() ? &r.idles : nullptr;
 }
 
 const CitySim::SeatSpot* CitySim::seatedOn(int i) const {

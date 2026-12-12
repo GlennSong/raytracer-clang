@@ -159,7 +159,18 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
                 else if (ps == "sit_ground") r.pose = citysim::Pose::SitGround;
                 else if (ps == "lie") r.pose = citysim::Pose::Lie;
                 else { lua_settop(L, base); return fail(err, "activities." + name + ": unknown pose `" + ps + "`"); }
-                r.idle = str(L, ri, "idle");
+                // idle = "talk" | { "talk", "listen", ... }
+                lua_getfield(L, ri, "idle");
+                if (lua_type(L, -1) == LUA_TSTRING) r.idles.push_back(lua_tostring(L, -1));
+                else if (lua_istable(L, -1)) {
+                    const lua_Integer ni = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                    for (lua_Integer k = 1; k <= ni; ++k) {
+                        lua_rawgeti(L, -1, k);
+                        if (lua_type(L, -1) == LUA_TSTRING) r.idles.push_back(lua_tostring(L, -1));
+                        lua_pop(L, 1);
+                    }
+                }
+                lua_pop(L, 1);
                 d.roles.push_back(r);
                 lua_pop(L, 1);
             }

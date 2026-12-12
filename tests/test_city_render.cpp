@@ -657,30 +657,102 @@ TEST_CASE(a_chat_talks_on_the_spot) {
         CHECK(vm.doString(ss.str(), &err) && engine::loadActivityCatalog(vm, cat, &err));
         const int chat = cat.find("chat"), picnic = cat.find("picnic");
         CHECK(chat >= 0 && picnic >= 0);
-        if (chat >= 0) CHECK(cat.defs[static_cast<std::size_t>(chat)].roles.at(0).idle == "talk");
-        if (picnic >= 0) CHECK(cat.defs[static_cast<std::size_t>(picnic)].roles.at(0).idle.empty());
+        if (chat >= 0) {
+            // talk, listen and laugh, listening most (ADR-0687)
+            const std::vector<std::string>& idles = cat.defs[static_cast<std::size_t>(chat)].roles.at(0).idles;
+            CHECK(std::count(idles.begin(), idles.end(), "talk") >= 1);
+            CHECK(std::count(idles.begin(), idles.end(), "laugh") >= 1);
+            CHECK(std::count(idles.begin(), idles.end(), "listen") > std::count(idles.begin(), idles.end(), "laugh"));
+        }
+        if (picnic >= 0) CHECK(cat.defs[static_cast<std::size_t>(picnic)].roles.at(0).idles.empty());
     }
     CHECK(kitIdlePose("no_such_clip", 1.0, kKitAdult) == 0);
+    for (const char* clip : {"talk", "listen", "laugh"})
+        for (int body : {kKitAdult, kKitChild, kKitElder}) {
+            std::set<int> seen;
+            for (int i = 0; i < 320; ++i) {
+                const int pose = kitIdlePose(clip, 5.0 * i / 320.0, body);
+                CHECK(pose > kWalkPoses && pose < kKitFirstRunPose);
+                seen.insert(pose);
+            }
+            CHECK(static_cast<int>(seen.size()) == kKitIdlePoses);
+            // a hand up, a head thrown back: not the stand
+            const engine::RenderMesh stand = buildKitPersonMesh(3, 0, body);
+            Real most = 0;
+            for (int pose : seen) {
+                const engine::RenderMesh m = buildKitPersonMesh(3, pose, body);
+                CHECK(m.vertices.size() == stand.vertices.size());
+                for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
+                    most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
+            }
+            std::printf("    %s, body %d: moves a vertex up to %.2f m from the stand\n", clip, body, most);
+            CHECK(most > 0.15);
+        }
+}
+
+namespace {
+// The furthest any vertex of `pose` is from the same vertex standing.
+Real fromStand(int outfit, int pose, int body) {
+    const engine::RenderMesh stand = buildKitPersonMesh(outfit, 0, body);
+    const engine::RenderMesh m = buildKitPersonMesh(outfit, pose, body);
+    Real most = 0;
+    for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
+        most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
+    return m.vertices.size() == stand.vertices.size() ? most : 1e9;
+}
+}  // namespace
+
+TEST_CASE(kit_people_wait_with_loops_from_the_stand) {
+    // "Make them more expressive" (Glenn, 2026-12-12): a person stood still on its own plays the kit's waiting loops
+    // (character.lua idles.wait, ADR-0687) one after another -- a different loop on different turns, each starting on
+    // the stand it stopped in, so stopping never jumps.
+    const std::vector<std::string>* wait = kitWaitIdles();
+    CHECK(wait != nullptr);
+    if (!wait) return;
+    CHECK(std::find(wait->begin(), wait->end(), "look_about") != wait->end());
     for (int body : {kKitAdult, kKitChild, kKitElder}) {
-        std::set<int> seen;
-        for (int i = 0; i < 240; ++i) {
-            const int pose = kitIdlePose("talk", 4.8 * i / 240.0, body);
-            CHECK(pose > kWalkPoses && pose < kKitPoses);
-            seen.insert(pose);
+        // the first moment of a turn is (near enough) the stand
+        CHECK(fromStand(5, kitIdlePose(*wait, 0.0, body, 11u), body) < 0.03);
+        // over a minute, more than one loop, and every pose a loop's
+        std::set<int> loops;
+        for (int i = 0; i < 120; ++i) {
+            const int pose = kitIdlePose(*wait, 0.5 * i, body, 11u);
+            CHECK(pose > kWalkPoses && pose < kKitFirstRunPose);
+            loops.insert((pose - 1 - kWalkPoses) / kKitIdlePoses);
         }
-        CHECK(static_cast<int>(seen.size()) == kKitIdlePoses);
-        // the hand up to make a point is not the stand
-        const engine::RenderMesh stand = buildKitPersonMesh(3, 0, body);
-        Real most = 0;
-        for (int pose : seen) {
-            const engine::RenderMesh m = buildKitPersonMesh(3, pose, body);
-            CHECK(m.vertices.size() == stand.vertices.size());
-            for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
-                most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
-        }
-        std::printf("    body %d: talk moves a vertex up to %.2f m from the stand\n", body, most);
-        CHECK(most > 0.15);
+        CHECK(loops.size() >= 2);
     }
+    // the same person, the same moment: the same pose
+    CHECK(kitIdlePose(*wait, 17.3, kKitAdult, 4u) == kitIdlePose(*wait, 17.3, kKitAdult, 4u));
+}
+
+TEST_CASE(kit_people_run_over_a_brisk_walk) {
+    // Joggers and a kickabout's players ran with the walk sped up; the kit's "run" clip (ADR-0687) takes over past
+    // kKitRunFrom, with its own measured stride, and lifts the knees and heels well past the walk's.
+    for (int body : {kKitAdult, kKitChild, kKitElder}) {
+        const Real run = kitRunStrideLength(body), walk = kitStrideLength(body);
+        std::printf("    body %d: run %.2f m a stride (walk %.2f)\n", body, run, walk);
+        CHECK(run > walk);
+        CHECK(run < 4.0);
+    }
+    Real phase = 0.1, still = 0.0;
+    const Real tick = 1.0 / 30.0, L = kitStrideLength(kKitAdult), R = kitRunStrideLength(kKitAdult);
+    CHECK(kitPoseIndex(phase, still, 1.4, tick, L, R) <= kWalkPoses);
+    std::set<int> runs;
+    for (int i = 0; i < 60; ++i) {
+        const int pose = kitPoseIndex(phase, still, 3.0, tick, L, R);
+        CHECK(pose >= kKitFirstRunPose && pose < kKitPoses);
+        runs.insert(pose);
+    }
+    CHECK(static_cast<int>(runs.size()) >= kKitRunPoses / 2);
+    // no run stride (no clip): it walks however fast it goes
+    CHECK(kitPoseIndex(phase, still, 3.0, tick, L, 0) <= kWalkPoses);
+    // a running pose bends further from the stand than any walking one
+    Real walkMost = 0, runMost = 0;
+    for (int k = 0; k < kWalkPoses; ++k) walkMost = std::max(walkMost, fromStand(2, 1 + k, kKitAdult));
+    for (int k = 0; k < kKitRunPoses; ++k) runMost = std::max(runMost, fromStand(2, kKitFirstRunPose + k, kKitAdult));
+    std::printf("    furthest from the stand: walk %.2f m, run %.2f m\n", walkMost, runMost);
+    CHECK(runMost > walkMost + 0.05);
 }
 
 TEST_CASE(walk_pose_index_tracks_real_speed) {

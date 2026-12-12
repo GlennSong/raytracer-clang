@@ -85,8 +85,10 @@ std::string ActivityCatalog::describe() const {
                       d.walkersOnly ? 1 : 0, d.inShift ? 1 : 0, d.bringOwnEighths, d.fromHome ? 1 : 0, static_cast<int>(d.perform));
         out += b;
         for (const RoleDef& r : d.roles) {
+            std::string idles;
+            for (const std::string& i : r.idles) idles += (idles.empty() ? "" : ",") + i;
             std::snprintf(b, sizeof b, "  role %s n=%d speed=%g-%g zone=%d pose=%s%s%s\n", r.name.c_str(), r.n, r.speedLo,
-                          r.speedHi, r.zone, poseName(r.pose), r.idle.empty() ? "" : " idle=", r.idle.c_str());
+                          r.speedHi, r.zone, poseName(r.pose), idles.empty() ? "" : " idle=", idles.c_str());
             out += b;
         }
         if (!d.roles.empty() || !d.during.empty()) {

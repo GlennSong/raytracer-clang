@@ -31,6 +31,9 @@ struct CharacterKit {
     std::string dir, rig, forward;
     std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
     std::map<std::string, std::string> clipNames;  // engine clip -> the file's animation
+    // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
+    // starting and ending on the stand, so a person cuts from one to another at a loop's end
+    std::map<std::string, std::vector<std::string>> idleSets;
     std::vector<std::string> pieces;               // on everyone
     std::map<std::string, Outfit> tops, bottoms;
     std::vector<std::string> hairs;

@@ -63,15 +63,26 @@ Real strideOf(const CitySim& sim, int agentId) { return kitStrideLength(bodyKind
 // a baked pose mesh's key: its outfit, its pose (0 stands, 1.. the walk, then the idles) and its body (poseMesh's
 // cache; the kinds)
 int poseMeshKey(int outfit, int pose, int body) { return (outfit * kKitPoses + pose) * 3 + body; }
-// THE WALKER'S POSE this step: the stride (kitPoseIndex), and once it stands held in a group's place, its role's idle
-// (CitySim::idleOf: a chat's talk) -- run on its own still-clock, offset by who it is so a ring is not in step
+// THE WALKER'S POSE this step: the stride (kitPoseIndex: walking, or running over kKitRunFrom); once it stands held
+// in a group's place, its role's loops (CitySim::idleOf: a chat's talk, listen, laugh); stood still anywhere else,
+// the kit's waiting loops (character.lua `idles.wait`: looking about, the watch, arms folded). Each runs on the
+// walker's own still-clock from when it stood.
 int walkerPose(Real& stridePhase, Real& stillFor, Real speed, Real dt, const CitySim& sim, int agentId) {
-    const int pose = kitPoseIndex(stridePhase, stillFor, speed, dt, strideOf(sim, agentId));
+    const int body = bodyKindOf(sim, agentId);
+    const Real scale = sim.bodyScale(agentId);
+    // it runs when the sim means it to (its planned speed), not when a shove speeds its capsule for a step: the legs
+    // follow the ground at `speed`, but a walker pushed past kKitRunFrom keeps walking
+    const bool meansToRun = sim.agents()[static_cast<std::size_t>(agentId)].speed > kKitRunFrom;
+    const int pose = kitPoseIndex(stridePhase, stillFor, speed, dt, strideOf(sim, agentId),
+                                  meansToRun ? kitRunStrideLength(body) * scale : 0);
     if (pose != 0) return pose;
-    const std::string* idle = sim.idleOf(agentId);
-    if (!idle) return 0;
-    const Real offset = std::fmod(static_cast<Real>(agentId) * 0.6180339887, 1.0) * 30.0;
-    return kitIdlePose(*idle, stillFor + offset, bodyKindOf(sim, agentId));
+    const std::vector<std::string>* idles = sim.idleOf(agentId);
+    if (!idles) idles = kitWaitIdles();
+    if (!idles) return 0;
+    // from the loop's start (the stand it stopped in), give or take half a second; the loop each turn is the walker's
+    // own pick, so a ring that settles together does not move together
+    const Real offset = std::fmod(static_cast<Real>(agentId) * 0.6180339887, 1.0) * 0.5;
+    return kitIdlePose(*idles, std::max(stillFor - kKitStandAfter, Real(0)) + offset, body, static_cast<uint32_t>(agentId));
 }
 // WHICH WAY A WALKER FACES this step: its way while it moves; stood still, it turns (kStillTurn rad/s, not a snap)
 // to the way the sim holds it -- a ring's member to the middle, a pair to each other -- where it used to keep the

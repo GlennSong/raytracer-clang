@@ -6,6 +6,7 @@
 #include "../../engine/procgen/person.h"
 #include "../../engine/anim/character_kit.h"
 #include "../../engine/anim/clip.h"
+#include "../../hash.h"
 #include "../../log.h"
 
 #include <algorithm>
@@ -100,54 +101,72 @@ engine::Real kitBodyHeight(int body) {
     return h;
 }
 
-engine::Real kitStrideLength(int body) {
-    // THE CLIP'S OWN STRIDE (Glenn, 2026-12-11: "their feet are slidey"): the legs ran on the engine's 1.5 m a cycle,
-    // whatever the clip's steps were. The clip walks in place, so a planted foot slides back under the body at the
-    // speed the clip walks; that speed over one cycle is the distance a cycle covers. Measured on the left ankle
-    // while it is within 2 cm of its lowest (its stance), in the 1.8 m person's metres.
+namespace {
+// THE CLIP'S OWN STRIDE (Glenn, 2026-12-11: "their feet are slidey"): the legs ran on the engine's 1.5 m a cycle,
+// whatever the clip's steps were. A walk or run clip goes on the spot, so a planted foot slides back under the body
+// at the speed the clip moves; that speed over one cycle is the distance a cycle covers. Measured on the left ankle
+// while it is within 2 cm of its lowest (its stance), in the 1.8 m person's metres. `fallback` without the clip.
+engine::Real clipStride(int body, const char* clipName, engine::Real fallback) {
     namespace anim = engine::anim;
-    static engine::Real strides[3] = {0, 0, 0};
-    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
-    if (L > 0) return L;
-    L = engine::kStrideLength;
     const anim::CharacterKit& kit = lowpolyKit();
     const std::string name = kitBodyName(body);
-    if (!kit.valid() || !kit.bodies.count(name)) return L;
-    const anim::Clip* walk = kit.clip(name, "walk");
+    if (!kit.valid() || !kit.bodies.count(name)) return fallback;
+    const anim::Clip* c = kit.clip(name, clipName);
     const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
     const int foot = sk.find("foot.L");
-    if (!walk || foot < 0) return L;
+    if (!c || foot < 0) return fallback;
     constexpr int kSamples = 240;
     std::vector<engine::Vec3> at(kSamples);
     engine::Real lowest = 1e9;
     for (int i = 0; i < kSamples; ++i) {
-        const std::vector<engine::Mat4> w = anim::worldJointMatrices(sk, anim::sampleClip(sk, *walk, walk->duration * i / kSamples));
+        const std::vector<engine::Mat4> w = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, c->duration * i / kSamples));
         at[static_cast<std::size_t>(i)] = w[static_cast<std::size_t>(foot)].transformPoint(engine::Vec3(0, 0, 0));
         lowest = std::min(lowest, at[static_cast<std::size_t>(i)].y);
     }
-    const engine::Real dt = walk->duration / kSamples;
+    const engine::Real dt = c->duration / kSamples;
     engine::Real back = 0, time = 0;
     for (int i = 0; i < kSamples; ++i) {
-        const engine::Vec3& a = at[static_cast<std::size_t>(i)];
-        const engine::Vec3& b = at[static_cast<std::size_t>((i + 1) % kSamples)];
-        if (a.y > lowest + 0.02 || b.y > lowest + 0.02) continue;
-        back += a.z - b.z;   // (forward is +Z: a planted foot goes back)
+        const engine::Vec3& p = at[static_cast<std::size_t>(i)];
+        const engine::Vec3& q = at[static_cast<std::size_t>((i + 1) % kSamples)];
+        if (p.y > lowest + 0.02 || q.y > lowest + 0.02) continue;
+        back += p.z - q.z;   // (forward is +Z: a planted foot goes back)
         time += dt;
     }
-    if (time > 0.05 * walk->duration && back > 0) L = back / time * walk->duration * (1.8 / kitBodyHeight(body));
-    LOG_INFO << "[citywalk] " << name << " walk clip: " << L << " m a stride (as drawn, 1.8 m tall)";
+    engine::Real L = fallback;
+    if (time > 0.05 * c->duration && back > 0) L = back / time * c->duration * (1.8 / kitBodyHeight(body));
+    LOG_INFO << "[citywalk] " << name << " " << clipName << " clip: " << L << " m a stride (as drawn, 1.8 m tall)";
+    return L;
+}
+}  // namespace
+
+engine::Real kitStrideLength(int body) {
+    static engine::Real strides[3] = {0, 0, 0};
+    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
+    if (L <= 0) L = clipStride(body, "walk", engine::kStrideLength);
     return L;
 }
 
-int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, engine::Real stride) {
-    if (speed > engine::kWalkAnimMinSpeed && stride > 0) {
-        stridePhase += speed * dt / stride;
+engine::Real kitRunStrideLength(int body) {
+    static engine::Real strides[3] = {-1, -1, -1};
+    engine::Real& L = strides[body < 0 || body > 2 ? 0 : body];
+    if (L < 0) L = clipStride(body, "run", 0);
+    return L;
+}
+
+int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, engine::Real stride,
+                 engine::Real runStride) {
+    // (the stride phase is shared: a walker breaking into a run keeps its feet where they were in the cycle)
+    const bool running = runStride > 0 && speed > kKitRunFrom;
+    const engine::Real cycle = running ? runStride : stride;
+    if (speed > engine::kWalkAnimMinSpeed && cycle > 0) {
+        stridePhase += speed * dt / cycle;
         stridePhase -= std::floor(stridePhase);
         stillFor = 0;
     } else {
         stillFor += dt;
     }
     if (stillFor >= kKitStandAfter) return 0;
+    if (running) return kKitFirstRunPose + static_cast<int>(stridePhase * kKitRunPoses) % kKitRunPoses;
     return 1 + static_cast<int>(stridePhase * engine::kWalkPoses) % engine::kWalkPoses;
 }
 
@@ -215,11 +234,39 @@ int kitIdlePose(const std::string& clip, engine::Real seconds, int body) {
     return 1 + engine::kWalkPoses + static_cast<int>(it - slots.begin()) * kKitIdlePoses + k;
 }
 
+int kitIdlePose(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who) {
+    if (clips.empty()) return 0;
+    if (clips.size() == 1) return kitIdlePose(clips[0], seconds, body);
+    // the turn's length: the first loop's (the set's loops are made the same length)
+    const engine::anim::CharacterKit& kit = lowpolyKit();
+    const engine::anim::Clip* first = kit.valid() ? kit.clip(kitBodyName(body), clips[0]) : nullptr;
+    const engine::Real turn = first && first->duration > 0 ? first->duration : 5.0;
+    const engine::Real t = std::max(seconds, engine::Real(0));
+    const uint32_t k = static_cast<uint32_t>(t / turn);
+    const uint32_t pick = engine::hashPair(who, k);
+    return kitIdlePose(clips[pick % clips.size()], t - turn * k, body);
+}
+
+const std::vector<std::string>* kitWaitIdles() {
+    const engine::anim::CharacterKit& kit = lowpolyKit();
+    if (!kit.valid()) return nullptr;
+    std::map<std::string, std::vector<std::string>>::const_iterator it = kit.idleSets.find("wait");
+    return it == kit.idleSets.end() || it->second.empty() ? nullptr : &it->second;
+}
+
 engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
     engine::RenderMesh out;
     bool made = false;
     if (pose == 0) {
         made = posedKitPerson(outfit, body, "stand", 0, out);
+    } else if (pose >= kKitFirstRunPose) {   // the run's (its clip's 0 is the left foot striking, as the walk's)
+        const engine::anim::CharacterKit& kit = lowpolyKit();
+        const engine::anim::Clip* run = kit.valid() ? kit.clip(kitBodyName(body), "run") : nullptr;
+        if (run) {
+            engine::Real phase = static_cast<engine::Real>(pose - kKitFirstRunPose) / kKitRunPoses + 0.25;
+            phase -= std::floor(phase);
+            made = posedKitPerson(outfit, body, "run", phase * run->duration, out);
+        }
     } else if (pose > engine::kWalkPoses) {   // an idle's
         const int i = pose - 1 - engine::kWalkPoses, slot = i / kKitIdlePoses, k = i % kKitIdlePoses;
         const engine::anim::CharacterKit& kit = lowpolyKit();
@@ -241,7 +288,9 @@ engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
     }
     if (!made) {
         warnNoKit();
-        return buildPersonMesh(pose == 0 ? 0 : engine::walkPoseSwing(pose - 1), outfit, body == kKitChild ? 1.15 : 1.0);
+        const int walkPose = pose >= kKitFirstRunPose ? 1 + (pose - kKitFirstRunPose) % engine::kWalkPoses
+                                                       : pose > engine::kWalkPoses ? 0 : pose;
+        return buildPersonMesh(walkPose == 0 ? 0 : engine::walkPoseSwing(walkPose - 1), outfit, body == kKitChild ? 1.15 : 1.0);
     }
     // frame it like the boxes: centred on y = 0
     MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0));

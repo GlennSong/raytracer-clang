@@ -99,9 +99,10 @@ struct RoleDef {
     double speedLo = 1.2, speedHi = 1.6;
     int zone = -1;
     Pose pose = Pose::Stand;   // held in its place (formations other than Roam)
-    // THE IDLE (ADR-0686): a kit clip the body plays on the spot while it is held in its place standing ("talk": a
-    // chat's weight shifting, looking about, a hand making a point). Empty: it stands still.
-    std::string idle;
+    // THE IDLES (ADR-0686, ADR-0687): kit loops the body plays on the spot while it is held in its place standing, one
+    // after another, picked by who it is and the turn (a chat's talk, listen, laugh; a name twice, twice as often).
+    // activities.lua `idle` = a name or a list of them. Empty: it stands still.
+    std::vector<std::string> idles;
 };
 
 struct ActivityDef {
