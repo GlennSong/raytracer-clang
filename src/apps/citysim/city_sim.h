@@ -918,10 +918,10 @@ public:
     const std::vector<Venue>& venues() const { return venues_; }
     // How many agents assignPlaces made students (0 without a campus with a residence and a teaching hall).
     int studentCount() const { return students_; }
-    // Does this agent's role spend the day OUT, not at work (roles.lua `commute = false`: a child, someone at home,
-    // the retired)?
+    // Does this agent's role spend the day OUT, not at work (its roles.lua agenda goes nowhere near work: a child,
+    // someone at home, the retired)?
     bool daysOut(const Agent& a) const {
-        return a.role < roles_.roles.size() && !roles_.roles[a.role].day.commute;
+        return a.role < roles_.roles.size() && !roles_.roles[a.role].day.goesToWork();
     }
     // A student: a resident of a hall's beds (people.lua's stage with beds) with a class to go to.
     bool isStudent(const Agent& a) const {
@@ -1034,6 +1034,8 @@ public:
     bool restPose(int agentIndex, RestPose& out) const;
     // The idle loops a body plays while it stands held in its group's place (its role's `idle`, activities.lua), or
     // nullptr: walking there, not in a group, in a group that runs about, or one whose role has none.
+    // The goal table an agent's day runs on (its role's: roles.lua agenda, buildDayTable).
+    const GoalTable& dayTableOf(const Agent& a) const { return tableFor(a); }
     const std::vector<std::string>* idleOf(int agentIndex) const;
     // EVERYTHING ABOUT ONE AGENT, on one line (the `who?` and `speeders?` debug commands): tier, where, how fast,
     // what it is doing (trip, seat, activity, session), its route leg and link, its rest, its leash.
@@ -1185,7 +1187,8 @@ private:
     // Is the clock inside the agent's work window [the hour it leaves for work, departHome)?
     bool inWorkWindow(const Agent& a) const;
     // How long until a resting agent has something to decide (hours; kNoRestEvent: never). Shared with the brain.
-    Real hoursUntilRestEvent(const Agent& a, const GoalState& s) const;
+    // (`noon`: false leaves out the noon wake -- the next night's plan -- for the hours a loose end has free)
+    Real hoursUntilRestEvent(const Agent& a, const GoalState& s, bool noon = true) const;
     int restEvents(const Agent& a, const GoalState& s, GoalEvent (&out)[kRestEvents]) const;
     // How long a visit lasts (hours): the activity's minutes, else its kind of site's; drawn from the agent's stream.
     Real visitHours(Agent& a);

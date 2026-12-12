@@ -76,3 +76,32 @@ function score(person, name)
   end
   return s + choosing.floor * total
 end
+
+-- KEEPING A FIRM ENTRY (ADR-0688; roles.lua `firm`: going to work, to class): asked as its mark comes, and again an
+-- hour later each time it is put off. `person` as above, its `want` the entry's place ("work"); returns the chance
+-- they go now (0..1). Here: the steady keep it -- 0.94 at the usual discipline of 0.85, 0.68 at the lowest -- and
+-- someone worn out (energy below its low mark) is half as likely, so they come in late or not at all.
+keeping = { base = 0.6, by_discipline = 0.4, worn_out = 0.5 }
+
+function keep(person, place)
+  local chance = keeping.base + keeping.by_discipline * (person.traits.discipline or 1)
+  local e = person.meters.energy
+  if e and e < (person.low.energy or 0) then chance = chance * keeping.worn_out end
+  return chance
+end
+
+-- A LOOSE END (ADR-0688): at home, with nothing in their day for `person.free` hours and a meter below its low mark,
+-- do they go out for it? Return the meter's name (they go for whatever refills it, the one chooser picks where), or
+-- nil to stay in. Here: awake hours only, an hour free at least, and the lowest meter that is low -- except energy,
+-- which home itself refills.
+gaps = { min_hours = 1.0, from = 7.0, to = 22.0 }
+
+function gap(person)
+  if person.free < gaps.min_hours or person.hour < gaps.from or person.hour >= gaps.to then return nil end
+  local pick, lowest = nil, 2
+  for _, need in ipairs(needs.order) do
+    local v = person.meters[need]
+    if need ~= "energy" and v and v < person.low[need] and v < lowest then pick, lowest = need, v end
+  end
+  return pick
+end

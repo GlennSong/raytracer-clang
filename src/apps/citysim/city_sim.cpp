@@ -2009,7 +2009,7 @@ int CitySim::restEvents(const Agent& a, const GoalState& s, GoalEvent (&out)[kRe
 // night's plan). The one reckoning of when a rest ends: the sim's own sleepers (goalThink) and the brain's (ADR-0496).
 // (The work window opens at departWorkHour -- the arrival less the trip -- and closes at departHome; before ADR-0496 a
 // sleeper at home woke at departWork, the arrival itself, and so left late by its whole trip.)
-Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s) const {
+Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s, bool noon) const {
     const Real dwell = a.restDwell > 0 ? a.restDwell : s.dwellHours;
     Real hoursUntil = kNeverWakes;
     if (dwell > 0) hoursUntil = std::max(Real(0), dwell - a.goalHours);
@@ -2021,8 +2021,8 @@ Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s) const {
     }
     Real eveStart = 0, eveEnd = 0;
     if (eveningPlan(a, eveStart, eveEnd)) hoursUntil = std::min(hoursUntil, ahead(inWindow(clockHours_, eveStart, eveEnd) ? eveEnd : eveStart));
-    const Real noon = ahead(12.0);
-    if (noon > 1e-6) hoursUntil = std::min(hoursUntil, noon);
+    const Real toNoon = ahead(12.0);
+    if (noon && toNoon > 1e-6) hoursUntil = std::min(hoursUntil, toNoon);
     return hoursUntil;
 }
 

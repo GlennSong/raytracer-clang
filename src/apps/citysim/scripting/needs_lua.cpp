@@ -118,20 +118,17 @@ bool NeedsScore::load(const std::string& activitiesCode, const std::string& need
     return true;
 }
 
-void NeedsScore::score(const Person& p, const citysim::ActivityCatalog& catalog, const std::vector<int>& rows,
-                       std::vector<double>& out, std::string* err) const {
-    out.assign(rows.size(), 0.0);
-    if (!vm_) return;
+void NeedsScore::pushPerson(const Person& p) const {
     lua_State* L = luaState(*vm_);
-    const int base = lua_gettop(L);
-    // the person, once
-    lua_createtable(L, 0, 6);
+    lua_createtable(L, 0, 7);
     lua_pushstring(L, p.want.c_str());
     lua_setfield(L, -2, "want");
     lua_pushstring(L, p.role.c_str());
     lua_setfield(L, -2, "role");
     lua_pushnumber(L, p.hour);
     lua_setfield(L, -2, "hour");
+    lua_pushnumber(L, p.free);
+    lua_setfield(L, -2, "free");
     const auto table = [&](const char* key, const std::vector<std::pair<std::string, float>>& kv) {
         lua_createtable(L, 0, static_cast<int>(kv.size()));
         for (const std::pair<std::string, float>& e : kv) {
@@ -143,6 +140,56 @@ void NeedsScore::score(const Person& p, const citysim::ActivityCatalog& catalog,
     table("meters", p.meters);
     table("low", p.lows);
     table("traits", p.traits);
+}
+
+double NeedsScore::keep(const Person& p, const std::string& place, double def, std::string* err) const {
+    if (!vm_) return def;
+    lua_State* L = luaState(*vm_);
+    const int base = lua_gettop(L);
+    lua_getglobal(L, "keep");
+    if (!lua_isfunction(L, -1)) {
+        lua_settop(L, base);
+        return def;
+    }
+    pushPerson(p);
+    lua_pushstring(L, place.c_str());
+    double out = def;
+    if (lua_pcall(L, 2, 1, 0) != 0) {
+        if (err) *err = std::string("needs.lua keep: ") + (lua_isstring(L, -1) ? lua_tostring(L, -1) : "error");
+    } else if (lua_isnumber(L, -1)) {
+        out = lua_tonumber(L, -1);
+    }
+    lua_settop(L, base);
+    return out;
+}
+
+std::string NeedsScore::gap(const Person& p, std::string* err) const {
+    if (!vm_) return std::string();
+    lua_State* L = luaState(*vm_);
+    const int base = lua_gettop(L);
+    lua_getglobal(L, "gap");
+    if (!lua_isfunction(L, -1)) {
+        lua_settop(L, base);
+        return std::string();
+    }
+    pushPerson(p);
+    std::string out;
+    if (lua_pcall(L, 1, 1, 0) != 0) {
+        if (err) *err = std::string("needs.lua gap: ") + (lua_isstring(L, -1) ? lua_tostring(L, -1) : "error");
+    } else if (lua_type(L, -1) == LUA_TSTRING) {
+        out = lua_tostring(L, -1);
+    }
+    lua_settop(L, base);
+    return out;
+}
+
+void NeedsScore::score(const Person& p, const citysim::ActivityCatalog& catalog, const std::vector<int>& rows,
+                       std::vector<double>& out, std::string* err) const {
+    out.assign(rows.size(), 0.0);
+    if (!vm_) return;
+    lua_State* L = luaState(*vm_);
+    const int base = lua_gettop(L);
+    pushPerson(p);   // (the person, once)
     const int person = lua_gettop(L);
     for (std::size_t i = 0; i < rows.size(); ++i) {
         const int di = rows[i];

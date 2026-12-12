@@ -31,6 +31,7 @@ public:
         std::string want, role;
         double hour = 0;
         std::vector<std::pair<std::string, float>> meters, lows, traits;
+        double free = 0;   // (gap) hours with nothing in their day
     };
     NeedsScore();
     ~NeedsScore();
@@ -43,7 +44,14 @@ public:
     void score(const Person& p, const citysim::ActivityCatalog& catalog, const std::vector<int>& rows,
                std::vector<double>& out, std::string* err) const;
 
+    // THE AGENDA'S QUESTIONS (ADR-0688): needs.lua `keep(person, place)` -- the chance (0..1) they keep a firm entry
+    // now; `def` when there is no such function or it fails (err says why) -- and `gap(person)` -- the meter a loose
+    // end at home is for, "" to stay in (or with no function).
+    double keep(const Person& p, const std::string& place, double def, std::string* err) const;
+    std::string gap(const Person& p, std::string* err) const;
+
 private:
+    void pushPerson(const Person& p) const;
     std::unique_ptr<ScriptVM> vm_;
 };
 }  // namespace engine

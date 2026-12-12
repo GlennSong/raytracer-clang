@@ -6,14 +6,12 @@
 // singular system that can describe all of the npc roles" / "a unified way to define these is better than a lot of
 // one offs").
 //
-// A ROLE is data: a name and the parts of its DAY -- whether it goes to work, how long it works before a break, what
-// the break is (lunch, a campus break, a chosen activity) and whether breaks repeat (class, break,
-// class...), the errand on the way home, a day out instead of work, whether it goes out at night and how often. ONE
-// composer, buildDayTable, turns any role's day into its goal table: every resident runs a table built the same way
-// from the same vocabulary of states, never a table written by hand for one kind of person.
+// A ROLE is data: a name and its DAY, an agenda of loose entries (go to work at the shift's start, stay until its end,
+// eat out, go home; ADR-0688). ONE compiler, buildDayTable, turns any role's agenda into its goal table: every resident
+// runs a table built the same way, never a table written by hand for one kind of person.
 //
-// Authored in assets/scripts/roles.lua (scripting/roles_lua.h reads it); defaultRoleCatalog is the same catalog in
-// C++ (a test keeps the two describing identically). Role ids are indexes into the catalog (RoleId). The sim names no
+// Authored in assets/scripts/roles.lua (scripting/roles_lua.h reads it); defaultRoleCatalog reads the same file (no
+// C++ copy, #192). Role ids are indexes into the catalog (RoleId). The sim names no
 // role in code (#172, kinds are data): a life stage names its role (people.lua), a job found names its by the place
 // (JobSpec), a place hires its staff (StaffSpec).
 
@@ -26,31 +24,43 @@
 
 namespace citysim {
 
-// The parts of a day (buildDayTable's input).
+// THE DAY IS AN AGENDA (ADR-0688; the fluid-days plan, ~/.claude/plans/fluid-goals.md; Glenn, 2026-12-11: "the
+// schedule might have to be 'start commute 8:00 to work', work until 5 pm, eat out, go home"): a role's day is a list
+// of loose entries in roles.lua, each a GO (somewhere, or something wanted) or a STAY (a while, or until a mark of the
+// person's own clock), and LOOPS of them (class, break, class...; stop after stop on a day out) until a mark. The
+// person starts at home; `go = "home"` comes back to it; an entry with `at` leaves home when that mark comes.
+//
+// MARKS are each person's own times, set as now (CitySim::assignPlaces, eveningPlan): `shift_start` (leave so as to
+// arrive for it), `shift_end`, `evening` (tonight's night out begins: only on a night they go out), `evening_end`.
+struct AgendaEntry {
+    enum class Kind : uint8_t { Go, Stay, Loop };
+    Kind kind = Kind::Go;
+    std::string name;            // optional: what `fail` and `skip_to` name
+    Activity label = Activity::AtHome;   // what they are doing (`as`); defaulted from the go before a stay
+    bool labelGiven = false;
+    // GO: where -- home, work, shop, lunch, campus, activity, outing -- and what for (`want`: GoalState::want)
+    GoalTarget target = GoalTarget::None;
+    std::string want;
+    std::string at;              // leaves home when this mark comes (the entry then starts a branch from home)
+    bool firm = false;           // kept or put off by discipline (needs.lua `keep`)
+    // no way there: "stay" (back to the stay they set out from: the default), "next" (on to the entry after this
+    // go's stay), "home" (at home), "leave" (out of the loop it is in), or an entry's name
+    std::string fail;
+    // STAY: `hours` (0: until `till`), and `till`: a mark that ends it early (or ends it, with no hours), going on to
+    // the entry named `skipTo` (default: the next). Inside a loop, the loop's own `till` ends every stay in it.
+    double hours = 0;
+    std::string till, skipTo;
+    // LOOP: its entries, over and over, until the mark `till`
+    std::vector<AgendaEntry> body;
+};
+
 struct RoleDay {
-    // To work and back (AtHome -> ToWork -> AtWork ... -> ReturnHome). False: a day OUT instead -- from home, stop
-    // to stop, each chosen by the one chooser (CitySim::chooseActivity, ADR-0680), a pause at each (`outingPause` hours, the stop's own length when it
-    // sets one), until the window closes.
-    bool commute = true;
-    double outingPause = 0.05;
-    std::string outingWant = "any";   // what the day out's stops are for (GoalState::want): whatever the meters say
-    // At work: hours before the first break (0: no break -- at work until the window closes).
-    double workBeforeBreak = 0;
-    // The break: where it goes (Lunch, Campus, or Activity with `breakWant`), the label it wears, how long it lasts,
-    // and whether breaks REPEAT (a class, a break, a class...) or there is one, then the afternoon (AtWorkPM).
-    GoalTarget breakTarget = GoalTarget::None;
-    std::string breakWant;
-    Activity breakActivity = Activity::Lunch;
-    double breakHours = 0;
-    bool breaksRepeat = false;
-    // The errand on the way home (a supermarket or a store near home; half an hour).
-    bool errand = false;
-    // The evening (addNightOut): what a night out is for (GoalState::want, "any": what the meters say); empty = never
-    // goes out.
-    std::string eveningWant;
+    std::vector<AgendaEntry> agenda;
     // ALWAYS DRIVING (the traffic lab's driver, #214): no home, work or hours -- from the start, a trip to a destination
-    // and straight on to the next, for ever (the agent lab's perpetual trip, wanderGoals, as a role). Overrides the rest.
+    // and straight on to the next, for ever (the agent lab's perpetual trip, wanderGoals, as a role). Overrides the agenda.
     bool roam = false;
+    // Its agenda goes to work (a commuter, whose hours are a job's or a class's) -- else a day out on its window.
+    bool goesToWork() const;
 };
 
 // WHO WORKS WHERE, for a STAFF role (Glenn: "you'd need teachers for the students, managers for shops, waiters for
@@ -127,14 +137,17 @@ struct RoleCatalog {
     std::string check() const;
 };
 
-// The built-in catalog (roles.lua in C++): shopkeeper, worker, student, child, at_home, retired, then the staff --
-// teacher, librarian, manager, waiter, cook, clerk, bartender.
+// The catalog in assets/scripts/roles.lua, read once (no C++ copy, #192). Without the file (or Lua): one catch-all
+// job role whose agenda is empty -- everyone stays home -- logged.
 RoleCatalog defaultRoleCatalog();
 
-// A day's goal table, composed from its parts. State names are the one vocabulary every role shares: AtHome, ToWork,
-// AtWork, GoBreak, OnBreak, BackToWork, AtWorkPM, GoShopping, AtShop, Outing, OutAndAbout, ReturnHome, and the night
-// out's GoOut, OutTonight, NextStop, HomeTonight.
-GoalTable buildDayTable(const RoleDay& day);
+// A DAY'S GOAL TABLE, compiled from its agenda (ADR-0688): "AtHome" (the entry), then a state per entry -- a go is a
+// GoTo state, a stay a Rest state -- joined by the events that end each: a go's Arrived (and NoRoute: its `fail`), a
+// stay's DwellDone or its mark's event, a branch from home on its `at` mark. Every agenda also gets the loose end's
+// excursion from home (Need -> "NeedGo" -> "NeedStay" -> "NeedHome", ADR-0688). `err` (when given): what is wrong
+// with the agenda -- a name that names nothing, a mark that is no mark, a go that cannot be reached; the table is then
+// empty but for AtHome.
+GoalTable buildDayTable(const RoleDay& day, std::string* err = nullptr);
 // The built-in role `name`'s table (empty table when unknown).
 GoalTable builtinDayTable(const std::string& name);
 

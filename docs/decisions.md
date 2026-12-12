@@ -31456,3 +31456,71 @@ ci_town: a ring's members listening, then laughing, while others talk.
 does). People drawn by other systems (bus stops, staff behind counters) do not wait with loops yet. No props: the
 watch is a wrist, there is no phone. Loops step between 16 held poses until step 2 (GPU skinning). The mesh audit's
 kit people have inward triangles from before this (#411).
+
+## ADR-0688: A role's day is an agenda; discipline keeps firm entries, needs fill the gaps (fluid days step 1)
+
+**Glossary.** *Agenda*: a role's day written as a list of loose entries in `roles.lua`. *Go*: an entry that heads
+somewhere (work, home, lunch) or for something wanted (any activity that refills a meter). *Stay*: an entry that
+waits a while, or until a mark. *Mark*: one of a person's own times -- `shift_start` (leave so as to arrive for it),
+`shift_end`, `evening`, `evening_end` -- set per person as before (CitySim::assignPlaces, eveningPlan). *Firm*: an
+entry the person may put off. *Loose end*: time at home with nothing due, while a meter is low. *Goal table*: the
+state machine the brain runs a day on (ADR-0491).
+
+**What changed.** A role's `day` was a handful of switches (`work_before_break`, `pause`, `errand`, `evening`,
+`commute = false`) that one C++ function, `buildDayTable`, wired into a fixed chain of states. Every new kind of day
+meant a new switch and new C++. Now `roles.lua` writes the day as an agenda, for example the working day:
+
+```lua
+{ at = "shift_start", go = "work", firm = true, name = "ToWork" },
+{ stay = 4.0, till = "shift_end", skip_to = "GoShopping", name = "AtWork" },
+{ go = "lunch", fail = "AtWorkPM", name = "GoBreak" }, { stay = 0.6, name = "OnBreak" },
+{ go = "work", fail = "AtWorkPM", name = "BackToWork" }, { stay = "shift_end", name = "AtWorkPM" },
+{ go = "shop", fail = "next", name = "GoShopping" }, { stay = 0.5, name = "AtShop" },
+{ go = "home", name = "ReturnHome" },
+```
+
+and `{ loop = {...}, till = "<mark>" }` repeats entries (classes and breaks, stops on a day out, stops on a night
+out). The roles share five days written once (working day, shift, classes, day out, night out) and join them with a
+`day(...)` helper. `buildDayTable` is now a compiler. A go becomes a GoTo state, and a stay becomes a Rest state. The
+events that end each one join them: arriving, no way there (`fail`), the stay's length, its mark, or a loop's mark.
+The brain's executor (`tickRoleDay`, `fireDay`, `restEvents`) is unchanged, so the five shared days compile to the
+tables the old switches made. One deliberate difference: when a trip home finds no way, the person goes back to the
+stay they left, not to an afternoon at work.
+
+An agenda that cannot run is refused at load, not guessed at:
+- an unknown word;
+- a name that names nothing;
+- a mark that is not a mark;
+- an entry after home that nothing leaves home for (it needs `at`);
+- a day that does not end going home.
+
+**Two decisions now come from the person.** Both live in `needs.lua`, next to `score`:
+- **`keep(person, place)`**: the chance the person keeps a firm entry when its mark comes. Here it is 0.94 at the
+  usual discipline and 0.68 at the lowest, halved when energy is low. A person who puts it off is asked again an
+  hour later, so they come in late. If the shift ends first they skip the day. The roll is per person per sim hour.
+- **`gap(person)`**: at home, with a meter below its mark and `free` hours before anything is due, which meter to go
+  out for. Here: awake hours only (7 to 22), at least an hour free, the lowest low meter apart from energy. Every
+  agenda gets the excursion for it: `NeedGo` (the one chooser picks a place for that meter), `NeedStay`, then
+  `NeedHome`. If a mark comes while they are out, they leave straight from the stop. The brain wakes a resting
+  person when another of their meters runs low. A meter already low when asked is asked about again only at the day's
+  next wake, so a night of low energy wakes nobody every half hour.
+
+**No C++ copy.** `defaultRoleCatalog` reads `roles.lua` (#192, no C++ copies of Lua catalogs). Without the file, or
+built without Lua, there is one catch-all role whose day is at home, and a warning is logged. The old copy-gate test
+now checks that every role's agenda compiles and that a typo is refused.
+
+**Measures.** The brain's counts gain `dayPutOff` and `dayLooseEnds`; the ci_town brain test prints them. A new
+nightly case, `level_city_brain_agenda_day`, opens ci_town at 06:30 and runs four hours at six times real speed. Its
+first run: 79 put-offs, 265 loose ends gone out for, and of those all but 84 home again or nearly. The arrivals at
+work outside the shift (458) all come in the first hour, from the clock jump re-placing everyone; after it they stay
+flat (+1), so the put-offs do not land people outside their shift. At 60 times speed the day is not the one played:
+a ten-minute walk takes ten game hours, so loose ends pile up on the way (458 people in `NeedGo` at 22:00). `gap`
+checks only the free hours, not the trip; at real speed a trip is a small part of an hour.
+
+**Owed.**
+- `maybe` (an entry with a chance) and loose clock times inside an entry. The plan's `at = {7.5, 8.5}` is the person's
+  own `shift_start` mark for now.
+- Household entries (dinner together).
+- The plan's later steps: ways and stretches, check-ins, late place choice, warm start by replaying the agenda, far
+  people on a coarse agenda.
+

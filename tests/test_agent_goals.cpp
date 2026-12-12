@@ -48,9 +48,9 @@ struct AgentsVM {
 
 }  // namespace
 
-// THE ROLES (city_roles.h): roles.lua is the built-in catalog, and the days it builds are the built-in days -- the
+// THE ROLES (city_roles.h): roles.lua is the catalog (no C++ copy, #192), and every role's agenda compiles -- the
 // residents' tables come from roles, not from hand-written tables in agents.lua.
-TEST_CASE(roles_lua_is_the_built_in_role_catalog) {
+TEST_CASE(roles_lua_is_the_role_catalog) {
     ScriptVM vm;
     std::string err;
     std::ifstream f("assets/scripts/roles.lua");
@@ -62,11 +62,19 @@ TEST_CASE(roles_lua_is_the_built_in_role_catalog) {
     const bool ok = loadRoleCatalog(vm, lua, &err);
     if (!ok) std::printf("    %s\n", err.c_str());
     CHECK(ok);
-    const std::string a = lua.describe(), b = citysim::defaultRoleCatalog().describe();
-    if (a != b) std::printf("    LUA:\n%s\n    C++:\n%s\n", a.c_str(), b.c_str());
-    CHECK(a == b);
-    for (const citysim::ResidentRole& r : lua.roles)
-        CHECK(buildDayTable(r.day).describe() == citysim::builtinDayTable(r.name).describe());
+    CHECK(lua.describe() == citysim::defaultRoleCatalog().describe());   // (the default reads the same file)
+    for (const citysim::ResidentRole& r : lua.roles) {
+        std::string why;
+        const citysim::GoalTable t = buildDayTable(r.day, &why);
+        CHECK(why.empty());
+        CHECK(t.stateCount() > 4);   // (more than home and a loose end)
+    }
+    // a word an agenda entry does not know is refused, not ignored
+    ScriptVM typo;
+    CHECK(typo.doString(ss.str() + "\nroles.child.agenda[1].stay_for = 2", &err));
+    citysim::RoleCatalog typoed;
+    CHECK(!loadRoleCatalog(typo, typoed, &err));
+    CHECK(err.find("stay_for") != std::string::npos);
     // a job found names its role: the first that takes the place (the shopkeeper only on authored hours)
     CHECK(std::string(lua.nameOf(static_cast<citysim::RoleId>(lua.jobRoleFor("cafe", true)))) == "shopkeeper");
     CHECK(std::string(lua.nameOf(static_cast<citysim::RoleId>(lua.jobRoleFor("cafe", false)))) == "worker");

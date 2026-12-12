@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <map>
 #include <string>
 
 using namespace engine;
@@ -155,6 +156,8 @@ TEST_CASE(level_city_brain_runs_every_household) {
                     minute, sim.clockHours(), b.attentionText().c_str(), c.daySetOut, c.dayArrivals, c.dayNowhere, c.dayNoWay,
                     c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift, b.cost().ms / std::max<uint64_t>(1, b.cost().ticks),
                     b.cost().worstMs, stepMs / (static_cast<double>(minute) * ticksPerMinute), stepWorst, residentMb());
+        // THE AGENDA'S CHOICES (ADR-0688): firm entries put off an hour, loose ends gone out for
+        std::printf("    [brain] %2d min: put off %u, loose ends %u\n", minute, c.dayPutOff, c.dayLooseEnds);
         // THE PLANNING QUEUE (ADR-0529): waiting now, the most, the longest wait, served
         std::printf("    [brain] %2d min: waiting to plan %llu (at most %llu), the longest wait %.1f s, served %llu\n", minute,
                     static_cast<unsigned long long>(b.cost().planQueueNow), static_cast<unsigned long long>(b.cost().planQueueMost),
@@ -261,6 +264,64 @@ TEST_CASE(level_city_brain_runs_every_household) {
     CHECK(b.farCount() > b.residentCount() / 2);                                 // (most of the city is far)
     CHECK(c.dayArrivals > 0u);
     CHECK(c.dayArrivedShut == 0u && c.dayToWorkOffShift == 0u);
+    CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
+}
+
+// THE AGENDA'S MORNING (ADR-0688): ci_town opened at 06:30 and run at six times real speed (an hour every ten minutes:
+// faster still, every trip takes game hours and the day is not the one played) for RT_AGENDA_HOURS (4). The morning
+// goes as the agendas say -- people get to work -- and its two choices are made: some put work off (needs.lua keep),
+// some at home go out for a low meter (gap) and most of those get back. ~9 minutes: nightly.
+TEST_CASE(level_city_brain_agenda_day) {
+    if (leveltests::nightlyOnly("level_city_brain_agenda_day")) return;
+    const BrainLevel lv = brainLevel();
+    if (leveltests::skippedAsHeavy(lv.file)) return;   // a heavy level: nightly only (ADR-0600)
+    crowdtest::LoadedCrowd lc(lv.file, [](CitySimConfig& c) { c.brainPeople = -1; });
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    citysim::CitySim& sim = lc.city.simMutable();
+    citysim::CityBrain* bp = sim.brain();
+    CHECK(bp != nullptr && bp->hasResident());
+    if (!bp || !bp->hasResident()) return;
+    const citysim::CityBrain& b = *bp;
+    const Real perSecond = 1.0 / 600.0;   // an hour every ten minutes
+    lc.city.setWorldClock(6.5, perSecond);
+    const int hours = std::getenv("RT_AGENDA_HOURS") ? std::atoi(std::getenv("RT_AGENDA_HOURS")) : 4;
+    const int ticksPerHour = static_cast<int>(600.0 / kStep + 0.5);
+    const citysim::CityBrainCounts start = b.counts();
+    for (int h = 1; h <= hours; ++h) {
+        for (int t = 0; t < ticksPerHour; ++t) {
+            standPlayerAt(lc.world, lv.player);
+            sim.setTierCenter(lv.player);
+            lc.city.step(lc.world, kStep);
+        }
+        const citysim::CityBrainCounts& c = b.counts();
+        int atWork = 0, home = 0, out = 0;
+        for (const citysim::Agent& a : sim.agents()) {
+            if (a.activity == citysim::Activity::AtWork) ++atWork;
+            else if (a.activity == citysim::Activity::AtHome) ++home;
+            else ++out;
+        }
+        std::printf("    [agenda] %05.2f h: at work %d, at home %d, out or on the way %d | set out %u, to work %u (%u outside "
+                    "the shift) | put off %u, loose ends %u\n",
+                    sim.clockHours(), atWork, home, out, c.daySetOut - start.daySetOut, c.dayToWork - start.dayToWork,
+                    c.dayToWorkOffShift - start.dayToWorkOffShift, c.dayPutOff - start.dayPutOff,
+                    c.dayLooseEnds - start.dayLooseEnds);
+    }
+    // where the day has left them: by goal state
+    std::map<std::string, int> byState;
+    for (const citysim::Agent& a : sim.agents()) {
+        const citysim::GoalTable& t = sim.dayTableOf(a);
+        ++byState[a.goal >= 0 && a.goal < t.stateCount() ? t.state(a.goal).name : std::string("?")];
+    }
+    std::string line;
+    for (const std::pair<const std::string, int>& e : byState) line += " " + e.first + " " + std::to_string(e.second);
+    std::printf("    [agenda] at the end, by state:%s\n", line.c_str());
+    const citysim::CityBrainCounts& c = b.counts();
+    CHECK(c.dayToWork > start.dayToWork);       // the morning's commute arrives
+    CHECK(c.dayPutOff > start.dayPutOff);       // ...a few of them late
+    CHECK(c.dayLooseEnds > start.dayLooseEnds);  // someone at home goes out for a need...
+    const int needOut = byState["NeedGo"] + byState["NeedStay"] + byState["NeedHome"];
+    CHECK(needOut * 2 < static_cast<int>(c.dayLooseEnds - start.dayLooseEnds));   // ...and most of them are back
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
 }
 

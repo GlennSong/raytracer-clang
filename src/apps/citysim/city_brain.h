@@ -207,6 +207,9 @@ struct CityBrainCounts {
     uint32_t dayArrivedShut = 0;   // arrivals at a venue not open at that hour
     uint32_t dayToWork = 0;        // arrivals at their job's place
     uint32_t dayToWorkOffShift = 0;   // ...outside their work window (late, or after it)
+    // ADR-0688: the agenda's two choices
+    uint32_t dayPutOff = 0;        // firm entries put off an hour (needs.lua keep)
+    uint32_t dayLooseEnds = 0;     // loose ends at home gone out for (needs.lua gap)
     // ADR-0493: the attention they get
     uint32_t lowered = 0, raised = 0;   // times a person went far, and came near again
     uint64_t farVisits = 0;             // far people visited because their clock was due

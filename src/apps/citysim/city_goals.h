@@ -59,6 +59,7 @@ enum class GoalEvent : uint8_t {
     DwellDone,    // resting, and `dwellHours` of clock time passed in this state
     Evening,      // resting, and tonight is a night out for this agent and its evening has begun (CitySim::eveningPlan)
     EveningOver,  // resting, and its evening is over (or it is not going out tonight)
+    Need,         // resting at a loose end, and a meter wants seeing to (needs.lua `gap`, ADR-0688)
     Count
 };
 const char* goalEventName(GoalEvent e);
@@ -79,7 +80,11 @@ struct GoalState {
     // A chosen stop (an outing's, a break's, a night out's: GoalTarget::Activity and the rest the one chooser serves,
     // CitySim::chooseActivity, ADR-0680): what they want there -- a meter's name ("hunger"), "any" (whatever their
     // meters say), or an activity's own name (activities.lua) for that one. Empty: the target's own (lunch: hunger).
+    // "need": the meter the person's loose end is for (needs.lua `gap`, ADR-0688), filled in as they set out.
     std::string want;
+    // A FIRM entry (roles.lua agenda `firm`, ADR-0688): going to it is kept or put off by the person's discipline and
+    // meters (needs.lua `keep`), asked again an hour later when put off.
+    bool firm = false;
 };
 
 // What a GoTo state wants (GoalState::want, else its target's: lunch -> "lunch", the shop -> "errand", an outing, a
@@ -103,6 +108,8 @@ public:
     bool setEntry(const std::string& name);   // false when unknown
     // A chosen stop's want (GoalState::want). False when the state is unknown.
     bool setWant(const std::string& name, const std::string& want);
+    // A firm state (GoalState::firm). False when the state is unknown.
+    bool setFirm(const std::string& name, bool firm = true);
 
     int entry() const { return entry_; }
     int stateCount() const { return static_cast<int>(states_.size()); }

@@ -1,59 +1,240 @@
 #include "city_roles.h"
 
+#include "../../log.h"
+#include "../../engine/script_assets.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../../engine/scripting/script_vm.h"
+#include "scripting/roles_lua.h"
+#endif
+
 #include <algorithm>
 #include <cstdio>
+#include <map>
 
 namespace citysim {
 
 namespace {
 
-const char* activityLabel(Activity a) {
-    switch (a) {
-        case Activity::Commuting: return "Commuting";
-        case Activity::AtWork: return "AtWork";
-        case Activity::Returning: return "Returning";
-        case Activity::Shopping: return "Shopping";
-        case Activity::Outing: return "Outing";
-        case Activity::Lunch: return "Lunch";
-        default: return "AtHome";
-    }
+
+// A mark's event: the clock reading that ends a stay or starts a branch from home (CitySim::restEvents).
+bool markEvent(const std::string& mark, GoalEvent& out) {
+    if (mark == "shift_start") out = GoalEvent::DepartWork;
+    else if (mark == "shift_end") out = GoalEvent::DepartHome;
+    else if (mark == "evening") out = GoalEvent::Evening;
+    else if (mark == "evening_end") out = GoalEvent::EveningOver;
+    else return false;
+    return true;
 }
 
-const char* targetLabel(GoalTarget t) {
+// What a go is doing on the way (its `as` when not given), and what the stay after it is doing.
+Activity goLabel(GoalTarget t) {
     switch (t) {
-        case GoalTarget::Lunch: return "lunch";
-        case GoalTarget::Campus: return "campus";
-        case GoalTarget::Activity: return "activity";
-        default: return "none";
+        case GoalTarget::Work: return Activity::Commuting;
+        case GoalTarget::Home: return Activity::Returning;
+        case GoalTarget::Shop: return Activity::Shopping;
+        case GoalTarget::Lunch: return Activity::Lunch;
+        default: return Activity::Outing;
+    }
+}
+Activity stayLabel(GoalTarget t) {
+    switch (t) {
+        case GoalTarget::Work: return Activity::AtWork;
+        case GoalTarget::Home: return Activity::AtHome;
+        case GoalTarget::Shop: return Activity::Shopping;
+        case GoalTarget::Lunch: return Activity::Lunch;
+        default: return Activity::Outing;
+    }
+}
+const char* targetWord(GoalTarget t) {
+    switch (t) {
+        case GoalTarget::Work: return "Work";
+        case GoalTarget::Home: return "Home";
+        case GoalTarget::Shop: return "Shop";
+        case GoalTarget::Lunch: return "Lunch";
+        case GoalTarget::Campus: return "Campus";
+        case GoalTarget::Activity: return "Activity";
+        case GoalTarget::Outing: return "Outing";
+        default: return "Somewhere";
+    }
+}
+const char* stayWord(Activity a) {
+    switch (a) {
+        case Activity::AtWork: return "AtWork";
+        case Activity::Shopping: return "AtShop";
+        case Activity::Lunch: return "AtLunch";
+        case Activity::AtHome: return "Home";
+        default: return "Out";
     }
 }
 
-// A NIGHT OUT (Glenn, 2026-10-06: "we would want restaurants and clubs and such for a night life"): from home when
-// its evening begins (GoalEvent::Evening), stop to stop, each chosen for `want` -- dinner, a bar, a club -- and home when the
-// evening is over. Appended after the day's own states, so a clock jump still seats an agent on the first state
-// wearing a label (ReturnHome before HomeTonight).
-void addNightOut(GoalTable& t, const std::string& want) {
-    // the first stop leaves FROM HOME: nowhere to go is simply a night in (no trip home from the doorstep -- that
-    // failed trip re-posed a stranded agent 21 m, agents_never_teleport); a later stop with nowhere to go goes home
-    t.addState("GoOut", GoalAction::GoTo, GoalTarget::Activity, Activity::Outing);
-    t.setWant("GoOut", want);
-    t.addState("OutTonight", GoalAction::Rest, GoalTarget::None, Activity::Outing, 0.05);   // the stop sets its own
-    t.addState("NextStop", GoalAction::GoTo, GoalTarget::Activity, Activity::Outing);
-    t.setWant("NextStop", want);
-    t.addState("HomeTonight", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
-    t.addTransition("AtHome", GoalEvent::Evening, "GoOut");
-    t.addTransition("GoOut", GoalEvent::Arrived, "OutTonight");
-    t.addTransition("GoOut", GoalEvent::NoRoute, "AtHome");
-    // the evening ends -> home (checked before the pause, as an outing's window is)
-    t.addTransition("OutTonight", GoalEvent::EveningOver, "HomeTonight");
-    t.addTransition("OutTonight", GoalEvent::DwellDone, "NextStop");
-    t.addTransition("NextStop", GoalEvent::Arrived, "OutTonight");
-    t.addTransition("NextStop", GoalEvent::NoRoute, "HomeTonight");
-    t.addTransition("HomeTonight", GoalEvent::Arrived, "AtHome");
-    t.addTransition("HomeTonight", GoalEvent::NoRoute, "AtHome");
+// THE AGENDA COMPILER (ADR-0688): states first (a name per entry), then the events joining them.
+struct AgendaCompiler {
+    GoalTable t;
+    std::string err;
+    std::map<const AgendaEntry*, std::string> stateOf;   // an entry's state (a loop's: its first entry's)
+    std::map<std::string, const AgendaEntry*> byName;
+    std::map<std::string, int> used;
+    std::vector<std::pair<GoalEvent, std::string>> fromHome;   // the branches leaving home, for the loose end's stay too
+
+    struct Ctx {
+        bool inLoop = false;
+        std::string first, exit;   // the loop's first state, and where its end goes
+        GoalEvent till = GoalEvent::Count;
+        bool homeOk = false;   // the loop is entered from home: an entry of it may leave home on a mark
+    };
+
+    std::string unique(const std::string& base) {
+        const int n = ++used[base];
+        return n == 1 ? base : base + std::to_string(n);
+    }
+
+    void fail(const std::string& why) {
+        if (err.empty()) err = why;
+    }
+
+    // Pass 1: a state for every entry; `before`: the target of the go before (a stay's default label).
+    void declare(const std::vector<AgendaEntry>& list, GoalTarget before) {
+        for (const AgendaEntry& e : list) {
+            if (!e.name.empty()) {
+                if (byName.count(e.name)) fail("two entries are named `" + e.name + "`");
+                byName[e.name] = &e;
+            }
+            if (e.kind == AgendaEntry::Kind::Loop) {
+                if (e.body.empty()) { fail("a loop with nothing in it"); continue; }
+                declare(e.body, before);
+                stateOf[&e] = stateOf[&e.body.front()];
+                before = GoalTarget::None;
+                continue;
+            }
+            std::string name;
+            if (e.kind == AgendaEntry::Kind::Go) {
+                name = unique(e.name.empty() ? std::string("To") + targetWord(e.target) : e.name);
+                t.addState(name, GoalAction::GoTo, e.target, e.labelGiven ? e.label : goLabel(e.target));
+                if (!e.want.empty()) t.setWant(name, e.want);
+                if (e.firm) t.setFirm(name);
+                before = e.target;
+            } else {
+                const Activity label = e.labelGiven ? e.label : stayLabel(before);
+                name = unique(e.name.empty() ? std::string(stayWord(label)) : e.name);
+                t.addState(name, GoalAction::Rest, GoalTarget::None, label, e.hours);
+            }
+            stateOf[&e] = name;
+        }
+    }
+
+    std::string named(const std::string& n) {
+        if (n == "home") return "AtHome";
+        const std::map<std::string, const AgendaEntry*>::const_iterator it = byName.find(n);
+        if (it == byName.end()) {
+            fail("`" + n + "` names no entry");
+            return "AtHome";
+        }
+        return stateOf[it->second];
+    }
+
+    // The state after entry i: the next entry's, a loop's first again at its end, home after the day's last.
+    std::string after(const std::vector<AgendaEntry>& list, std::size_t i, const Ctx& ctx) {
+        if (i + 1 < list.size()) return stateOf[&list[i + 1]];
+        return ctx.inLoop ? ctx.first : std::string("AtHome");
+    }
+
+    void add(const std::string& from, GoalEvent e, const std::string& to) {
+        if (!t.addTransition(from, e, to)) fail("cannot join " + from + " to " + to);
+    }
+
+    // The last stay in `list` (a loop's: its body's), "" when none.
+    std::string lastStay(const std::vector<AgendaEntry>& list) {
+        for (std::size_t k = list.size(); k-- > 0;) {
+            if (list[k].kind == AgendaEntry::Kind::Stay) return stateOf[&list[k]];
+            if (list[k].kind == AgendaEntry::Kind::Loop) {
+                const std::string in = lastStay(list[k].body);
+                if (!in.empty()) return in;
+            }
+        }
+        return std::string();
+    }
+
+    // Pass 2: the events. `rest`: the stay a go sets out from (its "stay" on failing). Returns the rest after `list`.
+    std::string wire(const std::vector<AgendaEntry>& list, const Ctx& ctx, std::string rest) {
+        // in a loop, a go before any stay sets out from the loop's last stay (round again)
+        if (ctx.inLoop) {
+            const std::string last = lastStay(list);
+            if (!last.empty()) rest = last;
+        }
+        for (std::size_t i = 0; i < list.size(); ++i) {
+            const AgendaEntry& e = list[i];
+            const std::string me = stateOf[&e];
+            if (e.kind == AgendaEntry::Kind::Loop) {
+                GoalEvent till = GoalEvent::Count;
+                if (!markEvent(e.till, till)) fail("a loop's `till` must be a mark, not `" + e.till + "`");
+                Ctx inner;
+                inner.inLoop = true;
+                inner.first = me;
+                inner.exit = after(list, i, ctx);
+                inner.till = till;
+                inner.homeOk = rest == "AtHome";
+                rest = wire(e.body, inner, rest);
+                continue;
+            }
+            if (e.kind == AgendaEntry::Kind::Go) {
+                if (!e.at.empty()) {
+                    GoalEvent at = GoalEvent::Count;
+                    if (!markEvent(e.at, at)) fail("`at` must be a mark, not `" + e.at + "`");
+                    else if (!(ctx.inLoop ? ctx.homeOk : rest == "AtHome")) fail("an entry with `at` must leave from home (" + me + ")");
+                    else {
+                        add("AtHome", at, me);
+                        fromHome.push_back({at, me});
+                    }
+                }
+                add(me, GoalEvent::Arrived, e.target == GoalTarget::Home ? std::string("AtHome") : after(list, i, ctx));
+                // no way there
+                std::string to;
+                const std::string f = e.fail.empty() ? std::string("stay") : e.fail;
+                if (f == "stay") to = rest;
+                else if (f == "next") {
+                    const std::size_t j = i + 1 < list.size() && list[i + 1].kind == AgendaEntry::Kind::Stay ? i + 1 : i;
+                    to = after(list, j, ctx);
+                } else if (f == "leave") {
+                    if (!ctx.inLoop) fail("`fail = \"leave\"` outside a loop (" + me + ")");
+                    to = ctx.inLoop ? ctx.exit : rest;
+                } else to = named(f);
+                add(me, GoalEvent::NoRoute, to);
+                if (e.target == GoalTarget::Home) rest = "AtHome";
+                continue;
+            }
+            // a stay
+            const std::string next = e.skipTo.empty() ? after(list, i, ctx) : named(e.skipTo);
+            if (e.hours > 0) add(me, GoalEvent::DwellDone, after(list, i, ctx));
+            if (!e.till.empty()) {
+                GoalEvent till = GoalEvent::Count;
+                if (!markEvent(e.till, till)) fail("`till` must be a mark, not `" + e.till + "`");
+                else add(me, till, next);
+            }
+            if (ctx.inLoop) add(me, ctx.till, ctx.exit);
+            if (e.hours <= 0 && e.till.empty() && !ctx.inLoop) fail("a stay needs `hours` or `till` (" + me + ")");
+            rest = me;
+        }
+        return rest;
+    }
+};
+
+// The entry leaves home on a mark (`at`), itself or as a loop's first.
+bool leavesHome(const AgendaEntry& e) {
+    if (e.kind == AgendaEntry::Kind::Loop) return !e.body.empty() && leavesHome(e.body.front());
+    return e.kind == AgendaEntry::Kind::Go && !e.at.empty();
+}
+
+bool goesToWorkIn(const std::vector<AgendaEntry>& list) {
+    for (const AgendaEntry& e : list)
+        if ((e.kind == AgendaEntry::Kind::Go && e.target == GoalTarget::Work) ||
+            (e.kind == AgendaEntry::Kind::Loop && goesToWorkIn(e.body)))
+            return true;
+    return false;
 }
 
 }  // namespace
+
+bool RoleDay::goesToWork() const { return goesToWorkIn(agenda); }
 
 int RoleCatalog::jobRoleFor(const std::string& kind, bool authored) const {
     for (std::size_t i = 0; i < roles.size(); ++i) {
@@ -91,13 +272,9 @@ std::string RoleCatalog::describe() const {
     std::string out;
     char b[512];
     for (const ResidentRole& r : roles) {
-        const RoleDay& d = r.day;
-        std::snprintf(b, sizeof b,
-                      "role %s commute=%d roam=%d pause=%g outings=%s work=%g break=%s/%s/%s/%g repeat=%d errand=%d evening=%s share=%g\n",
-                      r.name.c_str(), d.commute ? 1 : 0, d.roam ? 1 : 0, d.outingPause, d.outingWant.c_str(), d.workBeforeBreak, targetLabel(d.breakTarget),
-                      d.breakWant.c_str(), activityLabel(d.breakActivity), d.breakHours, d.breaksRepeat ? 1 : 0,
-                      d.errand ? 1 : 0, d.eveningWant.c_str(), r.nightOutShare);
+        std::snprintf(b, sizeof b, "role %s roam=%d share=%g\n", r.name.c_str(), r.day.roam ? 1 : 0, r.nightOutShare);
         out += b;
+        if (!r.day.roam) out += buildDayTable(r.day).describe();
         if (r.job.search) {
             out += "  job";
             for (const std::string& k : r.job.places) out += " " + k;
@@ -127,146 +304,71 @@ std::string RoleCatalog::describe() const {
     return out;
 }
 
-GoalTable buildDayTable(const RoleDay& d) {
+GoalTable buildDayTable(const RoleDay& d, std::string* err) {
     if (d.roam) return wanderGoals(true);   // one perpetual trip, the same table the agent lab's wander mode installs
-    GoalTable t;
-    t.addState("AtHome", GoalAction::Rest, GoalTarget::None, Activity::AtHome);
-    if (!d.commute) {
-        // A DAY OUT (Glenn, 2026-09-19: "non workers and pedestrians who are out for a stroll or going to public
-        // spaces"): from home, a chain of nearby stops -- park, cafe, store, a walk round the block -- each with a
-        // pause, until the outing window closes and they head home.
-        t.addState("Outing", GoalAction::GoTo, GoalTarget::Outing, Activity::Outing);
-        t.setWant("Outing", d.outingWant);
-        t.addState("OutAndAbout", GoalAction::Rest, GoalTarget::None, Activity::Outing, d.outingPause);
-        t.addState("ReturnHome", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
-        t.addTransition("AtHome", GoalEvent::DepartWork, "Outing");
-        t.addTransition("Outing", GoalEvent::Arrived, "OutAndAbout");
-        t.addTransition("Outing", GoalEvent::NoRoute, "ReturnHome");
-        // The window closes -> home (checked before the pause: see goalThink).
-        t.addTransition("OutAndAbout", GoalEvent::DepartHome, "ReturnHome");
-        t.addTransition("OutAndAbout", GoalEvent::DwellDone, "Outing");
-        t.addTransition("ReturnHome", GoalEvent::Arrived, "AtHome");
-        t.addTransition("ReturnHome", GoalEvent::NoRoute, "OutAndAbout");
-    } else {
-        const bool breaks = d.workBeforeBreak > 0 && d.breakTarget != GoalTarget::None;
-        const bool once = breaks && !d.breaksRepeat;   // one break, then the afternoon
-        t.addState("ToWork", GoalAction::GoTo, GoalTarget::Work, Activity::Commuting);
-        t.addState("AtWork", GoalAction::Rest, GoalTarget::None, Activity::AtWork, breaks ? d.workBeforeBreak : 0.0);
-        if (breaks) {
-            t.addState("GoBreak", GoalAction::GoTo, d.breakTarget, d.breakActivity);
-            if (!d.breakWant.empty()) t.setWant("GoBreak", d.breakWant);
-            // the stop sets its own length when it has one (a library session, a coffee); this is the fallback
-            t.addState("OnBreak", GoalAction::Rest, GoalTarget::None, d.breakActivity, d.breakHours);
-            t.addState("BackToWork", GoalAction::GoTo, GoalTarget::Work, Activity::Commuting);
-            if (once) t.addState("AtWorkPM", GoalAction::Rest, GoalTarget::None, Activity::AtWork);
-        }
-        if (d.errand) {
-            // AN ERRAND ON THE WAY HOME (Glenn, 2026-09-17: "go to work / work till 5pm / go shopping / go home").
-            t.addState("GoShopping", GoalAction::GoTo, GoalTarget::Shop, Activity::Shopping);
-            t.addState("AtShop", GoalAction::Rest, GoalTarget::None, Activity::Shopping, 0.5);
-        }
-        t.addState("ReturnHome", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
-        const char* leave = d.errand ? "GoShopping" : "ReturnHome";
-        const char* atWork = once ? "AtWorkPM" : "AtWork";   // where a break comes back to
-        t.addTransition("AtHome", GoalEvent::DepartWork, "ToWork");
-        t.addTransition("ToWork", GoalEvent::Arrived, "AtWork");
-        t.addTransition("ToWork", GoalEvent::NoRoute, "AtHome");
-        t.addTransition("AtWork", GoalEvent::DepartHome, leave);
-        if (breaks) {
-            t.addTransition("AtWork", GoalEvent::DwellDone, "GoBreak");
-            t.addTransition("GoBreak", GoalEvent::Arrived, "OnBreak");
-            t.addTransition("GoBreak", GoalEvent::NoRoute, atWork);   // (brought lunch; nowhere open)
-            if (!once) t.addTransition("OnBreak", GoalEvent::DepartHome, leave);
-            t.addTransition("OnBreak", GoalEvent::DwellDone, "BackToWork");
-            t.addTransition("BackToWork", GoalEvent::Arrived, atWork);
-            t.addTransition("BackToWork", GoalEvent::NoRoute, atWork);
-            if (once) t.addTransition("AtWorkPM", GoalEvent::DepartHome, leave);
-        }
-        if (d.errand) {
-            // No shop, or none routable: straight on home.
-            t.addTransition("GoShopping", GoalEvent::Arrived, "AtShop");
-            t.addTransition("GoShopping", GoalEvent::NoRoute, "ReturnHome");
-            t.addTransition("AtShop", GoalEvent::DwellDone, "ReturnHome");
-        }
-        t.addTransition("ReturnHome", GoalEvent::Arrived, "AtHome");
-        t.addTransition("ReturnHome", GoalEvent::NoRoute, breaks ? (once ? "AtWorkPM" : "OnBreak") : "AtWork");
+    AgendaCompiler c;
+    c.t.addState("AtHome", GoalAction::Rest, GoalTarget::None, Activity::AtHome);
+    c.t.setEntry("AtHome");
+    c.declare(d.agenda, GoalTarget::Home);
+    // A LOOSE END (ADR-0688): from home, out for whatever a low meter wants (needs.lua `gap` names it as they set out),
+    // a stop's length there, and home -- or straight off to the day's next entry when its mark comes meanwhile
+    c.t.addState("NeedGo", GoalAction::GoTo, GoalTarget::Activity, Activity::Outing);
+    c.t.setWant("NeedGo", "need");
+    c.t.addState("NeedStay", GoalAction::Rest, GoalTarget::None, Activity::Outing, 0.05);
+    c.t.addState("NeedHome", GoalAction::GoTo, GoalTarget::Home, Activity::Returning);
+    AgendaCompiler::Ctx top;
+    c.wire(d.agenda, top, "AtHome");
+    c.add("AtHome", GoalEvent::Need, "NeedGo");
+    c.add("NeedGo", GoalEvent::Arrived, "NeedStay");
+    c.add("NeedGo", GoalEvent::NoRoute, "AtHome");
+    for (const std::pair<GoalEvent, std::string>& b : c.fromHome) c.add("NeedStay", b.first, b.second);
+    c.add("NeedStay", GoalEvent::DwellDone, "NeedHome");
+    c.add("NeedHome", GoalEvent::Arrived, "AtHome");
+    c.add("NeedHome", GoalEvent::NoRoute, "NeedStay");
+    // the day starts at home, and each go home ends at it: the entry after either must leave on a mark (`at`), or
+    // nothing ever reaches it
+    for (std::size_t i = 0; i < d.agenda.size(); ++i) {
+        const bool fromHome = i == 0 || (d.agenda[i - 1].kind == AgendaEntry::Kind::Go && d.agenda[i - 1].target == GoalTarget::Home);
+        if (fromHome && !leavesHome(d.agenda[i])) c.fail("the entry after home needs `at` (nothing else leaves home)");
     }
-    if (!d.eveningWant.empty()) addNightOut(t, d.eveningWant);
-    t.setEntry("AtHome");
-    return t;
+    if (!d.agenda.empty()) {
+        const AgendaEntry& last = d.agenda.back();
+        if (last.kind != AgendaEntry::Kind::Go || last.target != GoalTarget::Home) c.fail("the day must end going home");
+    }
+    if (!c.err.empty()) {
+        if (err) *err = c.err;
+        GoalTable home;
+        home.addState("AtHome", GoalAction::Rest, GoalTarget::None, Activity::AtHome);
+        home.setEntry("AtHome");
+        return home;
+    }
+    return c.t;
 }
 
 RoleCatalog defaultRoleCatalog() {
-    RoleCatalog c;
-    auto add = [&](const char* name, RoleDay d, double share) {
+    static const RoleCatalog catalog = [] {
+        RoleCatalog c;
+        std::string err;
+#ifdef RT_ENABLE_SCRIPTING
+        const std::string code = engine::loadScriptCode("roles.lua", "");
+        if (!code.empty()) {
+            engine::ScriptVM vm;
+            if (vm.doString(code, &err) && engine::loadRoleCatalog(vm, c, &err)) return c;
+        } else {
+            err = "no roles.lua";
+        }
+#else
+        err = "built without Lua";
+#endif
+        LOG_WARN << "[roles] " << err << ": one role, `worker`, whose day is at home";
+        c = RoleCatalog{};
         ResidentRole r;
-        r.name = name;
-        r.day = d;
-        r.nightOutShare = share;
+        r.name = "worker";
+        r.job.search = true;
         c.roles.push_back(r);
-    };
-    // THE SHOPKEEPER: keeps a shop whose hours the level wrote -- a worker's day on the shop's hours, out less often
-    RoleDay work;
-    work.workBeforeBreak = 4.0;
-    work.breakTarget = GoalTarget::Lunch;
-    work.breakActivity = Activity::Lunch;
-    work.breakHours = 0.6;
-    work.errand = true;
-    work.eveningWant = "any";
-    add("shopkeeper", work, 0.15);
-    c.roles.back().job = {true, {"shop", "cafe", "restaurant", "supermarket", "bar", "club"}, true};
-    // THE WORKER: any other job -- to work, lunch about four hours in (a cafe or restaurant near work, or brought, and
-    // stays in), the afternoon, the errand on the way home, and out on about one night in five
-    add("worker", work, 0.22);
-    c.roles.back().job = {true, {}, false};
-    c.roles.back().commute = {true, 0.10, 0.12, 4000.0, 20000.0};   // (roles.lua `commute`, ADR-0573)
-    // THE STUDENT: to class in the teaching hall, a break between classes (the quad, the library, a run), back to
-    // class, until the day is done; a college club or a night out on two evenings in five
-    RoleDay study;
-    study.workBeforeBreak = 0.9;
-    study.breakTarget = GoalTarget::Campus;
-    study.breakActivity = Activity::Outing;
-    study.breakHours = 0.25;
-    study.breaksRepeat = true;
-    study.eveningWant = "any";
-    add("student", study, 0.40);
-    // ...and three in ten work evenings: a cafe, a restaurant, a bar or a shop near the hall, 17:30-23:00, on three
-    // nights in five
-    c.roles.back().side = {0.3, {"cafe", "restaurant", "bar", "shop", "supermarket"}, 17.5, 18.5, 21.5, 23.0, 0.6, 1500.0};
-    // NO JOB: a day out instead. A child is never out at night alone; the retired go out less.
-    RoleDay out;
-    out.commute = false;
-    out.outingPause = 0.05;
-    add("child", out, 0.0);
-    out.eveningWant = "any";
-    add("at_home", out, 0.30);
-    add("retired", out, 0.15);
-
-    // THE STAFF (Glenn: "you'd need teachers for the students, managers for shops, waiters for restaurants"). Each
-    // place pulls its own from the workers living nearest it.
-    auto staff = [&](const char* name, RoleDay d, double share, std::vector<std::string> places, int per, bool placeHours,
-                     double mostM, double sLo = 8, double sHi = 9, double fLo = 17, double fHi = 18) {
-        add(name, d, share);
-        c.roles.back().commute = {true, 0.0, 0.0, 0.0, mostM};   // how far on foot it hires from (ADR-0573)
-        StaffSpec& s = c.roles.back().staff;
-        s.places = std::move(places);
-        s.perPlace = per;
-        s.placeHours = placeHours;
-        s.startLo = sLo; s.startHi = sHi; s.finishLo = fLo; s.finishHi = fHi;
-    };
-    // a teacher's and a librarian's day is a worker's, on the campus's hours
-    staff("teacher", work, 0.15, {"teaching"}, 4, false, 3000.0, 7.5, 8.5, 16.0, 17.5);
-    staff("librarian", work, 0.15, {"library"}, 2, false, 2500.0, 8.5, 9.0, 17.0, 18.5);
-    // a manager runs the place: its hours, lunch out, the errand home
-    staff("manager", work, 0.12, {"shop", "supermarket", "cafe", "restaurant", "bar", "club"}, 1, true, 2500.0);
-    // the floor: on the place's hours, no break out (they eat at work), straight home
-    RoleDay floor;
-    floor.eveningWant = "any";
-    staff("waiter", floor, 0.10, {"restaurant", "cafe"}, 3, true, 1500.0);
-    staff("cook", floor, 0.08, {"restaurant"}, 2, true, 2000.0);
-    staff("clerk", floor, 0.15, {"supermarket", "shop"}, 2, true, 1500.0);
-    staff("bartender", floor, 0.05, {"bar", "club"}, 2, true, 2000.0);
-    return c;
+        return c;
+    }();
+    return catalog;
 }
 
 GoalTable builtinDayTable(const std::string& name) {

@@ -13,6 +13,7 @@
 #include "brain/brain_states.h"
 #include "../../engine/components.h"   // CityMarker, CityResident, CityHousehold
 #include "../../engine/script_assets.h"
+#include "../../hash.h"
 #include "../../log.h"
 #ifdef RT_ENABLE_SCRIPTING
 #include "../../engine/scripting/script_vm.h"
@@ -76,6 +77,10 @@ constexpr Real kMillis = 1000.0;
 // A ROLE'S DAY WITH NOWHERE TO GO, OR NO WAY THERE, tries again after this many hours of the sim's clock (ADR-0491):
 // the person stays in the state the table falls back to (home, work) for a quarter of an hour, not a tick.
 constexpr double kDayRetryHours = 0.25;
+// A FIRM ENTRY PUT OFF (needs.lua keep, ADR-0688) is asked again this much later; a loose end declined at home
+// (needs.lua gap) is not asked again sooner than this.
+constexpr double kPutOffHours = 1.0;
+constexpr double kGapAgainHours = 0.5;
 // HOW MUCH ATTENTION A PERSON GETS (ADR-0493; one-brain plan, step 4): near the player (the sim's tier centre) they are
 // NEAR -- skills move their body every tick; farther they are FAR -- no skill, their state ends by the brain's clock
 // and they are visited only when it is due or an event comes. Raised inside the level's pedPromoteRadius, lowered
@@ -162,6 +167,14 @@ struct CityBrain::Impl {
         }
     };
     void weigh(AgentId who, const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights);
+#ifdef RT_ENABLE_SCRIPTING
+    // needs.lua's `person` for them now (their meters, marks and traits)
+    engine::NeedsScore::Person needsPerson(AgentId who, const Agent& a, const std::string& want) const;
+#endif
+    // THE AGENDA'S TWO CHOICES (ADR-0688): do they keep this firm entry now (needs.lua keep, rolled per person and
+    // hour), and which meter's loose end at home do they go out for ("": none; needs.lua gap)?
+    bool keepsFirm(AgentId who, const Agent& a, const GoalState& s);
+    std::string looseEnd(AgentId who, const Agent& a, Real freeHours);
     // ARRIVED AT A STOP (ADR-0680): what its activity refills (activities.lua `refills`) is added to their meters
     void refill(AgentId who, int activity);
     brain::BehaviourSet behaviours;
@@ -253,6 +266,8 @@ struct CityBrain::Impl {
         brain::Detail level = brain::Detail::Near;
         bool unseen = false;   // in a state they are out of sight in (showBody)
         bool waitingToSetOut = false;   // in the machine's planning queue (ADR-0529)
+        int8_t looseEnd = -1;           // the meter their loose end is for (needs.lua gap; ADR-0688), -1: none
+        double gapAskedAt = -1e9;       // (the sim's total hours) when a loose end was last asked about and declined
         uint64_t setOutTick = 0;        // the brain tick their day last began a trip (not read again that tick)
         BrainTime farWalkSince = brain::kNever;   // the walk whose route the crowd draws them along (farWalkDrawn)
         // the places (marker indices) they have found no way to, with every way they had to try ruled out (tickChoice)
@@ -1892,17 +1907,7 @@ void CityBrain::Impl::weigh(AgentId who, const Agent& a, const std::string& want
     weights.assign(rows.size(), 0.0);
 #ifdef RT_ENABLE_SCRIPTING
     const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-    engine::NeedsScore::Person p;
-    p.want = want;
-    p.role = sim.roleName(a);
-    p.hour = sim.clockHours_;
-    const double now = sim.clockTotalHours_;
-    const citysim::NeedsCatalog& c = needs.catalog();
-    for (std::size_t n = 0; n < c.needs.size(); ++n) {
-        p.meters.push_back({c.needs[n].name, needs.value(who, static_cast<int>(n), now)});
-        p.lows.push_back({c.needs[n].name, c.needs[n].low});
-    }
-    for (std::size_t t = 0; t < c.traits.size(); ++t) p.traits.push_back({c.traits[t].name, needs.trait(who, static_cast<int>(t))});
+    const engine::NeedsScore::Person p = needsPerson(who, a, want);
     std::string err;
     score.score(p, sim.activityCatalog(), rows, weights, &err);
     if (!err.empty() && !scoreFailed) {
@@ -1913,6 +1918,67 @@ void CityBrain::Impl::weigh(AgentId who, const Agent& a, const std::string& want
     cost.chooseMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
 #else
     (void)who; (void)a; (void)want;
+#endif
+}
+
+#ifdef RT_ENABLE_SCRIPTING
+engine::NeedsScore::Person CityBrain::Impl::needsPerson(AgentId who, const Agent& a, const std::string& want) const {
+    engine::NeedsScore::Person p;
+    p.want = want;
+    p.role = sim.roleName(a);
+    p.hour = sim.clockHours_;
+    const double now = sim.clockTotalHours_;
+    const citysim::NeedsCatalog& c = needs.catalog();
+    if (who >= needs.people()) return p;   // (a warm start: no meters yet)
+    for (std::size_t n = 0; n < c.needs.size(); ++n) {
+        p.meters.push_back({c.needs[n].name, needs.value(who, static_cast<int>(n), now)});
+        p.lows.push_back({c.needs[n].name, c.needs[n].low});
+    }
+    for (std::size_t t = 0; t < c.traits.size(); ++t) p.traits.push_back({c.traits[t].name, needs.trait(who, static_cast<int>(t))});
+    return p;
+}
+#endif
+
+bool CityBrain::Impl::keepsFirm(AgentId who, const Agent& a, const GoalState& s) {
+#ifdef RT_ENABLE_SCRIPTING
+    if (who >= needs.people() || !score.loaded()) return true;
+    std::string err;
+    const double chance = score.keep(needsPerson(who, a, goalWant(s).empty() ? std::string("work") : goalWant(s)),
+                                     s.target == GoalTarget::Work ? "work" : "campus", 1.0, &err);
+    if (!err.empty() && !scoreFailed) {
+        scoreFailed = true;
+        LOG_WARN << "[citybrain] " << err << " (firm entries are kept)";
+    }
+    // the roll: theirs for this hour of the sim (the same answer asked twice in an hour)
+    const uint32_t hour = static_cast<uint32_t>(std::floor(sim.clockTotalHours_));
+    const double roll = engine::unit24(engine::hashCell(static_cast<uint32_t>(who), hour, 0x6b656570u));   // ("keep")
+    return roll < chance;
+#else
+    (void)who; (void)a; (void)s;
+    return true;
+#endif
+}
+
+std::string CityBrain::Impl::looseEnd(AgentId who, const Agent& a, Real freeHours) {
+#ifdef RT_ENABLE_SCRIPTING
+    if (who >= needs.people() || !score.loaded()) return std::string();
+    // (only someone with a meter below its mark is asked: the rest have no loose end)
+    const double now = sim.clockTotalHours_;
+    bool low = false;
+    for (std::size_t n = 0; n < needs.needCount() && !low; ++n) low = needs.low(who, static_cast<int>(n), now);
+    if (!low) return std::string();
+    engine::NeedsScore::Person p = needsPerson(who, a, "need");
+    p.free = freeHours;
+    std::string err;
+    const std::string want = score.gap(p, &err);
+    if (!err.empty() && !scoreFailed) {
+        scoreFailed = true;
+        LOG_WARN << "[citybrain] " << err << " (no loose ends)";
+    }
+    return want;
+#else
+    (void)who; (void)a; (void)freeHours;
+    return std::string();
 #endif
 }
 
@@ -1968,7 +2034,16 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
             }
             p.waitingToSetOut = false;
             const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-            setOut(who, s);
+            // A LOOSE END'S STOP (ADR-0688): for the meter it was gone out for
+            if (s.want == "need") {
+                GoalState forIt = s;
+                forIt.want = p.looseEnd >= 0 && p.looseEnd < static_cast<int>(needs.needCount())
+                                 ? needs.catalog().needs[static_cast<std::size_t>(p.looseEnd)].name
+                                 : std::string("any");
+                setOut(who, forIt);
+            } else {
+                setOut(who, s);
+            }
             const double setOutMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             cost.setOutMs += setOutMs;
             cost.worstSetOutMs = std::max(cost.worstSetOutMs, setOutMs);
@@ -2039,8 +2114,33 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
     ++cost.restReads;
     GoalEvent events[CitySim::kRestEvents];
     const int n = sim.restEvents(a, s, events);
-    for (int e = 0; e < n; ++e)
-        if (fireDay(who, events[e])) return;
+    for (int e = 0; e < n; ++e) {
+        const int next = t.onEvent(a.goal, events[e]);
+        if (next < 0) continue;
+        // A FIRM ENTRY (ADR-0688): kept now, or put off an hour (late for work; a skipped class)
+        if (t.state(next).firm && !keepsFirm(who, a, t.state(next))) {
+            ++counts.dayPutOff;
+            p.dayAsleep = true;
+            p.daySleptAt = total;
+            p.dayWakeAt = total + kPutOffHours;
+            dayGateOf[who] = p.dayWakeAt;
+            return;
+        }
+        fireDay(who, events[e]);
+        return;
+    }
+    // A LOOSE END (ADR-0688): nothing in their day for a while, at home, and a meter wants seeing to
+    const bool canGoOut = t.onEvent(a.goal, GoalEvent::Need) >= 0;
+    if (canGoOut && total >= p.gapAskedAt + kGapAgainHours) {
+        const std::string want = looseEnd(who, a, sim.hoursUntilRestEvent(a, s, false));
+        if (!want.empty()) {
+            p.looseEnd = static_cast<int8_t>(needs.catalog().need(want));
+            ++counts.dayLooseEnds;
+            fireDay(who, GoalEvent::Need);
+            return;
+        }
+        p.gapAskedAt = total;
+    }
     // NOTHING FIRED, AND NOTHING CAN UNTIL A KNOWN TIME (CitySim::hoursUntilRestEvent, the sim's own reckoning). With the
     // clock standing (a held sky) they sleep too: nothing they wait for can come while it stands, and they wake when it
     // runs or jumps past their hour. (They were read every tick instead: on the island with the sky held, 100k rests a
@@ -2049,6 +2149,16 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
     p.dayAsleep = true;
     p.daySleptAt = total;
     p.dayWakeAt = until >= CitySim::kNoRestEvent ? std::numeric_limits<double>::infinity() : total + until;
+    // ...or when another meter runs low, where a loose end could take them out (the ones low already were just asked
+    // about: they are asked again at the day's next wake, so a night's low energy wakes nobody every half hour)
+    if (canGoOut && who < needs.people()) {
+        double lowAt = std::numeric_limits<double>::infinity();
+        for (std::size_t m = 0; m < needs.needCount(); ++m) {
+            const double at = needs.lowAt(who, static_cast<int>(m), total);
+            if (at > total) lowAt = std::min(lowAt, at);
+        }
+        p.dayWakeAt = std::min(p.dayWakeAt, std::max(lowAt, p.gapAskedAt + kGapAgainHours));
+    }
     dayGateOf[who] = p.dayWakeAt;
 }
 
