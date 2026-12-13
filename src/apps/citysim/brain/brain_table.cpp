@@ -256,7 +256,9 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
     t.planBudgetMs = spec.planBudgetMs;
     if (!(spec.planEstimateMs > 0)) return refuse("plan_estimate_ms", "is not above 0");
     t.planEstimateMs = spec.planEstimateMs;
-    t.warmStartHours = spec.warmStartHours;
+    if (spec.replayFromHour >= 24 || (spec.replayFromHour < 0 && spec.replayFromHour != -1))
+        return refuse("replay_from_hour", "must be an hour of the day, 0 up to 24, or -1");
+    t.replayFromHour = spec.replayFromHour;
     if (spec.intents.empty()) return refuse("intents", "is empty");
     for (const IntentSpec& i : spec.intents) {
         if (i.name.empty()) return refuse("intents", "has a row with no name");

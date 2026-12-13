@@ -27,7 +27,7 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "warm_start_hours", "intents",
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "replay_from_hour", "intents",
                                 "events", "states"});
         {
             const int estimate = pushField(bt, "plan_estimate_ms");
@@ -36,9 +36,9 @@ public:
             lua_pop(L, 1);
         }
         {
-            const int warm = pushField(bt, "warm_start_hours");
-            if (lua_type(L, warm) == LUA_TNUMBER) spec.warmStartHours = lua_tonumber(L, warm);
-            else if (!lua_isnil(L, warm)) fail("brain.warm_start_hours", "is " + describe(warm) + ", expected a number of hours");
+            const int warm = pushField(bt, "replay_from_hour");
+            if (lua_type(L, warm) == LUA_TNUMBER) spec.replayFromHour = lua_tonumber(L, warm);
+            else if (!lua_isnil(L, warm)) fail("brain.replay_from_hour", "is " + describe(warm) + ", expected an hour of the day");
             lua_pop(L, 1);
         }
         {

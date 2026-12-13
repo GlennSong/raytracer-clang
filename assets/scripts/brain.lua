@@ -87,12 +87,12 @@ brain = {
   -- a tick (8 before, at 0.3). 0 or left out: no budget.
   plan_budget_ms = 2.4,
   plan_estimate_ms = 0.22,
-  -- A DAY ALREADY UNDER WAY WHEN THE LEVEL STARTS (ADR-0678; Glenn, 2026-12-10: "all of the npcs in saltwood seem to
-  -- start together on one block"): someone whose day had them leave home more than this many hours before the start
-  -- hour begins there already -- at work, at the cafe, on the park bench -- arrived; only those who left in the last
-  -- quarter hour are still on their way out. (Everyone began at home, and every departure since 6:30 set out at once:
-  -- a 73-storey tower's morning through one door.) -1 or left out: everyone starts at home.
-  warm_start_hours = 0.25,
+  -- A DAY ALREADY UNDER WAY WHEN THE LEVEL STARTS (ADR-0693, after ADR-0678; Glenn, 2026-12-10: "all of the npcs in
+  -- saltwood seem to start together on one block"): each role day is played forward from this hour to the start hour,
+  -- and begins where it left them -- at work, back home, at lunch, on the park bench; on a trip, at its end (the rest of
+  -- the trip added to their stay); only those it sent out in the start's last minute set out live. 4:00: before
+  -- anyone's day has begun (the earliest departures are 6:30). -1 or left out: everyone starts at home.
+  replay_from_hour = 4,
 
   intents = {
     { name = "be_at", arrive = "indoors" },

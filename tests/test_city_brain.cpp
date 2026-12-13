@@ -476,6 +476,69 @@ TEST_CASE(level_city_brain_agenda_day) {
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
 }
 
+// THE DAY PLAYED FORWARD AT LOAD (fluid days step 5, replacing ADR-0678). Started at 13:10, each role day is played on
+// its own clock from 4:00 and begun where it left them: workers at work, some back from an errand or out at lunch, the
+// rest at home. Nobody's morning is left over: the first game minute's set-outs are like the minutes after (before
+// ADR-0678 the whole backlog left in the first second). (13:10, not 13:00: shifts end on the hour -- 24 of ci_town's
+// workers at 13:00 -- so an on-the-hour start has a real peak in its first minute, the agenda's, not a backlog.)
+TEST_CASE(level_city_brain_day_played_forward_to_the_start) {
+    const BrainLevel lv = brainLevel();
+    if (leveltests::skippedAsHeavy(lv.file)) return;
+    crowdtest::LoadedCrowd lc(lv.file, [](CitySimConfig& c) {
+        c.brainPeople = -1;
+        c.startHour = 13.0f + 10.0f / 60.0f;
+    });
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    citysim::CitySim& sim = lc.city.simMutable();
+    citysim::CityBrain* bp = sim.brain();
+    CHECK(bp != nullptr && bp->hasResident());
+    if (!bp || !bp->hasResident()) return;
+    const citysim::CityBrain& b = *bp;
+    const auto census = [&](int& atWork, int& home, int& out) {
+        atWork = home = out = 0;
+        for (const citysim::Agent& a : sim.agents()) {
+            if (a.activity == citysim::Activity::AtWork) ++atWork;
+            else if (a.activity == citysim::Activity::AtHome) ++home;
+            else ++out;
+        }
+    };
+    int atWork = 0, home = 0, out = 0;
+    census(atWork, home, out);
+    const citysim::CityBrainCounts begun = b.counts();
+    std::printf("    [replay] %05.2f h at load: %u residents, %u begun away from home, %u trips played | at work %d, at home "
+                "%d, out %d; setting out at the start %u\n", sim.clockHours(), static_cast<unsigned>(b.residentCount()), begun.warmStarted,
+                begun.replayTrips, atWork, home, out, begun.replaySettingOut);
+    
+    CHECK(std::abs(sim.clockHours() - (13.0 + 10.0 / 60.0)) < 0.01);
+    CHECK(begun.replayTrips > 0u && begun.warmStarted > 0u);
+    CHECK(atWork > 0 && atWork > out);
+    // SET-OUTS A MINUTE: the first against the steady ones after it (minutes 4-8). A day under way has people leaving
+    // every minute -- strollers' short loops, lunches ending; the first minute must look like the rest, not a backlog
+    std::vector<unsigned> perMinute;
+    unsigned before = begun.daySetOut;
+    for (int minute = 0; minute < 8; ++minute) {
+        for (int t = 0; t < static_cast<int>(60.0 / kStep + 0.5); ++t) {
+            standPlayerAt(lc.world, lv.player);
+            sim.setTierCenter(lv.player);
+            lc.city.step(lc.world, kStep);
+        }
+        perMinute.push_back(b.counts().daySetOut - before);
+        before = b.counts().daySetOut;
+    }
+    std::string mins;
+    for (unsigned m : perMinute) mins += " " + std::to_string(m);
+    const double steady = (perMinute[3] + perMinute[4] + perMinute[5] + perMinute[6] + perMinute[7]) / 5.0;
+    std::printf("    [replay] set out a minute:%s (steady %.1f)\n", mins.c_str(), steady);
+    // No backlog: before ADR-0678 the first second had the whole morning. Measured at 10:40, 13:10 and 15:10: the first
+    // minute 47-62 against 16-19 a minute steady, the second already steady. The first minute's excess is the replay's
+    // own last minute (those it sent out then set out live: ~30), run by estimated trip times shorter than the live
+    // walks, so more strolls an hour than live.
+    CHECK(perMinute[0] < 4.0 * steady + 10.0);
+    CHECK(perMinute[1] < 2.0 * steady + 10.0);
+    CHECK(b.machine()->counts().errors == 0u);
+}
+
 // THE SIM'S PARALLEL PHASES ARE REPEATABLE (ADR-0560): 1 minute from load (ci_town, or RT_BRAIN_LEVEL's) -- the morning's
 // whole planning queue at work -- three times over, on 1 thread, the default cap (8) and 24, with the same state hash.
 // (RT_REPEAT_MINUTES sets another length.)

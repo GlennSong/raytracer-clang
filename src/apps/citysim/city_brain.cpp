@@ -717,7 +717,18 @@ struct CityBrain::Impl {
     Vec2 farWalkPoint(const Agent& a) const;
     void showBody(AgentId who);
     uint32_t detailTurn = 0;
-    void setOut(AgentId who, const GoalState& s, bool arriveNow = false);
+    void setOut(AgentId who, const GoalState& s);
+    int destinationOf(AgentId who, const GoalState& s, bool& outdoors, bool weigh = true);
+    brain::IntentKind kindAt(AgentId who, bool outdoors) const;
+    // THE DAY PLAYED FORWARD TO THE START HOUR at load (fluid days step 5)
+    void replayDay(AgentId who);
+    double replayTripHours(const Agent& a, Vec2 from, Vec2 to) const;
+    static constexpr int kReplaySteps = 4000;   // (a guard: a stroller's day is a few hundred turns)
+    // A stop of a kind played over without choosing it: this far away, this long (unless its state says), each drawn
+    // per trip (one figure for all set everyone who left together back on their way together) [ESTIMATES]
+    static constexpr double kReplayPickMetresLo = 150.0, kReplayPickMetresHi = 800.0;
+    static constexpr double kReplayPickHoursLo = 0.25, kReplayPickHoursHi = 1.25;
+    static constexpr double kReplayLiveHours = 1.0 / 60.0;   // (a trip begun this close to the start is made live)
     bool fireDay(AgentId who, GoalEvent e);
     void tickChoice(AgentId who);
     void parkInSpace(Car c, PlaceRef space);
@@ -2169,22 +2180,30 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
 }
 
 // A GoTo STATE BEGINS: where it goes, as a marker, and they want to be there.
-void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
+// WHERE A GoTo STATE GOES, as a marker (-1: nowhere): its pick (the venue, seat or group it holds, the park seat) or
+// its fixed target. `outdoors`: the pick is out of doors (a park, a seat, a track, a group's area). Both a set-out and
+// the day played forward at load (replayDay) ask it.
+int CityBrain::Impl::destinationOf(AgentId who, const GoalState& s, bool& outdoors, bool weigh) {
     Person& p = people[who];
     Agent& a = agentOf(who);
     int marker = -1;
     p.dayVenue = -1;
-    // (on their way: the commute is from home again once they get there, or is the trip they are now making)
-    a.awayCommuteSeconds = 0;
-    sim.releaseSeat(a);   // (off the seat or out of the group they were at: ADR-0512)
-    const int origin = sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
+    outdoors = false;
+    // (a fixed place -- home, work, their own shop -- needs no pick: none of the search below, which a set-out to work
+    // and the day played forward at load paid for every trip: the island's load spent seconds in nearestNode alone)
+    const std::string want = goalWant(s);
+    const bool fixed = want.empty() || (s.target == GoalTarget::Shop && sim.catalog_.find(want) < 0);
+    if (fixed) {
+        a.tripVenue = -1;
+        a.outingTo = -1;
+    }
+    const int origin = fixed || sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
     // (weighed by their meters -- except at a warm start, set out before anyone's meters are begun: the plain weighing)
     const Impl::Scorer scorer(*this, who);
-    const ActivityScorer* weigher = who < needs.people() ? &scorer : nullptr;
+    const ActivityScorer* weigher = weigh && who < needs.people() ? &scorer : nullptr;
     std::string why;
-    const int picked = origin >= 0 ? sim.choosePickedNode(a, origin, s, weigher, &why) : -1;
+    const int picked = !fixed && origin >= 0 ? sim.choosePickedNode(a, origin, s, weigher, &why) : -1;
     if (!why.empty()) p.lastChoice = why;
-    bool outdoors = false;   // the pick is out of doors: a park, a seat, a track, a group's area
     if (picked >= 0) {
         // (the pick's seat or place in a group, if it held one, is theirs from now: they go to it, ADR-0512)
         const int v = a.tripVenue;
@@ -2223,6 +2242,28 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     } else if (s.target == GoalTarget::Shop) {
         marker = a.shopPlace != kNoPlace ? markerForPlace(a.shopPlace) : markerForNode(a.shop);
     }
+    return marker;
+}
+
+// WHAT THEY WANT AT THE PLACE (ADR-0512): on the pick's seat or track (use_spot), in its group (join_group), outside at
+// a park (be_outside_at); else their own intent, indoors at a place
+brain::IntentKind CityBrain::Impl::kindAt(AgentId who, bool outdoors) const {
+    const Agent& a = sim.agents_[static_cast<std::size_t>(people[who].agent)];
+    if (a.session >= 0 && groupIntent >= 0) return static_cast<brain::IntentKind>(groupIntent);
+    if (a.tripSeat >= 0 && spotIntent >= 0) return static_cast<brain::IntentKind>(spotIntent);
+    if (outdoors && outsideIntent >= 0) return static_cast<brain::IntentKind>(outsideIntent);
+    return people[who].intentKind;
+}
+
+// A GoTo STATE BEGINS: where it goes, as a marker, and they want to be there.
+void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
+    Person& p = people[who];
+    Agent& a = agentOf(who);
+    // (on their way: the commute is from home again once they get there, or is the trip they are now making)
+    a.awayCommuteSeconds = 0;
+    sim.releaseSeat(a);   // (off the seat or out of the group they were at: ADR-0512)
+    bool outdoors = false;
+    const int marker = destinationOf(who, s, outdoors);
     if (marker < 0) {
         ++counts.dayNowhere;
         a.outingTo = -1;
@@ -2244,26 +2285,203 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     p.dayMarker = marker;
     a.activity = s.activity;
     needs.setActivity(who, a.activity, sim.clockTotalHours_);
-    // WHAT THEY WANT AT IT (ADR-0512): on the pick's seat or track (use_spot), in its group (join_group), outside at a
-    // park (be_outside_at); else their own intent, indoors at a place
-    brain::IntentKind kind = p.intentKind;
-    if (a.session >= 0 && groupIntent >= 0) kind = static_cast<brain::IntentKind>(groupIntent);
-    else if (a.tripSeat >= 0 && spotIntent >= 0) kind = static_cast<brain::IntentKind>(spotIntent);
-    else if (outdoors && outsideIntent >= 0) kind = static_cast<brain::IntentKind>(outsideIntent);
-    if (!arriveNow) {
-        machine->setIntent(who, kind, to);
+    machine->setIntent(who, kindAt(who, outdoors), to);
+}
+
+// THE DAY PLAYED FORWARD TO THE START HOUR (ADR-0693, fluid days step 5; replaces ADR-0678). At load every role
+// day begins at home at its first state. Their own day is run on a clock of its own from `replay_from_hour` (brain.lua)
+// to the level's start, without moving anyone: a rest lasts until its day says (CitySim::hoursUntilRestEvent, then its
+// events), a trip takes its estimate (their own commute's pace over the straight line, as ADR-0690's errand stop; walking
+// pace with no commute), each arrival is read as tickRoleDay reads one (how long they stay). Places are chosen by the
+// same picker as a set-out (destinationOf), but a stop of a kind (lunch, an outing) only for the one the start finds
+// them at; one left before the start is spent as an estimate, not chosen. At the start: resting somewhere, they are put
+// there arrived, the time spent there already counted; on a trip, at its end, arrived (a little early); only those who
+// set out in the start's last minute set out live. Not played: meters (begun after, from what they are doing), and the
+// firm entries' put-offs (everyone keeps them in the replay); a loose end wants "any". [ESTIMATES: the trip times, a
+// skipped stop's 150-800 m and 15-75 minutes]
+void CityBrain::Impl::replayDay(AgentId who) {
+    if (table.replayFromHour < 0 || who >= people.size()) return;
+    Person& p = people[who];
+    Agent& a = agentOf(who);
+    const GoalTable& t = sim.tableFor(a);
+    const Real startHour = sim.clockHours_;
+    const double startTotal = sim.clockTotalHours_;
+    const double back = std::fmod(static_cast<double>(startHour) - table.replayFromHour + 48.0, 24.0);
+    if (back < 1e-6 || p.homeMarker < 0) return;
+    struct ClockBack {
+        CitySim& s;
+        Real hour;
+        double total;
+        ~ClockBack() {
+            s.clockHours_ = hour;
+            s.clockTotalHours_ = total;
+        }
+    } restore{sim, startHour, startTotal};
+    // (the hour of day from the start's hour, not from the running total: at load the total need not agree with it --
+    // 0 at a 13:00 start)
+    const auto setClock = [this, startHour, startTotal](double total) {
+        sim.clockTotalHours_ = total;
+        Real h = static_cast<Real>(std::fmod(static_cast<double>(startHour) + (total - startTotal), 24.0));
+        if (h < 0) h += 24;
+        sim.clockHours_ = h;
+    };
+    double h = startTotal - back;
+    int at = p.homeMarker;
+    bool outdoors = false;
+    bool settingOut = false;
+    // A STOP OF A KIND (a pick: lunch, an outing) is not chosen while it is played over: only its estimate is spent
+    // (kReplayPickMetres away, kReplayPickHours long unless its state says). The place is chosen, by the real picker,
+    // only for the stop the start finds them at: `pendingPick`, its GoTo state. (Picking every stop of the morning for
+    // real cost the island 16 s at load.)
+    int pendingPick = -1;
+    double pendingOwed = 0;   // (its trip's rest, still under way at the start: added to the stay there)
+    for (int step = 0; step < kReplaySteps && h < startTotal; ++step) {
+        setClock(h);
+        if (a.goal < 0 || a.goal >= t.stateCount()) break;
+        const GoalState& s = t.state(a.goal);
+        if (s.action == GoalAction::GoTo) {
+            pendingPick = -1;
+            const int goTo = a.goal;
+            GoalState forIt = s;
+            if (s.want == "need") forIt.want = "any";   // (a loose end: whatever they would want; no meters in a replay)
+            const std::string want = goalWant(forIt);
+            const bool pick = !want.empty() && !(forIt.target == GoalTarget::Shop && sim.catalog_.find(want) < 0);
+            int to = -1;
+            double tripHours = 0;
+            if (pick) {
+                tripHours = replayTripHours(a, Vec2(0, 0), Vec2(static_cast<Real>(sim.jitterHours(a, kReplayPickMetresLo, kReplayPickMetresHi)), 0));
+            } else {
+                a.pos = markers[static_cast<std::size_t>(at)].stand;
+                sim.releaseSeat(a);
+                to = destinationOf(who, forIt, outdoors);
+                if (to < 0) {
+                    if (!fireDay(who, GoalEvent::NoRoute)) break;
+                    h = std::max(h, p.dayRetryAt);
+                    continue;
+                }
+                tripHours = replayTripHours(a, markers[static_cast<std::size_t>(at)].stand, markers[static_cast<std::size_t>(to)].stand);
+            }
+            if (h + kReplayLiveHours > startTotal) {
+                // SETTING OUT AT THE START (left in its last minute): they set out live, from where they are. Anyone
+                // further along is put at the trip's end, a little early -- set out live, everyone on their way at the
+                // start (a half-way rule: 127 of ci_town's 1823 at 13:00) all leave in its first minute, a backlog
+                a.outingTo = -1;
+                a.tripVenue = -1;
+                a.tripActivity = -1;
+                p.dayVenue = -1;
+                sim.releaseSeat(a);
+                settingOut = true;
+                ++counts.replaySettingOut;
+                break;
+            }
+            // (a trip still under way at the start is put at its end early: the rest of it is added to the stay there,
+            // so they leave it when they would have -- else a stroller's two-minute pause, begun early, ended in the
+            // start's first minute for every stroller on the island)
+            const double owed = std::max(0.0, h + tripHours - startTotal);
+            h = std::min(h + tripHours, startTotal);
+            setClock(h);
+            ++counts.replayTrips;
+            if (pick) {
+                pendingPick = goTo;
+                pendingOwed = owed;
+                if (!fireDay(who, GoalEvent::Arrived)) break;
+                a.restDwell = t.state(a.goal).dwellHours > 0 ? 0.0f : static_cast<float>(sim.jitterHours(a, kReplayPickHoursLo, kReplayPickHoursHi));
+                continue;
+            }
+            // ARRIVED at a fixed place, read as tickRoleDay reads an arrival: how long they stay
+            a.restDwell = s.target == GoalTarget::Outing ? static_cast<float>(sim.jitterHours(a, 0.01, 0.04)) : 0.0f;
+            a.atActivity = -1;
+            a.tripActivity = -1;
+            a.outingTo = -1;
+            at = to;
+            fireDay(who, GoalEvent::Arrived);
+            const Real stayThere = a.restDwell > 0 ? a.restDwell : t.state(a.goal).dwellHours;
+            if (owed > 0 && stayThere > 0) a.restDwell = static_cast<float>(stayThere + owed);
+            continue;
+        }
+        // RESTING: what is due now fires, as a live tick reads it (an arrival's next tick; a boundary just reached)
+        GoalEvent events[CitySim::kRestEvents];
+        const int n = sim.restEvents(a, s, events);
+        bool fired = false;
+        for (int e = 0; e < n && !fired; ++e) fired = fireDay(who, events[e]);
+        if (fired) continue;
+        // ...else on to their day's next turn of the clock (CitySim::hoursUntilRestEvent; no noon look -- that is for
+        // loose ends, not played). A stay already over with nowhere to go yet (DwellDone with no way out of the state
+        // until a window opens) is left out: its end is now, every time asked
+        const float dwellWas = a.restDwell;
+        const Real stay = a.restDwell > 0 ? a.restDwell : s.dwellHours;
+        GoalState noStay = s;
+        if (stay > 0 && a.goalHours >= stay) {
+            noStay.dwellHours = 0;
+            a.restDwell = 0;
+        }
+        const Real until = sim.hoursUntilRestEvent(a, noStay, false);
+        a.restDwell = dwellWas;
+        if (until >= CitySim::kNoRestEvent) {
+            a.goalHours += static_cast<float>(startTotal - h);
+            h = startTotal;
+            break;
+        }
+        // (at least a minute on: a boundary met to the second fires on the next pass, as on a live tick)
+        const double wait = std::min(std::max(static_cast<double>(until), 1.0 / 60.0), startTotal - h);
+        h += wait;
+        a.goalHours += static_cast<float>(wait);
+    }
+    setClock(startTotal);
+    if (pendingPick >= 0 && !settingOut) {
+        // THE STOP OF A KIND THE START FINDS THEM AT, chosen now from where they set out for it, and its own length;
+        // the time spent there so far is the same share of the real length as it was of the estimate (else a visit
+        // shorter than the estimate is over at once, and they all leave in the first minute)
+        const double estimated = a.restDwell > 0 ? a.restDwell : t.state(a.goal).dwellHours;
+        const double share = estimated > 0 ? std::min(1.0, a.goalHours / estimated) : 0.0;
+        a.pos = markers[static_cast<std::size_t>(at)].stand;
+        sim.releaseSeat(a);
+        GoalState forIt = t.state(pendingPick);
+        if (forIt.want == "need") forIt.want = "any";
+        // (the plain weighing: nobody's meters are begun at load, ADR-0693)
+        const int to = destinationOf(who, forIt, outdoors, false);
+        if (to >= 0) {
+            a.restDwell = p.dayVenue >= 0 || a.tripActivity >= 0 ? static_cast<float>(sim.visitHours(a))
+                          : forIt.target == GoalTarget::Outing ? static_cast<float>(sim.jitterHours(a, 0.01, 0.04))
+                                                               : 0.0f;
+            a.atActivity = a.tripActivity;
+            a.tripActivity = -1;
+            a.outingTo = -1;
+            at = to;
+            const double real = a.restDwell > 0 ? a.restDwell : t.state(a.goal).dwellHours;
+            if (real > 0) a.goalHours = static_cast<float>(share * real);
+            if (real > 0 && pendingOwed > 0) a.restDwell = static_cast<float>(real + pendingOwed);
+        }
+    }
+    p.dayRetryAt = 0;
+    if (at == p.homeMarker) {   // (at home, as they began: the body and the brain are there already)
+        a.pos = spotAt(markers[static_cast<std::size_t>(at)], spotFor(at, who));
         return;
     }
-    // ALREADY THERE (ADR-0678): on their spot at the marker, arrived; their day reads them arrived at its next turn
-    const BrainMarker& m = markers[static_cast<std::size_t>(marker)];
-    a.pos = spotAt(m, spotFor(marker, who));
+    // WHERE THE DAY LEFT THEM: on their spot at the marker, arrived there (setting out from it, when on their way)
+    takeSpot(at, who);
+    const PlaceRef there = markerPlace(at, who);
+    if (!there.valid()) return;
+    const BrainMarker& m = markers[static_cast<std::size_t>(at)];
+    a.pos = spotAt(m, spotFor(at, who));
     a.tickFromPos = a.pos;
     a.heading = unit(m.frontage.on - m.stand, a.heading);
     a.tickFromHeading = a.heading;
     sim.grid_.place(p.agent, a.pos);
-    machine->placeAt(who, kind, to);
-    p.atMarker = marker;
+    machine->placeAt(who, settingOut ? p.intentKind : kindAt(who, outdoors), there);
+    p.atMarker = at;
     ++counts.warmStarted;
+    // ON THE PICK'S SEAT, TRACK OR GROUP (ADR-0512): put on it
+    if (!settingOut && sim.beginSpotUse(a, true)) ++counts.daySpots;
+}
+
+// A TRIP'S TIME IN THE REPLAY: their own commute's pace over the straight line (ADR-0690's rule for an errand's stop),
+// else a walk's (5 km/h over 1.4 times the straight line: travel.lua walk's speed and detour). Hours.
+double CityBrain::Impl::replayTripHours(const Agent& a, Vec2 from, Vec2 to) const {
+    const Real metres = (to - from).length();
+    const Real fromHome = (a.workDoor - a.homeDoor).length();
+    if (a.commuteSeconds > 0 && fromHome > 1.0) return a.commuteSeconds * metres / fromHome / 3600.0;
+    return metres * 1.4 / (5000.0 / 3600.0) / 3600.0;
 }
 
 // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4). Their day chose a place of a kind at setting out (a cafe, a
@@ -2729,6 +2947,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     im.machine->traceTo(&im.traceAll);
 
     // THE PEOPLE, each standing on their own spot at their home marker, the brain's to move from now on
+    double replayMs = 0;   // (the days played forward: step 5)
     for (std::size_t r = 0; r < residents.size(); ++r) {
         const engine::CityResident& resident = residents[r];
         Impl::Person& person = im.people[r];
@@ -2781,17 +3000,10 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             a.tripVenue = -1;
             a.tripActivity = -1;
             a.activity = Agent::Activity::AtHome;
-            // A DAY ALREADY UNDER WAY (ADR-0678): left home more than warm_start_hours before the start hour -- they are
-            // there now, arrived, not walking out of their door with everyone else who left since dawn
-            if (im.table.warmStartHours >= 0 && a.home != a.work && sim.inWorkWindow(a)) {
-                const Real since = std::fmod(sim.clockHours_ - sim.departWorkHour(a) + 48.0, 24.0);
-                const GoalTable& t = sim.tableFor(a);
-                const int out = t.onEvent(a.goal, GoalEvent::DepartWork);
-                if (since > im.table.warmStartHours && out >= 0 && t.state(out).action == GoalAction::GoTo) {
-                    im.fireDay(id, GoalEvent::DepartWork);
-                    im.setOut(id, t.state(a.goal), true);
-                }
-            }
+            // A DAY ALREADY UNDER WAY: played forward to the start hour, and begun where it left them (step 5)
+            const std::chrono::steady_clock::time_point r0 = std::chrono::steady_clock::now();
+            im.replayDay(id);
+            replayMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - r0).count();
         }
         line += "; " + resident.name + " is the sim's agent " + std::to_string(person.agent) + ", at home at \"" + resident.home + "\"" +
                 (person.household >= 0 ? " in household " + im.households[static_cast<std::size_t>(person.household)].name
@@ -2814,7 +3026,8 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     }
     if (im.counts.warmStarted > 0)
         LOG_INFO << "[brain] " << im.counts.warmStarted << " of " << im.people.size()
-                 << " residents begin already where their day sent them (left home before the start hour, ADR-0678)";
+                 << " residents begin where their day, played forward to the start hour, left them (fluid days step 5; "
+                 << im.counts.replayTrips << " trips played in " << static_cast<int>(replayMs) << " ms)";
     if (report) *report = line;
     return true;
 }

@@ -31744,3 +31744,51 @@ few of a kind only on arrival would mean a picker that searches round the destin
 (the activity rows' distance bands are measured from where a person sets out). The ci_town brain test's people are far
 from its player, so neither choice fires there; the brain lab covers both on real roads. Far drivers never near: they
 park by the clock, taking the space or the next one at arrival, as before.
+
+## ADR-0693: The day played forward at load: each role day is run from 4:00 to the start hour and begun where it left them (fluid days step 5)
+
+**What it does.** When a level starts at, say, 13:10, nobody is at home waiting for a morning that already happened.
+Each resident's own day is played from 4:00 to 13:10 on a clock of its own, without moving anyone, and they begin
+where it left them: at work, back home, out at lunch, on a stroll. Replaces ADR-0678's one rule (anyone whose day sent
+them out more than a quarter hour before the start begins at work, arrived).
+
+**Glossary.**
+- *Role day*: a person's GoalTable, the states (AtHome, ToWork, AtWork, OnBreak...) and the events between them.
+- *Stop of a kind*: a stop chosen by activity (lunch, an outing), not a fixed place (home, work).
+- *Replay*: playing a day forward at load on a private clock (`CityBrain::Impl::replayDay`).
+
+**How.**
+- brain.lua `replay_from_hour = 4` (was `warm_start_hours`). -1: off, everyone starts at home.
+- A rest fires what is due now (`CitySim::restEvents`, first one with a way out, as a live tick), else jumps to the
+  next turn of its clock (`hoursUntilRestEvent`, no noon look). A stay already over with no way out yet (DwellDone
+  before a window opens) is left out of that jump, else it is "now" forever.
+- A trip takes an estimate: the person's commute pace over the straight line (ADR-0690's rule), else a walk
+  (5 km/h, 1.4 detour).
+- A fixed place (work, home) is found as a set-out finds it (`destinationOf`, split out of `setOut`). A stop of a kind
+  is not chosen while played over (picking every stop of the morning cost the island 16 s at load); it is spent as an
+  estimate drawn per trip (150-800 m, 15-75 minutes unless its state says), and chosen with the real picker only for
+  the stop the start finds them at, the time spent there scaled to its real length.
+- At the start: resting, they are put there arrived; on a trip, at its end, a little early, the rest of the trip
+  added to their stay (else every stroller's two-minute pause ended in the first minute); only a trip begun in the
+  start's last minute sets out live.
+- Not played: meters (begun after, from what they are doing), loose ends (a `need` stop wants "any"), firm entries'
+  put-offs.
+
+**Measured.** ci_town, 1,823 residents: 19-49 ms. The island (113,384; 28,064 begun away from home, 72,657 trips
+played): first version 16 s (every stop picked); picking only the stop they are at, 8.1 s; no walk-point search for a
+fixed place (`destinationOf` skips it, live set-outs too), 7.3 s. Of that, 6.2 s is the final picks themselves (the
+island's picker, ~0.4 ms a pick; the meters' weighing is not the cost, it is off here anyway: nobody's meters are begun).
+OWED to step 6 (far people on a coarse agenda): a far person's stop need not be chosen until they come near or leave it. Set-outs a minute after the start, 10:40 / 13:10 / 15:10: first
+minute 62 / 58 / 47, then 16-19 steady from the second minute. The first minute's excess is the replay's own last
+minute (~30 set out live), run by trip estimates shorter than the live walks.
+
+**Bugs met on the way (kept here because they will recur in any replay).**
+- The hour of day must come from the start's hour, not the running total (0 at load).
+- A half-way rule (trips under half done restart live) made the start a backlog: 127 of 1,823 in the first minute.
+- One estimate for every skipped stop put everyone who left together back on the road together.
+- Firing only after a jump skipped any boundary the jump landed on: people stayed home all day.
+
+**Test.** `level_city_brain_day_played_forward_to_the_start` (test_city_brain): ci_town at 13:10; people begun away,
+trips played, more at work than out, the first minute under 4x steady, the second under 2x.
+
+**Estimates.** Trip times, the skipped stop's ranges, the last-minute live window.
