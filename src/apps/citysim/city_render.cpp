@@ -3988,14 +3988,33 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         nearKindsSent_ = nearCrowd_.kindsVersion;
         nearPosedSent_ = nearCrowd_.posedVersion - 1;   // (the runs laid again: the records sent again too)
     }
-    if (nearCrowd_.posedVersion != nearPosedSent_) {
-        ctx.renderer.setCrowdPosed(nearCrowd_.posed);
+    // THE CLIPS the near people are posed by (ADR-0691), when one was added
+    if (nearCrowd_.clipsVersion != nearClipsSent_) {
+        ctx.renderer.setCrowdClips(nearCrowd_.clipFrames, nearCrowd_.clips);
+        nearClipsSent_ = nearCrowd_.clipsVersion;
+    }
+    // the tick records and the step records (ADR-0691), as one list, when either changed
+    const bool newTick = nearCrowd_.posedVersion != nearPosedSent_;
+    if (newTick || nearCrowd_.steppedVersion != nearSteppedSent_) {
+        nearSent_.assign(nearCrowd_.posed.begin(), nearCrowd_.posed.end());
+        nearSent_.insert(nearSent_.end(), nearCrowd_.stepped.begin(), nearCrowd_.stepped.end());
+        ctx.renderer.setCrowdPosed(nearSent_, newTick);
         nearPosedSent_ = nearCrowd_.posedVersion;
+        nearSteppedSent_ = nearCrowd_.steppedVersion;
     }
     {
         const Real period = sim_.tickPeriod();
-        const Real behind = (1.0 - std::clamp(ctx.interpolation, 0.0, 1.0)) * ctx.clock.fixedStep();
-        ctx.renderer.setCrowdPosedClock(static_cast<float>(tickSlideFraction(sim_.secondsSinceTick() - behind, period)));
+        const Real alpha = std::clamp(ctx.interpolation, 0.0, 1.0);
+        const Real behind = (1.0 - alpha) * ctx.clock.fixedStep();
+        // the step records' slide: the frame's own blend between the last two steps (the entities'), and last frame's in
+        // this step's terms -- one less for each step since (ADR-0691)
+        const float stepFrac = static_cast<float>(alpha);
+        const float stepPrev = stepFracValid_ ? stepFracLast_ - static_cast<float>(nearCrowd_.steps - stepsAtFrame_) : stepFrac;
+        stepFracLast_ = stepFrac;
+        stepsAtFrame_ = nearCrowd_.steps;
+        stepFracValid_ = true;
+        ctx.renderer.setCrowdPosedClock(static_cast<float>(tickSlideFraction(sim_.secondsSinceTick() - behind, period)), stepFrac,
+                                        stepPrev);
     }
     crowdDrawnSeen_ = static_cast<int>(ctx.renderer.crowdDrawn());
 }

@@ -91,8 +91,9 @@ public:
     void setCrowdRoutes(const std::vector<uint32_t>& pairs, std::size_t firstChanged) override;
     void setCrowdAgents(const std::vector<CrowdAgent>& agents, const std::vector<uint32_t>& dirty, bool all) override;
     void setCrowdClock(float simSeconds) override;
-    void setCrowdPosed(const std::vector<CrowdPosed>& posed) override;
-    void setCrowdPosedClock(float tickFraction) override;
+    void setCrowdPosed(const std::vector<CrowdPosed>& posed, bool newTick) override;
+    void setCrowdPosedClock(float tickFraction, float stepFraction, float stepPrevFraction) override;
+    void setCrowdClips(const std::vector<float>& frames, const std::vector<CrowdClip>& clips) override;
     void queryRainCover(const std::vector<RainQuery>& nearestFirst) override;   // (ADR-0616)
     std::vector<RainAnswer> rainCoverAnswers() override;
     uint32_t crowdTravellers() const override;

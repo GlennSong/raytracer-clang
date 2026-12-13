@@ -6,7 +6,7 @@
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment, distToPolyline
 #include "../src/apps/citysim/city_render.h"
-#include "../src/apps/citysim/city_meshes.h"   // kitPoseIndex
+#include "../src/apps/citysim/city_meshes.h"   // kitStride, kitAnimTo, the GPU kit
 #include "../src/apps/citysim/city_vehicles.h"   // promotedLamps (pure mapping)
 #include "../src/engine/asset_manager.h"
 #include "../src/engine/block_body.h"   // skinnedLimb
@@ -561,24 +561,28 @@ TEST_CASE(player_outfit_is_reserved_and_distinct) {
 }
 
 TEST_CASE(kit_walkers_stand_only_after_being_still) {
-    // The kit's stand pose is a different shape from any stride pose (arms down), so a walker whose speed dips under
-    // the walking threshold for a tick -- easing round someone -- must hold its stride, not flash to standing and back
-    // ("the people still flicker", 2026-12-11). Only kKitStandAfter seconds still makes it stand.
+    // The kit's stand is a different shape from any stride (arms down), so a walker whose speed dips under the walking
+    // threshold for a tick -- easing round someone -- must hold its stride, not flash to standing and back ("the people
+    // still flicker", 2026-12-11). Only kKitStandAfter seconds still makes it stand.
     Real phase = 0.3, still = 0.0;
     const Real tick = 1.0 / 30.0;
-    const int walking = kitPoseIndex(phase, still, kStrideLength, tick);
-    CHECK(walking >= 1);
-    // a dip of a few ticks: the same pose held, the phase frozen
-    for (int i = 0; i < 5; ++i) CHECK(kitPoseIndex(phase, still, 0.0, tick) == walking);
+    KitClipTime walking, held;
+    CHECK(kitStride(phase, still, kStrideLength, tick, kKitAdult, kStrideLength, 0, walking));
+    CHECK(walking.clip == "walk");
+    // a dip of a few ticks: the same moment of the stride held, the phase frozen
+    for (int i = 0; i < 5; ++i) {
+        CHECK(kitStride(phase, still, 0.0, tick, kKitAdult, kStrideLength, 0, held));
+        CHECK(held.clip == "walk" && held.seconds == walking.seconds);
+    }
     // walking again resets the clock: another short dip still holds
-    CHECK(kitPoseIndex(phase, still, kStrideLength, tick) >= 1);
-    CHECK(kitPoseIndex(phase, still, 0.0, tick) >= 1);
-    // still long enough: it stands
-    int pose = -1;
-    for (int i = 0; i < 30; ++i) pose = kitPoseIndex(phase, still, 0.0, tick);
-    CHECK(pose == 0);
-    // a stride never lands on 0 while walking
-    for (int i = 0; i < 200; ++i) CHECK(kitPoseIndex(phase, still, kStrideLength, tick) >= 1);
+    CHECK(kitStride(phase, still, kStrideLength, tick, kKitAdult, kStrideLength, 0, held));
+    CHECK(kitStride(phase, still, 0.0, tick, kKitAdult, kStrideLength, 0, held));
+    // still long enough: it stands (the caller picks the stand or a loop)
+    bool striding = true;
+    for (int i = 0; i < 30; ++i) striding = kitStride(phase, still, 0.0, tick, kKitAdult, kStrideLength, 0, held);
+    CHECK(!striding);
+    // a stride never stands while walking
+    for (int i = 0; i < 200; ++i) CHECK(kitStride(phase, still, kStrideLength, tick, kKitAdult, kStrideLength, 0, held));
 }
 
 TEST_CASE(kit_walkers_stride_with_their_clip) {
@@ -592,8 +596,88 @@ TEST_CASE(kit_walkers_stride_with_their_clip) {
     }
     Real phase = 0.0, still = 1.0;
     const Real L = kitStrideLength(kKitAdult);
-    kitPoseIndex(phase, still, 1.4, L / 4.0 / 1.4, L);   // a quarter of a stride's distance
+    KitClipTime at;
+    kitStride(phase, still, 1.4, L / 4.0 / 1.4, kKitAdult, L, 0, at);   // a quarter of a stride's distance
     CHECK_APPROX(phase, 0.25, 1e-9);
+    // (the clip's 0 is a quarter of a stride before the engine's: half way through the walk clip)
+    CHECK_APPROX(at.seconds, 0.5 * kitClipDuration(kKitAdult, "walk"), 1e-9);
+}
+
+TEST_CASE(kit_people_fade_from_one_clip_to_the_next) {
+    // ADR-0691: a person plays one clip on (its time running on past the loop's end, so the GPU never sees it run back)
+    // and fades into the next over kKitBlend, the one left held where it was
+    KitAnim a;
+    const Real d = kitClipDuration(kKitAdult, "walk"), dt = 1.0 / 60.0;
+    CHECK(d > 0);
+    kitAnimTo(a, KitClipTime{"walk", 0.9 * d}, d, dt);
+    CHECK(a.clip == kitClipId("walk") && a.from == -1 && a.fade == 1);
+    Real last = a.t;
+    for (Real u : {0.95, 0.02, 0.1}) {   // (round the loop's end)
+        kitAnimTo(a, KitClipTime{"walk", u * d}, d, dt);
+        CHECK(a.t > last);
+        CHECK_APPROX(std::fmod(a.t, d), u * d, 1e-9);
+        last = a.t;
+    }
+    kitAnimTo(a, KitClipTime{"stand", 0}, kitClipDuration(kKitAdult, "stand"), dt);
+    CHECK(a.clip == kitClipId("stand") && a.from == kitClipId("walk"));
+    CHECK_APPROX(a.fromT, last, 1e-12);
+    CHECK(a.fade > 0 && a.fade < 0.2);
+    int steps = 1;
+    while (a.from >= 0 && steps < 100) { kitAnimTo(a, KitClipTime{"stand", 0}, 0, dt); ++steps; }
+    std::printf("    walk -> stand faded in %d steps of 1/60 s\n", steps);
+    CHECK(a.from == -1 && a.fade == 1);
+    CHECK(std::abs(steps * dt - kKitBlend) <= dt * 1.01);
+}
+
+namespace {
+// The kit person as the GPU poses it (mesh.vert skinOf, crowd.comp clipJoint at a frame): its bind pose skinned by the
+// clip's frame `f`, each vertex by its packed joints and weights.
+std::vector<engine::Vec3> gpuPosed(int outfit, int body, const std::string& clip, uint32_t f) {
+    std::vector<float> frames;
+    engine::Renderer::CrowdClip c;
+    std::vector<engine::Vec3> out;
+    if (!kitClipFrames(body, clip, frames, c)) return out;
+    const engine::RenderMesh bind = buildKitSkinMesh(outfit, body);
+    const float* frame = frames.data() + static_cast<std::size_t>(c.firstFrame + f) * engine::Renderer::kCrowdJoints * 12;
+    for (const engine::Vertex& v : bind.vertices) {
+        const uint32_t jw = static_cast<uint32_t>(v.u + 0.5f), ww = static_cast<uint32_t>(v.v + 0.5f);
+        const float w[4] = {(ww & 255u) / 255.0f, ((ww >> 8) & 255u) / 255.0f, ((ww >> 16) & 255u) / 255.0f, 0};
+        float w3 = 1.0f - w[0] - w[1] - w[2];
+        engine::Vec3 p(0, 0, 0);
+        for (int k = 0; k < 4; ++k) {
+            const float wk = k < 3 ? w[k] : std::max(w3, 0.0f);
+            const float* m = frame + ((jw >> (5 * k)) & 31u) * 12;
+            p += engine::Vec3(m[0] * v.position.x + m[1] * v.position.y + m[2] * v.position.z + m[3],
+                              m[4] * v.position.x + m[5] * v.position.y + m[6] * v.position.z + m[7],
+                              m[8] * v.position.x + m[9] * v.position.y + m[10] * v.position.z + m[11]) * wk;
+        }
+        out.push_back(p);
+    }
+    return out;
+}
+}  // namespace
+
+TEST_CASE(kit_people_posed_on_the_gpu_are_the_cpu_ones) {
+    // #407 step 2 (ADR-0691): the near crowd is its bind pose skinned on the GPU by each clip's frames. The same person,
+    // the same moment, posed that way (8-bit weights, the framing folded into the frames) lands where the CPU's posed
+    // person is, vertex for vertex.
+    for (int body : {kKitAdult, kKitChild, kKitElder})
+        for (const char* clip : {"stand", "walk", "run", "talk", "look_about"}) {
+            std::vector<float> frames;
+            engine::Renderer::CrowdClip c;
+            CHECK(kitClipFrames(body, clip, frames, c));
+            CHECK(c.frames >= 1 && c.duration > 0 && std::abs(c.frames / c.fps - c.duration) < 1e-4);
+            for (uint32_t f : {0u, c.frames / 3, c.frames - 1}) {
+                const std::vector<engine::Vec3> gpu = gpuPosed(4, body, clip, f);
+                const engine::RenderMesh cpu = buildKitPersonMesh(4, body, clip, f / c.fps);
+                CHECK(gpu.size() == cpu.vertices.size());
+                Real worst = 0;
+                for (std::size_t v = 0; v < gpu.size() && v < cpu.vertices.size(); ++v)
+                    worst = std::max(worst, (gpu[v] - cpu.vertices[v].position).length());
+                if (f == 0 && body == kKitAdult) std::printf("    %s: worst vertex %.4f m from the CPU's\n", clip, worst);
+                CHECK(worst < 0.01);
+            }
+        }
 }
 
 TEST_CASE(kit_people_rest_on_what_they_rest_on) {
@@ -646,7 +730,7 @@ TEST_CASE(kit_people_rest_on_what_they_rest_on) {
 TEST_CASE(a_chat_talks_on_the_spot) {
     // "I don't know what they're doing" (Glenn, 2026-12-11, a chat ring standing stock still): a role names an idle
     // clip it plays held in its place (activities.lua `idle`, ADR-0686). The chat's talkers have "talk"; the kit
-    // carries it; it runs through kKitIdlePoses poses after the walk's, each a different shape from standing.
+    // carries it; a person plays it on the spot, each moment a different shape from standing.
     {
         engine::ScriptVM vm;
         std::string err;
@@ -666,21 +750,19 @@ TEST_CASE(a_chat_talks_on_the_spot) {
         }
         if (picnic >= 0) CHECK(cat.defs[static_cast<std::size_t>(picnic)].roles.at(0).idles.empty());
     }
-    CHECK(kitIdlePose("no_such_clip", 1.0, kKitAdult) == 0);
+    CHECK(kitIdleClip({"no_such_clip"}, 1.0, kKitAdult, 3u).clip.empty());
     for (const char* clip : {"talk", "listen", "laugh"})
         for (int body : {kKitAdult, kKitChild, kKitElder}) {
-            std::set<int> seen;
-            for (int i = 0; i < 320; ++i) {
-                const int pose = kitIdlePose(clip, 5.0 * i / 320.0, body);
-                CHECK(pose > kWalkPoses && pose < kKitFirstRunPose);
-                seen.insert(pose);
-            }
-            CHECK(static_cast<int>(seen.size()) == kKitIdlePoses);
+            const Real d = kitClipDuration(body, clip);
+            CHECK(d > 0);
+            const KitClipTime at = kitIdleClip({clip}, 1.5 * d, body, 3u);
+            CHECK(at.clip == clip);
+            CHECK_APPROX(at.seconds, 0.5 * d, 1e-9);
             // a hand up, a head thrown back: not the stand
-            const engine::RenderMesh stand = buildKitPersonMesh(3, 0, body);
+            const engine::RenderMesh stand = buildKitPersonMesh(3, body, "stand", 0);
             Real most = 0;
-            for (int pose : seen) {
-                const engine::RenderMesh m = buildKitPersonMesh(3, pose, body);
+            for (int i = 0; i < 16; ++i) {
+                const engine::RenderMesh m = buildKitPersonMesh(3, body, clip, d * i / 16);
                 CHECK(m.vertices.size() == stand.vertices.size());
                 for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
                     most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
@@ -691,10 +773,10 @@ TEST_CASE(a_chat_talks_on_the_spot) {
 }
 
 namespace {
-// The furthest any vertex of `pose` is from the same vertex standing.
-Real fromStand(int outfit, int pose, int body) {
-    const engine::RenderMesh stand = buildKitPersonMesh(outfit, 0, body);
-    const engine::RenderMesh m = buildKitPersonMesh(outfit, pose, body);
+// The furthest any vertex of `clip` at `seconds` is from the same vertex standing.
+Real fromStand(int outfit, const std::string& clip, Real seconds, int body) {
+    const engine::RenderMesh stand = buildKitPersonMesh(outfit, body, "stand", 0);
+    const engine::RenderMesh m = buildKitPersonMesh(outfit, body, clip, seconds);
     Real most = 0;
     for (std::size_t v = 0; v < m.vertices.size() && v < stand.vertices.size(); ++v)
         most = std::max(most, (m.vertices[v].position - stand.vertices[v].position).length());
@@ -712,18 +794,20 @@ TEST_CASE(kit_people_wait_with_loops_from_the_stand) {
     CHECK(std::find(wait->begin(), wait->end(), "look_about") != wait->end());
     for (int body : {kKitAdult, kKitChild, kKitElder}) {
         // the first moment of a turn is (near enough) the stand
-        CHECK(fromStand(5, kitIdlePose(*wait, 0.0, body, 11u), body) < 0.03);
-        // over a minute, more than one loop, and every pose a loop's
-        std::set<int> loops;
+        const KitClipTime first = kitIdleClip(*wait, 0.0, body, 11u);
+        CHECK(fromStand(5, first.clip, first.seconds, body) < 0.03);
+        // over a minute, more than one loop, each a waiting one
+        std::set<std::string> loops;
         for (int i = 0; i < 120; ++i) {
-            const int pose = kitIdlePose(*wait, 0.5 * i, body, 11u);
-            CHECK(pose > kWalkPoses && pose < kKitFirstRunPose);
-            loops.insert((pose - 1 - kWalkPoses) / kKitIdlePoses);
+            const KitClipTime at = kitIdleClip(*wait, 0.5 * i, body, 11u);
+            CHECK(std::find(wait->begin(), wait->end(), at.clip) != wait->end());
+            loops.insert(at.clip);
         }
         CHECK(loops.size() >= 2);
     }
     // the same person, the same moment: the same pose
-    CHECK(kitIdlePose(*wait, 17.3, kKitAdult, 4u) == kitIdlePose(*wait, 17.3, kKitAdult, 4u));
+    const KitClipTime x = kitIdleClip(*wait, 17.3, kKitAdult, 4u), y = kitIdleClip(*wait, 17.3, kKitAdult, 4u);
+    CHECK(x.clip == y.clip && x.seconds == y.seconds);
 }
 
 TEST_CASE(kit_people_run_over_a_brisk_walk) {
@@ -737,20 +821,16 @@ TEST_CASE(kit_people_run_over_a_brisk_walk) {
     }
     Real phase = 0.1, still = 0.0;
     const Real tick = 1.0 / 30.0, L = kitStrideLength(kKitAdult), R = kitRunStrideLength(kKitAdult);
-    CHECK(kitPoseIndex(phase, still, 1.4, tick, L, R) <= kWalkPoses);
-    std::set<int> runs;
-    for (int i = 0; i < 60; ++i) {
-        const int pose = kitPoseIndex(phase, still, 3.0, tick, L, R);
-        CHECK(pose >= kKitFirstRunPose && pose < kKitPoses);
-        runs.insert(pose);
-    }
-    CHECK(static_cast<int>(runs.size()) >= kKitRunPoses / 2);
+    KitClipTime at;
+    CHECK(kitStride(phase, still, 1.4, tick, kKitAdult, L, R, at) && at.clip == "walk");
+    for (int i = 0; i < 60; ++i) CHECK(kitStride(phase, still, 3.0, tick, kKitAdult, L, R, at) && at.clip == "run");
     // no run stride (no clip): it walks however fast it goes
-    CHECK(kitPoseIndex(phase, still, 3.0, tick, L, 0) <= kWalkPoses);
+    CHECK(kitStride(phase, still, 3.0, tick, kKitAdult, L, 0, at) && at.clip == "walk");
     // a running pose bends further from the stand than any walking one
     Real walkMost = 0, runMost = 0;
-    for (int k = 0; k < kWalkPoses; ++k) walkMost = std::max(walkMost, fromStand(2, 1 + k, kKitAdult));
-    for (int k = 0; k < kKitRunPoses; ++k) runMost = std::max(runMost, fromStand(2, kKitFirstRunPose + k, kKitAdult));
+    const Real dw = kitClipDuration(kKitAdult, "walk"), dr = kitClipDuration(kKitAdult, "run");
+    for (int k = 0; k < 16; ++k) walkMost = std::max(walkMost, fromStand(2, "walk", dw * k / 16, kKitAdult));
+    for (int k = 0; k < 16; ++k) runMost = std::max(runMost, fromStand(2, "run", dr * k / 16, kKitAdult));
     std::printf("    furthest from the stand: walk %.2f m, run %.2f m\n", walkMost, runMost);
     CHECK(runMost > walkMost + 0.05);
 }

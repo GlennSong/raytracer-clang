@@ -31616,3 +31616,75 @@ first hour (458 to 462). The crowd's 1/4/24-thread hashes still agree. A unit ca
 - Check-ins at junctions and stops as well as by time; "stuck" (no progress at all) as its own event.
 - Gear changes beyond replanning: park early and walk, get off the bus a stop early.
 
+## ADR-0691: The near crowd is posed on the GPU: clips sampled between their frames, blended, skinned in the vertex shader (#407 step 2)
+
+**What it does.** The people near the camera move smoothly. Each person is drawn from one mesh in its *bind pose* (the
+pose the skeleton was modelled in), and the graphics card poses it every frame from the clip the person plays and how
+far into it they are. Before this, each person was swapped between whole baked meshes, 16 points through each clip,
+changed once per simulation tick with nothing in between. Glenn: "why does it look like claymation?"
+
+**Glossary.**
+- *Clip*: one of the kit's animations (walk, run, stand, talk, look_about...), a joint pose over time.
+- *Skinning*: moving each vertex by a weighted mix of the joints it hangs from (up to four).
+- *Joint palette*: one matrix for each joint for this person at this moment; the vertex shader skins by it.
+- *Tick record / step record*: what the city writes for the graphics card about one person. A tick record is written
+  each simulation tick, for a walker with no physics body (ADR-0528). A step record is written each fixed engine step,
+  for a walker with a body.
+- *Fade*: a crossfade from one clip to the next over `kKitBlend` (0.25 s).
+
+**How.**
+- **The mesh.** `buildKitSkinMesh(outfit, body)` is the dealt person in the bind pose. Each vertex carries its joints
+  and weights in its texture coordinate (`anim::packSkinInfluences`): four joints at 5 bits each, three weights at 8 bits
+  each, and the fourth weight is what makes them sum to one. Both numbers are whole and under 2^24, so a float holds them
+  exactly. The kit material uses no texture, so the texture coordinate is free. A crowd kind is now one person (outfit x
+  body type), flagged `CrowdKind::skinned`, not one pose of one person. Saltwood's start went from 3,044 kinds to 36.
+- **The clips.** `kitClipFrames` samples each clip a body type plays at 30 frames a second. Each frame is 24 joints
+  (`Renderer::kCrowdJoints`; the kit has 21), each as the three rows of `framing x skin`. The framing is the 1.8 m scale
+  and the -0.9 m centring the CPU's posed people get. Clips are sampled lazily as first played (the walker system's
+  `gpuClip`) and sent with `Renderer::setCrowdClips`.
+- **The record.** `CrowdPosed` is 80 bytes. It holds clip A at times `tA0 -> tA1`, clip B (fading out) at
+  `tB0 -> tB1`, and A's weight `blend0 -> blend1`, from the slide's start to its end. Times only run on (unwrapped);
+  the GPU wraps them into the loop, so a walk never runs backwards across the loop's end. `flags & kPosedStep` marks a
+  step record: it slides along the engine's step with the frame's own interpolation (as an entity is drawn between its
+  last two step poses), not along the tick.
+- **crowd.comp.** For each skinned record it samples A and B between their two nearest frames, blends them, and writes
+  the person's palette after the instance rows. It writes the palette for this frame and for last frame (at last
+  frame's slide fraction) for the motion vectors. Skinned kinds' runs are laid last (`layoutCrowdRuns`), so their rows
+  are one span from `crowdSkinStart`. A frame header (binding 8) carries the first skinned row and the step records'
+  clock.
+- **mesh.vert** skins a draw whose `morphEnd` bits are 3 (a skinned crowd kind; 2 stays "crowd motion only"). Last
+  frame's palette gives its motion. `g.motionRows.w` is the first skinned row. **mesh_shadow_skin.vert** is the shadow
+  cascades' twin; it reads the crowd's descriptor set, so the set is now visible to the vertex stage.
+- **Which people.** Every walker on its feet: posed walkers (tick records, as before), and now walkers with a capsule or
+  an entity (step records written after the walker step). Their entity loses its `Renderable` while the crowd draws
+  them (`wearMesh`). Sitting, ground-sitting and lying stay entity meshes (held poses, nothing to blend). So does a
+  knocked-down body: it wears its CPU pose (`cpuPoseMesh`, `kKitCpuPoses` points a clip), and so does every body when
+  the renderer has no GPU crowd.
+- **What a person plays** is unchanged in rule, only in form. `kitStride` replaces `kitPoseIndex`, `kitIdleClip`
+  replaces `kitIdlePose`, and both now give a clip and a time, not a pose number. `kitAnimTo` keeps the clip playing
+  and starts the fade when it changes. The old per-pose numbering (`kKitPoses`, idle slots, `buildKitPersonMesh(pose)`)
+  is gone.
+
+**Measured.** Saltwood start (island_8_nature, noon, the same pinned eye, `RT_VSYNC=0`, 2,100 frames; 299 walkers
+posed by the GPU crowd, 35 within 140 m). Frame times are bimodal (frames with and without a sim tick), so the mean is
+the comparison:
+
+| | before | after |
+|---|---|---|
+| mean frame | 14.49 ms (69.0 fps) | 14.16 ms (70.6 fps) |
+| GPU total | 11.30 ms | 11.59 ms (prepass +0.08, scene +0.18) |
+| CPU record | 1.51 ms | 1.16 ms |
+| crowd kinds | 3,044 | 36 |
+
+The GPU pays about 0.3 ms for the palettes and the skinning; the CPU saves more than that by drawing 36 kinds, not
+thousands.
+
+**Tests.** `kit_people_posed_on_the_gpu_are_the_cpu_ones` emulates the GPU (the packed weights, a clip's frame) for
+stand, walk, run, talk and look_about on all three body types. The worst vertex is 0.4 mm from the CPU-posed person.
+`kit_people_fade_from_one_clip_to_the_next` checks the time runs on round the loop and the fade takes kKitBlend. The
+stride, idle and run cases are re-pinned to clip names and times.
+
+**Owed.** The player body and ragdolls are still BodyPose (step 1f). Sitters and liers get no fidgets. A clip change in
+the middle of a fade drops the clip fading out (a small pop). Riders and possessed people on entities between sim
+ticks hold their pose until the next tick. The motion still needs Glenn's eye in a viewer: stills cannot show
+smoothness.

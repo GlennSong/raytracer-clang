@@ -6,6 +6,7 @@
 #include "../../engine/procgen/person.h"
 #include "../../engine/anim/character_kit.h"
 #include "../../engine/anim/clip.h"
+#include "../../engine/anim/skinned_mesh.h"
 #include "../../hash.h"
 #include "../../log.h"
 
@@ -153,9 +154,8 @@ engine::Real kitRunStrideLength(int body) {
     return L;
 }
 
-int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, engine::Real stride,
-                 engine::Real runStride) {
-    // (the stride phase is shared: a walker breaking into a run keeps its feet where they were in the cycle)
+bool kitStride(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, int body,
+               engine::Real stride, engine::Real runStride, KitClipTime& out) {
     const bool running = runStride > 0 && speed > kKitRunFrom;
     const engine::Real cycle = running ? runStride : stride;
     if (speed > engine::kWalkAnimMinSpeed && cycle > 0) {
@@ -165,9 +165,15 @@ int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real
     } else {
         stillFor += dt;
     }
-    if (stillFor >= kKitStandAfter) return 0;
-    if (running) return kKitFirstRunPose + static_cast<int>(stridePhase * kKitRunPoses) % kKitRunPoses;
-    return 1 + static_cast<int>(stridePhase * engine::kWalkPoses) % engine::kWalkPoses;
+    if (stillFor >= kKitStandAfter) return false;
+    // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clips' 0 is the left heel striking, a
+    // quarter of a stride before they cross
+    const char* clip = running && kitClipDuration(body, "run") > 0 ? "run" : "walk";
+    engine::Real u = stridePhase + 0.25;
+    u -= std::floor(u);
+    out.clip = clip;
+    out.seconds = u * kitClipDuration(body, clip);
+    return true;
 }
 
 namespace {
@@ -205,46 +211,20 @@ void warnNoKit() {
 }
 }  // namespace
 
-namespace {
-std::vector<std::string>& idleSlots() {
-    static std::vector<std::string> slots;
-    return slots;
-}
-}  // namespace
-
-int kitIdlePose(const std::string& clip, engine::Real seconds, int body) {
-    const engine::anim::CharacterKit& kit = lowpolyKit();
-    const engine::anim::Clip* c = kit.valid() ? kit.clip(kitBodyName(body), clip) : nullptr;
-    if (!c || c->duration <= 0) return 0;
-    std::vector<std::string>& slots = idleSlots();
-    std::vector<std::string>::iterator it = std::find(slots.begin(), slots.end(), clip);
-    if (it == slots.end()) {
-        if (static_cast<int>(slots.size()) >= kKitIdleClips) {
-            static bool warned = false;
-            if (!warned) LOG_WARN << "[citywalk] more than " << kKitIdleClips << " idle clips: `" << clip << "` stands still";
-            warned = true;
-            return 0;
-        }
-        slots.push_back(clip);
-        it = slots.end() - 1;
-    }
-    engine::Real u = seconds / c->duration;
-    u -= std::floor(u);
-    const int k = std::min(kKitIdlePoses - 1, static_cast<int>(u * kKitIdlePoses));
-    return 1 + engine::kWalkPoses + static_cast<int>(it - slots.begin()) * kKitIdlePoses + k;
-}
-
-int kitIdlePose(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who) {
-    if (clips.empty()) return 0;
-    if (clips.size() == 1) return kitIdlePose(clips[0], seconds, body);
+KitClipTime kitIdleClip(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who) {
+    KitClipTime out;
+    if (clips.empty()) return out;
     // the turn's length: the first loop's (the set's loops are made the same length)
-    const engine::anim::CharacterKit& kit = lowpolyKit();
-    const engine::anim::Clip* first = kit.valid() ? kit.clip(kitBodyName(body), clips[0]) : nullptr;
-    const engine::Real turn = first && first->duration > 0 ? first->duration : 5.0;
+    const engine::Real first = kitClipDuration(body, clips[0]);
+    const engine::Real turn = first > 0 ? first : 5.0;
     const engine::Real t = std::max(seconds, engine::Real(0));
     const uint32_t k = static_cast<uint32_t>(t / turn);
-    const uint32_t pick = engine::hashPair(who, k);
-    return kitIdlePose(clips[pick % clips.size()], t - turn * k, body);
+    const std::string& pick = clips.size() == 1 ? clips[0] : clips[engine::hashPair(who, k) % clips.size()];
+    const engine::Real d = kitClipDuration(body, pick);
+    if (d <= 0) return out;
+    out.clip = pick;
+    out.seconds = std::fmod(t - turn * k, d);
+    return out;
 }
 
 const std::vector<std::string>* kitWaitIdles() {
@@ -254,47 +234,113 @@ const std::vector<std::string>* kitWaitIdles() {
     return it == kit.idleSets.end() || it->second.empty() ? nullptr : &it->second;
 }
 
-engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body) {
+bool kitAvailable() { return lowpolyKit().valid(); }
+
+engine::Real kitClipDuration(int body, const std::string& clip) {
+    const engine::anim::CharacterKit& kit = lowpolyKit();
+    const engine::anim::Clip* c = kit.valid() ? kit.clip(kitBodyName(body), clip) : nullptr;
+    return c && c->duration > 0 ? c->duration : 0;
+}
+
+engine::RenderMesh buildKitPersonMesh(int outfit, int body, const std::string& clip, engine::Real seconds) {
     engine::RenderMesh out;
-    bool made = false;
-    if (pose == 0) {
-        made = posedKitPerson(outfit, body, "stand", 0, out);
-    } else if (pose >= kKitFirstRunPose) {   // the run's (its clip's 0 is the left foot striking, as the walk's)
-        const engine::anim::CharacterKit& kit = lowpolyKit();
-        const engine::anim::Clip* run = kit.valid() ? kit.clip(kitBodyName(body), "run") : nullptr;
-        if (run) {
-            engine::Real phase = static_cast<engine::Real>(pose - kKitFirstRunPose) / kKitRunPoses + 0.25;
-            phase -= std::floor(phase);
-            made = posedKitPerson(outfit, body, "run", phase * run->duration, out);
-        }
-    } else if (pose > engine::kWalkPoses) {   // an idle's
-        const int i = pose - 1 - engine::kWalkPoses, slot = i / kKitIdlePoses, k = i % kKitIdlePoses;
-        const engine::anim::CharacterKit& kit = lowpolyKit();
-        if (slot < static_cast<int>(idleSlots().size()) && kit.valid())
-            if (const engine::anim::Clip* c = kit.clip(kitBodyName(body), idleSlots()[static_cast<std::size_t>(slot)]))
-                made = posedKitPerson(outfit, body, idleSlots()[static_cast<std::size_t>(slot)].c_str(),
-                                      c->duration * k / kKitIdlePoses, out);
-        if (!made) made = posedKitPerson(outfit, body, "stand", 0, out);
-    } else {
-        const engine::anim::CharacterKit& kit = lowpolyKit();
-        const engine::anim::Clip* walk = kit.valid() ? kit.clip(kitBodyName(body), "walk") : nullptr;
-        if (walk) {
-            // the engine's stride phase 0 is the legs crossing (strideSwing = 0); the clip's 0 is the left heel
-            // striking, a quarter of a stride before they cross
-            engine::Real phase = static_cast<engine::Real>(pose - 1) / engine::kWalkPoses + 0.25;
-            phase -= std::floor(phase);
-            made = posedKitPerson(outfit, body, "walk", phase * walk->duration, out);
-        }
-    }
-    if (!made) {
+    const engine::Real d = kitClipDuration(body, clip);
+    if (!posedKitPerson(outfit, body, clip.c_str(), d > 0 ? std::fmod(std::max(seconds, engine::Real(0)), d) : 0, out) &&
+        !posedKitPerson(outfit, body, "stand", 0, out)) {
         warnNoKit();
-        const int walkPose = pose >= kKitFirstRunPose ? 1 + (pose - kKitFirstRunPose) % engine::kWalkPoses
-                                                       : pose > engine::kWalkPoses ? 0 : pose;
-        return buildPersonMesh(walkPose == 0 ? 0 : engine::walkPoseSwing(walkPose - 1), outfit, body == kKitChild ? 1.15 : 1.0);
+        return buildPersonMesh(0, outfit, body == kKitChild ? 1.15 : 1.0);
     }
     // frame it like the boxes: centred on y = 0
     MeshBuilder::transform(out, engine::Mat4::translate(0, -0.9, 0));
     return out;
+}
+
+namespace {
+// THE FRAMING the CPU's posed people get (posedKitPerson, then centred on y = 0), as one matrix: the GPU's clips carry it
+engine::Mat4 kitFraming(int body) {
+    const engine::Real k = 1.8 / kitBodyHeight(body);
+    return engine::Mat4::translate(0, -0.9, 0) * engine::Mat4::scale(k, k, k);
+}
+}  // namespace
+
+engine::RenderMesh buildKitSkinMesh(int outfit, int body) {
+    namespace anim = engine::anim;
+    const anim::CharacterKit& kit = lowpolyKit();
+    const std::string bodyName = kitBodyName(body);
+    engine::RenderMesh out;
+    if (!kit.valid() || !kit.bodies.count(bodyName)) return out;
+    const anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::packSkinInfluences(m));
+    return out;
+}
+
+bool kitClipFrames(int body, const std::string& clip, std::vector<float>& frames, engine::Renderer::CrowdClip& out) {
+    namespace anim = engine::anim;
+    const anim::CharacterKit& kit = lowpolyKit();
+    const std::string bodyName = kitBodyName(body);
+    if (!kit.valid() || !kit.bodies.count(bodyName)) return false;
+    const anim::Clip* c = kit.clip(bodyName, clip);
+    if (!c || c->duration <= 0) return false;
+    const anim::Skeleton& sk = kit.bodies.at(bodyName).model.skeleton;
+    if (static_cast<uint32_t>(sk.jointCount()) > engine::Renderer::kCrowdJoints) {
+        LOG_WARN << "[citywalk] the kit's " << bodyName << " has " << sk.jointCount() << " joints: the GPU crowd poses "
+                 << engine::Renderer::kCrowdJoints;
+        return false;
+    }
+    // a loop: frames from 0 up to (not at) its end, the last running on to the first
+    const uint32_t n = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(c->duration * kKitClipRate)));
+    const engine::Mat4 framing = kitFraming(body);
+    out.firstFrame = static_cast<uint32_t>(frames.size() / (engine::Renderer::kCrowdJoints * 12));
+    out.frames = n;
+    out.duration = static_cast<float>(c->duration);
+    out.fps = static_cast<float>(n / c->duration);
+    for (uint32_t f = 0; f < n; ++f) {
+        const std::vector<engine::Mat4> world = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, c->duration * f / n));
+        anim::appendSkinRows(anim::skinningMatrices(sk, world), framing, engine::Renderer::kCrowdJoints, frames);
+    }
+    return true;
+}
+
+namespace {
+std::vector<std::string>& clipNames() {
+    static std::vector<std::string> names;
+    return names;
+}
+}  // namespace
+
+int kitClipId(const std::string& clip) {
+    std::vector<std::string>& names = clipNames();
+    std::vector<std::string>::iterator it = std::find(names.begin(), names.end(), clip);
+    if (it != names.end()) return static_cast<int>(it - names.begin());
+    names.push_back(clip);
+    return static_cast<int>(names.size()) - 1;
+}
+
+const std::string& kitClipName(int id) {
+    static const std::string none;
+    const std::vector<std::string>& names = clipNames();
+    return id >= 0 && id < static_cast<int>(names.size()) ? names[static_cast<std::size_t>(id)] : none;
+}
+
+void kitAnimTo(KitAnim& a, const KitClipTime& want, engine::Real duration, engine::Real dt) {
+    const int id = kitClipId(want.clip);
+    if (id == a.clip) {
+        // on in the same clip: its time moved the short way round to the one wanted (a loop wraps; the time runs on)
+        engine::Real d = want.seconds - (duration > 0 ? std::fmod(a.t, duration) : a.t);
+        if (duration > 0) d -= duration * std::floor(d / duration + 0.5);
+        a.t += d;
+    } else {
+        // A NEW CLIP: what played fades out where it was left (a clip fading out already is dropped)
+        a.from = a.clip;
+        a.fromT = a.t;
+        a.fade = a.clip < 0 ? 1 : 0;
+        a.clip = id;
+        a.t = want.seconds;
+    }
+    if (a.from >= 0) {
+        a.fade = std::min<engine::Real>(1, a.fade + dt / kKitBlend);
+        if (a.fade >= 1) a.from = -1;
+    }
 }
 
 // SITTING ON A SEAT: origin where the seat meets the body under the hips -- the lowest point of the buttocks and

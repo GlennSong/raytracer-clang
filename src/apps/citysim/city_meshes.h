@@ -25,40 +25,61 @@ engine::RenderMesh buildPersonMesh(engine::Real swing, int outfit, engine::Real 
 
 // THE KIT PEOPLE (ADR-0685, #407 step 1e): a walker drawn from the low-poly character kit (assets/characters/lowpoly,
 // anim/character_kit.h) instead of the ten boxes: the person dealt from the kit by `outfit` (the same outfit, the same
-// person), of body type `body` (kKitAdult / kKitChild / kKitElder), posed by the kit's clips and skinned on the CPU,
-// then framed like the boxes -- y in [-0.9, 0.9] (scaled to 1.8 m whatever the body type's own height: the walker's
-// body scale sets the height, the type the proportions), facing +Z. Pose 0 stands (the "stand" clip); poses 1 ..
-// kWalkPoses are points through the "walk" clip's stride. No kit (missing or broken): the ten boxes, logged once.
+// person), of body type `body` (kKitAdult / kKitChild / kKitElder), framed like the boxes -- y in [-0.9, 0.9] (scaled
+// to 1.8 m whatever the body type's own height: the walker's body scale sets the height, the type the proportions),
+// facing +Z. No kit (missing or broken): the ten boxes, logged once.
 enum KitBody { kKitAdult = 0, kKitChild = 1, kKitElder = 2 };
-// THE IDLES (ADR-0686, ADR-0687): after the walk's poses, kKitIdlePoses points through each loop on the spot a
-// person plays (a chat role's `idle` in activities.lua, the kit's `idles.wait` in character.lua), kKitIdleClips of
-// them at most -- slots handed out by name as they are first asked for. Then THE RUN: kKitRunPoses points through
-// the "run" clip's stride, for anyone moving faster than kKitRunFrom.
-constexpr int kKitIdleClips = 8;
-constexpr int kKitIdlePoses = 16;
-constexpr int kKitRunPoses = 16;
-constexpr int kKitFirstRunPose = 1 + engine::kWalkPoses + kKitIdleClips * kKitIdlePoses;
-constexpr int kKitPoses = kKitFirstRunPose + kKitRunPoses;
-constexpr engine::Real kKitRunFrom = 2.2;   // m/s: a brisk walk tops out near 2; a jog is 2.8
-engine::RenderMesh buildKitPersonMesh(int outfit, int pose, int body);
-// The pose for `seconds` into idle clip `clip` (looping), or 0 (stand) when the kit lacks it or the slots are full.
-int kitIdlePose(const std::string& clip, engine::Real seconds, int body);
-// ONE LOOP AFTER ANOTHER from `clips` (each the same length, starting and ending on the stand): the turn `seconds`
-// falls in, its clip picked by `who` and the turn (a name listed twice, twice as often), and the pose in it.
-int kitIdlePose(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who);
+bool kitAvailable();
+// POSED ON THE GPU (ADR-0691, #407 step 2): the person in its bind pose, each vertex's joints and weights in its
+// texcoord (anim::packSkinInfluences), in the kit file's frame -- the framing is in the clips' frames (kitClipFrames).
+engine::RenderMesh buildKitSkinMesh(int outfit, int body);
+// A clip sampled for the GPU at kKitClipRate: its frames (Renderer::kCrowdJoints joints each, the body's framing
+// folded in) appended to `frames`, `out` saying where they are. False without the kit or the clip.
+constexpr engine::Real kKitClipRate = 30;
+bool kitClipFrames(int body, const std::string& clip, std::vector<float>& frames, engine::Renderer::CrowdClip& out);
+engine::Real kitClipDuration(int body, const std::string& clip);   // 0 without it
+// The same person posed on the CPU, `seconds` into `clip` (looping): the tests' measure, and what a walker wears with
+// no GPU crowd (a few poses a clip, kKitCpuPoses).
+constexpr int kKitCpuPoses = 16;
+engine::RenderMesh buildKitPersonMesh(int outfit, int body, const std::string& clip, engine::Real seconds);
+// WHAT A PERSON PLAYS: a clip by name and how far into it (seconds, wrapped into the clip)
+struct KitClipTime {
+    std::string clip;
+    engine::Real seconds = 0;
+};
+// THE IDLES (ADR-0686, ADR-0687): loops on the spot a person plays (a chat role's `idle` in activities.lua, the kit's
+// `idles.wait` in character.lua). ONE LOOP AFTER ANOTHER from `clips` (each the same length, starting and ending on the
+// stand): the turn `seconds` falls in, its clip picked by `who` and the turn (a name listed twice, twice as often),
+// and the time in it. An empty clip when the kit has none of them.
+KitClipTime kitIdleClip(const std::vector<std::string>& clips, engine::Real seconds, int body, uint32_t who);
 // The kit's loops for a person stood still on its own (character.lua `idles.wait`); null without a kit or the set.
 const std::vector<std::string>* kitWaitIdles();
-// Advance the stride like walkPoseIndex, but 0 only while standing: walking runs through poses 1 .. kWalkPoses,
-// and over kKitRunFrom (when the body's run stride `runStride` is known) the run's kKitFirstRunPose ...
+// THE STRIDE: the walk clip run by the distance walked (`stride` metres a cycle: kitStrideLength x the body scale, so
+// the feet keep pace with the ground), and over kKitRunFrom the run (its own `runStride`; 0: never runs). The stride
+// phase is shared, so a walker breaking into a run keeps its feet where they were in the cycle.
 // STANDING IS EARNED (Glenn, 2026-12-11: "the people still flicker"): a walker whose speed dips under the walking
-// threshold for a tick or two -- easing round someone, a group shuffling -- holds the stride pose it was in; only after
-// kKitStandAfter seconds still does it stand (arms down: a different shape, so swapping every tick read as flicker).
-// `stillFor` is the walker's own clock of that.
+// threshold for a tick or two -- easing round someone, a group shuffling -- holds the stride it was in; only after
+// kKitStandAfter seconds still does it stand, and then false (the caller picks the stand or a loop). `stillFor` is the
+// walker's own clock of that.
+constexpr engine::Real kKitRunFrom = 2.2;   // m/s: a brisk walk tops out near 2; a jog is 2.8
 constexpr engine::Real kKitStandAfter = 0.5;
-// `stride`: the metres one walk cycle covers for this walker as drawn (kitStrideLength x its body scale), so the
-// feet keep pace with the ground; `runStride` the same for the run (0: never runs).
-int kitPoseIndex(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt,
-                 engine::Real stride = engine::kStrideLength, engine::Real runStride = 0);
+bool kitStride(engine::Real& stridePhase, engine::Real& stillFor, engine::Real speed, engine::Real dt, int body,
+               engine::Real stride, engine::Real runStride, KitClipTime& out);
+// ONE PERSON'S PLAYING (ADR-0691): the clip it plays and its time (unwrapped: it only ever runs on), and the clip it is
+// fading out of over kKitBlend seconds (held where it was left) -- the GPU blends the two
+constexpr engine::Real kKitBlend = 0.25;
+struct KitAnim {
+    int clip = -1;            // kitClipId
+    engine::Real t = 0;
+    int from = -1;            // fading out (-1: none)
+    engine::Real fromT = 0;
+    engine::Real fade = 1;    // the playing clip's weight over the one fading out
+};
+int kitClipId(const std::string& clip);          // a number a clip name keeps for the run (from 0, as first asked)
+const std::string& kitClipName(int id);
+// Play `want` this step: on in the clip it plays (its time moved to `want`'s, the short way round its `duration`), or
+// a fade into it from what played.
+void kitAnimTo(KitAnim& a, const KitClipTime& want, engine::Real duration, engine::Real dt);
 // The body type's standing height in the kit's file (metres), and the distance its walk (run) clip's cycle covers,
 // in the drawn 1.8 m person's metres (scale by the walker's body scale); the run's 0 when the kit has none.
 engine::Real kitBodyHeight(int body);

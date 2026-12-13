@@ -70,6 +70,20 @@ layout(location = 11) out vec4 outPrevClip;   // (kMotion) last frame's
 layout(std430, set = 0, binding = 24) readonly buffer PrevRows { mat4 prevRows[]; };
 layout(std430, set = 0, binding = 25) readonly buffer CrowdRows { mat4 crowdRows[]; };
 
+// THE SKINNED CROWD (ADR-0691): a near walker's body is its bind pose, each vertex carrying its four joints (5 bits each,
+// texcoord x) and its first three weights (8 bits each, texcoord y; the fourth makes them one) -- packSkinInfluences --
+// posed by the joint palette crowd.comp wrote for its row: kCrowdJoints matrices a row, after the rows and their
+// previous poses (g.motionRows.y rows each), last frame's palettes after this frame's; g.motionRows.w the first row
+// that has one
+const uint kCrowdJoints = 24u;
+mat4 skinOf(uint at, vec2 packedSkin) {
+    const uint jw = uint(packedSkin.x + 0.5), ww = uint(packedSkin.y + 0.5);
+    const float w0 = float(ww & 255u) / 255.0, w1 = float((ww >> 8u) & 255u) / 255.0, w2 = float((ww >> 16u) & 255u) / 255.0;
+    const float w3 = max(1.0 - w0 - w1 - w2, 0.0);
+    return crowdRows[at + (jw & 31u)] * w0 + crowdRows[at + ((jw >> 5u) & 31u)] * w1 +
+           crowdRows[at + ((jw >> 10u) & 31u)] * w2 + crowdRows[at + ((jw >> 15u) & 31u)] * w3;
+}
+
 // THE SWAY (FLAG_WIND): how far the wind pushes a point at `w` (xz), its model's base at `baseY`, under the wind `w1`,
 // `w2` (globals wind1/wind2: this frame's, or last frame's for the motion)
 vec2 windSway(vec3 w, float baseY, bool grass, vec4 w1, vec4 w2) {
@@ -149,7 +163,20 @@ void main() {
             }
         }
     }
-    vec4 world = M * vec4(inPosition, 1.0);
+    // A SKINNED CROWD BODY (ADR-0691, morphEnd's bits 3): posed by its row's palette, then placed by its row
+    const bool skinned = !grass && floatBitsToUint(pc.morphEnd) == 3u;
+    vec3 objPos = inPosition;
+    mat4 S = mat4(1.0);
+    uint palette = 0u, prevPalette = 0u;
+    if (skinned) {
+        const uint runRows = g.motionRows.y, skinStart = g.motionRows.w;
+        const uint slot = uint(gl_InstanceIndex) - skinStart;
+        palette = 2u * runRows + slot * kCrowdJoints;
+        prevPalette = 2u * runRows + (runRows - skinStart + slot) * kCrowdJoints;
+        S = skinOf(palette, inTexcoord);
+        objPos = (S * vec4(inPosition, 1.0)).xyz;
+    }
+    vec4 world = M * vec4(objPos, 1.0);
     float seaPrevDy = 0.0;      // (kMotion: the sea's height last frame less now)
     vec2 swayPrevDxz = vec2(0.0);   // (kMotion: the sway last frame less now)
     // FLAG_CAMERA_GRID (bit 31, ADR-0620): the sea's rings, laid about the origin, move with the camera -- each vertex
@@ -168,6 +195,7 @@ void main() {
         world.xz += floor(g.cameraPosition.xz / ringStep) * ringStep;
     }
     vec3 normal = kPackedVertex ? octDecode(inNormal.xy) : inNormal.xyz;
+    if (skinned) normal = normalize(mat3(S) * normal);
     // THE SEA'S WAVES (ADR-0632): a ring vertex of the sea (surface 12) rises and falls by the shared wave function --
     // the open sea's height from the state map, carried into the depth here (shoaling, then breaking), the clock and
     // heading as the CPU's -- so the drawn surface is the one a swimmer rides. Past about a kilometre the waves are
@@ -199,6 +227,7 @@ void main() {
         }
     }
     vec3 tangent = kPackedVertex ? octDecode(inTangent.xy) : inTangent.xyz;
+    if (skinned) tangent = normalize(mat3(S) * tangent);
     // GRASS CARDS (FLAG_GRASS with FLAG_ALPHA_TEST, not clutter; ADR-0329): one quad, turned about its planted
     // origin's vertical to face the camera -- three crossed quads read as six-pointed stars from above. Half of
     // them (by rank) are mirrored, so a field of the one texture does not repeat its silhouette.
@@ -272,7 +301,7 @@ void main() {
     outWorldNormal = normalize(normalMatrix * normal);
     // Tangent in world space for normal mapping (matches Metal's model*tangent).
     outWorldTangent = normalize((M * vec4(tangent, 0.0)).xyz);
-    outTexcoord = inTexcoord;
+    outTexcoord = skinned ? vec2(0.0) : inTexcoord;   // (a skinned body's texcoord is its joints, not a place on a map)
     outUvBlend = (pc.surfaceFlags.y & (1u << 23)) != 0u ? inTangent.xyz : vec3(0.0);
     if ((pc.surfaceFlags.y & (1u << 24)) != 0u) outUvBlend = vec3(inNormal.z, inColor.g, 0.0);   // (the cell's size)
     outColor = signalLit > 0.5 ? inColor.rgb * 8.0 : signalLit < -0.5 ? inColor.rgb * 0.06 : inColor.rgb;   // (a lit signal lamp: see mesh.frag)
@@ -296,10 +325,12 @@ void main() {
         vec3 prevPos = world.xyz + vec3(swayPrevDxz.x, seaPrevDy, swayPrevDxz.y);
         const uint source = grass ? 0u : floatBitsToUint(pc.morphEnd);
         if (source != 0u) {
-            mat4 P = source == 2u ? crowdRows[g.motionRows.y + uint(gl_InstanceIndex)]
+            mat4 P = source >= 2u ? crowdRows[g.motionRows.y + uint(gl_InstanceIndex)]
                                   : prevRows[g.motionRows.x + uint(gl_InstanceIndex + floatBitsToInt(pc.morphStart))];
             P[0][3] = 0.0; P[1][3] = 0.0; P[2][3] = 0.0; P[3][3] = 1.0;   // (the bottom row is data)
-            prevPos = (P * vec4(inPosition, 1.0)).xyz;
+            // (a skinned body as it was posed last frame, ADR-0691)
+            const vec3 prevObj = skinned ? (skinOf(prevPalette, inTexcoord) * vec4(inPosition, 1.0)).xyz : inPosition;
+            prevPos = (P * vec4(prevObj, 1.0)).xyz;
         }
         outCurClip = g.viewProjectionNoJitter * world;
         outPrevClip = g.prevViewProjection * vec4(prevPos, 1.0);

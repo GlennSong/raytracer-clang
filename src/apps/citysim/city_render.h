@@ -597,16 +597,28 @@ private:
     void feedGpuCrowd(engine::FrameContext& ctx);
     bool crowdInit_ = false, gpuCrowd_ = false;
     std::vector<engine::Renderer::CrowdKind> farCrowdKinds_;   // the far kinds (0: the box person), the near ones after
-    uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0;
+    uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0, nearSteppedSent_ = 0, nearClipsSent_ = 0;
+    std::vector<engine::Renderer::CrowdPosed> nearSent_;   // (the tick records, then the step records: one upload)
+    uint64_t stepsAtFrame_ = 0;
+    float stepFracLast_ = 0;
+    bool stepFracValid_ = false;
 public:
     // THE POSED WALKERS (ADR-0528): the walker system's near people with no capsule, drawn by the GPU crowd. Their kinds
     // (one pose of one outfit, each) come after the far ones, so a posed walker's `kind` is nearKindBase() plus its
     // own; each list's version is bumped when it changes, and the frame's feed sends what changed.
+    // ...and the walkers with a body, as step records (ADR-0691: written on each fixed step, `steps` counting them), and
+    // the clips the near people are posed by (their frames and table, as Renderer::setCrowdClips takes them).
     struct NearCrowd {
         std::vector<engine::Renderer::CrowdKind> kinds;
         uint32_t kindsVersion = 0;
         std::vector<engine::Renderer::CrowdPosed> posed;
         uint32_t posedVersion = 0;
+        std::vector<engine::Renderer::CrowdPosed> stepped;
+        uint32_t steppedVersion = 0;
+        uint64_t steps = 0;
+        std::vector<float> clipFrames;
+        std::vector<engine::Renderer::CrowdClip> clips;
+        uint32_t clipsVersion = 0;
     };
     NearCrowd& nearCrowd() { return nearCrowd_; }
     uint32_t nearKindBase() const { return static_cast<uint32_t>(farCrowdKinds_.size()); }

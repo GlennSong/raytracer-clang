@@ -287,7 +287,8 @@ struct GlobalsUBO {
     float    taaReproject[16];
     float    taaJitter[4];
     // THE MOTION (ADR-0662): x the first previous-pose row in the instance buffer, y the crowd's previous rows' offset
-    // (both uint bits), z the sea's wave clock's step since last frame (s); prevWind1/2: last frame's wind1/wind2
+    // (both uint bits), z the sea's wave clock's step since last frame (s), w the first skinned crowd row (ADR-0691);
+    // prevWind1/2: last frame's wind1/wind2
     uint32_t motionRows[4];
     float    prevWind1[4];
     float    prevWind2[4];
@@ -472,6 +473,7 @@ struct DrawItem {
     bool crowd = false;
     uint32_t crowdCmd = 0;
     bool crowdShadow = false;   // ...and its kind casts a shadow (the near walkers', ADR-0528)
+    bool crowdSkinned = false;  // ...and is posed by joint palettes (ADR-0691)
     uint8_t drawClass = 0;      // Renderer::drawClassHint as it was drawn: the shadow statistics' grouping only
 };
 
@@ -1465,6 +1467,10 @@ struct VulkanRenderer::Impl {
     // albedo alpha -- a layout with the material set, a texcoord, a fragment stage
     VkPipelineLayout shadowAlphaLayout = VK_NULL_HANDLE;
     VkPipeline shadowAlphaPipeline = VK_NULL_HANDLE, shadowAlphaPipelinePacked = VK_NULL_HANDLE;
+    // THE SKINNED CASTER (ADR-0691): the near crowd's bodies posed in the shadow too -- the crowd's set (its rows and
+    // joint palettes), the texcoord (the vertex's joints and weights)
+    VkPipelineLayout shadowSkinLayout = VK_NULL_HANDLE;
+    VkPipeline shadowSkinPipeline = VK_NULL_HANDLE, shadowSkinPipelinePacked = VK_NULL_HANDLE;
     VkSampler shadowSampler = VK_NULL_HANDLE;
     int activeCascadeCount = 0;
     CascadeFit cascadeFits[RT_MAX_CASCADES];   // this frame's (setLights; cascade_fit.h, ADR-0580)
@@ -1705,6 +1711,15 @@ struct VulkanRenderer::Impl {
     };
     CrowdBuf crowdLinks, crowdRoutes, crowdAgents, crowdKindBuf, crowdCmds, crowdInst;
     CrowdBuf crowdPosed;                                          // the posed walkers (ADR-0528)
+    // THE CLIPS THE NEAR CROWD IS POSED BY (ADR-0691): their frames (binding 7) and their table behind a header the
+    // frame writes (binding 8: the first skinned row, the step records' clock, the clip count), copied in by the
+    // frame's own commands like the kind table
+    CrowdBuf crowdClipFrames, crowdClipTable;
+    std::vector<float> crowdClipFramesHost;
+    std::vector<uint32_t> crowdClipTableHost;
+    bool crowdClipsDirty = false;
+    uint32_t crowdSkinStart = 0, crowdSkinRows = 0;   // the skinned kinds' runs come last: their first row, how many
+    float crowdStepFrac = 0, crowdStepPrevFrac = 0;   // the step records' slide, this frame and last
     // THE KIND TABLE AND THE POSED RECORDS, KEPT HERE AND COPIED IN BY THE FRAME'S OWN COMMANDS (recordCrowd). They were
     // written into their mapped buffers the moment the city sent them -- while the frame before could still be on the GPU
     // reading them: that frame's crowd pass met this tick's runs and records with last tick's draw commands, people landed
@@ -1764,6 +1779,7 @@ struct VulkanRenderer::Impl {
         std::memcpy(static_cast<char*>(b.mapped) + off, src, bytes);
         vmaFlushAllocation(allocator, b.alloc, off, bytes);
     }
+    bool ensureCrowdSetLayout();
     bool ensureCrowdPipeline();
     void recordCrowd(VkCommandBuffer cmd);
     void destroyCrowd();
@@ -8661,6 +8677,38 @@ bool VulkanRenderer::Impl::createShadowPipeline() {
         if (av) vkDestroyShaderModule(device, av, nullptr);
         if (af) vkDestroyShaderModule(device, af, nullptr);
     }
+    // THE SKINNED CASTER (ADR-0691): position + the texcoord (joints, weights) + the instance; the crowd's set
+    if (result == VK_SUCCESS && ensureCrowdSetLayout()) {
+        VkPipelineLayoutCreateInfo kl = layoutInfo;
+        kl.setLayoutCount = 1;
+        kl.pSetLayouts = &crowdSetLayout;
+        VkShaderModule kv = loadShaderModule(std::string(RT_VULKAN_SHADER_DIR) + "/mesh_shadow_skin.vert.spv");
+        if (kv && vkCreatePipelineLayout(device, &kl, nullptr, &shadowSkinLayout) == VK_SUCCESS) {
+            VkPipelineShaderStageCreateInfo ks = stage;
+            ks.module = kv;
+            std::array<VkVertexInputAttributeDescription, 6> ka{};
+            for (int k = 0; k < 5; ++k) ka[k] = sattrs[k];
+            ka[5] = {5, 0, VK_FORMAT_R32G32_SFLOAT, static_cast<uint32_t>(offsetof(GpuVertex, texcoord))};
+            VkPipelineVertexInputStateCreateInfo kvi = vertexInput;
+            kvi.vertexAttributeDescriptionCount = static_cast<uint32_t>(ka.size());
+            kvi.pVertexAttributeDescriptions = ka.data();
+            VkGraphicsPipelineCreateInfo ki = info;
+            ki.stageCount = 1;
+            ki.pStages = &ks;
+            ki.pVertexInputState = &kvi;
+            ki.layout = shadowSkinLayout;
+            binding.stride = sizeof(GpuVertex);
+            VkResult r3 = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ki, nullptr, &shadowSkinPipeline);
+            binding.stride = sizeof(GpuVertexPacked);
+            ka[5].offset = static_cast<uint32_t>(offsetof(GpuVertexPacked, texcoord));
+            if (r3 == VK_SUCCESS) r3 = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &ki, nullptr, &shadowSkinPipelinePacked);
+            if (r3 != VK_SUCCESS) {
+                LOG_WARN("[vulkan] skinned shadow pipeline failed; the near crowd casts no shadow");
+                shadowSkinPipeline = shadowSkinPipelinePacked = VK_NULL_HANDLE;
+            }
+        }
+        if (kv) vkDestroyShaderModule(device, kv, nullptr);
+    }
     if (result != VK_SUCCESS) {
         LOG_ERROR("[vulkan] shadow pipeline creation failed");
         return false;
@@ -8895,11 +8943,19 @@ void VulkanRenderer::Impl::recordShadowList(VkCommandBuffer cmd, const std::vect
         // stopped by every pane; ADR-0658)
         const bool frontOnly = !cut && cascade >= 0 && (item.push.surfaceFlags[1] & RenderMaterial::FLAG_FRONT_ONLY) &&
                                shadowFrontOnlyPipeline && shadowFrontOnlyPipelinePacked;
-        const VkPipeline want = cut ? (m->packed ? shadowAlphaPipelinePacked : shadowAlphaPipeline)
+        // (a skinned crowd kind: posed by its joint palettes, ADR-0691)
+        const bool skin = item.crowd && item.crowdSkinned;
+        if (skin && (!shadowSkinPipeline || !shadowSkinPipelinePacked || !crowdSet)) continue;
+        const VkPipeline want = skin ? (m->packed ? shadowSkinPipelinePacked : shadowSkinPipeline)
+                                : cut ? (m->packed ? shadowAlphaPipelinePacked : shadowAlphaPipeline)
                                     : frontOnly ? (m->packed ? shadowFrontOnlyPipelinePacked : shadowFrontOnlyPipeline)
                                                 : (m->packed ? shadowPipelinePacked : shadowPipeline);
-        if (want != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want); bound = want; }
-        const VkPipelineLayout layout = cut ? shadowAlphaLayout : shadowPipelineLayout;
+        if (want != bound) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, want);
+            if (skin) vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowSkinLayout, 0, 1, &crowdSet, 0, nullptr);
+            bound = want;
+        }
+        const VkPipelineLayout layout = skin ? shadowSkinLayout : cut ? shadowAlphaLayout : shadowPipelineLayout;
         if (cut) {
             const VkDescriptorSet ms = allocMaterialSet(item);
             if (ms == VK_NULL_HANDLE) continue;
@@ -8919,6 +8975,10 @@ void VulkanRenderer::Impl::recordShadowList(VkCommandBuffer cmd, const std::vect
             if (cascade >= 0 && !RenderMaterial::fadesInInCascade(item.push.surfaceFlags[1], cascade, activeCascadeCount))
                 push.model[4] = push.model[5] = 0.0f;
             push.model[8] = 1.0f;
+        }
+        if (skin) {   // (where the crowd's rows end and its skinned rows begin: the palettes' place, ADR-0691)
+            std::memcpy(&push.model[12], &crowdRunRows, sizeof(float));
+            std::memcpy(&push.model[13], &crowdSkinStart, sizeof(float));
         }
         vkCmdPushConstants(cmd, layout, cut ? (VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT) : VK_SHADER_STAGE_VERTEX_BIT,
                            0, sizeof(ShadowPush), &push);
@@ -11246,6 +11306,12 @@ void VulkanRenderer::shutdown() {
         vkDestroyPipelineLayout(impl->device, impl->shadowPipelineLayout, nullptr);
     if (impl->shadowAlphaLayout) vkDestroyPipelineLayout(impl->device, impl->shadowAlphaLayout, nullptr);
     impl->shadowAlphaLayout = VK_NULL_HANDLE;
+    for (VkPipeline* p : {&impl->shadowSkinPipeline, &impl->shadowSkinPipelinePacked}) {
+        if (*p) vkDestroyPipeline(impl->device, *p, nullptr);
+        *p = VK_NULL_HANDLE;
+    }
+    if (impl->shadowSkinLayout) vkDestroyPipelineLayout(impl->device, impl->shadowSkinLayout, nullptr);
+    impl->shadowSkinLayout = VK_NULL_HANDLE;
     if (impl->shadowSampler) vkDestroySampler(impl->device, impl->shadowSampler, nullptr);
     for (int c = 0; c < Impl::SHADOW_LAYERS; ++c) {
         if (impl->shadowFramebuffers[c]) vkDestroyFramebuffer(impl->device, impl->shadowFramebuffers[c], nullptr);
@@ -14213,23 +14279,35 @@ void VulkanRenderer::drawTerrain(MeshHandle handle, const RenderMaterial& materi
 
 
 // ---- THE GPU CROWD ------------------------------------------------------------------------------------------------
+// THE CROWD'S SET (crowd.comp's buffers): made once, for the compute pass and the skinned shadow caster (ADR-0691),
+// which reads its rows and palettes (binding 5)
+constexpr uint32_t kCrowdBindings = 9;
+bool VulkanRenderer::Impl::ensureCrowdSetLayout() {
+    if (crowdSetLayout) return true;
+    VkDescriptorSetLayoutBinding b[kCrowdBindings]{};
+    for (uint32_t k = 0; k < kCrowdBindings; ++k) {
+        b[k].binding = k;
+        b[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[k].descriptorCount = 1;
+        b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{};
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = kCrowdBindings;
+    li.pBindings = b;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &crowdSetLayout) != VK_SUCCESS) {
+        crowdSetLayout = VK_NULL_HANDLE;
+        return false;
+    }
+    return true;
+}
+
 bool VulkanRenderer::Impl::ensureCrowdPipeline() {
     if (crowdPipe) return true;
     if (crowdFailed) return false;
     crowdFailed = true;
-    VkDescriptorSetLayoutBinding b[7]{};
-    for (int k = 0; k < 7; ++k) {
-        b[k].binding = static_cast<uint32_t>(k);
-        b[k].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        b[k].descriptorCount = 1;
-        b[k].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    }
-    VkDescriptorSetLayoutCreateInfo li{};
-    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    li.bindingCount = 7;
-    li.pBindings = b;
-    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &crowdSetLayout) != VK_SUCCESS) return false;
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 7};
+    if (!ensureCrowdSetLayout()) return false;
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kCrowdBindings};
     VkDescriptorPoolCreateInfo pi{};
     pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pi.maxSets = 1;
@@ -14275,14 +14353,19 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
     if (!crowdLinks.buf) crowdGrow(crowdLinks, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
     if (!crowdRoutes.buf) crowdGrow(crowdRoutes, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
     if (!crowdAgents.buf) crowdGrow(crowdAgents, 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+    // (the clips: their frames and their table, the table's header written every frame)
+    const VkBufferUsageFlags clipUse = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    crowdGrow(crowdClipFrames, std::max<std::size_t>(crowdClipFramesHost.size() * sizeof(float), 64), clipUse, false);
+    crowdGrow(crowdClipTable, std::max<std::size_t>(crowdClipTableHost.size() * sizeof(uint32_t), 64), clipUse, false);
     if (!crowdLinks.buf || !crowdRoutes.buf || !crowdAgents.buf || !crowdKindBuf.buf || !crowdCmds.buf || !crowdInst.buf ||
-        !crowdPosed.buf) return;
+        !crowdPosed.buf || !crowdClipFrames.buf || !crowdClipTable.buf) return;
     if (!ensureCrowdPipeline()) return;
     if (crowdSetDirty) {
-        CrowdBuf* bufs[7] = {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst, &crowdPosed};
-        VkDescriptorBufferInfo info[7];
-        VkWriteDescriptorSet w[7]{};
-        for (int k = 0; k < 7; ++k) {
+        CrowdBuf* bufs[kCrowdBindings] = {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds,
+                                          &crowdInst, &crowdPosed, &crowdClipFrames, &crowdClipTable};
+        VkDescriptorBufferInfo info[kCrowdBindings];
+        VkWriteDescriptorSet w[kCrowdBindings]{};
+        for (uint32_t k = 0; k < kCrowdBindings; ++k) {
             info[k] = {bufs[k]->buf, 0, VK_WHOLE_SIZE};
             w[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[k].dstSet = crowdSet;
@@ -14292,7 +14375,8 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
             w[k].pBufferInfo = &info[k];
         }
         vkDeviceWaitIdle(device);   // (the set may be in use by a frame in flight: rare, when a buffer grew)
-        vkUpdateDescriptorSets(device, 7, w, 0, nullptr);
+        vkUpdateDescriptorSets(device, kCrowdBindings, w, 0, nullptr);
+        crowdClipsDirty = true;   // (a regrown clip buffer comes empty)
         crowdSetDirty = false;
     }
     // this frame's indirect commands: every kind's count back to 0, its run's first row and its mesh's index count
@@ -14322,6 +14406,18 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
     if (!crowdPosedHost.empty())
         updateChunked(crowdPosed.buf, crowdPosedHost.data(), crowdPosedHost.size() * sizeof(Renderer::CrowdPosed));
     updateChunked(crowdCmds.buf, cmds.data(), cmds.size() * sizeof(uint32_t));
+    // THE CLIPS (ADR-0691), when they changed; and the table's header every frame: the first skinned row, the step
+    // records' slide this frame and last (in this step's terms), the clips
+    if (crowdClipsDirty && !crowdClipFramesHost.empty())
+        updateChunked(crowdClipFrames.buf, crowdClipFramesHost.data(), crowdClipFramesHost.size() * sizeof(float));
+    if (crowdClipTableHost.size() < 4) crowdClipTableHost.assign(4, 0u);
+    crowdClipTableHost[0] = crowdSkinStart;
+    std::memcpy(&crowdClipTableHost[1], &crowdStepFrac, sizeof(float));
+    std::memcpy(&crowdClipTableHost[2], &crowdStepPrevFrac, sizeof(float));
+    crowdClipTableHost[3] = static_cast<uint32_t>(crowdClipTableHost.size() / 4 - 1);
+    updateChunked(crowdClipTable.buf, crowdClipTableHost.data(),
+                  (crowdClipsDirty ? crowdClipTableHost.size() : 4) * sizeof(uint32_t));
+    crowdClipsDirty = false;
     VkMemoryBarrier toCompute{};
     toCompute.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
     toCompute.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
@@ -14397,7 +14493,8 @@ void VulkanRenderer::Impl::recordCrowd(VkCommandBuffer cmd) {
 }
 
 void VulkanRenderer::Impl::destroyCrowd() {
-    for (CrowdBuf* b : {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst, &crowdPosed})
+    for (CrowdBuf* b : {&crowdLinks, &crowdRoutes, &crowdAgents, &crowdKindBuf, &crowdCmds, &crowdInst, &crowdPosed,
+                        &crowdClipFrames, &crowdClipTable})
         if (b->buf) { vmaDestroyBuffer(allocator, b->buf, b->alloc); *b = CrowdBuf{}; }
     for (CrowdBuf& b : crowdReadback)
         if (b.buf) { vmaDestroyBuffer(allocator, b.buf, b.alloc); b = CrowdBuf{}; }
@@ -14452,13 +14549,13 @@ void VulkanRenderer::setCrowdAgents(const std::vector<CrowdAgent>& agents, const
     impl->layoutCrowdRuns();
 }
 
-void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed) {
-    static_assert(sizeof(CrowdPosed) == 48, "crowd.comp reads 48-byte posed walkers");
+void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed, bool newTick) {
+    static_assert(sizeof(CrowdPosed) == 80, "crowd.comp reads 80-byte posed walkers");
     impl->crowdGrow(impl->crowdPosed, std::max<std::size_t>(posed.size(), 1) * sizeof(CrowdPosed) + 64,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
     impl->crowdPosedHost = posed;   // (copied in by the next frame's crowd pass, not now: a frame in flight reads it)
     impl->crowdPosedCount = static_cast<uint32_t>(posed.size());
-    impl->crowdPosedNew = true;   // (a new tick's records: last frame's fraction was the tick before's, ADR-0662)
+    if (newTick) impl->crowdPosedNew = true;   // (a new tick's records: last frame's fraction was the tick before's, ADR-0662)
     const std::size_t nk = impl->crowdKinds.size();
     impl->crowdPosedKindCount.assign(nk, 0);
     for (const CrowdPosed& a : posed)
@@ -14466,7 +14563,19 @@ void VulkanRenderer::setCrowdPosed(const std::vector<CrowdPosed>& posed) {
     impl->layoutCrowdRuns();
 }
 
-void VulkanRenderer::setCrowdPosedClock(float tickFraction) { impl->crowdPosedFrac = tickFraction; }
+void VulkanRenderer::setCrowdPosedClock(float tickFraction, float stepFraction, float stepPrevFraction) {
+    impl->crowdPosedFrac = tickFraction;
+    impl->crowdStepFrac = stepFraction;
+    impl->crowdStepPrevFrac = stepPrevFraction;
+}
+
+void VulkanRenderer::setCrowdClips(const std::vector<float>& frames, const std::vector<CrowdClip>& clips) {
+    static_assert(sizeof(CrowdClip) == 16, "crowd.comp reads 16-byte clips");
+    impl->crowdClipFramesHost = frames;
+    impl->crowdClipTableHost.assign(4 + clips.size() * 4, 0u);   // (the header first: recordCrowd's)
+    if (!clips.empty()) std::memcpy(impl->crowdClipTableHost.data() + 4, clips.data(), clips.size() * sizeof(CrowdClip));
+    impl->crowdClipsDirty = true;
+}
 
 void VulkanRenderer::Impl::layoutCrowdRuns() {
     const std::size_t nk = crowdKinds.size();
@@ -14480,20 +14589,28 @@ void VulkanRenderer::Impl::layoutCrowdRuns() {
     }
     crowdLive = live;
     crowdKindBase.assign(nk, 0);
+    // (the skinned kinds' runs last, so their rows are one span: each a joint palette, ADR-0691)
     uint32_t run = 0;
     std::vector<float> kinds(nk * 4, 0.0f);
-    for (std::size_t k = 0; k < nk; ++k) {
-        crowdKindBase[k] = run;
-        run += crowdKindCount[k];
-        std::memcpy(&kinds[k * 4], &crowdKindBase[k], sizeof(uint32_t));
-        kinds[k * 4 + 1] = crowdKinds[k].yOffset;
-        kinds[k * 4 + 2] = crowdKinds[k].maxDistance;
-        kinds[k * 4 + 3] = crowdKinds[k].minDistance;
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass == 1) crowdSkinStart = run;
+        for (std::size_t k = 0; k < nk; ++k) {
+            if (crowdKinds[k].skinned != (pass == 1)) continue;
+            crowdKindBase[k] = run;
+            run += crowdKindCount[k];
+            std::memcpy(&kinds[k * 4], &crowdKindBase[k], sizeof(uint32_t));
+            kinds[k * 4 + 1] = crowdKinds[k].yOffset;
+            kinds[k * 4 + 2] = crowdKinds[k].maxDistance;
+            kinds[k * 4 + 3] = crowdKinds[k].minDistance;
+        }
     }
     crowdKindTable = std::move(kinds);   // (copied in by the next frame's crowd pass, with the commands it goes with)
-    // (the run's rows, then each one's pose last frame: crowd.comp writes both, mesh.vert's motion reads the second, ADR-0662)
+    // (the run's rows, then each one's pose last frame: crowd.comp writes both, mesh.vert's motion reads the second,
+    // ADR-0662; then the skinned rows' joint palettes, this frame's and last frame's, kCrowdJoints rows each, ADR-0691)
     crowdRunRows = std::max<uint32_t>(run, 1);
-    crowdGrow(crowdInst, VkDeviceSize(crowdRunRows) * 2 * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
+    crowdSkinRows = run - crowdSkinStart;
+    const VkDeviceSize rows = VkDeviceSize(crowdRunRows) * 2 + VkDeviceSize(crowdSkinRows) * 2 * Renderer::kCrowdJoints;
+    crowdGrow(crowdInst, rows * 64, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, false);
 }
 
 void VulkanRenderer::setCrowdClock(float simSeconds) { impl->crowdNow = simSeconds; }
@@ -14587,8 +14704,15 @@ void VulkanRenderer::endFrame() {
             it.crowd = true;
             it.crowdCmd = static_cast<uint32_t>(k);
             it.crowdShadow = impl->crowdKinds[k].castsShadow;
+            it.crowdSkinned = impl->crowdKinds[k].skinned;
             it.worldRadius = -1.0f;
-            if ((motionSources & 4) != 0 && !(it.push.surfaceFlags[1] & RenderMaterial::FLAG_GRASS)) {   // its previous poses: crowd.comp's (ADR-0662)
+            // (a skinned kind says so to mesh.vert whether or not the motion is on: source 3, the crowd's rows and its
+            // palettes, ADR-0691)
+            if (it.crowdSkinned) {
+                const uint32_t source = 3, none = 0;
+                std::memcpy(&it.push.morphEnd, &source, sizeof(float));
+                std::memcpy(&it.push.morphStart, &none, sizeof(float));
+            } else if ((motionSources & 4) != 0 && !(it.push.surfaceFlags[1] & RenderMaterial::FLAG_GRASS)) {   // its previous poses: crowd.comp's (ADR-0662)
                 const uint32_t source = 2, none = 0;
                 std::memcpy(&it.push.morphEnd, &source, sizeof(float));
                 std::memcpy(&it.push.morphStart, &none, sizeof(float));
@@ -14681,6 +14805,7 @@ void VulkanRenderer::endFrame() {
         std::memcpy(pw + 4, impl->cpuGlobals.wind2, sizeof(float) * 4);
         impl->prevWindValid = true;
         impl->cpuGlobals.motionRows[1] = impl->crowdRunRows;
+        impl->cpuGlobals.motionRows[3] = impl->crowdSkinStart;   // (the first skinned crowd row: the palettes', ADR-0691)
         const float seaStep = impl->seaClockSeen && impl->seaClockHad ? impl->seaClockNow - impl->seaClockLast : 0.0f;
         std::memcpy(&impl->cpuGlobals.motionRows[2], &seaStep, sizeof(float));
         impl->seaClockHad = impl->seaClockSeen;
