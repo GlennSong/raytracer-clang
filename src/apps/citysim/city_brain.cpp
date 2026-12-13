@@ -3112,6 +3112,60 @@ std::string CityBrain::attentionText() const {
            std::to_string(car) + " of the near in a car";
 }
 
+std::string CityBrain::measuresText() const {
+    const Impl& im = *impl_;
+    if (!im.machine) return "no brain";
+    const brain::Machine& m = *im.machine;
+    // PEOPLE NOW: on their way (a leg under way), waiting (to set out in their turn, for a plan, or with no way), staying
+    int moving[2] = {}, waiting[2] = {}, staying[2] = {};
+    for (AgentId who = 0; who < im.people.size(); ++who) {
+        const Impl::Person& p = im.people[who];
+        const int far = p.level == brain::Detail::Far ? 1 : 0;
+        const brain::AgentBrain& b = m.agent(who);
+        if (b.travelling()) ++moving[far];
+        else if (p.waitingToSetOut || m.intentPending(who) || b.state == im.table.noPlan) ++waiting[far];
+        else ++staying[far];
+    }
+    const double n = std::max<double>(1.0, static_cast<double>(im.people.size()));
+    const auto pct = [n](int a, int b) { return fmt("%.1f%%", 100.0 * (a + b) / n); };
+    std::string s = "people moving " + pct(moving[0], moving[1]) + " (near " + std::to_string(moving[0]) + "), waiting " +
+                    pct(waiting[0], waiting[1]) + " (near " + std::to_string(waiting[0]) + "), staying " + pct(staying[0], staying[1]);
+    // TRIPS
+    const CityBrainCounts& c = im.counts;
+    s += " | trips set out " + std::to_string(c.daySetOut) + ", arrived " + std::to_string(c.dayArrivals) + ", no way " +
+         std::to_string(c.dayNoWay) + ", nowhere " + std::to_string(c.dayNowhere);
+    // NEAR LEGS AGAINST THEIR PLAN, by state: how many, the median bin's upper edge, and the share 1.5x and 3x or more
+    const brain::BrainCounts& mc = m.counts();
+    s += " | near legs vs plan:";
+    for (std::size_t st = 0; st < im.table.states.size() && st < brain::kMaxStates; ++st) {
+        uint64_t total = 0, over15 = 0, over3 = 0;
+        for (int b = 0; b < brain::BrainCounts::kLegTimeBins; ++b) {
+            total += mc.legTime[st][b];
+            if (b >= 4) over15 += mc.legTime[st][b];
+            if (b >= 6) over3 += mc.legTime[st][b];
+        }
+        if (total == 0) continue;
+        uint64_t run = 0;
+        int median = 0;
+        while (median < brain::BrainCounts::kLegTimeBins - 1 && (run += mc.legTime[st][median]) * 2 < total) ++median;
+        const std::string edge = median < brain::BrainCounts::kLegTimeBins - 1 ? fmt("<%.2gx", brain::kLegTimeEdges[median]) : std::string(">=3x");
+        s += " " + im.table.states[st].name + " " + std::to_string(total) + " median " + edge + ", " +
+             fmt("%.0f%%", 100.0 * static_cast<double>(over15) / static_cast<double>(total)) + " >=1.5x, " +
+             fmt("%.0f%%", 100.0 * static_cast<double>(over3) / static_cast<double>(total)) + " >=3x;";
+    }
+    // CHANGES ON THE WAY: late (and of those, another way), spaces moved near the end, places changed near the door, trips
+    // given a new end, places of a kind chosen again for no way there
+    uint64_t late = 0;
+    for (std::size_t st = 0; st < brain::kMaxStates; ++st) late += mc.lateIn[st];
+    s += " | late " + std::to_string(late) + " (another way " + std::to_string(mc.lateWayChanged) + "), spaces moved near " +
+         std::to_string(mc.spacesMovedNear) + ", places changed near " + std::to_string(mc.placesChangedNear) + ", redirected " +
+         std::to_string(c.redirected) + ", another place for no way " + std::to_string(c.otherPlaces);
+    const CityBrainCost& k = im.cost;
+    s += " | brain " + fmt("%.3f", k.ms / std::max<double>(1.0, static_cast<double>(k.ticks))) + " ms a tick, worst settled " +
+         fmt("%.1f", k.worstSettledMs);
+    return s;
+}
+
 std::string CityBrain::needsText() const {
     const Impl& im = *impl_;
     if (!im.machine) return "no brain";

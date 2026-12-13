@@ -3689,6 +3689,7 @@ void CityRenderSystem::step(World& world, Real dt) {
             }
             // the brain's own split (CityBrainCost, since the start)
             if (sim_.brain()) LOG_INFO << "[stats] the brain since the start: " << sim_.brain()->cost().describe();
+            if (sim_.brain()) LOG_INFO << "[stats] fluid days measures: " << sim_.brain()->measuresText();
             tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = wetMs = 0;
             tickSteps = otherSteps = 0;
         }

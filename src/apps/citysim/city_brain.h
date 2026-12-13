@@ -378,6 +378,10 @@ public:
     void insidePlaces(std::unordered_map<PlaceId, PlaceInside>& out) const;
     // Who is far, and why each near person is near (`brain? attention`).
     std::string attentionText() const;
+    // THE FLUID DAYS MEASURES (step 7), one line: people moving, waiting to set out or plan, and staying, near and far;
+    // trips set out and arrived; near legs against their plan's time; changes of way or place on the way; the brain's
+    // ms a tick. Logged with the stats (RT_DUMP_STATS) and printed by the measuring test.
+    std::string measuresText() const;
     // EVERYONE'S METERS (needs?, ADR-0679): each meter's mean and how many are low, each trait's mean and range
     std::string needsText() const;
     brain::BrainTime now() const;

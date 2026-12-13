@@ -31817,3 +31817,47 @@ only). Before, a pick read ~8,600 venues (~400 a row); what is left is `across_t
 planning budget's set-outs are cheaper too (not measured).
 
 **Tests.** test_agent_goals, test_city_sim, `level_city_brain_day_played_forward_to_the_start` (identical numbers).
+
+## ADR-0695: Fluid days measured; far people were already on the coarse agenda (fluid days steps 6 and 7)
+
+**What it does.** Adds one line of measures for the fluid-days brain, logged with the stats and printed by a new
+nightly test, and records what the six steps left behind. Step 6 (far people on a coarse agenda) needed no new code:
+the steps before it already kept far people coarse.
+
+**Glossary.**
+- *Near / far*: people within the attention ring round the player run their skills (walk, drive) leg by leg; far
+  people are moved by the clock, a leg lasting the time its plan gave it.
+- *Leg vs plan*: how long a near person's leg took against the time its plan priced it at (ADR-0689's estimates).
+
+**Step 6: far people are coarse already.** Far legs end by the clock (`Machine::nextAttention`), check-ins (ADR-0690)
+and nearing (ADR-0692) are near-only, and plans are priced by estimate (ADR-0689) with only the starting stretch
+routed. The island's whole brain is 1.46 ms a tick for 113k people (planning 0.09). The one far cost left, choosing
+far people's stops at load, is #417.
+
+**The measures** (`CityBrain::measuresText`; RT_DUMP_STATS logs it; `level_city_brain_measures`, nightly):
+people moving / waiting / staying (near counts), trips set out / arrived / no way, near legs against their plan by
+state (median bin, share at 1.5x and 3x or more; `BrainCounts::legTime`, counted once per state entry where the
+skill ends the leg), changes on the way (late, another way, spaces moved near, places changed near, redirected), and
+the brain's ms a tick.
+
+**Measured.**
+- ci_town, 8:00 + 30 min, the ring on the middle of town: moving 5.0% (65 near), waiting 0%; set out 356, arrived 264,
+  no way 0; near walking legs 172, median under 1.25x, 4% at 1.5x or more; small wheels 19, 26% at 1.5x; late 11, all
+  redirected; brain 0.06 ms a tick.
+- island_8_nature, 10 minutes over Saltwood: moving 2.8% (218 near), waiting 0%; set out 6,512, arrived 3,255, no way
+  106 (1.6%); near legs: walking 139 (18% at 1.5x), small wheels 22 (36%; 5% at 3x), driving 21 (median under 1.5x,
+  43% at 1.5x, 10% at 3x), waiting for a bus 5; late 1, spaces moved near 7, redirected 8; brain 1.46 ms a tick,
+  worst settled 9.4 ms.
+- No before: the old brain had no plan times to measure legs against, and its per-trip counts were different. The
+  brain ms is comparable: ADR-0677 measured the island at ~1.4 ms a tick before these steps.
+
+**Regression and owed list.**
+- Drives run slower than their plans (43% at 1.5x on the island). Accepted (Glenn, ADR-0690): plans are guesses, and
+  the check-ins answer the gap. Not calibrated.
+- Small-wheels legs run slow too (36% at 1.5x): their travel.lua estimate_kmh is probably high. Unmeasured why.
+- 106 trips with no way on the island in 10 minutes. Not looked at.
+- test_city_crowd's pinned numbers and hashes are red (#410), the same with and without these steps' later changes.
+- #416 the car's pull-out wait, #417 far stops chosen at load, #413-#415 animation.
+- Owed from the steps: `maybe` and household agenda entries (1); junction and stop check-ins, park-early and
+  get-off-early (3); picking among the nearest few of a kind around the destination (4); the replay's first minute
+  ~3x steady (5).

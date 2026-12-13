@@ -70,7 +70,14 @@ struct BrainCounts {
     uint64_t spacesChosenNear = 0, spacesMovedNear = 0, noSpaceNear = 0;
     // ...and places looked at again near the end (the trip's last leg), and of those how many were changed for another
     uint64_t placesCheckedNear = 0, placesChangedNear = 0;
+    // LEGS AGAINST THEIR PLAN (fluid days step 7): a near person's leg that its skill ended, timed against the time its
+    // plan gave it (state due - entered), by state, in kLegTimeBins bins of taken / planned: under 0.75, 1, 1.25, 1.5, 2,
+    // 3, and 3 or more. (A far person's leg takes its planned time by the clock: not counted.)
+    static constexpr int kLegTimeBins = 7;
+    uint64_t legTime[kMaxStates][kLegTimeBins] = {};
 };
+// the upper edge of each kLegTimeBins bin but the last, as a share of the planned time
+constexpr double kLegTimeEdges[BrainCounts::kLegTimeBins - 1] = {0.75, 1.0, 1.25, 1.5, 2.0, 3.0};
 const char* planWhyName(int why);
 
 // One state entered: who, which, and at what time. What a trace is a list of.
@@ -207,6 +214,7 @@ private:
     // CHECK-INS (ADR-0690), per person, beside the record: the state entry the late mark was worked out for, and the mark
     std::vector<BrainTime> lateEntered_, lateNext_;
     std::vector<StateId> lateState_;
+    std::vector<BrainTime> timedEntered_;   // (the state entry whose leg was timed against its plan: counted once)
     // NEARING, per person: the state entry and the leg end the near event was sent for (once each)
     std::vector<BrainTime> nearEntered_;
     std::vector<uint32_t> nearEnd_;

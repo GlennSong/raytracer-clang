@@ -539,6 +539,43 @@ TEST_CASE(level_city_brain_day_played_forward_to_the_start) {
     CHECK(b.machine()->counts().errors == 0u);
 }
 
+// THE FLUID DAYS MEASURES (step 7): ci_town for RT_MEASURE_MINUTES (30) game minutes from 8:00, the attention ring on
+// the middle of town (everyone's mean position), so the near people's legs are timed against their plans. Prints the
+// measures line (CityBrain::measuresText) every 10 minutes; checks only that the day runs (arrivals, no machine
+// errors) -- the numbers are for the ADR, read across commits. ~7 minutes: nightly.
+TEST_CASE(level_city_brain_measures) {
+    if (leveltests::nightlyOnly("level_city_brain_measures")) return;
+    const BrainLevel lv = brainLevel();
+    if (leveltests::skippedAsHeavy(lv.file)) return;
+    crowdtest::LoadedCrowd lc(lv.file, [](CitySimConfig& c) {
+        c.brainPeople = -1;
+        c.startHour = 8.0f;
+    });
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    citysim::CitySim& sim = lc.city.simMutable();
+    citysim::CityBrain* bp = sim.brain();
+    CHECK(bp != nullptr && bp->hasResident());
+    if (!bp || !bp->hasResident()) return;
+    const citysim::CityBrain& b = *bp;
+    Vec2 middle(0, 0);
+    for (const citysim::Agent& a : sim.agents()) middle += a.pos;
+    middle = middle * (Real(1) / static_cast<Real>(std::max<std::size_t>(1, sim.agents().size())));
+    const int minutes = std::getenv("RT_MEASURE_MINUTES") ? std::atoi(std::getenv("RT_MEASURE_MINUTES")) : 30;
+    const int perMinute = static_cast<int>(60.0 / kStep + 0.5);
+    for (int minute = 1; minute <= minutes; ++minute) {
+        for (int t = 0; t < perMinute; ++t) {
+            standPlayerAt(lc.world, middle);
+            sim.setTierCenter(middle);
+            lc.city.step(lc.world, kStep);
+        }
+        if (minute % 10 == 0 || minute == minutes)
+            std::printf("    [measures] %05.2f h: %s\n", sim.clockHours(), b.measuresText().c_str());
+    }
+    CHECK(b.counts().dayArrivals > 0u);
+    CHECK(b.machine()->counts().errors == 0u);
+}
+
 // THE SIM'S PARALLEL PHASES ARE REPEATABLE (ADR-0560): 1 minute from load (ci_town, or RT_BRAIN_LEVEL's) -- the morning's
 // whole planning queue at work -- three times over, on 1 thread, the default cap (8) and 24, with the same state hash.
 // (RT_REPEAT_MINUTES sets another length.)

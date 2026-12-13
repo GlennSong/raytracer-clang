@@ -75,6 +75,7 @@ AgentId Machine::addAgent(PlaceRef home, IntentKind kind, uint8_t traits, CarRef
     lateEntered_.push_back(kNever);
     lateNext_.push_back(kNever);
     lateState_.push_back(kNoId);
+    timedEntered_.push_back(kNever);
     nearEntered_.push_back(kNever);
     nearEnd_.push_back(PlaceRef::kNone);
     // room for a few events a person a tick in both lists, so answering events does not allocate once the crowd is in
@@ -525,6 +526,15 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
         e.payload = payload;
         afterBatch_.push_back(e);
         return;
+    }
+    // A NEAR LEG ENDED BY ITS SKILL, timed against its plan (step 7's measure), once per state entry
+    if (kind == row.clock && row.ends == Ends::Skill && static_cast<Detail>(a.detail) != Detail::Far && a.stateDue != kNever &&
+        a.stateDue > a.stateEntered && at >= a.stateEntered && timedEntered_[who] != a.stateEntered) {
+        timedEntered_[who] = a.stateEntered;
+        const double share = static_cast<double>(at - a.stateEntered) / static_cast<double>(a.stateDue - a.stateEntered);
+        int bin = 0;
+        while (bin < BrainCounts::kLegTimeBins - 1 && share >= kLegTimeEdges[bin]) ++bin;
+        ++counts_.legTime[a.state][bin];
     }
     // THE PLANNING QUEUE (ADR-0529): an answer that plans, once the tick's budget is spent, waits its turn; so does
     // anything after it for the same person
