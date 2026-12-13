@@ -210,6 +210,8 @@ struct CityBrainCounts {
     // ADR-0688: the agenda's two choices
     uint32_t dayPutOff = 0;        // firm entries put off an hour (needs.lua keep)
     uint32_t dayLooseEnds = 0;     // loose ends at home gone out for (needs.lua gap)
+    // left a loose end's stop for work, the commute timed from the stop (further than home: left the earlier, ADR-0690)
+    uint32_t dayLeftStopForWork = 0;
     // ADR-0493: the attention they get
     uint32_t lowered = 0, raised = 0;   // times a person went far, and came near again
     uint64_t farVisits = 0;             // far people visited because their clock was due

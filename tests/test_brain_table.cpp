@@ -94,7 +94,10 @@ TEST_CASE(brain_shipped_data_reads_compiles_and_binds) {
     // `try_again`; and `things_changed`, sent when something a person plans with changes)
     // (24 events since ADR-0484: `boarded` and `alighted`, the ride skill's reports)
     // (4 intents since ADR-0512: `use_spot` and `join_group`, a seat or a group a day picked)
-    CHECK(table.states.size() == 22u && table.events.size() == 24u && table.intents.size() == 4u);
+    // (25 events since ADR-0690: `running_late`, a check-in's)
+    CHECK(table.states.size() == 22u && table.events.size() == 25u && table.intents.size() == 4u);
+    CHECK(table.lateEvent == table.event("running_late"));
+    CHECK(table.states[table.state("driving")].lateFactor == 1.5 && table.states[table.state("riding")].lateFactor == 0);
     CHECK(table.intents[0].name == "be_at" && table.intents[1].name == "be_outside_at");
     CHECK(table.states[table.intents[1].arrive].name == "standing");
     CHECK(table.on[table.state("parking")][table.event("space_taken")].verb == Verb::Go);

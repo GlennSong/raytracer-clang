@@ -173,6 +173,9 @@ struct Agent {
     // assignPlaces runs before the clock rate is set, and the sky changes the
     // rate at runtime, so an hour baked at assignment would be wrong twice.
     float commuteSeconds = 0;
+    // ...and from where they are, while out on a loose end (ADR-0690: a stop further from work than home is left
+    // earlier, so the errand does not make them late). 0: at home, or not out on one; the commute from home holds.
+    float awayCommuteSeconds = 0;
     Activity activity = Activity::AtHome;
     // Goal layer (ADR-0064): the agent's current state in its archetype's
     // GoalTable, plus the in-world hours spent resting in it (feeds the
@@ -516,7 +519,8 @@ public:
     Ride rideOf(int agentIndex) const;
     Real ridePace(const Agent& a) const;
     Real departWorkHour(const Agent& a) const {
-        const Real travel = a.commuteSeconds * (hoursPerSecond_ > 0 ? hoursPerSecond_ : 0.0);
+        const Real travel = (a.awayCommuteSeconds > 0 ? a.awayCommuteSeconds : a.commuteSeconds) *
+                            (hoursPerSecond_ > 0 ? hoursPerSecond_ : 0.0);
         Real h = std::fmod(a.departWork - travel, 24.0);
         if (h < 0) h += 24.0;
         return h;

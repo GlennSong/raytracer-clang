@@ -149,6 +149,17 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
                 return refuse(key + ".seconds", "is set, but the behaviour of `" + s.name + "` says how long it lasts itself");
             row.fixedMillis = static_cast<BrainTime>(std::lround(s.seconds * kMillisPerSecond));
         }
+        if (s.lateFactor != 0 || s.lateSlackSeconds != 0 || s.lateAgainSeconds != 0) {
+            if (row.ends != Ends::Skill) return refuse(key + ".late", "is set, but a skill does not end the state (ends = skill)");
+            if (!(s.lateFactor >= 1) || !std::isfinite(s.lateFactor)) return refuse(key + ".late.factor", "must be 1 or more");
+            if (!(s.lateSlackSeconds >= 0) || !std::isfinite(s.lateSlackSeconds))
+                return refuse(key + ".late.slack_seconds", "must be 0 or more");
+            if (!(s.lateAgainSeconds > 0) || !std::isfinite(s.lateAgainSeconds))
+                return refuse(key + ".late.again_seconds", "must be above 0");
+            row.lateFactor = s.lateFactor;
+            row.lateSlackMillis = static_cast<BrainTime>(std::lround(s.lateSlackSeconds * kMillisPerSecond));
+            row.lateAgainMillis = static_cast<BrainTime>(std::lround(s.lateAgainSeconds * kMillisPerSecond));
+        }
         t.states.push_back(row);
     }
     // ...and no functions without a state
@@ -219,6 +230,14 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
         if (changed < 0) return refuse("changed_event", "names `" + spec.changedEvent + "`, which is not an event");
         t.changedEvent = static_cast<EventId>(changed);
     }
+    if (!spec.lateEvent.empty()) {
+        const int late = t.event(spec.lateEvent);
+        if (late < 0) return refuse("late_event", "names `" + spec.lateEvent + "`, which is not an event");
+        t.lateEvent = static_cast<EventId>(late);
+    }
+    for (const StateRow& r : t.states)
+        if (r.lateFactor > 0 && t.lateEvent == kNoId)
+            return refuse("states." + r.name + ".late", "is set, but the brain names no late_event to send");
     if (spec.planBudgetMs < 0) return refuse("plan_budget_ms", "is below 0");
     t.planBudgetMs = spec.planBudgetMs;
     if (!(spec.planEstimateMs > 0)) return refuse("plan_estimate_ms", "is not above 0");

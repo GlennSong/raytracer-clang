@@ -585,9 +585,45 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         lab.machine->setIntent(who, 0, door);
         lab.tick();
         lab.runTo(3600000);
-        CHECK(lab.traceOf(who) == "walking@0 pulling_out@72000 driving@132000");
+        // (ADR-0690: the check-ins find the drive late -- half again its planned 150 s and two minutes, 345 s -- and
+        // route it again from where the car stands; each new route's time runs from then, so every 345 s, ten times in
+        // the hour; it never sets off)
+        CHECK(lab.traceOf(who) == "walking@0 pulling_out@72000 driving@132000 driving@477000 driving@822000 driving@1167000 "
+                                  "driving@1512000 driving@1857000 driving@2202000 driving@2547000 driving@2892000 "
+                                  "driving@3237000 driving@3582000");
+        CHECK(lab.machine->counts().redirects == 10u);
         CHECK(lab.drive->waitingToSetOff(car));
     }
+}
+
+// A CHECK-IN FINDS A WALKER LATE (ADR-0690): 500 m planned at 360 s, walked at half the pace. At half again the plan and a
+// minute (600 s) they are sent `running_late`, and the walking row plans again from where they are (5/6 of the way):
+// 83 m, planned 60 s, walked in 120 -- under its own late mark (150 s), so no second check-in. Indoors at 720 s, as the
+// slow walk would have had them anyway: the check-in changed the plan, not the body.
+TEST_CASE(brain_trip_a_check_in_finds_a_slow_walker_late_and_plans_again_from_there) {
+    Lab lab;
+    CHECK(lab.ok);
+    if (!lab.ok) return;
+    const PlaceRef home = lab.door(0), shop = lab.door(500);
+    const AgentId who = lab.person(home, 0, CarRef(), Detail::Near);
+    lab.walk->pace = 0.5;
+    lab.machine->setIntent(who, 0, shop);
+    lab.tick();
+    CHECK(lab.machine->agent(who).legSeconds[0] == 360u);
+    lab.runTo(800000);
+    CHECK(lab.traceOf(who) == "walking@0 walking@600000 indoors@720000");
+    const BrainCounts& c = lab.machine->counts();
+    CHECK(c.lateIn[lab.machine->table().state("walking")] == 1u && c.lateWayChanged == 0u && c.plans == 2u);
+    // FAR, nobody is late: the clock stands for the walk
+    Lab far;
+    if (!far.ok) return;
+    const AgentId f = far.person(far.door(0), 0, CarRef(), Detail::Far);
+    far.walk->pace = 0.5;
+    far.machine->setIntent(f, 0, far.door(500));
+    far.tick();
+    far.runTo(800000);
+    CHECK(far.traceOf(f) == "walking@0 indoors@360000");
+    CHECK(far.machine->counts().lateIn[far.machine->table().state("walking")] == 0u);
 }
 
 // A WALK THAT CANNOT REACH ITS END, AND A PERSON WITH NO WAY THERE (ADR-0443). The stand-in walking has a gap in the

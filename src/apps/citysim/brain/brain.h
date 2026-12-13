@@ -61,6 +61,10 @@ struct BrainCounts {
     BrainTime planWaitWorstNear = 0;   // ...of the near people's
     uint64_t planRefused = 0;          // plans made at once refused in apply: a space held by a lower id (ADR-0560)
     uint64_t planDeferredEvents = 0;   // events answered after the batch: their person's plan was in it (ADR-0560)
+    // CHECK-INS (ADR-0690): people sent the late event, by the state they were in; and of those, how many went on by
+    // another way (the leg under way after the answer is of a different way: a change of gear)
+    uint64_t lateIn[kMaxStates] = {};
+    uint64_t lateWayChanged = 0;
 };
 const char* planWhyName(int why);
 
@@ -173,6 +177,8 @@ private:
     void takePlan(AgentId who, const PlanLegs& legs);
     void resume(AgentId who, BrainTime at, int depth);
     void runClock(AgentId who, bool nearNow);
+    // A near person's check-in (ADR-0690): past their state's late mark, they are sent the late event
+    void checkIn(AgentId who, BrainTime now);
     BrainTime lastsOf(const StepContext& ctx, const AgentBrain& a) const;
     Real fractionDone(const StepContext& ctx, const AgentBrain& a) const;
     void fail(AgentId who, const char* what, const char* name);
@@ -185,6 +191,9 @@ private:
     DriveSkill* drive_;
     RideSkill* ride_ = nullptr;
     std::vector<AgentBrain> agents_;
+    // CHECK-INS (ADR-0690), per person, beside the record: the state entry the late mark was worked out for, and the mark
+    std::vector<BrainTime> lateEntered_, lateNext_;
+    std::vector<StateId> lateState_;
     std::vector<BrainEvent> incoming_, draining_;
     std::vector<AgentId> answered_;
     uint32_t posted_ = 0;

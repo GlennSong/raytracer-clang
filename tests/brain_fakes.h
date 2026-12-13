@@ -109,6 +109,8 @@ public:
     Real gapAt = -1;
     uint32_t gapWays = 0xFFFFFFFFu;
     int refusedAtGap = 0;
+    // A SLOW WALKER (ADR-0690's check-ins): every walk goes at its way's speed times this
+    Real pace = 1;
 
 private:
     FakeWorld& world_;

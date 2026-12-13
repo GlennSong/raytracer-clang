@@ -887,7 +887,10 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     // BOTH ARRIVE: ben by car, ana on foot. The car is where ben left it, free.
     CHECK(r.until([&] { return r.there("work", kAna) && r.there("ramp", kBen); }));
     std::printf("    [brain-lab] t=%.1f ana: %s\n    [brain-lab] ben: %s\n", r.seconds(), b.traceText(kAna).c_str(), b.traceText(kBen).c_str());
-    CHECK(stateNames(b, kBen) == "standing walking pulling_out driving parking walking standing");
+    // (ADR-0690: his drive was planned at 81 s -- the leg's 5.3 min less the car's start and end minutes -- and took
+    // 259 s; a check-in found him late at 241 s, half again the plan and two minutes, and routed the drive again from
+    // where the car was, to the same space)
+    CHECK(stateNames(b, kBen) == "standing walking pulling_out driving driving parking walking standing");
     CHECK(stateNames(b, kAna) == "standing walking pulling_out walking standing");
     CHECK(b.carSpaceName(kAna) == "s223 against 3" && b.carHolder(b.cars()[0]) == citysim::CarHolder::Nobody);
     CHECK(b.standingAt(kAna) == "work" && b.standingAt(kBen) == "ramp");

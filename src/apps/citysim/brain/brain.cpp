@@ -72,6 +72,9 @@ AgentId Machine::addAgent(PlaceRef home, IntentKind kind, uint8_t traits, CarRef
         a.originZ = toCentimetres(at.y);
     }
     agents_.push_back(a);
+    lateEntered_.push_back(kNever);
+    lateNext_.push_back(kNever);
+    lateState_.push_back(kNoId);
     // room for a few events a person a tick in both lists, so answering events does not allocate once the crowd is in
     const std::size_t room = agents_.capacity() * 4;
     if (incoming_.capacity() < room) incoming_.reserve(room);
@@ -725,7 +728,31 @@ void Machine::step(AgentId who, Detail level) {
         StepContext ctx = contextFor(who, now);
         fns.step(ctx, agents_[who]);
     }
+    if (nearNow) checkIn(who, now);
     runClock(who, nearNow);
+}
+
+// A CHECK-IN (ADR-0690): a near person in a state that checks in (brain.lua `late`) and still in it at its planned time
+// times the factor, plus the slack, is sent the table's late event; again every `again_seconds` while they stay in it.
+// Their row answers (plan again from here, route the drive again, give up the bus). A far person is never late: the
+// clock stands for their trip.
+void Machine::checkIn(AgentId who, BrainTime now) {
+    const AgentBrain& a = agents_[who];
+    const StateRow& row = table_.states[a.state];
+    if (row.lateFactor <= 0 || table_.lateEvent == kNoId || a.stateDue == kNever || a.stateDue < a.stateEntered) return;
+    if (lateEntered_[who] != a.stateEntered || lateState_[who] != a.state) {
+        lateEntered_[who] = a.stateEntered;
+        lateState_[who] = a.state;
+        const double planned = static_cast<double>(a.stateDue - a.stateEntered);
+        lateNext_[who] = a.stateEntered + static_cast<BrainTime>(std::lround(planned * row.lateFactor)) + row.lateSlackMillis;
+    }
+    if (now < lateNext_[who]) return;
+    lateNext_[who] = now + row.lateAgainMillis;
+    ++counts_.lateIn[a.state];
+    const WayId before = a.travelling() ? a.legWay(a.legNow) : kNoId;
+    answer(who, table_.lateEvent, 0, now, 0);
+    const AgentBrain& after = agents_[who];
+    if (after.travelling() && after.legWay(after.legNow) != before) ++counts_.lateWayChanged;
 }
 
 void Machine::promisePlan(AgentId who) {

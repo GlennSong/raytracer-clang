@@ -195,7 +195,7 @@ bool FakeWalk::walk(AgentId who, WayId way, Vec2 from, PlaceRef to, Real fractio
     w.to = end;
     w.way = way;
     w.fraction = fractionDone;
-    spanFrom(world_.clock, millisFor((end - from).length(), speeds_[way]), fractionDone, w.start, w.end);
+    spanFrom(world_.clock, millisFor((end - from).length(), speeds_[way] * pace), fractionDone, w.start, w.end);
     ++started;
     return true;
 }

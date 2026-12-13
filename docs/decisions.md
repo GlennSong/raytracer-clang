@@ -31571,3 +31571,47 @@ put on the freeway" print: they counted roads on routes that are no longer found
 - A far walk is already routed when it starts (to place the body along it); its time could replace the estimate.
 - Per-level detours, if a level is found far from the table.
 
+## ADR-0690: Check-ins: running late is an event the brain.lua rows answer; an errand's stop times the commute (fluid days step 3)
+
+**What it does.** A person on their way now notices when they are well behind their plan, and changes gear: walkers
+think again from where they stand, drivers have the drive routed again from where the car is, and someone waiting for a
+late bus goes another way. Separately, someone out on an errand (a *loose end*, ADR-0688) times the walk to work from
+the errand's stop, not from home, so the errand does not make them late.
+
+**Check-ins (`brain.lua`).** A state may carry `late = { factor, slack_seconds, again_seconds }`. A near person still in
+it at its planned time times `factor`, plus `slack_seconds`, is sent the table's `late_event` (`running_late`), and
+again every `again_seconds` while they stay in it. Each state's `on` row says what they do, so a new reaction is a data
+edit. It is built on what was there: the same events table and the verbs `replan`, `redirect`, `replan_without` (no
+second reaction system). The rows (all ESTIMATES, not measured):
+- `walking`, `on_small_wheels`: 1.5x and a minute; `replan` (the walk is routed again, and another way may now be
+  quicker).
+- `driving`: 1.5x and two minutes; `redirect` (the car kept, the driving routes again to wherever the trip now ends).
+- `waiting` for a bus or train: twice the mean wait and two minutes; `replan_without` (the failed-leg rule).
+- `riding`, and states the clock ends: no check-in.
+A far person is never late: the clock stands for their trip. The machine keeps the late mark per person beside the
+record (not in it: the record's 120 bytes are unchanged). Counts: `lateIn` by state, and `lateWayChanged` (the leg
+under way after the answer is of another way). The ci_town brain test prints both.
+
+**What it caught.** In the brain lab, Ben's drive to the ramp was planned at 81 s of driving (the leg's 5.3 min less
+the car's start and end minutes) and took 259 s; a check-in found him late at 241 s and routed the drive again, to the
+same space. Routed pricing gave the same 81 s, so the gap is the driving's real pace against the router's ideal
+times, not the estimate (owed below). A car standing in its space on a way with no set-off limit is now routed again
+every 345 s while it waits (brain_tests re-pinned).
+
+**The errand's commute.** `Agent::awayCommuteSeconds`: set when a loose end's stop is reached, as their own commute
+scaled by the straight line from the stop to work against home's; cleared at the next set-out. `departWorkHour` uses
+it, so both the day's reading (`restEvents`) and its wake time (`hoursUntilRestEvent`) leave the stop in time. Counted
+as `dayLeftStopForWork` (left a stop further from work than home), printed by the agenda test.
+
+**Measured (2026-12-12).** island_8_nature, 15 minutes with about 7,000 people near: 14,560 plans, one drive found
+late, no walker and no bus wait; the brain 1.87 ms a tick as before. The ci_town agenda day (06:30 to 10:30 at 6x):
+seven stops left for work timed from the stop; arrivals at work outside the shift stay flat after the clock jump's
+first hour (458 to 462). The crowd's 1/4/24-thread hashes still agree. A unit case walks someone at half pace: late at
+600 s, planned again from five sixths of the way, indoors at 720 s; the same walk far is never checked.
+
+**Owed.**
+- The driving's real pace: a short drive takes about three times the router's time (Ben's). Measure drives against
+  plans on the island, then set the car's `estimate_kmh` (or its start minutes) from that, so plans and check-ins agree.
+- Check-ins at junctions and stops as well as by time; "stuck" (no progress at all) as its own event.
+- Gear changes beyond replanning: park early and walk, get off the bus a stop early.
+

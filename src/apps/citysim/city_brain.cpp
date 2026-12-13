@@ -2074,6 +2074,14 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
             a.tripActivity = -1;
             a.outingTo = -1;
             p.atMarker = p.dayMarker;
+            // OUT ON A LOOSE END, WITH WORK TO GO TO (ADR-0690): their commute is timed from here -- their own trip's
+            // pace, over the straight line from here to work against home's -- so the stop is left in time for work
+            if (s.want == "need" && a.home != a.work && a.commuteSeconds > 0) {
+                Vec2 here;
+                const Real fromHome = (a.workDoor - a.homeDoor).length();
+                if (fromHome > 1.0 && positionOf(markerPlace(p.dayMarker, who), here))
+                    a.awayCommuteSeconds = static_cast<float>(a.commuteSeconds * (a.workDoor - here).length() / fromHome);
+            }
             refill(who, a.atActivity);
             fireDay(who, GoalEvent::Arrived);
             // ON THE PICK'S SEAT, TRACK OR GROUP (ADR-0512): near, they walk onto it; far, they are put on it
@@ -2126,6 +2134,8 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
             dayGateOf[who] = p.dayWakeAt;
             return;
         }
+        // (work from a loose end's stop further from work than home: left earlier than home would have been, ADR-0690)
+        if (events[e] == GoalEvent::DepartWork && a.awayCommuteSeconds > a.commuteSeconds) ++counts.dayLeftStopForWork;
         fireDay(who, events[e]);
         return;
     }
@@ -2168,6 +2178,8 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     Agent& a = agentOf(who);
     int marker = -1;
     p.dayVenue = -1;
+    // (on their way: the commute is from home again once they get there, or is the trip they are now making)
+    a.awayCommuteSeconds = 0;
     sim.releaseSeat(a);   // (off the seat or out of the group they were at: ADR-0512)
     const int origin = sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
     // (weighed by their meters -- except at a warm start, set out before anyone's meters are begun: the plain weighing)

@@ -178,6 +178,16 @@ TEST_CASE(level_city_brain_runs_every_household) {
                     static_cast<unsigned long long>(b.cost().plans), b.cost().planMs / std::max<double>(1, static_cast<double>(b.cost().plans)));
         // THE AGENDA'S CHOICES (ADR-0688): firm entries put off an hour, loose ends gone out for
         std::printf("    [brain] %2d min: put off %u, loose ends %u\n", minute, c.dayPutOff, c.dayLooseEnds);
+        // CHECK-INS (ADR-0690): who was found running late, by the state they were in, and the changes of way
+        {
+            const citysim::brain::BrainCounts& mc = b.machine()->counts();
+            const citysim::brain::BrainTable& tb = b.machine()->table();
+            std::string line;
+            for (std::size_t st = 0; st < tb.states.size(); ++st)
+                if (mc.lateIn[st] > 0) line += " " + tb.states[st].name + " " + std::to_string(mc.lateIn[st]);
+            std::printf("    [brain] %2d min: running late:%s; went on another way %llu\n", minute,
+                        line.empty() ? " none" : line.c_str(), static_cast<unsigned long long>(mc.lateWayChanged));
+        }
         // THE PLANNING QUEUE (ADR-0529): waiting now, the most, the longest wait, served
         std::printf("    [brain] %2d min: waiting to plan %llu (at most %llu), the longest wait %.1f s, served %llu\n", minute,
                     static_cast<unsigned long long>(b.cost().planQueueNow), static_cast<unsigned long long>(b.cost().planQueueMost),
@@ -437,10 +447,10 @@ TEST_CASE(level_city_brain_agenda_day) {
             else ++out;
         }
         std::printf("    [agenda] %05.2f h: at work %d, at home %d, out or on the way %d | set out %u, to work %u (%u outside "
-                    "the shift) | put off %u, loose ends %u\n",
+                    "the shift) | put off %u, loose ends %u, stops left for work %u\n",
                     sim.clockHours(), atWork, home, out, c.daySetOut - start.daySetOut, c.dayToWork - start.dayToWork,
                     c.dayToWorkOffShift - start.dayToWorkOffShift, c.dayPutOff - start.dayPutOff,
-                    c.dayLooseEnds - start.dayLooseEnds);
+                    c.dayLooseEnds - start.dayLooseEnds, c.dayLeftStopForWork - start.dayLeftStopForWork);
     }
     // where the day has left them: by goal state
     std::map<std::string, int> byState;

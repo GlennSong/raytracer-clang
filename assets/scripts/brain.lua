@@ -66,6 +66,11 @@ brain = {
   -- sent to a person when something they plan with has changed: their household's car became free or was moved, they
   -- were given or lost a board (ADR-0443)
   changed_event = "things_changed",
+  -- CHECK-INS (ADR-0690; Glenn, 2026-12-10: "head in their direction. Then if something happens they switch gears"):
+  -- a near person in a state with a `late` row, still in it at its planned time times `factor` plus `slack_seconds`,
+  -- is sent this event, and again every `again_seconds` while they stay in it. Each state's `on` says what they do:
+  -- the change of gear. (A far person is never late: the clock stands for their trip.)
+  late_event = "running_late",
   -- THE PLANNING BUDGET (ADR-0529; Glenn: "queue up agents wanting to plan and then only do a max set of plans per
   -- tick ... It's fine if an agent is a bit late"): milliseconds of planning a tick, after which everyone else wanting
   -- to plan (a day setting out, a try again) waits their turn -- near people first, then far in the order they asked.
@@ -101,6 +106,7 @@ brain = {
     -- has changed (`things_changed`: only a person with no way there acts on it; a trip under way carries on)
     { name = "try_again", otherwise = "refuse" },
     { name = "things_changed", otherwise = "ignore" },
+    { name = "running_late", otherwise = "ignore" },    -- a check-in found them well behind their plan
     -- what the skills report
     { name = "arrived", otherwise = "refuse" },         -- walking: at the leg's end
     { name = "parked", otherwise = "refuse" },          -- driving: stopped at the destination, beside the space
@@ -127,12 +133,17 @@ brain = {
 
   states = {
     -- TRAVELLING
+    -- LATE ON FOOT (a check-in): they think again from where they stand -- another way may be quicker from here (a bus
+    -- now near, the car), and the walk is routed again from here. Half again the plan's time and a minute: an
+    -- ESTIMATE (the plan's time is itself an estimate within a median 8%, ADR-0689)
     { name = "walking", label = "walking", group = "travelling", skill = "walk", ends = "skill", clock = "arrived",
-      where = "along_leg",
-      on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck" } },
+      where = "along_leg", late = { factor = 1.5, slack_seconds = 60, again_seconds = 120 },
+      on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck",
+             running_late = "replan" } },
     { name = "on_small_wheels", label = "riding small wheels", group = "travelling", skill = "walk", ends = "skill",
-      clock = "arrived", where = "along_leg",
-      on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck" } },
+      clock = "arrived", where = "along_leg", late = { factor = 1.5, slack_seconds = 60, again_seconds = 120 },
+      on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck",
+             running_late = "replan" } },
     -- at the car: take it if it is still there, then the way's start minutes. (A new intent waits for the drive to
     -- begin: it is delivered again there.)
     { name = "pulling_out", label = "getting into the car", group = "travelling", skill = "drive", ends = "clock",
@@ -141,9 +152,12 @@ brain = {
     -- `parked` is the driving's word for "stopped at the destination, in the lane beside the space". A new intent at
     -- the wheel redirects the drive. `blocked` (raised here when the car has waited its way's set_off_wait_minutes
     -- for a clear lane to leave its space into) is answered by the failed-leg rule: plan again without the car
+    -- LATE AT THE WHEEL (a check-in; the ci_town car that drove 15 min on a 5.4 min plan): the trip is planned again
+    -- from where the car is, the car kept, and the driving routes again to wherever it now ends. Half again the plan's
+    -- time and two minutes: an ESTIMATE
     { name = "driving", label = "driving", group = "travelling", skill = "drive", ends = "skill", clock = "parked",
-      where = "along_leg",
-      on = { parked = "parking", crashed = "crashed", new_intent = "redirect" } },
+      where = "along_leg", late = { factor = 1.5, slack_seconds = 120, again_seconds = 180 },
+      on = { parked = "parking", crashed = "crashed", new_intent = "redirect", running_late = "redirect" } },
     -- beside the space: take it if it is still free, then the way's end minutes. Taken, and another space near the
     -- door is free: drive on to that one (the leg now ends there). Taken, and none: `cannot_park`, the failed-leg rule.
     -- (A new intent waits until they are out of the car: it is delivered again to the walk that follows.)
@@ -156,9 +170,11 @@ brain = {
     -- stop. A new intent while waiting plans again from the stop; one while riding waits until they are off (it is
     -- delivered again to the walk that follows). Getting on and off are the skill's, inside these two states, so
     -- `boarding` and `alighting` stay NOT BUILT.
+    -- THE BUS IS LATE (a check-in): twice the mean wait and two minutes, and they go another way from the stop (the
+    -- failed-leg rule: plan again without the bus). An ESTIMATE
     { name = "waiting", label = "waiting at a stop", group = "transit", skill = "ride", ends = "skill", clock = "boarded",
-      where = "leg_start",
-      on = { boarded = "riding", new_intent = "replan" } },
+      where = "leg_start", late = { factor = 2.0, slack_seconds = 120, again_seconds = 300 },
+      on = { boarded = "riding", new_intent = "replan", running_late = "replan_without" } },
     { name = "riding", label = "riding the bus", group = "transit", skill = "ride", ends = "skill", clock = "alighted",
       where = "along_leg",
       on = { alighted = "next_leg" } },

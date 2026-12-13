@@ -61,6 +61,10 @@ struct StateSpec {
     // with no way there waits before trying again). 0: not stated. Only for a state the clock ends whose behaviour
     // has no `lasts` function of its own.
     double seconds = 0;
+    // A CHECK-IN (ADR-0690, `late = { factor, slack_seconds, again_seconds }`): a near person still in it after its
+    // planned time times `factor`, plus `slack_seconds`, is sent the table's `late_event`; and again every
+    // `again_seconds` while they stay in it. 0: never checked. Only for a state a skill ends (its time is a plan's).
+    double lateFactor = 0, lateSlackSeconds = 0, lateAgainSeconds = 0;
     std::vector<std::pair<std::string, std::string>> on;   // event -> a state or a verb
 };
 struct EventSpec {
@@ -79,6 +83,8 @@ struct BrainSpec {
     // The event a person is sent when something they plan with has changed (ADR-0443: their household's car became
     // free or was moved, they were given a board). Empty: none is sent.
     std::string changedEvent;
+    // The event a check-in sends a person running late (ADR-0690, `late_event`). Empty: none, and no state may check in.
+    std::string lateEvent;
     // THE PLANNING BUDGET (ADR-0529): the wall-clock milliseconds of planning a tick may spend before people wanting
     // to plan wait their turn (brain.lua `plan_budget_ms`). 0: no budget, everyone plans at once.
     double planBudgetMs = 0;
@@ -172,6 +178,9 @@ struct StateRow {
     bool holds = false;
     bool seen = true;
     BrainTime fixedMillis = 0;    // the data's `seconds` (0: none): how long the state lasts when its behaviour does not say
+    // its check-in (StateSpec::lateFactor): 0 factor, none
+    double lateFactor = 0;
+    BrainTime lateSlackMillis = 0, lateAgainMillis = 0;
     StateFns fns;
     EventId raises[kMaxRaises] = {kNoId, kNoId, kNoId, kNoId};
 };
@@ -200,6 +209,7 @@ struct BrainTable {
     StateId start = kNoId, noPlan = kNoId;
     EventId intentEvent = kNoId;
     EventId changedEvent = kNoId;   // kNoId: the data names none
+    EventId lateEvent = kNoId;      // BrainSpec::lateEvent; kNoId: none
     double planBudgetMs = 0;        // BrainSpec::planBudgetMs
     double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
     double warmStartHours = -1;     // BrainSpec::warmStartHours
