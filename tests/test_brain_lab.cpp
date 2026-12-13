@@ -464,9 +464,10 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     std::string why;
     CHECK(b.goTo("work", &why));
     r.step();
-    // THE PLAN: walk to the car, drive to the space nearest work, walk to the marker. That space is held from now.
+    // THE PLAN: walk to the car, drive to the space nearest work, walk to the marker. That space is an estimate: not
+    // held until the car nears it (fluid days step 4)
     CHECK(b.planText() == "walk>space s19 along 3, car>space s182 against 3, walk>work");
-    CHECK(model.kerbSpaceName(b.heldSpace()) == "s182 against 3");
+    CHECK(model.kerbSpaceName(b.drivingTo()) == "s182 against 3" && !b.heldSpace().valid());
     const bool arrived = r.until([&] { return r.there("work"); });
     r.printTrip("home to work");
     CHECK(arrived);
@@ -590,7 +591,7 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
     CHECK(b.goTo("work", &why));
     CHECK(r.until([&] { return b.stateName() == "driving" && r.watch.ticksDriven > 30u * 60u; }));
     CHECK(b.planText() == "walk>space s19 along 3, car>space s182 against 3, walk>work");
-    CHECK(model.kerbSpaceName(b.heldSpace()) == "s182 against 3");
+    CHECK(model.kerbSpaceName(b.drivingTo()) == "s182 against 3");
     const driving::CarId car(static_cast<uint32_t>(b.residentCar()));
     const driving::TripId trip = d.tripOf(car);
     CHECK(trip.valid());
@@ -604,14 +605,14 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
         CHECK(b.inCar(0) && r.sim().drivingV2()->car(car) != nullptr);
     }
     // TOLD TO BE AT THE SHOP WHILE DRIVING TO WORK: the drive is redirected at the next tick. The same trip of the same
-    // car now ends beside the space nearest the shop; the plan is "drive there, walk"; the space at work is let go and
-    // the new one held; nobody got out and nothing was parked.
+    // car now ends beside the space nearest the shop; the plan is "drive there, walk"; nobody got out and nothing was
+    // parked.
     const std::size_t statesBefore = b.trace().size();
     CHECK(b.goTo("shop", &why));
     r.step();
     CHECK(b.stateName() == "driving" && b.trace().size() == statesBefore + 1);
     CHECK(b.planText() == "car>space s106 along 2, walk>shop");
-    CHECK(model.kerbSpaceName(b.heldSpace()) == "s106 along 2");
+    CHECK(model.kerbSpaceName(b.drivingTo()) == "s106 along 2");
     {
         // (that space is the model's nearest to the shop on foot)
         const int shopMarker = b.markerNamed("shop");
@@ -627,7 +628,7 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
     CHECK(d.tripOf(car) == trip);   // the same trip, steered: not ended and begun again
     {
         // ...and it ends where a car beside that space stands: on the kerb lane beside it
-        const engine::KerbLanePlace beside = model.kerbLaneBeside(b.heldSpace());
+        const engine::KerbLanePlace beside = model.kerbLaneBeside(b.drivingTo());
         CHECK(beside.valid() && d.trip(trip) != nullptr && d.trip(trip)->destination.path == beside.path);
     }
     const bool arrived = r.until([&] { return r.there("shop"); });
@@ -649,7 +650,10 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
     checkDrove(r.watch);
 }
 
-TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
+// TAKEN EARLY (fluid days step 4): the space the plan named is taken while they drive, before they near it. 150 m out
+// the driver chooses again (the free space nearest work: the next one) and drives there: one park, no stop beside
+// the taken space.
+TEST_CASE(level_brain_lab_a_space_taken_early_is_chosen_round_near_the_end) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
@@ -657,16 +661,42 @@ TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
     std::string why;
     CHECK(b.goTo("work", &why));
     CHECK(r.until([&] { return b.stateName() == "driving"; }));
-    const engine::KerbSpace first = b.heldSpace();
-    CHECK(model.kerbSpaceName(first) == "s182 against 3");
+    const engine::KerbSpace first = b.drivingTo();
+    CHECK(model.kerbSpaceName(first) == "s182 against 3" && !b.heldSpace().valid());
     b.occupyForTest(first);   // another car takes it while they drive
     const bool arrived = r.until([&] { return r.there("work"); });
-    r.printTrip("home to work, the held space taken on the way");
+    r.printTrip("home to work, the planned space taken early");
     CHECK(arrived);
     if (!arrived) return;
-    // beside the taken space they are told the next nearest free one, drive on, and park there
+    CHECK(stateNames(b) == "standing walking pulling_out driving parking walking standing");
+    CHECK(b.machine()->counts().spacesChosenNear == 1u && b.machine()->counts().spacesMovedNear == 1u);
+    CHECK(b.counts().parkedReports == 1u && b.counts().parkedInSpace == 1u && b.machine()->counts().plans == 1u);
+    const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, r.sim().people().brain.parkingReach, 2);
+    CHECK(nearWork.size() == 2u);
+    if (nearWork.size() == 2u) CHECK(b.carSpaceName() == model.kerbSpaceName(nearWork[1].space));
+    CHECK((r.person().pos - b.markers()[1].stand).length() <= kStandsWithin);
+    checkDrove(r.watch);
+}
+
+// TAKEN AFTER IT WAS CHOSEN (ADR-0441): the space is chosen and held 150 m out, then another car takes it anyway.
+// Beside it they are told the next nearest free one, drive on, and park there.
+TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
+    Run r;
+    if (!r.b) return;
+    citysim::CityBrain& b = *r.b;
+    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    std::string why;
+    CHECK(b.goTo("work", &why));
+    CHECK(r.until([&] { return b.heldSpace().valid(); }));   // (chosen near the end)
+    const engine::KerbSpace first = b.heldSpace();
+    CHECK(model.kerbSpaceName(first) == "s182 against 3" && b.stateName() == "driving");
+    b.occupyForTest(first);
+    const bool arrived = r.until([&] { return r.there("work"); });
+    r.printTrip("home to work, the chosen space taken on the way");
+    CHECK(arrived);
+    if (!arrived) return;
     CHECK(stateNames(b) == "standing walking pulling_out driving parking driving parking walking standing");
-    CHECK(b.counts().nextSpaces == 1u && b.counts().parkedReports == 2u && b.counts().parkedInSpace == 1u);
+    CHECK(b.counts().parkedReports == 2u && b.counts().parkedInSpace == 1u);
     CHECK(b.machine()->counts().plans == 1u);
     const std::vector<engine::KerbSpaceNear> nearWork = model.kerbSpacesNear(b.markers()[1].frontage, r.sim().people().brain.parkingReach, 2);
     CHECK(nearWork.size() == 2u);
@@ -834,7 +864,8 @@ TEST_CASE(level_brain_lab_six_residents_in_three_households) {
     // little longer from where the household's people now stand, the walks laid since)
     // (re-pinned at ADR-0689, priced by estimate: walk 4.8 -> 6.2 min, scooter 2.0 -> 2.6)
     CHECK(b.planReason(kFay) == "walk 6.2 min, car -- no car, scooter 2.6 min: scooter");
-    CHECK(b.heldSpace(kCat).valid() && !b.heldSpace(kDan).valid() && !b.heldSpace(kFay).valid());
+    CHECK(b.drivingTo(kCat).valid() && !b.drivingTo(kDan).valid() && !b.drivingTo(kFay).valid());
+    CHECK(!b.heldSpace(kCat).valid());   // (held only once the car nears it: fluid days step 4)
     CHECK(b.stateName(kAna) == "standing" && b.stateName(kBen) == "standing" && b.stateName(kEve) == "standing");
     CHECK(r.holdFaults == 0);
     CHECK(r.riderApart == 0);   // (ADR-0445: every rider, every tick, where their car is)
@@ -867,7 +898,7 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     // where he leaves the car)
     // (re-pinned at ADR-0689, priced by estimate: walk 10.5 -> 11.9 min, car 5.4 -> 5.5)
     CHECK(b.planReason(kBen) == "walk 11.9 min, car 5.5 min (0.1 walk + 5.3 car + 0.1 walk): car");
-    CHECK(model.kerbSpaceName(b.heldSpace(kAna)) == "s182 against 3" && model.kerbSpaceName(b.heldSpace(kBen)) == "s223 against 3");
+    CHECK(model.kerbSpaceName(b.drivingTo(kAna)) == "s182 against 3" && model.kerbSpaceName(b.drivingTo(kBen)) == "s223 against 3");
     // BEN IS AT THE CAR FIRST and takes it; ANA, at the kerb a second later, finds it taken: `vehicle_gone`, and a
     // plan without it
     CHECK(r.until([&] { return b.stateName(kBen) == "pulling_out"; }));
@@ -882,7 +913,7 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     CHECK(stateNames(b, kAna) == "standing walking pulling_out walking");
     CHECK(b.planText(kAna) == "walk>work");
     CHECK(b.planReason(kAna) == "walk 11.0 min, car -- the car is in use: walk");   // (9.3 -> 9.7 -> 11.0 min, as above)
-    CHECK(!b.heldSpace(kAna).valid() && model.kerbSpaceName(b.heldSpace(kBen)) == "s223 against 3");
+    CHECK(!b.drivingTo(kAna).valid() && model.kerbSpaceName(b.drivingTo(kBen)) == "s223 against 3");
     CHECK(!b.inCar(kAna) && b.inCar(kBen));
     // BOTH ARRIVE: ben by car, ana on foot. The car is where ben left it, free.
     CHECK(r.until([&] { return r.there("work", kAna) && r.there("ramp", kBen); }));
@@ -983,7 +1014,7 @@ TEST_CASE(level_brain_lab_the_player_takes_the_car_from_under_its_driver) {
     std::string why;
     CHECK(b.goTo(kAna, "work", &why));
     CHECK(r.until([&] { return b.stateName(kAna) == "driving" && r.watch.ticksDriven > 30u * 60u; }));
-    CHECK(d.carCount() == 1u && model.kerbSpaceName(b.heldSpace(kAna)) == "s182 against 3");
+    CHECK(d.carCount() == 1u && model.kerbSpaceName(b.drivingTo(kAna)) == "s182 against 3");
     const Vec2 carWas = r.car(kAna).pos;
     CHECK(beyondTheKerb(model, carWas) < 0);   // (the car is on the carriageway)
     // TAKEN

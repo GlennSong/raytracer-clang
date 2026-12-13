@@ -71,6 +71,12 @@ brain = {
   -- is sent this event, and again every `again_seconds` while they stay in it. Each state's `on` says what they do:
   -- the change of gear. (A far person is never late: the clock stands for their trip.)
   late_event = "running_late",
+  -- NEARING (fluid days step 4): a near person in a state with a `near` row comes within its `metres` of the leg's end
+  -- and is sent this event, once per leg end. A driver answers it by choosing the space now (`choose_space`): the free
+  -- space nearest the door, held from then on. The plan's space is only an estimate and is never held.
+  near_event = "nearing",
+  -- On foot, the trip's last leg: the place their day chose of a kind (a cafe, a shop) is looked at again
+  -- (`choose_place`): closed since they set out, they choose another of the same kind from where they are.
   -- THE PLANNING BUDGET (ADR-0529; Glenn: "queue up agents wanting to plan and then only do a max set of plans per
   -- tick ... It's fine if an agent is a bit late"): milliseconds of planning a tick, after which everyone else wanting
   -- to plan (a day setting out, a try again) waits their turn -- near people first, then far in the order they asked.
@@ -107,6 +113,7 @@ brain = {
     { name = "try_again", otherwise = "refuse" },
     { name = "things_changed", otherwise = "ignore" },
     { name = "running_late", otherwise = "ignore" },    -- a check-in found them well behind their plan
+    { name = "nearing", otherwise = "ignore" },         -- within the state's `near` metres of the leg's end
     -- what the skills report
     { name = "arrived", otherwise = "refuse" },         -- walking: at the leg's end
     { name = "parked", otherwise = "refuse" },          -- driving: stopped at the destination, beside the space
@@ -136,14 +143,17 @@ brain = {
     -- LATE ON FOOT (a check-in): they think again from where they stand -- another way may be quicker from here (a bus
     -- now near, the car), and the walk is routed again from here. Half again the plan's time and a minute: an
     -- ESTIMATE (the plan's time is itself an estimate within a median 8%, ADR-0689)
+    -- NEARING ON FOOT: 100 m from the leg's end (an ESTIMATE: in sight of the door, its sign readable), the place is
+    -- looked at again when it is the trip's last leg
     { name = "walking", label = "walking", group = "travelling", skill = "walk", ends = "skill", clock = "arrived",
-      where = "along_leg", late = { factor = 1.5, slack_seconds = 60, again_seconds = 120 },
+      where = "along_leg", late = { factor = 1.5, slack_seconds = 60, again_seconds = 120 }, near = { metres = 100 },
       on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck",
-             running_late = "replan" } },
+             running_late = "replan", nearing = "choose_place" } },
     { name = "on_small_wheels", label = "riding small wheels", group = "travelling", skill = "walk", ends = "skill",
       clock = "arrived", where = "along_leg", late = { factor = 1.5, slack_seconds = 60, again_seconds = 120 },
+      near = { metres = 100 },
       on = { arrived = "next_leg", new_intent = "replan", knocked_down = "knocked_down", stuck = "stuck",
-             running_late = "replan" } },
+             running_late = "replan", nearing = "choose_place" } },
     -- at the car: take it if it is still there, then the way's start minutes. (A new intent waits for the drive to
     -- begin: it is delivered again there.)
     { name = "pulling_out", label = "getting into the car", group = "travelling", skill = "drive", ends = "clock",
@@ -157,7 +167,11 @@ brain = {
     -- time and two minutes: an ESTIMATE
     { name = "driving", label = "driving", group = "travelling", skill = "drive", ends = "skill", clock = "parked",
       where = "along_leg", late = { factor = 1.5, slack_seconds = 120, again_seconds = 180 },
-      on = { parked = "parking", crashed = "crashed", new_intent = "redirect", running_late = "redirect" } },
+      -- NEARING THE END: the space is chosen 150 m out (an ESTIMATE: about a block, near enough that what is free now
+      -- is what will be free on arrival, far enough to turn for another)
+      near = { metres = 150 },
+      on = { parked = "parking", crashed = "crashed", new_intent = "redirect", running_late = "redirect",
+             nearing = "choose_space" } },
     -- beside the space: take it if it is still free, then the way's end minutes. Taken, and another space near the
     -- door is free: drive on to that one (the leg now ends there). Taken, and none: `cannot_park`, the failed-leg rule.
     -- (A new intent waits until they are out of the car: it is delivered again to the walk that follows.)

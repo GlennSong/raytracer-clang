@@ -27,7 +27,7 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "plan_budget_ms", "plan_estimate_ms", "warm_start_hours", "intents",
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "warm_start_hours", "intents",
                                 "events", "states"});
         {
             const int estimate = pushField(bt, "plan_estimate_ms");
@@ -52,6 +52,7 @@ public:
         spec.intentEvent = text(bt, "brain", "intent_event", "");
         spec.changedEvent = text(bt, "brain", "changed_event", "");
         spec.lateEvent = text(bt, "brain", "late_event", "");
+        spec.nearEvent = text(bt, "brain", "near_event", "");
         eachRow(bt, "intents", [&](int t, const std::string& at) {
             checkKeys(t, at, {"name", "arrive"});
             IntentSpec row;
@@ -67,7 +68,7 @@ public:
             spec.events.push_back(row);
         });
         eachRow(bt, "states", [&](int t, const std::string& at) {
-            checkKeys(t, at, {"name", "label", "group", "skill", "ends", "clock", "where", "holds", "seen", "seconds", "late", "on"});
+            checkKeys(t, at, {"name", "label", "group", "skill", "ends", "clock", "where", "holds", "seen", "seconds", "late", "near", "on"});
             StateSpec row;
             row.name = text(t, at, "name", "");
             const std::string key = row.name.empty() ? at : "states." + row.name;
@@ -102,6 +103,17 @@ public:
                 number("again_seconds", row.lateAgainSeconds);
             } else if (!lua_isnil(L, late)) {
                 fail(key + ".late", "is " + describe(late) + ", expected { factor, slack_seconds, again_seconds }");
+            }
+            lua_pop(L, 1);
+            const int nearing = pushField(t, "near");
+            if (lua_istable(L, nearing)) {
+                checkKeys(nearing, key + ".near", {"metres"});
+                const int v = pushField(nearing, "metres");
+                if (lua_type(L, v) == LUA_TNUMBER) row.nearMetres = lua_tonumber(L, v);
+                else fail(key + ".near.metres", "is " + describe(v) + ", expected a number");
+                lua_pop(L, 1);
+            } else if (!lua_isnil(L, nearing)) {
+                fail(key + ".near", "is " + describe(nearing) + ", expected { metres }");
             }
             lua_pop(L, 1);
             const int on = pushField(t, "on");

@@ -145,7 +145,8 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     CHECK(d.endTrip(d.tripOf(seven)));
     skill.report(*lab.machine);
     lab.tick();
-    CHECK(lab.machine->counts().events == 1u);
+    // (2 since fluid days step 4: `ended_early`, and the walk it plans is begun within 100 m of its end, so `nearing`)
+    CHECK(lab.machine->counts().events == 2u);
     CHECK(lab.machine->counts().plans == 1u);   // (`ended_early` plans again, by the table)
     // a destination that is not on the road: no trip
     CHECK(!skill.beginTrip(carRef(7), who, place(0), place(2), 0));

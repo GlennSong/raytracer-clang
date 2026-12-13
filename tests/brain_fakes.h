@@ -61,6 +61,18 @@ public:
     // no car stands in, other than `taken`. Off, as the world's default: none, and a taken space is "cannot park".
     bool offersNextSpace = false;
     bool nextSpace(PlaceRef door, CarRef car, AgentId who, PlaceRef taken, PlaceRef& out) const override;
+    // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4), only when a test names one (`placeAgainTo`): the place is
+    // found closed, and this is the one chosen instead (once). Not named, as the world's default: still good.
+    PlaceRef placeAgainTo;
+    int placeAgainAsked = 0;
+    bool placeAgain(AgentId who, PlaceRef& out) override {
+        (void)who;
+        ++placeAgainAsked;
+        if (!placeAgainTo.valid()) return false;
+        out = placeAgainTo;
+        placeAgainTo = PlaceRef{};
+        return true;
+    }
     // BUS STOPS (ADR-0484): a stop of a line is a place, where people wait
     PlaceRef addStop(uint32_t line, uint32_t stop, Vec2 at);
     bool stopPlace(uint32_t line, uint32_t stop, PlaceRef& out) const override;

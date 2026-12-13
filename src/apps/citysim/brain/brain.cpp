@@ -75,6 +75,8 @@ AgentId Machine::addAgent(PlaceRef home, IntentKind kind, uint8_t traits, CarRef
     lateEntered_.push_back(kNever);
     lateNext_.push_back(kNever);
     lateState_.push_back(kNoId);
+    nearEntered_.push_back(kNever);
+    nearEnd_.push_back(PlaceRef::kNone);
     // room for a few events a person a tick in both lists, so answering events does not allocate once the crowd is in
     const std::size_t room = agents_.capacity() * 4;
     if (incoming_.capacity() < room) incoming_.reserve(room);
@@ -357,9 +359,8 @@ void Machine::takeUpPlan(AgentId who, bool ok, const PlanLegs& legs, BrainTime a
 
 // THE TICK'S PLANS AT ONCE (ADR-0560). DECIDE, in parallel (engine::sim_phase): each person's plan, from where they are
 // and the car they would take, priced against the live world (read-only meanwhile). APPLY, by agent id: their state
-// left and the plan taken up exactly as replan does one alone -- unless a space their plan would leave its car in was
-// held, earlier in this apply, by somebody else: then (lower id wins) they plan again at their next turn, first in the
-// queue.
+// left and the plan taken up exactly as replan does one alone. (No space is held by a plan, so none is refused: a space
+// is chosen and held near the end of the drive, fluid days step 4.)
 void Machine::runPlanBatch() {
     if (batch_.empty()) return;
     std::vector<PlanTurn>& b = batch_;
@@ -374,11 +375,6 @@ void Machine::runPlanBatch() {
         t.ask = askFor(t.who, t.from, world_.carOffered(t.who, has, t.from));
         if (t.afresh) t.ask.ruledOut = 0;
         t.note.ok = planner_.plan(t.ask, t.legs, t.note);
-        // (the spaces its car would be left in: held when it is taken up -- a request, carried out in apply)
-        if (t.note.ok)
-            for (int l = 0; l < t.legs.count && l < kMaxLegs; ++l)
-                if (legHandleOf(t.legs.use[l]) != kNoHandle)
-                    t.requests.push_back(engine::sim_phase::Request{kHoldSpace, t.legs.end[l], 0});
     });
     batching_ = false;
     for (PlanTurn& t : b) {
@@ -388,22 +384,6 @@ void Machine::runPlanBatch() {
         ++k.n;
         k.ms += t.note.ms;
         k.worstMs = std::max(k.worstMs, t.note.ms);
-        bool refused = false;
-        for (const engine::sim_phase::Request& r : t.requests) {
-            PlaceRef space;
-            space.id = static_cast<uint32_t>(r.key);
-            refused = refused || (r.kind == kHoldSpace && !world_.mayHold(space, t.who));
-        }
-        if (refused) {
-            ++counts_.planRefused;
-            PlanEntry e;
-            e.who = t.who;
-            e.kind = t.kind;
-            e.payload = t.payload;
-            e.since = world_.now();
-            enqueuePlan(e, true);
-            continue;
-        }
         if (t.afresh) a.ruledOut = 0;
         leaveState(t.who, ExitWhy::Abandoned, t.at);
         a.car = t.ask.car.id;
@@ -429,15 +409,9 @@ void Machine::takePlan(AgentId who, const PlanLegs& legs) {
     }
     a.legCount = legs.count;
     a.legNow = 0;
-    // A LEG THAT USES A VEHICLE ENDS WHERE THE VEHICLE IS LEFT: that space is held for this person from now until
-    // they park in it or drop the plan (ADR-0441), so no other plan is told it meanwhile. (The last such leg: a person
-    // holds one space.)
-    for (int i = 0; i < a.legCount; ++i)
-        if (a.legHandle(i) != kNoHandle) {
-            PlaceRef space;
-            space.id = a.legEnd[i];
-            world_.holdSpace(space, who);
-        }
+    // (A LEG THAT USES A VEHICLE ENDS AT A SPACE the plan named as an estimate, nearest the door when it was made. It is
+    // not held: it is chosen again, and held, as the car nears it (`choose_space`, fluid days step 4; until then
+    // ADR-0441 held it from the plan on, which kept a space from everyone for a whole drive).)
 }
 
 // STAY IN THIS STATE AND THIS VEHICLE, AND GO SOMEWHERE ELSE IN IT (the verb `redirect`, ADR-0442). The plan is made
@@ -465,8 +439,7 @@ void Machine::redirect(AgentId who, BrainTime at, int depth) {
         ask.ruledOut = a.ruledOut;
         ask.car.id = a.legHandle(a.legNow);
         ask.atTheWheel = true;
-        // (the space the old plan holds is let go before the new one is priced, so it can be chosen again)
-        world_.dropHold(who);
+        // (a space they hold, chosen near the end, is theirs to be priced again: spaceNear offers it to them)
         PlanNote note;
         note.ok = planner_.plan(ask, legs, note);
         planner_.noted(ask, note);
@@ -474,14 +447,8 @@ void Machine::redirect(AgentId who, BrainTime at, int depth) {
     }
     if (!planned) {
         ++counts_.redirectsLeft;
-        // the old plan stands, and so does its hold
-        for (int i = a.legNow; i < a.legCount; ++i)
-            if (a.legHandle(i) != kNoHandle) {
-                PlaceRef space;
-                space.id = a.legEnd[i];
-                world_.holdSpace(space, who);
-            }
-        return;
+        return;   // the old plan stands
+
     }
     ++counts_.plans;
     ++counts_.redirects;
@@ -673,6 +640,12 @@ void Machine::answer(AgentId who, EventId kind, uint32_t payload, BrainTime at, 
         case Verb::Redirect:
             redirect(who, at, depth);
             return;
+        case Verb::ChooseSpace:
+            chooseSpace(who, at, depth);
+            return;
+        case Verb::ChoosePlace:
+            choosePlace(who, at);
+            return;
     }
 }
 
@@ -729,6 +702,7 @@ void Machine::step(AgentId who, Detail level) {
         fns.step(ctx, agents_[who]);
     }
     if (nearNow) checkIn(who, now);
+    if (nearNow) checkNear(who, now);
     runClock(who, nearNow);
 }
 
@@ -753,6 +727,63 @@ void Machine::checkIn(AgentId who, BrainTime now) {
     answer(who, table_.lateEvent, 0, now, 0);
     const AgentBrain& after = agents_[who];
     if (after.travelling() && after.legWay(after.legNow) != before) ++counts_.lateWayChanged;
+}
+
+// NEARING (fluid days step 4): a near person in a state with `near` comes within its metres of the leg's end (from
+// where their body is: a driver's is the car's) and is sent the table's near event, once per leg end and state entry
+// (again after a redirect, or when the leg's end is changed). Their row answers: a driver chooses the space now.
+void Machine::checkNear(AgentId who, BrainTime now) {
+    const AgentBrain& a = agents_[who];
+    const StateRow& row = table_.states[a.state];
+    if (row.nearMetres <= 0 || table_.nearEvent == kNoId || !a.travelling()) return;
+    const uint32_t end = a.legEnd[a.legNow];
+    if (nearEntered_[who] == a.stateEntered && nearEnd_[who] == end) return;
+    Vec2 body, there;
+    PlaceRef endPlace;
+    endPlace.id = end;
+    if (!world_.bodyPosition(who, body) || !world_.positionOf(endPlace, there)) return;
+    if ((there - body).length() > row.nearMetres) return;
+    nearEntered_[who] = a.stateEntered;
+    nearEnd_[who] = end;
+    ++counts_.nearIn[a.state];
+    answer(who, table_.nearEvent, 0, now, 0);
+}
+
+void Machine::chooseSpace(AgentId who, BrainTime at, int depth) {
+    AgentBrain& a = agents_[who];
+    const StateRow& row = table_.states[a.state];
+    if (!a.travelling() || a.legHandle(a.legNow) == kNoHandle || !row.fns.retarget) {
+        ++counts_.refused;
+        return;
+    }
+    PlaceRef door, space;
+    door.id = a.legNow + 1 < a.legCount ? a.legEnd[a.legNow + 1] : a.intentTarget;
+    CarRef car;
+    car.id = a.legHandle(a.legNow);
+    if (!world_.nextSpace(door, car, who, PlaceRef{}, space) || !space.valid()) {
+        ++counts_.noSpaceNear;   // (drive on to the one named: parking takes another or says it cannot park)
+        return;
+    }
+    world_.holdSpace(space, who);
+    ++counts_.spacesChosenNear;
+    if (space.id == a.legEnd[a.legNow]) return;
+    ++counts_.spacesMovedNear;
+    a.legEnd[a.legNow] = space.id;
+    nearEnd_[who] = space.id;   // (the near event is not sent again for the space just chosen)
+    StepContext ctx = contextFor(who, at);
+    const EventId raised = row.fns.retarget(ctx, a);
+    if (raised != kNoId) answer(who, raised, 0, at, depth + 1);
+}
+
+void Machine::choosePlace(AgentId who, BrainTime at) {
+    (void)at;
+    AgentBrain& a = agents_[who];
+    if (!a.travelling() || a.legNow + 1 != a.legCount) return;   // (only on the leg that ends at the place)
+    ++counts_.placesCheckedNear;
+    PlaceRef to;
+    if (!world_.placeAgain(who, to) || !to.valid() || to.id == a.intentTarget) return;
+    ++counts_.placesChangedNear;
+    setIntent(who, a.intentKind, to);
 }
 
 void Machine::promisePlan(AgentId who) {

@@ -215,9 +215,15 @@ TEST_CASE(level_city_brain_runs_every_household) {
     const citysim::CityBrainCounts& c = b.counts();
     std::printf("    [brain] the brain's cost: %s\n", b.cost().describe().c_str());
     std::printf("    [brain] the machine's last error: %s\n", b.machine()->lastError());
-    std::printf("    [brain] the tick's plans at once (ADR-0560): refused in apply %llu, later events answered after the batch %llu\n",
-                static_cast<unsigned long long>(b.machine()->counts().planRefused),
+    std::printf("    [brain] the tick's plans at once (ADR-0560): later events answered after the batch %llu\n",
                 static_cast<unsigned long long>(b.machine()->counts().planDeferredEvents));
+    std::printf("    [brain] spaces chosen near the end (fluid days step 4): chosen %llu, not the plan's %llu, none free %llu\n",
+                static_cast<unsigned long long>(b.machine()->counts().spacesChosenNear),
+                static_cast<unsigned long long>(b.machine()->counts().spacesMovedNear),
+                static_cast<unsigned long long>(b.machine()->counts().noSpaceNear));
+    std::printf("    [brain] places looked at again near the end: %llu, found closed %u, changed for another %llu\n",
+                static_cast<unsigned long long>(b.machine()->counts().placesCheckedNear), b.counts().placesClosedNear,
+                static_cast<unsigned long long>(b.machine()->counts().placesChangedNear));
     std::printf("    [brain] at the end: arrivals %llu, plans %llu, no plans %llu, errors %llu, refused %llu\n",
                 static_cast<unsigned long long>(b.machine()->counts().arrivals),
                 static_cast<unsigned long long>(b.machine()->counts().plans),
@@ -510,10 +516,10 @@ TEST_CASE(level_city_parallel_is_repeatable) {
                     static_cast<unsigned long long>(lc.city.keptBakes()), static_cast<unsigned long long>(lc.city.anewBakes()));
         CHECK(sim.poses().sleepersMissed() == 0u);
         CHECK(lc.city.keptMismatches() == 0u);
-        std::printf("    [repeat] %2d thread(s): %d min, plans %llu (refused in apply %llu), the brain %.3f ms a tick, planning "
+        std::printf("    [repeat] %2d thread(s): %d min, plans %llu (spaces chosen near the end %llu), the brain %.3f ms a tick, planning "
                     "%.3f, the whole step %.3f ms; state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
-                    static_cast<unsigned long long>(bp->machine()->counts().planRefused),
+                    static_cast<unsigned long long>(bp->machine()->counts().spacesChosenNear),
                     bp->cost().ms / std::max<uint64_t>(1, bp->cost().ticks), bp->cost().planMs / std::max<uint64_t>(1, bp->cost().ticks),
                     ms / (minutes * ticksPerMinute), static_cast<unsigned long long>(hash), static_cast<unsigned long long>(drawn));
         return hash ^ (drawn * 0x9E3779B97F4A7C15ull);   // (the state and what is drawn: ADR-0561's poses and bake)

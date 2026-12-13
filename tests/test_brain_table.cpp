@@ -95,7 +95,11 @@ TEST_CASE(brain_shipped_data_reads_compiles_and_binds) {
     // (24 events since ADR-0484: `boarded` and `alighted`, the ride skill's reports)
     // (4 intents since ADR-0512: `use_spot` and `join_group`, a seat or a group a day picked)
     // (25 events since ADR-0690: `running_late`, a check-in's)
-    CHECK(table.states.size() == 22u && table.events.size() == 25u && table.intents.size() == 4u);
+    // (26 events since fluid days step 4: `nearing`, sent within a state's `near` metres of the leg's end)
+    CHECK(table.states.size() == 22u && table.events.size() == 26u && table.intents.size() == 4u);
+    CHECK(table.nearEvent == table.event("nearing"));
+    CHECK(table.states[table.state("driving")].nearMetres == 150 && table.states[table.state("walking")].nearMetres == 100 &&
+          table.states[table.state("riding")].nearMetres == 0);
     CHECK(table.lateEvent == table.event("running_late"));
     CHECK(table.states[table.state("driving")].lateFactor == 1.5 && table.states[table.state("riding")].lateFactor == 0);
     CHECK(table.intents[0].name == "be_at" && table.intents[1].name == "be_outside_at");

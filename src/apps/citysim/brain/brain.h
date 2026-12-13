@@ -59,12 +59,17 @@ struct BrainCounts {
     uint64_t planQueueMost = 0;
     BrainTime planWaitWorst = 0;
     BrainTime planWaitWorstNear = 0;   // ...of the near people's
-    uint64_t planRefused = 0;          // plans made at once refused in apply: a space held by a lower id (ADR-0560)
     uint64_t planDeferredEvents = 0;   // events answered after the batch: their person's plan was in it (ADR-0560)
     // CHECK-INS (ADR-0690): people sent the late event, by the state they were in; and of those, how many went on by
     // another way (the leg under way after the answer is of a different way: a change of gear)
     uint64_t lateIn[kMaxStates] = {};
     uint64_t lateWayChanged = 0;
+    // NEARING (step 4): people sent the near event, by state; spaces chosen near the end, of those how many were not the
+    // one the plan had named (the drive sent on to another), and how many found no free space (parking deals with it)
+    uint64_t nearIn[kMaxStates] = {};
+    uint64_t spacesChosenNear = 0, spacesMovedNear = 0, noSpaceNear = 0;
+    // ...and places looked at again near the end (the trip's last leg), and of those how many were changed for another
+    uint64_t placesCheckedNear = 0, placesChangedNear = 0;
 };
 const char* planWhyName(int why);
 
@@ -173,12 +178,20 @@ private:
     void arrive(AgentId who, BrainTime at, int depth);
     void replan(AgentId who, bool ruleOutThisWay, bool leave, BrainTime at, int depth);
     void redirect(AgentId who, BrainTime at, int depth);
-    // `legs` become the person's plan, from its first leg; the space a vehicle leg ends in is held for them.
+    // THE SPACE CHOSEN NEAR THE END (the verb `choose_space`, fluid days step 4): the free space nearest the door the
+    // leg's walk goes to, now; held from now, and the drive sent there when it is not the one it was heading for.
+    void chooseSpace(AgentId who, BrainTime at, int depth);
+    // THE PLACE CHOSEN AGAIN NEAR THE END (the verb `choose_place`, step 4): on the trip's last leg, the world is asked
+    // whether the place is still good; when it names another, that is their new intent (answered as any new intent).
+    void choosePlace(AgentId who, BrainTime at);
+    // `legs` become the person's plan, from its first leg. (No space is held: a space is chosen and held near the end.)
     void takePlan(AgentId who, const PlanLegs& legs);
     void resume(AgentId who, BrainTime at, int depth);
     void runClock(AgentId who, bool nearNow);
     // A near person's check-in (ADR-0690): past their state's late mark, they are sent the late event
     void checkIn(AgentId who, BrainTime now);
+    // Nearing (step 4): within their state's `near` metres of the leg's end, they are sent the near event once
+    void checkNear(AgentId who, BrainTime now);
     BrainTime lastsOf(const StepContext& ctx, const AgentBrain& a) const;
     Real fractionDone(const StepContext& ctx, const AgentBrain& a) const;
     void fail(AgentId who, const char* what, const char* name);
@@ -194,6 +207,9 @@ private:
     // CHECK-INS (ADR-0690), per person, beside the record: the state entry the late mark was worked out for, and the mark
     std::vector<BrainTime> lateEntered_, lateNext_;
     std::vector<StateId> lateState_;
+    // NEARING, per person: the state entry and the leg end the near event was sent for (once each)
+    std::vector<BrainTime> nearEntered_;
+    std::vector<uint32_t> nearEnd_;
     std::vector<BrainEvent> incoming_, draining_;
     std::vector<AgentId> answered_;
     uint32_t posted_ = 0;
@@ -231,9 +247,7 @@ private:
         PlanAsk ask;
         PlanLegs legs;
         PlanNote note;
-        engine::sim_phase::Requests requests;
     };
-    static constexpr uint32_t kHoldSpace = 1;   // a request: hold the space (key) the plan leaves its car in
     bool batching_ = false;
     std::vector<PlanTurn> batch_;
     std::vector<uint8_t> inBatch_;

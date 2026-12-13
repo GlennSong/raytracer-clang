@@ -172,9 +172,6 @@ public:
     // A HOST'S PLAN WHOSE TURN HAS COME (ADR-0529): `who` was queued by Machine::queueHostPlan (a day setting out); the
     // host makes it now.
     virtual void hostPlan(AgentId who) { (void)who; }
-    // Whether `who` may hold `space` now: nobody else holds it (a plan made at once with others is refused in apply
-    // when a lower id took its space first, ADR-0560). The default: yes.
-    virtual bool mayHold(PlaceRef space, AgentId who) const { (void)space; (void)who; return true; }
     // Whether `who` goes in the planning queue's near half: near the player now (the host's own ring). The default:
     // whether the machine steps them near.
     virtual bool nearPlayer(AgentId who, bool steppedNear) const { (void)who; return steppedNear; }
@@ -185,6 +182,15 @@ public:
         (void)car;
         (void)who;
         (void)taken;
+        (void)out;
+        return false;
+    }
+    // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4): `who` is nearing the place their intent names, a place
+    // their day chose of a kind (a cafe, a shop). Is it still good (open, someone on shift)? False (the default): yes,
+    // or there is nothing to choose again (a home, a workplace, a seat or a group held for them). True: it is not, and
+    // the world has chosen another of the same kind from where they are, named in `out` (their new intent's place).
+    virtual bool placeAgain(AgentId who, PlaceRef& out) {
+        (void)who;
         (void)out;
         return false;
     }

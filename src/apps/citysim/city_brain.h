@@ -183,7 +183,8 @@ struct CityBrainCounts {
     uint32_t putInSpace = 0;       // ...of them, cars not driven into the space (ended in the lane): put there, a jump
     uint32_t alighted = 0;
     uint32_t walksBegun = 0, walksArrived = 0, walksBlocked = 0;
-    uint32_t nextSpaces = 0;       // times a taken space was answered with another
+    uint32_t nextSpaces = 0;       // times the next free space was asked for (a taken space; a space chosen near the end)
+    uint32_t placesClosedNear = 0; // places of a kind found closed on nearing them (fluid days step 4)
     uint32_t redirected = 0;       // times a trip under way (or about to set off) was given a new end
     uint32_t otherPlaces = 0;      // times a person with no way to a place chose another of its kind (ADR-0446)
     // ADR-0443: somebody the brain does not own and a household's car
@@ -396,8 +397,11 @@ public:
     // outsider has it), and its name.
     engine::KerbSpace carSpace(int who = 0) const;
     std::string carSpaceName(int who = 0) const;
-    // The space held for a resident (not valid: none).
+    // The space held for a resident (not valid: none). Held only from when the car nears it (fluid days step 4).
     engine::KerbSpace heldSpace(int who = 0) const;
+    // The space a resident's plan drives to: the end of its first car leg from the one under way (not valid: none). An
+    // estimate until the car nears it, then the space chosen there.
+    engine::KerbSpace drivingTo(int who = 0) const;
     // ARE THE HOLDS SOUND (ADR-0443)? No two people hold one space; nobody holds a space another car stands in; a
     // person with no vehicle leg left in their plan holds none. False, with the fault in `why`.
     bool holdsSound(std::string* why) const;

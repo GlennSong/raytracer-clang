@@ -678,6 +678,8 @@ struct CityBrain::Impl {
     void tickCars();
     void tickDay(AgentId who);
     void tickRoleDay(AgentId who, Real dtHours);
+    // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4; brain::World::placeAgain)
+    bool placeAgain(AgentId who, PlaceRef& out);
     std::string traceTail(AgentId who) const {
         std::string s;
         const std::vector<brain::Transition>& tr = people[who].trace;
@@ -961,10 +963,6 @@ struct CityBrain::Impl::LabWorld : brain::World {
         engine::sim_phase::guard("dropHold");
         im.unhold(who);
     }
-    bool mayHold(PlaceRef space, AgentId who) const override {
-        if (!im.isSpace(space)) return true;
-        return !im.heldByAnother(space.id, who);
-    }
     // A DAY'S SET-OUT WHOSE TURN HAS COME (ADR-0529): its day read now, its trip begun (its time in a rest is not
     // running: it is on its way out)
     bool nearPlayer(AgentId who, bool) const override {
@@ -985,6 +983,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
             }
         return false;
     }
+    bool placeAgain(AgentId who, PlaceRef& out) override { return im.placeAgain(who, out); }
 };
 
 // ---- Walking: the sim's own -------------------------------------------------------------------------------------------
@@ -1240,8 +1239,6 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         k.tripPerson = person;
         k.tripFrom = fromSpace;
         k.tripTo = toSpace;
-        // (the space it drives to is held for its driver from now, so nobody else pulls into it first)
-        if (im.isSpace(toSpace) && person != brain::kNoAgent) im.hold(person, toSpace.id);
         if (im.onRoad(c)) {
             im.setPhase(c, CarPhase::OnRoad);
             k.tripWanted = false;
@@ -1295,7 +1292,6 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         }
         if (!im.onRoad(c) || !im.skill->changeDestination(ref, toSpace)) return false;
         k.tripTo = toSpace;
-        if (im.isSpace(toSpace) && k.tripPerson != brain::kNoAgent) im.hold(k.tripPerson, toSpace.id);
         ++im.counts.redirected;
         return true;
     }
@@ -2268,6 +2264,45 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s, bool arriveNow) {
     machine->placeAt(who, kind, to);
     p.atMarker = marker;
     ++counts.warmStarted;
+}
+
+// THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4). Their day chose a place of a kind at setting out (a cafe, a
+// shop: the venue the pick named). Nearing it on the trip's last leg they look again: still open, with someone on
+// shift (Venue::openAt), and they go on. Closed since -- its hours ended or its staff went home on the way -- and
+// another site of the same activity is chosen from where they are now (the same picker, CitySim::tryActivity, with the
+// closed one left out), and it is their new place. A seat or a group the pick held is theirs already, and a home or a
+// workplace is not chosen: nothing to look at again. (Venues have no room count: open is the whole test.)
+bool CityBrain::Impl::placeAgain(AgentId who, PlaceRef& out) {
+    if (who >= people.size()) return false;
+    Person& p = people[who];
+    const int v = p.dayVenue;
+    if (v < 0 || v >= static_cast<int>(sim.venues_.size())) return false;
+    Agent& a = agentOf(who);
+    if (a.tripSeat >= 0 || a.session >= 0 || a.tripActivity < 0) return false;
+    if (sim.venues_[static_cast<std::size_t>(v)].openAt(sim.clockHours_)) return false;
+    ++counts.placesClosedNear;
+    const int origin = sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
+    if (origin < 0) return false;
+    const int activity = a.tripActivity;
+    a.tripVenue = -1;
+    const int node = sim.tryActivity(a, origin, activity, v, false, nullptr);
+    if (node < 0 || a.tripVenue < 0) {
+        a.tripVenue = v;   // (none other open near: they go on to the closed one, as they would have)
+        a.tripActivity = activity;
+        return false;
+    }
+    const int nv = a.tripVenue;
+    const PlaceId place = sim.venues_[static_cast<std::size_t>(nv)].place;
+    const int marker = place != kNoPlace ? markerForPlace(place) : markerForNode(node);
+    if (marker < 0) return false;
+    takeSpot(marker, who);
+    const PlaceRef to = markerPlace(marker, who);
+    if (!to.valid()) return false;
+    a.outingTo = node;
+    p.dayVenue = nv;
+    p.dayMarker = marker;
+    out = to;
+    return true;
 }
 
 // The event moves their goal state, when their table has a row for it.
@@ -3271,6 +3306,20 @@ engine::KerbSpace CityBrain::heldSpace(int who) const {
     PlaceRef p;
     p.id = h->second;
     impl_->spaces->spaceOf(p, space);
+    return space;
+}
+
+engine::KerbSpace CityBrain::drivingTo(int who) const {
+    engine::KerbSpace space;
+    if (!impl_->isPerson(who)) return space;
+    const brain::AgentBrain& a = impl_->machine->agent(static_cast<AgentId>(who));
+    for (int i = a.legNow; i < a.legCount; ++i)
+        if (a.legHandle(i) != brain::kNoHandle) {
+            PlaceRef p;
+            p.id = a.legEnd[i];
+            impl_->spaces->spaceOf(p, space);
+            return space;
+        }
     return space;
 }
 

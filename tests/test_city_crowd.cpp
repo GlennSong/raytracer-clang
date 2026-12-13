@@ -986,9 +986,9 @@ TEST_CASE(level_city_crowd_parallel_is_repeatable) {
         // (#364: cars that park or pull out are patched in. ADR-0689: priced by estimate, ci_town's first three minutes
         // may have no drive at all -- its one drive by the routes' prices was a 411 m trip a hair quicker than walking)
         if (bp->counts().tripsBegun > 0u) CHECK(lc.city.patchedBakes() > 0u);
-        std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
+        std::printf("    [repeat] %d thread(s): %d min, plans %llu (spaces chosen near the end %llu), state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
-                    static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),
+                    static_cast<unsigned long long>(bp->machine()->counts().spacesChosenNear), static_cast<unsigned long long>(hash),
                     static_cast<unsigned long long>(drawn));
         return hash ^ (drawn * 0x9E3779B97F4A7C15ull);   // (the state and what is drawn: ADR-0561's poses and bake)
     };

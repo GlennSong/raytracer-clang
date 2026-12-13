@@ -31688,3 +31688,59 @@ stride, idle and run cases are re-pinned to clip names and times.
 the middle of a fade drops the clip fading out (a small pop). Riders and possessed people on entities between sim
 ticks hold their pose until the next tick. The motion still needs Glenn's eye in a viewer: stills cannot show
 smoothness.
+
+## ADR-0692: Nearing: the parking space is chosen near the end of the drive; a place of a kind is looked at again near its door (fluid days step 4)
+
+**What it does.** A driver no longer reserves a parking space when they set off. About 150 m from it they choose the
+free space nearest the door, and only then hold it; if the space their plan named was taken on the way, they turn for
+another instead of stopping beside the taken one. Someone walking to a cafe or a shop their day chose looks at it again
+100 m from the door: if it has closed since they set out, they choose another place doing the same thing from where
+they are.
+
+**Glossary.**
+- *Hold*: a space marked as someone's, so no other plan is told it (ADR-0441).
+- *Nearing*: a check-in fired once when a near person comes within a state's `near` metres of the end of the leg they
+  are on (from their body; a driver's body is the car).
+- *Place of a kind*: a stop the day chose by activity (a coffee, a browse), not a fixed place (home, work).
+
+**Why.** The plan held its space from the moment it was made, for the whole drive: a space was kept from everyone for
+minutes, and a driver whose space was taken found out only beside it (fluid days plan, "a kind of place becomes one
+place late; parking: the space is picked as the car nears, not at the door"). A place chosen at set-out could close
+before they got there.
+
+**How.**
+- **`brain.lua`**: `near_event = "nearing"`, a `nearing` event, and `near = { metres }` on a state (only one a skill
+  ends along a leg; refused otherwise, and refused with no `near_event`). Rows: `driving` 150 m -> `choose_space`;
+  `walking` and `on_small_wheels` 100 m -> `choose_place`. Both distances are ESTIMATES (about a block; in sight of the
+  door). A new reaction is a data edit.
+- **`Machine::checkNear`**, beside the late check-in: once per state entry and leg end, again after a redirect or when
+  the leg's end changes.
+- **`choose_space`** (`Machine::chooseSpace`): the world's `nextSpace` from the door the next leg walks to; held; when it
+  is not the space the plan named, the leg's end changes and the state's `retarget` sends the drive there (the same
+  path a redirect uses). None free: they drive on, and `parking` takes another or says it cannot park (ADR-0441).
+- **No hold at plan time.** Gone: the plan batch's hold requests and its refusal in apply (ADR-0560's "lower id wins a
+  space": nothing left to win), `World::mayHold`, `BrainCounts::planRefused`, `takePlan`'s holds, redirect's drop and
+  re-hold, and the host's holds in `beginTrip` / `changeDestination`. The plan's space is an estimate, nearest the door
+  at planning time (`spaceNear` still skips spaces others hold, and offers a person their own).
+- **`choose_place`** (`Machine::choosePlace`): only on the trip's last leg; asks `World::placeAgain`. The city's answer
+  (`CityBrain::Impl::placeAgain`): a venue the day chose that is still open (`Venue::openAt`: its hours and someone on
+  shift) stands; closed, another site of the same activity is chosen from where they are (`CitySim::tryActivity`, the
+  closed one left out) and becomes their new intent, answered as any new intent (walking: plan again). Seats and groups
+  were booked at set-out and cannot be lost; homes and workplaces are not chosen; venues have no room count, so open is
+  the whole test.
+- **Counts**: `nearIn` by state, `spacesChosenNear`, `spacesMovedNear`, `noSpaceNear`, `placesCheckedNear`,
+  `placesChangedNear`; the city's `placesClosedNear`. The ci_town brain test prints them. `CityBrain::drivingTo`: the
+  space a plan drives to (the tests' estimate, where they read the hold before).
+
+**Tests.** `brain_trip_the_space_is_chosen_near_the_end_of_the_drive` (the far space taken at 200 s; the driver turns
+for the 1200 m space at 150 m out and parks 12.5 s sooner, one plan), `brain_trip_the_place_is_looked_at_again_near_the_end`
+(the fake world names another door once; the new place is looked at in its turn), and on ci_town's roads
+`level_brain_lab_a_space_taken_early_is_chosen_round_near_the_end` (one park, no stop beside the taken space) beside
+`level_brain_lab_a_taken_space_is_answered_with_the_next` (now taken after it was chosen and held). Re-pinned: the lab's
+"held from the plan" checks read `drivingTo` and "not held yet"; `nearing` makes the shipped table 26 events.
+
+**Not yet.** The place is still chosen at set-out and only looked at again near the end. Choosing among the nearest
+few of a kind only on arrival would mean a picker that searches round the destination rather than out from the start
+(the activity rows' distance bands are measured from where a person sets out). The ci_town brain test's people are far
+from its player, so neither choice fires there; the brain lab covers both on real roads. Far drivers never near: they
+park by the clock, taking the space or the next one at arrival, as before.

@@ -65,6 +65,10 @@ struct StateSpec {
     // planned time times `factor`, plus `slack_seconds`, is sent the table's `late_event`; and again every
     // `again_seconds` while they stay in it. 0: never checked. Only for a state a skill ends (its time is a plan's).
     double lateFactor = 0, lateSlackSeconds = 0, lateAgainSeconds = 0;
+    // NEARING (fluid days step 4, `near = { metres }`): a near person in it comes within `metres` of the leg's end and
+    // is sent the table's `near_event`, once per leg end (again if the leg's end changes). 0: never. Only for a state a
+    // skill ends, along a leg.
+    double nearMetres = 0;
     std::vector<std::pair<std::string, std::string>> on;   // event -> a state or a verb
 };
 struct EventSpec {
@@ -85,6 +89,8 @@ struct BrainSpec {
     std::string changedEvent;
     // The event a check-in sends a person running late (ADR-0690, `late_event`). Empty: none, and no state may check in.
     std::string lateEvent;
+    // The event sent a person nearing their leg's end (`near_event`). Empty: none, and no state may have `near`.
+    std::string nearEvent;
     // THE PLANNING BUDGET (ADR-0529): the wall-clock milliseconds of planning a tick may spend before people wanting
     // to plan wait their turn (brain.lua `plan_budget_ms`). 0: no budget, everyone plans at once.
     double planBudgetMs = 0;
@@ -161,7 +167,7 @@ struct BehaviourSet {
 };
 
 // ---- THE COMPILED TABLE ------------------------------------------------------------------------------------------------------
-enum class Verb : uint8_t { Refuse, Ignore, Go, NextLeg, Replan, ReplanWithout, Resume, Redirect, ReplanAfresh };
+enum class Verb : uint8_t { Refuse, Ignore, Go, NextLeg, Replan, ReplanWithout, Resume, Redirect, ReplanAfresh, ChooseSpace, ChoosePlace };
 struct Answer {
     Verb verb = Verb::Refuse;
     StateId state = kNoId;        // Go: where
@@ -181,6 +187,7 @@ struct StateRow {
     // its check-in (StateSpec::lateFactor): 0 factor, none
     double lateFactor = 0;
     BrainTime lateSlackMillis = 0, lateAgainMillis = 0;
+    double nearMetres = 0;        // StateSpec::nearMetres: 0, never
     StateFns fns;
     EventId raises[kMaxRaises] = {kNoId, kNoId, kNoId, kNoId};
 };
@@ -210,6 +217,7 @@ struct BrainTable {
     EventId intentEvent = kNoId;
     EventId changedEvent = kNoId;   // kNoId: the data names none
     EventId lateEvent = kNoId;      // BrainSpec::lateEvent; kNoId: none
+    EventId nearEvent = kNoId;      // BrainSpec::nearEvent; kNoId: none
     double planBudgetMs = 0;        // BrainSpec::planBudgetMs
     double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
     double warmStartHours = -1;     // BrainSpec::warmStartHours
