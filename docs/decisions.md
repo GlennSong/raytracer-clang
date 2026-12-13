@@ -31610,8 +31610,9 @@ first hour (458 to 462). The crowd's 1/4/24-thread hashes still agree. A unit ca
 600 s, planned again from five sixths of the way, indoors at 720 s; the same walk far is never checked.
 
 **Owed.**
-- The driving's real pace: a short drive takes about three times the router's time (Ben's). Measure drives against
-  plans on the island, then set the car's `estimate_kmh` (or its start minutes) from that, so plans and check-ins agree.
+- (Not owed: making the car's plan match the drive. Glenn, 2026-12-12: "that's fine if driving is slower than planned.
+  We can't know the outcome of our decisions until we arrive" -- a plan is a guess, and the check-ins are what answer
+  a drive that runs long.)
 - Check-ins at junctions and stops as well as by time; "stuck" (no progress at all) as its own event.
 - Gear changes beyond replanning: park early and walk, get off the bus a stop early.
 
