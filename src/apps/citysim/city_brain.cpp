@@ -161,9 +161,17 @@ struct CityBrain::Impl {
     struct Scorer final : ActivityScorer {
         Impl& im;
         AgentId who;
+        bool weighing = true;   // (false: the plain weighing -- at load, before anyone's meters are begun)
         Scorer(Impl& i, AgentId w) : im(i), who(w) {}
         void score(const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights) const override {
             im.weigh(who, a, want, rows, weights);
+        }
+        bool weighs() const override { return weighing && who < im.needs.people(); }
+        // (out of their part of the walks only by their household's car: on foot, a board, a bike, a bus stop's walk,
+        // they stay in it -- ADR-0696)
+        bool leavesPart(const Agent&) const override {
+            const Person& p = im.people[who];
+            return p.drives && p.household >= 0 && !im.households[static_cast<std::size_t>(p.household)].cars.empty();
         }
     };
     void weigh(AgentId who, const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights);
@@ -282,6 +290,7 @@ struct CityBrain::Impl {
 
     CityBrainCounts counts;
     CityBrainCost cost;
+    std::map<std::string, uint32_t> noWayWhy;   // plans that found no way, by why (the error up to its first number)
     std::vector<brain::Transition> traceAll;   // the machine's, shared out to each person's own after every tick
 
     // (made in start, in this order; the machine last)
@@ -805,6 +814,11 @@ struct CityBrain::Impl::NotingPlanner : brain::Planner {
         im.cost.worstPlanMs = std::max(im.cost.worstPlanMs, note.ms);
         ++im.cost.plans;
         if (ask.agent < im.people.size()) im.people[ask.agent].reason = note.ok ? note.reason : note.error;
+        // (the measures' tally of why there was no way: the error up to its first number, so places do not split it)
+        if (!note.ok) {
+            const std::size_t cut = note.error.find_first_of("0123456789");
+            ++im.noWayWhy[note.error.substr(0, std::min<std::size_t>(cut, 80))];
+        }
         if (im.planWatch) {
             Vec2 to;
             if (im.positionOf(ask.to, to)) im.planWatch(ask.from, to, note.ok ? note.reason : note.error);
@@ -2199,8 +2213,9 @@ int CityBrain::Impl::destinationOf(AgentId who, const GoalState& s, bool& outdoo
     }
     const int origin = fixed || sim.walkPoints_.empty() ? -1 : sim.walkPoints_.nearestNode(a.pos);
     // (weighed by their meters -- except at a warm start, set out before anyone's meters are begun: the plain weighing)
-    const Impl::Scorer scorer(*this, who);
-    const ActivityScorer* weigher = weigh && who < needs.people() ? &scorer : nullptr;
+    Impl::Scorer scorer(*this, who);
+    scorer.weighing = weigh;
+    const ActivityScorer* weigher = &scorer;
     std::string why;
     const int picked = !fixed && origin >= 0 ? sim.choosePickedNode(a, origin, s, weigher, &why) : -1;
     if (!why.empty()) p.lastChoice = why;
@@ -3160,6 +3175,13 @@ std::string CityBrain::measuresText() const {
     s += " | late " + std::to_string(late) + " (another way " + std::to_string(mc.lateWayChanged) + "), spaces moved near " +
          std::to_string(mc.spacesMovedNear) + ", places changed near " + std::to_string(mc.placesChangedNear) + ", redirected " +
          std::to_string(c.redirected) + ", another place for no way " + std::to_string(c.otherPlaces);
+    if (!im.noWayWhy.empty()) {
+        std::vector<std::pair<uint32_t, std::string>> why;
+        for (const std::pair<const std::string, uint32_t>& e : im.noWayWhy) why.push_back({e.second, e.first});
+        std::sort(why.rbegin(), why.rend());
+        s += " | no way, why:";
+        for (std::size_t i = 0; i < why.size() && i < 4; ++i) s += " " + std::to_string(why[i].first) + " \"" + why[i].second + "\"";
+    }
     const CityBrainCost& k = im.cost;
     s += " | brain " + fmt("%.3f", k.ms / std::max<double>(1.0, static_cast<double>(k.ticks))) + " ms a tick, worst settled " +
          fmt("%.1f", k.worstSettledMs);

@@ -31861,3 +31861,31 @@ the brain's ms a tick.
 - Owed from the steps: `maybe` and household agenda entries (1); junction and stop check-ins, park-early and
   get-off-early (3); picking among the nearest few of a kind around the destination (4); the replay's first minute
   ~3x steady (5).
+
+## ADR-0696: A place of a kind is chosen only where the person can get to
+
+**What it does.** People without a car no longer choose a cafe, a park or a trip across town in a part of the island
+their footpaths do not reach. On island_8_nature those choices were nearly all of the trips with no way: 54 in five
+minutes, now 3.
+
+**Glossary.**
+- *Part*: a set of walks a walker can get round (`ReachableParts`, city_walk_points.h). Two points in one part reach
+  each other on foot; another town, or a piece cut off by a river or a freeway, is another part.
+- *Group of parts*: parts a transit line joins (its stops' waiting places are in each), so a rider gets between them.
+- *Place of a kind*: a stop the day chooses by activity (activities.lua), not a fixed place (home, work).
+
+**How.**
+- `ActivityScorer` (the brain's side of a pick) answers two more questions: whether it weighs by meters (`weighs`; the
+  load replay does not) and whether this person can leave their part (`leavesPart`: they drive and their household has
+  a car).
+- `CitySim::chooseActivity` sets the group of parts it picks in for its own length (`pickPart_`, -1 for a driver), and
+  every candidate it reads -- venues, seats (`pickSpot`), groups' areas (`joinSession`), street corners -- must be in
+  that group (`inPickPart`). The groups are made once from the walk points and the transit lines (`partGroup`).
+- The planner's own reasons for no way are tallied in the measures line (ADR-0695), so the next kind shows up.
+
+**Found by.** The measures line: 106 trips with no way in ten minutes on the island, 52 of 54 in a five-minute run
+"no footpath joins the two", all from Outing (a pick) or ReturnHome. The ReturnHome ones were far people the load
+replay had put at a pick they could not walk home from; that pick goes through the same rule now.
+
+**Left.** 3 in five minutes, also "no footpath joins": not looked at. A driver whose car is in use still may choose
+across parts (the plan then fails, as before).

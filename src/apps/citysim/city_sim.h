@@ -373,6 +373,11 @@ class ActivityScorer {
 public:
     virtual ~ActivityScorer() = default;
     virtual void score(const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights) const = 0;
+    // ...whether it weighs at all (false: the plain weighing, the rows' own refills; still asked the question below)
+    virtual bool weighs() const { return true; }
+    // ...and whether this person can get to a place in another part of the walks (ADR-0696): a part is a set of walks a
+    // walker can get round (city_walk_points.h); someone who cannot leave theirs chooses only places in it
+    virtual bool leavesPart(const Agent& a) const { (void)a; return true; }
 };
 
 class CitySim {
@@ -1233,6 +1238,15 @@ private:
                      engine::Vec2 here, Real reach, std::vector<int>& out) const;
     const std::string& venueKindName(int venue) const;
     mutable CellIndex seatIndex_, areaIndex_;
+    // THE PART OF THE WALKS A PICK IS MADE IN (ADR-0696): set by chooseActivity for its own length, -1 when the person
+    // can leave their part; every candidate the pick reads (a venue, a seat, a group's area, a street corner) is in it
+    int pickPart_ = -1;
+    bool inPickPart(int node) const;
+    // ...as a group of parts: parts a transit line joins (its stops' waiting places in each) are one group, since a rider
+    // gets between them; made when first asked for, again when the walk points or the lines change
+    int partGroup(int part) const;
+    mutable std::vector<int> partGroups_;
+    mutable std::size_t partGroupsFor_[2] = {~std::size_t(0), ~std::size_t(0)};   // (walk points, lines)
     // THE VENUES BY KIND, each kind its own cell index (ADR-0694): a pick reads only the venues of the kinds its row
     // wants within reach -- one index of every venue had the island's picks read ~400 venues a row, 0.7 ms a pick
     struct KindVenues {

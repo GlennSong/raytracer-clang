@@ -2126,6 +2126,40 @@ const std::string& CitySim::venueKindName(int venue) const {
     return venueKindNames_[static_cast<std::size_t>(venue)];
 }
 
+bool CitySim::inPickPart(int node) const {
+    if (pickPart_ < 0 || node < 0 || node >= walkPoints_.nodeCount()) return true;
+    const int part = walkPoints_.part[static_cast<std::size_t>(node)];
+    return part < 0 || partGroup(part) == pickPart_;
+}
+
+int CitySim::partGroup(int part) const {
+    if (partGroupsFor_[0] != walkPoints_.part.size() || partGroupsFor_[1] != transit_.lines.size()) {
+        int parts = 0;
+        for (const int pt : walkPoints_.part) parts = std::max(parts, pt + 1);
+        std::vector<int> up(static_cast<std::size_t>(parts));
+        for (int i = 0; i < parts; ++i) up[static_cast<std::size_t>(i)] = i;
+        const std::function<int(int)> root = [&](int x) {
+            while (up[static_cast<std::size_t>(x)] != x) x = up[static_cast<std::size_t>(x)] = up[static_cast<std::size_t>(up[static_cast<std::size_t>(x)])];
+            return x;
+        };
+        for (const TransitTimetable::Line& line : transit_.lines) {
+            int first = -1;
+            for (const TransitTimetable::Stop& stop : line.stops) {
+                const int node = walkPoints_.nearestNode(stop.wait);
+                const int pt = node >= 0 ? walkPoints_.part[static_cast<std::size_t>(node)] : -1;
+                if (pt < 0) continue;
+                if (first < 0) first = pt;
+                else up[static_cast<std::size_t>(root(pt))] = root(first);
+            }
+        }
+        partGroups_.assign(static_cast<std::size_t>(parts), 0);
+        for (int i = 0; i < parts; ++i) partGroups_[static_cast<std::size_t>(i)] = root(i);
+        partGroupsFor_[0] = walkPoints_.part.size();
+        partGroupsFor_[1] = transit_.lines.size();
+    }
+    return part >= 0 && part < static_cast<int>(partGroups_.size()) ? partGroups_[static_cast<std::size_t>(part)] : part;
+}
+
 const CitySim::KindVenues* CitySim::venuesOfKind(const std::string& kind) const {
     if (venuesByKindFor_ != venuesVersion_) {
         venuesByKind_.clear();
@@ -2216,7 +2250,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                             [&](int i) { return areas_[static_cast<std::size_t>(i)].center; }, here, d.distHi, nearAreas);
                 for (int ai : nearAreas)
                     if (const ActivityArea& ar = areas_[static_cast<std::size_t>(ai)]; ar.kind == k && (ar.tags & d.tags) == d.tags &&
-                        (ar.center - here).lengthSquared() <= d.distHi * d.distHi) { if (count) *count += 1; }
+                        (ar.center - here).lengthSquared() <= d.distHi * d.distHi && inPickPart(ar.node)) { if (count) *count += 1; }
                 return -1;
             }
             const int ai = joinSession(a, di, here, d.distLo, d.distHi, d.nearest);
@@ -2245,7 +2279,8 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                         [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
             for (int si : near)
                 if (const ActivitySpot& sp = seats_[static_cast<std::size_t>(si)];
-                    spotFree(si) && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude)) {
+                    spotFree(si) && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude) &&
+                    inPickPart(sp.node)) {
                     const Real d2 = (sp.pos - here).lengthSquared();
                     if (d2 >= q.minDist * q.minDist && d2 <= q.maxDist * q.maxDist) ++n;
                 }
@@ -2284,7 +2319,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         near.erase(std::unique(near.begin(), near.end()), near.end());
         for (int i : near) {
             const Venue& v = venues_[static_cast<std::size_t>(i)];
-            if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h))) continue;
+            if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h)) || !inPickPart(v.node)) continue;
             const std::string& vk = venueKindName(i);
             bool want = i == sideTonight;
             for (const std::string& k : d.sites) want = want || k == vk;
@@ -2316,7 +2351,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         for (int tries = 0; tries < 48; ++tries) {
             const int cand = static_cast<int>(rnd() % static_cast<uint32_t>(n));
             const Real d2 = (walkPoints_.nodes[static_cast<std::size_t>(cand)] - here).lengthSquared();
-            if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi) continue;
+            if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi || !inPickPart(cand)) continue;
             a.tripActivity = di;   // (every spot is on a walk)
             return cand;
         }
@@ -2345,6 +2380,14 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
     a.tripActivity = -1;
     releaseSeat(a);
     if (walkPoints_.empty() || origin < 0 || origin >= walkPoints_.nodeCount()) return -1;
+    // ONLY PLACES THEY CAN GET TO (ADR-0696): without a way out of their part of the walks, places in it
+    struct PartFor {
+        int& part;
+        ~PartFor() { part = -1; }
+    } partFor{pickPart_};
+    pickPart_ = scorer && !scorer->leavesPart(a) && walkPoints_.part[static_cast<std::size_t>(origin)] >= 0
+                    ? partGroup(walkPoints_.part[static_cast<std::size_t>(origin)])
+                    : -1;
     // WHICH ROWS: theirs to take, serving the want
     const int named = catalog_.find(want);
     std::vector<int> rows;
@@ -2384,7 +2427,7 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
         return -1;
     }
     std::vector<double> w;
-    if (scorer) {
+    if (scorer && scorer->weighs()) {
         scorer->score(a, want, open, w);
     } else {
         w.assign(open.size(), 0.0);
@@ -2958,7 +3001,8 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
                 [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
     for (int i : near) {
         const ActivitySpot& s = seats_[static_cast<std::size_t>(i)];
-        if (!spotFree(i) || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude)) continue;
+        if (!spotFree(i) || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude) ||
+            !inPickPart(s.node)) continue;
         const Real d2 = (s.pos - here).lengthSquared();
         if (d2 < q.minDist * q.minDist || d2 > q.maxDist * q.maxDist) continue;
         c.push_back({d2, i});
@@ -3249,7 +3293,7 @@ int CitySim::joinSession(Agent& a, int di, Vec2 here, Real distLo, Real distHi, 
         const ActivityArea& ar = areas_[static_cast<std::size_t>(i)];
         bool kind = false;
         for (const std::string& k : d.sites) kind = kind || k == ar.kind;
-        if (!kind || (ar.tags & d.tags) != d.tags) continue;
+        if (!kind || (ar.tags & d.tags) != d.tags || !inPickPart(ar.node)) continue;
         const Real d2 = (ar.center - here).lengthSquared();
         if (d2 < distLo * distLo || d2 > distHi * distHi) continue;
         cand.push_back({d2, i});
