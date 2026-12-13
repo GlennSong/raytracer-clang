@@ -2126,6 +2126,16 @@ const std::string& CitySim::venueKindName(int venue) const {
     return venueKindNames_[static_cast<std::size_t>(venue)];
 }
 
+const CitySim::KindVenues* CitySim::venuesOfKind(const std::string& kind) const {
+    if (venuesByKindFor_ != venuesVersion_) {
+        venuesByKind_.clear();
+        for (int i = 0; i < static_cast<int>(venues_.size()); ++i) venuesByKind_[venueKindName(i)].venues.push_back(i);
+        venuesByKindFor_ = venuesVersion_;
+    }
+    const std::unordered_map<std::string, KindVenues>::const_iterator it = venuesByKind_.find(kind);
+    return it == venuesByKind_.end() ? nullptr : &it->second;
+}
+
 void CitySim::withinReach(CellIndex& index, uint64_t version, int count, const std::function<Vec2(int)>& at, Vec2 here,
                           Real reach, std::vector<int>& out) const {
     constexpr Real kCell = 256.0;
@@ -2257,10 +2267,21 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         bool sideSite = false;
         for (const std::string& k : d.sites) sideSite = sideSite || k == "side_job";
         const int sideTonight = sideSite && sideShiftTonight(a, ss, se) && inWindow(h, ss - 1.0, se) ? a.sideVenue : -1;
-        std::vector<int> near;
-        withinReach(venueIndex_, venuesVersion_, static_cast<int>(venues_.size()),
-                    [&](int i) { return walkPoints_.nodes[static_cast<std::size_t>(venues_[static_cast<std::size_t>(i)].node)]; },
-                    here, d.distHi, near);
+        // (the venues of the row's kinds within reach, by kind: ascending, as one scan of every venue gave them)
+        std::vector<int> near, ofKind;
+        for (const std::string& k : d.sites) {
+            const KindVenues* kv = venuesOfKind(k);
+            if (!kv) continue;
+            withinReach(kv->index, venuesVersion_, static_cast<int>(kv->venues.size()),
+                        [&](int j) {
+                            return walkPoints_.nodes[static_cast<std::size_t>(venues_[static_cast<std::size_t>(kv->venues[static_cast<std::size_t>(j)])].node)];
+                        },
+                        here, d.distHi, ofKind);
+            for (int j : ofKind) near.push_back(kv->venues[static_cast<std::size_t>(j)]);
+        }
+        if (sideTonight >= 0) near.push_back(sideTonight);
+        std::sort(near.begin(), near.end());
+        near.erase(std::unique(near.begin(), near.end()), near.end());
         for (int i : near) {
             const Venue& v = venues_[static_cast<std::size_t>(i)];
             if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h))) continue;
@@ -2271,6 +2292,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
             const Real d2 = (walkPoints_.nodes[static_cast<std::size_t>(v.node)] - here).lengthSquared();
             if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi) continue;
             cand.push_back({d2, i});
+            if (countOnly) break;   // (asked only whether the row has a site: the first answers it, ADR-0694)
         }
         if (countOnly) { if (count) *count += static_cast<int>(cand.size()); }
         else if (!cand.empty()) {
@@ -2349,14 +2371,13 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
             }
         }
     // THEN WEIGHED: the rows with a site, each by the scorer (a per-site row once for every site), one drawn by weight
-    std::vector<int> open, sites;
+    std::vector<int> open;
     for (int di : rows) {
         if (catalog_.defs[static_cast<std::size_t>(di)].first) continue;
         int n = 0;
         tryActivity(a, origin, di, prev, true, &n);
         if (n <= 0) continue;
         open.push_back(di);
-        sites.push_back(n);
     }
     if (open.empty()) {
         if (why) *why = "want " + want + ": " + std::to_string(rows.size()) + " rows, none with a site now";
@@ -2384,8 +2405,7 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
         char b[96];
         for (std::size_t k = 0; k < open.size(); ++k) {
             std::snprintf(b, sizeof b, " %s %.3g", catalog_.defs[static_cast<std::size_t>(open[k])].name.c_str(), k < w.size() ? w[k] : 0.0);
-            *why += b;
-            *why += "/" + std::to_string(sites[k]);
+            *why += b;   // (no count of sites: a row's places are counted only to the first, ADR-0694)
         }
     }
     if (cum.empty()) {

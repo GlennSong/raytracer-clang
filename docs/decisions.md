@@ -31778,7 +31778,8 @@ them out more than a quarter hour before the start begins at work, arrived).
 played): first version 16 s (every stop picked); picking only the stop they are at, 8.1 s; no walk-point search for a
 fixed place (`destinationOf` skips it, live set-outs too), 7.3 s. Of that, 6.2 s is the final picks themselves (the
 island's picker, ~0.4 ms a pick; the meters' weighing is not the cost, it is off here anyway: nobody's meters are begun).
-OWED to step 6 (far people on a coarse agenda): a far person's stop need not be chosen until they come near or leave it. Set-outs a minute after the start, 10:40 / 13:10 / 15:10: first
+OWED to step 6 (far people on a coarse agenda): a far person's stop need not be chosen until they come near or leave it.
+(ADR-0694 then made the picker itself cheaper: 7.3 s -> 2.5 s.) Set-outs a minute after the start, 10:40 / 13:10 / 15:10: first
 minute 62 / 58 / 47, then 16-19 steady from the second minute. The first minute's excess is the replay's own last
 minute (~30 set out live), run by trip estimates shorter than the live walks.
 
@@ -31792,3 +31793,27 @@ minute (~30 set out live), run by trip estimates shorter than the live walks.
 trips played, more at work than out, the first minute under 4x steady, the second under 2x.
 
 **Estimates.** Trip times, the skipped stop's ranges, the last-minute live window.
+
+## ADR-0694: The activity picker reads venues by kind, and asks only whether a row has one
+
+**What it does.** Choosing a place for an activity (a coffee, a browse, a trip across town) is now about three times
+cheaper on the island, with the same choices made. Found while timing ADR-0693's replay: the island's picks cost
+~0.7 ms each, all of it in reading venues.
+
+**Glossary.**
+- *Row*: one activity in activities.lua (coffee, across_town...), with the kinds of place it goes to (`sites`).
+- *Cell index*: venues bucketed by 256 m square, so a pick reads only those within its reach (ADR-0513).
+
+**How.**
+- One cell index per venue kind (`CitySim::venuesOfKind`, replacing the one `venueIndex_` of every venue). A row reads
+  only its own kinds' venues within reach, merged and sorted into venue order: the candidates the old scan gave, in
+  its order, so every pick is the same.
+- The weighing pass asks each row only whether it has a site: its venue count stops at the first. The count was only
+  ever shown in the choice text (`brain?` "last choice"), which no longer lists it.
+
+**Measured.** island_8_nature load, the day replay's 28,064 picks: 7.3 s -> 3.0 s (by kind) -> 2.5 s (first site
+only). Before, a pick read ~8,600 venues (~400 a row); what is left is `across_town` (8 kinds, a 1.2-3 km ring,
+~3,300 venues a pick). ci_town's replay 28 -> 12 ms, its numbers unchanged. Live set-outs pay the same picker, so the
+planning budget's set-outs are cheaper too (not measured).
+
+**Tests.** test_agent_goals, test_city_sim, `level_city_brain_day_played_forward_to_the_start` (identical numbers).

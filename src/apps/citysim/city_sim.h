@@ -1232,7 +1232,16 @@ private:
     void withinReach(CellIndex& index, uint64_t version, int count, const std::function<engine::Vec2(int)>& at,
                      engine::Vec2 here, Real reach, std::vector<int>& out) const;
     const std::string& venueKindName(int venue) const;
-    mutable CellIndex seatIndex_, venueIndex_, areaIndex_;
+    mutable CellIndex seatIndex_, areaIndex_;
+    // THE VENUES BY KIND, each kind its own cell index (ADR-0694): a pick reads only the venues of the kinds its row
+    // wants within reach -- one index of every venue had the island's picks read ~400 venues a row, 0.7 ms a pick
+    struct KindVenues {
+        std::vector<int> venues;   // (ascending)
+        mutable CellIndex index;   // (made when first asked for, as the others)
+    };
+    const KindVenues* venuesOfKind(const std::string& kind) const;
+    mutable std::unordered_map<std::string, KindVenues> venuesByKind_;
+    mutable uint64_t venuesByKindFor_ = ~uint64_t(0);
     // the walkways' lines as clearOfWalks samples them (a segment every couple of metres), by 32 m cell (ADR-0513)
     mutable std::vector<std::pair<engine::Vec2, engine::Vec2>> walkSegs_;
     mutable std::unordered_map<int64_t, std::vector<int>> walkSegCells_;
