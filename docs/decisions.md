@@ -32084,3 +32084,27 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 
 **Tests.** Driving unit tests 203/203. The brain lab's crash-and-tow case passes. traffic_lab_v2's hash is unchanged: no wreck blocks anyone in its five minutes.
 
+## ADR-0706: After a crash, the car is reset and its driver begins again at a hospital or at home
+
+**Date:** 2026-12-14. **Asked by Glenn:** "The car should reset and the agent should either restart at home or the hospital."
+
+**Before.** A crash left the car as a wreck where it stood and its driver "in a crash" beside it. When the wreck was cleared, the car was towed to the free kerb space nearest the crash, and the driver got up and planned on from the crash site without the car.
+
+**Now** (when the wreck is cleared, so the wreck's own rules are unchanged; see ADR-0704):
+- **The car is reset.** It's towed to the free kerb space nearest its household's home. If no home is known, it goes to the space nearest the crash, as before.
+- **The driver begins again indoors.** It's either at the nearest hospital, by a seeded roll of `crash_hospital_share`, or at home. They're placed with no plan (`Machine::placeAt`), the way the warm start places people, so their day carries on from there.
+  - Their `got_up` event is dropped, since they're no longer in a crash.
+  - If there's nowhere to put them, they get up and go on from the wreck as before.
+- Counted as `crashToHospital` and `crashToHome` in the brain's counts.
+
+**Data.**
+- `brain.lua` gets `crash_hospital_share = 0.5`. The 0.5 is a judgement.
+- `places.lua` gets a `hospital` place kind: civic, keyed to the architect's `hospital` recipe, with the tag `hospital`. Its C++ fallback copy is in place_kinds.cpp.
+- A town with no hospital sends everyone home.
+
+**Owed.**
+- The driver still stands by the wreck until it clears, for up to `wreck_seconds` if it blocks nobody. Glenn can choose to have them taken away sooner.
+- No test covers the hospital branch yet: the brain lab has no hospital.
+
+**Tests.** The brain lab's crash case now checks that Ana begins again at home and that her car stands in its home space (`s19`) again. Brain lab 15/15, test_agent_goals 13/13, test_brain_table 6/6, test_brain_driving 2/2.
+

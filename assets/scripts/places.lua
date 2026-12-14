@@ -23,7 +23,7 @@
 
 places = {
   order = { "home", "shop", "office", "park", "civic", "cafe", "restaurant", "supermarket", "bar", "club",
-            "teaching", "library", "residence", "quad", "field" },
+            "teaching", "library", "residence", "quad", "field", "hospital" },
 
   kinds = {
     home        = { type = "home" },
@@ -44,6 +44,10 @@ places = {
     residence = { type = "home", recipes = { "residence_hall" }, tags = { "campus", "beds" }, bed_m2 = 45 },
     quad      = { type = "park", recipes = { "campus_quad", "dorm_courtyard" }, tags = { "campus", "grounds" } },
     field     = { type = "park", recipes = { "sports_field" }, tags = { "campus", "grounds", "sports" } },
+
+    -- A HOSPITAL (the architect's `hospital` recipe, a landmark): where a driver hurt in a crash begins again
+    -- (brain.lua crash_hospital_share)
+    hospital  = { type = "civic", recipes = { "hospital" }, tags = { "hospital" } },
   },
 
   dwellings = {

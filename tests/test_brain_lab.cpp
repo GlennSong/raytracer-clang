@@ -1462,8 +1462,9 @@ TEST_CASE(level_brain_lab_who_has_a_car_has_one_answer) {
 // A CRASH, AND WHAT FOLLOWS FOR THE PERSON (sitting 7; two-drivers-meeting-design.md section 8; #330). Ana drives to
 // work; while her car is under way a stranger's car is set down overlapping it, again and again, until a contact rolls a
 // crash (the lab's crash_chance, a seeded roll per contact). Her car is a wreck where it stands, her trip is over, and
-// she is "in a crash"; after the rule set's wreck_seconds the wreck is cleared: she gets up and goes on without the
-// car (got_up -> replan without it), and the car is towed to the nearest free kerb space.
+// she is "in a crash"; after the rule set's wreck_seconds the wreck is cleared: she begins again at home (the lab has
+// no hospital; brain.lua crash_hospital_share), and the car is reset -- towed to the free kerb space nearest home
+// (Glenn, 2026-12-14).
 TEST_CASE(level_brain_lab_a_crash_leaves_a_wreck_its_driver_goes_on_and_the_car_is_towed) {
     Run r;
     if (!r.b) return;
@@ -1472,6 +1473,7 @@ TEST_CASE(level_brain_lab_a_crash_leaves_a_wreck_its_driver_goes_on_and_the_car_
     CHECK(d && d->crashStep());
     if (!d || !d->crashStep()) return;
     std::string why;
+    const std::string homeSpace = b.carSpaceName();
     CHECK(b.goTo("work", &why));
     const driving::CarId mine(static_cast<uint32_t>(b.residentCar(0)));
     const bool underWay = r.until([&] {
@@ -1511,5 +1513,7 @@ TEST_CASE(level_brain_lab_a_crash_leaves_a_wreck_its_driver_goes_on_and_the_car_
                 static_cast<unsigned long long>(k.cleared), b.counts().towed, b.stateName().c_str(), b.carSpaceName().c_str());
     CHECK(k.cleared >= 1u && b.counts().towed == 1u);
     CHECK(b.stateName() != "crashed");
-    CHECK(!b.carSpaceName().empty());
+    CHECK(b.counts().crashToHome == 1u && b.counts().crashToHospital == 0u);
+    std::printf("    [brain-lab] home space %s, the car now in %s\n", homeSpace.c_str(), b.carSpaceName().c_str());
+    CHECK(!b.carSpaceName().empty() && b.carSpaceName() == homeSpace);
 }

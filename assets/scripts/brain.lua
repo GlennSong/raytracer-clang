@@ -93,6 +93,11 @@ brain = {
   -- the trip added to their stay); only those it sent out in the start's last minute set out live. 4:00: before
   -- anyone's day has begun (the earliest departures are 6:30). -1 or left out: everyone starts at home.
   replay_from_hour = 4,
+  -- AFTER A CRASH (Glenn, 2026-12-14: "The car should reset and the agent should either restart at home or the
+  -- hospital"): as the wreck is cleared, the car stands again near its household's home, and its driver begins again
+  -- indoors -- at the nearest hospital with this chance (a seeded roll), else, or with no hospital in town, at home.
+  -- 0.5 [~] a judgement.
+  crash_hospital_share = 0.5,
 
   intents = {
     { name = "be_at", arrive = "indoors" },
@@ -219,7 +224,9 @@ brain = {
     { name = "knocked_down", label = "knocked down", group = "body", holds = true,
       on = { got_up = "resume", possessed = "possessed" } },
     { name = "stuck", label = "stuck", group = "body", holds = true, on = { freed = "resume", possessed = "possessed" } },
-    -- after a crash the person goes on without the car
+    -- after a crash: the person stands by the wreck until it is cleared, then begins again at a hospital or at home
+    -- (crash_hospital_share; CityBrain, before `got_up` reaches them). `got_up` only for someone the city could not
+    -- place: they go on from where they stand, without the car.
     { name = "crashed", label = "in a crash", group = "body", holds = true,
       on = { got_up = "replan_without", possessed = "possessed" } },
 

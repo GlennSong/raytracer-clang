@@ -27,7 +27,7 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "replay_from_hour", "intents",
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "replay_from_hour", "crash_hospital_share", "intents",
                                 "events", "states"});
         {
             const int estimate = pushField(bt, "plan_estimate_ms");
@@ -39,6 +39,12 @@ public:
             const int warm = pushField(bt, "replay_from_hour");
             if (lua_type(L, warm) == LUA_TNUMBER) spec.replayFromHour = lua_tonumber(L, warm);
             else if (!lua_isnil(L, warm)) fail("brain.replay_from_hour", "is " + describe(warm) + ", expected an hour of the day");
+            lua_pop(L, 1);
+        }
+        {
+            const int share = pushField(bt, "crash_hospital_share");
+            if (lua_type(L, share) == LUA_TNUMBER) spec.crashHospitalShare = lua_tonumber(L, share);
+            else if (!lua_isnil(L, share)) fail("brain.crash_hospital_share", "is " + describe(share) + ", expected a share, 0 to 1");
             lua_pop(L, 1);
         }
         {

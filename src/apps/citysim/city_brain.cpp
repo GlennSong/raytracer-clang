@@ -742,6 +742,7 @@ struct CityBrain::Impl {
     void tickChoice(AgentId who);
     void parkInSpace(Car c, PlaceRef space);
     void towAway(Car c);
+    bool beginAgainAfterCrash(AgentId who);
     // THE FAR CAR TIER (ADR-0516): the car leaves its space (and the road) while the clock drives it; it stands again
     // in the free kerb space nearest `at` (true), or, none near, at `at`, stranded (false)
     void sendAway(Car c);
@@ -1464,17 +1465,68 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
     ++counts.parkedInSpace;
 }
 
-// A WRECK CLEARED (sitting 7; two-drivers-meeting-design.md section 8): the driving has taken it off the road; it is
-// towed to the nearest free kerb space to where it stood (a tow truck later), and its household is told. Nobody holds
-// it: its driver got out at the crash and went on without it. No free space near: it stands where it was, stranded.
+// A WRECK CLEARED (sitting 7; two-drivers-meeting-design.md section 8): the driving has taken it off the road; the
+// car is reset (Glenn, 2026-12-14) -- towed to the free kerb space nearest its household's home (a tow truck later),
+// and its household is told. No home known: the space nearest where it stood. No free space near: it stands there,
+// stranded.
 void CityBrain::Impl::towAway(Car c) {
     syncLane(c);
     CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
     k.spaceFront = driving::PathPoint();
-    if (standInSpaceNear(c, carPos(c))) ++counts.towed;
+    Vec2 to = carPos(c);
+    const int household = linkOf(c).household;
+    if (household >= 0)
+        for (const AgentId m : households[static_cast<std::size_t>(household)].members)
+            if (m < people.size() && people[m].homeMarker >= 0) {
+                to = markers[static_cast<std::size_t>(people[m].homeMarker)].stand;
+                break;
+            }
+    if (standInSpaceNear(c, to)) ++counts.towed;
     tellHousehold(c, brain::kNoAgent);
+}
+
+// THE DRIVER OF A CLEARED WRECK BEGINS AGAIN (Glenn, 2026-12-14: "the agent should either restart at home or the
+// hospital"): indoors, at the hospital nearest the crash by a seeded roll of brain.lua crash_hospital_share (none in
+// town: home), else at home -- in their intent's arriving state, with no plan (Machine::placeAt), so their day carries on
+// from there. False: nowhere to put them (they get up and go on from the wreck, brain.lua `got_up`).
+bool CityBrain::Impl::beginAgainAfterCrash(AgentId who) {
+    if (!machine || who >= people.size() || people[who].agent < 0) return false;
+    Person& p = people[who];
+    Agent& a = agentOf(who);
+    int at = -1;
+    const double share = machine->table().crashHospitalShare;
+    if (places && share > 0 && engine::unit24(engine::hashPair(static_cast<uint32_t>(who), static_cast<uint32_t>(tickNumber))) < share) {
+        const uint32_t hospital = sim.placeKinds().tag("hospital");
+        PlaceId nearest = kNoPlace;
+        Real best = 0;
+        for (std::size_t i = 0; hospital != 0 && i < places->places().size(); ++i) {
+            const Place& pl = places->places()[i];
+            if ((pl.tags & hospital) == 0) continue;
+            const Real far = (pl.door - a.pos).length();
+            if (nearest == kNoPlace || far < best) {
+                nearest = static_cast<PlaceId>(i);
+                best = far;
+            }
+        }
+        if (nearest != kNoPlace) at = markerForPlace(nearest);
+    }
+    const bool toHospital = at >= 0;
+    if (at < 0) at = p.homeMarker;
+    if (at < 0) return false;
+    if (at != p.homeMarker) takeSpot(at, who);
+    const PlaceRef there = markerPlace(at, who);
+    if (!there.valid()) return false;
+    const BrainMarker& m = markers[static_cast<std::size_t>(at)];
+    a.pos = spotAt(m, spotFor(at, who));
+    a.tickFromPos = a.pos;
+    sim.grid_.place(p.agent, a.pos);
+    machine->placeAt(who, kindAt(who, false), there);
+    p.atMarker = at;
+    showBody(who);
+    ++(toHospital ? counts.crashToHospital : counts.crashToHome);
+    return true;
 }
 
 // THE CAR STANDS IN THE FREE KERB SPACE NEAREST `at` (a wreck towed; a car away with its far driver, who gave the drive
@@ -3054,14 +3106,22 @@ void CityBrain::tick(Real dt) {
     const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
     im.followCars();   // (the driving has moved the cars on the road: their people with them, before anyone plans)
     // the driving's reports for the households' cars, taken from the hand-over (which drains the driving's events)
-    const std::vector<driving::Event> events = im.d ? im.sim.drivingHost_.takeGuestEvents() : std::vector<driving::Event>{};
-    for (const driving::Event& e : events) {
-        if (e.kind == driving::EventKind::Parked) ++im.counts.parkedReports;
-        if (e.kind == driving::EventKind::WreckCleared) {   // (sitting 7: the wreck is towed to a kerb space near)
+    std::vector<driving::Event> events = im.d ? im.sim.drivingHost_.takeGuestEvents() : std::vector<driving::Event>{};
+    for (std::vector<driving::Event>::iterator e = events.begin(); e != events.end();) {
+        if (e->kind == driving::EventKind::Parked) ++im.counts.parkedReports;
+        if (e->kind == driving::EventKind::WreckCleared) {   // (the car towed home, its driver begun again elsewhere)
             CarRef ref;
-            ref.id = e.car.index;
+            ref.id = e->car.index;
             if (const Impl::Car c = im.car(ref); c.valid()) im.towAway(c);
+            // (placed: they are no longer in a crash, so the event that would get them up is not theirs to have)
+            if (e->person < im.people.size() &&
+                static_cast<int>(im.machine->agent(static_cast<AgentId>(e->person)).state) == im.table.state("crashed") &&
+                im.beginAgainAfterCrash(static_cast<AgentId>(e->person))) {
+                e = events.erase(e);
+                continue;
+            }
         }
+        ++e;
     }
     if (im.skill) im.skill->report(*im.machine, events);
     im.tickRides();

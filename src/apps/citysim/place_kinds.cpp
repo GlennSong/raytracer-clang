@@ -153,6 +153,7 @@ PlaceKindCatalog defaultPlaceKindCatalog() {
     kind("residence", PlaceType::Home, {"residence_hall"}, {"campus", "beds"}, 45.0);
     kind("quad", PlaceType::Park, {"campus_quad", "dorm_courtyard"}, {"campus", "grounds"});
     kind("field", PlaceType::Park, {"sports_field"}, {"campus", "grounds", "sports"});
+    kind("hospital", PlaceType::Civic, {"hospital"}, {"hospital"});
     c.internTags();
     DwellingRule house;
     house.perUnit = true;

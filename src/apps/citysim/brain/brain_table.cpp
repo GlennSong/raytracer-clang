@@ -259,6 +259,9 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
     if (spec.replayFromHour >= 24 || (spec.replayFromHour < 0 && spec.replayFromHour != -1))
         return refuse("replay_from_hour", "must be an hour of the day, 0 up to 24, or -1");
     t.replayFromHour = spec.replayFromHour;
+    if (!(spec.crashHospitalShare >= 0 && spec.crashHospitalShare <= 1))
+        return refuse("crash_hospital_share", "must be a share, 0 up to 1");
+    t.crashHospitalShare = spec.crashHospitalShare;
     if (spec.intents.empty()) return refuse("intents", "is empty");
     for (const IntentSpec& i : spec.intents) {
         if (i.name.empty()) return refuse("intents", "has a row with no name");
