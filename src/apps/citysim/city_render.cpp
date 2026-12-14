@@ -3603,6 +3603,11 @@ void CityRenderSystem::step(World& world, Real dt) {
     // tieredAgents; deterministic for a deterministic world.
     {
         bool haveCentre = false;
+        // A FOLLOWED PERSON first (setViewFocus): the view is on them, so the bodies are drawn round them
+        if (hasViewFocus_) {
+            sim_.setTierCenter(viewFocus_);
+            haveCentre = true;
+        }
         // THE PLAYER, identified by ControlledBy — not "the first entity that
         // happens to have a CharacterController". Every walker has one of
         // those, so this used to centre the whole tier bubble on an arbitrary

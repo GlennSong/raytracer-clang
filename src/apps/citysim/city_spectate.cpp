@@ -171,6 +171,12 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
         pendingLetGo_ = false;
     }
 
+    // THE VIEW'S FOCUS: who is drawn with a body is chosen round the player (the tier centre), so a person followed
+    // away from the player had none -- the camera trailed nobody (Glenn, 2026-12-14: "there's no agent on the
+    // screen"). While a person is followed, they are the centre; let go, the player is again.
+    if (!spectating_ || car_.valid() || current_ < 0 || current_ >= count) render_.clearViewFocus();
+    else render_.setViewFocus(agents[static_cast<std::size_t>(current_)].pos);
+
     if (!spectating_) return;   // OFF: PlayerSystem / CameraSystem own the view.
 
     // [ / ] cycle prev / next (skips released agents, wraps).

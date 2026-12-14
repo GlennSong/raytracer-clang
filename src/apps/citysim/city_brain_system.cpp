@@ -279,8 +279,14 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         std::vector<Vec3> pts;
         if (leg.underWay && onFoot && a.moving && a.route.found) {
             // on foot: the pavements they will take, then straight to where the walk ends
+            // (joined to the route a couple of metres on: a walker stepping round something -- a street tree -- stands
+            // off its line, and joining their place to the pose beside them drew a hook back toward the kerb)
+            constexpr Real kJoinAhead = 2.0;
             pts.push_back(on(a.pos));
-            sim.walkPoses(who, kLineStep, [&](const Agent& c) { pts.push_back(on(c.pos)); });
+            sim.walkPoses(who, kLineStep, [&](const Agent& c) {
+                if (pts.size() == 1 && (c.pos - a.pos).length() < kJoinAhead) return;
+                pts.push_back(on(c.pos));
+            });
             pts.push_back(on(leg.to));
         } else if (leg.underWay && onFoot) {
             // the last steps off the pavements, walked straight

@@ -31987,3 +31987,29 @@ brain_lab 15/15.
 car behind cannot go round, and another way does not help because the wreck is on a lane its route does not use. Mean
 speed still falls (5.3 m/s at 6 minutes). Next in the plan: no deadlock ever (step 2), edging in (step 3).
 
+## ADR-0701: Walkers ease across walk joins, drop corner stubs, step round cars on crossings; the followed person is drawn
+
+**Date:** 2026-12-14. **Issues:** #423 (the source fix owed).
+
+**What Glenn saw.** Glenn followed a resident with the brain overlay on and reported three problems:
+- The green route line drew loops at sidewalk corners ("moving around in circles around the corners").
+- The person walked through a car standing over a crosswalk.
+- With brain follow, there was no person on screen at all.
+
+**Why.**
+- *Loops.* In the lane level's walk graph, the corner walks and the sidewalk walks around them don't share end points. They sit about 2.5 m apart, sideways to the walking direction (#423). There are also short corner stubs, 0.5–1.5 m long, that lie off both lines. Walkers walked to the end of one walk, stepped sideways to the next, and doubled back.
+- *Through the car.* A car that has stopped (under 0.5 m/s) on a crosswalk does not hold walkers back. That is deliberate: waiting for such cars deadlocked brain_crowd. But nothing moved the walker out of the car's way, so they walked through it.
+- *No person.* The body bubble is the area round the camera where people get simulated near, drawn and given a body. It was centred on the player. Brain follow moves the camera but not the player, so the followed person could be outside the bubble and not drawn.
+
+**What changed** (all in the sim at load time; no bake):
+- `CitySim::routePoint` blends across each join. Over the last 2 m of one walk and the first 2 m of the next, the position moves smoothly from one line to the other, so there is no sideways hop. Crosswalk steps are kept exact.
+- Between two sidewalk stretches on the same side of the street, the walker keeps their own place across the sidewalk at the join. Before, it was eased to the centre line at every join.
+- `dropCornerStubs` removes inner steps shorter than 3 m that lie off the line. Over 31 ci_town routes, sharp reversals fell from 29 to 1.
+- On or within 3 m of a crosswalk, `roundCars` moves the walker along the car's length to its nearer end, with a clearance and a 1.5 m ease. Seen in ci_town: a van stood across the crosswalk mouth, and the woman waiting there went round its nose instead of through it.
+- `CitySpectateSystem` gives the render the followed person's position as the view focus. While following, the bubble is centred there. When following stops, or the followed person is in a car, the focus is cleared and the bubble goes back to the player.
+- The brain overlay's line joins the route about 2 m ahead of the walker. This removes the hook drawn when someone steps round a street tree.
+
+**The real fix is owed.** The corner walks should be laid to meet the sidewalk ends (#423). That needs a lanes tag bump. Once it's done, the join easing can come out.
+
+**Tests.** Unchanged and green: test_city_sim, test_walk_join_levels, test_prefab_street_crowd, test_brain_lab and test_city_brain. test_city_crowd has the same three red cases as #410, with no new checks failing.
+

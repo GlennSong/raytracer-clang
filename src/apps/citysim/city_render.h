@@ -289,6 +289,10 @@ public:
     // the sun (headless): on before dawn and after dusk.
     static bool clockIsDark(Real clockHours);
     int loadMultiplier() const { return loadMul_; }
+    // WHERE THE VIEW IS: the person the spectate camera follows (city_spectate.h), or none (the player). The tier
+    // centre -- who is simulated near, drawn and given a body -- follows it.
+    void setViewFocus(engine::Vec2 at) { viewFocus_ = at; hasViewFocus_ = true; }
+    void clearViewFocus() { hasViewFocus_ = false; }
     CitySim& simMutable() { return sim_; }   // the bridges: the take-a-car path, the near tier
     // A household car's key in carAgentIds_ while nobody is at its wheel: below every parked row's (-2 - row), as the
     // car's number is past every row (city_car.h). Public for the physics bridge, which keys its boxes by it.
@@ -513,6 +517,8 @@ private:
     // the fleet's slots whose class is a bus ("bus", "bus_standing")
     std::vector<int> busVariants_;
     CitySim sim_;
+    engine::Vec2 viewFocus_{0, 0};   // setViewFocus
+    bool hasViewFocus_ = false;
     // THE DRAWN MODELS' BODY FACTS AND THE GROUND are the sim's (city_poses.h, ADR-0454): this host loads them at build
     // and draws from them, by these names
     int& busVariant_ = sim_.poses().models.bus;     // fleet slot that draws as a bus (-1 = none): the first of busVariants_
