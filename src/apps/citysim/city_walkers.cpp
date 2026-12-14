@@ -1225,9 +1225,15 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
     // `driver? <car>`: the car's driver card, answered every step while asked (poll `driver?`)
     if (!driverQuery_.empty()) {
         const driving::Driving* d = city_.sim().drivingV2();
-        driverResult_ = driverQuery_ + ": " +
-                        (d ? oneLine(d->describeCar(driving::CarId(static_cast<uint32_t>(std::atoi(driverQuery_.c_str())))))
-                           : std::string(kDrivingV2Off));
+        const driving::CarId id(static_cast<uint32_t>(std::atoi(driverQuery_.c_str())));
+        driverResult_ = driverQuery_ + ": " + (d ? oneLine(d->describeCar(id)) : std::string(kDrivingV2Off));
+        // (where it is on the map, to look at it: `camera` there)
+        if (const driving::Car* car = d && d->roads() ? d->car(id) : nullptr; car && car->path.valid()) {
+            const driving::CarPose pose = driving::carPose(*d->roads(), d->vehicleClasses(), d->ruleSet(), *car);
+            char b[96];
+            std::snprintf(b, sizeof b, " | front at %.1f %.1f %.1f", pose.front.x, pose.front.y, pose.front.z);
+            driverResult_ += b;
+        }
     }
     // The population scan: this step's slice of it (the whole pass spans the 2 s window).
     {

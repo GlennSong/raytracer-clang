@@ -100,6 +100,11 @@ constexpr Real kMoveDoneWithin = 0.01;
 constexpr Real kDropBackBelow = 1.0;
 // Waiting to merge: a car held to give way this near (m) to where its lane joins another shows it wants in [~].
 constexpr Real kMergeWaitWithin = 5.0;
+// A driver waiting for a gap stops this much (m) before the last place a move across still fits: a stop is reached only
+// to within rounding, and a hair past that place no move ever fits again [~].
+constexpr Real kWaitLineSlack = 0.5;
+// A crawl across from rest at a lane's end (Driving::changeLanes) is no shorter than this many of the car's own lengths [~].
+constexpr Real kCrawlMoveLengths = 1.0;
 inline Real laneMoveShortest(Real across, Real tightestRadius) {
     return kMoveMargin * std::sqrt(6 * std::fabs(across) * std::max(tightestRadius, Real(1)));
 }

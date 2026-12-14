@@ -32045,3 +32045,23 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 
 **Owed.** A test that nobody is simulated near and drawn by nothing, wherever the player stands.
 
+## ADR-0703: A driver waiting at a lane's end is never stranded past where its move fits
+
+**Date:** 2026-12-14. **Issues:** #425 (the road model's dead-end lane), dynamic driving plan step 2.
+
+**What happened.** In ci_town, 20 minutes at 4× speed, one car stood at the head of the town's longest queue from minute 3 to the end: car 421, then car 161, with up to 271 cars behind. Mean speed fell from 9.2 to 3.0 m/s. Both were in lane 810, the middle lane of a three-lane one-way approach to a T junction. It's painted straight on, so it has no way through the junction (#425). A car there must change lanes, from a standstill if need be (`Trip::waitToChange`), but neither could ever move:
+- **Car 421 stopped 0.1 m past where its move fitted.** Its wait line (`changeBy`) was measured with its own lane's width. The move is laid by the car's actual offset across, 3.67 m, a hair more than the width, and the stop overshoots by rounding. From then on `fits` was false, and six cars in the next lane holding back to let it in made no difference.
+- **Car 161, a step van,** was routed onto the lane late and came onto it at 9.9 m/s with its wait line 3 m ahead. It stopped 4 m past the line, with 11.5 m of room for a 15.6 m move.
+
+**What changed.**
+- The wait line measures each move across the widest lane (`kWidestLaneAcross`, as the router plans moves) and stops `kWaitLineSlack` (0.5 m) short.
+- **A crawl across.** A driver waiting at a lane's end, at rest, whose normal move no longer fits, steers across from rest in whatever room is left, down to its own length (`kCrawlMoveLengths`). The move still never runs into a junction. It's counted as `crawled` in `driving?`.
+- `driver? <car>` now ends with where the car's front is on the map, so you can put the camera on it.
+
+**Measured** (ci_town, 20 minutes at 4×, the same probe):
+- Before: the "wait to change lanes" queue grew to 271 cars and never cleared.
+- After: it peaks at 37 in the first two minutes and then clears, with 1 crawl.
+- What remains: a 216-car queue behind crash wrecks at a junction mouth (minutes 3–10, cleared when the wrecks are), short-lived two-car gridlock rings (each gone within a minute or two), and no deadlocks.
+
+**Tests.** Driving unit tests 203/203; test_city_drive, test_room_plan and test_room_grids are green. traffic_lab_v2 is re-pinned (`kFiveMinuteStateHash`): arrived 177 either way, mean speed 5.85 → 5.84 m/s. Its two #320 failures (jumps, queue emptying) are unchanged.
+

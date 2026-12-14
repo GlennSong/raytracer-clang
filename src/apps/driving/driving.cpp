@@ -942,8 +942,13 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                 ++ds.lanes.wanted;
                 // (the move needs room: where it must begin at the latest; a lane with no way on is waited in, there)
                 // (room for every move still needed: the one after this one begins where this one ends)
-                lane.changeBy = lane.last.metres - static_cast<Real>(std::max<uint32_t>(lane.need.inLeg, 1)) *
-                                                       laneMoveShortest(roads_->paths[c.path.index].width, cls.tightestTurnRadius);
+                // (each move measured as the router plans one: across the widest lane, not this lane's width -- a move is
+                // laid by the car's actual offset across, a hair more than the lane's width, and a driver stopped at a
+                // line measured by the width stood 0.1 m past where its move still fitted, for good: ci_town's car 421,
+                // 268 cars behind it in 20 minutes; and a stop is reached only to within kWaitLineSlack)
+                lane.changeBy = lane.last.metres - kWaitLineSlack -
+                                static_cast<Real>(std::max<uint32_t>(lane.need.inLeg, 1)) *
+                                    laneMoveShortest(std::max(roads_->paths[c.path.index].width, kWidestLaneAcross), cls.tightestTurnRadius);
                 // (while it still needs the change, on whichever piece of lane it has rolled onto: tied to the lane it
                 // missed on, it was let go a metre later, on the next piece of the same road, and drove to its end)
                 lane.mustWait = t->waitToChange;
@@ -1839,12 +1844,24 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     if (gap.target.valid() && l.last.needed && l.need.inLeg > 1 && !t.waitToChange)
         room = std::min(room, l.last.metres - static_cast<Real>(l.need.inLeg - 1) *
                                                   laneMoveShortest(roads_->paths[gap.target.index].width, radius));
-    const Real moveLength =
+    Real moveLength =
         gap.target.valid() ? laneMoveLength(gap.across, c.speed, laneChangeSeconds_, radius, room, &fits) : Real(0);
+    bool crawl = false;
+    // A CRAWL ACROSS: a driver waiting at the end of a lane with no way on, stopped where its moving move no longer fits
+    // (it came round onto the lane late and could not stop at its line: ci_town's step van 161, 4 m past it, 271 cars
+    // behind it for good), steers across from rest in what room is left, down to its own length -- as a driver inching
+    // out of a dead end does. Never into a junction: `room` ends where the lane it moves into does.
+    if (gap.target.valid() && !fits && t.waitToChange && c.speed < kLaneChangeLeastSpeed &&
+        room >= vehicleClasses_.at(c.vehicleClass).length * kCrawlMoveLengths) {
+        fits = true;
+        moveLength = room;
+        crawl = true;
+    }
     // (a driver waiting for its gap with no other way on moves across from rest: the move is laid by distance)
     if (p.changeLane && gap.safe && gap.target.valid() && fits && (c.speed >= kLaneChangeLeastSpeed || t.waitToChange)) {
         Real looked = -c.along;   // (how far its way ahead reached: the new one reaches as far)
         for (const engine::PathId path : t.way.paths) looked += roads_->paths[path.index].length;
+        if (crawl) ++laneChangeCounts_.crawled;
         t.waitToChange = false;
         indicating_.erase(c.id);
         droppingBack_.erase(c.id);

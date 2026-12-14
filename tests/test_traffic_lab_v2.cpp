@@ -225,7 +225,7 @@ constexpr double kLongestStand = 100.0;
 // again past it, instead of standing in its lane for a gap): 0xe860ff46388e0025 -> 0x59698830aeeb4bff. At 5 minutes
 // arrived 177 -> 177, standing 102 -> 105, mean speed 5.86 -> 5.85 m/s. The same failures (queues 2.86 -> 2.87 s a car,
 // Jumps 176 -> 174, #320).
-constexpr uint64_t kFiveMinuteStateHash = 0x59698830aeeb4bffull;
+constexpr uint64_t kFiveMinuteStateHash = 0xa42cc6d2f32a2bd8ull;
 // THE SOAK'S LIMITS (thirty minutes, issues #265 and #284):
 // - THE LONGEST STAND: two of the lab's longest light cycles (kSoakStandCycles times RightOfWayCounts::longestCycle,
 //   92.8 s at six-approach junction 21 since #284: 185.6 s). The arithmetic: a car that arrives just as its turn's

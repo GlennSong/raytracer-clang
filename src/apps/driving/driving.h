@@ -463,6 +463,7 @@ public:
         uint64_t finished = 0;   // ...and done
         uint64_t missed = 0;     // last chances passed without a gap: routed again from the lane it was in
         uint64_t missedNoRoute = 0;   // ...of which no way on at all from its lane (a lane that ends: it waits for a gap)
+        uint64_t crawled = 0;    // ...moved across from rest in what room was left, past where a moving move fits
         uint64_t droveOn = 0;    // missed turns with no route keeping its lane: it drove on in it to plan again later
         uint64_t squeezed = 0;   // ...through a turn closed to its class: the only way on from its lane (#419)
         uint64_t backedOff = 0;  // changes given up at the last moment: a car before it in the tick's order took the gap
