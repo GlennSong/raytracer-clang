@@ -60,7 +60,8 @@ bool operator==(const JunctionPlan& a, const JunctionPlan& b) {
 bool operator==(const RoomClaim& a, const RoomClaim& b) {
     return a.state == b.state && a.asked == b.asked && a.askedTick == b.askedTick && a.toWaitInside == b.toWaitInside &&
            a.chained == b.chained && a.through == b.through && a.lane == b.lane && a.laneAt == b.laneAt &&
-           a.need == b.need && a.had == b.had && a.refusal == b.refusal && a.by == b.by && a.at == b.at;
+           a.need == b.need && a.had == b.had && a.refusal == b.refusal && a.by == b.by && a.at == b.at &&
+           a.forced == b.forced;
 }
 
 const char* roomStateWords(RoomState s) {

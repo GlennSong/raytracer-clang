@@ -493,6 +493,14 @@ public:
         uint64_t clearedBlocking = 0;   // ...early, a driver having stood behind one for wreck_blocking_seconds
     };
     const CrashCounts& crashCounts() const { return crashCounts_; }
+    // RINGS OF WAITS (dynamic driving step 2, ADR-0705): looked for once a second; one that has stood kRingBreakSeconds is
+    // broken -- of its cars waiting for room beyond a junction, the one that asked first is let in.
+    struct RingCounts {
+        uint64_t seen = 0;       // rings seen (each once, however long it stood)
+        uint64_t broken = 0;     // ... broken
+        uint64_t unbroken = 0;   // looks at a ring old enough to break with no car in it waiting for room (a bug to look at)
+    };
+    const RingCounts& ringCounts() const { return ringCounts_; }
     bool isWreck(CarId car) const { return wrecks_.count(car) != 0; }
     bool crashStep() const { return crashesOn_; }
     // TRIPS ARRIVED, and the time they took against their routes' free-flow time when begun (a measure that compares two
@@ -844,6 +852,9 @@ private:
     Real wreckBlockingSeconds_ = 0;   // wreck_blocking_seconds (0: blocking wrecks stand their full time)
     CrashCounts crashCounts_;
     std::map<CarId, Wreck> wrecks_;
+    void breakRings();
+    RingCounts ringCounts_;
+    std::map<std::vector<uint32_t>, uint64_t> ringsSeen_;   // each ring standing, by its car ids sorted: first seen (tick)
     std::set<std::pair<uint32_t, uint32_t>> touching_;   // the pairs of bodies touching last tick
     std::vector<PlanBody> crashBodies_;
     std::vector<std::size_t> crashBodyRecord_, crashSweep_;

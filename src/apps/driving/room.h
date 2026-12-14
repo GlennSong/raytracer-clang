@@ -303,6 +303,7 @@ struct RoomCounts {
     uint64_t granted = 0;               // ... granted
     uint64_t grantedThrough = 0;        // ... of them through one junction or more (a chain)
     uint64_t grantedToWaitInside = 0;   // ... of them to wait inside
+    uint64_t forced = 0;                // ... of them forced, to break a ring of waits (ADR-0705)
     std::array<uint64_t, kRoomRefusalCount> refused{};   // ... refused, by why
     uint64_t usedOnLane = 0;            // grants held until the car's front reached the lane
     uint64_t givenBack = 0;             // grants given back before the car entered (gave way at the line, a red, ...)

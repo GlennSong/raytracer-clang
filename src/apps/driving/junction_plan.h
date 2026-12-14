@@ -144,6 +144,9 @@ struct RoomClaim {
     RoomRefusal refusal = RoomRefusal::None;   // refused: why ...
     CarId by;                        // ... behind whose tail (NoRoom, CarAheadFirst), when a car is to blame
     engine::JunctionId at;           // ... and at which junction (LightsAhead, MustStopAhead, TooShort)
+    // A RING BROKEN HERE (Driving::breakRings, ADR-0705): its next ask is granted whatever the room, once -- the car
+    // pulls forward into what room there is, as a driver in a stand-off at last does.
+    bool forced = false;
 };
 bool operator==(const RoomClaim& a, const RoomClaim& b);
 

@@ -741,7 +741,13 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
     std::snprintf(w, sizeof w, "; crashes %llu, wrecks %llu, cleared %llu (early, blocking a driver %llu)",
                   static_cast<unsigned long long>(k.crashes), static_cast<unsigned long long>(k.wrecks),
                   static_cast<unsigned long long>(k.cleared), static_cast<unsigned long long>(k.clearedBlocking));
-    return std::string(b) + l + w;
+    // RINGS OF WAITS (ADR-0705): seen, broken (a car let into what room there was), and looks at one it could not break
+    const driving::Driving::RingCounts& rc = d.ringCounts();
+    char g[160];
+    std::snprintf(g, sizeof g, "; rings of waits %llu, broken %llu, unbroken looks %llu",
+                  static_cast<unsigned long long>(rc.seen), static_cast<unsigned long long>(rc.broken),
+                  static_cast<unsigned long long>(rc.unbroken));
+    return std::string(b) + l + w + g;
 }
 
 }  // namespace citysim

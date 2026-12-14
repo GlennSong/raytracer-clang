@@ -1138,6 +1138,21 @@ void RoomLedger::settle(const RoomWorld& world, std::vector<RoomSeat>& seats) {
                 a.at = plans.plans[a.plans[j]].junction;
             }
         }
+        // A RING OF WAITS BROKEN HERE (ADR-0705): granted, through its own junction only, into the lane measured.
+        if (!a.granted && r.forced) {
+            if (a.junctions == 0) {
+                const RoomAnswer m = measure(world, seat, cl.plan, noGrants_);
+                if (m.junctions > 0) a = m;
+            }
+            if (a.junctions > 0) {
+                a.granted = true;
+                a.junctions = 1;
+                a.refusal = RoomRefusal::None;
+                a.by = CarId();
+                ++counts_.forced;
+            }
+        }
+        r.forced = false;
         r.had = a.room;
         if (!a.granted) {
             r.state = RoomState::Refused;

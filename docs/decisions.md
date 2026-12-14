@@ -32107,4 +32107,30 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 - No test covers the hospital branch yet: the brain lab has no hospital.
 
 **Tests.** The brain lab's crash case now checks that Ana begins again at home and that her car stands in its home space (`s19`) again. Brain lab 15/15, test_agent_goals 13/13, test_brain_table 6/6, test_brain_driving 2/2.
+## ADR-0705: A ring of waits that stands for 5 s is broken
+
+**Date:** 2026-12-14. **Plan:** dynamic driving, step 2 ("no deadlock, ever").
+
+**Glossary.**
+- *Ring of waits*: cars that each wait for the next, round to the first. In ci_town every ring seen was two cars, each waiting at a junction's line for room beyond it, behind the other's tail.
+- *Gridlock* and *deadlock*: a gridlock ring is made only of waits for space. A deadlock ring includes a wait for right of way.
+
+**What happened.** With ADR-0703 and ADR-0704 in, ci_town still formed two-car gridlock rings now and then. Each cleared within a minute, almost certainly when one car gave up and asked for another way (`anotherWayAfter`). Nothing guaranteed that, though, and the plan's rule is that no rule may leave a car standing for good.
+
+**What changed.**
+- Once a second, `Driving::breakRings` finds the rings (`findLoops` over `waitingCars`) and times each one by its set of cars.
+- A ring that has stood for `kRingBreakSeconds` (5 s; shorter rings are left alone, since they form for a moment as cars move on) is broken:
+  - Of its cars waiting for room beyond a junction, the one whose claim at its line was asked first gets `RoomClaim::forced`.
+  - That car's next ask is granted, into the lane it measured and through its own junction only. It pulls forward into what room there is, as a driver in a stand-off at last does.
+- A ring with no car waiting for room can't be broken this way. It is counted as `unbroken`, and is a bug to look at.
+- `driving?` reports rings seen, broken and unbroken. `RoomCounts::forced` counts the forced grants.
+
+**Measured** (ci_town, 20 minutes at 4×):
+- 128 rings formed: 124 cleared by themselves within 5 s, 4 were broken, 0 were left unbroken. No deadlocks.
+- Mean speed at minute 20 was 4.1 m/s, against 3.8 before this change and 3.0 before ADR-0703.
+- The longest queues left are at red lights, which steps 5 and 6 (#421) are about.
+
+**Tests.**
+- Driving unit tests 203/203. traffic_lab_v2's hash is unchanged (`a42cc6d2f32a2bd8`): none of its rings stood 5 s. Only its known #320 failure remains.
+- test_city_crowd's "no ring at any minute" check becomes "no ring left unbroken" (`RingCounts::unbroken == 0`). A minute's look can catch a ring in its first seconds. Before this change, that run had bus 694 in a give-way ring from minute 17 to the end, at rest 1,534 s. After it, rings were seen at minutes 6 and 11 only, and none at the end.
 

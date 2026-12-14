@@ -50,6 +50,8 @@ void Driving::tick(Real dt) {
         move(dt);
         tickParts_.move += lap(t);
         if (crashesOn_) crash();
+        const uint64_t look = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(1.0 / static_cast<double>(dt))));
+        if (tickCount_ % look == 0) breakRings();
         tickParts_.crash += lap(t);
     }
     ++tickParts_.ticks;
@@ -122,6 +124,52 @@ void Driving::crash() {
     touching_.swap(now);
     for (const CarId id : crashed)
         if (Car* c = findPlaced(id); c && c->driven) wreck(*c);
+}
+
+// ---- RINGS OF WAITS (dynamic driving step 2, ADR-0705) ----------------------------------------------------------------
+
+void Driving::breakRings() {
+    const std::vector<WaitLoop> loops = findLoops(waitingCars(cars_));
+    std::map<std::vector<uint32_t>, uint64_t> standing;
+    const uint64_t breakAfter = static_cast<uint64_t>(std::ceil(kRingBreakSeconds / step_));
+    for (const WaitLoop& l : loops) {
+        std::vector<uint32_t> key;
+        for (const CarId id : l.cars) key.push_back(id.index);
+        std::sort(key.begin(), key.end());
+        const std::map<std::vector<uint32_t>, uint64_t>::const_iterator was = ringsSeen_.find(key);
+        const uint64_t since = was != ringsSeen_.end() ? was->second : tickCount_;
+        if (was == ringsSeen_.end()) ++ringCounts_.seen;
+        if (tickCount_ - since < breakAfter) {
+            standing[key] = since;
+            continue;
+        }
+        // Of its cars waiting for room beyond a junction (the arrow out of cars[k] is arrows[k]), the one whose claim at
+        // its line is oldest: it came first, so it goes first.
+        JunctionPlan* first = nullptr;
+        for (std::size_t k = 0; k < l.cars.size() && k < l.arrows.size(); ++k) {
+            if (l.arrows[k] != ArrowKind::NoRoomBeyond) continue;
+            const Car* c = car(l.cars[k]);
+            const std::map<CarId, TripId>::const_iterator ti = tripOfCar_.find(l.cars[k]);
+            Trip* t = c && ti != tripOfCar_.end() ? trips_.get(ti->second) : nullptr;
+            if (!t) continue;
+            for (std::size_t j = 0; j < t->junctions.count && j < kMaxJunctionPlans; ++j) {
+                JunctionPlan& p = t->junctions.plans[j];
+                if (!p.connector.valid() || p.startOdometer - c->odometer < -roomNumbers_.atLineWithin) continue;
+                if (p.room.state == RoomState::Refused && p.room.asked &&
+                    (!first || p.room.askedTick < first->room.askedTick))
+                    first = &p;
+                break;
+            }
+        }
+        if (first) {
+            first->room.forced = true;
+            ++ringCounts_.broken;   // (the ring is forgotten: if it forms again, it is timed again)
+        } else {
+            ++ringCounts_.unbroken;
+            standing[key] = since;
+        }
+    }
+    ringsSeen_.swap(standing);
 }
 
 void Driving::wreck(Car& c) {
