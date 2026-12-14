@@ -61,7 +61,6 @@
     "wander": false,
     "schedule": false,
     "busCommuteShare": 0.0,
-    "controlSigns": true,
     "graph": "assets/lanelab/planned/agent_lab_lanelab.json"
   },
   "dayNight": {

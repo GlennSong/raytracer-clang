@@ -8284,11 +8284,11 @@ bool LevelLoader::load(const std::string& path,
                     g_loadedScriptFiles.push_back(sp);
             }
 #endif
-            // THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): stop, give-way, do-not-enter and one-way signs, in a
-            // level that asks for them (citysim.controlSigns; agent_lab first) and whose road file states its controls.
-            // Placed with the furniture, after the signal poles and before what gives way to them.
-            const bool controlSignsWanted = modelFurniture && root.contains("citysim") && root["citysim"].is_object() &&
-                                            root["citysim"].value("controlSigns", false);
+            // THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): stop, give-way, do-not-enter and one-way signs, in
+            // every city level whose road file states its controls (ADR-0698: they were drawn only where a level asked,
+            // agent_lab, while the cars obeyed the controls everywhere). Placed with the furniture, after the signal
+            // poles and before what gives way to them.
+            const bool controlSignsWanted = modelFurniture && root.contains("citysim") && root["citysim"].is_object();
 #ifdef RT_ROADS_LANES
             std::vector<CityControlSigns> controlSigns;
 #endif

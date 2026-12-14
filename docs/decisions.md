@@ -31913,3 +31913,18 @@ its timing moved.
 **Left.** Driving in ci_town is slow for other reasons, filed from the same videos: the merge deadlock (#418), the
 lane-change jam (#419), parking through parked cars (#420), and the all-way stops and early braking (#421). More short
 drives will add to those until they are fixed.
+
+## ADR-0698: Stop, give-way and one-way signs are drawn in every city level that states its controls
+
+**What changed.** The signs that follow from a junction's control (ADR-0424: stop, stop with the ALL WAY plaque, yield,
+one-way, do not enter) are placed and drawn in every city level whose road file states its junctions' controls. They
+were drawn only where a level asked (`citysim.controlSigns`, which agent_lab alone set); the switch is gone.
+
+**Why.** Glenn, 2026-12-13, watching cars stop at ci_town's junctions: "I know we have road signs. For some reason
+they're not in the map." The cars obeyed the controls everywhere (rules/lab.lua); only the signs were missing.
+
+**What it gives.** ci_town: 120 signs (64 stop with the all-way plaque, 42 stop, 4 yield, 8 one-way, 2 do not enter),
+2 not placed. Placement is at load, with the furniture; no bake changes (agent_lab's `citysim` block loses its switch,
+so its lots re-bake once).
+
+**Left.** A sign can stand behind a street tree's crown (seen at ci_town's j4).
