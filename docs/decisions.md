@@ -31928,3 +31928,26 @@ they're not in the map." The cars obeyed the controls everywhere (rules/lab.lua)
 so its lots re-bake once).
 
 **Left.** A sign can stand behind a street tree's crown (seen at ci_town's j4).
+
+## ADR-0699: A driver never gives way to a car anywhere in a queue behind it, in its lane or the lane its nose is in (#418)
+
+**What happened.** ci_town, four minutes after load, every load: five cars in a ring that could never move. Car 522
+stood at the end of a merging lane with its nose in the main lane, giving way to car 117 on the main lane. But 117 stood
+behind 516, behind 531, behind 240, and 240 had stopped behind 522's nose. 522 waited for 117 and 117, through the queue,
+for 522. Some 200 cars queued behind it, and the fleet's mean speed fell to about 3.5 m/s.
+
+**The rule that should have held** (`queuedBehindMe`, give_way.cpp): a car queued behind me cannot pass me, so I never
+give way to it. It failed two ways:
+1. *Only one lane.* The queue arrows (`Driving::behind_`) came from the cars' order on each path and from `carAhead`. A
+   car stopped behind another car's nose on a different path (a merge) had no arrow. Now a car whose last binding was a
+   car ahead (`Car::binding`, kept while it stands) is queued behind that car.
+2. *Only the car directly behind, then a deep-first search with a 64-car budget.* The rule asked only for the car right
+   behind me; made to follow the queue back, it went down 522's own lane first -- a 190-car queue -- and spent its
+   budget before the 4th car of the other. Now it looks nearest first, across every queue behind me, up to 256 cars.
+
+**Measured.** ci_town, 10 minutes: no loop (before: the same loop at minute 4, every run). traffic_lab_v2's 5-minute
+state moved (arrived 178 -> 177, mean speed 5.94 -> 5.86 m/s; its two failing measurements unchanged, #320). Driving
+unit tests 203/203, traffic sense 7/7, brain_lab 15/15, city brain 6/6.
+
+**Left.** ci_town still jams: a car that cannot make its lane change stands for good at the head of a queue that
+reached 264 cars in 10 minutes (#419), and the mean speed ended about where it did (3.7 m/s).

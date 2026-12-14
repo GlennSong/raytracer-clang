@@ -722,6 +722,15 @@ void Driving::announce() {
             const std::pair<uint64_t, uint64_t> arrow{n.car.index, c.id.index};
             if (!std::binary_search(onOnePath.begin(), onOnePath.end(), arrow)) behind_.push_back(arrow);
         }
+        // ... and a car held back by a car ahead that is on another path -- a car joining at a merge, whose nose stands
+        // in my lane while it gives way (#418: ci_town's car 240 stood behind car 522's nose, with 531, 516 and 117
+        // queued behind it, and 522 gave way to 117, four back: a deadlock that froze some 200 cars). Read from what
+        // last held it back while it moved (Car::binding), which stays put while it stands.
+        for (const Car& c : cars_) {
+            if (!c.driven || c.binding.by != Limit::CarAhead || !c.binding.car.valid() || c.binding.car == c.id) continue;
+            const std::pair<uint64_t, uint64_t> arrow{c.binding.car.index, c.id.index};
+            if (!std::binary_search(onOnePath.begin(), onOnePath.end(), arrow)) behind_.push_back(arrow);
+        }
     }
     std::sort(behind_.begin(), behind_.end());
     behind_.erase(std::unique(behind_.begin(), behind_.end()), behind_.end());
