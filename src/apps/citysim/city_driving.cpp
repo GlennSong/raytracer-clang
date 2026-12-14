@@ -735,7 +735,13 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
                   static_cast<unsigned long long>(lc.missedNoRoute), static_cast<unsigned long long>(lc.crawled),
                   static_cast<unsigned long long>(lc.letIn),
                   static_cast<unsigned long long>(lc.droppedBack));
-    return std::string(b) + l;
+    // CRASHES (sitting 7): wrecks left, and cleared (early: someone stood behind one for wreck_blocking_seconds)
+    const driving::Driving::CrashCounts& k = d.crashCounts();
+    char w[160];
+    std::snprintf(w, sizeof w, "; crashes %llu, wrecks %llu, cleared %llu (early, blocking a driver %llu)",
+                  static_cast<unsigned long long>(k.crashes), static_cast<unsigned long long>(k.wrecks),
+                  static_cast<unsigned long long>(k.cleared), static_cast<unsigned long long>(k.clearedBlocking));
+    return std::string(b) + l + w;
 }
 
 }  // namespace citysim

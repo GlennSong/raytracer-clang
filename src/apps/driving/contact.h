@@ -45,6 +45,8 @@ constexpr double kTouchToleranceMetres = 1e-3;
 // chance that a contact between two cars is a crash (the rest go on), and how long a wreck stands before it is cleared.
 constexpr const char* kNumberCrashChance = "crash_chance";
 constexpr const char* kNumberWreckSeconds = "wreck_seconds";
+// s: a wreck a driver has stood behind this long is cleared then (optional; none: wrecks stand wreck_seconds)
+constexpr const char* kNumberWreckBlockingSeconds = "wreck_blocking_seconds";
 
 // TWO BODIES TOUCHING: indices into the bodies given (`a` the lower car id), how deep, and the point between them.
 struct BodyContact {

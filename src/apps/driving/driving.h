@@ -490,6 +490,7 @@ public:
         uint64_t crashes = 0;    // ...of which rolled a crash
         uint64_t wrecks = 0;     // cars left as wrecks
         uint64_t cleared = 0;    // wrecks cleared
+        uint64_t clearedBlocking = 0;   // ...early, a driver having stood behind one for wreck_blocking_seconds
     };
     const CrashCounts& crashCounts() const { return crashCounts_; }
     bool isWreck(CarId car) const { return wrecks_.count(car) != 0; }
@@ -840,6 +841,7 @@ private:
     void wreck(Car& c);                              // a driven car in a crash: its trip over, a wreck where it stands
     bool crashesOn_ = false;
     Real crashChance_ = 0, wreckSeconds_ = 0;
+    Real wreckBlockingSeconds_ = 0;   // wreck_blocking_seconds (0: blocking wrecks stand their full time)
     CrashCounts crashCounts_;
     std::map<CarId, Wreck> wrecks_;
     std::set<std::pair<uint32_t, uint32_t>> touching_;   // the pairs of bodies touching last tick

@@ -61,7 +61,20 @@ void Driving::tick(Real dt) {
 // ---- CONTACT AND CRASHES (sitting 7) -----------------------------------------------------------------------------------
 
 void Driving::crash() {
-    // 1. Wrecks whose time is up are cleared: off the road, and the host told.
+    // 1. Wrecks whose time is up are cleared: off the road, and the host told. A wreck a driver has stood behind for
+    //    wreck_blocking_seconds is cleared then (Glenn, 2026-12-14: ci_town's wrecks across a junction mouth held 216
+    //    cars, who could neither go round nor turn back, for the full ten minutes; a blocking wreck is towed sooner).
+    const uint64_t blockingTicks =
+        wreckBlockingSeconds_ > 0 && step_ > 0 ? static_cast<uint64_t>(std::ceil(wreckBlockingSeconds_ / step_)) : 0;
+    if (blockingTicks > 0 && !wrecks_.empty())
+        for (const std::pair<const CarId, ThingWatch>& cw : watch_) {
+            const ThingWatch& tw = cw.second;
+            if (!tw.waiting || (tw.id & kCarThingBit) == 0 || tickCount_ - tw.waitingSince < blockingTicks) continue;
+            const std::map<CarId, Wreck>::iterator blocking = wrecks_.find(CarId{tw.id & ~kCarThingBit});
+            if (blocking == wrecks_.end() || blocking->second.clearAtTick <= tickCount_) continue;
+            blocking->second.clearAtTick = tickCount_;
+            ++crashCounts_.clearedBlocking;
+        }
     for (std::map<CarId, Wreck>::iterator w = wrecks_.begin(); w != wrecks_.end();) {
         if (tickCount_ < w->second.clearAtTick) {
             ++w;
@@ -316,9 +329,11 @@ bool Driving::useRules(RuleSet ruleSet, FactRegistry facts, AnswerVocabulary voc
     {
         const Number* chance = ruleSet.findNumber(kNumberCrashChance);
         const Number* seconds = ruleSet.findNumber(kNumberWreckSeconds);
+        const Number* blocking = ruleSet.findNumber(kNumberWreckBlockingSeconds);
         crashesOn_ = chance && seconds && chance->value > 0 && seconds->value > 0;
         crashChance_ = chance ? static_cast<Real>(chance->value) : Real(0);
         wreckSeconds_ = seconds ? static_cast<Real>(seconds->value) : Real(0);
+        wreckBlockingSeconds_ = blocking && blocking->value > 0 ? static_cast<Real>(blocking->value) : Real(0);
     }
     // LANE CHANGES (lane_change.h; sitting 5), when the registry has the step: its numbers and its answer. It moves cars
     // across only where their routes plan changes (DrivingSettings::laneChanges).

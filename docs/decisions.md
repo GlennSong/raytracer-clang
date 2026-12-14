@@ -32065,3 +32065,22 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 
 **Tests.** Driving unit tests 203/203; test_city_drive, test_room_plan and test_room_grids are green. traffic_lab_v2 is re-pinned (`kFiveMinuteStateHash`): arrived 177 either way, mean speed 5.85 → 5.84 m/s. Its two #320 failures (jumps, queue emptying) are unchanged.
 
+## ADR-0704: A wreck that blocks a driver is cleared sooner
+
+**Date:** 2026-12-14. **Plan:** dynamic driving, step 2 (no car stands for good).
+
+**What happened.** Crash wrecks stand for `wreck_seconds` (600 s; Glenn, 2026-11-16). In ci_town two wrecks stopped across a junction mouth at about (-162, 984). The cars behind them had no room to go round, and "another way round it" found no route that avoided the junction. From minute 3 to minute 11 the queue behind car 22 grew to 216 cars.
+
+**Glenn's choice (2026-12-14).** Clear blocking wrecks sooner. Don't teach drivers to turn round yet.
+
+**What changed.**
+- A new rule-set number, `wreck_blocking_seconds` (90 s in lab.lua; the number is a judgement). Once a driver has stood behind a wreck that long, the wreck is cleared then, as if the tow came quickly.
+- How "stood behind" is known: the driver's thing watch (`ThingWatch`) names the wreck as the thing in its way, and it has been at rest since `waitingSince`.
+- Wrecks that block nobody still stand the full `wreck_seconds`.
+- Without the number, wrecks behave as before.
+- New counts: `CrashCounts::clearedBlocking`. `driving?` now reports crashes, wrecks and clears.
+
+**Measured** (ci_town, 20 minutes at 4×, the ADR-0703 probe): 3 crashes left 6 wrecks, and all 6 were cleared early. No "something in the way" queue reaches 8 cars, where before one grew to 216. What remains are queues at red lights (up to 121 cars), brief two-car gridlock rings, and no deadlocks. Mean speed at minute 20 is 3.8 m/s, against 3.6 before.
+
+**Tests.** Driving unit tests 203/203. The brain lab's crash-and-tow case passes. traffic_lab_v2's hash is unchanged: no wreck blocks anyone in its five minutes.
+
