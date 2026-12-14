@@ -101,6 +101,10 @@ struct Trip {
     // ...and nothing led on from that lane: the driver waits in it for a gap (LaneChangeView::mustWait) until it moves
     // across or is routed again.
     bool waitToChange = false;
+    // DRIVING ON (dynamic driving, step 1; ADR-0700): it missed its turn and no way on keeps its lane, so it follows
+    // its lane through the junction to this lane -- the one past it with the best way on -- and is routed again once
+    // its front is on it. A route is a guide: a driver in the wrong lane carries on and finds another way, it never stands.
+    engine::PathId driveOnTo;
     // PULLING IN AT THE END (sitting 5): the trip ends in a kerb space beside its destination's lane, its middle this
     // far from the lane's line (+ toward the kerb; 0: it ends in the lane). The car moves across on the lane change's
     // curve, laid so that its front reaches the space's line a body length before the destination and its rear is on it
@@ -458,7 +462,9 @@ public:
         uint64_t begun = 0;      // moves across begun
         uint64_t finished = 0;   // ...and done
         uint64_t missed = 0;     // last chances passed without a gap: routed again from the lane it was in
-        uint64_t missedNoRoute = 0;   // ...of which no route was found from there (it waits in its lane for a gap)
+        uint64_t missedNoRoute = 0;   // ...of which no way on at all from its lane (a lane that ends: it waits for a gap)
+        uint64_t droveOn = 0;    // missed turns with no route keeping its lane: it drove on in it to plan again later
+        uint64_t squeezed = 0;   // ...through a turn closed to its class: the only way on from its lane (#419)
         uint64_t backedOff = 0;  // changes given up at the last moment: a car before it in the tick's order took the gap
         uint64_t letIn = 0;      // times a driver began to let an indicating car in ahead of it
         uint64_t droppedBack = 0;   // times a driver began to drop back behind the car closing its gap
@@ -672,6 +678,15 @@ private:
     };
     // Counts and traces what one update of a car's plans did.
     void changeLanes(Car& c, Trip& t, const Planned& p);
+    // DRIVING ON IN ITS LANE (Trip::driveOnTo): a route along the car's lane, past the end of its stretch, to the lane
+    // beyond the junction with the cheapest way on to the trip's destination (any, if none has one). `*onTo`: that lane.
+    // Not found: its lane leads nowhere past the stretch.
+    Route driveOnRoute(const Car& c, const Trip& t, engine::PathId* onTo);
+    // SQUEEZING (#419): the car's route class with every turn open to it, however tight or whoever it was left to -- the
+    // last resort of a car whose lane has no way on it may drive. A car on such a turn may clip its kerb.
+    RouteClass squeezeClass(uint32_t vehicleClass, bool exactLane) const;
+    // ...and once its front is on that lane: routed again to the destination, or on again if there is still no way.
+    void droveOnArrived(Car& c, Trip& t);
     bool landsInAMeeting(const Car& c, const LaneGap& gap, Real length) const;
     void notePlanUpdate(const PlanUpdate& u, CarId car, Trip& t, const JunctionPlans& plans);
     // Records on the trip's plans what the driver decided (give_way.h), counting and tracing each change, and fixes the

@@ -31951,3 +31951,39 @@ unit tests 203/203, traffic sense 7/7, brain_lab 15/15, city brain 6/6.
 
 **Left.** ci_town still jams: a car that cannot make its lane change stands for good at the head of a queue that
 reached 264 cars in 10 minutes (#419), and the mean speed ended about where it did (3.7 m/s).
+
+## ADR-0700: A driver in the wrong lane drives on and plans again; it never stands for a route (#419)
+
+**Glossary.** *Missed turn*: the car could not get into the lane its route needs before the junction. *Squeezing*: taking
+a turn the road model closed to the car's class (too tight, or left to smaller vehicles), as the last way on.
+
+**The principle** (Glenn, 2026-12-13): "if I get stuck in the wrong lane, there's only one way to go, I have to continue
+forward and find another way around. Cars cannot deadlock." A route is a guide; when it stops working the driver does
+the best thing it can now. Plan: `~/.claude/plans/dynamic-driving.md`, step 1.
+
+**What happened.** A car that found no gap to change lanes asked for a route keeping its lane to the end of the stretch
+and never changing lanes anywhere in it again. In ci_town that often had none, and the car then stopped in its lane to
+wait for a gap -- for good, in heavy traffic: car 155 had 264 cars behind it after 10 minutes.
+
+**Now.** With no such route the car *drives on*: it follows its lane through the next junction (its connectors) to the
+lane past it with the cheapest way on to its destination (`Driving::driveOnRoute`, `Trip::driveOnTo`), and once its
+front is on that lane it is routed again -- or drives on again. It still stops to wait only where its lane leads nowhere
+(a lane that ends). The target lies past a real junction, not on the next piece of the same road: a way that ended
+there stopped short of the junction's lights, and traffic_lab_v2's car 249 saw a red 20 m off at 14 m/s and ran it.
+
+**Squeezing.** Four ci_town cars drove on into lanes whose only way on is a turn the corner fit left to mopeds and
+motorcycles (#422). Where nothing else leads on, a driver takes it anyway (`Driving::squeezeClass`: every turn open,
+however tight); it may clip the kerb. The road model's fault is #422.
+
+**Seen in `driving?`:** lane changes wanted, begun, done, missed (drove on; through a turn closed to it; waited in a
+lane that ends), let in, dropped back.
+
+**Measured.** ci_town, 8 minutes: cars waiting with no reason 0 (4 with drive-on alone, before squeezing), no loops,
+"wait to change lanes" heads no queue (it headed the longest, 264 cars, before). traffic_lab_v2 5 minutes: arrived
+177, mean speed 5.86 -> 5.85 m/s, nobody onto a red; its two #320 failures unchanged. Driving unit tests 203/203,
+brain_lab 15/15.
+
+**Left.** ci_town's longest queue now stands behind two wrecks of a crash at a junction mouth (wrecks stand 600 s): the
+car behind cannot go round, and another way does not help because the wreck is on a lane its route does not use. Mean
+speed still falls (5.3 m/s at 6 minutes). Next in the plan: no deadlock ever (step 2), edging in (step 3).
+

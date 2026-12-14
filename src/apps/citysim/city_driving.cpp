@@ -722,7 +722,18 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
                   driven > 0 ? speedSum / driven : 0.0, d.clockSeconds(), cost_.modelMs * perTick, cost_.modelWorstMs,
                   cost_.watchMs * perTick, cost_.hostMs * perTick, cost_.hostWorstMs,
                   static_cast<unsigned long long>(cost_.ticks));
-    return b;
+    // LANE CHANGES (dynamic driving, step 1): wanted, begun and done; missed (drove on in its lane, planned again) and,
+    // of those, with no way on from the lane (it waits in it for a gap)
+    const driving::Driving::LaneChangeCounts& lc = d.laneChangeCounts();
+    char l[384];
+    std::snprintf(l, sizeof l, "; lane changes wanted %llu, begun %llu, done %llu, missed %llu (drove on in its lane to plan "
+                  "again %llu, through a turn closed to it %llu, waited in a lane that ends %llu), let in %llu, dropped back %llu",
+                  static_cast<unsigned long long>(lc.wanted), static_cast<unsigned long long>(lc.begun),
+                  static_cast<unsigned long long>(lc.finished), static_cast<unsigned long long>(lc.missed),
+                  static_cast<unsigned long long>(lc.droveOn), static_cast<unsigned long long>(lc.squeezed),
+                  static_cast<unsigned long long>(lc.missedNoRoute), static_cast<unsigned long long>(lc.letIn),
+                  static_cast<unsigned long long>(lc.droppedBack));
+    return std::string(b) + l;
 }
 
 }  // namespace citysim

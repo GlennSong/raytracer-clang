@@ -1209,6 +1209,8 @@ void Driving::plan() {
         }
         // ITS LANE (sitting 5): over into the lane beside, or, past its last chance, routed again from the one it is in
         if (p.laneSeen) changeLanes(c, *t, p);
+        // DRIVEN ON to the lane past the junction it missed its turn at (ADR-0700): routed again from there
+        if (t->driveOnTo.valid() && sameSection(c.path, t->driveOnTo)) droveOnArrived(c, *t);
         // Refused room for long at the junction it waits at: it asks for another way (issue #284). Visited in car order,
         // after its own decision is applied; a route found changes only this car's trip.
         if (roomOn_) askAnotherWay(c, *t);
@@ -1903,15 +1905,120 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
         if (round.found && lanesToCross(round, c.path, 0).lanes == 0) route = std::move(round);
     }
     if (!route.found) {
-        // (no way on from its lane to where it goes: it waits in it for a gap, stopped where a move across still fits --
-        // the one place a driver stops in a through lane to change lanes. The host is NOT told "no route": the trip goes
-        // on, and a resident's brain told so planned without the car and got out, leaving it standing in the lane for good
-        // -- river_town's car 365, 1.5 m past junction 11, and the queue behind it: #326)
-        ++laneChangeCounts_.missedNoRoute;
-        t.waitToChange = true;
-        return;
+        // (no route that keeps its lane all the way: it DRIVES ON in its lane past the junction and plans again from
+        // there, as a driver in the wrong lane does -- standing in a through lane for a gap held ci_town's car 155 for
+        // good, 264 cars behind it in 10 minutes: #419, ADR-0700)
+        engine::PathId onTo;
+        Route on = driveOnRoute(c, t, &onTo);
+        if (on.found) {
+            ++laneChangeCounts_.droveOn;
+            route = std::move(on);
+            t.driveOnTo = onTo;
+        } else {
+            // (its lane leads nowhere past this stretch -- a lane that ends: it waits in it for a gap, stopped where a
+            // move across still fits. The host is NOT told "no route": the trip goes on, and a resident's brain told so
+            // planned without the car and got out, leaving it standing in the lane for good -- river_town's car 365, #326)
+            ++laneChangeCounts_.missedNoRoute;
+            t.waitToChange = true;
+            return;
+        }
     }
-    route.vehicle = routeClass(c.vehicleClass, t.exactLane);
+    // (later questions of the route see the class as it is -- squeezing, when that is how it was found: the way ahead
+    // follows only turns the route's class may take, and stopped a squeezing car at the closed turn, #419)
+    route.vehicle = route.vehicle.tags == engine::kEveryVehicle ? squeezeClass(c.vehicleClass, t.exactLane)
+                                                                : routeClass(c.vehicleClass, t.exactLane);
+    t.route = std::move(route);
+    t.legReached = 0;
+    c.held.decided = false;
+    dropPlansForNewRoute(t);
+}
+
+RouteClass Driving::squeezeClass(uint32_t vehicleClass, bool exactLane) const {
+    RouteClass cls = routeClass(vehicleClass, exactLane);
+    cls.tags = engine::kEveryVehicle;
+    cls.tightestTurnRadius = 0;
+    cls.partOf = nullptr;   // (the class's parts were found with its own turns closed)
+    return cls;
+}
+
+Route Driving::driveOnRoute(const Car& c, const Trip& t, engine::PathId* onTo) {
+    if (!model_ || c.path.index >= roads_->paths.size()) return Route();
+    // THE LANES PAST THE STRETCH its lane leads into (through the junction's connectors), nearest first
+    constexpr std::size_t kMostLooked = 64;
+    // (lanes past a junction: through one of its connectors -- a lane that only runs on into the next stretch's lane is
+    // the same road, and a way ending there stopped short of the junction's lights: the lab's car 249, missed at the
+    // start of a short lane, ran the red 20 m into the next)
+    std::vector<engine::PathId> seen{c.path};
+    std::vector<engine::PathId> past;
+    std::vector<std::pair<engine::PathId, bool>> walk{{c.path, false}};   // (a path, and whether a connector led to it)
+    for (std::size_t k = 0; k < walk.size() && seen.size() < kMostLooked; ++k) {
+        const engine::Path& P = roads_->paths[walk[k].first.index];
+        const bool throughJunction = walk[k].second || P.kind == engine::PathKind::Connector;
+        for (uint32_t n = P.next.first; n < P.next.end() && n < roads_->nextPaths.size(); ++n) {
+            const engine::PathId q = roads_->nextPaths[n];
+            if (!q.valid() || q.index >= roads_->paths.size() || std::find(seen.begin(), seen.end(), q) != seen.end()) continue;
+            seen.push_back(q);
+            if (throughJunction && roads_->paths[q.index].kind == engine::PathKind::Lane) past.push_back(q);
+            else walk.emplace_back(q, throughJunction);
+        }
+    }
+    PathPoint front;
+    front.path = c.path;
+    front.along = c.along;
+    Route best;
+    // Two passes: as the car's class may drive, then SQUEEZING -- every turn open, however tight (`squeezeClass`): a
+    // lane whose only way on is a turn closed to the class (ci_town's lane 814, out by a turn the corner fit left to
+    // mopeds and motorcycles, #419) is driven on through it, never stood in.
+    for (const bool squeezing : {false, true}) {
+        const RouteClass cls = squeezing ? squeezeClass(c.vehicleClass, t.exactLane) : routeClass(c.vehicleClass, t.exactLane);
+        RouteClass inLane = cls;
+        inLane.keepLaneAtStart = true;
+        Real bestCost = std::numeric_limits<Real>::max();
+        bool bestGoesOn = false;
+        for (const engine::PathId q : past) {
+            const engine::Path& Q = roads_->paths[q.index];
+            PathPoint there;
+            there.path = q;
+            there.along = Q.length * Real(0.5);   // (half-way: it is routed again as its front reaches the lane)
+            Route to = findRoute(*model_, routeBounds_, inLane, front, there);
+            if (!to.found) continue;
+            PathPoint from;
+            from.path = q;
+            from.along = 0;
+            const Route on = findRoute(*model_, routeBounds_, cls, from, t.destination);
+            // (the cheapest way on from there; a lane with none still beats standing: it is routed again, on again)
+            const Real cost = to.cost + (on.found ? on.cost : Real(1e6));
+            if (cost < bestCost) {
+                bestCost = cost;
+                bestGoesOn = on.found;
+                best = std::move(to);
+                *onTo = q;
+            }
+        }
+        if (bestGoesOn) break;
+        if (best.found && squeezing) ++laneChangeCounts_.squeezed;
+    }
+    return best;
+}
+
+void Driving::droveOnArrived(Car& c, Trip& t) {
+    t.driveOnTo = engine::PathId();
+    t.missedOn = engine::PathId();
+    Route route = routeFromWhereItIs(c, routeClass(c.vehicleClass, t.exactLane), t.destination);
+    if (!route.found) {
+        // (no way the class may drive: SQUEEZING through a turn closed to it, if that is the only way, #419)
+        route = routeFromWhereItIs(c, squeezeClass(c.vehicleClass, t.exactLane), t.destination);
+        if (route.found) ++laneChangeCounts_.squeezed;
+    }
+    if (!route.found) {
+        engine::PathId onTo;
+        route = driveOnRoute(c, t, &onTo);
+        if (!route.found) return;   // (its lane leads nowhere: it keeps the route it has, to this lane's half-way)
+        ++laneChangeCounts_.droveOn;
+        t.driveOnTo = onTo;
+    }
+    route.vehicle = route.vehicle.tags == engine::kEveryVehicle ? squeezeClass(c.vehicleClass, t.exactLane)
+                                                                : routeClass(c.vehicleClass, t.exactLane);
     t.route = std::move(route);
     t.legReached = 0;
     c.held.decided = false;
@@ -2423,6 +2530,7 @@ uint64_t Driving::stateHash() const {
         // A missed turn (sitting 5): only with the lane change step, so a run without it hashes as it did.
         if (changingLanes()) h.pod(t->missedOn.index);
         if (changingLanes()) h.pod(static_cast<uint8_t>(t->waitToChange));
+        if (t->driveOnTo.valid()) h.pod(t->driveOnTo.index);   // (driving on past a missed turn, ADR-0700)
         if (t->exactLane) h.pod(static_cast<uint8_t>(1));   // (a trip that must end in its own lane)
         if (t->pullInOffset != 0) {   // (a trip ending in a kerb space; one ending in the lane hashes as before)
             h.pod(t->pullInOffset);
