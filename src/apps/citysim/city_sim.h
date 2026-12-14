@@ -752,13 +752,19 @@ public:
     Real routeLeft(const Agent& a) const;
     // Is `a` on a crossing at `d` metres into its step, or stepping on or off one?
     bool onCrossingNow(const Agent& a, Real d) const;
-    // `p` eased round the ends of any car whose body lies on it (a walker crossing past a car standing over the way).
-    engine::Vec2 roundCars(engine::Vec2 p) const;
+    // `p` eased round any car whose body lies on it, for a walker going `dir` (a walker crossing past a car standing over
+    // the way goes round its end, one walking along it round its side).
+    engine::Vec2 roundCars(engine::Vec2 p, engine::Vec2 dir) const;
     // Drops a route's corner stubs: short corner pieces off the line between their neighbours (a walker cuts across).
     void dropCornerStubs(engine::roads::WalkRoute& route) const;
-    // One walk step's own line at `d` metres along it (clamped), and its heading.
+    // One walk step at `d` metres along it (clamped), in the walker's own file across it, and its heading.
     engine::Vec2 stepPoint(const Agent& a, int leg, Real d, engine::Vec2* dir) const;
-    // How many metres of a step's end (or start) a walker eases over onto the next one (0: a crossing's).
+    // The walker's file on a step at `d` metres along it: metres off the walk's line, + away from the road (0 off a
+    // street's stretch), eased in and out where the step meets a crossing or the other side.
+    Real fileAt(const Agent& a, int leg, Real d) const;
+    // The side of the road step `leg` is a street stretch on, as walked (0: a corner, a crossing, out of the route).
+    int8_t stretchSide(const Agent& a, int leg) const;
+    // How many metres of a step's end (or start) a walker eases over onto the next one (a metre at most on a crossing).
     Real handoverEase(const Agent& a, int leg) const;
     // Where a step of `a`'s route is at `d` metres from its start (along its walk, then across the gap to the next
     // step's start), and which way it runs there (on the walk's line: no file across it). Round a handover between

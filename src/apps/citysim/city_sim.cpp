@@ -284,28 +284,74 @@ Vec2 CitySim::stepPoint(const Agent& a, int leg, Real d, Vec2* dir) const {
     const Real along = std::fabs(s.to - s.from);
     const Real sgn = s.forward ? 1.0 : -1.0;
     const Real at = s.from + sgn * std::clamp(d, Real(0), along);
-    if (dir) {
-        const Real w = G.walks[s.walk.index].length;
-        const Vec2 q0 = G.pointAt(s.walk, std::clamp(at - 0.75, Real(0), w)), q1 = G.pointAt(s.walk, std::clamp(at + 0.75, Real(0), w));
-        const Vec2 t = (q1 - q0) * sgn;
-        const Real l = t.length();
-        *dir = l > 1e-6 ? t * (1.0 / l) : (dir->length() > 0.5 ? *dir : Vec2(1, 0));
+    const Real w = G.walks[s.walk.index].length;
+    const Vec2 q0 = G.pointAt(s.walk, std::clamp(at - 0.75, Real(0), w)), q1 = G.pointAt(s.walk, std::clamp(at + 0.75, Real(0), w));
+    const Vec2 t = (q1 - q0) * sgn;
+    const Real l = t.length();
+    const Vec2 heading = l > 1e-6 ? t * (1.0 / l) : (dir && dir->length() > 0.5 ? *dir : Vec2(1, 0));
+    if (dir) *dir = heading;
+    Vec2 p = G.pointAt(s.walk, at);
+    const Real file = fileAt(a, leg, d);
+    if (file != 0) {
+        const Vec2 right(heading.y, -heading.x);
+        p = p + (stretchSide(a, leg) > 0 ? right * -1.0 : right) * file;
     }
-    return G.pointAt(s.walk, at);
+    return p;
+}
+
+int8_t CitySim::stretchSide(const Agent& a, int leg) const {
+    if (leg < 0 || leg >= static_cast<int>(a.route.steps.size())) return 0;
+    const engine::roads::WalkStep& st = a.route.steps[static_cast<std::size_t>(leg)];
+    if (roads_->laneLevel.walks[st.walk.index].street == engine::kNoIndex) return 0;
+    const int8_t ws = st.walk.index < walkRoadSide_.size() ? walkRoadSide_[st.walk.index] : int8_t(0);
+    return static_cast<int8_t>(st.forward ? ws : -ws);
+}
+
+Real CitySim::fileAt(const Agent& a, int leg, Real d) const {
+    constexpr Real kFileEase = 4.0;   // m: over this much of a step's start and end a walker moves into its file (a
+                                      // metre across at most: a quarter of a metre sideways for each metre on)
+    const int8_t side = stretchSide(a, leg);
+    if (side == 0) return 0;
+    const engine::LaneGraph& G = roads_->laneLevel;
+    const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
+    const Real along = std::fabs(s.to - s.from);
+    const Real half = walkKerbOff_[s.walk.index];
+    const Real room = std::max(Real(0), half - kWalkerHalfAcross);
+    const Real file = std::clamp(walkerVerge(a) - half, -room, room);
+    // Kept whole where the step meets another stretch on the same side, or a corner it is handed over to (the
+    // handover eases the walker from where they are onto the corner's line in one move -- easing the file to the line
+    // first, then out again to a corner walk laid off it (#423), walked a jog toward the kerb and back). Eased out
+    // toward a crossing (walked on its line) or the road's other side.
+    const auto whole = [&](int k) {
+        if (stretchSide(a, k) == side) return true;
+        if (k < 0 || k >= static_cast<int>(a.route.steps.size())) return false;
+        const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(k)];
+        if (G.walks[n.walk.index].modelCrosswalk != engine::kNoIndex || stretchSide(a, k) != 0) return false;
+        const int lo = std::min(leg, k);
+        const engine::roads::WalkStep& x = a.route.steps[static_cast<std::size_t>(lo)];
+        const engine::roads::WalkStep& y = a.route.steps[static_cast<std::size_t>(lo + 1)];
+        return (G.pointAt(y.walk, y.from) - G.pointAt(x.walk, x.to)).length() >= kHandoverLeast;
+    };
+    const Real easeIn = whole(leg - 1) ? Real(1) : std::clamp(d / kFileEase, Real(0), Real(1));
+    const Real easeOut = whole(leg + 1) ? Real(1) : std::clamp((along - d) / kFileEase, Real(0), Real(1));
+    return file * std::min(easeIn, easeOut);
 }
 
 Real CitySim::handoverEase(const Agent& a, int leg) const {
     const engine::LaneGraph& G = roads_->laneLevel;
     const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
-    if (G.walks[s.walk.index].modelCrosswalk != engine::kNoIndex) return 0;
-    return std::min(kHandoverEase, std::fabs(s.to - s.from) * 0.5);
+    // (a crossing's: a metre at most, inside its stripes -- where a kerb's walk begins a little behind the crossing's
+    // end, walked square it turned back on itself)
+    constexpr Real kCrossingEase = 1.0;
+    const Real most = G.walks[s.walk.index].modelCrosswalk != engine::kNoIndex ? kCrossingEase : kHandoverEase;
+    return std::min(most, std::fabs(s.to - s.from) * 0.5);
 }
 
 void CitySim::dropCornerStubs(engine::roads::WalkRoute& route) const {
-    // A STUB: a step shorter than this, not a crossing, between two other steps whose ends lie off its own -- the short
+    // A STUB: a corner step shorter than this (not a crossing, not a street's stretch), between two other steps whose ends lie off its own -- the short
     // corner piece between a crossing's kerb end and the next sidewalk, 0.5-1.5 m long and 3-4 m from both (ci_town):
     // walking it meant stepping 3 m sideways to it and 3 m back. The walker heads straight from the one to the other.
-    constexpr Real kStubShorter = 3.0;
+    constexpr Real kStubShorter = 6.0;
     if (route.steps.size() < 3) return;
     const engine::LaneGraph& G = roads_->laneLevel;
     std::vector<uint32_t> newIndex(route.steps.size(), 0);
@@ -314,7 +360,8 @@ void CitySim::dropCornerStubs(engine::roads::WalkRoute& route) const {
         const engine::roads::WalkStep& st = route.steps[k];
         const bool inner = k > 0 && k + 1 < route.steps.size();
         const bool crossing = G.walks[st.walk.index].modelCrosswalk != engine::kNoIndex;
-        bool stub = inner && !crossing && std::fabs(st.to - st.from) < kStubShorter;
+        const bool stretch = G.walks[st.walk.index].street != engine::kNoIndex;
+        bool stub = inner && !crossing && !stretch && std::fabs(st.to - st.from) < kStubShorter;
         if (stub) {
             const engine::roads::WalkStep& p = kept.back();
             const engine::roads::WalkStep& n = route.steps[k + 1];
@@ -340,15 +387,22 @@ Vec2 CitySim::routePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
     // on it; past the gap: on the next)
     int h = -1;
     Real x = 0;
-    const auto gapAfter = [&](int k) {
+    // (between the walker's own points, in their file: two stretches meeting square at a street corner meet on their
+    // lines, but a walker a metre in from the kerb turns that corner a metre in -- eased round it, not hooked)
+    const auto gapAfter = [&](int k) {   // (on the lines: what is walked across the join)
         const engine::roads::WalkStep& p = a.route.steps[static_cast<std::size_t>(k)];
         const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(k + 1)];
         return (G.pointAt(n.walk, n.from) - G.pointAt(p.walk, p.to)).length();
     };
-    if (leg + 1 < steps && d > along - handoverEase(a, leg) && gapAfter(leg) >= kHandoverLeast) {
+    const auto eased = [&](int k) {
+        if (gapAfter(k) >= kHandoverLeast) return true;
+        const engine::roads::WalkStep& p = a.route.steps[static_cast<std::size_t>(k)];
+        return (stepPoint(a, k + 1, 0, nullptr) - stepPoint(a, k, std::fabs(p.to - p.from), nullptr)).length() >= kHandoverLeast;
+    };
+    if (leg + 1 < steps && d > along - handoverEase(a, leg) && eased(leg)) {
         h = leg;
         x = d - along;
-    } else if (leg > 0 && d < handoverEase(a, leg) && gapAfter(leg - 1) >= kHandoverLeast) {
+    } else if (leg > 0 && d < handoverEase(a, leg) && eased(leg - 1)) {
         h = leg - 1;
         x = gapAfter(leg - 1) + d;
     }
@@ -379,7 +433,9 @@ Vec2 CitySim::routePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
     const Real gap = (b - e).length();
     const Real u = gap > 1e-6 ? std::clamp((d - along) / gap, Real(0), Real(1)) : 1.0;
     if (dir && gap > 1e-6) *dir = (b - e) * (1.0 / gap);
-    return e + (b - e) * u;
+    // (in the walker's file across the join, at each end's own: the steps' points are)
+    const Vec2 fe = stepPoint(a, leg, along, nullptr) - e, fb = stepPoint(a, leg + 1, 0, nullptr) - b;
+    return e + (b - e) * u + fe * (1 - u) + fb * u;
 }
 
 void CitySim::beginRoute(Agent& a, engine::roads::WalkRoute route) {
@@ -2654,10 +2710,11 @@ bool CitySim::onCrossingNow(const Agent& a, Real d) const {
     return crossing(a.leg - 1) && d < kNear;
 }
 
-Vec2 CitySim::roundCars(Vec2 p) const {
+Vec2 CitySim::roundCars(Vec2 p, Vec2 dir) const {
     // Clear of a car's body by half a walker and a little; eased in over this much to its side, so nobody jumps.
     constexpr Real kClear = kWalkerHalfAcross + 0.25;
     constexpr Real kEase = 1.5;
+    constexpr Real kAcross = 0.5;   // (sine of the angle between the walker's way and the car: above it, crossing it)
     if (!drivingV2_ || !drivingV2_->roads()) return p;
     const engine::LaneGraph& roads = *drivingV2_->roads();
     const driving::VehicleClasses& classes = drivingV2_->vehicleClasses();
@@ -2667,23 +2724,33 @@ Vec2 CitySim::roundCars(Vec2 p) const {
         const driving::PlanBody b = driving::planBody(c.id, pose, classes.at(c.vehicleClass).length, classes.at(c.vehicleClass).width);
         const Real dx = p.x - b.x, dz = p.y - b.z;
         if (dx * dx + dz * dz > 100.0) continue;   // (no car body reaches 10 m from its middle)
-        const Real s = dx * b.ux + dz * b.uz;           // along the car, + toward its front
-        const Real l = std::fabs(-dx * b.uz + dz * b.ux);   // across it
+        const Real s = dx * b.ux + dz * b.uz;     // along the car, + toward its front
+        const Real l = -dx * b.uz + dz * b.ux;    // across it, signed
         const Real endAt = b.halfLength + kClear;
         const Real side = b.halfWidth + kClear;
-        if (std::fabs(s) >= endAt || l >= side + kEase) continue;
-        const Real u = std::clamp((side + kEase - l) / kEase, Real(0), Real(1));
-        const Real w = u * u * (3 - 2 * u);
-        const Real push = ((s >= 0 ? endAt : -endAt) - s) * w;   // to its nearer end
-        p = p + Vec2(b.ux, b.uz) * push;
+        const Real dirAlong = dir.x * b.ux + dir.y * b.uz, dirAcross = -dir.x * b.uz + dir.y * b.ux;
+        if (std::fabs(dirAcross) >= kAcross) {
+            // Crossing the car: round its end. WHICH end is read off the walker's way, not where they are -- the end
+            // nearer to where their line crosses the car's middle line -- so it holds over the whole pass (the end
+            // nearer the walker flipped as they passed a car standing square across the way: a 3 m jump).
+            if (std::fabs(s) >= endAt || std::fabs(l) >= side + kEase) continue;
+            const Real sLine = s + (-l / dirAcross) * dirAlong;
+            const Real u = std::clamp((side + kEase - std::fabs(l)) / kEase, Real(0), Real(1));
+            const Real w = u * u * (3 - 2 * u);
+            p = p + Vec2(b.ux, b.uz) * (((sLine >= 0 ? endAt : -endAt) - s) * w);
+        } else {
+            // Walking along it: round its side, the side their line is on.
+            if (std::fabs(l) >= side || std::fabs(s) >= endAt + kEase) continue;
+            const Real u = std::clamp((endAt + kEase - std::fabs(s)) / kEase, Real(0), Real(1));
+            const Real w = u * u * (3 - 2 * u);
+            p = p + Vec2(-b.uz, b.ux) * (((l >= 0 ? side : -side) - l) * w);
+        }
     }
     return p;
 }
 
 void CitySim::refreshPose(Agent& a) const {
     if (!onRoute(a) || !roads_) return;
-    constexpr Real kFileEase = 4.0;   // m: over this much of a step's start and end a walker moves into its file (a
-                                      // metre across at most: a quarter of a metre sideways for each metre on)
     const engine::LaneGraph& G = roads_->laneLevel;
     const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(a.leg)];
     const Real along = std::fabs(s.to - s.from);
@@ -2692,57 +2759,26 @@ void CitySim::refreshPose(Agent& a) const {
     Vec2 p = routePoint(a, a.leg, d, &dir);
     int8_t side = 0;
     Real height = 0, kerbRoom = 0;
-    // (the side of the road a step's street stretch is on, as walked; 0: a corner, a crossing or no street's)
-    const auto stretchSide = [&](int k) -> int8_t {
-        if (k < 0 || k >= static_cast<int>(a.route.steps.size())) return 0;
-        const engine::roads::WalkStep& st = a.route.steps[static_cast<std::size_t>(k)];
-        if (G.walks[st.walk.index].street == engine::kNoIndex) return 0;
-        const int8_t ws = st.walk.index < walkRoadSide_.size() ? walkRoadSide_[st.walk.index] : int8_t(0);
-        return static_cast<int8_t>(st.forward ? ws : -ws);
-    };
     if (d <= along) {
         const Real at = s.from + (s.forward ? 1.0 : -1.0) * d;
         height = G.heightAt(s.walk, at);
         const int8_t ws = s.walk.index < walkRoadSide_.size() ? walkRoadSide_[s.walk.index] : int8_t(0);
         side = static_cast<int8_t>(s.forward ? ws : -ws);
         if (side != 0) {
-            // its line's distance from its kerb, and on a street's stretch the walker's own file across it (a corner walk
-            // is walked on its line)
-            const Real half = walkKerbOff_[s.walk.index];
-            const Real room = std::max(Real(0), half - kWalkerHalfAcross);
-            const bool stretch = G.walks[s.walk.index].street != engine::kNoIndex;
-            const Real file = stretch ? std::clamp(walkerVerge(a) - half, -room, room) : Real(0);   // + away from the road
-            // (eased in and out only where the step meets a corner or a crossing: between two stretches on the same side
-            // the file is kept across the join -- easing it to the line at every join swung walkers in and out along a
-            // straight sidewalk, Glenn's "circles")
-            const Real easeIn = stretchSide(a.leg - 1) == side ? Real(1) : std::clamp(d / kFileEase, Real(0), Real(1));
-            const Real easeOut = stretchSide(a.leg + 1) == side ? Real(1) : std::clamp((along - d) / kFileEase, Real(0), Real(1));
-            const Real ease = std::min(easeIn, easeOut);
-            const Vec2 right(dir.y, -dir.x);
-            const Vec2 away = side > 0 ? right * -1.0 : right;
-            p = p + away * (file * ease);
-            // ...and how far it may lean toward the road: to the walk's kerb edge, less half a body
-            kerbRoom = std::max(Real(0), half + file * ease - kWalkerHalfAcross);
+            // (the file is in the route point: here only how far the walker may lean toward the road -- to the walk's
+            // kerb edge, less half a body)
+            kerbRoom = std::max(Real(0), walkKerbOff_[s.walk.index] + fileAt(a, a.leg, d) - kWalkerHalfAcross);
         }
     } else if (a.leg + 1 < static_cast<int>(a.route.steps.size())) {
         const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(a.leg + 1)];
         const Real gap = std::max(Real(1e-6), legLength(a, a.leg) - along);
         const Real u = std::clamp((d - along) / gap, Real(0), Real(1));
         height = G.heightAt(s.walk, s.to) * (1.0 - u) + G.heightAt(n.walk, n.from) * u;
-        // (across the join between two stretches on the same side, in the walker's own file still)
-        const int8_t here = stretchSide(a.leg);
-        if (here != 0 && stretchSide(a.leg + 1) == here) {
-            const Real half = walkKerbOff_[s.walk.index];
-            const Real room = std::max(Real(0), half - kWalkerHalfAcross);
-            const Real file = std::clamp(walkerVerge(a) - half, -room, room);
-            const Vec2 right(dir.y, -dir.x);
-            p = p + (here > 0 ? right * -1.0 : right) * file;
-            side = here;
-        }
+        if (stretchSide(a, a.leg) != 0 && stretchSide(a, a.leg + 1) == stretchSide(a, a.leg)) side = stretchSide(a, a.leg);
     }
     // ROUND A CAR STANDING ACROSS THE WAY (Glenn, 2026-12-13: "the agent walked through the car"): on a crossing, or
     // stepping on or off one, a car whose body lies on the walker's line is walked round -- eased to its nearer end.
-    if (onCrossingNow(a, d)) p = roundCars(p);
+    if (onCrossingNow(a, d)) p = roundCars(p, dir);
     a.pos = p;
     a.heading = dir;
     a.roadSide = side;

@@ -16,6 +16,7 @@
 #include "../src/engine/bundle/bake.h"                                  // loadLevelInputs
 #include "../src/engine/components.h"                                   // LevelRoadModel::builtCity
 #include "../src/apps/citysim/city_sim.h"
+#include "crowd_test_rig.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -94,4 +95,76 @@ TEST_CASE(level_every_lanes_level_hands_the_sim_its_road_model) {
     CHECK(handed == 4 && withWalks == handed);
     CHECK(notHandedNames == roadFileStatesNoLaneLevel);
     CHECK(walksOf.count("ci_town.json") == 1u && walksOf["ci_town.json"] > 0u);   // (the test city: 730 walks at ADR-0671)
+}
+
+// A WALKER'S LINE NEVER DOUBLES BACK (ADR-0701; Glenn, 2026-12-13: "the green agent line moving around in circles around
+// the corners of the sidewalks"). Over four minutes of ci_town every route walked is posed end to end the way the brain
+// overlay draws it (CitySim::walkPoses, half a metre a pose), and every sharp turn back (more than 120 degrees between
+// two half-metre moves) is counted -- unless the route's own steps turn back there (a block's acute corner, a cul-de-sac's
+// turning circle: the way itself goes back). Corner walks laid off the sidewalks' ends (#423) made one at nearly every
+// corner: 29 over 31 routes before the join easing and the corner stubs went.
+TEST_CASE(level_walker_lines_never_double_back) {
+    crowdtest::LoadedCrowd lc("ci_town.json");
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    constexpr Real kStep = 1.0 / 60.0;
+    constexpr Real kPose = 0.5;
+    constexpr Real kNearJoin = 3.0;   // m: a turn this near a step's end is the join's
+    const int ticks = static_cast<int>(4 * 60 / kStep);
+    std::set<std::pair<int, uint32_t>> seen;   // (agent, its trip): each route posed once
+    int routes = 0, reversals = 0, routesOwn = 0;
+    for (int t = 0; t < ticks; ++t) {
+        lc.city.step(lc.world, kStep);
+        if (t % 600 != 0) continue;   // (every ten seconds)
+        const citysim::CitySim& sim = lc.city.sim();
+        const LaneGraph& G = sim.roads()->laneLevel;
+        for (int i = 0; i < static_cast<int>(sim.agents().size()); ++i) {
+            const citysim::Agent& a = sim.agents()[static_cast<std::size_t>(i)];
+            if (!citysim::CitySim::onRoute(a) || !seen.insert({i, a.trips}).second) continue;
+            ++routes;
+            // (a step's heading a metre in from its start, and a metre short of its end)
+            const auto heading = [&](int q, bool atEnd) {
+                const roads::WalkStep& st = a.route.steps[static_cast<std::size_t>(q)];
+                const Real sgn = st.forward ? 1.0 : -1.0, in = std::min(Real(1), std::fabs(st.to - st.from));
+                const Vec2 v = atEnd ? G.pointAt(st.walk, st.to) - G.pointAt(st.walk, st.to - sgn * in)
+                                     : G.pointAt(st.walk, st.from + sgn * in) - G.pointAt(st.walk, st.from);
+                const Real l = v.length();
+                return l > 1e-6 ? v * (1.0 / l) : Vec2(0, 0);
+            };
+            const auto routeTurnsBack = [&](int leg, Real d) {
+                const int steps = static_cast<int>(a.route.steps.size());
+                const roads::WalkStep& st = a.route.steps[static_cast<std::size_t>(leg)];
+                int from = -1;
+                if (d < kNearJoin && leg > 0) from = leg - 1;
+                else if (d > std::fabs(st.to - st.from) - kNearJoin && leg + 1 < steps) from = leg;
+                if (from < 0) return false;
+                const Vec2 u = heading(from, true), v = heading(from + 1, false);
+                return u.x * v.x + u.y * v.y < -0.5;
+            };
+            std::vector<Vec2> pts;
+            std::vector<std::pair<int, Real>> at;   // (each pose's step and metres along it)
+            sim.walkPoses(i, kPose, [&](const citysim::Agent& c) {
+                if (!pts.empty() && (c.pos - pts.back()).length() <= 0.2) return;
+                pts.push_back(c.pos);
+                at.push_back({c.leg, c.distOnLeg});
+            });
+            for (std::size_t k = 2; k < pts.size(); ++k) {
+                const Vec2 u = pts[k - 1] - pts[k - 2], v = pts[k] - pts[k - 1];
+                const Real cosTurn = (u.x * v.x + u.y * v.y) / (u.length() * v.length());
+                if (cosTurn >= -0.5) continue;
+                if (routeTurnsBack(at[k - 1].first, at[k - 1].second)) {
+                    ++routesOwn;
+                    continue;
+                }
+                if (reversals < 8)
+                    std::printf("    [lines] agent %d doubles back at %.1f %.1f (step %d, %.1f m along)\n", i, pts[k - 1].x,
+                                pts[k - 1].y, at[k - 1].first, at[k - 1].second);
+                ++reversals;
+            }
+        }
+    }
+    std::printf("    [lines] %d routes posed, %d sharp turns back (and %d where the route itself turns back)\n", routes,
+                reversals, routesOwn);
+    CHECK(routes >= 20);
+    CHECK(reversals == 0);
 }

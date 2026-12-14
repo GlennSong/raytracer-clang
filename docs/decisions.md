@@ -32009,6 +32009,14 @@ speed still falls (5.3 m/s at 6 minutes). Next in the plan: no deadlock ever (st
 - `CitySpectateSystem` gives the render the followed person's position as the view focus. While following, the bubble is centred there. When following stops, or the followed person is in a car, the focus is cleared and the bubble goes back to the player.
 - The brain overlay's line joins the route about 2 m ahead of the walker. This removes the hook drawn when someone steps round a street tree.
 
+**Follow-up the same day** (after following r776 from her door to her car):
+- A walker's place across the sidewalk is now part of the route point itself (`CitySim::fileAt`, inside `stepPoint`). At a corner, the join eases the walker straight from where they are onto the corner. Before, the line first moved back to the centre line and then out again, a 2 m jog toward the kerb and back.
+- A join is also eased when the walker's own points are apart, even if the walk lines meet. Two sidewalks meeting square at a street corner had made a 0.5 m hook.
+- Corner stubs shorter than 6 m are dropped, up from 3 m (ci_town's are 3.0–3.4 m). Sidewalk stretches are never dropped.
+- The last metre of a crosswalk is eased onto the next walk, which can start a little behind the crosswalk's end.
+- `roundCars` now chooses which end of a car to go round from the walker's line, not their position at that instant. Before, a car standing square across the crosswalk flipped the choice halfway past it, a 3 m jump. A walker moving along a car goes round its side.
+- New test `level_walker_lines_never_double_back` (test_walk_join_levels): over four minutes of ci_town (89 routes), no posed line turns back more than 120°, except where the route's own steps turn back (2: an acute block corner and a cul-de-sac turning circle).
+
 **The real fix is owed.** The corner walks should be laid to meet the sidewalk ends (#423). That needs a lanes tag bump. Once it's done, the join easing can come out.
 
 **Tests.** Unchanged and green: test_city_sim, test_walk_join_levels, test_prefab_street_crowd, test_brain_lab and test_city_brain. test_city_crowd has the same three red cases as #410, with no new checks failing.
