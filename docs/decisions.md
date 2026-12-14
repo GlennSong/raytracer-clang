@@ -31889,3 +31889,27 @@ replay had put at a pick they could not walk home from; that pick goes through t
 
 **Left.** 3 in five minutes, also "no footpath joins": not looked at. A driver whose car is in use still may choose
 across parts (the plan then fails, as before).
+
+## ADR-0697: Getting into a car and parking it take seconds, not minutes (#416)
+
+**What changed.** The car's row in `travel.lua` now gives `start_minutes = 0.125` (7.5 s: getting in and pulling out)
+and `end_minutes = 0.25` (15 s: into the space, out, locking up). They were 2 minutes each. The brain uses these numbers
+two ways: as how long the `pulling_out` and `parking` states last on screen, and as part of a car leg's price when a
+way is chosen. Both now use the short times.
+
+**Why.** Glenn, watching a driver on ci_town (2026-12-13): the person sat in the car for two minutes before it moved.
+"Moving shouldn't be instantaneous but clearly it shouldn't take so much time to go from one style of transport to
+another ... we should see the car moving in 5-10 s."
+
+**What the 2 minutes had been doing.** They were set (2026-11-16) as a price, so that a short drive lost to a walk;
+they were never meant as a time to watch. Asked whether to keep that hassle as a price only, Glenn chose real times
+only. So the car now wins short trips it used to lose: in brain_lab, a person with a skateboard drives to a shop a
+3-minute skate away, and Dan drives a 1.6-minute walk when the car stands beside him.
+
+**Tests.** brain_lab: the states last 7.5 s and 15 s; Ben's car leg is priced 1.8 min (was 5.5); the board cases are
+now made with the household's car already taken (the car wins otherwise); the first drive meets 2 red lights (was 1),
+its timing moved.
+
+**Left.** Driving in ci_town is slow for other reasons, filed from the same videos: the merge deadlock (#418), the
+lane-change jam (#419), parking through parked cars (#420), and the all-way stops and early braking (#421). More short
+drives will add to those until they are fixed.

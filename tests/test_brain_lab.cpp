@@ -473,10 +473,10 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     CHECK(arrived);
     if (!arrived) return;
 
-    // THE STATES, in order; pulling out and parking last the way's own minutes (travel.lua: 2 and 2)
+    // THE STATES, in order; pulling out and parking last the way's own minutes (travel.lua: 7.5 s and 15 s, #416)
     CHECK(stateNames(b) == "standing walking pulling_out driving parking walking standing");
     CHECK(b.standingAt() == "work");
-    CHECK(stateLasted(b, 2) == 120000u && stateLasted(b, 4) == 120000u);
+    CHECK(stateLasted(b, 2) == 7500u && stateLasted(b, 4) == 15000u);
     const citysim::CityBrainCounts& c = b.counts();
     CHECK(c.boarded == 1u && c.alighted == 1u);
     // THE CAR LEFT ITS SPACE, was driven, and the driving reported "parked" once
@@ -498,7 +498,8 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     // drivers give way to people at crosswalks now, and the drive's timing moved so it met a third red, at path 875)
     // (3 -> 1 at the S7 re-bake, ADR-0478: the roads of ADR-0470..0473 moved its route, 12 -> 13 junctions entered, and the
     // drive is quicker, 14024 -> 8240 ticks on the road; it now meets one red, at path 1073)
-    CHECK(redLightStands(r.watch) == 1);
+    // (1 -> 2 at #416: pulling out takes 7.5 s, not 2 minutes, so the drive meets the lights at other moments)
+    CHECK(redLightStands(r.watch) == 2);
     // WHERE THE CAR ENDS: in the space that was held, exactly where a car in it stands and faces, off the driving's
     // road, and nobody holds a space any more. It is the nearest space to work on foot.
     CHECK(b.carSpaceName() == "s182 against 3");
@@ -540,14 +541,16 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     CHECK((r.person().pos - b.markers()[1].stand).length() <= kStandsWithin);
 }
 
+constexpr int kBenLab = 1;   // (kBen, below, with the six residents' names)
+
 TEST_CASE(level_brain_lab_a_board_makes_the_short_hop_one_leg) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
     std::string why;
-    // without a board the short hop goes by the household's car; with one it is one leg on the board
-    // (walked until ADR-0689: priced by estimate, the walk is 6.1 min -- the routed path along the street was shorter
-    // than the island-wide detour says -- and the car 4.8)
+    // the short hop goes by the household's car while it stands beside home (since #416 getting in and parking cost
+    // only their 7.5 s and 15 s, so the car wins even with a board); with the car gone, it is one leg on the board
+    // (walked until ADR-0689: priced by estimate, the walk is 6.1 min)
     CHECK(b.goTo("shop", &why));
     r.step();
     CHECK(b.planText() == "walk>space s19 along 3, car>space s106 along 2, walk>shop");
@@ -555,7 +558,15 @@ TEST_CASE(level_brain_lab_a_board_makes_the_short_hop_one_leg) {
     CHECK(!b.setTrait("has_wings", true, &why));
     CHECK(b.goTo("shop", &why));   // (a new intent on foot plans again at once)
     r.step();
+    CHECK(b.planText() == "skateboard>space s19 along 3, car>space s106 along 2, skateboard>shop");
+    // ben takes the car to work first; ana, sent again, has only her board and her feet
+    CHECK(b.goTo(kBenLab, "work", &why) && b.goTo("home", &why));
+    r.step();
+    CHECK(r.until([&] { return b.stateName(kBenLab) == "driving"; }));
+    CHECK(b.goTo("shop", &why));
+    r.step();
     CHECK(b.planText() == "skateboard>shop");
+    const uint64_t boardedBefore = b.counts().boarded;
     const uint16_t planned = b.machine()->agent(0).legSeconds[0];
     bool onBoard = false;
     const bool arrived = r.until([&] {
@@ -565,20 +576,18 @@ TEST_CASE(level_brain_lab_a_board_makes_the_short_hop_one_leg) {
     r.printTrip("home to shop on a board");
     CHECK(arrived);
     if (!arrived) return;
-    CHECK(stateNames(b) == "standing walking on_small_wheels standing");
+    const std::string states = stateNames(b), tail = " on_small_wheels standing";
+    CHECK(states.size() > tail.size() && states.compare(states.size() - tail.size(), tail.size(), tail) == 0);
     CHECK(onBoard);
     // the leg took about what the plan said (ADR-0689: the plan's time is the estimate -- the straight line times the
     // way's detour -- and this street is straighter than most: planned 184 s, took 144; within a third of it)
-    const double took = stateLasted(b, 2) / 1000.0;
+    const std::vector<citysim::brain::Transition>& tr = b.trace(0);
+    const double took = tr.size() >= 2u ? (tr.back().at - tr[tr.size() - 2].at) / 1000.0 : 0.0;
     std::printf("    [brain-lab] the board leg: planned %u s, took %.1f s\n", planned, took);
     CHECK(took > planned * 0.67 && took < planned * 1.33);
     CHECK((r.person().pos - b.markers()[static_cast<std::size_t>(b.markerNamed("shop"))].stand).length() <= kStandsWithin);
-    // NO CAR MOVED: nobody got in, nothing was ever on the driving's road, and the car stands where it stood
-    const citysim::CityBrainCounts& c = b.counts();
-    CHECK(c.boarded == 0u && c.pulledOut == 0u && c.tripsBegun == 0u);
-    CHECK(r.watch.ticksOnRoad == 0u);
-    CHECK(approxEqual(r.watch.farthestFromStart, 0.0, kParkedWithin));
-    CHECK(b.carSpaceName() == "s19 along 3" && !b.heldSpace().valid());
+    // ANA GOT INTO NO CAR on the board's trip
+    CHECK(b.counts().boarded == boardedBefore && !b.inCar(0) && !b.heldSpace().valid());
 }
 
 TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
@@ -851,8 +860,12 @@ TEST_CASE(level_brain_lab_six_residents_in_three_households) {
     // EACH PLANS WITH WHAT THEY HAVE, told by name: fay (no car, a scooter) rides it home; dan (a board) rides his to
     // the shop; cat, with neither, takes the household's car to `far`
     std::string why;
-    CHECK(b.goTo(kFay, "home", &why) && b.goTo(kDan, "home", &why) && b.goTo(kCat, "far", &why));
+    // (dan is sent once cat has the trio's car: since #416 the car, beside them, wins even his short hop)
+    CHECK(b.goTo(kFay, "home", &why) && b.goTo(kCat, "far", &why));
     CHECK(!b.goTo(7, "home", &why) && !b.goTo(kAna, "nowhere", &why));
+    r.step();
+    CHECK(r.until([&] { return b.stateName(kCat) == "pulling_out"; }));
+    CHECK(b.goTo(kDan, "home", &why));
     r.step();
     std::printf("    [brain-lab] fay: %s (%s)\n    [brain-lab] dan: %s (%s)\n    [brain-lab] cat: %s (%s)\n", b.planText(kFay).c_str(),
                 b.planReason(kFay).c_str(), b.planText(kDan).c_str(), b.planReason(kDan).c_str(), b.planText(kCat).c_str(),
@@ -897,7 +910,8 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     // (re-pinned at ADR-0571: the last walk 0.1 -> 0.0 min, Ben's spot at the ramp now on its own sidewalk, beside
     // where he leaves the car)
     // (re-pinned at ADR-0689, priced by estimate: walk 10.5 -> 11.9 min, car 5.4 -> 5.5)
-    CHECK(b.planReason(kBen) == "walk 11.9 min, car 5.5 min (0.1 walk + 5.3 car + 0.1 walk): car");
+    // (re-pinned at #416: getting in and parking 2 + 2 min -> 7.5 + 15 s: car 5.5 -> 1.8)
+    CHECK(b.planReason(kBen) == "walk 11.9 min, car 1.8 min (0.1 walk + 1.7 car + 0.1 walk): car");
     CHECK(model.kerbSpaceName(b.drivingTo(kAna)) == "s182 against 3" && model.kerbSpaceName(b.drivingTo(kBen)) == "s223 against 3");
     // BEN IS AT THE CAR FIRST and takes it; ANA, at the kerb a second later, finds it taken: `vehicle_gone`, and a
     // plan without it
@@ -1100,10 +1114,10 @@ TEST_CASE(level_brain_lab_the_player_takes_the_car_from_under_its_driver) {
         const std::string states = stateNames(b, kBen);
         const std::string tail = " walking pulling_out driving";
         CHECK(states.size() > tail.size() && states.compare(states.size() - tail.size(), tail.size(), tail) == 0);
-        // ...getting in took the way's two minutes (travel.lua), not ended early by the few steps' walk (ADR-0444: a
+        // ...getting in took the way's 7.5 s (travel.lua), not ended early by the few steps' walk (ADR-0444: a
         // walk of no length, which the machine ends on the spot, went on being stepped from inside the car)
         const std::vector<citysim::brain::Transition>& trace = b.trace(kBen);
-        CHECK(trace.size() >= 2u && trace.back().at - trace[trace.size() - 2].at == 120000u);
+        CHECK(trace.size() >= 2u && trace.back().at - trace[trace.size() - 2].at == 7500u);
         CHECK(b.machine()->counts().plans == plans);
         CHECK(b.carHolder(car) == citysim::CarHolder::Resident && b.inCar(kBen));
     }

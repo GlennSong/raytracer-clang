@@ -57,9 +57,11 @@ travel = {
       cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 }, begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
     -- (set_off_wait_minutes is an ESTIMATE, not measured: about one cycle of a traffic light, after which a queue
     -- standing beside the space has had its chance to move on)
-    -- (start and end minutes: two each, the owner's choice of 2026-11-16 -- they were 2 and 3. They decide when a
-    -- car is worth taking: at a minute each the car beat a 4.6-minute walk to the shop in brain_lab)
-    { name = "car", network = "roads", detour = 1.7, estimate_kmh = 54, start_minutes = 2.0, end_minutes = 2.0, set_off_wait_minutes = 1.5,
+    -- (start and end minutes: how long getting in and pulling out, and parking and getting out, take where they can
+    -- be seen -- 7.5 s and 15 s, ESTIMATES (Glenn, 2026-12-13: changing from one way of travelling to another should
+    -- not take minutes; "we should see the car moving in 5-10 s"). They were 2 minutes each, set as a price so a short drive lost to a walk, and the person
+    -- sat in the car for both.)
+    { name = "car", network = "roads", detour = 1.7, estimate_kmh = 54, start_minutes = 0.125, end_minutes = 0.25, set_off_wait_minutes = 1.5,
       own_vehicle = true, weight = 1.0, rain = { per_mm_h = -0.01, most = 0.95 },
       cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
     -- SMALL WHEELS: a faster way of doing a leg on foot, not a vehicle to be parked (agent-brain-design.md section
