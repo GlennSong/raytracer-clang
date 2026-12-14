@@ -393,6 +393,15 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
     const Real comeIn2 = sim.pedPromoteRadius * sim.pedPromoteRadius;
     const Real goOut2 = sim.pedDemoteRadius * sim.pedDemoteRadius;
     const auto ringD2 = [&](Vec2 p) { return (p - ringCentre).lengthSquared(); };
+    // WHO HAS A BODY (ADR-0702): the brain's people while it runs them near -- its level, not a second distance test.
+    // The walkers' own ring (in at pedPromoteRadius) let a person the brain still ran near, between that and
+    // pedDemoteRadius, walk the near sim with no body and no crowd route: drawn by nothing (r776 at 300 m, 8 of 23 on
+    // foot in ci_town; Glenn: "there's no agent on the screen"). Never past pedDemoteRadius: the brain lowers whoever
+    // is, within its 30-tick look, and everyone starts near at load. Anyone else: the ring, as before (`within2`).
+    const auto nearBody = [&](const Agent& a, Real within2) {
+        if (ringD2(a.pos) > goOut2) return false;
+        return a.brainOwned ? !a.brainFar : ringD2(a.pos) <= within2;
+    };
     // Drop walkers whose agents left the K tier (explicit character removal —
     // physics has no entity-destroy hook; see the onStop note).
     for (std::size_t wi = 0; wi < walkers_.size();) {
@@ -401,7 +410,7 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
         // no body on the pavement (CitySim::pedVisible). It gets a fresh one
         // when it steps out again.
         const bool known = w.agentId >= 0 && w.agentId < static_cast<int>(agents.size());
-        const bool outOfRing = known && ringed && ringD2(agents[static_cast<std::size_t>(w.agentId)].pos) > goOut2;
+        const bool outOfRing = known && ringed && !nearBody(agents[static_cast<std::size_t>(w.agentId)], goOut2);
         const bool stale = !known || !sim.pedVisible(w.agentId) || outOfRing;
         if (!stale) { ++wi; continue; }
         if (w.agentId >= 0 && w.agentId < static_cast<int>(agents.size())) {
@@ -442,7 +451,7 @@ void CityWalkerSystem::spawnWalkers(engine::FrameContext& ctx) {
         const Agent& a = agents[static_cast<std::size_t>(i)];
         if (!sim.pedVisible(i)) continue;
         if (haveWalker_[i]) continue;
-        if (ringed && ringD2(a.pos) > comeIn2) continue;   // (far: not a walker, ADR-0538)
+        if (ringed && !nearBody(a, comeIn2)) continue;   // (far: not a walker, ADR-0538, ADR-0702)
         if (auto g = gone_.find(i); g != gone_.end()) {
             const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
             if (now - g->second.at < 1.5) {

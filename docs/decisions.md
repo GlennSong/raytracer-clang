@@ -32021,3 +32021,27 @@ speed still falls (5.3 m/s at 6 minutes). Next in the plan: no deadlock ever (st
 
 **Tests.** Unchanged and green: test_city_sim, test_walk_join_levels, test_prefab_street_crowd, test_brain_lab and test_city_brain. test_city_crowd has the same three red cases as #410, with no new checks failing.
 
+## ADR-0702: A person has a walker body while the brain runs them near (no undrawn band between the radii)
+
+**Date:** 2026-12-14.
+
+**What Glenn saw.** People "were showing up earlier yesterday but then were not later that day." A followed person, r776, was nowhere on screen.
+
+**Why.** Two systems decided who is near, each by its own rule:
+- **The brain** lowers a person to far only beyond `pedDemoteRadius` (350 m), and raises them only inside `pedPromoteRadius` (280 m). In between, a person keeps whatever level they had, and everyone starts near at load. A near person is walked by the sim and has no GPU-crowd route (ADR-0495 draws only far walkers).
+- **The walker system** (ADR-0538) gave someone a body only once they came inside 280 m, judged by distance alone.
+
+So a person the brain still ran near, between 280 and 350 m, walked the near sim drawn by nothing. With the player at spawn in ci_town, 8 of 23 people on foot were undrawn, all 300–363 m away, r776 among them at 302 m. A probe on d9b74164 (2026-12-12, before any of the 13th's commits) found 10 undrawn: the same people at the same distances. Nothing from the 13th caused it. The gap is ADR-0538's, and it shows whenever the view is on someone in that band. Brain follow used to leave the bubble on the player (fixed in ADR-0701), so a followed person who walked out to 300 m vanished.
+
+**What changed.**
+- `Agent::brainFar` holds the brain's level. `CityBrain::Impl::setLevel` writes it.
+- `CityWalkerSystem` gives the brain's people a body while `!brainFar` and within `pedDemoteRadius`, and takes it away when the brain lowers them or they pass 350 m. That cap matters because the brain lowers far people over its first 30 ticks: without it, the whole island would get bodies at load.
+- Agents that aren't the brain's keep the old ring.
+
+**Checked.**
+- ci_town probe (player at spawn, everyone on foot checked with `who?` after 2 minutes): 0 of 24 undrawn, against 8 of 23 before.
+- The GPU crowd still draws far walkers: 1–2 at a time in ci_town (`RT_DUMP_STATS`).
+- Tests: test_city_render 34/34, test_city_sim, test_walk_join_levels, test_city_brain and test_brain_lab are green. test_city_crowd has the same three red cases as #410. test_near_tier has two red cases, and both fail the same with the old rule (A/B): `a_near_car_with_no_way_past` (listed in ADR-0499) and `in_the_crowd_follows_the_player`'s chassis hits (#336).
+
+**Owed.** A test that nobody is simulated near and drawn by nothing, wherever the player stands.
+

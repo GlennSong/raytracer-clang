@@ -123,6 +123,9 @@ struct Agent {
     // `speed` from `vLastTick` (sim seconds), moved by the crowd shader alone -- the sim does not move them (not
     // `moving`), and their own body is not drawn (`indoors`).
     bool farWalk = false;
+    // RUN FAR BY THE BRAIN (ADR-0702): its level, for the walker bodies to follow -- the brain lowers a person only
+    // beyond pedDemoteRadius and raises them only inside pedPromoteRadius, so between the two only it knows which
+    bool brainFar = false;
     bool playerControlled = false;
     // DIRECTED (ADR-0091): a director owns this agent's plan — the possession
     // channel now, a model later. The goal layer leaves it entirely alone (no

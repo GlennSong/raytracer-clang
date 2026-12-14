@@ -1920,6 +1920,7 @@ void CityBrain::Impl::tickMachine() {
 void CityBrain::Impl::setLevel(AgentId who, brain::Detail level) {
     people[who].level = level;
     farOf[who] = level == brain::Detail::Far ? 1 : 0;
+    agentOf(who).brainFar = level == brain::Detail::Far;
     dayGateOf[who] = 0;
 }
 
