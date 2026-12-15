@@ -193,6 +193,19 @@ in seconds; a feature to test goes in `ci_town`, not a new big level.
 - **Plans, ADRs, issues and docs are written for Glenn, not specialists.** Say what a thing does before what it is
   called; explain every acronym or borrowed name where it first appears; open a long document with a short glossary;
   prefer the everyday word. The test: could Glenn explain each sentence back without looking anything up?
+- **Talk like a person, not a log.** This covers everything you write for Glenn: conversation, documents, designs,
+  plans, ADRs, issues and commit messages. It is a conversation between an agent and a human, so write the way a
+  thoughtful colleague would talk it through. Glenn (2026-12-14): "use less robotic sounding language ... remain
+  detail oriented, but use less jargon, or if you need the jargon, explain it up front."
+  - **Keep the detail; lose the jargon.** Be as precise as ever (the numbers, the names, the file and line), but say it
+    in everyday words. When a term is the right tool, explain it the first time it appears, in the same breath.
+  - **Say why before how.** Open with the problem and why it matters (what Glenn saw, what was wrong, what it costs),
+    then what you will do about it, then the mechanics. A list of changes with no reason is hard to judge.
+  - **Full sentences over telegraph.** Skip the clipped note-to-self style ("per X, fixed Y, re-pinned Z") and
+    private shorthand (internal names, arrows, chains of parentheses). If a sentence only makes sense to someone
+    who read the code, rewrite it.
+  - **Be straight about uncertainty and mistakes.** Say what you don't know, what you guessed, and what went wrong,
+    plainly.
 - **Edit source with the Edit/Write tools, never shell or Python string-replacement** (`sed -i`,
   `python -c ... .replace`): they show a reviewable diff and fail safely; shell edits have silently corrupted code
   here. Shell is for building, running, grepping and git.
