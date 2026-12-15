@@ -32134,3 +32134,21 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 - Driving unit tests 203/203. traffic_lab_v2's hash is unchanged (`a42cc6d2f32a2bd8`): none of its rings stood 5 s. Only its known #320 failure remains.
 - test_city_crowd's "no ring at any minute" check becomes "no ring left unbroken" (`RingCounts::unbroken == 0`). A minute's look can catch a ring in its first seconds. Before this change, that run had bus 694 in a give-way ring from minute 17 to the end, at rest 1,534 s. After it, rings were seen at minutes 6 and 11 only, and none at the end.
 
+## ADR-0707: Wrecks stand 30 s, not 10 minutes (replaces ADR-0704)
+
+**Date:** 2026-12-14. **Glenn:** "It should not be 10 min. Maybe 30s? A lot of this has to move faster."
+
+**What changed.**
+- `wreck_seconds` goes from 600 s to 30 s. The 600 s was Glenn's own starting number, from 2026-11-16.
+- So a driver in a crash begins again at a hospital or at home (ADR-0706) 30 s after it, and the car is back near home at the same moment.
+- ADR-0704's `wreck_blocking_seconds` (90 s) could no longer ever fire, so it's deleted, along with `CrashCounts::clearedBlocking`. There's one rule for how long a wreck stands.
+
+**Tests.** Driving unit tests 203/203; the brain lab's crash case passes. traffic_lab_v2's hash is unchanged: no wreck in its five minutes.
+
+**Other slow waits, for Glenn to look at** (unchanged here):
+- `room_refused_another_way`: 60 s refused room before looking for another way.
+- `progress_window`: 60 s.
+- brain.lua `no_way`: retries every 60 s.
+- Check-ins (`late`): 60–120 s slack, then again every 120–300 s.
+- `wait_before_another_way`: 15 s (8–30), how long a driver stands behind something in the way before looking for another way.
+

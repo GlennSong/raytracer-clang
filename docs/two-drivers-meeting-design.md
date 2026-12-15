@@ -291,7 +291,7 @@ Optional lane changes (the faster lane) and the far tier's clock queue and GPU c
 Settled (Glenn, 2026-11-16):
 - **The crash chance in the middle tier**: very low. Most unseen contacts go on; a rule-set number, starting at 1 in
   50. Every contact is still counted, crash or not.
-- **How long a wreck stays**: 10 game minutes to start (rule-set number).
+- **How long a wreck stays**: 30 game seconds (rule-set number `wreck_seconds`; 10 minutes until Glenn, 2026-12-14: "It should not be 10 min. Maybe 30s?").
 - **The order**: cars as ECS entities first (sitting 1).
 - **The pinned lab run**: needs no decision; it follows the standing rule (never re-pinned silently: old, new, why).
 

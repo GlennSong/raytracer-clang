@@ -287,11 +287,9 @@ rule_set = {
     -- they stand, for this long, then they are cleared.
     crash_chance = { 0.02, unit = "ratio",
       source = "Glenn, 2026-11-16 (two-drivers-meeting-design.md section 12, sitting 7): a 1-in-50 roll" },
-    wreck_seconds = { 600, unit = "s",
-      source = "Glenn, 2026-11-16 (sitting 7): wrecks stand 10 game minutes, then are cleared (a tow truck later)" },
-    -- ...but a wreck someone has stood behind this long (nobody could go round it) is cleared then.
-    wreck_blocking_seconds = { 90, unit = "s",
-      source = "Glenn, 2026-12-14 (dynamic driving step 2): clear blocking wrecks sooner; 90 s [~] a judgement" },
+    wreck_seconds = { 30, unit = "s",
+      source = "Glenn, 2026-12-14: \"It should not be 10 min. Maybe 30s? A lot of this has to move faster.\" (was 600 s, his "
+               .. "10 game minutes of 2026-11-16; a blocking wreck was cleared at 90 s, ADR-0704, gone with this)" },
   },
 
   -- THE LIMIT ON A ROAD WITH NONE POSTED, by the road's class (the lane graph's road classes). The control plan posts
