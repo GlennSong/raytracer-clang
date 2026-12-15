@@ -32341,3 +32341,41 @@ sections are real queues on one arterial (sections 351-361). physics_tests: the 
 - Whether a car that changes route right at its line can enter before asking for room again (suspected, not shown).
 - physics_tests: near_tier no-way-past (#328) and near-crowd chassis hits (42, pinned 8) fail as before this change.
 - Measure how often a quicker way turns out slower (drivers following each other onto the same side street).
+
+## ADR-0713: Parking is found on arrival, further out if the near kerbs are full
+
+**Context.** Glenn, 2026-12-15: "the agents should keep moving if they're in traffic and get somewhere to park when they
+reach their destination", and "in reality you can't really weigh parking. You wouldn't know till you get there." Two
+things did the opposite. The trip planner offered the household car only if a free kerb space near the destination
+existed at the moment of planning (`World::spaceNear`), so people knew the parking in advance. And a driver who found
+no free space within the parking reach (people.lua `brain.parking.reach`, 600 m) at the door raised `cannot_park`,
+planned again without the car, and got out where it stood: in a traffic lane, where it blocked everyone behind.
+
+This is step 1 of the resident travel plan (`~/.claude/plans/resident-travel-choice.md`).
+
+**Decision.**
+- A drive aims at the kerb space nearest the door, **free or not** (`World::kerbNear`, replacing `spaceNear`). Nobody
+  knows which spaces are free until they get there. The space actually used is still chosen nearing the door
+  (`Machine::chooseSpace`, fluid days step 4) and beside a space found taken (the parking state), by `nextSpace`.
+- `nextSpace` looks near the door first, as before. If nothing is free within the parking reach, it looks further out
+  ring by ring: people.lua `brain.parking.further` (1200 m, 2400 m, 20000 m: in effect, anywhere), at every space in
+  each ring, not just the nearest `looked_at`. The driver drives there and walks the rest.
+- A driver re-planned at the wheel for the same door (running late) keeps aiming at the space they are already
+  driving to (`PlanAsk::aimAt`). Without this they forgot what they had found out: the new plan aimed at the full kerb
+  by the door again, they chose the far space again nearing it, and went round. In the brain lab with every space
+  within 600 m of work taken, that was five laps; now it is one re-plan.
+- Counted, and shown by the new verb `parking?`: next free space asked, found only further out, none free anywhere,
+  and cars left on the road (`leftInLane`, counted wherever a driver gets out of a car on the road; should be 0).
+
+**Not changed.** A household's home space is still dealt from the free spaces near home within the reach (that is
+where the car lives, not a trip's parking). Far drivers (ADR-0516) park through the same `takeSpace`/`nextSpace`.
+Only if no space is free anywhere in the last ring does `cannot_park` still leave the car where it stands: counted, so
+we see it.
+
+**Test.** `level_brain_lab_every_space_near_the_door_taken_parks_further_out`: all 586 spaces within 600 m of work
+taken before setting off; the resident still drives, parks in a space beyond the reach, walks in, and leaves nothing
+on the road.
+
+**Owed.** People remembering where parking was bad (a per-person memory of searches, built only from what happened to
+them). The rest of the travel plan: choosing car or no car once per outing, traffic in the car estimate, a personal
+lean.

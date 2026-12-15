@@ -718,6 +718,39 @@ TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
     checkDrove(r.watch);
 }
 
+// EVERY SPACE NEAR THE DOOR TAKEN BEFORE THEY SET OFF (Glenn, 2026-12-15: "you can't really weigh parking. You wouldn't
+// know till you get there"; "get somewhere to park when they reach their destination"). The car is still the way
+// chosen -- nobody knows the kerbs are full -- and nearing work the driver looks further out than the parking reach,
+// parks in the nearest free space there and walks the rest. No car is left on the road.
+TEST_CASE(level_brain_lab_every_space_near_the_door_taken_parks_further_out) {
+    Run r;
+    if (!r.b) return;
+    citysim::CityBrain& b = *r.b;
+    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const Real reach = static_cast<Real>(r.sim().people().brain.parkingReach);
+    const std::vector<engine::KerbSpaceNear> nearWork =
+        model.kerbSpacesNear(b.markers()[1].frontage, reach, std::numeric_limits<std::size_t>::max());
+    CHECK(!nearWork.empty());
+    for (const engine::KerbSpaceNear& s : nearWork) b.occupyForTest(s.space);
+    std::string why;
+    CHECK(b.goTo("work", &why));
+    const bool arrived = r.until([&] { return r.there("work"); });
+    r.printTrip("home to work, every space within the parking reach of work taken");
+    std::printf("  %zu spaces taken within %.0f m; parked in %s; next asked %u, further out %u, none anywhere %u, "
+                "left on the road %u\n", nearWork.size(), static_cast<double>(reach), b.carSpaceName().c_str(),
+                b.counts().nextSpaces, b.counts().spacesFurtherOut, b.counts().noSpaceAnywhere, b.counts().leftInLane);
+    CHECK(arrived);
+    if (!arrived) return;
+    CHECK(stateNames(b).find("driving parking walking standing") != std::string::npos);   // drove, parked, walked in
+    CHECK(b.counts().parkedInSpace == 1u && b.counts().leftInLane == 0u && b.counts().noSpaceAnywhere == 0u);
+    CHECK(b.counts().spacesFurtherOut >= 1u);
+    bool inTheReach = false;
+    for (const engine::KerbSpaceNear& s : nearWork) inTheReach = inTheReach || model.kerbSpaceName(s.space) == b.carSpaceName();
+    CHECK(!b.carSpaceName().empty() && !inTheReach);
+    CHECK((r.person().pos - b.markers()[1].stand).length() <= kStandsWithin);
+    checkDrove(r.watch);
+}
+
 // THE 300-CAR LAB, THE SAME QUESTION: where does the FIRST car of each queue at a red light stand, against the model's
 // stop line? Two minutes of the traffic lab (RT_LAB_LINE_SECONDS for more), looked at ten times a second: every driven
 // car at rest at the end of a lane arriving at a junction, with no car between it and the line, whose light is red.

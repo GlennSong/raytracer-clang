@@ -612,8 +612,9 @@ struct CityBrain::Impl {
         return c.valid() ? bodyOf(c).vehicleClass : 0u;
     }
     // The kerb spaces near a place a car of class `cls` can drive from and to, nearest first on foot: in road part
-    // `part` (a car's own, partOfCar; kAnyTripPart: any).
-    std::vector<PlaceRef> spacesFor(PlaceRef door, uint32_t cls, uint32_t part) const {
+    // `part` (a car's own, partOfCar; kAnyTripPart: any). Within `reach` m (0: people.lua's parking reach), of the
+    // `most` nearest (0: its looked_at).
+    std::vector<PlaceRef> spacesFor(PlaceRef door, uint32_t cls, uint32_t part, Real reach = 0, std::size_t most = 0) const {
         std::vector<PlaceRef> out;
         engine::RoadFrontage frontage;
         Vec2 at;
@@ -622,7 +623,8 @@ struct CityBrain::Impl {
         if (!frontage.street.valid()) return out;
         const BrainPeopleRules& parking = sim.people().brain;
         for (const engine::KerbSpaceNear& found :
-             kerbSpacesOffered(*model, frontage, parking.parkingReach, static_cast<std::size_t>(parking.parkingLookedAt),
+             kerbSpacesOffered(*model, frontage, reach > 0 ? reach : parking.parkingReach,
+                               most > 0 ? most : static_cast<std::size_t>(parking.parkingLookedAt),
                                [&](const engine::KerbSpace& s) {
                                    const PlaceRef place = spaces->placeOf(s);
                                    return place.valid() && drivable(place, cls, part);
@@ -927,8 +929,12 @@ struct CityBrain::Impl::LabWorld : brain::World {
         engine::sim_phase::guard("leaveCar");
         const Car c = im.car(ref);
         if (!c.valid() || im.keptOf(c).heldBy != who) return;
-        // on the road it stays where it is, placed and undriven, and stands at a place of its own
-        if (im.onRoad(c)) im.keptOf(c).standing = im.pointPlace(im.carPos(c));
+        // on the road it stays where it is, placed and undriven, and stands at a place of its own (counted: a car left
+        // in a lane blocks it, and should not happen while a space is free)
+        if (im.onRoad(c)) {
+            im.keptOf(c).standing = im.pointPlace(im.carPos(c));
+            ++im.counts.leftInLane;
+        }
         // AWAY WITH ITS FAR DRIVER (ADR-0516), who gives the drive up: it stands in the free kerb space nearest where the
         // clock has them (asked before the state is left), or, none near, there, stranded
         if (im.keptOf(c).phase == CarPhase::Away) {
@@ -964,13 +970,11 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.unhold(who);
         im.tellHousehold(c, who);
     }
-    bool spaceNear(PlaceRef door, CarRef ref, AgentId who, PlaceRef& out) const override {
-        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref), im.partOfCar(ref)))
-            if (im.spaceFree(space, ref, who)) {
-                out = space;
-                return true;
-            }
-        return false;
+    bool kerbNear(PlaceRef door, CarRef ref, PlaceRef& out) const override {
+        const std::vector<PlaceRef> near = im.spacesFor(door, im.classOf(ref), im.partOfCar(ref));
+        if (near.empty()) return false;
+        out = near.front();
+        return true;
     }
     bool takeSpace(PlaceRef space, CarRef ref) override {
         engine::sim_phase::guard("takeSpace");
@@ -1001,12 +1005,24 @@ struct CityBrain::Impl::LabWorld : brain::World {
         im.tickRoleDay(who, 0);
     }
     bool nextSpace(PlaceRef door, CarRef ref, AgentId who, PlaceRef taken, PlaceRef& out) const override {
-        for (const PlaceRef space : im.spacesFor(door, im.classOf(ref), im.partOfCar(ref)))
-            if (space != taken && im.spaceFree(space, ref, who)) {
-                out = space;
-                ++im.counts.nextSpaces;
+        const uint32_t cls = im.classOf(ref), part = im.partOfCar(ref);
+        const auto firstFree = [&](const std::vector<PlaceRef>& spaces) {
+            for (const PlaceRef space : spaces)
+                if (space != taken && im.spaceFree(space, ref, who)) {
+                    out = space;
+                    return true;
+                }
+            return false;
+        };
+        ++im.counts.nextSpaces;
+        if (firstFree(im.spacesFor(door, cls, part))) return true;
+        // NONE FREE NEAR THE DOOR: further out, ring by ring, every space in each (people.lua brain.parking.further)
+        for (const double ring : im.sim.people().brain.parkingFurther)
+            if (firstFree(im.spacesFor(door, cls, part, static_cast<Real>(ring), std::numeric_limits<std::size_t>::max()))) {
+                ++im.counts.spacesFurtherOut;
                 return true;
             }
+        ++im.counts.noSpaceAnywhere;
         return false;
     }
     bool placeAgain(AgentId who, PlaceRef& out) override { return im.placeAgain(who, out); }

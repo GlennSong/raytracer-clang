@@ -155,7 +155,12 @@ people.brain = {
   -- `residents_share`: of each kerb of each street, at most this share of its spaces is held by the households' cars,
   -- the rest left for cars arriving (a car going to work or the shops parks near the door it goes to; with every
   -- space held, there was nowhere to park and nobody drove). [~ estimate: a quarter of the kerb for visitors]
-  parking = { reach = 600, looked_at = 512, residents_share = 0.75 },
+  -- `further` (Glenn, 2026-12-15: "you can't really weigh parking. You wouldn't know till you get there"): a driver
+  -- with no free space within `reach` of the door -- nearing it, or beside a space just taken -- looks further out,
+  -- ring by ring (metres on foot from the door), at every space in each, drives to the nearest free one and walks
+  -- the rest. Never given up while a space is free anywhere in the last ring: a car left in a lane blocks the street.
+  -- [~ estimates: 15 and 30 minutes' walk, then the whole of any town we have]
+  parking = { reach = 600, looked_at = 512, residents_share = 0.75, further = { 1200, 2400, 20000 } },
   traits = { has_board = 0.08, has_scooter = 0.05 },
   intent = "be_at",
 }

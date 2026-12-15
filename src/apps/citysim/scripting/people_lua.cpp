@@ -280,6 +280,17 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             k.parkingReach = numField(L, pk, "reach", k.parkingReach);
             k.parkingLookedAt = static_cast<int>(numField(L, pk, "looked_at", k.parkingLookedAt));
             k.parkingResidentsShare = numField(L, pk, "residents_share", k.parkingResidentsShare);
+            lua_getfield(L, pk, "further");
+            if (lua_istable(L, -1)) {
+                k.parkingFurther.clear();
+                const int n = static_cast<int>(lua_rawlen(L, -1));
+                for (int i = 1; i <= n; ++i) {
+                    lua_rawgeti(L, -1, i);
+                    if (lua_isnumber(L, -1)) k.parkingFurther.push_back(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
         }
         lua_pop(L, 1);
         lua_getfield(L, b, "traits");
@@ -303,6 +314,9 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
         if (!k.cars.empty() && k.cars.back().mostDwellings >= 0) return bail("brain.cars: the last kind of home must take any (no most_dwellings)");
         if (k.parkingReach <= 0 || k.parkingLookedAt <= 0) return bail("brain.parking: reach and looked_at must be above 0");
         if (k.parkingResidentsShare < 0 || k.parkingResidentsShare > 1) return bail("brain.parking: residents_share must be 0..1");
+        for (std::size_t i = 0; i < k.parkingFurther.size(); ++i)
+            if (k.parkingFurther[i] <= (i == 0 ? k.parkingReach : k.parkingFurther[i - 1]))
+                return bail("brain.parking.further: each ring must reach further than `reach` and the ring before it");
         if (k.intent.empty()) return bail("brain: no `intent`");
     }
     lua_pop(L, 1);

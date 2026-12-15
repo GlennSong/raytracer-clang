@@ -440,7 +440,9 @@ void Machine::redirect(AgentId who, BrainTime at, int depth) {
         ask.ruledOut = a.ruledOut;
         ask.car.id = a.legHandle(a.legNow);
         ask.atTheWheel = true;
-        // (a space they hold, chosen near the end, is theirs to be priced again: spaceNear offers it to them)
+        // (the same door as the drive under way: keep the space it drives to)
+        const uint32_t door = a.legNow + 1 < a.legCount ? a.legEnd[a.legCount - 1] : a.intentTarget;
+        if (door == a.intentTarget) ask.aimAt.id = a.legEnd[a.legNow];
         PlanNote note;
         note.ok = planner_.plan(ask, legs, note);
         planner_.noted(ask, note);

@@ -34,9 +34,12 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
     if (ask.atTheWheel) carPoint = ask.from;
     const bool carKnown = ask.car.valid() && ask.car.id <= kMaxHandle &&
                           (ask.atTheWheel || (world_.carStanding(ask.car, carAt) && world_.positionOf(carAt, carPoint)));
-    const bool haveCar = carKnown && world_.spaceNear(ask.to, ask.car, ask.agent, leaveAt) && world_.positionOf(leaveAt, leavePoint);
+    // (where the drive will be left: the kerb nearest the door, or, at the wheel already driving to a space for it, that)
+    const bool aimed = ask.atTheWheel && ask.aimAt.valid();
+    if (aimed) leaveAt = ask.aimAt;
+    const bool haveCar = carKnown && (aimed || world_.kerbNear(ask.to, ask.car, leaveAt)) && world_.positionOf(leaveAt, leavePoint);
     if (ask.atTheWheel && !haveCar) {
-        note.error = "at the wheel, and there is no free kerb space near place " + std::to_string(ask.to.id);
+        note.error = "at the wheel, and there is no kerb space near place " + std::to_string(ask.to.id);
         return false;
     }
     if (haveCar) {

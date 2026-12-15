@@ -132,13 +132,13 @@ void FakeWorld::parkCar(CarRef car, AgentId who, PlaceRef space) {
     if (positionOf(space, at)) noteBody(who, at);
 }
 
-bool FakeWorld::spaceNear(PlaceRef door, CarRef car, AgentId, PlaceRef& out) const {
+bool FakeWorld::kerbNear(PlaceRef door, CarRef, PlaceRef& out) const {
     Vec2 at;
     if (!positionOf(door, at)) return false;
     bool found = false;
     Real best = 0;
     for (std::size_t i = 0; i < places.size(); ++i) {
-        if (spaceCar[i] == kNotSpace || (spaceCar[i] != CarRef::kNone && spaceCar[i] != car.id)) continue;
+        if (spaceCar[i] == kNotSpace) continue;   // (free or not: a drive aims at the nearest)
         const Real d = (places[i] - at).lengthSquared();
         if (!found || d < best) {   // (a tie keeps the earlier space)
             found = true;

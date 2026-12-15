@@ -186,6 +186,9 @@ struct CityBrainCounts {
     uint32_t alighted = 0;
     uint32_t walksBegun = 0, walksArrived = 0, walksBlocked = 0;
     uint32_t nextSpaces = 0;       // times the next free space was asked for (a taken space; a space chosen near the end)
+    uint32_t spacesFurtherOut = 0; // ...found only further out than the parking reach (people.lua parking.further)
+    uint32_t noSpaceAnywhere = 0;  // ...none free in any ring
+    uint32_t leftInLane = 0;       // cars a driver got out of and left standing on the road (should be none)
     uint32_t placesClosedNear = 0; // places of a kind found closed on nearing them (fluid days step 4)
     uint32_t redirected = 0;       // times a trip under way (or about to set off) was given a new end
     uint32_t otherPlaces = 0;      // times a person with no way to a place chose another of its kind (ADR-0446)

@@ -112,6 +112,10 @@ struct BrainPeopleRules {
     double parkingReach = 400.0;
     int parkingLookedAt = 64;
     double parkingResidentsShare = 1.0;   // of each kerb, the most the households' cars hold (the rest for arrivals)
+    // NONE FREE WITHIN parkingReach (a driver nearing or at the door): the rings looked in further out, in turn, every
+    // space in each (m on foot from the door; people.lua brain.parking.further). Not in describe(): the dealing of
+    // home spaces does not read it
+    std::vector<double> parkingFurther;
     std::vector<std::pair<std::string, double>> traits;  // (travel.lua trait, share of people), by name
     std::string intent;                                  // brain.lua's `intents` row
     bool given = false;                                  // people.lua has the table

@@ -111,6 +111,22 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                           const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
                           return b && b->hasResident() ? "ok " + b->needsText() : std::string(kNoBrain);
                       }, kOwner);
+    ctx.commands->add("parking?", "parking?",
+                      "How the residents' drives ended so far: parked in a space, the next free space asked for (a space "
+                      "taken, or chosen nearing the door), of them found only further out than the parking reach, none "
+                      "free anywhere, and cars left standing on the road (should be none).",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          if (!b || !b->hasResident()) return std::string(kNoBrain);
+                          const CityBrainCounts& c = b->counts();
+                          char buf[320];
+                          std::snprintf(buf, sizeof buf,
+                                        "ok parked in a space %u (far, by the clock %u); next free space asked %u, found "
+                                        "only further out %u, none free anywhere %u; left on the road %u",
+                                        c.parkedInSpace, c.farParked, c.nextSpaces, c.spacesFurtherOut, c.noSpaceAnywhere,
+                                        c.leftInLane);
+                          return std::string(buf);
+                      }, kOwner);
     ctx.commands->add("markers?", "markers?",
                       "Every marker of the level: its name, street, station, kerb and where a person stands at it.",
                       [this](const engine::ControlCommand&) { return markersLine(); }, kOwner);

@@ -153,10 +153,10 @@ public:
         (void)who;
     }
 
-    // TRIP ENDS. The nearest kerb parking space to a door that `car`, driven by `who`, could be left in this moment
-    // (false: none near). A space `who` holds is theirs to choose: their old plan's hold is let go when the new plan is
-    // taken up (a plan priced with others at once, ADR-0560, is priced before it is).
-    virtual bool spaceNear(PlaceRef door, CarRef car, AgentId who, PlaceRef& out) const = 0;
+    // TRIP ENDS. WHERE A DRIVE TO A DOOR AIMS: the kerb parking space nearest `door` that `car` can be driven to and
+    // left in, free or not (false: no such space near). Nobody knows which spaces are free until they get there (Glenn,
+    // 2026-12-15): the drive's space is chosen nearing it (Machine::chooseSpace) and beside it (parking), by nextSpace.
+    virtual bool kerbNear(PlaceRef door, CarRef car, PlaceRef& out) const = 0;
     // `car` takes the space. False: another car is in it.
     virtual bool takeSpace(PlaceRef space, CarRef car) = 0;
 
@@ -175,8 +175,9 @@ public:
     // Whether `who` goes in the planning queue's near half: near the player now (the host's own ring). The default:
     // whether the machine steps them near.
     virtual bool nearPlayer(AgentId who, bool steppedNear) const { (void)who; return steppedNear; }
-    // THE SPACE TO TRY NEXT: `car` stands in the lane beside `taken`, which another car is in. The next nearest space
-    // to `door` that is free for `who` this moment. False (the default): none, and the drive ends in "cannot park".
+    // THE SPACE TO TRY NEXT: `car` is nearing `door`, or stands in the lane beside `taken`, which another car is in.
+    // The next nearest space to `door` that is free for `who` this moment: near the door first, then further out ring by
+    // ring (people.lua brain.parking.further). False (the default): none anywhere, and the drive ends in "cannot park".
     virtual bool nextSpace(PlaceRef door, CarRef car, AgentId who, PlaceRef taken, PlaceRef& out) const {
         (void)door;
         (void)car;
@@ -208,6 +209,10 @@ struct PlanAsk {
     // AT THE WHEEL (the verb `redirect`, ADR-0442): the person is in `car` now, on the road at `from`. The plan is
     // made in it: its first leg is that car from here to where it will be left.
     bool atTheWheel = false;
+    // ...AND ALREADY DRIVING TO A SPACE FOR THIS SAME DOOR (planned again on the way: running late): the space they
+    // drive to now, chosen nearing it or beside a taken one. The plan aims there, not at the kerb nearest the door: what
+    // they found out on the way (the near kerbs full) is not forgotten. None: aim at the kerb nearest the door.
+    PlaceRef aimAt;
 };
 // ...and the answer, in the record's own form.
 struct PlanLegs {
