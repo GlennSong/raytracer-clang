@@ -32324,11 +32324,20 @@ a section with one stuck car on it reads as 700 s. Those stuck cars are an older
 part way along its lane ("the end of its way, 0.0 m ahead"; mopeds 569 and 284, motorcycle 688, jeep 202 -- moped 569
 in the same spot as yesterday, before any of this). Three of four are two-wheelers.
 
+**Third pass: the lone stuck cars were near cars.** Jeep 202 and mopeds 569 and 284 all stand near where the camera
+starts, so physics drives them (`carried_`). The plan step skips lane changes for carried cars, and with them the
+missed-turn rescue: a near car whose route wanted another lane drove to its lane's end and stood there for good. A
+carried car still does not step across, but it now reads its last chance, and past it is routed again from its own lane
+like any driver. ci_town after 5 minutes: 121 of 699 cars waiting (296 before), no rings, no lone stuck cars; the slowest
+sections are real queues on one arterial (sections 351-361). physics_tests: the same two known reds. The road-block test
+(#328) now drives instead of standing, but circles back to the blocked lane: the driver does not remember a blocked road.
+
 **Owed.**
 - Why the pairwise right-of-way answers formed the junction 38 ring at all. Car 222 read car 85, held 0.1 m before
   its line, as "on the crossing point". That is the root; this ADR drives round it.
 - Re-choosing at each junction while moving, not only at rest.
-- The lone cars stuck at the end of their way (above): fix before judging whether re-routing helps.
+- A driver who went another way round a block should remember it (the road-block test circles back to it).
+- The arterial queues (sections 351-361): where they start, and why.
 - Whether a car that changes route right at its line can enter before asking for room again (suspected, not shown).
 - physics_tests: near_tier no-way-past (#328) and near-crowd chassis hits (42, pinned 8) fail as before this change.
 - Measure how often a quicker way turns out slower (drivers following each other onto the same side street).

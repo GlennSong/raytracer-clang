@@ -1292,6 +1292,17 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                 if (lane.gap.safe && landsInAMeeting(c, lane.gap, cls.length)) lane.gap.safe = false;
             }
         }
+        // A CAR PHYSICS CARRIES (a near car) does not step across lanes, but it still misses its turn when its route wants
+        // another lane: it is routed again from its own lane, as any driver past its last chance is (changeLanes, with no
+        // gap to take). Left out, it drove to its lane's end and stood there for good -- ci_town's jeep 202 and mopeds 569
+        // and 284, beside where the camera starts, in every run (ADR-0712).
+        LaneChangeView carriedLane;
+        if (changingLanes() && carried_.count(c.id) && !c.besidePath.valid() &&
+            (t->exactLane || !sameSection(c.path, t->destination.path))) {
+            carriedLane.need = lanesToCross(t->route, c.path, p.legReached);
+            carriedLane.last = lastChance(t->route, c.path, c.along, p.legReached);
+            carriedLane.changeBy = carriedLane.last.metres - kWaitLineSlack;
+        }
         if (lanesLooked) {
             // ITS INDICATOR: on while it wants the lane beside with no safe gap, and must have it -- it waits for one, or
             // it has a last chance -- so a driver there may let it in.
@@ -1357,6 +1368,9 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             }
             else
                 ds.dropBack = DecideSlot::Write::Erase;
+        } else if (carriedLane.need.onRoute && carriedLane.need.lanes > 0 && carriedLane.last.needed) {
+            p.laneSeen = true;   // (no gap, no move: only its last chance is read, by changeLanes)
+            p.lane = carriedLane;
         }
         if (thingsOn_ && p.thing.found) {
             for (const ActionAnswer& a : sc.decision.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
