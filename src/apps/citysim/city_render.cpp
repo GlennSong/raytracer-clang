@@ -4888,6 +4888,7 @@ void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
                 th.id = kPlayerThing;
                 th.at = Vec2(t.position.x, t.position.z);
                 th.halfAcross = CitySim::kWalkerHalfAcross;
+                th.person = true;
                 things.push_back(th);
             });
         uint32_t next = kPlayerThing + 1;

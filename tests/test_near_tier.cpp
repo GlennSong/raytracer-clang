@@ -737,8 +737,10 @@ ThingRun runThing(ThingKind kind) {
 }  // namespace
 
 // THE PLAYER STANDS IN THE LANE (ADR-0451; Glenn: "the car probably should have stopped or swerved out of the way. It
-// would be funny to also get a horn sound"): the near car sees him (a character, swept like any body), stops short
-// without touching, sounds its horn, and goes round him where there is room (the lab's day is off: the road is clear).
+// would be funny to also get a horn sound"): the near car sees him (a character, swept like any body: someone, who
+// moves on by himself), stops short without touching, sounds its horn, and -- he did not move for it -- goes round him
+// where there is room (the lab's day is off: the road is clear). (ADR-0710: the horn, not a timer, is what tells it he
+// is staying.)
 TEST_CASE(near_tier_a_near_car_stops_honks_and_goes_round_the_player) {
     const ThingRun run = runThing(ThingKind::Player);
     CHECK(run.placed && run.sawIt);
@@ -749,25 +751,25 @@ TEST_CASE(near_tier_a_near_car_stops_honks_and_goes_round_the_player) {
     CHECK(run.arrived);
 }
 
-// ...THE SAME WITH A CRATE: anything with a body is seen; nothing in the driver asks what it is.
-TEST_CASE(near_tier_a_near_car_stops_honks_and_goes_round_a_crate) {
+// ...A CRATE: something, not someone -- it will not move, so the driver goes round it at once, as anyone steers round a
+// box in the road, with no stop and no horn (Glenn, 2026-12-14: "I don't think we should artificially wait for
+// things"; ADR-0708, ADR-0710; until then it stopped short, honked and waited wait_before_passing).
+TEST_CASE(near_tier_a_near_car_goes_round_a_crate_at_once) {
     const ThingRun run = runThing(ThingKind::Crate);
     CHECK(run.placed && run.sawIt);
-    CHECK(run.stoppedShort && run.stoodShort >= kStoodShortLeast);
     CHECK(run.closest > 0);
     CHECK(run.chassisHits == 0u);
-    CHECK(run.honked);
+    CHECK(!run.stoppedShort);
     CHECK(run.swerved && run.passed);
     CHECK(run.arrived);
 }
 
-// ...AND WITH NO ROOM: a road block across the road beyond a junction. The car stops at the junction's line (not in the
-// box), finds no room to go round, waits as long as its driver waits (wait_before_another_way, its own), then finds
-// another way from where it stands and arrives by it.
+// ...AND WITH NO ROOM: a road block across the road beyond a junction. The car finds no room to go round and, the
+// block being something that stays, looks for another way at once (ADR-0710; it used to stop at the junction's line and
+// wait wait_before_another_way first), and arrives by it.
 TEST_CASE(near_tier_a_near_car_with_no_way_past_finds_another_way) {
     const ThingRun run = runThing(ThingKind::RoadBlock);
     CHECK(run.placed && run.sawIt);
-    CHECK(run.stoppedShort && run.stoodShort > 0);
     CHECK(!run.swerved);
     CHECK(run.anotherWay);
     CHECK(run.chassisHits == 0u);
@@ -823,6 +825,7 @@ TEST_CASE(near_tier_a_lane_car_stops_for_a_person_crossing) {
         }
         driving::RoadThing th;
         th.id = 77;
+        th.person = true;
         th.at = person;
         th.halfAcross = citysim::CitySim::kWalkerHalfAcross;
         th.velocity = walking && walked < 2 * kCrossFrom ? kerbward * -kWalkerSpeed : Vec2();

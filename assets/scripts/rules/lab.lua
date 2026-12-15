@@ -362,12 +362,12 @@ rule_set = {
     -- ... sound the horn at it, once, standing close behind it (Glenn: "it would be funny to also get a horn sound") ...
     { name = "horn at what stands in the way",
       when = { all = { "thing_ahead", "standing", { "thing_gap", "<", "horn_within" } } }, give = { action = "horn" } },
-    -- ... and when it will not move by itself (a car nobody drives: a wreck, a car left in the lane), at once (Glenn,
-    -- 2026-12-14: "I don't think we should artificially wait for things ... especially while driving"; ADR-0708): go
-    -- round it where there is room ...
+    -- ... and when it stands and will not move by itself -- something, not someone (a crate, a road block, a wreck, a car
+    -- left in the lane), or someone who did not move for my horn -- at once (Glenn, 2026-12-14: "I don't think we should
+    -- artificially wait for things ... especially while driving"; ADR-0708, ADR-0710): go round it where there is room ...
     { name = "go round it", when = { all = { "thing_ahead", "thing_stays", "room_to_pass" } }, give = { pass = "swerve" } },
-    -- ... and where there is none, look for another way from where I am. (A person, or a car someone drives, moves on:
-    -- the driver waits for it, as the road makes one wait, and sounds the horn.)
+    -- ... and where there is none, look for another way from where I am. (Someone walking moves on: the driver waits for
+    -- them, as the road makes one wait.)
     { name = "another way round it", when = { all = { "thing_ahead", "thing_stays", { "not", "room_to_pass" } } },
       give = { way = "another" } },
     -- CHANGE LANES FOR MY ROUTE (sitting 5): my route needs the lane beside, and there is a safe gap in it. With no gap,

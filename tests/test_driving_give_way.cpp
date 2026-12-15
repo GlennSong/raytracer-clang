@@ -2266,6 +2266,7 @@ CrosswalkRun crosswalkRun(const std::string& rules, engine::CrosswalkControl con
     driving::RoadThing person;
     person.id = 7001;
     person.halfAcross = 0.3;
+    person.person = true;
     person.crosswalk = cw;
     person.onCrosswalk = onIt;
     const engine::Vec2 laneMiddle = s.t.model.laneLevel.pointAt(straight, stretch);

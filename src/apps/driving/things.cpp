@@ -88,7 +88,10 @@ void noticeWaited(const DriverView& v, NoticeScratch&, NoticedFact& out) {
 void noticeThingStays(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.things || !v.things->thing.found) return;
     out.present = true;
-    out.yes = (v.things->thing.id & kCarThingBit) != 0 && v.things->thing.moves < kThingStillBelow;
+    // standing still, and something (a crate, a road block, a car nobody drives) -- or someone who did not move for my
+    // horn (ADR-0710: a person moves on by themselves, so I wait for them; one who will not, I go round)
+    const ThingAhead& t = v.things->thing;
+    out.yes = t.moves < kThingStillBelow && (!t.person || v.things->honkedAt);
     about(*v.things, out);
 }
 
@@ -423,6 +426,7 @@ ThingAhead findThingAhead(const engine::LaneGraph& roads, engine::PathId path, R
             const engine::Vec2 dir = roads.directionAt(pid, on.along);
             best.found = true;
             best.id = th.id;
+            best.person = th.person;
             best.distance = d;
             best.speed = th.velocity.x * dir.x + th.velocity.y * dir.y;
             best.moves = th.velocity.length();

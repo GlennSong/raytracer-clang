@@ -943,6 +943,7 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             } else {
                 w.waiting = false;
             }
+            things.honkedAt = w.honked;
             w.last = things.thing;
             // PEOPLE ON CROSSWALKS (ADR-0452): the nearest crosswalk ahead my way crosses with someone on it, or about to
             // step on it

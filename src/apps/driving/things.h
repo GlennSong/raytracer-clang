@@ -53,6 +53,9 @@ struct RoadThing {
     // walk signal to change is not about to cross: the world says nothing of them.
     uint32_t crosswalk = engine::kNoIndex;
     bool onCrosswalk = false;
+    // SOMEONE, not something: a walker or the player, who moves on by themselves. A crate, a road block or a car left
+    // standing does not (thing_stays).
+    bool person = false;
 };
 
 // ---- PEOPLE ON CROSSWALKS (ADR-0452) ----------------------------------------------------------------------------------
@@ -96,6 +99,7 @@ struct ThingAhead {
     Real moves = 0;        // how fast it moves at all (m/s): a person crossing moves, though not along my way
     Real side = 0;         // its middle's distance from my line (m; + toward the kerb side)
     Real halfAcross = 0;   // how far it reaches either side of its middle (m)
+    bool person = false;   // someone (RoadThing::person; a near car: the character it hit), not something
     engine::PathId path;   // the path it stands on (another way goes round that)
     // ROOM TO GO ROUND IT: worked out with the thing (a lane car: by the lane's width; a near car: by physics), and the
     // sideways offset from my line that clears it (+ toward the kerb side).
@@ -213,9 +217,9 @@ constexpr const char* kFactThingStop = "thing_stop";       // place: where I sto
                                                            // at the line of a junction beyond which it leaves me no room)
 constexpr const char* kFactThingSpeed = "thing_speed";     // m/s: how fast it moves along my way
 constexpr const char* kFactThingStood = "thing_stood";     // s: how long it has stood still in my way (0 moving)
-// yes/no: the thing in my way will not move by itself -- a car nobody drives (a wreck, a car left in the lane). A driver
-// acts on it at once (Glenn, 2026-12-14: no artificial waits, ADR-0708); a person or a driven car moves on, and is waited
-// for as the road makes one wait.
+// yes/no: the thing in my way stands still and will not move by itself -- something, not someone: a crate, a road block,
+// a car nobody drives (a wreck, a car left in the lane) -- or someone standing who did not move when I sounded my horn.
+// A driver acts on it at once (Glenn, 2026-12-14: no artificial waits; ADR-0708, ADR-0710). Someone moving moves on.
 constexpr const char* kFactThingStays = "thing_stays";
 constexpr const char* kFactRoomToPass = "room_to_pass";    // yes/no: there is room to go round it
 constexpr const char* kFactWaited = "waited_for_it";       // s: how long I have stood behind it (0 moving)
@@ -241,6 +245,7 @@ struct ThingView {
     ThingAhead thing;
     Real stood = 0;
     Real waited = 0;
+    bool honkedAt = false;   // I have sounded my horn at it (and it is still the thing in my way)
     Real standOff = 0;
     // The nearest junction line ahead and the end of that junction's box beyond it (m from my front; < 0: none): a thing
     // just beyond a junction that leaves no room for me past the box is stopped for at the line.

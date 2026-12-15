@@ -3334,6 +3334,7 @@ void CitySim::thingsForDriving(std::vector<driving::RoadThing>& out) const {
         t.at = a.pos;
         t.halfAcross = kWalkerHalfAcross;
         t.velocity = a.moving ? a.heading * a.speed : Vec2();
+        t.person = true;
         // (where they stand against a crosswalk, ADR-0452: on it, or at its kerb plainly about to cross)
         if (a.moving && a.crosswalkAt >= 0 && (a.onCrosswalk || a.aboutToCross)) {
             t.crosswalk = static_cast<uint32_t>(a.crosswalkAt);

@@ -740,6 +740,7 @@ void CityNearSystem::seeAhead(driving::Driving& d, const CityNearCar& n, const e
         if (met) {
             seen.found = true;
             seen.id = hit.character ? kCharacterThing : static_cast<uint32_t>(hit.body);
+            seen.person = hit.character;
             seen.distance = distance;
             seen.speed = hit.velocity.x * dir.x + hit.velocity.z * dir.y;
             seen.moves = Vec2(hit.velocity.x, hit.velocity.z).length();

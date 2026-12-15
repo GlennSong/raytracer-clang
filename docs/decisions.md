@@ -32203,3 +32203,20 @@ Those are next under the same rule.
 **Measured** (ci_town, three spots away from the player): cars seen into went from 0 to 3–12 near the camera. Close shots show drivers through the windscreen of a convertible and a hatchback.
 
 **Not changed:** the swap still covers 12 cars within 50 m. Raising that should be measured against frame time first.
+
+## ADR-0710: Something in the road is driven round at once; someone is waited for until they ignore the horn
+
+**Date:** 2026-12-14. Fixes a mistake in ADR-0708.
+
+**What went wrong.** ADR-0708 made `thing_stays` ("this won't move by itself, so act now") true only for a car nobody drives. Every other kind of thing in a lane, such as a crate or a road block, never counted as staying. With the waiting timers gone, nothing told the driver to go round or find another way, so it stood behind the thing for good. The near-tier tests caught it: a car stopped 3.2 m short of a crate and never moved again, and a car at a road block never looked for another way.
+
+**The rule now.** What matters is whether the thing in the way is *someone* or *something*:
+- **Something** (a crate, a road block, a wreck, a car left in the lane) won't move. Once it's standing still, the driver goes round it where there's room, otherwise looks for another way. No stop, no horn: you steer round a box in the road.
+- **Someone** (a walker, the player) moves on by themselves, so the driver stops short and waits, as the road makes anyone wait. It sounds its horn once, standing close behind them. If they're still standing there after the horn, they're treated as staying and the driver goes round them. That's a reaction to what happened (they ignored the horn), not a countdown.
+
+**How.** The things on the road now say whether they are a person (`RoadThing::person`, `ThingAhead::person`): walkers and the player on foot are, and a near car's sweep marks a character it hits as one. The driver's view carries whether it has honked at the thing (`ThingView::honkedAt`, from `ThingWatch::honked`). `thing_stays` is "standing still, and not a person or already honked at". lab.lua's rules are unchanged apart from their comments.
+
+**Tests.**
+- test_near_tier: the player case passes (stops 3.2 m short, honks, goes round, arrives). The crate case is now "goes round a crate at once" (no stop) and passes. The road block finds another way at once; its arrival is still the known #328 failure.
+- Driving unit tests 203/203. traffic_lab_v2's state hash is unchanged (`b75acdb18e9305dd`).
+- Two test people (a crosswalk walker, a walker crossing ahead of a near car) are now marked as people.
