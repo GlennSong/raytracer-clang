@@ -113,7 +113,6 @@ constexpr const char* kNumberRoomClearOfCrosswalk = "room_clear_of_crosswalk";  
 constexpr const char* kNumberRoomToWaitInside = "room_to_wait_inside";          // ratio: 1, waiting inside needs room
 constexpr const char* kNumberRoomArrivalSlack = "room_arrival_slack";   // s: a light passed through lets it in this long
 constexpr const char* kNumberRoomCyclesThrough = "room_cycles_through";   // ratio: turns lined up less often close
-constexpr const char* kNumberRoomAnotherWay = "room_refused_another_way";  // s: refused this long, ask for another way
 // The name the room step reads the rule set under, in the problems buildRoadRules reports.
 constexpr const char* kRoomReaderName = "the room step (room beyond a junction, asked for and granted one car at a time)";
 
@@ -136,7 +135,6 @@ struct RoomNumbers {
     bool toWaitInside = true;        // room_to_wait_inside (not zero)
     Real arrivalSlack = 0;           // room_arrival_slack
     Real cyclesThrough = 0;          // room_cycles_through
-    Real anotherWayAfter = 0;        // room_refused_another_way
 };
 
 // Adds the facts above and the room step as a reader of its numbers. A host registers it after the junction step

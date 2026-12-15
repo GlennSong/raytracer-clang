@@ -92,9 +92,10 @@ struct Trip {
     // How far along the route the car has got: the first leg its front can be on (route.h's `fromLeg`). Moved on at
     // each decision; back to 0 whenever the trip is routed again.
     uint32_t legReached = 0;
-    // ANOTHER WAY (issue #284): the tick its driver last asked for another way, refused room at a junction for longer
-    // than the rule set's room_refused_another_way (0: never). It asks again no sooner than that long after.
+    // ANOTHER WAY (issue #284; ADR-0708): the tick its driver last asked for another way, refused room at a junction
+    // where the wait can never end (0: never), and the turn it asked to avoid -- asked once a turn, not every decision.
     uint64_t askedAnotherWayTick = 0;
+    engine::PathId anotherWayFor;
     // A MISSED TURN (sitting 5): the lane it last passed its last chance to change lanes in, with no gap; routed again
     // from there, the other lanes of that stretch closed to the route (asked once from a lane, not again).
     engine::PathId missedOn;

@@ -213,6 +213,10 @@ constexpr const char* kFactThingStop = "thing_stop";       // place: where I sto
                                                            // at the line of a junction beyond which it leaves me no room)
 constexpr const char* kFactThingSpeed = "thing_speed";     // m/s: how fast it moves along my way
 constexpr const char* kFactThingStood = "thing_stood";     // s: how long it has stood still in my way (0 moving)
+// yes/no: the thing in my way will not move by itself -- a car nobody drives (a wreck, a car left in the lane). A driver
+// acts on it at once (Glenn, 2026-12-14: no artificial waits, ADR-0708); a person or a driven car moves on, and is waited
+// for as the road makes one wait.
+constexpr const char* kFactThingStays = "thing_stays";
 constexpr const char* kFactRoomToPass = "room_to_pass";    // yes/no: there is room to go round it
 constexpr const char* kFactWaited = "waited_for_it";       // s: how long I have stood behind it (0 moving)
 constexpr const char* kFactCrosswalkPerson = "person_at_crosswalk";   // yes/no: someone on, or about to step on, a

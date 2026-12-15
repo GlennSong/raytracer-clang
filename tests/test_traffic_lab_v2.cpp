@@ -225,7 +225,7 @@ constexpr double kLongestStand = 100.0;
 // again past it, instead of standing in its lane for a gap): 0xe860ff46388e0025 -> 0x59698830aeeb4bff. At 5 minutes
 // arrived 177 -> 177, standing 102 -> 105, mean speed 5.86 -> 5.85 m/s. The same failures (queues 2.86 -> 2.87 s a car,
 // Jumps 176 -> 174, #320).
-constexpr uint64_t kFiveMinuteStateHash = 0xa42cc6d2f32a2bd8ull;
+constexpr uint64_t kFiveMinuteStateHash = 0xb75acdb18e9305ddull;
 // THE SOAK'S LIMITS (thirty minutes, issues #265 and #284):
 // - THE LONGEST STAND: two of the lab's longest light cycles (kSoakStandCycles times RightOfWayCounts::longestCycle,
 //   92.8 s at six-approach junction 21 since #284: 185.6 s). The arithmetic: a car that arrives just as its turn's
@@ -871,7 +871,7 @@ TEST_CASE(level_traffic_lab_v2_drives) {
                     static_cast<unsigned long long>(pc.waitedInside), static_cast<unsigned long long>(pc.gaveWayOnALane),
                     d->board().most());
         // ANOTHER WAY (issue #284): drivers refused room for long that asked for a way avoiding that turn, and took one.
-        std::printf("    [lab-v2] another way: %llu drivers refused room for room_refused_another_way asked for one, %llu "
+        std::printf("    [lab-v2] another way: %llu drivers refused room where the wait could never end asked for one, %llu "
                     "took one\n",
                     static_cast<unsigned long long>(pc.askedAnotherWay), static_cast<unsigned long long>(pc.tookAnotherWay));
         // CONTACT AND CRASHES (sitting 7)

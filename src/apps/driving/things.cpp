@@ -85,6 +85,13 @@ void noticeWaited(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     about(*v.things, out);
 }
 
+void noticeThingStays(const DriverView& v, NoticeScratch&, NoticedFact& out) {
+    if (!v.things || !v.things->thing.found) return;
+    out.present = true;
+    out.yes = (v.things->thing.id & kCarThingBit) != 0 && v.things->thing.moves < kThingStillBelow;
+    about(*v.things, out);
+}
+
 void noticeRoomToPass(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.things || !v.things->thing.found) return;
     out.present = true;
@@ -474,6 +481,8 @@ bool registerThingFacts(FactRegistry& registry, std::vector<std::string>* proble
                          "how long the thing in my way has stood still there (s; 0 while it moves)"));
     specs.push_back(spec(kFactWaited, FactKind::Number, UnitFamily::Time, noticeWaited,
                          "how long I have stood behind the thing in my way (s; 0 while I move)"));
+    specs.push_back(spec(kFactThingStays, FactKind::YesNo, UnitFamily::Ratio, noticeThingStays,
+                         "the thing in my way will not move by itself: a car nobody drives, standing still"));
     FactSpec room = spec(kFactRoomToPass, FactKind::YesNo, UnitFamily::Ratio, noticeRoomToPass,
                          "there is room to go round the thing in my way, pass_clearance beside it");
     room.numbers.push_back(need(kNumberPassClearance, UnitFamily::Length));

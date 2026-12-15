@@ -32152,3 +32152,39 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 - Check-ins (`late`): 60–120 s slack, then again every 120–300 s.
 - `wait_before_another_way`: 15 s (8–30), how long a driver stands behind something in the way before looking for another way.
 
+## ADR-0708: Drivers decide on the facts at once, not after timers
+
+**Date:** 2026-12-14. **Glenn:** "I don't think we should artificially wait for things especially when it comes to agent decision making and especially while driving."
+
+**The rule.** A driver acts when the facts call for it, never after "stood N seconds" timers. Physical waits stay: a red light, a car ahead, a person crossing, a wreck being towed (30 s, ADR-0707).
+
+**What changed.** Three timers in the driving were replaced by the fact each one stood in for.
+
+1. **Something standing in the lane.** Before, a driver waited `wait_before_passing` (3 s) and then went round, or waited `wait_before_another_way` (15 s) and then looked for another way.
+   - A new fact, `thing_stays`: the thing is a car nobody drives (a wreck, a car left in the lane) and it stands still.
+   - On it, at once: go round where there's room, otherwise another way.
+   - A person, or a car someone drives, moves on, so the driver waits behind it (and sounds the horn) as the road makes it.
+   - Both numbers are gone from lab.lua. The facts `thing_stood` and `waited_for_it` stay for reading.
+2. **Refused room at a junction.** Before, a driver refused for `room_refused_another_way` (60 s) asked for another way, and took it only where its first turn showed green.
+   - Now it asks as soon as the wait can never end (`waitCanNeverEnd`: the stretch beyond is too short, there's a stop ahead it can't wait at, or the lights on the way through never let it through). It takes the new way whatever that light shows, since a red ends and this wait doesn't.
+   - It asks once per refused turn (`Trip::anotherWayFor`), so it doesn't search for a route every tick.
+   - Refused room behind a queue is a physical wait. A ring of such waits is broken (ADR-0705).
+   - The number is gone from lab.lua and the room reader.
+3. **Rings of waits** are broken as soon as they're found (`kRingBreakSeconds` 5 → 0). Rings are still looked for once a second. That's a cadence for what finding them costs, not a wait.
+
+**Found.** Two cars at a join can each follow the other: a ring of two "behind" arrows, which no rule can break (#427). It clears by itself in about 20 s. Until #427 is fixed, test_city_crowd holds "no ring at the end of the run" instead of "none unbroken".
+
+**Measured** (ci_town, 20 minutes at 4×):
+- No ring was seen at any minute's look; the ring breaker counted 20 rings, of which 9 were broken.
+- 1 crash. The lane-change "wait in a lane that ends" happened 7 times, with 1 crawl across.
+- Mean speed at minute 20 was 3.7 m/s, within the run-to-run spread of these probes (3.6–4.1).
+
+**Tests.** Driving unit tests 203/203. traffic_lab_v2 is re-pinned (`b75acdb18e9305dd`): arrived 177 and moving 194, the same as before. The brain lab's crash case passes.
+
+**Not changed here (the brain, not the driving):**
+- brain.lua `no_way` retries every 60 s.
+- Check-ins (`late`) have 60–120 s of slack.
+- `room_cycles_through` is a ratio, not a wait.
+
+Those are next under the same rule.
+

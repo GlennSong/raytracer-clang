@@ -199,12 +199,6 @@ rule_set = {
     -- programme between them (the light clock's owed work, ADR-0406).
     room_cycles_through = { 1.5, unit = "ratio",
       source = "[~] a guess to tune: once a cycle is coordinated; twice as long apart is a wait of two cycles at the first line" },
-    -- ANOTHER WAY (issue #284; design 9.6 point 2): a driver refused room at a junction's line, having asked there this
-    -- long, asks for a way from where it is that does not take that turn, and takes one if there is one (otherwise it
-    -- waits on); it asks again no sooner than this long after. A driver's choice of where to go, never a push through.
-    room_refused_another_way = { 60, unit = "s",
-      source = "[~] a guess to tune: about one of the lab's longer light cycles (the six-approach junctions run 89-93 s), so a car waits out at least most of a cycle before it gives up its turn" },
-
     -- THE MEASUREMENTS' NO-PROGRESS ROW (issue #284; the lab's judge, not a driving rule): a car on a trip that advanced
     -- less than progress_least over the last progress_window, and is not moving off, makes no progress; it is excused
     -- while what holds it still applies (a car ahead, a red, a car it gives way to). A car creeping a few centimetres
@@ -319,13 +313,6 @@ rule_set = {
     -- How slowly this person's comfortable gap shrinks while waiting at a line (gap_shrink is divided by it): a patient
     -- driver (2) waits twice as long before taking a smaller gap.
     patience = { usual = 1.0, low = 0.5, high = 2.0, unit = "ratio", source = "[~] a guess to tune" },
-    -- WHAT IS IN MY WAY (ADR-0451): how long this person waits behind something that stands still in the lane before
-    -- going round it, where there is room ...
-    wait_before_passing = { usual = 3.0, low = 1.5, high = 6.0, unit = "s",
-      source = "[~] a guess to put to Glenn: long enough to stop, sound the horn and see whether it moves" },
-    -- ... and, where there is no room, before looking for another way from where they are.
-    wait_before_another_way = { usual = 15.0, low = 8.0, high = 30.0, unit = "s",
-      source = "[~] a guess to put to Glenn: a person in the road gets a little while to move before the driver gives up its way" },
   },
 
   -- WHAT A DRIVER DOES with what it notices. Answers combine by fixed arithmetic (the nearest place to stop by, the
@@ -375,15 +362,13 @@ rule_set = {
     -- ... sound the horn at it, once, standing close behind it (Glenn: "it would be funny to also get a horn sound") ...
     { name = "horn at what stands in the way",
       when = { all = { "thing_ahead", "standing", { "thing_gap", "<", "horn_within" } } }, give = { action = "horn" } },
-    -- ... go round it where there is room, once I have stood behind it a while and it has not moved ...
-    { name = "go round it",
-      when = { all = { "thing_ahead", "room_to_pass", { "waited_for_it", ">=", "wait_before_passing" },
-                       { "thing_stood", ">=", "wait_before_passing" } } },
-      give = { pass = "swerve" } },
-    -- ... and where there is none, after longer, look for another way from where I am.
-    { name = "another way round it",
-      when = { all = { "thing_ahead", { "not", "room_to_pass" }, { "waited_for_it", ">=", "wait_before_another_way" },
-                       { "thing_stood", ">=", "wait_before_another_way" } } },
+    -- ... and when it will not move by itself (a car nobody drives: a wreck, a car left in the lane), at once (Glenn,
+    -- 2026-12-14: "I don't think we should artificially wait for things ... especially while driving"; ADR-0708): go
+    -- round it where there is room ...
+    { name = "go round it", when = { all = { "thing_ahead", "thing_stays", "room_to_pass" } }, give = { pass = "swerve" } },
+    -- ... and where there is none, look for another way from where I am. (A person, or a car someone drives, moves on:
+    -- the driver waits for it, as the road makes one wait, and sounds the horn.)
+    { name = "another way round it", when = { all = { "thing_ahead", "thing_stays", { "not", "room_to_pass" } } },
       give = { way = "another" } },
     -- CHANGE LANES FOR MY ROUTE (sitting 5): my route needs the lane beside, and there is a safe gap in it. With no gap,
     -- I keep to my lane; past my last chance I am routed again from it (the move step's, not a rule: I do not stop in a

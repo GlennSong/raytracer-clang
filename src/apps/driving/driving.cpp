@@ -2407,20 +2407,20 @@ void Driving::dropPlansForNewRoute(Trip& t) {
 }
 
 void Driving::askAnotherWay(Car& c, Trip& t) {
-    if (!(roomNumbers_.anotherWayAfter > 0) || !(step_ > 0)) return;
-    const double after = static_cast<double>(roomNumbers_.anotherWayAfter);
-    if (t.askedAnotherWayTick > 0 && static_cast<double>(tickCount_ - t.askedAnotherWayTick) * step_ < after) return;
-    // The nearest junction whose line its front has not passed: refused there, having asked that long?
+    // ON THE FACTS, AT ONCE (Glenn, 2026-12-14: no artificial waits; ADR-0708): a driver refused room at a junction's line
+    // where the wait can never end (the stretch beyond too short for it, a stop ahead it cannot wait at, lights on the way
+    // through that never let it through) asks for a way that does not take that turn -- once a turn. Refused room behind
+    // a queue, it waits as the road makes it (a ring of such waits is broken, ADR-0705). (It was: after 60 s refused.)
+    if (!waitCanNeverEnd(c)) return;
     const JunctionPlan* refused = nullptr;
     for (std::size_t k = 0; k < t.junctions.count && k < kMaxJunctionPlans; ++k) {
         const JunctionPlan& p = t.junctions.plans[k];
         if (!p.connector.valid() || p.startOdometer - c.odometer < -roomNumbers_.atLineWithin) continue;
-        if (p.room.state == RoomState::Refused && p.room.asked &&
-            static_cast<double>(tickCount_ - p.room.askedTick) * step_ >= after)
-            refused = &p;
+        if (p.room.state == RoomState::Refused && p.room.asked) refused = &p;
         break;
     }
-    if (!refused) return;
+    if (!refused || refused->connector == t.anotherWayFor) return;
+    t.anotherWayFor = refused->connector;
     t.askedAnotherWayTick = tickCount_;
     ++planCounts_.askedAnotherWay;
     // A way from where it is that does not take that turn (closed for this one search only).
@@ -2429,12 +2429,7 @@ void Driving::askAnotherWay(Car& c, Trip& t) {
     if (at == cls.closed.end() || *at != refused->connector) cls.closed.insert(at, refused->connector);
     Route route = routeFromWhereItIs(c, cls, t.destination);
     if (!route.found) return;   // no other way: it keeps its own and waits on (the measurements report a wait that cannot end)
-    // ... that it can take now: the first turn of the new way, where lights run there, shows green (a driver gives up its
-    // turn for one it sees it may take, not for another red; otherwise it waits on and asks again later).
-    const engine::PathId firstTurn = !route.turns.empty() ? route.turns[0].connector : route.endConnector;
-    if (lightsRun_ && firstTurn.valid() && lampAt(*roads_, rightOfWay_, firstTurn, clockSeconds_) != Lamp::Green &&
-        lampAt(*roads_, rightOfWay_, firstTurn, clockSeconds_) != Lamp::Dark)
-        return;
+    // (taken whatever its first turn's light shows: a red there ends, the wait here never does)
     route.vehicle = routeClass(c.vehicleClass, t.exactLane);   // later questions of the route see the class as it is
     ++planCounts_.tookAnotherWay;
     t.route = std::move(route);
