@@ -32244,6 +32244,13 @@ and train riders the SAE manikin (`buildSeatedOccupant`). Two kinds of person no
 - Gone: `carRiderGroups_` (one block body per vehicle model), `busDriverGroup_`, `busRiderGroup_`, and the manikin in
   the train. The manikin stays only as the no-kit fallback, the engine's own `vehicle:driver` and a Lua binding.
 
+- **The near physics cars too** (same day, Glenn: "I see block people on motorcycles and I saw them in cars"): the cars
+  nearest the camera are real physics vehicles, and VehicleSystem gave each the engine's seated figure. `Vehicle`
+  now carries a `driverLook` mesh; the near tier sets it to the look the city drew that car with (`driverLookMesh`,
+  the same `lookOf` hash), so the driver stays the same person as the car changes tiers. No look set: the engine's
+  figure, for the engine's own vehicles. `traffic?` also counts the cars at the wheel in reach whose model has no
+  cabin, and the fleet log warns of such models (none in ci_town).
+
 **Owed.**
 - The player's own body in a seat is still the block body, posed live (steering, pedalling): its own job.
 - A bicycle's rider uses the motorbike's `ride` pose (bars and pegs ~10 cm off a bicycle's); a `cycle` clip with turning

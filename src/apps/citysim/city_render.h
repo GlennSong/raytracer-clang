@@ -1,6 +1,7 @@
 #ifndef RAYTRACER_APPS_CITYSIM_CITY_RENDER_H
 #define RAYTRACER_APPS_CITYSIM_CITY_RENDER_H
 
+#include "../../hash.h"
 #include "../../engine/system.h"
 #include "../../engine/components.h"   // engine::AuthoredPlace (level-authored places)
 #include "city_car.h"      // CityCarBody, CityCarLink (entityCarDrawKey)
@@ -757,6 +758,7 @@ private:
     std::vector<char> carOpenSeat_;   // nothing round the driver (a convertible), by slot
     // The agents drawn see-through this bake (nearest the camera, with hysteresis).
     std::unordered_set<int> nearSwap_;
+    int nearNoCabin_ = 0;   // ...cars in its reach at the wheel whose model has no cabin to show (kept opaque, `traffic?`)
     // The draw keys of the cars on a trip with nobody seated in them (a far driver's, ADR-0517), this bake
     std::unordered_set<int> drivenEmpty_;
     // Somebody at the wheel of the car drawn under `key` (carAgentIds_): a seated person, or a far driver's car on a trip
@@ -803,6 +805,14 @@ private:
     // The variant a car of fleet slot `slot` and body `type` is drawn as when nobody is driving it (the sim's models:
     // CityCarModels::variantOf).
     int parkedVariant(int slot, VehicleType type) const { return sim_.poses().models.variantOf(slot, type); }
+public:
+    // THE PERSON AT A CAR'S WHEEL (ADR-0711): which of the looks (a pool) a car drawn under instance name `drawnId`
+    // gets -- the same while the city draws it and once it is a physics car (driverLookMesh, for the near tier)
+    static std::size_t lookOf(uint64_t drawnId, std::size_t pool) {
+        return engine::hashPair(static_cast<uint32_t>(drawnId), static_cast<uint32_t>(drawnId >> 32)) % pool;
+    }
+    engine::MeshHandle driverLookMesh(engine::World& world, const CityCarBody& body) const;
+private:
     // The seats of a car drawn as variant `v`: the driver's first, the front passenger's, the back bench's.
     bool seatsOfVariant(int v, std::vector<engine::Vec3>& seats) const;
     // debug ground rings, one per Agent::State (indexed by it)

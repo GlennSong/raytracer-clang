@@ -905,6 +905,9 @@ bool CityNearSystem::toPhysics(engine::World& world, engine::AssetManager& asset
     if (!v) return refuse("the engine made no Vehicle");
     v->startMoving = true;
     v->startVelocity = Vec3(heading.x * speed, 0, heading.y * speed);
+    // the same person at the wheel as while the city drew it (a kit person, ADR-0711), not the engine's figure (the
+    // city's look groups hold the mesh for the city's life)
+    v->driverLook = city_.driverLookMesh(world, *body);
     engine::AgentDriver ad;
     ad.assistSteer = true;
     ad.command = engine::DriverCommand::toward(middle, heading, speed);

@@ -248,6 +248,17 @@ bool CityRenderSystem::clockIsDark(Real clockHours) {
     return clockHours < kHeadlightDawn || clockHours > kHeadlightDusk;
 }
 
+engine::MeshHandle CityRenderSystem::driverLookMesh(engine::World& world, const CityCarBody& body) const {
+    const int v = parkedVariant(body.slot, body.type);
+    const bool bars = v >= 0 && v < static_cast<int>(carSeatGeom_.size()) && !carSeatGeom_[static_cast<std::size_t>(v)].wheel;
+    const std::vector<Entity>& pool = bars ? riderLooks_ : driverLooks_;
+    if (pool.empty()) return engine::MeshHandle{};
+    // (the name its instance is drawn under while the city draws it: bakeMoving's)
+    const uint64_t drawn = kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8);
+    const InstanceGroup* g = world.get<InstanceGroup>(pool[lookOf(drawn, pool.size())]);
+    return g ? g->mesh : engine::MeshHandle{};
+}
+
 bool CityRenderSystem::carOccupied(int ai) const {
     if (ai < 0 || ai >= static_cast<int>(sim_.agents().size())) return false;
     const Agent& a = sim_.agents()[static_cast<std::size_t>(ai)];
@@ -1427,6 +1438,14 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                      << " tris/car avg; " << midCount << " mid-range bodies, "
                      << midTriangles / std::max(1, midCount) << " tris avg; " << farCount << " far stand-ins, "
                      << farTriangles / std::max(1, farCount) << " tris avg";
+        {   // (which models can be seen into: a model with no cabin keeps opaque glass, its driver unseen)
+            std::string none;
+            for (std::size_t v = 0; v < carInteriorGroups_.size(); ++v)
+                if (!carInteriorGroups_[v].valid() && v < carHasDriver_.size() && carHasDriver_[v] &&
+                    !(v < carSeatGeom_.size() && !carSeatGeom_[v].wheel))
+                    none += " " + std::to_string(v) + (v < carDrivable_.size() ? "(" + carDrivable_[v] + ")" : "");
+            if (!none.empty()) LOG_WARN << "[citysim] fleet: no cabin to see into (driver never seen) in slots" << none;
+        }
     }
     pedGroup_ = world.create();
     { InstanceGroup g; g.mesh = pedMesh; g.material = pedMaterial();
@@ -3081,6 +3100,7 @@ void CityRenderSystem::syncGroups(World& world) {
             constexpr Real kNearIn = 50.0, kNearOut = 58.0;
             constexpr std::size_t kNearCount = 12;
             std::vector<std::pair<Real, int>> cand;
+            int noCabin = 0;
             if (haveSwapCentre_ || sim_.hasTierCenter()) {
                 const Vec2 c = haveSwapCentre_ ? swapCentre_ : sim_.tierCenter();
                 for (std::size_t v = 0; v < cars.size() && v < carSeeInto_.size(); ++v) {
@@ -3093,13 +3113,16 @@ void CityRenderSystem::syncGroups(World& world) {
                         // (where the car is drawn: a household car's driver is not where the car is, ADR-0444)
                         const Mat4& xf = cars[v]->transforms[k];
                         const Real d = (Vec2(xf.m[0][3], xf.m[2][3]) - c).length();
-                        if (d < (nearSwap_.count(ai) ? kNearOut : kNearIn)) cand.push_back({d, ai});
+                        if (d >= (nearSwap_.count(ai) ? kNearOut : kNearIn)) continue;
+                        if (!carInteriorGroups_[v].valid()) { ++noCabin; continue; }   // (nothing to see in: kept opaque)
+                        cand.push_back({d, ai});
                     }
                 }
             }
             std::sort(cand.begin(), cand.end());
             nearSwap_.clear();
             for (std::size_t i = 0; i < cand.size() && i < kNearCount; ++i) nearSwap_.insert(cand[i].second);
+            nearNoCabin_ = noCabin;
         }
         for (std::size_t v = 0; v < cars.size() && v < carGlassGroups_.size(); ++v) {
             if (!cars[v]) continue;
@@ -3170,7 +3193,7 @@ void CityRenderSystem::syncGroups(World& world) {
                 // trip (moving); at rest the person is indoors and the car stands empty
                 if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
-                if (InstanceGroup* g = pool[engine::hashPair(static_cast<uint32_t>(body), static_cast<uint32_t>(body >> 32)) % pool.size()])
+                if (InstanceGroup* g = pool[lookOf(body, pool.size())])
                     g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
             }
         }
@@ -4408,11 +4431,11 @@ void CityRenderSystem::update(engine::FrameContext& ctx) {
                 };
                 for (Entity g : riderLooks_) count(ctx.world.get<InstanceGroup>(g), riders);
                 for (Entity g : driverLooks_) count(ctx.world.get<InstanceGroup>(g), drivers);
-                char rb[320];
+                char rb[480];
                 std::snprintf(rb, sizeof(rb),
                               "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m); drivers seen at the wheel %d (cars seen into "
-                              "%zu), nearest %.1f %.1f %.1f (%.0f m) facing %.2f %.2f",
-                              riders.n, riders.at.x, riders.at.y, riders.at.z, riders.n ? riders.d : -1.0, drivers.n, nearSwap_.size(),
+                              "%zu; %d more at the wheel in reach whose model has no cabin), nearest %.1f %.1f %.1f (%.0f m) facing %.2f %.2f",
+                              riders.n, riders.at.x, riders.at.y, riders.at.z, riders.n ? riders.d : -1.0, drivers.n, nearSwap_.size(), nearNoCabin_,
                               drivers.at.x, drivers.at.y, drivers.at.z, drivers.n ? drivers.d : -1.0, drivers.facing.x, drivers.facing.y);
                 answers_.set("traffic?", std::string(tb) + pileWho + rb);
             }

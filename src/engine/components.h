@@ -705,6 +705,9 @@ struct Vehicle {
     // The manual headlight switch (ADR-0059); `driverModel` is the occupant shown in the seat while occupied.
     bool lightsOn = false;               // manual switch: forces headlights ON
     Entity driverModel;                  // driver capsule (stowed when unoccupied)
+    // WHO SITS AT ITS WHEEL, as a mesh (origin on the hip point, facing +Z), set by whoever made the car before
+    // VehicleSystem builds it (the city: one of its kit people, ADR-0711). None: the engine's seated figure.
+    MeshHandle driverLook;
 
     // Lamp state, so the player's car behaves like the city's traffic rather than
     // having only a manual headlight toggle: headlights come on at dusk, brake
