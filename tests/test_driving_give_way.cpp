@@ -341,7 +341,11 @@ struct Sim {
     std::map<uint32_t, bool> gotGoing, stoppedAfterMoving;  // per car: it reached 3 m/s; it came to rest after that
     std::set<uint32_t> dithered;                            // cars whose card was shown for changing their mind twice
     std::map<uint32_t, bool> restedAtLine;                  // per car: it came to rest at a junction's line
-    std::vector<WaitLoop> loops;                            // every loop the wait-for graph showed
+    std::vector<WaitLoop> loops;                            // every loop the wait-for graph showed, standing at two looks
+    // running (a second apart): a ring of give-ways forms for an instant when cars reach their lines in one tick, and
+    // the ring breaker waves one through at once (ADR-0712) -- one still there a second later is the fault
+    std::set<std::vector<uint32_t>> lastLook;
+    uint64_t loopsSeenOnce = 0;
     uint64_t noReason = 0;
     uint64_t arrived = 0;
     bool lightsOn = false;
@@ -543,13 +547,23 @@ struct Sim {
         if (d.tickCount() % 60 == 0) {
             const WaitReport r = d.waitReport();
             noReason += r.noReason.size();
+            std::set<std::vector<uint32_t>> thisLook;
             for (const WaitLoop& l : r.loops) {
+                std::vector<uint32_t> key;
+                for (const CarId car : l.cars) key.push_back(car.index);
+                std::sort(key.begin(), key.end());
+                thisLook.insert(key);
+                if (!lastLook.count(key)) {
+                    ++loopsSeenOnce;
+                    continue;
+                }
                 loops.push_back(l);
                 if (std::getenv("RT_GIVE_WAY_OVERLAP_CARDS")) {   // ... and a loop's cards, each time it is seen
                     std::printf("---- loop t=%.2f\n%s", d.clockSeconds(), d.describeWaiting(r).c_str());
                     for (const CarId car : l.cars) std::printf("%s", d.describeCar(car).c_str());
                 }
             }
+            lastLook.swap(thisLook);
             // RT_GIVE_WAY_DEBUG=<seconds>: every driven car's card at that second, for a person to read.
             const char* debug = std::getenv("RT_GIVE_WAY_DEBUG");
             if (debug && static_cast<uint64_t>(std::atof(debug) * 60 + 0.5) == d.tickCount()) {

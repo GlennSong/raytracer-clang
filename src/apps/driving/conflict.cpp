@@ -23,6 +23,7 @@ Side sideOf(const Announcement& a) {
     s.going = a.going;
     s.arrivalFixed = a.arrivalFixed;
     s.arrivalTick = a.arrivalTick;
+    s.waved = a.waved;
     return s;
 }
 
@@ -36,6 +37,7 @@ void gather(Side& a, const Side& b) {
     a.going = a.going || b.going;
     if (b.arrivalFixed && (!a.arrivalFixed || b.arrivalTick < a.arrivalTick)) a.arrivalTick = b.arrivalTick;
     a.arrivalFixed = a.arrivalFixed || b.arrivalFixed;
+    a.waved = a.waved || b.waved;
 }
 
 Answer firstIf(bool first) { return first ? Answer::First : Answer::Second; }
@@ -53,6 +55,7 @@ const char* questionName(Question q) {
     case Question::ArrivedFirst: return "arrived_first";
     case Question::Fallback: return "fallback";
     case Question::Hesitation: return "hesitation";
+    case Question::Waved: return "waved";
     }
     return "?";
 }
@@ -68,6 +71,7 @@ const char* questionWords(Question q) {
     case Question::ArrivedFirst: return "it reached its line first";
     case Question::Fallback: return "the table's fall-back puts it first";
     case Question::Hesitation: return "nothing else told us apart: one of us hesitated";
+    case Question::Waved: return "it was waved through: we were all giving way to each other in a ring";
     }
     return "?";
 }
@@ -146,6 +150,14 @@ Answer askHesitation(const Conflict& c) {
 }
 // ...asked BEFORE the fall-back when both already stand at their lines, having reached them in the same tick: the
 // fall-back is the law for cars still driving up, and among cars at their lines it can run in a ring.
+// WAVED THROUGH (ADR-0712): cars giving way to each other in a ring wait for ever -- each is right by its own pair, and
+// the ring is wrong. Drivers at such a standoff nod one through; the ring breaker picks it (Driving::breakRings). Asked
+// after the bodies (on it, cannot stop): a nod moves no car that is in the way.
+Answer askWaved(const Conflict& c) {
+    if (c.first.waved == c.second.waved) return Answer::NoAnswer;
+    return firstIf(c.first.waved);
+}
+
 Answer askTieAtLines(const Conflict& c) {
     if (!c.first.arrivalFixed || !c.second.arrivalFixed) return Answer::NoAnswer;
     return askHesitation(c);
@@ -154,6 +166,7 @@ Answer askTieAtLines(const Conflict& c) {
 const std::array<QuestionSpec, kAskedQuestions> kQuestions = {{
     {Question::OnIt, askOnIt},
     {Question::CannotStop, askCannotStop},
+    {Question::Waved, askWaved},
     {Question::CommittedFirst, askCommittedFirst},
     {Question::Table, askTable},
     {Question::Going, askGoing},

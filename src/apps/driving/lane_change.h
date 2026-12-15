@@ -103,9 +103,12 @@ constexpr Real kMergeWaitWithin = 5.0;
 // A driver waiting for a gap stops this much (m) before the last place a move across still fits: a stop is reached only
 // to within rounding, and a hair past that place no move ever fits again [~].
 constexpr Real kWaitLineSlack = 0.5;
-// THE LIVE TRAFFIC PICTURE (ADR-0712): a section's cars are counted as moving at least this (m/s) -- a jam is slow, not
-// for ever -- and a driver at rest takes another way only if it is this share quicker and saves this many seconds [~].
-constexpr Real kJamCrawl = 1.0;
+// THE LIVE TRAFFIC PICTURE (ADR-0712), measured by the cars that got through: a section's time is the running mean of theirs (each new one this
+// share of it), forgotten after this many seconds with nobody leaving; and a section counts as slow only if it takes this many times its free-flow time [~]
+constexpr Real kLiveMeanWeight = 0.3;
+constexpr Real kLiveForgetSeconds = 120.0;
+constexpr Real kLiveSlowerThanFree = 1.2;
+// A driver at rest takes another way only if it is this share quicker and saves this many seconds [~]
 constexpr Real kWayClearlyQuicker = 0.25;
 constexpr Real kWaySecondsSaved = 20.0;
 // A crawl across from rest at a lane's end (Driving::changeLanes) is no shorter than this many of the car's own lengths [~].

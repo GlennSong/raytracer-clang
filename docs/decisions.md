@@ -32300,8 +32300,35 @@ Glenn spotted it ("It's been sitting at the stop sign for minutes now"). Now eac
 ci_town, 8 minutes after loading: no rings, 2,168 drivers weighed their way at rest, 79 took a quicker one, and no
 car stood at the end of its way with a queue behind it. driving_tests 203/203.
 
+**Second pass, same day (Glenn: "fix the costs and show me").**
+- *Costs are measured, not guessed.* A section's live time is now the running mean of how long cars actually took to
+  get through it (red-light waits included), plus the longest any car still on it has been there. The first version
+  divided length by the cars' current speed, so a queue at a red light read as a jam and drivers dodged every light.
+- *A blocked turn costs what it has cost.* A driver at the head of its line, waiting on its own turn, counts the time
+  it has waited there as part of that turn's cost. It weighs again whenever its way has grown a quarter dearer since it
+  last looked, avoiding that turn and any turn it gave up on earlier in the same stop (without that, car 0 in
+  `room_27` flipped back to the turn into a full lane). Car 222 sat 230 s at a turn it could never make; it now leaves.
+- *Rings of give-ways are waved through.* The wait graph missed rings because a car held 0.1 m short of its stop reads
+  as "speeding up" for ever (`isWaiting`). Counted now, the junction 38 ring (cars 222, 316, bus 694) showed up at
+  once. Such a ring is a right-of-way standoff, so going round the block is the wrong cure: the ring breaker waves one
+  car through (the one that reached its line first, of those not held by a body in their way), a new resolver question
+  `waved` asked straight after the physical ones. Going round the block is kept for rings of space (jams).
+  `give_way_7`'s four-cars-at-once case forms such a ring for an instant; the test now fails on a ring still standing
+  a second later, not on one forming.
+- `driving?` names the last eight drivers who switched and the four slowest sections; the brain overlay draws the
+  newest switch's old way (red, dashed) and new way (green).
+
+**Seen, and not good yet.** In ci_town after about 12 sim-minutes: 226 quicker ways taken, but 296 of 695 cars waiting
+(163 on the first pass), and 9 rings of space nobody could break. Some new ways are long loops round several blocks:
+a section with one stuck car on it reads as 700 s. Those stuck cars are an older bug: a lone car whose known way ends
+part way along its lane ("the end of its way, 0.0 m ahead"; mopeds 569 and 284, motorcycle 688, jeep 202 -- moped 569
+in the same spot as yesterday, before any of this). Three of four are two-wheelers.
+
 **Owed.**
 - Why the pairwise right-of-way answers formed the junction 38 ring at all. Car 222 read car 85, held 0.1 m before
   its line, as "on the crossing point". That is the root; this ADR drives round it.
 - Re-choosing at each junction while moving, not only at rest.
+- The lone cars stuck at the end of their way (above): fix before judging whether re-routing helps.
+- Whether a car that changes route right at its line can enter before asking for room again (suspected, not shown).
+- physics_tests: near_tier no-way-past (#328) and near-crowd chassis hits (42, pinned 8) fail as before this change.
 - Measure how often a quicker way turns out slower (drivers following each other onto the same side street).

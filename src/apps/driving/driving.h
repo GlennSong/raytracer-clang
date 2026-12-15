@@ -98,6 +98,9 @@ struct Trip {
     engine::PathId anotherWayFor;
     // LOOKED THIS STOP (ADR-0712): come to rest, its driver has weighed its way against the traffic it sees (once a stop)
     bool lookedThisStop = false;
+    Real restSince = -1;     // ...when it came to rest (-1: moving)
+    Real weighedCost = 0;    // ...what its way cost when it last weighed it: it weighs again once that has grown
+    std::vector<engine::PathId> gaveUp;   // ...the turns it gave up on this stop, sorted: not taken again until it moves
     // A MISSED TURN (sitting 5): the lane it last passed its last chance to change lanes in, with no gap; routed again
     // from there, the other lanes of that stretch closed to the route (asked once from a lane, not again).
     engine::PathId missedOn;
@@ -508,6 +511,7 @@ public:
         uint64_t broken = 0;     // ... broken
         uint64_t unbroken = 0;   // looks at a ring old enough to break with no car in it waiting for room (a bug to look at)
         uint64_t wentAround = 0; // cars in a ring, or queued into one, that took another way round it (ADR-0712)
+        uint64_t waved = 0;      // rings of give-ways broken by waving one car through (ADR-0712)
     };
     const RingCounts& ringCounts() const { return ringCounts_; }
     // CHOOSING A WAY BY THE TRAFFIC (ADR-0712): drivers come to rest who weighed their way against the live traffic, and
@@ -515,10 +519,19 @@ public:
     struct WayChoiceCounts {
         uint64_t looked = 0;
         uint64_t switched = 0;
+        // the last few who took a quicker way: which car, when (sim seconds), and the seconds it expects to save
+        struct Switch {
+            CarId car;
+            Real at = 0, saved = 0;
+            std::vector<engine::Vec2> before, after;   // the way it had and the way it took, from its front (plan positions)
+        };
+        std::vector<Switch> recent;   // newest last, at most 8
     };
     const WayChoiceCounts& wayChoiceCounts() const { return wayChoiceCounts_; }
     // The live traffic picture: seconds to drive each section now (0: nobody on it, free flow), refreshed once a second
     const SectionSeconds& liveSectionSeconds() const { return liveSeconds_; }
+    // ...the slowest sections in it, in words: its time, the cars' running mean, and the car on it longest
+    std::string slowestSections(std::size_t count) const;
     bool isWreck(CarId car) const { return wrecks_.count(car) != 0; }
     bool crashStep() const { return crashesOn_; }
     // TRIPS ARRIVED, and the time they took against their routes' free-flow time when begun (a measure that compares two
@@ -670,7 +683,8 @@ private:
     // THE LIVE TRAFFIC PICTURE and the drivers who weigh their way against it (ADR-0712), once a second
     void seeTraffic();
     void weighWays();
-    Real secondsLeft(const Car& c, const Trip& t) const;   // the rest of its route, priced by the live picture
+    Real secondsLeft(const Car& c, const Trip& t) const;
+    std::vector<engine::Vec2> routeLine(const Car& c, const Route& r, uint32_t fromLeg) const;   // for drawing it   // the rest of its route, priced by the live picture
     void queueEvent(EventKind kind, CarId car, TripId trip, PersonId person);
     // Each record's trip (a null handle for a car not on one), by its place in cars_: walks cars_ and tripOfCar_
     // side by side, both in car-id order.
@@ -881,7 +895,22 @@ private:
     void breakRings();
     RingCounts ringCounts_;
     WayChoiceCounts wayChoiceCounts_;
+    std::set<CarId> waved_;   // waved through a ring of give-ways, until it moves off (ADR-0712)
     SectionSeconds liveSeconds_;
+    // (the live picture's measuring: each section's running mean of the seconds cars took to get through it, and when
+    // the last one left; and per car, the section it is on and since when)
+    struct SectionClock {
+        Real mean = 0;
+        Real lastExit = -1e9;
+    };
+    struct OnSection {
+        uint32_t section = 0xFFFFFFFFu;   // (none)
+        Real entered = 0;
+        bool wholeOfIt = false;   // it came onto the section at its start, so its time there is the section's
+        bool seenBefore = false;
+    };
+    std::vector<SectionClock> sectionClock_;
+    std::map<uint32_t, OnSection> carOnSection_;
     std::map<std::vector<uint32_t>, uint64_t> ringsSeen_;   // each ring standing, by its car ids sorted: first seen (tick)
     std::set<std::pair<uint32_t, uint32_t>> touching_;   // the pairs of bodies touching last tick
     std::vector<PlanBody> crashBodies_;

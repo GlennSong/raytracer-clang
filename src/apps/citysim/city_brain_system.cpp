@@ -48,6 +48,8 @@ constexpr Real kLookNear = 6.0;
 constexpr Real kLookHeight = 1.0;
 const Vec3 kMarkerColour(1.00, 0.78, 0.16);   // the waypoint's gold (the trip lab's destination post)
 const Vec3 kWantedColour(1.00, 1.00, 1.00);   // the marker the followed resident wants to be at
+const Vec3 kWayHadColour(0.95, 0.15, 0.15);   // the way the last driver to take another way had (red, dashed)
+const Vec3 kWayTakenColour(0.20, 0.95, 0.30); // ...and the way it took (green)
 
 // A straight line from `a` to `b` in pieces no longer than kLineStep; `dashed`: kDash drawn, kDash left out.
 void pieces(engine::DebugDraw& debug, const Vec3& a, const Vec3& b, const Vec3& colour, bool dashed) {
@@ -264,6 +266,19 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         ctx.debug.circle(on(b.markers()[i].stand), Vec3(0, 1, 0), kMarkerRingRadius, colour);
         ctx.debug.line(foot, foot + Vec3(0, kPostHeight, 0), colour);
         ctx.debug.circle(foot + Vec3(0, kPostHeight, 0), Vec3(0, 1, 0), kMarkerRingRadius * 0.5, colour);
+    }
+    // THE LAST DRIVER WHO TOOK ANOTHER WAY (ADR-0712): the way it had, red and dashed, and the way it took, green, from
+    // its front; a post over the car
+    if (const driving::Driving* d = sim.drivingV2(); d && !d->wayChoiceCounts().recent.empty()) {
+        const driving::Driving::WayChoiceCounts::Switch& sw = d->wayChoiceCounts().recent.back();
+        for (std::size_t i = 1; i < sw.before.size(); ++i)
+            pieces(ctx.debug, on(sw.before[i - 1]) + Vec3(0, 0.3, 0), on(sw.before[i]) + Vec3(0, 0.3, 0), kWayHadColour, true);
+        for (std::size_t i = 1; i < sw.after.size(); ++i)
+            pieces(ctx.debug, on(sw.after[i - 1]) + Vec3(0, 0.6, 0), on(sw.after[i]) + Vec3(0, 0.6, 0), kWayTakenColour, false);
+        if (const driving::Car* car = d->car(sw.car); car && d->roads()) {
+            const Vec3 foot = on(d->roads()->pointAt(car->path, car->along));
+            ctx.debug.line(foot, foot + Vec3(0, 2 * kPostHeight, 0), kWayTakenColour);
+        }
     }
     if (!b.hasResident()) return;
 

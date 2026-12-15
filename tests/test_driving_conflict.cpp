@@ -113,6 +113,7 @@ Announcement drawAnnouncement(Draw& draw, uint32_t c, uint32_t p, uint64_t who, 
         a.arrivalTick = draw.below(4);
         a.cannotStop = draw.below(5) == 0;
         a.notGoing = draw.below(5) == 0;
+        a.waved = draw.below(8) == 0;
     }
     a.arriveIn = draw.below(4) == 0 ? Real(0) : Real(1 + draw.below(5));
     a.clearIn = a.arriveIn + 2;
@@ -184,7 +185,7 @@ TEST_CASE(conflict_1_the_questions_are_asked_in_the_written_order) {
     CHECK(!r.firstGoes && r.by == Question::OnIt);
     CHECK(kQuestions.size() == kAskedQuestions);
     // Undo the questions one at a time, from the top: each time the next question down decides.
-    const Question order[] = {Question::OnIt,  Question::CannotStop,   Question::CommittedFirst, Question::Table,
+    const Question order[] = {Question::OnIt,  Question::CannotStop,   Question::Waved, Question::CommittedFirst, Question::Table,
                               Question::Going, Question::ArrivedFirst, Question::Hesitation, Question::Fallback, Question::Hesitation};
     for (std::size_t q = 0; q < kAskedQuestions; ++q) CHECK(kQuestions[q].question == order[q]);
     Conflict c = base;

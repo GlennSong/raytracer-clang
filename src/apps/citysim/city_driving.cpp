@@ -742,17 +742,27 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
                   static_cast<unsigned long long>(k.wrecks), static_cast<unsigned long long>(k.cleared));
     // RINGS OF WAITS (ADR-0705): seen, broken (a car let into what room there was), and looks at one it could not break
     const driving::Driving::RingCounts& rc = d.ringCounts();
-    char g[160];
-    std::snprintf(g, sizeof g, "; rings of waits %llu, broken %llu, unbroken looks %llu, cars that went another way round "
-                  "one %llu",
+    char g[200];
+    std::snprintf(g, sizeof g, "; rings of waits %llu, broken %llu (%llu by waving one through), unbroken looks %llu, cars "
+                  "that went another way round one %llu",
                   static_cast<unsigned long long>(rc.seen), static_cast<unsigned long long>(rc.broken),
-                  static_cast<unsigned long long>(rc.unbroken), static_cast<unsigned long long>(rc.wentAround));
+                  static_cast<unsigned long long>(rc.waved), static_cast<unsigned long long>(rc.unbroken),
+                  static_cast<unsigned long long>(rc.wentAround));
     // ...and the drivers come to rest who weighed their way against the live traffic, and took a quicker one (ADR-0712)
     char wy[128];
     std::snprintf(wy, sizeof wy, "; ways weighed at rest %llu, quicker ways taken %llu",
                   static_cast<unsigned long long>(d.wayChoiceCounts().looked),
                   static_cast<unsigned long long>(d.wayChoiceCounts().switched));
-    return std::string(b) + l + w + g + wy;
+    std::string recent;
+    for (const driving::Driving::WayChoiceCounts::Switch& s : d.wayChoiceCounts().recent) {
+        char one[96];
+        std::snprintf(one, sizeof one, "%scar %llu at %.0f s (saves %.0f s)", recent.empty() ? " (last: " : ", ",
+                      static_cast<unsigned long long>(s.car.index), static_cast<double>(s.at), static_cast<double>(s.saved));
+        recent += one;
+    }
+    if (!recent.empty()) recent += ")";
+    recent += "; slowest: " + d.slowestSections(4);
+    return std::string(b) + l + w + g + wy + recent;
 }
 
 }  // namespace citysim
