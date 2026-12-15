@@ -183,6 +183,22 @@ TEST_CASE(trip_plan_a_way_ruled_out_is_not_taken) {
     CHECK(!p.options[1].possible);
 }
 
+// THE CAR COMES HOME (people.lua brain.outing; Glenn, 2026-12-15: "if they did drive to work, they have to drive home"):
+// a car on an outing with them is the trip's way even where walking would win; it is not, where it is not free.
+TEST_CASE(trip_plan_a_car_on_an_outing_is_the_way_even_where_a_walk_wins) {
+    const TripNetwork nav = longStreet().net();
+    const TravelCatalog cat = walkAndCar();
+    TripRequest r = goTo(220);   // (200 m: walking wins, as above)
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.vehicles[0].mustTake = true;
+    const TripPlan p = planTrip(nav, cat, r);
+    CHECK(p.valid() && p.choice()->mode == 1);
+    CHECK(!p.options[0].possible && p.options[0].why.find("it comes home") != std::string::npos);
+    std::printf("    %s\n", p.reason.c_str());
+    r.vehicles[0].free = false;   // (someone else has it: any way)
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+}
+
 TEST_CASE(trip_plan_a_walk_no_footpath_joins_is_no_option) {
     // two streets with nothing between them (each a T, as a road file with a junction gets a lane level): a
     // destination on the other one is no walk -- the walks' parts say so without routing (ADR-0689). A drive is still

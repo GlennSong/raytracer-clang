@@ -639,6 +639,24 @@ struct CityBrain::Impl {
         if (in != occupant.end() && in->second != carRef.id) return false;
         return !heldByAnother(space.id, who);
     }
+    // THE OUTING (people.lua brain.outing). AT HOME: their day last brought them home, or they stand within at_home_m
+    // of its door (no home known: always, and there are no outings)
+    bool atHome(AgentId who, Vec2 p) const {
+        if (who >= people.size() || people[who].homeMarker < 0 ||
+            static_cast<std::size_t>(people[who].homeMarker) >= markers.size())
+            return true;
+        if (people[who].atMarker == people[who].homeMarker && machine && !machine->agent(who).travelling()) return true;
+        const Real near = static_cast<Real>(sim.people().brain.outingAtHome);
+        return (markers[static_cast<std::size_t>(people[who].homeMarker)].stand - p).lengthSquared() <= near * near;
+    }
+    // ...and whether the trip `who` is making is the one home: their intent is their home's place
+    bool headedHome(AgentId who) const {
+        if (!machine || who >= people.size() || people[who].homeMarker < 0) return true;
+        return machine->agent(who).intentTarget == markerPlace(people[who].homeMarker, who).id;
+    }
+    // `who` has just left `c`: on a trip home, the outing is over; on any other, the car is on their outing until they
+    // bring it home
+    void noteOuting(Car c, AgentId who) { keptOf(c).outingOf = headedHome(who) ? brain::kNoAgent : who; }
     void leaveEverySpace(Car c) {
         const uint32_t number = numberOf(c);
         for (std::map<uint32_t, uint32_t>::iterator it = occupant.begin(); it != occupant.end();)
@@ -872,6 +890,15 @@ struct CityBrain::Impl::LabWorld : brain::World {
         if (who >= im.people.size() || im.people[who].household < 0) return has;
         if (!im.people[who].drives) return CarRef{};   // (a child, a student: no car is theirs)
         const Household& h = im.households[static_cast<std::size_t>(im.people[who].household)];
+        // THE OUTING: a car they left away from home is the one they plan with until it is home; out without one, no
+        // car is theirs until they are home
+        for (const uint32_t id : h.cars) {
+            CarRef ref;
+            ref.id = id;
+            const Car c = im.car(ref);
+            if (c.valid() && im.keptOf(c).outingOf == who) return ref;
+        }
+        if (!im.atHome(who, from)) return CarRef{};
         CarRef best;
         Real bestD2 = 0;
         for (const uint32_t id : h.cars) {
@@ -903,7 +930,9 @@ struct CityBrain::Impl::LabWorld : brain::World {
     }
     bool carFreeFor(CarRef ref, AgentId who) const override {
         const Car c = im.car(ref);
-        return c.valid() && (im.keptOf(c).heldBy == brain::kNoAgent || im.keptOf(c).heldBy == who);
+        // (a car on someone else's outing is theirs to bring home)
+        return c.valid() && (im.keptOf(c).heldBy == brain::kNoAgent || im.keptOf(c).heldBy == who) &&
+               (im.keptOf(c).outingOf == brain::kNoAgent || im.keptOf(c).outingOf == who);
     }
     bool claimCar(CarRef ref, AgentId who) override {
         engine::sim_phase::guard("claimCar");
@@ -911,6 +940,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         if (!c.valid()) return false;
         CityCarKept& k = im.keptOf(c);
         if (k.heldBy != brain::kNoAgent && k.heldBy != who) return false;
+        if (k.outingOf != brain::kNoAgent && k.outingOf != who) return false;
         k.heldBy = who;
         return true;
     }
@@ -941,6 +971,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
             im.standInSpaceNear(c, im.machine->whereIs(who, im.now()));
             ++im.counts.awayLeft;
         }
+        im.noteOuting(c, who);
         im.getOut(who, c);
         CityCarKept& k = im.keptOf(c);
         k.heldBy = brain::kNoAgent;
@@ -965,10 +996,23 @@ struct CityBrain::Impl::LabWorld : brain::World {
         if (!c.valid()) return;
         im.keptOf(c).standing = space;
         im.occupant[space.id] = ref.id;
+        {
+            Vec2 at;
+            if (im.positionOf(space, at)) im.noteOuting(c, who);
+        }
         im.getOut(who, c);
         if (im.keptOf(c).heldBy == who) im.keptOf(c).heldBy = brain::kNoAgent;
         im.unhold(who);
         im.tellHousehold(c, who);
+    }
+    bool carComesHome(AgentId who, CarRef ref, PlaceRef to) const override {
+        const Car c = im.car(ref);
+        if (!c.valid() || im.keptOf(c).outingOf != who) return false;
+        PlaceRef at;
+        Vec2 carAt, toAt;
+        if (!carStanding(ref, at) || !im.positionOf(at, carAt) || !im.positionOf(to, toAt)) return false;
+        const Real hop = static_cast<Real>(im.sim.people().brain.outingHop);
+        return (toAt - carAt).lengthSquared() > hop * hop;   // (a hop on foot from it leaves it where it stands)
     }
     bool kerbNear(PlaceRef door, CarRef ref, PlaceRef& out) const override {
         const std::vector<PlaceRef> near = im.spacesFor(door, im.classOf(ref), im.partOfCar(ref));
@@ -1490,6 +1534,7 @@ void CityBrain::Impl::towAway(Car c) {
     CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
+    k.outingOf = brain::kNoAgent;   // (towed home: nobody's outing)
     k.spaceFront = driving::PathPoint();
     Vec2 to = carPos(c);
     const int household = linkOf(c).household;
@@ -3657,6 +3702,24 @@ engine::KerbSpace CityBrain::carSpace(int who) const {
     const CityCarKept& k = im.keptOf(c);
     if (!im.onRoad(c) && k.heldBy != kOutsider && im.isSpace(k.standing)) im.spaces->spaceOf(k.standing, space);
     return space;
+}
+
+int CityBrain::carOuting(int who) const {
+    const int car = residentCar(who);
+    if (car < 0) return -1;
+    CarRef ref;
+    ref.id = static_cast<uint32_t>(car);
+    const Impl::Car c = impl_->car(ref);
+    if (!c.valid()) return -1;
+    const AgentId o = impl_->keptOf(c).outingOf;
+    return o == brain::kNoAgent ? -1 : static_cast<int>(o);
+}
+
+int CityBrain::carsOnOutings() const {
+    int n = 0;
+    for (const Impl::Car c : impl_->cars)
+        if (c.valid() && impl_->keptOf(c).outingOf != brain::kNoAgent) ++n;
+    return n;
 }
 
 std::string CityBrain::carSpaceName(int who) const {

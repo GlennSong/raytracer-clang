@@ -161,6 +161,14 @@ people.brain = {
   -- the rest. Never given up while a space is free anywhere in the last ring: a car left in a lane blocks the street.
   -- [~ estimates: 15 and 30 minutes' walk, then the whole of any town we have]
   parking = { reach = 600, looked_at = 512, residents_share = 0.75, further = { 1200, 2400, 20000 } },
+  -- THE OUTING (Glenn, 2026-12-15: "if they did drive to work, they have to drive home, so they can't just leave their
+  -- car parked somewhere and take a bus home"): from leaving home to getting back is one outing. Left home in the car,
+  -- every trip until the one home is made in it, but for a hop on foot: a trip ending within `hop_on_foot_m` of where
+  -- the car stands (lunch near work) leaves it there. Left without it, no car is theirs to take until they are home
+  -- (their day brought them there, or they stand within `at_home_m` of its door). The outing ends when the car is
+  -- parked on the trip home -- by where the trip was going, not by how near home the space is (a block of flats' cars
+  -- stand as much as the parking reach away). [~ estimates: ten minutes' walk; a street's length]
+  outing = { hop_on_foot_m = 800, at_home_m = 150 },
   traits = { has_board = 0.08, has_scooter = 0.05 },
   intent = "be_at",
 }

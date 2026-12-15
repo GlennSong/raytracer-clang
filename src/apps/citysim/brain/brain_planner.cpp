@@ -48,10 +48,20 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
             if (travel_.modes[i].ownVehicle) {
                 OwnedVehicle v{static_cast<int>(i), carPoint, leavePoint, isFree, ask.atTheWheel, world_.carClass(ask.car)};
                 v.onLane = ask.atTheWheel && world_.carOnLane(ask.car, v.lane);
+                v.mustTake = !ask.atTheWheel && isFree && world_.carComesHome(ask.agent, ask.car, ask.to);
                 req.vehicles.push_back(v);
             }
     }
-    const TripPlan trip = planTrip(nav_, travel_, req);
+    TripPlan trip = planTrip(nav_, travel_, req);
+    // (the car on an outing has no way there -- no route, a part of the roads it cannot leave: any way, rather than none)
+    if (!trip.valid()) {
+        bool had = false;
+        for (OwnedVehicle& v : req.vehicles) {
+            had = had || v.mustTake;
+            v.mustTake = false;
+        }
+        if (had) trip = planTrip(nav_, travel_, req);
+    }
     note.reason = trip.reason;
     if (!trip.valid()) {
         note.error = "no way there (" + trip.reason + ")";

@@ -718,6 +718,53 @@ TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
     checkDrove(r.watch);
 }
 
+// THE CAR COMES HOME (people.lua brain.outing; Glenn, 2026-12-15: "if they did drive to work, they have to drive
+// home"). Driven to work, the car is on the resident's outing. A hop on foot from it (a marker within the hop of where
+// it stands) is walked and leaves it there, still on the outing; home is driven, and the outing ends.
+TEST_CASE(level_brain_lab_the_car_comes_home_and_a_hop_is_walked) {
+    Run r;
+    if (!r.b) return;
+    citysim::CityBrain& b = *r.b;
+    std::string why;
+    CHECK(b.carOuting() == -1);
+    CHECK(b.goTo("work", &why));
+    CHECK(r.until([&] { return r.there("work"); }));
+    CHECK(stateNames(b).find("driving") != std::string::npos);
+    std::printf("    [brain-lab] the car at work stands %.0f m from home's marker\n",
+                static_cast<double>((r.car().pos - b.markers()[static_cast<std::size_t>(b.markerNamed("home"))].stand).length()));
+    CHECK(b.carOuting() == 0);
+    // a hop: the nearest other marker within the hop of where the car stands, if the lab has one
+    const Real hop = static_cast<Real>(r.sim().people().brain.outingHop);
+    const engine::Vec2 carAt = r.car().pos;
+    std::string hopTo;
+    Real best = hop;
+    for (const citysim::BrainMarker& m : b.markers())
+        if (m.name != "work" && m.name != "home" && (m.stand - carAt).length() < best) {
+            best = (m.stand - carAt).length();
+            hopTo = m.name;
+        }
+    if (!hopTo.empty()) {
+        const std::string spaceAtWork = b.carSpaceName();
+        CHECK(b.goTo(hopTo, &why));
+        r.run(1.0);
+        std::printf("    [brain-lab] the hop to %s (%.0f m from the car): plan \"%s\"\n", hopTo.c_str(),
+                    static_cast<double>(best), b.planText().c_str());
+        // (a hop lifts "the car comes home", it does not forbid the car: taken or not, it is still on the outing)
+        CHECK(r.until([&] { return r.there(hopTo); }));
+        CHECK(b.carOuting() == 0);
+        if (b.planText().find("car") == std::string::npos) CHECK(b.carSpaceName() == spaceAtWork);
+    } else {
+        std::printf("    [brain-lab] no marker within %.0f m of the car at work: the hop is not tried\n", static_cast<double>(hop));
+    }
+    CHECK(b.goTo("home", &why));
+    r.run(1.0);
+    std::printf("    [brain-lab] home: plan \"%s\"\n", b.planText().c_str());
+    CHECK(b.planText().find("car") != std::string::npos);
+    CHECK(r.until([&] { return r.there("home"); }));
+    CHECK(b.carOuting() == -1);
+    checkDrove(r.watch);
+}
+
 // EVERY SPACE NEAR THE DOOR TAKEN BEFORE THEY SET OFF (Glenn, 2026-12-15: "you can't really weigh parking. You wouldn't
 // know till you get there"; "get somewhere to park when they reach their destination"). The car is still the way
 // chosen -- nobody knows the kerbs are full -- and nearing work the driver looks further out than the parking reach,
@@ -920,8 +967,9 @@ TEST_CASE(level_brain_lab_six_residents_in_three_households) {
 // WHOEVER REACHES THE HOUSEHOLD'S CAR FIRST TAKES IT (design section 12). Ana and ben, of one household, are told at
 // once to be at far-apart places (`work`, east; `ramp`, by the east freeway ramps). Both plan with the car, which
 // is free and stands beside them. BEN reaches it first (his spot at `home` is the nearer to it by kStandApart) and drives off; ana finds it gone at the kerb and goes on foot. The car stays where ben parks it (by
-// `ramp`). Later ana, sent to `ramp`, is where the car is and takes it home; ben, left at `ramp`, then walks home,
-// since the car is no longer there.
+// `ramp`), ON BEN'S OUTING (ADR-0714; Glenn, 2026-12-15: "if they did drive to work, they have to drive home"). Ana,
+// sent to `ramp` where it stands, does not take it: she walks home, and ben drives it home. (Until ADR-0714 ana took it
+// home and ben walked.)
 TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     Run r;
     if (!r.b) return;
@@ -984,15 +1032,18 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     CHECK(b.goTo(kAna, "home", &why));
     r.step();
     std::printf("    [brain-lab] ana home from the ramp: %s (%s)\n", b.planText(kAna).c_str(), b.planReason(kAna).c_str());
-    CHECK(b.planText(kAna) == "walk>space s223 against 3, car>space s19 along 3, walk>home");
-    CHECK(r.until([&] { return r.there("home", kAna); }));
-    std::printf("    [brain-lab] t=%.1f ana: %s\n", r.seconds(), b.traceText(kAna).c_str());
-    CHECK(b.counts().boarded == 2u && b.counts().parkedInSpace == 2u && b.carSpaceName(kAna) == "s19 along 3");
-    // ...AND BEN, STILL AT THE RAMP, walks home: the car is no longer where he left it
+    CHECK(b.planText(kAna) == "walk>home");   // (the car is on ben's outing: not hers to take)
+    CHECK(b.carOuting(kAna) == kBen);
+    // ...AND BEN, STILL AT THE RAMP, drives it home: the outing ends
     CHECK(b.goTo(kBen, "home", &why));
     r.step();
     std::printf("    [brain-lab] ben home from the ramp: %s (%s)\n", b.planText(kBen).c_str(), b.planReason(kBen).c_str());
-    CHECK(b.planText(kBen) == "walk>home");
+    CHECK(b.planText(kBen) == "walk>space s223 against 3, car>space s19 along 3, walk>home");
+    CHECK(r.until([&] { return r.there("home", kAna) && r.there("home", kBen); }));
+    std::printf("    [brain-lab] t=%.1f ana: %s\n    [brain-lab] ben: %s\n", r.seconds(), b.traceText(kAna).c_str(),
+                b.traceText(kBen).c_str());
+    CHECK(b.counts().boarded == 2u && b.counts().parkedInSpace == 2u && b.carSpaceName(kBen) == "s19 along 3");
+    CHECK(b.carOuting(kBen) == -1);
     CHECK(r.holdFaults == 0);
     CHECK(r.riderApart == 0);   // (ADR-0445: every rider, every tick, where their car is)
     if (r.holdFaults > 0) std::printf("    [brain-lab] holds: %s\n", r.firstHoldFault.c_str());

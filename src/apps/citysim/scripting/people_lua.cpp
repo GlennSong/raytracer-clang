@@ -293,6 +293,13 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             lua_pop(L, 1);
         }
         lua_pop(L, 1);
+        lua_getfield(L, b, "outing");
+        if (lua_istable(L, -1)) {
+            k.outingHop = numField(L, lua_gettop(L), "hop_on_foot_m", k.outingHop);
+            k.outingAtHome = numField(L, lua_gettop(L), "at_home_m", k.outingAtHome);
+        }
+        lua_pop(L, 1);
+        if (k.outingHop <= 0 || k.outingAtHome <= 0) return bail("brain.outing: hop_on_foot_m and at_home_m must be above 0");
         lua_getfield(L, b, "traits");
         if (lua_istable(L, -1)) {
             const int tt = lua_gettop(L);

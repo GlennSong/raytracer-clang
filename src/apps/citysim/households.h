@@ -116,6 +116,11 @@ struct BrainPeopleRules {
     // space in each (m on foot from the door; people.lua brain.parking.further). Not in describe(): the dealing of
     // home spaces does not read it
     std::vector<double> parkingFurther;
+    // THE OUTING (people.lua brain.outing.hop_on_foot_m): a car left this far or less on foot from home is home; a trip
+    // ending this near where a car on an outing stands is a hop on foot (lunch near work), and leaves the car there
+    double outingHop = 800.0;
+    // ...and how near their home's door counts as at home, where a car not on an outing is theirs to take
+    double outingAtHome = 150.0;
     std::vector<std::pair<std::string, double>> traits;  // (travel.lua trait, share of people), by name
     std::string intent;                                  // brain.lua's `intents` row
     bool given = false;                                  // people.lua has the table

@@ -309,6 +309,10 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
     const OwnedVehicle* inHand = nullptr;
     for (const OwnedVehicle& ov : req.vehicles)
         if (ov.inHand && !inHand) inHand = &ov;
+    // ...AND ONE ON AN OUTING: the trip is made in it, no other way priced (an outing that left home in it ends in it)
+    const OwnedVehicle* mustTake = nullptr;
+    for (const OwnedVehicle& ov : req.vehicles)
+        if (ov.mustTake && ov.free && !mustTake) mustTake = &ov;
     // THE BEST SO FAR (weighted minutes of the possible options priced already), and the least a metre on foot can be
     // minded (the cheapest weight over speed of the ways on foot the person has): a ride whose walks in a straight line
     // at that, and its ride, cannot beat the best so far is never chosen (ties go to the earlier row), so its walks are
@@ -385,6 +389,8 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
             o.why = "no " + m.transit + " line";
         } else if (inHand && inHand->mode != mode) {
             o.why = "at the wheel of the " + cat.modes[static_cast<std::size_t>(inHand->mode)].name;
+        } else if (!inHand && mustTake && mustTake->mode != mode) {
+            o.why = "on an outing in the " + cat.modes[static_cast<std::size_t>(mustTake->mode)].name + ": it comes home";
         } else if (inHand) {
             o.possible = leg(mode, inHand->at, inHand->leaveAt, LegEnd::VehicleLeft) &&
                          footLeg(inHand->leaveAt, req.to, LegEnd::Door, "no route from where the " + m.name + " is left");

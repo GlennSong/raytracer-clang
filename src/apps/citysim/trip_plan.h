@@ -191,6 +191,10 @@ struct OwnedVehicle {
     // IN HAND ON THE ROAD: where it is on its lane (its drive is priced from there, not from the kerb lane beside `at`)
     bool onLane = false;
     engine::PathPoint lane;
+    // ON AN OUTING IN IT (people.lua brain.outing): they left home in it, and this trip is no hop on foot from where it
+    // stands, so the trip is made in it (the walk to it and from where it is left, as any drive) and no other way is
+    // priced: the car comes home.
+    bool mustTake = false;
 };
 
 struct TripRequest {

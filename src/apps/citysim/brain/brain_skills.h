@@ -103,6 +103,14 @@ public:
         (void)from;
         return has;
     }
+    // THE CAR COMES HOME (people.lua brain.outing): `who` left home in `car` and has not brought it back, and a trip to
+    // `to` is no hop on foot from where it stands. Then the trip is made in it. False (the default): any way.
+    virtual bool carComesHome(AgentId who, CarRef car, PlaceRef to) const {
+        (void)who;
+        (void)car;
+        (void)to;
+        return false;
+    }
     // THE CLASS A CAR IS DRIVEN AS (the driving's vehicle class): its drive is priced by a route found for that class.
     virtual uint32_t carClass(CarRef car) const {
         (void)car;

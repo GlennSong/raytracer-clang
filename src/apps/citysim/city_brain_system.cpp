@@ -114,7 +114,7 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
     ctx.commands->add("parking?", "parking?",
                       "How the residents' drives ended so far: parked in a space, the next free space asked for (a space "
                       "taken, or chosen nearing the door), of them found only further out than the parking reach, none "
-                      "free anywhere, and cars left standing on the road (should be none).",
+                      "free anywhere, cars left standing on the road (should be none), and cars on an outing now (ADR-0714).",
                       [this](const engine::ControlCommand&) {
                           const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
                           if (!b || !b->hasResident()) return std::string(kNoBrain);
@@ -122,9 +122,10 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                           char buf[320];
                           std::snprintf(buf, sizeof buf,
                                         "ok parked in a space %u (far, by the clock %u); next free space asked %u, found "
-                                        "only further out %u, none free anywhere %u; left on the road %u",
+                                        "only further out %u, none free anywhere %u; left on the road %u; cars on an "
+                                        "outing now %d of %zu",
                                         c.parkedInSpace, c.farParked, c.nextSpaces, c.spacesFurtherOut, c.noSpaceAnywhere,
-                                        c.leftInLane);
+                                        c.leftInLane, b->carsOnOutings(), b->cars().size());
                           return std::string(buf);
                       }, kOwner);
     ctx.commands->add("markers?", "markers?",

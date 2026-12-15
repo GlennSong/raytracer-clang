@@ -408,6 +408,11 @@ public:
     // outsider has it), and its name.
     engine::KerbSpace carSpace(int who = 0) const;
     std::string carSpaceName(int who = 0) const;
+    // Whose outing the car `who` would plan with is on (people.lua brain.outing): the resident who left it away from
+    // their home and has not brought it back (-1: nobody's; it is home)
+    int carOuting(int who = 0) const;
+    // How many of the households' cars are on an outing now (left away from home by someone not yet back with them)
+    int carsOnOutings() const;
     // The space held for a resident (not valid: none). Held only from when the car nears it (fluid days step 4).
     engine::KerbSpace heldSpace(int who = 0) const;
     // The space a resident's plan drives to: the end of its first car leg from the one under way (not valid: none). An

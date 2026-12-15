@@ -120,6 +120,10 @@ struct CityCarKept {
     // from there, so it never moves between the two. Not valid: it was put in its space some other way, and pulls out
     // from the space's own place.
     driving::PathPoint spaceFront;
+    // ON AN OUTING WITH (Glenn, 2026-12-15: "if they did drive to work, they have to drive home"): the resident who left
+    // it away from their home. Until they bring it home, every trip of theirs that is not a short hop from where it
+    // stands is made in it, and nobody else in the household takes it. kNoAgent: home, or nobody's outing.
+    brain::AgentId outingOf = brain::kNoAgent;
 };
 
 struct CityCarOnLane {

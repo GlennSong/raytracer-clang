@@ -32379,3 +32379,34 @@ on the road.
 **Owed.** People remembering where parking was bad (a per-person memory of searches, built only from what happened to
 them). The rest of the travel plan: choosing car or no car once per outing, traffic in the car estimate, a personal
 lean.
+
+## ADR-0714: The outing: a car taken from home comes home
+
+**Context.** Glenn, 2026-12-15: "if they did drive to work, they have to drive home, so they can't just leave their car
+parked somewhere and take a bus home (although in reality you could do that)." Each trip was planned on its own: from
+work, the bus could price cheaper than the walk back to the car, and the car stayed at work. The next morning it was
+not at home, so the bus won again. And a household car parked at work by one person was free for anyone else to drive
+off. This is step 2 of `~/.claude/plans/resident-travel-choice.md`.
+
+**Decision.** From leaving home to getting back is one *outing* (transport planners' "tour").
+- A car parked or left on any trip but the one home is on its driver's outing (`CityCarKept::outingOf`). Parked on the
+  trip home, the outing is over. *Where the trip was going* decides it, not how near home the space is: a block of
+  flats' cars stand up to the parking reach (600 m) from the door, and the brain lab's work is 655 m from home.
+- On an outing, the car is the one they plan with (`World::carOffered`), and a trip that is no hop on foot from where it
+  stands is made in it (`World::carComesHome` → `OwnedVehicle::mustTake`): walking to it and from where it is left, as
+  any drive, and no other way priced. A hop (the trip ends within people.lua `brain.outing.hop_on_foot_m`, 800 m, of
+  the car: lunch near work) prices every way as usual, and a walk leaves the car where it stands.
+- Nobody else in the household takes a car on someone's outing (`carFreeFor`, `claimCar`).
+- Out without a car, no car is offered until they are home: their day brought them there, or they stand within
+  `at_home_m` (150 m) of its door.
+- If the car on an outing has no way there at all (no route; a road part it cannot leave), the plan is made again
+  without the rule, rather than leave the person with no plan.
+- `parking?` shows how many cars are on an outing now.
+
+**Changed behaviour.** `level_brain_lab_whoever_reaches_the_household_car_first_takes_it`: ben drives the car to the
+ramp; ana, sent there, used to take it home and leave ben to walk. Now it is ben's to bring home, and ana walks.
+
+**Not modelled.** Leaving the car and coming back for it another day (Glenn: "in reality you could do that"). A far
+person (ADR-0516) follows the same rules through the same world calls.
+
+**Tests.** `trip_plan_a_car_on_an_outing_is_the_way_even_where_a_walk_wins`; `level_brain_lab_the_car_comes_home_and_a_hop_is_walked`.
