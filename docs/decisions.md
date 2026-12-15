@@ -32188,3 +32188,18 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 
 Those are next under the same rule.
 
+
+## ADR-0709: Drivers are drawn in the cars you look at
+
+**Date:** 2026-12-14. **Glenn:** "how come we don't see agents driving in cars?"
+
+**Why nobody was seen driving.** Three things, each enough on its own:
+1. **The swap followed the player, not the camera.** Cars have dark, reflective windows. Only the 12 moving cars nearest the "centre" switch to clear glass with the cabin and a driver inside, and the centre was the player. Flying the camera round the city, every car it looked at was far from the player. The swap now centres on the camera; when you play, the camera is on the player anyway.
+2. **Most cars had nobody recorded at the wheel.** A person far from the player isn't seated in their car, to save work (ADR-0517). The car still drives its trip, but with an empty driver slot, and the swap skipped it. In ci_town that was every one of the 612 moving cars. A car on a trip now counts as having somebody at the wheel for drawing, seated or not. The figure in the seat is nobody in particular, so nothing is lost.
+3. **The figure in the seat looked like upholstery.** Every car drew the bus driver: a figure sized for a bus seat's headroom, in the cars' half-metal paint. Metallic shading turned shirt and skin dull grey, and in a cabin's shade it read as part of the seats. Now every model but the bus draws its own figure, posed in that model's own seat by the player's seat rule (`seatedPose` with the model's `handling.seat`: hands on the wheel, feet on the pedals), in a person's matte material and an outfit by model. That's the same body the player is when driving that car (ADR-0252, ADR-0254). The bus keeps its driver in uniform, now matte too.
+
+**Asking about it.** `traffic?` now ends with the riders astride and the drivers seen at the wheel: how many, how many cars are seen into, and the nearest one's spot and facing, so a probe can aim a camera at a driver.
+
+**Measured** (ci_town, three spots away from the player): cars seen into went from 0 to 3–12 near the camera. Close shots show drivers through the windscreen of a convertible and a hatchback.
+
+**Not changed:** the swap still covers 12 cars within 50 m. Raising that should be measured against frame time first.

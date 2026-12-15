@@ -1368,7 +1368,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 Entity e = world.create();
                 InstanceGroup g;
                 g.mesh = assets->acquireMesh(engine::buildSeatedOccupant(op), key);
-                g.material = carMaterial();
+                // a person's matte cloth and skin, as every walker and rider: in the car's half-metal paint they read as
+                // grey upholstery in the shade of a cabin, and nobody was seen driving (2026-12-14)
+                g.material = pedMaterial();
                 g.renderLayer = engine::LayerSim;
                 g.drawClass = engine::DrawClass::SimBody;
                 g.drawDistance = 160.0;   // a face in a window: gone by a block
@@ -1401,12 +1403,16 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 return v >= 0 && v < static_cast<int>(carSeatPlans_.size()) ? &carSeatPlans_[static_cast<std::size_t>(v)] : nullptr;
             });
         }
-        // RIDERS ASTRIDE (a motorcycle, a moped): a slot whose seat has bars draws its own rider, posed by the
-        // player's seat rule (seatedPose: hands on the grips, feet on the pegs, the seat's lean) -- the same body the
-        // player rides in, so an NPC bike and the one you drop agree. Nothing to see through: always drawn on a trip.
+        // RIDERS AND DRIVERS IN THEIR OWN SEATS: every slot but a bus draws its own figure at the wheel, posed by the
+        // player's seat rule (seatedPose: hands on the grips or the wheel, feet on the pegs or the pedals, the seat's
+        // lean) -- the same body the player is in that vehicle, so an NPC's car or bike and the one you take agree. A
+        // bike's has nothing to see through (always drawn on a trip); a car's is drawn when it is seen into. (Cars drew
+        // the bus driver until 2026-12-14: a figure sized for a bus seat's headroom, in the cars' metal paint -- grey
+        // upholstery to the eye, and nobody was seen driving.) A bus keeps its driver in uniform (busDriverGroup_).
         carRiderGroups_.assign(carGroups_.size(), Entity{});
         for (std::size_t v = 0; assets && v < carGroups_.size() && v < carSeatGeom_.size(); ++v) {
-            if (carSeatGeom_[v].wheel || v >= carHasDriver_.size() || !carHasDriver_[v]) continue;
+            if (v >= carHasDriver_.size() || !carHasDriver_[v]) continue;
+            if (std::find(busVariants_.begin(), busVariants_.end(), static_cast<int>(v)) != busVariants_.end()) continue;
             InstanceGroup g;
             g.mesh = assets->acquireMesh(engine::buildPosedPerson(engine::seatedPose(carSeatGeom_[v], {}, 0, 0, 1),
                                                                   static_cast<int>(v)),
@@ -4388,32 +4394,31 @@ void CityRenderSystem::update(engine::FrameContext& ctx) {
                 char tb[256];
                 std::snprintf(tb, sizeof(tb), "within 300 m: %d out of doors, %d indoors, %d out on the street",
                               nearPeds, nearIndoors, nearK);
-                // ...and the riders astride (a motorcycle's): how many are drawn, the nearest one's spot -- a probe aims there
-                int riders = 0; Vec3 riderAt(0, 0, 0); Real riderD = 1e30;
-                for (Entity re : carRiderGroups_)
-                    if (const InstanceGroup* rg = re.valid() ? ctx.world.get<InstanceGroup>(re) : nullptr)
-                        for (const Mat4& m : rg->transforms) {
-                            ++riders;
-                            const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]);
-                            const Real d = (Vec2(at.x, at.z) - cam).length();
-                            if (d < riderD) { riderD = d; riderAt = at; }
-                        }
-                char rb[128];
-                std::snprintf(rb, sizeof(rb), "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m)", riders, riderAt.x, riderAt.y,
-                              riderAt.z, riders ? riderD : -1.0);
-                // ...and the drivers drawn at the wheel (the near swap: clear glass, cabin and driver), the nearest one's spot
-                int drivers = 0; Vec3 driverAt(0, 0, 0); Real driverD = 1e30;
-                if (const InstanceGroup* dg = ctx.world.get<InstanceGroup>(busDriverGroup_))
-                    for (const Mat4& m : dg->transforms) {
-                        ++drivers;
+                // ...and the figures drawn in the seats: riders astride (a bike's) and drivers at the wheel (a car seen into,
+                // a bus), each with the nearest one's spot and which way it faces -- a probe aims there
+                struct Seated { int n = 0; Vec3 at{0, 0, 0}; Vec2 facing{0, 0}; Real d = 1e30; };
+                Seated riders, drivers;
+                const auto count = [&](const InstanceGroup* g, Seated& s) {
+                    if (!g) return;
+                    for (const Mat4& m : g->transforms) {
+                        ++s.n;
                         const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]);
                         const Real d = (Vec2(at.x, at.z) - cam).length();
-                        if (d < driverD) { driverD = d; driverAt = at; }
+                        if (d < s.d) { s.d = d; s.at = at; s.facing = Vec2(m.m[0][2], m.m[2][2]); }
                     }
-                char db[160];
-                std::snprintf(db, sizeof(db), "; drivers seen at the wheel %d (cars seen into %zu), nearest %.1f %.1f %.1f (%.0f m)", drivers,
-                              nearSwap_.size(), driverAt.x, driverAt.y, driverAt.z, drivers ? driverD : -1.0);
-                answers_.set("traffic?", std::string(tb) + pileWho + rb + db);
+                };
+                for (std::size_t v = 0; v < carRiderGroups_.size(); ++v)
+                    if (carRiderGroups_[v].valid())
+                        count(ctx.world.get<InstanceGroup>(carRiderGroups_[v]),
+                              v < carSeatGeom_.size() && carSeatGeom_[v].wheel ? drivers : riders);
+                count(ctx.world.get<InstanceGroup>(busDriverGroup_), drivers);
+                char rb[320];
+                std::snprintf(rb, sizeof(rb),
+                              "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m); drivers seen at the wheel %d (cars seen into "
+                              "%zu), nearest %.1f %.1f %.1f (%.0f m) facing %.2f %.2f",
+                              riders.n, riders.at.x, riders.at.y, riders.at.z, riders.n ? riders.d : -1.0, drivers.n, nearSwap_.size(),
+                              drivers.at.x, drivers.at.y, drivers.at.z, drivers.n ? drivers.d : -1.0, drivers.facing.x, drivers.facing.y);
+                answers_.set("traffic?", std::string(tb) + pileWho + rb);
             }
         }
         // THE OPEN SIGNS (storefronts stage 3): once a second, every window's sign lit while its place is open and
