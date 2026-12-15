@@ -2853,20 +2853,32 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         }
     }
     // THE REST, EVERY BAKE: the cars on a lane in the lanes' order, then those off one somebody is at the wheel of
-    const auto bakeMoving = [&](Entity e, const CityCarBody& body, const CityCarLink& link, const CityCarPose& pose, bool lane) {
+    drivenEmpty_.clear();
+    const auto bakeMoving = [&](Entity e, const CityCarBody& body, const CityCarLink& link, const CityCarPose& pose, bool lane,
+                                bool driven) {
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(cars.size()) || !cars[static_cast<std::size_t>(v)]) return;
         InstanceGroup* g = cars[static_cast<std::size_t>(v)];
         // (a car on a lane: its instance, where the lamps go, ADR-0569)
         if (lane) onLaneInstances_.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(g->transforms.size())});
         g->push(pose.body, kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
-        carAgentIds_[static_cast<std::size_t>(v)].push_back(entityCarDrawKey(body, link));
+        const int key = entityCarDrawKey(body, link);
+        carAgentIds_[static_cast<std::size_t>(v)].push_back(key);
+        // ON A TRIP WITH NOBODY SEATED: a far driver's (ADR-0517: a far person sits in no car, to save the work, but
+        // the brain has them driving it). Drawn with somebody at the wheel all the same -- the seated figure is
+        // nobody in particular -- or every car away from the player crossed town empty (Glenn, 2026-12-14: "how come
+        // we don't see agents driving in cars?")
+        if (driven && link.driver < 0) drivenEmpty_.insert(key);
         (void)e;
     };
     world.each<CityCarOnLane, CityCarBody, CityCarLink, CityCarPose>(
-        [&](Entity e, CityCarOnLane&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
+        [&](Entity e, CityCarOnLane& on, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            bakeMoving(e, body, link, pose, true, on.driven);
+        });
     world.each<CityBusOnClock, CityCarBody, CityCarLink, CityCarPose>(
-        [&](Entity e, CityBusOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
+        [&](Entity e, CityBusOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            bakeMoving(e, body, link, pose, true, false);
+        });
     std::size_t keep = 0;
     for (const Entity e : kept_.offLane) {
         const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;
@@ -2876,7 +2888,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         if (!pose || onLane(e) || keptStanding(*body, *link, false, v)) continue;   // (on a lane now, or unposed; not
                                                                                        // standing: checked above)
         kept_.offLane[keep++] = e;
-        bakeMoving(e, *body, *link, *pose, false);
+        bakeMoving(e, *body, *link, *pose, false, false);
     }
     kept_.offLane.resize(keep);
 }
@@ -3056,22 +3068,24 @@ void CityRenderSystem::syncGroups(World& world) {
     {
         InstanceGroup* drv = world.get<InstanceGroup>(busDriverGroup_);
         if (drv) drv->beginStep();
-        // THE NEAR SWAP (fleet v2): the kNearCount moving cars nearest the player, within kNearIn m (kept
+        // THE NEAR SWAP (fleet v2): the kNearCount moving cars nearest the camera, within kNearIn m (kept
         // until kNearOut, so a car at the edge does not flicker), draw clear glass, their cabin and driver.
+        // Centred on the camera, not the player (Glenn, 2026-12-14: flying the camera round the city showed no
+        // drivers at all, because the cars it looked at were all far from the player). Playing, the camera is on
+        // the player anyway. Before the first frame: the sim's centre.
         {
             constexpr Real kNearIn = 50.0, kNearOut = 58.0;
             constexpr std::size_t kNearCount = 12;
             std::vector<std::pair<Real, int>> cand;
-            if (sim_.hasTierCenter()) {
-                const Vec2 c = sim_.tierCenter();
+            if (haveSwapCentre_ || sim_.hasTierCenter()) {
+                const Vec2 c = haveSwapCentre_ ? swapCentre_ : sim_.tierCenter();
                 for (std::size_t v = 0; v < cars.size() && v < carSeeInto_.size(); ++v) {
                     if (!cars[v] || carSeeInto_[v]) continue;
                     // (from the standing cars' prefix on: nobody is at the wheel of any of those, ADR-0569)
                     const std::size_t from = v < kept_.standing.size() ? kept_.standing[v] : 0;
                     for (std::size_t k = from; k < carAgentIds_[v].size() && k < cars[v]->transforms.size(); ++k) {
                         const int ai = carAgentIds_[v][k];
-                        if (ai < 0) continue;
-                        if (!carOccupied(ai)) continue;   // a car left at the kerb is not swapped: nobody in it
+                        if (!atWheel(ai)) continue;   // a car left at the kerb is not swapped: nobody in it
                         // (where the car is drawn: a household car's driver is not where the car is, ADR-0444)
                         const Mat4& xf = cars[v]->transforms[k];
                         const Real d = (Vec2(xf.m[0][3], xf.m[2][3]) - c).length();
@@ -3119,7 +3133,7 @@ void CityRenderSystem::syncGroups(World& world) {
                 const int ai = k < ids.size() ? ids[k] : -1;
                 // near-swapped only when the slot HAS a cabin to show (a kit body without one keeps its glass
                 // opaque rather than showing an empty shell through clear glass)
-                const bool seen = always || (ai >= 0 && nearSwap_.count(ai) && cabin);
+                const bool seen = always || (nearSwap_.count(ai) && cabin);
                 if (seen) {
                     if (clear) clear->push(xf, body | 1);
                     if (cabin) cabin->push(xf, body | 2);
@@ -3145,13 +3159,12 @@ void CityRenderSystem::syncGroups(World& world) {
             if (!hasDriver) continue;
             for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
-                if (ai < 0) continue;   // a car with nobody at its wheel: nobody aboard
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
                 const Mat4& xf = cars[v]->transforms[k];
                 // NOBODY SITS IN A PARKED CAR (Glenn: "npc bodies sitting dormant in their parked cars ... They should
                 // either be in a house dormant or disappeared"): a driver is in the seat only while the car is on a
                 // trip (moving); at rest the person is indoors and the car stands empty
-                if (!carOccupied(ai)) continue;
+                if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
                 if (rider || drv) (rider ? rider : drv)->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
             }
@@ -4253,6 +4266,9 @@ void CityRenderSystem::measureJitter(engine::FrameContext& ctx) {
 }
 
 void CityRenderSystem::update(engine::FrameContext& ctx) {
+    // where the camera is, for the near swap (drivers drawn in the cars nearest what you are looking at)
+    swapCentre_ = Vec2(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    haveSwapCentre_ = true;
     feedGpuCrowd(ctx);
     // the OPEN signs' staff: a thirtieth of them asked "at work?" each frame (dealOpenSigns counts the flags)
     if (built_ && !signedStaff_.empty()) {
@@ -4385,7 +4401,19 @@ void CityRenderSystem::update(engine::FrameContext& ctx) {
                 char rb[128];
                 std::snprintf(rb, sizeof(rb), "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m)", riders, riderAt.x, riderAt.y,
                               riderAt.z, riders ? riderD : -1.0);
-                answers_.set("traffic?", std::string(tb) + pileWho + rb);
+                // ...and the drivers drawn at the wheel (the near swap: clear glass, cabin and driver), the nearest one's spot
+                int drivers = 0; Vec3 driverAt(0, 0, 0); Real driverD = 1e30;
+                if (const InstanceGroup* dg = ctx.world.get<InstanceGroup>(busDriverGroup_))
+                    for (const Mat4& m : dg->transforms) {
+                        ++drivers;
+                        const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]);
+                        const Real d = (Vec2(at.x, at.z) - cam).length();
+                        if (d < driverD) { driverD = d; driverAt = at; }
+                    }
+                char db[160];
+                std::snprintf(db, sizeof(db), "; drivers seen at the wheel %d (cars seen into %zu), nearest %.1f %.1f %.1f (%.0f m)", drivers,
+                              nearSwap_.size(), driverAt.x, driverAt.y, driverAt.z, drivers ? driverD : -1.0);
+                answers_.set("traffic?", std::string(tb) + pileWho + rb + db);
             }
         }
         // THE OPEN SIGNS (storefronts stage 3): once a second, every window's sign lit while its place is open and

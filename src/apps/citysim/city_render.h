@@ -746,15 +746,21 @@ private:
     std::vector<engine::Entity> carGlassGroups_;
     // FLEET V2 GLASS. Per slot: the same glass OPAQUE with a reflective glass material (traffic at large),
     // the cabin apart from the shell, and whether the slot is always seen into (the bus). An ordinary car
-    // near the player draws clear glass + cabin + driver instead of the opaque glass (the near swap).
+    // near the camera draws clear glass + cabin + driver instead of the opaque glass (the near swap).
     std::vector<engine::Entity> carGlassOpaqueGroups_;
+    engine::Vec2 swapCentre_;        // where the camera was at the last frame: the near swap's centre
+    bool haveSwapCentre_ = false;
     std::vector<engine::Entity> carInteriorGroups_;
     std::vector<engine::MeshHandle> carGlassMesh_, carCabinMesh_;
     std::vector<char> carSeeInto_;
     std::vector<float> carGlassOpacity_;
     std::vector<char> carOpenSeat_;   // nothing round the driver (a convertible), by slot
-    // The agents drawn see-through this bake (nearest the player, with hysteresis).
+    // The agents drawn see-through this bake (nearest the camera, with hysteresis).
     std::unordered_set<int> nearSwap_;
+    // The draw keys of the cars on a trip with nobody seated in them (a far driver's, ADR-0517), this bake
+    std::unordered_set<int> drivenEmpty_;
+    // Somebody at the wheel of the car drawn under `key` (carAgentIds_): a seated person, or a far driver's car on a trip
+    bool atWheel(int key) const { return key >= 0 ? carOccupied(key) : drivenEmpty_.count(key) != 0; }
     std::vector<engine::Vec3> carDriverSeat_;
     std::vector<engine::Vec3> carRearHip_;   // per slot: the back bench's hip point (its middle), where carHasRear_
     std::vector<char> carHasRear_;
