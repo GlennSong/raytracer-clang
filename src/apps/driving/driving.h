@@ -96,9 +96,17 @@ struct Trip {
     // where the wait can never end (0: never), and the turn it asked to avoid -- asked once a turn, not every decision.
     uint64_t askedAnotherWayTick = 0;
     engine::PathId anotherWayFor;
+    // LOOKED THIS STOP (ADR-0712): come to rest, its driver has weighed its way against the traffic it sees (once a stop)
+    bool lookedThisStop = false;
     // A MISSED TURN (sitting 5): the lane it last passed its last chance to change lanes in, with no gap; routed again
     // from there, the other lanes of that stretch closed to the route (asked once from a lane, not again).
     engine::PathId missedOn;
+    // ...asked once a lane UNDER ONE ROUTE: every new route counts up `routeSerial`, and the ask is spent only while the
+    // route is the one it chose (`missedRoute`). Another way taken since -- round a ring, round a full junction, past a
+    // jam -- may want a move across again, and the driver may ask again (ci_town's car 65 stood at its lane's end for
+    // good, its rescue spent on an older route: ADR-0712)
+    uint32_t routeSerial = 0;
+    uint32_t missedRoute = 0;
     // ...and nothing led on from that lane: the driver waits in it for a gap (LaneChangeView::mustWait) until it moves
     // across or is routed again.
     bool waitToChange = false;
@@ -499,8 +507,18 @@ public:
         uint64_t seen = 0;       // rings seen (each once, however long it stood)
         uint64_t broken = 0;     // ... broken
         uint64_t unbroken = 0;   // looks at a ring old enough to break with no car in it waiting for room (a bug to look at)
+        uint64_t wentAround = 0; // cars in a ring, or queued into one, that took another way round it (ADR-0712)
     };
     const RingCounts& ringCounts() const { return ringCounts_; }
+    // CHOOSING A WAY BY THE TRAFFIC (ADR-0712): drivers come to rest who weighed their way against the live traffic, and
+    // those who took a quicker one
+    struct WayChoiceCounts {
+        uint64_t looked = 0;
+        uint64_t switched = 0;
+    };
+    const WayChoiceCounts& wayChoiceCounts() const { return wayChoiceCounts_; }
+    // The live traffic picture: seconds to drive each section now (0: nobody on it, free flow), refreshed once a second
+    const SectionSeconds& liveSectionSeconds() const { return liveSeconds_; }
     bool isWreck(CarId car) const { return wrecks_.count(car) != 0; }
     bool crashStep() const { return crashesOn_; }
     // TRIPS ARRIVED, and the time they took against their routes' free-flow time when begun (a measure that compares two
@@ -648,7 +666,11 @@ private:
     Car* findPlaced(CarId id);
     // The route for a placed car from its front to `to`, for its class.
     Route routeFor(const Car& c, const PathPoint& to, bool exactLane) const;
-    Route routeFromWhereItIs(const Car& c, RouteClass cls, const PathPoint& to) const;
+    Route routeFromWhereItIs(const Car& c, RouteClass cls, const PathPoint& to, const SectionSeconds* live = nullptr) const;
+    // THE LIVE TRAFFIC PICTURE and the drivers who weigh their way against it (ADR-0712), once a second
+    void seeTraffic();
+    void weighWays();
+    Real secondsLeft(const Car& c, const Trip& t) const;   // the rest of its route, priced by the live picture
     void queueEvent(EventKind kind, CarId car, TripId trip, PersonId person);
     // Each record's trip (a null handle for a car not on one), by its place in cars_: walks cars_ and tripOfCar_
     // side by side, both in car-id order.
@@ -727,6 +749,11 @@ private:
     // way from where it is that does not take that turn. Found, the trip takes it (its plans dropped, as any new route);
     // not found, it keeps its way and waits on. Never a push through: the car only ever changes where it means to go.
     void askAnotherWay(Car& c, Trip& t);
+    // A way from where it is that does not take `turn` (closed for this one search), taken if there is one: true. Once a
+    // turn (Trip::anotherWayFor). The shared tail of every "another way".
+    bool takeWayAvoiding(Car& c, Trip& t, engine::PathId turn);
+    // The turn a car is about to take: its first junction plan it has not passed the line of (none: invalid).
+    engine::PathId nextTurn(const Car& c, const Trip& t) const;
     // Closes to each class's routes the turns it could never (or too seldom) be granted room through (room.h
     // turnsClosedForRoom; none without the room step). Run when the rules or the vehicle classes are handed over.
     void closeTurnsForRoom();
@@ -853,6 +880,8 @@ private:
     std::map<CarId, Wreck> wrecks_;
     void breakRings();
     RingCounts ringCounts_;
+    WayChoiceCounts wayChoiceCounts_;
+    SectionSeconds liveSeconds_;
     std::map<std::vector<uint32_t>, uint64_t> ringsSeen_;   // each ring standing, by its car ids sorted: first seen (tick)
     std::set<std::pair<uint32_t, uint32_t>> touching_;   // the pairs of bodies touching last tick
     std::vector<PlanBody> crashBodies_;

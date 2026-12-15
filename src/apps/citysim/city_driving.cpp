@@ -743,10 +743,16 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
     // RINGS OF WAITS (ADR-0705): seen, broken (a car let into what room there was), and looks at one it could not break
     const driving::Driving::RingCounts& rc = d.ringCounts();
     char g[160];
-    std::snprintf(g, sizeof g, "; rings of waits %llu, broken %llu, unbroken looks %llu",
+    std::snprintf(g, sizeof g, "; rings of waits %llu, broken %llu, unbroken looks %llu, cars that went another way round "
+                  "one %llu",
                   static_cast<unsigned long long>(rc.seen), static_cast<unsigned long long>(rc.broken),
-                  static_cast<unsigned long long>(rc.unbroken));
-    return std::string(b) + l + w + g;
+                  static_cast<unsigned long long>(rc.unbroken), static_cast<unsigned long long>(rc.wentAround));
+    // ...and the drivers come to rest who weighed their way against the live traffic, and took a quicker one (ADR-0712)
+    char wy[128];
+    std::snprintf(wy, sizeof wy, "; ways weighed at rest %llu, quicker ways taken %llu",
+                  static_cast<unsigned long long>(d.wayChoiceCounts().looked),
+                  static_cast<unsigned long long>(d.wayChoiceCounts().switched));
+    return std::string(b) + l + w + g + wy;
 }
 
 }  // namespace citysim

@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <set>
 #include <string>
 #include <tuple>
 
@@ -51,7 +52,11 @@ void Driving::tick(Real dt) {
         tickParts_.move += lap(t);
         if (crashesOn_) crash();
         const uint64_t look = std::max<uint64_t>(1, static_cast<uint64_t>(std::llround(1.0 / static_cast<double>(dt))));
-        if (tickCount_ % look == 0) breakRings();
+        if (tickCount_ % look == 0) {
+            breakRings();
+            seeTraffic();
+            weighWays();
+        }
         tickParts_.crash += lap(t);
     }
     ++tickParts_.ticks;
@@ -116,7 +121,37 @@ void Driving::crash() {
 // ---- RINGS OF WAITS (dynamic driving step 2, ADR-0705) ----------------------------------------------------------------
 
 void Driving::breakRings() {
-    const std::vector<WaitLoop> loops = findLoops(waitingCars(cars_));
+    const std::vector<WaitingCar> waiting = waitingCars(cars_);
+    const std::vector<WaitLoop> loops = findLoops(waiting);
+    // a stuck driver takes another way if it has one, avoiding the turn it waits at (once that turn)
+    const auto goAround = [&](CarId id) {
+        Car* c = findPlaced(id);
+        const std::map<CarId, TripId>::const_iterator ti = tripOfCar_.find(id);
+        Trip* t = c && ti != tripOfCar_.end() ? trips_.get(ti->second) : nullptr;
+        if (!t) return false;
+        const engine::PathId turn = nextTurn(*c, *t);
+        if (!turn.valid() || !takeWayAvoiding(*c, *t, turn)) return false;
+        ++ringCounts_.wentAround;
+        return true;
+    };
+    // THE CARS QUEUED INTO A RING: each waiting car has at most one arrow; follow it until a ring car (or nothing)
+    if (!loops.empty()) {
+        std::map<CarId, CarId> waitsOn;
+        for (const WaitingCar& w : waiting)
+            if (w.why.sort == ReasonSort::Arrow) waitsOn[w.car] = w.why.toCar;
+        std::set<CarId> inRing;
+        for (const WaitLoop& l : loops) inRing.insert(l.cars.begin(), l.cars.end());
+        for (const WaitingCar& w : waiting) {
+            if (inRing.count(w.car)) continue;
+            CarId at = w.car;
+            for (std::size_t hop = 0; hop < waiting.size(); ++hop) {
+                const std::map<CarId, CarId>::const_iterator n = waitsOn.find(at);
+                if (n == waitsOn.end()) break;
+                at = n->second;
+                if (inRing.count(at)) { goAround(w.car); break; }
+            }
+        }
+    }
     std::map<std::vector<uint32_t>, uint64_t> standing;
     const uint64_t breakAfter = static_cast<uint64_t>(std::ceil(kRingBreakSeconds / step_));
     for (const WaitLoop& l : loops) {
@@ -148,15 +183,109 @@ void Driving::breakRings() {
                 break;
             }
         }
+        // EVERY DRIVER IN IT LOOKS FOR ANOTHER WAY (ADR-0712; Glenn, 2026-12-14, at a deadlock in ci_town: "there are
+        // perpendicular lanes that a car could turn on to ... our driving simulation is TOO RIGID"): a car stuck in a
+        // ring is stuck for good on the turn it waits at, a fact, so it takes any other way it has from where it stands
+        // (the side street, another lane), at once. So does every car whose waits lead into the ring (stuck behind it).
+        bool wentAround = false;
+        for (const CarId id : l.cars) wentAround = goAround(id) || wentAround;
         if (first) {
             first->room.forced = true;
             ++ringCounts_.broken;   // (the ring is forgotten: if it forms again, it is timed again)
+        } else if (wentAround) {
+            ++ringCounts_.broken;
         } else {
             ++ringCounts_.unbroken;
             standing[key] = since;
         }
     }
     ringsSeen_.swap(standing);
+}
+
+// THE LIVE TRAFFIC PICTURE (ADR-0712; Glenn, 2026-12-14: "The drivers need to be agile and come up with alternate routes
+// ... they should just start taking alternate routes instead of being stuck"): what a driver sees of the roads, or a
+// phone's map shows -- each section's time to drive it now, its length over the mean speed of the cars on it (a jam
+// counted at a crawl, never as for ever). A section nobody is on is free flow (0: the router's own time).
+void Driving::seeTraffic() {
+    if (!roads_) return;
+    const std::size_t n = roads_->sections.size();
+    std::vector<Real> speedSum(n, 0);
+    std::vector<uint32_t> count(n, 0);
+    for (const Car& c : cars_) {
+        if (!c.driven || c.path.index >= roads_->paths.size()) continue;
+        const engine::Path& p = roads_->paths[c.path.index];
+        if (p.kind != engine::PathKind::Lane || !p.section.valid() || p.section.index >= n) continue;
+        speedSum[p.section.index] += c.speed;
+        ++count[p.section.index];
+    }
+    liveSeconds_.assign(n, 0);
+    for (std::size_t s = 0; s < n; ++s) {
+        if (count[s] == 0) continue;
+        const engine::LaneSection& sec = roads_->sections[s];
+        if (sec.lanes.count == 0 || sec.lanes.first >= roads_->sectionLanes.size()) continue;
+        const engine::PathId lane = roads_->sectionLanes[sec.lanes.first];
+        if (lane.index >= roads_->paths.size()) continue;
+        const Real mean = speedSum[s] / static_cast<Real>(count[s]);
+        liveSeconds_[s] = roads_->paths[lane.index].length / std::max(mean, kJamCrawl);
+    }
+}
+
+Real Driving::secondsLeft(const Car& c, const Trip& t) const {
+    if (!roads_) return 0;
+    Real total = 0;
+    for (std::size_t k = t.legReached; k < t.route.legs.size(); ++k) {
+        const RouteLeg& leg = t.route.legs[k];
+        Real secs = leg.seconds;
+        if (leg.section.valid() && leg.section.index < liveSeconds_.size() && liveSeconds_[leg.section.index] > 0 &&
+            leg.lane.index < roads_->paths.size() && roads_->paths[leg.lane.index].length > 0)
+            secs = liveSeconds_[leg.section.index] * leg.metres / roads_->paths[leg.lane.index].length;
+        // (the first leg: only what is left of it)
+        if (k == t.legReached && leg.lane == c.path && leg.metres > 0) {
+            const Real left = std::max(Real(0), roads_->paths[c.path.index].length * leg.leaveFraction - c.along);
+            secs *= std::min(Real(1), left / leg.metres);
+        }
+        total += secs;
+    }
+    for (std::size_t k = t.legReached; k < t.route.turns.size(); ++k) total += t.route.turns[k].seconds;
+    return total;
+}
+
+// A DRIVER COME TO REST WEIGHS ITS WAY (ADR-0712): once each time it stops, as a driver in a jam does, it prices the rest
+// of its route by the live traffic and the best way from where it stands, and takes the other if it is clearly quicker
+// (kWayClearlyQuicker of the time and kWaySecondsSaved seconds at least). On a lane only: in a junction it drives on.
+void Driving::weighWays() {
+    if (!roads_ || liveSeconds_.empty()) return;
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        Car& c = cars_[i];
+        if (!c.driven) continue;
+        const std::map<CarId, TripId>::const_iterator ti = tripOfCar_.find(c.id);
+        Trip* t = ti != tripOfCar_.end() ? trips_.get(ti->second) : nullptr;
+        if (!t || !t->route.found) continue;
+        if (c.speed >= kStandingBelow) {
+            t->lookedThisStop = false;
+            continue;
+        }
+        if (t->lookedThisStop || c.path.index >= roads_->paths.size() ||
+            roads_->paths[c.path.index].kind != engine::PathKind::Lane || t->waitToChange || t->driveOnTo.valid())
+            continue;
+        // (held by another car -- a line ahead of it, a car it gives way to, no room beyond: traffic. The head of a line at
+        // a red light, a stop sign or its own destination is held by the road, which lets it go: it does not weigh)
+        if (waitReasonOf(c).sort != ReasonSort::Arrow) continue;
+        t->lookedThisStop = true;
+        ++wayChoiceCounts_.looked;
+        const Real now = secondsLeft(c, *t);
+        // (from its own lane: at rest in a line it turns off ahead, it does not move across from rest beside a queue)
+        RouteClass cls = routeClass(c.vehicleClass, t->exactLane);
+        cls.keepLaneAtStart = true;
+        Route best = routeFromWhereItIs(c, cls, t->destination, &liveSeconds_);
+        if (!best.found || !(best.cost < now * (1 - kWayClearlyQuicker)) || !(now - best.cost >= kWaySecondsSaved)) continue;
+        best.vehicle = routeClass(c.vehicleClass, t->exactLane);
+        t->route = std::move(best);
+        t->legReached = 0;
+        c.held.decided = false;
+        dropPlansForNewRoute(*t);
+        ++wayChoiceCounts_.switched;
+    }
 }
 
 void Driving::wreck(Car& c) {
@@ -1650,19 +1779,19 @@ Route Driving::routeFor(const Car& c, const PathPoint& to, bool exactLane) const
 // left of the lane it stands on (a car at rest at a junction's line, its new way beginning in the lane beside: it could
 // never move over, and stood at the end of its way for good -- the near tier's road block, lane changes on). Then a way
 // keeping its lane to the end of this stretch, when there is one; otherwise the first, as it was.
-Route Driving::routeFromWhereItIs(const Car& c, RouteClass cls, const PathPoint& to) const {
+Route Driving::routeFromWhereItIs(const Car& c, RouteClass cls, const PathPoint& to, const SectionSeconds* live) const {
     if (!model_) return Route();
     PathPoint front;
     front.path = c.path;
     front.along = c.along;
-    Route route = findRoute(*model_, routeBounds_, cls, front, to);
+    Route route = findRoute(*model_, routeBounds_, cls, front, to, live);
     if (!route.found || !changingLanes() || cls.keepLaneAtStart || c.path.index >= roads_->paths.size()) return route;
     const LanesToCross need = lanesToCross(route, c.path, 0);
     const engine::Path& lane = roads_->paths[c.path.index];
     const Real shortest = laneMoveShortest(lane.width, vehicleClasses_.at(c.vehicleClass).tightestTurnRadius);
     if (need.inLeg == 0 || lane.length - c.along >= static_cast<Real>(need.inLeg) * shortest) return route;
     cls.keepLaneAtStart = true;
-    Route inLane = findRoute(*model_, routeBounds_, cls, front, to);
+    Route inLane = findRoute(*model_, routeBounds_, cls, front, to, live);
     return inLane.found ? inLane : route;
 }
 
@@ -1951,7 +2080,7 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     const VehicleClass& cls = vehicleClasses_.at(c.vehicleClass);
     // (asked for a way on as it nears where a move across must begin at the latest, while one still fits)
     if (!l.last.needed || l.changeBy > stoppingDistance(c.speed, cls.brake) + kLastChanceMargin) return;
-    if (t.missedOn == c.path) return;   // (asked once from this lane already)
+    if (t.missedOn == c.path && t.missedRoute == t.routeSerial) return;   // (asked once from this lane, on this route)
     t.missedOn = c.path;
     // THE MISSED TURN: routed again from where it is, keeping to its lane to the end of this stretch, and free to
     // change lanes again past the junction. (Not by closing the stretch's other lanes to the whole route: a way round
@@ -1986,6 +2115,7 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
             // planned without the car and got out, leaving it standing in the lane for good -- river_town's car 365, #326)
             ++laneChangeCounts_.missedNoRoute;
             t.waitToChange = true;
+            t.missedRoute = t.routeSerial;   // (asked, on this route)
             return;
         }
     }
@@ -1997,6 +2127,7 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     t.legReached = 0;
     c.held.decided = false;
     dropPlansForNewRoute(t);
+    t.missedRoute = t.routeSerial;   // (this is the route its ask chose)
 }
 
 RouteClass Driving::squeezeClass(uint32_t vehicleClass, bool exactLane) const {
@@ -2402,6 +2533,7 @@ bool Driving::changeDestination(TripId id, const PathPoint& destination, Real pu
 }
 
 void Driving::dropPlansForNewRoute(Trip& t) {
+    ++t.routeSerial;
     PlanUpdate u;
     dropJunctionPlans(tickCount_, clockSeconds_, PlanChange::RouteChanged, t.junctions, u);
     notePlanUpdate(u, t.car, t, t.junctions);
@@ -2421,22 +2553,37 @@ void Driving::askAnotherWay(Car& c, Trip& t) {
         break;
     }
     if (!refused || refused->connector == t.anotherWayFor) return;
-    t.anotherWayFor = refused->connector;
-    t.askedAnotherWayTick = tickCount_;
     ++planCounts_.askedAnotherWay;
+    // (no other way: it keeps its own and waits on -- the measurements report a wait that cannot end. Taken whatever its
+    // first turn's light shows: a red there ends, the wait here never does)
+    if (takeWayAvoiding(c, t, refused->connector)) ++planCounts_.tookAnotherWay;
+}
+
+engine::PathId Driving::nextTurn(const Car& c, const Trip& t) const {
+    for (std::size_t k = 0; k < t.junctions.count && k < kMaxJunctionPlans; ++k) {
+        const JunctionPlan& p = t.junctions.plans[k];
+        if (!p.connector.valid() || p.startOdometer - c.odometer < -roomNumbers_.atLineWithin) continue;
+        return p.connector;
+    }
+    return engine::PathId{};
+}
+
+bool Driving::takeWayAvoiding(Car& c, Trip& t, engine::PathId turn) {
+    if (!turn.valid() || turn == t.anotherWayFor) return false;
+    t.anotherWayFor = turn;
+    t.askedAnotherWayTick = tickCount_;
     // A way from where it is that does not take that turn (closed for this one search only).
     RouteClass cls = routeClass(c.vehicleClass, t.exactLane);
-    const std::vector<engine::PathId>::iterator at = std::lower_bound(cls.closed.begin(), cls.closed.end(), refused->connector);
-    if (at == cls.closed.end() || *at != refused->connector) cls.closed.insert(at, refused->connector);
+    const std::vector<engine::PathId>::iterator at = std::lower_bound(cls.closed.begin(), cls.closed.end(), turn);
+    if (at == cls.closed.end() || *at != turn) cls.closed.insert(at, turn);
     Route route = routeFromWhereItIs(c, cls, t.destination);
-    if (!route.found) return;   // no other way: it keeps its own and waits on (the measurements report a wait that cannot end)
-    // (taken whatever its first turn's light shows: a red there ends, the wait here never does)
+    if (!route.found) return false;
     route.vehicle = routeClass(c.vehicleClass, t.exactLane);   // later questions of the route see the class as it is
-    ++planCounts_.tookAnotherWay;
     t.route = std::move(route);
     t.legReached = 0;
     c.held.decided = false;   // decides again on its next tick, on the new route
     dropPlansForNewRoute(t);
+    return true;
 }
 
 bool Driving::reroute(TripId id) {

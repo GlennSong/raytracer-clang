@@ -32260,3 +32260,48 @@ and train riders the SAE manikin (`buildSeatedOccupant`). Two kinds of person no
 
 **Tests.** run_tests kit/seat cases and physics_tests bus cases pass. Seen in ci_town (seatprobe): kit drivers at the
 wheel of a convertible and a van, and the bus driver at its wheel.
+
+## ADR-0712: Drivers stuck in traffic take another way
+
+**Why.** Glenn, watching ci_town, 2026-12-14: "When I'm stuck in traffic, I can't teleport out of traffic... The
+drivers need to be agile and come up with alternate routes... they should just start taking alternate routes instead
+of being stuck." He was looking at a ring of cars at junction 38 (an all-way stop): car 85 giving way to bus 694,
+which gave way to car 222, which gave way to car 85. Nothing moved, though there were side streets any of them could
+have turned into. Before this, a driver only looked for another way at a junction it could never get through
+(ADR-0708); in a jam or a ring it simply waited.
+
+**What changed.** Three things, all in `driving.cpp`, and none is a timer (ADR-0708's rule stands: drivers act on
+facts).
+
+1. **A live traffic picture.** Once a second, `seeTraffic()` gives each road section a "what it costs right now"
+   time: its length over the mean speed of the cars on it. A jam counts as a crawl (`kJamCrawl`, 1 m/s), never as
+   for ever. A section with nobody on it is free flow. The router already took per-section times
+   (`SectionSeconds`), but until now nothing fed it live ones.
+2. **A driver come to rest weighs its way.** Once per stop (`Trip::lookedThisStop`), a driver held by *another
+   car* (a car ahead, a car it gives way to, no room beyond) prices the rest of its route by the live picture. It
+   then finds the best way from where it stands and takes it if it is clearly quicker: by `kWayClearlyQuicker`
+   (25%) and `kWaySecondsSaved` (20 s). It keeps its own lane at the start (it turns off ahead; it does not swerve
+   out of a queue from rest). A driver held by the road itself (a red light, a stop sign, its destination) does not
+   weigh: the road will let it go. Without that limit, re-routing cars running red lights broke the
+   `give_way_284_f2` test.
+3. **A ring is driven out of.** When `breakRings()` finds cars waiting on each other in a loop, each car in the
+   ring, and each car whose chain of waits reaches the ring, asks for a way that avoids its next turn
+   (`takeWayAvoiding`, shared with ADR-0708's `askAnotherWay`). Forced room (ADR-0705) is the fallback only when
+   nobody could go another way.
+
+**A bug the new re-routing exposed.** A driver who misses its turn (its lane does not lead where its route goes, and
+there is no gap to move across) is routed again from its lane, once per lane (`missedOn`). But that "once" survived
+any later new route. ci_town's car 65 missed its turn on lane 310 and was routed on. A later new route again wanted a
+move across, and its one rescue was already spent. It stood at the end of the lane with four cars behind it until
+Glenn spotted it ("It's been sitting at the stop sign for minutes now"). Now each new route counts up
+`Trip::routeSerial`, and the rescue is spent only on the route it chose itself (`missedRoute`).
+
+**Seen.** `driving?` adds "cars that went another way round one" and "ways weighed at rest / quicker ways taken".
+ci_town, 8 minutes after loading: no rings, 2,168 drivers weighed their way at rest, 79 took a quicker one, and no
+car stood at the end of its way with a queue behind it. driving_tests 203/203.
+
+**Owed.**
+- Why the pairwise right-of-way answers formed the junction 38 ring at all. Car 222 read car 85, held 0.1 m before
+  its line, as "on the crossing point". That is the root; this ADR drives round it.
+- Re-choosing at each junction while moving, not only at rest.
+- Measure how often a quicker way turns out slower (drivers following each other onto the same side street).
