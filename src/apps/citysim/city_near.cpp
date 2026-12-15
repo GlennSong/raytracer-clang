@@ -387,6 +387,15 @@ void CityNearSystem::onStart(engine::FrameContext& ctx) {
                                             engine::crosswalkControlWord(c->control), driving::walkWord(ws),
                                             m->junctions[c->junction.index].id.c_str());
                               out += buf;
+                              // WHY A WALKER WAITS (the person's own look for a gap, CitySim::gapToCross): the car that
+                              // holds them, or "sees a gap" when none does (then the hold is elsewhere: lights, the queue)
+                              if (!a.onCrosswalk) {
+                                  std::string why;
+                                  const bool gap = sim.gapToCross(a, static_cast<uint32_t>(a.crosswalkAt), a.crossWaited, false, &why);
+                                  std::snprintf(buf, sizeof buf, " [waited %.0f s, %s%s]", a.crossWaited,
+                                                gap ? "sees a gap" : "held: ", gap ? "" : why.c_str());
+                                  out += buf;
+                              }
                           }
                           for (const driving::Car& c : d->cars()) {
                               if (!c.driven) continue;
