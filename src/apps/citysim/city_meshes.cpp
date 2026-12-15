@@ -181,8 +181,9 @@ namespace {
 // the body type's standing height is 1.8 m, in the file's frame (feet on y = 0, facing +Z). `hip` (if asked): where
 // the hips joint ended up, in the same metres. False with nothing made when there is no kit or no such clip.
 // (`bottom`: wear this bottom instead of the dealt one -- a measurement made on the body, not on a skirt's hem)
+// (`seatHip`, if asked: midway between the two hip joints -- the point a vehicle's seat names)
 bool posedKitPerson(int outfit, int body, const char* clip, engine::Real seconds, engine::RenderMesh& out,
-                    engine::Vec3* hip = nullptr, const char* bottom = nullptr) {
+                    engine::Vec3* hip = nullptr, const char* bottom = nullptr, engine::Vec3* seatHip = nullptr) {
     namespace anim = engine::anim;
     const anim::CharacterKit& kit = lowpolyKit();
     const std::string bodyName = kitBodyName(body);
@@ -201,6 +202,14 @@ bool posedKitPerson(int outfit, int body, const char* clip, engine::Real seconds
     MeshBuilder::transform(out, engine::Mat4::scale(k, k, k));
     const int h = sk.find("hips");
     if (hip) *hip = h < 0 ? Vec3(0, 0.9, 0) : world[static_cast<std::size_t>(h)].transformPoint(Vec3(0, 0, 0)) * k;
+    if (seatHip) {
+        const int l = sk.find("thigh.L"), r = sk.find("thigh.R");
+        if (l >= 0 && r >= 0)
+            *seatHip = (world[static_cast<std::size_t>(l)].transformPoint(Vec3(0, 0, 0)) +
+                        world[static_cast<std::size_t>(r)].transformPoint(Vec3(0, 0, 0))) * (0.5 * k);
+        else
+            *seatHip = h < 0 ? Vec3(0, 0.9, 0) : world[static_cast<std::size_t>(h)].transformPoint(Vec3(0, 0, 0)) * k;
+    }
     return true;
 }
 
@@ -357,6 +366,20 @@ engine::RenderMesh buildSeatedPersonMesh(int outfit, int body) {
     for (const engine::Vertex& v : bare.vertices)
         if (v.position.z > hip.z - 0.22 && v.position.z < hip.z + 0.15) seat = std::min(seat, v.position.y);
     MeshBuilder::transform(m, engine::Mat4::translate(-hip.x, -seat, -hip.z));
+    return m;
+}
+// IN A VEHICLE'S SEAT: origin ON the hip point (a vehicle's seats are hip points: the recipe's driver_seat, a bus's
+// passenger seats), facing +Z. The kit's drive and ride clips are posed to the player's seat numbers about that point
+// (anim_rest.py), so the hands meet the wheel or the bars. No kit: the box sitter, whose origin is its hip too.
+engine::RenderMesh buildVehicleSeatedPersonMesh(int outfit, int body, const char* clip) {
+    engine::RenderMesh m;
+    Vec3 hip;
+    if (!posedKitPerson(outfit, body, clip, 0, m, nullptr, nullptr, &hip) &&
+        !posedKitPerson(outfit, body, "sit", 0, m, nullptr, nullptr, &hip)) {
+        warnNoKit();
+        return boxSeatedPerson(outfit);
+    }
+    MeshBuilder::transform(m, engine::Mat4::translate(-hip.x, -hip.y, -hip.z));
     return m;
 }
 // SITTING ON THE GRASS: origin under the hip, kGroundSitHip above the body's lowest point (the ground).

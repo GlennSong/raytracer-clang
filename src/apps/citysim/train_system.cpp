@@ -6,7 +6,7 @@
 
 #include "../../engine/asset_manager.h"
 #include "../../engine/audio/sfx.h"
-#include "../../engine/procgen/vehicle/occupant.h"
+#include "city_meshes.h"   // the people aboard: kit people seated
 #include "../../engine/procgen/person.h"   // a rider standing, no seat free (ADR-0577)
 #include "../../engine/interact_broker.h"
 #include "../../engine/camera/fly_camera_controller.h"
@@ -200,21 +200,13 @@ void TrainSystem::build(engine::FrameContext& ctx) {
         }
         LOG_INFO << "[trains] station name boards: " << boards.size() << " for " << names.size() << " stations";
     }
-    // THE CITY'S PEOPLE ABOARD: seated figures, three outfits, in the coach's seats as the riders fill them
+    // THE CITY'S PEOPLE ABOARD: three kit people (ADR-0711: the walkers' bodies, the kit's "sit" clip, origin on the hip
+    // point a seat names), in the coach's seats as the riders fill them
     if (city_) {
-        const Vec3 shirts[3] = {Vec3(0.30, 0.36, 0.62), Vec3(0.66, 0.30, 0.22), Vec3(0.84, 0.80, 0.70)};
-        const Vec3 trousers[3] = {Vec3(0.18, 0.18, 0.20), Vec3(0.30, 0.27, 0.22), Vec3(0.14, 0.16, 0.24)};
-        const Vec3 skins[3] = {Vec3(0.78, 0.60, 0.48), Vec3(0.50, 0.35, 0.25), Vec3(0.90, 0.74, 0.62)};
+        const int bodies[3] = {kKitAdult, kKitElder, kKitAdult};
         for (int k = 0; k < 3; ++k) {
-            engine::OccupantParams op;
-            op.hipToHeel = 0.45;
-            op.sittingHeight = 0.86;
-            op.backAngle = 12.0;
-            op.armReach = 24.0;
-            op.shirt = shirts[k];
-            op.trousers = trousers[k];
-            op.skin = skins[k];
-            riders_[k] = makeGroup(ctx, engine::buildSeatedOccupant(op), "train:rider" + std::to_string(k), false);
+            const int outfit = (2 + k * 7) % personOutfitCount();
+            riders_[k] = makeGroup(ctx, buildVehicleSeatedPersonMesh(outfit, bodies[k], "sit"), "train:rider" + std::to_string(k), false);
             if (InstanceGroup* g = riders_[k].valid() ? ctx.world.get<InstanceGroup>(riders_[k]) : nullptr) {
                 g->material.metallic = 0.0f;
                 g->material.roughness = 0.85f;

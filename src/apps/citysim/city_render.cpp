@@ -38,8 +38,7 @@
 #ifdef RT_ENABLE_IMGUI
 #include <imgui.h>                                   // Living City debug section
 #endif
-#include "../../engine/procgen/vehicle/occupant.h"   // the driver seated in a see-into vehicle
-#include "../../engine/player/driver_seat.h"         // seatedPose: a rider astride a bike
+#include "../../hash.h"
 #include "../../engine/interior_occupants.h"         // people inside a streamed interior (campus M4)
 #include "../../engine/procgen/furniture_kit.h"
 #ifdef RT_ENABLE_SCRIPTING
@@ -1345,44 +1344,49 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             carFarGroups_.push_back(fe);
         }
 
-        // PEOPLE ON THE BUS: seated figures posed from the same SAE manikin as
-        // the player's driver, at a bus's seat height. Only built when some
-        // slot publishes seats, so ordinary cities pay nothing.
-        busDriverGroup_ = Entity{};
-        busRiderGroup_ = Entity{};
+        // THE PEOPLE IN VEHICLES (ADR-0711): kit people -- the walkers' own bodies and clothes -- posed by the kit's
+        // "drive" (at a car's or a bus's wheel), "ride" (astride a motorbike) and "sit" (a bus's seats) clips, origin
+        // on the hip point, the point every vehicle seat names. A few looks of each, a vehicle's picked by its id.
+        // (They were the SAE manikin and the old block body, two people nobody walking the street looked like; Glenn,
+        // 2026-12-14: "How come they aren't the new agents? We should get rid of the old ones.")
         busStanderGroup_ = Entity{};
-        bool anySeats = false;
-        for (char hd : carHasDriver_) anySeats = anySeats || hd;
+        driverLooks_.clear();
+        riderLooks_.clear();
+        busRiderLooks_.clear();
+        bool anySeats = false, anyWheel = false, anyBars = false;
+        for (std::size_t v = 0; v < carHasDriver_.size(); ++v) {
+            if (!carHasDriver_[v]) continue;
+            const bool bars = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel;
+            anyBars = anyBars || bars;
+            anyWheel = anyWheel || !bars;
+        }
         for (const std::vector<Vec3>& ps : carPassengerSeats_) anySeats = anySeats || !ps.empty();   // (a bus's riders)
-        if (assets && anySeats) {
-            auto person = [&](Vec3 shirt, Vec3 trousers, Vec3 skin, Real arms,
-                              const std::string& key) {
-                engine::OccupantParams op;
-                op.hipToHeel = 0.45;      // a bus seat, not a sedan's
-                op.sittingHeight = 0.86;  // a bus has the headroom a sedan lacks
-                op.backAngle = 12.0;
-                op.armReach = arms;
-                op.shirt = shirt;
-                op.trousers = trousers;
-                op.skin = skin;
-                Entity e = world.create();
-                InstanceGroup g;
-                g.mesh = assets->acquireMesh(engine::buildSeatedOccupant(op), key);
-                // a person's matte cloth and skin, as every walker and rider: in the car's half-metal paint they read as
-                // grey upholstery in the shade of a cabin, and nobody was seen driving (2026-12-14)
-                g.material = pedMaterial();
-                g.renderLayer = engine::LayerSim;
-                g.drawClass = engine::DrawClass::SimBody;
-                g.drawDistance = 160.0;   // a face in a window: gone by a block
-                world.add<InstanceGroup>(e, g);
-                return e;
+        if (assets) {
+            const auto looks = [&](const char* clip, const std::vector<int>& bodies, int dealt, Real drawDistance,
+                                   std::vector<Entity>& out) {
+                for (std::size_t i = 0; i < bodies.size(); ++i) {
+                    const int outfit = static_cast<int>((dealt + i * 7) % static_cast<std::size_t>(personOutfitCount()));
+                    InstanceGroup g;
+                    g.mesh = assets->acquireMesh(buildVehicleSeatedPersonMesh(outfit, bodies[i], clip),
+                                                 std::string("city:") + clip + "_look" + std::to_string(i));
+                    // (a person's matte cloth and skin, as every walker: in the cars' half-metal paint they read as grey
+                    // upholstery in the shade of a cabin, ADR-0709)
+                    g.material = pedMaterial();
+                    g.renderLayer = engine::LayerSim;
+                    g.drawClass = engine::DrawClass::SimBody;
+                    g.drawDistance = drawDistance;
+                    out.push_back(world.create());
+                    world.add<InstanceGroup>(out.back(), g);
+                }
             };
-            // The driver in uniform, hands on the wheel: a LIGHT shirt, because
-            // navy on the navy moquette vanished into the seat from the kerb.
-            busDriverGroup_ = person(Vec3(0.66, 0.76, 0.90), Vec3(0.10, 0.12, 0.20),
-                                     Vec3(0.72, 0.54, 0.42), 72.0, "city:busdriver");
-            // ...and the riders (ADR-0485): hands in the lap, in everyday colours
-            busRiderGroup_ = person(Vec3(0.62, 0.30, 0.26), Vec3(0.22, 0.24, 0.30), Vec3(0.80, 0.62, 0.50), 20.0, "city:busrider");
+            // (nobody under age drives; a bus's riders are anyone)
+            if (anyWheel) looks("drive", {kKitAdult, kKitAdult, kKitElder, kKitAdult, kKitAdult, kKitElder}, 3, 0, driverLooks_);
+            if (anyBars) looks("ride", {kKitAdult, kKitAdult, kKitAdult, kKitAdult}, 5, 0, riderLooks_);
+            if (anySeats)
+                looks("sit", {kKitAdult, kKitElder, kKitAdult, kKitChild, kKitAdult, kKitAdult, kKitElder, kKitAdult}, 1, 160.0,
+                      busRiderLooks_);
+        }
+        if (assets && anySeats) {
             // ...and those who found no seat free, standing in the aisle (ADR-0577)
             busStanderGroup_ = world.create();
             InstanceGroup sg;
@@ -1403,27 +1407,6 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 return v >= 0 && v < static_cast<int>(carSeatPlans_.size()) ? &carSeatPlans_[static_cast<std::size_t>(v)] : nullptr;
             });
         }
-        // RIDERS AND DRIVERS IN THEIR OWN SEATS: every slot but a bus draws its own figure at the wheel, posed by the
-        // player's seat rule (seatedPose: hands on the grips or the wheel, feet on the pegs or the pedals, the seat's
-        // lean) -- the same body the player is in that vehicle, so an NPC's car or bike and the one you take agree. A
-        // bike's has nothing to see through (always drawn on a trip); a car's is drawn when it is seen into. (Cars drew
-        // the bus driver until 2026-12-14: a figure sized for a bus seat's headroom, in the cars' metal paint -- grey
-        // upholstery to the eye, and nobody was seen driving.) A bus keeps its driver in uniform (busDriverGroup_).
-        carRiderGroups_.assign(carGroups_.size(), Entity{});
-        for (std::size_t v = 0; assets && v < carGroups_.size() && v < carSeatGeom_.size(); ++v) {
-            if (v >= carHasDriver_.size() || !carHasDriver_[v]) continue;
-            if (std::find(busVariants_.begin(), busVariants_.end(), static_cast<int>(v)) != busVariants_.end()) continue;
-            InstanceGroup g;
-            g.mesh = assets->acquireMesh(engine::buildPosedPerson(engine::seatedPose(carSeatGeom_[v], {}, 0, 0, 1),
-                                                                  static_cast<int>(v)),
-                                         "city:rider" + std::to_string(v));
-            g.material = pedMaterial();
-            g.renderLayer = engine::LayerSim;
-            g.drawClass = engine::DrawClass::SimBody;
-            carRiderGroups_[v] = world.create();
-            world.add<InstanceGroup>(carRiderGroups_[v], g);
-        }
-
         // FLEET VERDICT — loud, unmissable, once per build. "Why is the city
         // using the OLD cars?" was asked twice while terminal probes showed the
         // script loading fine; this line settles it from the user's own console.
@@ -2300,7 +2283,7 @@ void CityRenderSystem::syncBusBoards(World& world) {
             }
         out += "; " + std::to_string(busBoardsDrawn_) + " boards drawn, " + std::to_string(busRidersDrawn_) + " riders drawn, " +
                std::to_string(busDoorsDrawn_) + " door parts drawn (" + std::to_string(busDoorsOpenDrawn_) + " leaves open)" +
-               (busRiderGroup_.valid() ? "" : " (no rider group: no slot has seats)") + busRiderNote_;
+               (busRiderLooks_.empty() ? " (no rider looks: no slot has seats)" : "") + busRiderNote_;
         for (const std::pair<uint32_t, std::string>& r : rows) out += r.second;
         answers_.set("buses?", out);
     }
@@ -2365,8 +2348,12 @@ void CityRenderSystem::syncBusBoards(World& world) {
         stand->boundsCenter = Vec3(0, 0, 0);
         stand->boundsRadius = 6000.0;
     }
-    if (InstanceGroup* riders = busRiderGroup_.valid() ? world.get<InstanceGroup>(busRiderGroup_) : nullptr) {
-        riders->beginStep();
+    if (!busRiderLooks_.empty()) {
+        std::vector<InstanceGroup*> looks;
+        for (Entity g : busRiderLooks_) {
+            looks.push_back(world.get<InstanceGroup>(g));
+            if (looks.back()) looks.back()->beginStep();
+        }
         world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity e, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
             if (runs.far) return;   // (a bus on the clock: its body only, ADR-0574)
             const int v = parkedVariant(body.slot, body.type);
@@ -2399,8 +2386,11 @@ void CityRenderSystem::syncBusBoards(World& world) {
                 // turned to face the way its seat faces (a wall bench: the aisle); the figure faces +Z
                 const Vec3 f = k < facing.size() ? facing[k] : Vec3(0, 0, 1);
                 const Quat turn = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(f.x, f.z));
-                riders->push(*drawn * Mat4::trs(s, turn, Vec3(1, 1, 1)),
-                             (uint64_t(0x6C) << 56) | (uint64_t(body.id) << 12) | static_cast<uint64_t>(k));
+                // (who sits there: a look by the bus and the seat -- the rider's own body when the sim says who, owed)
+                InstanceGroup* riders = looks[engine::hashPair(body.id, static_cast<uint32_t>(k)) % looks.size()];
+                if (riders)
+                    riders->push(*drawn * Mat4::trs(s, turn, Vec3(1, 1, 1)),
+                                 (uint64_t(0x6C) << 56) | (uint64_t(body.id) << 12) | static_cast<uint64_t>(k));
             }
             // standing: down the aisle's middle from its front, 0.6 m apart, facing forward (a standing body is built about
             // its middle, 0.9 m over its feet, on the doors' floor)
@@ -2417,9 +2407,13 @@ void CityRenderSystem::syncBusBoards(World& world) {
                 }
             }
         });
-        riders->boundsCenter = Vec3(0, 0, 0);
-        riders->boundsRadius = 6000.0;
-        busRidersDrawn_ = riders->transforms.size();
+        busRidersDrawn_ = 0;
+        for (InstanceGroup* riders : looks) {
+            if (!riders) continue;
+            riders->boundsCenter = Vec3(0, 0, 0);
+            riders->boundsRadius = 6000.0;
+            busRidersDrawn_ += riders->transforms.size();
+        }
     }
     // (a group's cull sphere would otherwise be its transforms' at the last refresh, or none: the boards travel the
     // town with their buses, so the town's)
@@ -3072,8 +3066,12 @@ void CityRenderSystem::syncGroups(World& world) {
     // posed on the same pose, on the driver's seat. (The passengers a bus or a
     // cab carried went with them, ADR-0460.)
     {
-        InstanceGroup* drv = world.get<InstanceGroup>(busDriverGroup_);
-        if (drv) drv->beginStep();
+        // (the people at the wheel and astride, ADR-0711: a look each, by the vehicle)
+        std::vector<InstanceGroup*> drivers, riders;
+        for (Entity g : driverLooks_) drivers.push_back(world.get<InstanceGroup>(g));
+        for (Entity g : riderLooks_) riders.push_back(world.get<InstanceGroup>(g));
+        for (InstanceGroup* g : drivers) if (g) g->beginStep();
+        for (InstanceGroup* g : riders) if (g) g->beginStep();
         // THE NEAR SWAP (fleet v2): the kNearCount moving cars nearest the camera, within kNearIn m (kept
         // until kNearOut, so a car at the edge does not flicker), draw clear glass, their cabin and driver.
         // Centred on the camera, not the player (Glenn, 2026-12-14: flying the camera round the city showed no
@@ -3160,9 +3158,9 @@ void CityRenderSystem::syncGroups(World& world) {
             keptBounds(opaque, kept_.opaque[v], kc, kr, anew);
             keptBounds(cabin, kept_.cabin[v], kc, kr, anew);
             const bool hasDriver = carHasDriver_[v] != 0;
-            InstanceGroup* rider = v < carRiderGroups_.size() && carRiderGroups_[v].valid() ? world.get<InstanceGroup>(carRiderGroups_[v]) : nullptr;
-            if (rider) rider->beginStep();
-            if (!hasDriver) continue;
+            // a seat with bars is ridden astride (a motorbike's, a bicycle's); a wheel is driven (a car's, a bus's)
+            const std::vector<InstanceGroup*>& pool = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel ? riders : drivers;
+            if (!hasDriver || pool.empty()) continue;
             for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
@@ -3172,11 +3170,12 @@ void CityRenderSystem::syncGroups(World& world) {
                 // trip (moving); at rest the person is indoors and the car stands empty
                 if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
-                if (rider || drv) (rider ? rider : drv)->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
+                if (InstanceGroup* g = pool[engine::hashPair(static_cast<uint32_t>(body), static_cast<uint32_t>(body >> 32)) % pool.size()])
+                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
             }
-            refreshBounds(rider);
         }
-        refreshBounds(drv);
+        for (InstanceGroup* g : drivers) refreshBounds(g);
+        for (InstanceGroup* g : riders) refreshBounds(g);
     }
 
     sec(3);
@@ -4407,11 +4406,8 @@ void CityRenderSystem::update(engine::FrameContext& ctx) {
                         if (d < s.d) { s.d = d; s.at = at; s.facing = Vec2(m.m[0][2], m.m[2][2]); }
                     }
                 };
-                for (std::size_t v = 0; v < carRiderGroups_.size(); ++v)
-                    if (carRiderGroups_[v].valid())
-                        count(ctx.world.get<InstanceGroup>(carRiderGroups_[v]),
-                              v < carSeatGeom_.size() && carSeatGeom_[v].wheel ? drivers : riders);
-                count(ctx.world.get<InstanceGroup>(busDriverGroup_), drivers);
+                for (Entity g : riderLooks_) count(ctx.world.get<InstanceGroup>(g), riders);
+                for (Entity g : driverLooks_) count(ctx.world.get<InstanceGroup>(g), drivers);
                 char rb[320];
                 std::snprintf(rb, sizeof(rb),
                               "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m); drivers seen at the wheel %d (cars seen into "

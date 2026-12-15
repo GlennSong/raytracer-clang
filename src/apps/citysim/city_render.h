@@ -736,7 +736,7 @@ private:
     std::vector<std::string> carDrivable_;
     std::vector<engine::Vec3> carPaint_;
     // ...and its seat (the handling's `seat`): a seat with BARS, not a wheel, is ridden astride, so the slot draws
-    // its own rider (carRiderGroups_) posed by the player's seat rule instead of the car driver
+    // a rider astride (riderLooks_) instead of a driver at the wheel
     std::vector<engine::SeatGeometry> carSeatGeom_;
     // SEE-INTO VEHICLES (the bus; Glenn: "we should see the npcs sitting on
     // the bus. There should be a driver"). Per variant, indexed like
@@ -765,16 +765,16 @@ private:
     std::vector<engine::Vec3> carRearHip_;   // per slot: the back bench's hip point (its middle), where carHasRear_
     std::vector<char> carHasRear_;
     std::vector<char> carHasDriver_;
-    engine::Entity busDriverGroup_{};
+    // THE PEOPLE IN VEHICLES (ADR-0711): kit people posed by the kit's drive / ride / sit clips (origin on the hip point),
+    // a few looks each, a vehicle's picked by its id: at the wheel of a car or a bus, astride a bike, in a bus's seats
+    std::vector<engine::Entity> driverLooks_, riderLooks_, busRiderLooks_;
     // THE RIDERS ABOARD A BUS (ADR-0485): seated figures, one on each of its seats in order for each rider aboard
     // (BusRiders::aboardOn); per slot, its recipe's passenger seats (hip points, body frame)
-    engine::Entity busRiderGroup_{};
     std::vector<std::vector<engine::Vec3>> carPassengerSeats_;
     std::vector<std::vector<engine::Vec3>> carPassengerFacing_;   // beside each seat: the way its rider faces
     std::vector<SeatPlan> carSeatPlans_;   // ...each seat's row and the order riders fill them (ADR-0577)
     engine::Entity busStanderGroup_;          // the riders standing in a bus's aisle, no seat free (ADR-0577)
     std::vector<std::vector<engine::Vec3>> carDoors_;             // per slot: its doors' floor points (a bus's)
-    std::vector<engine::Entity> carRiderGroups_;   // per slot: its rider astride (invalid: a car's driver, if any)
     // THE DRAW CACHE (bytes per agent; Glenn: "Why do you keep putting off this work?"): what the drawers keep per
     // drawn thing -- a car entity's speed for the brake-light test (by entityCarKey), a far walker's ground height --
     // for the things actually DRAWN, not arrays sized for all 100,000. Entries not touched for a while are swept.

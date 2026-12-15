@@ -32220,3 +32220,36 @@ Those are next under the same rule.
 - test_near_tier: the player case passes (stops 3.2 m short, honks, goes round, arrives). The crate case is now "goes round a crate at once" (no stop) and passes. The road block finds another way at once; its arrival is still the known #328 failure.
 - Driving unit tests 203/203. traffic_lab_v2's state hash is unchanged (`b75acdb18e9305dd`).
 - Two test people (a crosswalk walker, a walker crossing ahead of a near car) are now marked as people.
+
+## ADR-0711: The people in vehicles are the kit people
+
+**Why.** Glenn, 2026-12-14, on seeing drivers at last (ADR-0709): "How come they aren't the new agents? We should get rid
+of the old ones." Walkers, bench sitters and lying people became kit people in ADR-0685/0686, but every seat in a
+vehicle kept an older figure: car drivers and bikers were the block body posed by `seatedPose`, bus drivers, bus riders
+and train riders the SAE manikin (`buildSeatedOccupant`). Two kinds of person nobody on the pavement looked like.
+
+**What.**
+- The kit gains two held clips, made in Blender (`~/Claude/characters/lowpoly-person/anim_rest.py`): **drive** (reclined,
+  feet on the pedals, hands on the wheel at quarter to three) and **ride** (astride a motorbike, the pelvis tipped
+  forward to the bars, feet on the pegs). Their hands and feet are put on the player's seat numbers about the hip point
+  (`SeatGeometry`'s car defaults; the motorcycle's `seat` in vehicles.lua). The script prints how far each wrist missed
+  its mark; both reach 0.000 m on all three bodies. (Two traps found: an arm that starts dead straight gives Blender's
+  IK nothing to bend, so the elbow starts bent 30 degrees; and the spine bones alone cannot lean a rider far enough,
+  so the root bone tips and the thighs take the tip back out.)
+- `buildVehicleSeatedPersonMesh(outfit, body, clip)` poses a kit person and puts the origin on the hip point (midway
+  between the hip joints), the point every vehicle seat names.
+- The renderer keeps a few looks of each: 6 drivers (adults and elders, no children at a wheel), 4 riders, 8 bus
+  riders (anyone). A vehicle's look is picked by hashing its id, so a car keeps its driver. A car's and a bus's driver
+  are drawn with `drive`, a bike's with `ride`, bus riders with `sit`. Train riders are three kit people sitting.
+- Gone: `carRiderGroups_` (one block body per vehicle model), `busDriverGroup_`, `busRiderGroup_`, and the manikin in
+  the train. The manikin stays only as the no-kit fallback, the engine's own `vehicle:driver` and a Lua binding.
+
+**Owed.**
+- The player's own body in a seat is still the block body, posed live (steering, pedalling): its own job.
+- A bicycle's rider uses the motorbike's `ride` pose (bars and pegs ~10 cm off a bicycle's); a `cycle` clip with turning
+  cranks would fix it.
+- A bus rider's look is the bus and seat's, not the actual rider's body and clothes.
+- The child and elder bodies reach a wheel scaled to their size; at an adult's wheel their hands are a little off.
+
+**Tests.** run_tests kit/seat cases and physics_tests bus cases pass. Seen in ci_town (seatprobe): kit drivers at the
+wheel of a convertible and a van, and the bus driver at its wheel.

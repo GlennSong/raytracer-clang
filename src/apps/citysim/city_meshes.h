@@ -97,6 +97,10 @@ int personOutfitCount();
 // THE KIT PEOPLE AT REST (#407, ADR-0686): the same person as the walker (outfit + body, KitBody) posed by the kit's
 // "sit", "sit_ground" and "lie_N" clips, framed to the same contracts as the boxes they replace (no kit: the boxes).
 engine::RenderMesh buildSeatedPersonMesh(int outfit, int body = 0);
+// The same person IN A VEHICLE (ADR-0711): posed by `clip` -- "drive" at a car's or a bus's wheel, "ride" astride a
+// motorbike, "sit" in a passenger's seat -- with the ORIGIN ON THE HIP POINT (midway between the hip joints), facing
+// +Z: a vehicle's seats are hip points. (Every figure in a vehicle; the SAE manikin they used to be is the no-kit box.)
+engine::RenderMesh buildVehicleSeatedPersonMesh(int outfit, int body, const char* clip);
 // Sitting on the ground (origin at the hip, kGroundSitHip above the grass). LYING DOWN (buildLyingPersonMesh): one of
 // engine::lieBodyPose's poses, centred like the standing body, to be turned onto its back -- its middle kLieHalfDepth
 // above the grass.
