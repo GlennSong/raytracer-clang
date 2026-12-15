@@ -481,6 +481,9 @@ public:
         uint64_t backedOff = 0;  // changes given up at the last moment: a car before it in the tick's order took the gap
         uint64_t letIn = 0;      // times a driver began to let an indicating car in ahead of it
         uint64_t droppedBack = 0;   // times a driver began to drop back behind the car closing its gap
+        uint64_t passWanted = 0;    // decisions that found the lane beside better (ADR-0715: passing)
+        uint64_t passed = 0;        // ...moves across begun for it
+        uint64_t passNoRoute = 0;   // ...not begun: no route from the lane beside that keeps to it here
     };
     const LaneChangeCounts& laneChangeCounts() const { return laneChangeCounts_; }
     // PULLING OUT OF AND INTO KERB SPACES (sitting 5).
@@ -854,6 +857,9 @@ private:
     Real laneChangeBrake_ = 0, laneChangeSeconds_ = 0;
     TripTimes tripTimes_;
     IntentionKindId laneKind_ = kNoIntentionKind;
+    // PASSING (ADR-0715): on when the rule set has its three numbers
+    bool passingOn_ = false;
+    Real passPoliteness_ = 0, passThreshold_ = 0, keepKerbBias_ = 0;
     IntentionKindId letInKind_ = kNoIntentionKind;
     IntentionKindId gapKind_ = kNoIntentionKind;
     // DROPPING BACK (sitting 5): a driver -> the car in the lane beside that closes its gap, and where its own front is

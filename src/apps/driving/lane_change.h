@@ -48,6 +48,12 @@ constexpr const char* kFactCarBlockingGap = "car_blocking_my_gap";
 constexpr const char* kIntentionGap = "gap";
 constexpr const char* kWordDropBack = "drop_back";
 constexpr const char* kNumberLaneChangeBrake = "lane_change_safe_brake";   // m/s2: MOBIL's b_safe
+// PASSING (ADR-0715): yes/no: my route is content with my lane, and the lane beside is worth moving into -- MOBIL's
+// incentive criterion (Kesting, Treiber & Helbing 2007, eq. 4-5), with a bias toward the kerb lane -- and safe
+constexpr const char* kFactBetterLane = "better_lane";
+constexpr const char* kNumberPassPoliteness = "lane_pass_politeness";   // MOBIL's p: how much the car I cut in front of counts
+constexpr const char* kNumberPassThreshold = "lane_pass_threshold";     // m/s2: MOBIL's a_th: the least gain worth a move
+constexpr const char* kNumberKeepKerbBias = "keep_kerb_bias";           // m/s2: MOBIL's a_bias toward the kerb lane
 constexpr const char* kNumberLaneChangeSeconds = "lane_change_seconds";    // s: how long the move across takes
 constexpr const char* kIntentionLane = "lane";
 constexpr const char* kWordChange = "change";
@@ -111,6 +117,11 @@ constexpr Real kLiveSlowerThanFree = 1.2;
 // A driver at rest takes another way only if it is this share quicker and saves this many seconds [~]
 constexpr Real kWayClearlyQuicker = 0.25;
 constexpr Real kWaySecondsSaved = 20.0;
+// PASSING (ADR-0715): how far ahead a driver looks for the car holding it back, and how far beyond a free road it
+// reckons its own acceleration at (m) [~ a judgement: a city block]; and the least room left in the lane it would pass
+// in, from where it would be to that lane's end (m) [~ a judgement: room to draw level and get past one car]
+constexpr Real kPassLookAhead = 100.0;
+constexpr Real kPassLeastRoom = 60.0;
 // A crawl across from rest at a lane's end (Driving::changeLanes) is no shorter than this many of the car's own lengths [~].
 constexpr Real kCrawlMoveLengths = 1.0;
 inline Real laneMoveShortest(Real across, Real tightestRadius) {
@@ -177,6 +188,10 @@ struct LaneChangeView {
     // from my front to where its rear would be in my lane. Not valid: none.
     CarId wantingIn;
     Real wantingInGap = 0;
+    // PASSING (ADR-0715): my route is content with my lane (need.lanes 0), and `gap` is the lane beside worth moving into
+    // (toward `need.toward`) by MOBIL's incentive; `gain` its advantage over staying, bias and politeness counted (m/s2)
+    bool passing = false;
+    Real gain = 0;
 };
 
 // THE LANE BESIDE `me` TOWARD `towardKerb` AND ITS GAP: where I would be in it, who would be ahead and behind, and

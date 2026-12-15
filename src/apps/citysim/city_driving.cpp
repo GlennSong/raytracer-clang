@@ -725,16 +725,17 @@ std::string DrivingHost::describe(const driving::Driving& d) const {
     // LANE CHANGES (dynamic driving, step 1): wanted, begun and done; missed (drove on in its lane, planned again) and,
     // of those, with no way on from the lane (it waits in it for a gap)
     const driving::Driving::LaneChangeCounts& lc = d.laneChangeCounts();
-    char l[384];
+    char l[512];
     std::snprintf(l, sizeof l, "; lane changes wanted %llu, begun %llu, done %llu, missed %llu (drove on in its lane to plan "
                   "again %llu, through a turn closed to it %llu, waited in a lane that ends %llu, crawled across from there %llu), let in "
-                  "%llu, dropped back %llu",
+                  "%llu, dropped back %llu; passing: a better lane seen %llu, moved over %llu, no route keeping it %llu",
                   static_cast<unsigned long long>(lc.wanted), static_cast<unsigned long long>(lc.begun),
                   static_cast<unsigned long long>(lc.finished), static_cast<unsigned long long>(lc.missed),
                   static_cast<unsigned long long>(lc.droveOn), static_cast<unsigned long long>(lc.squeezed),
                   static_cast<unsigned long long>(lc.missedNoRoute), static_cast<unsigned long long>(lc.crawled),
                   static_cast<unsigned long long>(lc.letIn),
-                  static_cast<unsigned long long>(lc.droppedBack));
+                  static_cast<unsigned long long>(lc.droppedBack), static_cast<unsigned long long>(lc.passWanted),
+                  static_cast<unsigned long long>(lc.passed), static_cast<unsigned long long>(lc.passNoRoute));
     // CRASHES (sitting 7): wrecks left, and cleared
     const driving::Driving::CrashCounts& k = d.crashCounts();
     char w[160];

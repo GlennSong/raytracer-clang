@@ -62,6 +62,13 @@ void noticeCarWantingIn(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     out.yes = v.laneChange->wantingIn.valid();
 }
 
+void noticeBetterLane(const DriverView& v, NoticeScratch&, NoticedFact& out) {
+    if (!v.laneChange) return;
+    out.present = true;
+    out.yes = v.laneChange->passing;
+    if (out.yes && v.laneChange->gap.target.valid()) out.aboutPath = v.laneChange->gap.target;
+}
+
 void noticeCarBlockingGap(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.laneChange) return;
     out.present = true;
@@ -86,6 +93,13 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
     specs.push_back(spec(kFactCarBlockingGap, FactKind::YesNo, UnitFamily::Ratio, noticeCarBlockingGap,
                          "my route needs the lane beside and a car there closes the gap I would take: level with me, or "
                          "too near ahead or behind me there"));
+    FactSpec better = spec(kFactBetterLane, FactKind::YesNo, UnitFamily::Ratio, noticeBetterLane,
+                           "my route is content with my lane, and the lane beside is better: held back by the car ahead, I "
+                           "would go quicker there by more than lane_pass_threshold, counting the car I would cut in front of "
+                           "by lane_pass_politeness, and leaning toward the kerb lane by keep_kerb_bias (MOBIL's incentive; "
+                           "the gap there is safe)");
+    // (its numbers are not needs: a rule set without them never passes -- Driving::passingOn_ -- and loads as before)
+    specs.push_back(better);
     FactSpec gap = spec(kFactGapBeside, FactKind::YesNo, UnitFamily::Ratio, noticeGapBeside,
                         "there is a safe gap in the lane beside me toward the one my route needs: after moving in, the car "
                         "behind me there and I each brake no harder than lane_change_safe_brake (MOBIL's safety criterion)");
@@ -114,7 +128,8 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
 }
 
 bool registerLaneChangeAnswers(AnswerVocabulary& vocabulary, std::string* why) {
-    return vocabulary.addIntention(kIntentionLane, {kWordChange}, "move over into the lane beside, toward the one my route needs",
+    return vocabulary.addIntention(kIntentionLane, {kWordChange},
+                                   "move over into the lane beside: toward the one my route needs, or the better one (passing)",
                                    why) != kNoIntentionKind &&
            vocabulary.addIntention(kIntentionLetIn, {kWordLetIn},
                                    "ease off to let the car indicating into my lane ahead of me in: keep behind where it would be",

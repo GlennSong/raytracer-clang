@@ -209,8 +209,17 @@ table.insert(rule_set.rules, { name = 'wait to change lanes', when = 'must_wait_
                                 give = { stop_at = 'change_wait_line' } })
 )LUA";
 
+// PASSING (ADR-0715), added to the lane change rules when asked: lab.lua's numbers and rule.
+const char* kPassingLua = R"LUA(
+rule_set.numbers.lane_pass_politeness = { 0.2, unit = 'ratio', source = 'test: MOBIL p' }
+rule_set.numbers.lane_pass_threshold = { 0.2, unit = 'm/s2', source = 'test: MOBIL a_th' }
+rule_set.numbers.keep_kerb_bias = { 0.3, unit = 'm/s2', source = 'test: MOBIL a_bias' }
+table.insert(rule_set.rules, { name = 'change lanes for a better lane', when = { all = { 'better_lane', 'gap_beside' } },
+                                give = { lane = 'change' } })
+)LUA";
+
 // The rules above, read and bound to `d`'s road the way a level reads them, handed to `d`.
-bool giveRules(Driving& d, std::vector<std::string>* problems = nullptr, bool laneChangeStep = false) {
+bool giveRules(Driving& d, std::vector<std::string>* problems = nullptr, bool laneChangeStep = false, bool passing = false) {
     FactRegistry facts;
     if (!registerBuiltInFacts(facts) || !registerMoveNeeds(facts)) return false;
     engine::ScriptVM vm;
@@ -221,6 +230,7 @@ bool giveRules(Driving& d, std::vector<std::string>* problems = nullptr, bool la
     if (laneChangeStep &&
         (!registerLaneChangeFacts(facts, problems) || !registerLaneChangeAnswers(vocabulary, &err))) return false;
     if (!vm.doString(kRulesLua, &err) || (laneChangeStep && !vm.doString(kLaneChangeLua, &err)) ||
+        (laneChangeStep && passing && !vm.doString(kPassingLua, &err)) ||
         !loadRuleSet(vm, "trip_places_test.lua", ruleSet, &err) ||
         !loadRules(vm, "trip_places_test.lua", facts, ruleSet, vocabulary, rules, &err)) {
         std::printf("    rules: %s\n", err.c_str());
@@ -463,6 +473,76 @@ TEST_CASE(trip_places_6b_a_car_changes_lanes_for_its_route) {
             CHECK(n.begun == 0u);
         }
     }
+}
+
+// ---- 6c. PASSING (ADR-0715): a slow van ahead in the kerb lane is passed, and the car comes back to the kerb lane --------
+// Four 250 m stretches of a two-lane road. A van that cannot go above 4 m/s sets off 60 m ahead of a car in the kerb
+// lane; both go to the far stretch. With passing, the car moves out, gets by, comes back to the kerb lane (keep to the
+// kerb lane unless passing), and arrives first; without it, it follows the van all the way. No swinging between lanes.
+TEST_CASE(trip_places_6c_a_slow_van_ahead_is_passed) {
+    TestRoadSpec spec;
+    spec.lanesEachWay = 2;
+    spec.roadLength = 250;
+    TestRoads t = driving_test::straightRoad(4, spec);
+    const engine::PathId start = t.straightLane(0, true, 1), end = t.straightLane(3, true, 1);
+    struct Result {
+        double carAt = -1, vanAt = -1;
+        uint64_t passed = 0, begun = 0, finished = 0;
+        bool offsideBefore = false, kerbAfter = false;
+    };
+    const auto run = [&](bool passing) {
+        Result out;
+        Driving d(&t.model);
+        VehicleClasses classes;
+        classes.add(driving_test::testCarClass());
+        driving::VehicleClass van = driving_test::testCarClass();
+        van.name = "slow_van";
+        van.topSpeed = 4.0;
+        classes.add(van);
+        d.setVehicleClasses(classes);
+        DrivingSettings settings;
+        settings.laneChanges = true;
+        d.setSettings(settings);
+        CHECK(giveRules(d, nullptr, true, passing));
+        CHECK(d.placeCar(CarId(1), 0, at(start, 10)));
+        CHECK(d.placeCar(CarId(2), 1, at(start, 70)));
+        CHECK(d.beginTrip(CarId(2), 2, at(end, 200)).valid());
+        CHECK(d.beginTrip(CarId(1), 1, at(end, 150)).valid());
+        for (int i = 0; i < 60 * 400 && (out.carAt < 0 || out.vanAt < 0); ++i) {
+            d.tick(1.0 / 60);
+            bool carIn = false;
+            for (const Event& e : d.drainEvents())
+                if (e.kind == EventKind::Parked) {
+                    (e.car == CarId(1) ? out.carAt : out.vanAt) = d.clockSeconds();
+                    carIn = carIn || e.car == CarId(1);
+                }
+            if (const Car* c = d.car(CarId(1)); c && out.carAt < 0) {
+                // (in the lane away from the kerb at some point; and back in the kerb lane by the last stretch)
+                for (uint32_t s = 0; s < 4; ++s)
+                    out.offsideBefore = out.offsideBefore || c->path == t.straightLane(s, true, 0);
+                out.kerbAfter = c->path == end && !c->besidePath.valid();
+            }
+            // (arrived, it is taken off the road -- in the city the brain parks it -- so it does not stand in the van's way)
+            if (carIn) d.removeCar(CarId(1));
+        }
+        const Driving::LaneChangeCounts& n = d.laneChangeCounts();
+        out.passed = n.passed;
+        out.begun = n.begun;
+        out.finished = n.finished;
+        std::printf("    %s: the car arrived at %.1f s, the van at %.1f s; better lane seen %llu, passed %llu, moves begun %llu, "
+                    "done %llu; out in the offside lane %d, in the kerb lane at the end %d\n",
+                    passing ? "passing" : "no passing", out.carAt, out.vanAt, static_cast<unsigned long long>(n.passWanted),
+                    static_cast<unsigned long long>(n.passed), static_cast<unsigned long long>(n.begun),
+                    static_cast<unsigned long long>(n.finished), out.offsideBefore ? 1 : 0, out.kerbAfter ? 1 : 0);
+        return out;
+    };
+    const Result without = run(false);
+    CHECK(without.passed == 0u && !without.offsideBefore);
+    CHECK(without.carAt > without.vanAt - 20.0);   // (it followed the van in: its destination 50 m short of the van's)
+    const Result with = run(true);
+    CHECK(with.passed >= 1u && with.offsideBefore && with.kerbAfter);
+    CHECK(with.carAt > 0 && with.carAt < with.vanAt && with.carAt < without.carAt - 60.0);
+    CHECK(with.begun <= 4u && with.finished == with.begun);   // (out and back: no swinging between the lanes)
 }
 
 // ---- 7. the limit on a road with none posted ----------------------------------------------------------------------------

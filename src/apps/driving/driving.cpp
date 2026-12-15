@@ -671,6 +671,16 @@ bool Driving::useRules(RuleSet ruleSet, FactRegistry facts, AnswerVocabulary voc
                 }
             }
         laneChangeSeconds_ = static_cast<Real>(seconds->value);
+        // PASSING (ADR-0715): its numbers, where the rule set states them (a rule set without them never passes)
+        const Number* polite = ruleSet.findNumber(kNumberPassPoliteness);
+        const Number* threshold = ruleSet.findNumber(kNumberPassThreshold);
+        const Number* bias = ruleSet.findNumber(kNumberKeepKerbBias);
+        passingOn_ = polite && threshold && bias;
+        if (passingOn_) {
+            passPoliteness_ = static_cast<Real>(polite->value);
+            passThreshold_ = static_cast<Real>(threshold->value);
+            keepKerbBias_ = static_cast<Real>(bias->value);
+        }
         laneKind_ = vocabulary.findIntention(kIntentionLane);
         letInKind_ = vocabulary.findIntention(kIntentionLetIn);
         gapKind_ = vocabulary.findIntention(kIntentionGap);
@@ -1291,6 +1301,52 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                                        });
                 if (lane.gap.safe && landsInAMeeting(c, lane.gap, cls.length)) lane.gap.safe = false;
             }
+            // PASSING (ADR-0715; MOBIL's incentive, Kesting, Treiber & Helbing 2007 eq. 4-5): my route is content with my
+            // lane, I am rolling, and not in my destination's stretch. Held back by the car ahead, I weigh the lane beside
+            // on each side: my acceleration there against here, less the braking I would put on the car I cut in front of
+            // (times the politeness), leaning toward the kerb lane by the bias. With nobody ahead, only the kerb side is
+            // weighed: the bias brings a passing car back. The best side whose gain beats the threshold, with a safe gap.
+            else if (passingOn_ && lane.need.lanes == 0 && !t->waitToChange && c.speed >= kLaneChangeLeastSpeed &&
+                     !sameSection(c.path, t->destination.path)) {
+                const std::vector<engine::PathId> onlyMine;
+                const Neighbour ahead = carAhead(*roads_, cars_, pathLists_, c.id, onlyMine, kPassLookAhead);
+                const Real top = std::max(c.held.decided ? c.held.topSpeed : cls.topSpeed, c.speed);
+                // (my acceleration behind a car `gap` ahead going `speed`; none: a free road, the look's length ahead)
+                const auto mine = [&](bool found, Real gap, Real speed) {
+                    return found ? followAcceleration(c, gap, speed) : followAcceleration(c, kPassLookAhead, top);
+                };
+                const Real here = mine(ahead.found(), ahead.gap, ahead.speed);
+                Real bestGain = passThreshold_;
+                for (int side = 0; side < 2; ++side) {
+                    const bool towardKerb = side == 0;
+                    if (!ahead.found() && !towardKerb) continue;
+                    LaneGap g = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, towardKerb, laneChangeBrake_,
+                                            kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
+                                            [&](const Car& who, Real gap, Real speedAhead) {
+                                                return followAcceleration(who, gap, speedAhead);
+                                            });
+                    if (!g.target.valid() || !g.safe || landsInAMeeting(c, g, cls.length)) continue;
+                    if (roads_->paths[g.target.index].length - g.targetAlong < kPassLeastRoom) continue;
+                    const Car* there = g.ahead.valid() ? car(g.ahead) : nullptr;
+                    Real gain = mine(there != nullptr, g.gapAhead, there ? there->speed : 0) - here;
+                    // (the car I would cut in front of: its acceleration behind me, against behind the car ahead of me there)
+                    if (const Car* follower = g.behind.valid() ? car(g.behind) : nullptr) {
+                        const Real after = followAcceleration(*follower, g.gapBehind, c.speed);
+                        const Real before = there ? followAcceleration(*follower, g.gapBehind + cls.length + g.gapAhead, there->speed)
+                                                  : followAcceleration(*follower, kPassLookAhead, follower->speed + 1);
+                        gain += passPoliteness_ * (after - before);
+                    }
+                    gain += towardKerb ? keepKerbBias_ : -keepKerbBias_;
+                    if (gain > bestGain) {
+                        bestGain = gain;
+                        lane.gap = g;
+                        lane.need.toward = towardKerb ? Across::TowardKerb : Across::TowardOffside;
+                        lane.passing = true;
+                        lane.gain = gain;
+                    }
+                }
+                if (lane.passing) ++ds.lanes.passWanted;
+            }
         }
         // A CAR PHYSICS CARRIES (a near car) does not step across lanes, but it still misses its turn when its route wants
         // another lane: it is routed again from its own lane, as any driver past its last chance is (changeLanes, with no
@@ -1424,6 +1480,7 @@ void Driving::applyDecisions() {
         for (std::size_t c = 0; c < thingCounts_.crosswalkGiveWays.size(); ++c) thingCounts_.crosswalkGiveWays[c] += ds.things.crosswalkGiveWays[c];
         thingCounts_.crosswalkStandOffs += ds.things.crosswalkStandOffs;
         laneChangeCounts_.wanted += ds.lanes.wanted;
+        laneChangeCounts_.passWanted += ds.lanes.passWanted;
         laneChangeCounts_.letIn += ds.lanes.letIn;
         laneChangeCounts_.droppedBack += ds.lanes.droppedBack;
         if (ds.indicate == DecideSlot::Write::Set) indicating_[id] = ds.indicating;
@@ -2162,7 +2219,7 @@ bool Driving::landsInAMeeting(const Car& c, const LaneGap& gap, Real length) con
 
 void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     const LaneChangeView& l = p.lane;
-    if (!(l.need.onRoute && l.need.lanes > 0)) return;
+    if (!(l.need.onRoute && l.need.lanes > 0) && !l.passing) return;
     // (not while its front is still coming out of a kerb space, or going into one)
     if (const std::map<CarId, LaneMove>::const_iterator k = laneMoves_.find(c.id);
         k != laneMoves_.end() && k->second.kerb && !k->second.frontDone)
@@ -2204,7 +2261,29 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
         crawl = true;
     }
     // (a driver waiting for its gap with no other way on moves across from rest: the move is laid by distance)
+    // PASSING (ADR-0715): the move is taken only if a route from the lane beside keeps to it here -- else the driver,
+    // across, would want straight back -- and that route is the trip's from the move on
+    Route passRoute;
+    if (l.passing && p.changeLane && gap.safe && gap.target.valid() && fits && c.speed >= kLaneChangeLeastSpeed) {
+        PathPoint from;
+        from.path = gap.target;
+        from.along = gap.targetAlong;
+        passRoute = findRoute(*model_, routeBounds_, routeClass(c.vehicleClass, t.exactLane), from, t.destination);
+        if (!passRoute.found || lanesToCross(passRoute, gap.target, 0).lanes > 0 ||
+            (lastChance(passRoute, gap.target, gap.targetAlong, 0).needed &&
+             lastChance(passRoute, gap.target, gap.targetAlong, 0).metres < kPassLeastRoom)) {
+            ++laneChangeCounts_.passNoRoute;
+            return;
+        }
+    }
     if (p.changeLane && gap.safe && gap.target.valid() && fits && (c.speed >= kLaneChangeLeastSpeed || t.waitToChange)) {
+        if (l.passing) {
+            passRoute.vehicle = routeClass(c.vehicleClass, t.exactLane);
+            t.route = std::move(passRoute);
+            t.legReached = 0;
+            dropPlansForNewRoute(t);
+            ++laneChangeCounts_.passed;
+        }
         Real looked = -c.along;   // (how far its way ahead reached: the new one reaches as far)
         for (const engine::PathId path : t.way.paths) looked += roads_->paths[path.index].length;
         if (crawl) ++laneChangeCounts_.crawled;
@@ -2419,9 +2498,6 @@ void Driving::askAnotherWayRound(Car& c, Trip& t, const ThingAhead& thing) {
     c.held.decided = false;
     dropPlansForNewRoute(t);
 }
-
-namespace {
-}  // namespace
 
 bool Driving::carry(CarId id, bool carriedNow, Real lag) {
     Car* c = findPlaced(id);

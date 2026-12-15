@@ -32410,3 +32410,41 @@ ramp; ana, sent there, used to take it home and leave ben to walk. Now it is ben
 person (ADR-0516) follows the same rules through the same world calls.
 
 **Tests.** `trip_plan_a_car_on_an_outing_is_the_way_even_where_a_walk_wins`; `level_brain_lab_the_car_comes_home_and_a_hop_is_walked`.
+
+## ADR-0715: Drivers pass slower traffic, and keep to the kerb lane otherwise
+
+**Context.** Glenn, 2026-12-15: "I'd like to have the agents be able to drive more robustly." Drivers changed lanes
+only when their route needed it (sitting 5). A car behind a slow van in the kerb lane of an empty two-lane road followed
+it all the way. Our lane changes used MOBIL's safety criterion (Kesting, Treiber & Helbing 2007) but not its other half,
+the incentive: is the lane beside worth moving into?
+
+**Decision.**
+- A new fact, `better_lane` (`lane_change.cpp`), is worked out for a driver whose route is content with its lane, who is
+  rolling, not waiting to change, and not in its destination's stretch. Held back by the car ahead (within
+  `kPassLookAhead`, 100 m), it weighs the lane beside on each side by MOBIL's incentive:
+  its acceleration there minus here (the IDM, by its own following: `followAcceleration`), plus `lane_pass_politeness` ×
+  the change in acceleration of the car it would cut in front of, plus `keep_kerb_bias` toward the kerb lane (minus it
+  toward the offside). The best side whose gain beats `lane_pass_threshold`, with a safe gap (the existing criterion,
+  and not into a meeting), and at least `kPassLeastRoom` (60 m) of that lane left, is `better_lane`. With nobody ahead,
+  only the kerb side is weighed: the bias brings a passing car back.
+- A new rule in `rules/lab.lua`: "change lanes for a better lane" (`better_lane` and `gap_beside` → `lane = change`).
+  Its three numbers are in the rule set (Treiber's published values, marked as estimates). A rule set without them
+  never passes and loads as before.
+- The move (`Driving::changeLanes`) plans the route again from the lane beside, and is taken only if that route keeps
+  to that lane here (no change back needed within `kPassLeastRoom`). Otherwise the driver, once across, would want
+  straight back. The new route is the trip's from the move on.
+- Counted in `driving?`: a better lane seen, moved over, no route keeping it.
+
+**Test.** `trip_places_6c_a_slow_van_ahead_is_passed`: four 250 m stretches, a 4 m/s van 60 m ahead in the kerb lane.
+Without passing the car follows it in (arrives at 216 s); with it the car moves out, gets by, comes back to the kerb
+lane (two moves, no swinging) and arrives at 80 s.
+
+**Traffic lab A/B** (level_traffic_lab_v2_drives, five minutes, passing on / off): lane changes begun 770 / 408;
+the same checks fail both ways (the queue-emptying row, ADR-0426; the five-minute state hash; the rebuild case's
+report). The "jumps" row (a front moving further in a tick than its speed carries it) fails both ways too, but passing
+raises it from 179 to 792 car-ticks, worst 0.022 m against 0.020 m: more moves across, each with the same small jump.
+Owed: find the jump in a move across.
+
+**Not yet.** Choosing the shorter queue at a red light (MOBIL weighs it, but `kLaneChangeLeastSpeed` keeps a car at rest
+from moving across). Passing by personality (a patient driver and a hurried one). Overtaking on a two-way road into the
+opposite lane: never; `findLaneGap` offers only lanes going the same way.

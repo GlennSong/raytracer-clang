@@ -272,6 +272,17 @@ rule_set = {
     -- The move across, from one lane's line to the next.
     lane_change_seconds = { 4.0, unit = "s",
       source = "[~] driving-model-design.md section 10's 3-4 s; field studies of lane-change duration report means of 4-5 s (from memory, unverified): to tune against what the lab shows" },
+    -- PASSING (ADR-0715; Glenn, 2026-12-15: "I'd like to have the agents be able to drive more robustly"): a driver whose
+    -- route is content with its lane moves into the lane beside when it would go quicker there -- MOBIL's incentive.
+    -- The gain must beat this threshold, counting the car it would cut in front of by this politeness, and leaning
+    -- toward the kerb lane by this bias (keep to the kerb lane unless passing: UK Highway Code rule 264, Japan's Road
+    -- Traffic Act article 20; drives on the left here, so the kerb lane is the left one).
+    lane_pass_politeness = { 0.2, unit = "ratio",
+      source = "Kesting, Treiber & Helbing 2007 (TRR 1999), section on the politeness factor: p between 0 (selfish) and 1; 0.2 to 0.5 typical; [~] 0.2, from memory" },
+    lane_pass_threshold = { 0.2, unit = "m/s2",
+      source = "Kesting, Treiber & Helbing 2007, table 1: a_th = 0.1 m/s2 (from memory); [~] 0.2 here, a little calmer, to tune against the lab" },
+    keep_kerb_bias = { 0.3, unit = "m/s2",
+      source = "Kesting, Treiber & Helbing 2007, eq. 5 (asymmetric 'keep right' rule): a_bias = 0.3 m/s2 (from memory); toward the kerb lane here" },
     -- Within this of my last chance with no gap, I come level with one by dropping back behind the car closing it
     -- (design section 6: a joining car slows or speeds up along a ramp instead of stopping at its end).
     drop_back_within = { 150, unit = "m",
@@ -374,6 +385,9 @@ rule_set = {
     -- I keep to my lane; past my last chance I am routed again from it (the move step's, not a rule: I do not stop in a
     -- through lane to wait for one while another way on exists).
     { name = "change lanes for my route", when = { all = { "wrong_lane", "gap_beside" } }, give = { lane = "change" } },
+    -- PASSING (ADR-0715): my route is content with my lane, the lane beside is better (MOBIL's incentive, keeping to the
+    -- kerb lane unless passing) and the gap there is safe: I move over, and my route is planned again from there.
+    { name = "change lanes for a better lane", when = { all = { "better_lane", "gap_beside" } }, give = { lane = "change" } },
     -- ...save where nothing leads on from my lane at all: then I stop where a move across still fits and wait there for
     -- a gap, as a driver boxed into a lane that ends must.
     { name = "wait to change lanes", when = "must_wait_to_change", give = { stop_at = "change_wait_line" } },
