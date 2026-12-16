@@ -701,6 +701,8 @@ private:
     };
     // Counts and traces what one update of a car's plans did.
     void changeLanes(Car& c, Trip& t, const Planned& p);
+    std::string laneWords(const LaneChangeView& l, const Trip& t) const;
+    void waiveForLetIn(const Car& c, LaneGap& g) const;
     // DRIVING ON IN ITS LANE (Trip::driveOnTo): a route along the car's lane, past the end of its stretch, to the lane
     // beyond the junction with the cheapest way on to the trip's destination (any, if none has one). `*onTo`: that lane.
     // Not found: its lane leads nowhere past the stretch.

@@ -278,6 +278,7 @@ std::string describeCar(const Driving& d, CarId id) {
             out += "; this path is " + one(here.length) + " m long and leads on to " + std::to_string(here.next.count) + " path(s)";
         }
         out += "\n";
+        if (!t->trace.lane.empty()) out += "its lane: " + t->trace.lane + "\n";
     }
 
     // What limits it now. The way from its front on, as the move step reads it.

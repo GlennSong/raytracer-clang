@@ -32552,3 +32552,45 @@ quad", "sports field"); absent, the kind's name is used. The C++ fallback catalo
 
 **Measured:** brain_tests 27/27; run_tests place cases 38/38 and `places_lua_is_the_built_in_place_kinds` 1/1. Seen in
 ci_town: walkers and drivers name cafes, shops, homes and a residence hall, and the label over a walker's destination.
+
+## ADR-0719 — Let in, so go: a car let into the lane it must have moves across, however close the car holding for it stopped
+**Status:** Provisional · **Date:** 2026-12-15
+
+**What went wrong.** ci_town's northern road comes in three lanes wide and narrows to two, so the kerb lane's cars must
+move over (lane 810 into 809, at its last chance). Every morning from about 8:00 the town locked solid: by 8:30, 500 of
+its 697 cars stood still, and stayed standing. Walked back to its head, every queue ended at the same pair:
+- car 291, waiting at the end of lane 810 for a gap in 809 ("wait to change lanes"), signalling;
+- car 371, in 809 behind where 291's rear would be, stopped to LET IT IN (the "let in" rule) -- but 0.9 m short of that
+  spot, under the 2 m a car leaves standing, because it had already rolled up that close before 291 signalled.
+
+291's gap check (MOBIL's safety criterion: could the car behind brake hard enough?) read a car 0.9 m behind as about to
+hit it and refused. 371 would not come on, holding for 291. Each waited for the other for good, and the queue behind them
+backed through junction after junction across the town.
+
+**The rule.** When the only thing wrong with the gap beside is the car behind in it, and that car is stopped and is
+letting ME in (`lettingIn_`), the gap is safe while we do not overlap (`Driving::waiveForLetIn`, read where the gap is
+judged and again where the move is taken). A car holding back for you is not coming on; its braking is no question. That
+is how a zipper works on a real road. The check before it (the space ahead, nobody alongside) is untouched: findLaneGap
+returns on those first, so a gap refused "for the car behind" always had them clear.
+
+**Seeing it.** `driver?` now shows a car's way (the paths it means to follow, whether it is on them, whether the way ends)
+and its lane as it last looked: the move its route needs, its last chance, whether it waits, and the gap beside -- safe
+or not, the cars ahead and behind and how far, and the car that blocks it. Neither was visible before; the deadlock was
+found with them.
+
+**Measured.**
+- `trip_places_6b` case D (new): car 1 waits at its lane's end; a driven car stopped 0.9 m behind in the lane beside
+  lets it in. Without this rule neither arrives in 90 s; with it, both arrive by 30 s. (The test's rules gained lab.lua's
+  "let in" rule, which the game's drivers have.)
+- driving_tests 204/204.
+- ci_town 7:45-8:30 at 6x: standing cars now rise and fall (430 at 8:18, 314 at 8:24) instead of locking at 500; the
+  queue at the narrowing flows, its head an all-way stop further in. What is left is congestion, not a lock: about 600
+  of the 697 cars are roamers (ADR-0453), on a town this size.
+
+- `RT_TEST_FILTER=traffic_lab level_tests`: 9/11, the same three checks failing with this rule switched off (jumps 792
+  car-ticks, queues 2.78 s a car, the pinned five-minute hash): already red before it. The lab's hash moves with it
+  (`1ea9f239340c19df` off, `d471fe2935fca562` on); the pin, `b75acdb18e9305dd`, was already stale and is left for
+  whoever re-greens the lab.
+
+**Owed:** the stuck step van seen first (car 341, at "the end of its way" 1.6 km short of its trip's end) was not seen
+again in three runs; the new `driver?` lines will say why the next time it happens.

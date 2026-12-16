@@ -207,6 +207,7 @@ table.insert(rule_set.rules, { name = 'change lanes for my route', when = { all 
                                 give = { lane = 'change' } })
 table.insert(rule_set.rules, { name = 'wait to change lanes', when = 'must_wait_to_change',
                                 give = { stop_at = 'change_wait_line' } })
+table.insert(rule_set.rules, { name = 'let in', when = 'car_wanting_in', give = { let_in = 'yes' } })
 )LUA";
 
 // PASSING (ADR-0715), added to the lane change rules when asked: lab.lua's numbers and rule.
@@ -472,6 +473,40 @@ TEST_CASE(trip_places_6b_a_car_changes_lanes_for_its_route) {
         } else {
             CHECK(n.begun == 0u);
         }
+    }
+    // D. LET IN, SO GO (ADR-0719): it waits at the end of its lane, and a driven car in the lane beside has pulled up
+    // behind where its rear would be, closer than the standstill gap (0.9 m: ci_town's car 371 behind car 291). That car
+    // lets it in and will not come on; the gap is refused only for it. Before, each waited for the other for good.
+    {
+        Driving d(&t.model);
+        d.setVehicleClasses(oneClass());
+        DrivingSettings settings;
+        settings.laneChanges = true;
+        d.setSettings(settings);
+        CHECK(giveRules(d, nullptr, true));
+        const Real end = t.model.laneLevel.paths[from.index].length;
+        const Real length = d.vehicleClasses().at(0).length;
+        const Real waitAt = end - 6.0;
+        CHECK(d.placeCar(CarId(1), 0, at(from, waitAt)));
+        CHECK(d.placeCar(CarId(2), 0, at(beside, waitAt - length - 0.9)));
+        CHECK(d.beginTrip(CarId(1), 1, at(to, 50)).valid());
+        bool arrived1 = false, arrived2 = false;
+        for (int i = 0; i < 60 * 90 && !(arrived1 && arrived2); ++i) {
+            // (the car beside sets off once the first is waiting there, signalling: it sees it wanting in from the start)
+            if (i == 60 * 3) CHECK(d.beginTrip(CarId(2), 2, at(to, 80)).valid());
+            d.tick(1.0 / 60);
+            for (const Event& e : d.drainEvents()) {
+                arrived1 = arrived1 || (e.kind == EventKind::Parked && e.car == CarId(1));
+                arrived2 = arrived2 || (e.kind == EventKind::Parked && e.car == CarId(2));
+                if (e.kind == EventKind::Parked) d.removeCar(e.car);   // (parked here is in the lane: taken off the road)
+            }
+        }
+        const Driving::LaneChangeCounts& n = d.laneChangeCounts();
+        std::printf("    let in 0.9 m behind: begun %llu, let in %llu; arrived %d and %d at %.1f s\n",
+                    static_cast<unsigned long long>(n.begun), static_cast<unsigned long long>(n.letIn), arrived1 ? 1 : 0,
+                    arrived2 ? 1 : 0, d.clockSeconds());
+        CHECK(arrived1);
+        CHECK(arrived2);
     }
 }
 

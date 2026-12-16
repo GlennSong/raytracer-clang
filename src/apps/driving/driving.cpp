@@ -1306,6 +1306,7 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                                        [&](const Car& who, Real gap, Real speedAhead) {
                                            return followAcceleration(who, gap, speedAhead);
                                        });
+                waiveForLetIn(c, lane.gap);
                 if (lane.gap.safe && landsInAMeeting(c, lane.gap, cls.length)) lane.gap.safe = false;
             }
             // PASSING (ADR-0715; MOBIL's incentive, Kesting, Treiber & Helbing 2007 eq. 4-5): my route is content with my
@@ -1607,6 +1608,7 @@ void Driving::plan() {
         if (settings_.trace) {
             t->trace.heldStop = p.stopWhy;
             t->trace.heldTopSpeed = p.topSpeedWhy;
+            t->trace.lane = laneWords(p.lane, *t);
         }
         // ITS LANE (sitting 5): over into the lane beside, or, past its last chance, routed again from the one it is in
         if (p.laneSeen) changeLanes(c, *t, p);
@@ -2182,6 +2184,41 @@ bool Driving::landsInAMeeting(const Car& c, const LaneGap& gap, Real length) con
     return false;
 }
 
+// LET IN, SO GO (the zipper's other half): the gap beside is refused only for the car behind in it, and that car has
+// stopped to let ME in. It is holding for me and will not come on, so its braking is no question: the gap is safe while
+// we do not overlap. Without this the two waited for each other for good -- the one letting in had pulled up 0.9 m
+// short of where my rear would be (under the standstill gap), my safety check read that as a car about to hit me, and
+// ci_town's car 291 stood at lane 810's last chance with 499 cars behind the two of them.
+void Driving::waiveForLetIn(const Car& c, LaneGap& g) const {
+    if (g.safe || !g.blockerBehind || g.blocker != g.behind || !g.behind.valid() || g.gapBehind < 0) return;
+    const std::map<CarId, CarId>::const_iterator li = lettingIn_.find(g.behind);
+    if (li == lettingIn_.end() || li->second != c.id) return;
+    const Car* b = findCar(cars_, pathLists_, g.behind);
+    if (!b || b->speed >= kStandingBelow) return;
+    g.safe = true;
+    g.blocker = CarId();
+    g.blockerBehind = false;
+}
+
+// ITS LANE IN WORDS, for driver?: the move its route needs, its last chance, and the gap beside as it saw it.
+std::string Driving::laneWords(const LaneChangeView& l, const Trip& t) const {
+    if (!(l.need.onRoute && l.need.lanes > 0)) return std::string();
+    char b[512];
+    const LaneGap& g = l.gap;
+    std::snprintf(b, sizeof(b),
+                  "needs %u lane(s) %s (%u in this stretch); last chance %s; must begin by %.1f m; %s | the gap in %s%u: %s, "
+                  "ahead car %s %.1f m, behind car %s %.1f m%s%s",
+                  static_cast<unsigned>(l.need.lanes), l.need.toward == Across::TowardKerb ? "toward the kerb" : "away from the kerb",
+                  static_cast<unsigned>(l.need.inLeg), l.last.needed ? (std::to_string(l.last.metres).substr(0, 5) + " m ahead").c_str() : "none",
+                  static_cast<double>(l.changeBy), t.waitToChange ? "WAITING for a gap (its lane leads nowhere it can use)" : "rolling",
+                  g.target.valid() ? "lane " : "no lane", g.target.valid() ? static_cast<unsigned>(g.target.index) : 0u,
+                  g.safe ? "safe" : "NOT safe", g.ahead.valid() ? std::to_string(g.ahead.index).c_str() : "none",
+                  static_cast<double>(g.gapAhead), g.behind.valid() ? std::to_string(g.behind.index).c_str() : "none",
+                  static_cast<double>(g.gapBehind), g.blocker.valid() ? (", blocked by car " + std::to_string(g.blocker.index)).c_str() : "",
+                  g.blocker.valid() ? (g.blockerBehind ? " (behind)" : " (level or ahead)") : "");
+    return b;
+}
+
 void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     const LaneChangeView& l = p.lane;
     if (!(l.need.onRoute && l.need.lanes > 0) && !l.passing) return;
@@ -2198,6 +2235,7 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
         gap = findLaneGap(*roads_, cars_, pathLists_, c, vehicleClasses_.at(c.vehicleClass).length,
                           l.need.toward == Across::TowardKerb, laneChangeBrake_, kerbwardPerpSign(ruleSet_.drivesOn),
                           pathsBefore_, [&](const Car& who, Real g, Real speedAhead) { return followAcceleration(who, g, speedAhead); });
+        waiveForLetIn(c, gap);
         if (!gap.safe) ++laneChangeCounts_.backedOff;
     }
     // (moving: a car at rest cannot step sideways, and the move across is laid by the distance it covers)
