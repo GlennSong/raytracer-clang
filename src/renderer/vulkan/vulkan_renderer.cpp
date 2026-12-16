@@ -12888,7 +12888,7 @@ void VulkanRenderer::Impl::readGiDump() {
     const std::size_t slotFloats = static_cast<std::size_t>(giDumpLast.probes) * 4;
     const std::size_t irrHalves = static_cast<std::size_t>(giDumpLast.perRow) * 8 * static_cast<std::size_t>(giDumpLast.rows) * 8 * 4;
     const float* f = static_cast<const float*>(p);
-    giDumpLast.slots.assign(f, f + slotFloats);
+    giDumpLast.probeSlots.assign(f, f + slotFloats);
     const uint16_t* hv = reinterpret_cast<const uint16_t*>(static_cast<const char*>(p) + slotFloats * sizeof(float));
     giDumpLast.irradiance.assign(hv, hv + irrHalves);
     vkUnmapMemory(device, giDumpMem);
