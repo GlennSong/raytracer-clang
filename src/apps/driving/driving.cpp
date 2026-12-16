@@ -1286,7 +1286,12 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
         // there, as the arrive fact reads a destination -- a short stretch has no room for a move anyway)
         const bool lanesLooked = changingLanes();
         // (...unless it must end in the destination's own lane: then it moves over in that stretch too)
-        if (lanesLooked && !c.besidePath.valid() && (t->exactLane || !sameSection(c.path, t->destination.path))) {
+        // (...and only in the route's LAST leg: a destination behind the car in its own stretch is reached round the
+        // block, and in that first leg it must change lanes for its route like any other -- ci_town's car 45, at the end
+        // of a lane that did not lead on, 2.1 km short, for good: ADR-0721)
+        const bool inDestinationStretch = sameSection(c.path, t->destination.path) &&
+                                          p.legReached + 1 >= static_cast<uint32_t>(t->route.legs.size());
+        if (lanesLooked && !c.besidePath.valid() && (t->exactLane || !inDestinationStretch)) {
             lane.need = lanesToCross(t->route, c.path, p.legReached);
             lane.last = lastChance(t->route, c.path, c.along, p.legReached);
             if (lane.need.onRoute && lane.need.lanes > 0) {
@@ -1318,7 +1323,7 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             // (times the politeness), leaning toward the kerb lane by the bias. With nobody ahead, only the kerb side is
             // weighed: the bias brings a passing car back. The best side whose gain beats the threshold, with a safe gap.
             else if (passingOn_ && lane.need.lanes == 0 && !t->waitToChange && c.speed >= kLaneChangeLeastSpeed &&
-                     !sameSection(c.path, t->destination.path)) {
+                     !inDestinationStretch) {
                 const std::vector<engine::PathId> onlyMine;
                 const Neighbour ahead = carAhead(*roads_, cars_, pathLists_, c.id, onlyMine, kPassLookAhead);
                 const Real top = std::max(c.held.decided ? c.held.topSpeed : cls.topSpeed, c.speed);
@@ -2339,6 +2344,32 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     const VehicleClass& cls = vehicleClasses_.at(c.vehicleClass);
     // (asked for a way on as it nears where a move across must begin at the latest, while one still fits)
     if (!l.last.needed || l.changeBy > stoppingDistance(c.speed, cls.brake) + kLastChanceMargin) return;
+    // AT ITS LAST CHANCE, IN A LANE THAT GOES ON (ADR-0721): no move fits any more and its lane leads on, if not where
+    // the route goes -- it drives on in its lane and plans again past the junction, however often it has asked before.
+    // (Its one ask from this lane had been spent on a route that still wanted the change: ci_town's cars 67 and 221 and
+    // the step van 341 stood at the ends of such lanes for good, queues behind them.) A route is a guide; a driver
+    // never stands in a through lane for it.
+    const bool atItsLastChance = l.last.metres <= kWaitLineSlack && !t.waitToChange &&
+                                 roads_->paths[c.path.index].next.count > 0;
+    if (atItsLastChance) {
+        engine::PathId onTo;
+        Route on = driveOnRoute(c, t, &onTo);
+        if (on.found) {
+            ++laneChangeCounts_.missed;
+            ++laneChangeCounts_.droveOn;
+            on.vehicle = on.vehicle.tags == engine::kEveryVehicle ? squeezeClass(c.vehicleClass, t.exactLane)
+                                                                  : routeClass(c.vehicleClass, t.exactLane);
+            t.driveOnTo = onTo;
+            t.route = std::move(on);
+            t.legReached = 0;
+            t.laneByChoice = false;
+            c.held.decided = false;
+            dropPlansForNewRoute(t);
+            t.missedOn = c.path;
+            t.missedRoute = t.routeSerial;
+            return;
+        }
+    }
     if (t.missedOn == c.path && t.missedRoute == t.routeSerial) return;   // (asked once from this lane, on this route)
     t.missedOn = c.path;
     // THE MISSED TURN: routed again from where it is, keeping to its lane to the end of this stretch, and free to
@@ -2418,6 +2449,16 @@ Route Driving::driveOnRoute(const Car& c, const Trip& t, engine::PathId* onTo) {
             else walk.emplace_back(q, throughJunction);
         }
     }
+    // NO JUNCTION AHEAD (ADR-0721): a road whose lanes run straight on into the next stretches -- a freeway, where an
+    // exit splits off as a lane of its own, no connector -- has no junction to drive past. The driver drives on along
+    // its own road instead: the lanes it runs into, in later stretches, nearest first, and plans again from there.
+    // (ci_town's car 67 stood at the end of a freeway lane from 7:50 on: none past a junction within reach.)
+    constexpr std::size_t kMostAlongTheRoad = 8;
+    if (past.empty())
+        for (const std::pair<engine::PathId, bool>& w : walk)
+            if (w.first != c.path && roads_->paths[w.first.index].kind == engine::PathKind::Lane &&
+                !sameSection(w.first, c.path) && past.size() < kMostAlongTheRoad)
+                past.push_back(w.first);
     PathPoint front;
     front.path = c.path;
     front.along = c.along;

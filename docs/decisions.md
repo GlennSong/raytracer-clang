@@ -32620,3 +32620,32 @@ ADR-0719's other half). So:
 half traffic (350 cars): passes 13,046 (was 3,350), refused for the route 7,809 (was 97,258); the northern road's
 standing queue is gone by 8:45 (~/Pictures/Raytracer/ci_town_north_road_clear_0845.png). Cars standing town-wide moved
 little (218 at 8:00, 160-190 after): those are at lights and junctions.
+
+## ADR-0721 — Drivers never stand at the end of a lane that goes on: three rules that left them there
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What happened.** On ci_town's morning (half traffic, ADR-0720), cars stood for good at the ends of lanes that lead on
+-- the step van 341 again, then cars 45, 67 and 221 -- each with a queue behind it; cars standing town-wide climbed to
+253 by 8:48. Three driver rules were wrong, each for every driver in its situation (Glenn: fix how drivers use the
+roads, not single cars):
+
+1. **A destination behind the car in its own stretch.** The plan step looked at no lanes in the destination's stretch
+   ("level with it in any lane is there"). True on the route's last leg; but a destination BEHIND the car on the same
+   road is reached round the block, and in that first leg the car must still change lanes for its route. Car 45 never
+   looked, never moved to the kerb lane, and stood at the end of its lane 2.1 km short. Now only in the last leg
+   (`inDestinationStretch`, also used by passing).
+2. **At its last chance, in a lane that goes on, the driver drives on -- every time.** The missed-turn rescue was asked
+   once per lane per route; a car whose one ask was spent on a route still wanting the change stood at the lane's end.
+   Now, at its last chance (`last_chance` within kWaitLineSlack) in a lane that leads on and not waiting in a lane that
+   ends, it drives on in its lane and plans again (`driveOnRoute`), whatever it asked before. Only a lane that truly
+   ends still means waiting for a gap (ADR-0719's zipper).
+3. **No junction ahead.** Driving on looked only for lanes past a junction's connectors. On the freeway, lanes run
+   straight on into the next stretches and exits split off as lanes, so there was none within reach (car 67, from 7:50).
+   With none, it now drives on along its own road: the lanes it runs into in later stretches, nearest first (at most 8).
+
+`driver?` gained two lines that found these: "its route here" (when the way ends short: the leg, each lane's changes,
+where the lane really leads, the next leg's lanes) and "moving across" (a lane move under way).
+
+**Measured.** driving_tests 204/204, measurement reports unchanged. ci_town 7:45-8:54 at 6x: cars stuck at the end of
+their way 0 (was 1-2 each run); standing 122-196 after 8:00 (was 187-253 the run before, 160-230 the runs before that);
+drove on 370, through a turn closed to the class 305 (was 55 and 5: more drive-ons take a squeeze turn -- worth a look).

@@ -379,6 +379,11 @@ public:
     bool removeCar(CarId car, std::string* why = nullptr);
     // The car's record, or null when it is not placed.
     const Car* car(CarId id) const;
+    // A lane move (or kerb move) under way for a car, or null (for the driver card)
+    const LaneMove* laneMove(CarId id) const {
+        const std::map<CarId, LaneMove>::const_iterator m = laneMoves_.find(id);
+        return m == laneMoves_.end() ? nullptr : &m->second;
+    }
     std::size_t carCount() const { return cars_.size(); }
     // Every car's record, in car-id order, and every path's cars (rebuilt whenever a car is placed or removed), for
     // the questions in traffic_state.h.
