@@ -1496,7 +1496,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         indoorBodyGroup_ = world.create();
         InstanceGroup b = g;
-        b.mesh = pedMesh;
+        // a kit person standing, as the seated ones are (the six blocks are the far crowd's, never someone in the room)
+        b.mesh = assets->acquireMesh(buildKitPersonMesh(0, kKitAdult, "stand", 0), "city:indoor_stand");
         world.add<InstanceGroup>(indoorBodyGroup_, b);
     }
     for (int s = 0; s < kLensColourCount; ++s) {
