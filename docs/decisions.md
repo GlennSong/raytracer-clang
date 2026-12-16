@@ -32529,5 +32529,6 @@ a bus or train (PlayerSystem's over-the-shoulder camera) both let you swing roun
 **Tests.** run_tests spectate (4), camera (38), follow (44) pass. In a ci_town viewer: car 433 (a motorbike) and four
 other cars followed from behind through traffic; a resident indoors followed at their building.
 
-**Found on the way.** City motorbikes are drawn facing backwards: seen from behind their travel, the rider and headlight
-face the camera. Cars are right.
+**Not a bug.** A stopped motorbike once showed its rider and headlight to the watch. Checked on a moving one (car 403):
+it is seen from behind, as it should be. The watch had been swung round in front, because the mouse always swings it
+in play mode (the fly camera is pinned, so mouse look is on with no button held).
