@@ -464,12 +464,29 @@ void CityBrainSystem::render(engine::FrameContext& ctx) {
         ui_.label(ctx.renderer, q, static_cast<float>(px.x), static_cast<float>(px.y) - 22.0f * k, b->residentName(who), 14.0f * k,
                   who == followed_ ? white : pale, back, 4.0f * k);
     }
+    // WHERE THE FOLLOWED PERSON IS GOING, over the place itself at any distance: its name or kind, and how far
+    if (b->hasResident()) {
+        const int to = b->wantedMarker(followed_);
+        if (to >= 0) {
+            const BrainMarker& m = b->markers()[static_cast<std::size_t>(to)];
+            const Vec3 top(m.post.x, city_.surfaceY(m.post) + kPostHeight, m.post.y);
+            Vec2 px;
+            if (worldToScreen(vp, top, W, H, px)) {
+                const std::string title = b->markerTitle(to);
+                const std::string text = b->residentName(followed_) + " is going to " + (title.empty() ? m.name : title) +
+                                         fmt("  (%.0f m)", static_cast<double>((top - cam.position).length()));
+                ui_.label(ctx.renderer, q, static_cast<float>(px.x), static_cast<float>(px.y) - 30.0f * k, text, 17.0f * k, gold, back, 5.0f * k);
+            }
+        }
+    }
     const float fs = 17.0f * k, gap = fs * 1.35f, pad = 10.0f * k, x0 = 16.0f * k, y0 = 16.0f * k;
     if (b->hasResident()) {
         std::vector<std::string> lines;
         const brain::AgentBrain& a = b->machine()->agent(static_cast<brain::AgentId>(followed_));
         const int wants = b->wantedMarker(followed_);
-        const std::string want = wants >= 0 ? b->markers()[static_cast<std::size_t>(wants)].name : std::string("?");
+        const std::string title = b->markerTitle(wants);
+        const std::string want = wants >= 0 ? b->markers()[static_cast<std::size_t>(wants)].name + (title.empty() ? std::string() : " (" + title + ")")
+                                            : std::string("?");
         const std::string house = b->householdName(followed_);
         lines.push_back("Following: " + b->residentName(followed_) + (house.empty() ? std::string() : ", household " + house) +
                         "   (resident " + std::to_string(followed_ + 1) + " of " + std::to_string(b->residentCount()) +

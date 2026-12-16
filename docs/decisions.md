@@ -32532,3 +32532,23 @@ other cars followed from behind through traffic; a resident indoors followed at 
 **Not a bug.** A stopped motorbike once showed its rider and headlight to the watch. Checked on a moving one (car 403):
 it is seen from behind, as it should be. The watch had been swung round in front, because the mouse always swings it
 in play mode (the fly camera is pinned, so mouse look is on with no button held).
+
+## ADR-0718 — Where someone is going, in words: brain? and the follow label name the place
+**Status:** Provisional · **Date:** 2026-12-15
+
+What it does: a destination used to show only as its marker, `place_378`, and nothing said what that was. Now
+`brain?`, the follow HUD's "Wants to be at" line and a label over the place itself say it in words: the place's own
+name when it has one, its kind, and the street its door is on: "place_378 (a cafe on Third Parkway)",
+"Sunset Fitness, a shop on River Avenue". The label stands over the destination's post at any distance, with how far
+it is: "r1617 is going to Sunset Fitness, a shop on River Avenue (87 m)".
+
+**One description** (`CityBrain::Impl::placeTitle`, public as `markerTitle`), read by all three. It asks what the place
+already carries (`Place::name`, `Place::kind`, its entrance) and the road model's `streetNameNear`; it stores nothing.
+
+**Kinds say themselves in data.** A kind's name is a word for the code ("civic", "quad"), not always one for a
+sentence. places.lua kinds take an optional `said` ("civic building", "teaching hall", "residence hall", "college
+quad", "sports field"); absent, the kind's name is used. The C++ fallback catalog carries the same words, and
+`places_lua_is_the_built_in_place_kinds` keeps the two equal (`describe` prints `said`).
+
+**Measured:** brain_tests 27/27; run_tests place cases 38/38 and `places_lua_is_the_built_in_place_kinds` 1/1. Seen in
+ci_town: walkers and drivers name cafes, shops, homes and a residence hall, and the label over a walker's destination.

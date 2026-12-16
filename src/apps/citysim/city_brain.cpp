@@ -514,8 +514,29 @@ struct CityBrain::Impl {
         }
         return false;
     }
+    // WHAT A PLACE IS, in words: its own name when it has one, its kind (places.lua), and the street its door is on
+    // ("Mele Coffee, a cafe on Dogwood St"). Empty: not one of the city's places.
+    std::string placeTitle(PlaceId id) const {
+        if (!places || id == kNoPlace || id >= static_cast<PlaceId>(places->size())) return std::string();
+        const Place& p = (*places)[id];
+        const PlaceKindCatalog& kinds = sim.placeKinds();
+        std::string kind = p.kind >= 0 && p.kind < static_cast<int>(kinds.kinds.size())
+                               ? (kinds.kinds[static_cast<std::size_t>(p.kind)].said.empty() ? kinds.kinds[static_cast<std::size_t>(p.kind)].name
+                                                                                              : kinds.kinds[static_cast<std::size_t>(p.kind)].said)
+                               : std::string(placeTypeName(p.type));
+        std::replace(kind.begin(), kind.end(), '_', ' ');
+        const bool vowel = !kind.empty() && std::string("aeiou").find(kind[0]) != std::string::npos;
+        std::string s = (p.name.empty() ? std::string() : p.name + ", ") + (vowel ? "an " : "a ") + kind;
+        const std::string street = model ? engine::streetNameNear(*model, p.entrance) : std::string();
+        if (!street.empty()) s += " on " + street;
+        return s;
+    }
     std::string placeName(PlaceRef place) const {
-        if (isMarker(place) && markerIndex(place) < markers.size()) return markers[markerIndex(place)].name;
+        if (isMarker(place) && markerIndex(place) < markers.size()) {
+            const BrainMarker& m = markers[markerIndex(place)];
+            const std::string title = placeTitle(m.place);
+            return title.empty() ? m.name : m.name + " (" + title + ")";
+        }
         if (stopKnown(place)) {
             const TransitTimetable::Line& tl = transit().lines[stopLine(place)];
             const std::size_t src = static_cast<std::size_t>(std::max(0, tl.source));
@@ -3505,6 +3526,12 @@ std::string CityBrain::stateLabel(int who) const {
 
 std::string CityBrain::planReason(int who) const {
     return impl_->isPerson(who) ? impl_->people[static_cast<std::size_t>(who)].reason : std::string();
+}
+
+std::string CityBrain::markerTitle(int marker) const {
+    const Impl& im = *impl_;
+    if (marker < 0 || static_cast<std::size_t>(marker) >= im.markers.size()) return std::string();
+    return im.placeTitle(im.markers[static_cast<std::size_t>(marker)].place);
 }
 
 int CityBrain::wantedMarker(int who) const {

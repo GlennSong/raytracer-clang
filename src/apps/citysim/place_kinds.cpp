@@ -73,7 +73,7 @@ std::string PlaceKindCatalog::check() const {
 std::string PlaceKindCatalog::describe() const {
     std::ostringstream o;
     for (const PlaceKind& k : kinds) {
-        o << k.name << " type=" << placeTypeName(k.type) << " bed_m2=" << k.m2PerBed << " recipes=";
+        o << k.name << " type=" << placeTypeName(k.type) << " said=" << k.said << " bed_m2=" << k.m2PerBed << " recipes=";
         for (const std::string& r : k.recipes) o << r << ",";
         o << " tags=";
         for (const std::string& t : k.tagNames) o << t << ",";
@@ -129,8 +129,9 @@ void dwellingsOf(const PlaceKindCatalog& c, const DwellingRule& rule, double flo
 PlaceKindCatalog defaultPlaceKindCatalog() {
     PlaceKindCatalog c;
     auto kind = [&](const char* name, PlaceType type, std::vector<std::string> recipes, std::vector<std::string> tags,
-                    double m2PerBed = 0) {
+                    double m2PerBed = 0, const char* said = "") {
         PlaceKind k;
+        k.said = said;
         k.name = name;
         k.type = type;
         k.recipes = std::move(recipes);
@@ -142,17 +143,17 @@ PlaceKindCatalog defaultPlaceKindCatalog() {
     kind("shop", PlaceType::Shop, {}, {});
     kind("office", PlaceType::Office, {}, {});
     kind("park", PlaceType::Park, {}, {});
-    kind("civic", PlaceType::Civic, {}, {});
+    kind("civic", PlaceType::Civic, {}, {}, 0, "civic building");
     kind("cafe", PlaceType::Cafe, {}, {});
     kind("restaurant", PlaceType::Restaurant, {}, {});
     kind("supermarket", PlaceType::Supermarket, {}, {});
     kind("bar", PlaceType::Bar, {}, {});
     kind("club", PlaceType::Club, {}, {});
-    kind("teaching", PlaceType::Civic, {"teaching_hall"}, {"campus", "classes"});
+    kind("teaching", PlaceType::Civic, {"teaching_hall"}, {"campus", "classes"}, 0, "teaching hall");
     kind("library", PlaceType::Civic, {"campus_library"}, {"campus", "library"});
-    kind("residence", PlaceType::Home, {"residence_hall"}, {"campus", "beds"}, 45.0);
-    kind("quad", PlaceType::Park, {"campus_quad", "dorm_courtyard"}, {"campus", "grounds"});
-    kind("field", PlaceType::Park, {"sports_field"}, {"campus", "grounds", "sports"});
+    kind("residence", PlaceType::Home, {"residence_hall"}, {"campus", "beds"}, 45.0, "residence hall");
+    kind("quad", PlaceType::Park, {"campus_quad", "dorm_courtyard"}, {"campus", "grounds"}, 0, "college quad");
+    kind("field", PlaceType::Park, {"sports_field"}, {"campus", "grounds", "sports"}, 0, "sports field");
     kind("hospital", PlaceType::Civic, {"hospital"}, {"hospital"});
     c.internTags();
     DwellingRule house;

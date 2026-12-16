@@ -12,6 +12,7 @@
 --                         classes (students go to class here), library (a student's errand), beds (a hall students
 --                         live in, not a home for the town), grounds (a campus lawn), sports (games on it)
 --   bed_m2  = m2          a hall's beds: one per this much of its floor
+--   said    = "words"     how it is said in a sentence ("civic building"): brain? and the follow label; absent: its name
 -- }
 --
 -- places.dwellings.<use> = how a home's floor becomes DWELLINGS, one household each (Glenn, 2026-11-01). Keyed by the
@@ -30,7 +31,7 @@ places = {
     shop        = { type = "shop" },
     office      = { type = "office" },
     park        = { type = "park" },
-    civic       = { type = "civic" },
+    civic       = { type = "civic", said = "civic building" },
     cafe        = { type = "cafe" },
     restaurant  = { type = "restaurant" },
     supermarket = { type = "supermarket" },
@@ -38,12 +39,12 @@ places = {
     club        = { type = "club" },
 
     -- THE UNIVERSITY (campus milestone 4)
-    teaching  = { type = "civic", recipes = { "teaching_hall" }, tags = { "campus", "classes" } },
+    teaching  = { type = "civic", recipes = { "teaching_hall" }, tags = { "campus", "classes" }, said = "teaching hall" },
     library   = { type = "civic", recipes = { "campus_library" }, tags = { "campus", "library" } },
     -- a dorm room, its share of the corridor, the bathrooms and the lounge: measured against the beds campusPlan furnishes
-    residence = { type = "home", recipes = { "residence_hall" }, tags = { "campus", "beds" }, bed_m2 = 45 },
-    quad      = { type = "park", recipes = { "campus_quad", "dorm_courtyard" }, tags = { "campus", "grounds" } },
-    field     = { type = "park", recipes = { "sports_field" }, tags = { "campus", "grounds", "sports" } },
+    residence = { type = "home", recipes = { "residence_hall" }, tags = { "campus", "beds" }, bed_m2 = 45, said = "residence hall" },
+    quad      = { type = "park", recipes = { "campus_quad", "dorm_courtyard" }, tags = { "campus", "grounds" }, said = "college quad" },
+    field     = { type = "park", recipes = { "sports_field" }, tags = { "campus", "grounds", "sports" }, said = "sports field" },
 
     -- A HOSPITAL (the architect's `hospital` recipe, a landmark): where a driver hurt in a crash begins again
     -- (brain.lua crash_hospital_share)

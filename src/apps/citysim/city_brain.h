@@ -357,6 +357,8 @@ public:
     std::string standingAt(int who = 0) const;
     // The marker they want to be at, as its place in markers() (-1: none).
     int wantedMarker(int who = 0) const;
+    // What the marker's place is, in words ("Mele Coffee, a cafe on Dogwood St"); empty for a marker of no place.
+    std::string markerTitle(int marker) const;
     // Where `who` stands when they are at marker `marker`: their own spot (kStandApart).
     Vec2 standSpot(int who, int marker) const;
     // Why their last plan was chosen ("walk 9.3 min, car 7.2 min (...): car"), or why there was none ("no way there
