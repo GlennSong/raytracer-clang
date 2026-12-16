@@ -261,19 +261,6 @@ struct Event {
 // order things were stored or done in.
 bool eventBefore(const Event& a, const Event& b);
 
-// WHAT A DRIVER WANTS (design section 7, ADR-0447), worked out each tick by the same formulas whoever carries it out: a
-// lane car moves by it at once; a car carried by physics (Driving::carry) hands it to the host's controller.
-struct CarIntent {
-    Real speed = 0;           // the speed it wants at the end of the tick, m/s
-    Real acceleration = 0;    // ... and the acceleration that gets it there, m/s2
-    // WHERE IT MEANS TO BE AT REST, when it does: its front `restIn` metres on, at a stop it holds, behind a car
-    // standing ahead (less the standstill gap), or at the end of a way that ends there.
-    bool hasRest = false;
-    Real restIn = 0;
-    Binding binding;          // what held it back
-};
-// How far from the centre line of its way a carried car's front may be and still be on it (m): a lane's width.
-constexpr Real kCarriedReach = 4.0;
 
 class Driving {
 public:
@@ -412,26 +399,6 @@ public:
     };
     const TickParts& tickParts() const { return tickParts_; }
 
-    // ---- A CAR CARRIED OUT BY PHYSICS (design section 7; ADR-0447) ----
-    // Its driver perceives and decides as every driver does, and what it decides is kept as its INTENT (intent()); but
-    // the move step does not move it. The host's physics does, and the host writes where the car really is into its
-    // record each tick, before the tick (carriedAt): physics is the truth for it, and every other driver sees it there.
-    // `lag`: the seconds the host's controller answers later than a lane car would, added to the reaction its hard
-    // limit counts (stepSpeed), so a carried car keeps room enough to stop behind a braking car. Not carried any more,
-    // the car moves on from the record as a lane car. Refused (false) when the car is not placed.
-    bool carry(CarId car, bool carried, Real lag = 0);
-    bool carried(CarId car) const { return carried_.count(car) > 0; }
-    // WHERE A CARRIED CAR REALLY IS: `front`, its front bumper's plan point, is projected onto the centre line of its
-    // path and of the paths after it on its way (the nearest within kCarriedReach), and written into its record: the
-    // path, how far along it, how far off its centre (`offset`, + toward the kerb side), `speed` (m/s along it); its
-    // odometer is moved on by the distance along, the way passed by is left behind, and its body laid back from there.
-    // False, and nothing written, when it is not carried, not on a trip, or no centre line of its way lies within
-    // kCarriedReach of `front` (it is off the road). The lists other drivers read are rebuilt before the next tick.
-    bool carriedAt(CarId car, const engine::Vec2& front, Real speed);
-    // WHAT A DRIVEN CAR'S DRIVER WANTS, as of the last tick (null: not driven, or not decided yet).
-    const CarIntent* intent(CarId car) const;
-    // THE LINE A CAR FOLLOWS: the paths of its way from the one its front is on (empty: not on a trip).
-    std::vector<engine::PathId> wayFromFront(CarId car) const;
 
     // ---- WHAT IS IN A DRIVER'S WAY (things.h; ADR-0451), when the registry has the thing step ----
     // THE THINGS ON THE ROAD this tick, as the world writes them (people on foot, the player, anything set down): a
@@ -440,13 +407,10 @@ public:
     const std::vector<RoadThing>& thingsOnRoad() const { return things_; }
     // ...and everything the drivers looked for this tick: those, and the undriven cars standing on lanes (plan)
     const std::vector<RoadThing>& seenThings() const { return seenThings_; }
-    // WHAT A CARRIED CAR SEES IN ITS WAY this tick, as the host's physics found it (not found: nothing). Written before
-    // the tick, read by the car's next decision; a carried car with nothing written sees nothing.
-    void seeAhead(CarId car, const ThingAhead& seen) { seen_[car] = seen; }
     // What a car last saw in its way (its last decision), or null.
     const ThingAhead* thingAhead(CarId car) const;
     // THE SIDEWAYS OFFSET a car's driver means to drive at, going round something (+ toward the kerb side; 0: on its
-    // line): a lane car is moved toward it (DrivingSettings), a carried car's host steers to it.
+    // line): a lane car is moved toward it (DrivingSettings).
     Real passOffset(CarId car) const;
     // THE CARS WHOSE DRIVERS SOUNDED THE HORN in the last tick (each once for each thing they honk at), in car order.
     const std::vector<CarId>& hornsLastTick() const { return horns_; }
@@ -505,6 +469,7 @@ public:
         uint64_t crashes = 0;    // ...of which rolled a crash
         uint64_t wrecks = 0;     // cars left as wrecks
         uint64_t cleared = 0;    // wrecks cleared
+        uint64_t struck = 0;     // driven cars the player's car struck into wrecks (strike, ADR-0716)
     };
     const CrashCounts& crashCounts() const { return crashCounts_; }
     // RINGS OF WAITS (dynamic driving step 2, ADR-0705): looked for once a second; one that has stood kRingBreakSeconds is
@@ -537,6 +502,11 @@ public:
     std::string slowestSections(std::size_t count) const;
     bool isWreck(CarId car) const { return wrecks_.count(car) != 0; }
     bool crashStep() const { return crashesOn_; }
+    // STRUCK (ADR-0716): something outside the driving -- the player's car -- hit driven car `car`, closing at
+    // `closing` m/s. At the rule set's struck_at or faster it is a wreck where it stands, as in a crash between drivers
+    // (its trip over, a Crashed event for its person, cleared after wreck_seconds); true. Slower, or not a driven car,
+    // or no struck_at in the rule set: a bump, nothing changes; false.
+    bool strike(CarId car, Real closing);
     // TRIPS ARRIVED, and the time they took against their routes' free-flow time when begun (a measure that compares two
     // runs sending cars on different trips: arrivals alone do not).
     struct TripTimes {
@@ -554,6 +524,10 @@ public:
     // changes alter -- the moves, the way's end, a line's speed, what the state hash folds -- waits on this, so a level
     // whose routes do not plan them drives exactly as before them.
     bool changingLanes() const { return laneChangesOn_ && settings_.laneChanges; }
+    // WHETHER A CAR MAY GO FROM `from` ONTO `onto` (ADR-0716), as somebody watching it would judge: false only when its
+    // driver has chosen the way on past the end of `from` and it is another path (its way ahead, as of its last
+    // decision). A car on no trip, or whose way stops on `from` (not decided yet), may.
+    bool mayGoOnto(CarId car, engine::PathId from, engine::PathId onto) const;
     // THE CROSSWALK A DRIVER GAVE WAY AT in its last decision (the road model's id; kNoIndex: none), ADR-0452.
     uint32_t crosswalkGivingWayAt(CarId car) const {
         const std::map<CarId, uint32_t>::const_iterator it = crosswalkOf_.find(car);
@@ -821,13 +795,7 @@ private:
     uint32_t gapKeptHash_ = 0;
     Real standstillGap_ = 0;
     Real anticipation_ = 0;                // the rule set's anticipation (act.h), seconds
-    // THE CARS PHYSICS CARRIES (carry): each one's lag, and what its driver wants. Kept apart from the records, so the
-    // state hash of a world without them is what it was.
-    struct Carried {
-        Real lag = 0;
-    };
-    std::map<CarId, Carried> carried_;
-    // THE THING STEP (things.h): the things on the road, what each carried car saw, and each driver's watch on the thing
+    // THE THING STEP (things.h): the things on the road, and each driver's watch on the thing
     // in its way (which it is, since when it has stood, whether it was honked at, the offset it goes round at). Kept apart
     // from the records: a world with no things hashes as before.
     bool thingsOn_ = false;
@@ -836,7 +804,6 @@ private:
     CrosswalkPeople crosswalkPeople_;                    // ...who is on or at each crosswalk this tick
     std::map<CarId, uint32_t> crosswalkOf_;              // ...the crosswalk each driver last gave way at (counting)
     std::vector<RoadThing> things_;
-    std::map<CarId, ThingAhead> seen_;
     struct ThingWatch {
         ThingAhead last;
         uint32_t id = 0;
@@ -895,6 +862,7 @@ private:
     void crash();                                    // the step, after the move
     void wreck(Car& c);                              // a driven car in a crash: its trip over, a wreck where it stands
     bool crashesOn_ = false;
+    Real struckAt_ = -1;   // the rule set's struck_at (m/s); below 0: none, a strike is a bump
     Real crashChance_ = 0, wreckSeconds_ = 0;
     CrashCounts crashCounts_;
     std::map<CarId, Wreck> wrecks_;
@@ -936,9 +904,7 @@ private:
     IntentionKindId passKind_ = kNoIntentionKind, wayKind_ = kNoIntentionKind;
     ActionId hornAction_ = kNoAction;
     void askAnotherWayRound(Car& c, Trip& t, const ThingAhead& thing);
-    std::vector<CarIntent> intents_;       // by record (as cars_), after the last move step
-    std::vector<uint8_t> intentSet_;       // ... 1 where the car was driven and decided
-    bool listsStale_ = false;              // a carried car was written: the lists are rebuilt before the next tick
+    bool listsStale_ = false;              // a lane change began: the lists are rebuilt before the next tick
     bool junctionsOn_ = false;            // the junction step (give_way.h hasJunctionStep)
     bool lightsRun_ = false;              // the lights run a programme (road_rules.h RoadRules::lightsRun)
     LightTiming lightTiming_;             // ... by these numbers (signal_programme.h)

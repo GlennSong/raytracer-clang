@@ -44,6 +44,8 @@ constexpr double kTouchToleranceMetres = 1e-3;
 // THE RULE SET'S NUMBERS for what a contact does (driving.h CrashCounts; two-drivers-meeting-design.md section 8): the
 // chance that a contact between two cars is a crash (the rest go on), and how long a wreck stands before it is cleared.
 constexpr const char* kNumberCrashChance = "crash_chance";
+// STRUCK (ADR-0716): the player's car hitting a driven car this fast or faster (m/s, closing) wrecks it
+constexpr const char* kNumberStruckAt = "struck_at";
 constexpr const char* kNumberWreckSeconds = "wreck_seconds";
 
 // TWO BODIES TOUCHING: indices into the bodies given (`a` the lower car id), how deep, and the point between them.

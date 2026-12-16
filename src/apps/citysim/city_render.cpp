@@ -16,7 +16,6 @@
 #include "city_brain.h"                               // the households' cars (ADR-0444)
 #include "city_car.h"                                 // ...which are entities
 #include "city_driving.h"                             // busDoorsOpenness: how far a bus's doors are open (ADR-0487)
-#include "city_near.h"                                // CityNearCar: a near car the driving sees by itself (ADR-0451)
 #include "brain_people.h"                             // the brain's people from the city's households (ADR-0490)
 #include "../../engine/procgen/city/polyline.h"       // distToSegment
 
@@ -4898,7 +4897,7 @@ void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
             halves.push_back(std::max(Real(1.5), v.config.chassisHalfExtent.z));   // a CAR: held short by its length
         });
     // THE SAME, AS THINGS ON THE ROAD for the new driving's drivers (ADR-0451): the player on foot, and every physics
-    // car the driving does not drive (the player's, one left standing) -- a near car it drives it sees by itself
+    // car (the player's, one left standing: the driving drives none, ADR-0716)
     {
         std::vector<driving::RoadThing> things;
         ctx.world.each<engine::Transform, engine::CharacterController, engine::ControlledBy>(
@@ -4911,8 +4910,7 @@ void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
                 things.push_back(th);
             });
         uint32_t next = kPlayerThing + 1;
-        ctx.world.each<engine::Transform, engine::Vehicle>([&](engine::Entity e, engine::Transform& t, engine::Vehicle& v) {
-            if (ctx.world.has<CityNearCar>(e)) return;
+        ctx.world.each<engine::Transform, engine::Vehicle>([&](engine::Entity, engine::Transform& t, engine::Vehicle& v) {
             driving::RoadThing th;
             th.id = next++;
             th.at = Vec2(t.position.x, t.position.z);

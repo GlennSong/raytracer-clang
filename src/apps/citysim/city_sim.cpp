@@ -3300,8 +3300,12 @@ bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool b
         }
         const engine::PathId lane = x.path.index < roads.paths.size() ? roads.paths[x.path.index].from : engine::PathId();
         if (!lane.valid() || lane.index >= roads.paths.size()) continue;
+        // (a car coming up the lane in is no threat when it plainly goes another way through the junction: its
+        // driver's way on, read as a watcher reads a car lined up for a turn)
         for (const driving::PathEntry& e : lists.on(lane))
-            if (e.why == driving::OnPath::Front && threat(e, roads.paths[lane.index].length - e.front + x.from)) return false;
+            if (e.why == driving::OnPath::Front && drivingV2_->mayGoOnto(e.car, lane, x.path) &&
+                threat(e, roads.paths[lane.index].length - e.front + x.from))
+                return false;
     }
     return true;
 }

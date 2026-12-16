@@ -71,13 +71,7 @@
     "debugWidgets": false,
     "perceptionReliability": 1.0,
     "dormancy": false,
-    "drivingRules": "rules/lab.lua",
-    "near": {
-      "cap": 100,
-      "enter": 150,
-      "leave": 180,
-      "per_step": 3
-    }
+    "drivingRules": "rules/lab.lua"
   },
   "dayNight": {
     "dayMinutes": 1440.0,

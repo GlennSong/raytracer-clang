@@ -1,18 +1,10 @@
-// THE NEAR TIER'S TEST BED (ADR-0447; docs/two-drivers-meeting-design.md section 7): a physics car carrying out the new
-// driving's intent, against a lane car, before any car of the crowd switches tiers.
-//
-// The traffic lab's roads (assets/levels/tests/brain_lab.json, its residents' days off, so its roads are empty) through the
-// real LevelLoader, CityRenderSystem, PhysicsSystem, VehicleSystem and CityNearSystem, stepped as the viewer steps
-// them, 60 times a second. One route: from 60 m before a junction with traffic lights, round its tightest turn, to 40 m
-// along the lane out (city_near.h labRoutes). Each car sets out the moment its light turns red, so it stops at the line,
-// waits, and goes round.
+// THE CITY'S CARS AROUND THE PLAYER (ADR-0716; was the near tier's test bed, ADR-0447/0448): every driven car is a lane
+// car with a kinematic box, near the player as far from it. On the traffic lab's roads (assets/levels/tests/brain_lab.json)
+// through the real LevelLoader, CityRenderSystem, PhysicsSystem, VehicleSystem and CityNearSystem, stepped as the viewer
+// steps them, 60 times a second: a lane car gives way to a person crossing, the kerb lane keeps clear of parked cars,
+// walkers near the player, the boxes follow their cars, and the player takes a car and gives it back.
 //
 //   RT_TEST_FILTER=near_tier ./build-viewer/physics_tests
-//
-// Reported (each case prints its numbers): how far off the route's centre line each car's middle strays, on the way and
-// in the turn; where each stops against the stop line; how long each takes; in a queue of a lane car and a physics car
-// (both orders) the closest gap; switching mid-route each way, the jump in where the car is drawn, its vertical speed
-// and acceleration, and the speed kept; what a physics car costs a step.
 
 #include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
@@ -21,6 +13,8 @@
 #include "../src/apps/citysim/city_brain.h"
 #include "../src/apps/citysim/city_car.h"
 #include "../src/apps/citysim/city_near.h"
+#include "../src/apps/citysim/city_vehicles.h"
+#include "../src/engine/scripting/vehicle_spec.h"
 #include "../src/apps/citysim/city_physics.h"
 #include "../src/apps/citysim/city_render.h"
 #include "../src/apps/citysim/city_walkers.h"
@@ -52,27 +46,20 @@
 
 using namespace engine;
 using citysim::CityNearSystem;
-using citysim::LabRoute;
 
 namespace {
 
 constexpr Real kStep = 1.0 / 60.0;
-constexpr Real kRunUp = citysim::kLabRunUp;   // (the viewer's `near route|queue` set out the same way)
-constexpr Real kRunOn = citysim::kLabRunOn;
-constexpr Real kQueueBehind = citysim::kLabQueueBehind;
-// the most a run is stepped (a test's bound: the checks say whether it arrived). 150 -> 180 s (ADR-0452): drivers now
-// give way to people at crosswalks, and the mixed queue's follower came to rest 0.6 m short of its place at 150 s
-constexpr Real kRunSeconds = 180.0;
-constexpr Real kSwitchSpeed = 8.0;     // m/s: a car is switched into physics once this fast
-constexpr Real kSettleSeconds = 1.0;   // after a switch into physics, how long its vertical motion is watched
+constexpr Real kRunUp = 60.0;   // m before the junction a test's car starts (the traffic lab's longest lane in: 69.5 m)
+constexpr Real kRunOn = 40.0;   // m along the lane out it is sent to
+constexpr Real kRunSeconds = 180.0;   // the most a run is stepped
 
-// THE TARGETS (design section 7)
-constexpr Real kStopMatch = 0.30;      // m: a physics car stops within this of where a lane car stops
-constexpr Real kLaneHold = 0.75;       // m: its middle strays at most this much further off the line than a lane car's
-constexpr Real kTimeMatch = 0.15;      // share: it takes at most this much longer or shorter than a lane car
-constexpr Real kJumpMost = 0.05;       // m: a switch moves the drawn car this much at most beyond its own travel
-constexpr Real kDropMost = 0.25;       // m/s: the vertical speed of the chassis after a switch into physics
-constexpr Real kSpeedKept = 0.5;       // m/s: the speed kept through a switch, within this
+// A ROUTE THROUGH A JUNCTION WITH LIGHTS (labRoutes, below)
+struct LabRoute {
+    driving::PathPoint start, to;
+    PathId approach, turn, exit;
+    Real turnRadius = 0;
+};
 
 // Everything a frame needs (as tests/test_player_trace.cpp's rig, FrameOwners building the context as the app does),
 // with the city, its near tier and the real VehicleSystem.
@@ -101,6 +88,7 @@ struct Rig {
     VehicleSystem vehicles{physics, cameras};
     citysim::CityRenderSystem city;
     CityNearSystem near{city, physics};
+    citysim::CityVehicleSystem cityVehicles{city};   // E on a city car: it becomes a drivable one (ADR-0445)
     // THE VIEWER'S KINEMATIC BOXES (ADR-0449): CityPhysicsSystem keeps a box on every drawn car and walker, as the
     // viewer's arena does; the 3b crowd test ran without it, and its near cars never met a drawn car
     citysim::CityPhysicsSystem bridge{city, physics};
@@ -141,8 +129,7 @@ struct Rig {
         ok = city.sim().drivingV2() != nullptr;
     }
     driving::Driving& d() { return *city.simMutable().drivingV2Mutable(); }
-    // one fixed step, in the app's order: physics, the city (the driving's tick, with the poses written first), the near
-    // tier's controller, the cars' pedals
+    // one fixed step, in the app's order: physics, the city (the driving's tick), the city's car bridge, the cars
     void frame() {
         if (withUpdate) {
             actions.beginFrame();
@@ -151,7 +138,10 @@ struct Rig {
             pressNext.clear();
         }
         FrameContext c = ctx();
-        if (withUpdate) vehicles.update(c);
+        if (withUpdate) {
+            cityVehicles.update(c);   // (registered before VehicleSystem, as in the arena)
+            vehicles.update(c);
+        }
         const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
         physics.fixedUpdate(c);
         const double pms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -240,346 +230,6 @@ void pointOn(const LaneGraph& roads, PathId path, Real along, Vec2& at, Vec2& di
 }
 
 // THE ROUTE'S CENTRE LINE (lane in, connector, lane out), the same for every car measured
-LaneFollower routeLine(Rig& rig, const LabRoute& r) {
-    std::vector<Vec2> pts;
-    for (const PathId p : {r.approach, r.turn, r.exit}) {
-        const Path& P = rig.d().roads()->paths[p.index];
-        for (uint32_t k = P.curve.first; k < P.curve.end(); ++k)
-            if (pts.empty() || (rig.d().roads()->points[k] - pts.back()).length() > kSamePoint) pts.push_back(rig.d().roads()->points[k]);
-    }
-    LaneFollower lf;
-    lf.setPath(pts);
-    return lf;
-}
-
-// ONE CAR ROUND THE ROUTE
-struct RouteRun {
-    bool placed = false, arrived = false;
-    Real mostOff = 0, meanOff = 0, mostOffInTurn = 0;
-    Real stopShort = 0;       // m: where its front came to rest short of the stop it held at the red light (- past it)
-    bool stopped = false;
-    Real seconds = 0;
-    Real mostFrontOffset = 0;   // the driving's record: its front's offset (a physics car's, as written)
-    double controlMs = 0, frameMs = 0;
-};
-
-RouteRun runRoute(bool physicsCar) {
-    RouteRun out;
-    Rig rig;
-    CHECK(rig.ok);
-    if (!rig.ok) return out;
-    int slot = -1;
-    uint32_t cls = 0;
-    rig.householdBody(slot, cls);
-    const std::vector<LabRoute> routes = citysim::labRoutes(rig.d(), kRunUp, kRunOn);
-    CHECK(!routes.empty());
-    if (routes.empty()) {
-        int lit = 0;
-        Real longest = 0;
-        for (uint32_t p = 0; p < rig.d().roads()->paths.size(); ++p)
-            if (rig.d().roads()->paths[p].kind == PathKind::Connector && rig.d().lamp(PathId(p)) != driving::Lamp::Dark) {
-                ++lit;
-                const PathId from = rig.d().roads()->paths[p].from;
-                if (from.valid()) longest = std::max(longest, rig.d().roads()->paths[from.index].length);
-            }
-        std::printf("    [near] no route: lights run %d, %d connectors lit, the longest lane into one %.1f m\n",
-                    rig.d().lightsRun() ? 1 : 0, lit, longest);
-        return out;
-    }
-    const LabRoute& r = routes.front();
-    if (!rig.waitForLamp(r, driving::Lamp::Red)) return out;
-    std::string why;
-    const Entity e = rig.near.labCar(rig.world, 1000, slot, cls, r.start, r.to, &why);
-    if (!e.valid()) std::printf("    [near] the lab car was refused: %s\n", why.c_str());
-    if (!e.valid()) return out;
-    out.placed = true;
-    const std::chrono::steady_clock::time_point s0 = std::chrono::steady_clock::now();
-    if (physicsCar && !rig.near.toPhysics(rig.world, rig.assets, e, kStep, &why)) {
-        std::printf("    [near] into physics refused: %s\n", why.c_str());
-        return out;
-    }
-    if (physicsCar)
-        std::printf("    [near] the switch into physics took %.1f ms (its slot's Jolt car measured once: rest height, "
-                    "launch, brakes; the spec built from vehicles.lua)\n",
-                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count());
-    std::printf("    [near] route: %u -> connector %u (tightest bend %.1f m) -> %u, from %.1f m, %s\n", r.approach.index,
-                r.turn.index, r.turnRadius, r.exit.index, r.start.along, physicsCar ? "a physics car" : "a lane car");
-    LaneFollower line = routeLine(rig, r);
-    double offSum = 0;
-    int offCount = 0;
-    const driving::CarId id(1000);
-    for (int i = 0; i < static_cast<int>(kRunSeconds / kStep); ++i) {
-        rig.frame();
-        const driving::Car* c = rig.d().car(id);
-        if (!c) {
-            std::printf("    [near] the driving lost the car after %.2f s\n", (i + 1) * kStep);
-            break;
-        }
-        if (!c->driven) {
-            out.arrived = true;
-            out.seconds = (i + 1) * kStep;
-            break;
-        }
-        const Real off = line.update(middleOf(rig, e));
-        if (std::getenv("RT_NEAR_LOG") && i % 60 == 0) {
-            const driving::CarIntent* want = rig.d().intent(id);
-            const AgentDriver* ad = rig.world.get<AgentDriver>(e);
-            const Vehicle* v = rig.world.get<Vehicle>(e);
-            std::printf("    [near] t %.1f: path %u along %.2f speed %.2f offset %.2f | intent %s speed %.2f rest %d %.2f | "
-                        "command %.2f ff %.2f | vehicle %d | written %llu off-road %llu | middle %.2f %.2f\n",
-                        (i + 1) * kStep, c->path.index, c->along, c->speed, c->offset, want ? "yes" : "no",
-                        want ? want->speed : 0.0, want && want->hasRest ? 1 : 0, want ? want->restIn : 0.0,
-                        ad ? ad->command.desiredSpeed : -1.0, ad ? ad->command.feedForward : 0.0,
-                        v ? static_cast<int>(v->vehicleId) : -1, static_cast<unsigned long long>(rig.near.counts().written),
-                        static_cast<unsigned long long>(rig.near.counts().offRoad), middleOf(rig, e).x, middleOf(rig, e).y);
-        }
-        if (c->speed > 0.5) {
-            out.mostOff = std::max(out.mostOff, off);
-            offSum += off;
-            ++offCount;
-            if (c->path == r.turn) out.mostOffInTurn = std::max(out.mostOffInTurn, off);
-            out.mostFrontOffset = std::max(out.mostFrontOffset, std::fabs(c->offset));
-        }
-        // at rest at the red light: where its front really is (not where the driving's record has it) against the place
-        // of the stop it holds, along the lane
-        if (!out.stopped && c->speed < 0.05 && c->held.hasStop && rig.d().lamp(r.turn) != driving::Lamp::Green &&
-            c->path == r.approach) {
-            out.stopped = true;
-            Vec2 place, dir;
-            pointOn(*rig.d().roads(), c->path, c->along + static_cast<Real>(c->held.stopAt - c->odometer), place, dir);
-            const Vec2 front = frontOf(rig, e, rig.d().vehicleClasses().at(c->vehicleClass).length * 0.5);
-            out.stopShort = (place - front).x * dir.x + (place - front).y * dir.y;
-        }
-    }
-    out.meanOff = offCount > 0 ? static_cast<Real>(offSum / offCount) : 0;
-    out.controlMs = rig.near.counts().controlMs / static_cast<double>(std::max<uint64_t>(1, rig.near.counts().controlSteps));
-    out.frameMs = rig.frameMs / static_cast<double>(std::max<uint64_t>(1, rig.frames));
-    std::printf("    [near] %s: arrived %d in %.2f s; off the line most %.2f m (in the turn %.2f m), mean %.2f m; front's "
-                "offset most %.2f m; stopped at the red %d, %.3f m short of the stop; %.3f ms a step for the controller, "
-                "%.3f ms a whole step (worst %.3f)\n",
-                physicsCar ? "physics car" : "lane car", out.arrived ? 1 : 0, out.seconds, out.mostOff, out.mostOffInTurn,
-                out.meanOff, out.mostFrontOffset, out.stopped ? 1 : 0, out.stopShort, out.controlMs, out.frameMs,
-                rig.frameWorstMs);
-    return out;
-}
-
-}  // namespace
-
-TEST_CASE(near_tier_a_physics_car_drives_the_route_as_a_lane_car_does) {
-    const RouteRun lane = runRoute(false);
-    const RouteRun phys = runRoute(true);
-    CHECK(lane.placed && phys.placed);
-    CHECK(lane.arrived && phys.arrived);
-    CHECK(lane.stopped && phys.stopped);
-    // stops where a lane car stops, to about 30 cm
-    CHECK(std::fabs(phys.stopShort - lane.stopShort) <= kStopMatch);
-    // holds its lane through the turn
-    CHECK(phys.mostOff <= lane.mostOff + kLaneHold);
-    CHECK(phys.mostOffInTurn <= lane.mostOffInTurn + kLaneHold);
-    // and takes about as long
-    CHECK(std::fabs(phys.seconds - lane.seconds) <= kTimeMatch * lane.seconds);
-    std::printf("    [near] against the lane car: stops %.3f m from where it stops; strays %.2f m further at most (%.2f in "
-                "the turn); takes %.2f s %s\n",
-                phys.stopShort - lane.stopShort, phys.mostOff - lane.mostOff, phys.mostOffInTurn - lane.mostOffInTurn,
-                std::fabs(phys.seconds - lane.seconds), phys.seconds >= lane.seconds ? "longer" : "less");
-}
-
-namespace {
-
-// TWO CARS QUEUED AT THE LIGHT, one of each kind: the closest the follower's front comes to the leader's rear
-Real runQueue(bool physicsBehind, bool& bothArrived) {
-    bothArrived = false;
-    Rig rig;
-    CHECK(rig.ok);
-    if (!rig.ok) return -1;
-    int slot = -1;
-    uint32_t cls = 0;
-    rig.householdBody(slot, cls);
-    const std::vector<LabRoute> routes = citysim::labRoutes(rig.d(), kRunUp, kRunOn);
-    if (routes.empty()) return -1;
-    const LabRoute& r = routes.front();
-    if (!rig.waitForLamp(r, driving::Lamp::Red)) return -1;
-    // (the leader a queue's length ahead, and sent as far beyond: each its own place to park)
-    driving::PathPoint ahead = r.start, followTo = r.to;
-    ahead.along += kQueueBehind;
-    followTo.along -= kQueueBehind;
-    std::string why;
-    const Entity lead = rig.near.labCar(rig.world, 1000, slot, cls, ahead, r.to, &why);
-    const Entity follow = rig.near.labCar(rig.world, 1001, slot, cls, r.start, followTo, &why);
-    CHECK(lead.valid() && follow.valid());
-    if (!lead.valid() || !follow.valid()) {
-        std::printf("    [near] queue refused: %s\n", why.c_str());
-        return -1;
-    }
-    CHECK(rig.near.toPhysics(rig.world, rig.assets, physicsBehind ? follow : lead, kStep, &why));
-    // THE GAP AS IT REALLY IS, not as the driving's records have it: each car's middle where it is drawn (a physics
-    // car's chassis), measured along the route's centre line, less half of each body (the driving's class length) --
-    // so a physics car whose record lagged its body could not hide a touch. (And the driving's own gap, for the report.)
-    LaneFollower leadOn = routeLine(rig, r), followOn = routeLine(rig, r);
-    const Real half = rig.d().vehicleClasses().at(cls).length * 0.5;
-    Real closest = 1e9, closestRecorded = 1e9;
-    bool arrivedLead = false, arrivedFollow = false;
-    for (int i = 0; i < static_cast<int>(kRunSeconds / kStep) && !(arrivedLead && arrivedFollow); ++i) {
-        rig.frame();
-        const driving::Car* f = rig.d().car(driving::CarId(1001));
-        const driving::Car* l = rig.d().car(driving::CarId(1000));
-        arrivedLead = !l || !l->driven;
-        arrivedFollow = !f || !f->driven;
-        if (!f || !l || arrivedFollow) continue;
-        leadOn.update(middleOf(rig, lead));
-        followOn.update(middleOf(rig, follow));
-        if (leadOn.remaining() > kSamePoint && followOn.remaining() > kSamePoint)
-            closest = std::min(closest, (leadOn.station() - half) - (followOn.station() + half));
-        std::vector<PathId> after = rig.d().wayFromFront(driving::CarId(1001));
-        if (!after.empty()) after.erase(after.begin());
-        const driving::Neighbour n =
-            driving::carAhead(*rig.d().roads(), rig.d().cars(), rig.d().pathLists(), driving::CarId(1001), after, 200);
-        if (n.found() && n.car == driving::CarId(1000)) closestRecorded = std::min(closestRecorded, n.gap);
-    }
-    bothArrived = arrivedLead && arrivedFollow;
-    for (const uint32_t id : {1000u, 1001u})
-        if (rig.d().car(driving::CarId(id)) && rig.d().car(driving::CarId(id))->driven)
-            std::printf("    [near] car %u did not arrive:\n%s", id, rig.d().describeCar(driving::CarId(id)).c_str());
-    std::printf("    [near] queue, a %s behind a %s: the closest gap %.2f m (the driving's records: %.2f m); both arrived %d\n",
-                physicsBehind ? "physics car" : "lane car", physicsBehind ? "lane car" : "physics car", closest,
-                closestRecorded, bothArrived ? 1 : 0);
-    return closest;
-}
-
-}  // namespace
-
-TEST_CASE(near_tier_a_mixed_queue_at_a_light_never_touches) {
-    bool a = false, b = false;
-    const Real physicsBehind = runQueue(true, a);
-    const Real laneBehind = runQueue(false, b);
-    CHECK(a && b);
-    // no contact, ever: the follower's front never reaches the leader's rear
-    CHECK(physicsBehind > 0);
-    CHECK(laneBehind > 0);
-}
-
-TEST_CASE(near_tier_a_car_switches_into_physics_and_back_mid_route) {
-    Rig rig;
-    CHECK(rig.ok);
-    if (!rig.ok) return;
-    int slot = -1;
-    uint32_t cls = 0;
-    rig.householdBody(slot, cls);
-    const std::vector<LabRoute> routes = citysim::labRoutes(rig.d(), kRunUp, kRunOn);
-    CHECK(!routes.empty());
-    if (routes.empty()) return;
-    const LabRoute& r = routes.front();
-    // (it sets out as its light turns green: it goes through without stopping)
-    CHECK(rig.waitForLamp(r, driving::Lamp::Green));
-    std::string why;
-    const Entity e = rig.near.labCar(rig.world, 1000, slot, cls, r.start, r.to, &why);
-    CHECK(e.valid());
-    if (!e.valid()) return;
-    const driving::CarId id(1000);
-
-    // INTO PHYSICS, at speed on the lane in
-    Vec2 lastDrawn = middleOf(rig, e), prevDrawn = lastDrawn;
-    Real lastSpeed = 0;
-    bool switched = false;
-    for (int i = 0; i < static_cast<int>(30 / kStep) && !switched; ++i) {
-        rig.frame();
-        const driving::Car* c = rig.d().car(id);
-        if (!c) break;
-        prevDrawn = lastDrawn;
-        lastDrawn = middleOf(rig, e);
-        lastSpeed = c->speed;
-        if (c->speed >= kSwitchSpeed && c->path == r.approach)
-            switched = rig.near.toPhysics(rig.world, rig.assets, e, kStep, &why);
-    }
-    CHECK(switched);
-    if (!switched) {
-        std::printf("    [near] into physics refused: %s\n", why.c_str());
-        return;
-    }
-    // the next frames: how far the drawn car moves beyond its own travel, its vertical speed and acceleration, its speed
-    Real jumpIn = 0, mostVy = 0, mostAy = 0, prevVy = 0, speedAfter = 0;
-    bool haveVy = false;
-    for (int i = 0; i < static_cast<int>(kSettleSeconds / kStep); ++i) {
-        rig.frame();
-        const Vehicle* v = rig.world.get<Vehicle>(e);
-        if (!v || v->vehicleId == PhysicsWorld::INVALID_VEHICLE) continue;
-        const PhysicsWorld& pw = rig.physics.physicsWorld();
-        const Vec3 vel = pw.vehicleVelocity(v->vehicleId);
-        const Vec2 now = middleOf(rig, e);
-        const Vec3 fwd = pw.vehicleOrientation(v->vehicleId).rotate(Vec3(0, 0, 1));
-        const Real fwdSpeed = vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z;
-        if (!haveVy) {
-            // the first frame it is drawn by physics, against where the lane car would have been: a step of its speed
-            // on from the last frame it was drawn by the driving
-            const Vec2 expected = lastDrawn + normalize(lastDrawn - prevDrawn) * (lastSpeed * kStep);
-            jumpIn = (now - expected).length();
-            speedAfter = fwdSpeed;
-        }
-        mostVy = std::max(mostVy, std::fabs(vel.y));
-        if (haveVy) mostAy = std::max(mostAy, std::fabs(vel.y - prevVy) / kStep);
-        prevVy = vel.y;
-        haveVy = true;
-    }
-    std::printf("    [near] into physics at %.2f m/s: the drawn car jumped %.3f m beyond its travel; its speed after %.2f "
-                "m/s; the chassis' vertical speed at most %.3f m/s, its vertical acceleration at most %.2f m/s2\n",
-                lastSpeed, jumpIn, speedAfter, mostVy, mostAy);
-    CHECK(jumpIn <= kJumpMost);
-    CHECK(mostVy <= kDropMost);
-    CHECK(std::fabs(speedAfter - lastSpeed) <= kSpeedKept);
-
-    // BACK TO THE LANE: on the lane out, the first moment it may
-    bool back = false;
-    Vec2 before, prevBefore;
-    Real speedBefore = 0;
-    for (int i = 0; i < static_cast<int>(kRunSeconds / kStep) && !back; ++i) {
-        rig.frame();
-        const driving::Car* c = rig.d().car(id);
-        if (!c || !c->driven) {
-            why = c ? "it arrived before it could be put back on its lane" : "the driving lost it";
-            break;
-        }
-        prevBefore = before;
-        before = middleOf(rig, e);
-        speedBefore = c->speed;
-        if (c->path == r.exit && c->speed > 1.0) back = rig.near.toLane(rig.world, e, &why);
-    }
-    CHECK(back);
-    if (!back) {
-        std::printf("    [near] back to the lane refused: %s\n", why.c_str());
-        return;
-    }
-    rig.frame();
-    const driving::Car* c = rig.d().car(id);
-    CHECK(c != nullptr);
-    if (!c) return;
-    const Vec2 after = middleOf(rig, e);
-    const Real jumpBack = (after - (before + normalize(before - prevBefore) * (speedBefore * kStep))).length();
-    std::printf("    [near] back to the lane at %.2f m/s: the drawn car jumped %.3f m beyond its travel; its speed after "
-                "%.2f m/s; a Vehicle left %d\n",
-                speedBefore, jumpBack, c->speed, rig.world.has<Vehicle>(e) ? 1 : 0);
-    CHECK(jumpBack <= kJumpMost);
-    CHECK(std::fabs(c->speed - speedBefore) <= kSpeedKept);
-    CHECK(!rig.world.has<Vehicle>(e));   // VehicleSystem took the Jolt car away
-    CHECK(rig.world.has<citysim::CityCarOnLane>(e));
-}
-
-// ---- Sitting 4: what is in a driver's way, whatever it is (ADR-0451) --------------------------------------------------
-
-namespace {
-
-constexpr Real kThingAhead = 30.0;        // m: the thing stands this far along the lane from where the car starts
-constexpr Real kThingRunSeconds = 240.0;  // the most a run is stepped (a test's bound: the checks say what happened)
-constexpr Real kStoodShortLeast = 1.0;    // m: stopped short, the car's front at least this far from the thing
-constexpr Real kBarrierAlong = 8.0;       // m along the lane beyond the junction where the road block stands
-constexpr Real kBarrierHalfAcross = 9.0;  // m: the road block reaches this far either side of the lane (a road's width)
-
-enum class ThingKind { Player, Crate, RoadBlock };
-const char* thingName(ThingKind k) {
-    return k == ThingKind::Player ? "the stand-in player" : k == ThingKind::Crate ? "a crate" : "a road block";
-}
-
-// THE GAP BETWEEN A CAR'S BODY AND A THING: the car a box (middle, heading, half length and width) on the plan, the thing
-// a circle; below zero they overlap
 Real gapToCar(Vec2 middle, Vec2 forward, Real halfLength, Real halfWidth, Vec2 thing, Real radius) {
     const Vec2 d = thing - middle;
     const Real a = d.x * forward.x + d.y * forward.y, b = d.x * forward.y - d.y * forward.x;
@@ -587,200 +237,91 @@ Real gapToCar(Vec2 middle, Vec2 forward, Real halfLength, Real halfWidth, Vec2 t
     return std::sqrt(dx * dx + dy * dy) - radius;
 }
 
-struct ThingRun {
-    bool placed = false, sawIt = false, stoppedShort = false, honked = false, swerved = false, passed = false,
-         anotherWay = false, arrived = false;
-    Real closest = 1e9;          // m: the least gap between the car's body and the thing (below zero: they touched)
-    Real stoodShort = 0;         // m: its front from the thing when it first came to rest for it
-    uint32_t chassisHits = 0;    // the car's chassis touching anything (Jolt)
-    Real seconds = 0;
-};
-
-// A NEAR CAR ON THE LAB'S ROUTE meets a thing standing in its way: `kind` stands on the approach lane kThingAhead along
-// (the player, a crate), or across the road beyond the junction (a road block: the car is sent past it, one junction on).
-ThingRun runThing(ThingKind kind) {
-    ThingRun out;
-    Rig rig;
-    CHECK(rig.ok);
-    if (!rig.ok) return out;
-    int slot = -1;
-    uint32_t cls = 0;
-    rig.householdBody(slot, cls);
-    const std::vector<LabRoute> routes = citysim::labRoutes(rig.d(), kRunUp, kRunOn);
-    CHECK(!routes.empty());
-    if (routes.empty()) return out;
-    const LabRoute& r = routes.front();
-    const LaneGraph& roads = *rig.d().roads();
-    PhysicsWorld& pw = rig.physics.physicsWorld();
-    // where it stands, and where the car is sent
-    driving::PathPoint to = r.to;
-    PathId on = r.approach;
-    Real along = r.start.along + kThingAhead;
-    if (kind == ThingKind::RoadBlock) {
-        on = r.exit;
-        along = kBarrierAlong;
-        // ...sent one junction past it: along the exit lane (and the lane it runs on into) to the next junction, and the
-        // lane out of its first turn
-        to.path = PathId();
-        PathId p = r.exit;
-        for (int step = 0; step < 16 && !to.path.valid(); ++step) {
-            const Path& P = roads.paths[p.index];
-            if (P.next.count == 0) break;
-            const PathId q = roads.nextPaths[P.next.first];
-            if (roads.paths[q.index].kind == PathKind::Connector) {
-                if (roads.paths[q.index].next.count > 0) to.path = roads.nextPaths[roads.paths[q.index].next.first];
-            } else {
-                p = q;
-            }
-        }
-        CHECK(to.path.valid());
-        if (!to.path.valid()) return out;
-        to.along = std::min(Real(15), roads.paths[to.path.index].length * Real(0.5));
+// A ROUTE THROUGH A JUNCTION WITH LIGHTS (was city_near.h labRoutes, ADR-0447): from `runUp` m before the lane's end
+// into the junction, round the turn, to `runOn` m along the lane out; the tightest turn first (labRoutes, below).
+std::vector<LabRoute> labRoutes(const driving::Driving& d, Real runUp, Real runOn) {
+    std::vector<LabRoute> out;
+    const LaneGraph* roads = d.roads();
+    if (!roads || !d.lightsRun()) return out;
+    for (uint32_t p = 0; p < roads->paths.size(); ++p) {
+        const Path& P = roads->paths[p];
+        if (P.kind != PathKind::Connector || !P.from.valid() || P.next.count == 0) continue;
+        if (d.lamp(PathId(p)) == driving::Lamp::Dark) continue;
+        bool red = false;
+        for (Real t = 0; t < d.lightTiming().cycle && !red; t += 1)
+            red = driving::lampAt(*roads, d.rightOfWay(), PathId(p), t) == driving::Lamp::Red;
+        if (!red) continue;
+        const PathId exit = roads->nextPaths[P.next.first];
+        if (P.from.index >= roads->paths.size() || exit.index >= roads->paths.size()) continue;
+        if (roads->paths[P.from.index].length < runUp + kSamePoint || roads->paths[exit.index].length < runOn) continue;
+        LabRoute r;
+        r.approach = P.from;
+        r.turn = PathId(p);
+        r.exit = exit;
+        r.turnRadius = P.tightestRadius;
+        r.start.path = P.from;
+        r.start.along = roads->paths[P.from.index].length - runUp;
+        r.to.path = exit;
+        r.to.along = runOn;
+        out.push_back(r);
     }
-    Vec2 at, dir;
-    pointOn(roads, on, along, at, dir);
-    const Real ground = roads.heightAt(on, along);
-    if (std::getenv("RT_THING_LOG")) {
-        const Path& A = roads.paths[r.approach.index];
-        std::printf("    [thing] route %u -> %u -> %u; the approach leads into %u paths:", r.approach.index, r.turn.index,
-                    r.exit.index, A.next.count);
-        for (uint32_t k = A.next.first; k < A.next.end(); ++k) std::printf(" %u", roads.nextPaths[k].index);
-        std::printf("; lane changes %d\n", rig.d().settings().laneChanges ? 1 : 0);
-    }
-    Real radius = 0;
-    if (kind == ThingKind::Player) {
-        radius = 0.3;
-        pw.addCharacter(0.6, radius, Vec3(at.x, ground + 0.95, at.y));
-    } else if (kind == ThingKind::Crate) {
-        radius = 0.5;
-        pw.addBox(Vec3(0.5, 0.5, 0.5), Vec3(at.x, ground + 0.55, at.y), Quat(), BodyMotion::Dynamic, 0.0, 0.8);
-    } else {
-        radius = 0.5;
-        const Quat turn = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(dir.x, dir.y));
-        pw.addBox(Vec3(kBarrierHalfAcross, 0.6, 0.5), Vec3(at.x, ground + 0.6, at.y), turn, BodyMotion::Kinematic);
-    }
-    std::string why;
-    const Entity e = rig.near.labCar(rig.world, 1000, slot, cls, r.start, to, &why);
-    if (!e.valid()) std::printf("    [thing] the lab car was refused: %s\n", why.c_str());
-    if (!e.valid()) return out;
-    CHECK(rig.near.toPhysics(rig.world, rig.assets, e, kStep, &why));
-    out.placed = true;
-    const driving::CarId id(1000);
-    const Real halfLength = rig.d().vehicleClasses().at(cls).length * 0.5;
-    const uint32_t hitsBefore = rig.near.counts().otherHits;
-    bool moved = false;   // (it stands at the start: stopping short counts once it has moved off)
-    for (int i = 0; i < static_cast<int>(kThingRunSeconds / kStep); ++i) {
-        rig.frame();
-        const driving::Car* c = rig.d().car(id);
-        if (!c) break;
-        if (!c->driven) {
-            out.arrived = true;
-            out.seconds = (i + 1) * kStep;
-            break;
-        }
-        const driving::ThingAhead* seen = rig.d().thingAhead(id);
-        if (seen && seen->found) out.sawIt = true;
-        if (c->speed > 1.0) moved = true;
-        const Vehicle* v = rig.world.get<Vehicle>(e);
-        if (v && v->vehicleId != PhysicsWorld::INVALID_VEHICLE && kind != ThingKind::RoadBlock) {
-            const Vec3 m = pw.vehiclePosition(v->vehicleId), f = pw.vehicleOrientation(v->vehicleId).rotate(Vec3(0, 0, 1));
-            const Vec2 fwd = normalize(Vec2(f.x, f.z));
-            out.closest = std::min(out.closest, gapToCar(Vec2(m.x, m.z), fwd, halfLength, v->config.chassisHalfExtent.x, at, radius));
-            const Vec2 front = Vec2(m.x, m.z) + fwd * halfLength;
-            if ((front - at).x * dir.x + (front - at).y * dir.y > radius + halfLength * 2) out.passed = true;
-            if (moved && !out.stoppedShort && c->speed < driving::kStandingBelow && seen && seen->found) {
-                out.stoppedShort = true;
-                out.stoodShort = (at - front).x * dir.x + (at - front).y * dir.y - radius;
-            }
-        }
-        if (kind == ThingKind::RoadBlock && moved && !out.stoppedShort && c->speed < driving::kStandingBelow && seen &&
-            seen->found) {
-            out.stoppedShort = true;
-            out.stoodShort = seen->distance;
-            out.closest = seen->distance;
-        }
-        if (std::getenv("RT_THING_LOG") && i % 30 == 0)
-            std::printf("    [thing] t %.1f: path %u along %.1f speed %.2f | seen %d %.2f m side %.2f room %d offset %.2f | "
-                        "horns %llu swerves %llu ways %llu/%llu | pass offset %.2f\n",
-                        (i + 1) * kStep, c->path.index, c->along, c->speed, seen && seen->found ? 1 : 0,
-                        seen ? seen->distance : 0.0, seen ? seen->side : 0.0, seen && seen->roomToPass ? 1 : 0,
-                        seen ? seen->passOffset : 0.0, static_cast<unsigned long long>(rig.d().thingCounts().horns),
-                        static_cast<unsigned long long>(rig.d().thingCounts().swerves),
-                        static_cast<unsigned long long>(rig.d().thingCounts().anotherWays),
-                        static_cast<unsigned long long>(rig.d().thingCounts().anotherWaysWanted), rig.d().passOffset(id));
-    }
-    if (std::getenv("RT_THING_LOG") && rig.d().car(driving::CarId(1000)))
-    {
-        std::printf("%s\n", rig.d().describeCar(driving::CarId(1000)).substr(0, 2500).c_str());
-        if (const engine::roads::Route* rt = rig.d().route(rig.d().tripOf(driving::CarId(1000)))) {
-            for (const engine::roads::RouteLeg& l : rt->legs) {
-                std::printf("    [thing] leg lane %u, %.1f m, %.2f..%.2f, lanes:", l.lane.index, l.metres, l.enterFraction, l.leaveFraction);
-                for (uint32_t k = l.firstLane; k < l.firstLane + l.laneCount; ++k)
-                    std::printf(" %u(%u/%u, %.1f m, next %u)", rt->lanes[k].lane.index, rt->lanes[k].changes, rt->lanes[k].changesIfStaying,
-                                rt->lanes[k].length, rig.d().roads()->paths[rt->lanes[k].lane.index].next.count);
-                std::printf("\n");
-            }
-        }
-    }
-    out.honked = rig.d().thingCounts().horns > 0;
-    out.swerved = rig.d().thingCounts().swerves > 0;
-    out.anotherWay = rig.d().thingCounts().anotherWays > 0;
-    out.chassisHits = rig.near.counts().otherHits - hitsBefore;
-    std::printf("    [thing] %s: saw it %d; stopped short %d, %.2f m from it; honked %d (near horns played %u); went round "
-                "it %d, past it %d; another way %d; the least gap %.2f m; chassis hits %u; arrived %d in %.1f s\n",
-                thingName(kind), out.sawIt ? 1 : 0, out.stoppedShort ? 1 : 0, out.stoodShort, out.honked ? 1 : 0,
-                rig.near.counts().hornsPlayed, out.swerved ? 1 : 0, out.passed ? 1 : 0, out.anotherWay ? 1 : 0,
-                out.closest, out.chassisHits, out.arrived ? 1 : 0, out.seconds);
+    std::sort(out.begin(), out.end(), [](const LabRoute& x, const LabRoute& y) {
+        return x.turnRadius != y.turnRadius ? x.turnRadius < y.turnRadius : x.turn.index < y.turn.index;
+    });
     return out;
 }
 
-}  // namespace
-
-// THE PLAYER STANDS IN THE LANE (ADR-0451; Glenn: "the car probably should have stopped or swerved out of the way. It
-// would be funny to also get a horn sound"): the near car sees him (a character, swept like any body: someone, who
-// moves on by himself), stops short without touching, sounds its horn, and -- he did not move for it -- goes round him
-// where there is room (the lab's day is off: the road is clear). (ADR-0710: the horn, not a timer, is what tells it he
-// is staying.)
-TEST_CASE(near_tier_a_near_car_stops_honks_and_goes_round_the_player) {
-    const ThingRun run = runThing(ThingKind::Player);
-    CHECK(run.placed && run.sawIt);
-    CHECK(run.stoppedShort && run.stoodShort >= kStoodShortLeast);
-    CHECK(run.closest > 0);
-    CHECK(run.honked);
-    CHECK(run.swerved && run.passed);
-    CHECK(run.arrived);
+// A LANE CAR OF THE TEST'S OWN (was CityNearSystem::labCar): placed at `front` and sent to `to`, drawn by the city
+constexpr driving::PersonId kLabPerson = 0xFFFF0000u;
+Entity labCar(Rig& rig, uint32_t id, int slot, uint32_t cls, const driving::PathPoint& front, const driving::PathPoint& to,
+              std::string* why) {
+    driving::Driving* d = rig.city.simMutable().drivingV2Mutable();
+    if (!d || cls >= d->vehicleClasses().size()) {
+        if (why) *why = "the level has no new driving, or no such vehicle class";
+        return Entity{};
+    }
+    const citysim::VehicleBody& fleet = rig.city.sim().fleetBody(slot);
+    const driving::CarId car(id);
+    if (!d->placeCar(car, cls, front, {}, why)) return Entity{};
+    if (to.path.valid() && !d->beginTrip(car, kLabPerson, to).valid()) {
+        d->removeCar(car);
+        if (why) *why = "no way from there to the place it was sent to";
+        return Entity{};
+    }
+    citysim::CityCarBody body;
+    body.id = id;
+    body.slot = slot;
+    body.type = fleet.type;
+    body.length = fleet.length;
+    body.width = fleet.width;
+    body.height = fleet.height;
+    body.vehicleClass = cls;
+    const driving::CarPose pose = driving::carPose(*d->roads(), d->vehicleClasses(), d->ruleSet(), *d->car(car));
+    const Vec3 mid = (pose.front + pose.rear) * 0.5;
+    Transform where;
+    citysim::setCarPose(where, Vec2(mid.x, mid.z), Vec2(pose.body.x, pose.body.z), mid.y);
+    const Entity e = rig.world.create();
+    rig.world.add<Transform>(e, where);
+    rig.world.add<PrevTransform>(e, PrevTransform{where});
+    rig.world.add<citysim::CityCarBody>(e, body);
+    rig.world.add<citysim::CityCarLink>(e, citysim::CityCarLink{});
+    citysim::CityCarOnLane lane;
+    lane.car = car;
+    lane.roadYFrom = lane.roadY = mid.y;
+    lane.driven = to.path.valid();
+    rig.world.add<citysim::CityCarOnLane>(e, lane);
+    rig.city.simMutable().poses().poseCarNow(rig.world, e, rig.city.sim());
+    return e;
 }
 
-// ...A CRATE: something, not someone -- it will not move, so the driver goes round it at once, as anyone steers round a
-// box in the road, with no stop and no horn (Glenn, 2026-12-14: "I don't think we should artificially wait for
-// things"; ADR-0708, ADR-0710; until then it stopped short, honked and waited wait_before_passing).
-TEST_CASE(near_tier_a_near_car_goes_round_a_crate_at_once) {
-    const ThingRun run = runThing(ThingKind::Crate);
-    CHECK(run.placed && run.sawIt);
-    CHECK(run.closest > 0);
-    CHECK(run.chassisHits == 0u);
-    CHECK(!run.stoppedShort);
-    CHECK(run.swerved && run.passed);
-    CHECK(run.arrived);
-}
-
-// ...AND WITH NO ROOM: a road block across the road beyond a junction. The car finds no room to go round and, the
-// block being something that stays, looks for another way at once (ADR-0710; it used to stop at the junction's line and
-// wait wait_before_another_way first), and arrives by it.
-TEST_CASE(near_tier_a_near_car_with_no_way_past_finds_another_way) {
-    const ThingRun run = runThing(ThingKind::RoadBlock);
-    CHECK(run.placed && run.sawIt);
-    CHECK(!run.swerved);
-    CHECK(run.anotherWay);
-    CHECK(run.chassisHits == 0u);
-    CHECK(run.arrived);   // FAILING: the other way needs two lane changes in a 32 m stretch (#328)
-}
-
-// A LANE CAR AND A PERSON CROSSING (the middle tier): a person steps into the road ahead of a lane car and walks across
-// it. The car stops short of them, and goes on once they are clear.
+constexpr Real kThingAhead = 30.0;        // m: the thing stands this far along the lane from where the car starts
+constexpr Real kThingRunSeconds = 240.0;  // the most a run is stepped (a test's bound: the checks say what happened)
+// A LANE CAR AND A PERSON CROSSING: a person steps into the road ahead of a lane car and walks across it. The car stops
+// short of them, and goes on once they are clear.
 constexpr Real kCrossFrom = 6.0;      // m to the kerb side of the lane's line, where the person starts
 constexpr Real kCrossWhen = 20.0;     // m: they step out when the car's front is this far short of where they cross
 constexpr Real kWalkerSpeed = 1.4;    // m/s
+
 TEST_CASE(near_tier_a_lane_car_stops_for_a_person_crossing) {
     Rig rig;
     CHECK(rig.ok);
@@ -788,7 +329,7 @@ TEST_CASE(near_tier_a_lane_car_stops_for_a_person_crossing) {
     int slot = -1;
     uint32_t cls = 0;
     rig.householdBody(slot, cls);
-    const std::vector<LabRoute> routes = citysim::labRoutes(rig.d(), kRunUp, kRunOn);
+    const std::vector<LabRoute> routes = labRoutes(rig.d(), kRunUp, kRunOn);
     CHECK(!routes.empty());
     if (routes.empty()) return;
     const LabRoute& r = routes.front();
@@ -797,7 +338,7 @@ TEST_CASE(near_tier_a_lane_car_stops_for_a_person_crossing) {
     pointOn(roads, r.approach, r.start.along + kThingAhead + 10, cross, dir);
     const Vec2 kerbward(dir.y, -dir.x);
     std::string why;
-    const Entity e = rig.near.labCar(rig.world, 1000, slot, cls, r.start, r.to, &why);
+    const Entity e = labCar(rig, 1000, slot, cls, r.start, r.to, &why);
     CHECK(e.valid());
     if (!e.valid()) return;
     const driving::CarId id(1000);
@@ -847,7 +388,6 @@ TEST_CASE(near_tier_a_lane_car_stops_for_a_person_crossing) {
 
 // ---- Sitting 3b: the near tier in the crowd (ADR-0448) ---------------------------------------------------------------
 
-namespace {
 
 constexpr Real kWalkSpeed = 1.4;      // m/s: the stand-in player walking
 constexpr Real kDriveSpeed = 12.0;    // m/s: ...and then at a driving speed
@@ -886,48 +426,6 @@ constexpr float kTestTraffic = 2.0f;
 constexpr float kFewCars = 0.1f;
 // ...and on traffic_lab (its 300 cars that drive round for ever): beside the signalled junction at -270, 0
 const Vec2 kTrafficLabJunction(-270, 0);
-
-std::vector<Vec2> playerRoute(Rig& rig, Vec2 from) {
-    const LaneGraph& roads = *rig.d().roads();
-    uint32_t best = 0;
-    Real bestD = 1e30;
-    for (uint32_t p = 0; p < roads.paths.size(); ++p) {
-        if (roads.paths[p].kind != PathKind::Lane) continue;
-        const Real away = (roads.points[roads.paths[p].curve.first] - from).length();
-        if (away < bestD) {
-            bestD = away;
-            best = p;
-        }
-    }
-    std::vector<Vec2> pts;
-    Real length = 0;
-    uint32_t at = best;
-    for (int k = 0; k < 400 && length < kRouteLong; ++k) {
-        const Path& P = roads.paths[at];
-        for (uint32_t i = P.curve.first; i < P.curve.end(); ++i) {
-            if (!pts.empty()) length += (roads.points[i] - pts.back()).length();
-            if (pts.empty() || (roads.points[i] - pts.back()).length() > kSamePoint) pts.push_back(roads.points[i]);
-        }
-        if (P.next.count == 0) break;
-        at = roads.nextPaths[P.next.first].index;
-    }
-    return pts;
-}
-
-// `s` metres along the route, there and back again
-Vec2 onRoute(const std::vector<Vec2>& pts, Real s) {
-    Real total = 0;
-    for (std::size_t i = 1; i < pts.size(); ++i) total += (pts[i] - pts[i - 1]).length();
-    if (!(total > 0)) return pts.empty() ? Vec2() : pts.front();
-    s = std::fmod(s, 2 * total);
-    if (s > total) s = 2 * total - s;
-    for (std::size_t i = 1; i < pts.size(); ++i) {
-        const Real seg = (pts[i] - pts[i - 1]).length();
-        if (s <= seg) return pts[i - 1] + (pts[i] - pts[i - 1]) * (seg > 0 ? s / seg : 0);
-        s -= seg;
-    }
-    return pts.back();
-}
 
 Entity standInPlayer(Rig& rig, Vec2 at) {
     // (the level's own player, standing at its spawn, is not the one followed: the stand-in is the only player)
@@ -1000,180 +498,6 @@ TEST_CASE(near_tier_the_kerb_lane_keeps_clear_of_parked_cars) {
     CHECK(paths > 0);
     CHECK(gapToParked >= kLeastSideGap);
     CHECK(gapToMiddle >= kLeastSideGap * 0.5);
-}
-
-TEST_CASE(near_tier_in_the_crowd_follows_the_player) {
-    Rig rig("ci_town", false, kTestTraffic);
-    CHECK(rig.ok);
-    if (!rig.ok) return;
-    // THE WEATHER HELD FAIR (ADR-0610): the trips set out in the sim's own weather, which only the sky's copy changes.
-    // The rig runs no sky, so it is fair already; stated, so a rig that gains one cannot move this case's pins (#371).
-    rig.city.simMutable().holdWeather(citysim::CitySim::Weather{});   // (fair, dry and mild: ADR-0611)
-    rig.withBridge = std::getenv("RT_NEAR_NO_BRIDGE") == nullptr;   // (the viewer's kinematic boxes: ADR-0449)
-    // (the city stepped as the app steps it, eight fixed steps a frame as the viewer runs at `sim speed 16`, the probe's:
-    // ADR-0450 found the boxes went stale on such frames. RT_NEAR_STEPS_PER_FRAME sets another number.)
-    rig.cityAsApp = true;
-    if (!std::getenv("RT_NEAR_STEPS_PER_FRAME")) rig.stepsPerFrame = kProbeStepsPerFrame;
-    CitySimConfig::NearTier rules;
-    rig.world.each<CitySimConfig>([&](Entity, CitySimConfig& c) { rules = c.near; });
-    CHECK(rules.cap == 100);   // (the level's data: ci_town.json citysim.near)
-    // A NEAR CAR STANDING OFF ITS LANE: each one's seconds at rest with its front more than kOffLane from its lane's
-    // centre, and the worst
-    std::map<uint32_t, Real> offFor;
-    Real worstOffFor = 0, worstOff = 0;
-    uint32_t worstOffCar = 0;
-    // (ADR-0569: no standing car missed by the poses, and the bake's kept prefix as a bake anew would make it, with near
-    // cars going in and out of physics)
-    rig.city.simMutable().poses().setCheckSleepers(true);
-    rig.city.setCheckKeptCars(true);
-    const std::vector<Vec2> route = playerRoute(rig, kCiTownBusy);
-    CHECK(route.size() >= 2);
-    const Entity player = standInPlayer(rig, route.front());
-    const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
-    Real travelled = 0;
-    int ringsSeen = 0;
-    citysim::NearCounts last = rig.near.counts();
-    double lastTier = 0, lastPhys = 0;
-    uint64_t lastTierSteps = 0, lastFrames = 0;
-    int mostNear = 0, mostNearAt = 0;
-    for (int minute = 1; minute <= kWalkMinutes + kDriveMinutes; ++minute) {
-        const Real speed = minute <= kWalkMinutes ? kWalkSpeed : kDriveSpeed;
-        int nearMost = 0;
-        for (int t = 0; t < ticksPerMinute; ++t) {
-            travelled += speed * kStep;
-            const Vec2 at = onRoute(route, travelled);
-            rig.world.get<Transform>(player)->position = Vec3(at.x, 1.0, at.y);
-            rig.frame();
-            nearMost = std::max(nearMost, rig.near.counts().nearNow);
-            // RT_NEAR_TRACE=<car>: that near car's intent, controller output, real pose and the driving's record,
-            // four times a second
-            static const int traced = std::getenv("RT_NEAR_TRACE") ? std::atoi(std::getenv("RT_NEAR_TRACE")) : -1;
-            // RT_NEAR_TRACE_CAR=<car>: what the brain says of another car, every five seconds
-            static const int other = std::getenv("RT_NEAR_TRACE_CAR") ? std::atoi(std::getenv("RT_NEAR_TRACE_CAR")) : -1;
-            if (other >= 0 && t % 300 == 0)
-                if (citysim::CityBrain* b = rig.city.simMutable().brain())
-                    std::printf("    [near-trace] %d:%05.2f car %d: %s\n", minute, t * kStep, other, b->describeCar(other).c_str());
-            if (traced >= 0 && t % 15 == 0)
-                rig.world.each<citysim::CityNearCar, Vehicle, AgentDriver>(
-                    [&](Entity, citysim::CityNearCar& n, Vehicle& v, AgentDriver& ad) {
-                        if (static_cast<int>(n.car.index) != traced) return;
-                        const driving::Car* car = rig.d().car(n.car);
-                        const driving::CarIntent* want = rig.d().intent(n.car);
-                        const PhysicsWorld& pw = rig.physics.physicsWorld();
-                        const Vec3 p = pw.vehiclePosition(v.vehicleId), f = pw.vehicleOrientation(v.vehicleId).rotate(Vec3(0, 0, 1));
-                        std::printf("    [near-trace] %d:%05.2f car %d at %.2f %.2f heading %.2f %.2f %.2f m/s | record path %u along "
-                                    "%.2f offset %.2f | want %.2f m/s, rest %d %.2f | command %.2f ff %.2f | steer %.2f throttle %.2f "
-                                    "brake %.2f\n",
-                                    minute, t * kStep, traced, p.x, p.z, f.x, f.z, pw.vehicleVelocity(v.vehicleId).length(),
-                                    car ? car->path.index : 0u, car ? car->along : 0.0, car ? car->offset : 0.0,
-                                    want ? want->speed : -1.0, want && want->hasRest ? 1 : 0, want ? want->restIn : 0.0,
-                                    ad.command.desiredSpeed, ad.command.feedForward, v.steerApplied, v.throttle, v.brake);
-                    });
-            rig.world.each<citysim::CityNearCar>([&](Entity, citysim::CityNearCar& n) {
-                const driving::Car* car = rig.d().car(n.car);
-                const Real offLine = car ? car->offset : 0;
-                if (!car || !car->driven || car->speed > kStandingBelowSpeed || std::fabs(offLine) < kOffLane) {
-                    offFor.erase(n.car.index);
-                    return;
-                }
-                const Real s = (offFor[n.car.index] += kStep);
-                if (s > worstOffFor) {
-                    worstOffFor = s;
-                    worstOff = offLine;
-                    worstOffCar = n.car.index;
-                }
-            });
-        }
-        const citysim::NearCounts& c = rig.near.counts();
-        const driving::WaitReport wr = rig.d().waitReport();
-        ringsSeen += static_cast<int>(wr.loops.size());
-        if (nearMost > mostNear) {
-            mostNear = nearMost;
-            mostNearAt = minute;
-        }
-        std::string refusals;
-        for (const std::pair<const std::string, uint32_t>& r : c.refusedCarsBy)
-            refusals += " " + r.first + " " + std::to_string(r.second) + " cars (" + std::to_string(c.refusedBy.at(r.first)) + " tries);";
-        int lanesDriven = 0;
-        rig.world.each<citysim::CityCarOnLane>([&](Entity, citysim::CityCarOnLane& l) { lanesDriven += l.driven ? 1 : 0; });
-        std::printf("    [near-crowd] %2d min (%s): near %d now, %d at most | %d lane cars driven | in %u, out %u | the most "
-                    "in one step %d | over the cap at most %d | contacts %u | %zu rings | the tier %.3f ms a step, physics "
-                    "%.3f ms a step | looking ahead %.4f ms a step (%.4f a look) | refused:%s\n",
-                    minute, minute <= kWalkMinutes ? "walking" : "driving", c.nearNow, nearMost, lanesDriven,
-                    c.intoPhysics - last.intoPhysics, c.intoLane - last.intoLane, c.mostThisStep, c.mostOverCap,
-                    c.contacts, wr.loops.size(), (c.tierMs - lastTier) / static_cast<double>(std::max<uint64_t>(1, c.tierSteps - lastTierSteps)),
-                    (rig.physicsMs - lastPhys) / static_cast<double>(std::max<uint64_t>(1, rig.frames - lastFrames)),
-                    (c.sweepMs - last.sweepMs) / static_cast<double>(std::max<uint64_t>(1, rig.frames - lastFrames)),
-                    (c.sweepMs - last.sweepMs) / static_cast<double>(std::max<uint64_t>(1, c.sweeps - last.sweeps)), refusals.c_str());
-        last = c;
-        lastTier = c.tierMs;
-        lastTierSteps = c.tierSteps;
-        lastPhys = rig.physicsMs;
-        lastFrames = rig.frames;
-    }
-    const citysim::NearCounts& c = rig.near.counts();
-    for (const citysim::NearContact& k : c.contactList)
-        std::printf("    [near-crowd] contact: car %u and car %u at %.1f %.1f %.1f, closing at %.2f m/s\n", k.a, k.b, k.at.x,
-                    k.at.y, k.at.z, k.speed);
-    for (const citysim::NearContact& k : c.otherHitList)
-        std::printf("    [near-crowd] a near car's chassis hit something else: car %u at %.1f %.1f %.1f, closing at %.2f m/s: "
-                    "%s %lld, at %.2f %.2f %.2f, half %.2f x %.2f, entity %s%s\n",
-                    k.a, k.at.x, k.at.y, k.at.z, k.speed, k.carBox ? "a drawn car's box, key" : "not a car", k.boxKey,
-                    k.boxAt.x, k.boxAt.y, k.boxAt.z, k.boxHalf.x, k.boxHalf.z, rig.world.alive(k.otherEntity) ? "yes" : "no",
-                    rig.world.get<Vehicle>(k.otherEntity) ? " (a vehicle)" : (rig.world.get<ControlledBy>(k.otherEntity) ? " (the player)" : ""));
-    // (where each hit was across its road: from the centre line, and where the carriageway ends)
-    for (const citysim::NearContact& k : c.otherHitList) {
-        const RoadFrontage f = rig.d().model()->frontageAt(Vec2(k.at.x, k.at.z));
-        if (f.valid())
-            std::printf("    [near-crowd]   car %u's hit: %.2f m from %s's centre line (%s), its carriageway %.2f m either side\n", k.a,
-                        f.distance, f.street.valid() ? rig.d().model()->streets[f.street.index].id.c_str() : "a junction road", f.junction.valid() ? "in a junction" : "on the street",
-                        f.section->carriagewayHalfWidth());
-    }
-    std::printf("    [near-crowd] chassis hits: on parked cars %u, on driven cars' boxes %u, on walkers %u\n", c.parkedHits,
-                c.drivenBoxHits, c.pedestrianHits);
-    const driving::Driving::ThingCounts& tc = rig.d().thingCounts();
-    std::printf("    [near-crowd] what was in the way (ADR-0451): decisions with something in the way %llu; horns %llu (near "
-                "cars' played %u); swerves %llu; other ways found %llu of %llu wanted; looks ahead %llu, box sweeps %llu, "
-                "%.4f ms a look, %.3f ms a step in all\n",
-                static_cast<unsigned long long>(tc.seen), static_cast<unsigned long long>(tc.horns), c.hornsPlayed,
-                static_cast<unsigned long long>(tc.swerves), static_cast<unsigned long long>(tc.anotherWays),
-                static_cast<unsigned long long>(tc.anotherWaysWanted), static_cast<unsigned long long>(c.sweeps),
-                static_cast<unsigned long long>(c.sweepCasts), c.sweeps ? c.sweepMs / static_cast<double>(c.sweeps) : 0.0,
-                rig.frames ? c.sweepMs / static_cast<double>(rig.frames) : 0.0);
-    std::printf("    [near-crowd] chassis hits on other things %u; the longest a near car stood off its lane %.1f s (car %u, "
-                "%.2f m off)\n",
-                c.otherHits, worstOffFor, worstOffCar, worstOff);
-    const uint64_t hash = rig.d().stateHash();
-    for (const std::pair<const std::string, uint32_t>& r : c.refusedCarsBy)
-        std::printf("    [near-crowd] refused, %s: %u times a car (%u tries)\n", r.first.c_str(), r.second, c.refusedBy.at(r.first));
-    std::printf("    [near-crowd] at the end: the most near %d (minute %d); in %u, out %u, refused %u (%u tries); the most in one step %d; "
-                "over the cap at most %d; contacts %u; taken %u, given back %u; %d slots measured at load in %.1f ms; worst "
-                "physics step %.3f ms; the driving's state hash %016llx\n",
-                mostNear, mostNearAt, c.intoPhysics, c.intoLane, c.refusedCars, c.refused, c.mostThisStep, c.mostOverCap, c.contacts,
-                c.taken, c.givenBack, c.slotsMeasured, c.measureMs, rig.physicsWorstMs, static_cast<unsigned long long>(hash));
-    std::printf("    [near-crowd] standing cars missed by the poses %llu, kept prefixes unlike a bake anew %llu\n",
-                static_cast<unsigned long long>(rig.city.sim().poses().sleepersMissed()),
-                static_cast<unsigned long long>(rig.city.keptMismatches()));
-    CHECK(rig.city.sim().poses().sleepersMissed() == 0u);
-    CHECK(rig.city.keptMismatches() == 0u);
-    CHECK(ringsSeen == 0);                       // no ring of waits, ever
-    // (FAILING since the case moved to river_town's terrain, ADR-0492: the contacts and every kind of hit below, and the
-    // longest off its lane: #336)
-    CHECK(c.contacts == 0);                      // two of the city's Jolt cars never touch
-    CHECK(c.parkedHits == 0);                    // no near car touches a parked car (ADR-0450; 3c: most of 59)
-    CHECK(c.pedestrianHits == 0);                // ...nor a person on foot (ADR-0451; 3d: 11)
-    CHECK(c.drivenBoxHits == 0);                 // ...nor a car sliding into its kerb space (#303; 3d: 1)
-    CHECK(rig.d().thingCounts().horns > 0);      // drivers sounded their horns at what stood in their way
-    CHECK(c.otherHits <= kChassisHitsKnown);     // (the known gaps, above)
-    CHECK(worstOffFor <= kOffLaneKnownWorst);
-    CHECK(c.mostThisStep <= rules.perStep);      // a few switches a step, never a burst
-    CHECK(c.slotsMeasured > 0);                  // the slots measured as the level loads...
-    CHECK(c.intoPhysics > 0 && c.intoLane > 0);  // ...and cars came and went
-    CHECK(c.mostOverCap == 0);                   // the near tier never holds more than its cap
-    // (Until ADR-0671 the case also pinned the most near, the minute of it, the counts into and out of physics and the
-    // driving's state hash: river_town's numbers, re-pinned some thirty times as other work moved the trajectories. A
-    // pin told that something changed, not that anything was wrong; the checks above are the properties. Repeatability
-    // has its own cases: near_tier_walkers_are_repeatable, level_city_parallel_is_repeatable.)
 }
 
 // THE WALKERS ON ONE ci_town (ADR-0672: three cases that each loaded the town, one load now; #398 the knock counts), with CityWalkerSystem
@@ -1491,53 +815,11 @@ TEST_CASE(near_tier_boxes_follow_their_cars_every_fixed_step) {
     CHECK(off == 0u);
 }
 
-// THE CAP HELD (ADR-0448): a walk and drive on traffic_lab (brain_crowd's roads; it went at ADR-0492) with the cap at 4 (the level's data changed before the first step),
-// so it fills: never more near cars than the cap, but for any that could not go back (counted over the cap).
-TEST_CASE(near_tier_holds_its_cap) {
-    constexpr int kSmallCap = 4;
-    Rig rig("traffic_lab", false);
-    CHECK(rig.ok);
-    if (!rig.ok) return;
-    // (traffic_lab has no near tier of its own: river_town's rules, with the small cap)
-    rig.world.each<CitySimConfig>([&](Entity, CitySimConfig& c) {
-        c.near.cap = kSmallCap;
-        c.near.enter = 150;
-        c.near.leave = 180;
-        c.near.perStep = 3;
-    });
-    const std::vector<Vec2> route = playerRoute(rig, kTrafficLabJunction);
-    const Entity player = standInPlayer(rig, route.front());
-    Real travelled = 0;
-    int mostNear = 0;
-    // up to ten minutes, but done two minutes after the tier first fills: two minutes of cars arriving at a full tier
-    // is the test of "never more" (the full ten were a fixed length, not a need: ADR-0671)
-    int fullAt = -1;
-    const int kHeldFull = static_cast<int>(2 * 60 / kStep);
-    for (int t = 0; t < static_cast<int>(10 * 60 / kStep) && (fullAt < 0 || t - fullAt < kHeldFull); ++t) {
-        travelled += (t * kStep < 6 * 60 ? kWalkSpeed : kDriveSpeed) * kStep;
-        const Vec2 at = onRoute(route, travelled);
-        rig.world.get<Transform>(player)->position = Vec3(at.x, 1.0, at.y);
-        rig.frame();
-        const citysim::NearCounts& c = rig.near.counts();
-        mostNear = std::max(mostNear, c.nearNow);
-        if (fullAt < 0 && c.nearNow >= kSmallCap) fullAt = t;
-    }
-    std::printf("    [near-cap] full at %.0f s\n", fullAt < 0 ? -1.0 : fullAt * kStep);
-    const citysim::NearCounts& c = rig.near.counts();
-    std::printf("    [near-cap] cap %d: the most near %d, over the cap at most %d, in %u, out %u, refused %u\n", kSmallCap,
-                mostNear, c.mostOverCap, c.intoPhysics, c.intoLane, c.refused);
-    CHECK(mostNear >= kSmallCap);   // it fills
-    // and never more: a car joins only below the cap, so the only way over it is a car that could not go back when the
-    // cap was lowered under it, which does not happen here (over the cap at most, reported: 0)
-    CHECK(mostNear <= kSmallCap);
-    CHECK(c.mostOverCap == 0);
-}
-
 // THE PLAYER TAKES A NEAR CAR AND GIVES IT BACK (#293; ADR-0448), on brain_lab: ana drives her household's car (car
 // 0); it becomes a physics car; the stand-in player gets in with the real key (VehicleSystem's enter, which only changes
 // who is at the wheel), drives it a little, stops and gets out; the household has it back where it stands, and ana uses
 // it again.
-TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
+TEST_CASE(near_tier_the_player_takes_a_lane_car_and_gives_it_back) {
     Rig rig;
     CHECK(rig.ok);
     citysim::CityBrain* brain = rig.city.simMutable().brain();
@@ -1552,22 +834,22 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
     if (!car.valid()) return;
     std::string why;
     CHECK(brain->goTo(0, "far", &why));
-    // her car on the road at speed: into physics
+    // her car on the road at speed, a lane car (ADR-0716: the driving's record is where it is)
     bool near = false;
     for (int i = 0; i < static_cast<int>(240 / kStep) && !near; ++i) {
         rig.frame();
         const citysim::CityCarOnLane* lane = rig.world.get<citysim::CityCarOnLane>(car);
         // (on a lane with 40 m of it left: the player stops it on that street, not in a junction, where a car left is
-        // off the road for the brain, ADR-0443)
+        // off the road for the brain, ADR-0443 -- it rolls on while the player gets to it, a lane car until then)
         const driving::Car* dc = lane ? rig.d().car(lane->car) : nullptr;
         const bool midStreet = dc && rig.d().roads()->paths[dc->path.index].kind == PathKind::Lane &&
                                rig.d().roads()->paths[dc->path.index].length - dc->along > 40.0;
         if (lane && lane->driven && lane->speed > 8.0 && midStreet)
-            near = rig.near.toPhysics(rig.world, rig.assets, car, kStep, &why);
+            near = true;
     }
     CHECK(near);
     if (!near) {
-        std::printf("    [near-take] her car never became a physics car: %s\n", why.c_str());
+        std::printf("    [near-take] her car was never driving mid-street at speed\n");
         return;
     }
     // HER SEAT (ADR-0578): the driver's seat of her car is hers in the spot book
@@ -1585,15 +867,14 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
         inIt = v && v->driver == player;
     }
     CHECK(inIt);
-    rig.frame();   // (the near tier sees who is at the wheel)
+    rig.frame();   // (the city sees who is at the wheel)
     const citysim::CityCarLink* link = rig.world.get<citysim::CityCarLink>(car);
-    std::printf("    [near-take] in it: taken %u; the household's link away %d; ana is %s; the car a Vehicle %d, near %d\n",
+    std::printf("    [near-take] in it: taken %u; the household's link away %d; ana is %s; the car a Vehicle %d\n",
                 rig.near.counts().taken, link && link->away ? 1 : 0, brain->stateName(0).c_str(),
-                rig.world.has<Vehicle>(car) ? 1 : 0, rig.world.has<citysim::CityNearCar>(car) ? 1 : 0);
+                rig.world.has<Vehicle>(car) ? 1 : 0);
     CHECK(rig.near.counts().taken == 1u);
     CHECK(link && link->away);
     CHECK(rig.city.sim().spotBook().holderOf(wheel) == SpotBook::kPlayer);   // (hers let go as she was put out; the player's)
-    CHECK(!rig.world.has<citysim::CityNearCar>(car));
     // DRIVE IT a little, then stop
     // (straight on, the wheel let go: a short run, so it is still on the road when it stops)
     rig.pad.axes[static_cast<std::size_t>(GamepadAxis::RightTrigger)] = 0.4f;
@@ -1606,6 +887,8 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
         rig.frame();
         v = rig.world.get<Vehicle>(car);
         if (v) moved = std::max(moved, rig.physics.physicsWorld().vehicleVelocity(v->vehicleId).length());
+        // (stopped: out at once -- the brake held at rest puts the box in reverse, and it creeps back from there)
+        if (v && i > 10 && rig.physics.physicsWorld().vehicleVelocity(v->vehicleId).length() < 0.3) break;
         if (v && std::getenv("RT_NEAR_LOG") && i % 30 == 0)
             std::printf("    [near-take] braking: %.2f m/s, brake %.2f, throttle %.2f\n",
                         rig.physics.physicsWorld().vehicleVelocity(v->vehicleId).length(), v->brake, v->throttle);
@@ -1637,3 +920,66 @@ TEST_CASE(near_tier_the_player_takes_a_near_car_and_gives_it_back) {
     CHECK(usedAgain);
 }
 
+
+// THE PLAYER'S CAR STRIKES A LANE CAR (ADR-0716), on the traffic lab: a drivable car (the fleet's own spec) is put
+// behind a driven lane car, in its lane and facing its way, and sent into it 12 m/s faster. The struck car's kinematic
+// box meets the Jolt chassis; the driving makes it a wreck where it stands.
+TEST_CASE(near_tier_the_players_car_strikes_a_lane_car_into_a_wreck) {
+    Rig rig("traffic_lab", false);
+    CHECK(rig.ok);
+    if (!rig.ok) return;
+    rig.withBridge = true;
+    constexpr Real kBehind = 10.0;    // m behind the lane car's middle the drivable car starts
+    constexpr Real kFaster = 12.0;    // m/s faster than the lane car (struck_at is 4.5; the contact reads lower)
+    // a driven lane car with a box, moving, mid-lane with room behind it
+    Entity target;
+    driving::CarId targetId;
+    for (int i = 0; i < static_cast<int>(60 / kStep) && !target.valid(); ++i) {
+        rig.frame();
+        rig.world.each<citysim::CityCarOnLane>([&](Entity e, citysim::CityCarOnLane& lane) {
+            if (target.valid() || !lane.driven || lane.speed < 4.0) return;
+            const driving::Car* c = rig.d().car(lane.car);
+            if (!c || rig.d().roads()->paths[c->path.index].kind != PathKind::Lane || c->along < kBehind + 15.0) return;
+            if (rig.bridge.entityCarBox(rig.world, e) == INVALID_PHYSICS_BODY) return;
+            target = e;
+            targetId = lane.car;
+        });
+    }
+    CHECK(target.valid());
+    if (!target.valid()) return;
+    int slot = -1;
+    uint32_t cls = 0;
+    rig.householdBody(slot, cls);
+    engine::VehicleSpec spec;
+    std::string why;
+    const bool built = citysim::slotVehicleSpec(rig.city, slot < 0 ? 0 : slot, spec, nullptr, &why);
+    if (!built) std::printf("    [strike] no drivable spec: %s\n", why.c_str());
+    CHECK(built);
+    if (!built) return;
+    const driving::Car* c = rig.d().car(targetId);
+    Vec2 at, dir;
+    pointOn(*rig.d().roads(), c->path, c->along, at, dir);
+    const Vec2 mid = middleOf(rig, target);
+    const Vec2 from = mid - dir * kBehind;
+    const Transform* tt = rig.world.get<Transform>(target);
+    const Vec3 pos(from.x, tt->position.y + spec.config.chassisHalfExtent.y + 0.35, from.y);
+    const Entity mine = engine::spawnVehicle(rig.world, rig.assets, spec, pos, std::atan2(dir.x, dir.y) * 57.29577951308232);
+    rig.frame();   // (VehicleSystem makes its Jolt car)
+    const Vehicle* v = rig.world.get<Vehicle>(mine);
+    CHECK(v && v->vehicleId != PhysicsWorld::INVALID_VEHICLE);
+    if (!v || v->vehicleId == PhysicsWorld::INVALID_VEHICLE) return;
+    const PhysicsBodyId body = rig.physics.physicsWorld().vehicleBody(v->vehicleId);
+    const Real speed = rig.world.get<citysim::CityCarOnLane>(target)->speed + kFaster;
+    bool hit = false;
+    for (int i = 0; i < static_cast<int>(4 / kStep) && !hit; ++i) {
+        if (i < 30) rig.physics.physicsWorld().setLinearVelocity(body, Vec3(dir.x * speed, 0, dir.y * speed));
+        rig.frame();
+        hit = rig.near.counts().struck > 0;
+    }
+    std::printf("    [strike] struck %u, bumps %u; the driving's struck %llu, wreck %d\n", rig.near.counts().struck,
+                rig.near.counts().bumps, static_cast<unsigned long long>(rig.d().crashCounts().struck),
+                rig.d().isWreck(targetId) ? 1 : 0);
+    CHECK(rig.near.counts().struck == 1u);
+    CHECK(rig.d().crashCounts().struck == 1u);
+    CHECK(rig.d().isWreck(targetId));
+}

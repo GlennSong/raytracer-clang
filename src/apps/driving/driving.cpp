@@ -35,7 +35,7 @@ double lap(std::chrono::steady_clock::time_point& t) {
 
 void Driving::tick(Real dt) {
     std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
-    if (listsStale_ && roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);   // (carriedAt wrote)
+    if (listsStale_ && roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);   // (a lane change began)
     listsStale_ = false;
     horns_.clear();
     tickParts_.lists += lap(t);
@@ -441,6 +441,14 @@ void Driving::weighWays() {
     }
 }
 
+bool Driving::strike(CarId id, Real closing) {
+    Car* c = findPlaced(id);
+    if (!c || !c->driven || struckAt_ < 0 || closing < struckAt_) return false;
+    ++crashCounts_.struck;
+    wreck(*c);
+    return true;
+}
+
 void Driving::wreck(Car& c) {
     const std::map<CarId, TripId>::iterator ti = tripOfCar_.find(c.id);
     PersonId person = 0;
@@ -649,6 +657,8 @@ bool Driving::useRules(RuleSet ruleSet, FactRegistry facts, AnswerVocabulary voc
         crashesOn_ = chance && seconds && chance->value > 0 && seconds->value > 0;
         crashChance_ = chance ? static_cast<Real>(chance->value) : Real(0);
         wreckSeconds_ = seconds ? static_cast<Real>(seconds->value) : Real(0);
+        const Number* struck = ruleSet.findNumber(kNumberStruckAt);
+        struckAt_ = struck ? static_cast<Real>(struck->value) : Real(-1);
     }
     // LANE CHANGES (lane_change.h; sitting 5), when the registry has the step: its numbers and its answer. It moves cars
     // across only where their routes plan changes (DrivingSettings::laneChanges).
@@ -1193,13 +1203,10 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             view.giveWay = &p.verdict;
         }
         if (roomOn_) view.room = &p.roomStop;
-        // WHAT IS IN ITS WAY (ADR-0451): physics' answer for a carried car, the things on the road for a lane car
+        // WHAT IS IN ITS WAY (ADR-0451): the things on the road
         ThingView things;
         if (thingsOn_) {
-            if (carried_.count(c.id)) {
-                const std::map<CarId, ThingAhead>::const_iterator s = seen_.find(c.id);
-                if (s != seen_.end()) things.thing = s->second;
-            } else {
+            {
                 const std::vector<engine::PathId> after(p.way.paths.size() > 1 ? p.way.paths.begin() + 1 : p.way.paths.end(),
                                                         p.way.paths.end());
                 things.thing = findThingAhead(*roads_, c.path, c.along, after, lookAhead, cls.width * Real(0.5), c.offset,
@@ -1275,7 +1282,7 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
         LaneChangeView lane;
         // (in the destination's own stretch it does not move over for it: level with it in any lane of that stretch is
         // there, as the arrive fact reads a destination -- a short stretch has no room for a move anyway)
-        const bool lanesLooked = changingLanes() && !carried_.count(c.id);
+        const bool lanesLooked = changingLanes();
         // (...unless it must end in the destination's own lane: then it moves over in that stretch too)
         if (lanesLooked && !c.besidePath.valid() && (t->exactLane || !sameSection(c.path, t->destination.path))) {
             lane.need = lanesToCross(t->route, c.path, p.legReached);
@@ -1348,17 +1355,6 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                 if (lane.passing) ++ds.lanes.passWanted;
             }
         }
-        // A CAR PHYSICS CARRIES (a near car) does not step across lanes, but it still misses its turn when its route wants
-        // another lane: it is routed again from its own lane, as any driver past its last chance is (changeLanes, with no
-        // gap to take). Left out, it drove to its lane's end and stood there for good -- ci_town's jeep 202 and mopeds 569
-        // and 284, beside where the camera starts, in every run (ADR-0712).
-        LaneChangeView carriedLane;
-        if (changingLanes() && carried_.count(c.id) && !c.besidePath.valid() &&
-            (t->exactLane || !sameSection(c.path, t->destination.path))) {
-            carriedLane.need = lanesToCross(t->route, c.path, p.legReached);
-            carriedLane.last = lastChance(t->route, c.path, c.along, p.legReached);
-            carriedLane.changeBy = carriedLane.last.metres - kWaitLineSlack;
-        }
         if (lanesLooked) {
             // ITS INDICATOR: on while it wants the lane beside with no safe gap, and must have it -- it waits for one, or
             // it has a last chance -- so a driver there may let it in.
@@ -1424,9 +1420,6 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             }
             else
                 ds.dropBack = DecideSlot::Write::Erase;
-        } else if (carriedLane.need.onRoute && carriedLane.need.lanes > 0 && carriedLane.last.needed) {
-            p.laneSeen = true;   // (no gap, no move: only its last chance is read, by changeLanes)
-            p.lane = carriedLane;
         }
         if (thingsOn_ && p.thing.found) {
             for (const ActionAnswer& a : sc.decision.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
@@ -1509,7 +1502,7 @@ void Driving::plan() {
     if (thingsOn_) {
         seenThings_ = things_;
         for (const Car& c : cars_) {
-            if (c.driven || carried_.count(c.id) || !c.path.valid() || c.path.index >= roads_->paths.size() ||
+            if (c.driven || !c.path.valid() || c.path.index >= roads_->paths.size() ||
                 c.vehicleClass >= vehicleClasses_.size() || roads_->paths[c.path.index].kind != engine::PathKind::Lane)
                 continue;
             const CarPose pose = carPose(*roads_, vehicleClasses_, ruleSet_, c);
@@ -1525,7 +1518,7 @@ void Driving::plan() {
         for (const VehicleClass& cls : vehicleClasses_.all()) widestHalf = std::max(widestHalf, cls.width * Real(0.5));
         driversAt_.clear();
         for (const Car& c : cars_)
-            if (c.driven && !carried_.count(c.id) && c.path.valid() && c.path.index < roads_->paths.size() &&
+            if (c.driven && c.path.valid() && c.path.index < roads_->paths.size() &&
                 c.vehicleClass < vehicleClasses_.size())
                 driversAt_.push_back(roads_->pointAt(c.path, c.along));
         seenThingGrid_.build(seenThings_, *roads_, widestHalf + passClearance_, &driversAt_, kThingListsAround);
@@ -1653,15 +1646,10 @@ void Driving::move(Real dt) {
     carsNext_ = cars_;
     const uint32_t every = settings_.decideEveryTicks(dt);
     const Real reaction = reactionTime(static_cast<Real>(every) * dt, dt);
-    intents_.assign(cars_.size(), CarIntent());
-    intentSet_.assign(cars_.size(), 0);
 
     for (std::size_t i = 0; i < cars_.size(); ++i) {
         const Car& c = cars_[i];
         Trip* t = trips_.get(tripOfRecord_[i]);
-        // (a car physics carries: its controller's lag is counted in its reaction)
-        const std::map<CarId, Carried>::const_iterator carriedIt = carried_.empty() ? carried_.end() : carried_.find(c.id);
-        const bool isCarried = carriedIt != carried_.end();
         if (!c.driven) {
             // Nobody drives it: it stands (a car that has just arrived comes to rest from its last crawl).
             if (c.speed != 0) leaveParked(carsNext_[i]);
@@ -1777,32 +1765,13 @@ void Driving::move(Real dt) {
         f.standstillGap = standstillGap_;
         f.anticipation = anticipation_;
         const StepOutcome step = stepSpeed(f, c.speed, std::min(c.held.topSpeed, dropBackTop), c.held.topSpeedRule, ahead, count, dt,
-                                           reaction + (isCarried ? carriedIt->second.lag : Real(0)));
-
-        // WHAT IT WANTS (design section 7): the step's speed and acceleration, and where it means to be at rest
-        {
-            CarIntent& want = intents_[i];
-            want.speed = step.speed;
-            want.acceleration = step.acceleration;
-            want.binding = step.binding;
-            for (std::size_t k = 0; k < count; ++k) {
-                const Obstacle& o = ahead[k];
-                Real rest = -1;
-                if (o.kind == Limit::Stop || (o.kind == Limit::WayEnd && !o.hardOnly)) rest = std::max(Real(0), o.distance);
-                else if (o.kind == Limit::CarAhead && o.speed < kStandingBelow)
-                    rest = std::max(Real(0), o.distance - standstillGap_);
-                if (rest < 0) continue;
-                if (!want.hasRest || rest < want.restIn) want.restIn = rest;
-                want.hasRest = true;
-            }
-            intentSet_[i] = 1;
-        }
+                                           reaction);
 
         Car& out = carsNext_[i];
         out.acceleration = step.acceleration;
         out.binding = step.binding;
         // GOING ROUND SOMETHING (ADR-0451): back on its line once past it; a lane car eases sideways to the offset its
-        // driver means to drive at (a carried car's host steers there, passOffset)
+        // driver means to drive at
         // MOVING ACROSS INTO THE LANE BESIDE (sitting 5): the same easing onto the new lane's line, at the pace that
         // takes lane_change_seconds; listed in both lanes until it is there
         const std::map<CarId, LaneMove>::const_iterator moving = laneMoves_.find(c.id);
@@ -1816,15 +1785,10 @@ void Driving::move(Real dt) {
                     else target = wi->second.passOffset;
                 }
             }
-            if (!isCarried && out.offset != target) {
+            if (out.offset != target) {
                 const Real most = pace * dt;
                 out.offset = std::fabs(target - out.offset) <= most ? target : out.offset + (target > out.offset ? most : -most);
             }
-        }
-        if (isCarried) {
-            // physics moves it: the record keeps where the host last wrote it is (carriedAt), and its speed
-            out.speed = c.speed;
-            continue;
         }
         out.speed = step.speed;
 
@@ -2080,14 +2044,6 @@ const Car* Driving::car(CarId id) const {
     return it != cars_.end() && it->id == id ? &*it : nullptr;
 }
 
-// ---- A car carried out by physics (design section 7; ADR-0447) --------------------------------------------------------
-
-namespace {
-// How many paths past the one its front is on a carried car's front is looked for on (one tick never takes it further).
-constexpr std::size_t kCarriedLookOn = 3;
-
-// (nearestOn, the nearest point of a path's centre line: things.h)
-}  // namespace
 
 const ThingAhead* Driving::thingAhead(CarId car) const {
     const std::map<CarId, ThingWatch>::const_iterator w = watch_.find(car);
@@ -2166,6 +2122,15 @@ Driving::Indicating Driving::mergeWait(const Car& c) const {
         return in;
     }
     return none;
+}
+
+bool Driving::mayGoOnto(CarId car, engine::PathId from, engine::PathId onto) const {
+    const Trip* t = trip(tripOf(car));
+    if (!t) return true;
+    const std::vector<engine::PathId>& ways = t->way.paths;
+    for (std::size_t i = t->wayAt; i + 1 < ways.size(); ++i)
+        if (ways[i] == from) return ways[i + 1] == onto;
+    return true;
 }
 
 int Driving::signalSide(CarId car) const {
@@ -2499,97 +2464,6 @@ void Driving::askAnotherWayRound(Car& c, Trip& t, const ThingAhead& thing) {
     dropPlansForNewRoute(t);
 }
 
-bool Driving::carry(CarId id, bool carriedNow, Real lag) {
-    Car* c = findPlaced(id);
-    if (!c) return false;
-    if (carriedNow) {
-        carried_[id].lag = std::max(Real(0), lag);
-        // (physics has it now: a move across ends where it is; the host steers it on its own line)
-        if (laneMoves_.erase(id) > 0) {
-            c->besidePath = engine::PathId();
-            c->besideShift = 0;
-            listsStale_ = true;
-        }
-    } else if (carried_.erase(id) > 0) {
-        seen_.erase(id);
-        // back on its lane: at the nearest point along it, on its centre line, at the speed last written
-        c->offset = 0;
-        c->offsetRearLag = 0;
-        listsStale_ = true;
-    }
-    return true;
-}
-
-bool Driving::carriedAt(CarId id, const engine::Vec2& front, Real speed) {
-    if (!roads_ || !carried(id)) return false;
-    Car* c = findPlaced(id);
-    const std::map<CarId, TripId>::const_iterator ti = tripOfCar_.find(id);
-    Trip* t = ti != tripOfCar_.end() ? trips_.get(ti->second) : nullptr;
-    if (!c || !t || c->vehicleClass >= vehicleClasses_.size()) return false;
-    const std::vector<engine::PathId>& way = t->way.paths;
-    const bool onWay = t->wayAt < way.size() && way[t->wayAt] == c->path;
-
-    // the nearest centre line: its own path, then the paths after it on its way
-    std::vector<engine::PathId> look{c->path};
-    if (onWay)
-        for (std::size_t k = t->wayAt + 1; k < way.size() && k <= t->wayAt + kCarriedLookOn; ++k) look.push_back(way[k]);
-    std::size_t best = look.size();
-    OnLine at;
-    for (std::size_t k = 0; k < look.size(); ++k) {
-        const OnLine o = nearestOn(*roads_, look[k], front);
-        // (a tie goes to the later path: the car has moved onto it)
-        if (o.away < 0 || (best < look.size() && o.away > at.away)) continue;
-        best = k;
-        at = o;
-    }
-    if (best == look.size() || at.away > kCarriedReach) return false;
-
-    // how far its front moved along the way, and the paths it passed
-    Real moved = at.along - c->along;
-    std::array<engine::PathId, kMaxTrail> crossed;
-    std::size_t crossedCount = 0;
-    for (std::size_t k = 0; k < best; ++k) {
-        moved += roads_->paths[look[k].index].length;
-        for (std::size_t m = std::min(crossedCount, kMaxTrail - 1); m > 0; --m) crossed[m] = crossed[m - 1];
-        crossed[0] = look[k];
-        crossedCount = std::min(crossedCount + 1, kMaxTrail);
-    }
-    c->path = look[best];
-    c->along = at.along;
-    c->offset = at.side;
-    c->speed = std::max(Real(0), speed);
-    c->odometer += moved;
-    if (onWay) t->wayAt = static_cast<uint32_t>(t->wayAt + best);
-    // the trail: the paths just passed, latest first, then the old trail; only those the body still reaches
-    std::array<engine::PathId, kMaxTrail> trail;
-    std::size_t trailCount = 0;
-    for (std::size_t k = 0; k < crossedCount && trailCount < kMaxTrail; ++k) trail[trailCount++] = crossed[k];
-    for (std::size_t k = 0; k < c->trailCount && trailCount < kMaxTrail; ++k) trail[trailCount++] = c->trail[k];
-    c->trail = trail;
-    c->trailCount = static_cast<uint8_t>(trailCount);
-    const Body body = layBody(*roads_, *c, vehicleClasses_.at(c->vehicleClass).length);
-    c->trailCount = static_cast<uint8_t>(body.count > 0 ? body.count - 1 : 0);
-    for (std::size_t k = c->trailCount; k < kMaxTrail; ++k) c->trail[k] = engine::PathId();
-    listsStale_ = true;
-    return true;
-}
-
-const CarIntent* Driving::intent(CarId id) const {
-    const Car* c = car(id);
-    if (!c || intents_.size() != cars_.size()) return nullptr;
-    const std::size_t i = static_cast<std::size_t>(c - cars_.data());
-    return intentSet_[i] ? &intents_[i] : nullptr;
-}
-
-std::vector<engine::PathId> Driving::wayFromFront(CarId id) const {
-    std::vector<engine::PathId> out;
-    const std::map<CarId, TripId>::const_iterator ti = tripOfCar_.find(id);
-    const Trip* t = ti != tripOfCar_.end() ? trips_.get(ti->second) : nullptr;
-    if (!t) return out;
-    for (std::size_t k = t->wayAt; k < t->way.paths.size(); ++k) out.push_back(t->way.paths[k]);
-    return out;
-}
-
 bool Driving::placeCar(CarId id, uint32_t vehicleClass, const PathPoint& front, const std::vector<engine::PathId>& trail,
                        std::string* why) {
     if (!id.valid()) return refuse(why, "no car id given");
@@ -2638,8 +2512,6 @@ bool Driving::placeCar(CarId id, uint32_t vehicleClass, const PathPoint& front, 
     std::vector<Car>::iterator at =
         std::lower_bound(cars_.begin(), cars_.end(), id, [](const Car& x, CarId want) { return x.id < want; });
     cars_.insert(at, c);
-    intents_.clear();   // (by record: the records moved)
-    intentSet_.clear();
     rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);
     return true;
 }
@@ -2695,12 +2567,10 @@ bool Driving::removeCar(CarId id, std::string* why) {
     std::vector<Car>::iterator at =
         std::lower_bound(cars_.begin(), cars_.end(), id, [](const Car& x, CarId want) { return x.id < want; });
     cars_.erase(at);
-    carried_.erase(id);
     laneMoves_.erase(id);
     inSpace_.erase(id);
     // Everything else the driving keeps per car goes with it: a later car may be given the same id (the alpha review)
     watch_.erase(id);
-    seen_.erase(id);
     crosswalkOf_.erase(id);
     wrecks_.erase(id);
     for (std::set<std::pair<uint32_t, uint32_t>>::iterator t = touching_.begin(); t != touching_.end();)
@@ -2712,8 +2582,6 @@ bool Driving::removeCar(CarId id, std::string* why) {
         db = db->second.behind == id ? droppingBack_.erase(db) : std::next(db);
     for (std::map<CarId, CarId>::iterator li = lettingIn_.begin(); li != lettingIn_.end();)
         li = li->second == id ? lettingIn_.erase(li) : std::next(li);
-    intents_.clear();   // (by record: the records moved)
-    intentSet_.clear();
     if (roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);
     return true;
 }

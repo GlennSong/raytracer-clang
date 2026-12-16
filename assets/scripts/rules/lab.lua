@@ -295,6 +295,10 @@ rule_set = {
     wreck_seconds = { 30, unit = "s",
       source = "Glenn, 2026-12-14: \"It should not be 10 min. Maybe 30s? A lot of this has to move faster.\" (was 600 s, his "
                .. "10 game minutes of 2026-11-16; a blocking wreck was cleared at 90 s, ADR-0704, gone with this)" },
+    -- STRUCK BY THE PLAYER (ADR-0716): the player's car hitting a driven car closing this fast or faster leaves it a
+    -- wreck where it stands (as a crash above, cleared after wreck_seconds); slower, a bump, and it drives on.
+    struck_at = { 4.5, unit = "m/s",
+      source = "[~] a judgement, about 10 mph: bumpers are made to take 2.5 mph unharmed (US 49 CFR 581, from memory); to tune by driving into cars" },
   },
 
   -- THE LIMIT ON A ROAD WITH NONE POSTED, by the road's class (the lane graph's road classes). The control plan posts

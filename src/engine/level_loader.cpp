@@ -270,13 +270,6 @@ static void readCityMarkers(const json& cs, const std::string& levelPath, CitySi
         for (const auto& k : cs["brainHouseholds"]) if (k.is_string()) cfg.brainHouseholds.push_back(k.get<std::string>());
     cfg.drivableSpacesOnly = cs.value("drivableSpacesOnly", false);
     cfg.followOnLoad = cs.value("followOnLoad", false);
-    if (cs.contains("near") && cs["near"].is_object()) {   // the near tier (ADR-0448)
-        const json& n = cs["near"];
-        cfg.near.cap = n.value("cap", 0);
-        cfg.near.enter = n.value("enter", 0.0);
-        cfg.near.leave = std::max(cfg.near.enter, n.value("leave", 0.0));
-        cfg.near.perStep = n.value("per_step", 0);
-    }
 }
 
 

@@ -32448,3 +32448,59 @@ Owed: find the jump in a move across.
 **Not yet.** Choosing the shorter queue at a red light (MOBIL weighs it, but `kLaneChangeLeastSpeed` keeps a car at rest
 from moving across). Passing by personality (a patient driver and a hurried one). Overtaking on a two-way road into the
 opposite lane: never; `findLaneGap` offers only lanes going the same way.
+
+## ADR-0716: One truth for a driven car: the driving's record
+
+**Context.** Glenn, at ci_town's j29 (2026-12-15): a crowd stood on the corners for 45 minutes waiting for a car that
+never came. The car was a near-tier car (ADR-0447/0448), which existed twice: a Jolt body that moved, and the driving's
+record of it. The body's pose was written back into the record each step, but only within 4 m of where the record
+already was (`carriedAt`). Past that, the write was refused without a word. The body drove off and the record stayed
+behind, a phantom that the walkers' gap check saw coming at them for ever. Glenn: "I'm worried that the logic is too
+convoluted", and, choosing between keeping the physics car (fixing the copy) and dropping it: "go with B - we should
+have one source of truth."
+
+**Decision.**
+- **A driven car is a lane car, always.** The driving's record (lane, distance along, offset, speed) is where the car
+  is. Near the player it has a kinematic box (CityPhysicsSystem, ADR-0449), moved from the record every fixed step,
+  so the player's car and the player bump into it. Nothing ever writes a Jolt pose back into the driving.
+- **Jolt has a car only when the player has one.** The player takes a city car with E (CityVehicleSystem, ADR-0445):
+  it stops being driven and becomes a Vehicle. Getting out, once it is slower than `kGiveBackBelow`, gives it back to
+  its household where it stands (unchanged from #293). The driver put out of it keeps the car on their outing
+  (ADR-0714), so they plan with it from where the player left it.
+- **Struck: a wreck where it stands.** When a Jolt car's chassis meets a driven car's box (`engine::Collision`), the
+  near system asks the driving to `strike` it with the contact's closing speed. At the rule set's `struck_at` (4.5 m/s,
+  about 10 mph, a judgement) or faster, the car is a wreck as in a crash between drivers: its trip over, a Crashed
+  event, cleared after `wreck_seconds`. Slower is a bump, counted and nothing else. A rule set without `struck_at`
+  never wrecks a car this way. The struck car is not shoved; it stops where it was.
+- **Deleted in one sweep:** the near tier's switching (lane ↔ physics around the player), its controller and pure
+  pursuit for driven cars, the driving's carried cars (`carry`, `carriedAt`, `CarIntent`, `seeAhead`, the carried
+  branches in the move step and the thing view), `NearTier` in the components and the levels' `"near"` blocks, the
+  `near route` / `near queue` verbs and the brain lab probe's `near` scenario. `CityNearSystem` keeps what is still its
+  job: the player taking and giving back, the strike listener, horns, `near?`, `things?`, `crosswalks?`.
+- **Walkers read the way a car is going.** The gap check (`CitySim::gapToCross`) counted every car on a lane leading
+  into a crosswalk's connector as coming over it. Now a car whose driver has chosen another way through the junction
+  (`Driving::mayGoOnto`, from its way ahead) is not a threat. Undecided cars and cars on no trip still are.
+
+**Tests.** physics_tests `near_tier_*` (7 cases): the take and give-back now on a lane car taken mid-street with E;
+`near_tier_the_players_car_strikes_a_lane_car_into_a_wreck` (traffic lab: a drivable car sent 12 m/s faster into a lane
+car's back, struck 1, the driving's struck 1, a wreck). Lane cars stopping for a crossing person, the kerb lane
+keeping clear, walker LOD, repeatability and boxes following their cars pass as before.
+
+**Suites** (against the runs before the sweep): driving_tests 204/204, brain_tests 27/27, physics_tests 153/153,
+brain_lab 16/16, bus 2/2. The city crowd cases fail the same 34 checks as before (#428; their pinned counts and hashes),
+the traffic lab the same 3 (ADR-0715's A/B). run_tests has 3 failures this change does not touch: bare tolerance
+literals in `things.cpp` (from ADR-0710), the vehicle and people mesh audit, and a walker lean jump in
+`test_city_flow` (no driving in it).
+
+**Watched.** ci_town after the sweep, 15 minutes, one look a minute: walkers waiting at a kerb more than a minute: none
+in 13 of the looks, 1 and 2 in the others; the longest wait 97 s (it was 45 minutes at j29 before). Two crashes
+between drivers (four wrecks). 280 horns from 92 cars (ADR-0710's horn for someone in the road), none stuck honking.
+
+**Not yet.**
+- The struck car could become a Jolt body and be shoved (a physics wreck) instead of stopping dead. Later, if a hit
+  looks wrong.
+- A car left inside a junction's box is off the road to the brain (ADR-0448) and nobody drives it again until towed.
+- Getting out the moment the car stops: holding the brake at rest puts the box in reverse and the car creeps back at
+  3.7 m/s with no pedal pressed. A vehicle-handling question, not this change's.
+- A walker whose crossing never offers a gap still waits there; jaywalking along the block or walking to the next
+  crossing is owed, if the watch shows it is needed now the phantom is gone.

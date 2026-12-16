@@ -1328,7 +1328,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/systems/motion_audio_system.cpp   # the player's moves, heard: wind, grapple, canopy, boards
         src/apps/citysim/city_physics.cpp   # kinematic colliders for AI cars (needs Jolt)
         src/apps/citysim/city_vehicles.cpp  # NPC cars as real engine Vehicles (ADR-0062)
-        src/apps/citysim/city_near.cpp      # the near tier's car: the new driving's intent carried out by Jolt (ADR-0447)
+        src/apps/citysim/city_near.cpp      # the city's cars round the player: taking, giving back, struck (ADR-0716)
         src/apps/citysim/city_walkers.cpp   # NPC walkers as physics characters (ADR-0062)
         src/apps/citysim/walker_ragdolls.cpp   # the few walkers knocked flying, as ragdolls
         src/apps/citysim/train_system.cpp   # trains drawn, and the player aboard one
@@ -1356,7 +1356,7 @@ if(RT_ENABLE_PHYSICS)
         tests/test_prefab_physics.cpp   # a stamped crane's boom stops a falling box (#191 step 7)
         tests/test_prefab_motion_physics.cpp   # a crane's boom, swung, sweeps a box off a post (#191 step 8)
         tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
-        tests/test_near_tier.cpp        # a physics car carrying out the new driving, against a lane car (ADR-0447)
+        tests/test_near_tier.cpp        # the city's cars round the player: lane cars with boxes, taken and given back (ADR-0716)
         tests/test_bus_ride_level.cpp   # ci_town: the player walks onto a bus, rides it, walks off (ADR-0486)
         tests/test_city_map.cpp
         tests/test_building_collider.cpp
@@ -1370,7 +1370,8 @@ if(RT_ENABLE_PHYSICS)
         src/engine/rope_line.cpp
         src/engine/riding.cpp
         src/apps/citysim/city_physics.cpp
-        src/apps/citysim/city_near.cpp           # the near tier's test bed (ADR-0447)
+        src/apps/citysim/city_near.cpp           # the city's cars round the player: taking, giving back, struck (ADR-0716)
+        src/apps/citysim/city_vehicles.cpp       # E on a city car: a drivable one (ADR-0445)
         src/apps/citysim/city_walkers.cpp        # the walkers, a near LOD (ADR-0538)
         src/apps/citysim/walker_ragdolls.cpp     # ...which a walker knocked flying becomes
         src/apps/citysim/city_bus_ride.cpp       # the player aboard a bus (ADR-0486)

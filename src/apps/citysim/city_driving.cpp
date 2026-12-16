@@ -303,7 +303,6 @@ bool DrivingHost::takenByPlayer(driving::Driving& d, engine::Entity e) {
     if (d.car(car)) {
         const driving::TripId trip = d.tripOf(car);
         if (trip.valid()) d.endTrip(trip);
-        if (d.carried(car)) d.carry(car, false);
         d.removeCar(car);
         --counts_.placed;
     }
@@ -492,10 +491,9 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
     const uint32_t prev = (runs.stop + n - 1) % n;
     const auto stopAt = [&](uint32_t k) { return busStopAt(d, runs.line, k).at; };
     if (!runs.far) {
-        // ON THE ROAD: lowered beyond the demote radius (not one the player rides, nor one physics carries)
+        // ON THE ROAD: lowered beyond the demote radius (not one the player rides)
         if (carWorld_->has<CityCarCarriesPlayer>(e)) return false;
         const bool placed = d.car(car) != nullptr;
-        if (placed && d.carried(car)) return false;
         if ((carPosition(t) - busTier_.centre).length() <= busTier_.demote) return false;
         if (placed) {
             const driving::TripId trip = d.tripOf(car);
@@ -663,9 +661,9 @@ void DrivingHost::tick(driving::Driving& d, Real dt) {
         if (!d.car(car)) {
             // Not put down yet (no room was found): try again, now with moving traffic about.
             if (putDown(d, e, kMovingRoom)) sendOn(d, e);
-        } else if (!d.carried(car) && d.atRoadEnd(car)) {
+        } else if (d.atRoadEnd(car)) {
             // At the end of a road that just ends: nothing will ever move it on, so it is taken off and put down
-            // where it can drive from. (A car physics carries is the near tier's until it is a lane car again.)
+            // where it can drive from.
             d.endTrip(d.tripOf(car));
             d.removeCar(car);
             carWorld_->remove<CityCarOnLane>(e);

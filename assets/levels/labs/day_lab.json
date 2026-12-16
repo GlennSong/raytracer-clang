@@ -336,12 +336,6 @@
     "brainPeople": 5,
     "drivableSpacesOnly": true,
     "drivingRules": "rules/lab.lua",
-    "near": {
-      "cap": 100,
-      "enter": 150,
-      "leave": 180,
-      "per_step": 3
-    },
     "longCommuteShare": 0.35,
     "busCommuteShare": 0.1,
     "graph": "assets/lanelab/planned/ci_town_lanelab.json",
