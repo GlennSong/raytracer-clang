@@ -32594,3 +32594,29 @@ found with them.
 
 **Owed:** the stuck step van seen first (car 341, at "the end of its way" 1.6 km short of its trip's end) was not seen
 again in three runs; the new `driver?` lines will say why the next time it happens.
+
+## ADR-0720 — A lane by choice: cars use an open lane their route must leave later, and move back before it ends
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What Glenn saw.** r776's jeep in a long queue on ci_town's northern road, two lanes of it packed while the lanes beside
+stood open. The road narrows further on, so those lanes end (or turn off); every route kept to the lanes that carry on,
+and the passing rule (ADR-0715) would not move a car into a lane its route would have to leave again -- "else the driver,
+across, would want straight back". `driving?` counted it: a better lane seen 100,612 times, taken 3,350, refused for
+that reason 97,258.
+
+**What drivers do.** Use the open lane, and merge back in the last few hundred metres before it ends (zipper merging,
+ADR-0719's other half). So:
+- **A fact, `lane_by_choice`** (lane_change.h): I passed into this lane and my route wants me back in another of this
+  road's lanes further on. Kept on the trip (`Trip::laneByChoice`): set when a pass move is taken, cleared by a move for
+  the route or when the route is content with the lane again.
+- **A number, `come_back_within`** (lab.lua, 200 m, a judgement from lane-drop signs): how far before my last chance I
+  move back. A pass into a lane the route must leave needs more room than this (and kPassLeastRoom) before that last
+  chance; a rule set without the number passes as before.
+- **The rules (data):** "change lanes for my route" now holds `not lane_by_choice`; a new "back for my route" moves a car
+  in a lane by choice back once its last chance is within `come_back_within`. A car in a lane by choice signals only then.
+  Cars that never chose a lane behave as before.
+
+**Measured.** driving_tests 204/204 (the test rule sets have no `come_back_within`: unchanged). ci_town 7:45-8:45 at 6x,
+half traffic (350 cars): passes 13,046 (was 3,350), refused for the route 7,809 (was 97,258); the northern road's
+standing queue is gone by 8:45 (~/Pictures/Raytracer/ci_town_north_road_clear_0845.png). Cars standing town-wide moved
+little (218 at 8:00, 160-190 after): those are at lights and junctions.

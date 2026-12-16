@@ -691,6 +691,8 @@ bool Driving::useRules(RuleSet ruleSet, FactRegistry facts, AnswerVocabulary voc
             passThreshold_ = static_cast<Real>(threshold->value);
             keepKerbBias_ = static_cast<Real>(bias->value);
         }
+        const Number* comeBack = ruleSet.findNumber(kNumberComeBackWithin);
+        comeBackWithin_ = comeBack ? static_cast<Real>(comeBack->value) : Real(-1);
         laneKind_ = vocabulary.findIntention(kIntentionLane);
         letInKind_ = vocabulary.findIntention(kIntentionLetIn);
         gapKind_ = vocabulary.findIntention(kIntentionGap);
@@ -1301,6 +1303,7 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
                 // (while it still needs the change, on whichever piece of lane it has rolled onto: tied to the lane it
                 // missed on, it was let go a metre later, on the next piece of the same road, and drove to its end)
                 lane.mustWait = t->waitToChange;
+                lane.byChoice = t->laneByChoice;
                 lane.gap = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, lane.need.toward == Across::TowardKerb,
                                        laneChangeBrake_, kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
                                        [&](const Car& who, Real gap, Real speedAhead) {
@@ -1360,7 +1363,8 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
             // ITS INDICATOR: on while it wants the lane beside with no safe gap, and must have it -- it waits for one, or
             // it has a last chance -- so a driver there may let it in.
             if (lane.need.onRoute && lane.need.lanes > 0 && lane.gap.target.valid() && !lane.gap.safe &&
-                (lane.mustWait || lane.last.needed))
+                (lane.mustWait || lane.last.needed) &&
+                (!lane.byChoice || !lane.last.needed || lane.last.metres < comeBackWithin_))
                 ds.indicate = DecideSlot::Write::Set, ds.indicating = Indicating{lane.gap.target, lane.gap.targetAlong - c.along,
                                                                                  lane.need.toward == Across::TowardKerb, false};
             else if (const Indicating merge = mergeWait(c); merge.into.valid())
@@ -2221,6 +2225,7 @@ std::string Driving::laneWords(const LaneChangeView& l, const Trip& t) const {
 
 void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
     const LaneChangeView& l = p.lane;
+    if (!(l.need.onRoute && l.need.lanes > 0)) t.laneByChoice = false;   // (its route is content with its lane again)
     if (!(l.need.onRoute && l.need.lanes > 0) && !l.passing) return;
     // (not while its front is still coming out of a kerb space, or going into one)
     if (const std::map<CarId, LaneMove>::const_iterator k = laneMoves_.find(c.id);
@@ -2272,9 +2277,12 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
         from.path = gap.target;
         from.along = gap.targetAlong;
         passRoute = findRoute(*model_, routeBounds_, routeClass(c.vehicleClass, t.exactLane), from, t.destination);
-        if (!passRoute.found || lanesToCross(passRoute, gap.target, 0).lanes > 0 ||
-            (lastChance(passRoute, gap.target, gap.targetAlong, 0).needed &&
-             lastChance(passRoute, gap.target, gap.targetAlong, 0).metres < kPassLeastRoom)) {
+        // (into a lane its route would have to leave again -- one that ends, or turns off -- only with room to use it:
+        // its last chance there further than come_back_within, and some; ADR-0720)
+        const LastChance there = passRoute.found ? lastChance(passRoute, gap.target, gap.targetAlong, 0) : LastChance();
+        const bool mustLeave = passRoute.found && lanesToCross(passRoute, gap.target, 0).lanes > 0;
+        if (!passRoute.found || (mustLeave && (comeBackWithin_ < 0 || (there.needed && there.metres < comeBackWithin_ + kPassLeastRoom))) ||
+            (there.needed && there.metres < kPassLeastRoom)) {
             ++laneChangeCounts_.passNoRoute;
             return;
         }
@@ -2291,6 +2299,7 @@ void Driving::changeLanes(Car& c, Trip& t, const Planned& p) {
         for (const engine::PathId path : t.way.paths) looked += roads_->paths[path.index].length;
         if (crawl) ++laneChangeCounts_.crawled;
         t.waitToChange = false;
+        t.laneByChoice = l.passing;   // (passed into it: by choice; moved for its route: not)
         indicating_.erase(c.id);
         droppingBack_.erase(c.id);
         c.besidePath = c.path;

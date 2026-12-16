@@ -113,6 +113,7 @@ struct Trip {
     // ...and nothing led on from that lane: the driver waits in it for a gap (LaneChangeView::mustWait) until it moves
     // across or is routed again.
     bool waitToChange = false;
+    bool laneByChoice = false;   // in its lane by choice: passed into it, its route wanting another later (ADR-0720)
     // DRIVING ON (dynamic driving, step 1; ADR-0700): it missed its turn and no way on keeps its lane, so it follows
     // its lane through the junction to this lane -- the one past it with the best way on -- and is routed again once
     // its front is on it. A route is a guide: a driver in the wrong lane carries on and finds another way, it never stands.
@@ -829,6 +830,7 @@ private:
     // PASSING (ADR-0715): on when the rule set has its three numbers
     bool passingOn_ = false;
     Real passPoliteness_ = 0, passThreshold_ = 0, keepKerbBias_ = 0;
+    Real comeBackWithin_ = -1;   // come_back_within (m); below 0: not stated, no pass into a lane the route must leave
     IntentionKindId letInKind_ = kNoIntentionKind;
     IntentionKindId gapKind_ = kNoIntentionKind;
     // DROPPING BACK (sitting 5): a driver -> the car in the lane beside that closes its gap, and where its own front is

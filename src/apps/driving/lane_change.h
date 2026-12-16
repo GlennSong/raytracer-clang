@@ -54,6 +54,13 @@ constexpr const char* kFactBetterLane = "better_lane";
 constexpr const char* kNumberPassPoliteness = "lane_pass_politeness";   // MOBIL's p: how much the car I cut in front of counts
 constexpr const char* kNumberPassThreshold = "lane_pass_threshold";     // m/s2: MOBIL's a_th: the least gain worth a move
 constexpr const char* kNumberKeepKerbBias = "keep_kerb_bias";           // m/s2: MOBIL's a_bias toward the kerb lane
+// A LANE BY CHOICE (ADR-0720): yes/no: I moved into this lane to get past, and my route wants me back in another of this
+// road's lanes further on -- I stay in it until my last chance nears (come_back_within), as a driver uses an open lane
+// and merges back before it ends
+constexpr const char* kFactLaneByChoice = "lane_by_choice";
+// m: how far before my last chance a car in a lane by choice moves back; a pass into such a lane needs more room than this
+// before that last chance (absent: no pass into a lane the route would have to leave, as before)
+constexpr const char* kNumberComeBackWithin = "come_back_within";
 constexpr const char* kNumberLaneChangeSeconds = "lane_change_seconds";    // s: how long the move across takes
 constexpr const char* kIntentionLane = "lane";
 constexpr const char* kWordChange = "change";
@@ -180,6 +187,8 @@ struct LaneChangeView {
     LaneGap gap;               // the lane beside, toward the one I want, and its gap
     // Where my move across must begin at the latest, from my front (m): last.metres less the shortest move it can make.
     Real changeBy = 0;
+    // I am in this lane by choice (passed into it; ADR-0720): my route wanting another is no hurry until my last chance nears
+    bool byChoice = false;
     // NO WAY ON FROM MY LANE (routed again past my last chance, and nothing led on from it): I wait for a gap, stopped
     // no further on than changeBy (never below 0), and move across from there, from rest if I must.
     bool mustWait = false;

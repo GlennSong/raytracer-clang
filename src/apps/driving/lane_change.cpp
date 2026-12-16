@@ -27,6 +27,12 @@ void noticeWrongLane(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     out.yes = v.laneChange->need.onRoute && v.laneChange->need.lanes > 0;
 }
 
+void noticeLaneByChoice(const DriverView& v, NoticeScratch&, NoticedFact& out) {
+    if (!v.laneChange) return;
+    out.present = true;
+    out.yes = v.laneChange->byChoice && v.laneChange->need.onRoute && v.laneChange->need.lanes > 0;
+}
+
 void noticeLastChance(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.laneChange || !v.laneChange->last.needed) return;
     out.present = true;
@@ -81,6 +87,9 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
     std::vector<FactSpec> specs;
     specs.push_back(spec(kFactWrongLane, FactKind::YesNo, UnitFamily::Ratio, noticeWrongLane,
                          "my route needs another lane of this road: a lane beside mine leads on where mine does not"));
+    specs.push_back(spec(kFactLaneByChoice, FactKind::YesNo, UnitFamily::Ratio, noticeLaneByChoice,
+                         "I moved into this lane to get past, and my route wants me back in another lane of this road "
+                         "further on: no hurry until my last chance nears"));
     specs.push_back(spec(kFactLastChance, FactKind::Number, UnitFamily::Length, noticeLastChance,
                          "how far I may still stay in my lane before my route can no longer be kept from it (m)"));
     specs.push_back(spec(kFactMustWaitToChange, FactKind::YesNo, UnitFamily::Ratio, noticeMustWaitToChange,

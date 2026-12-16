@@ -285,6 +285,11 @@ rule_set = {
       source = "Kesting, Treiber & Helbing 2007, eq. 5 (asymmetric 'keep right' rule): a_bias = 0.3 m/s2 (from memory); toward the kerb lane here" },
     -- Within this of my last chance with no gap, I come level with one by dropping back behind the car closing it
     -- (design section 6: a joining car slows or speeds up along a ramp instead of stopping at its end).
+    -- A LANE BY CHOICE (ADR-0720): a car that passed into a lane its route must leave further on (a lane that ends, or
+    -- turns off) stays in it until this far before its last chance, then moves back -- as drivers fill an open lane and
+    -- merge where it ends. A pass into such a lane needs more room than this before that last chance.
+    come_back_within = { 200, unit = "m",
+      source = "[~] a judgement: UK lane-drop signs give ~800 yd, 400 yd and 200 yd notice, and drivers merge in the last few hundred metres (from memory); to tune against ci_town's northern narrowing" },
     drop_back_within = { 150, unit = "m",
       source = "[~] a judgement: about a ramp's acceleration lane (UK motorway slip roads run ~200 m, from memory); to tune against the lab" },
     -- CONTACT AND CRASHES (sitting 7; src/apps/driving/contact.h, driving.h CrashCounts). A contact between two cars'
@@ -388,7 +393,12 @@ rule_set = {
     -- CHANGE LANES FOR MY ROUTE (sitting 5): my route needs the lane beside, and there is a safe gap in it. With no gap,
     -- I keep to my lane; past my last chance I am routed again from it (the move step's, not a rule: I do not stop in a
     -- through lane to wait for one while another way on exists).
-    { name = "change lanes for my route", when = { all = { "wrong_lane", "gap_beside" } }, give = { lane = "change" } },
+    { name = "change lanes for my route", when = { all = { "wrong_lane", "gap_beside", { "not", "lane_by_choice" } } },
+      give = { lane = "change" } },
+    -- BACK FOR MY ROUTE (ADR-0720): in a lane by choice, my last chance nears: I move back while a gap allows.
+    { name = "back for my route",
+      when = { all = { "wrong_lane", "gap_beside", { "last_chance", "<", "come_back_within" } } },
+      give = { lane = "change" } },
     -- PASSING (ADR-0715): my route is content with my lane, the lane beside is better (MOBIL's incentive, keeping to the
     -- kerb lane unless passing) and the gap there is safe: I move over, and my route is planned again from there.
     { name = "change lanes for a better lane", when = { all = { "better_lane", "gap_beside" } }, give = { lane = "change" } },
