@@ -210,7 +210,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     // agents and follows one (drive/walk their life with ring + cone lit). Reads
     // poses + drives ctx.view.camera only — no physics — so it sits OUTSIDE the
     // Jolt block, after CameraSystem/PlayerSystem so its override wins the frame.
-    auto& spectateSys = addSystem<citysim::CitySpectateSystem>(citySys);
+    auto& spectateSys = addSystem<citysim::CitySpectateSystem>(citySys, camSys);
     // The resident with the agent brain (ADR-0441), on a level that states markers: `brain?`, `goto <marker>`,
     // `brain trait|day|follow`, `markers?`; draws the markers and the plan and has spectate follow the person.
     addSystem<citysim::CityBrainSystem>(citySys, spectateSys);

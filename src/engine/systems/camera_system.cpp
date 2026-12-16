@@ -248,11 +248,13 @@ void CameraSystem::update(FrameContext& ctx) {
     if (followTarget.valid() &&
         (!ctx.world.alive(followTarget) || !ctx.world.has<Transform>(followTarget)))
         followTarget = Entity{};
-    if (followTarget != followSeen_) {   // (into or out of the chase rig: a switch of camera, ADR-0661)
+    if (watched_.valid() && !ctx.world.alive(watched_)) watched_ = Entity{};
+    if (followTarget != followSeen_ || watching() != watchSeen_) {   // (into or out of a chase rig: a switch, ADR-0661)
         ctx.renderer.resetTemporalHistory();
         followSeen_ = followTarget;
+        watchSeen_ = watching();
     }
-    if (followTarget.valid()) {
+    if (followTarget.valid() || watching()) {
         ctx.view.playerEye = false;   // (the chase rig: watched from outside)
         // THE CHASE RIG IS EVALUATED IN render(), after this frame's fixed steps and with this frame's
         // interpolation alpha. Here, in Update, the steps have not run yet: the pose it read was a frame old
@@ -416,30 +418,57 @@ static RenderMesh cameraGizmoMesh() {
     return body;
 }
 
-void CameraSystem::render(FrameContext& ctx) {
-    if (!followTarget.valid()) return;
-    if (!ctx.world.alive(followTarget) || !ctx.world.has<Transform>(followTarget)) {
-        followTarget = Entity{};
-        return;
-    }
+namespace {
+// AN ENTITY's POSE AS IT IS DRAWN this frame: INTERPOLATED, not the raw fixed-step Transform -- renderables draw at
+// lerp(prev, t, alpha) (render_system), so a camera targeting the raw pose advances in ~23 cm physics-step quanta at
+// speed while the world glides ("the frame seems to stutter a lot"). Its heading about Y in the FlyCamera yaw
+// convention (yaw 0 looks down -Z). False: no such entity, or it has no Transform.
+bool drawnPose(World& world, Entity e, Real alpha, Vec3& pos, Real& yawDeg) {
+    if (!world.alive(e)) return false;
+    const Transform* t = world.get<Transform>(e);
+    if (!t) return false;
+    Transform pose = *t;
+    if (const PrevTransform* prev = world.get<PrevTransform>(e)) pose = lerp(prev->value, *t, alpha);
+    const Vec3 fwd = pose.orientation.rotate(Vec3(0, 0, 1));
+    pos = pose.position;
+    yawDeg = radiansToDegrees(std::atan2(fwd.x, -fwd.z));
+    return true;
+}
+}  // namespace
+
+void CameraSystem::chase(FrameContext& ctx, FollowCameraController& rig, const Vec3& pos, Real yawDeg) {
     const float aspect = (ctx.framebufferHeight > 0)
                              ? static_cast<float>(ctx.framebufferWidth) / static_cast<float>(ctx.framebufferHeight)
                              : 16.0f / 9.0f;
-    const Transform& t = *ctx.world.get<Transform>(followTarget);
-    // INTERPOLATED pose, not the raw fixed-step Transform: renderables draw at lerp(prev, t, alpha)
-    // (render_system), so a camera targeting the raw pose advances in ~23 cm physics-step quanta at speed
-    // while the world glides ("the frame seems to stutter a lot").
-    Transform pose = t;
-    if (const PrevTransform* prev = ctx.world.get<PrevTransform>(followTarget))
-        pose = lerp(prev->value, t, ctx.interpolation);
-    // Heading about Y in the FlyCamera yaw convention (yaw 0 looks down -Z).
-    Vec3 fwd = pose.orientation.rotate(Vec3(0, 0, 1));
-    Real yawDeg = radiansToDegrees(std::atan2(fwd.x, -fwd.z));
-    follow.setTarget(pose.position, yawDeg);
-    follow.update(gatherInput(ctx), ctx.frameDelta);
-    ctx.view.camera = follow.cameraState(aspect);
+    rig.farPlane = follow.farPlane;
+    rig.setTarget(pos, yawDeg);
+    rig.update(gatherInput(ctx), ctx.frameDelta);
+    ctx.view.camera = rig.cameraState(aspect);
     ctx.view.activeCameraEntity = Entity{};
     ctx.view.playerEye = false;
+}
+
+void CameraSystem::render(FrameContext& ctx) {
+    Vec3 pos;
+    Real yawDeg = 0;
+    // someone watched wins over the player's own car
+    if (watchedPose_) {
+        chase(ctx, watch_, watchPos_, watchYaw_);
+        return;
+    }
+    if (watched_.valid()) {
+        if (drawnPose(ctx.world, watched_, ctx.interpolation, pos, yawDeg)) {
+            chase(ctx, watch_, pos, yawDeg);
+            return;
+        }
+        watched_ = Entity{};
+    }
+    if (!followTarget.valid()) return;
+    if (!drawnPose(ctx.world, followTarget, ctx.interpolation, pos, yawDeg)) {
+        followTarget = Entity{};
+        return;
+    }
+    chase(ctx, follow, pos, yawDeg);
 }
 
 void CameraSystem::ensureGizmos(FrameContext& ctx) {

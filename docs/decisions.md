@@ -32504,3 +32504,30 @@ between drivers (four wrecks). 280 horns from 92 cars (ADR-0710's horn for someo
   3.7 m/s with no pedal pressed. A vehicle-handling question, not this change's.
 - A walker whose crossing never offers a gap still waits there; jaywalking along the block or walking to the next
   crossing is owed, if the watch shows it is needed now the phantom is gone.
+
+## ADR-0717: Following someone uses the car's chase camera
+
+**Context.** Glenn, 2026-12-15: "if we follow an agent, can we have the ability to rotate the camera around? ... scroll
+to zoom in and out. This would be similar to how the train functionality works when you're sitting in it." The follow
+camera (CitySpectateSystem, `brain follow`, K with `[` `]`) was a third copy of the chase camera. It fed its rig the
+scroll only, with the angle pinned to the target's heading. The player's car (CameraSystem's chase camera) and a seat on
+a bus or train (PlayerSystem's over-the-shoulder camera) both let you swing round and zoom. All three use
+`FollowCameraController`. And: "We should be able to follow the agent in any state right?"
+
+**Decision.**
+- CameraSystem has a **watch**: the same chase code as the player's car (`chase`, one function for both), its own rig
+  of the same kind, on a target that isn't the player's. Drag or the stick swings round them, scroll zooms (car 3-40 m,
+  on foot 2-30 m), and the swing stays relative to their heading. A target is an entity (`watchEntity`: drawn at its
+  interpolated pose, as the player's car is) or a pose fed each frame (`watchPose`: a person in the crowd, who has no
+  entity). While set, it wins over the player's own chase camera.
+- CitySpectateSystem keeps one job, **who** is watched, and no longer has a camera of its own. A person is followed in
+  every state: on foot (their drawn body, or where the sim has them); in a car at the wheel or not (the car entity
+  itself, from `Agent::inCar`); on a bus or a train (where it carries them); indoors (their building, until they come
+  out).
+- `brain follow car <n>`: the person at its wheel when it has one (followed in and out of it), else the car itself.
+
+**Tests.** run_tests spectate (4), camera (38), follow (44) pass. In a ci_town viewer: car 433 (a motorbike) and four
+other cars followed from behind through traffic; a resident indoors followed at their building.
+
+**Found on the way.** City motorbikes are drawn facing backwards: seen from behind their travel, the rider and headlight
+face the camera. Cars are right.

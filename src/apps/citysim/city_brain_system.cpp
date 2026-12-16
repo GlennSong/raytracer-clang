@@ -135,10 +135,11 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                       "A resident with the agent brain (the followed one, or the one named) wants to be at that marker from "
                       "now: they plan the trip and make it. Stops their day table (brain day on resumes it). Poll brain?.",
                       [this](const engine::ControlCommand& c) { return gotoVerb(c); }, kOwner);
-    ctx.commands->add("brain", "brain trait [who] <name> on|off | day [who|all] on|off | follow [who|off] | labels on|off | attention",
+    ctx.commands->add("brain", "brain trait [who] <name> on|off | day [who|all] on|off | follow [who|car <n>|off] | labels on|off | attention",
                       "Give or take one of a resident's traits (travel.lua: has_board, has_scooter), used from their next "
-                      "plan; switch a day table; put the camera on the next resident or the one named, or let it go (then "
-                      "`camera` places it); show or hide the places' and residents' names. With no name: the followed "
+                      "plan; switch a day table; put the camera on the next resident, the one named or the one driving car "
+                      "<n> (a car nobody drives: the car), or let it go (then `camera` places it); drag to swing round, "
+                      "scroll to zoom; show or hide the places' and residents' names. With no name: the followed "
                       "resident.",
                       [this](const engine::ControlCommand& c) { return brainVerb(c); }, kOwner);
 }
@@ -193,7 +194,7 @@ std::string CityBrainSystem::gotoVerb(const engine::ControlCommand& cmd) {
 
 std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
     const std::string usage =
-        "err usage: brain trait [who] <name> on|off | day [who|all] on|off | follow [who|off] | labels on|off | attention";
+        "err usage: brain trait [who] <name> on|off | day [who|all] on|off | follow [who|car <n>|off] | labels on|off | attention";
     CityBrain* b = city_.built() ? city_.simMutable().brain() : nullptr;
     if (!b || !b->hasResident()) return kNoBrain;
     if (cmd.args.empty()) return usage;
@@ -240,6 +241,13 @@ std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
     if (what == "follow" && cmd.args.size() == 2 && lower(cmd.args[1]) == "off") {
         spectate_.letGo();
         return "ok the camera is let go (`camera <x> <y> <z> <pitch> <yaw>` places it; `brain follow <who>` takes it back)";
+    }
+    if (what == "follow" && cmd.args.size() == 3 && lower(cmd.args[1]) == "car") {
+        // a car by its number (driver?, traffic?): its driver when it has one, else the car itself (ADR-0717)
+        if (cmd.args[2].empty() || cmd.args[2].find_first_not_of("0123456789") != std::string::npos) return usage;
+        spectate_.followCar(static_cast<uint32_t>(std::strtoul(cmd.args[2].c_str(), nullptr, 10)));
+        return "ok following car " + cmd.args[2] + " from the next frame: the person at its wheel when it has one, else "
+               "the car (no such car: nothing changes)";
     }
     if (what == "follow" && cmd.args.size() == 2) {
         const int who = b->residentNamed(cmd.args[1]);

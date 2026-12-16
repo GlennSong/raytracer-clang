@@ -1,7 +1,7 @@
 #include "city_spectate.h"
 
 #include "city_render.h"
-#include "../../engine/camera/view_distance.h"
+#include "city_brain.h"
 #include "../../renderer/event.h"   // KeyCode
 
 #include <algorithm>
@@ -105,28 +105,16 @@ void CitySpectateSystem::onStart(engine::FrameContext& ctx) {
 }
 
 void CitySpectateSystem::configureFollowFor(SpectateFraming framing) {
-    // Behind-and-above framing; look input never reaches it (zoom-only), so the
-    // agent's heading owns the yaw and the offsets stay glued to its back.
-    follow_.orbitYaw = 0.0;
-    follow_.lateralOffset = 0.0;
-    if (framing == SpectateFraming::Car) {
-        follow_.distance = 8.0;
-        follow_.minDistance = 3.0;
-        follow_.maxDistance = 22.0;
-        follow_.targetHeight = 1.5;
-        follow_.orbitPitch = -14.0;
-    } else {
-        follow_.distance = 5.0;
-        follow_.minDistance = 2.0;
-        follow_.maxDistance = 12.0;
-        follow_.targetHeight = 1.2;
-        follow_.orbitPitch = -12.0;
-    }
+    // Behind and above; the swing round them is the viewer's (drag, the stick), the zoom the scroll's, with room to
+    // pull right out over the street.
+    if (framing == SpectateFraming::Car) cameras_.setWatchFraming(8.0, 3.0, 40.0, 1.5, -14.0);
+    else cameras_.setWatchFraming(5.0, 2.0, 30.0, 1.2, -12.0);
     framedFor_ = framing;
 }
 
 void CitySpectateSystem::stopSpectating(engine::FrameContext& /*ctx*/) {
     spectating_ = false;
+    cameras_.stopWatching();
     render_.setDebugWidgets(widgetsWereOn_);   // hand the HUD back as we found it
     // Keep current_ so a re-toggle resumes near the last agent watched.
 }
@@ -134,7 +122,6 @@ void CitySpectateSystem::stopSpectating(engine::FrameContext& /*ctx*/) {
 void CitySpectateSystem::update(engine::FrameContext& ctx) {
     const std::vector<Agent>& agents = render_.sim().agents();
     const int count = static_cast<int>(agents.size());
-    follow_.farPlane = engine::worldViewFar(ctx.world);
 
     // K toggles spectate. Turning ON forces the debug widgets on (so the followed
     // agent shows its ring/cone) after stashing the prior state; a city with no
@@ -164,6 +151,30 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
         held_ = true;
     }
     pendingFollow_ = -1;
+    // followCar(): the person at its wheel, or the car itself
+    engine::Entity asked;
+    if (pendingCar_ >= 0)
+        ctx.world.each<CityCarBody>([&](engine::Entity e, CityCarBody& body) {
+            if (static_cast<int64_t>(body.id) == pendingCar_) asked = e;
+        });
+    pendingCar_ = -1;
+    if (asked.valid()) {
+        const CityCarLink* link = ctx.world.get<CityCarLink>(asked);
+        if (!spectating_) {
+            spectating_ = true;
+            widgetsWereOn_ = render_.debugWidgets();
+        }
+        if (link && link->driver >= 0 && link->driver < count) {
+            current_ = link->driver;
+            car_ = engine::Entity{};
+            configureFollowFor(spectateFraming(agents[static_cast<std::size_t>(current_)]));
+        } else {
+            current_ = -1;
+            car_ = asked;
+            configureFollowFor(SpectateFraming::Car);
+        }
+        held_ = true;
+    }
     // letGo(): as K, when something is followed.
     if (pendingLetGo_) {
         if (spectating_) stopSpectating(ctx);
@@ -194,7 +205,9 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
     // the player. Clamp, then move to the next spectatable one; if none remain,
     // drop spectate and hand the view back.
     if (car_.valid()) {
-        if (!isSpectatableCar(ctx.world, car_) && !advance(ctx.world, +1)) { stopSpectating(ctx); return; }
+        // (one asked for by number is kept while it is in the world; one the cycle reached, while it roams)
+        const bool keep = held_ ? ctx.world.alive(car_) && ctx.world.has<engine::Transform>(car_) : isSpectatableCar(ctx.world, car_);
+        if (!keep && !advance(ctx.world, +1)) { stopSpectating(ctx); return; }
     } else {
         current_ = clampSpectateIndex(current_, count);
         if ((current_ < 0 || !isSpectatable(agents[current_])) && !advance(ctx.world, +1)) {
@@ -203,43 +216,35 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
         }
     }
 
-    // Resolve the followed target's WORLD pose. A car with nobody in it is where its entity is (city_car.h). An agent:
-    // the real external body when one is reported (cars/peds owned by the physics bridges), else the sim ghost. A
-    // frame with no reported body (e.g. just released to the player) leaves the camera where it was and advances
-    // next frame.
+    // WHERE THE TARGET IS, handed to the watch. A car (followed as itself, or the one a followed person sits in: at the
+    // wheel or not) is watched as the entity it is, at the pose it is drawn at. A person anywhere else is their pose:
+    // the real body when one is drawn, else where the sim has them -- on a bus or a train that is where it carries
+    // them; indoors, their building, where the watch waits for them to come out.
+    if (car_.valid()) {
+        cameras_.watchEntity(car_);
+        return;
+    }
+    const Agent& a = agents[static_cast<std::size_t>(current_)];
+    if (spectateFraming(a) != framedFor_) configureFollowFor(spectateFraming(a));   // in or out of a car
+    if (a.inCar >= 0) {
+        const CityBrain* brain = render_.sim().brain();
+        const engine::Entity car = brain ? brain->carEntity(a.inCar) : engine::Entity{};
+        if (car.valid() && ctx.world.has<engine::Transform>(car)) {
+            cameras_.watchEntity(car);
+            return;
+        }
+    }
     Vec3 worldPos;
     Vec2 heading;
-    if (car_.valid()) {
-        const engine::Transform* t = ctx.world.get<engine::Transform>(car_);
-        if (!t) return;
-        worldPos = t->position;
-        heading = carHeading(*t);
-    } else if (!render_.agentWorldPose(current_, worldPos, heading)) {
-        // the agent we were asked to follow, with no body drawn (indoors): where the sim has them, so the camera waits at
-        // their building and picks them up as they come out
+    if (!render_.agentWorldPose(current_, worldPos, heading)) {
+        // no body drawn (indoors, far off): the cycle moves on; someone asked for is followed where the sim has them
         if (!held_) {
             advance(ctx.world, +1);
             return;
         }
         if (!render_.agentGhostPose(current_, worldPos, heading)) return;
-    } else if (spectateFraming(agents[static_cast<std::size_t>(current_)]) != framedFor_) {
-        // In or out of a car: the chase framed for what it is now.
-        configureFollowFor(spectateFraming(agents[static_cast<std::size_t>(current_)]));
     }
-
-    // Chase the pose. Feed ZOOM ONLY (mirrors PlayerSystem's third-person branch):
-    // the heading owns the yaw, so a full update() would double-apply look input.
-    follow_.setTarget(worldPos, spectateHeadingDegrees(heading));
-    engine::CameraInput zoom;
-    zoom.zoomDelta = ctx.input.scrollDelta;
-    follow_.update(zoom, ctx.frameDelta);
-
-    const float aspect = (ctx.framebufferHeight > 0)
-        ? static_cast<float>(ctx.framebufferWidth) / ctx.framebufferHeight
-        : 1.0f;
-    ctx.view.camera = follow_.cameraState(aspect);
-    ctx.view.activeCameraEntity = engine::Entity{};   // a controller view, not a placed cam
-    ctx.view.playerEye = false;
+    cameras_.watchPose(worldPos, spectateHeadingDegrees(heading));
 }
 
 }  // namespace citysim

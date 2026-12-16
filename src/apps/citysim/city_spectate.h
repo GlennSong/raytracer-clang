@@ -2,7 +2,7 @@
 #define RAYTRACER_APPS_CITYSIM_CITY_SPECTATE_H
 
 #include "../../engine/system.h"
-#include "../../engine/camera/follow_camera_controller.h"
+#include "../../engine/systems/camera_system.h"
 #include "../../engine/world.h"
 #include "city_sim.h"   // Agent
 
@@ -14,9 +14,12 @@ class CityRenderSystem;
 
 // Spectate mode (ADR-0064 follow-up): cycle the view through the living city's
 // agents and chase one, so you watch an NPC drive its commute or walk its route
-// with its debug ring + vision cone lit. It only READS agent world poses (from
-// CityRenderSystem) and drives ctx.view.camera with a FollowCameraController; it
-// never owns motion, so it needs no physics and lives outside the Jolt block.
+// with its debug ring + vision cone lit. It only READS where its target is and
+// chooses WHO is watched; the camera is CameraSystem's watch (ADR-0717), the
+// same chase rig as the player's car: drag or the stick swings round them,
+// scroll zooms. A person is followed in every state: on foot, at the wheel or
+// in a seat of a car (the car itself is watched), on a bus or a train (where it
+// carries them), indoors (where the sim has them, until they come out).
 //
 // Controls (bound in onStart): K toggles spectate on/off, [ and ] cycle the
 // followed agent (prev / next). While spectating it forces the debug widgets on
@@ -64,7 +67,7 @@ engine::Real spectateHeadingDegrees(engine::Vec2 heading);
 
 class CitySpectateSystem : public engine::System {
 public:
-    explicit CitySpectateSystem(CityRenderSystem& render) : render_(render) {}
+    CitySpectateSystem(CityRenderSystem& render, engine::CameraSystem& cameras) : render_(render), cameras_(cameras) {}
 
     void onStart(engine::FrameContext& ctx) override;
     void update(engine::FrameContext& ctx) override;
@@ -77,13 +80,16 @@ public:
     // followed there) but leaving the debug widgets as they are, and stay on it while it has no body to show
     // (indoors, between car and pavement) rather than moving on to someone else. K, [ or ] let go of it as before.
     void follow(int agentIndex) { pendingFollow_ = agentIndex; }
+    // Follow this car from the next frame (`follow car <n>`): the person at its wheel when it has one (the person is
+    // what is followed, in it and out of it), else the car itself.
+    void followCar(uint32_t carNumber) { pendingCar_ = static_cast<int64_t>(carNumber); }
     // Stop following from the next frame, as K does: the view goes back to the camera and player systems (the control
     // channel's `camera` verb can then place it). Harmless when nothing is followed.
     void letGo() { pendingLetGo_ = true; }
 
 private:
-    // Frame the chase camera for what is followed: a longer arm for a car, a tighter frame for a walker. Called when
-    // the target changes.
+    // Frame the watch for what is followed: a longer arm for a car, a tighter frame for a walker. Called when the
+    // target changes.
     void configureFollowFor(SpectateFraming framing);
     // Stop spectating and hand the view back (restores the prior widget state).
     void stopSpectating(engine::FrameContext& ctx);
@@ -94,7 +100,7 @@ private:
     bool advance(engine::World& world, int dir);
 
     CityRenderSystem& render_;
-    engine::FollowCameraController follow_;
+    engine::CameraSystem& cameras_;
     bool spectating_ = false;
     int current_ = -1;             // index into sim().agents(), or -1
     engine::Entity car_;           // ...or the car followed as itself (current_ is then -1)
@@ -102,6 +108,7 @@ private:
     // What the chase is framed for: a followed walker who gets into a car (or out of one) is re-framed.
     SpectateFraming framedFor_ = SpectateFraming::OnFoot;
     int pendingFollow_ = -1;       // follow()'s agent, taken up by the next update
+    int64_t pendingCar_ = -1;      // followCar()'s car number, taken up by the next update
     bool held_ = false;            // following follow()'s agent: kept through frames it has no body
     bool pendingLetGo_ = false;    // letGo(), taken up by the next update
 };
