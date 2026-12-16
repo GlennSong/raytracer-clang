@@ -263,6 +263,23 @@ std::string describeCar(const Driving& d, CarId id) {
     else if (c->acceleration < -kSteadyWithin) motion = "slowing";
     out += "on " + placeWords(roads, c->path, c->along) + ", " + one(c->speed) + " m/s, " + motion + "\n";
 
+    // ITS WAY: the paths it means to follow from here, as the plan step last laid them, and whether it is on them
+    {
+        const std::vector<engine::PathId>& way = t->way.paths;
+        const bool onWay = t->wayAt < way.size() && way[t->wayAt] == c->path;
+        out += "its way: ";
+        if (way.empty()) out += "none";
+        for (std::size_t k = 0; k < way.size(); ++k)
+            out += (k ? ", " : "") + pathWords(roads, way[k]) + (k == t->wayAt ? " (at)" : "");
+        out += onWay ? "" : "; IT IS NOT ON IT (on " + pathWords(roads, c->path) + ")";
+        out += t->wayEnds ? "; the way ends (it stops at its end)" : "; the way goes on past what it looks at";
+        if (roads && c->path.valid() && c->path.index < roads->paths.size()) {
+            const engine::Path& here = roads->paths[c->path.index];
+            out += "; this path is " + one(here.length) + " m long and leads on to " + std::to_string(here.next.count) + " path(s)";
+        }
+        out += "\n";
+    }
+
     // What limits it now. The way from its front on, as the move step reads it.
     std::vector<engine::PathId> after;
     Real toEnd = 0;
