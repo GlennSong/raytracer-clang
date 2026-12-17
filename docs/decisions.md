@@ -32695,3 +32695,21 @@ on Third Parkway (by car, 24 min); ...`.
 
 **Limits.** Minutes of the day, not dates: a stay over midnight reads as its length modulo a day, and a visit's day is
 not kept. Nothing reads the history yet but people (a later "not the same café twice" rule could).
+
+## ADR-0724 — One follow: the person the camera is on is the person the panels show, and they are run near
+
+**Why.** There were two "followed" people. K, `[` and `]` moved the camera (CitySpectateSystem); `brain follow` set the
+brain overlay's person (the panel, the gold "going to" label, `brain?`). Glenn cycled with `]` and the panels stayed on
+r776. And the camera's person was not kept near: r776's drive at 9:24 ran on the clock (no car on the road) while the
+camera looked elsewhere.
+
+**What.**
+- In a city with residents, `[` and `]` step through the residents in their own order; roaming cars and people
+  without a brain are not in the cycle. A city without residents cycles as before (agents, then cars).
+- K starts on the resident nearest the view (the tier centre) who is outdoors, not on the next by number.
+- The brain overlay takes its person from the camera each frame: whoever the camera follows (by K, `[ ]`, `follow car`
+  of a resident's car) is the followed resident. `brain follow <who>` still points the camera, so both ways agree.
+- A followed resident whose body goes out of sight (indoors) is kept, as `brain follow` already kept them; the camera
+  no longer hops to a stranger.
+- `CityBrain::setWatched`: while the camera follows a resident, `detailWanted` answers Near for them wherever they
+  are, so their drives are cars on the road (ADR-0518 raises a clock-run leg back onto it).

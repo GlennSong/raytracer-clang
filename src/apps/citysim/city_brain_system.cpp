@@ -260,7 +260,7 @@ std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
 }
 
 void CityBrainSystem::update(engine::FrameContext& ctx) {
-    const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+    CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
     if (!b) {
         camOnce_ = false;
         followed_ = 0;
@@ -273,6 +273,16 @@ void CityBrainSystem::update(engine::FrameContext& ctx) {
         camOnce_ = true;
         followAsked_ = false;
     }
+    // ONE FOLLOW (ADR-0724): whoever the camera is on ([ ], K, follow car) is the followed resident -- the panels, the
+    // label and brain? show them -- and while the camera follows them they are run near, wherever they are.
+    if (b->hasResident() && !followAsked_ && !spectate_.pending() && spectate_.spectating() && !spectate_.followedCar().valid()) {
+        const int r = b->residentOfAgent(spectate_.followedAgent());
+        if (r >= 0) followed_ = r;
+    }
+    b->setWatched(b->hasResident() && spectate_.spectating() && !spectate_.followedCar().valid() &&
+                          b->residentOfAgent(spectate_.followedAgent()) == followed_
+                      ? followed_
+                      : -1);
     if (city_.brainOverlay()) draw(ctx);   // (debug: off until asked, `overlay brain on` or the / key)
 }
 

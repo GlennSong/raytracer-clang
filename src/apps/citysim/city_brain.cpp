@@ -286,6 +286,7 @@ struct CityBrain::Impl {
         std::vector<brain::Transition> trace; // every state they entered
     };
     std::vector<Person> people;
+    int watched = -1;   // the resident the camera follows: always near (setWatched)
     // WHERE EACH PERSON HAS BEEN (ADR-0723): their last kVisitsKept visits, 8 bytes each, kept beside the people (never
     // read by the sim's step, only by brain?), oldest overwritten first. A visit packs: the marker (16 bits), the
     // minute of the day they arrived (11), the minutes they stayed (12; kVisitOpen while they are still there) and the
@@ -1864,7 +1865,7 @@ int CityBrain::Impl::markerForNode(int node) {
 // raised, it is put that far along its route first, tickMachine).
 brain::Detail CityBrain::Impl::detailWanted(AgentId who) const {
     const Person& p = people[who];
-    if (p.heldByDirector) return brain::Detail::Near;
+    if (p.heldByDirector || static_cast<int>(who) == watched) return brain::Detail::Near;
     // (a far walker the crowd draws is where the crowd has them, on their route: judged by the straight line between
     // the leg's ends instead, a walk whose line passes inside the ring and whose route does not raised and lowered its
     // walker over and over)
@@ -3492,6 +3493,8 @@ std::vector<int> CityBrain::householdOf(int who) const {
 int CityBrain::residentAgent(int who) const {
     return residentCount() > 0 && impl_->isPerson(who) ? impl_->people[static_cast<std::size_t>(who)].agent : -1;
 }
+void CityBrain::setWatched(int who) { impl_->watched = who; }
+
 int CityBrain::residentOfAgent(int agent) const { return impl_->machine ? impl_->personOfAgent(agent) : -1; }
 
 int CityBrain::residentCar(int who) const {

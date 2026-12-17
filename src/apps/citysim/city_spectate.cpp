@@ -62,7 +62,56 @@ std::vector<engine::Entity> CitySpectateSystem::spectatableCars(engine::World& w
     return out;
 }
 
+bool CitySpectateSystem::advanceResident(int dir) {
+    const CityBrain* brain = render_.sim().brain();
+    const std::vector<Agent>& agents = render_.sim().agents();
+    const int n = static_cast<int>(agents.size());
+    if (!brain || n == 0) return false;
+    // round the residents in their own order, from the one followed now (or the start)
+    const int count = brain->residentCount();
+    const int now = car_.valid() || current_ < 0 ? -1 : brain->residentOfAgent(current_);
+    const int step = dir < 0 ? -1 : 1;
+    const int base = now >= 0 ? now : (step > 0 ? -1 : count);
+    for (int i = 1; i <= count; ++i) {
+        const int r = ((base + step * i) % count + count) % count;
+        const int agent = brain->residentAgent(r);
+        if (agent < 0 || agent >= n || !isSpectatable(agents[static_cast<std::size_t>(agent)])) continue;
+        current_ = agent;
+        car_ = engine::Entity{};
+        configureFollowFor(spectateFraming(agents[static_cast<std::size_t>(agent)]));
+        return true;
+    }
+    return false;
+}
+
+bool CitySpectateSystem::startNearest() {
+    const CityBrain* brain = render_.sim().brain();
+    const std::vector<Agent>& agents = render_.sim().agents();
+    if (!brain || brain->residentCount() == 0) return false;
+    const Vec2 from = render_.sim().tierCenter();
+    int best = -1;
+    Real bestD = 0;
+    for (int r = 0; r < brain->residentCount(); ++r) {
+        const int agent = brain->residentAgent(r);
+        if (agent < 0 || agent >= static_cast<int>(agents.size())) continue;
+        const Agent& a = agents[static_cast<std::size_t>(agent)];
+        if (!isSpectatable(a) || a.indoors) continue;   // (someone to see)
+        const Real d = (a.pos - from).length();
+        if (best < 0 || d < bestD) {
+            best = agent;
+            bestD = d;
+        }
+    }
+    if (best < 0) return advanceResident(+1);
+    current_ = best;
+    car_ = engine::Entity{};
+    configureFollowFor(spectateFraming(agents[static_cast<std::size_t>(best)]));
+    return true;
+}
+
 bool CitySpectateSystem::advance(engine::World& world, int dir) {
+    const CityBrain* brain = render_.sim().brain();
+    if (brain && brain->residentCount() > 0) return advanceResident(dir);
     const std::vector<Agent>& agents = render_.sim().agents();
     const std::vector<engine::Entity> cars = spectatableCars(world);
     // where the followed target stands in the cycle: an agent by its index, a car after every agent
@@ -128,7 +177,8 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
     // spectatable agent stays off (a no-op).
     if (ctx.actions.pressed("spectate_toggle")) {
         if (!spectating_) {
-            if (advance(ctx.world, +1)) {
+            const CityBrain* brain = render_.sim().brain();
+            if (brain && brain->residentCount() > 0 ? startNearest() : advance(ctx.world, +1)) {
                 spectating_ = true;
                 widgetsWereOn_ = render_.debugWidgets();
                 render_.setDebugWidgets(true);
@@ -237,8 +287,11 @@ void CitySpectateSystem::update(engine::FrameContext& ctx) {
     Vec3 worldPos;
     Vec2 heading;
     if (!render_.agentWorldPose(current_, worldPos, heading)) {
-        // no body drawn (indoors, far off): the cycle moves on; someone asked for is followed where the sim has them
-        if (!held_) {
+        // no body drawn (indoors, far off): the cycle moves on; someone asked for is followed where the sim has them, and
+        // so is a resident (ADR-0724: the followed resident is who the panels show -- the camera does not leave them for
+        // a stranger when they go in)
+        const CityBrain* brain = render_.sim().brain();
+        if (!held_ && !(brain && brain->residentOfAgent(current_) >= 0)) {
             advance(ctx.world, +1);
             return;
         }

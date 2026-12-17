@@ -86,6 +86,8 @@ public:
     // Stop following from the next frame, as K does: the view goes back to the camera and player systems (the control
     // channel's `camera` verb can then place it). Harmless when nothing is followed.
     void letGo() { pendingLetGo_ = true; }
+    // A follow asked for and not yet taken up (follow, followCar, letGo): what is followed is about to change.
+    bool pending() const { return pendingFollow_ >= 0 || pendingCar_ >= 0 || pendingLetGo_; }
 
 private:
     // Frame the watch for what is followed: a longer arm for a car, a tighter frame for a walker. Called when the
@@ -98,6 +100,10 @@ private:
     // Move to the next (`dir` +1) or previous (-1) target of the cycle (nextSpectateTarget), framed for it; false
     // when there is none.
     bool advance(engine::World& world, int dir);
+    // ONE FOLLOW (ADR-0724): in a city with residents, [ and ] step through the residents only (a roaming car has no
+    // one to follow), and K starts on the resident nearest the view. False: none.
+    bool advanceResident(int dir);
+    bool startNearest();
 
     CityRenderSystem& render_;
     engine::CameraSystem& cameras_;

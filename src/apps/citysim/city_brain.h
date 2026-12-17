@@ -322,6 +322,9 @@ public:
     std::vector<int> householdOf(int who) const;
     int residentAgent(int who = 0) const;     // the sim's agent index (-1: none)
     int residentOfAgent(int agent) const;     // which resident a sim agent is (-1: none of them)
+    // THE WATCHED RESIDENT (ADR-0724): the one the camera follows, run near wherever they are (-1: none), so a followed
+    // person's drive is a car on the road, never the clock's.
+    void setWatched(int who);
     // THE HOUSEHOLDS' CARS (ADR-0444): each is one entity (city_car.h), named here by its number (CityCarBody::id,
     // which is also its car id in the driving).
     // The number of the car `who` would plan with now: one of their household's (-1: it has none).
