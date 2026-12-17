@@ -31,6 +31,7 @@ public:
         std::string want, role;
         double hour = 0;
         std::vector<std::pair<std::string, float>> meters, lows, traits;
+        std::vector<std::pair<std::string, float>> recent;   // activities.lua rows done lately: minutes since (ADR-0725)
         double free = 0;   // (gap) hours with nothing in their day
     };
     NeedsScore();
@@ -49,6 +50,8 @@ public:
     // end at home is for, "" to stay in (or with no function).
     double keep(const Person& p, const std::string& place, double def, std::string* err) const;
     std::string gap(const Person& p, std::string* err) const;
+    // A NUMBER the file sets, `table.key` (e.g. choosing.place_again_after); `def` when it sets none.
+    double number(const char* table, const char* key, double def) const;
 
 private:
     void pushPerson(const Person& p) const;

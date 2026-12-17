@@ -23,6 +23,7 @@
 #endif
 
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -167,6 +168,15 @@ struct CityBrain::Impl {
             im.weigh(who, a, want, rows, weights);
         }
         bool weighs() const override { return weighing && who < im.needs.people(); }
+        // (a place they left lately, needs.lua choosing.place_again_after: not again so soon -- ADR-0725)
+        bool leftLately(const Agent&, PlaceId place) const override {
+            if (place == kNoPlace) return false;
+            const int since = im.minutesSinceLeft(who, [this, place](uint64_t v) {
+                const uint32_t m = visitMarker(v);
+                return m < im.markers.size() && im.markers[m].place == place;
+            });
+            return since >= 0 && since < im.placeAgainAfter;
+        }
         // (out of their part of the walks only by their household's car: on foot, a board, a bike, a bus stop's walk,
         // they stay in it -- ADR-0696)
         bool leavesPart(const Agent&) const override {
@@ -287,23 +297,36 @@ struct CityBrain::Impl {
     };
     std::vector<Person> people;
     int watched = -1;   // the resident the camera follows: always near (setWatched)
-    // WHERE EACH PERSON HAS BEEN (ADR-0723): their last kVisitsKept visits, 8 bytes each, kept beside the people (never
-    // read by the sim's step, only by brain?), oldest overwritten first. A visit packs: the marker (16 bits), the
-    // minute of the day they arrived (11), the minutes they stayed (12; kVisitOpen while they are still there) and the
-    // way they came (4; kVisitNoWay: put there). A place that is no marker (a kerb space, a stop) is not a visit.
+    int placeAgainAfter = 180;   // minutes before a place left is chosen again (needs.lua choosing.place_again_after)
+    // WHERE EACH PERSON HAS BEEN (ADR-0723, ADR-0725): their last kVisitsKept visits, 8 bytes each, kept beside the
+    // people (never read by the sim's step: by brain? and by their choosing), oldest overwritten first. A visit packs:
+    // the marker (16 bits), the sim minute they arrived (20: the clock unwrapped, two years before it wraps), the
+    // minutes they stayed (12; kVisitOpen while they are still there), the way they came (4; kVisitNoWay: put there)
+    // and the activities.lua row they did there (8; kVisitNoRow: none). A place that is no marker (a kerb space, a stop)
+    // or a marker that is no place (a point on the streets) is not a visit.
     static constexpr std::size_t kVisitsKept = 8;
-    static constexpr uint64_t kVisitOpen = 0xFFF, kVisitNoWay = 0xF;
+    static constexpr uint64_t kVisitOpen = 0xFFF, kVisitNoWay = 0xF, kVisitNoRow = 0xFF, kVisitClock = 0xFFFFF;
     std::vector<std::array<uint64_t, kVisitsKept>> visits;   // per person
-    std::vector<uint8_t> visitCount;                          // per person: visits recorded, all time (the ring's next is % kVisitsKept)
-    static uint64_t packVisit(uint32_t marker, uint32_t arriveMinute, uint64_t stay, uint64_t way) {
-        return uint64_t(marker & 0xFFFFu) | (uint64_t(arriveMinute % 1440u) << 16) | ((stay & 0xFFFu) << 27) | ((way & 0xFu) << 39);
+    std::vector<uint8_t> visitCount;                          // per person: visits recorded (wraps within the ring's period)
+    static uint64_t packVisit(uint32_t marker, uint32_t arrived, uint64_t stay, uint64_t way, uint64_t row) {
+        return uint64_t(marker & 0xFFFFu) | (uint64_t(arrived & kVisitClock) << 16) | ((stay & 0xFFFu) << 36) |
+               ((way & 0xFu) << 48) | ((row & 0xFFu) << 52);
     }
     static uint32_t visitMarker(uint64_t v) { return static_cast<uint32_t>(v & 0xFFFFu); }
-    static uint32_t visitArrived(uint64_t v) { return static_cast<uint32_t>((v >> 16) & 0x7FFu); }
-    static uint32_t visitStay(uint64_t v) { return static_cast<uint32_t>((v >> 27) & 0xFFFu); }
-    static uint32_t visitWay(uint64_t v) { return static_cast<uint32_t>((v >> 39) & 0xFu); }
-    uint32_t clockMinute() const {
-        return static_cast<uint32_t>(std::fmod(static_cast<double>(sim.clockHours_) * 60.0 + 1440.0, 1440.0));
+    static uint32_t visitArrived(uint64_t v) { return static_cast<uint32_t>((v >> 16) & kVisitClock); }
+    static uint32_t visitStay(uint64_t v) { return static_cast<uint32_t>((v >> 36) & 0xFFFu); }
+    static uint32_t visitWay(uint64_t v) { return static_cast<uint32_t>((v >> 48) & 0xFu); }
+    static uint32_t visitRow(uint64_t v) { return static_cast<uint32_t>((v >> 52) & 0xFFu); }
+    // the sim's minute, unwrapped (clockTotalHours_), as a visit keeps it
+    uint32_t simMinute() const {
+        return static_cast<uint32_t>(static_cast<uint64_t>(std::max(0.0, static_cast<double>(sim.clockTotalHours_) * 60.0)) & kVisitClock);
+    }
+    // minutes from a kept sim minute to now (the clock's wrap allowed for)
+    uint32_t minutesSince(uint32_t kept) const { return (simMinute() - kept) & kVisitClock; }
+    // the minute of the day a kept sim minute was (for brain?)
+    uint32_t minuteOfDay(uint32_t kept) const {
+        const double nowOfDay = std::fmod(static_cast<double>(sim.clockHours_) * 60.0 + 1440.0, 1440.0);
+        return static_cast<uint32_t>(std::fmod(nowOfDay - minutesSince(kept) + 1440.0 * 1000, 1440.0));
     }
     // (the marker a place handle names, or -1: a place that is no marker, or a marker that is no place -- a bare
     // point on the streets a stroll passes by)
@@ -313,6 +336,11 @@ struct CityBrain::Impl {
         if (m >= markers.size() || markers[m].place == kNoPlace) return -1;
         return static_cast<int>(m);
     }
+    uint64_t* openVisit(AgentId who) {
+        if (who >= visits.size() || visitCount[who] == 0) return nullptr;
+        uint64_t& last = visits[who][(visitCount[who] - 1u) % kVisitsKept];
+        return visitStay(last) == kVisitOpen ? &last : nullptr;
+    }
     void noteArrived(AgentId who, PlaceRef place, brain::WayId way) {
         const int marker = markerOfPlace(place);
         if (marker < 0) return;
@@ -320,23 +348,38 @@ struct CityBrain::Impl {
             visits.resize(static_cast<std::size_t>(who) + 1);
             visitCount.resize(static_cast<std::size_t>(who) + 1, 0);
         }
-        uint8_t& n = visitCount[who];
         // (arriving where the last visit, still open, already is: the same visit)
-        if (n > 0) {
-            const uint64_t last = visits[who][(n - 1u) % kVisitsKept];
-            if (visitStay(last) == kVisitOpen && visitMarker(last) == static_cast<uint32_t>(marker)) return;
-        }
-        visits[who][n % kVisitsKept] = packVisit(static_cast<uint32_t>(marker), clockMinute(), kVisitOpen,
-                                                 way == brain::kNoId ? kVisitNoWay : uint64_t(way));
-        n = static_cast<uint8_t>(n == 255 ? kVisitsKept : n + 1);   // (wraps within the ring's period)
+        if (const uint64_t* last = openVisit(who); last && visitMarker(*last) == static_cast<uint32_t>(marker)) return;
+        uint8_t& n = visitCount[who];
+        visits[who][n % kVisitsKept] = packVisit(static_cast<uint32_t>(marker), simMinute(), kVisitOpen,
+                                                 way == brain::kNoId ? kVisitNoWay : uint64_t(way), kVisitNoRow);
+        n = static_cast<uint8_t>(n == 255 ? kVisitsKept : n + 1);
+    }
+    // ...the activity they do there (the day's arrival, once the visit is begun: brain::World::arrived comes first)
+    void noteActivity(AgentId who, int marker, int row) {
+        uint64_t* last = openVisit(who);
+        if (!last || row < 0 || row >= static_cast<int>(kVisitNoRow) || visitMarker(*last) != static_cast<uint32_t>(marker)) return;
+        *last = packVisit(visitMarker(*last), visitArrived(*last), kVisitOpen, visitWay(*last), static_cast<uint64_t>(row));
     }
     void noteSetOff(AgentId who, PlaceRef from) {
         const int marker = markerOfPlace(from);
-        if (marker < 0 || visits.size() <= who || visitCount[who] == 0) return;
-        uint64_t& last = visits[who][(visitCount[who] - 1u) % kVisitsKept];
-        if (visitStay(last) != kVisitOpen || visitMarker(last) != static_cast<uint32_t>(marker)) return;
-        const uint32_t stay = (clockMinute() + 1440u - visitArrived(last)) % 1440u;
-        last = packVisit(visitMarker(last), visitArrived(last), std::min<uint32_t>(stay, kVisitOpen - 1), visitWay(last));
+        uint64_t* last = openVisit(who);
+        if (marker < 0 || !last || visitMarker(*last) != static_cast<uint32_t>(marker)) return;
+        const uint32_t stay = std::min<uint32_t>(minutesSince(visitArrived(*last)), kVisitOpen - 1);
+        *last = packVisit(visitMarker(*last), visitArrived(*last), stay, visitWay(*last), visitRow(*last));
+    }
+    // MINUTES SINCE THEY LEFT a place or an activity (ADR-0725; 0: there now; -1: not in what is kept)
+    int minutesSinceLeft(AgentId who, const std::function<bool(uint64_t)>& match) const {
+        if (who >= visits.size()) return -1;
+        const uint32_t n = visitCount[who], kept = std::min<uint32_t>(n, kVisitsKept);
+        for (uint32_t k = n; k > n - kept; --k) {
+            const uint64_t v = visits[who][(k - 1u) % kVisitsKept];
+            if (!match(v)) continue;
+            if (visitStay(v) == kVisitOpen) return 0;
+            const uint32_t since = minutesSince(visitArrived(v));
+            return static_cast<int>(since > visitStay(v) ? since - visitStay(v) : 0);
+        }
+        return -1;
     }
     CityBrain::PlanWatch planWatch;   // (a study's: watchPlans)
 
@@ -2145,6 +2188,18 @@ engine::NeedsScore::Person CityBrain::Impl::needsPerson(AgentId who, const Agent
         p.lows.push_back({c.needs[n].name, c.needs[n].low});
     }
     for (std::size_t t = 0; t < c.traits.size(); ++t) p.traits.push_back({c.traits[t].name, needs.trait(who, static_cast<int>(t))});
+    // what they have done lately (ADR-0725): each row in their visits, minutes since they left it (the latest)
+    const ActivityCatalog& cat = sim.activityCatalog();
+    if (who < visits.size())
+        for (uint32_t k = 0; k < std::min<uint32_t>(visitCount[who], kVisitsKept); ++k) {
+            const uint32_t row = visitRow(visits[who][k]);
+            if (row >= cat.defs.size()) continue;
+            bool listed = false;
+            for (const std::pair<std::string, float>& r : p.recent) listed = listed || r.first == cat.defs[row].name;
+            if (listed) continue;
+            const int since = minutesSinceLeft(who, [row](uint64_t v) { return visitRow(v) == row; });
+            if (since >= 0) p.recent.push_back({cat.defs[row].name, static_cast<float>(since)});
+        }
     return p;
 }
 #endif
@@ -2293,6 +2348,7 @@ void CityBrain::Impl::tickRoleDay(AgentId who, Real dtHours) {
                     a.awayCommuteSeconds = static_cast<float>(a.commuteSeconds * (a.workDoor - here).length() / fromHome);
             }
             refill(who, a.atActivity);
+            noteActivity(who, p.dayMarker, a.atActivity);
             fireDay(who, GoalEvent::Arrived);
             // ON THE PICK'S SEAT, TRACK OR GROUP (ADR-0512): near, they walk onto it; far, they are put on it
             if (sim.beginSpotUse(a, p.level == brain::Detail::Far)) ++counts.daySpots;
@@ -2946,6 +3002,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         const std::string acts = engine::loadScriptCode("activities.lua", "");
         if (acts.empty() || !im.score.load(acts, code, &err))
             return refuse("needs.lua score: " + (acts.empty() ? std::string("activities.lua not found") : err));
+        im.placeAgainAfter = static_cast<int>(im.score.number("choosing", "place_again_after", im.placeAgainAfter));
         im.needs.setCatalog(std::move(cat));
     }
     brain::BrainSpec spec;
@@ -3673,12 +3730,14 @@ std::string CityBrain::describe(int who) const {
             const uint64_t v = im.visits[id][k % Impl::kVisitsKept];
             PlaceRef p;
             p.id = kMarkerTag | Impl::visitMarker(v);
-            const uint32_t at = Impl::visitArrived(v), stay = Impl::visitStay(v), way = Impl::visitWay(v);
+            const uint32_t at = im.minuteOfDay(Impl::visitArrived(v)), stay = Impl::visitStay(v), way = Impl::visitWay(v);
             char clock[16];
             std::snprintf(clock, sizeof clock, " %02u:%02u ", at / 60, at % 60);
             s += clock + im.placeName(p);
             s += way == Impl::kVisitNoWay ? " (already there"
                  : way < im.travel.modes.size() ? " (by " + im.travel.modes[way].name : std::string(" (?");
+            if (const uint32_t row = Impl::visitRow(v); row < im.sim.activityCatalog().defs.size())
+                s += ", " + im.sim.activityCatalog().defs[row].name;
             s += stay == Impl::kVisitOpen ? std::string(", still there);") : ", " + std::to_string(stay) + " min);";
         }
     }

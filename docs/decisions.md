@@ -32713,3 +32713,28 @@ camera looked elsewhere.
   no longer hops to a stranger.
 - `CityBrain::setWatched`: while the camera follows a resident, `detailWanted` answers Near for them wherever they
   are, so their drives are cars on the road (ADR-0518 raises a clock-run leg back onto it).
+
+## ADR-0725 — Not the same again so soon: choosing reads the visit history
+
+**Why.** The visit history (ADR-0723) showed people repeating themselves: café then café, the same park twice in a
+morning. The one chooser (ADR-0680) weighed each row by the person's meters only, and the only place it passed over was
+the venue they had just come from.
+
+**What.**
+- **Visits keep more.** A visit now keeps the sim minute it began, unwrapped (20 bits, about two years), not the
+  minute of the day, so yesterday's 9:00 café is not "just now" at 9:00 today; and the activities.lua row done there
+  (8 bits), written where the day's arrival refills the meters (`noteActivity`). Still 8 bytes a visit.
+- **An activity done lately weighs less.** needs.lua's `person` gains `recent = { <row> = minutes since they left
+  it }`; `score` scales a row done within `choosing.again_after` (120) minutes by `since / again_after` (being there
+  now: 0). A discount, not a ban.
+- **A place left lately is not offered.** `ActivityScorer::leftLately` asks the history; the venue loop of
+  `tryActivity` passes over a venue left within `choosing.place_again_after` (180) minutes. The chooser holds its
+  scorer while it chooses (`CitySim::choosing_`). Both numbers are needs.lua's (`NeedsScore::number`).
+- `brain?` shows each visit's activity.
+
+**Measured** (ci_town, 398 residents, 7:45 to noon, windows 0 vs as shipped): the same place again within 3 h 7 -> 0;
+the same freely chosen activity again within 2 h 55 -> 14; lunch or an errand twice within 2 h 39 -> 23.
+
+**Not covered.** A stop the day asks for by name (`want = "lunch"`, the errand) is not weighed, so it can repeat.
+`lunch` has no hours (it is also a night-shift worker's meal break), so people take it at 7:45: a design question,
+put to Glenn.

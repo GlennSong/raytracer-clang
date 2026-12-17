@@ -381,6 +381,8 @@ public:
     // ...and whether this person can get to a place in another part of the walks (ADR-0696): a part is a set of walks a
     // walker can get round (city_walk_points.h); someone who cannot leave theirs chooses only places in it
     virtual bool leavesPart(const Agent& a) const { (void)a; return true; }
+    // ...and whether they left this place too lately to choose it again (ADR-0725; the visit history's)
+    virtual bool leftLately(const Agent& a, PlaceId place) const { (void)a; (void)place; return false; }
 };
 
 class CitySim {
@@ -1262,6 +1264,8 @@ private:
     // can leave their part; every candidate the pick reads (a venue, a seat, a group's area, a street corner) is in it
     int pickPart_ = -1;
     bool inPickPart(int node) const;
+    // WHO IS CHOOSING (ADR-0725): chooseActivity's scorer for its own length, so a venue they left lately is passed over
+    const ActivityScorer* choosing_ = nullptr;
     // ...as a group of parts: parts a transit line joins (its stops' waiting places in each) are one group, since a rider
     // gets between them; made when first asked for, again when the walk points or the lines change
     int partGroup(int part) const;

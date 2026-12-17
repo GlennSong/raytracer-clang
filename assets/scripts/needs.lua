@@ -51,13 +51,17 @@ traits = {
 -- HOW A PERSON WEIGHS WHAT THEY COULD DO NEXT (ADR-0680; the one chooser, CitySim::chooseActivity). Called at a
 -- decision moment only -- choosing their next stop -- once for each activities.lua row they could take now:
 --   person = { want = "any" | <meter> | <activity>, role = "<roles.lua name>", hour = h,
---              meters = { <meter> = value }, low = { <meter> = mark }, traits = { <trait> = value } }
+--              meters = { <meter> = value }, low = { <meter> = mark }, traits = { <trait> = value },
+--              recent = { <activity> = minutes since they left it } }
 -- The weight it returns is the row's chance against the others' (once, however many sites it has); 0: not this.
 -- Here: each meter the row refills (only the wanted one, unless the want is "any") counts its amount times how empty
 -- the meter is, squared, and three times that below its low mark -- so a hungry person heads for food and a lonely one
 -- for company, and the more so the lower they are; a little `floor` of the row's refills keeps a full person going
 -- somewhere rather than nowhere. Asked for by name: that row.
-choosing = { below_low = 3.0, floor = 0.05 }
+-- NOT THE SAME AGAIN SO SOON (ADR-0725; the visit history): `person.recent` holds each row done lately, minutes since
+-- they left it. A row done within `again_after` minutes weighs less, the more so the sooner (a coffee an hour ago:
+-- half); a PLACE left within `place_again_after` minutes is not offered at all (the same park twice in a morning).
+choosing = { below_low = 3.0, floor = 0.05, again_after = 120, place_again_after = 180 }
 
 function score(person, name)
   local row = activities[name]
@@ -74,7 +78,10 @@ function score(person, name)
       total = total + amount
     end
   end
-  return s + choosing.floor * total
+  local w = s + choosing.floor * total
+  local since = person.recent and person.recent[name]
+  if since and since < choosing.again_after then w = w * since / choosing.again_after end
+  return w
 end
 
 -- KEEPING A FIRM ENTRY (ADR-0688; roles.lua `firm`: going to work, to class): asked as its mark comes, and again an

@@ -140,6 +140,21 @@ void NeedsScore::pushPerson(const Person& p) const {
     table("meters", p.meters);
     table("low", p.lows);
     table("traits", p.traits);
+    table("recent", p.recent);
+}
+
+double NeedsScore::number(const char* table, const char* key, double def) const {
+    if (!vm_) return def;
+    lua_State* L = luaState(*vm_);
+    const int base = lua_gettop(L);
+    double out = def;
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, key);
+        if (lua_isnumber(L, -1)) out = lua_tonumber(L, -1);
+    }
+    lua_settop(L, base);
+    return out;
 }
 
 double NeedsScore::keep(const Person& p, const std::string& place, double def, std::string* err) const {

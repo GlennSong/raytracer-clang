@@ -2466,6 +2466,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         for (int i : near) {
             const Venue& v = venues_[static_cast<std::size_t>(i)];
             if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h)) || !inPickPart(v.node)) continue;
+            if (i != sideTonight && choosing_ && choosing_->leftLately(a, v.place)) continue;   // (not back so soon)
             const std::string& vk = venueKindName(i);
             bool want = i == sideTonight;
             for (const std::string& k : d.sites) want = want || k == vk;
@@ -2531,6 +2532,11 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
         int& part;
         ~PartFor() { part = -1; }
     } partFor{pickPart_};
+    struct ChoosingFor {
+        const ActivityScorer*& by;
+        ~ChoosingFor() { by = nullptr; }
+    } choosingFor{choosing_};
+    choosing_ = scorer;
     pickPart_ = scorer && !scorer->leavesPart(a) && walkPoints_.part[static_cast<std::size_t>(origin)] >= 0
                     ? partGroup(walkPoints_.part[static_cast<std::size_t>(origin)])
                     : -1;
