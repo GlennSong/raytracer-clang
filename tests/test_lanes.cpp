@@ -2250,8 +2250,9 @@ TEST_CASE(lanes_connectors_of_the_traffic_lab_meet_their_lanes_and_fit_their_veh
 // (ADR-0472: the bands mitred at a kink -- fits none 68 -> 66: the freeway joints j153 (fw0_a.f3 into fw1_a.f3) and j154
 // (fw1_b.f0 into fw0_b.f0), straight on across a kink where the two carriageways' asphalt now meets on the bisector, no
 // longer leave the paved road; the car's largest part 96.8% -> 96.9%)
-constexpr uint32_t kTrafficLabFitsNone = 66,   // 77 before ADR-0432: the carriageway half width is exact now, not read back off float lane bands
-                    kTrafficLabCrossingLines = 11, kTrafficLabKinks = 60, kTrafficLabTidied = 11;
+constexpr uint32_t kTrafficLabFitsNone = 40,   // 66 before ADR-0722 (an S that cut its own road's kerb corner holds its lane longer); 77 before ADR-0432: the carriageway half width is exact now, not read back off float lane bands
+                    kTrafficLabCrossingLines = 13,   // 11 before ADR-0722: the turns it opened cross others
+                    kTrafficLabKinks = 60, kTrafficLabTidied = 11;
 TEST_CASE(lanes_the_traffic_lab_lane_graph_can_be_driven_round) {
     const LaneGraphBuild& lg = laneGraphOf("planned/traffic_lab_lanelab");
     std::printf("    traffic lab: %.1f%% of the lanes in the largest part a car can get round\n", 100 * lg.reachableShare);
@@ -2521,7 +2522,8 @@ LaneGraphKnown gridCityKnown() {
     k.merges = {"entry.f0>fw_wb.f2"};   // the file: entry's `to` anchor on fw_wb, side right: its outer lane, f2 of three
     // (the one "other": blvd.f1 carrying on into loc_e, which has no lane in its slot)
     // (fits no vehicle 1 -> 2 at step 9, ADR-0428: the stop lines moved to the stated rule, one more corner fault)
-    k.problems = {{"crossing points", 28}, {"fits no vehicle", 2}, {"join with a gap", 11}, {"kink", 11}, {"other", 1}};
+    // (its 2 turns fitting no vehicle fit since ADR-0722: an S holds its lane past the kerb corner before it swings)
+    k.problems = {{"crossing points", 28}, {"join with a gap", 11}, {"kink", 11}, {"other", 1}};
     k.joins = {{"v0.b0>h0.f0", {2.4749, 90.0}}, {"v0.f0>h4.f0", {2.4749, 90.0}}, {"v5.b0>h0.b0", {2.4749, 90.0}},
                {"h0.b0>v0.f0", {2.4749, 90.0}}, {"h0.f0>v5.f0", {2.4749, 90.0}}, {"h4.b0>v0.b0", {2.4749, 90.0}},
                {"blvd.f0>loc_e.f0", {2.4885, 99.65}}, {"blvd.f1>loc_e.f0", {5.0944, 99.65}}, {"loc_s.f0>loc_e.b0", {1.6978, 58.04}},

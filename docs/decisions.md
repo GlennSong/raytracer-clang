@@ -32649,3 +32649,31 @@ where the lane really leads, the next leg's lanes) and "moving across" (a lane m
 **Measured.** driving_tests 204/204, measurement reports unchanged. ci_town 7:45-8:54 at 6x: cars stuck at the end of
 their way 0 (was 1-2 each run); standing 122-196 after 8:00 (was 187-253 the run before, 160-230 the runs before that);
 drove on 370, through a turn closed to the class 305 (was 55 and 5: more drive-ons take a squeeze turn -- worth a look).
+
+## ADR-0722 — An S that cut its own kerb holds its lane longer; drive estimates include the traffic
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What Glenn saw.** On ci_town's northern road (four lanes, then three, into junction 59) traffic queued in one lane
+while the others stood empty. Every car turning there had to be in it: of the arm's three lanes at the junction, the
+middle one led nowhere and the kerb one only into a tight left. The road file states all three going straight on
+across the junction (into s114); the lane graph had closed those turns -- "fits no vehicle: it leaves the paved road".
+
+**Why.** A straight on that jogs sideways (here ~20 m over a ~55 m junction) is drawn as an S of two arcs that begins
+to swing the moment it leaves the stop line, and so cut the kerb corner at the mouth of its own road. The fitter retried
+smaller arcs for a single-arc turn that cut a kerb, never for an S.
+
+**What changed.**
+- `connectorShape` takes `holdFrom` / `holdTo`: metres more straight on the lane's own line at either end (after the
+  shared 5 cm lead-in, which every connector at a lane end keeps bit for bit).
+- `fitConnector`: an S that takes a vehicle off the paved road is tried again holding its lane longer at the start or
+  the end (kHoldTries steps up to kMostHeld of the way); the shape keeping the most vehicles on the road is kept.
+- kLanesBuildTag 2026-12-16.1: every lanes level's roads are built again.
+- **Travel estimate (Glenn: expectations should include traffic, not the ideal).** `Driving::trafficSlowdown()`: the
+  last 50 arrivals' time taken over their free-flow time when begun (1 until 5 have arrived). `planTrip` prices a way
+  on the roads at estimate_kmh over it.
+
+**Measured.** ci_town: turns fitting no vehicle 30 -> 22; junction 59 9 -> 3, its arm's three lanes now all lead on
+(each into lane 726); traffic_lab 66 -> 40 (crossing points 11 -> 13: the turns opened cross others); grid_city 2 -> 0.
+lanes_tests 158/158, driving_tests 204/204. ci_town morning: r776 crossed the junction by a new turn and arrived 8:36
+(the run before, still 980 m out at 8:27). Cars standing town-wide did not drop (125-225); the slowdown estimate
+learns only from trips that finish, so it under-reads a jam while it builds (r776's 4.6 min against ~49).

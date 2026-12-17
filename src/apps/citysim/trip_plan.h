@@ -314,7 +314,9 @@ bool planLeg(const TripNetwork& net, const TravelCatalog& cat, int mode, Vec2 fr
 // ONE LEG BY ESTIMATE (ADR-0689): `mode` from `from` to `to` without routing -- the straight line times the way's
 // detour at its speed (on the roads its estimate_kmh), plus its start and end minutes. What a way is chosen by; the
 // leg's real route is found when the leg begins, by whatever carries it out. No route, no road kinds.
-TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to);
+// `roadSlowdown`: how much slower than empty the roads are now (Driving::trafficSlowdown, ADR-0722): a way on the
+// roads is priced at its estimate speed over it -- what the person expects, traffic included.
+TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, Real roadSlowdown = 1);
 
 // Every option, PRICED BY ESTIMATE (estimateLeg; a ride by the timetable and straight walks), and the choice. Nothing is
 // routed: a person sets out choosing only a way, and each leg is routed as it begins (ADR-0689).

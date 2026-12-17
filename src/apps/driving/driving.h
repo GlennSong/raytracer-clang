@@ -522,6 +522,12 @@ public:
         double metres = 0;           // summed, as planned when begun
     };
     const TripTimes& tripTimes() const { return tripTimes_; }
+    // HOW MUCH SLOWER THE ROADS ARE THAN EMPTY, NOW (ADR-0722): the last kRecentTrips arrivals' time taken over their
+    // routes' free-flow time when begun, never below 1; 1 until kLeastRecentTrips have arrived. What a person expects a
+    // drive to take (the trip planner's estimate on the roads) is priced with it: traffic included, not the ideal.
+    Real trafficSlowdown() const;
+    static constexpr std::size_t kRecentTrips = 50;
+    static constexpr std::size_t kLeastRecentTrips = 5;
     // THE SIDE A CAR SIGNALS (its indicator, sitting 5): -1 its driver's left, +1 its right, 0 none. On while it
     // indicates into the lane beside (it wants it and has no gap yet) and while its front moves across.
     int signalSide(CarId car) const;
@@ -831,6 +837,9 @@ private:
     bool laneChangesOn_ = false;
     Real laneChangeBrake_ = 0, laneChangeSeconds_ = 0;
     TripTimes tripTimes_;
+    // the last kRecentTrips arrivals: (seconds taken, free-flow seconds planned), oldest overwritten first
+    std::vector<std::pair<double, double>> recentTrips_;
+    std::size_t recentNext_ = 0;
     IntentionKindId laneKind_ = kNoIntentionKind;
     // PASSING (ADR-0715): on when the rule set has its three numbers
     bool passingOn_ = false;

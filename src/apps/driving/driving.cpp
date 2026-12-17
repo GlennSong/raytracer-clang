@@ -354,6 +354,16 @@ std::string Driving::slowestSections(std::size_t count) const {
     return out;
 }
 
+Real Driving::trafficSlowdown() const {
+    if (recentTrips_.size() < kLeastRecentTrips) return 1;
+    double took = 0, free = 0;
+    for (const std::pair<double, double>& r : recentTrips_) {
+        took += r.first;
+        free += r.second;
+    }
+    return free > 0 ? static_cast<Real>(std::max(1.0, took / free)) : Real(1);
+}
+
 Real Driving::secondsLeft(const Car& c, const Trip& t) const {
     if (!roads_) return 0;
     Real total = 0;
@@ -1594,6 +1604,12 @@ void Driving::plan() {
             tripTimes_.seconds += static_cast<double>(tickCount_ - t->beganAtTick) * step_;
             tripTimes_.freeFlowSeconds += t->plannedSeconds;
             tripTimes_.metres += t->plannedMetres;
+            if (t->plannedSeconds > 0) {
+                const std::pair<double, double> took(static_cast<double>(tickCount_ - t->beganAtTick) * step_, t->plannedSeconds);
+                if (recentTrips_.size() < kRecentTrips) recentTrips_.push_back(took);
+                else recentTrips_[recentNext_] = took;
+                recentNext_ = (recentNext_ + 1) % kRecentTrips;
+            }
             c.driven = false;
             c.held = HeldAnswers();
             c.binding = Binding();
