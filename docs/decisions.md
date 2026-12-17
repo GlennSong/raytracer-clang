@@ -32677,3 +32677,21 @@ smaller arcs for a single-arc turn that cut a kerb, never for an S.
 lanes_tests 158/158, driving_tests 204/204. ci_town morning: r776 crossed the junction by a new turn and arrived 8:36
 (the run before, still 980 m out at 8:27). Cars standing town-wide did not drop (125-225); the slowdown estimate
 learns only from trips that finish, so it under-reads a jam while it builds (r776's 4.6 min against ~49).
+
+## ADR-0723 — Where each person has been: a visit history, 8 bytes a visit
+
+**Why.** Following r776 through a morning, the only way to know where they had been was to watch, or to read old
+logs. Glenn asked for a history that would still be cheap at 100k residents.
+
+**What.** Each resident keeps their last 8 visits in a ring beside the people (not in the brain record the sim's
+step walks): 64 bytes a person, 6.4 MB at 100k. A visit is one `uint64`: the marker (16 bits), the minute of the day
+they arrived (11), the minutes they stayed (12; "still there" while open) and the way they came (4; "already there"
+when no trip led to it). The brain tells the world two facts and keeps nothing itself: `World::arrived` (the intent
+reached, the way being the leg that used a car, bus or train, else the last leg, since a car trip ends on foot) and
+`World::setOff` (the intent moved away from a place). The day's starting place counts as a visit (`addAgent`,
+`placeAt`). Only markers with a place behind them count: bare street points a stroll passes, kerb spaces and stops
+are not visits. `brain?` prints them, oldest first: `07:45 a home on River Avenue (already there, 51 min); 08:36 a cafe
+on Third Parkway (by car, 24 min); ...`.
+
+**Limits.** Minutes of the day, not dates: a stay over midnight reads as its length modulo a day, and a visit's day is
+not kept. Nothing reads the history yet but people (a later "not the same café twice" rule could).

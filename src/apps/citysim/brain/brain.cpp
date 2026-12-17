@@ -82,11 +82,14 @@ AgentId Machine::addAgent(PlaceRef home, IntentKind kind, uint8_t traits, CarRef
     const std::size_t room = agents_.capacity() * 4;
     if (incoming_.capacity() < room) incoming_.reserve(room);
     if (draining_.capacity() < room) draining_.reserve(room);
-    return static_cast<AgentId>(agents_.size() - 1);
+    const AgentId who = static_cast<AgentId>(agents_.size() - 1);
+    world_.arrived(who, home, kNoId);   // (the day starts there: their first visit, with no trip before it)
+    return who;
 }
 
 void Machine::setIntent(AgentId who, IntentKind kind, PlaceRef target) {
     AgentBrain& a = agents_[who];
+    if (a.intentTarget != target.id && a.intentTarget != PlaceRef::kNone) world_.setOff(who, PlaceRef{a.intentTarget});
     a.intentKind = kind;
     a.intentTarget = target.id;
     a.intentBegan = world_.now();
@@ -98,6 +101,7 @@ void Machine::placeAt(AgentId who, IntentKind kind, PlaceRef target) {
     engine::sim_phase::guard("Machine::placeAt");
     AgentBrain& a = agents_[who];
     const BrainTime now = world_.now();
+    if (a.intentTarget != target.id && a.intentTarget != PlaceRef::kNone) world_.setOff(who, PlaceRef{a.intentTarget});
     a.intentKind = kind;
     a.intentTarget = target.id;
     a.intentBegan = now;
@@ -114,6 +118,7 @@ void Machine::placeAt(AgentId who, IntentKind kind, PlaceRef target) {
         a.originX = toCentimetres(at.x);
         a.originZ = toCentimetres(at.y);
     }
+    world_.arrived(who, target, kNoId);   // (put there: a visit with no trip before it)
 }
 
 void Machine::post(AgentId who, EventId kind, uint32_t payload) {
@@ -294,6 +299,17 @@ void Machine::arrive(AgentId who, BrainTime at, int depth) {
         return;
     }
     ++counts_.arrivals;
+    {
+        // the way the visit was come by: the leg that used a vehicle or a line, else the last (a car trip ends with a
+        // walk from the space to the door)
+        WayId came = a.legCount > 0 ? a.legWay(a.legCount - 1) : kNoId;
+        for (int k = 0; k < a.legCount; ++k)
+            if (a.legHandle(k) != kNoHandle) {
+                came = a.legWay(k);
+                break;
+            }
+        world_.arrived(who, PlaceRef{a.intentTarget}, came);
+    }
     const StateId there = table_.intents[a.intentKind].arrive;
     if (enterState(who, there, at, depth)) return;
     fail(who, "is not built yet (an intent arrives in it)", table_.states[there].name.c_str());

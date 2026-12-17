@@ -86,6 +86,11 @@ class World {
 public:
     virtual ~World() = default;
     virtual BrainTime now() const = 0;
+    // A VISIT BEGINS AND ENDS (ADR-0723): `who` arrived at the place their intent named, the last leg made `way` (kNoId:
+    // put there, no trip); and `who` set off from `from` for somewhere else. For the world's visit history; the brain
+    // keeps none. The defaults keep nothing.
+    virtual void arrived(AgentId who, PlaceRef place, WayId way) { (void)who; (void)place; (void)way; }
+    virtual void setOff(AgentId who, PlaceRef from) { (void)who; (void)from; }
     // Where a place is, in plan. False: the world does not know it.
     virtual bool positionOf(PlaceRef place, Vec2& out) const = 0;
     // THE WEATHER a trip sets out in (ADR-0610, ADR-0611): the rain falling where it sets out (mm an hour) and how cold
