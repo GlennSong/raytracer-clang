@@ -12,9 +12,12 @@
 --   walks = true    they never drive: a child, a student in a hall
 --   beds  = true    they live in a hall's beds (places tagged beds), not a dwelling
 --
--- people.bands.<name> = { ages = { lo, hi }, stages = { <stage> = share, ... }, height = n | { lo, hi } }
+-- people.bands.<name> = { ages = { lo, hi }, stages = { <stage> = share, ... }, height = n | { lo, hi }, pace = n | { lo, hi } }
 --   an age band, the life stages people of those ages lead, and how tall they are against a grown adult (1): at the
---   band's youngest age and its oldest, in a line between (a child grows; default 1)
+--   band's youngest age and its oldest, in a line between (a child grows; default 1); and how fast they walk against an
+--   adult's 1.4 m/s (`pace`, ADR-0727), the same way. Comfortable gait speeds (Bohannon 1997; children from gait
+--   studies, ~1.0-1.1 m/s at 5-6): a child of 5 0.75 growing to an adult's; an adult 1 easing to 0.92 by 64; 65 0.88
+--   (~1.25 m/s) to 90 0.62 (~0.87 m/s). Each person's own gait (0.85-1.15) is times this. [measured means, rounded]
 --
 -- people.households.<name> = { share = n, beds = { lo, hi }, members = { group, ... } }
 --   a kind of household: its share, the dwellings it fits (bedrooms lo..hi; 0 a studio) and who it is. A group is
@@ -46,10 +49,10 @@ people = {
   bands = {
     order = { "child", "young", "adult", "senior" },
     -- (no babies or toddlers: nobody yet carries one, and a two-year-old does not walk to the park alone)
-    child  = { ages = { 5, 17 },  stages = { child = 1 }, height = { 0.62, 0.97 } },
+    child  = { ages = { 5, 17 },  stages = { child = 1 }, height = { 0.62, 0.97 }, pace = { 0.75, 0.97 } },
     young  = { ages = { 18, 24 }, stages = { working = 0.6, at_home = 0.4 } },
-    adult  = { ages = { 25, 64 }, stages = { working = 0.8, at_home = 0.2 }, height = { 1, 0.99 } },
-    senior = { ages = { 65, 90 }, stages = { working = 0.15, retired = 0.85 }, height = { 0.98, 0.94 } },
+    adult  = { ages = { 25, 64 }, stages = { working = 0.8, at_home = 0.2 }, height = { 1, 0.99 }, pace = { 1, 0.92 } },
+    senior = { ages = { 65, 90 }, stages = { working = 0.15, retired = 0.85 }, height = { 0.98, 0.94 }, pace = { 0.88, 0.62 } },
   },
 
   ties = {

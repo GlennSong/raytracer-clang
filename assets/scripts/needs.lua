@@ -32,8 +32,11 @@
 needs = {
   order = { "energy", "hunger", "social", "fun" },
 
+  -- IN THE HEAT (ADR-0728; Glenn, 2026-12-17: "tire easier"): out and about, energy drains 5% faster a degree it feels
+  -- over 27 C (heat index: the humidity in), at most twice as fast; not at home or at work (indoors) [~]
   energy = { low = 0.25, start = { 0.6, 1.0 },
-             per_hour = { default = -0.05, at_work = -0.06, at_home = 0.06 } },
+             per_hour = { default = -0.05, at_work = -0.06, at_home = 0.06 },
+             heat = { above_c = 27.0, per_degree = 0.05, most = 2.0, not_while = { "at_home", "at_work" } } },
   hunger = { low = 0.3, start = { 0.4, 0.9 },
              per_hour = { default = -0.15, at_home = 0.05 } },
   social = { low = 0.3, start = { 0.4, 1.0 },
@@ -43,9 +46,12 @@ needs = {
 }
 
 traits = {
-  order = { "discipline" },
+  order = { "discipline", "minds_walking" },
   -- steadiness about the necessary things (work, school, home, sleep): most people high, a few low
   discipline = { range = { 0.2, 1.0 }, mostly = 0.85 },
+  -- how much a minute on foot weighs against a plain minute (ADR-0727; travel.lua `paced`): most people 1, some enjoy
+  -- it a little (0.8), some would much rather ride (Glenn, 2026-12-17: "Maybe some agents don't like walking") [~]
+  minds_walking = { range = { 0.8, 2.5 }, mostly = 1.0 },
 }
 
 -- HOW A PERSON WEIGHS WHAT THEY COULD DO NEXT (ADR-0680; the one chooser, CitySim::chooseActivity). Called at a
@@ -81,7 +87,25 @@ function score(person, name)
   local w = s + choosing.floor * total
   local since = person.recent and person.recent[name]
   if since and since < choosing.again_after then w = w * since / choosing.again_after end
+  if row.perform and row.perform ~= "inside" then w = w * out_in(person.weather) end
   return w
+end
+
+-- STAYING IN (ADR-0728; Glenn, 2026-12-17: "stay inside more"): a row done OUT OF DOORS (perform outside, spot,
+-- wander, roam) is weighed down as it feels hotter than 27 C (the sun adding up to 7 C in the open, as travel.lua's
+-- heat), as it rains, and as it feels colder than 5 C -- never below `least`, so the keen still go. An indoor row
+-- (a cafe, a shop, the library) is not, so it wins more of the choices. [~ estimates]
+outdoors = { hot_above_c = 27.0, per_hot_degree = 0.07, sun_adds_c = 7.0, per_mm_h = 0.25,
+             cold_below_c = 5.0, per_cold_degree = 0.05, least = 0.15 }
+
+function out_in(w)
+  if not w or not w.feels_like then return 1 end
+  local o = outdoors
+  local feels = w.feels_like + o.sun_adds_c * (w.sun or 0)
+  local f = 1 - o.per_hot_degree * math.max(0, feels - o.hot_above_c)
+              - o.per_mm_h * (w.rain or 0)
+              - o.per_cold_degree * math.max(0, o.cold_below_c - w.feels_like)
+  return math.max(o.least, f)
 end
 
 -- KEEPING A FIRM ENTRY (ADR-0688; roles.lua `firm`: going to work, to class): asked as its mark comes, and again an

@@ -32761,3 +32761,58 @@ depends when the npc is done their previous thing in the morning."
   meal breaks, asked by name.
 - breakfast: 59, at 7-10.
 - same place again within 3 h: 0.
+
+## ADR-0727 — Each person walks at their own pace, some would rather ride, and the sun counts as weather
+
+**Why.** Every trip was priced as if everyone walked at an adult's 5 km/h, and the only weather a way was minded in was
+rain and cold. Glenn, 2026-12-17: "kids should take more time cause they're smaller and elders because they are
+slower. Adults might also just want to take a bus vs. walk. Hot and sunny is also a weather factor and not just rain.
+Maybe some agents don't like walking." The body also walked at its own personal pace (0.85-1.15), but the plan
+priced the walk at 1.0, so the plan and the body disagreed.
+
+**What.**
+- **Pace by age** (people.lua band `pace`, like `height`: a line from the band's youngest age to its oldest). A child
+  of 5 walks at 0.75 of an adult's pace, growing to 0.97 by 17. An adult eases from 1 to 0.92 by 64. A senior goes
+  from 0.88 at 65 to 0.62 at 90 (about 0.9 m/s). Comfortable gait speeds (Bohannon 1997), means rounded.
+  `Agent::speedFactor` is now the person's gait times the pace for their age.
+- **One pace for the plan and the body.** A travel.lua way marked `paced` (walking) has its speed times the person's
+  pace (`TravelMode::speedFor`). The planner prices a walk at it (`TripRequest::walkPace`, filled by the world's new
+  `walking(who, pace, mindsWalking)` hook), and the walk skill sets the body's pace from the same call.
+- **Some people don't like walking.** needs.lua trait `minds_walking`: drawn per person in 0.8..2.5, mostly 1. A minute
+  of a `paced` way is weighed times it, so someone at 2 takes the bus at half the distance anyone else would.
+- **Heat and sun** (travel.lua `heat = { above_c, per_degree, most, sun_adds_c }`, like `cold`). A way is minded more,
+  or less, by the degrees it feels above `above_c`, where full sun adds `sun_adds_c` to how hot it feels in the open.
+  The sun is the sky's (the solar elevation) times the clear sky where the person is (the weather field's cover).
+  Walking: 4% a degree over 26 C, at most 1.8, the sun adding 7 C (an estimate from the UTCI's range). A board:
+  slightly less. A car, bus or train: a little less minded in the heat (most 0.95).
+
+**Tests.** test_trip_plan, test_agent_goals (people.lua is still defaultPeopleCatalog, now with paces), test_city_sim
+and test_city_goals pass.
+
+## ADR-0728 — Humidity in how warm it feels; the heat slows people, tires them and keeps them in
+
+**Why.** Glenn, 2026-12-17: "Maybe we need to have a temperature? Oh and humidity. That should affect people and
+make them move slower. Or tire easier or stay inside more." There was already a temperature: each day's mean and
+swing, varied by cloud and height, and "feels like" with wind chill. The weather simulation also tracks relative
+humidity across the island, but people never saw it, and nothing but the choice of a way of travelling read the
+weather at all.
+
+**What.**
+- **The heat index.** `engine::feelsLikeC(air, wind, rh)` uses the NWS heat index (Rothfusz 1990, Steadman's simple
+  form below 80 F) when the air is 26.7 C or more and the humidity is known; the wind chill stays for the cold. The
+  weather field gives `humidityAt(x, z)`. With no field (tests) the sim's `Weather::humidity` is used (0.6).
+  32 C at 70% now feels like about 41 C.
+- **Slower in the heat.** travel.lua `heat_pace = { above_c, per_degree, least }` on a paced way: walking is 1.5%
+  slower a degree it feels over 24 C, never below 0.8. The planner and the body both use it
+  (`TravelMode::speedFor(pace, feelsLikeC)`).
+- **Tire easier.** needs.lua `heat = { above_c, per_degree, most, not_while }` on a meter. A draining rate is times
+  (1 + per_degree x the degrees it feels above), at most `most`, except during the `not_while` activities (indoors).
+  Energy: 5% a degree over 27 C, at most twice, not at home or at work. The feels-like is taken where the person is
+  when they begin the activity (`Needs::setActivity`), which keeps the meters lazily evaluated.
+- **Stay inside more.** The person needs.lua scores now has `weather = { feels_like, rain, sun, humidity }`. `score`
+  weighs an outdoor row (perform outside, spot, wander, roam) by `out_in(weather)`: down 7% a degree over 27 C (the sun
+  adding up to 7 C), 25% per mm/h of rain, 5% a degree under 5 C, never below 0.15. Indoor rows are untouched, so a
+  cafe, a shop or the library wins more of the choices.
+
+**Tests.** test_weather_sim (the heat index against the NWS table), test_agent_goals (energy's heat drain and its
+exemptions), test_trip_plan, test_city_sim, test_city_goals.

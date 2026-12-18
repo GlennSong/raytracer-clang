@@ -975,7 +975,17 @@ struct CityBrain::Impl::LabWorld : brain::World {
     bool positionOf(PlaceRef place, Vec2& out) const override { return im.positionOf(place, out); }
     WeatherHere weatherAt(Vec2 at) const override {   // (the sim's own copy, read where it is: ADR-0611)
         const CitySim::WeatherHere h = im.sim.weatherAt(at);
-        return WeatherHere{h.rainMmH, h.feelsLikeC};
+        return WeatherHere{h.rainMmH, h.feelsLikeC, h.sun};
+    }
+    void walking(AgentId who, Real& pace, Real& mindsWalking) const override {
+        pace = 1;
+        mindsWalking = 1;
+        if (who >= im.people.size()) return;
+        pace = std::max(Real(0.2), static_cast<Real>(im.agentOf(who).speedFactor));   // (age and gait: the body's own)
+#ifdef RT_ENABLE_SCRIPTING
+        const int t = im.needs.catalog().trait("minds_walking");
+        if (t >= 0 && who < im.needs.people()) mindsWalking = im.needs.trait(who, t);
+#endif
     }
     uint32_t carClass(CarRef car) const override { return im.classOf(car); }
     bool stopPlace(uint32_t line, uint32_t stop, PlaceRef& out) const override {
@@ -1291,7 +1301,9 @@ struct CityBrain::Impl::LabWalk : brain::WalkSkill {
         if (a.inCar >= 0 || !im.walkTarget(to, target)) return false;
         const TravelMode& mode = im.travel.modes[way];
         // at the way's speed, and on its board where the way is named as one of the things a walker can ride
-        a.directedPace = static_cast<float>(mode.speed / (kWalkSpeed * std::max(Real(0.1), static_cast<Real>(a.speedFactor))));
+        const Real feels = im.sim.weatherAt(a.pos).feelsLikeC;   // (slower in the heat: ADR-0728)
+        a.directedPace = static_cast<float>(mode.speedFor(a.speedFactor, feels) /
+                                            (kWalkSpeed * std::max(Real(0.1), static_cast<Real>(a.speedFactor))));
         a.directedRide = Ride::None;
         for (const Ride r : {Ride::Skateboard, Ride::Scooter})
             if (mode.name == rideName(r)) a.directedRide = r;
@@ -2188,6 +2200,8 @@ engine::NeedsScore::Person CityBrain::Impl::needsPerson(AgentId who, const Agent
         p.lows.push_back({c.needs[n].name, c.needs[n].low});
     }
     for (std::size_t t = 0; t < c.traits.size(); ++t) p.traits.push_back({c.traits[t].name, needs.trait(who, static_cast<int>(t))});
+    const CitySim::WeatherHere w = sim.weatherAt(a.pos);   // (the weather where they are: ADR-0728)
+    p.weather = {{"feels_like", w.feelsLikeC}, {"rain", w.rainMmH}, {"sun", w.sun}, {"humidity", w.humidity}};
     // what they have done lately (ADR-0725): each row in their visits, minutes since they left it (the latest)
     const ActivityCatalog& cat = sim.activityCatalog();
     if (who < visits.size())
@@ -2544,7 +2558,7 @@ void CityBrain::Impl::setOut(AgentId who, const GoalState& s) {
     p.setOutTick = tickNumber;
     p.dayMarker = marker;
     a.activity = s.activity;
-    needs.setActivity(who, a.activity, sim.clockTotalHours_);
+    needs.setActivity(who, a.activity, sim.clockTotalHours_, sim.weatherAt(a.pos).feelsLikeC);
     machine->setIntent(who, kindAt(who, outdoors), to);
 }
 
@@ -2792,7 +2806,7 @@ bool CityBrain::Impl::fireDay(AgentId who, GoalEvent e) {
     a.goal = next;
     a.goalHours = 0;
     a.activity = t.state(next).activity;
-    needs.setActivity(who, a.activity, sim.clockTotalHours_);
+    needs.setActivity(who, a.activity, sim.clockTotalHours_, sim.weatherAt(a.pos).feelsLikeC);
     people[who].dayMarker = -1;
     people[who].dayAsleep = false;
     dayGateOf[who] = 0;

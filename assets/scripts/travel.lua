@@ -52,9 +52,21 @@ travel = {
     -- again (wet decks, spray, cold hands); a minute in a car, on a bus or a train, dry and warm, a little less. Every
     -- walk to a stop or from a car is walking's, so the rain prices those too. [~ ESTIMATES, to tune by watching: none
     -- measured]
+    -- IN THE HEAT AND THE SUN (Glenn, 2026-12-17: "Hot and sunny is also a weather factor and not just rain"): a minute
+    -- on foot is minded more as it feels hotter than 26 C, 4% a degree, at most 1.8; full sun on a clear day adds 7 C
+    -- to how hot it feels (the sun's share of a "feels like" in the open: UTCI in full sun runs some 5-10 C over the
+    -- shade's, ESTIMATE). A minute on a bus or in a car, out of the sun, a little less.
+    -- A PERSON'S OWN PACE (ADR-0727): `paced` -- walking's 5 km/h is an adult's; a person walks it times their pace
+    -- (people.lua `pace` by age, times their gait), and minds a minute of it as much as they mind walking (needs.lua
+    -- trait `minds_walking`).
     { name = "walk", network = "footpaths", speed_kmh = 5.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
-      own_vehicle = false, weight = 1.0, rain = { per_mm_h = 0.15, most = 2.5 },
-      cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 }, begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
+      own_vehicle = false, weight = 1.0, paced = true, rain = { per_mm_h = 0.15, most = 2.5 },
+      cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 },
+      heat = { above_c = 26.0, per_degree = 0.04, most = 1.8, sun_adds_c = 7.0 },
+      -- SLOWER IN THE HEAT (ADR-0728): 1.5% a degree it feels over 24 C (heat index: the humidity in), no slower than
+      -- 0.8 -- people stroll in a heat wave [~ estimate: field counts find walking speed falls some 5-15% in hot weather]
+      heat_pace = { above_c = 24.0, per_degree = 0.015, least = 0.8 },
+      begins_in = "walking", colour = { 0.25, 0.95, 0.35 } },
     -- (set_off_wait_minutes is an ESTIMATE, not measured: about one cycle of a traffic light, after which a queue
     -- standing beside the space has had its chance to move on)
     -- (start and end minutes: how long getting in and pulling out, and parking and getting out, take where they can
@@ -63,7 +75,8 @@ travel = {
     -- sat in the car for both.)
     { name = "car", network = "roads", detour = 1.7, estimate_kmh = 54, start_minutes = 0.125, end_minutes = 0.25, set_off_wait_minutes = 1.5,
       own_vehicle = true, weight = 1.0, rain = { per_mm_h = -0.01, most = 0.95 },
-      cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
+      cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 },
+      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, begins_in = "pulling_out", colour = { 0.25, 0.55, 1.0 } },
     -- SMALL WHEELS: a faster way of doing a leg on foot, not a vehicle to be parked (agent-brain-design.md section
     -- 12). The numbers are ESTIMATES, not measured: a skateboard cruises at 10 to 14 km/h and a kick scooter a
     -- little faster, less the crossings; a minute of either is minded a little more than a minute of walking (the
@@ -71,10 +84,12 @@ travel = {
     { name = "skateboard", network = "footpaths", speed_kmh = 10.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_board", longest_leg_minutes = 15.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
+      heat = { above_c = 26.0, per_degree = 0.03, most = 1.6, sun_adds_c = 7.0 },
       begins_in = "on_small_wheels", colour = { 0.95, 0.45, 0.85 } },
     { name = "scooter", network = "footpaths", speed_kmh = 12.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_scooter", longest_leg_minutes = 20.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
+      heat = { above_c = 26.0, per_degree = 0.03, most = 1.6, sun_adds_c = 7.0 },
       begins_in = "on_small_wheels", colour = { 0.60, 0.90, 0.95 } },
     -- BY BUS (ADR-0484) AND BY TRAIN (step 4f): a ride's minutes are its line's timetable -- the mean wait at the stop,
     -- HALF THE LINE'S HEADWAY (bus_service.json `headway_minutes`; a rail line's lap over its trains), the way in and
@@ -82,9 +97,11 @@ travel = {
     -- A minute aboard is minded as a plain minute. (ESTIMATES: the wait is the textbook half headway when people do not
     -- time their arrival; TCRP Report 165, chapter 4.) A station is worth a longer walk than a bus stop: 2 km.
     { name = "bus", network = "bus", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
-      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, stop_reach_m = 800, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
+      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 },
+      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 800, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
     { name = "train", network = "rail", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
-      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 }, stop_reach_m = 2000, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
+      rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 },
+      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 2000, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
   },
   -- THE KINDS OF ROAD a drive is told apart by: the plan says each leg's metres on each kind ("420 m streets,
   -- 1,350 m freeway, 2 ramps") and draws each kind's part of the line in its colour (none: the way's own).

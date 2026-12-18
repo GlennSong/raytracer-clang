@@ -22,7 +22,9 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
         const World::WeatherHere w = world_.weatherAt(ask.from);
         req.rainMmH = w.rainMmH;
         req.feelsLikeC = w.feelsLikeC;
+        req.sun = w.sun;
     }
+    world_.walking(ask.agent, req.walkPace, req.mindsWalking);
     for (int way = 0; way < static_cast<int>(travel_.modes.size()); ++way)
         if ((ask.ruledOut >> way) & 1u) req.ruledOut.push_back(way);
     // THE HOUSEHOLD'S CAR: where it stands now, whether it is free now, and the space near the door it would be left

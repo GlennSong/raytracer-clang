@@ -32,6 +32,8 @@ public:
         double hour = 0;
         std::vector<std::pair<std::string, float>> meters, lows, traits;
         std::vector<std::pair<std::string, float>> recent;   // activities.lua rows done lately: minutes since (ADR-0725)
+        // the weather where they are (ADR-0728): feels_like (C, the humidity in), rain (mm/h), sun (0..1), humidity
+        std::vector<std::pair<std::string, float>> weather;
         double free = 0;   // (gap) hours with nothing in their day
     };
     NeedsScore();

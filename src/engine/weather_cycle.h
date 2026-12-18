@@ -151,7 +151,21 @@ inline float temperatureHereC(const AirTemperature& a, float cloud, float height
     const float held = 1.0f - 0.6f * std::clamp(cloud, 0.0f, 1.0f);
     return a.meanC + a.swingC * held - 0.0065f * std::max(0.0f, heightM);
 }
-inline float feelsLikeC(float airC, float windMs) {
+// THE HEAT INDEX (ADR-0728): how hot air of `airC` at relative humidity `rh` (0..1) feels -- the US National Weather
+// Service's regression (Rothfusz 1990, in Fahrenheit), with Steadman's simple form below 80 F. The air itself below
+// 26.7 C (80 F), where humidity hardly matters to how warm it feels.
+inline float heatIndexC(float airC, float rh) {
+    if (airC < 26.7f) return airC;
+    const float T = airC * 1.8f + 32.0f, R = std::clamp(rh, 0.0f, 1.0f) * 100.0f;
+    float hi = 0.5f * (T + 61.0f + (T - 68.0f) * 1.2f + R * 0.094f);
+    if ((hi + T) * 0.5f >= 80.0f)
+        hi = -42.379f + 2.04901523f * T + 10.14333127f * R - 0.22475541f * T * R - 0.00683783f * T * T -
+             0.05481717f * R * R + 0.00122874f * T * T * R + 0.00085282f * T * R * R - 0.00000199f * T * T * R * R;
+    return std::max(airC, (hi - 32.0f) / 1.8f);
+}
+// How warm it feels: the wind chilling cold air (below), the humidity heating hot air (ADR-0728; `rh` < 0: not known)
+inline float feelsLikeC(float airC, float windMs, float rh = -1.0f) {
+    if (rh >= 0.0f && airC >= 26.7f) return heatIndexC(airC, rh);
     const float kmh = windMs * 3.6f;
     if (airC > 10.0f || kmh <= 4.8f) return airC;
     const float v = std::pow(kmh, 0.16f);

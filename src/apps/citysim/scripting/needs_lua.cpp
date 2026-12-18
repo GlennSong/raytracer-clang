@@ -72,7 +72,25 @@ bool loadNeedsCatalog(ScriptVM& vm, citysim::NeedsCatalog& out, std::string* err
                 lua_pop(L, 1);
             }
         }
-        lua_pop(L, 2);   // (per_hour, the need's table)
+        lua_pop(L, 1);   // (per_hour)
+        lua_getfield(L, t, "heat");   // (ADR-0728) { above_c, per_degree, most, not_while = { activity, ... } }
+        if (lua_istable(L, -1)) {
+            const int ht = lua_gettop(L);
+            d.heatAboveC = static_cast<float>(numField(L, ht, "above_c", d.heatAboveC));
+            d.heatPerDegree = static_cast<float>(numField(L, ht, "per_degree", d.heatPerDegree));
+            d.heatMost = static_cast<float>(numField(L, ht, "most", d.heatMost));
+            if (!(d.heatMost >= 1)) return fail(L, base, err, "needs." + name + ".heat.most is under 1");
+            for (const std::string& key : stringsField(L, ht, "not_while")) {
+                int k = -1;
+                for (int a = 0; a < citysim::kActivityKinds; ++a)
+                    if (key == citysim::activityKey(static_cast<citysim::Activity>(a))) k = a;
+                if (k < 0) return fail(L, base, err, "needs." + name + ".heat.not_while: `" + key + "` is not an activity");
+                d.heatSpares[k] = true;
+            }
+        } else if (!lua_isnil(L, -1)) {
+            return fail(L, base, err, "needs." + name + ".heat is not a table");
+        }
+        lua_pop(L, 2);   // (heat, the need's table)
         cat.needs.push_back(d);
     }
     lua_pop(L, 1);   // needs
@@ -141,6 +159,7 @@ void NeedsScore::pushPerson(const Person& p) const {
     table("low", p.lows);
     table("traits", p.traits);
     table("recent", p.recent);
+    table("weather", p.weather);
 }
 
 double NeedsScore::number(const char* table, const char* key, double def) const {

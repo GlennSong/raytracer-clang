@@ -994,6 +994,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 a.household = static_cast<int32_t>(h);
                 a.age = r.age;
                 a.stage = static_cast<int8_t>(r.stage);
+                a.speedFactor = static_cast<float>(paceFactor(a.brain) * people_.paceAt(a.age));   // (age and gait, ADR-0727)
                 housemates[h].push_back({ai, r.group});
             }
         }
@@ -1029,6 +1030,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 const Resident r = drawLodger(people_, a.brain * 0x2545F491u);
                 a.age = r.age;
                 a.stage = static_cast<int8_t>(r.stage);
+                a.speedFactor = static_cast<float>(paceFactor(a.brain) * people_.paceAt(a.age));   // (age and gait, ADR-0727)
             }
     }
     // THE CARS' KERB SPACES, DEALT WITH THE HOUSEHOLDS (ADR-0573): each household, in a seeded order, holds as many of
@@ -4015,10 +4017,15 @@ CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {
         w.field->windAt(at.x, at.y, u, v);
         h.rainMmH = w.field->rainAt(at.x, at.y);
         const float air = engine::temperatureHereC(w.air, w.field->coverAt(at.x, at.y), w.field->heightAt(at.x, at.y));
-        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v));
+        h.humidity = w.field->humidityAt(at.x, at.y);
+        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v), h.humidity);
+        h.sun = std::max(0.0f, w.sunY) * (1.0f - std::clamp(w.field->coverAt(at.x, at.y), 0.0f, 1.0f));
     } else {
         h.rainMmH = w.rainMmH;
-        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs);
+        h.humidity = w.humidity;
+        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs, h.humidity);
+        const float cover = w.kind == 0 ? 0.0f : w.kind == 1 ? 0.3f : w.kind == 2 ? 0.9f : 1.0f;   // (clear, fair, overcast, storm)
+        h.sun = std::max(0.0f, w.sunY) * (1.0f - cover);
     }
     return h;
 }

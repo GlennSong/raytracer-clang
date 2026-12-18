@@ -95,7 +95,10 @@ public:
     virtual bool positionOf(PlaceRef place, Vec2& out) const = 0;
     // THE WEATHER a trip sets out in (ADR-0610, ADR-0611): the rain falling where it sets out (mm an hour) and how cold
     // it feels there (C, the wind chilling cold air), from the sim's own copy of the weather. A world with none: dry, 15 C.
-    struct WeatherHere { float rainMmH = 0.0f, feelsLikeC = 15.0f; };
+    struct WeatherHere { float rainMmH = 0.0f, feelsLikeC = 15.0f, sun = 0.0f; };   // (sun: 0 none .. 1 clear, high)
+    // HOW `who` WALKS (ADR-0727): their pace against an adult's (age, gait) and how much they mind a minute on foot.
+    // A world with none: 1 and 1.
+    virtual void walking(AgentId who, Real& pace, Real& mindsWalking) const { (void)who; pace = 1; mindsWalking = 1; }
     virtual WeatherHere weatherAt(Vec2 at) const { (void)at; return WeatherHere{}; }
     // Where a person's body is, when one exists (a near person). False: none, and the brain works it out from the plan.
     virtual bool bodyPosition(AgentId who, Vec2& out) const = 0;

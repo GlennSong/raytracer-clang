@@ -465,6 +465,16 @@ TEST_CASE(needs_lua_reads_and_refuses_what_is_wrong) {
     CHECK(lua.trait("discipline") == 0 && lua.traits[0].lo == 0.2f && lua.traits[0].mostly == 0.85f);
     // (a rate the file does not name is its default: hunger at work drains at -0.15 an hour)
     CHECK(lua.needs[1].perHour[static_cast<int>(citysim::Activity::AtWork)] == -0.15f);
+    // IN THE HEAT (ADR-0728): energy drains faster out and about when it feels hot, not at home or work
+    {
+        const citysim::NeedDef& e = lua.needs[0];
+        const int out = static_cast<int>(citysim::Activity::Outing), home = static_cast<int>(citysim::Activity::AtHome),
+                  work = static_cast<int>(citysim::Activity::AtWork);
+        CHECK(e.rate(out, 20.0f) == e.perHour[out]);
+        CHECK(e.rate(out, 35.0f) < e.perHour[out] * 1.3f);         // (drains: more negative)
+        CHECK(e.rate(out, 60.0f) >= e.perHour[out] * e.heatMost - 1e-6f);
+        CHECK(e.rate(work, 35.0f) == e.perHour[work] && e.rate(home, 35.0f) == e.perHour[home]);
+    }
     // refused: an activity that does not exist, a mark outside 0..1, a meter listed twice
     for (const char* bad : {"needs = { order = {'x'}, x = { per_hour = { at_the_moon = 1 } } }",
                             "needs = { order = {'x'}, x = { low = 1.5 } }",

@@ -118,6 +118,7 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
         if (m.setOffWaitMinutes < 0)
             return fail(L, base, err, "`" + m.name + "`: set_off_wait_minutes cannot be negative");
         m.ownVehicle = boolField(L, mt, "own_vehicle", false);
+        m.paced = boolField(L, mt, "paced", false);
         m.weight = numField(L, mt, "weight", 1.0);
         if (!(m.weight > 0)) return fail(L, base, err, "`" + m.name + "`: weight must be positive");
         m.colour = vec3Field(L, mt, "colour", m.colour);
@@ -144,6 +145,14 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
         if (!weatherTable("cold", {{"below_c", &m.coldBelowC}, {"per_degree", &m.coldPerDegree}, {"most", &m.coldMost}}) ||
             !(m.coldMost > 0))
             return fail(L, base, err, "`" + m.name + "`: cold is { below_c = t, per_degree = x, most = y > 0 }");
+        if (!weatherTable("heat", {{"above_c", &m.heatAboveC}, {"per_degree", &m.heatPerDegree}, {"most", &m.heatMost},
+                                   {"sun_adds_c", &m.sunAddsC}}) ||
+            !(m.heatMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: heat is { above_c = t, per_degree = x, most = y > 0, sun_adds_c = s }");
+        if (!weatherTable("heat_pace", {{"above_c", &m.heatPaceAboveC}, {"per_degree", &m.heatPacePerDegree},
+                                        {"least", &m.heatPaceLeast}}) ||
+            !(m.heatPaceLeast > 0))
+            return fail(L, base, err, "`" + m.name + "`: heat_pace is { above_c = t, per_degree = x, least = y > 0 }");
         lua_getfield(L, mt, "weather");
         const bool oldWeather = !lua_isnil(L, -1);
         lua_pop(L, 1);

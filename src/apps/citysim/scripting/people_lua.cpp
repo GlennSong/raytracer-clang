@@ -109,6 +109,18 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             lua_pop(L, 2);
         }
         lua_pop(L, 1);
+        lua_getfield(L, t, "pace");   // (ADR-0727) one number, or { at its youngest, at its oldest }
+        if (lua_isnumber(L, -1)) {
+            b.paceLo = b.paceHi = lua_tonumber(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            if (!lua_isnumber(L, -2) || !lua_isnumber(L, -1)) return bail("bands." + n + ": pace = n or { lo, hi }");
+            b.paceLo = lua_tonumber(L, -2);
+            b.paceHi = lua_tonumber(L, -1);
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
         std::string unknown;
         if (!shares(L, t, "stages", stageNames, b.stages, unknown)) return bail("bands." + n + ": no stage `" + unknown + "`");
         c.bands.push_back(std::move(b));

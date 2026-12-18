@@ -61,6 +61,7 @@ void Needs::resize(std::size_t people) {
     values_.assign(people * needCount(), 0.0f);
     stamp_.assign(people, 0.0);
     activity_.assign(people, 0);
+    feels_.assign(people, 15.0f);
     traits_.assign(people * traitCount(), 0.0f);
 }
 
@@ -92,15 +93,16 @@ void Needs::settle(std::size_t who, double nowHours) {
     const int k = activity_[who];
     for (std::size_t n = 0; n < needCount(); ++n) {
         float& v = values_[who * needCount() + n];
-        v = static_cast<float>(std::clamp(v + catalog_.needs[n].perHour[k] * dt, 0.0, 1.0));
+        v = static_cast<float>(std::clamp(v + catalog_.needs[n].rate(k, feels_[who]) * dt, 0.0, 1.0));
     }
     stamp_[who] = nowHours;
 }
 
-void Needs::setActivity(std::size_t who, Activity a, double nowHours) {
+void Needs::setActivity(std::size_t who, Activity a, double nowHours, float feelsLikeC) {
     if (who >= activity_.size()) return;
     settle(who, nowHours);
     activity_[who] = static_cast<uint8_t>(a);
+    feels_[who] = feelsLikeC;
 }
 
 void Needs::set(std::size_t who, int need, float value, double nowHours) {
@@ -111,7 +113,7 @@ void Needs::set(std::size_t who, int need, float value, double nowHours) {
 float Needs::value(std::size_t who, int need, double nowHours) const {
     const std::size_t n = static_cast<std::size_t>(need);
     const double dt = std::max(0.0, nowHours - stamp_[who]);
-    const double v = values_[who * needCount() + n] + catalog_.needs[n].perHour[activity_[who]] * dt;
+    const double v = values_[who * needCount() + n] + catalog_.needs[n].rate(activity_[who], feels_[who]) * dt;
     return static_cast<float>(std::clamp(v, 0.0, 1.0));
 }
 
@@ -119,7 +121,7 @@ double Needs::lowAt(std::size_t who, int need, double nowHours) const {
     const NeedDef& d = catalog_.needs[static_cast<std::size_t>(need)];
     const float v = value(who, need, nowHours);
     if (v < d.low) return nowHours;
-    const double rate = d.perHour[activity_[who]];
+    const double rate = d.rate(activity_[who], feels_[who]);
     if (rate >= 0) return std::numeric_limits<double>::max();
     return nowHours + (v - d.low) / -rate;
 }

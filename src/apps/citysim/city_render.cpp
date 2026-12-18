@@ -3598,6 +3598,8 @@ void CityRenderSystem::step(World& world, Real dt) {
             any = true;
         });
         world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
+        w.sunY = solarElevation_;   // (the sun the last frame lit by: ADR-0727)
+        any = true;
         // (the `rain` command's rain is in the field now, a disc round the camera like the panel's -- ADR-0636: the
         //  city's people get it from there, as from any rain)
         if (w.field) w.rainMmH = 0.0f;

@@ -37,6 +37,20 @@ struct NeedDef {
     float low = 0.3f;                              // below this the need presses
     float startLo = 0.5f, startHi = 1.0f;          // a person's first value, drawn between these
     float perHour[kActivityKinds] = {0, 0, 0, 0, 0, 0, 0};   // the change an hour while doing each (negative: drains)
+    // DRAINS FASTER IN THE HEAT (ADR-0728; needs.lua `heat`): a draining rate is times (1 + heatPerDegree x the degrees
+    // it feels above heatAboveC where they are), at most heatMost -- except while doing what `not_while` names
+    // (indoors: home, work)
+    float heatAboveC = 99.0f, heatPerDegree = 0.0f, heatMost = 1.0f;
+    bool heatSpares[kActivityKinds] = {};
+    float heatScale(int activity, float feelsLikeC) const {
+        if (heatSpares[activity]) return 1.0f;
+        const float f = 1.0f + heatPerDegree * (feelsLikeC > heatAboveC ? feelsLikeC - heatAboveC : 0.0f);
+        return f < heatMost ? f : heatMost;
+    }
+    float rate(int activity, float feelsLikeC) const {
+        const float r = perHour[activity];
+        return r < 0 ? r * heatScale(activity, feelsLikeC) : r;
+    }
 };
 
 struct TraitDef {
@@ -69,7 +83,8 @@ public:
     // sim's total hours), doing `a`.
     void begin(std::size_t who, uint32_t seed, double nowHours, Activity a);
     // They do `a` from `nowHours`: the meters are settled up to now at the old rates, then run at the new.
-    void setActivity(std::size_t who, Activity a, double nowHours);
+    // `feelsLikeC`: how warm it feels where they are as they begin it (ADR-0728: a meter with `heat` drains faster)
+    void setActivity(std::size_t who, Activity a, double nowHours, float feelsLikeC = 15.0f);
     // Set a meter outright (a meal eaten all at once; a test).
     void set(std::size_t who, int need, float value, double nowHours);
 
@@ -94,6 +109,7 @@ private:
     std::vector<float> values_;     // people x needs: the values at stamp_
     std::vector<double> stamp_;     // per person: the sim hour the values were settled at
     std::vector<uint8_t> activity_; // per person: what they have been doing since
+    std::vector<float> feels_;      // per person: how warm it felt as they began it (ADR-0728)
     std::vector<float> traits_;     // people x traits
 };
 

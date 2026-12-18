@@ -86,6 +86,7 @@ public:
     float convectionAt(double x, double z) const { return sample(conv_, x, z); }   // how convective, 0..1
     float liftAt(double x, double z) const { return sample(lift_, x, z); }
     float rainAt(double x, double z) const { return sample(r_, x, z); }         // mm an hour (ADR-0611)
+    float humidityAt(double x, double z) const { return sample(q_, x, z); }     // relative humidity, 0..1 (ADR-0728)
     float wetAt(double x, double z) const { return sample(w_, x, z); }          // the ground's wetness, 0..1 (ADR-0613)
     float puddleAt(double x, double z) const { return sample(pud_, x, z); }       // its puddles' fill, 0..1 (ADR-0634)
     float heightAt(double x, double z) const { return sample(h_, x, z); }       // ground above the sea, m

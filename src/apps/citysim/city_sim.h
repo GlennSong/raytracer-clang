@@ -475,9 +475,13 @@ public:
         engine::AirTemperature air;       // the hour's (a fair default: 15 C, no swing)
         std::shared_ptr<const engine::WeatherSim> field;
         float rainMmH = 0.0f, windMs = 0.0f;
+        float sunY = 0.0f;                // the sun's height: its direction's up part (the sky's, ADR-0727)
+        float humidity = 0.6f;            // relative humidity, 0..1, where there is no field (ADR-0728)
     };
     struct WeatherHere {
         float rainMmH = 0.0f, feelsLikeC = 15.0f;
+        float sun = 0.0f;   // how much sun is on them: the sun's height (0 down .. 1 overhead) times the clear sky (ADR-0727)
+        float humidity = 0.6f;   // relative humidity, 0..1 (ADR-0728; feelsLikeC has it in already)
     };
     void setWeather(Weather w) { weather_ = std::move(w); }
     // hold the weather as set (a test's): the sky's is not copied in

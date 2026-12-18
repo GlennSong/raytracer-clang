@@ -92,12 +92,26 @@ struct TravelMode {
     // below coldBelowC), no further than coldMost. (A negative rate and a `most` under 1: a way minded less in the rain.)
     // Left out: 1 in any weather.
     Real rainPerMmH = 0, rainMost = 1, coldBelowC = 0, coldPerDegree = 0, coldMost = 1;
+    // ...and HEAT (ADR-0727; travel.lua `heat`): times (1 + heatPerDegree x the degrees it feels above heatAboveC),
+    // no further than heatMost, where full sun adds sunAddsC to how warm it feels (sun: 0 none .. 1 clear, high sun).
+    Real heatAboveC = 99, heatPerDegree = 0, heatMost = 1, sunAddsC = 0;
+    // A PERSON'S OWN WAY (ADR-0727; travel.lua `paced`): its speed is times the person's pace (age, gait), and a
+    // minute of it is minded as much as the person minds walking. Walking is.
+    bool paced = false;
     static Real towardMost(Real f, Real most) { return std::clamp(f, std::min(Real(1), most), std::max(Real(1), most)); }
-    Real weightIn(Real rainMmH, Real feelsLikeC) const {
+    Real weightIn(Real rainMmH, Real feelsLikeC, Real sun = 0, Real mindsWalking = 1) const {
         const Real rain = towardMost(1 + rainPerMmH * std::max(Real(0), rainMmH), rainMost);
         const Real cold = towardMost(1 + coldPerDegree * std::max(Real(0), coldBelowC - feelsLikeC), coldMost);
-        return weight * rain * cold;
+        const Real heat = towardMost(1 + heatPerDegree * std::max(Real(0), feelsLikeC + sunAddsC * sun - heatAboveC), heatMost);
+        return weight * rain * cold * heat * (paced ? mindsWalking : Real(1));
     }
+    // ...and SLOWER IN THE HEAT (ADR-0728; travel.lua `heat_pace`): times (1 - heatPacePerDegree x the degrees it feels
+    // above heatPaceAboveC), no slower than heatPaceLeast
+    Real heatPaceAboveC = 99, heatPacePerDegree = 0, heatPaceLeast = 1;
+    Real heatPace(Real feelsLikeC) const {
+        return std::max(heatPaceLeast, 1 - heatPacePerDegree * std::max(Real(0), feelsLikeC - heatPaceAboveC));
+    }
+    Real speedFor(Real pace, Real feelsLikeC = 15) const { return paced ? speed * pace * heatPace(feelsLikeC) : speed; }
     engine::Vec3 colour{1, 1, 1};   // its colour when a plan is drawn
 };
 
@@ -204,6 +218,10 @@ struct TripRequest {
     uint32_t traits = 0;         // what the person has: bit i for TravelCatalog::traits[i]
     // the weather it sets out in (ADR-0611): the rain falling there, mm an hour, and how cold it feels, C
     Real rainMmH = 0, feelsLikeC = 15;
+    Real sun = 0;                // how much sun is on them (0 none .. 1 a clear sky, the sun high: ADR-0727)
+    // THE PERSON (ADR-0727): their walking pace against an adult's 1 (age, gait) and how much they mind a minute on
+    // foot (1 plain; more, they would rather ride)
+    Real walkPace = 1, mindsWalking = 1;
     int maxLegs = kMaxPlanLegs;  // a way needing more legs than this is refused (never more than kMaxPlanLegs)
 };
 
@@ -316,7 +334,8 @@ bool planLeg(const TripNetwork& net, const TravelCatalog& cat, int mode, Vec2 fr
 // leg's real route is found when the leg begins, by whatever carries it out. No route, no road kinds.
 // `roadSlowdown`: how much slower than empty the roads are now (Driving::trafficSlowdown, ADR-0722): a way on the
 // roads is priced at its estimate speed over it -- what the person expects, traffic included.
-TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, Real roadSlowdown = 1);
+TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, Real roadSlowdown = 1, Real walkPace = 1,
+                    Real feelsLikeC = 15);
 
 // Every option, PRICED BY ESTIMATE (estimateLeg; a ride by the timetable and straight walks), and the choice. Nothing is
 // routed: a person sets out choosing only a way, and each leg is routed as it begins (ADR-0689).
