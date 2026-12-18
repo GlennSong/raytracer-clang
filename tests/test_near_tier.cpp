@@ -110,12 +110,10 @@ struct Rig {
                            players, xr, quit, transition, &commands)
             .context(1280, 720, 1280, 720, clock.fixedStep(), 1.0, false);
     }
-    // carsPerLaneKm > 0: the town's ambient traffic for this rig (kTestTraffic below), not the level's
-    explicit Rig(const std::string& level = "brain_lab", bool daysOff = true, float carsPerLaneKm = 0.0f) {
+    explicit Rig(const std::string& level = "brain_lab", bool daysOff = true) {
         if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view,
                                assets, false))
             return;
-        if (carsPerLaneKm > 0.0f) world.each<CitySimConfig>([&](Entity, CitySimConfig& c) { c.carsPerLaneKm = carsPerLaneKm; });
         if (!city.build(world, &assets, nullptr)) return;
         if (citysim::CityBrain* b = city.simMutable().brain(); b && daysOff) b->setDay(false);
         physics.initialize(nullptr);
@@ -417,13 +415,7 @@ constexpr Real kOffLaneKnownWorst = 5;      // s: kSteerBack, the time a car pus
 // Where the player's route starts on ci_town (the crowd test's level since ADR-0671; river_town's before, ADR-0492):
 // the lane nearest downtown's centre, where the town's hubs put its busiest streets
 const Vec2 kCiTownBusy(0, 0);
-// THE TRAFFIC THESE RIGS RUN ci_town WITH: the near tier is about the cars and people round the player, and the rig runs
-// the whole town's driving on one thread at 60 Hz (~29 us a car a tick, #395) -- the level's 10 cars a lane-km (~700) cost
-// over a second a simulated second. 2 a lane-km (~140) still sends cars past the player every few seconds.
-constexpr float kTestTraffic = 2.0f;
-// ...and the cases about the walkers, whose subject is the people: a handful of cars (~9). The driving's look ahead is
-// most of a ci_town rig's time (#395): 2 a lane-km made the near-LOD case 104 s, this 35 s.
-constexpr float kFewCars = 0.1f;
+// (ci_town's cars are its people's own trips since ADR-0730: no cars with nobody in them to thin for a rig)
 // ...and on traffic_lab (its 300 cars that drive round for ever): beside the signalled junction at -270, 0
 const Vec2 kTrafficLabJunction(-270, 0);
 
@@ -515,7 +507,7 @@ TEST_CASE(near_tier_the_kerb_lane_keeps_clear_of_parked_cars) {
 //   list from the Vehicles themselves, not from the city's cars (carsNear asks only the cars on a lane). A Jolt car set
 //   going at a walker with a capsule from behind it, at 12 m/s, throws it: `knock?` counts one more.
 TEST_CASE(near_tier_walkers_near_lod_posed_and_knocked) {
-    Rig rig("ci_town", false, kFewCars);
+    Rig rig("ci_town", false);
     CHECK(rig.ok);
     if (!rig.ok) return;
     citysim::CityWalkerSystem walkers(rig.city, rig.physics);
@@ -698,7 +690,7 @@ TEST_CASE(near_tier_walkers_are_repeatable) {
     const int seconds = std::getenv("RT_REPEAT_SECONDS") ? std::atoi(std::getenv("RT_REPEAT_SECONDS")) : 60;
     const auto runOnce = [seconds](int threads) -> uint64_t {
         engine::sim_phase::setThreads(threads);
-        Rig rig("ci_town", false, kFewCars);
+        Rig rig("ci_town", false);
         CHECK(rig.ok);
         if (!rig.ok) return 0;
         citysim::CityWalkerSystem walkers(rig.city, rig.physics);

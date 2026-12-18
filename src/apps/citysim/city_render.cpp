@@ -345,7 +345,6 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     world.each<engine::CitySimConfig>([&](Entity, engine::CitySimConfig& c) {
         params_.cars = c.cars;
         params_.pedestrians = c.pedestrians;
-        params_.carsPerLaneKm = c.carsPerLaneKm;
         params_.pedsPerKm = c.pedsPerKm;
         params_.maxAmbient = c.maxAmbient;
         params_.nearTarget = c.nearTarget;
@@ -353,15 +352,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // RT_MAX_AMBIENT=<n>: the population cap per class for this run (scale tests on a real level without
         // editing it -- the bake never sees it)
         if (const char* m = std::getenv("RT_MAX_AMBIENT")) params_.maxAmbient = std::max(6, std::atoi(m));
-        // RT_DENSITY_SCALE=<k>: the level's cars per lane-km and walkers per km times k (with RT_MAX_AMBIENT: the
-        // scale runs past what the streets were sized for)
-        if (const char* k = std::getenv("RT_DENSITY_SCALE")) {
-            const double f = std::max(0.01, std::atof(k));
-            params_.carsPerLaneKm *= f;
-            params_.pedsPerKm *= f;
-        }
-        // RT_CARS_SCALE=<k>: cars per lane-km alone times k (the busy-streets A/B: more cars, the same walkers)
-        if (const char* k = std::getenv("RT_CARS_SCALE")) params_.carsPerLaneKm *= std::max(0.01, std::atof(k));
+        // RT_DENSITY_SCALE=<k>: the level's walkers per km times k (with RT_MAX_AMBIENT: the scale runs past what the
+        // streets were sized for). (The cars' density went with ADR-0730: cars are the people's trips.)
+        if (const char* k = std::getenv("RT_DENSITY_SCALE")) params_.pedsPerKm *= std::max(0.01, std::atof(k));
         params_.seed = c.seed;
         params_.hoursPerSecond = c.hoursPerSecond;
         params_.startHour = c.startHour;
@@ -529,12 +522,11 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                  << bySize[3] << ", 4-bed " << bySize[4] << ", 5+ " << bySize[5] << ")"
                  << (hallBeds > 0 ? ", hall beds " + std::to_string(hallBeds) : std::string());
 
-    // DENSITY population (roads-v2.1 4c): -1 counts are computed from the
-    // graph itself — cars per LANE-km of carriageway, walkers per km of
-    // sidewalk (both sides of every street) — so population scales with the
-    // city instead of a flat number tuned for one level.
-    int carCount = params_.cars, pedCount = params_.pedestrians;
-    if (carCount < 0 || pedCount < 0) {
+    // DENSITY population (roads-v2.1 4c): -1 walkers are computed from the graph itself -- walkers per km of sidewalk
+    // (both sides of every street) -- so population scales with the city instead of a flat number tuned for one level.
+    // CARS WITH NOBODY IN THEM: the level's count where nobody lives, none where people do (ADR-0730)
+    int carCount = homeDwellings > 0 ? 0 : std::max(0, params_.cars), pedCount = params_.pedestrians;
+    if (pedCount < 0) {
         // (the road model's streets, each lane of each; and its sidewalk and walkway walks)
         Real laneKm = 0, walkKm = 0;
         for (const engine::ModelStreet& s : roadModel->streets)
@@ -542,15 +534,11 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         for (const engine::Walk& w : roadModel->laneLevel.walks)
             if (w.street != engine::kNoIndex || w.modelWalkway != engine::kNoIndex) walkKm += w.length * 1e-3;
         const int ceiling = std::max(6, params_.maxAmbient);
-        if (carCount < 0)
-            carCount = std::clamp(
-                static_cast<int>(laneKm * params_.carsPerLaneKm), 6, ceiling);
         if (pedCount < 0)
             pedCount = std::clamp(
                 static_cast<int>(walkKm * params_.pedsPerKm), 6, ceiling);
-        LOG_INFO << "[citysim] density population: " << carCount << " cars ("
-                 << laneKm << " lane-km), " << pedCount << " walkers ("
-                 << walkKm << " sidewalk-km)";
+        LOG_INFO << "[citysim] density population: " << pedCount << " walkers (" << walkKm << " sidewalk-km; "
+                 << laneKm << " lane-km of road)";
         // NO MORE PEOPLE THAN HOMES (Glenn, 2026-11-01: "Do a cap for now"). The streets ask for so many; the
         // dwellings and the halls' beds hold so many (planHouseholds, the same draw assignPlaces makes). A density
         // population is cut to what is housed, cars and walkers alike, keeping walkers enough for the children and
@@ -699,7 +687,12 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // ADR-0453), on a level that names a rule set. The sim makes no drivers of its own (the old driving went with
     // ADR-0461): a level with no rule set has no traffic.
     const bool drives = !params_.drivingRules.empty();
+    // CARS WITH NOBODY IN THEM only where nobody lives (ADR-0730; Glenn, 2026-12-18: "retire the roaming cars"): where
+    // people live, every car on the road is one of them going somewhere by the way they chose (travel.lua), and the
+    // buses. The traffic lab, where nobody lives, keeps its count: its cars are how the driving rules are tested.
     const int drivingCars = drives ? carCount : 0;
+    if (drives && homeDwellings > 0 && params_.cars > 0)
+        LOG_INFO << "[citysim] " << params_.cars << " cars with nobody in them asked for, but people live here: their own trips are the traffic";
     if (!drives && carCount > 0)
         LOG_INFO << "[citysim] " << carCount << " cars asked for, but the level names no rule set (citysim.drivingRules): no traffic";
     { const auto tT0 = std::chrono::steady_clock::now();

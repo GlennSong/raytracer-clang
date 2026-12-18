@@ -32862,3 +32862,38 @@ its queue, and every empty direction got its 7 s too. Glenn, 2026-12-18: "start 
 buttons drawn as fixtures (#430). Walk calls work without them.
 
 **Tests.** driving_tests 205/205; brain_tests 27/27.
+
+## ADR-0730 — No cars with nobody in them where people live: the traffic is the people's own trips
+
+**Context.** Measuring the actuated lights (ADR-0729), every one of ci_town's 350 cars on the road turned out to be a
+roaming car: a car with nobody in it, made from the level's `carsPerLaneKm` (5 a lane-km over 69 lane-km), driving round
+for ever (ADR-0453). The town's 1,836 residents made their own trips beside them, mostly on foot. The queues we were
+measuring were the roamers' queues. Glenn, 2026-12-18: "yes, retire the roaming cars and measure again."
+
+**Decision.**
+- A level where people live makes **no car with nobody in it**. Every car on its roads is a resident's trip, by the way
+  they chose (travel.lua), or a bus. A level that still asks for some (`cars` > 0) is told so in the log.
+- A level where nobody lives (the traffic lab) keeps its authored `cars`: they are how the driving rules are tested.
+- The density of such cars is gone: `CitySimConfig::carsPerLaneKm`, its loader line, `CityRenderParams::carsPerLaneKm`,
+  `RT_CARS_SCALE`, and RT_DENSITY_SCALE's share of it. The key is deleted from the 8 levels that set it (a level that
+  still states it loads, and nothing reads it). The lot pass never read it (`kLotCitysimFields`), so no bake changes.
+- `cars` now defaults to 0. Walkers by density (`pedsPerKm`) and `maxAmbient` are unchanged.
+- The near-tier and bus-ride rigs thinned the roamers for speed; they now run the town as it is.
+
+**Measured** (ci_town, 07:45–12:42 at 6×, against the same run with roamers and actuated lights):
+
+| | roamers (350) | people's trips only |
+|---|---|---|
+| cars moving at once | 123–325 | 0–7 |
+| cars waiting | 14–231 | 2–12 |
+| longest queue | 2–95 | 1–10 |
+| car share of trips | 3.4% | 5.4% |
+
+The car share rose because the roads are empty: the car estimate counts busy roads (ADR-0722). Walking is still 77%.
+Why so few cars, measured from the people: 497 household cars, but only 294 have a kerb space and are made at all;
+a car is offered only on a trip from home; one car serves a household. Parking is the choke point, not the choice:
+issue #431 (driveways, lots, garages, kerb cuts).
+
+**Left for later.** Traffic from outside the town (visitors, deliveries, through-traffic) as people and data rows.
+
+**Tests.** driving_tests 205/205; brain_tests 27/27; test_near_tier 7/7; test_bus_ride_level 4/4.

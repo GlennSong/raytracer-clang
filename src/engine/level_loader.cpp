@@ -6438,7 +6438,8 @@ bool LevelLoader::load(const std::string& path,
         cfg.pedDemoteRadius = cs.value("pedDemoteRadius", cfg.pedDemoteRadius);
         cfg.localHz = cs.value("localHz", cfg.localHz);
         cfg.adaptiveRate = cs.value("adaptiveRate", cfg.adaptiveRate);
-        cfg.carsPerLaneKm = cs.value("carsPerLaneKm", cfg.carsPerLaneKm);
+        // (carsPerLaneKm: ADR-0730, the density of cars with nobody in them, is gone; a level that still sets it loads as
+        //  before and nothing reads it)
         cfg.pedsPerKm = cs.value("pedsPerKm", cfg.pedsPerKm);
         cfg.maxAmbient = cs.value("maxAmbient", cfg.maxAmbient);
         cfg.nearTarget = cs.value("nearTarget", cfg.nearTarget);

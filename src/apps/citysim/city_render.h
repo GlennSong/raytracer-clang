@@ -36,9 +36,8 @@ namespace citysim {
 // pose-bake logic is unit-tested headless; mesh upload is the only part that
 // needs the AssetManager (skipped, with null mesh handles, when absent).
 struct CityRenderParams {
-    int cars = 40;          // -1 = by density (carsPerLaneKm over the nav)
+    int cars = 0;           // cars with nobody in them: only where nobody lives (ADR-0730)
     int pedestrians = 40;   // -1 = by density (pedsPerKm over the sidewalks)
-    Real carsPerLaneKm = 10.0;
     Real pedsPerKm = 6.0;
     // Ceiling on each density-derived count (CitySimConfig::maxAmbient). The
     // bridge used to clamp at a literal 400, which halved metro v2: its own

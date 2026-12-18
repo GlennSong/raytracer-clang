@@ -1229,9 +1229,10 @@ struct CitySimConfig {
     // citysim bridge computes counts from the built nav graph's lane-km /
     // sidewalk-km, so a metropolis is busy and a hamlet is quiet from the
     // same recipe. Flat counts remain as overrides.
-    int cars = 40;
+    // CARS THAT DRIVE ROUND FOR EVER, with nobody in them (ADR-0730): only on a level where nobody lives (the traffic
+    // lab). Where people live, every car on the road is someone's trip, by the way they chose (and the buses).
+    int cars = 0;
     int pedestrians = 40;
-    float carsPerLaneKm = 10.0f;   // density mode: ambient cars per lane-km
     float pedsPerKm = 6.0f;        // density mode: walkers per sidewalk-km
     // (The old driving's buses and cabs are gone, ADR-0460: busRoutes, busStops, buses, busMaxWalk, busService,
     // busCommuteShare, taxiFraction, hailChance and hailMinMetres in a level file are not read.)

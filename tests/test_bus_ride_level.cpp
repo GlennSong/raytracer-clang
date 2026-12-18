@@ -116,9 +116,7 @@ struct Rig {
         if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view, assets,
                                false))
             return;
-        // the town's ambient cars thinned to a handful (0.1 a lane-km, from 10: ~9 cars): the buses are what is ridden,
-        // and the driving's look ahead over every car of the town is most of a ci_town rig's time (#395)
-        world.each<CitySimConfig>([](Entity, CitySimConfig& c) { c.carsPerLaneKm = 0.1f; });
+        // (no cars with nobody in them to thin since ADR-0730: the town's cars are its people's trips, and the buses)
         if (!city.build(world, &assets, nullptr)) return;
         pad.connected = true;
         actions.bindAxis("cam_forward", GamepadAxis::LeftY, -1.0);   // (CameraSystem's movement axes, as the trace test)

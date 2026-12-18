@@ -10,7 +10,6 @@
     "busStops": 16,
     "buses": 0,
     "cars": -1,
-    "carsPerLaneKm": 5.0,
     "debugWidgets": false,
     "detailDistance": 300,
     "dormancy": true,
