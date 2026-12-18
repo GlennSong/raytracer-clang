@@ -128,6 +128,13 @@ bool readLightTiming(const RuleSet& rules, LightTiming& out, std::string* why) {
     const Number* walkSpeed = rules.findNumber(kNumberWalkClearanceSpeed);
     out.walkInterval = walk ? static_cast<Real>(walk->value) : Real(0);
     out.walkClearanceSpeed = walkSpeed ? static_cast<Real>(walkSpeed->value) : Real(0);
+    // (lights that answer the traffic, ADR-0729, where the rule set states them)
+    const Number* passage = rules.findNumber(kNumberGreenPassage);
+    const Number* most = rules.findNumber(kNumberGreenMost);
+    const Number* detect = rules.findNumber(kNumberSignalDetect);
+    out.passage = passage ? static_cast<Real>(passage->value) : Real(0);
+    out.greenMost = most ? static_cast<Real>(most->value) : Real(0);
+    out.detectDistance = detect ? static_cast<Real>(detect->value) : Real(0);
     return true;
 }
 
@@ -154,6 +161,8 @@ void timeSignalProgrammes(const engine::RoadModel& model, const RoadRules& roadR
     counts.shortestCycle = counts.longestCycle = 0;
     counts.waitInsidePoints = counts.waitInsideDropped = 0;
     for (ConnectorRules& cr : row.paths) cr.waitInsideAt = engine::kNoWaitInside;
+    row.clears.clear();
+    row.live.assign(row.junctions.size(), LiveSignal());
     // The green wave's direction on the plan (east is +x, north is -y), as a unit vector; none when it has no length.
     const Real waveLength = std::sqrt(t.waveEast * t.waveEast + t.waveNorth * t.waveNorth);
     const bool wave = waveLength > 0 && t.waveSpeed > 0;
@@ -175,6 +184,9 @@ void timeSignalProgrammes(const engine::RoadModel& model, const RoadRules& roadR
             yellowOf[i] = yellowSeconds(t, approach, grade);
             allRedOf[i] = allRedSeconds(t, clearDistance(roads, c), approach);
         }
+        // (kept: any change of phase clears what loses its green by these, ADR-0729)
+        jr.clears = engine::Range{static_cast<uint32_t>(row.clears.size()), jn.connectors.count};
+        for (uint32_t i = 0; i < jn.connectors.count; ++i) row.clears.push_back({yellowOf[i], allRedOf[i]});
         Real lost = 0;
         for (uint32_t ph = 0; ph < n; ++ph) {
             Phase& p = row.phases[jr.phases.first + ph];
@@ -251,6 +263,14 @@ void timeSignalProgrammes(const engine::RoadModel& model, const RoadRules& roadR
             const Real shift = std::fmod(reached - wavedStarts, jr.cycle);
             jr.offset = shift < 0 ? shift + jr.cycle : shift;
         }
+        // LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729): where its control says so and the rule set states their numbers, its
+        // controller begins in the first phase's green, at its shortest
+        jr.actuated = jr.actuated && t.actuates();   // (the control's timing: buildRightOfWay)
+        if (jr.actuated) {
+            LiveSignal& L = row.live[j];
+            L.now = LiveStage{0, n > 1 ? 1u : 0u, Stage::Green, 0.0, static_cast<double>(t.greenShortest)};
+            L.maxEnd = static_cast<double>(std::max(t.greenShortest, t.greenMost));
+        }
         ++counts.junctionsTimed;
         counts.shortestCycle = counts.junctionsTimed == 1 ? jr.cycle : std::min(counts.shortestCycle, jr.cycle);
         counts.longestCycle = std::max(counts.longestCycle, jr.cycle);
@@ -293,11 +313,188 @@ void timeSignalProgrammes(const engine::RoadModel& model, const RoadRules& roadR
 
 // ---- At any moment ---------------------------------------------------------------------------------------------------
 
+// ---- Lights that answer the traffic (ADR-0729) -------------------------------------------------------------------------
+
+namespace {
+
+// THE CHANGE FROM PHASE `from` TO PHASE `to`: the yellow and all-red of the movements losing their green (green in
+// `from`, not in `to`), the longest of each; 0 and 0 when none does.
+void clearanceBetween(const RightOfWay& row, const JunctionRules& jr, uint32_t from, uint32_t to, Real& yellow, Real& allRed) {
+    yellow = allRed = 0;
+    for (uint32_t i = 0; i < jr.clears.count; ++i) {
+        if (lightIn(row, jr, from, i) != Light::Green || lightIn(row, jr, to, i) == Light::Green) continue;
+        const std::pair<Real, Real>& c = row.clears[jr.clears.first + i];
+        yellow = std::max(yellow, c.first);
+        allRed = std::max(allRed, c.second);
+    }
+}
+
+// The crosswalks' longest walk + clearance, and longest clearance, among those walking in phase `ph`.
+void walksOf(const RightOfWay& row, const JunctionRules& jr, uint32_t ph, Real& walkAndClear, Real& clear) {
+    walkAndClear = clear = 0;
+    for (uint32_t k = jr.walks.first; k < jr.walks.end() && k < row.walks.size(); ++k) {
+        const WalkSignalRules& wc = row.walks[k];
+        if (!(wc.walk > 0) || row.walkPhases[wc.phases.first + ph] == 0) continue;
+        walkAndClear = std::max(walkAndClear, wc.walk + wc.clearance);
+        clear = std::max(clear, wc.clearance);
+    }
+}
+
+// What an actuated junction shows at `t`: from its history before its stage began, from its stage, and after it, as
+// things stand (the green ends at its end now; the next phase is green its shortest, and then holds).
+SignalNow liveAt(const RightOfWay& row, const JunctionRules& jr, const LiveSignal& L, const LightTiming* t, double at) {
+    SignalNow s;
+    s.running = true;
+    const auto from = [&](const LiveStage& st) {
+        s.phase = st.phase;
+        s.next = st.next;
+        s.stage = st.stage;
+        s.into = static_cast<Real>(at - st.start);
+        s.remaining = static_cast<Real>(std::max(0.0, st.end - at));
+        return s;
+    };
+    if (at < L.now.start) {
+        for (int k = L.historyCount - 1; k >= 0; --k)
+            if (at >= L.history[k].start) return from(L.history[k]);
+        if (L.historyCount > 0) return from(L.history[0]);
+        LiveStage first = L.now;   // (before anything was recorded: as it began)
+        first.start = at;
+        return from(first);
+    }
+    if (at < L.now.end || L.now.phase == L.now.next) return from(L.now);
+    // after the stage, as things stand
+    LiveStage st = L.now;
+    for (int step = 0; step < 4; ++step) {
+        Real yellow = 0, allRed = 0;
+        clearanceBetween(row, jr, st.phase, st.next, yellow, allRed);
+        LiveStage nx = st;
+        nx.start = st.end;
+        if (st.stage == Stage::Green && yellow > 0) {
+            nx.stage = Stage::Yellow;
+            nx.end = nx.start + yellow;
+        } else if (st.stage != Stage::AllRed && allRed > 0 && !(st.stage == Stage::Green && yellow > 0)) {
+            nx.stage = Stage::AllRed;
+            nx.end = nx.start + allRed;
+        } else {
+            nx.phase = st.next;
+            nx.next = st.next;   // (what it changes to after is not known yet: it holds)
+            nx.stage = Stage::Green;
+            nx.end = nx.start + (t ? t->greenShortest : Real(0));
+        }
+        st = nx;
+        if (at < st.end || st.phase == st.next) return from(st);
+    }
+    return from(st);
+}
+
+}  // namespace
+
+uint32_t greenPhases(const RightOfWay& row, uint32_t junction, uint32_t indexInJunction) {
+    if (junction >= row.junctions.size()) return 0;
+    const JunctionRules& jr = row.junctions[junction];
+    uint32_t bits = 0;
+    for (uint32_t ph = 0; ph < jr.phases.count && ph < 32; ++ph)
+        if (lightIn(row, jr, ph, indexInJunction) == Light::Green) bits |= 1u << ph;
+    return bits;
+}
+
+uint32_t walkPhasesOf(const RightOfWay& row, uint32_t walk) {
+    if (walk >= row.walks.size()) return 0;
+    const WalkSignalRules& wc = row.walks[walk];
+    if (wc.junction >= row.junctions.size()) return 0;
+    uint32_t bits = 0;
+    for (uint32_t ph = 0; ph < row.junctions[wc.junction].phases.count && ph < 32; ++ph)
+        if (row.walkPhases[wc.phases.first + ph] != 0) bits |= 1u << ph;
+    return bits;
+}
+
+void stepSignals(RightOfWay& row, const LightTiming& t, const SignalCalls& calls, double now) {
+    for (uint32_t j = 0; j < row.junctions.size() && j < row.live.size(); ++j) {
+        const JunctionRules& jr = row.junctions[j];
+        if (!jr.actuated || !jr.running()) continue;
+        LiveSignal& L = row.live[j];
+        const uint32_t n = std::min<uint32_t>(jr.phases.count, 32);
+        const uint32_t called = j < calls.phases.size() ? calls.phases[j] : 0;
+        const bool holding = j < calls.holding.size() && calls.holding[j] != 0;
+        const uint32_t walkers = j < calls.walkers.size() ? calls.walkers[j] : 0;
+        // the next phase: the first called after this one, in order (none called: it rests in this one)
+        const auto nextCalled = [&](uint32_t from) {
+            for (uint32_t k = 1; k <= n; ++k) {
+                const uint32_t q = (from + k) % n;
+                if (q != from && (called >> q & 1u)) return q;
+            }
+            return from;
+        };
+        // A GREEN HELD by a car still coming: at least `passage` more, to its longest (with a walk served, the walk's
+        // clearance more, so its flashing never turns back to walk; once in it, held no more)
+        if (L.now.stage == Stage::Green) {
+            L.now.next = nextCalled(L.now.phase);
+            Real walkAndClear = 0, clear = 0;
+            if (L.walkServed) walksOf(row, jr, L.now.phase, walkAndClear, clear);
+            if (L.walkServed && L.now.end - now <= clear) L.committed = true;
+            if (holding && !L.committed)
+                L.now.end = std::max(L.now.end, std::min(L.maxEnd, now + static_cast<double>(t.passage + clear)));
+            // (resting -- nothing else called -- the green goes on past its end: the first call ends it at once)
+        }
+        for (int guard = 0; guard < 6 && now >= L.now.end && L.now.next != L.now.phase; ++guard) {
+            Real yellow = 0, allRed = 0;
+            clearanceBetween(row, jr, L.now.phase, L.now.next, yellow, allRed);
+            // (a green that rested past its end ends now, when it is decided -- never in the past)
+            if (L.now.stage == Stage::Green) L.now.end = std::max(L.now.end, now);
+            L.push(L.now);
+            LiveStage nx = L.now;
+            nx.start = L.now.end;
+            if (L.now.stage == Stage::Green && yellow > 0) {
+                nx.stage = Stage::Yellow;
+                nx.end = nx.start + yellow;
+            } else if (L.now.stage != Stage::AllRed && allRed > 0) {
+                nx.stage = Stage::AllRed;
+                nx.end = nx.start + allRed;
+            } else {
+                // THE NEXT GREEN: its shortest (a walker's walk and clearance, where one called it), to its longest
+                nx.phase = L.now.next;
+                nx.stage = Stage::Green;
+                L.walkServed = (walkers >> nx.phase & 1u) != 0;
+                L.committed = false;
+                Real walkAndClear = 0, clear = 0;
+                if (L.walkServed) walksOf(row, jr, nx.phase, walkAndClear, clear);
+                const Real shortest = std::max(t.greenShortest, walkAndClear);
+                nx.end = nx.start + static_cast<double>(shortest);
+                L.maxEnd = nx.start + static_cast<double>(std::max(shortest, t.greenMost));
+                nx.next = nextCalled(nx.phase);
+            }
+            L.now = nx;
+        }
+    }
+}
+
+std::string signalLine(const RightOfWay& row, uint32_t junction, double now) {
+    if (junction >= row.junctions.size()) return "no junction " + std::to_string(junction);
+    const JunctionRules& jr = row.junctions[junction];
+    std::string s = "junction " + std::to_string(junction) + ": ";
+    if (!jr.running()) return s + "no lights running";
+    const SignalNow n = signalAt(row, engine::JunctionId(junction), now);
+    const char* stage = n.stage == Stage::Green ? "green" : n.stage == Stage::Yellow ? "yellow" : "all-red";
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "%s, %u phases, phase %u %s %.1f s in, %.1f s left as it stands, next %u",
+                  jr.actuated ? "actuated" : "fixed", jr.phases.count, n.phase, stage, static_cast<double>(n.into),
+                  static_cast<double>(n.remaining), n.next);
+    s += buf;
+    if (jr.actuated && junction < row.live.size()) {
+        const LiveSignal& L = row.live[junction];
+        std::snprintf(buf, sizeof buf, "; longest to %.1f s; walk %s", L.maxEnd - L.now.start,
+                      L.walkServed ? (L.committed ? "served, clearing" : "served") : "not called");
+        s += buf;
+    }
+    return s;
+}
+
 SignalNow signalAt(const RightOfWay& row, engine::JunctionId junction, double now) {
     SignalNow s;
     if (!junction.valid() || junction.index >= row.junctions.size()) return s;
     const JunctionRules& jr = row.junctions[junction.index];
     if (!jr.running()) return s;
+    if (jr.actuated && junction.index < row.live.size()) return liveAt(row, jr, row.live[junction.index], nullptr, now);
     double tau = std::fmod(now - static_cast<double>(jr.offset), static_cast<double>(jr.cycle));
     if (tau < 0) tau += jr.cycle;
     s.running = true;
@@ -309,6 +506,7 @@ SignalNow signalAt(const RightOfWay& row, engine::JunctionId junction, double no
             continue;
         }
         s.phase = ph;
+        s.next = (ph + 1) % jr.phases.count;
         if (tau < p.green) {
             s.stage = Stage::Green;
             s.into = static_cast<Real>(tau);
@@ -343,7 +541,7 @@ Lamp lampAt(const engine::LaneGraph& roads, const RightOfWay& row, engine::PathI
     const uint32_t i = row.paths[connector.index].indexInJunction;
     const Light mine = lightIn(row, jr, s.phase, i);
     if (s.stage == Stage::Green || mine != Light::Green) return lampOf(mine);
-    const Light next = lightIn(row, jr, (s.phase + 1) % jr.phases.count, i);
+    const Light next = lightIn(row, jr, s.next, i);
     if (next == Light::Green) return Lamp::Green;   // green in the next phase too: it stays green
     if (s.stage == Stage::Yellow) return Lamp::Yellow;
     return next == Light::RedMayTurn ? Lamp::RedMayTurn : Lamp::Red;
@@ -408,6 +606,13 @@ WalkSignal walkAt(const RightOfWay& row, uint32_t walk, double now) {
     const uint32_t n = jr.phases.count;
     const auto walks = [&](uint32_t ph) { return row.walkPhases[wc.phases.first + ph] != 0; };
     if (!walks(s.phase)) return WalkSignal::DontWalk;
+    // AN ACTUATED JUNCTION (ADR-0729): it walks only in a green begun for a walker, until its clearance before the green
+    // ends as things stand (the controller holds that green no longer once it is in it)
+    if (jr.actuated && wc.junction < row.live.size()) {
+        const LiveSignal& L = row.live[wc.junction];
+        if (s.stage != Stage::Green || !L.walkServed || s.phase != L.now.phase) return WalkSignal::DontWalk;
+        return s.remaining > wc.clearance ? WalkSignal::Walk : WalkSignal::Flashing;
+    }
     // how long until its run's last green ends
     const Phase& cur = row.phases[jr.phases.first + s.phase];
     const Real into = s.stage == Stage::Green ? s.into : s.stage == Stage::Yellow ? cur.green + s.into : cur.green + cur.yellow + s.into;

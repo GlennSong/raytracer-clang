@@ -87,7 +87,13 @@ rule_set = {
                  { name = "an oncoming lane to cross", opposing_lanes = 1,
                    source = "[~] Glenn's default (2026-11-17): protected then permissive wherever a far turn gives way, after FHWA Traffic Signal Timing Manual 2008 (FHWA-HOP-08-024) section 4.3.6, which lists the factors without a single rule" },
                },
-               turn_on_red = { movement = "near_turn", after = "full_stop" }, when_dark = "all_way_stop" },
+               turn_on_red = { movement = "near_turn", after = "full_stop" }, when_dark = "all_way_stop",
+               -- LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729; Glenn, 2026-12-18: "start the signal system"): each junction's
+               -- controller serves the phases its cars and walkers call -- a phase nobody waits for is passed over, a
+               -- green with cars still coming is held (green_passage), to green_most -- instead of the clock's equal
+               -- shares, which gave each of five phases 7 s a minute however long its queue (a 70-car queue in ci_town).
+               -- "fixed" keeps the clock's programme and its green wave.
+               timing = "actuated" },
     -- AN ALL-WAY STOP: everyone stops at the line; then whoever got there first goes; of two arriving together, the one
     -- coming from the other's kerb side; then by movement. Source: CVC 22450 (a) (stop at the limit line of a stop
     -- sign), 21800 (a), (c) (the first to arrive; at an all-way stop, of two arriving together, yield to the vehicle on
@@ -229,6 +235,13 @@ rule_set = {
     -- traffic counts to share it by), held between these.
     green_shortest = { 7.0, unit = "s", source = "[~] a guess to tune: a short minimum green that still lets a few queued cars away" },
     green_longest = { 30.0, unit = "s", source = "[~] a guess to tune" },
+    -- LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729; a control's `timing = "actuated"`): a car within the detection distance of
+    -- its line calls its phase; one still coming on a green holds it the passage time more, to the longest. Fully
+    -- actuated control (FHWA Traffic Signal Timing Manual 2008, chapter 5: passage time ~2-4 s with stop-line and
+    -- advance detection; maximum green ~30-60 s on arterials). [~ the values are the manual's ranges' middles]
+    green_passage = { 3.0, unit = "s", source = "FHWA Traffic Signal Timing Manual 2008 section 5.3: passage time ~2-4 s (cited from memory)" },
+    green_most = { 40.0, unit = "s", source = "FHWA Traffic Signal Timing Manual 2008 section 5.3: maximum green ~30-60 s on arterials (cited from memory)" },
+    signal_detect_distance = { 40, unit = "m", source = "[~] a guess to tune: about where an advance loop sits on a 30 mph street (some 3 s out)" },
     signal_cycle = { 40.0, unit = "s",
       source = "[~] (once in the deleted signals.lua, ADR-0456): keep a two-phase cycle short, so one red's queue fits a small city block" },
     -- THE GREEN WAVE: each junction's cycle starts as much later as a car at this speed takes to drive to it from the

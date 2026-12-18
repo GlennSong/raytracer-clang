@@ -85,6 +85,10 @@ constexpr const char* kNumberWaveNorth = "signal_wave_north";                // 
 // show nothing): the walk interval, and the walking speed the clearance is timed at (crossing length / speed).
 constexpr const char* kNumberWalkInterval = "walk_interval";                 // s
 constexpr const char* kNumberWalkClearanceSpeed = "walk_clearance_speed";    // m/s
+// LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729), read when the rule set states them
+constexpr const char* kNumberGreenPassage = "green_passage";                 // s: a car near the line holds a green this long
+constexpr const char* kNumberGreenMost = "green_most";                       // s: an actuated green's longest
+constexpr const char* kNumberSignalDetect = "signal_detect_distance";        // m: a car this near its line calls
 // The name the light clock reads the rule set under, in the problems buildRoadRules reports.
 constexpr const char* kLightClockReaderName = "the light clock (traffic lights' programmes and the yellow)";
 
@@ -101,7 +105,38 @@ struct LightTiming {
     Real waveSpeed = 0, waveEast = 0, waveNorth = 0;
     Real walkInterval = 0, walkClearanceSpeed = 0;   // 0: the rule set states no walks
     bool walks() const { return walkInterval > 0 && walkClearanceSpeed > 0; }
+    // LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729), read when the rule set states them: how long a car near the line keeps
+    // a green going (the "passage" or gap time), the longest green, and how far from the line a car calls its phase
+    Real passage = 0, greenMost = 0, detectDistance = 0;
+    bool actuates() const { return passage > 0 && greenMost > 0 && detectDistance > 0; }
 };
+
+// ---- Lights that answer the traffic (ADR-0729) -----------------------------------------------------------------------
+
+// WHAT CALLS AN ACTUATED JUNCTION this tick: per junction (by id), the phases asked for (bit per phase: a car within the
+// detection distance of its line whose movement is green in it, or a walker waiting at a crosswalk that walks in it),
+// whether a car is still coming on a movement green now (it holds the green), and the phases a walker asked for.
+struct SignalCalls {
+    std::vector<uint32_t> phases;
+    std::vector<uint8_t> holding;
+    std::vector<uint32_t> walkers;
+    void reset(std::size_t junctions) {
+        phases.assign(junctions, 0);
+        holding.assign(junctions, 0);
+        walkers.assign(junctions, 0);
+    }
+};
+// Moves every actuated junction's controller on to `now`: a green held by a car still coming lasts at least `passage`
+// more (to its longest); one no longer held, past its shortest, ends when another phase is called -- the next called
+// phase after it, in order -- through the yellow and all-red of what loses its green; with nothing else called it rests
+// green. A green begun for a walker lasts the walk and its clearance at least, and is held no more once in it.
+void stepSignals(RightOfWay& row, const LightTiming& t, const SignalCalls& calls, double now);
+// The phases movement `connector` (index in its junction) is green in, as bits.
+uint32_t greenPhases(const RightOfWay& row, uint32_t junction, uint32_t indexInJunction);
+// The phases crosswalk walk signal `walk` walks in, as bits.
+uint32_t walkPhasesOf(const RightOfWay& row, uint32_t walk);
+// "junction 59: actuated, phase 2 green 4.1 s of at least 7.0 (longest 40.0), next 3; calls 0b01010" (signals?)
+std::string signalLine(const RightOfWay& row, uint32_t junction, double now);
 
 // Adds the light clock as a reader of the numbers it needs. A host that wants lights to run registers it (after reading
 // the rule set); one that does not gets dark lights (when_dark). False (with the reason) when it was registered already.
@@ -132,11 +167,13 @@ void timeSignalProgrammes(const engine::RoadModel& model, const RoadRules& roadR
 
 // ---- At any moment: pure functions of the clock --------------------------------------------------------------------
 
-// WHERE A JUNCTION'S PROGRAMME IS.
-enum class Stage : uint8_t { Green, Yellow, AllRed };
+// WHERE A JUNCTION'S PROGRAMME IS (Stage: right_of_way.h). An actuated junction's (ADR-0729) is its controller's:
+// what it was in, a moment ago, from its history; what it will be, from where it is now, its green ending as things
+// stand (a lower bound: more cars may lengthen it) and the next phase its shortest green.
 struct SignalNow {
     bool running = false;   // the junction has a timed programme; otherwise nothing below means anything
     uint32_t phase = 0;     // the phase whose green, yellow or all-red it is in
+    uint32_t next = 0;      // the phase it changes to (a fixed programme: the one after it)
     Stage stage = Stage::Green;
     Real into = 0;          // seconds since this stage began
     Real remaining = 0;     // seconds until it ends

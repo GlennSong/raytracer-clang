@@ -3099,6 +3099,14 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
     // each is into its agent); with none handed over it ticks an empty world.
     if (drivingV2_) {
         if (beforeDriving_) beforeDriving_(*drivingV2_);   // (where the cars physics carries really are: ADR-0447)
+        {   // (walkers waiting at a kerb call the lights that answer the traffic: ADR-0729)
+            std::vector<uint32_t> waiting;
+            for (const Agent& a : agents_)
+                if (a.moving && a.crosswalkAt >= 0 && !a.onCrosswalk) waiting.push_back(static_cast<uint32_t>(a.crosswalkAt));
+            std::sort(waiting.begin(), waiting.end());
+            waiting.erase(std::unique(waiting.begin(), waiting.end()), waiting.end());
+            drivingV2_->setWalkCalls(std::move(waiting));
+        }
         if (drivingV2_->thingStep()) {   // (what stands on the roads: ADR-0451)
             thingsForDriving(thingsScratch_);
             drivingV2_->setThingsOnRoad(thingsScratch_);

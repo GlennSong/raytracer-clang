@@ -41,6 +41,11 @@ void Driving::tick(Real dt) {
     tickParts_.lists += lap(t);
     if (hasRules_ && roads_ && dt > 0) {
         step_ = dt;
+        // (lights that answer the traffic move on first, so every reader this tick reads one state: ADR-0729)
+        if (lightsRun_ && !rightOfWay_.live.empty()) {
+            callSignals();
+            stepSignals(rightOfWay_, lightTiming_, signalCalls_, clockSeconds_);
+        }
         plan();   // (times its own parts)
         t = std::chrono::steady_clock::now();
         if (listsStale_ && roads_) rebuildPathLists(*roads_, vehicleClasses_, cars_, pathLists_);   // (a lane change began)
@@ -63,6 +68,46 @@ void Driving::tick(Real dt) {
     ++tickCount_;
     clockSeconds_ += dt;
     if (measurements_) measurements_->observe(*this);   // it only watches
+}
+
+// ---- WHAT CALLS THE LIGHTS (ADR-0729) -----------------------------------------------------------------------------------
+// Every driven car's next line ahead, within the detection distance at an actuated junction, calls the phases its
+// movement is green in; one whose movement is green now holds that green (a loop in the road at the line and one
+// upstream, as the lab has every car's place: no detector is modelled). Every walker the host handed in calls the
+// phases its crosswalk walks in.
+void Driving::callSignals() {
+    signalCalls_.reset(rightOfWay_.junctions.size());
+    findTripsOfRecords();   // (each car's trip, as plan() finds them: the cars may have changed since the last tick)
+    const Real detect = lightTiming_.detectDistance;
+    for (std::size_t i = 0; i < cars_.size(); ++i) {
+        const Car& c = cars_[i];
+        const Trip* t = trips_.get(tripOfRecord_[i]);
+        if (!c.driven || !t) continue;
+        const JunctionPlans& plans = t->junctions;
+        for (std::size_t k = 0; k < plans.count; ++k) {
+            const JunctionPlan& p = plans.plans[k];
+            if (!(p.startOdometer > c.odometer - 0.5) || !p.connector.valid() || !p.junction.valid()) continue;
+            if (p.startOdometer - c.odometer > detect) break;
+            const uint32_t j = p.junction.index;
+            if (j >= rightOfWay_.junctions.size() || !rightOfWay_.junctions[j].actuated) break;
+            if (p.connector.index >= rightOfWay_.paths.size()) break;
+            const uint32_t green = greenPhases(rightOfWay_, j, rightOfWay_.paths[p.connector.index].indexInJunction);
+            signalCalls_.phases[j] |= green;
+            const SignalNow s = signalAt(rightOfWay_, p.junction, clockSeconds_);
+            if (s.stage == Stage::Green && (green >> s.phase & 1u)) signalCalls_.holding[j] = 1;
+            break;   // (its next line only)
+        }
+    }
+    for (const uint32_t cw : walkCalls_) {
+        if (cw >= rightOfWay_.walkOfCrosswalk.size()) continue;
+        const uint32_t w = rightOfWay_.walkOfCrosswalk[cw];
+        if (w >= rightOfWay_.walks.size()) continue;
+        const uint32_t j = rightOfWay_.walks[w].junction;
+        if (j >= rightOfWay_.junctions.size() || !rightOfWay_.junctions[j].actuated) continue;
+        const uint32_t bits = walkPhasesOf(rightOfWay_, w);
+        signalCalls_.phases[j] |= bits;
+        signalCalls_.walkers[j] |= bits;
+    }
 }
 
 // ---- CONTACT AND CRASHES (sitting 7) -----------------------------------------------------------------------------------

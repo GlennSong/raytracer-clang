@@ -1212,6 +1212,10 @@ void Application::registerCityVerbs() {
     commandTable.add("waiting?", "waiting?",
                      "Who is waiting for whom in the new driving model: counts, loops, the longest queue and its head.",
                      unanswered("a CityWalkerSystem: play mode on a city level"));
+    // `signals?`: the traffic lights, fixed and actuated (ADR-0729)
+    commandTable.add("signals?", "signals? [junction id]",
+                     "The traffic lights in the new driving model: how many junctions have lights and how many answer the traffic; each one's phase, stage, time left and next phase (one junction with an id).",
+                     unanswered("a CityWalkerSystem: play mode on a city level"));
     // `lanegraph?`: the road the driving drives on
     commandTable.add("lanegraph?", "lanegraph?",
                      "The new driving model's lane graph: paths, sections, junctions, connectors, refused turns, how much a car can get round, and whether it came from the cache or was built.",

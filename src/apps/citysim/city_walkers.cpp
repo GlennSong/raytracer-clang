@@ -1179,6 +1179,23 @@ void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
             const driving::Driving* d = city_.sim().drivingV2();
             return "ok " + (d ? oneLine(d->describeWaiting(d->waitReport())) : std::string(kDrivingV2Off));
         });
+        // `signals? [junction]`: the traffic lights (ADR-0729) -- how many junctions have lights, fixed and actuated; with a
+        // junction id, its controller (or its fixed programme) in one line; alone, every lit junction's line
+        answerSignals_ = ctx.commands->bind("signals?", "CityWalkerSystem", [this](const engine::ControlCommand& cmd) -> std::string {
+            const driving::Driving* d = city_.sim().drivingV2();
+            if (!d) return std::string("ok ") + kDrivingV2Off;
+            if (!cmd.args.empty()) return "ok " + d->signalLine(static_cast<uint32_t>(std::strtoul(cmd.args[0].c_str(), nullptr, 10)));
+            const driving::RightOfWay& row = d->rightOfWay();
+            int lit = 0, actuated = 0;
+            std::string lines;
+            for (uint32_t j = 0; j < row.junctions.size(); ++j) {
+                if (!row.junctions[j].running()) continue;
+                ++lit;
+                actuated += row.junctions[j].actuated ? 1 : 0;
+                lines += " | " + d->signalLine(j);
+            }
+            return "ok " + std::to_string(lit) + " junctions with lights, " + std::to_string(actuated) + " actuated" + lines;
+        });
         // `lanegraph?`: the level's road model the sim holds (its people walk and its cars drive on its lane level) -- the
         // load's own line: what it holds, and whether it came from the cache or was built (and how long that took). Every
         // lanes level has one, whether or not it drives (ADR-0480).

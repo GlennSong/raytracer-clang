@@ -32816,3 +32816,49 @@ weather at all.
 
 **Tests.** test_weather_sim (the heat index against the NWS table), test_agent_goals (energy's heat drain and its
 exemptions), test_trip_plan, test_city_sim, test_city_goals.
+
+## ADR-0729 — Traffic lights that answer the traffic: one signal system, fixed or actuated per control
+
+**Why.** Measuring ci_town on 2026-12-17, 210-225 of its 359 cars stood at once, and one red-light queue reached 70.
+Every junction's lights ran the clock's fixed programme: a 40 s target cycle shared equally between its phases with no
+traffic counts. At a five-phase junction the yellows and all-reds take most of that, so each green is clamped up to its
+7 s shortest and the cycle stretches to about 60 s. Each direction got 7 s of green a minute, 3-4 cars, however long
+its queue, and every empty direction got its 7 s too. Glenn, 2026-12-18: "start the signal system".
+
+**What.**
+- **One signal system, the timing kind as data.** A control row with lights says `timing = "fixed"` (the default: the
+  clock's programme and its green wave, ADR-0406) or `timing = "actuated"`. The lab's `signal` control is actuated. The
+  junction table keeps each junction's kind (`JunctionRules::actuated`, from its control in `buildRightOfWay`). The
+  light clock keeps it only where the rule set states the three numbers: `green_passage` (3 s), `green_most` (40 s)
+  and `signal_detect_distance` (40 m).
+- **A controller per actuated junction** (`RightOfWay::live`, `stepSignals`), stepped once a tick before anyone
+  plans, so every reader in a tick reads one state:
+  - a phase nobody calls is passed over;
+  - a green with a car still coming on one of its movements is held `green_passage` more, up to `green_most`;
+  - past its shortest, a green no longer held ends when another phase is called, and the next phase is the first
+    called after it, in order (nothing starves);
+  - with nothing else called it rests green, and the first call ends it at once.
+- **Safe changes between any two phases.** Each movement's yellow and all-red (the ITE formulas, as before) are kept
+  per connector (`RightOfWay::clears`). A change from phase p to phase q clears what loses its green by the longest of
+  them, so skipping a phase never skips a clearance.
+- **Calls** (`Driving::callSignals`). A driven car whose next line is within the detection distance calls the phases
+  its movement is green in. If its movement is green now, it holds the green. Walkers waiting at a kerb are handed in
+  by the host (`Driving::setWalkCalls`) and call the phases their crosswalk walks in. A green begun for a walker lasts
+  at least the walk and its clearance, and once its walk is clearing it is held no more, so FLASHING never turns back
+  to WALK. An actuated junction shows WALK only in a green begun for a walker: a walker arriving mid-green waits for
+  the next.
+- **Readers unchanged.** `signalAt` answers from the controller for an actuated junction: the past from its last few
+  stages, the present as it stands, and the near future as things stand (the green ends at its present end, a lower
+  bound, and then the next phase's shortest green). `SignalNow::next` is now the phase it changes to, which `lampAt`
+  reads instead of "the phase after". Drivers, the give-way and room checks, the drawn heads and the walkers' gates
+  needed no change.
+- **`signals? [junction]`**: how many junctions have lights and how many are actuated, and each one's phase, stage,
+  time left and next phase.
+- The fixed-programme tests (walks over a cycle, arrows, a timed green's queue, the green wave through close lights)
+  now state `timing = 'fixed'`. A new test drives a hand-made three-phase controller through resting, skipping, holding,
+  maxing out and its history.
+
+**Left out.** Coordination of actuated lights along a corridor (their green wave is gone), bus priority, and push
+buttons drawn as fixtures (#430). Walk calls work without them.
+
+**Tests.** driving_tests 205/205; brain_tests 27/27.

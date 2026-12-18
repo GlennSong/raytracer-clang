@@ -305,6 +305,11 @@ public:
     // drivers read, for anything that draws or reports the lights (Dark where none runs).
     bool lightsRun() const { return lightsRun_; }
     const LightTiming& lightTiming() const { return lightTiming_; }
+    // WALKERS WAITING AT A CROSSWALK under lights (the road model's crosswalk ids), handed in by the host before each
+    // tick: each calls the phases its crosswalk walks in at an actuated junction (ADR-0729)
+    void setWalkCalls(std::vector<uint32_t> crosswalks) { walkCalls_ = std::move(crosswalks); }
+    // An actuated junction's controller in one line, or a fixed one's programme where it is (signals?, ADR-0729)
+    std::string signalLine(uint32_t junction) const { return driving::signalLine(rightOfWay_, junction, clockSeconds_); }
     // THE SAFETY CHECK ON THE PROGRAMMES, made by useRules once they are timed (signal_programme.h
     // checkSignalProgrammes; issue #284): each stage where two movements whose paths meet would let traffic in together
     // without the rule set allowing it, in plain words. Empty when sound, or when no light runs. Also among the right-of-way
@@ -926,6 +931,10 @@ private:
     bool junctionsOn_ = false;            // the junction step (give_way.h hasJunctionStep)
     bool lightsRun_ = false;              // the lights run a programme (road_rules.h RoadRules::lightsRun)
     LightTiming lightTiming_;             // ... by these numbers (signal_programme.h)
+    // (ADR-0729) what calls the actuated junctions this tick, and the walkers the host handed in
+    SignalCalls signalCalls_;
+    std::vector<uint32_t> walkCalls_;
+    void callSignals();
     std::vector<std::string> signalProblems_;   // ... and what checkSignalProgrammes found at load
     Real step_ = 0;                       // the step of the tick under way, seconds (the decide interval is a number of them)
     JunctionNumbers junctionNumbers_;

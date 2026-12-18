@@ -159,6 +159,43 @@ struct JunctionRules {
     // ITS WALKS (ADR-0452): the crosswalks of a junction with lights, into RightOfWay::walks
     engine::Range walks;
     bool running() const { return cycle > 0 && phases.count > 0; }
+    // LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729; the control's `timing = "actuated"`): its phases are served by its
+    // controller (signal_programme.h stepSignals, RightOfWay::live) as cars and walkers call them, not by the clock.
+    // `cycle` stays its fixed programme's length (what it would run at without them).
+    bool actuated = false;
+    // EACH MOVEMENT'S YELLOW AND ALL-RED should it lose its green (in connector order, into RightOfWay::clears): any
+    // change from one phase to another clears what loses its green, by the longest of these (signal_programme.h)
+    engine::Range clears;
+};
+
+// WHERE A JUNCTION'S LIGHTS ARE (signal_programme.h signalAt): the green of a phase, then the yellow and all-red of the
+// movements losing their green as the next phase begins.
+enum class Stage : uint8_t { Green, Yellow, AllRed };
+
+// ONE STAGE AN ACTUATED JUNCTION WAS IN (its history: what it showed a moment ago is asked too).
+struct LiveStage {
+    uint32_t phase = 0, next = 0;
+    Stage stage = Stage::Green;
+    double start = 0, end = 0;
+};
+// AN ACTUATED JUNCTION'S CONTROLLER (ADR-0729): the stage it is in -- its phase, the phase it changes to next, when the
+// stage began and when it ends as things stand (a green's end moves later while cars keep coming, up to `maxEnd`) --
+// and the last few stages, newest last. Stepped once a tick (stepSignals) before anyone reads it.
+struct LiveSignal {
+    LiveStage now;
+    double maxEnd = 0;          // the latest this green may last (its start + the longest green)
+    bool walkServed = false;    // this green serves its crosswalks' walk (a walker called it before it began)
+    bool committed = false;     // the walk is in its clearance: the green ends at `now.end`, extended no more
+    static constexpr int kHistory = 6;
+    LiveStage history[kHistory];
+    int historyCount = 0;
+    void push(const LiveStage& s) {
+        if (historyCount == kHistory) {
+            for (int i = 1; i < kHistory; ++i) history[i - 1] = history[i];
+            --historyCount;
+        }
+        history[historyCount++] = s;
+    }
 };
 
 // ONE CONNECTOR'S PART: its approach, its movement, and where a body can stand inside the junction.
@@ -246,6 +283,10 @@ struct RightOfWay {
     std::vector<uint32_t> walkOfCrosswalk;
     std::vector<engine::PathId> walkCrossers;
     std::vector<uint8_t> walkPhases;
+    // (ADR-0729) each lit junction's movements' yellow and all-red, in connector order (JunctionRules::clears)
+    std::vector<std::pair<Real, Real>> clears;
+    // ...and each ACTUATED junction's controller, by junction id (empty where none is actuated)
+    std::vector<LiveSignal> live;
     // Per crossing record (by CrossingId): its answers in `answers`, one per phase of its junction (one when filed under
     // no junction); none (count 0) for a crosswalk's or a track's.
     std::vector<engine::Range> answersOf;

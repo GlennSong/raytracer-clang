@@ -2153,6 +2153,9 @@ std::string labRules(const std::string& more = "") {
     code << f.rdbuf();
     return code.str() + "\n" + more;
 }
+// ...with its lights on the clock's fixed programme (ADR-0729: the lab's own are actuated): the tests of the fixed
+// programme -- its walks over a cycle, its arrows, a timed green's queue, the green wave through close lights
+const std::string kFixedLights = "rule_set.control.signal.timing = 'fixed'\n";
 
 // WALK SIGNALS (ADR-0452) on the lab's own rule set: every grid junction lit; each crosswalk's clearance is its crossing
 // length at MUTCD's 3.5 ft/s and its walk the 7 s interval; over a cycle it shows WALK, then FLASHING DON'T WALK for the
@@ -2170,7 +2173,7 @@ constexpr Real kWalkSample = 0.05;              // s between looks over a cycle
 constexpr Real kWalkTimingTolerance = 0.1;      // s: the flashing measured by sampling, within this of the clearance
 constexpr Real kFeetPerSecond = 0.3048;         // m/s in one ft/s
 TEST_CASE(walks_1_each_crosswalk_walks_then_flashes_for_its_clearance_then_stops) {
-    Sim s(gridWithCrosswalks(), labRules(), "signal");
+    Sim s(gridWithCrosswalks(), labRules(kFixedLights), "signal");
     CHECK(s.ok);
     if (!s.ok) return;
     const RightOfWay& row = s.d.rightOfWay();
@@ -2230,7 +2233,7 @@ TEST_CASE(walks_1_each_crosswalk_walks_then_flashes_for_its_clearance_then_stops
 // ...THE SAFETY CHECK LEARNS THE WALKS: a crosswalk let walk in a phase where something that does not give way to it is
 // green across it is caught.
 TEST_CASE(walks_2_the_safety_check_catches_a_walk_beside_a_movement_that_does_not_give_way) {
-    Sim s(gridWithCrosswalks(), labRules(), "signal");
+    Sim s(gridWithCrosswalks(), labRules(kFixedLights), "signal");
     CHECK(s.ok);
     if (!s.ok) return;
     RightOfWay row = s.d.rightOfWay();
@@ -2335,7 +2338,7 @@ TEST_CASE(crosswalks_2_a_car_stops_for_someone_waiting_at_the_kerb_where_no_ligh
 // meet is green, the check says so), the head shows an arrow and the light fact says "green_arrow"; then they may go on
 // the plain green.
 TEST_CASE(arrows_1_far_turns_lead_on_an_arrow_and_cross_nothing_green) {
-    Sim s(driving_test::gridRoads(3, 3), labRules(), "signal");
+    Sim s(driving_test::gridRoads(3, 3), labRules(kFixedLights), "signal");
     CHECK(s.ok);
     if (!s.ok) return;
     const RightOfWay& row = s.d.rightOfWay();
@@ -2442,7 +2445,7 @@ TEST_CASE(queue_35_ten_cars_at_a_green_empty_at_the_saturation_headway) {
     // all ten cross in one green. The measurements' own counting line at the lane's end times them, as in the lab:
     // from the fourth car on, a car every 1.7-2.1 s (traffic engineers' saturation headway, about 1.9 s).
     const std::string rules =
-        labRules("rule_set.numbers.signal_cycle = { 90, unit = 's', source = 'test: one green for ten cars' }\n");
+        labRules(kFixedLights + "rule_set.numbers.signal_cycle = { 90, unit = 's', source = 'test: one green for ten cars' }\n");
     TestRoadSpec spec;
     spec.roadLength = 120;
     Sim s(driving_test::gridRoads(3, 3, spec), rules, "signal");
@@ -2501,7 +2504,7 @@ TEST_CASE(room_36_every_chain_left_open_through_close_lights_lets_a_car_from_res
             for (int chainIndex = 0; chainIndex < 9; ++chainIndex) {
                 TestRoadSpec spec;
                 spec.columnRoadLengths = {100, link, 100};
-                Sim s(driving_test::gridRoads(3, 4, spec), labRules(more), "signal");
+                Sim s(driving_test::gridRoads(3, 4, spec), labRules(kFixedLights + more), "signal");
                 CHECK(s.ok);
                 if (!s.ok) return;
                 const Heading ins[3] = {kEast, kSouth, kNorth};   // into (1,1): from the west, the north, the south

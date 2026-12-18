@@ -989,3 +989,63 @@ TEST_CASE(junction_plan_15_same_every_run) {
 }
 
 #endif  // RT_ENABLE_SCRIPTING
+
+// LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729): a hand-made junction of three phases, each one movement's green. With
+// nothing called it rests green; a call for phase 2 passes phase 1 over, after the shortest green and the change; a car
+// still coming holds a green the passage time more, never past the longest; and a moment ago is read from the history.
+TEST_CASE(actuated_lights_skip_rest_hold_and_remember) {
+    using namespace driving;
+    RightOfWay row;
+    row.junctions.resize(1);
+    JunctionRules& jr = row.junctions[0];
+    jr.phases = engine::Range{0, 3};
+    jr.cycle = 60;
+    jr.actuated = true;
+    jr.clears = engine::Range{0, 3};
+    for (uint32_t ph = 0; ph < 3; ++ph) {
+        Phase p;
+        p.lights = engine::Range{ph * 3, 3};
+        row.phases.push_back(p);
+        for (uint32_t i = 0; i < 3; ++i) row.lights.push_back(i == ph ? Light::Green : Light::Red);
+    }
+    for (int i = 0; i < 3; ++i) row.clears.push_back({Real(3), Real(1)});
+    LightTiming t;
+    t.greenShortest = 7;
+    t.greenMost = 20;
+    t.passage = 3;
+    t.detectDistance = 40;
+    row.live.assign(1, LiveSignal());
+    row.live[0].now = LiveStage{0, 1, Stage::Green, 0.0, 7.0};
+    row.live[0].maxEnd = 20;
+    CHECK(greenPhases(row, 0, 2) == 4u);
+    SignalCalls none, two, held;
+    none.reset(1);
+    two.reset(1);
+    two.phases[0] = 1u << 2;
+    held.reset(1);
+    held.phases[0] = 1u << 2;
+    held.holding[0] = 1;
+    const engine::JunctionId j(0);
+    // nothing called: it rests in phase 0's green, long past its shortest
+    for (double now = 0; now < 30; now += 0.5) stepSignals(row, t, none, now);
+    CHECK(signalAt(row, j, 30).phase == 0 && signalAt(row, j, 30).stage == Stage::Green);
+    // phase 2 called (phase 1 not): yellow, then all-red, then phase 2's green -- phase 1 passed over
+    double now = 30;
+    for (; now < 31; now += 0.5) stepSignals(row, t, two, now);
+    CHECK(signalAt(row, j, 30.25).stage == Stage::Yellow && signalAt(row, j, 30.25).next == 2);   // (at once: it rested)
+    for (; now < 35; now += 0.5) stepSignals(row, t, two, now);
+    CHECK(signalAt(row, j, now).phase == 2 && signalAt(row, j, now).stage == Stage::Green);
+    // ...and what it showed at 30.5 is still known (its history)
+    CHECK(signalAt(row, j, 31.0).phase == 0 && signalAt(row, j, 31.0).stage == Stage::Yellow);
+    // HELD: a car still coming on phase 2's green (and phase 0 called) keeps it green past its shortest, to the longest
+    SignalCalls holdTwo;
+    holdTwo.reset(1);
+    holdTwo.phases[0] = (1u << 2) | 1u;
+    holdTwo.holding[0] = 1;
+    const double began = row.live[0].now.start;
+    for (; now < began + 15; now += 0.5) stepSignals(row, t, holdTwo, now);
+    CHECK(signalAt(row, j, now).phase == 2 && signalAt(row, j, now).stage == Stage::Green);
+    for (; now < began + 25; now += 0.5) stepSignals(row, t, holdTwo, now);
+    CHECK(signalAt(row, j, now).phase != 2 || signalAt(row, j, now).stage != Stage::Green);   // (maxed out at 20 s)
+    (void)held;
+}
