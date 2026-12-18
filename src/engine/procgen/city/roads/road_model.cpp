@@ -1218,6 +1218,66 @@ KerbSpace RoadModel::kerbSpace(ModelStreetId street, int dir, uint32_t index) co
     return KerbSpace();
 }
 
+std::size_t RoadModel::stateDriveways(std::vector<ModelDriveway> stated) {
+    if (kerbRunsUncut.empty() && !kerbRuns.empty()) kerbRunsUncut = kerbRuns;
+    kerbRuns = kerbRunsUncut;
+    driveways.clear();
+    std::map<std::pair<uint32_t, int>, std::vector<std::pair<Real, Real>>> cuts;   // (street, kerb) -> entrances
+    std::set<std::pair<Real, Real>> mouths;   // (one mouth stated twice -- a level loaded again in one run -- is one)
+    for (ModelDriveway& d : stated) {
+        if (!mouths.insert({d.mouth.x, d.mouth.y}).second) continue;
+        const RoadFrontage f = frontageAt(d.mouth);
+        if (!f.valid() || !f.street.valid()) continue;
+        d.street = f.street;
+        d.dir = f.dir;
+        d.station = f.station;
+        d.from = f.station - d.width * Real(0.5) - kDrivewayFlare;
+        d.to = f.station + d.width * Real(0.5) + kDrivewayFlare;
+        cuts[{d.street.index, d.dir}].emplace_back(d.from, d.to);
+        driveways.push_back(d);
+    }
+    // each run, less every entrance on its kerb: the whole spaces before and after each cut, laid where they were
+    std::vector<ModelKerbRun> out;
+    out.reserve(kerbRuns.size() + driveways.size());
+    for (const ModelKerbRun& run : kerbRuns) {
+        const auto on = cuts.find({run.street.index, run.dir});
+        if (on == cuts.end() || run.spaceLength <= 0) {
+            out.push_back(run);
+            continue;
+        }
+        std::vector<char> keep(run.count, 1);
+        for (const std::pair<Real, Real>& c : on->second)
+            for (uint32_t k = 0; k < run.count; ++k) {
+                const Real a = run.from + static_cast<Real>(k) * run.spaceLength, b = a + run.spaceLength;
+                if (b > c.first && a < c.second) keep[k] = 0;
+            }
+        for (uint32_t k = 0; k < run.count;) {
+            if (!keep[k]) { ++k; continue; }
+            uint32_t e = k;
+            while (e < run.count && keep[e]) ++e;
+            ModelKerbRun piece = run;
+            piece.from = run.from + static_cast<Real>(k) * run.spaceLength;
+            piece.count = e - k;
+            out.push_back(piece);
+            k = e;
+        }
+    }
+    kerbRuns = std::move(out);
+    drivewaysByX.clear();
+    for (std::size_t i = 0; i < driveways.size(); ++i) drivewaysByX.emplace_back(driveways[i].site.x, static_cast<uint32_t>(i));
+    std::sort(drivewaysByX.begin(), drivewaysByX.end());
+    return driveways.size();
+}
+
+int RoadModel::drivewayAt(const Vec2& site) const {
+    constexpr Real kSameSite = 0.5;
+    std::vector<std::pair<Real, uint32_t>>::const_iterator it = std::lower_bound(
+        drivewaysByX.begin(), drivewaysByX.end(), std::make_pair(site.x - kSameSite, uint32_t(0)));
+    for (; it != drivewaysByX.end() && it->first <= site.x + kSameSite; ++it)
+        if (std::fabs(driveways[it->second].site.y - site.y) <= kSameSite) return static_cast<int>(it->second);
+    return -1;
+}
+
 std::string RoadModel::kerbSpaceName(const KerbSpace& space) const {
     if (space.street.index >= streets.size()) return std::string();
     return streets[space.street.index].id + (space.dir > 0 ? " along " : " against ") + std::to_string(space.index);

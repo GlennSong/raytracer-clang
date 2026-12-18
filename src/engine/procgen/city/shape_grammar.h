@@ -918,6 +918,10 @@ std::vector<WallCut> wallCuts(const Poly2& plan, const BuildingParams& params, R
 // A building whose bay doors stand OPEN (rolled up, each bay a way in): a fire station's (its engines), a factory's
 // and a warehouse's (their loading bays) -- civicRooms 9, 15, 16.
 inline bool baysStandOpen(const BuildingParams& p) { return p.civicRooms == 9 || p.civicRooms == 15 || p.civicRooms == 16; }
+// A HOUSE'S GARAGE (ADR-0731; architect.h civicRoomsFor "house_garage"): its bay is an OPENING the garage_door prefab
+// hangs in (the lot places it, city_lots.cpp), not a painted door; its one room the car's (room_plan.cpp)
+constexpr uint8_t kGarageCivicRooms = 18;
+inline bool bayTakesRollerDoor(const BuildingParams& p) { return p.civicRooms == kGarageCivicRooms; }
 std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params);
 // A building's FIRE ESCAPE as a walker meets it: its treads, landings and rails, world space (empty: none). The
 // LadderSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.

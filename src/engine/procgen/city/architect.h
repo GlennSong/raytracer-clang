@@ -87,6 +87,8 @@ struct BuildingRecipe {
                                 // "glass_tower", ...) — debug + tests
     // RectYard massing caps (a house keeps a small pad; a school a big one).
     Real yardHalfWMax = 7.0;
+    // A HOUSE'S GARAGE (ADR-0731): the share of a RectYard house's driveways that end in one (garage.lua)
+    Real garageShare = 0.6;
     Real yardHalfDMax = 6.0;
     // PodiumTower massing: how many of params.floors belong to the full-lot
     // podium (the rest rise in the tower). 0 elsewhere.

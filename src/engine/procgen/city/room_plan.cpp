@@ -1691,7 +1691,7 @@ static RoomPlan hallPlan(const Poly2& planIn, const BuildingParams& params, Real
     }
     const Vec2 a = plan[e], dv = plan[(e + 1) % 4] - a;
     const Real W = dv.length();
-    if (W < 6.0) return rp;
+    if (W < (params.civicRooms == kGarageCivicRooms ? 3.0 : 6.0)) return rp;   // (a garage is one car wide)
     const Vec2 d = dv * (1.0 / W), nOut(d.y, -d.x);
     Real Dp = 0;
     for (const Vec2& v : plan) Dp = std::max(Dp, dot(a - v, nOut));
@@ -1718,6 +1718,21 @@ static RoomPlan hallPlan(const Poly2& planIn, const BuildingParams& params, Real
         st.rect = {P(s0 - 0.8, t0 - 0.8), P(s1 + 0.8, t0 - 0.8), P(s1 + 0.8, t1 + 0.8), P(s0 - 0.8, t1 + 0.8)};
         rp.rooms.push_back(st);
     };
+    if (use == kGarageCivicRooms) {
+        // A HOUSE'S GARAGE (ADR-0731): one room, and behind its bay door the floor its car stands on -- the city sim
+        // parks the household's car there (the driveway's stall, 3 m in from the door), so nothing else may
+        room(x0, x1, v0, v1, RoomKind::Garage);
+        Vec2 out(0, 0);
+        constexpr Real kCarL = 4.9, kCarW = 2.0;
+        for (const auto& [da, db] : vehicleBayDoors(planIn, params, out)) {
+            const Real xm = dot((da + db) * 0.5 - a, d);
+            Room ap; ap.edge = e; ap.kind = RoomKind::Apparatus;
+            ap.rect = {P(xm - kCarW * 0.5 - 0.2, v0), P(xm + kCarW * 0.5 + 0.2, v0),
+                       P(xm + kCarW * 0.5 + 0.2, std::min(v1, 0.5 + kCarL + 0.3)), P(xm - kCarW * 0.5 - 0.2, std::min(v1, 0.5 + kCarL + 0.3))};
+            rp.rooms.push_back(ap);
+        }
+        return rp;
+    }
     if (use == 15 || use == 16) {
         // A FACTORY'S SHOP FLOOR, A WAREHOUSE'S RACKS: the whole floor, a loading strip kept clear inside each open bay
         // (a truck's length in: 5 m), the stair's flight clear
@@ -2316,7 +2331,8 @@ RoomPlan roomPlan(const Poly2& planIn, const BuildingParams& params, const CoreP
             std::fprintf(stderr, "[hospital] storey %d: %zu rooms -- not walkable, falls through\n", storey, hp.rooms.size());
     }
     const int civic = params.civicRooms;
-    if ((civic == 7 || civic == 8 || civic == 9 || civic == 14 || civic == 15 || civic == 16) && storey == 0) {
+    if ((civic == 7 || civic == 8 || civic == 9 || civic == 14 || civic == 15 || civic == 16 || civic == kGarageCivicRooms) &&
+        storey == 0) {
         // A CHURCH, A CINEMA, A MARKET HALL, A FIRE STATION, A FACTORY, A WAREHOUSE: the ground floor is the hall
         // (hallPlan), walked from its front door.
         RoomPlan hp = hallPlan(planIn, params, inset, entranceEdge, stairWell, stairFoot);

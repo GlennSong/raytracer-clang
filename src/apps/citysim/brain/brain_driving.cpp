@@ -30,7 +30,19 @@ uint64_t RoadPlaces::keyOf(const engine::KerbSpace& s) {
 }
 
 bool RoadPlaces::owns(PlaceRef place) const {
-    return place.valid() && (place.id & ~kIndexMask) == tag_ && (place.id & kIndexMask) < spaces_.size();
+    return place.valid() && (place.id & ~kIndexMask) == tag_ && (place.id & kIndexMask) < spaces_.size() + model_.driveways.size();
+}
+
+const engine::ModelDriveway* RoadPlaces::drivewayOf(PlaceRef place) const {
+    if (!owns(place)) return nullptr;
+    const uint32_t i = place.id & kIndexMask;
+    return i >= spaces_.size() ? &model_.driveways[i - spaces_.size()] : nullptr;
+}
+
+PlaceRef RoadPlaces::placeOfDriveway(std::size_t index) const {
+    PlaceRef out;
+    if (index < model_.driveways.size() && spaces_.size() + index < kIndexMask) out.id = tag_ | static_cast<uint32_t>(spaces_.size() + index);
+    return out;
 }
 
 PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) const {
@@ -42,12 +54,16 @@ PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) const {
 }
 
 bool RoadPlaces::spaceOf(PlaceRef place, engine::KerbSpace& out) const {
-    if (!owns(place)) return false;
+    if (!owns(place) || (place.id & kIndexMask) >= spaces_.size()) return false;
     out = spaces_[place.id & kIndexMask];
     return true;
 }
 
 bool RoadPlaces::positionOf(PlaceRef place, Vec2& out) const {
+    if (const engine::ModelDriveway* d = drivewayOf(place)) {
+        out = d->stall;
+        return true;
+    }
     engine::KerbSpace space;
     engine::KerbSpacePose pose;
     if (!spaceOf(place, space) || !model_.kerbSpacePose(space, pose)) return false;
@@ -57,8 +73,9 @@ bool RoadPlaces::positionOf(PlaceRef place, Vec2& out) const {
 
 bool RoadPlaces::kerbLane(PlaceRef place, driving::PathPoint& out) const {
     engine::KerbSpace space;
-    if (!spaceOf(place, space)) return false;
-    const engine::KerbLanePlace lane = model_.kerbLaneBeside(space);
+    const engine::ModelDriveway* d = drivewayOf(place);
+    if (!d && !spaceOf(place, space)) return false;
+    const engine::KerbLanePlace lane = d ? model_.drivewayLane(*d) : model_.kerbLaneBeside(space);
     if (!lane.valid()) return false;
     out.path = lane.path;
     out.along = lane.along;

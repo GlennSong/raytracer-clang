@@ -5,6 +5,8 @@
 #include "city_sim.h"
 #include "city_spectate.h"
 #include "screen_project.h"
+#include "../../engine/prefab_batch.h"
+#include "../../log.h"
 
 #include <algorithm>
 #include <cctype>
@@ -119,14 +121,24 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                           const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
                           if (!b || !b->hasResident()) return std::string(kNoBrain);
                           const CityBrainCounts& c = b->counts();
-                          char buf[320];
+                          char buf[512];
                           std::snprintf(buf, sizeof buf,
                                         "ok parked in a space %u (far, by the clock %u); next free space asked %u, found "
                                         "only further out %u, none free anywhere %u; left on the road %u; cars on an "
-                                        "outing now %d of %zu",
+                                        "outing now %d of %zu; driveways: %zu cars in one now, turned in %u, backed out %u; "
+                                        "garage doors raised %u, up for a car %u",
                                         c.parkedInSpace, c.farParked, c.nextSpaces, c.spacesFurtherOut, c.noSpaceAnywhere,
-                                        c.leftInLane, b->carsOnOutings(), b->cars().size());
+                                        c.leftInLane, b->carsOnOutings(), b->cars().size(), b->carsInDriveways(), c.turnedIn,
+                                        c.backedOut, doorsRaised_, carsUnderDoors_);
                           return std::string(buf);
+                      }, kOwner);
+    ctx.commands->add("driveways?", "driveways?",
+                      "Every house driveway (ADR-0731): where its stall is, whether it is in a garage and the door is up, "
+                      "and the car that stands in it: what it is doing and which resident holds it.",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          if (!b || !b->hasResident()) return std::string(kNoBrain);
+                          return "ok " + b->drivewaysLine();
                       }, kOwner);
     ctx.commands->add("markers?", "markers?",
                       "Every marker of the level: its name, street, station, kerb and where a person stands at it.",
@@ -283,7 +295,66 @@ void CityBrainSystem::update(engine::FrameContext& ctx) {
                           b->residentOfAgent(spectate_.followedAgent()) == followed_
                       ? followed_
                       : -1);
+    garageDoors(ctx, *b);
     if (city_.brainOverlay()) draw(ctx);   // (debug: off until asked, `overlay brain on` or the / key)
+}
+
+// GARAGE DOORS (ADR-0731): the brain says which doors its cars want up; each is raised or lowered by its own use (the
+// prefab's "raise"/"lower", woken to move as the player's switch would move it), and the brain is told when one is up
+// far enough for a car to pass under it.
+void CityBrainSystem::garageDoors(engine::FrameContext& ctx, CityBrain& b) {
+    constexpr const char* kDoorPrefab = "house_garage_door";
+    constexpr Real kFindWithin = 1.5;     // the door copy stands within this of the driveway's doorway
+    constexpr Real kCarClears = 1.8;      // the door's bottom this high: a car passes under it
+    engine::World& world = ctx.world;
+    if (doorsOf_ != &b) {
+        doorsOf_ = &b;
+        doors_.assign(b.drivewayCount(), GarageDoor());
+        std::size_t found = 0, wanted = 0;
+        for (std::size_t i = 0; i < doors_.size(); ++i) {
+            Vec2 at;
+            if (!b.garageDoorAt(static_cast<int>(i), at)) continue;
+            ++wanted;
+            Real best = kFindWithin;
+            world.each<engine::PrefabBatches>([&](engine::Entity holder, engine::PrefabBatches& pb) {
+                for (std::size_t k = 0; k < pb.copies.size(); ++k) {
+                    const engine::PrefabBatches::Copy& c = pb.copies[k];
+                    if (c.gone || c.prefab != kDoorPrefab || c.uses.empty()) continue;
+                    const Real d = (Vec2(c.at.position.x, c.at.position.z) - at).length();
+                    if (d < best) {
+                        best = d;
+                        doors_[i] = GarageDoor{holder, static_cast<uint32_t>(k)};
+                    }
+                }
+            });
+            if (doors_[i].holder.valid()) ++found;
+        }
+        if (wanted > 0) LOG_INFO << "[citysim] garage doors: " << found << " of " << wanted << " garages' doors found";
+    }
+    for (std::size_t i = 0; i < doors_.size(); ++i) {
+        const GarageDoor& g = doors_[i];
+        if (!g.holder.valid() || !world.alive(g.holder)) {
+            b.setGarageDoorUp(static_cast<int>(i), true);   // (no door to wait for)
+            continue;
+        }
+        engine::PrefabBatches* pb = world.get<engine::PrefabBatches>(g.holder);
+        if (pb == nullptr || g.copy >= pb->copies.size()) continue;
+        const bool want = b.garageDoorWanted(static_cast<int>(i));
+        if (engine::batchUseOn(world, pb->copies[g.copy], 0) != want) {
+            engine::wakeBatchCopy(world, g.holder, g.copy);   // (it moves awake; it goes back once it is still)
+            engine::setBatchUseOn(world, g.holder, g.copy, 0, want);
+            if (want) ++doorsRaised_;
+            pb = world.get<engine::PrefabBatches>(g.holder);
+        }
+        const engine::PrefabBatches::Copy& c = pb->copies[g.copy];
+        const engine::ProcPose* pose = &c.pose;
+        if (c.awake.valid() && world.alive(c.awake))
+            if (const engine::ModelInstance* mi = world.get<engine::ModelInstance>(c.awake)) pose = &mi->pose;
+        const std::map<std::string, Real>::const_iterator s1 = pose->values.find("section_1");
+        const bool up = want && s1 != pose->values.end() && s1->second >= kCarClears;
+        if (up && !b.garageDoorIsUp(static_cast<int>(i))) ++carsUnderDoors_;
+        b.setGarageDoorUp(static_cast<int>(i), up);
+    }
 }
 
 void CityBrainSystem::draw(engine::FrameContext& ctx) {

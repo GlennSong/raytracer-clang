@@ -3434,8 +3434,9 @@ static Real emitSteeple(BuildingMesh& out, const Vec3& cXZ, const Vec3& r3,
 // The bays' layout along a face W wide: how many, their width, the end margin, the pier between two. Shared by the
 // facade (emitBayFront) and whoever parks behind the doors (vehicleBayDoors: a fire station's engines).
 struct BayRow { int n = 0; Real margin = 1.0, bayW = 0, gap = 0.8; };
-static BayRow bayRowFor(Real W, int groundBays) {
+static BayRow bayRowFor(Real W, int groundBays, const BuildingParams& p) {
     BayRow r;
+    if (bayTakesRollerDoor(p)) r.margin = 0.6;   // (a house's garage: one car's bay between narrow piers)
     r.n = std::max(1, groundBays);
     r.bayW = (W - 2 * r.margin - (r.n - 1) * r.gap) / r.n;
     while (r.n > 1 && r.bayW < 3.2) {   // cramped front: fewer, proper-width bays
@@ -3452,7 +3453,7 @@ void emitBayFront(BuildingMesh& out, const Face& fr,
                   const BuildingParams& p, const Vec3& wallColor) {
     RenderMesh wall, detail, trim;
     const Real W = fr.width, H = fr.height;
-    const BayRow row = bayRowFor(W, p.groundBays);
+    const BayRow row = bayRowFor(W, p.groundBays, p);
     const int n = row.n;
     const Real gap = row.gap, bayW = row.bayW, margin = row.margin;
     if (n == 0) {   // no room for even one bay: plain wall face
@@ -3480,6 +3481,12 @@ void emitBayFront(BuildingMesh& out, const Face& fr,
         MeshBuilder::emitQuad(wall, bL, bL + in, tL + in, tL, fr.h, wallColor);        // jamb
         MeshBuilder::emitQuad(wall, bR + in, bR, tR, tR + in, fr.h * -1, wallColor);   // jamb
         MeshBuilder::emitQuad(wall, tL, tL + in, tR + in, tR, fr.v * -1, wallColor);   // head
+        if (bayTakesRollerDoor(p)) {
+            // A GARAGE'S BAY: the opening alone, its jambs and head -- the garage_door prefab stands in it (a lot
+            // piece: drawn near and far, solid, raised and lowered by its use)
+            out.attaches.push_back({fr.at((x0 + x1) * 0.5, 0), fr.n, "baydoor", x1 - x0, bayH});
+            continue;
+        }
         if (baysStandOpen(p)) {
             // A FIRE STATION's bays stand OPEN (a factory's and a warehouse's loading bays too) (Glenn, 2026-10-13: "a fire truck should be an actual truck" -- the
             // engines are seen from the street, and driven out): the roller door rolled up on its drum under the
@@ -3537,6 +3544,7 @@ RenderMaterial floorFinishFor(const BuildingParams& params) {
     // then for MORE materials): two woods, stone tile, marble, carpet.
     RenderMaterial m = materialFor(PartId::InteriorFloor, params.wallColor);
     if (params.bigBox == 6) return materialFor(PartId::InteriorFloorMarble, params.wallColor);   // a mall's polished floors
+    if (params.civicRooms == kGarageCivicRooms) return materialFor(PartId::InteriorFloorTile, params.wallColor);   // a garage's concrete
     // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
     // upper bit and the stair/paint picks LEAK into the floor pick (the
     // stair-axis census caught the correlation). 8 values % 5 biases the
@@ -3564,6 +3572,7 @@ RenderMaterial floorFinishFor(const BuildingParams& params) {
 
 PartId floorFinishPartFor(const BuildingParams& params) {
     if (params.bigBox == 6) return PartId::InteriorFloorMarble;   // (as floorFinishFor)
+    if (params.civicRooms == kGarageCivicRooms) return PartId::InteriorFloorTile;
     // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
     // upper bit and the stair/paint picks LEAK into the floor pick (the
     // stair-axis census caught the correlation). 8 values % 5 biases the
@@ -5151,7 +5160,8 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
     // SHOPS is its shops (single-storey shop buildings streamed empty: 56 of 377 on the island)
     const bool shopsOnly = storeys.size() == 1 && params.groundRetail && !params.campus;
     // ...and a one-storey CIVIC HALL is its hall: a church's nave, a cinema, a market hall (room_plan.cpp hallPlan)
-    const bool hallOnly = storeys.size() == 1 && (params.civicRooms == 7 || params.civicRooms == 8 || params.civicRooms == 14);
+    const bool hallOnly = storeys.size() == 1 && (params.civicRooms == 7 || params.civicRooms == 8 || params.civicRooms == 14 ||
+                                                  params.civicRooms == kGarageCivicRooms);   // (and a house's garage)
     if (storeys.size() < 2 && !params.bigBox && !shopsOnly && !hallOnly) return out;
     // The core (M5) and the storey window [kA, kB).
     const CorePlan core = coreFor(plan, params, entranceEdge);
@@ -7210,7 +7220,7 @@ std::vector<std::pair<Vec2, Vec2>> vehicleBayDoors(const Poly2& planIn, const Bu
     const std::size_t e = entranceEdgeFor(plan, params);
     if (e >= plan.size()) return doors;
     const Face fr = Face::ofEdge(plan, e, 0, params.groundHeight);
-    const BayRow row = bayRowFor(fr.width, params.groundBays);
+    const BayRow row = bayRowFor(fr.width, params.groundBays, params);
     outward = Vec2(fr.n.x, fr.n.z);
     for (int b = 0; b < row.n; ++b) {
         const Real x0 = row.margin + b * (row.bayW + row.gap);

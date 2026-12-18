@@ -127,7 +127,7 @@ TEST_CASE(new_recipes_keep_their_signatures) {
         if (r.name == "modern_house")
             CHECK(r.params.roofStyle == BuildingParams::RoofStyle::Flat);
         if (r.name == "cottage") CHECK(r.params.chimney);
-        if (r.name == "ranch_house") CHECK(r.params.sideBays == 1);
+        if (r.name == "ranch_house") CHECK(r.garageShare == 1.0 && r.params.sideBays == 0);   // (its garage is grown beside it: ADR-0731)
         if (r.name == "garden_condo") CHECK(r.params.balconies);
 
         BuildingRecipe ind = architectPick(DistrictTag::Industrial, 24, 500, s);

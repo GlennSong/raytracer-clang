@@ -210,6 +210,29 @@ struct KerbLanePlace {
     Vec2 at;
     bool valid() const { return path.valid(); }
 };
+// A DRIVEWAY (ADR-0731): a house's own place to leave a car, off the street. The lot pass grows it (LotBuilding::
+// Driveway: stall, the way a car in it faces, the mouth where it meets the lot's street edge, width) and the loader
+// states the lots' driveways here (RoadModel::stateDriveways), which finds the street the mouth fronts: its ENTRANCE
+// is the stretch [from, to] of that street's `dir` kerb, where no kerb space is (the runs are cut off it) and the kerb
+// is dropped. `site` names the lot (its building's site, as AuthoredPlace x/z): the household living there owns it.
+struct ModelDriveway {
+    Vec2 stall, inward = Vec2(0, 1), mouth;
+    Real width = 3.0;
+    Vec2 site;
+    // IN A GARAGE: its door this far from the stall toward the mouth (the garage's door prefab stands there); 0, an
+    // open stall. A car goes in and out only with the door up.
+    Real garage = 0;
+    Vec2 garageDoor() const { return stall - inward * garage; }
+    // stated by stateDriveways from the mouth:
+    ModelStreetId street;
+    int dir = 1;
+    Real station = 0, from = 0, to = 0;
+    bool valid() const { return street.valid(); }
+};
+
+// A DRIVEWAY'S NAME, for a person, a log and a household's car ("driveway 12": its index in RoadModel::driveways)
+inline std::string drivewayName(int index) { return "driveway " + std::to_string(index); }
+
 // A SPACE FOUND FROM A PLACE: the space, how far it is (metres: in a straight line for nearestKerbSpace, on foot along
 // the streets for kerbSpacesNear) and where a car in it stands.
 struct KerbSpaceNear {
@@ -590,6 +613,11 @@ struct RoadModel {
     // THE KERB PARKING SPACES (ADR-0439): each run of spaces along one kerb of one street, by street, the +1 kerb then
     // the -1 kerb, then along the spine. The planned layer's (plannedRoadModel). Read through the questions below.
     std::vector<ModelKerbRun> kerbRuns;
+    // THE DRIVEWAYS (ADR-0731), as stated by stateDriveways at load (each with its street and entrance found), and the
+    // kerb runs as planned before it cut them (empty until it is called; a second call starts again from them).
+    std::vector<ModelDriveway> driveways;
+    std::vector<ModelKerbRun> kerbRunsUncut;
+    std::vector<std::pair<Real, uint32_t>> drivewaysByX;   // (each driveway's site x, its index), sorted: drivewayAt
     // THE CROSSWALKS (ADR-0452): junction by junction, each junction's in its arms' order. Stated by the planned layer
     // (see ModelCrosswalk); read through the questions below.
     std::vector<ModelCrosswalk> crosswalks;
@@ -797,6 +825,26 @@ struct RoadModel {
     // made from stated facts; the walker's real path comes from the street map when the walk is planned. Ties: by
     // street, kerb and index.
     std::vector<KerbSpaceNear> kerbSpacesNear(const RoadFrontage& f, Real reach, std::size_t most) const;
+
+    // ---- DRIVEWAYS (ADR-0731) ------------------------------------------------------------------------------------------
+    // THE LOTS' DRIVEWAYS STATED (from the lot pass, at load): each finds the street its mouth fronts (frontageAt: a
+    // street, never a junction's inside) and its entrance there, `kDrivewayFlare` m wider each side than the driveway;
+    // one whose mouth fronts no street is dropped. Every kerb run is then cut off every entrance (whole spaces kept
+    // either side), so no car is left across one. Replaces what an earlier call stated. Returns how many were kept.
+    static constexpr Real kDrivewayFlare = 1.0;
+    std::size_t stateDriveways(std::vector<ModelDriveway> stated);
+    // WHERE A CAR STOPS IN THE STREET TO TURN INTO A DRIVEWAY, and where it comes to rest backing out (its middle): the
+    // kerb lane `kDrivewaySwing` m before the entrance for the traffic beside it, the room a car's turn in needs (the
+    // entrance itself where that point is on no lane of the street: kerbLaneAt).
+    // THE DRIVEWAY OF A LOT, by its building's site (a place's `site`): its index in `driveways`, or -1 (none within
+    // half a metre: the site is a float copy of the lot's).
+    int drivewayAt(const Vec2& site) const;
+    static constexpr Real kDrivewaySwing = 4.0;
+    KerbLanePlace drivewayLane(const ModelDriveway& d) const {
+        if (!d.valid()) return KerbLanePlace();
+        const KerbLanePlace before = kerbLaneAt(d.street, d.dir, d.station - static_cast<Real>(d.dir) * kDrivewaySwing);
+        return before.valid() ? before : kerbLaneAt(d.street, d.dir, d.station);
+    }
 
     // ---- WHERE A PLACE JOINS THE WALKS (ADR-0468, issue #300) -----------------------------------------------------------
     // THE ONE ANSWER to "where does this place join the sidewalks", for placing a place, starting a walk from it and

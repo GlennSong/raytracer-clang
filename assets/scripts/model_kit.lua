@@ -153,4 +153,42 @@ function M.caster(k, at, r)
                                                 math.pi / 2), { at[1], at[2] + r, at[3] + r * 0.4 }), M.BLACK)
 end
 
+-- A ROLLER SHUTTER that goes up and down (roller_shutter.lua's, and a garage's door): two guides, a box above the
+-- opening, and the curtain in sections on nodes `section_1` (the lowest) ..., each sliding up until it is inside the
+-- box. o.width, o.height, o.sections, o.finish (a palette name); o.at = { x, y, z }, the opening's bottom middle, its
+-- outside toward +z (the origin); o.far, the model's far level (a new one at 80 m when not given). Its "switch"
+-- marker is beside the opening, outside.
+function M.roller_shutter(m, o)
+  local W, H, N = o.width, o.height, math.floor(o.sections + 0.5)
+  local at = o.at or { 0, 0, 0 }
+  local ax, ay, az = at[1], at[2], at[3]
+  local V = M.V
+  local col, part = M.finish(o.finish)   -- (a painted door is paint, a steel one metal)
+  local far = o.far or m:level(80)
+  local each = H / N
+  local BOX = each + 0.08                        -- the box holds one section's height
+  local c = M.maker()
+  for _, x in ipairs{ -W / 2 - 0.03, W / 2 + 0.03 } do c.box("metal", V(ax + x, ay + H / 2, az), V(0.06, H, 0.07), 0.004, col * 0.8, 1) end   -- the guides
+  c.box("metal", V(ax, ay + H + BOX / 2, az + 0.02), V(W + 0.16, BOX, 0.22), 0.01, col * 0.8, 1)                                        -- the box
+  M.put(m, m, c)
+  M.far_box(m, m, "metal", { W + 0.16, BOX, 0.22 }, { ax, ay + H + BOX / 2, az + 0.02 }, col, far)
+  m:shape("box", { box = { W + 0.16, BOX, 0.22 }, pos = { ax, ay + H + BOX / 2, az + 0.02 } })
+  for _, x in ipairs{ -W / 2 - 0.03, W / 2 + 0.03 } do
+    m:shape("guide_" .. (x < 0 and "left" or "right"), { box = { 0.06, H, 0.07 }, pos = { ax + x, ay + H / 2, az } })
+  end
+  m:marker("switch", { pos = { ax + W / 2 + 0.25, ay + 1.2, az + 0.03 }, role = "press" })
+  m:marker("lock", { pos = { ax, ay + 0.1, az + 0.03 }, role = "hold" })
+  local SLATS = 4                                -- the ribs drawn on each section
+  for i = 1, N do
+    local sec = m:node("section_" .. i, { pos = { ax, ay + (i - 1) * each, az }, motion = { slide = { 0, 1, 0 }, min = 0, max = H - (i - 1) * each + 0.03 } })
+    local k = M.maker()
+    k.box(part, V(0, each / 2, 0), V(W, each, 0.012), 0.0, col, 1)
+    for s = 1, SLATS do k.box(part, V(0, (s - 0.5) * each / SLATS, 0.008), V(W, each / SLATS * 0.55, 0.012), 0.004, col * 1.08, 1) end
+    if i == 1 then k.box(part, V(0, 0.03, 0), V(W, 0.06, 0.04), 0.006, col * 0.7, 1) end        -- the bottom bar
+    M.put(m, sec, k)
+    M.far_box(m, sec, part, { W, each, 0.02 }, { 0, each / 2, 0 }, col, far)
+    sec:shape("section_" .. i, { box = { W, each, 0.03 }, pos = { 0, each / 2, 0 } })
+  end
+end
+
 return M

@@ -24,7 +24,7 @@ static_assert(sizeof(BuildingParams) == kBuildingParamsSize, "BuildingParams lay
 namespace {
 // kLotsVersion 16: a lot's paths as walkways (id, kind, width, line, heights, both ends), not lines (ADR-0476);
 // 15: a building's and each door's frontage (street, station, kerb; walkway and along), ADR-0474
-constexpr uint32_t kParamsVersion = 24, kLotsVersion = 16, kPlanVersion = 1, kGradeVersion = 1, kPartVersion = 2;
+constexpr uint32_t kParamsVersion = 24, kLotsVersion = 18, kPlanVersion = 1, kGradeVersion = 1, kPartVersion = 2;
 
 void putVec2(BinWriter& w, const Vec2& v) { w.put<double>(v.x); w.put<double>(v.y); }
 bool getVec2(BinReader& r, Vec2& v) { return r.get(v.x) && r.get(v.y); }
@@ -133,6 +133,7 @@ void putLots(BinWriter& w, const std::vector<LotBuilding>& lots) {
             w.put<uint32_t>(static_cast<uint32_t>(u.beacons.size())); for (const Vec3& b : u.beacons) putVec3(w, b);
             w.put<uint32_t>(static_cast<uint32_t>(u.roof.size()));   // (format 14: the roof's items)
             for (const RoofItem& ri : u.roof) { w.put<uint8_t>(static_cast<uint8_t>(ri.kind)); putPoly(w, ri.footprint); w.put<double>(ri.y0); w.put<double>(ri.h); }
+            w.putStr(u.recipe);   // (format 11: a unit's own recipe -- a house's garage)
         }
         // Site plan (format 3): the lot's ground around the building, by kind.
         w.put<uint32_t>(static_cast<uint32_t>(lb.open.size()));
@@ -149,6 +150,8 @@ void putLots(BinWriter& w, const std::vector<LotBuilding>& lots) {
         w.put<uint32_t>(static_cast<uint32_t>(lb.sitSpots.size()));   // lots v13: places to sit (a fountain's rim)
         for (const LotBuilding::SitSpot& sp : lb.sitSpots) { putVec2(w, sp.at); putVec2(w, sp.face); w.put<double>(sp.hip); }
         putFrontage(w, lb.frontage);   // lots v15: where it fronts
+        w.put<uint32_t>(static_cast<uint32_t>(lb.driveways.size()));   // lots v17: driveways (ADR-0731)
+        for (const LotBuilding::Driveway& dw : lb.driveways) { putVec2(w, dw.stall); putVec2(w, dw.inward); putVec2(w, dw.mouth); w.put<double>(dw.width); w.put<double>(dw.garage); }
     }
 }
 
@@ -173,6 +176,7 @@ bool getLots(BinReader& r, std::vector<LotBuilding>& lots) {
             for (Vec3& b : u.beacons) if (!getVec3(r, b)) return false;
             uint32_t nr = 0; if (!r.get(nr)) return false; u.roof.resize(nr);
             for (RoofItem& ri : u.roof) { uint8_t k = 0; if (!r.get(k) || !getPoly(r, ri.footprint) || !r.get(ri.y0) || !r.get(ri.h)) return false; ri.kind = static_cast<RoofItem::Kind>(k); }
+            if (!r.getStr(u.recipe)) return false;
         }
         uint32_t no = 0; if (!r.get(no)) return false; lb.open.resize(no);
         for (OpenSpace& o : lb.open) { uint8_t k = 0; if (!r.get(k) || !getPoly(r, o.poly)) return false; o.kind = static_cast<OpenKind>(k); }
@@ -189,6 +193,11 @@ bool getLots(BinReader& r, std::vector<LotBuilding>& lots) {
         uint32_t ns = 0; if (!r.get(ns)) return false; lb.sitSpots.resize(ns);
         for (LotBuilding::SitSpot& sp : lb.sitSpots) if (!getVec2(r, sp.at) || !getVec2(r, sp.face) || !r.get(sp.hip)) return false;
         if (!getFrontage(r, lb.frontage)) return false;
+        uint32_t nd = 0; if (!r.get(nd)) return false; lb.driveways.resize(nd);
+        for (LotBuilding::Driveway& dw : lb.driveways)
+            if (!getVec2(r, dw.stall) || !getVec2(r, dw.inward) || !getVec2(r, dw.mouth) || !r.get(dw.width) ||
+                !r.get(dw.garage))
+                return false;
     }
     return r.ok();
 }

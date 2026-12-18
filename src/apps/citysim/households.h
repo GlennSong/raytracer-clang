@@ -190,6 +190,8 @@ struct HouseholdPlan {
     // THE CARS' KERB SPACES (ADR-0573): per household, the spaces its cars hold, nearest first (CitySim::assignPlaces
     // deals them with the households; Household::cars is how many); and the cars drawn, and of them those with none
     std::vector<std::vector<engine::KerbSpaceNear>> carSpaces;
+    // ...and the household's own DRIVEWAY, its first car's (ADR-0731): an index in the road model's driveways, -1 none
+    std::vector<int> carDriveway;
     int carsAsked = 0, carsNoSpace = 0;
     std::vector<Resident> people;
     int asked = 0;               // the people it was asked to house

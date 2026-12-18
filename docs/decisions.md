@@ -32897,3 +32897,58 @@ issue #431 (driveways, lots, garages, kerb cuts).
 **Left for later.** Traffic from outside the town (visitors, deliveries, through-traffic) as people and data rows.
 
 **Tests.** driving_tests 205/205; brain_tests 27/27; test_near_tier 7/7; test_bus_ride_level 4/4.
+
+## ADR-0731 — Houses get driveways and garages; a household's car can stand at home
+
+**Context.** Measuring ADR-0730 showed that parking, not choosing, is what keeps cars off ci_town's roads: 497 household
+cars, but only 294 with a kerb space, and a car without a space is never made. Kerb spaces were the only place a car
+could be left. Houses had no driveways. The ranch house had a garage door painted on its side wall with nothing behind
+it and nothing leading to it. Glenn, 2026-12-18: "Houses in the suburbs should have driveways", then, about that
+painted door: "It should be used on an actual garage and we should use the prefab of the open and closable garage
+door", "the garage is probably a part of the building grammar", and "we should be able to build a house with a
+garage". This is step 2 of the parking plan (#431, `~/.claude/plans/parking.md`).
+
+**Decision.**
+- **A driveway is a lot fact** (`LotBuilding::Driveway`: stall, inward, mouth, width, garage). Only homes get one (civic
+  yard recipes such as the school and museum were getting them). The house is set off-centre so a 4.6 m strip on the
+  seeded side holds it. `sculptYard` paves it from the stall to the lot line, plus 1.3 m to meet the sidewalk, and
+  seals it so no grass grows through. Street trees, lamps and kerb props are kept off its entrance at load.
+- **The road model holds every driveway** (`RoadModel::stateDriveways`). Each mouth is placed on its street, and kerb
+  spaces across the entrance (plus a flare) are cut, so no car parks across a driveway. The brain sees a driveway as a
+  place (`RoadPlaces::drivewayOf`), beside kerb spaces, with the kerb lane in front of it.
+- **A household's first car stands in its driveway** (`carDriveway`), and each driveway goes to one household only.
+  A car comes home along its trip to the lane in front, then is turned in nose first by the brain at walking pace. It
+  backs out to the lane, giving way to the street the way a kerb pull-out does (`TurningIn`/`BackingOut` phases).
+- **The garage is grown by the building grammar, not modelled.** It is a one-storey unit beside the house: same wall
+  colour and roof, the house's side wall shared as a party wall, as deep as the house and flush with its front.
+  - Its `civicRooms` code 18 gives it one Garage room with a car stall, a concrete floor and storage shelves
+    (`furniture_rooms.lua` "garage").
+  - Its one bay is 3.2 m between 0.6 m piers, wide enough to open a car door inside (Glenn: "a little bit wider to get
+    in and out").
+  - It has no steps, porch or portico, because its floor is the driveway's.
+  - `BuildingRecipe::garageShare` decides how often a house has one: 0.6 by default, every ranch house.
+  - The lot record names the unit `house_garage`, so its interior is planned as a garage and it gets its own collider.
+- **The door is the openable prefab.** `house_garage_door`, a 3.2 × 2.2 m roller door from `model_kit.roller_shutter`,
+  stands in the bay's opening. The grammar draws only the opening and an attach point. The old hand-modelled
+  `garage.lua` and the painted side door (`sideBays`) are gone. The shutter is drawn in its finish's own material, so a
+  painted door looks painted, not like polished metal.
+- **Cars use the door.** `CityBrainSystem::garageDoors` finds each garage's door copy and raises or lowers it with the
+  prefab's own use, waking the copy to animate as the player's switch would. A door is wanted up while its car is
+  getting ready to back out, is turning in or backing out, or is on the road within 30 m of the mouth (coming home or
+  just gone). A car does not go through the doorway until the door's bottom is 1.8 m up.
+- **New verb `driveways?`:** each driveway, its garage and door, its car's phase and its household's residents.
+  `parking?` counts driveway turn-ins and back-outs, door raises, and doors up for a car.
+
+**Owed.**
+- The kerb is not lowered at the entrance. A concrete wedge in the gutter stands in for it, laid at load. Sidewalks
+  that dip at crossings are #432.
+- No door between the garage and the house. Their floors are at different heights.
+
+**Measured** (ci_town): 4 driveways (2 with garages). 295 cars with a place to stand, against 294 before. ci_town's 120
+homes are mostly flats, so driveways barely move its numbers: 216 cars still have nowhere to stand. Surface car parks
+(step 3) are what will raise them. Seen in the viewer: the cottage's door rises, its scooter waits, rides out under it
+and leaves, and the door comes down. The ranch's car backs out the same way.
+
+**Bakes.** `kLotsBuildTag` 2026-12-18.6, `kLotsVersion` 18, `kLotsFormatVersion` 11, `kPopulationFormat` 18.
+
+**Tests.** test_lot_cache round-trips the garage depth and a unit's recipe.

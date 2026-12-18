@@ -387,6 +387,7 @@ const char* programFor(RoomKind kind) {
         case RoomKind::Courtroom: return "courtroom";
         case RoomKind::Chamber: return "council_chamber";
         case RoomKind::EngineBay: return "engine_bay";
+        case RoomKind::Garage: return "garage";
         case RoomKind::ShopFloor: return "shop_floor";
         case RoomKind::Warehouse: return "warehouse";
         case RoomKind::HotelLobby: return "hotel_lobby";

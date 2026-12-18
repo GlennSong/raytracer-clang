@@ -54,6 +54,11 @@ public:
     // does not have.
     PlaceRef placeOf(const engine::KerbSpace& space) const;
     bool spaceOf(PlaceRef place, engine::KerbSpace& out) const;
+    // THE DRIVEWAYS (ADR-0731): the model's, as places after the kerb spaces. A driveway is a space (owns) but not a kerb
+    // space (spaceOf is false for it): its stall is its position, the lane before its entrance its kerb lane
+    // (RoadModel::drivewayLane), and a car is turned in and backed out by the brain (CityCarPhase::TurningIn/BackingOut).
+    const engine::ModelDriveway* drivewayOf(PlaceRef place) const;
+    PlaceRef placeOfDriveway(std::size_t index) const;
     // Where a car in the space stands (RoadModel::kerbSpacePose).
     bool positionOf(PlaceRef place, Vec2& out) const;
     // The kerb lane beside the space (RoadModel::kerbLaneBeside): where its car pulls out to and stops to turn in.

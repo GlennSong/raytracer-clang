@@ -178,6 +178,7 @@ struct CityBrainCounts {
     uint32_t towed = 0;            // wrecks cleared and towed to a kerb space near home (sitting 7; 2026-12-14)
     uint32_t crashToHospital = 0;  // drivers begun again at a hospital as their wreck was cleared
     uint32_t crashToHome = 0;      // ... at home
+    uint32_t turnedIn = 0, backedOut = 0;   // cars into and out of their driveways (ADR-0731)
     uint32_t refusedInSpace = 0;   // trips refused as the car was placed to pull out: it went back into its space
     // The farthest (m) a car moved as it was handed between its kerb space and the driving: placed to pull out (where
     // the driving puts it against where it stood: millimetres), or put in its space when it did not drive in.
@@ -418,6 +419,17 @@ public:
     int carOuting(int who = 0) const;
     // How many of the households' cars are on an outing now (left away from home by someone not yet back with them)
     int carsOnOutings() const;
+    std::size_t carsInDriveways() const;   // standing in a driveway, or turning in or backing out of one (ADR-0731)
+    // GARAGE DOORS (ADR-0731): a driveway in a garage wants its door up while its car is getting ready to back out, is
+    // turning in or backing out, or is on the road within reach of it (coming home, or just gone); whoever moves the
+    // doors says when one is up. A car goes through the doorway only with its door up.
+    std::size_t drivewayCount() const;
+    bool garageDoorAt(int driveway, Vec2& at) const;   // false: an open stall, no garage
+    bool garageDoorWanted(int driveway) const;
+    void setGarageDoorUp(int driveway, bool up);
+    bool garageDoorIsUp(int driveway) const;
+    // driveways?: each driveway, its garage and door, and the car that stands in it (what it is doing, who holds it)
+    std::string drivewaysLine() const;
     // The space held for a resident (not valid: none). Held only from when the car nears it (fluid days step 4).
     engine::KerbSpace heldSpace(int who = 0) const;
     // The space a resident's plan drives to: the end of its first car leg from the one under way (not valid: none). An

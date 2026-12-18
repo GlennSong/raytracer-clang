@@ -106,6 +106,11 @@ enum class CityCarPhase : uint8_t {
     // (carNowhere). It stands again when the drive ends: in the leg's space as parking begins, or, the drive given up,
     // in the free space nearest where the clock had it.
     Away,
+    // A HOUSE'S DRIVEWAY (ADR-0731): off the road, driven by the brain along the way between the lane before the
+    // driveway and its stall (CityBrain::Impl::tickManoeuvres): nose first in from the lane, or backing out to it (its
+    // driver aboard, giving way to the street before its rear is in the lane; on the road once it is in it).
+    TurningIn,
+    BackingOut,
 };
 struct CityCarKept {
     brain::PlaceRef standing;                 // where it stands, or last stood (not valid: an outsider has it)
@@ -124,6 +129,10 @@ struct CityCarKept {
     // it away from their home. Until they bring it home, every trip of theirs that is not a short hop from where it
     // stands is made in it, and nobody else in the household takes it. kNoAgent: home, or nobody's outing.
     brain::AgentId outingOf = brain::kNoAgent;
+    // TURNING IN OR BACKING OUT (CityCarPhase::TurningIn/BackingOut): the lane end of its way (the car's middle there)
+    // and the traffic's direction, and how many metres of the way it has driven
+    Vec2 manoeuvreAt, manoeuvreDir = Vec2(1, 0);
+    Real manoeuvred = 0;
 };
 
 struct CityCarOnLane {

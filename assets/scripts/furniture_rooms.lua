@@ -2,7 +2,7 @@
 -- tags"). What a room of each kind holds, as steps run in order. Loaded with furniture_library.lua; the floor plans
 -- (room_plan.cpp) name the kinds: office, bedroom, flat, living, kitchen, open_plan, meeting, kitchenette, closet,
 -- bath (restroom outside a home), desk_row, lounge, reception, gallery, ward, exam, nurses_station, waiting, nave,
--- foyer, auditorium, market, cell, courtroom, council_chamber, engine_bay, shop_floor, warehouse, hotel_lobby,
+-- foyer, auditorium, market, cell, courtroom, council_chamber, engine_bay, garage, shop_floor, warehouse, hotel_lobby,
 -- copy_room, phone_booths, water_cooler, sales_floor (and its departments'), cash_desk, fitting_rooms, stockroom,
 -- hotel_room, hotel_suite, linen_room. Shops
 -- are still furnished in code, by their trade.
@@ -294,6 +294,13 @@ furniture_rooms = {
     { wall = { 0.9, 0.6 }, sides = { 1, 3 }, tall = true, clear = 0.8, count = { per = 4.0, min = 1, max = 4 }, pick = "gear_locker" },
     { wall = { 2.4, 0.75 }, sides = { 2 }, clear = 0.8, pick = { family = "surface", tags = { "lab" } } },
     { wall = { 0.46, 0.6 }, sides = { 2 }, tall = true, clear = 0.6, pick = { family = "storage", tags = { "office" } } },
+  },
+
+  garage = {
+    -- a house's (ADR-0731): shelving along the side walls and a workbench at the back; the floor behind the bay door
+    -- is the household's car's (the city sim parks it there) and stays clear
+    { wall = { 0.9, 0.45 }, sides = { 1, 3 }, tall = true, clear = 0.6, count = { per = 2.5, min = 1, max = 3 }, pick = { family = "storage", tags = { "office" } } },
+    { wall = { 1.6, 0.7 }, sides = { 2 }, clear = 0.8, pick = { family = "surface", tags = { "lab" } } },
   },
 
   shop_floor = {

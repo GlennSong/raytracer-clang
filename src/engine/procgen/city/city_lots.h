@@ -112,6 +112,7 @@ struct BuildingUnit {
     bool enterable = false;   // grown with openDoorway (LotParams::enterableAt)
     std::vector<Vec3> beacons;   // aviation lamp centres (world), from the grammar's "beacon" attaches
     std::vector<RoofItem> roof;  // what stands on the roof (BuildingMesh::roof): walled by the collider
+    std::string recipe;          // a unit that is not the lot's recipe (a house's garage, "house_garage"); empty: the lot's
 };
 
 struct LotBuilding {
@@ -190,6 +191,15 @@ struct LotBuilding {
     // above the ground -- the citysim's seats like the benches'
     struct SitSpot { Vec2 at, face{0, 1}; Real hip = 0.45; };
     std::vector<SitSpot> sitSpots;
+    // A DRIVEWAY (ADR-0731): a house's own place to leave a car, paved from the lot line to a stall beside the house.
+    // `stall` is where a car standing in it has its middle, `inward` the way it faces there (nose in: away from the
+    // street), `mouth` the middle of where it meets the lot's street edge, `width` its paved width. The road model takes
+    // it at load as an entrance on the street the mouth fronts (RoadModel::stateDriveways): no kerb space across it, a
+    // dropped kerb there, and the household's car left in it. World XZ.
+    // `garage`: the stall is in the house's garage (a unit of its own, recipe "house_garage"), this far in from its
+    // door; 0, an open stall
+    struct Driveway { Vec2 stall, inward{0, 1}, mouth; Real width = 3.0; Real garage = 0; };
+    std::vector<Driveway> driveways;
     // The grown massings + regen keys + doors (ADR-0080). Parks/greens: empty.
     std::vector<BuildingUnit> units;
     // SITE PLAN (skyscrapers v2, ADR-0086): the lot's ground around the

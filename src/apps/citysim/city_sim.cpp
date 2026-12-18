@@ -885,7 +885,7 @@ void CitySim::build(int pedCount, uint32_t seed) {
 
 namespace {
 // ---- the population cache (CitySim::setPopulationCacheDir) --------------------------------------------
-constexpr uint32_t kPopulationFormat = 16;   // (16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
+constexpr uint32_t kPopulationFormat = 18;   // (18, 17: a house's first car stands in its own driveway, held once, ADR-0731; 16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
 struct Fnv : engine::bundle::Fnv {
     void real(Real v) { const double d = static_cast<double>(v); pod(d); }
     void vec(const engine::Vec2& v) { real(v.x); real(v.y); }
@@ -1048,6 +1048,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         for (const Place& p : places.places()) frontOf[p.id] = placeFrontage(p, p.id, *frontModel, streetOf);
     {
         households_.carSpaces.assign(households_.households.size(), {});
+        households_.carDriveway.assign(households_.households.size(), -1);
         households_.carsAsked = 0;
         households_.carsNoSpace = 0;
         std::vector<std::size_t> order(households_.households.size());
@@ -1060,6 +1061,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>> offered;
         using SpaceKey = std::tuple<uint32_t, int, uint32_t>;
         std::set<SpaceKey> held;
+        std::set<int> drivewaysHeld;   // (a house of several households: its driveway is the first one's)
         const BrainPeopleRules& parking = people_.brain;
         // (each kerb's spaces, and how many the households may hold of them: people.lua brain.parking residents_share)
         std::map<std::pair<uint32_t, int>, uint32_t> kerbLeft;
@@ -1079,6 +1081,16 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             if (!carModel || hh.place == kNoPlace) {
                 households_.carsNoSpace += asked;
                 continue;
+            }
+            // ITS OWN DRIVEWAY first (ADR-0731): a house's lot grew one, beside a lane every class drives (one household
+            // to a house: nobody else holds it)
+            if (const int dw = carModel->drivewayAt(places.places()[hh.place].site); dw >= 0 && !drivewaysHeld.count(dw)) {
+                const engine::KerbLanePlace lane = carModel->drivewayLane(carModel->driveways[static_cast<std::size_t>(dw)]);
+                if (lane.valid() && everyClass.laneUsable(lane.path)) {
+                    households_.carDriveway[h] = dw;
+                    drivewaysHeld.insert(dw);
+                    if (++hh.cars >= asked) continue;
+                }
             }
             std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>>::iterator it = offered.find(hh.place);
             if (it == offered.end()) {
