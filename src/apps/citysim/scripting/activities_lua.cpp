@@ -86,6 +86,12 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
     // ORDER: an `order` array names them in the order they are listed (the C++ catalog's); otherwise sorted names
     std::vector<std::string> names = strings(L, at, "order");
     if (names.empty()) names = keys(L, at);
+    // (a row the order leaves out was dropped without a word: breakfast, 2026-12-17. Every row is in it.)
+    for (const std::string& k : keys(L, at))
+        if (k != "order" && std::find(names.begin(), names.end(), k) == names.end()) {
+            lua_settop(L, base);
+            return fail(err, "activities." + k + ": not in activities.order (a row left out of the order is never loaded)");
+        }
     for (const std::string& name : names) {
         if (name == "order") continue;
         lua_getfield(L, at, name.c_str());
@@ -114,6 +120,7 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
         d.nearest = static_cast<int>(num(L, dt, "nearest", 0));
         d.walkersOnly = flag(L, dt, "walkers_only");
         d.inShift = flag(L, dt, "in_shift");
+        d.anyHourByName = flag(L, dt, "any_hour_by_name");
         d.bringOwnEighths = static_cast<int>(num(L, dt, "bring_own_eighths", 0));
         { const std::string from = str(L, dt, "from");
           if (!from.empty() && from != "home" && from != "here") { lua_settop(L, base); return fail(err, "activities." + name + ": from is home or here"); }

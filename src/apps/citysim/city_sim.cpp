@@ -2372,7 +2372,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
     if (di < 0 || di >= static_cast<int>(catalog_.defs.size()) || walkPoints_.empty()) return -1;
     const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(di)];
     const Real h = clockHours_;
-    if (!hourIn(h, d.hourLo, d.hourHi)) return -1;
+    if (!hourIn(h, d.hourLo, d.hourHi) && !(d.anyHourByName && di == choosingNamed_)) return -1;
     if (d.bringOwnEighths > 0 && static_cast<int>((a.brain >> 13) & 7u) < d.bringOwnEighths) return -1;
     if (d.inShift && !inWindow(clockHours_, departWorkHour(a), a.departHome)) return -1;
     const int fromNode = d.fromHome && a.home >= 0 && a.home < walkPoints_.nodeCount() ? a.home : origin;
@@ -2537,11 +2537,16 @@ int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const
         ~ChoosingFor() { by = nullptr; }
     } choosingFor{choosing_};
     choosing_ = scorer;
+    struct NamedFor {
+        int& row;
+        ~NamedFor() { row = -1; }
+    } namedFor{choosingNamed_};
     pickPart_ = scorer && !scorer->leavesPart(a) && walkPoints_.part[static_cast<std::size_t>(origin)] >= 0
                     ? partGroup(walkPoints_.part[static_cast<std::size_t>(origin)])
                     : -1;
     // WHICH ROWS: theirs to take, serving the want
     const int named = catalog_.find(want);
+    choosingNamed_ = named;
     std::vector<int> rows;
     for (int di = 0; di < static_cast<int>(catalog_.defs.size()); ++di) {
         const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(di)];

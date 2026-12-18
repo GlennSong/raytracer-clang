@@ -1266,6 +1266,7 @@ private:
     bool inPickPart(int node) const;
     // WHO IS CHOOSING (ADR-0725): chooseActivity's scorer for its own length, so a venue they left lately is passed over
     const ActivityScorer* choosing_ = nullptr;
+    int choosingNamed_ = -1;   // ...and the row asked for by name, if one was (its hours may not bind it: anyHourByName)
     // ...as a group of parts: parts a transit line joins (its stops' waiting places in each) are one group, since a rider
     // gets between them; made when first asked for, again when the walk points or the lines change
     int partGroup(int part) const;

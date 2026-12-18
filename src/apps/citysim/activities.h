@@ -116,6 +116,8 @@ struct ActivityDef {
     int nearest = 0;                  // >0: one of the k nearest candidates; 0: every candidate in the band counts
     bool walkersOnly = false;         // not for someone in their car
     bool inShift = false;             // only inside the agent's working window (lunch)
+    bool anyHourByName = false;       // its hours bind a free choice only: a stop that asks for it by name takes it
+                                      // at any hour (lunch: a night-shift worker's meal break, ADR-0726)
     int bringOwnEighths = 0;          // this many eighths of agents (by their own bits) never go (brought lunch)
     bool fromHome = false;            // the distance band is measured from HOME, not from here (the errand on the
                                       // way home: a shop near home)

@@ -32738,3 +32738,26 @@ the same freely chosen activity again within 2 h 55 -> 14; lunch or an errand tw
 **Not covered.** A stop the day asks for by name (`want = "lunch"`, the errand) is not weighed, so it can repeat.
 `lunch` has no hours (it is also a night-shift worker's meal break), so people take it at 7:45: a design question,
 put to Glenn.
+
+## ADR-0726 — Breakfast in the morning, lunch at midday; a row left out of the order is refused
+
+**Why.** The visit history showed "lunch" at 7:45 and again at 9:20: the `lunch` row had no hours. It could not
+simply be given some, because a worker's meal break asks for it by name at whatever hour their shift puts it.
+Glenn, 2026-12-17: "add a breakfast row and keep lunch for midday. Lunch should be at noon or 1 ... ideally, but it
+depends when the npc is done their previous thing in the morning."
+
+**What.**
+- `breakfast` (activities.lua): a cafe near where they are, 6:30-10:30, refilling hunger 0.7, social 0.2,
+  energy 0.2.
+- `lunch` is offered 11:30-14:30. Within that window it is taken when the person's morning is done, as the one
+  chooser draws it.
+- **`any_hour_by_name`** (a row field): its hours bind a free choice only. A stop that asks for the row by name (a
+  meal break) takes it at any hour. `CitySim::choosingNamed_` tells `tryActivity` which row was named.
+- **Every row must be in `activities.order`.** A row missing from it was dropped without a word (breakfast was, the
+  first time), so the loader now refuses one.
+
+**Measured** (ci_town, 398 residents, 7:45 to 14:00):
+- lunch by hour: before 7-11 (61, none after 11); now 63, of which 50 at 12-13. The 5 at 9-10 are early shifts'
+  meal breaks, asked by name.
+- breakfast: 59, at 7-10.
+- same place again within 3 h: 0.

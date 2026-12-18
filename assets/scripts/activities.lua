@@ -23,6 +23,7 @@
 --   distance   = { lo, hi }    straight line from where the agent stands (default 0-650 m)
 --   nearest    = k             one of the k nearest candidates (default: any in the band)
 --   walkers_only, in_shift, bring_own_eighths = n
+--   any_hour_by_name           its hours bind a free choice only; a stop asking for it by name takes it at any hour
 --   from       = "home"      the distance band is measured from home (an errand near home), not from here
 --   perform    = inside | outside | spot | wander | roam
 --   a GROUP (perform = roam, sites = { "pitch" }): roles = { { name, n, speed = { lo, hi }, zone = -1 | 0 | 1 } },
@@ -37,7 +38,7 @@
 
 activities = {
   order = { "bench", "across_town", "park_visit", "coffee", "browse", "groceries", "meal", "civic_visit",
-            "walk_round_block", "lunch", "campus_bench", "jog", "study", "quad_time", "kickabout", "watch_game",
+            "walk_round_block", "lunch", "breakfast", "campus_bench", "jog", "study", "quad_time", "kickabout", "watch_game",
             "chat", "picnic", "sunbathe", "catch", "beach_day", "lounger", "beach_stroll", "errand", "dinner", "drinks", "clubbing", "college_club", "side_job",
             "play", "tag", "skate", "scoot" },
 
@@ -64,9 +65,15 @@ activities = {
                        sites = { "street" }, distance = { 150, 450 }, perform = "wander", walkers_only = true },
 
   -- LUNCH OUT: walkers in their shift; three in eight brought theirs
+  -- LUNCH at midday, when they are done with the morning (Glenn, 2026-12-17: "at noon or 1 ... ideally, but it depends
+  -- when the npc is done their previous thing"); a worker's meal break asks for it by name, at whatever hour their
+  -- shift puts it (a night shift's at 3 am), so its hours bind a free choice only
   lunch            = { refills = { hunger = 0.9, social = 0.3 },
-                       sites = { "cafe", "restaurant" }, distance = { 0, 600 }, nearest = 4, walkers_only = true,
-                       in_shift = true, bring_own_eighths = 3 },
+                       sites = { "cafe", "restaurant" }, hours = { 11.5, 14.5 }, any_hour_by_name = true,
+                       distance = { 0, 600 }, nearest = 4, walkers_only = true, in_shift = true, bring_own_eighths = 3 },
+  -- BREAKFAST out, in the morning: a cafe near where they are
+  breakfast        = { refills = { hunger = 0.7, social = 0.2, energy = 0.2 },
+                       sites = { "cafe" }, hours = { 6.5, 10.5 }, distance = { 0, 600 }, nearest = 4, walkers_only = true },
 
   -- THE ERRAND on the way home: a supermarket or a store near HOME, one of the three nearest open
   errand           = { refills = { hunger = 0.2 }, not_for = { "child" },
