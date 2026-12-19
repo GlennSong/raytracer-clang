@@ -885,7 +885,7 @@ void CitySim::build(int pedCount, uint32_t seed) {
 
 namespace {
 // ---- the population cache (CitySim::setPopulationCacheDir) --------------------------------------------
-constexpr uint32_t kPopulationFormat = 18;   // (18, 17: a house's first car stands in its own driveway, held once, ADR-0731; 16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
+constexpr uint32_t kPopulationFormat = 19;   // (19: cars with no kerb space near home hold a car park stall, ADR-0732; 18, 17: a house's first car stands in its own driveway, held once, ADR-0731; 16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
 struct Fnv : engine::bundle::Fnv {
     void real(Real v) { const double d = static_cast<double>(v); pod(d); }
     void vec(const engine::Vec2& v) { real(v.x); real(v.y); }
@@ -1049,6 +1049,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
     {
         households_.carSpaces.assign(households_.households.size(), {});
         households_.carDriveway.assign(households_.households.size(), -1);
+        households_.carStalls.assign(households_.households.size(), {});
         households_.carsAsked = 0;
         households_.carsNoSpace = 0;
         std::vector<std::size_t> order(households_.households.size());
@@ -1070,6 +1071,16 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             for (const engine::ModelKerbRun& run : carModel->kerbRuns) kerbTotal[{run.street.index, run.dir}] += run.count;
             for (const std::pair<const std::pair<uint32_t, int>, uint32_t>& kt : kerbTotal)
                 kerbLeft[kt.first] = static_cast<uint32_t>(std::floor(parking.parkingResidentsShare * kt.second + 1e-9));
+        }
+        // (each car park's stalls likewise: the residents' share of them, by the car park's site; ADR-0732)
+        std::map<std::pair<Real, Real>, uint32_t> parkLeft;
+        std::set<int> stallsHeld;
+        if (carModel) {
+            std::map<std::pair<Real, Real>, uint32_t> parkTotal;
+            for (const engine::ModelDriveway& d : carModel->driveways)
+                if (d.shared) ++parkTotal[{d.site.x, d.site.y}];
+            for (const auto& pt : parkTotal)
+                parkLeft[pt.first] = static_cast<uint32_t>(std::floor(parking.parkingResidentsShare * pt.second + 1e-9));
         }
         for (const std::size_t h : order) {
             Household& hh = households_.households[h];
@@ -1113,6 +1124,24 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 held.insert(key);
                 households_.carSpaces[h].push_back(found);
                 if (++hh.cars >= asked) break;
+            }
+            // A CAR PARK'S STALL for the rest (ADR-0732): the nearest free ones within the walk (straight, the way round
+            // allowed for as spacesFor does), their car park's residents' share not yet held, its lanes in and out drivable
+            if (hh.cars < asked) {
+                constexpr Real kStallWalkDetour = 1.3;   // (as CityBrain spacesFor)
+                const Vec2 site = places.places()[hh.place].site;
+                for (const int dw : carModel->sharedStallsNear(site, parking.parkingReach / kStallWalkDetour)) {
+                    if (stallsHeld.count(dw)) continue;
+                    const engine::ModelDriveway& d = carModel->driveways[static_cast<std::size_t>(dw)];
+                    uint32_t& left = parkLeft[{d.site.x, d.site.y}];
+                    if (left == 0) continue;
+                    const engine::KerbLanePlace in = carModel->drivewayLane(d), out = carModel->drivewayExitLane(d);
+                    if (!in.valid() || !out.valid() || !everyClass.laneUsable(in.path) || !everyClass.laneUsable(out.path)) continue;
+                    --left;
+                    stallsHeld.insert(dw);
+                    households_.carStalls[h].push_back(dw);
+                    if (++hh.cars >= asked) break;
+                }
             }
             households_.carsNoSpace += asked - hh.cars;
         }

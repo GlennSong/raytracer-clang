@@ -32952,3 +32952,80 @@ and leaves, and the door comes down. The ranch's car backs out the same way.
 **Bakes.** `kLotsBuildTag` 2026-12-18.6, `kLotsVersion` 18, `kLotsFormatVersion` 11, `kPopulationFormat` 18.
 
 **Tests.** test_lot_cache round-trips the garage depth and a unit's recipe.
+
+## ADR-0732 — Car parks around town; their stalls are shared driveways
+
+**Context.** After ADR-0731, ci_town still had 216 of its 511 household cars with nowhere to stand. Its homes are
+mostly flats, so driveways barely helped. It had one surface car park, on a stub street at the town's edge that no car
+could use. A car park was only ever made from a lot that failed to build, or by a settlement mix; district ladders
+never made one. Glenn, 2026-12-18: "keep working on parking to increase the cars and build a balanced simulation",
+then "Yes build out car parks". This is step 3 of the parking plan (#431, `~/.claude/plans/parking.md`).
+
+**Decision.**
+- **Some lots in each district become car parks** (`open_lots.lua` `car_parks`). Each lot on a street with an area of
+  500–3000 m² is rolled from its own dice, before the landmark planner runs, at a district's share: commercial 7%,
+  financial 6%, old town and industrial 4%, residential 2%. These shares are estimates, to be tuned by measuring the cars
+  that have nowhere to stand. A rolled lot is `Lot::carPark`, sculpted by the same `sculptCarPark` as before. Because the
+  dice are the lot's own, a 1 km tile grown alone rolls the same car parks (ADR-0504).
+- **Stall size.** Stalls are 2.7 × 5 m with 6 m aisles (`kCarParkStallW/L`, `kCarParkAisle`, `city_lots.h`). Glenn:
+  "those stalls need to be a bit wider". Measured: 5.5 m stalls or 7 m aisles leave no downtown lot that fails to build
+  deep enough for even one row.
+- **Each stall is a shared driveway.** In the road model it is a `ModelDriveway` with `shared = true`. Its `via` is the
+  way from the gate along the cross aisle to the stall's aisle, and its mouth is at the gate. The brain drives a car
+  along a smoothed line from the lane through the gate and aisles, nose first into the stall, at turning-in speed. Out,
+  it backs only into its aisle, its nose swinging round to face the way out, then drives forward through the gate into
+  the lane past the entrance (`drivewayExitLane`).
+- **Anyone may use a stall.** A household with no kerb space near home is dealt the nearest free stalls within the
+  parking reach, at most `residents_share` of each car park. That is only where the car stands at load: on the road,
+  stalls are offered beside kerb spaces by walking distance (straight distance × 1.3 for the way round) to any driver,
+  and the nearest free one wins.
+- **Each car park entrance gets one dropped kerb**, not one per stall.
+- **Fixed:** `brain?` crashed for anyone whose car was turning in or backing out. ADR-0731 added those phases but did not
+  name them. Every phase name table now has a `static_assert` on its size.
+
+**Measured** (ci_town): 5 car parks with 180 stalls. 400 cars now have a place to stand, against 295 before. Seen in
+the viewer: a car backs out of its stall, swings round in the aisle, drives through the gate and into the street; another
+turns in from the lane through the gate and down the aisle into its stall, with a steady pace and no jumps.
+
+**Owed.**
+- A driver who parks in a car park gets out beside the car, then is jumped about 36 m to the nearest pavement: the
+  aisles are not part of the walking network. A walker leaving a stall needs a way from it to the walks.
+- Big-box stores' lots draw stalls but do not yet state them, so nobody parks there.
+- The player's own car has not been driven into a car park. Parked cars are solid to it, each with a physics box.
+- People walk up to `parking.reach` (600 m) to reach their car. That is the same rule kerb spaces use, but it makes
+  stalls less attractive than a kerb space near the door.
+
+**Bakes.** `kLotsBuildTag` 2026-12-18.8, `kPopulationFormat` 19.
+
+## ADR-0733 — Shopping is carried: a load weighs on a walk, and the day's errands are known at the door
+
+**Context.** In ci_town, at 09:42 only 1 of 80 sampled trips was by car, and 26 of 400 cars were out at all. Each trip
+takes the fewest weighted minutes, and in a small town walking nearly always wins. Glenn, 2026-12-18: "An errand to buy
+something would require a car potentially. A multi-errand run might require a car or public transit."
+
+**Decision.**
+- **An activity can send you away carrying** (`activities.lua` `carries`, in loads; 1 is a bag or two of shopping).
+  These are estimates: groceries 2, the errand home 1, browsing a shop 0.5.
+- **A load weighs on a way of travelling** (`travel.lua` `carrying = { per_load, most }`), like rain, cold and heat
+  already do: the weight × (1 + per_load × loads), no further than `most`. A minute on foot counts 40% more per load, at
+  most 2.2 times. Small wheels count 70% more per load, at most 3 times. A bus or train counts 10% more, at most 1.3
+  times. A car boot counts nothing. Every walk to and from the car carries the load too, so a car left far from home
+  means a long walk with the bags.
+- **What a trip carries** (`World::loadsOn`, `CityBrain`):
+  - every load picked up since the person was last home (their visits' activity rows);
+  - plus the stop they are going to, if it sends them away carrying, because they go meaning to bring it back;
+  - plus, when setting out from home, the loads of every stop their day's agenda makes before it comes home again. The
+    lookahead follows the goal table forward (arrived, stay done, shift over), at most 32 states. A stop wanting "any"
+    is not known yet and counts nothing. This lookahead is why a worker with the errand home in their day takes the
+    car to work: under the outing rule, the way they leave home is the way they come home.
+- `brain?`'s "planned because" line says "(carrying N loads)".
+
+**Measured** (ci_town, the morning commute): by 08:23, 12 of 114 sampled trips were by car (against 1 of 80 by 09:42
+before), and 26 cars were out by 08:23 (as many as by 09:42 before). Of the 22 people walking while carrying, 19 had no
+car to take: their household's one car had gone with someone else, or they have none.
+
+**Owed.** The distance bands of shopping stops are still a walker's (groceries 60–650 m). Someone with a car could go
+further for a bigger store.
+
+**Tests.** `trip_plan_a_load_of_shopping_sends_a_walk_onto_the_bus`: a 500 m trip walks with nothing, takes the bus
+with two loads, still walks with half a load, and is capped at `most`.

@@ -122,6 +122,8 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
         d.inShift = flag(L, dt, "in_shift");
         d.anyHourByName = flag(L, dt, "any_hour_by_name");
         d.bringOwnEighths = static_cast<int>(num(L, dt, "bring_own_eighths", 0));
+        d.carries = num(L, dt, "carries", 0);
+        if (d.carries < 0) { lua_settop(L, base); return fail(err, "activities." + name + ": carries is a number of loads, 0 or more"); }
         { const std::string from = str(L, dt, "from");
           if (!from.empty() && from != "home" && from != "here") { lua_settop(L, base); return fail(err, "activities." + name + ": from is home or here"); }
           d.fromHome = from == "home"; }

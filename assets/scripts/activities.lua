@@ -25,6 +25,9 @@
 --   walkers_only, in_shift, bring_own_eighths = n
 --   any_hour_by_name           its hours bind a free choice only; a stop asking for it by name takes it at any hour
 --   from       = "home"      the distance band is measured from home (an errand near home), not from here
+--   carries    = n           LOADS it sends them away carrying (1: a bag or two of shopping; ADR-0733): the trip to it
+--                             is priced carrying them (they go meaning to bring them back) and so is every trip after
+--                             it until home, by travel.lua `carrying` -- a heavy shop tips the trip to the car or the bus
 --   perform    = inside | outside | spot | wander | roam
 --   a GROUP (perform = roam, sites = { "pitch" }): roles = { { name, n, speed = { lo, hi }, zone = -1 | 0 | 1 } },
 --     min_players (it starts with them), gather_minutes (given up after), swap_at (0..1: the zones swap)
@@ -53,9 +56,12 @@ activities = {
                        sites = { "park", "quad", "field" }, distance = { 60, 650 }, perform = "outside" },
   coffee           = { refills = { hunger = 0.3, social = 0.3, energy = 0.2 },
                        sites = { "cafe" }, distance = { 60, 650 } },
-  browse           = { refills = { fun = 0.4 },
+  -- (CARRYING, Glenn 2026-12-18: "An errand to buy something would require a car potentially. A multi-errand run
+  -- might require a car or public transit": a browse brings home a bag now and then, a supermarket shop the week's
+  -- [~ estimates: half a load, two loads])
+  browse           = { refills = { fun = 0.4 }, carries = 0.5,
                        sites = { "shop" }, distance = { 60, 650 } },
-  groceries        = { refills = { hunger = 0.2, fun = 0.1 }, not_for = { "child" },
+  groceries        = { refills = { hunger = 0.2, fun = 0.1 }, not_for = { "child" }, carries = 2,
                        sites = { "supermarket" }, distance = { 60, 650 } },
   meal             = { refills = { hunger = 0.9, social = 0.4 },
                        sites = { "restaurant" }, hours = { 11.5, 21.5 }, distance = { 60, 650 } },
@@ -76,7 +82,7 @@ activities = {
                        sites = { "cafe" }, hours = { 6.5, 10.5 }, distance = { 0, 600 }, nearest = 4, walkers_only = true },
 
   -- THE ERRAND on the way home: a supermarket or a store near HOME, one of the three nearest open
-  errand           = { refills = { hunger = 0.2 }, not_for = { "child" },
+  errand           = { refills = { hunger = 0.2 }, not_for = { "child" }, carries = 1,
                        sites = { "supermarket", "shop" }, from = "home", distance = { 0, 700 }, nearest = 3 },
 
   -- THE NIGHT (Glenn: "we would want restaurants and clubs and such for a night life ... College clubs"): dinner out,

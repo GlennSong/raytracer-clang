@@ -1,5 +1,7 @@
 #include "brain_planner.h"
 
+#include <cstdio>
+
 namespace citysim {
 namespace brain {
 
@@ -25,6 +27,7 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
         req.sun = w.sun;
     }
     world_.walking(ask.agent, req.walkPace, req.mindsWalking);
+    req.loads = world_.loadsOn(ask.agent, ask.to);
     for (int way = 0; way < static_cast<int>(travel_.modes.size()); ++way)
         if ((ask.ruledOut >> way) & 1u) req.ruledOut.push_back(way);
     // THE HOUSEHOLD'S CAR: where it stands now, whether it is free now, and the space near the door it would be left
@@ -65,6 +68,11 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
         if (had) trip = planTrip(nav_, travel_, req);
     }
     note.reason = trip.reason;
+    if (req.loads > 0) {   // (carrying: said, so the choice can be read)
+        char said[48];
+        std::snprintf(said, sizeof said, " (carrying %.3g load%s)", static_cast<double>(req.loads), req.loads == 1 ? "" : "s");
+        note.reason += said;
+    }
     if (!trip.valid()) {
         note.error = "no way there (" + trip.reason + ")";
         return false;

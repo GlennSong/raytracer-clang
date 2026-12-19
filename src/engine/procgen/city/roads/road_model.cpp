@@ -1223,9 +1223,9 @@ std::size_t RoadModel::stateDriveways(std::vector<ModelDriveway> stated) {
     kerbRuns = kerbRunsUncut;
     driveways.clear();
     std::map<std::pair<uint32_t, int>, std::vector<std::pair<Real, Real>>> cuts;   // (street, kerb) -> entrances
-    std::set<std::pair<Real, Real>> mouths;   // (one mouth stated twice -- a level loaded again in one run -- is one)
+    std::set<std::pair<Real, Real>> stalls;   // (one stall stated twice -- a level loaded again in one run -- is one)
     for (ModelDriveway& d : stated) {
-        if (!mouths.insert({d.mouth.x, d.mouth.y}).second) continue;
+        if (!stalls.insert({d.stall.x, d.stall.y}).second) continue;
         const RoadFrontage f = frontageAt(d.mouth);
         if (!f.valid() || !f.street.valid()) continue;
         d.street = f.street;
@@ -1264,8 +1264,13 @@ std::size_t RoadModel::stateDriveways(std::vector<ModelDriveway> stated) {
     }
     kerbRuns = std::move(out);
     drivewaysByX.clear();
-    for (std::size_t i = 0; i < driveways.size(); ++i) drivewaysByX.emplace_back(driveways[i].site.x, static_cast<uint32_t>(i));
+    sharedByX.clear();
+    for (std::size_t i = 0; i < driveways.size(); ++i) {
+        if (driveways[i].shared) sharedByX.emplace_back(driveways[i].stall.x, static_cast<uint32_t>(i));
+        else drivewaysByX.emplace_back(driveways[i].site.x, static_cast<uint32_t>(i));
+    }
     std::sort(drivewaysByX.begin(), drivewaysByX.end());
+    std::sort(sharedByX.begin(), sharedByX.end());
     return driveways.size();
 }
 
@@ -1276,6 +1281,21 @@ int RoadModel::drivewayAt(const Vec2& site) const {
     for (; it != drivewaysByX.end() && it->first <= site.x + kSameSite; ++it)
         if (std::fabs(driveways[it->second].site.y - site.y) <= kSameSite) return static_cast<int>(it->second);
     return -1;
+}
+
+std::vector<int> RoadModel::sharedStallsNear(const Vec2& at, Real reach) const {
+    std::vector<std::pair<Real, int>> near;
+    std::vector<std::pair<Real, uint32_t>>::const_iterator it =
+        std::lower_bound(sharedByX.begin(), sharedByX.end(), std::make_pair(at.x - reach, uint32_t(0)));
+    for (; it != sharedByX.end() && it->first <= at.x + reach; ++it) {
+        const Real d = (driveways[it->second].stall - at).length();
+        if (d <= reach) near.emplace_back(d, static_cast<int>(it->second));
+    }
+    std::sort(near.begin(), near.end());
+    std::vector<int> out;
+    out.reserve(near.size());
+    for (const std::pair<Real, int>& n : near) out.push_back(n.second);
+    return out;
 }
 
 std::string RoadModel::kerbSpaceName(const KerbSpace& space) const {

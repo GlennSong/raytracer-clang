@@ -1487,14 +1487,14 @@ static void openFence(LotBuilding& g, BuildingMesh& kit, const OpenFrame& f, Rea
 }
 
 // THE CAR PARK: a surface lot off the street. A cross aisle along the street edge (the gate in its middle), aisles
-// running in from it, perpendicular stalls 2.5 x 5 m both sides of each aisle; asphalt, white stall lines, a hedge
+// running in from it, perpendicular stalls (kCarParkStallW x kCarParkStallL) both sides of each aisle; asphalt, white stall lines, a hedge
 // along the street and the sides, a lamp pole at each aisle's far end, a pay machine by the gate, trees in the
 // corners. Every stall is an area "car_bay" (axis: nose in), the gate an area "car_gate" (axis: out to the street):
 // the host makes them a garage the citysim's drivers park in, as it does a depot's bays. Type "depot" for the host:
 // paved and sealed, ground-relative, no place for the schedules.
 static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint32_t seed, std::vector<RenderMesh>* outParts) {
     if (!outParts || outParts->size() < kLotPartSlots) return false;
-    constexpr Real stallW = 2.5, stallL = 5.0, aisleW = 6.0, frontAisle = 6.0, verge = 1.4;
+    constexpr Real stallW = kCarParkStallW, stallL = kCarParkStallL, aisleW = kCarParkAisle, frontAisle = kCarParkAisle, verge = 1.4;
     OpenFrame f;
     if (!openFrameOf(poly, frontage, 0.8, stallL + aisleW + 2 * verge, frontAisle + 2 * stallW + verge, f)) return false;
     ProcRng rng(mix(seed, 0xCA7FA2Cu));
@@ -5137,6 +5137,21 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         // (a lot that is already something -- a big-box block's store, a campus's halls, a bus depot, a car park -- is
         // no candidate: the planner picked the biggest lots, and a landmark it put on one was lost, not moved; a beach
         // town's market hall and police post went to its car-park blocks)
+        // CAR PARKS AROUND TOWN (ADR-0732): open_lots.lua's share of each district's lots on a street, of a car park's
+        // size, rolled lot by lot from the lot's own dice (a tile grown alone rolls them the same), before the landmarks
+        // are planned (which skip a car park)
+        if (p.openLots && outParts) {
+            const OpenLotBook& book = openLotBook();
+            for (LotCand& c : cands) {
+                if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark) continue;
+                const std::map<std::string, Real>::const_iterator share = book.carParkShare.find(districtName(binfos[c.block].tag));
+                if (share == book.carParkShare.end() || share->second <= 0) continue;
+                const Real a = area(c.lot.footprint);
+                if (a < book.carParkMinArea || a > book.carParkMaxArea || c.lot.frontage.length() < 1e-6) continue;
+                const uint32_t h = mix(binfos[c.block].pp.seed, static_cast<uint32_t>(c.key) * 2654435761u + 0xCA7u);
+                if (static_cast<Real>(h % 10000u) < share->second * 10000.0) c.lot.carPark = true;
+            }
+        }
         std::vector<LandmarkCand> lmc;
         std::vector<std::size_t> lmOf;   // each candidate's lot
         for (std::size_t ci = 0; ci < cands.size(); ++ci) {

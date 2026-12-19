@@ -40,6 +40,8 @@
 --   cold           OPTIONAL: { below_c = t, per_degree = x, most = y }: the weight times (1 + x per degree it FEELS
 --                  below t there -- the air's temperature, the wind chilling cold air), no further from 1 than y.
 --                  Both read the weather simulation where and when the trip sets out (ADR-0611). Left out: 1 always
+--   carrying       OPTIONAL: { per_load = x, most = y }: the weight times (1 + x per load of shopping carried on the trip --
+--                  activities.lua `carries`, ADR-0733), no further from 1 than y. Left out: 1 however much is carried
 --   colour         the plan's line for it, drawn in the world (r, g, b in 0..1)
 
 travel = {
@@ -59,8 +61,15 @@ travel = {
     -- A PERSON'S OWN PACE (ADR-0727): `paced` -- walking's 5 km/h is an adult's; a person walks it times their pace
     -- (people.lua `pace` by age, times their gait), and minds a minute of it as much as they mind walking (needs.lua
     -- trait `minds_walking`).
+    -- CARRYING (ADR-0733; Glenn, 2026-12-18: "An errand to buy something would require a car potentially. A
+    -- multi-errand run might require a car or public transit"): a minute on foot with a load of shopping (a bag or
+    -- two) is minded 40% more, two loads 80%, at most 2.2 times; on small wheels more again (a bag on the bars); on a
+    -- bus or a train a little (the bags at your feet); in a car's boot not at all. Every walk to and from the car
+    -- carries it too, so a car left far from home is a long walk with the bags. [~ ESTIMATES, to tune by watching how
+    -- many shops are driven to]
     { name = "walk", network = "footpaths", speed_kmh = 5.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, weight = 1.0, paced = true, rain = { per_mm_h = 0.15, most = 2.5 },
+      carrying = { per_load = 0.4, most = 2.2 },
       cold = { below_c = 12.0, per_degree = 0.03, most = 1.6 },
       heat = { above_c = 26.0, per_degree = 0.04, most = 1.8, sun_adds_c = 7.0 },
       -- SLOWER IN THE HEAT (ADR-0728): 1.5% a degree it feels over 24 C (heat index: the humidity in), no slower than
@@ -85,12 +94,12 @@ travel = {
       own_vehicle = false, requires = "has_board", longest_leg_minutes = 15.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       heat = { above_c = 26.0, per_degree = 0.03, most = 1.6, sun_adds_c = 7.0 },
-      begins_in = "on_small_wheels", colour = { 0.95, 0.45, 0.85 } },
+      carrying = { per_load = 0.7, most = 3.0 }, begins_in = "on_small_wheels", colour = { 0.95, 0.45, 0.85 } },
     { name = "scooter", network = "footpaths", speed_kmh = 12.0, detour = 1.4, start_minutes = 0.0, end_minutes = 0.0,
       own_vehicle = false, requires = "has_scooter", longest_leg_minutes = 20.0, weight = 1.2,
       rain = { per_mm_h = 0.25, most = 3.0 }, cold = { below_c = 12.0, per_degree = 0.04, most = 1.8 },
       heat = { above_c = 26.0, per_degree = 0.03, most = 1.6, sun_adds_c = 7.0 },
-      begins_in = "on_small_wheels", colour = { 0.60, 0.90, 0.95 } },
+      carrying = { per_load = 0.7, most = 3.0 }, begins_in = "on_small_wheels", colour = { 0.60, 0.90, 0.95 } },
     -- BY BUS (ADR-0484) AND BY TRAIN (step 4f): a ride's minutes are its line's timetable -- the mean wait at the stop,
     -- HALF THE LINE'S HEADWAY (bus_service.json `headway_minutes`; a rail line's lap over its trains), the way in and
     -- out of a station, each stretch's running time and each stop's dwell -- so the row has no start minutes of its own.
@@ -98,10 +107,10 @@ travel = {
     -- time their arrival; TCRP Report 165, chapter 4.) A station is worth a longer walk than a bus stop: 2 km.
     { name = "bus", network = "bus", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
       rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 },
-      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 800, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
+      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 800, carrying = { per_load = 0.1, most = 1.3 }, begins_in = "waiting", colour = { 0.95, 0.75, 0.15 } },
     { name = "train", network = "rail", start_minutes = 0.0, end_minutes = 0.0, own_vehicle = false, weight = 1.0,
       rain = { per_mm_h = -0.01, most = 0.95 }, cold = { below_c = 12.0, per_degree = -0.005, most = 0.95 },
-      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 2000, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
+      heat = { above_c = 26.0, per_degree = -0.005, most = 0.95, sun_adds_c = 7.0 }, stop_reach_m = 2000, carrying = { per_load = 0.1, most = 1.3 }, begins_in = "waiting", colour = { 0.55, 0.60, 0.95 } },
   },
   -- THE KINDS OF ROAD a drive is told apart by: the plan says each leg's metres on each kind ("420 m streets,
   -- 1,350 m freeway, 2 ramps") and draws each kind's part of the line in its colour (none: the way's own).

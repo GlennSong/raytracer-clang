@@ -223,6 +223,18 @@ struct ModelDriveway {
     // open stall. A car goes in and out only with the door up.
     Real garage = 0;
     Vec2 garageDoor() const { return stall - inward * garage; }
+    // A CAR PARK'S STALL (Glenn, 2026-12-18: "Getting garages and other parking spaces"): shared, nobody's own (any car
+    // may stand in it, a household's overnight or anyone's at the end of a trip), and reached from the mouth along its
+    // aisles: `via`, the points between the mouth and the stall (the gate, the cross aisle, the stall's aisle). A
+    // house's driveway has none: its stall is straight in from the mouth. Many stalls share one mouth (the gate).
+    bool shared = false;
+    std::vector<Vec2> via;
+    // the way out to the street at the mouth: straight back out of a house's driveway, out through a car park's gate
+    Vec2 toStreet() const {
+        const Vec2 d = via.empty() ? Vec2() - inward : mouth - via.front();
+        const Real l = d.length();
+        return l > kSamePoint ? d * (1 / l) : Vec2() - inward;
+    }
     // stated by stateDriveways from the mouth:
     ModelStreetId street;
     int dir = 1;
@@ -617,7 +629,8 @@ struct RoadModel {
     // kerb runs as planned before it cut them (empty until it is called; a second call starts again from them).
     std::vector<ModelDriveway> driveways;
     std::vector<ModelKerbRun> kerbRunsUncut;
-    std::vector<std::pair<Real, uint32_t>> drivewaysByX;   // (each driveway's site x, its index), sorted: drivewayAt
+    std::vector<std::pair<Real, uint32_t>> drivewaysByX;   // (each house driveway's site x, its index), sorted: drivewayAt
+    std::vector<std::pair<Real, uint32_t>> sharedByX;      // (each car park stall's x, its index), sorted: sharedStallsNear
     // THE CROSSWALKS (ADR-0452): junction by junction, each junction's in its arms' order. Stated by the planned layer
     // (see ModelCrosswalk); read through the questions below.
     std::vector<ModelCrosswalk> crosswalks;
@@ -831,6 +844,7 @@ struct RoadModel {
     // street, never a junction's inside) and its entrance there, `kDrivewayFlare` m wider each side than the driveway;
     // one whose mouth fronts no street is dropped. Every kerb run is then cut off every entrance (whole spaces kept
     // either side), so no car is left across one. Replaces what an earlier call stated. Returns how many were kept.
+    // A car park's stalls share a mouth (its gate): each is a driveway of its own, one stall stated twice is one.
     static constexpr Real kDrivewayFlare = 1.0;
     std::size_t stateDriveways(std::vector<ModelDriveway> stated);
     // WHERE A CAR STOPS IN THE STREET TO TURN INTO A DRIVEWAY, and where it comes to rest backing out (its middle): the
@@ -839,11 +853,19 @@ struct RoadModel {
     // THE DRIVEWAY OF A LOT, by its building's site (a place's `site`): its index in `driveways`, or -1 (none within
     // half a metre: the site is a float copy of the lot's).
     int drivewayAt(const Vec2& site) const;
+    // THE CAR PARK STALLS within `reach` m (straight) of `at`, nearest first: indices in `driveways`.
+    std::vector<int> sharedStallsNear(const Vec2& at, Real reach) const;
     static constexpr Real kDrivewaySwing = 4.0;
     KerbLanePlace drivewayLane(const ModelDriveway& d) const {
         if (!d.valid()) return KerbLanePlace();
         const KerbLanePlace before = kerbLaneAt(d.street, d.dir, d.station - static_cast<Real>(d.dir) * kDrivewaySwing);
         return before.valid() ? before : kerbLaneAt(d.street, d.dir, d.station);
+    }
+    // ...and where a car driving OUT of a car park forward joins the lane: as far PAST the entrance (its turn out)
+    KerbLanePlace drivewayExitLane(const ModelDriveway& d) const {
+        if (!d.valid()) return KerbLanePlace();
+        const KerbLanePlace after = kerbLaneAt(d.street, d.dir, d.station + static_cast<Real>(d.dir) * kDrivewaySwing);
+        return after.valid() ? after : kerbLaneAt(d.street, d.dir, d.station);
     }
 
     // ---- WHERE A PLACE JOINS THE WALKS (ADR-0468, issue #300) -----------------------------------------------------------

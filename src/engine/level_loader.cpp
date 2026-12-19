@@ -118,6 +118,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <memory>
 #include <unordered_map>
 #include <array>
@@ -6938,6 +6939,43 @@ bool LevelLoader::load(const std::string& path,
                             all.push_back(d);
                             ++mine;
                         }
+                    // A CAR PARK'S STALLS (sculptCarPark's areas: each "car_bay", nose in along its axis, and the
+                    // "car_gate" where its drive meets the street edge, axis out): each stall a shared driveway reached
+                    // through the gate, along the cross aisle behind the street edge, and up its own aisle.
+                    std::size_t carParks = 0, parkStalls = 0;
+                    constexpr Real kToSidewalk = 1.3;   // (the gate's middle is the lot's edge: the mouth the sidewalk's)
+                    for (const engine::LotBuilding& lb : grown.lots) {
+                        const engine::LotBuilding::Area* gate = nullptr;
+                        for (const engine::LotBuilding::Area& a : lb.areas)
+                            if (a.kind == "car_gate") gate = &a;
+                        if (!gate || gate->axis.length() < 1e-6) continue;
+                        const Vec2 out = normalize(gate->axis), in = Vec2() - out, across(-in.y, in.x);
+                        // the cross aisle's middle: half an aisle short of the nearest stall row's front
+                        Real feeder = 1e30;
+                        for (const engine::LotBuilding::Area& a : lb.areas)
+                            if (a.kind == "car_bay") feeder = std::min(feeder, dot(a.center - gate->center, in) - a.halfW - engine::kCarParkAisle * 0.5);
+                        if (feeder > 1e29) continue;
+                        feeder = std::max(feeder, Real(1.5));
+                        const Vec2 inGate = gate->center + in * feeder;
+                        ++carParks;
+                        for (const engine::LotBuilding::Area& a : lb.areas) {
+                            if (a.kind != "car_bay" || a.axis.length() < 1e-6) continue;
+                            const Vec2 nose = normalize(a.axis);
+                            const Vec2 aisle = a.center - nose * (a.halfL + engine::kCarParkAisle * 0.5);   // where its car turns in off the aisle
+                            engine::ModelDriveway d;
+                            d.stall = a.center;
+                            d.inward = nose;
+                            d.mouth = gate->center + out * kToSidewalk;
+                            d.width = 6.0;   // (two ways through the gate)
+                            d.site = lb.site;
+                            d.shared = true;
+                            d.via = {gate->center, inGate, inGate + across * dot(aisle - inGate, across), aisle};
+                            all.push_back(d);
+                            ++mine;
+                            ++parkStalls;
+                        }
+                    }
+                    if (carParks > 0) LOG_INFO << "[roads] car parks: " << carParks << " with " << parkStalls << " stalls, shared";
                     const std::size_t before = model->driveways.size();
                     if (mine > 0) {
                         const std::size_t kept = model->stateDriveways(std::move(all));
@@ -6952,8 +6990,10 @@ bool LevelLoader::load(const std::string& path,
                         // sidewalk slab stands kSidewalkLift over the deck (deck_mesh.h); the ramp's toe 0.7 m out.
                         constexpr Real kRampLift = 0.12, kRampReach = 0.7;
                         std::size_t ramps = 0;
+                        std::set<std::pair<Real, Real>> ramped;   // (a car park's stalls share one gate: one ramp)
                         for (std::size_t i = before; i < model->driveways.size(); ++i) {
                             const engine::ModelDriveway& dw = model->driveways[i];
+                            if (!ramped.insert({dw.mouth.x, dw.mouth.y}).second) continue;
                             const engine::RoadFrontage f = model->frontageOn(dw.street, dw.station, dw.dir);
                             if (!f.valid()) continue;
                             const Vec2 kerb = f.on + f.towards * f.section->carriagewayHalfWidth();
@@ -8496,7 +8536,7 @@ bool LevelLoader::load(const std::string& path,
                         if (const std::shared_ptr<engine::RoadModel> built = furnitureModel->builtCity(); built && !built->driveways.empty()) {
                             const auto inEntrance = [&](const Vec3& p) {
                                 for (const engine::ModelDriveway& dw : built->driveways) {
-                                    const Vec2 out = Vec2() - dw.inward, side(-out.y, out.x);
+                                    const Vec2 out = dw.toStreet(), side(-out.y, out.x);
                                     const Vec2 rel = Vec2(p.x, p.z) - dw.mouth;
                                     const Real across = std::fabs(dot(rel, side)), ahead = dot(rel, out);
                                     if (across < dw.width * 0.5 + 1.5 && ahead > -1.0 && ahead < 9.0) return true;

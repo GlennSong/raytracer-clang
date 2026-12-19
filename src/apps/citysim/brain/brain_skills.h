@@ -100,6 +100,8 @@ public:
     // A world with none: 1 and 1.
     virtual void walking(AgentId who, Real& pace, Real& mindsWalking) const { (void)who; pace = 1; mindsWalking = 1; }
     virtual WeatherHere weatherAt(Vec2 at) const { (void)at; return WeatherHere{}; }
+    // WHAT `who` CARRIES on a trip to `to` (ADR-0733): loads of shopping. A world with none: nothing.
+    virtual Real loadsOn(AgentId who, PlaceRef to) const { (void)who; (void)to; return 0; }
     // Where a person's body is, when one exists (a near person). False: none, and the brain works it out from the plan.
     virtual bool bodyPosition(AgentId who, Vec2& out) const = 0;
 

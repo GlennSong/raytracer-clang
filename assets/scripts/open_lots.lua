@@ -13,6 +13,14 @@
 -- beach's loungers and towels come in their colours. Every piece a lot stands outdoors is listed here; one that is
 -- not is not stood (the loader says so).
 return {
+  -- CAR PARKS AROUND TOWN (ADR-0732; Glenn, 2026-12-18: "parking lots around town"): of each district's lots that meet a
+  -- street and are `min_area` to `max_area` m2, this share is a surface car park instead of a building (rolled lot by
+  -- lot). Their stalls are shared: a household with no kerb space near home holds one overnight, and anyone may park
+  -- in one at the end of a trip. [~ estimates, to be tuned by measuring the cars with nowhere to stand]
+  car_parks = {
+    share = { financial = 0.06, commercial = 0.07, oldtown = 0.04, industrial = 0.04, residential = 0.02 },
+    min_area = 500, max_area = 3000,
+  },
   furniture = {
     bench        = { prefab = "park_bench", back = 0.36 },
     plaza_bench  = { prefab = "stone_bench", back = 0.26 },

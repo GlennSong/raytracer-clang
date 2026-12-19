@@ -195,7 +195,11 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         const std::vector<engine::KerbSpaceNear>& dealt = plan.carSpaces.size() > h ? plan.carSpaces[h] : std::vector<engine::KerbSpaceNear>{};
         // (...and its own driveway, its first car's: ADR-0731)
         const int driveway = plan.carDriveway.size() > h ? plan.carDriveway[h] : -1;
-        const int cars = std::min(static_cast<int>(hh.cars), static_cast<int>(dealt.size()) + (driveway >= 0 ? 1 : 0));
+        // (...and the car park stalls its other cars hold: ADR-0732)
+        const std::vector<int>& stalls = plan.carStalls.size() > h ? plan.carStalls[h] : std::vector<int>{};
+        const int cars = std::min(static_cast<int>(hh.cars), static_cast<int>(dealt.size() + stalls.size()) + (driveway >= 0 ? 1 : 0));
+        const int kerbCars = std::min(static_cast<int>(dealt.size()), cars - (driveway >= 0 ? 1 : 0));
+        const int stallCars = std::max(0, cars - (driveway >= 0 ? 1 : 0) - kerbCars);
         BrainPeople::ByHome* tally = nullptr;
         if (kind) {
             const std::size_t k = static_cast<std::size_t>(kind - rules.cars.data());
@@ -219,8 +223,8 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         holdingSpaces.clear();
         double walked = 0;
         int far = 0;
-        for (int c = driveway >= 0 ? 1 : 0; c < cars; ++c) {
-            const engine::KerbSpaceNear& found = dealt[static_cast<std::size_t>(c - (driveway >= 0 ? 1 : 0))];
+        for (int c = 0; c < kerbCars; ++c) {
+            const engine::KerbSpaceNear& found = dealt[static_cast<std::size_t>(c)];
             const engine::KerbSpace& s = found.space;
             holding.push_back(SpaceKey{s.street.index, s.dir, s.index});
             holdingSpaces.push_back(s);
@@ -231,7 +235,7 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         if (tally) {
             ++tally->households;
             tally->carsAsked += hh.carsAsked;
-            tally->carsMade += static_cast<int>(holding.size()) + (driveway >= 0 && cars > 0 ? 1 : 0);
+            tally->carsMade += static_cast<int>(holding.size()) + stallCars + (driveway >= 0 && cars > 0 ? 1 : 0);
             tally->carsFar += far;
             tally->walkMetres += walked;
         }
@@ -243,7 +247,9 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
             made.cars.push_back(engine::CityHousehold::Car{home.marker.name, engine::drivewayName(driveway)});
         for (const engine::KerbSpace& sp : holdingSpaces)
             made.cars.push_back(engine::CityHousehold::Car{home.marker.name, model.kerbSpaceName(sp)});
-        out.cars += static_cast<int>(holding.size()) + (driveway >= 0 && cars > 0 ? 1 : 0);
+        for (int k = 0; k < stallCars; ++k)
+            made.cars.push_back(engine::CityHousehold::Car{home.marker.name, engine::drivewayName(stalls[static_cast<std::size_t>(k)])});
+        out.cars += static_cast<int>(holding.size()) + stallCars + (driveway >= 0 && cars > 0 ? 1 : 0);
         // ITS PEOPLE, each the agent who is them
         for (const int a : who) {
             const Agent& agent = agents[static_cast<std::size_t>(a)];

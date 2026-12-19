@@ -84,6 +84,28 @@ bool loadOpenLotsSource(const std::string& code, OpenLotBook& out, std::string* 
         if (book.gardenBedLength < 0.5 || book.gardenBedWidth < 0.3) return fail("garden.bed is too small");
     }
     lua_pop(L, 1);
+    lua_getfield(L, root, "car_parks");
+    if (lua_istable(L, -1)) {
+        const int c = lua_gettop(L);
+        book.carParkMinArea = numField(L, c, "min_area", book.carParkMinArea);
+        book.carParkMaxArea = numField(L, c, "max_area", book.carParkMaxArea);
+        lua_getfield(L, c, "share");
+        if (lua_istable(L, -1)) {
+            const int t = lua_gettop(L);
+            lua_pushnil(L);
+            while (lua_next(L, t) != 0) {
+                if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TNUMBER) {
+                    const Real share = lua_tonumber(L, -1);
+                    if (share < 0 || share > 1) return fail(std::string("car_parks.share.") + lua_tostring(L, -2) + " is not between 0 and 1");
+                    book.carParkShare[lua_tostring(L, -2)] = share;
+                }
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+        if (book.carParkMinArea <= 0 || book.carParkMaxArea < book.carParkMinArea) return fail("car_parks: min_area must be above 0 and at most max_area");
+    }
+    lua_pop(L, 1);
     lua_getfield(L, root, "playground");
     if (lua_istable(L, -1)) {
         lua_getfield(L, -1, "equipment");

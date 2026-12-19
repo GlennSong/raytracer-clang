@@ -82,6 +82,10 @@ struct OpenLotBook {
     std::vector<std::string> gardenBeds;
     Real gardenBedLength = 2.4, gardenBedWidth = 1.2;
     std::string gardenShed, gardenWater, gardenCompost;
+    // CAR PARKS AROUND TOWN (ADR-0732): by district name, the share of its lots that are a surface car park instead of
+    // a building (rolled lot by lot, among lots on a street of this size); none listed, none
+    std::map<std::string, Real> carParkShare;
+    Real carParkMinArea = 500, carParkMaxArea = 3000;
 };
 // The largest fountain the book lists whose radius is at most `room`; empty when none fits. `radius`: the one chosen's.
 std::string fountainFor(Real room, Real* radius = nullptr);
@@ -709,6 +713,13 @@ constexpr int kMassBoxTile = 8;
 void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
                       const Vec3& sideColor, const Vec3& roofColor,
                       Real bottomY = std::numeric_limits<Real>::quiet_NaN());
+
+// A SURFACE CAR PARK'S SIZES (sculptCarPark; the loader reads the aisles to steer cars to and from its stalls,
+// ADR-0732): a stall 2.7 x 5 m (Glenn, 2026-12-18: "those stalls need to be a bit wider"; the big-box lots' 2.7 m), its
+// aisles 6 m (a wider bay needs less aisle to swing into; UK guidance pairs 6 m with a 2.4 m bay), the cross aisle along
+// the street edge the same. (Measured: 5.5 m stalls or a 7 m aisle and no downtown lot left unbuilt is deep enough
+// for one row -- test lots_that_do_not_build_get_a_use.)
+constexpr Real kCarParkStallW = 2.7, kCarParkStallL = 5.0, kCarParkAisle = 6.0;
 
 // THE PARKING LOT'S STALLS (a big box's or a mall's lot, as sculptParking stripes it): each stall's centre and the
 // way a car parked nose-in faces, height left 0 (the lot's plate). `facing`: the store's faceDir (the lot's frame

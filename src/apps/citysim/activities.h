@@ -121,6 +121,10 @@ struct ActivityDef {
     int bringOwnEighths = 0;          // this many eighths of agents (by their own bits) never go (brought lunch)
     bool fromHome = false;            // the distance band is measured from HOME, not from here (the errand on the
                                       // way home: a shop near home)
+    // WHAT IT SENDS THEM AWAY CARRYING (ADR-0733; activities.lua `carries`): loads, 1 a bag or two of shopping. The trip
+    // to it is priced carrying it (they go meaning to bring it back), and every trip after it until home (travel.lua
+    // `carrying`). 0: nothing.
+    double carries = 0;
     Perform perform = Perform::Inside;
     // A GROUP (perform Roam, an area site): its roles; it starts once `minPlayers` are there, and a session that has
     // not filled within `gatherMinutes` is given up (its players go); `swapAt` (0..1 of the run) swaps the zones.

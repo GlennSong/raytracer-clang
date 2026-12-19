@@ -95,15 +95,19 @@ struct TravelMode {
     // ...and HEAT (ADR-0727; travel.lua `heat`): times (1 + heatPerDegree x the degrees it feels above heatAboveC),
     // no further than heatMost, where full sun adds sunAddsC to how warm it feels (sun: 0 none .. 1 clear, high sun).
     Real heatAboveC = 99, heatPerDegree = 0, heatMost = 1, sunAddsC = 0;
+    // ...and A LOAD (ADR-0733; travel.lua `carrying`): times (1 + carryPerLoad x the loads carried), no further than
+    // carryMost -- bags of shopping are a weight on foot, less of one on a bus, none in a car's boot
+    Real carryPerLoad = 0, carryMost = 1;
     // A PERSON'S OWN WAY (ADR-0727; travel.lua `paced`): its speed is times the person's pace (age, gait), and a
     // minute of it is minded as much as the person minds walking. Walking is.
     bool paced = false;
     static Real towardMost(Real f, Real most) { return std::clamp(f, std::min(Real(1), most), std::max(Real(1), most)); }
-    Real weightIn(Real rainMmH, Real feelsLikeC, Real sun = 0, Real mindsWalking = 1) const {
+    Real weightIn(Real rainMmH, Real feelsLikeC, Real sun = 0, Real mindsWalking = 1, Real loads = 0) const {
         const Real rain = towardMost(1 + rainPerMmH * std::max(Real(0), rainMmH), rainMost);
         const Real cold = towardMost(1 + coldPerDegree * std::max(Real(0), coldBelowC - feelsLikeC), coldMost);
         const Real heat = towardMost(1 + heatPerDegree * std::max(Real(0), feelsLikeC + sunAddsC * sun - heatAboveC), heatMost);
-        return weight * rain * cold * heat * (paced ? mindsWalking : Real(1));
+        const Real carry = towardMost(1 + carryPerLoad * std::max(Real(0), loads), carryMost);
+        return weight * rain * cold * heat * carry * (paced ? mindsWalking : Real(1));
     }
     // ...and SLOWER IN THE HEAT (ADR-0728; travel.lua `heat_pace`): times (1 - heatPacePerDegree x the degrees it feels
     // above heatPaceAboveC), no slower than heatPaceLeast
@@ -222,6 +226,8 @@ struct TripRequest {
     // THE PERSON (ADR-0727): their walking pace against an adult's 1 (age, gait) and how much they mind a minute on
     // foot (1 plain; more, they would rather ride)
     Real walkPace = 1, mindsWalking = 1;
+    // WHAT THEY CARRY on it (ADR-0733): loads of shopping (activities.lua `carries`), going to buy it or bringing it home
+    Real loads = 0;
     int maxLegs = kMaxPlanLegs;  // a way needing more legs than this is refused (never more than kMaxPlanLegs)
 };
 

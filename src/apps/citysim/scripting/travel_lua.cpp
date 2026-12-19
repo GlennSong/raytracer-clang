@@ -153,6 +153,8 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
                                         {"least", &m.heatPaceLeast}}) ||
             !(m.heatPaceLeast > 0))
             return fail(L, base, err, "`" + m.name + "`: heat_pace is { above_c = t, per_degree = x, least = y > 0 }");
+        if (!weatherTable("carrying", {{"per_load", &m.carryPerLoad}, {"most", &m.carryMost}}) || !(m.carryMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: carrying is { per_load = x, most = y > 0 }");
         lua_getfield(L, mt, "weather");
         const bool oldWeather = !lua_isnil(L, -1);
         lua_pop(L, 1);

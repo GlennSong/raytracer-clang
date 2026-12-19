@@ -455,3 +455,42 @@ TEST_CASE(trip_plan_rain_and_cold_send_a_walk_onto_the_bus) {
     const TripPlan cold = planTrip(nav, cat, r);
     CHECK(cold.choice()->mode == 2 && near(cold.options[0].weighted, 1.6 * cold.options[0].minutes, 1e-9));
 }
+
+// CARRYING (ADR-0733): the same trip with nothing walks and with two loads of shopping takes the bus -- a minute on foot
+// minded 40% more a load (travel.lua `carrying`), a minute on the bus 10% -- and half a load alone does not.
+TEST_CASE(trip_plan_a_load_of_shopping_sends_a_walk_onto_the_bus) {
+    const Street& s = longStreet();
+    TransitTimetable tt;
+    TransitTimetable::Line line;
+    line.network = "bus";
+    line.source = 0;
+    line.headwaySeconds = 480;
+    for (const Real x : {200.0, 800.0, 1400.0, 1900.0}) line.stops.push_back(TransitTimetable::Stop{Vec2(x, -6), 100.0, 0});
+    tt.lines = {line};
+    TripNetwork nav = s.net();
+    nav.transit = &tt;
+    TravelCatalog cat = walkAndCar();
+    cat.modes[0].detour = 1.0;
+    cat.modes[0].carryPerLoad = 0.4;
+    cat.modes[0].carryMost = 2.2;
+    TravelMode bus;
+    bus.name = "bus";
+    bus.transit = "bus";
+    bus.speed = 0;
+    bus.carryPerLoad = 0.1;
+    bus.carryMost = 1.3;
+    cat.modes.push_back(bus);
+    TripRequest r;
+    r.from = Vec2(200, -6);
+    r.to = Vec2(700, -6);
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.loads = 2;   // the week's shop: walking minded 1.8 times, the bus 1.2
+    const TripPlan laden = planTrip(nav, cat, r);
+    std::printf("    laden: %s\n", laden.reason.c_str());
+    CHECK(laden.valid() && laden.choice()->mode == 2);
+    CHECK(near(laden.options[0].weighted, 1.8 * laden.options[0].minutes, 1e-9));
+    r.loads = 0.5;   // a small bag: 1.2 times, not enough
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.loads = 9;     // never more than `most`
+    CHECK(near(planTrip(nav, cat, r).options[0].weighted, 2.2 * planTrip(nav, cat, r).options[0].minutes, 1e-9));
+}
