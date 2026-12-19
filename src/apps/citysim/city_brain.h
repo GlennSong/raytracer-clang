@@ -172,6 +172,7 @@ struct CityBrainCounts {
     uint32_t boarded = 0;          // times the person got into the car
     uint32_t pulledOut = 0;        // times the car was placed in the kerb lane from a space
     uint32_t waitedForRoom = 0;    // ticks a car waited in its space for the kerb lane to be clear
+    uint32_t heldForWalker = 0;    // ticks a car turning in or backing out held for someone on foot in its way
     uint32_t tripsBegun = 0;
     uint32_t parkedReports = 0;    // the driving's "parked" events for the resident's car
     uint32_t parkedInSpace = 0;    // times the car left the driving, standing in its space

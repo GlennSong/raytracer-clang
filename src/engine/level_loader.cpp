@@ -6970,6 +6970,20 @@ bool LevelLoader::load(const std::string& path,
                             d.site = lb.site;
                             d.shared = true;
                             d.via = {gate->center, inGate, inGate + across * dot(aisle - inGate, across), aisle};
+                            // on foot: the nearest of the lot's own paths to the aisle beside the stall (its aisle path)
+                            Real best = engine::kCarParkAisle;
+                            for (const engine::ModelWalkway& w : lb.walkways) {
+                                if (w.id.empty() || w.line.size() < 2) continue;
+                                const engine::PolylineNearest near = engine::nearestOnPolyline(aisle, w.line);
+                                if (!(near.dist < best)) continue;
+                                best = near.dist;
+                                Real along = 0;
+                                for (std::size_t s = 0; s < near.seg; ++s) along += (w.line[s + 1] - w.line[s]).length();
+                                along += (w.line[near.seg + 1] - w.line[near.seg]).length() * near.t;
+                                d.walkAt = engine::StatedFrontage();
+                                d.walkAt.walkway = w.id;
+                                d.walkAt.along = along;
+                            }
                             all.push_back(d);
                             ++mine;
                             ++parkStalls;

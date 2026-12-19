@@ -1620,6 +1620,19 @@ TEST_CASE(lots_that_do_not_build_get_a_use) {
             CHECK(lb.type == "depot");   // the host's paved-yard path
             CHECK(lb.pavedLot.size() >= 3);
             for (const LotBuilding::Area& ar : lb.areas) { b += ar.kind == "car_bay"; g += ar.kind == "car_gate"; }
+            // ON FOOT (ADR-0734): a path in from the gate, and an aisle path beside every stall's aisle
+            for (const LotBuilding::Area& ar : lb.areas) {
+                if (ar.kind == "car_gate") {
+                    bool fromGate = false;
+                    for (const ModelWalkway& w : lb.walkways) fromGate = fromGate || (w.line.front() - ar.center).length() < 0.5;
+                    CHECK(fromGate);
+                }
+                if (ar.kind != "car_bay") continue;
+                const Vec2 aisle = ar.center - normalize(ar.axis) * (ar.halfL + kCarParkAisle * 0.5);
+                Real nearest = 1e30;
+                for (const ModelWalkway& w : lb.walkways) nearest = std::min(nearest, nearestOnPolyline(aisle, w.line).dist);
+                CHECK(nearest < 1.0);
+            }
         }
         std::printf("    [open lots] downtown, seed %u: %d car parks (%d stalls), %d pocket parks, %d gardens\n", seed,
                     town.openCarParks, b, town.openParks, town.openGardens);

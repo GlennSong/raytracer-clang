@@ -229,6 +229,10 @@ struct ModelDriveway {
     // house's driveway has none: its stall is straight in from the mouth. Many stalls share one mouth (the gate).
     bool shared = false;
     std::vector<Vec2> via;
+    // ON FOOT FROM THE STALL (Glenn, 2026-12-18: a driver who parked in a car park jumped 36 m to the pavement): where
+    // a person getting out here, or walking back to the car, joins the walks -- a car park's aisle path, stated by its
+    // lot. Nothing stated (a house's driveway, a few steps from the pavement): joined by position.
+    StatedFrontage walkAt;
     // the way out to the street at the mouth: straight back out of a house's driveway, out through a car park's gate
     Vec2 toStreet() const {
         const Vec2 d = via.empty() ? Vec2() - inward : mouth - via.front();

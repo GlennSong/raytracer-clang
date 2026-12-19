@@ -201,6 +201,12 @@ struct Agent {
     uint8_t seatPhase = 0;
     engine::Vec2 seatBack{0, 0};
     float loopS = 0;   // running a loop (a Jog spot): how far round it (m)
+    // ON AND OFF THE WALKS (Glenn, 2026-12-18, a driver jumped 36 m from a car park stall to the pavement): a walk
+    // that sets out from where it stands off the walks -- beside a car just left, a bench -- eases onto its route over
+    // its first `leadInLen` metres from `leadFrom`; one going to a point off the walks -- a car's door -- eases off it
+    // over its last `leadOutLen` to `leadTo` (CitySim::routePoint). 0: on and off at the route's own ends.
+    engine::Vec2 leadFrom{0, 0}, leadTo{0, 0};
+    float leadInLen = 0, leadOutLen = 0;
     int tripActivity = -1;   // the catalog activity this trip is for (CitySim::catalog_), -1 none
     int atActivity = -1;     // ...and the one it arrived for, while it stays (telemetry: `activities?`)
     int session = -1;        // the group activity session it is in (CitySim::sessions_), -1 none
@@ -740,7 +746,10 @@ public:
     // put on their sidewalks from their stated frontage). Under way, it starts from the point on its route it stands at
     // (the errand changes the plan, never the pose). False when out of range, when either end joins no walk or no route
     // leads there: the agent keeps its current plan (nothing is changed before the route is found).
-    bool sendAgentTo(int agentIndex, engine::Vec2 dest);
+    // `fromAt` / `toAt`: where the walk's start / end states it joins the walks (a car park stall's aisle path,
+    // ModelDriveway::walkAt); null or stating nothing, joined by position (walkJoin).
+    bool sendAgentTo(int agentIndex, engine::Vec2 dest, const engine::StatedFrontage* fromAt = nullptr,
+                     const engine::StatedFrontage* toAt = nullptr);
     // The `k` spots nearest `p`, nearest first. Linear scan + partial sort: a director's command, not a per-frame path.
     std::vector<int> nearestNodesTo(engine::Vec2 p, int k) const { return walkPoints_.nearestNodes(p, k); }
     // THE WALK FROM SPOT `from` TO SPOT `to` (the one router, findWalkRoute, between their points on the walks): not
@@ -779,6 +788,8 @@ public:
     // step's start), and which way it runs there (on the walk's line: no file across it). Round a handover between
     // steps whose ends do not meet it eases from the one line onto the next (no loop at a corner).
     engine::Vec2 routePoint(const Agent& a, int leg, Real d, engine::Vec2* dir = nullptr) const;
+    engine::Vec2 routeLinePoint(const Agent& a, int leg, Real d, engine::Vec2* dir) const;   // (on the walks: no lead in or out)
+    static constexpr Real kLeadMost = 15.0;   // the farthest a walk eases on or off the walks (m)
     // Moves the agent `metres` on along its route (no rule applied: the far tier's glide, a pose preview); true once
     // past its end, `stopShort` holding it that many metres before the end instead.
     bool glideAlong(Agent& a, Real metres, Real stopShort = -1) const;

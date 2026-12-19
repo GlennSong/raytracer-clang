@@ -270,6 +270,7 @@ struct CityBrain::Impl {
         bool drives = true;   // false: their household's cars are not theirs to take (CityResident::drives)
         WalkPhase walk = WalkPhase::None;
         brain::WayId way = brain::kNoId;
+        PlaceRef leftCarIn;   // the space they last got out of a car in, until their next walk sets off from it
         Vec2 target;
         std::vector<Vec2> steps;
         // THEIR DAY: the markers they go round, and how long they stay at each.
@@ -506,6 +507,16 @@ struct CityBrain::Impl {
     }
     BrainTime now() const { return static_cast<BrainTime>(std::llround(sim.simSeconds_ * kMillis)); }
     Real lengthOf(Car c) const { return d->vehicleClasses().at(bodyOf(c).vehicleClass).length; }
+    // anyone out on foot within `r` of `p` (not indoors, not in a car)
+    bool walkerNear(Vec2 p, Real r) const {
+        std::vector<int> near;
+        sim.grid_.query(p, r, near);
+        for (const int i : near) {
+            const Agent& a = sim.agents_[static_cast<std::size_t>(i)];
+            if (!a.indoors && a.inCar < 0 && (a.pos - p).length() < r) return true;
+        }
+        return false;
+    }
 
     // ---- places -------------------------------------------------------------------------------------------------------
     static bool isMarker(PlaceRef p) { return p.valid() && (p.id & kKindMask) == kMarkerTag; }
@@ -1052,6 +1063,7 @@ DrivewayWay drivewayWay(Vec2 laneAt, Vec2 laneDir, const engine::ModelDriveway& 
 }
 constexpr Real kTurnInSpeed = 2.5;     // m/s along the way, nose first
 constexpr Real kBackOutSpeed = 1.6;    // m/s backing
+constexpr Real kManoeuvreClear = 1.4;  // m round the point just past a manoeuvring car's leading end kept clear of walkers
 constexpr Real kDoorwayNose = 2.6;     // a car's nose ahead of its middle: turning in, it stops this far out of a door that is down
 constexpr Real kGarageDoorReach = 30;  // a car of its own on the road this near its driveway's mouth wants the door up
 constexpr Real kBackOutGiveWay = 5.0;  // m of the way left when its rear reaches the lane: it gives way to the street there
@@ -1504,6 +1516,7 @@ struct CityBrain::Impl::LabWalk : brain::WalkSkill {
     explicit LabWalk(Impl& i) : im(i) {}
     Impl& im;
 
+    const engine::ModelDriveway* isSpaceOrNull(PlaceRef place) const { return im.isSpace(place) ? im.drivewayOf(place) : nullptr; }
     bool walk(AgentId who, brain::WayId way, Vec2, PlaceRef to, Real) override {
         if (who >= im.people.size() || way >= im.travel.modes.size()) return false;
         Person& p = im.people[who];
@@ -1522,13 +1535,18 @@ struct CityBrain::Impl::LabWalk : brain::WalkSkill {
         p.way = way;
         p.target = target;
         p.steps.clear();
+        // a walk from a car just left, or to a car: each end where its space states a walker joins the walks (a car park
+        // stall's aisle path); the space left is read once, by the walk that sets off from it
+        const engine::ModelDriveway* fromDw = isSpaceOrNull(p.leftCarIn);
+        const engine::ModelDriveway* toDw = isSpaceOrNull(to);
+        p.leftCarIn = PlaceRef();
         // (each end joins the walks from its point: where the person stands, and the place's stand, itself put on its
         // sidewalk from the marker's stated frontage, sidewalkBeside. Joined from the marker's frontage instead (W3, tried
         // and measured), a walk could end on the far kerb or past where its sidewalk stops, and the last steps, walked
         // straight, crossed the carriageway: the near crowd's cars hit walkers 27 times, against 1.)
         if (engine::atOrBefore((target - a.pos).length(), kBoardReach, engine::kSamePoint)) {
             p.walk = WalkPhase::Straight;   // a few steps: off the pavements and straight, as the trip lab's
-        } else if (im.sim.sendAgentTo(p.agent, target)) {
+        } else if (im.sim.sendAgentTo(p.agent, target, fromDw ? &fromDw->walkAt : nullptr, toDw ? &toDw->walkAt : nullptr)) {
             p.walk = WalkPhase::Routed;
         } else {
             a.directedPace = 0;
@@ -1751,6 +1769,7 @@ bool CityBrain::Impl::getIn(AgentId who, Car c) {
 // ...AND GETS OUT, leaving the car exactly where it stands: out on the kerb side.
 void CityBrain::Impl::getOut(AgentId who, Car c) {
     if (!aboard(c) || who >= people.size()) return;
+    people[who].leftCarIn = keptOf(c).standing;
     unseat(people[who].agent, c, outOf(c));
     ++counts.alighted;
 }
@@ -2150,6 +2169,22 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
             continue;
         }
         const DrivewayWay way = drivewayWay(k.manoeuvreAt, k.manoeuvreDir, *dw);
+        // SOMEONE ON FOOT IN THE WAY (a car park's aisles are walked: ADR-0734): a car turning in or backing out holds
+        // while anyone stands or walks just past its leading end, the way it is moving
+        {
+            const Real m = k.manoeuvred, len = way.length();
+            const Real tNow = way.tOf(k.phase == CarPhase::TurningIn ? m : len - m);
+            const Real tNext = way.tOf(k.phase == CarPhase::TurningIn ? std::min(len, m + 0.3) : std::max(Real(0), len - m - 0.3));
+            Vec2 moving = way.at(tNext) - way.at(tNow);
+            if (moving.length() > 1e-6) {
+                moving = moving * (1 / moving.length());
+                const Vec2 ahead = way.at(tNow) + moving * (lengthOf(c) * 0.5 + kManoeuvreClear * 0.5);
+                if (walkerNear(ahead, kManoeuvreClear)) {
+                    ++counts.heldForWalker;
+                    continue;
+                }
+            }
+        }
         if (k.phase == CarPhase::TurningIn) {
             // up to its garage's doorway and no further while the door is down (its nose 2.5 m ahead of its middle)
             const Real step = kTurnInSpeed * dt;
@@ -2311,6 +2346,7 @@ void CityBrain::Impl::farWalkDrawn(AgentId who) {
         return;
     }
     a.route = std::move(r);
+    a.leadInLen = a.leadOutLen = 0;   // (out of sight: on and off at the route's own ends)
     a.leg = 0;
     a.distOnLeg = 0;
     a.speed = a.route.metres / left;

@@ -378,7 +378,37 @@ void CitySim::dropCornerStubs(engine::roads::WalkRoute& route) const {
     route.steps = std::move(kept);
 }
 
+// ...EASED ON AND OFF THE WALKS (Agent::leadFrom / leadTo): over its first leadInLen metres from where it stood, over
+// its last leadOutLen to where it is going, by smoothstep -- the walker's own way across a car park's aisle or a lawn
 Vec2 CitySim::routePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
+    const int steps = static_cast<int>(a.route.steps.size());
+    const bool in = leg == 0 && a.leadInLen > 0 && d < a.leadInLen;
+    const Real lastLen = leg == steps - 1 ? legLength(a, leg) : 0;
+    const bool out = leg == steps - 1 && a.leadOutLen > 0 && d > lastLen - a.leadOutLen;
+    if (!in && !out) return routeLinePoint(a, leg, d, dir);
+    const auto eased = [&](Real at) {
+        Vec2 p = routeLinePoint(a, leg, at, nullptr);
+        if (leg == 0 && a.leadInLen > 0 && at < a.leadInLen) {
+            const Real u = std::clamp(at / a.leadInLen, Real(0), Real(1)), w = u * u * (3 - 2 * u);
+            p = a.leadFrom + (p - a.leadFrom) * w;
+        }
+        if (leg == steps - 1 && a.leadOutLen > 0 && at > lastLen - a.leadOutLen) {
+            const Real u = std::clamp((at - (lastLen - a.leadOutLen)) / a.leadOutLen, Real(0), Real(1)), w = u * u * (3 - 2 * u);
+            p = p + (a.leadTo - p) * w;
+        }
+        return p;
+    };
+    const Vec2 p = eased(d);
+    if (dir) {
+        Vec2 base(1, 0);
+        routeLinePoint(a, leg, d, &base);
+        const Vec2 t = eased(d + 0.1) - eased(std::max(Real(0), d - 0.1));
+        *dir = t.length() > 1e-4 ? t * (1 / t.length()) : base;
+    }
+    return p;
+}
+
+Vec2 CitySim::routeLinePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
     const engine::LaneGraph& G = roads_->laneLevel;
     const int steps = static_cast<int>(a.route.steps.size());
     const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
@@ -457,7 +487,7 @@ void CitySim::beginRoute(Agent& a, engine::roads::WalkRoute route) {
     a.tickFromHeading = a.heading;
 }
 
-bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
+bool CitySim::sendAgentTo(int agentIndex, Vec2 dest, const engine::StatedFrontage* fromAt, const engine::StatedFrontage* toAt) {
     if (agentIndex < 0 || agentIndex >= static_cast<int>(agents_.size()) || !roads_) return false;
     Agent& a = agents_[static_cast<std::size_t>(agentIndex)];
     engine::WalkPoint from, to;
@@ -483,8 +513,15 @@ bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
                          dest.y, why.c_str());
         return false;
     };
-    if (!onRoute(a) && !walkJoin(a.pos, from)) return refuse("where it stands joins no walk");
-    if (!walkJoin(dest, to)) return refuse("where it is going joins no walk");
+    const auto joinStated = [&](const engine::StatedFrontage* at, engine::WalkPoint& out) {
+        if (!at || !(at->onStreet() || at->onWalkway())) return false;
+        const engine::WalkJoin j = roads_->walkJoinOn(*at, walker_.open, &walkParts_);
+        if (!j.valid()) return false;
+        out = j.at;
+        return true;
+    };
+    if (!onRoute(a) && !joinStated(fromAt, from) && !walkJoin(a.pos, from)) return refuse("where it stands joins no walk");
+    if (!joinStated(toAt, to) && !walkJoin(dest, to)) return refuse("where it is going joins no walk");
     engine::roads::WalkRoute r = engine::roads::findWalkRoute(*roads_, walker_, from, to);
     // NOTHING has been changed yet, so a refusal leaves the agent its day.
     if (!r.found || r.steps.empty()) {
@@ -498,6 +535,18 @@ bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
     a.tripGoal = walkPoints_.nearestNode(dest);
     const bool underWay = a.moving;
     const Vec2 was = a.pos;
+    // ON AND OFF THE WALKS: standing outdoors off them (a car just left, a bench), the walk eases on from there; going
+    // to a point off them (a car's door), it eases off to it -- within kLeadMost, never from indoors
+    {
+        const engine::LaneGraph& G = roads_->laneLevel;
+        const Vec2 start = G.pointAt(r.steps.front().walk, r.steps.front().from), end = G.pointAt(r.steps.back().walk, r.steps.back().to);
+        const Real inLen = (start - was).length(), outLen = (dest - end).length();
+        const bool standingOut = !underWay && !a.indoors && a.inCar < 0;
+        a.leadFrom = was;
+        a.leadInLen = standingOut && inLen > 0.3 && inLen <= kLeadMost ? static_cast<float>(inLen) : 0.0f;
+        a.leadTo = dest;
+        a.leadOutLen = outLen > 0.3 && outLen <= kLeadMost ? static_cast<float>(outLen) : 0.0f;
+    }
     beginRoute(a, std::move(r));
     if (underWay) a.tickFromPos = was;   // (a re-plan, not a placement: drawn on from where it was)
     // A DIRECTOR'S ERRAND OVERRIDES THE DAY: the reactive state and the day's label move with it (left Resting or AtHome,

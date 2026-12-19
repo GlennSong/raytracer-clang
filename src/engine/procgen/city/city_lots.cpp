@@ -1547,6 +1547,22 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
             }
         }
     }
+    // THE WAY ON FOOT (Glenn, 2026-12-18: a driver who parked here was jumped 36 m to the pavement): paths for the
+    // walkers in from the gate, along the cross aisle and down the middle of each aisle, so someone getting out beside
+    // their car steps into the aisle and walks out through the gate (and back to it)
+    {
+        const Real yCross = f.y0 + verge + frontAisle * 0.5, yEnd = sy0 + nAlong * stallW - 0.5;
+        addPath(g, f.W(gx, yOut), f.W(gx, yCross), 1.5, kFootwayKind);
+        std::vector<Real> xs{gx};
+        for (int k = 0; k < nMod; ++k) {
+            const Real ac = single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5;
+            xs.push_back(ac);
+            addPath(g, f.W(ac, yCross), f.W(ac, yEnd), 1.5, kFootwayKind, false);
+        }
+        std::sort(xs.begin(), xs.end());
+        for (std::size_t i = 1; i < xs.size(); ++i)
+            if (xs[i] - xs[i - 1] > 0.5) addPath(g, f.W(xs[i - 1], yCross), f.W(xs[i], yCross), 1.5, kFootwayKind, false);
+    }
     {
         LotBuilding::Area ar;
         ar.kind = "car_gate";
@@ -2088,7 +2104,9 @@ static LotPathCounts stateLotPathsOn(std::vector<LotBuilding>& out, const LotRoa
     constexpr Real kPathEndsMeet = 0.8;       // two ends this near are one meeting point
     constexpr Real kTeeReach = 1.6;           // an end this near another path's middle tees into it (or half its width + 0.2)
     constexpr Real kTeeEdge = 0.02;           // ...and not within this fraction of that path's ends (an end meets there)
-    constexpr Real kPathStreetReach = 14.0;   // a loose end this near a street's centre line lands on its sidewalk
+    constexpr Real kPathStreetReach = 14.0;   // a loose end this near a street's centre line lands on its sidewalk ...
+    constexpr Real kPathPastSidewalk = 6.0;   // ... or this near its sidewalk's outer edge, on a wide street (a car park's
+                                              // gate 17.5 m from a boulevard's centre line, 2026-12-18)
     constexpr Real kDoorOnPathReach = 4.0;    // a door this near a path opens onto it ...
     constexpr Real kDoorFarFromStreet = 6.0;  // ... when it stands this far or more past the street's pavement
     constexpr Real kCrossStep = 0.5;          // a path is looked along at this spacing for a carriageway under it
@@ -2162,11 +2180,12 @@ static LotPathCounts stateLotPathsOn(std::vector<LotBuilding>& out, const LotRoa
             if (E.meets.onWalkway()) { ++n.onWalkway; continue; }
             if (mayReachStreet) {
                 const LotRoads::Found f = roads.nearestFrontable(q);
-                if (f.road >= 0 && strictlyBefore(f.distance, kPathStreetReach, kSamePoint)) {
+                const LotRoad* road = f.road >= 0 ? roads.roadOf(f) : nullptr;
+                const Real reach = std::max(kPathStreetReach, road ? road->halfWidth + road->sidewalk + kPathPastSidewalk : Real(0));
+                if (f.road >= 0 && strictlyBefore(f.distance, reach, kSamePoint)) {
                     E.meets = roads.frontageOf(f, q);
                     // a station past where that kerb's sidewalk runs (by a junction, nearer it than where a person steps
                     // off the kerb): stated at the kerb end when that is near; farther, the path meets no sidewalk there
-                    const LotRoad* road = roads.roadOf(f);
                     if (E.meets.onStreet() && road && !std::isnan(road->sidewalkFrom) && !std::isnan(road->sidewalkTo)) {
                         const Real lo = std::min(road->sidewalkFrom, road->sidewalkTo), hi = std::max(road->sidewalkFrom, road->sidewalkTo);
                         const Real kerbEnd = std::min(std::max(E.meets.station, lo), hi);

@@ -33029,3 +33029,49 @@ further for a bigger store.
 
 **Tests.** `trip_plan_a_load_of_shopping_sends_a_walk_onto_the_bus`: a 500 m trip walks with nothing, takes the bus
 with two loads, still walks with half a load, and is capped at `most`.
+
+## ADR-0734 — On foot in a car park: aisle paths, stated stall frontages, eased steps on and off the walks
+
+**Status:** Accepted, 2026-12-18.
+
+**Why.** Glenn asked for this after ADR-0732: a driver who parked in a car park got out beside the car, then
+jumped 36 m to the pavement. People walk only on the walks (pavements, crossings and paths that lots state), and
+a car park stated none, so a walk from a stall began at the nearest street. The same jump ran the other way: someone
+walking to a parked car reached the gate and appeared in it.
+
+**What changed.**
+- *Paths.* `sculptCarPark` adds footways: one in from the gate to the cross aisle, one along the cross aisle, one
+  down the middle of each aisle. They are ordinary lot paths (ADR-0476), stated with the lot's other paths.
+- *Reaching a wide street.* A loose lot path end landed on a street only within 14 m of its centre line. A car
+  park's gate on a boulevard was 17.5 m out, so 4 of ci_town's 5 gates dead-ended. A loose end now also lands within
+  6 m of the street's sidewalk edge (`halfWidth + sidewalk + 6`), whichever reach is larger: narrow streets are
+  unchanged. ci_town: street ends 7 -> 12 (four gates and a park path that had missed at 18.6 m).
+- *The stall states where a walker joins.* `ModelDriveway::walkAt`, a `StatedFrontage` on the lot's nearest aisle
+  path, set by the level loader when it makes the stall. A position search (`walkJoinNear`) joins only streets, by
+  design, so the stall says it; nothing guesses (the roads rule).
+- *The brain passes it.* `CitySim::sendAgentTo` takes optional `fromAt` / `toAt` frontages. The brain's walk passes
+  the stall's when the walk goes to a parking space, and when it sets off from the space the person just got out of
+  (`Person::leftCarIn`, set by `getOut`, read once).
+- *Eased on and off.* A walk that sets off from a point off the walks (beside a car, a bench) eases onto its route
+  over the first metres, and one going to a point off them eases off at the end (`Agent::leadFrom/leadTo`,
+  `CitySim::routePoint` over `routeLinePoint`), up to 15 m. Past that it still starts at the route.
+- *Cars hold for people on foot.* A car turning in or backing out holds while anyone stands or walks within 1.4 m
+  just past its leading end, the way it is moving (`parking?` counts the ticks held).
+
+**Measured (ci_town).** Getting out of stall 52: the walk starts on the aisle path 5.6 m away, eased there.
+Walking to stall 31: along the cross aisle, down the aisle, stops beside the car (1.3 m from its middle, as at a
+kerb space). 5 minutes with every arriving car sent to a stall (sim speed 4): no car held for a walker, none stuck.
+
+**Not seen.** A car actually holding: car park aisles were quiet, and staging it with a possessed walker failed (the
+possessed body froze on the pavement outside the hedge: the known planner/body tether problem, not the car park).
+The player is not in the crowd grid, so a manoeuvring car does not hold for the player.
+
+**Owed.**
+- One of ci_town's gates is more than 3 m past where its street's pavement ends (beside a junction): its paths still
+  dead-end there, and walks from it start at the pavement.
+- People standing off the walks more than 15 m away (on lawns, in yards) still jump to the route's start; 11 of 13
+  sampled walk starts were on pavements 15–48 m away.
+- House driveways state nothing: a few metres, covered by the ease.
+
+**Tests.** `lots_that_do_not_build_get_a_use`: every car park has a path from its gate, and every stall an aisle path
+within 1 m of its aisle point. `kLotsBuildTag` 2026-12-18.9.
