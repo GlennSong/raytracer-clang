@@ -518,6 +518,14 @@ local function kit_far(P, color)
     kit.lamps(Q, lamps, B)
     for _, x in ipairs(lamps.polys) do B:append(x) end
   end
+  -- ...and what the spec builds beside its profile (a box truck's cargo box, a fire engine's body of compartments):
+  -- without it a far truck was a cab alone, and centred on the cab, not where the near truck stands
+  if P.extras then
+    local _, top = B:bounds()
+    local extra = { polys = {}, height = top[2], coarse = true }   -- (the table kit.build hands them)
+    P.extras(extra)
+    for _, x in ipairs(extra.polys) do B:append(x) end
+  end
   local lo, hi = B:bounds()
   B:translate{ 0, -0.5 * hi[2], -0.5 * (lo[3] + hi[3]) }
   local parts = {}
@@ -528,7 +536,9 @@ local function kit_far(P, color)
   local cy, cz = 0.5 * hi[2], 0.5 * (lo[3] + hi[3])
   local tyre = { 0.05, 0.05, 0.055 }
   for _, zc in ipairs(P.axles) do
-    local wx = P.half_width(zc) - P.wheel_w * 0.5 - 0.035
+    -- (the body's width at the axle, or, an axle under the cargo past the profile's end, at that end: Glenn,
+    -- 2026-12-18, a box truck's far form grew a beam 131 m wide where the profile was read 2.5 m past its tail)
+    local wx = P.half_width(math.max(-half, math.min(half, zc))) - P.wheel_w * 0.5 - 0.035
     parts[#parts + 1] = mesh.sweep(mesh.profile.circle(P.wheel_r, 8),
                                    mesh.path.line({ -wx - P.wheel_w * 0.5, P.wheel_r - cy, zc - cz },
                                                   { wx + P.wheel_w * 0.5, P.wheel_r - cy, zc - cz }),
