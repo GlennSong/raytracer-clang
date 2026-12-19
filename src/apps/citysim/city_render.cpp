@@ -4987,7 +4987,8 @@ bool CityRenderSystem::wheelGaps(World& world, Entity car, std::vector<Real>& ga
     // The four-wheel fit itself (carEntityPose without the tilt filter's memory: a pure read of the fit, not the
     // filtered pose the car's CityCarPose holds), and the surface it stands it on: the deck nearest its lane height.
     Real ref = 0;
-    const Mat4 m = sim_.poses().carEntityPose(sim_, lane, *t, prev->value, slot, carGroupHalfExtents(), nullptr, bakeDt_, &ref);
+    const Mat4 m = sim_.poses().carEntityPose(sim_, lane, *t, prev->value, slot, carGroupHalfExtents(), nullptr, bakeDt_, &ref,
+                                                      world.has<CityCarOnDeck>(car));
     if (pose) *pose = m;
     for (const CarWheel& w : carWheels_[static_cast<std::size_t>(slot)]) {
         const Vec3 c = m.transformPoint(Vec3(w.pos.x, w.pos.y - w.radius, w.pos.z));

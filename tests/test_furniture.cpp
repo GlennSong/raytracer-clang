@@ -1077,6 +1077,62 @@ TEST_CASE(a_parking_garage_can_be_driven_to_the_roof) {
     CHECK(blocked == 0);
 }
 
+// EVERY STALL'S WAY CAN BE DRIVEN (ADR-0736): the way garageWaysOf hands the city's drivers runs on the garage's own
+// collider at every step -- a surface within a hand's breadth of the way's height under it -- with a car's headroom
+// over it, and ends beside its stall at the stall's height. Over garages facing each side of the plan and of more
+// than one shape (the front was always the long side: a garage on a short street side opened onto its neighbour).
+TEST_CASE(every_parking_garage_stall_has_a_way_in_that_can_be_driven) {
+    struct Case { Poly2 plan; Vec3 face; };
+    const std::vector<Case> cases = {
+        {{{0, 0}, {52, 0}, {52, 32}, {0, 32}}, Vec3(0, 0, -1)},   // the street along the long side
+        {{{0, 0}, {52, 0}, {52, 32}, {0, 32}}, Vec3(0, 0, 1)},    // ...the other long side
+        {{{0, 0}, {40, 0}, {40, 60}, {0, 60}}, Vec3(0, 0, -1)},   // along the SHORT side
+        {{{0, 0}, {44, 0}, {44, 44}, {0, 44}}, Vec3(1, 0, 0)},    // a square lot, the street to +x
+    };
+    int checked = 0;
+    for (const Case& cs : cases) {
+        BuildingRecipe rec;
+        CHECK(architectRecipeByName("parking_garage", 11u, 0.3, 32.0, 2000.0, rec));
+        BuildingParams p = rec.params;
+        p.floors = 3;
+        p.faceDir = cs.face;
+        const Real baseY = 4.0;
+        std::vector<Vec3> v;
+        std::vector<uint32_t> idx;
+        CHECK(garageColliderOf(cs.plan, p, baseY, v, idx));
+        Vec2 portal, out;
+        std::vector<GarageWay> ways;
+        CHECK(garageWaysOf(cs.plan, p, baseY, portal, out, ways));
+        CHECK(ways.size() > 40);
+        CHECK(dot(out, Vec2(cs.face.x, cs.face.z)) > 0.99);   // out through the face toward the street
+        int offSurface = 0, cramped = 0, wrongEnd = 0;
+        for (const GarageWay& w : ways) {
+            if (w.via.empty() || std::fabs(w.via.back().y - w.y) > 0.05) ++wrongEnd;
+            for (std::size_t i = 0; i + 1 < w.via.size(); ++i) {
+                const Vec3 a = w.via[i], b = w.via[i + 1];
+                const int n = std::max(1, static_cast<int>((Vec2(b.x, b.z) - Vec2(a.x, a.z)).length() / 0.5));
+                for (int k = 0; k <= n; ++k) {
+                    const Real t = Real(k) / n;
+                    const Vec3 q = a + (b - a) * t;
+                    bool on = false;
+                    for (Real h : surfacesAt(v, idx, q.x, q.z)) {
+                        if (std::fabs(h - q.y) < 0.08) on = true;
+                        else if (h > q.y + 0.3 && h - q.y < 2.1) ++cramped;   // a slab over the way, lower than a car
+                    }
+                    if (!on) ++offSurface;
+                }
+            }
+            ++checked;
+        }
+        std::printf("    [garage ways] face %.0f %.0f: %zu stalls, off the surface %d, cramped %d, wrong end %d\n", cs.face.x,
+                    cs.face.z, ways.size(), offSurface, cramped, wrongEnd);
+        CHECK(offSurface == 0);
+        CHECK(cramped == 0);
+        CHECK(wrongEnd == 0);
+    }
+    CHECK(checked > 0);
+}
+
 // THE AMERICAN MALL (~/.claude/plans/malls-v2-and-managed-ground.md; Glenn: "multiple entrances and exits at the
 // different wings ... a two story mall with shops on the second floor ... escalators"): a cross of wings off a court.
 // Shops on BOTH levels, every one signed and furnished; the upper level open over the concourses and the court; the

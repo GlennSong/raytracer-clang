@@ -273,6 +273,9 @@ Complex mallComplex(const Poly2& box, const Vec2& faceDir, const BuildingParams&
                     uint32_t seed);
 // A BUS DEPOT's yard (Massing::Park, place type "depot"): sculpted by the lot pass (sculptBusDepot).
 BuildingRecipe architectBusDepot();
+// A MULTI-STOREY PARKING GARAGE rolled for parking (ADR-0736: open_lots.lua car_parks.garage_share): the
+// parking_garage recipe on this lot
+BuildingRecipe architectGarage(uint32_t seed, Real shortSide, Real lotArea);
 // The chain's look on `p` (walls, cladding, the band's colour) and p.bigBox = chain.
 void dressBigBox(BuildingParams& p, int chain, uint32_t seed);
 

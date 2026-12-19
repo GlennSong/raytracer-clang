@@ -33114,3 +33114,53 @@ included. Re-plan them with `lanes_tool buslines` when ci_town is approved.
 
 **Tests.** `bus_planner_lays_loops_with_stops_along_them_that_can_be_driven` checks no crowded pairs and some shared
 stops; the street furniture test calls two lines at one stop and expects one post listing both.
+
+## ADR-0736 — A parking garage can be driven: its stalls are shared driveways with heights, and more of them grow
+
+**Why.** In ci_town three in four people setting out had no car. Of the cars the households should have had, 105
+were never made for want of a place to stand, most of them in the old town (about 1 km north), whose 10 x 12 m lots
+leave no room for a driveway. The town had parking garages, but only as buildings: a box with decks nobody could
+drive up, so no car could be kept in one.
+
+**What changed.**
+- *The garage faces its street.* `garageLayout` takes its depth axis (v) from the plan's `faceDir`, so the portal
+  and the ground-floor aisle open on the frontage instead of whichever side was longest.
+- *Its ways in are stated by the building, not guessed.* `garageWaysOf` (shape_grammar) lays, for every stall, the
+  path a car drives from the portal: along the ground aisle, round to the ramp strip at the back, up each ramp and
+  round each deck to the next, and along the stall's own deck to it. Each point has a height. The test
+  `every_parking_garage_stall_has_a_way_in_that_can_be_driven` checks on four plans and facings that every way lies on
+  the garage's own collider (within 8 cm), has no slab over it lower than a car, and ends at its stall's height.
+- *Each stall is a shared driveway with a height.* The loader states every garage stall as a `ModelDriveway`
+  (shared, as a car park's stalls are since ADR-0732) with `viaY` beside `via` and `stallY`; stalls over one another
+  are told apart by height. The brain's driveway manoeuvre (`DrivewayWay`) carries heights with its points, so a car
+  turning in or backing out climbs and descends the ramps; a car on a deck carries `CityCarOnDeck` and is drawn at its
+  own height rather than set on the ground.
+- *Leaving a garage is driving, not waiting.* A car backing out down four decks takes two minutes and more. The
+  driving state's give-up after `set_off_wait_minutes` was timed from when the person got in, so it gave up on the
+  ramps, and the car was set down where it was, half way down. The question is now *since when* the car has been
+  waiting (`waitingToSetOffSince`): waiting for room in its space, or giving way to the street at the end of its way
+  out. A car whose driver gives up part way out turns back into its stall; part way in, it goes on in.
+- *Nobody walks over a car on a deck.* A manoeuvring car holds for someone on foot only on the ground floor; the
+  walks reach only that floor (see owed).
+- *More garages grow.* The car-park roll on a lot big enough can give a garage instead (`car_parks.garage_share`
+  in open_lots.lua: financial 0.8, commercial 0.5, oldtown 1.0), kept only when the footprint holds at least 40
+  stalls (`kGarageFewestStalls`). The old town, whose lots are too small, can give a whole block to one
+  (`car_parks.garage_blocks`: oldtown 0.12), facing its longest frontage. The old town's car-park share went 0.04 ->
+  0.08. Lots tag 2026-12-19.1 (approved by Glenn for parking on 2026-12-18).
+
+**Measured (ci_town, RT_NOCACHE).** 4 garages with 750 stalls, beside 4 car parks with 164. Cars made 416 -> 425 of
+521 wanted (the rest stand as the clock has them away). Old town small blocks: 72 of 139 -> 114 of 120 made. A car
+in a stall 12.2 m up backed out, came down 12.2 -> 9.2 -> 6.2 -> 3.2 -> 0.1 m round each deck, and was on the road
+in about 150 s, its driver then driving on (before the set-off fix the same trip was given up on the ramps and taken
+by bus). Morning at 4x from 07:45: 26 car trips begun by 08:01, 12 cars out at once; there is no baseline of this
+window from before, so whether the street is busier is not yet measured.
+
+**Owed.**
+- Stairs and walks up the decks: a driver walks to the ground-floor aisle path below their stall
+  (`stateLotPathsOn` flattens path heights to the ground and joins paths in 2D).
+- Two-way ramps without lane discipline: two cars on one ramp pass through each other.
+- The flats still miss 74 cars; they are far from the garages. Flats' own parking is the next choice.
+- A garage whose plan grows smaller than its footprint fails `garageWaysOf` and is a box nobody drives into.
+- Surface car parks could state their ways the same way garages do, instead of the loader's via.
+- Mall garages (bigBox) are now drivable too; not yet looked at in the viewer.
+- A before/after count of cars on the street over the same morning window.

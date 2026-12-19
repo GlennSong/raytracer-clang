@@ -869,7 +869,13 @@ struct CityBrain::Impl {
     // Where a person getting out of the car stands: on the kerb side (beside its space, or beside the road where it
     // is), or, failing that, a step to its side clear of the lanes.
     Vec2 outOf(Car c) const;
-    void writeCarPose(Car c, Vec2 pos, Vec2 heading);
+    // (`deckY`: on a garage's deck or ramp, the height of the surface there; kOffDeck, on the ground)
+    void writeCarPose(Car c, Vec2 pos, Vec2 heading, Real deckY = kOffDeck);
+    // the height a car in this place stands at, when the place is a stall on a garage's deck; else kOffDeck
+    Real deckYOf(PlaceRef place) const {
+        const engine::ModelDriveway* d = drivewayOf(place);
+        return d && d->decked() ? d->stallY : kOffDeck;
+    }
     // THE CARS THE BRAIN CHANGED off the road (ADR-0569): a standing car is not looked at by the poses or the bake until
     // something changes it, so whatever the brain changes about one -- where it stands, who is at its wheel, whether it
     // is away -- names it here; CityPoses drains the list each step (touchedCars). Its kept phase is set here only.
@@ -886,10 +892,11 @@ struct CityBrain::Impl {
     bool touchedOverflow = false;
     void setPhase(Car c, CarPhase p) {
         keptOf(c).phase = p;
+        keptOf(c).waitingSince = p == CarPhase::WaitingForRoom ? now() : brain::kNever;
         touchCar(c);
     }
     std::vector<Car> touched;
-    void standAt(Car c, Vec2 pos, Vec2 heading);
+    void standAt(Car c, Vec2 pos, Vec2 heading, Real deckY = kOffDeck);
     void haltWalker(AgentId who);
     void tickWalks(Real dt);
     void tickCars();
@@ -1003,6 +1010,9 @@ namespace {
 struct DrivewayWay {
     std::vector<Vec2> p;
     std::vector<Real> s;
+    // each point's height up a garage's ramps (ADR-0736); kOffDeck where the way is on the ground (from the lane to the
+    // portal, and all of a house's or a surface car park's way)
+    std::vector<Real> y;
     Real length() const { return s.empty() ? 0 : s.back(); }
     Real tOf(Real m) const { return length() > 1e-9 ? std::clamp(m / length(), Real(0), Real(1)) : 1; }
     std::size_t segAt(Real m, Real& f) const {
@@ -1017,6 +1027,13 @@ struct DrivewayWay {
         Real f = 0;
         const std::size_t i = segAt(t * length(), f);
         return p[i - 1] + (p[i] - p[i - 1]) * f;
+    }
+    Real yAt(Real t) const {   // (kOffDeck unless both ends of its piece are on a deck)
+        if (y.size() != p.size() || p.size() < 2) return kOffDeck;
+        Real f = 0;
+        const std::size_t i = segAt(t * length(), f);
+        if (std::isnan(y[i - 1]) || std::isnan(y[i])) return kOffDeck;
+        return y[i - 1] + (y[i] - y[i - 1]) * f;
     }
     Vec2 dir(Real t) const {
         if (p.size() < 2) return Vec2(1, 0);
@@ -1038,24 +1055,36 @@ DrivewayWay drivewayWay(Vec2 laneAt, Vec2 laneDir, const engine::ModelDriveway& 
     const Real reach = (d.mouth - laneAt).length();
     const Vec2 c0 = laneAt, c1 = laneAt + laneDir * (reach * Real(0.55)), c2 = d.mouth + out * Real(1.0);
     const Vec2 c3 = d.via.empty() ? d.stall : d.via.front();
+    const bool decked = d.decked();
     for (int i = 0; i <= 16; ++i) {
         const Real t = Real(i) / 16, u = 1 - t;
         w.p.push_back(c0 * (u * u * u) + c1 * (3 * u * u * t) + c2 * (3 * u * t * t) + c3 * (t * t * t));
+        w.y.push_back(i == 16 && decked ? d.viaY.front() : kOffDeck);
     }
     if (!d.via.empty()) {
+        // (heights rounded with the corners: a ramp's foot and top become a short change of slope)
         std::vector<Vec2> tail(d.via.begin(), d.via.end());
+        std::vector<Real> ty = decked ? d.viaY : std::vector<Real>(d.via.size(), 0);
         tail.push_back(d.stall);
+        ty.push_back(decked ? d.stallY : 0);
         for (int pass = 0; pass < 3; ++pass) {   // corners rounded (Chaikin), its ends kept
             std::vector<Vec2> r{tail.front()};
+            std::vector<Real> ry{ty.front()};
             for (std::size_t i = 0; i + 1 < tail.size(); ++i) {
                 const Vec2 a = tail[i], b = tail[i + 1];
-                if (i > 0) r.push_back(a * Real(0.75) + b * Real(0.25));
-                if (i + 2 < tail.size()) r.push_back(a * Real(0.25) + b * Real(0.75));
+                const Real ya = ty[i], yb = ty[i + 1];
+                if (i > 0) { r.push_back(a * Real(0.75) + b * Real(0.25)); ry.push_back(ya * Real(0.75) + yb * Real(0.25)); }
+                if (i + 2 < tail.size()) { r.push_back(a * Real(0.25) + b * Real(0.75)); ry.push_back(ya * Real(0.25) + yb * Real(0.75)); }
             }
             r.push_back(tail.back());
+            ry.push_back(ty.back());
             tail = std::move(r);
+            ty = std::move(ry);
         }
-        for (std::size_t i = 1; i < tail.size(); ++i) w.p.push_back(tail[i]);
+        for (std::size_t i = 1; i < tail.size(); ++i) {
+            w.p.push_back(tail[i]);
+            w.y.push_back(decked ? ty[i] : kOffDeck);
+        }
     }
     w.s.assign(w.p.size(), 0);
     for (std::size_t i = 1; i < w.p.size(); ++i) w.s[i] = w.s[i - 1] + (w.p[i] - w.p[i - 1]).length();
@@ -1063,6 +1092,7 @@ DrivewayWay drivewayWay(Vec2 laneAt, Vec2 laneDir, const engine::ModelDriveway& 
 }
 constexpr Real kTurnInSpeed = 2.5;     // m/s along the way, nose first
 constexpr Real kBackOutSpeed = 1.6;    // m/s backing
+constexpr Real kDeckAboveGround = 1.0;   // m over a garage's ground floor: up its ramps or on a deck, off the walks
 constexpr Real kManoeuvreClear = 1.4;  // m round the point just past a manoeuvring car's leading end kept clear of walkers
 constexpr Real kDoorwayNose = 2.6;     // a car's nose ahead of its middle: turning in, it stops this far out of a door that is down
 constexpr Real kGarageDoorReach = 30;  // a car of its own on the road this near its driveway's mouth wants the door up
@@ -1327,7 +1357,10 @@ struct CityBrain::Impl::LabWorld : brain::World {
         CityCarKept& k = im.keptOf(c);
         k.heldBy = brain::kNoAgent;
         k.tripWanted = false;
-        im.setPhase(c, CarPhase::Standing);
+        // (on its way out of its stall: it turns back in, as a car whose trip is called off does -- set down where it
+        // was, it stood half way down a garage's ramps; on its way in, it goes on in)
+        if (k.phase == CarPhase::BackingOut) im.backIn(c);
+        else if (k.phase != CarPhase::TurningIn) im.setPhase(c, CarPhase::Standing);
         im.unhold(who);   // (a space they were driving to is free again)
         im.tellHousehold(c, who);
     }
@@ -1724,7 +1757,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         }
         engine::KerbSpacePose pose;
         Vec2 kerbward;
-        if (im.spacePose(space, pose, kerbward)) im.writeCarPose(c, pose.at, pose.facing);
+        if (im.spacePose(space, pose, kerbward)) im.writeCarPose(c, pose.at, pose.facing, im.deckYOf(space));
         CityCarKept& k = im.keptOf(c);
         im.setPhase(c, CarPhase::Standing);
         k.tripWanted = false;
@@ -1746,9 +1779,11 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         ++im.counts.redirected;
         return true;
     }
-    bool waitingToSetOff(CarRef ref) const override {
+    brain::BrainTime waitingToSetOffSince(CarRef ref) const override {
+        // (ON ITS WAY OUT it is driving, not waiting -- down a garage's ramps a minute and more: it waits only when
+        // it stands giving way to the street at the end, tickManoeuvres)
         const Car c = im.car(ref);
-        return c.valid() && (im.keptOf(c).phase == CarPhase::WaitingForRoom || im.keptOf(c).phase == CarPhase::BackingOut);
+        return c.valid() ? im.keptOf(c).waitingSince : brain::kNever;
     }
 };
 
@@ -1832,16 +1867,19 @@ Vec2 CityBrain::Impl::outOf(Car c) const {
 
 // THE CAR IS AT `pos`, POINTING ALONG `heading` (drawn sliding between its space and the lane, or put down). Its height
 // is left as it was: off the road the drawing stands it on the ground under it.
-void CityBrain::Impl::writeCarPose(Car c, Vec2 pos, Vec2 heading) {
+void CityBrain::Impl::writeCarPose(Car c, Vec2 pos, Vec2 heading, Real deckY) {
     touchCar(c);
     engine::Transform& t = poseOf(c);
-    setCarPose(t, pos, heading, t.position.y);
+    const bool onDeck = !std::isnan(deckY);
+    setCarPose(t, pos, heading, onDeck ? deckY : t.position.y);
+    if (onDeck && !ecs->has<CityCarOnDeck>(c)) ecs->add<CityCarOnDeck>(c, CityCarOnDeck{});
+    else if (!onDeck && ecs->has<CityCarOnDeck>(c)) ecs->remove<CityCarOnDeck>(c);
     keptOf(c).spaceFront = driving::PathPoint();   // (moved by hand: not where the driving left it)
 }
 
 // ...PUT DOWN THERE: drawn from there this tick too (its PrevTransform with it), not slid there from where it was.
-void CityBrain::Impl::standAt(Car c, Vec2 pos, Vec2 heading) {
-    writeCarPose(c, pos, heading);
+void CityBrain::Impl::standAt(Car c, Vec2 pos, Vec2 heading, Real deckY) {
+    writeCarPose(c, pos, heading, deckY);
     if (engine::PrevTransform* prev = ecs->get<engine::PrevTransform>(c)) prev->value = poseOf(c);
 }
 
@@ -1858,7 +1896,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
     if (kept.phase == CarPhase::Away) {
         // A FAR DRIVE ENDS (ADR-0516): the car the clock drove stands in the space, where a car in it stands, and is
         // drawn again from there (no slide from where it last stood)
-        standAt(c, pose.at, pose.facing);
+        standAt(c, pose.at, pose.facing, deckYOf(space));
         setPhase(c, CarPhase::Standing);
         kept.standing = space;
         ++counts.farParked;
@@ -1907,7 +1945,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
     } else {
         counts.worstKerbHandOver = std::max(counts.worstKerbHandOver, (carPos(c) - pose.at).length());
         ++counts.putInSpace;
-        writeCarPose(c, pose.at, pose.facing);
+        writeCarPose(c, pose.at, pose.facing, deckYOf(space));
     }
     CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Standing);
@@ -1997,7 +2035,7 @@ bool CityBrain::Impl::standInSpaceNear(Car c, Vec2 at) {
         if (!spacePose(space, pose, kerbward)) continue;
         leaveEverySpace(c);
         occupant[space.id] = number;
-        standAt(c, pose.at, pose.facing);
+        standAt(c, pose.at, pose.facing, deckYOf(space));
         k.standing = space;
         k.stranded = false;
         return true;
@@ -2141,7 +2179,7 @@ bool CityBrain::Impl::setOffFrom(Car c, const driving::PathPoint& keptFront) {
     syncLane(c);
     occupant[k.standing.id] = numberOf(c);
     k.spaceFront = keptFront;
-    if (const engine::ModelDriveway* dw = drivewayOf(k.standing)) standAt(c, dw->stall, dw->inward);
+    if (const engine::ModelDriveway* dw = drivewayOf(k.standing)) standAt(c, dw->stall, dw->inward, deckYOf(k.standing));
     setPhase(c, CarPhase::Standing);
     ++counts.refusedInSpace;
     return false;
@@ -2176,7 +2214,11 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
             const Real tNow = way.tOf(k.phase == CarPhase::TurningIn ? m : len - m);
             const Real tNext = way.tOf(k.phase == CarPhase::TurningIn ? std::min(len, m + 0.3) : std::max(Real(0), len - m - 0.3));
             Vec2 moving = way.at(tNext) - way.at(tNow);
-            if (moving.length() > 1e-6) {
+            // (up a garage's ramps or on a deck above its ground floor nobody is on foot: the walks reach only its
+            // ground floor, ADR-0736 -- someone walking there, under the car, is not in its way)
+            const Real yHere = way.yAt(tNow);
+            const bool overGround = !std::isnan(yHere) && dw->decked() && yHere > dw->viaY.front() + kDeckAboveGround;
+            if (!overGround && moving.length() > 1e-6) {
                 moving = moving * (1 / moving.length());
                 const Vec2 ahead = way.at(tNow) + moving * (lengthOf(c) * 0.5 + kManoeuvreClear * 0.5);
                 if (walkerNear(ahead, kManoeuvreClear)) {
@@ -2191,12 +2233,12 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
             if (!doorUp(*dw) && way.length() - (k.manoeuvred + step) < dw->garage + kDoorwayNose) continue;
             k.manoeuvred += step;
             if (k.manoeuvred >= way.length()) {
-                writeCarPose(c, dw->stall, dw->inward);
+                writeCarPose(c, dw->stall, dw->inward, deckYOf(k.standing));
                 setPhase(c, CarPhase::Standing);
                 ++counts.turnedIn;
             } else {
                 const Real t = way.tOf(k.manoeuvred);
-                writeCarPose(c, way.at(t), way.dir(t));
+                writeCarPose(c, way.at(t), way.dir(t), way.yAt(t));
             }
             continue;
         }
@@ -2209,8 +2251,10 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
         const Real left = way.length() - k.manoeuvred;
         if (left <= kBackOutGiveWay && laneKnown && !room->clear(front, lengthOf(c), kPullOutRoomBehind, kPullOutRoomAhead)) {
             ++counts.waitedForRoom;   // (giving way to the street)
+            if (k.waitingSince == brain::kNever) k.waitingSince = now();
             continue;
         }
+        k.waitingSince = brain::kNever;
         const Real backOnly = dw->shared && !dw->via.empty() ? (dw->stall - dw->via.back()).length() : way.length();
         k.manoeuvred = std::min(way.length(), k.manoeuvred + (k.manoeuvred < backOnly ? kBackOutSpeed : kTurnInSpeed) * dt);
         const Real t = way.tOf(way.length() - k.manoeuvred);
@@ -2219,13 +2263,13 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
             Real a = dw->shared ? std::clamp(k.manoeuvred / std::max(backOnly, Real(1e-6)), Real(0), Real(1)) : 0;
             a = a * a * (3 - 2 * a);
             const Vec2 nose = way.dir(t) * (1 - a) + outNose * a;
-            writeCarPose(c, way.at(t), nose.length() > 1e-6 ? nose * (1 / nose.length()) : way.dir(t));
+            writeCarPose(c, way.at(t), nose.length() > 1e-6 ? nose * (1 / nose.length()) : way.dir(t), way.yAt(t));
         } else {
-            writeCarPose(c, way.at(t), Vec2() - way.dir(t));   // (forward, out)
+            writeCarPose(c, way.at(t), Vec2() - way.dir(t), way.yAt(t));   // (forward, out)
         }
         if (k.manoeuvred < way.length()) continue;
         if (!laneKnown) {   // (no lane to join: back in)
-            standAt(c, dw->stall, dw->inward);
+            standAt(c, dw->stall, dw->inward, deckYOf(k.standing));
             setPhase(c, CarPhase::Standing);
             continue;
         }
@@ -3588,8 +3632,10 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             CityCarKept kept;
             kept.standing = chosen;
             engine::Transform where;
-            setCarPose(where, pose.at, pose.facing, 0);
+            const Real deckY = im.deckYOf(chosen);   // (a garage's stall: on its deck)
+            setCarPose(where, pose.at, pose.facing, std::isnan(deckY) ? Real(0) : deckY);
             const Impl::Car c = world.create();
+            if (!std::isnan(deckY)) world.add<CityCarOnDeck>(c, CityCarOnDeck{});
             world.add<engine::Transform>(c, where);
             world.add<engine::PrevTransform>(c, engine::PrevTransform{where});
             world.add<CityCarBody>(c, carBody);
@@ -4354,6 +4400,10 @@ std::string CityBrain::drivewaysLine() const {
         std::snprintf(buf, sizeof buf, "; %zu at %.1f %.1f%s", i, d.stall.x, d.stall.y,
                       d.garage > 0 ? (garageDoorIsUp(static_cast<int>(i)) ? " garage, door up" : " garage, door down") : "");
         out += buf;
+        if (d.decked()) {   // (a garage's stall: its deck's height)
+            std::snprintf(buf, sizeof buf, " on a deck at %.1f", d.stallY);
+            out += buf;
+        }
         for (std::size_t n = 0; n < impl_->cars.size(); ++n) {
             const Impl::Car c = impl_->cars[n];
             if (!c.valid() || impl_->drivewayOf(impl_->keptOf(c).standing) != &d) continue;
@@ -4363,6 +4413,11 @@ std::string CityBrain::drivewaysLine() const {
             out += buf;
             for (int r = 0; r < residentCount(); ++r)
                 if (residentCar(r) == static_cast<int>(impl_->idOf(c).index)) out += " " + std::to_string(r);
+            if (k.phase == CityCarPhase::TurningIn || k.phase == CityCarPhase::BackingOut || impl_->ecs->has<CityCarOnDeck>(c)) {
+                const engine::Vec3 at = impl_->poseOf(c).position;   // (where it is now, its height on a deck)
+                std::snprintf(buf, sizeof buf, " (at %.1f %.1f %.1f%s)", at.x, at.y, at.z, impl_->ecs->has<CityCarOnDeck>(c) ? ", on a deck" : "");
+                out += buf;
+            }
         }
     }
     return out;

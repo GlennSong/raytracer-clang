@@ -1232,9 +1232,10 @@ std::size_t RoadModel::stateDriveways(std::vector<ModelDriveway> stated) {
     kerbRuns = kerbRunsUncut;
     driveways.clear();
     std::map<std::pair<uint32_t, int>, std::vector<std::pair<Real, Real>>> cuts;   // (street, kerb) -> entrances
-    std::set<std::pair<Real, Real>> stalls;   // (one stall stated twice -- a level loaded again in one run -- is one)
+    // (one stall stated twice -- a level loaded again in one run -- is one; a garage's stalls stand over each other)
+    std::set<std::tuple<Real, Real, Real>> stalls;
     for (ModelDriveway& d : stated) {
-        if (!stalls.insert({d.stall.x, d.stall.y}).second) continue;
+        if (!stalls.insert({d.stall.x, d.stall.y, d.stallY}).second) continue;
         const RoadFrontage f = frontageAt(d.mouth);
         if (!f.valid() || !f.street.valid()) continue;
         d.street = f.street;

@@ -6942,6 +6942,25 @@ bool LevelLoader::load(const std::string& path,
                     // A CAR PARK'S STALLS (sculptCarPark's areas: each "car_bay", nose in along its axis, and the
                     // "car_gate" where its drive meets the street edge, axis out): each stall a shared driveway reached
                     // through the gate, along the cross aisle behind the street edge, and up its own aisle.
+                    // where a person getting out beside a stall joins the walks: the nearest of its lot's own paths to the
+                    // aisle beside it, within an aisle's width (none: joined by position)
+                    auto lotPathNear = [](const engine::LotBuilding& lb, Vec2 at) {
+                        engine::StatedFrontage f;
+                        Real best = engine::kCarParkAisle;
+                        for (const engine::ModelWalkway& w : lb.walkways) {
+                            if (w.id.empty() || w.line.size() < 2) continue;
+                            const engine::PolylineNearest near = engine::nearestOnPolyline(at, w.line);
+                            if (!(near.dist < best)) continue;
+                            best = near.dist;
+                            Real along = 0;
+                            for (std::size_t s = 0; s < near.seg; ++s) along += (w.line[s + 1] - w.line[s]).length();
+                            along += (w.line[near.seg + 1] - w.line[near.seg]).length() * near.t;
+                            f = engine::StatedFrontage();
+                            f.walkway = w.id;
+                            f.along = along;
+                        }
+                        return f;
+                    };
                     std::size_t carParks = 0, parkStalls = 0;
                     constexpr Real kToSidewalk = 1.3;   // (the gate's middle is the lot's edge: the mouth the sidewalk's)
                     for (const engine::LotBuilding& lb : grown.lots) {
@@ -6971,25 +6990,44 @@ bool LevelLoader::load(const std::string& path,
                             d.shared = true;
                             d.via = {gate->center, inGate, inGate + across * dot(aisle - inGate, across), aisle};
                             // on foot: the nearest of the lot's own paths to the aisle beside the stall (its aisle path)
-                            Real best = engine::kCarParkAisle;
-                            for (const engine::ModelWalkway& w : lb.walkways) {
-                                if (w.id.empty() || w.line.size() < 2) continue;
-                                const engine::PolylineNearest near = engine::nearestOnPolyline(aisle, w.line);
-                                if (!(near.dist < best)) continue;
-                                best = near.dist;
-                                Real along = 0;
-                                for (std::size_t s = 0; s < near.seg; ++s) along += (w.line[s + 1] - w.line[s]).length();
-                                along += (w.line[near.seg + 1] - w.line[near.seg]).length() * near.t;
-                                d.walkAt = engine::StatedFrontage();
-                                d.walkAt.walkway = w.id;
-                                d.walkAt.along = along;
-                            }
+                            d.walkAt = lotPathNear(lb, aisle);
                             all.push_back(d);
                             ++mine;
                             ++parkStalls;
                         }
                     }
                     if (carParks > 0) LOG_INFO << "[roads] car parks: " << carParks << " with " << parkStalls << " stalls, shared";
+                    // A PARKING GARAGE'S STALLS (ADR-0736): every stall on every deck a shared driveway, its way in from
+                    // the portal up the ramps (garageWaysOf: the layout its decks are drawn and collide from), each point
+                    // at its height; on foot, the lot's path along the ground floor's aisle beneath it
+                    std::size_t garages = 0, garageStalls = 0;
+                    for (const engine::LotBuilding& lb : grown.lots)
+                        for (const engine::BuildingUnit& u : lb.units) {
+                            if (!u.params.parkingDecks || u.plan.size() < 3) continue;
+                            Vec2 portal, out;
+                            std::vector<engine::GarageWay> ways;
+                            if (!engine::garageWaysOf(u.plan, u.params, lb.baseY, portal, out, ways) || ways.empty()) continue;
+                            ++garages;
+                            for (const engine::GarageWay& gw : ways) {
+                                engine::ModelDriveway d;
+                                d.stall = gw.stall;
+                                d.stallY = gw.y;
+                                d.inward = gw.face;
+                                d.mouth = portal + out * kToSidewalk;
+                                d.width = 6.0;
+                                d.site = lb.site;
+                                d.shared = true;
+                                for (const Vec3& q : gw.via) {
+                                    d.via.push_back(Vec2(q.x, q.z));
+                                    d.viaY.push_back(q.y);
+                                }
+                                d.walkAt = lotPathNear(lb, d.via.back());
+                                all.push_back(d);
+                                ++mine;
+                                ++garageStalls;
+                            }
+                        }
+                    if (garages > 0) LOG_INFO << "[roads] parking garages: " << garages << " with " << garageStalls << " stalls on their decks, shared";
                     const std::size_t before = model->driveways.size();
                     if (mine > 0) {
                         const std::size_t kept = model->stateDriveways(std::move(all));

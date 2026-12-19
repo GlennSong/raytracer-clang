@@ -229,6 +229,11 @@ struct ModelDriveway {
     // house's driveway has none: its stall is straight in from the mouth. Many stalls share one mouth (the gate).
     bool shared = false;
     std::vector<Vec2> via;
+    // ON A DECK (a parking garage's stall, ADR-0736): the height of each `via` point and of the stall, world; a car
+    // driving the way climbs with them. Empty: the way is level with the lane (a house's driveway, a surface car park).
+    std::vector<Real> viaY;
+    Real stallY = 0;
+    bool decked() const { return !viaY.empty() && viaY.size() == via.size(); }
     // ON FOOT FROM THE STALL (Glenn, 2026-12-18: a driver who parked in a car park jumped 36 m to the pavement): where
     // a person getting out here, or walking back to the car, joins the walks -- a car park's aisle path, stated by its
     // lot. Nothing stated (a house's driveway, a few steps from the pavement): joined by position.

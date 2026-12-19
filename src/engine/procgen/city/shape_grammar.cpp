@@ -5972,9 +5972,14 @@ static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
     Poly2 plan = planIn;
     ensureCCW(plan);
     const OBB2 ob = orientedBoundingBox(plan);
-    const int la = ob.longAxis();
-    G.c = ob.center; G.u = ob.axis[la]; G.v = ob.axis[1 - la];
-    G.hl = ob.half[la]; G.hw = ob.half[1 - la];
+    // ITS FRONT FACES THE STREET (ADR-0736): v is the box's axis most along the way the building faces, whichever side
+    // that is (it was always the short axis, so on a lot whose street side was the short one the portal opened onto a
+    // neighbour); u runs along the street
+    const Vec2 face(p.faceDir.x, p.faceDir.z);
+    const int va = face.length() > 1e-6 && std::fabs(dot(ob.axis[0], face)) > std::fabs(dot(ob.axis[1], face)) ? 0
+                 : face.length() > 1e-6 ? 1 : 1 - ob.longAxis();
+    G.c = ob.center; G.u = ob.axis[1 - va]; G.v = ob.axis[va];
+    G.hl = ob.half[1 - va]; G.hw = ob.half[va];
     if (std::fabs(area(plan)) < 0.85 * 4 * G.hl * G.hw) return G;
     for (int k = 0; k < 10; ++k) {   // shrunk until its corners stand on the plan
         bool in = true;
@@ -6205,6 +6210,61 @@ bool garagePortalOf(const Poly2& plan, const BuildingParams& params, Vec2& at, V
     if (!G.ok) return false;
     at = G.at((G.portal0 + G.portal1) * 0.5, -G.hw);
     out = G.v * -1.0;
+    return true;
+}
+
+// THE WAY TO EACH STALL (ADR-0736), from the same layout buildGarage draws and collides: in at the portal, across the
+// ground to the ramp strip, up a ramp a level (every ramp rises along +u), off its top, round onto the aisle and back
+// along it to the next ramp's foot, and so on to the stall's level; there along the aisle to beside the stall. The
+// aisle runs between the front row and the row along the rail; the turn at each end of the strip has the strip's and
+// the aisle's width (12 m and more) to come round in.
+bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, Vec2& portal, Vec2& out, std::vector<GarageWay>& ways) {
+    ways.clear();
+    const GarageLayout G = garageLayout(plan, params);
+    if (!G.ok) return false;
+    portal = G.at((G.portal0 + G.portal1) * 0.5, -G.hw);
+    out = G.v * -1.0;
+    std::vector<GarageStall> st;
+    buildGarage(G, params, 0.0, false, nullptr, nullptr, nullptr, &st);
+    constexpr Real kGroundSkin = 0.03;   // (the ground deck's top over the base, as buildGarage lays it)
+    constexpr Real kOffRamp = 3.0;       // past a ramp's top, onto the deck, before turning round
+    constexpr Real kOntoRamp = 3.5;      // before a ramp's foot, where the turn onto it starts
+    const Real rowAFront = -G.hw + 0.25 + 5.0, rowBFront = G.rowB > 0 ? G.s0 - 0.25 - G.rowB : G.s0;
+    const Real ya = (rowAFront + rowBFront) * 0.5, ys = (G.s0 + G.s1) * 0.5, px = (G.portal0 + G.portal1) * 0.5;
+    auto P = [&](Real x, Real y, Real h) { const Vec2 q = G.at(x, y); return Vec3(q.x, baseY + h, q.y); };
+    auto levelOf = [&](Real y) {
+        int best = 0;
+        for (std::size_t k = 1; k < G.levels.size(); ++k)
+            if (std::fabs(G.levels[k] - y) < std::fabs(G.levels[static_cast<std::size_t>(best)] - y)) best = static_cast<int>(k);
+        return best;
+    };
+    for (const GarageStall& s : st) {
+        GarageWay w;
+        w.stall = s.at;
+        w.face = s.face;
+        w.y = baseY + s.y;
+        const int L = levelOf(s.y);
+        const Real sx = dot(s.at - G.c, G.u);
+        w.via.push_back(P(px, -G.hw, kGroundSkin));
+        w.via.push_back(P(px, ya, kGroundSkin));
+        if (L > 0) {
+            w.via.push_back(P(px, ys, kGroundSkin));
+            for (int k = 0; k < L; ++k) {
+                const Real h0 = k == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(k)];
+                if (k > 0) {   // round from the last ramp's top, back along the aisle, onto this one
+                    w.via.push_back(P(-G.rampHalf - kOntoRamp, ya, h0));
+                    w.via.push_back(P(-G.rampHalf - kOntoRamp, ys, h0));
+                }
+                w.via.push_back(P(-G.rampHalf, ys, h0));
+                const Real h1 = G.levels[static_cast<std::size_t>(k + 1)];
+                w.via.push_back(P(G.rampHalf, ys, h1));
+                w.via.push_back(P(G.rampHalf + kOffRamp, ys, h1));
+                w.via.push_back(P(G.rampHalf + kOffRamp, ya, h1));
+            }
+        }
+        w.via.push_back(P(sx, ya, L == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(L)]));
+        ways.push_back(std::move(w));
+    }
     return true;
 }
 

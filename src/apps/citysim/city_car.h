@@ -68,6 +68,7 @@
 #include "../../rt_math.h"
 
 #include <cstdint>
+#include <limits>
 #include <vector>
 
 namespace citysim {
@@ -133,6 +134,9 @@ struct CityCarKept {
     // and the traffic's direction, and how many metres of the way it has driven
     Vec2 manoeuvreAt, manoeuvreDir = Vec2(1, 0);
     Real manoeuvred = 0;
+    // since when it has waited to set off (ADR-0736): waiting for room in its space, or giving way at the end of its way
+    // out; kNever while not waiting
+    brain::BrainTime waitingSince = brain::kNever;
 };
 
 struct CityCarOnLane {
@@ -144,6 +148,13 @@ struct CityCarOnLane {
     bool driven = false;             // on a trip (a car left standing in a lane is not)
     bool fresh = true;               // just put on the road: its road height is not blended from an earlier one
 };
+
+// ON A DECK (ADR-0736): a car off the road whose Transform's height is the surface it stands on -- a parking garage's
+// deck or ramp, which the ground (CityGround: road decks and terrain) does not know. The brain puts it on while the
+// car drives a garage's way or stands in a garage's stall, and takes it off when it writes the car anywhere else.
+struct CityCarOnDeck {};
+// (a height that says "not on a deck": on the ground, where CityGround says)
+inline constexpr Real kOffDeck = std::numeric_limits<Real>::quiet_NaN();
 
 // WHERE THE BODY IS THIS FIXED STEP (above). Not the Transform: the Transform is the sim's record of the car (its place
 // on the plan as the tick ends, PrevTransform as it began, the lane graph's height), which the brain, the hand-over and

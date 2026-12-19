@@ -72,12 +72,13 @@ public:
     // `toSpace`, by the route from where the car is. False: it cannot be (no trip, or no route there: then the trip
     // keeps its old end, and no report follows).
     virtual bool changeDestination(CarRef car, PlaceRef toSpace) = 0;
-    // IS THE CAR STILL WAITING TO SET OFF on the trip it was given: in its space, the lane beside it not yet clear?
-    // The driving state asks it once a tick, to give the wait up after the way's limit (travel.lua
-    // `set_off_wait_minutes`). A skill that puts a car in the lane at once answers no.
-    virtual bool waitingToSetOff(CarRef car) const {
+    // SINCE WHEN THE CAR HAS BEEN WAITING TO SET OFF on the trip it was given: in its space, the lane beside it not yet
+    // clear (kNever: not waiting -- standing in the lane, or still driving out of a garage, ADR-0736). The driving state
+    // asks it once a tick, to give the wait up after the way's limit (travel.lua `set_off_wait_minutes`), timed from
+    // when the wait began. A skill that puts a car in the lane at once answers kNever.
+    virtual BrainTime waitingToSetOffSince(CarRef car) const {
         (void)car;
-        return false;
+        return kNever;
     }
 };
 

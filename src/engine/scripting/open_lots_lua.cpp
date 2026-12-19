@@ -103,6 +103,23 @@ bool loadOpenLotsSource(const std::string& code, OpenLotBook& out, std::string* 
             }
         }
         lua_pop(L, 1);
+        for (const auto& [field, into] : {std::pair<const char*, std::map<std::string, Real>*>{"garage_share", &book.garageShare},
+                                          std::pair<const char*, std::map<std::string, Real>*>{"garage_blocks", &book.garageBlockShare}}) {
+            lua_getfield(L, c, field);
+            if (lua_istable(L, -1)) {
+                const int t = lua_gettop(L);
+                lua_pushnil(L);
+                while (lua_next(L, t) != 0) {
+                    if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TNUMBER) {
+                        const Real share = lua_tonumber(L, -1);
+                        if (share < 0 || share > 1) return fail(std::string("car_parks.") + field + "." + lua_tostring(L, -2) + " is not between 0 and 1");
+                        (*into)[lua_tostring(L, -2)] = share;
+                    }
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
+        }
         if (book.carParkMinArea <= 0 || book.carParkMaxArea < book.carParkMinArea) return fail("car_parks: min_area must be above 0 and at most max_area");
     }
     lua_pop(L, 1);

@@ -140,7 +140,7 @@ public:
     // The trip now ends at `toSpace`: a waiting car sets off for there; one on its way goes on from where it is now,
     // at the same speed. False with `noRoute`, or for a car on no trip.
     bool changeDestination(CarRef car, PlaceRef toSpace) override;
-    bool waitingToSetOff(CarRef car) const override;
+    BrainTime waitingToSetOffSince(CarRef car) const override;
     void tick(Machine& machine);
     bool where(CarRef car, Vec2& out) const;    // false: the drive has not touched this car
 

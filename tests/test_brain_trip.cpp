@@ -593,12 +593,12 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         s.lab.drive->laneBusy = true;
         s.setOut();
         s.lab.runTo(252000);
-        CHECK(s.lab.stateName(s.who) == "driving" && s.lab.drive->waitingToSetOff(s.car));
+        CHECK(s.lab.stateName(s.who) == "driving" && (s.lab.drive->waitingToSetOffSince(s.car) != kNever));
         s.lab.runTo(252500);
         const AgentBrain& a = s.lab.machine->agent(s.who);
         CHECK(s.lab.stateName(s.who) == "walking" && a.ruledOut == (1u << kCar));
         CHECK(s.lab.planOf(s.who) == "walk>1" && a.legSeconds[0] == 1008);
-        CHECK(s.lab.drive->ended == 1 && !s.lab.drive->waitingToSetOff(s.car));
+        CHECK(s.lab.drive->ended == 1 && (s.lab.drive->waitingToSetOffSince(s.car) == kNever));
         Vec2 at;
         CHECK(s.lab.drive->where(s.car, at) && approxEqual(at, Vec2(100, 0), engine::kSamePoint));   // it never moved
         CHECK(s.lab.world.cars[0].heldBy == kNoAgent);
@@ -612,7 +612,7 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         s.lab.drive->laneBusy = true;
         s.setOut();
         s.lab.runTo(180000);
-        CHECK(s.lab.drive->waitingToSetOff(s.car));
+        CHECK((s.lab.drive->waitingToSetOffSince(s.car) != kNever));
         s.lab.drive->laneBusy = false;
         s.lab.runTo(700000);
         CHECK(s.lab.traceOf(s.who) == "walking@0 pulling_out@72000 driving@132000 parking@330500 walking@420500 indoors@564500");
@@ -639,7 +639,7 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
                                   "driving@1512000 driving@1857000 driving@2202000 driving@2547000 driving@2892000 "
                                   "driving@3237000 driving@3582000");
         CHECK(lab.machine->counts().redirects == 10u);
-        CHECK(lab.drive->waitingToSetOff(car));
+        CHECK((lab.drive->waitingToSetOffSince(car) != kNever));
     }
 }
 

@@ -2499,6 +2499,12 @@ BuildingRecipe architectMallWings(uint32_t seed) {
     return out;
 }
 
+BuildingRecipe architectGarage(uint32_t seed, Real shortSide, Real lotArea) {
+    BuildingRecipe out;
+    architectRecipeByName("parking_garage", seed, 0.3, shortSide, lotArea, out);
+    return out;
+}
+
 BuildingRecipe architectBusDepot() {
     BuildingRecipe out;
     out.massing = BuildingRecipe::Massing::Park;

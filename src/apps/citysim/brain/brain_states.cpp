@@ -121,8 +121,9 @@ EventId driveRetarget(StepContext& ctx, AgentBrain& a) {
 void driveStep(StepContext& ctx, AgentBrain& a) {
     const WayRow* way = legWayRow(ctx, a);
     if (!ctx.drive || !way || way->setOffWaitMillis == 0) return;
-    if (ctx.now - a.stateEntered < way->setOffWaitMillis) return;
-    if (ctx.drive->waitingToSetOff(carOf(a))) ctx.machine->post(ctx.agent, raised(ctx, a, 2));
+    const BrainTime since = ctx.drive->waitingToSetOffSince(carOf(a));
+    if (since == kNever || ctx.now - std::max(since, a.stateEntered) < way->setOffWaitMillis) return;
+    ctx.machine->post(ctx.agent, raised(ctx, a, 2));
 }
 void driveExit(StepContext& ctx, AgentBrain& a, ExitWhy why) {
     if (why == ExitWhy::Done) return;

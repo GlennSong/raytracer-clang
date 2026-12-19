@@ -4437,6 +4437,48 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 bigBoxCentres.push_back(centroid(foot));
             }
         }
+        // A WHOLE BLOCK AS A PARKING GARAGE (ADR-0736): where a district's lots are too small for a garage of their own
+        // (an old town's terraces, 10 x 12 m), open_lots.lua's share of its blocks is one garage for the quarter's
+        // cars, rolled from the block's own dice, where the garage's layout (garageWaysOf) fits the block facing its
+        // longest street edge
+        if (p.openLots && outParts && !(lots.size() == 1 && (lots.front().wholeBlock || lots.front().bigBox))) {
+            const OpenLotBook& book = openLotBook();
+            const std::map<std::string, Real>::const_iterator share = book.garageBlockShare.find(districtName(bf.tag));
+            ProcRng gRng(mix(bf.pp.seed, 0x6a7a6eB1u));
+            bool ok = share != book.garageBlockShare.end() && gRng.next() < share->second && !padOnCarriageway(foot);
+            for (std::size_t i = 0; i < foot.size() && ok && nearFreeway; ++i) if (nearFreeway(foot[i])) ok = false;
+            if (ok && p.trackKeepOut && p.trackKeepOut(foot)) ok = false;
+            Vec2 front(0, 0);
+            Real longest = -1;
+            const Real sgn = signedArea(foot) >= 0 ? Real(1) : Real(-1);
+            for (std::size_t i = 0; i < foot.size() && ok; ++i) {
+                const Vec2 a = foot[i], c = foot[(i + 1) % foot.size()];
+                if (bf.pp.isFrontage && !bf.pp.isFrontage(a, c)) continue;
+                const Vec2 d = c - a;
+                const Real len = d.length();
+                if (len > longest && len > Real(1e-6)) {
+                    longest = len;
+                    front = Vec2(d.y, -d.x) * (sgn / len);
+                }
+            }
+            if (ok && longest > 0) {
+                BuildingRecipe gr = architectGarage(gRng.bits(), 40.0, std::fabs(area(foot)));
+                gr.params.faceDir = Vec3(front.x, 0, front.y);
+                Vec2 portal, outward;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(foot, gr.params, 0, portal, outward, ways) && ways.size() >= kGarageFewestStalls) {
+                    Lot whole;
+                    whole.footprint = foot;
+                    whole.area = std::fabs(area(foot));
+                    whole.wholeBlock = true;
+                    whole.garage = true;
+                    whole.frontage = front;
+                    whole.district = lots.empty() ? 0 : lots.front().district;
+                    lots.clear();
+                    lots.push_back(std::move(whole));
+                }
+            }
+        }
         // THE BUS DEPOT (Glenn, 2026-10-08: "There should probably be a dedicated bus depot they return to at end of
         // day"): out at the edge of town, an industrial or commercial block -- 48 m and more across, near-flat -- may be
         // the buses' yard: rows of bus bays, a maintenance shed at the back, a fence round it (sculptBusDepot). One in
@@ -5162,20 +5204,37 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         if (p.openLots && outParts) {
             const OpenLotBook& book = openLotBook();
             for (LotCand& c : cands) {
-                if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark) continue;
-                const std::map<std::string, Real>::const_iterator share = book.carParkShare.find(districtName(binfos[c.block].tag));
+                if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark || c.lot.garage) continue;
+                const std::string district = districtName(binfos[c.block].tag);
+                const std::map<std::string, Real>::const_iterator share = book.carParkShare.find(district);
                 if (share == book.carParkShare.end() || share->second <= 0) continue;
                 const Real a = area(c.lot.footprint);
                 if (a < book.carParkMinArea || a > book.carParkMaxArea || c.lot.frontage.length() < 1e-6) continue;
                 const uint32_t h = mix(binfos[c.block].pp.seed, static_cast<uint32_t>(c.key) * 2654435761u + 0xCA7u);
-                if (static_cast<Real>(h % 10000u) < share->second * 10000.0) c.lot.carPark = true;
+                if (!(static_cast<Real>(h % 10000u) < share->second * 10000.0)) continue;
+                c.lot.carPark = true;
+                // A MULTI-STOREY GARAGE instead (ADR-0736): the district's share of its car parks, where the garage's own
+                // layout (garageWaysOf: the one it is drawn, collides and is parked in by) fits the lot facing its street
+                const std::map<std::string, Real>::const_iterator gs = book.garageShare.find(district);
+                const uint32_t hg = mix(h, 0x6a7a6e5u);
+                if (gs == book.garageShare.end() || !(static_cast<Real>(hg % 10000u) < gs->second * 10000.0)) continue;
+                BuildingRecipe gr;
+                if (!architectRecipeByName("parking_garage", hg, 0.3, 40.0, a, gr)) continue;
+                const Vec2 fd = normalize(c.lot.frontage);
+                gr.params.faceDir = Vec3(fd.x, 0, fd.y);
+                Vec2 portal, out;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(c.lot.footprint, gr.params, 0, portal, out, ways) && ways.size() >= kGarageFewestStalls) {
+                    c.lot.carPark = false;
+                    c.lot.garage = true;
+                }
             }
         }
         std::vector<LandmarkCand> lmc;
         std::vector<std::size_t> lmOf;   // each candidate's lot
         for (std::size_t ci = 0; ci < cands.size(); ++ci) {
             const LotCand& c = cands[ci];
-            if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark) continue;
+            if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark || c.lot.garage) continue;
             OBB2 ob = orientedBoundingBox(c.lot.footprint);
             LandmarkCand lc;
             lc.tag = binfos[c.block].tag;
@@ -5767,6 +5826,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 lot.depot ? architectBusDepot() :
                 lot.campus ? architectCampus(lot.campus, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u)) :
                 lot.paseo ? architectPaseo(lot.paseo, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u)) :
+                lot.garage ? architectGarage(mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u), shortSide, area(site)) :
                 cand.landmark >= 0
                     ? architectLandmark(static_cast<LandmarkKind>(cand.landmark),
                                         shortSide, area(site),
@@ -7092,6 +7152,24 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             if (bm.parts.empty()) return;
             const std::size_t unitAt = b.units.size();
             collectUnit(b, b.plan, bp, b.baseY, bm);
+            if (bp.parkingDecks) {
+                // A PARKING GARAGE'S WAY ON FOOT (ADR-0736): in at its portal from the street and along its ground floor's
+                // aisle, the path a driver who parked on any deck joins (stairs up the decks are owed)
+                Vec2 portal, outward;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(b.plan, bp, b.baseY, portal, outward, ways) && !ways.empty() && ways.front().via.size() >= 2) {
+                    const Vec2 inside(ways.front().via[1].x, ways.front().via[1].z);
+                    addPath(b, portal, inside, 1.5, kFootwayKind);
+                    const Vec2 along(-outward.y, outward.x);
+                    Real lo = 0, hi = 0;
+                    for (const GarageWay& w : ways) {
+                        const Real t = dot(Vec2(w.via.back().x, w.via.back().z) - inside, along);
+                        lo = std::min(lo, t);
+                        hi = std::max(hi, t);
+                    }
+                    if (hi - lo > 1.0) addPath(b, inside + along * lo, inside + along * hi, 1.5, kFootwayKind, false);
+                }
+            }
             if (garaged) {
                 // THE GARAGE: one storey on the pad (its floor the driveway's height, not up the house's plinth), the
                 // house's wall colour and roof, its bay on the street face (civicRooms 18: the opening the house_garage_door

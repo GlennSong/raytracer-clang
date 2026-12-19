@@ -86,6 +86,12 @@ struct OpenLotBook {
     // a building (rolled lot by lot, among lots on a street of this size); none listed, none
     std::map<std::string, Real> carParkShare;
     Real carParkMinArea = 500, carParkMaxArea = 3000;
+    // ...and of those, by district name, the share that are a MULTI-STOREY GARAGE instead (ADR-0736), where the
+    // garage's decks and ramps fit the lot; one that does not fit stays a surface car park
+    std::map<std::string, Real> garageShare;
+    // ...and by district name, the share of its BLOCKS that are one multi-storey garage, where its lots are too small
+    // for one (an old town's)
+    std::map<std::string, Real> garageBlockShare;
 };
 // The largest fountain the book lists whose radius is at most `room`; empty when none fits. `radius`: the one chosen's.
 std::string fountainFor(Real room, Real* radius = nullptr);
@@ -714,6 +720,9 @@ void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
                       const Vec3& sideColor, const Vec3& roofColor,
                       Real bottomY = std::numeric_limits<Real>::quiet_NaN());
 
+// A MULTI-STOREY GARAGE is rolled only where its layout holds at least this many stalls (ADR-0736) [~ estimate: two
+// surface car parks' worth]
+constexpr std::size_t kGarageFewestStalls = 40;
 // A SURFACE CAR PARK'S SIZES (sculptCarPark; the loader reads the aisles to steer cars to and from its stalls,
 // ADR-0732): a stall 2.7 x 5 m (Glenn, 2026-12-18: "those stalls need to be a bit wider"; the big-box lots' 2.7 m), its
 // aisles 6 m (a wider bay needs less aisle to swing into; UK guidance pairs 6 m with a 2.4 m bay), the cross aisle along

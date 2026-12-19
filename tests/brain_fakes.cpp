@@ -304,7 +304,7 @@ bool FakeDrive::changeDestination(CarRef car, PlaceRef toSpace) {
     return true;
 }
 
-bool FakeDrive::waitingToSetOff(CarRef car) const { return car.id < trips.size() && trips[car.id].waiting; }
+BrainTime FakeDrive::waitingToSetOffSince(CarRef car) const { return car.id < trips.size() && trips[car.id].waiting ? 0 : kNever; }
 
 void FakeDrive::park(CarRef car, PlaceRef space) {
     Trip& t = tripOf(car);
