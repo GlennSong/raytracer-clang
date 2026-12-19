@@ -130,7 +130,7 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         const int busClass = d.vehicleClasses().indexOf("bus");
         CHECK(busClass >= 0);
         std::size_t stops = 0;
-        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.stops.size();
+        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.calls.size();
         const std::vector<std::string> faults = busClass >= 0 ? d.busLineProblems(static_cast<uint32_t>(busClass)) : std::vector<std::string>();
         std::printf("    [river] bus lines %zu (%zu stops), %zu faults\n", d.model()->busLines.size(), stops, faults.size());
         for (const std::string& f : faults) std::printf("    [river]   %s\n", f.c_str());

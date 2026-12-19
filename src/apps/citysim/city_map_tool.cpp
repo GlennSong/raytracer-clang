@@ -664,8 +664,8 @@ std::vector<engine::Renderer::UiQuad> CityMapToolSystem::composeFrame(engine::Wo
             if (const engine::RoadModel* model = d->model()) {
                 for (const engine::ModelBusLine& line : model->busLines) {
                     const float r = line.kind == "regional" ? 5.0f : 3.0f;
-                    for (const engine::ModelBusStop& st : line.stops) {
-                        const engine::KerbLanePlace k = model->busStopLane(st);
+                    for (const uint32_t c : line.calls) {
+                        const engine::KerbLanePlace k = model->busStopLane(model->busStops[c]);
                         if (!k.valid()) continue;
                         const Vec2 s = toPx(k.at.x, k.at.y);
                         if (!onPanel(s, -6.0f)) continue;

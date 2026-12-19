@@ -653,8 +653,18 @@ struct RoadModel {
     std::vector<ModelWalkway> walkways;
     // THE BUS LINES (the buses plan, step 1): the road file's, each stop's street resolved (plannedRoadModel). A line
     // a stop of which names no street of the model, lies off its street or states no kerb is not held: a problem
-    // names it. Read through busStopLane / busStopWalk.
+    // names it. Read through busStopLane / busStopWalk. Their stops are one list, shared by every line calling at one
+    // (busStops: a line's `calls` index it; stopOf).
+    std::vector<ModelBusStop> busStops;
     std::vector<ModelBusLine> busLines;
+    const ModelBusStop& stopOf(const ModelBusLine& line, std::size_t k) const { return busStops[line.calls[k]]; }
+    // the lines calling at stop `stop` (indices into busLines, in their order)
+    std::vector<uint32_t> linesAt(uint32_t stop) const {
+        std::vector<uint32_t> out;
+        for (uint32_t l = 0; l < busLines.size(); ++l)
+            if (std::find(busLines[l].calls.begin(), busLines[l].calls.end(), stop) != busLines[l].calls.end()) out.push_back(l);
+        return out;
+    }
     std::vector<std::string> notStated;  // the parts of the design nothing states yet, in words
     std::vector<std::string> problems;    // where the build does not match what was stated, each with its place
     // the road file states that its junctions' arms are listed in their ring ("arms_in_ring", ADR-0427): the readers of the
@@ -1103,7 +1113,7 @@ KerbSpaceCounts kerbSpaceCounts(const RoadModel& m);
 
 // ---- saved and read back ------------------------------------------------------------------------------------------------
 // The layout of the bytes (magic "RMDL"). Bump when a field changes.
-constexpr uint32_t kRoadModelFormat = 21;   // 21: a bus line's kind and board label (ADR-0574); 20: a section says whether buildings may face it (ADR-0515); 19: the bus lines (the buses plan, step 1)
+constexpr uint32_t kRoadModelFormat = 22;   // 22: one shared list of bus stops, lines name the ones they call at; 21: a bus line's kind and board label (ADR-0574); 20: a section says whether buildings may face it (ADR-0515); 19: the bus lines (the buses plan, step 1)
                                             // 18: the walkways; a walk may be a walkway's (LGRF 17, ADR-0475)
                                             // 17: the lane level's walks and their joins (LGRF 16, ADR-0466)
                                             // 16: the walks; a corner's walk and whether it is across a spread junction (ADR-0465)

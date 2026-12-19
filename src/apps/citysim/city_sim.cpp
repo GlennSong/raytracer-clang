@@ -638,7 +638,7 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
         legRoutes.resize(model->busLines.size());
         for (uint32_t li = 0; li < model->busLines.size(); ++li) {
             const engine::ModelBusLine& line = model->busLines[li];
-            const std::size_t n = line.stops.size();
+            const std::size_t n = line.calls.size();
             const BusService::Kind* kind = service.kindOf(line.kind);
             if (!kind) {
                 LOG_WARN << "[buses] line " << line.id << ": kind \"" << line.kind << "\" is not in the bus service file: no bus runs it";
@@ -647,7 +647,7 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
             Real loop = 0;
             bool drivable = true;
             for (std::size_t k = 0; k < n && drivable; ++k) {
-                const engine::KerbLanePlace a = model->busStopLane(line.stops[k]), b = model->busStopLane(line.stops[(k + 1) % n]);
+                const engine::KerbLanePlace a = model->busStopLane(model->stopOf(line, k)), b = model->busStopLane(model->stopOf(line, (k + 1) % n));
                 driving::PathPoint pa, pb;
                 pa.path = a.path;
                 pa.along = a.along;

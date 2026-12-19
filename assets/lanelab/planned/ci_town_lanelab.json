@@ -526,10 +526,19 @@
    "over": "rail_loop_way_0"
   }
  ],
+ "bus_stops": [
+    {"id":"S01","kerb":1,"name":"Foundry Drive","station":41.2,"street":"s48"},
+    {"id":"S02","kerb":1,"name":"Fifth Avenue","station":36.2,"street":"s34"},
+    {"id":"S03","kerb":1,"name":"Fifth Avenue 2","station":36.43,"street":"s87"},
+    {"id":"S04","kerb":-1,"name":"ci_town","station":48.81,"street":"s36"},
+    {"id":"S05","kerb":1,"name":"Southby","station":41.2,"street":"s116"},
+    {"id":"S06","kerb":-1,"name":"Southby 2","station":53.8,"street":"s114"},
+    {"id":"S07","kerb":-1,"name":"Southby 3","station":36.2,"street":"s121"}
+  ],
  "bus_lines": [
-    {"id":"citown1","kind":"local","label":"1","name":"ci_town Line 1","stops":[{"id":"citown1-01","kerb":1,"name":"Foundry Drive","station":41.2,"street":"s48"},{"id":"citown1-02","kerb":1,"name":"Fifth Avenue","station":36.2,"street":"s34"},{"id":"citown1-03","kerb":1,"name":"Fifth Avenue 2","station":36.43,"street":"s87"}]},
-    {"id":"X1","kind":"regional","label":"X1","name":"Island Ring Line 1","stops":[{"id":"X1-01","kerb":1,"name":"ci_town","station":48.8,"street":"s34"},{"id":"X1-02","kerb":-1,"name":"ci_town 2","station":54.13,"street":"s11"},{"id":"X1-03","kerb":-1,"name":"Southby","station":65.01,"street":"s124"},{"id":"X1-04","kerb":-1,"name":"Southby 2","station":53.8,"street":"s121"}]},
-    {"id":"X2","kind":"regional","label":"X2","name":"Island Ring Line 2","stops":[{"id":"X2-01","kerb":-1,"name":"Southby","station":36.2,"street":"s121"},{"id":"X2-02","kerb":1,"name":"ci_town","station":36.2,"street":"s34"},{"id":"X2-03","kerb":-1,"name":"ci_town 2","station":54.13,"street":"s11"},{"id":"X2-04","kerb":-1,"name":"Southby 2","station":65.01,"street":"s124"}]}
+    {"id":"citown1","kind":"local","label":"1","name":"ci_town Line 1","stops":["S01","S02","S03"]},
+    {"id":"X1","kind":"regional","label":"X1","name":"Island Ring Line 1","stops":["S04","S05","S06"]},
+    {"id":"X2","kind":"regional","label":"X2","name":"Island Ring Line 2","stops":["S07","S02","S04","S05"]}
   ],
  "divided": [
   [

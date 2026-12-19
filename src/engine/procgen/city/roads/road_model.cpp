@@ -561,30 +561,39 @@ RoadModel plannedRoadModel(const RoadLabGraph& g) {
     {
         std::map<std::string, uint32_t> streetById;
         for (uint32_t i = 0; i < m.streets.size(); ++i) streetById[m.streets[i].id] = i;
-        std::set<std::string> lineIds, stopIds;
-        for (ModelBusLine line : g.busLines) {
+        for (const std::string& p : g.busLineProblems) m.problems.push_back(p);
+        // each stop once: its street resolved and checked (a stop that cannot stand is said, and every line calling at it
+        // is not held)
+        m.busStops = g.busStops;
+        std::vector<std::string> stopWhy(m.busStops.size());
+        std::set<std::string> stopIds;
+        for (std::size_t s = 0; s < m.busStops.size(); ++s) {
+            ModelBusStop& stop = m.busStops[s];
+            std::string& why = stopWhy[s];
+            const std::map<std::string, uint32_t>::const_iterator it = streetById.find(stop.streetId);
+            if (!stopIds.insert(stop.id).second) why = "stop " + stop.id + ": its id is another stop's too";
+            else if (it == streetById.end()) why = "stop " + stop.id + ": no street " + stop.streetId;
+            else if (stop.kerb != 1 && stop.kerb != -1) why = "stop " + stop.id + ": its kerb is +1 or -1, not " + std::to_string(stop.kerb);
+            else {
+                const ModelStreet& S = m.streets[it->second];
+                if (strictlyBefore(stop.station, S.from, kWrittenStation) || strictlyPast(stop.station, S.to, kWrittenStation))
+                    why = fmt("stop %s: station %.2f lies off street %s (%.2f to %.2f)", stop.id.c_str(), stop.station,
+                              S.id.c_str(), S.from, S.to);
+                else stop.street = ModelStreetId(it->second);
+            }
+        }
+        std::set<std::string> lineIds;
+        for (const ModelBusLine& line : g.busLines) {
             std::string why;
             if (!lineIds.insert(line.id).second) why = "its id is another line's too";
-            if (why.empty() && line.stops.size() < 2) why = "it has fewer than two stops";
-            for (ModelBusStop& stop : line.stops) {
-                if (!why.empty()) break;
-                const std::map<std::string, uint32_t>::const_iterator it = streetById.find(stop.streetId);
-                if (!stopIds.insert(stop.id).second) why = "stop " + stop.id + ": its id is another stop's too";
-                else if (it == streetById.end()) why = "stop " + stop.id + ": no street " + stop.streetId;
-                else if (stop.kerb != 1 && stop.kerb != -1) why = "stop " + stop.id + ": its kerb is +1 or -1, not " + std::to_string(stop.kerb);
-                else {
-                    const ModelStreet& S = m.streets[it->second];
-                    if (strictlyBefore(stop.station, S.from, kWrittenStation) || strictlyPast(stop.station, S.to, kWrittenStation))
-                        why = fmt("stop %s: station %.2f lies off street %s (%.2f to %.2f)", stop.id.c_str(), stop.station,
-                                  S.id.c_str(), S.from, S.to);
-                    else stop.street = ModelStreetId(it->second);
-                }
-            }
+            if (why.empty() && line.calls.size() < 2) why = "it has fewer than two stops";
+            for (const uint32_t c : line.calls)
+                if (why.empty() && c < stopWhy.size() && !stopWhy[c].empty()) why = stopWhy[c];
             if (!why.empty()) {
                 m.problems.push_back("bus line " + line.id + " is not held: " + why);
                 continue;
             }
-            m.busLines.push_back(std::move(line));
+            m.busLines.push_back(line);
         }
     }
     if (!g.junctions.empty() && !g.armsInRing)
@@ -2457,7 +2466,7 @@ template <class IO, class W> void fields(IO& io, W& w, ModelWalkway*) {
 template <class IO, class S> void fields(IO& io, S& s, ModelBusStop*) {
     io(s.id); io(s.name); io(s.streetId); io(s.street); io(s.station); io(s.kerb);
 }
-template <class IO, class L> void fields(IO& io, L& l, ModelBusLine*) { io(l.id); io(l.name); io(l.kind); io(l.label); io(l.stops); }
+template <class IO, class L> void fields(IO& io, L& l, ModelBusLine*) { io(l.id); io(l.name); io(l.kind); io(l.label); io(l.calls); }
 template <class IO, class S> void fields(IO& io, S& s, ModelLaneSpan*) { io(s.street); io(s.from); io(s.to); }
 template <class IO, class L> void fields(IO& io, L& l, ModelLane*) {
     io(l.id); io(l.kind); io(l.edge); io(l.dir); io(l.slot); io(l.width); io(l.curve); io(l.spineFrom); io(l.spineTo); io(l.streets);
@@ -2496,7 +2505,7 @@ template <class IO, class M> void modelFields(IO& io, M& m) {
     m.curves = std::move(curves);
     io(m.heights); io(m.spineStations); io(m.linePoints); io(m.lineStations); io(m.attachments); io(m.regulations); io(m.kerbRuns);
     io(m.crosswalks);
-    io(m.corners); io(m.deadEnds); io(m.walks); io(m.walkways); io(m.busLines);
+    io(m.corners); io(m.deadEnds); io(m.walks); io(m.walkways); io(m.busStops); io(m.busLines);
     io(m.notStated);
     io(m.problems); io(m.armsInRing);
 }

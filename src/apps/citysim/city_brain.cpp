@@ -654,8 +654,8 @@ struct CityBrain::Impl {
         if (stopKnown(place)) {
             const TransitTimetable::Line& tl = transit().lines[stopLine(place)];
             const std::size_t src = static_cast<std::size_t>(std::max(0, tl.source));
-            if (tl.network == "bus" && model && src < model->busLines.size() && stopIndex(place) < model->busLines[src].stops.size())
-                return "stop " + model->busLines[src].stops[stopIndex(place)].name + " (line " + model->busLines[src].id + ")";
+            if (tl.network == "bus" && model && src < model->busLines.size() && stopIndex(place) < model->busLines[src].calls.size())
+                return "stop " + model->stopOf(model->busLines[src], stopIndex(place)).name + " (line " + model->busLines[src].id + ")";
             if (tl.network == "rail" && src < sim.rail_.lines().size() && stopIndex(place) < sim.rail_.lines()[src].stops.size())
                 return "station " + sim.rail_.lines()[src].stops[stopIndex(place)].name + " (rail line " + sim.rail_.lines()[src].name + ")";
         }

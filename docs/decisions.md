@@ -33075,3 +33075,42 @@ The player is not in the crowd grid, so a manoeuvring car does not hold for the 
 
 **Tests.** `lots_that_do_not_build_get_a_use`: every car park has a path from its gate, and every stall an aisle path
 within 1 m of its aisle point. `kLotsBuildTag` 2026-12-18.9.
+
+## ADR-0735 — A bus stop is shared: one list of stops, lines name the ones they call at
+
+**Status:** Accepted, 2026-12-19.
+
+**Why.** Glenn, looking at ci_town: "I notice on one of the streets there are two bus stops next to one another... If
+two bus routes overlap they should be the same bus stop but note the multiple routes." Each line laid its own stops
+along its loop, one every `spacing` metres, blind to the others. ci_town had 3 lines and 11 stops, and 6 pairs on one
+kerb of one street: three on the very same spot under two names ("Fifth Avenue" and "ci_town"), three 13–18 m apart.
+The street furniture merged stops within 12 m into one shelter, a guess by distance, so the 13 m and 18 m pairs got
+two shelters.
+
+**What changed.**
+- *One list.* `RoadModel::busStops` (and `RoadLabGraph::busStops`): each stop once. `ModelBusLine::calls` replaces
+  the line's own stop copies: indices into the list, in calling order. `RoadModel::stopOf(line, k)` reads a call,
+  `linesAt(stop)` the lines calling at a stop. Road model format 22.
+- *The road file.* A top-level `"bus_stops": [{id, name, street, station, kerb}]` beside `"bus_lines"`, whose
+  `"stops"` are now stop ids. `insertBusLinesText` writes both; both stay out of the bake key.
+- *The planner shares.* A line driving past a stop already laid on its own kerb calls at it (once at least half a
+  spacing since its last), and lays no stop of its own within `shareReach` of one on its kerb, either way along the
+  lane (a stop behind where its loop began is passed at the loop's end). `BusPlanParams::stops` carries the stops
+  already laid into the next plan, so a town's lines and the regional lines share; `keepCalledStops` drops stops no
+  line calls at and numbers the rest S01, S02... `lanes_tool buslines` threads them and reports how many are shared.
+- *One shelter per stop, by identity.* The street furniture places a stop's shelter or post once, its timetable
+  listing every line from `linesAt`; the 12 m merge is gone.
+
+**Measured.** ci_town re-planned (`lanes_tool buslines assets/levels/tests/ci_town.json --towns --regional
+--lane-changes --write`): 11 stops -> 7, three called at by two lines (Fifth Avenue: line 1 and X2; ci_town and
+Southby: X1 and X2), no two stops on one kerb within 100 m. Loads with 0 bus faults. The planner test grid: 102
+stops, 7 shared, 0 pairs within 60 m on one kerb.
+
+**Not re-planned (Glenn: ci_town first).** river_town, island_8_nature and bus_lab were converted to the new format
+mechanically (each line's stops listed once, same ids and places), so they load exactly as before, duplicates
+included. Re-plan them with `lanes_tool buslines` when ci_town is approved.
+
+**Owed.** A rider waits for the one line their trip planned, not for any line calling at the stop that would do.
+
+**Tests.** `bus_planner_lays_loops_with_stops_along_them_that_can_be_driven` checks no crowded pairs and some shared
+stops; the street furniture test calls two lines at one stop and expects one post listing both.

@@ -537,6 +537,19 @@ RoadLabGraph RoadLabGraph::fromJson(const nlohmann::json& spec, const std::strin
             g.junctions.push_back(pj);
         }
     }
+    std::map<std::string, uint32_t> stopById;
+    if (spec.contains("bus_stops") && spec["bus_stops"].is_array()) {
+        for (const nlohmann::json& sj : spec["bus_stops"]) {
+            ModelBusStop stop;
+            stop.id = sj.at("id").get<std::string>();
+            stop.name = sj.value("name", std::string());
+            stop.streetId = sj.at("street").get<std::string>();
+            stop.station = sj.at("station").get<double>();
+            stop.kerb = sj.value("kerb", 1);
+            stopById.emplace(stop.id, static_cast<uint32_t>(g.busStops.size()));
+            g.busStops.push_back(stop);
+        }
+    }
     if (spec.contains("bus_lines") && spec["bus_lines"].is_array()) {
         for (const nlohmann::json& lj : spec["bus_lines"]) {
             ModelBusLine line;
@@ -544,16 +557,19 @@ RoadLabGraph RoadLabGraph::fromJson(const nlohmann::json& spec, const std::strin
             line.name = lj.value("name", std::string());
             line.kind = lj.value("kind", std::string());
             line.label = lj.value("label", std::string());
+            bool named = true;
             for (const nlohmann::json& sj : lj.at("stops")) {
-                ModelBusStop stop;
-                stop.id = sj.at("id").get<std::string>();
-                stop.name = sj.value("name", std::string());
-                stop.streetId = sj.at("street").get<std::string>();
-                stop.station = sj.at("station").get<double>();
-                stop.kerb = sj.value("kerb", 1);
-                line.stops.push_back(stop);
+                const std::string id = sj.is_string() ? sj.get<std::string>() : std::string();
+                const std::map<std::string, uint32_t>::const_iterator it = stopById.find(id);
+                if (it == stopById.end()) {
+                    g.busLineProblems.push_back("bus line " + line.id + " is not held: it calls at stop \"" + id +
+                                                "\", which \"bus_stops\" does not list");
+                    named = false;
+                    break;
+                }
+                line.calls.push_back(it->second);
             }
-            g.busLines.push_back(line);
+            if (named) g.busLines.push_back(line);
         }
     }
     if (spec.contains("streets")) {

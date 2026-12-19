@@ -178,8 +178,8 @@ Real busDoorsOpenness(const CityBusRuns& runs) {
 // or no kerb lane there.
 static bool busStopPoint(const driving::Driving& d, uint32_t line, uint32_t stop, driving::PathPoint& out) {
     const engine::RoadModel* m = d.model();
-    if (!m || line >= m->busLines.size() || stop >= m->busLines[line].stops.size()) return false;
-    const engine::KerbLanePlace k = m->busStopLane(m->busLines[line].stops[stop]);
+    if (!m || line >= m->busLines.size() || stop >= m->busLines[line].calls.size()) return false;
+    const engine::KerbLanePlace k = m->busStopLane(m->stopOf(m->busLines[line], stop));
     if (!k.valid()) return false;
     out.path = k.path;
     out.along = k.along;
@@ -253,7 +253,7 @@ bool DrivingHost::putDown(driving::Driving& d, engine::Entity e, Real room) {
             ++counts_.noRoomYet;
             return false;
         }
-        bus->stop = (bus->stop + 1) % static_cast<uint32_t>(d.model()->busLines[bus->line].stops.size());
+        bus->stop = (bus->stop + 1) % static_cast<uint32_t>(d.model()->busLines[bus->line].calls.size());
         bus->standing = false;
     } else {
         const driving::TripPlacing p = driving::putCarSomewhere(d, placesFor(d, body.vehicleClass), car, body.vehicleClass,
@@ -458,8 +458,8 @@ const DrivingHost::BusStopAt& DrivingHost::busStopAt(const driving::Driving& d, 
     if (busStopsAt_.empty() && m) {
         busStopsAt_.resize(m->busLines.size());
         for (std::size_t L = 0; L < m->busLines.size(); ++L)
-            for (const engine::ModelBusStop& st : m->busLines[L].stops) {
-                const engine::KerbLanePlace k = m->busStopLane(st);
+            for (const uint32_t c : m->busLines[L].calls) {
+                const engine::KerbLanePlace k = m->busStopLane(m->busStops[c]);
                 BusStopAt a;
                 a.valid = k.valid();
                 a.at = k.at;
@@ -483,7 +483,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
     const engine::RoadModel* m = d.model();
     if (!busTier_.on || !busTimetable_ || !m || runs.line >= m->busLines.size()) return false;
     const engine::ModelBusLine& line = m->busLines[runs.line];
-    const uint32_t n = static_cast<uint32_t>(line.stops.size());
+    const uint32_t n = static_cast<uint32_t>(line.calls.size());
     if (n < 2) return false;
     const CityCarBody& body = *carWorld_->get<CityCarBody>(e);
     const driving::CarId car(body.id);
@@ -654,7 +654,7 @@ void DrivingHost::tick(driving::Driving& d, Real dt) {
             bus->dwellLeft -= dt;
             if (bus->dwellLeft > 0) continue;
             bus->standing = false;
-            bus->stop = (bus->stop + 1) % static_cast<uint32_t>(d.model()->busLines[bus->line].stops.size());
+            bus->stop = (bus->stop + 1) % static_cast<uint32_t>(d.model()->busLines[bus->line].calls.size());
             sendOn(d, e);
             continue;
         }

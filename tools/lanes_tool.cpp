@@ -901,6 +901,8 @@ int main(int argc, char** argv) {
         using engine::roads::RouteClass;
         using engine::roads::planBusLines;
         using engine::roads::busLinesJson;
+        using engine::roads::busStopsJson;
+        using engine::roads::keepCalledStops;
         LaneGraphOptions lgo;
         BusPlanParams bp;
         bool write = false;
@@ -1034,8 +1036,10 @@ int main(int argc, char** argv) {
             towns.push_back({"", {}, {0, 0}});
         }
         std::vector<ModelBusLine> allLines;
+        std::vector<ModelBusStop> allStops;   // (shared: each plan calls at the stops the plans before it laid, ADR-0735)
         for (const TownArea& town : towns) {
             BusPlanParams tp = bp;
+            tp.stops = allStops;
             if (!town.name.empty()) {
                 tp.area = town.limits;
                 tp.namePrefix = town.name + " ";
@@ -1045,13 +1049,15 @@ int main(int argc, char** argv) {
                     if (std::isalnum(static_cast<unsigned char>(ch))) tp.idPrefix += ch;   // ("Carrcombe Harbor" -> CarrcombeHarbor1)
             }
             const BusPlan plan = planBusLines(model, busClass, tp);
+            allStops = plan.stops;
             std::printf("bus lines for %s%s%s: %d hubs, %zu lines; coverage %.1f%% of the sidewalk streets within %.0f m of a stop, street share %.1f%%\n",
                         roadFile.c_str(), town.name.empty() ? "" : ", ", town.name.c_str(), plan.hubs, plan.lines.size(),
                         plan.coverage * 100.0, bp.reach, plan.streetShare * 100.0);
             for (const ModelBusLine& L : plan.lines) {
-                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
-                for (const ModelBusStop& st : L.stops) {
-                    std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.calls.size());
+                for (const uint32_t c : L.calls) {
+                    const ModelBusStop& st = plan.stops[c];
+                    std::printf(" %s", st.name.c_str());
                     if (where) {   // --where: where the bus stands there (x, z), to frame a shot
                         const KerbLanePlace at = model.busStopLane(st);
                         if (at.valid()) std::printf(" at %.1f %.1f", at.at.x, at.at.y);
@@ -1079,22 +1085,35 @@ int main(int argc, char** argv) {
             rp.spacing = 300;
             rp.stopsWithin = 450;
             rp.stopsPerHub = 2;
+            rp.stops = allStops;
+            rp.shareReach = 150;   // (a town's stop within 150 m of where the ring would stop is where it stops)
             const BusPlan plan = planBusLines(model, busClass, rp);
+            allStops = plan.stops;
             std::printf("regional lines for %s: %d towns, %zu lines\n", roadFile.c_str(), plan.hubs, plan.lines.size());
             for (const ModelBusLine& L : plan.lines) {
-                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.stops.size());
-                for (const ModelBusStop& st : L.stops) std::printf(" %s (%s)", st.id.c_str(), st.name.c_str());
+                std::printf("  %s \"%s\": %zu stops:", L.id.c_str(), L.name.c_str(), L.calls.size());
+                for (const uint32_t c : L.calls) std::printf(" %s", plan.stops[c].name.c_str());
                 std::printf("\n");
             }
             for (const std::string& n : plan.notes) std::printf("  note: %s\n", n.c_str());
             allLines.insert(allLines.end(), plan.lines.begin(), plan.lines.end());
+        }
+        keepCalledStops(allStops, allLines);
+        {   // shared stops: how many, and how many lines call at each
+            std::size_t shared = 0;
+            for (uint32_t s = 0; s < allStops.size(); ++s) {
+                int n = 0;
+                for (const ModelBusLine& L : allLines) n += std::count(L.calls.begin(), L.calls.end(), s) > 0 ? 1 : 0;
+                shared += n > 1 ? 1 : 0;
+            }
+            std::printf("%zu stops, %zu of them called at by more than one line\n", allStops.size(), shared);
         }
         if (write) {
             std::ifstream in(roadFile);
             std::stringstream ss;
             ss << in.rdbuf();
             std::string err;
-            const std::string out = insertBusLinesText(ss.str(), busLinesJson(allLines), &err);
+            const std::string out = insertBusLinesText(ss.str(), busStopsJson(allStops), busLinesJson(allLines, allStops), &err);
             if (out.empty()) { std::fprintf(stderr, "lanes: %s\n", err.c_str()); return 1; }
             std::ofstream o(roadFile);
             o << out;

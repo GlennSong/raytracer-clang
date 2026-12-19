@@ -909,7 +909,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 } else {
                     const std::vector<std::string> problems = d2->busLineProblems(static_cast<uint32_t>(bus));
                     std::size_t stops = 0;
-                    for (const engine::ModelBusLine& bl : model->busLines) stops += bl.stops.size();
+                    for (const engine::ModelBusLine& bl : model->busLines) stops += bl.calls.size();
                     LOG_INFO << "[citysim] bus lines: " << model->busLines.size() << " (" << stops << " stops), " << problems.size()
                              << " faults";
                     for (const std::string& p : problems) LOG_WARN << "[citysim] " << p;
@@ -2098,8 +2098,8 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
     for (std::size_t L = 0; L < model->busLines.size(); ++L) {
         const engine::ModelBusLine& line = model->busLines[L];
         Real a2 = 0;   // the loop's turn, from its stops (x east, z down the map)
-        for (std::size_t k = 0; k < line.stops.size(); ++k) {
-            const Vec2 p = model->busStopLane(line.stops[k]).at, q = model->busStopLane(line.stops[(k + 1) % line.stops.size()]).at;
+        for (std::size_t k = 0; k < line.calls.size(); ++k) {
+            const Vec2 p = model->busStopLane(model->stopOf(line, k)).at, q = model->busStopLane(model->stopOf(line, (k + 1) % line.calls.size())).at;
             a2 += p.x * q.y - q.x * p.y;
         }
         // (the line's own label, its town's number or a regional one, ADR-0574; none: its number in the file)
@@ -2107,8 +2107,8 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
         busLineRow_[L] = row(number + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
         // (a stop's timetable lists the lines calling there, each its number and its name: "2|SALTWOOD LINE 2")
         busNameRow_[L] = row(number + "|" + upper(line.name.empty() ? line.id : line.name));
-        for (const engine::ModelBusStop& stop : line.stops) {
-            std::string name = stop.name;
+        for (const uint32_t c : line.calls) {
+            std::string name = model->busStops[c].name;
             const std::size_t sp = name.find_last_of(' ');
             if (sp != std::string::npos && sp + 1 < name.size() &&
                 name.find_first_not_of("0123456789", sp + 1) == std::string::npos)

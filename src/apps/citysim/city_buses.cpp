@@ -34,11 +34,11 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
         const BusService::Kind* kind = service.kindOf(line.kind);
         tl.headwaySeconds = (kind ? kind->headwayMinutes : 60.0) * 60.0;
         std::vector<TransitTimetable::Stop>& stops = tl.stops;
-        const std::size_t n = line.stops.size();
+        const std::size_t n = line.calls.size();
         for (std::size_t k = 0; k < n; ++k) {
             TransitTimetable::Stop st;
-            const engine::WalkJoin w = model.busStopWalk(line.stops[k], openWalks);
-            const engine::KerbLanePlace a = model.busStopLane(line.stops[k]), b = model.busStopLane(line.stops[(k + 1) % n]);
+            const engine::WalkJoin w = model.busStopWalk(model.stopOf(line, k), openWalks);
+            const engine::KerbLanePlace a = model.busStopLane(model.stopOf(line, k)), b = model.busStopLane(model.stopOf(line, (k + 1) % n));
             st.wait = w.valid() ? w.point : a.at;
             Real drive = 600;   // (no route: a leg nobody would wait for; Driving::busLineProblems said so at load)
             if (a.valid() && b.valid()) {

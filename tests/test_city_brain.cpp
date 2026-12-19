@@ -97,7 +97,7 @@ TEST_CASE(level_city_brain_runs_every_household) {
         const int busClass = d.vehicleClasses().indexOf("bus");
         CHECK(busClass >= 0);
         std::size_t stops = 0;
-        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.stops.size();
+        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.calls.size();
         const std::vector<std::string> faults = busClass >= 0 ? d.busLineProblems(static_cast<uint32_t>(busClass)) : std::vector<std::string>();
         std::printf("    [brain] bus lines %zu (%zu stops), %zu faults; buses %u\n", d.model()->busLines.size(), stops, faults.size(),
                     sim.drivingHost().counts().buses);

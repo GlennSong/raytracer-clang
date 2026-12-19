@@ -239,7 +239,7 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     const bool given = !params.givenHubs.empty();
     const int lineCount = given ? (params.bothWays ? 2 : 1) : params.lines > 0 ? params.lines : std::min(3, std::max(1, plan.hubs - 1));
     std::set<uint32_t> drivenStreets;
-    std::map<std::string, int> stopNames;   // (a name already on the line gets a number)
+    plan.stops = params.stops;   // (the stops already laid: called at where a line passes them)
     for (int k = 0; k < lineCount; ++k) {
         std::vector<PathPoint> ring;
         for (int h = 0; h < plan.hubs; ++h)
@@ -282,13 +282,18 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
                 if (i < r.turns.size()) loop.push_back({PathId(), 0, 0, r.turns[i].metres});
             }
         }
-        // ---- 3. STOPS along the loop ----------------------------------------------------------------------------------
+        // ---- 3. STOPS along the loop: SHARED (ADR-0735). A stop already laid on the kerb the line drives -- by another
+        // line of this plan or one given -- is called at as the line passes it; a new one is laid only where none such
+        // stands within shareReach ahead on the stretch the line is driving ---------------------------------------------
         ModelBusLine line;
         line.id = params.idPrefix + std::to_string(k + 1);
         line.name = params.namePrefix + "Line " + std::to_string(k + 1);
         line.kind = params.kind;
         line.label = params.labelPrefix + std::to_string(k + 1);
-            Real since = params.spacing;   // (the loop's first good place is its first stop)
+        const Real shareReach = params.shareReach > 0 ? params.shareReach : params.spacing * Real(0.5);
+        std::map<std::string, int> hubStops;   // (a hub's stops on this line, at most stopsPerHub)
+        Real since = params.spacing;           // (the loop's first good place is its first stop)
+        const auto calls = [&](uint32_t s) { return std::find(line.calls.begin(), line.calls.end(), s) != line.calls.end(); };
         for (const Piece& pc : loop) {
             if (!pc.lane.valid() || !stopLane(pc.lane)) {
                 since += pc.metres;
@@ -296,33 +301,63 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             }
             const Path& p = g.paths[pc.lane.index];
             const Real lo = std::max(pc.a, params.junctionClear), hi = std::min(pc.b, p.length - params.junctionClear);
+            const auto stationAt = [&](Real s) { return p.stationFrom + (p.stationTo - p.stationFrom) * (s / std::max(p.length, kSamePoint)); };
+            // where along this lane a stop on its street and kerb stands (-1: not on this stretch)
+            const auto alongOf = [&](const ModelBusStop& st) {
+                if (st.street.index != p.street || st.kerb != kerbOf(p) || std::fabs(p.stationTo - p.stationFrom) < kSamePoint) return Real(-1);
+                const Real s = (st.station - p.stationFrom) / (p.stationTo - p.stationFrom) * p.length;
+                return s >= lo - 0.01 && s <= hi + 0.01 ? s : Real(-1);
+            };
             Real s = pc.a;
             const Real step = 5;
             for (; s <= pc.b; s += step) {
+                // a stop already laid, passed in this step: called at, once the line has come half a spacing since its last
+                bool called = false;
+                for (uint32_t i = 0; i < plan.stops.size() && !called; ++i) {
+                    const Real at = alongOf(plan.stops[i]);
+                    if (at < 0 || at < s - step * Real(0.5) || at >= s + step * Real(0.5) || calls(i)) continue;
+                    if (since < shareReach) continue;
+                    line.calls.push_back(i);
+                    since = 0;
+                    called = true;
+                }
+                if (called) {
+                    since += step;
+                    continue;
+                }
                 // (lines between towns: only near a town's centre, named for it, at most stopsPerHub there)
                 int nearHub = -1;
                 if (params.stopsWithin > 0 && since >= params.spacing && s >= lo && s <= hi) {
                     const Vec2 here = g.pointAt(pc.lane, s);
                     for (std::size_t h = 0; h < params.givenHubs.size() && nearHub < 0; ++h)
                         if ((here - params.givenHubs[h].at).length() <= params.stopsWithin &&
-                            stopNames[line.id + "|" + params.givenHubs[h].name] < params.stopsPerHub)
+                            hubStops[params.givenHubs[h].name] < params.stopsPerHub)
                             nearHub = static_cast<int>(h);
                 }
-                if (since >= params.spacing && s >= lo && s <= hi && (params.stopsWithin <= 0 || nearHub >= 0)) {
+                // a laid stop on this kerb within shareReach either way -- one the line will pass, or one behind where its
+                // loop began (passed at the loop's end): it calls there, and lays none here
+                bool aheadSoon = false;
+                for (uint32_t i = 0; i < plan.stops.size() && !aheadSoon; ++i) {
+                    const ModelBusStop& st = plan.stops[i];
+                    if (st.street.index != p.street || st.kerb != kerbOf(p) || std::fabs(p.stationTo - p.stationFrom) < kSamePoint) continue;
+                    const Real at = (st.station - p.stationFrom) / (p.stationTo - p.stationFrom) * p.length;
+                    aheadSoon = at >= -shareReach && at <= p.length + shareReach && std::fabs(at - s) <= shareReach;
+                }
+                if (!aheadSoon && since >= params.spacing && s >= lo && s <= hi && (params.stopsWithin <= 0 || nearHub >= 0)) {
                     ModelBusStop stop;
-                    const Real station = p.stationFrom + (p.stationTo - p.stationFrom) * (s / std::max(p.length, kSamePoint));
                     stop.street = ModelStreetId(p.street);
                     stop.streetId = m.streets[p.street].id;
-                    stop.station = station;
+                    stop.station = stationAt(s);
                     stop.kerb = kerbOf(p);
                     std::string name = nearHub >= 0 ? params.givenHubs[static_cast<std::size_t>(nearHub)].name : streetName(m, stop.street);
                     if (name.empty()) name = stop.streetId;
-                    const int n = ++stopNames[line.id + "|" + name];
-                    stop.name = n > 1 ? name + " " + std::to_string(n) : name;
-                    char id[32];
-                    std::snprintf(id, sizeof(id), "%s-%02zu", line.id.c_str(), line.stops.size() + 1);
-                    stop.id = id;
-                    line.stops.push_back(stop);
+                    if (nearHub >= 0) ++hubStops[name];
+                    // (a name another stop has gets a number: "Fifth Avenue 2")
+                    int same = 0;
+                    for (const ModelBusStop& o : plan.stops) same += o.name == name || o.name.rfind(name + " ", 0) == 0 ? 1 : 0;
+                    stop.name = same > 0 ? name + " " + std::to_string(same + 1) : name;
+                    line.calls.push_back(static_cast<uint32_t>(plan.stops.size()));
+                    plan.stops.push_back(stop);
                     since = 0;
                 }
                 since += step;
@@ -330,9 +365,7 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             since -= (s - pc.b);   // (the last step ran past the piece's end)
         }
         // the last stop too near the first round the loop: left out
-        if (line.stops.size() > 2 && since < params.spacing * Real(0.5)) {
-            line.stops.pop_back();
-        }
+        if (line.calls.size() > 2 && since < params.spacing * Real(0.5)) line.calls.pop_back();
         // ---- 4. CHECKED: each stop to the next, from the kerb lane beside it, routes for the bus ------------------------
         const auto legDrives = [&](const ModelBusStop& a, const ModelBusStop& b) {
             const KerbLanePlace ka = m.busStopLane(a), kb = m.busStopLane(b);
@@ -345,27 +378,21 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
             return findRoute(m, bounds, bus, pa, pb).found;
         };
         // the first leg that cannot be driven loses its far stop; again until every leg drives
-        for (bool dropped = true; dropped && line.stops.size() >= 2;) {
+        for (bool dropped = true; dropped && line.calls.size() >= 2;) {
             dropped = false;
-            for (std::size_t i = 0; i < line.stops.size(); ++i) {
-                const std::size_t j = (i + 1) % line.stops.size();
-                if (legDrives(line.stops[i], line.stops[j])) continue;
-                plan.notes.push_back("line " + line.id + ": stop " + line.stops[j].id + " cannot be driven to from " +
-                                     line.stops[i].id + "; left out");
-                line.stops.erase(line.stops.begin() + static_cast<std::ptrdiff_t>(j));
+            for (std::size_t i = 0; i < line.calls.size(); ++i) {
+                const std::size_t j = (i + 1) % line.calls.size();
+                const ModelBusStop &a = plan.stops[line.calls[i]], &b = plan.stops[line.calls[j]];
+                if (legDrives(a, b)) continue;
+                plan.notes.push_back("line " + line.id + ": stop " + b.name + " cannot be driven to from " + a.name + "; left out");
+                line.calls.erase(line.calls.begin() + static_cast<std::ptrdiff_t>(j));
                 dropped = true;
                 break;
             }
         }
-        if (line.stops.size() < 2) {
+        if (line.calls.size() < 2) {
             plan.notes.push_back("line " + line.id + ": fewer than two stops left; not laid");
             continue;
-        }
-        // renumbered, in order
-        for (std::size_t i = 0; i < line.stops.size(); ++i) {
-            char id[32];
-            std::snprintf(id, sizeof(id), "%s-%02zu", line.id.c_str(), i + 1);
-            line.stops[i].id = id;
         }
         plan.lines.push_back(std::move(line));
     }
@@ -373,8 +400,8 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     // ---- THE NUMBERS: coverage and street share over the served streets ------------------------------------------------
     std::vector<Vec2> stopsAt;
     for (const ModelBusLine& L : plan.lines)
-        for (const ModelBusStop& s : L.stops) {
-            const KerbLanePlace k = m.busStopLane(s);
+        for (const uint32_t c : L.calls) {
+            const KerbLanePlace k = m.busStopLane(plan.stops[c]);
             if (k.valid()) stopsAt.push_back(k.at);
         }
     Real covered = 0, driven = 0, total = 0;
@@ -403,18 +430,43 @@ BusPlan planBusLines(const RoadModel& m, const RouteClass& bus, const BusPlanPar
     return plan;
 }
 
-nlohmann::json busLinesJson(const std::vector<ModelBusLine>& lines) {
+void keepCalledStops(std::vector<ModelBusStop>& stops, std::vector<ModelBusLine>& lines) {
+    std::vector<int64_t> to(stops.size(), -1);
+    for (const ModelBusLine& L : lines)
+        for (const uint32_t c : L.calls)
+            if (c < to.size()) to[c] = 0;
+    std::vector<ModelBusStop> kept;
+    for (std::size_t i = 0; i < stops.size(); ++i) {
+        if (to[i] < 0) continue;
+        to[i] = static_cast<int64_t>(kept.size());
+        kept.push_back(stops[i]);
+        char id[16];
+        std::snprintf(id, sizeof(id), "S%02zu", kept.size());
+        kept.back().id = id;
+    }
+    for (ModelBusLine& L : lines)
+        for (uint32_t& c : L.calls) c = static_cast<uint32_t>(to[c]);
+    stops = std::move(kept);
+}
+
+nlohmann::json busStopsJson(const std::vector<ModelBusStop>& stops) {
+    nlohmann::json out = nlohmann::json::array();
+    for (const ModelBusStop& s : stops) {
+        const double station = std::round(s.station * 100.0) / 100.0;   // (to the centimetre, as the file states stations)
+        out.push_back({{"id", s.id}, {"name", s.name}, {"street", s.streetId}, {"station", station}, {"kerb", s.kerb}});
+    }
+    return out;
+}
+
+nlohmann::json busLinesJson(const std::vector<ModelBusLine>& lines, const std::vector<ModelBusStop>& stops) {
     nlohmann::json out = nlohmann::json::array();
     for (const ModelBusLine& L : lines) {
-        nlohmann::json stops = nlohmann::json::array();
-        for (const ModelBusStop& s : L.stops) {
-            const double station = std::round(s.station * 100.0) / 100.0;   // (to the centimetre, as the file states stations)
-            stops.push_back({{"id", s.id}, {"name", s.name}, {"street", s.streetId}, {"station", station}, {"kerb", s.kerb}});
-        }
+        nlohmann::json calls = nlohmann::json::array();
+        for (const uint32_t c : L.calls) calls.push_back(c < stops.size() ? stops[c].id : std::string());
         nlohmann::json lj = {{"id", L.id}, {"name", L.name}};
         if (!L.kind.empty()) lj["kind"] = L.kind;
         if (!L.label.empty()) lj["label"] = L.label;
-        lj["stops"] = stops;
+        lj["stops"] = calls;
         out.push_back(lj);
     }
     return out;

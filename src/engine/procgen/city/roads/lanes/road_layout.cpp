@@ -488,7 +488,7 @@ std::string keyedRoadFileText(const std::string& text) {
     // an order of its own (the arms' list order, their controls, signs, names and points move no paint).
     for (std::size_t k = 0; k < top.size(); ++k)
         if (top[k].key == "streets" || top[k].key == "divided" || top[k].key == "junctions" || top[k].key == "lane_rules" ||
-            top[k].key == "arms_in_ring" || top[k].key == "bus_lines")
+            top[k].key == "arms_in_ring" || top[k].key == "bus_lines" || top[k].key == "bus_stops")
             cut.push_back(removal(top, k));
     std::string out = cutText(text, cut);
     if (const Member* listed = memberNamed(top, "junctions")) {
@@ -527,21 +527,24 @@ uint64_t laneLevelKey(const nlohmann::json& spec) {
     return text.empty() ? 0 : bundle::fnv1aStr(text);
 }
 
-std::string insertBusLinesText(const std::string& text, const nlohmann::json& lines, std::string* err) {
-    auto fail = [&](const std::string& why) {
-        if (err) *err = why;
-        return std::string();
-    };
+// ONE TOP MEMBER `key` WRITTEN IN PLACE: an array, one item to a line of text; its value replaced where the file has it,
+// else put right after member `afterKey` when the file has that, else where the layout writer leaves the bus lines
+static std::string putBusMember(const std::string& text, const char* key, const char* afterKey, const nlohmann::json& items,
+                                std::string* why) {
     const Text t(text);
     std::vector<Member> top;
-    if (!t.members(t.ws(0), top) || top.empty()) return fail("the file is not a JSON object with members");
-    // one line to a bus line, inside an array that opens and closes on lines of its own
+    if (!t.members(t.ws(0), top) || top.empty()) {
+        *why = "the file is not a JSON object with members";
+        return std::string();
+    }
     std::string value = "[";
-    for (std::size_t i = 0; i < lines.size(); ++i) value += (i ? ",\n    " : "\n    ") + lines[i].dump();
-    value += lines.empty() ? "]" : "\n  ]";
+    for (std::size_t i = 0; i < items.size(); ++i) value += (i ? ",\n    " : "\n    ") + items[i].dump();
+    value += items.empty() ? "]" : "\n  ]";
     std::string out = text;
-    if (const Member* had = memberNamed(top, "bus_lines")) {
+    if (const Member* had = memberNamed(top, key)) {
         out.replace(had->valueBegin, had->valueEnd - had->valueBegin, value);
+    } else if (const Member* prev = afterKey ? memberNamed(top, afterKey) : nullptr) {
+        out.insert(prev->valueEnd, "," + leadOf(text, *prev) + "\"" + key + "\": " + value);
     } else {
         // WHERE THE LAYOUT WRITER LEAVES IT: the layout written again takes "streets" and "divided" out and puts them
         // back after the file's last member, and the lane rules are written just before them (insertLaneRulesText), so
@@ -554,15 +557,28 @@ std::string insertBusLinesText(const std::string& text, const nlohmann::json& li
                 break;
             }
         const Member& before = top[after];
-        out.insert(before.valueEnd, "," + leadOf(text, before) + "\"bus_lines\": " + value);
+        out.insert(before.valueEnd, "," + leadOf(text, before) + "\"" + key + "\": " + value);
     }
+    return out;
+}
+
+std::string insertBusLinesText(const std::string& text, const nlohmann::json& stops, const nlohmann::json& lines, std::string* err) {
+    auto fail = [&](const std::string& why) {
+        if (err) *err = why;
+        return std::string();
+    };
+    std::string why;
+    std::string out = putBusMember(text, "bus_stops", nullptr, stops, &why);
+    if (out.empty()) return fail(why);
+    out = putBusMember(out, "bus_lines", "bus_stops", lines, &why);
+    if (out.empty()) return fail(why);
     if (keyedRoadFileText(out) != keyedRoadFileText(text)) return fail("writing them would change what the bake key sees");
     return out;
 }
 
 uint64_t busLinesKey(const nlohmann::json& spec) {
     if (!spec.is_object() || !spec.contains("bus_lines")) return 0;
-    return bundle::fnv1aStr("bus_lines|" + spec["bus_lines"].dump());
+    return bundle::fnv1aStr("bus_lines|" + spec["bus_lines"].dump() + "|bus_stops|" + spec.value("bus_stops", nlohmann::json()).dump());
 }
 
 std::string insertLaneRulesText(const std::string& text, double solidBeforeStopLine, std::string* err) {

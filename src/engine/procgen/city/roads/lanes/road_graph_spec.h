@@ -331,11 +331,14 @@ struct RoadLabGraph {
     };
     LaneRules laneRules;
     bool statesLaneRules = false;
-    // THE BUS LINES (the buses plan, step 1), stated at the graph's top level, "bus_lines": [{"id", "name",
-    // "stops": [{"id", "name", "street", "station", "kerb"}]}], read as written (their streets by id; the road model
-    // resolves and checks them: plannedRoadModel). The city's bake key leaves them out (keyedRoadFileText): no mesh or
-    // lot reads them.
+    // THE BUS LINES (the buses plan, step 1), stated at the graph's top level: "bus_stops": [{"id", "name", "street",
+    // "station", "kerb"}], one list every line shares, and "bus_lines": [{"id", "name", "kind", "label", "stops":
+    // ["<stop id>", ...]}], read as written (a line's stops by id into busStops: its `calls`; their streets by id, the
+    // road model resolves and checks them: plannedRoadModel). The city's bake key leaves both out (keyedRoadFileText):
+    // no mesh or lot reads them.
+    std::vector<ModelBusStop> busStops;
     std::vector<ModelBusLine> busLines;
+    std::vector<std::string> busLineProblems;   // a line naming a stop the list does not hold (said by the road model)
     bool designed() const;               // every road with a spine carries its planned profile
     std::map<std::string, int> index;    // edge id -> position in edges
     // the planned crossing of edges a and b nearest p (within `within` m), or null
