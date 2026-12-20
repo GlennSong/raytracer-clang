@@ -581,7 +581,23 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         CHECK(b.machine()->counts().noPlans == 0u);
         // (failing with lane changes on, 2 spells, #327; none since ADR-0490's people)
         // (FAILING on ci_town, ADR-0751: 1 spell before the 2026-12-20 review's fixes, 4 after -- the roaming cars'
-        // draws moved with their drivers' numbers, ADR-0749. A rule, not a pin: left failing, owed)
+        // draws moved with their drivers' numbers, ADR-0749. A rule, not a pin: left failing, owed. CAUSE (2026-12-20,
+        // issue #437): 3 of the 4 spells are at one lane drop, lanes 804 and 805 into 811, which has no join record --
+        // nothing orders the two cars, so they reach 811 side by side)
+        {   // (each touch, for the record: which cars, the kind, where, how long, and each side's path and what held it)
+            const driving::TouchRow& t = sim.drivingHost().measurements().rows().touches;
+            std::vector<driving::TouchSpell> all = t.kept;
+            for (const driving::TouchSpell& o : t.open()) all.push_back(o);
+            for (const driving::TouchSpell& sp : all)
+                std::printf("    TOUCH cars %u %u kind %s at %.1f %.1f from %.1f s for %.1f s depth %.2f gap %.2f\n",
+                            static_cast<unsigned>(sp.a.car.index), static_cast<unsigned>(sp.b.car.index), driving::touchKindKey(sp.kind), sp.x, sp.z, sp.firstSeconds, sp.seconds(),
+                            sp.worstDepth, sp.bandGap);
+            for (const driving::TouchSpell& sp : all)
+                for (const driving::TouchSide* sd : {&sp.a, &sp.b})
+                    std::printf("      car %u path %u along %.1f speed %.1f driven %d bigger %d bound %d by car %u\n", static_cast<unsigned>(sd->car.index),
+                                static_cast<unsigned>(sd->path.index), sd->along, sd->speed, int(sd->driven), int(sd->drawnBigger),
+                                int(sd->binding.by), static_cast<unsigned>(sd->binding.car.index));
+        }
         CHECK(sim.drivingHost().measurements().rows().touches.spells == 0u);
         // 0x9757add914fdb773 -> 0x4b8f868f3d5e05e0 (ADR-0458): 27 paths' crossings of 5 crosswalks on sloping junctions
         // are each one whole record now, so who gives way to whom there moved; every count above is unchanged
