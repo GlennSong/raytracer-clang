@@ -251,6 +251,7 @@ public:
     waiting in the space until the lane beside is clear, driving into a driveway by hand. (The <code>Lab</code> prefix
     on <code>LabWorld</code>, <code>LabWalk</code>, <code>LabDrive</code> and <code>LabRide</code> is left over from the
     one-resident brain lab; they run every city now.)</p>
+  <div class="note"><p><b>Changed since this page's commit: the names.</b> Since <code>5a6b8472</code> (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33634">ADR-0758</a>) the city's World and skills have real names: <code>CityWorld</code>, <code>CityWalking</code>, <code>CityRiding</code> and <code>HouseholdDriving</code>, which wraps <code>brain::LaneDrivingSkill</code> (was <code>DrivingSkill</code>). The two drive layers were kept apart on purpose: the library's drives a car handle on the lanes and owns no car, and the brain's own tests drive it bare. The structure drawing above still shows the old names. The skill also asks each car's own class and length now, where it placed every car as one class (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33539">ADR-0753</a>).</p></div>
 
   <h2>The city side: who owns a car, and where it stands</h2>
   <p><b>Who owns one.</b> Households are drawn from the city's real dwellings (<code>households.h</code>,
@@ -260,6 +261,7 @@ public:
     the fire engine (<code>serviceVehicle</code>), company vehicles (<code>owner = "company"</code>, ADR-0741) and, for
     a garage stall, anything taller than the deck's headroom (ADR-0740). Nobody in a household is given the car: a plan
     prices it only if it is free that moment, and whoever reaches it first takes it (ADR-0443).</p>
+  <div class="note"><p><b>Changed since this page's commit: service vehicles are data.</b> The C++ list <code>serviceVehicle</code> is gone: a fleet slot marked <code>owner = "service"</code> in vehicles.lua is never dealt to a household or to ordinary traffic, read beside <code>owner = "company"</code> (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33452">ADR-0750</a>). A car a household is dealt is stood in its space by the space's numbers, not its display name (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33579">ADR-0755</a>).</p></div>
   <p><b>Where it stands.</b> Every place a car can stand is a <i>place</i> the brain can hold
     (<code>brain::RoadPlaces</code>), and every one of them is stated in the road model, not guessed:</p>
   <table>
@@ -274,6 +276,7 @@ public:
     <tr><td>Garage stall</td><td>A shared <code>ModelDriveway</code> with heights and headroom (ADR-0736, 0740)</td>
       <td>The same, up the ramps deck by deck; the car carries <code>CityCarOnDeck</code></td></tr>
   </table>
+  <div class="note"><p><b>Changed since this page's commit: the manoeuvres see each other.</b> Since <code>5a6b8472</code> (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33505">ADR-0752</a>) a car turning in or backing out holds for another car on the same way (a car park's aisles, a garage's ramps) as it already did for a walker: the one behind waits, and on a shared car park a car entering waits at the mouth while one is backing out, and the reverse. The speeds, distances and the room asked of the kerb lane before pulling out (30 m behind, 3 m ahead) are people.lua's <code>parking.manoeuvre</code> table now, not C++.</p></div>
   <p><b>The one table of spaces.</b> <code>CityBrain::Impl</code> keeps which car is in which space
     (<code>occupant</code>) and which space is held for which driver (<code>held</code>, from when the space is chosen
     nearing the door until they park). Everything else the brain knows about a car is on the car's entity, in
@@ -404,6 +407,7 @@ public:
       anywhere, ADR-0713), and goes back to <code>driving</code>. Otherwise the car leaves the driving
       (<code>removeCar</code>) and stands; into a driveway or stall it turns in by hand first.</li>
   </ol>
+  <div class="note"><p><b>Changed since this page's commit: one park.</b> Parking moves a car into its space once (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33285">ADR-0742</a>): <code>takeSpace</code> as parking begins, then the drive skill's <code>park</code> straight after (the drawing's <code>LabDrive::park</code>, now <code>HouseholdDriving::park</code>); the state's end only gets the person out. A trip to a kerb space pulls into it on its last metres, so <code>parked</code> means "in the space", as brain.lua's comment now says.</p></div>
 
   <h2>The driving library</h2>
   <p><code>driving::Driving</code> is the front door: one object that is given the road, steps traffic a tick at a time,
@@ -600,6 +604,7 @@ public:
     way (<code>DrivingSkill::placeAlong</code>, ADR-0518). A far drive used to be invisible: in December 78 cars were
     on outings on a ci_town morning but only 4 to 11 were on the road at once (ADR-0737). Since ADR-0738 each far drive finds its
     route once and is posed along it by the share of the leg's planned time gone:</p>
+  <div class="note"><p><b>Changed since this page's commit: one far tier.</b> Since <a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33387">ADR-0747</a> the household cars' far drives and the far buses share one pose (<code>driving::poseOnClock</code>), one raise part-way (<code>driving::putCarAlong</code>, which replaced <code>DrivingSkill::placeAlong</code>'s own numbers) and one marking; the brain asks the machine for the share done (<code>Machine::stateShareDone</code>). The excerpt below is the code as it was.</p></div>
   <div class="code">
     <div class="hd"><span>tickFarCars: a far drive posed along its route by the clock</span>
       <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/city_brain.cpp#L2104-L2117">src/apps/citysim/city_brain.cpp</a></div>
@@ -683,6 +688,7 @@ public:
     <li><b>Drawing</b>: doors (<code>busDoorsOpenness</code>), destination boards and seated riders in
       <code>CityRenderSystem</code>.</li>
   </ul>
+  <div class="note"><p><b>Changed since this page's commit: riders and far buses.</b> The brain's ride skill (<code>CityRiding</code>, was <code>LabRide</code>) no longer branches on the network's name: each timetable line names its riders (<code>CitySim::ridersOf</code>), and <code>BusRiders</code> and <code>TrainRiders</code> answer one <code>Riders</code> interface (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33594">ADR-0756</a>, which also says why they are still two systems). Far buses are no longer separate code (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33387">ADR-0747</a>).</p></div>
   <h3>Roaming cars</h3>
   <p>Cars with nobody in them that drive round for ever (<code>CityCarRoams</code>): the traffic lab's test traffic, and
     since ADR-0739 a share of 0.04 per home in towns, standing in for deliveries, visitors and through traffic. The host
@@ -697,12 +703,14 @@ public:
     marked as data, <code>owner = "company"</code> on their fleet slots, so households never own them; ADR-0741 lists
     what is owed: they belong to a depot, a warehouse yard, a shop or a kerb, and drive delivery trips and come
     back.</p>
+  <div class="note"><p><b>Changed since this page's commit: serviceVehicle.</b> Read <code>serviceVehicle</code> above as vehicles.lua's <code>owner = "service"</code> (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33452">ADR-0750</a>).</p></div>
   <h3>Trains</h3>
   <p>Trains are not on the driving at all. <code>RailSim</code> runs them on their own track by a timetable, and
     <code>TrainRiders</code> carries people in at the stations. To the brain a train is a way like the bus
     (<code>travel.lua</code> <code>train</code>, network <code>rail</code>), using the same <code>waiting</code> and
     <code>riding</code> states; <code>LabRide</code> sends rail legs to <code>TrainRiders</code> and bus legs to
     <code>BusRiders</code>. See <a href="trains.html">Trains</a>.</p>
+  <div class="note"><p><b>Changed since this page's commit: rail legs.</b> The ride skill hands a leg to its line's riders, whichever network (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33594">ADR-0756</a>).</p></div>
 
   <h3>What is done more than once</h3>
   <p>Seen side by side, these are the mechanisms that exist in more than one copy, which a service layer would
@@ -722,6 +730,7 @@ public:
   </table>
   <p>And two ways of saying "not a household's car": the C++ list in <code>serviceVehicle</code> (bus, fire engine,
     taxi) and the data flag <code>owner = "company"</code>.</p>
+  <div class="note"><p><b>Changed since this page's commit: one way of saying it.</b> Both are data now: <code>owner = "service"</code> and <code>owner = "company"</code> (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33452">ADR-0750</a>). The far rows of the table above are one mechanism with two clocks (<a href="https://github.com/GlennSong/raytracer-clang/blob/5a6b8472cbeadbfa5c88b0579203f21a850cd3ee/docs/decisions.md#L33387">ADR-0747</a>).</p></div>
 
   <div class="note history"><p><b>How it got here.</b> The driving library was built from June to November 2026 as a
     second driving beside the city sim's own (lane graph and crossing points ADR-0398 to 0400, giving way 0401 to 0409,
