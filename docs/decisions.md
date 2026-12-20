@@ -33164,3 +33164,17 @@ window from before, so whether the street is busier is not yet measured.
 - Surface car parks could state their ways the same way garages do, instead of the loader's via.
 - Mall garages (bigBox) are now drivable too; not yet looked at in the viewer.
 - A before/after count of cars on the street over the same morning window.
+
+**Follow-up (lots tag 2026-12-19.2): the portal in the middle of the front.** Two of the four garages (288 stalls)
+had no lane at all: the portal stood beside the ramps' foot, near a front corner, and on a short avenue its mouth fell
+at station 0.4 and 76.9 of streets whose lanes run 11.2..70.2 and 31.2..75.2 -- inside the junction. Nobody near
+could be given a stall, so the flats beside them had no cars. The portal is now centred on the front, as far from
+either junction as it can be, and every way runs along the ground aisle to the ramps' foot first, as it already did
+on the upper decks. ci_town: garages 4 with 736 stalls, all with lanes; cars made 425 -> 496 of 512; flats 292 ->
+354 of 366; cars with no space 87 -> 16. One surface car park (30 stalls, a corner lot at -323 -130) still opens
+into a junction (station 7.3, lanes from 14.3): owed.
+
+**The morning, measured after.** From 07:45: 68 car trips begun by 08:39, 49 cars out on outings, 4-10 moving at
+any moment. Of 84 people sampled who had planned a trip, 62 ruled the car out as "no car": half of ci_town's
+households own none (people.lua `cars`, UK census shares; 740 of the 1024 households live in flats, 52% of them
+carless). Car ownership, not parking, is now what keeps cars off the street.

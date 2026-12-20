@@ -5998,9 +5998,11 @@ static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
     const Real rowA = 5.0, aisle = 6.0;
     if (2 * G.hl < 2 * G.rampHalf + 2 * 7.0 || G.s0 - (-G.hw + rowA) < aisle) return G;
     G.rowB = G.s0 - 0.2 - (-G.hw + rowA) - aisle >= 5.0 ? 5.0 : 0.0;
-    G.portal0 = -G.rampHalf - 6.5;                 // in front of the ramps' foot, at the low end
-    G.portal1 = G.portal0 + 6.5;
-    if (G.portal0 < -G.hl + 0.6) { G.portal0 = -G.hl + 0.6; G.portal1 = G.portal0 + 6.5; }
+    // THE PORTAL IN THE MIDDLE OF THE FRONT (ADR-0736): as far from either end of the street side as it can be. Beside
+    // the ramps' foot, near a corner, it opened into the junction at the end of a short street or of a whole block,
+    // where the street has no lane to turn in from; the ground aisle runs the whole front, so any portal reaches the ramps
+    G.portal0 = -3.25;
+    G.portal1 = 3.25;
     G.ok = true;
     return G;
 }
@@ -6248,13 +6250,11 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
         w.via.push_back(P(px, -G.hw, kGroundSkin));
         w.via.push_back(P(px, ya, kGroundSkin));
         if (L > 0) {
-            w.via.push_back(P(px, ys, kGroundSkin));
             for (int k = 0; k < L; ++k) {
                 const Real h0 = k == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(k)];
-                if (k > 0) {   // round from the last ramp's top, back along the aisle, onto this one
-                    w.via.push_back(P(-G.rampHalf - kOntoRamp, ya, h0));
-                    w.via.push_back(P(-G.rampHalf - kOntoRamp, ys, h0));
-                }
+                // along the aisle to the ramp's foot (from the portal, or round from the last ramp's top), onto it
+                w.via.push_back(P(-G.rampHalf - kOntoRamp, ya, h0));
+                w.via.push_back(P(-G.rampHalf - kOntoRamp, ys, h0));
                 w.via.push_back(P(-G.rampHalf, ys, h0));
                 const Real h1 = G.levels[static_cast<std::size_t>(k + 1)];
                 w.via.push_back(P(G.rampHalf, ys, h1));
