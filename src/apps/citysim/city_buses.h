@@ -69,8 +69,12 @@ public:
 
     // `agent` waits at stop `board` of `line` for its bus, to get off at `alight`. False: no such stops.
     bool wait(int agent, uint32_t line, uint32_t board, uint32_t alight);
-    // `agent` is aboard a bus of `line` already (raised from far part-way through a ride), getting off at `alight`.
-    bool aboard(int agent, uint32_t line, uint32_t alight);
+    // `agent` is aboard a bus of `line` already (raised from far part-way through a ride), getting off at `alight`: the
+    // line's bus nearest `near` (where the clock has them), as the trains' riders take the line's train due soonest
+    // (ADR-0745: it was the first bus of the line the tick looked at -- the lowest numbered, wherever it was).
+    bool aboard(int agent, uint32_t line, uint32_t alight, Vec2 near);
+    // The bus `agent` is aboard (none: not aboard one, or not yet given one)
+    engine::Entity busOf(int agent) const;
     // `agent` waits for no bus and rides none any more: put down where they are, seen again.
     void cancel(int agent, std::vector<Agent>& agents);
     // Waiting or aboard?

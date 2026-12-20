@@ -33281,3 +33281,85 @@ skips company bodies, as it skips buses and taxis. Data only for a new kind of c
 **Owed (next, Glenn's words).** Company vehicles belong to a place: a warehouse's or depot's yard, a shop's, or a kerb
 along the road; they drive delivery trips and come back. Until then the only company vehicles on the road are some of
 the roaming cars (ADR-0739), which still draw from every ordinary body.
+
+## ADR-0742 — One park: a car is moved into its space once, and never again at the end
+
+**Why.** The 2026-12-20 review of the brain and the driving (P1-1, P2-2). Parking a car took three calls that
+overlapped: `World::takeSpace` as parking began (which already moved the car in -- `parkInSpace`), then at the end of
+the parking state's 15 s both `DriveSkill::park` and `World::parkCar`. The second move, `LabDrive::park`, put the car
+exactly where a car in its space stands, whatever it was doing. For a car the driving had pulled in, that was a small
+pop (up to 3.4 cm, seen on 7 cars in six minutes of ci_town) and it threw away `spaceFront`, the point the car pulls
+out from again. For a car still turning up a driveway or a car park's aisles -- a drive of longer than 15 s up a
+garage's ramps -- it was a jump into the stall. `pullOutExit` called the same move for a car that had not moved at all.
+And `parkCar` wrote the space and its occupant a second time.
+
+**What changed.** Each call has one job, once:
+- `World::takeSpace` (as parking begins): the space is the car's -- its occupant and `CityCarKept::standing`. A car the
+  clock drove (far, `Away`) has no drive skill, so the world stands it in the space itself (this moved here from
+  `parkInSpace`).
+- `DriveSkill::park` (straight after, near only): the car leaves the road for the space -- pulled in where the
+  driving left it, or turned in up a driveway (`parkInSpace`). A car already off the road is left where it is.
+- `World::parkCar` (the state's end): the person gets out; the outing is noted; their hold goes. Nothing moves the car.
+- `pullOutExit` no longer parks: `pullOut` only puts the driver in, so a car given up there is where it was.
+
+**Checked.** A new level_tests file, `test_city_cars.cpp` (ci_town, every household run by the brain, everyone near),
+watches every household car every tick: a standing car off the road never moves, and a car turning in or backing out
+never moves faster than a manoeuvre does. Before: 7 standing cars moved (worst 0.034 m). After: 0. brain_lab's one
+resident still parks within 1 cm of its space's pose (the driving pulls it in there).
+
+**Found along the way, not this change.** Five checks in `test_brain_lab.cpp` fail on HEAD before and after this
+change -- the red-light count (2) and four plan-reason/state-list pins from ADR-0689-era prices -- and
+`level_city_brain_runs_every_household` fails its far-tier check (`awayDrawn == 0 && awayNotDriving == 0 && farOnRoad
+== 0`). Both were red before ADR-0742; left for their owners.
+
+## ADR-0743 — A car taken while it turns in sets off once it is in
+
+**Why.** Review P1-2. `beginTrip` on a car in its stall sets `tripWanted` and moves a `Standing` car to
+`WaitingForRoom`, which backs it out. A car still *turning in* (a driver called off their trip as it backed out, so it
+turned back in, and someone took it meanwhile; or a household member claiming it as it arrived) kept its phase; when
+the turn-in finished, `tickManoeuvres` set it `Standing` with the trip still wanted. Nothing sets a standing car off,
+so the driver sat in it for good.
+
+**What changed.** At the end of a turn-in the car is `WaitingForRoom` if its trip is wanted, `Standing` if not: it backs
+out again as any car given a trip in its stall does.
+
+**Checked.** `level_city_cars_keep_their_rules` turns the first car it sees beginning to back out round into a
+finished turn-in, its trip still wanted. Before: it never set off (17,657 car-ticks standing with a trip wanted and
+its driver aboard). After: it backs out and sets off; 0 such ticks.
+
+## ADR-0744 — A stranded car is nobody's outing, and is towed home; a car is stood by a driver's rules
+
+**Why.** Review P1-3 and P2-4. A car stood "in the free space nearest" a point (a far drive given up, a wreck towed)
+with none free near was stranded where it was. Two things then went wrong:
+- `leaveCar` noted the outing after standing it, so the stranded car stayed its driver's outing. `carOffered` hands a
+  person their outing's car first, and `carStanding` refuses a stranded one, so that person never drove again.
+- Nothing ever moved a stranded car again.
+And the search itself (`standInSpaceNear`) took any kerb space near by straight distance: one no car of its class
+could leave, outside its part of the road, or another household's driveway -- not what a driver looking for a space
+is offered (`spacesFor` and `drivable`).
+
+**What changed.**
+- One search: `freeSpaceNear` (near first by `spacesFor`, then the `further` rings of people.lua) is what a driver's
+  next space (`nextSpace`) and a car stood somewhere (`standInSpaceNear`) both use. `spacesFor` takes a point as well as
+  a place.
+- Stranded, a car is nobody's outing, and leaves every space it was in. `tickCars` tries every stranded car nobody has
+  once a minute (`kStrandedRetryMillis`): towed to the free space nearest its home, its household told.
+- `CityBrainCounts::stranded` and `strandedRecovered`.
+
+**Checked.** `level_city_cars_keep_their_rules` strands a parked car on its household's first member's outing at
+10 s. Before: still stranded, still an outing, after six minutes. After: towed to a space at 60 s, nobody's outing.
+No car the town strands on its own is ever an outing.
+
+## ADR-0745 — A rider raised mid-ride is on the bus beside them
+
+**Why.** Review P1-4. Someone raised from far part-way through a bus ride is put "aboard a bus of the line"
+(`BusRiders::aboard`) with no bus named; the riders' tick then gave them the first bus of the line it looked at -- the
+lowest numbered -- wherever it was, and carried them there. On a line with two buses that is a jump of up to the line's
+length, and the wrong stop times.
+
+**What changed.** `aboard` takes where the clock has the rider (`Machine::whereIs`) and gives them the line's bus
+nearest it (ties: the lower numbered), and their seat on it, as the trains' riders already take the line's train due
+soonest. No bus of the line in the world: the tick's first, as before. `BusRiders::busOf` answers which bus.
+
+**Checked.** `level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them`: on ci_town once a line has two buses
+at least 50 m apart, a resident put aboard beside the higher-numbered one is on it. The old way: the lowest numbered.

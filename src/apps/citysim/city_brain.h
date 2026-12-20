@@ -177,6 +177,8 @@ struct CityBrainCounts {
     uint32_t parkedReports = 0;    // the driving's "parked" events for the resident's car
     uint32_t parkedInSpace = 0;    // times the car left the driving, standing in its space
     uint32_t towed = 0;            // wrecks cleared and towed to a kerb space near home (sitting 7; 2026-12-14)
+    uint32_t stranded = 0;         // cars left with no free space anywhere they could be driven from (ADR-0744)
+    uint32_t strandedRecovered = 0;   // ...towed to a space near home later (tickCars)
     uint32_t crashToHospital = 0;  // drivers begun again at a hospital as their wreck was cleared
     uint32_t crashToHome = 0;      // ... at home
     uint32_t turnedIn = 0, backedOut = 0;   // cars into and out of their driveways (ADR-0731)

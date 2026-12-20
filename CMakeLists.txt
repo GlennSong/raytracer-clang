@@ -1175,6 +1175,7 @@ add_executable(level_tests
     tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
     tests/test_city_crowd.cpp       # ci_town's crowd on the new driving (river_town's until ADR-0671; ADR-0457)
     tests/test_city_brain.cpp       # the brain runs every household of ci_town (RT_BRAIN_LEVEL: the island), far by attention (ADR-0496, 0670)
+    tests/test_city_cars.cpp        # ci_town's household cars keep their rules: no jumps, trips set off, nothing stranded (ADR-0742..)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
     tests/test_walk_join_levels.cpp # where a place joins the walks: the street map's look-ups beside the one query (ADR-0468)
     # Drives the real LevelLoader, which needs a Renderer. NullRenderer

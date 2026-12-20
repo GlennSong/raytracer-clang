@@ -1,0 +1,251 @@
+// THE HOUSEHOLDS' CARS BETWEEN THE BRAIN AND THE DRIVING (ADR-0742..): ci_town with every household run by the brain,
+// everyone near, so every drive is the driving's and every park, turn-in and back-out is watched. Each tick, every
+// household car is read from its entity (city_car.h) and held to the rules a car keeps whatever it is doing:
+//
+//   - A CAR OFF THE ROAD DOES NOT JUMP. Standing, it does not move at all; turning into or backing out of a driveway,
+//     it moves no faster than a manoeuvre does. (Before ADR-0742 the end of the parking state put every parked car
+//     where a car in its space stands -- a pop -- and a car part-way up a car park's or a garage's way was put in its
+//     stall at once.)
+//   - A CAR WITH A TRIP WANTED AND ITS DRIVER ABOARD SETS OFF: it is never left standing with the trip wanted
+//     (ADR-0743).
+//   - A STRANDED CAR IS NOBODY'S OUTING, and it is put back in a space (ADR-0744).
+//
+// And a bus rider raised mid-ride is put on the bus they are with, not the first bus of the line (ADR-0745).
+//
+//   RT_TEST_FILTER=level_city_cars ./build-viewer/level_tests   (RT_CARS_MINUTES: how many minutes, default 6)
+
+#include "test_framework.h"
+
+#include "crowd_test_rig.h"
+#include "../src/apps/citysim/city_buses.h"
+#include "../src/apps/citysim/city_car.h"
+#include "../src/apps/citysim/city_driving.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace engine;
+
+namespace {
+
+constexpr Real kStep = 1.0 / 60.0;
+constexpr Real kEveryoneNear = 1.0e6;
+// The fastest a car off the road moves on its own (city_brain.cpp kTurnInSpeed 2.5 m/s, backing 1.6), with room
+constexpr Real kManoeuvreMostPerSecond = 3.0;
+constexpr Real kStoodStill = 0.001;   // m: a standing car that moved less than this did not move
+
+int minutesToRun(int otherwise) {
+    const char* e = std::getenv("RT_CARS_MINUTES");
+    return e ? std::max(1, std::atoi(e)) : otherwise;
+}
+
+struct Seen {
+    bool valid = false;
+    Vec2 pos;
+    citysim::CityCarPhase phase = citysim::CityCarPhase::Standing;
+    bool onLane = false, onClock = false;
+};
+
+Seen seeOf(World& world, engine::Entity e) {
+    Seen s;
+    const engine::Transform* t = world.get<engine::Transform>(e);
+    const citysim::CityCarKept* k = world.get<citysim::CityCarKept>(e);
+    if (!t || !k) return s;
+    s.valid = true;
+    s.pos = citysim::carPosition(*t);
+    s.phase = k->phase;
+    s.onLane = world.has<citysim::CityCarOnLane>(e);
+    s.onClock = world.has<citysim::CityCarOnClock>(e);
+    return s;
+}
+
+bool offRoad(const Seen& s) { return s.valid && !s.onLane && !s.onClock && s.phase != citysim::CityCarPhase::Away; }
+bool manoeuvring(citysim::CityCarPhase p) {
+    return p == citysim::CityCarPhase::TurningIn || p == citysim::CityCarPhase::BackingOut;
+}
+
+struct Town {
+    crowdtest::LoadedCrowd lc{"ci_town.json", [](CitySimConfig& c) { c.brainPeople = -1; }};
+    citysim::CitySim* sim = nullptr;
+    citysim::CityBrain* b = nullptr;
+    Town() {
+        if (!lc.ok) return;
+        sim = &lc.city.simMutable();
+        sim->pedPromoteRadius = kEveryoneNear;
+        sim->pedDemoteRadius = kEveryoneNear;
+        b = sim->brain();
+        if (b && !b->hasResident()) b = nullptr;
+    }
+    void step() { lc.city.step(lc.world, kStep); }
+};
+
+}  // namespace
+
+// THE CARS KEEP THEIR RULES while the town drives (P1-1, P1-2, P1-3 of the 2026-12-20 review)
+TEST_CASE(level_city_cars_keep_their_rules) {
+    Town town;
+    CHECK(town.b != nullptr);
+    if (!town.b) return;
+    citysim::CityBrain& b = *town.b;
+    World& world = town.lc.world;
+    const std::vector<int> cars = b.cars();
+    std::vector<Seen> before(cars.size());
+    for (std::size_t i = 0; i < cars.size(); ++i) before[i] = seeOf(world, b.carEntity(cars[i]));
+
+    int standingMoved = 0, manoeuvreJumped = 0, tripLeftStanding = 0, strandedOuting = 0;
+    Real worstStandingMove = 0, worstManoeuvreStep = 0;
+    // THE TRIP WANTED OF A CAR TURNING IN (P1-2): the first car seen just starting to back out is turned round as a car
+    // whose trip was called off is (CityBrain::Impl::backIn: TurningIn, all of its way still to go back in), its trip still
+    // wanted -- as a driver who claims a car while it turns in leaves it. It must set off all the same.
+    int turnedRound = -1;
+    uint64_t turnedRoundAt = 0;
+    bool turnedRoundSetOff = false;
+    // ...and a stranded car (P1-3): the first household car seen standing free in a space is stranded there, as a car
+    // given up with no space near is, on its household's first member's outing. It must be put back in a space, and be
+    // nobody's outing meanwhile.
+    int stranded = -1;
+    uint64_t strandedAt = 0;
+    bool strandedBack = false, strandedBackFree = false;
+
+    const int minutes = minutesToRun(6);
+    const uint64_t ticks = static_cast<uint64_t>(minutes) * 3600u;
+    uint32_t turnedInBefore = b.counts().turnedIn;
+    uint64_t lastTick = 0;
+    for (uint64_t t = 1; t <= ticks; ++t) {
+        town.step();
+        // (the sim ticks at its own period, every step or every few: cars move only then, by the time banked since)
+        if (!town.sim->tickedLastStep()) continue;
+        const Real elapsed = static_cast<Real>(t - lastTick) * kStep;
+        lastTick = t;
+        for (std::size_t i = 0; i < cars.size(); ++i) {
+            const engine::Entity e = b.carEntity(cars[i]);
+            const Seen now = seeOf(world, e);
+            const Seen& was = before[i];
+            citysim::CityCarKept* k = world.get<citysim::CityCarKept>(e);
+            const citysim::CityCarLink* link = world.get<citysim::CityCarLink>(e);
+            if (now.valid && was.valid && offRoad(now) && offRoad(was) && static_cast<int>(i) != turnedRound &&
+                static_cast<int>(i) != stranded) {
+                const Real moved = (now.pos - was.pos).length();
+                if (now.phase == citysim::CityCarPhase::Standing && was.phase == citysim::CityCarPhase::Standing &&
+                    moved > kStoodStill) {
+                    ++standingMoved;
+                    worstStandingMove = std::max(worstStandingMove, moved);
+                    if (standingMoved <= 3)
+                        std::printf("    [cars] t=%.2f s car %d stood and moved %.3f m: %s\n", static_cast<double>(t) * kStep, cars[i],
+                                    moved, b.describeCar(cars[i]).c_str());
+                }
+                if ((manoeuvring(was.phase) || manoeuvring(now.phase)) && moved > kManoeuvreMostPerSecond * elapsed + kStoodStill) {
+                    ++manoeuvreJumped;
+                    worstManoeuvreStep = std::max(worstManoeuvreStep, moved);
+                    if (manoeuvreJumped <= 3)
+                        std::printf("    [cars] t=%.2f s car %d jumped %.2f m in a tick (%d -> %d): %s\n", static_cast<double>(t) * kStep,
+                                    cars[i], moved, static_cast<int>(was.phase), static_cast<int>(now.phase),
+                                    b.describeCar(cars[i]).c_str());
+                }
+            }
+            if (k && link && k->tripWanted && k->phase == citysim::CityCarPhase::Standing && link->driver >= 0) ++tripLeftStanding;
+            if (k && k->stranded && k->outingOf != citysim::brain::kNoAgent && static_cast<int>(i) != stranded) ++strandedOuting;
+            // (the injections)
+            if (k && turnedRound < 0 && k->phase == citysim::CityCarPhase::BackingOut && k->manoeuvred < 0.5 && k->tripWanted) {
+                turnedRound = static_cast<int>(i);
+                turnedRoundAt = t;
+                k->phase = citysim::CityCarPhase::TurningIn;
+                k->manoeuvred = 1.0e3;   // (all of its way back in done next tick: it stands in its stall again)
+                std::printf("    [cars] t=%.2f s car %d turned round as it began to back out, its trip still wanted\n",
+                            static_cast<double>(t) * kStep, cars[i]);
+            }
+            if (static_cast<int>(i) == turnedRound && now.onLane) turnedRoundSetOff = true;
+            if (k && link && stranded < 0 && t > 600 && k->phase == citysim::CityCarPhase::Standing && !now.onLane &&
+                k->heldBy == citysim::brain::kNoAgent && link->driver < 0 && !k->stranded) {
+                const std::vector<int> members = b.membersOfCar(cars[i]);
+                if (!members.empty()) {
+                    stranded = static_cast<int>(i);
+                    strandedAt = t;
+                    k->stranded = true;
+                    k->outingOf = static_cast<citysim::brain::AgentId>(members.front());
+                    std::printf("    [cars] t=%.2f s car %d stranded where it stood, on resident %d's outing\n",
+                                static_cast<double>(t) * kStep, cars[i], members.front());
+                }
+            }
+            if (static_cast<int>(i) == stranded && k && !k->stranded && !strandedBack) {
+                strandedBack = true;
+                strandedBackFree = k->outingOf == citysim::brain::kNoAgent;
+                std::printf("    [cars] t=%.2f s the stranded car %d stands again: %s\n", static_cast<double>(t) * kStep, cars[i],
+                            b.describeCar(cars[i]).c_str());
+            }
+            before[i] = now;
+        }
+    }
+    const citysim::CityBrainCounts& c = b.counts();
+    std::printf("    [cars] %d min, %zu cars: turned in %u, backed out %u, parked in a space %u; standing cars that moved %d (worst %.3f m), "
+                "manoeuvres that jumped %d (worst %.2f m a tick), trips left standing %d car-ticks, stranded on an outing %d car-ticks; "
+                "the turned-round car %d set off %s, the stranded car %d back in a space %s\n",
+                minutes, cars.size(), c.turnedIn - turnedInBefore, c.backedOut, c.parkedInSpace, standingMoved, worstStandingMove,
+                manoeuvreJumped, worstManoeuvreStep, tripLeftStanding, strandedOuting, turnedRound >= 0 ? cars[static_cast<std::size_t>(turnedRound)] : -1,
+                turnedRoundSetOff ? "yes" : "no", stranded >= 0 ? cars[static_cast<std::size_t>(stranded)] : -1, strandedBack ? "yes" : "no");
+    (void)turnedRoundAt;
+    (void)strandedAt;
+    CHECK(c.parkedInSpace > 0u);   // (the town parked: the rules below were exercised)
+    CHECK(standingMoved == 0);
+    CHECK(manoeuvreJumped == 0);
+    CHECK(turnedRound >= 0);
+    CHECK(turnedRoundSetOff);
+    CHECK(tripLeftStanding < 60);   // (a tick or two while it is turned round to back out again; never for good)
+    CHECK(stranded >= 0);
+    CHECK(strandedBack && strandedBackFree);
+    CHECK(strandedOuting == 0);
+    CHECK(c.strandedRecovered >= 1u);
+}
+
+// A RIDER RAISED PART-WAY THROUGH A BUS RIDE IS ON THE BUS NEAREST WHERE THE CLOCK HAS THEM (P1-4 of the 2026-12-20
+// review, ADR-0745). Once a line has two buses in the world, a resident is put aboard "a bus of the line" beside the
+// line's higher-numbered bus, as the ride skill does for someone raised mid-ride. Their bus is that one -- before, it
+// was whichever bus of the line the riders' tick looked at first (the lowest numbered), wherever it was.
+TEST_CASE(level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them) {
+    Town town;
+    CHECK(town.b != nullptr);
+    if (!town.b) return;
+    World& world = town.lc.world;
+    citysim::CitySim& sim = *town.sim;
+    // THE LINE WITH TWO BUSES: looked for each second, up to RT_CARS_MINUTES (default 6)
+    uint32_t line = 0;
+    engine::Entity chosen{}, other{};
+    const int minutes = minutesToRun(6);
+    for (int s = 0; s < minutes * 60 && !chosen.valid(); ++s) {
+        for (int i = 0; i < 60; ++i) town.step();
+        std::map<uint32_t, std::vector<std::pair<uint32_t, engine::Entity>>> byLine;
+        world.each<citysim::CityBusRuns, citysim::CityCarBody>([&](engine::Entity e, citysim::CityBusRuns& runs, citysim::CityCarBody& body) {
+            byLine[runs.line].push_back({body.id, e});
+        });
+        for (std::pair<const uint32_t, std::vector<std::pair<uint32_t, engine::Entity>>>& l : byLine) {
+            if (l.second.size() < 2) continue;
+            std::sort(l.second.begin(), l.second.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            const Vec2 lo = citysim::carPosition(*world.get<engine::Transform>(l.second.front().second));
+            const Vec2 hi = citysim::carPosition(*world.get<engine::Transform>(l.second.back().second));
+            if ((lo - hi).length() < 50.0) continue;   // (two buses side by side tell nothing)
+            line = l.first;
+            chosen = l.second.back().second;
+            other = l.second.front().second;
+            break;
+        }
+    }
+    std::printf("    [cars] a line with two buses apart: %s (line %u)\n", chosen.valid() ? "yes" : "no", line);
+    CHECK(chosen.valid());
+    if (!chosen.valid()) return;
+    const int agent = town.b->residentAgent(0);
+    const Vec2 beside = citysim::carPosition(*world.get<engine::Transform>(chosen));
+    citysim::BusRiders& riders = sim.busesMutable();
+    const uint32_t alight = 0;
+    CHECK(riders.aboard(agent, line, alight, beside));
+    town.step();
+    town.step();
+    const engine::Entity theirs = riders.busOf(agent);
+    std::printf("    [cars] aboard bus %s (the one beside them: %s; the line's lowest numbered: %s)\n",
+                theirs == chosen ? "beside them" : theirs == other ? "lowest numbered" : "another",
+                theirs == chosen ? "yes" : "no", theirs == other ? "yes" : "no");
+    CHECK(theirs == chosen);
+}

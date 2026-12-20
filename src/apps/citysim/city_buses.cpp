@@ -72,7 +72,7 @@ bool BusRiders::wait(int agent, uint32_t line, uint32_t board, uint32_t alight) 
     return true;
 }
 
-bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
+bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight, Vec2 near) {
     if (line >= timetable_.lines.size() || alight >= timetable_.lines[line].stops.size()) return false;
     leaveSeatOf(agent);
     riders_.erase(std::remove_if(riders_.begin(), riders_.end(), [agent](const Rider& r) { return r.agent == agent; }), riders_.end());
@@ -81,8 +81,31 @@ bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
     r.line = line;
     r.alight = alight;
     r.onBoard = true;
+    // THEIR BUS: the line's nearest where the clock has them (ties: the lower numbered, so a run repeats). None of the
+    // line's buses in the world yet: the first the tick sees.
+    if (world_) {
+        Real best = 0;
+        uint32_t bestId = 0;
+        world_->each<CityBusRuns, CityCarBody>([&](engine::Entity e, CityBusRuns& runs, CityCarBody& body) {
+            const engine::Transform* t = world_->get<engine::Transform>(e);
+            if (runs.line != line || !t) return;
+            const Real d2 = (carPosition(*t) - near).lengthSquared();
+            if (!r.bus.valid() || d2 < best || (d2 == best && body.id < bestId)) {
+                r.bus = e;
+                best = d2;
+                bestId = body.id;
+            }
+        });
+    }
+    if (r.bus.valid()) takeSeat(r);
     riders_.push_back(r);
     return true;
+}
+
+engine::Entity BusRiders::busOf(int agent) const {
+    for (const Rider& r : riders_)
+        if (r.agent == agent && r.onBoard) return r.bus;
+    return engine::Entity{};
 }
 
 void BusRiders::cancel(int agent, std::vector<Agent>& agents) {

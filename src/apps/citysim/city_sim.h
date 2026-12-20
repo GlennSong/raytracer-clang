@@ -396,6 +396,7 @@ class CitySim {
 public:
     // THE PEOPLE ON THE BUSES (ADR-0484)
     const BusRiders& buses() const { return buses_; }
+    BusRiders& busesMutable() { return buses_; }   // (a test putting someone aboard: test_city_cars.cpp)
 
     // `pedCount` agents on foot over the walk points of the road model handed in (setRoads first: city_walk_points.h), seeded by
     // `seed`. Deterministic (ADR-0002). Nobody is built driving: the cars are the driving's car entities (city_car.h;

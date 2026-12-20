@@ -66,7 +66,8 @@ public:
     virtual bool beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) = 0;
     // endTrip: stop driving where the car is; no report follows. Harmless for a car on no trip.
     virtual void endTrip(CarRef car) = 0;
-    // removeCar: the car leaves the lane for `space` and stands in it.
+    // removeCar: the car leaves the lane for `space`, which the world has just given it (World::takeSpace), and comes
+    // to rest in it. Called once, as parking begins (ADR-0742); a car already off the road is left where it is.
     virtual void park(CarRef car, PlaceRef space) = 0;
     // changeDestination (ADR-0442): the trip `car` is on (or is waiting to set off on) now ends in the kerb lane beside
     // `toSpace`, by the route from where the car is. False: it cannot be (no trip, or no route there: then the trip
@@ -161,7 +162,7 @@ public:
     virtual void releaseCar(CarRef car, AgentId who) = 0;
     // `who` gets out wherever the car is now and leaves it there, free.
     virtual void leaveCar(CarRef car, AgentId who) = 0;
-    // `who` leaves it in `space`, free.
+    // `who` gets out of it and leaves it in `space` (which it took as parking began: takeSpace), free. Nothing moves it.
     virtual void parkCar(CarRef car, AgentId who, PlaceRef space) = 0;
     // DRIVEN BY THE CLOCK (ADR-0516): `who`, far, sets off in it, or is lowered while driving it (ADR-0517), and the
     // clock stands for the drive. A world whose cars are things in it takes the car out of its space (and off the road:
@@ -176,7 +177,9 @@ public:
     // left in, free or not (false: no such space near). Nobody knows which spaces are free until they get there (Glenn,
     // 2026-12-15): the drive's space is chosen nearing it (Machine::chooseSpace) and beside it (parking), by nextSpace.
     virtual bool kerbNear(PlaceRef door, CarRef car, PlaceRef& out) const = 0;
-    // `car` takes the space. False: another car is in it.
+    // `car` takes the space: it is the car's from now, and the drive skill moves it in (DriveSkill::park, ADR-0742). A
+    // car the clock drives (carDrivenByClock) has no drive skill: the world stands it in the space itself. False:
+    // another car is in it, or it is held for someone else.
     virtual bool takeSpace(PlaceRef space, CarRef car) = 0;
 
     // A SPACE HELD FOR A DRIVER (ADR-0441). `who`'s plan ends a drive in `space`: from now until they park there or
