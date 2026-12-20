@@ -868,7 +868,8 @@ bool garagePortalOf(const Poly2& plan, const BuildingParams& params, Vec2& at, V
 // ...and THE WAY TO EACH STALL (ADR-0736): the stall, the way a car parked in it faces, its height (world), and `via`,
 // the points (world, y each one's height) a car drives through from the portal to beside the stall: across the ground,
 // up the ramps to its level and along its aisle. The last point is on the aisle beside the stall.
-struct GarageWay { Vec2 stall, face; Real y = 0; std::vector<Vec3> via; };
+// `headroom`: the lowest clear height on the way in and over the stall (the portal's lintel, the decks above; ADR-0740)
+struct GarageWay { Vec2 stall, face; Real y = 0; std::vector<Vec3> via; Real headroom = 0; };
 bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, Vec2& portal, Vec2& out, std::vector<GarageWay>& ways);
 
 // Is plan edge `e` a party wall (it lies on one of params' party lines, facing out across it)?

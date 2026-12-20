@@ -110,6 +110,10 @@ struct BrainPeopleRules {
             if (h.mostDwellings < 0 || static_cast<int64_t>(dwellings) <= h.mostDwellings) return &h;
         return nullptr;
     }
+    // CARS THAT DRIVE ROUND FOR EVER where people live (ADR-0739; Glenn, 2026-12-19, "a small percentage of roamers"):
+    // this many per home in the town, nobody in them, put on the road when the driving begins -- the traffic that is
+    // not the residents' own trips (deliveries, visitors, someone passing through). 0: none (ADR-0730's rule).
+    double roamingPerHome = 0.0;
     // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest
     double parkingReach = 400.0;
     int parkingLookedAt = 64;

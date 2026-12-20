@@ -687,12 +687,17 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // ADR-0453), on a level that names a rule set. The sim makes no drivers of its own (the old driving went with
     // ADR-0461): a level with no rule set has no traffic.
     const bool drives = !params_.drivingRules.empty();
-    // CARS WITH NOBODY IN THEM only where nobody lives (ADR-0730; Glenn, 2026-12-18: "retire the roaming cars"): where
-    // people live, every car on the road is one of them going somewhere by the way they chose (travel.lua), and the
-    // buses. The traffic lab, where nobody lives, keeps its count: its cars are how the driving rules are tested.
-    const int drivingCars = drives ? carCount : 0;
-    if (drives && homeDwellings > 0 && params_.cars > 0)
-        LOG_INFO << "[citysim] " << params_.cars << " cars with nobody in them asked for, but people live here: their own trips are the traffic";
+    // CARS WITH NOBODY IN THEM (ADR-0730): where nobody lives, the level's count -- the traffic lab's cars are how the
+    // driving rules are tested. Where people live, the residents' own trips are the traffic, and beside them a small
+    // share that drives round for ever (people.lua brain.roaming.per_home, ADR-0739; Glenn, 2026-12-19): the traffic
+    // that is nobody's who lives here. Not people: kept out of the housing count above.
+    const int roamers = homeDwellings > 0
+                            ? static_cast<int>(std::lround(sim_.people().brain.roamingPerHome * static_cast<double>(homeDwellings)))
+                            : carCount;
+    const int drivingCars = drives ? roamers : 0;
+    if (drives && homeDwellings > 0)
+        LOG_INFO << "[citysim] " << roamers << " cars with nobody in them, driving round (" << sim_.people().brain.roamingPerHome
+                 << " per home of " << homeDwellings << ")" << (params_.cars > 0 ? "; the level's own count is not used where people live" : "");
     if (!drives && carCount > 0)
         LOG_INFO << "[citysim] " << carCount << " cars asked for, but the level names no rule set (citysim.drivingRules): no traffic";
     { const auto tT0 = std::chrono::steady_clock::now();
@@ -2047,7 +2052,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // A BUS ON THE CLOCK (ADR-0574): its lamps as a car rolling on its trip, from the mask alone (no light of its own:
     // it is past the near ring, where the lamps' lights are not looked at)
     if (drawCars) {
-        world.each<CityCarBody, CityCarLink, CityBusOnClock>([&](Entity, CityCarBody& body, CityCarLink& link, CityBusOnClock& clock) {
+        world.each<CityCarBody, CityCarLink, CityCarOnClock>([&](Entity, CityCarBody& body, CityCarLink& link, CityCarOnClock& clock) {
             const int v = parkedVariant(body.slot, body.type);
             if (!clock.moving || v < 0 || v >= static_cast<int>(carLights_.size())) return;
             const engine::VehicleLamps lamps = engine::vehicleLampState(engine::LampMotion::Rolling, 10.0, 10.0, dark, 0);
@@ -2609,7 +2614,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     engine::SparseSet<CityCarBody>* bodies = world.componentPool<CityCarBody>();
     engine::SparseSet<CityCarLink>* links = world.componentPool<CityCarLink>();
     engine::SparseSet<CityCarPose>* poses = world.componentPool<CityCarPose>();
-    engine::SparseSet<CityBusOnClock>* clocks = world.componentPool<CityBusOnClock>();
+    engine::SparseSet<CityCarOnClock>* clocks = world.componentPool<CityCarOnClock>();
     // (a bus on the clock moves as a lane car does, every step: baked with them, never into the standing prefix, ADR-0574)
     const auto onLane = [&](Entity e) {
         return (lanes && lanes->containsIndex(e.index)) || (clocks && clocks->containsIndex(e.index));
@@ -2887,8 +2892,8 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         [&](Entity e, CityCarOnLane& on, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
             bakeMoving(e, body, link, pose, true, on.driven);
         });
-    world.each<CityBusOnClock, CityCarBody, CityCarLink, CityCarPose>(
-        [&](Entity e, CityBusOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+    world.each<CityCarOnClock, CityCarBody, CityCarLink, CityCarPose>(
+        [&](Entity e, CityCarOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
             bakeMoving(e, body, link, pose, true, false);
         });
     std::size_t keep = 0;

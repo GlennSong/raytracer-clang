@@ -5964,6 +5964,10 @@ struct GarageLayout {
     Real rampHalf = 0, s0 = 0, s1 = 0;   // the ramp strip: x in [-rampHalf, rampHalf], y in [s0, s1]
     Real portal0 = 0, portal1 = 0;       // the portal's span along the front (x)
     Real rowB = 0;              // > 0: the second row of stalls (along the rail) is this deep
+    Real lintel = 0;            // the portal's clear height (ADR-0740)
+    static constexpr Real kSlab = 0.25;   // a deck's thickness: its underside this far below its top
+    // the clear height on level k (0: the ground), under the deck above; the roof (the last level) is open sky: 0
+    Real clearAt(std::size_t k) const { return k + 1 < levels.size() ? levels[k + 1] - levels[k] - kSlab : Real(0); }
     Vec2 at(Real x, Real y) const { return c + u * x + v * y; }
 };
 static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
@@ -6003,6 +6007,7 @@ static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
     // where the street has no lane to turn in from; the ground aisle runs the whole front, so any portal reaches the ramps
     G.portal0 = -3.25;
     G.portal1 = 3.25;
+    G.lintel = std::min(Real(2.6), gh - 0.3);
     G.ok = true;
     return G;
 }
@@ -6028,7 +6033,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
         const Vec3 a = W(x0, y0, h), b = W(x1, y0, h), c = W(x1, y1, h), d = W(x0, y1, h);
         if (out) {
             MeshBuilder::emitQuad(slabs, a, b, c, d, up, deckCol);
-            if (!ground) MeshBuilder::emitQuad(under, a - up * 0.25, b - up * 0.25, c - up * 0.25, d - up * 0.25, up * -1.0, conc);
+            if (!ground) MeshBuilder::emitQuad(under, a - up * GarageLayout::kSlab, b - up * GarageLayout::kSlab, c - up * GarageLayout::kSlab, d - up * GarageLayout::kSlab, up * -1.0, conc);
         }
         colQuad(a, b, c, d);
     };
@@ -6068,7 +6073,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
             const Vec3 nn = n.y < 0 ? n * -1.0 : n;
             if (out) {
                 MeshBuilder::emitQuad(slabs, a, b, c, d, nn, deckCol * 0.95);
-                MeshBuilder::emitQuad(under, a - up * 0.25, b - up * 0.25, c - up * 0.25, d - up * 0.25, nn * -1.0, conc);
+                MeshBuilder::emitQuad(under, a - up * GarageLayout::kSlab, b - up * GarageLayout::kSlab, c - up * GarageLayout::kSlab, d - up * GarageLayout::kSlab, nn * -1.0, conc);
                 // painted arrows: a chevron every 5 m up the ramp
                 for (Real x = -G.rampHalf + 3.0; x < G.rampHalf - 2.0; x += 5.0) {
                     const Real t = (x + G.rampHalf) / (2 * G.rampHalf);
@@ -6124,7 +6129,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
                     if (l.width > 0.3) emitParkingDeckRect(*out, l, p, p.wallColor);
                     if (r.width > 0.3) emitParkingDeckRect(*out, r, p, p.wallColor);
                     RenderMesh w;
-                    const Real ly = std::min(Real(2.6), fr.height - 0.3);
+                    const Real ly = G.lintel;
                     MeshBuilder::emitQuad(w, fr.at(g0, ly), fr.at(g1, ly), fr.at(g1, fr.height), fr.at(g0, fr.height), fr.n, p.wallColor);
                     appendToPart(*out, p.wallPart, w);
                     // the clearance bar and the sign: a blue board with a white P
@@ -6263,6 +6268,10 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
             }
         }
         w.via.push_back(P(sx, ya, L == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(L)]));
+        // (under the portal's lintel, and every level it drives on to the stall's: the lowest clear height of them)
+        w.headroom = G.lintel;
+        for (int k = 0; k <= L; ++k)
+            if (const Real c = G.clearAt(static_cast<std::size_t>(k)); c > 0) w.headroom = std::min(w.headroom, c);
         ways.push_back(std::move(w));
     }
     return true;

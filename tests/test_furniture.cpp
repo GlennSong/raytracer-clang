@@ -1106,7 +1106,9 @@ TEST_CASE(every_parking_garage_stall_has_a_way_in_that_can_be_driven) {
         CHECK(ways.size() > 40);
         CHECK(dot(out, Vec2(cs.face.x, cs.face.z)) > 0.99);   // out through the face toward the street
         int offSurface = 0, cramped = 0, wrongEnd = 0;
+        Real lowest = 1e9;
         for (const GarageWay& w : ways) {
+            lowest = std::min(lowest, w.headroom);
             if (w.via.empty() || std::fabs(w.via.back().y - w.y) > 0.05) ++wrongEnd;
             for (std::size_t i = 0; i + 1 < w.via.size(); ++i) {
                 const Vec3 a = w.via[i], b = w.via[i + 1];
@@ -1117,15 +1119,18 @@ TEST_CASE(every_parking_garage_stall_has_a_way_in_that_can_be_driven) {
                     bool on = false;
                     for (Real h : surfacesAt(v, idx, q.x, q.z)) {
                         if (std::fabs(h - q.y) < 0.08) on = true;
-                        else if (h > q.y + 0.3 && h - q.y < 2.1) ++cramped;   // a slab over the way, lower than a car
+                        // (a slab over the way whose underside -- 0.25 under its top -- is lower than the headroom the
+                        // way states, ADR-0740: what it says fits would hit it)
+                        else if (h > q.y + 0.3 && h - 0.25 - q.y < w.headroom - 0.01) ++cramped;
                     }
                     if (!on) ++offSurface;
                 }
             }
             ++checked;
         }
-        std::printf("    [garage ways] face %.0f %.0f: %zu stalls, off the surface %d, cramped %d, wrong end %d\n", cs.face.x,
-                    cs.face.z, ways.size(), offSurface, cramped, wrongEnd);
+        std::printf("    [garage ways] face %.0f %.0f: %zu stalls, off the surface %d, cramped %d, wrong end %d, headroom %.2f m\n",
+                    cs.face.x, cs.face.z, ways.size(), offSurface, cramped, wrongEnd, lowest);
+        CHECK(lowest >= 2.1 && lowest < 2.9);   // (a pickup, 1.95 m, fits with room; a box truck, 2.9 m, does not)
         CHECK(offSurface == 0);
         CHECK(cramped == 0);
         CHECK(wrongEnd == 0);

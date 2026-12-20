@@ -420,6 +420,7 @@ public:
     int carOuting(int who = 0) const;
     // How many of the households' cars are on an outing now (left away from home by someone not yet back with them)
     int carsOnOutings() const;
+    std::size_t carsOnClock() const;   // away with a far driver and drawn along their route this tick (ADR-0738)
     std::size_t carsInDriveways() const;   // standing in a driveway, or turning in or backing out of one (ADR-0731)
     // GARAGE DOORS (ADR-0731): a driveway in a garage wants its door up while its car is getting ready to back out, is
     // turning in or backing out, or is on the road within reach of it (coming home, or just gone); whoever moves the

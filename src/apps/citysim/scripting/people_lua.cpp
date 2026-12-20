@@ -286,6 +286,9 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             }
         }
         lua_pop(L, 1);
+        lua_getfield(L, b, "roaming");   // brain.roaming (optional): cars with nobody in them, per home (ADR-0739)
+        if (lua_istable(L, -1)) k.roamingPerHome = numField(L, lua_gettop(L), "per_home", k.roamingPerHome);
+        lua_pop(L, 1);
         lua_getfield(L, b, "parking");
         if (lua_istable(L, -1)) {
             const int pk = lua_gettop(L);
@@ -333,6 +336,7 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
         if (!k.cars.empty() && k.cars.back().mostDwellings >= 0) return bail("brain.cars: the last kind of home must take any (no most_dwellings)");
         if (k.parkingReach <= 0 || k.parkingLookedAt <= 0) return bail("brain.parking: reach and looked_at must be above 0");
         if (k.parkingResidentsShare < 0 || k.parkingResidentsShare > 1) return bail("brain.parking: residents_share must be 0..1");
+        if (k.roamingPerHome < 0 || k.roamingPerHome > 1) return bail("brain.roaming: per_home must be 0..1");
         for (std::size_t i = 0; i < k.parkingFurther.size(); ++i)
             if (k.parkingFurther[i] <= (i == 0 ? k.parkingReach : k.parkingFurther[i - 1]))
                 return bail("brain.parking.further: each ring must reach further than `reach` and the ring before it");

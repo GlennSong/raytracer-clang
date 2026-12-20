@@ -503,7 +503,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
             --counts_.placed;
         }
         runs.far = true;
-        carWorld_->add<CityBusOnClock>(e);
+        carWorld_->add<CityCarOnClock>(e);
         runs.legClock = busLegClock(runs.line, prev);
         // standing (or never put down: standing at the stop it starts from) the dwell left; driving, the leg's clock
         // less the time it has driven
@@ -540,18 +540,9 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
     const Real done = runs.standing || runs.legClock <= 0 ? Real(1) : std::clamp(1 - runs.clockLeft / runs.legClock, Real(0), Real(1));
     const Vec2 a = stopAt(from), b = stopAt(runs.stop);
     Vec2 at = a + (b - a) * done, heading = b - a;
-    if (CityBusOnClock* clock = carWorld_->get<CityBusOnClock>(e)) clock->moving = !runs.standing;
+    if (CityCarOnClock* clock = carWorld_->get<CityCarOnClock>(e)) clock->moving = !runs.standing;
     if (const driving::Route* r = runs.standing ? nullptr : busLegRoute(runs.line, from)) {
-        driving::PathPoint p;
-        const Real along = done * r->metres;
-        if (driving::pointAlong(*r, *d.roads(), along, p) && p.path.index < d.roads()->paths.size()) {
-            // (pointing along the path it is on there: a lane, or a turn's connector)
-            const engine::LaneGraph& g = *d.roads();
-            const Real len = g.paths[p.path.index].length;
-            at = g.pointAt(p.path, p.along);
-            const Vec2 ahead = g.pointAt(p.path, std::min(len, p.along + 1)) - g.pointAt(p.path, std::max(Real(0), p.along - 1));
-            if (ahead.lengthSquared() > 1e-6) heading = ahead;
-        }
+        driving::poseAlong(*r, *d.roads(), done * r->metres, at, heading);
     } else if (runs.standing) {
         // (standing at its stop: pointing as it drove in, along the stop's lane)
         const BusStopAt& sb = busStopAt(d, runs.line, runs.stop);
@@ -581,7 +572,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
         return true;
     }
     runs.far = false;
-    carWorld_->remove<CityBusOnClock>(e);
+    carWorld_->remove<CityCarOnClock>(e);
     --counts_.busesFar;
     ++counts_.busRaised;
     ++counts_.placed;

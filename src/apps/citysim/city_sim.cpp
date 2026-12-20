@@ -160,9 +160,11 @@ driving::VehicleClasses builtInDrivingClasses() {
     driving::VehicleClasses out;
     for (int s = 0; s < kFleetSize; ++s) {
         const VehicleBody& b = kFleet[s];
-        out.add(driving::deriveVehicleClass("fleet_slot_" + std::to_string(s), b.length, b.width,
-                                            b.length * driving::kUnknownWheelbaseShareOfLength,
-                                            driving::kUnknownMaxSteerDegrees));
+        driving::VehicleClass c = driving::deriveVehicleClass("fleet_slot_" + std::to_string(s), b.length, b.width,
+                                                              b.length * driving::kUnknownWheelbaseShareOfLength,
+                                                              driving::kUnknownMaxSteerDegrees);
+        c.height = b.height;
+        out.add(std::move(c));
     }
     return out;
 }

@@ -338,6 +338,7 @@ bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, s
     const std::string where = "vehicle.fleet[" + std::to_string(slot + 1) + "]";
     driving::VehicleClass c =
         driving::deriveVehicleClass(body.className, body.length, body.width, body.wheelbase, body.maxSteerDegrees);
+    c.height = body.height;
     lua_State* L = luaState(vm);
     const int base = lua_gettop(L);
     if (!pushFleetSlot(L, base, slot, where, err)) return false;

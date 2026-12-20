@@ -107,6 +107,11 @@ TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId ca
 bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to,
                  Real fractionDone, Real step, Real gap, int tries);
 
+// WHERE A CAR `metres` ALONG A ROUTE STANDS, drawn (a car on the clock: a far bus, ADR-0574; a far household car,
+// ADR-0738): the point on the path it is on there (a lane, or a turn's connector), and the way that path runs there.
+// False: no route, or the lane graph is not the one it was found on.
+bool poseAlong(const Route& route, const engine::LaneGraph& roads, Real metres, engine::Vec2& at, engine::Vec2& heading);
+
 // SEND A PLACED CAR SOMEWHERE: a trip for `person` to a place picked in the part the car's front is on, picking again
 // (Destination question, draws counted as above) while the trip is refused, at most `maxTries` picks. Each refusal for
 // want of a route is counted (and Driving queued a NoRoute event for it). Not done when the car is on no part, is not

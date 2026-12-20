@@ -125,10 +125,10 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                           std::snprintf(buf, sizeof buf,
                                         "ok parked in a space %u (far, by the clock %u); next free space asked %u, found "
                                         "only further out %u, none free anywhere %u; left on the road %u; cars on an "
-                                        "outing now %d of %zu; driveways: %zu cars in one now, turned in %u, backed out %u, held "
+                                        "outing now %d of %zu, drawn far on their way %zu; driveways: %zu cars in one now, turned in %u, backed out %u, held "
                                         "for someone on foot %u ticks; garage doors raised %u, up for a car %u",
                                         c.parkedInSpace, c.farParked, c.nextSpaces, c.spacesFurtherOut, c.noSpaceAnywhere,
-                                        c.leftInLane, b->carsOnOutings(), b->cars().size(), b->carsInDriveways(), c.turnedIn,
+                                        c.leftInLane, b->carsOnOutings(), b->cars().size(), b->carsOnClock(), b->carsInDriveways(), c.turnedIn,
                                         c.backedOut, c.heldForWalker, doorsRaised_, carsUnderDoors_);
                           return std::string(buf);
                       }, kOwner);

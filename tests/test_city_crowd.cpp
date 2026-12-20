@@ -702,9 +702,9 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
     const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
     const int kFarMinutes = std::getenv("RT_FAR_MINUTES") ? std::atoi(std::getenv("RT_FAR_MINUTES")) : 15;
     int mostFar = 0;
-    // THE FAR CAR TIER (ADR-0516), looked at every minute: a car away is its far holder's, who is driving, and is not
-    // drawn; no far person's car is on the road
-    int mostAway = 0, awayDrawn = 0, awayNotDriving = 0, farOnRoad = 0;
+    // THE FAR CAR TIER (ADR-0516), looked at every minute: a car away is its far holder's, who is driving, and is drawn
+    // only on the clock, along its drive's route (ADR-0738); no far person's car is on the road
+    int mostAway = 0, awayDrawn = 0, awayOnClock = 0, awayNotDriving = 0, farOnRoad = 0;
     for (int minute = 1; minute <= kFarMinutes; ++minute) {
         for (int t = 0; t < ticksPerMinute; ++t) {
             sim.setTierCenter(player);
@@ -717,7 +717,9 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
             const bool far = holder >= 0 && b.residentFar(holder);
             if (k.phase == citysim::CityCarPhase::Away) {
                 ++away;
-                awayDrawn += lc.world.has<citysim::CityCarPose>(e) ? 1 : 0;
+                const bool onClock = lc.world.has<citysim::CityCarOnClock>(e);
+                awayOnClock += onClock ? 1 : 0;
+                awayDrawn += lc.world.has<citysim::CityCarPose>(e) && !onClock ? 1 : 0;
                 awayNotDriving += far && b.stateName(holder) == "driving" ? 0 : 1;
             }
             // (on a leg by car: a far person's wreck waits on the road for the tow, as a near one's does)
@@ -735,10 +737,10 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
                     c.daySetOut, c.dayArrivals, c.dayNowhere, c.dayNoWay, c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift,
                     b.cost().ms / std::max<uint64_t>(1, b.cost().ticks), b.cost().worstMs);
         std::printf("    [far] %2d min: cars away %d | far drives set off %u, stood in their space %u, given up %u | lowered "
-                    "driving %u (on the road %u) | raised mid-drive %u (no room yet %u) | away and drawn %d, away and not a far "
+                    "driving %u (on the road %u) | raised mid-drive %u (no room yet %u) | away and drawn off the clock %d, on the clock %d, away and not a far "
                     "driver's %d, a far driver's on the road %d\n",
                     minute, away, c.drivenByClock, c.farParked, c.awayLeft, c.loweredDriving, c.loweredOnRoad, c.raisedOnRoute,
-                    c.raiseWaited, awayDrawn, awayNotDriving, farOnRoad);
+                    c.raiseWaited, awayDrawn, awayOnClock, awayNotDriving, farOnRoad);
     }
     const citysim::CityBrainCounts& c = b.counts();
     const uint64_t hash = crowdtest::crowdHash(b, sim, lc.world);
@@ -751,6 +753,7 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
     CHECK(b.machine()->counts().errors == 0u);
     CHECK(b.machine()->counts().refused == 0u);
     CHECK(awayDrawn == 0);
+    CHECK(awayOnClock > 0);   // (ADR-0738: far drives are drawn along their routes)
     CHECK(awayNotDriving == 0);
     CHECK(farOnRoad == 0);
     CHECK(c.farParked > 0u);

@@ -33195,3 +33195,72 @@ car is on the road or drawn. Far walkers are drawn along their route (ADR-0495);
 
 **Owed.** Far drivers drawn along their route, as far walkers are, so a street beyond the ring has its traffic; the
 114 cars still without a space.
+
+## ADR-0738 — Far drives are drawn along their routes
+
+**Why.** After ADR-0737, 78 cars were out at 08:39 but only 4-11 ever moved on the road. Beyond the near ring
+(280 m round the player, `pedPromoteRadius`) a drive is the brain's clock: the car was away, not on the road and not
+drawn (ADR-0516). Far walkers have been drawn along their routes since ADR-0495; far drivers never were.
+
+**What happens.**
+- *One tag for a car the clock moves.* `CityBusOnClock` (ADR-0574) is now `CityCarOnClock`: drawn, its lamps lit as
+  a rolling car, baked as a moving car, no physics box, and nowhere to everything else. A far bus and a far household
+  car both carry it.
+- *The route, once per drive.* When a car goes away (`setPhase` to Away) it gets a `FarDrive` record. Each tick
+  (`tickFarCars`), while its driver is on the leg it drives, the route from the leg's start space to its end space is
+  found once (`DrivingSkill::routeFor`: the route `placeAlong` puts a raised driver's car on), and found again if the
+  leg's ends change. The car is posed at the share of the route that the clock has the drive done
+  ((now - state entered) / (state due - state entered)), put down on its first pose and slid between ticks after.
+- *One helper for the pose.* `driving::poseAlong(route, roads, metres, at, heading)` (trip_places) is the point on the
+  path the car is on there and the way the path runs; the far bus code now uses it too.
+- *Judging a far driver's distance* from where their car is drawn, as ADR-0495 does for far walkers (on the straight
+  line, a drive that passes inside the ring would raise its driver too early).
+- `parking?` adds "drawn far on their way N"; `brain?` gives an away car's drawn place.
+
+**Checked (ci_town).** Player teleported to the old town (-56, 1080): 4-11 far cars drawn at once, matching the
+residents driving less the near ones. In the viewer, paused: a box van in its lane by the centre line, tail lamps lit,
+and a small car crossing a junction on its turn connector. Far-people case: no away car drawn off the clock, some
+drawn on it (new check `awayOnClock > 0`), no far driver's car on the road.
+
+**Not changed.** A far car is not on the driving's road: nothing else sees it, it does not stop at lights or queue.
+
+**Owed.** The ci_town crowd cases' counts were pinned at ADR-0671 (Dec 10) against an older, bigger ci_town (5106
+residents; it has 1901 now) and have been red since; they are not re-pinned here. Measuring `routeFor`'s cost on the
+island, where far drives are many.
+
+## ADR-0739 — A small share of roaming cars where people live
+
+**Why.** Glenn, 2026-12-19: "Maybe we should have a small percentage of roamers?" ADR-0730 had retired the cars with
+nobody in them where people live. The streets carry traffic that is not the residents' own trips: deliveries,
+visitors, someone passing through.
+
+**What changed.** people.lua `brain.roaming = { per_home = 0.04 }`: this many roaming cars per home (dwelling), put on
+the road when the driving begins and driving round for ever (`CityCarRoams`, as the traffic lab's). Where nobody lives
+the level's own `citysim.cars` still counts; where people live it is not used. Kept out of the housing count (nobody
+is in them). `per_home` must be 0..1.
+
+**Measured (ci_town, 1420 dwellings).** 57 roamers. Moving on the road 4-11 -> 53-61, mean speed 10-12 m/s, crashes
+0, wrecks 0, the driving 0.44-0.63 ms a tick over five minutes at 4x. 3-6 roamer trips found no route and picked again.
+
+## ADR-0740 — A garage deck has headroom: only what fits under it parks there
+
+**Why.** Glenn, 2026-12-19: "I don't think trucks can park in there. They're too tall. It's meant for cars and
+pickups, suvs and not small trucks." The decks clear 2.75-2.85 m and the portal's lintel 2.6 m, above every car,
+SUV, van and pickup (1.45-1.95 m) -- but a box truck is 2.9 m, and nothing kept one out: households own them, and the
+van photographed for ADR-0738 had a garage stall.
+
+**What changed.**
+- *The garage states its headroom.* `GarageLayout::lintel` (min(2.6, ground storey - 0.3), the one number the portal
+  is drawn with) and `clearAt(level)` (storey less the slab, `kSlab` 0.25, the one number the slabs are drawn with).
+  Each `GarageWay::headroom` is the lowest of the lintel and the clear height of every level the way drives on; the
+  loader puts it on the stall's `ModelDriveway::headroom` (0: open sky), with `fits(height)`.
+- *The fleet knows heights.* `FleetSlotBody::height` (the catalogue's size), `driving::VehicleClass::height`, set where
+  the fleet's classes are made.
+- *Only what fits is offered.* `drivable` (every space a brain car is offered passes it) refuses a stall whose
+  headroom is lower than the class's height. A household whose plan keeps its car in a garage stall is dealt a body
+  that fits (`ambientSlotFor(number, tallest)` skips taller bodies, as it skips buses).
+
+**Checked.** The garage-ways test checks every way's stated headroom against the collider (no slab's underside lower
+over the way) and that it is 2.1..2.9 m: 2.60 m on all four plans. ci_town: on the decks 262 cars -- sedans,
+hatchbacks, SUVs, jeeps, pickups, convertibles, offroaders, motorcycles, mopeds -- and no small truck or step van;
+the town's 10 small trucks and 4 step vans stand in driveways and car parks. Cars made unchanged (643). No bake change.

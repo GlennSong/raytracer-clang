@@ -7012,6 +7012,7 @@ bool LevelLoader::load(const std::string& path,
                                 engine::ModelDriveway d;
                                 d.stall = gw.stall;
                                 d.stallY = gw.y;
+                                d.headroom = gw.headroom;
                                 d.inward = gw.face;
                                 d.mouth = portal + out * kToSidewalk;
                                 d.width = 6.0;

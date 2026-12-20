@@ -229,7 +229,7 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
         };
         world.each<CityCarOnLane, CityCarBody>([&](Entity e, CityCarOnLane&, CityCarBody&) { name(e); });
         world.each<engine::Vehicle, CityCarBody>([&](Entity e, engine::Vehicle&, CityCarBody&) { name(e); });
-        world.each<CityBusOnClock, CityCarBody>([&](Entity e, CityBusOnClock&, CityCarBody&) { name(e); });   // (the clock moves it)
+        world.each<CityCarOnClock, CityCarBody>([&](Entity e, CityCarOnClock&, CityCarBody&) { name(e); });   // (the clock moves it)
         for (const Entity e : awake_) name(e);
         for (const Entity e : touched) name(e);
         std::sort(poseCars_.begin(), poseCars_.end(), [](Entity a, Entity b) { return a.index < b.index; });
@@ -312,7 +312,7 @@ CityPoses::CarPools::CarPools(World& world)
       transform(world.componentPool<engine::Transform>()), prev(world.componentPool<engine::PrevTransform>()),
       vehicle(world.componentPool<engine::Vehicle>()), kept(world.componentPool<CityCarKept>()),
       roams(world.componentPool<CityCarRoams>()), lane(world.componentPool<CityCarOnLane>()),
-      pose(world.componentPool<CityCarPose>()), clock(world.componentPool<CityBusOnClock>()),
+      pose(world.componentPool<CityCarPose>()), clock(world.componentPool<CityCarOnClock>()),
       deck(world.componentPool<CityCarOnDeck>()) {}
 
 

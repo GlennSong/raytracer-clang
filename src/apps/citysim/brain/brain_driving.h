@@ -93,6 +93,10 @@ public:
     static constexpr Real kPlaceStep = 10.0;   // m on along the route between tries
     static constexpr Real kPlaceGap = 3.0;     // m clear of any other car, ahead and behind (driving::roomFor)
     bool placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone);
+    // THE ROUTE a drive from `fromSpace` to `toSpace` takes (the one placeAlong puts a car on), for a car the clock
+    // drives far (ADR-0738). False: a space beside no lane, or no route.
+    bool routeFor(uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, driving::Route& out) const;
+    const engine::LaneGraph* roads() const { return driving_.roads(); }
     void endTrip(CarRef car) override;                                                                  // endTrip
     void park(CarRef car, PlaceRef space) override;                                                     // removeCar
     // changeDestination. When the driving has no route there it keeps the old one and reports "no route" itself; that

@@ -234,6 +234,10 @@ struct ModelDriveway {
     std::vector<Real> viaY;
     Real stallY = 0;
     bool decked() const { return !viaY.empty() && viaY.size() == via.size(); }
+    // UNDER A ROOF (ADR-0740): the lowest clear height on the way to the stall and over it -- a garage's portal lintel,
+    // the decks above -- 0: open sky. Only a vehicle no taller stands there.
+    Real headroom = 0;
+    bool fits(Real vehicleHeight) const { return headroom <= 0 || vehicleHeight <= 0 || vehicleHeight <= headroom; }
     // ON FOOT FROM THE STALL (Glenn, 2026-12-18: a driver who parked in a car park jumped 36 m to the pavement): where
     // a person getting out here, or walking back to the car, joins the walks -- a car park's aisle path, stated by its
     // lot. Nothing stated (a house's driveway, a few steps from the pavement): joined by position.

@@ -154,6 +154,11 @@ people.brain = {
     { home = "flats",
       shares = { { cars = 0, share = 0.25 }, { cars = 1, share = 0.60 }, { cars = 2, share = 0.15 } } },
   },
+  -- CARS THAT DRIVE ROUND FOR EVER where people live (ADR-0739; Glenn, 2026-12-19: "a small percentage of roamers"):
+  -- this many per home, nobody in them -- the traffic that is not the residents' own trips: deliveries, visitors,
+  -- someone passing through. They drive everywhere, near or far from the player. [~ estimate: one car in twenty-five
+  -- homes; ci_town's 1024 homes, about 40]
+  roaming = { per_home = 0.04 },
   -- WHERE A CAR MAY STAND (ADR-0573): a household's car holds a free kerb space within `reach` metres' walk of home, the
   -- nearest first of the `looked_at` nearest; a car going anywhere parks by the same rule. [~ estimate: 600 m, about seven
   -- minutes' walk; 64 spaces were taken up by a block of flats' near kerbs]

@@ -749,6 +749,10 @@ struct CityBrain::Impl {
         return first < people.size() && people[first].homeMarker >= 0 && people[first].homeMarker == markerOfDriveway[static_cast<std::size_t>(dw)];
     }
     bool drivable(PlaceRef space, uint32_t cls, uint32_t part) const {
+        // (UNDER A ROOF, ADR-0740: a garage stall only for a class no taller than its headroom)
+        if (const engine::ModelDriveway* dw = drivewayOf(space); dw && d && cls < d->vehicleClasses().size() &&
+                                                                 !dw->fits(d->vehicleClasses().at(cls).height))
+            return false;
         if (!drivableSpacesOnly) return true;
         if (cls >= placesOfClass.size()) return false;   // (a class the driving does not have)
         driving::PathPoint lane;
@@ -891,10 +895,29 @@ struct CityBrain::Impl {
     static constexpr std::size_t kTouchedMost = 1u << 16;
     bool touchedOverflow = false;
     void setPhase(Car c, CarPhase p) {
+        const CarPhase was = keptOf(c).phase;
         keptOf(c).phase = p;
         keptOf(c).waitingSince = p == CarPhase::WaitingForRoom ? now() : brain::kNever;
+        // AWAY, IT IS ON THE CLOCK (ADR-0738): drawn along its drive's route (tickFarCars); back, it is not
+        if (p == CarPhase::Away && was != CarPhase::Away) farDrives[numberOf(c)] = FarDrive();
+        else if (was == CarPhase::Away && p != CarPhase::Away) {
+            farDrives.erase(numberOf(c));
+            if (ecs->has<CityCarOnClock>(c)) ecs->remove<CityCarOnClock>(c);
+        }
         touchCar(c);
     }
+    // A FAR DRIVE, DRAWN (ADR-0738): the route of a car away with its far driver -- from the space their leg began at to
+    // the one it ends at, the route a raised driver's car is put on (putOnRoute) -- found once per pair of spaces. Each
+    // tick the car is posed that share of the way along it that the clock has the drive done, and drawn there, as a far
+    // bus is (CityCarOnClock, ADR-0574). Not on the driving's road: nothing else sees it.
+    struct FarDrive {
+        uint32_t from = 0, to = 0;
+        bool asked = false;
+        driving::Route route;
+    };
+    std::map<uint32_t, FarDrive> farDrives;   // by car number, every car away
+    void tickFarCars();
+    std::size_t carsOnClock = 0;              // drawn along their route this tick
     std::vector<Car> touched;
     void standAt(Car c, Vec2 pos, Vec2 heading, Real deckY = kOffDeck);
     void haltWalker(AgentId who);
@@ -2048,6 +2071,53 @@ bool CityBrain::Impl::standInSpaceNear(Car c, Vec2 at) {
 
 // AWAY (ADR-0516): its far driver has set off and the clock drives it. It leaves its kerb space (free for another car
 // from now) and, left in a lane by an earlier trip, the road; nothing draws it or sees it until it stands again.
+void CityBrain::Impl::tickFarCars() {
+    carsOnClock = 0;
+    if (!skill || !skill->roads()) return;
+    const BrainTime t = now();
+    for (std::pair<const uint32_t, FarDrive>& fd : farDrives) {
+        CarRef ref;
+        ref.id = fd.first;
+        const Car c = car(ref);
+        if (!c.valid()) continue;
+        const AgentId who = keptOf(c).heldBy;
+        const bool onClock = ecs->has<CityCarOnClock>(c);
+        const brain::AgentBrain* b = who < people.size() ? &machine->agent(who) : nullptr;
+        // (only while its driver is on the leg it drives: before the clock has them set off, or after the drive, it
+        // is nowhere, as before)
+        if (!b || !b->travelling() || b->car != fd.first || b->stateDue == brain::kNever || b->stateDue <= b->stateEntered) {
+            if (onClock) ecs->remove<CityCarOnClock>(c);
+            continue;
+        }
+        PlaceRef from = machine->legStartPlace(*b), to;
+        if (!from.valid()) from = keptOf(c).standing;
+        to.id = b->legEnd[b->legNow];
+        FarDrive& d = fd.second;
+        const bool fresh = !d.asked || d.from != from.id || d.to != to.id;
+        if (fresh) {   // (a new leg, or the drive sent somewhere else)
+            d.asked = true;
+            d.from = from.id;
+            d.to = to.id;
+            d.route = driving::Route();
+            skill->routeFor(bodyOf(c).vehicleClass, from, to, d.route);
+        }
+        if (!d.route.found) {
+            if (onClock) ecs->remove<CityCarOnClock>(c);
+            continue;
+        }
+        const Real done = std::clamp(static_cast<Real>(t - std::min(t, b->stateEntered)) /
+                                         static_cast<Real>(b->stateDue - b->stateEntered), Real(0), Real(1));
+        Vec2 at = carPos(c), heading = carHeading(poseOf(c));
+        if (!driving::poseAlong(d.route, *skill->roads(), done * d.route.metres, at, heading)) continue;
+        // (put down on its first pose -- not slid there from the space it left -- and slid between ticks after)
+        if (fresh || !onClock) standAt(c, at, heading);
+        else writeCarPose(c, at, heading);
+        if (!onClock) ecs->add<CityCarOnClock>(c, CityCarOnClock{});
+        if (CityCarOnClock* clock = ecs->get<CityCarOnClock>(c)) clock->moving = done < 1;
+        ++carsOnClock;
+    }
+}
+
 void CityBrain::Impl::sendAway(Car c) {
     const driving::CarId id = idOf(c);
     if (d && d->car(id)) {
@@ -2346,7 +2416,17 @@ brain::Detail CityBrain::Impl::detailWanted(AgentId who) const {
     // the leg's ends instead, a walk whose line passes inside the ring and whose route does not raised and lowered its
     // walker over and over)
     const Agent& body = sim.agents_[static_cast<std::size_t>(p.agent)];
-    const Vec2 at = p.level != brain::Detail::Far ? body.pos : body.farWalk ? farWalkPoint(body) : machine->whereIs(who, now());
+    Vec2 at = p.level != brain::Detail::Far ? body.pos : body.farWalk ? farWalkPoint(body) : machine->whereIs(who, now());
+    // (a far driver is where their car is drawn on its route, ADR-0738 -- judged so for the reason a far walker is)
+    if (p.level == brain::Detail::Far) {
+        const brain::AgentBrain& b = machine->agent(who);
+        CarRef ref;
+        ref.id = b.car;
+        if (b.travelling() && b.car != CarRef::kNone) {
+            const Car c = car(ref);
+            if (c.valid() && keptOf(c).heldBy == who && ecs->has<CityCarOnClock>(c)) at = carPos(c);
+        }
+    }
     const Real away = (at - sim.tierCenter()).length();
     if (away < sim.pedPromoteRadius) return brain::Detail::Near;
     if (away > sim.pedDemoteRadius) return brain::Detail::Far;
@@ -3375,6 +3455,7 @@ std::string CityBrain::Impl::carLine(Car c) const {
     if (k.heldBy < people.size()) s += ", " + people[k.heldBy].name + " has it";
     else s += ", free";
     if (const driving::Car* placed = d->car(idOf(c))) s += ", " + fmt("%.1f m/s", placed->speed);
+    if (ecs->has<CityCarOnClock>(c)) s += ", drawn on its way at " + fmt("%.1f", carPos(c).x) + " " + fmt("%.1f", carPos(c).y);
     return s;
 }
 
@@ -3595,7 +3676,12 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             if (im.cars.empty()) im.firstCar = number;
             if (number != im.firstCar + im.cars.size())
                 return refuse(at + ": car number " + std::to_string(number) + " does not follow the household cars before it");
-            const int slot = sim.ambientSlotFor(static_cast<int>(number));
+            // (kept under a garage's deck, ADR-0740: a body that fits under it)
+            Real tallest = 0;
+            if (cs.space.rfind("driveway ", 0) == 0)
+                if (const int dw = std::atoi(cs.space.c_str() + 9); dw >= 0 && static_cast<std::size_t>(dw) < im.model->driveways.size())
+                    tallest = im.model->driveways[static_cast<std::size_t>(dw)].headroom;
+            const int slot = sim.ambientSlotFor(static_cast<int>(number), tallest);
             const VehicleBody& body = sim.fleetBody(slot);
             const int cls = slot >= 0 && slot < static_cast<int>(classOfSlot.size()) ? classOfSlot[static_cast<std::size_t>(slot)] : -1;
             const uint32_t drivenAs = cls >= 0 && cls < static_cast<int>(im.d->vehicleClasses().size()) ? static_cast<uint32_t>(cls) : 0u;
@@ -3786,6 +3872,7 @@ void CityBrain::tick(Real dt) {
     im.tickMachine();
     im.cost.machineMs += msSince(part);
     im.tickCars();
+    im.tickFarCars();
     im.tickManoeuvres(dt);
     im.followCars();   // (...and the cars sliding between a space and the lane)
     const Real dtHours = dt * im.sim.hoursPerSecond();
@@ -4333,6 +4420,8 @@ int CityBrain::carOuting(int who) const {
     return o == brain::kNoAgent ? -1 : static_cast<int>(o);
 }
 
+std::size_t CityBrain::carsOnClock() const { return impl_->carsOnClock; }
+
 int CityBrain::carsOnOutings() const {
     int n = 0;
     for (const Impl::Car c : impl_->cars)
@@ -4411,6 +4500,9 @@ std::string CityBrain::drivewaysLine() const {
             const int holder = k.heldBy == brain::kNoAgent || k.heldBy == kOutsider ? -1 : static_cast<int>(k.heldBy);
             std::snprintf(buf, sizeof buf, ", car %zu %s, held by resident %d, its household's residents", n, kPhase[static_cast<int>(k.phase)], holder);
             out += buf;
+            if (impl_->d && impl_->bodyOf(c).vehicleClass < impl_->d->vehicleClasses().size())   // (what it is: ADR-0740)
+                out.insert(out.find(", car ", out.size() - std::strlen(buf)) + 6 + std::to_string(n).size(),
+                           " (" + impl_->d->vehicleClasses().at(impl_->bodyOf(c).vehicleClass).name + ")");
             for (int r = 0; r < residentCount(); ++r)
                 if (residentCar(r) == static_cast<int>(impl_->idOf(c).index)) out += " " + std::to_string(r);
             if (k.phase == CityCarPhase::TurningIn || k.phase == CityCarPhase::BackingOut || impl_->ecs->has<CityCarOnDeck>(c)) {

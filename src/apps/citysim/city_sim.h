@@ -419,17 +419,23 @@ public:
     // A test lab can put the bus in the ambient rotation (citysim.ambientBus) to drive it over every
     // road with the rest -- a wandering driver never parks, so the bay problem above does not arise.
     bool ambientBus = false;
-    int ambientSlotFor(int i) const {
+    // UNDER A ROOF (ADR-0740): `tallest` > 0, the car is kept where only that much clears it (a garage deck): the deal
+    // skips bodies taller -- a household that keeps its car in a garage has one that fits (Glenn, 2026-12-19: "meant
+    // for cars and pickups, suvs and not small trucks"). None fits: the deal without the roof.
+    int ambientSlotFor(int i, Real tallest = 0) const {
         const int n = fleetSize();
         if (n <= 0) return 0;
         if (ambientBus) return ((i % n) + n) % n;
-        int usable = 0;
+        const auto usable = [&](int s2) {
+            return !serviceVehicle(fleetBody(s2).type) && (tallest <= 0 || fleetBody(s2).height <= tallest);
+        };
+        int count = 0;
         for (int s2 = 0; s2 < n; ++s2)
-            if (!serviceVehicle(fleetBody(s2).type)) ++usable;
-        if (usable <= 0) return ((i % n) + n) % n;   // a fleet of only buses
-        int want = ((i % usable) + usable) % usable;
+            if (usable(s2)) ++count;
+        if (count <= 0) return tallest > 0 ? ambientSlotFor(i) : ((i % n) + n) % n;   // (a fleet of only buses)
+        int want = ((i % count) + count) % count;
         for (int s2 = 0; s2 < n; ++s2) {
-            if (serviceVehicle(fleetBody(s2).type)) continue;
+            if (!usable(s2)) continue;
             if (want-- == 0) return s2;
         }
         return 0;

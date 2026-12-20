@@ -120,6 +120,7 @@ bool loadFleetSlotBody(ScriptVM& vm, int slot, FleetSlotBody& out, std::string* 
     out.className = className;
     out.length = size.z;
     out.width = size.x;
+    out.height = size.y;
     out.wheelbase = wheelbase;
     out.maxSteerDegrees = handling.config.maxSteerDegrees;
     return true;

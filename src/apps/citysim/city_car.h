@@ -194,11 +194,11 @@ struct CityBusRuns {
     Real clockLeft = 0, legClock = 0;
 };
 
-// A BUS ON THE CLOCK (ADR-0574): off the driving's road, its line run by the timetable (CityBusRuns::far), and still
-// DRAWN -- posed where the clock has it along its leg's route, its distant forms and its lamps as any car's (ADR-0570).
-// To everything else it is nowhere (carNowhere): no driver, walker or physics box sees it, as no far car is seen.
-// `moving`: on a leg, not standing at a stop.
-struct CityBusOnClock {
+// A CAR ON THE CLOCK: off the driving's road, the clock moving it, and still DRAWN -- posed where the clock has it along
+// its route, its distant forms and its lamps as any car's (ADR-0570). A bus whose line the timetable runs
+// (CityBusRuns::far, ADR-0574), or a household's car its far driver has away (ADR-0738). To everything else it is
+// nowhere (carNowhere): no driver, walker or physics box sees it. `moving`: on its way, not standing at a stop.
+struct CityCarOnClock {
     bool moving = false;
 };
 

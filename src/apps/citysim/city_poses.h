@@ -170,7 +170,7 @@ private:
         engine::SparseSet<CityCarRoams>* roams = nullptr;
         engine::SparseSet<CityCarOnLane>* lane = nullptr;
         engine::SparseSet<CityCarPose>* pose = nullptr;
-        engine::SparseSet<CityBusOnClock>* clock = nullptr;   // (a bus on the clock, ADR-0574)
+        engine::SparseSet<CityCarOnClock>* clock = nullptr;   // (a bus on the clock, ADR-0574)
         engine::SparseSet<CityCarOnDeck>* deck = nullptr;     // (on a garage's deck, ADR-0736)
         explicit CarPools(engine::World& world);
     };

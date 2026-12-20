@@ -125,6 +125,16 @@ bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathP
     return false;
 }
 
+bool poseAlong(const Route& route, const engine::LaneGraph& roads, Real metres, engine::Vec2& at, engine::Vec2& heading) {
+    PathPoint p;
+    if (!pointAlong(route, roads, metres, p) || p.path.index >= roads.paths.size()) return false;
+    const Real len = roads.paths[p.path.index].length;
+    at = roads.pointAt(p.path, p.along);
+    const engine::Vec2 ahead = roads.pointAt(p.path, std::min(len, p.along + 1)) - roads.pointAt(p.path, std::max(Real(0), p.along - 1));
+    if (ahead.length() > engine::kSamePoint) heading = ahead;   // (a path of no length there: the heading it had)
+    return true;
+}
+
 TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId car, uint32_t vehicleClass, Real gap,
                             uint32_t seed, PersonId person, uint32_t& draw, uint32_t maxTries) {
     TripPlacing r;
