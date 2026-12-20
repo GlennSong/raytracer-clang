@@ -33484,3 +33484,20 @@ The P3 findings of the 2026-12-20 review and the docs writer's notes, in one pla
 - P3-9/P3-10 per-tick walks over every household car and the per-tick sorts in `BusRiders`/`ownCars`: measured
   small at ci_town; to measure on the island with the far-tier timers (ADR-0747).
 - The `Lab*` names for the real city's World and skills, and anything needing a lots-tag bump.
+
+## ADR-0751 — The crowd test's pins re-pinned on ci_town
+
+**Why.** ADR-0671 moved test_city_crowd's cases from river_town to ci_town, but the nightly pins kept river_town's
+numbers (5106 residents, 13 buses, the hashes), so the three pinned cases failed every nightly run since, and nobody
+could tell a real change from the stale pins. The review's sweep (ADR-0742..0750) also moved the roaming cars' draws
+(ADR-0749), so a re-pin was due anyway.
+
+**What.** Every pinned number is now ci_town's at ADR-0750, read from a new "pins" line each case prints (so the next
+re-pin is one run): 1901 residents in 1024 households, 643 cars; the most on the road 68 (minute 27); 41 trips by car,
+35 parked; 572 arrivals; 4 buses on 3 lines calling 39 times; residents waited 20 times and rode 8. The far case
+(15 minutes): at most 243 far, 270 lowered, 27 raised. With no driving: 246 set out, 166 arrived, 74 at work in ten
+minutes. Two runs gave the same hashes.
+
+**Still failing, on purpose.** `touches.spells == 0` is a rule, not a pin: no two cars touch. On ci_town it was 1
+before this sweep and is 4 after it (the roaming cars drive with different habits now that their drivers are their own
+people). Left failing and owed: the cars that touch need finding, not the number moving.
