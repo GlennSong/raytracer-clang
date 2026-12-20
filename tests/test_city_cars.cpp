@@ -115,12 +115,21 @@ TEST_CASE(level_city_cars_keep_their_rules) {
     const uint64_t ticks = static_cast<uint64_t>(minutes) * 3600u;
     uint32_t turnedInBefore = b.counts().turnedIn;
     uint64_t lastTick = 0;
+    int unsound = 0;
     for (uint64_t t = 1; t <= ticks; ++t) {
         town.step();
         // (the sim ticks at its own period, every step or every few: cars move only then, by the time banked since)
         if (!town.sim->tickedLastStep()) continue;
         const Real elapsed = static_cast<Real>(t - lastTick) * kStep;
         lastTick = t;
+        // WHERE THEY STAND IS ONE TRUTH (ADR-0746): each second, the spaces' cars and the cars' spaces agree
+        if (t % 60 == 0) {
+            std::string why;
+            if (!b.carsSound(&why)) {
+                if (unsound == 0) std::printf("    [cars] t=%.2f s unsound: %s\n", static_cast<double>(t) * kStep, why.c_str());
+                ++unsound;
+            }
+        }
         for (std::size_t i = 0; i < cars.size(); ++i) {
             const engine::Entity e = b.carEntity(cars[i]);
             const Seen now = seeOf(world, e);
@@ -190,6 +199,7 @@ TEST_CASE(level_city_cars_keep_their_rules) {
     (void)turnedRoundAt;
     (void)strandedAt;
     CHECK(c.parkedInSpace > 0u);   // (the town parked: the rules below were exercised)
+    CHECK(unsound == 0);
     CHECK(standingMoved == 0);
     CHECK(manoeuvreJumped == 0);
     CHECK(turnedRound >= 0);

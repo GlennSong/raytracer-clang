@@ -33308,9 +33308,11 @@ never moves faster than a manoeuvre does. Before: 7 standing cars moved (worst 0
 resident still parks within 1 cm of its space's pose (the driving pulls it in there).
 
 **Found along the way, not this change.** Five checks in `test_brain_lab.cpp` fail on HEAD before and after this
-change -- the red-light count (2) and four plan-reason/state-list pins from ADR-0689-era prices -- and
-`level_city_brain_runs_every_household` fails its far-tier check (`awayDrawn == 0 && awayNotDriving == 0 && farOnRoad
-== 0`). Both were red before ADR-0742; left for their owners.
+change -- the red-light count (2) and four plan-reason/state-list pins from ADR-0689-era prices.
+`level_city_brain_runs_every_household` at its nightly five minutes fails its far-tier check (`awayDrawn == 0 &&
+awayNotDriving == 0 && farOnRoad == 0`; the push run's one minute passes), and `level_trip_estimates_fit_the_routes`
+fails `median(carOff) < 0.15` (by car the estimate is off by 16%). All were red on HEAD before ADR-0742, measured by
+building HEAD's sources in this checkout; left for their owners.
 
 ## ADR-0743 — A car taken while it turns in sets off once it is in
 
@@ -33363,3 +33365,21 @@ soonest. No bus of the line in the world: the tick's first, as before. `BusRider
 
 **Checked.** `level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them`: on ci_town once a line has two buses
 at least 50 m apart, a resident put aboard beside the higher-numbered one is on it. The old way: the lowest numbered.
+
+## ADR-0746 — Where a car stands is one truth
+
+**Why.** Review P2-1. A household car's place was kept twice: `CityCarKept::standing` (where it stands, or last stood
+while it is on the road or away) and the brain's `occupant` map (which car is in each space). Eleven places wrote one
+or the other, `parkCar` wrote both a second time, and `leaveEverySpace` walked the whole map to clear a car. Nothing
+said which was right when they disagreed.
+
+**What changed.** `standing` is the truth. `occupant` is only that truth seen from the space's side (is anyone in it?),
+written by two functions and nowhere else: `standIn(car, place)` (it stands there from now: in the space's entry when
+the place is a space) and `leaveSpace(car)` (it leaves its space for the road, the clock or an outsider: the entry
+goes, `standing` still names the space). Every former writer -- start-up, takeSpace, the driving pulling out and a
+refused trip putting it back, a far drive, standing a car somewhere, an outsider taking and leaving it -- calls one of
+them. `leaveEverySpace` is gone (a look-up, not a walk). `occupyForTest`'s phantom car is the one other entry.
+
+**Checked.** `CityBrain::carsSound` holds the two sides to each other: every space's car stands in that space, off the
+road and not away, and every car standing in a space off the road is that space's car. `level_city_cars_keep_their_rules`
+asks it every second of its six minutes on ci_town: never unsound.

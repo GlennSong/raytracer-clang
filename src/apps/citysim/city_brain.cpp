@@ -222,7 +222,9 @@ struct CityBrain::Impl {
     using Car = engine::Entity;
     std::vector<Car> cars;
     uint32_t firstCar = 0;
-    std::map<uint32_t, uint32_t> occupant;   // kerb space (place id) -> the car in it
+    // kerb space (place id) -> the car in it: CityCarKept::standing seen from the space, written only by standIn and
+    // leaveSpace (ADR-0746; and occupyForTest's phantom car)
+    std::map<uint32_t, uint32_t> occupant;
     std::map<AgentId, uint32_t> held;        // person -> the kerb space (place id) held for them
     // ...and by space, how many hold it: whether a space is free is one look, not a walk over everyone's hold (a plan
     // asks it of space after space near its door: ADR-0677). Changed only through hold / unhold, beside `held`.
@@ -878,10 +880,21 @@ struct CityBrain::Impl {
     // `who` has just left `c`: on a trip home, the outing is over; on any other, the car is on their outing until they
     // bring it home
     void noteOuting(Car c, AgentId who) { keptOf(c).outingOf = headedHome(who) ? brain::kNoAgent : who; }
-    void leaveEverySpace(Car c) {
-        const uint32_t number = numberOf(c);
-        for (std::map<uint32_t, uint32_t>::iterator it = occupant.begin(); it != occupant.end();)
-            it = it->second == number ? occupant.erase(it) : std::next(it);
+    // WHERE A CAR STANDS, ONE TRUTH (ADR-0746): CityCarKept::standing -- the space or point it stands in, or last stood
+    // in while it is on the road or away. `occupant` is only that truth looked up from the space's side (is anyone in
+    // it?), written here and nowhere else: a car is in its standing space's entry from when it stands there until it
+    // leaves it for the road or the clock. (Before, eleven places wrote one or the other, and parkCar wrote both again.)
+    void standIn(Car c, PlaceRef place) {
+        leaveSpace(c);
+        keptOf(c).standing = place;
+        if (isSpace(place)) occupant[place.id] = numberOf(c);
+    }
+    // ...it leaves its space (for the road, the clock, an outsider): the space is free; `standing` still names it
+    void leaveSpace(Car c) {
+        const PlaceRef s = keptOf(c).standing;
+        if (!s.valid()) return;
+        const std::map<uint32_t, uint32_t>::iterator it = occupant.find(s.id);
+        if (it != occupant.end() && it->second == numberOf(c)) occupant.erase(it);
     }
     // THE HOUSEHOLD IS TOLD ITS CAR HAS CHANGED (it is free, it has moved, it is gone): everyone but `except`. Only a
     // person standing with no way there acts on it (brain.lua `things_changed`).
@@ -1399,7 +1412,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         // on the road it stays where it is, placed and undriven, and stands at a place of its own (counted: a car left
         // in a lane blocks it, and should not happen while a space is free)
         if (im.onRoad(c)) {
-            im.keptOf(c).standing = im.pointPlace(im.carPos(c));
+            im.standIn(c, im.pointPlace(im.carPos(c)));
             ++im.counts.leftInLane;
         }
         // AWAY WITH ITS FAR DRIVER (ADR-0516), who gives the drive up: it stands in the free kerb space nearest where the
@@ -1463,10 +1476,8 @@ struct CityBrain::Impl::LabWorld : brain::World {
         engine::sim_phase::guard("takeSpace");
         const Car c = im.car(ref);
         if (!c.valid() || !im.isSpace(space) || !im.spaceFree(space, ref, im.keptOf(c).heldBy)) return false;
-        im.leaveEverySpace(c);
-        im.occupant[space.id] = ref.id;
+        im.standIn(c, space);
         CityCarKept& k = im.keptOf(c);
-        k.standing = space;
         // A FAR DRIVE ENDS (ADR-0516): no drive skill has the car the clock drove; it stands in the space, where a car
         // in it stands, and is drawn again from there (no slide from where it last stood). A near car is moved in by
         // the drive skill (LabDrive::park, ADR-0742).
@@ -1951,8 +1962,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
             d->removeCar(id);
             syncLane(c);
         }
-        kept.standing = space;
-        kept.spaceFront = driving::PathPoint();
+        kept.spaceFront = driving::PathPoint();   // (the space is its own since takeSpace)
         kept.manoeuvreAt = at;
         kept.manoeuvreDir = dir;
         kept.manoeuvred = 0;
@@ -1980,9 +1990,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
         ++counts.putInSpace;
         writeCarPose(c, pose.at, pose.facing, deckYOf(space));
     }
-    CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Standing);
-    k.standing = space;
     ++counts.parkedInSpace;
 }
 
@@ -2061,24 +2069,20 @@ bool CityBrain::Impl::beginAgainAfterCrash(AgentId who) {
 bool CityBrain::Impl::standInSpaceNear(Car c, Vec2 at) {
     CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Standing);
-    const uint32_t number = numberOf(c);
     CarRef ref;
-    ref.id = number;
+    ref.id = numberOf(c);
     PlaceRef space;
     engine::KerbSpacePose pose;
     Vec2 kerbward;
     if (freeSpaceNear(at, ref, brain::kNoAgent, PlaceRef(), space) > 0 && spacePose(space, pose, kerbward)) {
-        leaveEverySpace(c);
-        occupant[space.id] = number;
+        standIn(c, space);
         standAt(c, pose.at, pose.facing, deckYOf(space));
-        k.standing = space;
         k.stranded = false;
         return true;
     }
     if (!k.stranded) {
-        leaveEverySpace(c);
+        standIn(c, pointPlace(at));
         standAt(c, at, carFacing(c));
-        k.standing = pointPlace(at);
         k.stranded = true;
         ++counts.stranded;
     }
@@ -2144,7 +2148,7 @@ void CityBrain::Impl::sendAway(Car c) {
         d->removeCar(id);
         syncLane(c);
     }
-    leaveEverySpace(c);
+    leaveSpace(c);
     CityCarKept& k = keptOf(c);
     setPhase(c, CarPhase::Away);
     k.tripWanted = false;
@@ -2260,7 +2264,7 @@ bool CityBrain::Impl::setOffFrom(Car c, const driving::PathPoint& keptFront) {
     CarRef ref;
     ref.id = id.index;
     syncLane(c);
-    occupant.erase(k.standing.id);
+    leaveSpace(c);
     setPhase(c, CarPhase::OnRoad);
     ++counts.pulledOut;
     if (!k.tripWanted) return true;
@@ -2276,7 +2280,7 @@ bool CityBrain::Impl::setOffFrom(Car c, const driving::PathPoint& keptFront) {
     // 1.5 m past junction 11). Out of a driveway: back in its stall.
     d->removeCar(id);
     syncLane(c);
-    occupant[k.standing.id] = numberOf(c);
+    standIn(c, k.standing);
     k.spaceFront = keptFront;
     if (const engine::ModelDriveway* dw = drivewayOf(k.standing)) standAt(c, dw->stall, dw->inward, deckYOf(k.standing));
     setPhase(c, CarPhase::Standing);
@@ -3410,7 +3414,7 @@ void CityBrain::Impl::outsiderTook(Car c, bool lost) {
         d->removeCar(id);
         syncLane(c);
     }
-    leaveEverySpace(c);
+    standIn(c, PlaceRef());
     linkOf(c).away = lost;
     touchCar(c);
     CityCarKept& k = keptOf(c);
@@ -3418,7 +3422,6 @@ void CityBrain::Impl::outsiderTook(Car c, bool lost) {
     k.stranded = false;
     setPhase(c, CarPhase::Standing);
     k.tripWanted = false;
-    k.standing = PlaceRef();
     tellHousehold(c, brain::kNoAgent);
 }
 
@@ -3442,10 +3445,9 @@ void CityBrain::Impl::outsiderLeft(Car c) {
     const PlaceRef space = near.space.valid() ? spaces->placeOf(near.space) : PlaceRef();
     const std::map<uint32_t, uint32_t>::const_iterator in = space.valid() ? occupant.find(space.id) : occupant.end();
     if (space.valid() && (in == occupant.end() || in->second == ref.id)) {
-        k.standing = space;
-        occupant[space.id] = ref.id;
+        standIn(c, space);
     } else {
-        k.standing = pointPlace(at);
+        standIn(c, pointPlace(at));
         const engine::RoadFrontage frontage = model->frontageAt(at);
         const engine::KerbLanePlace lane = frontage.valid() && frontage.street.valid() ? model->kerbLaneBeside(frontage)
                                                                                          : engine::KerbLanePlace();
@@ -3748,7 +3750,6 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             CityCarLink link;
             link.household = index;
             CityCarKept kept;
-            kept.standing = chosen;
             engine::Transform where;
             const Real deckY = im.deckYOf(chosen);   // (a garage's stall: on its deck)
             setCarPose(where, pose.at, pose.facing, std::isnan(deckY) ? Real(0) : deckY);
@@ -3760,7 +3761,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             world.add<CityCarLink>(c, link);
             world.add<CityCarKept>(c, kept);
             im.cars.push_back(c);
-            im.occupant[chosen.id] = number;
+            im.standIn(c, chosen);
             h.cars.push_back(number);
             line += "; household " + hs.name + "'s car (car " + std::to_string(number) + ", a " +
                     im.d->vehicleClasses().at(carBody.vehicleClass).name + ") stands in " + im.placeName(chosen);
@@ -4597,6 +4598,38 @@ bool CityBrain::holdsSound(std::string* why) const {
         for (int i = a.legNow; i < a.legCount; ++i)
             legEndsThere = legEndsThere || (a.legHandle(i) != brain::kNoHandle && a.legEnd[i] == h->second);
         if (!legEndsThere) return fault(name + " holds " + im.placeName(space) + ", where no leg left in their plan ends a drive");
+    }
+    return true;
+}
+
+bool CityBrain::carsSound(std::string* why) const {
+    const Impl& im = *impl_;
+    const auto fault = [&](const std::string& what) {
+        if (why) *why = what;
+        return false;
+    };
+    const auto inSpace = [&](Impl::Car c) {
+        const CityCarKept& k = im.keptOf(c);
+        return k.heldBy != kOutsider && k.phase != CityCarPhase::Away && k.phase != CityCarPhase::OnRoad && !im.onRoad(c);
+    };
+    for (const std::pair<const uint32_t, uint32_t>& o : im.occupant) {
+        if (o.second == kTestCar) continue;
+        PlaceRef space;
+        space.id = o.first;
+        CarRef ref;
+        ref.id = o.second;
+        const Impl::Car c = im.car(ref);
+        if (!c.valid()) return fault(im.placeName(space) + " holds car " + std::to_string(o.second) + ", which is no household car");
+        if (im.keptOf(c).standing != space)
+            return fault(im.placeName(space) + " holds car " + std::to_string(o.second) + ", which stands in " + im.placeName(im.keptOf(c).standing));
+        if (!inSpace(c)) return fault(im.placeName(space) + " holds car " + std::to_string(o.second) + ", which is on the road or away");
+    }
+    for (const Impl::Car c : im.cars) {
+        const PlaceRef s = im.keptOf(c).standing;
+        if (!inSpace(c) || !im.isSpace(s)) continue;
+        const std::map<uint32_t, uint32_t>::const_iterator it = im.occupant.find(s.id);
+        if (it == im.occupant.end() || it->second != im.numberOf(c))
+            return fault("car " + std::to_string(im.numberOf(c)) + " stands in " + im.placeName(s) + ", which does not hold it");
     }
     return true;
 }

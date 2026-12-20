@@ -442,6 +442,9 @@ public:
     // ARE THE HOLDS SOUND (ADR-0443)? No two people hold one space; nobody holds a space another car stands in; a
     // person with no vehicle leg left in their plan holds none. False, with the fault in `why`.
     bool holdsSound(std::string* why) const;
+    // IS WHERE THE CARS STAND ONE TRUTH (ADR-0746)? Every space's car stands in that space, off the road and not away;
+    // every car off the road and not away whose standing place is a space is that space's car. False, with the fault.
+    bool carsSound(std::string* why) const;
     // TEST SUPPORT: another car is put in `space` (as far as the table of spaces knows; nothing is drawn).
     void occupyForTest(const engine::KerbSpace& space);
 
