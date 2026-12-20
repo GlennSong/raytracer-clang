@@ -135,7 +135,7 @@ bool DrivingSkill::placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSp
     if (driving_.car(id)) return true;
     driving::PathPoint from, to;
     if (!driving_.roads() || !lanes_.kerbLane(fromSpace, from) || !lanes_.kerbLane(toSpace, to)) return false;
-    return driving::putCarAlong(driving_, id, vehicleClass, from, to, fractionDone, kPlaceStep, kPlaceGap, kPlaceTries);
+    return driving::putCarAlong(driving_, id, vehicleClass, from, to, fractionDone);
 }
 
 bool DrivingSkill::routeFor(uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, driving::Route& out) const {

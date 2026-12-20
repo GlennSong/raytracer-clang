@@ -123,7 +123,7 @@ TEST_CASE(level_city_brain_runs_every_household) {
     const int minutes = std::getenv("RT_BRAIN_MINUTES") ? std::atoi(std::getenv("RT_BRAIN_MINUTES"))
                                                         : leveltests::skipHeavy() ? 1 : 5;
     double stepMs = 0, stepWorst = 0;
-    // THE FAR CAR TIER (ADR-0516..0518), looked at every minute: no car away is drawn, every car away is a far driver's,
+    // THE FAR CAR TIER (ADR-0516..0518), looked at every minute: no car away is drawn but on the clock (ADR-0738), every car away is a far driver's,
     // and no far person on a leg by car has their car on the road
     int awayDrawn = 0, awayNotDriving = 0, farOnRoad = 0, mostOnRoad = 0;
     for (int minute = 1; minute <= minutes; ++minute) {
@@ -144,7 +144,9 @@ TEST_CASE(level_city_brain_runs_every_household) {
             const bool carLeg = st == "pulling_out" || st == "driving" || st == "parking";
             if (k.phase == citysim::CityCarPhase::Away) {
                 ++away;
-                awayDrawn += lc.world.has<citysim::CityCarPose>(e) ? 1 : 0;
+                // (drawn only on the clock, along its drive's route, since ADR-0738: this counted those too, and was red
+                // at five minutes from then until ADR-0747)
+                awayDrawn += lc.world.has<citysim::CityCarPose>(e) && !lc.world.has<citysim::CityCarOnClock>(e) ? 1 : 0;
                 awayNotDriving += far && st == "driving" ? 0 : 1;
             }
             onRoad += lc.world.has<citysim::CityCarOnLane>(e) ? 1 : 0;
@@ -205,6 +207,10 @@ TEST_CASE(level_city_brain_runs_every_household) {
                         line.c_str(), static_cast<unsigned long long>(bc.farWalkRoutes.n), bc.farWalkRoutes.ms, bc.farWalkRoutes.worstMs,
                         static_cast<unsigned long long>(bc.raisedCars.n), bc.raisedCars.ms, bc.raisedCars.worstMs,
                         static_cast<unsigned long long>(bc.plans), bc.planMs, static_cast<unsigned long long>(bc.ticks));
+            // (the review's P2-6/P2-7, measured: ADR-0747)
+            std::printf("    [brain] far drives' routes %llu (%.1f ms, worst %.2f); searches for spaces near %llu (%.1f ms, worst %.2f)\n",
+                        static_cast<unsigned long long>(bc.farDriveRoutes.n), bc.farDriveRoutes.ms, bc.farDriveRoutes.worstMs,
+                        static_cast<unsigned long long>(bc.spaceSearches.n), bc.spaceSearches.ms, bc.spaceSearches.worstMs);
         }
         // WHY THE PEOPLE STANDING OUTSIDE STAND (ADR-0539): by where their day went, near and far
         for (const std::pair<const std::string, std::pair<int, int>>& w : b.standingWhy())

@@ -3585,6 +3585,15 @@ TEST_CASE(crash_1_a_contact_rolled_a_crash_leaves_wrecks_others_stop_behind_unti
     CHECK(s.d.isWreck(CarId(0)) && s.d.isWreck(CarId(1)));
     CHECK(s.d.car(CarId(0)) && !s.d.car(CarId(0))->driven && s.d.car(CarId(0))->speed == 0);
     CHECK(!s.d.tripOf(CarId(0)).valid() && !s.d.tripOf(CarId(1)).valid());
+    {   // A WRECK BEGINS NO TRIP (ADR-0748; review P2-5): it was driven off again by whoever was handed it
+        PathPoint dest;
+        if (const Car* c2 = s.d.car(CarId(2))) {
+            dest.path = c2->path;
+            dest.along = c2->along;
+        }
+        CHECK(dest.path.valid() && !s.d.beginTrip(CarId(0), PersonId(7), dest).valid());
+        CHECK(!s.d.tripOf(CarId(0)).valid());
+    }
     const uint64_t crashesThen = k.crashes;
     s.run(4.0);
     const Car* behind = s.d.car(CarId(2));

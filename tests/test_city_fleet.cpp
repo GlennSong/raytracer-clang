@@ -44,12 +44,14 @@ TEST_CASE(fleet_slot_wraps_and_is_stable) {
     CHECK(c.length == a.length);
 }
 
-// A SERVICE BODY (a fire engine, a bus, a cab) is never dealt to an ordinary car: ambientSlotFor skips them. (Moved
-// from test_city_bus.cpp with ADR-0460; the stationed fire engine it also checked went with ADR-0461/0462.)
+// A SERVICE BODY (a fire engine, a bus, a cab: vehicles.lua owner = "service", ADR-0750) is never dealt to an ordinary
+// car: ambientSlotFor skips them. (Moved from test_city_bus.cpp with ADR-0460; the stationed fire engine it also
+// checked went with ADR-0461/0462.)
 TEST_CASE(service_bodies_are_never_dealt_to_ordinary_cars) {
     CitySim sim;
     std::vector<VehicleBody> fleet = {{4.6, 1.8, 1.45, VehicleType::Sedan}, {4.2, 1.75, 1.5, VehicleType::Hatchback},
-                                      {9.2, 2.52, 3.21, VehicleType::FireEngine}, {11.3, 2.55, 3.2, VehicleType::Bus}};
+                                      {9.2, 2.52, 3.21, VehicleType::FireEngine, false, true},
+                                      {11.3, 2.55, 3.2, VehicleType::Bus, false, true}};
     sim.setFleet(fleet);
     for (int i = 0; i < 400; ++i) {
         const int s = sim.ambientSlotFor(i);

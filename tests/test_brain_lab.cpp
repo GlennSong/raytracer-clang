@@ -1588,6 +1588,14 @@ TEST_CASE(level_brain_lab_a_crash_leaves_a_wreck_its_driver_goes_on_and_the_car_
     CHECK(d->isWreck(mine) && d->car(mine) && !d->car(mine)->driven);
     r.run(0.5);
     CHECK(b.stateName() == "crashed");
+    // THE WRECK IS NOBODY'S TO TAKE (ADR-0748): no driver left it in the lane (a crash is no leaving), and the driving
+    // will not send it off on a trip
+    driving::PathPoint onItsPath;
+    if (d->car(mine)) onItsPath.path = d->car(mine)->path;
+    std::printf("    [brain-lab] the wreck: left in a lane by a driver %u; a trip for it begun: %s\n", b.counts().leftInLane,
+                d->beginTrip(mine, driving::PersonId(0), onItsPath).valid() ? "yes" : "no");
+    CHECK(b.counts().leftInLane == 0u);
+    CHECK(!d->tripOf(mine).valid());
     if (d->car(stranger) && !d->isWreck(stranger)) d->removeCar(stranger);
     // ...cleared after wreck_seconds: off the road, towed to a kerb space; Ana goes on without it
     const bool cleared = r.until([&] { return !d->car(mine); });

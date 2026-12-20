@@ -59,7 +59,7 @@
 // yet) it is nowhere: not drawn and not seen (carNowhere). So is a household's car while its far driver has it away
 // (CityCarKept, CityCarPhase::Away, ADR-0516).
 //
-// EVERY SYSTEM THAT LOOKS FOR CARS asks carsNear: the old sim's driven cars and these, in one list.
+// EVERY SYSTEM THAT LOOKS FOR CARS asks carsNear: every car entity (household cars, roaming cars, buses), in one list.
 
 #include "brain/brain_record.h"         // brain::PlaceRef, brain::AgentId (CityCarKept)
 #include "../driving/traffic_state.h"   // driving::CarId
@@ -201,6 +201,16 @@ struct CityBusRuns {
 struct CityCarOnClock {
     bool moving = false;
 };
+// ...SET (ADR-0747, the far tier's one marking for a bus and a household car): on the clock (`moving`: on its way), or
+// off it (`on` false: back on the road, or nowhere)
+inline void setOnClock(engine::World& world, engine::Entity e, bool on, bool moving = false) {
+    if (!on) {
+        if (world.has<CityCarOnClock>(e)) world.remove<CityCarOnClock>(e);
+        return;
+    }
+    if (!world.has<CityCarOnClock>(e)) world.add<CityCarOnClock>(e, CityCarOnClock{});
+    world.get<CityCarOnClock>(e)->moving = moving;
+}
 
 // THE PLAYER RIDES IN IT (ADR-0486): a bus with the player aboard as a passenger (BusRideSystem sets and clears it). The
 // near tier leaves it on the driving -- never a physical car, which would push the passenger's capsule out of its solid

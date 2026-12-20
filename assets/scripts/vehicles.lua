@@ -683,17 +683,19 @@ local FLEET_SLOTS = {
     { kit = "convertible", color = { 0.80, 0.12, 0.10 } },   -- convertible (red)
     { kit = "pickup",      color = { 0.14, 0.30, 0.20 } },   -- pickup (green)
     { kit = "offroad",     color = { 0.55, 0.42, 0.22 } },   -- off-roader (sand)
-    { kit = "taxi",        color = { 0.95, 0.74, 0.08 } },   -- TAXI (cab yellow): dealt to the cabs only, never ambient
+    -- (owner = "service": a service's -- the cabs', a fire station's, the buses' -- never dealt to ambient traffic or a
+    -- household, ADR-0750; it was a C++ list of kinds)
+    { kit = "taxi",        color = { 0.95, 0.74, 0.08 }, owner = "service" },   -- TAXI (cab yellow): dealt to the cabs only
     -- (owner = "company": a business's, never a household's car -- Glenn, 2026-12-20: "households probably should not
     -- own the taller trucks. Those are owned by companies"; ADR-0741)
     { kit = "step_van",    color = { 0.36, 0.22, 0.10 }, owner = "company" },   -- parcel step van (brown)
     { kit = "small_truck", color = { 0.90, 0.90, 0.88 }, owner = "company" },   -- small box truck (white cab)
     { bike = "motorcycle", color = { 0.75, 0.08, 0.06 } },   -- motorcycle (red): its rider drawn astride
     { bike = "moped",      color = { 0.20, 0.55, 0.62 } },   -- moped (teal): its rider astride too
-    { kit = "fire_engine", color = { 0.70, 0.05, 0.05 } },   -- FIRE ENGINE (fire-engine red): stationed, never traffic
-    { kit = "bus",         color = { 0.86, 0.62, 0.08 } },   -- CITY BUS (municipal yellow): the kit bus (ADR-0349)
+    { kit = "fire_engine", color = { 0.70, 0.05, 0.05 }, owner = "service" },   -- FIRE ENGINE (fire-engine red): stationed
+    { kit = "bus",         color = { 0.86, 0.62, 0.08 }, owner = "service" },   -- CITY BUS (municipal yellow): the kit bus (ADR-0349)
     -- ...and its STANDING-ROOM twin (benches along the walls): the routes are dealt round the bus bodies in turn
-    { kit = "bus_standing", color = { 0.86, 0.62, 0.08 } },
+    { kit = "bus_standing", color = { 0.86, 0.62, 0.08 }, owner = "service" },
 }
 
 -- HOW EACH CLASS DRIVES, for the driving model (#248; read by apps/driving/scripting/vehicle_class_lua.cpp, published
@@ -794,7 +796,7 @@ local function catalogue(slots)
                 handling = kit_handling(P, car, KIT_HANDLING[slot.kit] or {}),
                 driving = DRIVING[slot.kit],     -- how it drives, for the driving model (#248)
                 drivable = "kit_" .. slot.kit,   -- the menu's recipe for this car (nil: none)
-                owner = slot.owner,              -- "company": a business's vehicle, never a household's (nil: anyone's)
+                owner = slot.owner,              -- "company": a business's, never a household's; "service": never ambient (nil: anyone's)
                 color = slot.color,              -- ...and its paint: a car taken from the traffic is built as that
                 build = function() return kit_car(slot.kit, slot.color) end,
             }

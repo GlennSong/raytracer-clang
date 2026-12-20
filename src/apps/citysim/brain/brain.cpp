@@ -176,6 +176,12 @@ Real Machine::fractionDone(const StepContext& ctx, const AgentBrain& a) const {
     return static_cast<Real>(elapsed) / static_cast<Real>(lasts);
 }
 
+Real Machine::stateShareDone(const AgentBrain& a, BrainTime at) const {
+    if (a.stateDue == kNever || a.stateDue <= a.stateEntered || at <= a.stateEntered) return 0;
+    if (at >= a.stateDue) return 1;
+    return static_cast<Real>(at - a.stateEntered) / static_cast<Real>(a.stateDue - a.stateEntered);
+}
+
 PlaceRef Machine::legStartPlace(const AgentBrain& a) const {
     PlaceRef p;
     if (a.legNow > 0 && a.legNow <= a.legCount) p.id = a.legEnd[a.legNow - 1];

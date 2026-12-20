@@ -158,6 +158,10 @@ public:
     // WHERE `who` IS at `at`, as far as the brain can say (a far person part-way along a leg: on the straight line
     // between its ends, by the share of its planned time gone; otherwise their place, or a leg's end).
     Vec2 whereIs(AgentId who, BrainTime at) const;
+    // HOW MUCH OF THEIR STATE IS DONE at `at` (0..1): the share of the time from entering it to when it is due to end
+    // (its due time as it stands, re-timed or not). 0 when its end is not known. (What a host drawing a far drive on the
+    // clock asks, ADR-0747: it worked it out itself.)
+    Real stateShareDone(const AgentBrain& a, BrainTime at) const;
 
     // ONE LINE about a person: intent, plan, the leg under way, state, since when, waiting for what.
     std::string describe(AgentId who) const;

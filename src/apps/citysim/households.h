@@ -114,10 +114,11 @@ struct BrainPeopleRules {
     // this many per home in the town, nobody in them, put on the road when the driving begins -- the traffic that is
     // not the residents' own trips (deliveries, visitors, someone passing through). 0: none (ADR-0730's rule).
     double roamingPerHome = 0.0;
-    // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest
-    double parkingReach = 400.0;
-    int parkingLookedAt = 64;
-    double parkingResidentsShare = 1.0;   // of each kerb, the most the households' cars hold (the rest for arrivals)
+    // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest. (The
+    // defaults are people.lua's brain.parking, ADR-0750: they disagreed -- 400/64/1.0 here, 600/512/0.75 there.)
+    double parkingReach = 600.0;
+    int parkingLookedAt = 512;
+    double parkingResidentsShare = 0.75;   // of each kerb, the most the households' cars hold (the rest for arrivals)
     // NONE FREE WITHIN parkingReach (a driver nearing or at the door): the rings looked in further out, in turn, every
     // space in each (m on foot from the door; people.lua brain.parking.further). Not in describe(): the dealing of
     // home spaces does not read it

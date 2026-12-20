@@ -63,10 +63,11 @@
 // in a kerb space when it is in one, otherwise at a point, put into the kerb lane beside that point so it can be
 // driven away. A DIRECTOR HOLDING ONE OF THE BRAIN'S PEOPLE (the possession channel) is the brain's `possessed` state.
 //
-// INTERIM, said plainly: the car slides sideways between its space and the lane (real pulling out and parking come
-// with lane changes); a car the player leaves at a point is drawn where it was left and driven from the kerb lane
-// beside it; a household's car has no physics body of its own until the player takes it (only the kinematic box every
-// drawn car instance gets, city_physics.cpp), and the near tier's while it is near; nothing here is saved.
+// INTERIM, said plainly: a car turns into and backs out of its space along a drawn path (CityCarPhase TurningIn,
+// BackingOut: tickManoeuvres), passing through anything in its way; a car the player leaves at a point is drawn where
+// it was left and driven from the kerb lane beside it; a household's car has no physics body of its own until the
+// player takes it (only the kinematic box every drawn car instance gets, city_physics.cpp), and the near tier's while
+// it is near; nothing here is saved.
 //
 // WHAT THE BRAIN KNOWS ABOUT A CAR IS ON THE CAR (ADR-0455): its CityCarKept component (city_car.h), beside its
 // CityCarLink (household, driver, away). The brain holds only the cars' entities in the order they were made.
@@ -182,6 +183,7 @@ struct CityBrainCounts {
     uint32_t crashToHospital = 0;  // drivers begun again at a hospital as their wreck was cleared
     uint32_t crashToHome = 0;      // ... at home
     uint32_t turnedIn = 0, backedOut = 0;   // cars into and out of their driveways (ADR-0731)
+    uint32_t backOutRefused = 0;   // ...backed out to the lane's end and refused a place there (ADR-0750; should be none)
     uint32_t refusedInSpace = 0;   // trips refused as the car was placed to pull out: it went back into its space
     // The farthest (m) a car moved as it was handed between its kerb space and the driving: placed to pull out (where
     // the driving puts it against where it stood: millimetres), or put in its space when it did not drive in.
@@ -236,9 +238,9 @@ struct CityBrainCounts {
     uint32_t loweredDriving = 0, loweredOnRoad = 0;
     // ADR-0518: a far driver raised mid-drive: their car put part-way along its route, or no room there (they stay far)
     uint32_t raisedOnRoute = 0, raiseWaited = 0;
-    uint32_t raisedAtStart = 0;
+    uint32_t raisedAtStart = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
     // ADR-0539: park visits with no seat or group of their own: given a seat in the park, or spent out of sight there
-    uint32_t parkSeated = 0, parkOutOfSight = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
+    uint32_t parkSeated = 0, parkOutOfSight = 0;
 };
 
 // WHAT ITS TICKS COST on the wall clock (reporting only; nothing reads it back): how many, their sum and the worst.
@@ -264,6 +266,9 @@ struct CityBrainCost {
     // crowd, and a car put part-way along its route when its driver is raised mid-drive
     struct Timed { uint64_t n = 0; double ms = 0, worstMs = 0; void add(double t) { ++n; ms += t; worstMs = worstMs > t ? worstMs : t; } };
     Timed farWalkRoutes, raisedCars;
+    // ...a far drive's route, to draw it on the clock (one a leg: tickFarCars), and the searches for spaces near a door
+    // or a point (spacesFor: each walks every street, kerbSpacesNear) -- measured for the review's P2-6/P2-7 (ADR-0747)
+    Timed farDriveRoutes, spaceSearches;
     uint64_t worstTick = 0;       // the tick the worst was (ADR-0529)
     double worstSettledMs = 0;    // ...and the worst past the first kSettledTicks (the load's first ticks left out)
     // THE PLANNING QUEUE (ADR-0529; brain.lua plan_budget_ms): waiting now, the most at once, the longest anyone waited
@@ -371,7 +376,7 @@ public:
     // Why their last plan was chosen ("walk 9.3 min, car 7.2 min (...): car"), or why there was none ("no way there
     // (...)"). Empty: they have not planned yet.
     std::string planReason(int who = 0) const;
-    // Every state a resident entered, as "indoors@0 walking@1500 ..." (milliseconds).
+    // The states a resident entered -- their last 32 at least (ADR-0748) -- as "indoors@0 walking@1500 ..." (milliseconds).
     std::string traceText(int who = 0) const;
     const std::vector<brain::Transition>& trace(int who = 0) const;
     const brain::Machine* machine() const;
@@ -443,7 +448,8 @@ public:
     // person with no vehicle leg left in their plan holds none. False, with the fault in `why`.
     bool holdsSound(std::string* why) const;
     // IS WHERE THE CARS STAND ONE TRUTH (ADR-0746)? Every space's car stands in that space, off the road and not away;
-    // every car off the road and not away whose standing place is a space is that space's car. False, with the fault.
+    // every car off the road and not away whose standing place is a space is that space's car; no drive still to come
+    // ends in another household's driveway (ADR-0748). False, with the fault.
     bool carsSound(std::string* why) const;
     // TEST SUPPORT: another car is put in `space` (as far as the table of spaces knows; nothing is drawn).
     void occupyForTest(const engine::KerbSpace& space);

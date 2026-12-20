@@ -66,6 +66,12 @@ struct EveryClassParts {
 };
 // Picks tried for one car before trying again on the next tick.
 constexpr uint32_t kPlaceTries = 64;
+// THE HOST'S OWN DRIVERS (ADR-0749): a roaming car's or a bus's driver is the person kOwnDriverPersons + its car's
+// number, apart from the brain's people (their AgentIds, from 0), whose household cars the driving also drives. The
+// driving draws a driver's habits from who they are (personalValue): numbered alike, resident 5 and car 5's driver
+// drove alike.
+constexpr driving::PersonId kOwnDriverPersons = driving::PersonId(1) << 32;
+inline driving::PersonId ownDriver(uint32_t car) { return kOwnDriverPersons | car; }
 // A car's brake lamps are lit while its acceleration is below minus this (m/s2): firmer than easing off the
 // accelerator, and always when it is held at rest.
 constexpr Real kBrakeLampDecel = 0.5;

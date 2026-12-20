@@ -198,8 +198,21 @@ TEST_CASE(level_city_cars_keep_their_rules) {
                 turnedRoundSetOff ? "yes" : "no", stranded >= 0 ? cars[static_cast<std::size_t>(stranded)] : -1, strandedBack ? "yes" : "no");
     (void)turnedRoundAt;
     (void)strandedAt;
+    {   // (what the searches for spaces cost with everyone near: the review's P2-6, measured, ADR-0747)
+        const citysim::CityBrainCost& bc = b.cost();
+        std::printf("    [cars] searches for spaces near %llu (%.1f ms, worst %.2f ms, %.3f ms each); far drives' routes %llu (%.1f ms)\n",
+                    static_cast<unsigned long long>(bc.spaceSearches.n), bc.spaceSearches.ms, bc.spaceSearches.worstMs,
+                    bc.spaceSearches.n ? bc.spaceSearches.ms / static_cast<double>(bc.spaceSearches.n) : 0.0,
+                    static_cast<unsigned long long>(bc.farDriveRoutes.n), bc.farDriveRoutes.ms);
+    }
     CHECK(c.parkedInSpace > 0u);   // (the town parked: the rules below were exercised)
     CHECK(unsound == 0);
+    {   // EACH PERSON'S STATES ARE KEPT BOUNDED (ADR-0748): the most anyone has, and the bound
+        std::size_t most = 0;
+        for (int who = 0; who < b.residentCount(); ++who) most = std::max(most, b.trace(who).size());
+        std::printf("    [cars] the longest state history kept: %zu (kept at most 48)\n", most);
+        CHECK(most <= 48u);
+    }
     CHECK(standingMoved == 0);
     CHECK(manoeuvreJumped == 0);
     CHECK(turnedRound >= 0);
@@ -258,4 +271,17 @@ TEST_CASE(level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them) {
                 theirs == chosen ? "beside them" : theirs == other ? "lowest numbered" : "another",
                 theirs == chosen ? "yes" : "no", theirs == other ? "yes" : "no");
     CHECK(theirs == chosen);
+    // AND EVERY BUS'S DRIVER IS NOBODY THE BRAIN RUNS (ADR-0749): a person numbered apart from the residents
+    int busTrips = 0, residentsNumbered = 0;
+    world.each<citysim::CityBusRuns, citysim::CityCarBody>([&](engine::Entity, citysim::CityBusRuns&, citysim::CityCarBody& body) {
+        const driving::Driving& d = *sim.drivingV2();
+        const driving::TripId trip = d.tripOf(driving::CarId(body.id));
+        const driving::Trip* t = trip.valid() ? d.trip(trip) : nullptr;
+        if (!t) return;
+        ++busTrips;
+        residentsNumbered += t->person < static_cast<driving::PersonId>(town.b->residentCount()) ? 1 : 0;
+    });
+    std::printf("    [cars] buses on trips %d, their drivers numbered as residents %d\n", busTrips, residentsNumbered);
+    CHECK(busTrips > 0);
+    CHECK(residentsNumbered == 0);
 }

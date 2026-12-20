@@ -659,6 +659,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                     carPaint_.push_back(paint);
                 }
                 body.company = engine::fleetSlotOwner(fleetVM_, v) == "company";   // (ADR-0741)
+                body.service = engine::fleetSlotOwner(fleetVM_, v) == "service";   // (ADR-0750)
                 {   // how it drives, for the new driving model (#248)
                     driving::VehicleClass dc;
                     std::string dErr;

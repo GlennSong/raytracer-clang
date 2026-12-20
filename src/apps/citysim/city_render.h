@@ -317,7 +317,6 @@ public:
     uint64_t keptBakes() const { return keptBakes_; }     // (bakes that kept the prefix, and that baked it anew)
     uint64_t anewBakes() const { return anewBakes_; }
     uint64_t patchedBakes() const { return patchedBakes_; }   // (bakes that kept the prefix and patched it, #364)
-    int taxiVariant() const { return taxiVariant_; }   // the slot the cabs draw as (-1: the fleet has none)
     engine::Entity carGroup() const { return carGroups_.empty() ? engine::Entity{} : carGroups_[0]; }
     engine::Entity pedGroup() const { return pedGroup_; }
     engine::Entity signalGroup(LensColour c) const { return signalGroups_[static_cast<int>(c)]; }

@@ -555,8 +555,8 @@ public:
     Real passClearance() const { return passClearance_; }
 
     // BEGIN A TRIP: `person` drives `car` to `destination`, by the route found from where the car's front is now.
-    // Refused (a null handle) when the car has not been placed, is already on a trip, or the destination is not a
-    // place on the road (an unknown path, or a distance off its ends). Refused too when the destination is on the road
+    // Refused (a null handle) when the car has not been placed, is already on a trip, is a wreck (ADR-0748), or the
+    // destination is not a place on the road (an unknown path, or a distance off its ends). Refused too when the destination is on the road
     // but there is no route there for the car's class: then a NoRoute event is queued for the car (with a null trip).
     // `pullInOffset`: the trip ends in the kerb space that far beside the destination (Trip::pullInOffset; 0: in the lane).
     // `exactLane`: it ends in the destination's own lane (Trip::exactLane; a pull-in always does), not level with it in any

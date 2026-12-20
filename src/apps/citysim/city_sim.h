@@ -321,11 +321,6 @@ struct Agent {
 // so the sim (following distance, colliders) and the renderer (mesh, lift) agree.
 // FireEngine: a fire station's (2026-10-13), stationed in its bays -- never dealt to ordinary traffic, like the bus.
 enum class VehicleType : uint8_t { Sedan, Hatchback, SUV, Pickup, Van, BoxTruck, Bus, FireEngine, Taxi };
-// A SERVICE body is never dealt to ambient traffic or a kerb bay: the fire engine is its station's; the bus and the
-// taxi are the services' (their old driving went with ADR-0460; the bodies stay in the fleet for the new driving's)
-inline bool serviceVehicle(VehicleType t) {
-    return t == VehicleType::Bus || t == VehicleType::FireEngine || t == VehicleType::Taxi;
-}
 
 // A body's physical dimensions (metres) + its type. `length` is the travel axis;
 // car-following keeps cars a bumper apart from THIS, so a longer truck naturally
@@ -334,6 +329,9 @@ struct VehicleBody {
     Real length = 4.2, width = 1.8, height = 1.3;
     VehicleType type = VehicleType::Sedan;
     bool company = false;   // a business's vehicle (vehicles.lua slot owner = "company", ADR-0741): no household's car
+    // A SERVICE'S (owner = "service", ADR-0750: the cabs', a fire station's, the buses'): never dealt to ambient traffic
+    // or a kerb bay. (Was a C++ list of three VehicleTypes.)
+    bool service = false;
 };
 
 // The BUILT-IN fleet: a fixed, deterministic set of body slots. A car takes
@@ -430,7 +428,7 @@ public:
         if (n <= 0) return 0;
         if (ambientBus) return ((i % n) + n) % n;
         const auto usable = [&](int s2) {
-            return !serviceVehicle(fleetBody(s2).type) && (tallest <= 0 || fleetBody(s2).height <= tallest) &&
+            return !fleetBody(s2).service && (tallest <= 0 || fleetBody(s2).height <= tallest) &&
                    !(household && fleetBody(s2).company);
         };
         int count = 0;
@@ -838,9 +836,6 @@ public:
     const driving::Driving* drivingV2() const { return drivingV2_ ? &*drivingV2_ : nullptr; }
     // ...and to place, send and carry cars of its own in (the near tier, city_near.h; ADR-0447). Null under v1.
     driving::Driving* drivingV2Mutable() { return drivingV2_ ? &*drivingV2_ : nullptr; }
-    // WRITTEN BEFORE EACH TICK OF THE NEW MODEL (ADR-0447): where each car physics carries really is (the near tier's
-    // Driving::carriedAt). Empty: nothing. One hook; a second setter replaces the first.
-    void setBeforeDriving(std::function<void(driving::Driving&)> hook) { beforeDriving_ = std::move(hook); }
     // THE NEW MODEL BEGINS (#255, ADR-0453; city_driving.h): reads the rule set `rulesFile` and gives it to the model,
     // then makes `cars` cars that drive round for ever (the level's citysim.cars; city_car.h CityCarRoams), entities of
     // `world` with nobody in them, each numbered by nextCarNumber, drawn as the fleet slot the sim deals that number
@@ -1251,7 +1246,6 @@ private:
     // How long a visit lasts (hours): the activity's minutes, else its kind of site's; drawn from the agent's stream.
     Real visitHours(Agent& a);
     Real jitterHours(Agent& a, Real lo, Real hi);
-    void applyTaxiFraction();
     // WHAT AN AGENT'S DAY IS: its ROLE's table (setRoleCatalog), which the brain runs (ADR-0491)
     const GoalTable& tableFor(const Agent& a) const { return roleTables_[static_cast<std::size_t>(dayRoleOf(a))]; }
     GoalTable& tableFor(const Agent& a) { return const_cast<GoalTable&>(static_cast<const CitySim&>(*this).tableFor(a)); }
@@ -1523,7 +1517,6 @@ private:
     TransitTimetable transit_;
     void rebuildTransit();   // transit_ from the buses' and the trains' (after either is made)
     CityPoses poses_;           // where the bodies are each fixed step (poses())
-    std::function<void(driving::Driving&)> beforeDriving_;   // setBeforeDriving
     // The resident with the agent brain and everything it needs (startBrain; city_brain.h). It reads and moves this
     // sim's agents directly, as the hand-over above does, so it is a friend. Null: none.
     friend class CityBrain;

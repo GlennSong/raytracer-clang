@@ -87,11 +87,8 @@ public:
     bool beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) override;   // beginTrip
     // PUT PART-WAY ALONG (ADR-0518): `car`, not on the road, is placed as `vehicleClass` `fractionDone` of the way along
     // the route from the kerb lane beside `fromSpace` to the one beside `toSpace` (routeBetween, pointAlong), standing,
-    // nobody driving it yet. Where there is no room there (another car), a little further on, kPlaceTries times.
-    // False: no route, or no room at any of them. A car on the road already: true, as it is.
-    static constexpr int kPlaceTries = 5;
-    static constexpr Real kPlaceStep = 10.0;   // m on along the route between tries
-    static constexpr Real kPlaceGap = 3.0;     // m clear of any other car, ahead and behind (driving::roomFor)
+    // nobody driving it yet: the far tier's one raise (driving::putCarAlong, ADR-0747). False: no route, or no room. A
+    // car on the road already: true, as it is.
     bool placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone);
     // THE ROUTE a drive from `fromSpace` to `toSpace` takes (the one placeAlong puts a car on), for a car the clock
     // drives far (ADR-0738). False: a space beside no lane, or no route.

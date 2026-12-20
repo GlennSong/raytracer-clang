@@ -33383,3 +33383,104 @@ them. `leaveEverySpace` is gone (a look-up, not a walk). `occupyForTest`'s phant
 **Checked.** `CityBrain::carsSound` holds the two sides to each other: every space's car stands in that space, off the
 road and not away, and every car standing in a space off the road is that space's car. `level_city_cars_keep_their_rules`
 asks it every second of its six minutes on ci_town: never unsound.
+
+## ADR-0747 — One far tier for buses and household cars; what the space searches and far routes cost
+
+**Why.** Review P2-3, and groundwork for a service layer (#436). Two vehicles go "on the clock" when nobody near watches
+them: a household car whose driver is far (the brain's clock, ADR-0516/0738) and a bus running its line far (the
+timetable's clock, ADR-0574). Each had its own code for the same three things -- where to draw it along its leg, how to
+mark it on the clock, how to put it back on the road part-way -- with the raise's numbers written twice (10 m, 3 m,
+5 tries: `DrivingSkill::kPlace*` and literals in `busTierStep`). The brain side also worked out by hand how much of a
+drive was done (the share of the state's time gone), a question for the machine.
+
+**What changed.**
+- *One pose*: `driving::poseOnClock(route, roads, done, at, heading)`, for both. No route: not drawn moving (a household
+  car is nowhere, as before; a bus stays where it was -- it used to slide in a straight line from its last stop through
+  whatever stood between, and every ci_town bus leg has a route).
+- *One raise*: `driving::putCarAlong(d, car, class, from, to, done)` with `kRaiseStep`, `kRaiseGap`, `kRaiseTries` named
+  once, in trip_places.h. `DrivingSkill::kPlace*` and the bus's literals are gone.
+- *One marking*: `setOnClock(world, e, on, moving)` (city_car.h).
+- *The share done*: `Machine::stateShareDone(a, at)`, asked by `tickFarCars` and `placeAwayCar`.
+What still differs is only what the clock is: the brain's state for a car, the line's timetable for a bus. A service
+layer would own the second.
+
+**Measured (P2-6, P2-7; `CityBrainCost::spaceSearches`, `farDriveRoutes`).** On ci_town:
+- Space searches (`spacesFor`, which walks every street through `kerbSpacesNear`): everyone near, six minutes, 346
+  searches, 48.9 ms in all, 0.14 ms each, the worst 1.24 ms. Most far, five minutes: 334, 44.7 ms, worst 0.39 ms.
+- Far drives' routes (one a leg, not one a tick): 15 in five minutes, 1.3 ms in all, the worst 0.20 ms.
+Neither is worth a change at this size. **Owed:** the same numbers on island_8 (113k people, far more streets: a search
+walks all of them), before deciding on a spatial index for `kerbSpacesNear`.
+
+**Also.** `level_city_brain_runs_every_household`'s far-tier check counted a car away and drawn as a fault; since
+ADR-0738 a far drive is drawn on the clock along its route, so the check was red at its nightly five minutes. It now
+counts a car away and drawn *not* on the clock.
+
+## ADR-0748 — Wrecks are nobody's; a drive is never priced into another's driveway; state histories are bounded
+
+Three small findings of the 2026-12-20 review (P2-5, P2-9, P2-8).
+
+**A wreck is nobody's to take (P2-5).** A crashed car stands where it crashed for `wreck_seconds` (30 s) until the
+driving clears it. In that time `Driving::beginTrip` accepted it, and the brain offered it (`carStanding`,
+`carFreeFor`), so a household member could claim the wreck and drive it off; when its time was up `towAway` parked a
+car the driving still had on a trip. Now `beginTrip` refuses a wreck, the brain offers none (`Impl::wreck`), and a
+crash no longer counts as a driver leaving a car in a lane (`leftInLane`, which should be none). Checked: the
+driving's `crash_1` case now begins a trip for one of its wrecks and is refused (before: the wreck set off, and was never
+cleared); brain_lab's crash case holds `leftInLane == 0` while the wreck stands.
+
+**A plan is priced at a space the car may use (P2-9).** `spacesFor` offers a house's driveway first at its own door,
+whoever is asking; `kerbNear` (the space a plan prices a drive to) took it as it came, so a visitor's drive to a house
+was priced as parking in that house's private driveway, at no walk -- until nearing or parking moved it, or it ended in
+`cannot_park`. `kerbNear` now takes the nearest the car may be left in (`drivewayIsFor`). `carsSound` checks that no
+drive still to come ends in another household's driveway. (ci_town's six-minute run had no such visit before the fix
+either; the check is a guard.)
+
+**Each person keeps their last 32 states (P2-8).** `CityBrain::trace` kept every state each person ever entered: 30-60
+a sim day, 16 bytes each -- 50-100 MB a sim day on the island. It now keeps the last `kTraceKept` (32), trimmed once
+past 48. Tests read at most a dozen; the screen reads the last 8. ci_town after six minutes: the longest kept is 7.
+
+## ADR-0749 — The host's own drivers are numbered apart from the residents
+
+**Why.** The docs writer's note on the review. The driving gives each driver their habits -- speed, patience, the gap
+kept -- from who they are (`personalValue(setting, person)`). A resident's drives carry their brain number (0, 1, 2,
+...); a roaming car's or a bus's carried its car number, from the same small numbers. So resident 5 and car 5's driver
+drove exactly alike. Events are routed by car, not by person, so nothing else mixed them up.
+
+**What changed.** `ownDriver(car)` = `kOwnDriverPersons | car` (1 << 32 above the residents) for every trip and draw the
+host makes for its own cars (city_driving.h). Checked: on ci_town every bus on a trip has a driver numbered apart from
+the residents. The roaming cars' draws moved with it, so the crowd's pins move (re-pinned at the end of this sweep).
+
+## ADR-0750 — The review's small findings: service vehicles are data, the parking defaults agree, dead code gone
+
+The P3 findings of the 2026-12-20 review and the docs writer's notes, in one place: what was fixed, and what is owed.
+
+**Fixed.**
+- *Service vehicles are data (kinds are data).* Which fleet bodies are never dealt to ambient traffic -- the cab, the
+  fire engine, the buses -- was a C++ list of three `VehicleType`s (`serviceVehicle`). It is now the fleet slot's
+  `owner = "service"` in vehicles.lua, read beside ADR-0741's `owner = "company"` into `VehicleBody::service`.
+- *The parking defaults agree.* households.h defaulted to reach 400 m, the 64 nearest, residents' share 1.0;
+  people.lua says 600, 512, 0.75. The C++ defaults are now people.lua's, so a table missing a field means the same.
+- *A car refused at the end of its driveway tells its driver (P3-11).* A car backing out whose place in the lane was
+  refused tried again every tick for ever, its driver never told. It now waits there like any car waiting for room
+  (`waitingSince`), which reaches the driver as `blocked`; counted as `backOutRefused` (should be none).
+- *The brain never puts down a car the player holds (P3-7).* `takeSpace` refuses an outsider's car, as the drive
+  skill already did.
+- *A crash is not a car left in a lane (P3-3)* -- ADR-0748.
+- *Dead code deleted:* `CitySim::setBeforeDriving` and its hook (nobody set it), the `applyTaxiFraction` declaration
+  (no definition), `CityRenderSystem::taxiVariant()` (no caller). `Driving::placeHold`/`releaseHold` stay: the driving's
+  own tests use them.
+- *Stale comments:* brain_states.h (the bus states are built), city_brain.h (cars turn in and back out along a path;
+  a comment on the wrong counter), city_car.h (no "old sim's" cars), the orientation page (the far tier, ADR-0747).
+
+**Owed, with why.**
+- P3-1 `FrontPoints::of(c)` sets the car's length as hidden state for the later kerb-lane calls; passing the length
+  through `kerbLane`/`kerbOffset` touches every caller of the KerbLanes interface. P3-2 `DrivingSkill::vehicleClass_`
+  (a single class, a path the city never takes) goes with it.
+- P3-4 leftover diagnostics (`staleWalks`, `RT_PLANS_ONE_BY_ONE`, the `kTestCar` hook): each needs Glenn's word on
+  whether it still earns its place.
+- P3-5 kinds and numbers named in C++ (`"hospital"`, `"rail"`, the manoeuvre speeds and distances): a data move with
+  vehicle and place data, not a sweep for this review.
+- P3-6 start-up matches dealt spaces by display name, and P3-8 `tickChoice` blacklisting a place after one failure
+  (a design call on brain.lua's own `no_way` retry).
+- P3-9/P3-10 per-tick walks over every household car and the per-tick sorts in `BusRiders`/`ownCars`: measured
+  small at ci_town; to measure on the island with the far-tier timers (ADR-0747).
+- The `Lab*` names for the real city's World and skills, and anything needing a lots-tag bump.

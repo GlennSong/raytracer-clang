@@ -257,7 +257,7 @@ bool DrivingHost::putDown(driving::Driving& d, engine::Entity e, Real room) {
         bus->standing = false;
     } else {
         const driving::TripPlacing p = driving::putCarSomewhere(d, placesFor(d, body.vehicleClass), car, body.vehicleClass,
-                                                                room, seed_, driving::PersonId(body.id), roams.startDraws,
+                                                                room, seed_, ownDriver(body.id), roams.startDraws,
                                                                 kPlaceTries);
         if (!p.done) {
             ++counts_.noRoomYet;
@@ -320,7 +320,7 @@ bool DrivingHost::sendOn(driving::Driving& d, engine::Entity e) {
         // A BUS drives to the stop it is bound for
         driving::PathPoint to;
         const driving::TripId trip = busStopPoint(d, bus->line, bus->stop, to)
-                                         ? d.beginTrip(driving::CarId(body.id), driving::PersonId(body.id), to, 0,
+                                         ? d.beginTrip(driving::CarId(body.id), ownDriver(body.id), to, 0,
                                                        /*exactLane=*/true)   // (it calls at the stop, beside the kerb)
                                          : driving::TripId();
         if (!trip.valid()) {
@@ -336,7 +336,7 @@ bool DrivingHost::sendOn(driving::Driving& d, engine::Entity e) {
         return true;
     }
     const driving::TripPlacing p = driving::sendCarSomewhere(d, placesFor(d, body.vehicleClass), driving::CarId(body.id),
-                                                             driving::PersonId(body.id), seed_, roams.tripDraws,
+                                                             ownDriver(body.id), seed_, roams.tripDraws,
                                                              kPlaceTries);
     counts_.routesNotFound += p.noRoute;
     if (!p.done) {
@@ -503,7 +503,7 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
             --counts_.placed;
         }
         runs.far = true;
-        carWorld_->add<CityCarOnClock>(e);
+        setOnClock(*carWorld_, e, true);
         runs.legClock = busLegClock(runs.line, prev);
         // standing (or never put down: standing at the stop it starts from) the dwell left; driving, the leg's clock
         // less the time it has driven
@@ -534,16 +534,18 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
             ++counts_.busFarCalls;
         }
     }
-    // where the clock has it: at its stop, or that share of the way along its leg's route (drawn there, ADR-0574; no
-    // route known: in a straight line from the last stop)
+    // where the clock has it: at its stop, or that share of the way along its leg's route -- drawn there as a far
+    // household car is (the far tier's one pose and marking, ADR-0747). A leg with no route (busLineProblems names
+    // it): it stays where it was. (Until ADR-0747 it slid in a straight line from the last stop, through whatever
+    // stood between.)
     const uint32_t from = (runs.stop + n - 1) % n;
     const Real done = runs.standing || runs.legClock <= 0 ? Real(1) : std::clamp(1 - runs.clockLeft / runs.legClock, Real(0), Real(1));
-    const Vec2 a = stopAt(from), b = stopAt(runs.stop);
-    Vec2 at = a + (b - a) * done, heading = b - a;
-    if (CityCarOnClock* clock = carWorld_->get<CityCarOnClock>(e)) clock->moving = !runs.standing;
-    if (const driving::Route* r = runs.standing ? nullptr : busLegRoute(runs.line, from)) {
-        driving::poseAlong(*r, *d.roads(), done * r->metres, at, heading);
-    } else if (runs.standing) {
+    Vec2 at = carPosition(t), heading = carHeading(t);
+    setOnClock(*carWorld_, e, true, !runs.standing);
+    if (!runs.standing) {
+        if (const driving::Route* r = busLegRoute(runs.line, from); r && d.roads()) driving::poseOnClock(*r, *d.roads(), done, at, heading);
+    } else {
+        at = stopAt(runs.stop);
         // (standing at its stop: pointing as it drove in, along the stop's lane)
         const BusStopAt& sb = busStopAt(d, runs.line, runs.stop);
         if (sb.valid && d.roads() && sb.lane.path.index < d.roads()->paths.size()) {
@@ -565,14 +567,14 @@ bool DrivingHost::busTierStep(driving::Driving& d, engine::Entity e, CityBusRuns
     if (runs.standing) {
         put = driving::roomFor(*d.roads(), d.pathLists(), pb, length, kStartRoom) && d.placeCar(car, body.vehicleClass, pb);
     } else {
-        put = driving::putCarAlong(d, car, body.vehicleClass, pa, pb, done, 10.0, 3.0, 5);
+        put = driving::putCarAlong(d, car, body.vehicleClass, pa, pb, done);   // (the far tier's one raise, ADR-0747)
     }
     if (!put) {
         ++counts_.busRaiseWaited;
         return true;
     }
     runs.far = false;
-    carWorld_->remove<CityCarOnClock>(e);
+    setOnClock(*carWorld_, e, false);
     --counts_.busesFar;
     ++counts_.busRaised;
     ++counts_.placed;

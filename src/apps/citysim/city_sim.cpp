@@ -3190,7 +3190,6 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
     // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
     // each is into its agent); with none handed over it ticks an empty world.
     if (drivingV2_) {
-        if (beforeDriving_) beforeDriving_(*drivingV2_);   // (where the cars physics carries really are: ADR-0447)
         {   // (walkers waiting at a kerb call the lights that answer the traffic: ADR-0729)
             std::vector<uint32_t> waiting;
             for (const Agent& a : agents_)

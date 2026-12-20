@@ -2737,7 +2737,8 @@ bool Driving::removeCar(CarId id, std::string* why) {
 
 TripId Driving::beginTrip(CarId car, PersonId person, const PathPoint& destination, Real pullInOffset, bool exactLane) {
     Car* placed = findPlaced(car);
-    if (!placed || tripOfCar_.count(car) != 0 || !onRoad(destination)) return TripId{};
+    // (a wreck stands where it crashed until it is cleared: nobody drives it off, ADR-0748)
+    if (!placed || tripOfCar_.count(car) != 0 || wrecks_.count(car) != 0 || !onRoad(destination)) return TripId{};
     exactLane = exactLane || pullInOffset != 0;
     Route route = routeFor(*placed, destination, exactLane);
     if (!route.found) {
