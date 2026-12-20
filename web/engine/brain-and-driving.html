@@ -1,0 +1,800 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>People and Their Cars: the Brain and the Driving — How the Engine Works</title>
+  <link rel="stylesheet" href="engine.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="nav"><a href="index.html">← How the engine works</a> · <a href="../index.html">scenes</a></div>
+  <h1>People and their cars: the brain and the driving</h1>
+  <p class="lede">Every resident has a small record and a table of states that says what they do next. When their
+    plan says "drive", the city hands their household's car to a driving library that knows nothing about people:
+    it only moves cars along lanes by rules written as data. Near the player both run in full; far away a clock
+    stands in for them, and the car is drawn along its route.</p>
+
+  <p>This page is a map of what exists in December 2026, written before a "service layer" (delivery trucks, mail
+    carriers, patrol cars, built the way the bus is) is planned. It replaces the driving and car parts of the older
+    pages <a href="citysim.html">The living city</a> and <a href="vehicles.html">Vehicles</a>, which describe the
+    driving that was deleted in November. The road model the cars drive on is on <a href="roads.html">The road
+    network</a>.</p>
+
+  <h2>The problem</h2>
+  <p>A city of thousands of people should look as if each one has a reason to be
+    where they are. Someone who drove to work has to drive home. Their car has to be somewhere when they are not in it:
+    in a kerb space, a driveway, a car park. Two people in one household cannot both take the one car. On the road,
+    cars have to follow, give way, change lanes and park without anything refereeing them, and the same seed has to
+    give the same city every run.</p>
+  <p>Cost is the other half. Driving every car in the city through junctions every tick is too slow on the island, and
+    most of it is out of sight anyway. So there are two levels of detail: <b>near</b> the player, a car is on the road
+    and drives; <b>far</b> away, the clock says how far along its trip it is.</p>
+
+  <h2>The shape: a brain, a city, a driving library, a road</h2>
+  <p>Four layers, each of which only calls the one below it, plus the parts that draw and collide:</p>
+  <div class="diagram">
+    <svg viewBox="0 0 880 570" role="img" aria-label="Structure: the agent brain library on top, fed by data files; the city glue (CityBrain, DrivingHost, car entities) below it; the driving library below that; the road model at the bottom. The drawing, physics boxes and riders sit at the side.">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#6f8fb0"/></marker></defs>
+      <g font-family="system-ui, sans-serif" font-size="13" text-anchor="middle">
+        <!-- row 1: the brain and its data -->
+        <rect x="20" y="34" width="500" height="116" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="270" y="58" fill="#cfe4ff">The agent brain · src/apps/citysim/brain/</text>
+        <text x="270" y="80" fill="#93a6ba" font-size="12">Machine: a 120-byte record per person; states and events from brain.lua</text>
+        <text x="270" y="99" fill="#93a6ba" font-size="12">TripPlanner: prices each way of travel.lua; the cheapest wins</text>
+        <text x="270" y="118" fill="#93a6ba" font-size="12">asks through interfaces: World, WalkSkill, DriveSkill, RideSkill</text>
+        <text x="270" y="137" fill="#93a6ba" font-size="12">near: skills move the body · far: the clock stands in for them</text>
+        <rect x="560" y="34" width="300" height="116" rx="9" fill="#131a24" stroke="#e6c07b"/>
+        <text x="710" y="58" fill="#cfe4ff">Data · assets/scripts/</text>
+        <text x="710" y="80" fill="#93a6ba" font-size="12">brain.lua: states, events, verbs</text>
+        <text x="710" y="99" fill="#93a6ba" font-size="12">travel.lua: ways of travelling</text>
+        <text x="710" y="118" fill="#93a6ba" font-size="12">people.lua: cars owned, parking, outing</text>
+        <text x="710" y="137" fill="#93a6ba" font-size="12">rules/lab.lua: how drivers drive</text>
+        <line x1="558" y1="92" x2="524" y2="92" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <!-- row 2: the city glue -->
+        <rect x="20" y="200" width="300" height="120" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="170" y="224" fill="#cfe4ff">CityBrain · city_brain.cpp</text>
+        <text x="170" y="246" fill="#93a6ba" font-size="12">the World: cars, spaces, holds, outings</text>
+        <text x="170" y="264" fill="#93a6ba" font-size="12">skills: LabWalk, LabRide, LabDrive</text>
+        <text x="170" y="282" fill="#93a6ba" font-size="12">LabDrive wraps brain::DrivingSkill</text>
+        <text x="170" y="300" fill="#93a6ba" font-size="12">driveways by hand; far drives by clock</text>
+        <rect x="360" y="200" width="240" height="120" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="480" y="224" fill="#cfe4ff">DrivingHost</text>
+        <text x="480" y="246" fill="#93a6ba" font-size="12">city_driving.cpp: ticks the driving</text>
+        <text x="480" y="264" fill="#93a6ba" font-size="12">sends roaming cars and buses</text>
+        <text x="480" y="282" fill="#93a6ba" font-size="12">copies poses into car entities</text>
+        <text x="480" y="300" fill="#93a6ba" font-size="12">passes on households' events</text>
+        <rect x="640" y="200" width="220" height="120" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="750" y="224" fill="#cfe4ff">Car entities · city_car.h</text>
+        <text x="750" y="246" fill="#93a6ba" font-size="12">CityCarBody, CityCarLink</text>
+        <text x="750" y="264" fill="#93a6ba" font-size="12">CityCarKept (a household's)</text>
+        <text x="750" y="282" fill="#93a6ba" font-size="12">CityCarOnLane / CityCarOnClock</text>
+        <text x="750" y="300" fill="#93a6ba" font-size="12">CityCarRoams, CityBusRuns</text>
+        <line x1="170" y1="150" x2="170" y2="196" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="180" y="178" fill="#93a6ba" font-size="12" text-anchor="start">skills carried out, world asked</text>
+        <line x1="358" y1="262" x2="324" y2="262" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="340" y="252" fill="#93a6ba" font-size="11">events</text>
+        <line x1="600" y1="262" x2="636" y2="262" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="620" y="252" fill="#93a6ba" font-size="11">poses</text>
+        <!-- row 3: the driving library, and what draws -->
+        <rect x="20" y="370" width="580" height="96" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="310" y="394" fill="#cfe4ff">The driving library · src/apps/driving/</text>
+        <text x="310" y="416" fill="#93a6ba" font-size="12">Driving::tick: plan (notice, then decide), settle claims, move, crashes</text>
+        <text x="310" y="435" fill="#93a6ba" font-size="12">trips in: placeCar, beginTrip, changeDestination, endTrip</text>
+        <text x="310" y="454" fill="#93a6ba" font-size="12">events out: Parked, NoRoute, CannotPark, Crashed ... · links engine_core only</text>
+        <rect x="640" y="370" width="220" height="96" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="750" y="394" fill="#cfe4ff">Drawn and felt</text>
+        <text x="750" y="416" fill="#93a6ba" font-size="12">CityPoses, then the renderer</text>
+        <text x="750" y="435" fill="#93a6ba" font-size="12">a kinematic box per drawn car</text>
+        <text x="750" y="454" fill="#93a6ba" font-size="12">the player's car: a Jolt Vehicle</text>
+        <line x1="110" y1="320" x2="110" y2="366" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="118" y="348" fill="#93a6ba" font-size="12" text-anchor="start">place, begin, park</text>
+        <line x1="440" y1="320" x2="440" y2="366" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="432" y="348" fill="#93a6ba" font-size="12" text-anchor="end">tick, roamers' trips</text>
+        <line x1="540" y1="366" x2="540" y2="324" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="548" y="348" fill="#93a6ba" font-size="12" text-anchor="start">events</text>
+        <line x1="750" y1="320" x2="750" y2="366" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <!-- row 4: the road model, riders and trains -->
+        <rect x="20" y="500" width="580" height="54" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="310" y="522" fill="#cfe4ff">The road model · RoadModel and its lane level</text>
+        <text x="310" y="542" fill="#93a6ba" font-size="12">lanes, connectors, crossing points, kerb spaces, driveways, bus stops, crosswalks</text>
+        <rect x="640" y="500" width="220" height="54" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="750" y="522" fill="#cfe4ff">Riders and trains</text>
+        <text x="750" y="542" fill="#93a6ba" font-size="12">BusRiders, TrainRiders, RailSim</text>
+        <line x1="310" y1="466" x2="310" y2="496" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar)"/>
+        <text x="318" y="486" fill="#93a6ba" font-size="12" text-anchor="start">asks</text>
+      </g>
+    </svg>
+  </div>
+  <p class="cap">Who calls whom. The brain library knows no city: it asks a <code>World</code> and its skills, which
+    <code>CityBrain</code> implements. The driving library knows no people: it moves cars by
+    <code>rules/lab.lua</code> and reports events, which <code>DrivingHost</code> drains and passes on. Every car is
+    one ECS entity whose components say whose it is and who moves it. The ride skill hands people to
+    <code>BusRiders</code> and <code>TrainRiders</code>.</p>
+
+  <p>One rule holds the layers apart. The driving library links <code>engine_core</code> only and includes nothing from
+    the city sim, the renderer, the entity world, physics or Lua; <code>tests/test_driving.cpp</code> checks the
+    includes of every file in it. The brain library is the same way round: it names no state, no event and no way of
+    travelling in C++. Those are rows of <code>brain.lua</code> and <code>travel.lua</code>. The city glue is where
+    the two meet, and it is the biggest file of the three: <code>city_brain.cpp</code> is 4,704 lines.</p>
+
+  <h2>The brain: a person's day as states</h2>
+  <p>Each person the brain runs has one fixed-size record. It holds what they want (an <b>intent</b>: be at this
+  place), how they will get there (a <b>plan</b> of up to eight <b>legs</b>, each one way of travelling: walk to the
+  car, drive, walk to the door), and the one thing they are doing this moment (a <b>state</b>). Plain data, no heap,
+  so the island's hundreds of thousands fit in one array and hash byte for byte:</p>
+  <div class="code">
+    <div class="hd"><span>AgentBrain: one person's whole brain, 120 bytes, plain data</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/brain/brain_record.h#L69-L100">src/apps/citysim/brain/brain_record.h</a></div>
+<pre>struct AgentBrain {
+    <span class="c">// ---- PLAN: up to eight legs, and no route (a route is found when its leg begins and belongs to the skill) -------</span>
+    uint32_t legEnd[kMaxLegs];       <span class="c">// where each leg ends (a PlaceRef's id)</span>
+    uint32_t legUse[kMaxLegs];       <span class="c">// low 8 bits: the way; high 24: the vehicle or line it uses (kNoHandle: none)</span>
+    uint16_t legSeconds[kMaxLegs];   <span class="c">// each leg's planned whole seconds, so a far person needs no route to know when</span>
+                                     <span class="c">// a leg ends</span>
+    <span class="c">// ---- INTENT: what the person wants ---------------------------------------------------------------------------</span>
+    uint32_t intentTarget;           <span class="c">// the place it is about (a PlaceRef's id)</span>
+    BrainTime intentBegan;
+    <span class="c">// ---- DOING: the one thing they are doing this moment ------------------------------------------------------------</span>
+    BrainTime stateEntered;
+    BrainTime stateDue;              <span class="c">// when it is due to end; kNever when that is not known</span>
+    StatePayload payload;
+    <span class="c">// ---- WHERE THE PLAN BEGAN, and where the person is while not travelling: plan x and z in whole centimetres. The</span>
+    <span class="c">// first leg has no leg before it to say where it starts, and a far person part-way along it is placed from here.</span>
+    int32_t originX, originZ;
+    <span class="c">// ---- HAS -------------------------------------------------------------------------------------------------------</span>
+    uint32_t car;                    <span class="c">// the household's car (a CarRef's id; kNone: none). Shared: whoever reaches it</span>
+                                     <span class="c">// first takes it</span>
+    uint16_t ruledOut;               <span class="c">// ways a leg of which failed while following this intent: bit i for way i</span>
+    IntentKind intentKind;
+    StateId state;
+    uint8_t legCount : 4;            <span class="c">// legs in the plan (0 to 8)</span>
+    uint8_t legNow : 4;              <span class="c">// the leg under way; equal to legCount when the plan is done</span>
+    uint8_t traits;                  <span class="c">// bit i: has travel.lua traits[i] (a board, a scooter)</span>
+    StateId heldState;               <span class="c">// in a state that holds: the state that was interrupted (kNoId: none)</span>
+    uint8_t detail;                  <span class="c">// a Detail</span>
+
+    WayId legWay(int leg) const { return static_cast&lt;WayId&gt;(legUse[leg] &amp; 0xFFu); }
+    uint32_t legHandle(int leg) const { return legHandleOf(legUse[leg]); }
+    bool travelling() const { return legNow &lt; legCount; }
+};</pre>
+  </div>
+  <p>A leg stores where it ends, which way it uses (and which car or bus line), and its planned seconds. That last number
+    is what makes far people cheap: a far person needs no route to know when a leg is over. The household's car is
+    stored as a number; "shared: whoever reaches it first takes it".</p>
+
+  <h3>States and events are data</h3>
+  <p><code>brain.lua</code> lists the intents, the events (reports from a skill such as <code>arrived</code> or
+    <code>parked</code>, and interruptions such as <code>vehicle_gone</code>), and the states. Each state row says
+    which skill it asks, what ends it (an event, the skill's report, or the clock), and what each event leads to:
+    another state, or one of the machine's verbs (<code>next_leg</code>, <code>replan</code>,
+    <code>replan_without</code>, <code>redirect</code>, <code>resume</code> ...). These are the three states a car leg
+    goes through:</p>
+  <div class="code">
+    <div class="hd"><span>brain.lua: the three states of a car leg, as rows of data</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/assets/scripts/brain.lua#L164-L185">assets/scripts/brain.lua</a></div>
+<pre>    { name = "pulling_out", label = "getting into the car", group = "travelling", skill = "drive", ends = "clock",
+      clock = "done", where = "leg_start",
+      on = { done = "driving" } },
+    <span class="c">-- `parked` is the driving's word for "stopped at the destination, in the lane beside the space". A new intent at</span>
+    <span class="c">-- the wheel redirects the drive. `blocked` (raised here when the car has waited its way's set_off_wait_minutes</span>
+    <span class="c">-- for a clear lane to leave its space into) is answered by the failed-leg rule: plan again without the car</span>
+    <span class="c">-- LATE AT THE WHEEL (a check-in; the ci_town car that drove 15 min on a 5.4 min plan): the trip is planned again</span>
+    <span class="c">-- from where the car is, the car kept, and the driving routes again to wherever it now ends. Half again the plan's</span>
+    <span class="c">-- time and two minutes: an ESTIMATE</span>
+    { name = "driving", label = "driving", group = "travelling", skill = "drive", ends = "skill", clock = "parked",
+      where = "along_leg", late = { factor = 1.5, slack_seconds = 120, again_seconds = 180 },
+      <span class="c">-- NEARING THE END: the space is chosen 150 m out (an ESTIMATE: about a block, near enough that what is free now</span>
+      <span class="c">-- is what will be free on arrival, far enough to turn for another)</span>
+      near = { metres = 150 },
+      on = { parked = "parking", crashed = "crashed", new_intent = "redirect", running_late = "redirect",
+             nearing = "choose_space" } },
+    <span class="c">-- beside the space: take it if it is still free, then the way's end minutes. Taken, and another space near the</span>
+    <span class="c">-- door is free: drive on to that one (the leg now ends there). Taken, and none: `cannot_park`, the failed-leg rule.</span>
+    <span class="c">-- (A new intent waits until they are out of the car: it is delivered again to the walk that follows.)</span>
+    { name = "parking", label = "parking and getting out", group = "travelling", skill = "drive", ends = "clock",
+      clock = "done", where = "leg_end",
+      on = { done = "next_leg", space_taken = "driving" } },</pre>
+  </div>
+  <p>What a state <i>does</i> is a handful of C++ functions registered under its name in
+    <code>brain_states.cpp</code> (enter, exit, step, retarget, how long it lasts). Loading refuses a state in the data
+    with no functions, and functions with no state. A few states are in the data but not built: <code>boarding</code>,
+    <code>alighting</code> (done inside <code>waiting</code> and <code>riding</code>), <code>hailing</code> (a cab),
+    <code>working_post</code> and <code>asleep</code>. The <code>late</code> and <code>near</code> rows are the "fluid
+    days" check-ins: a driver still driving at 1.5 times the plan's time plus two minutes is sent
+    <code>running_late</code>, and the trip is planned again from where the car is (ADR-0690), and one 150 m from the end chooses the actual
+    parking space then (ADR-0692).</p>
+
+  <h3>Planning a trip: the ways of travelling</h3>
+  <p><code>travel.lua</code> has one row per way: walk, car, skateboard, scooter, bus and train. The trip planner
+    (<code>trip_plan.h</code>, wrapped as the brain's <code>TripPlanner</code>) turns every way the person could use
+    into an option of legs, prices each in weighted minutes (rain, cold, heat, shopping carried and the person's own
+    pace all weigh, ADR-0610, 0727, 0733), and takes the cheapest. A car leg is priced by the driving's own route
+    (<code>Driving::routeBetween</code>), so the planner and the driver agree on the road. A car is only offered if the
+    household has one free (<code>World::carOffered</code>), and the drive aims at the kerb space nearest the door,
+    free or not, because nobody knows what is free until they get there (ADR-0713).</p>
+  <p>Planning is the expensive part, so it is rationed. Everyone wanting to plan waits in one queue, near people first,
+    and each tick serves turns until a budget is spent: <code>plan_budget_ms = 2.4</code>, each turn counted at the
+    measured estimate of 0.22 ms rather than timed, so a run plans the same on any machine (ADR-0529, ADR-0689). The
+    plans of one tick are made at once on the job pool (ADR-0560).</p>
+
+  <h3>Skills: what the brain asks of the world</h3>
+  <p>A <b>skill</b> is whatever moves a body. The brain asks it to begin something and waits for a report, which comes
+    back as an event. There are three interfaces (<code>WalkSkill</code>, <code>DriveSkill</code>,
+    <code>RideSkill</code>) and one <code>World</code> that answers questions: where a place is, where the household's
+    car stands and whether it is free, the kerb space near a door, the next free one, the time. One object of each
+    serves the whole crowd. The drive skill is the one a service vehicle would also need:</p>
+  <div class="code">
+    <div class="hd"><span>DriveSkill: what the brain may ask of whoever drives</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/brain/brain_skills.h#L59-L74">src/apps/citysim/brain/brain_skills.h</a></div>
+<pre>class DriveSkill {
+public:
+    virtual ~DriveSkill() = default;
+    <span class="c">// placeCar: the car is put on the road in the kerb lane beside the space it stands in. False: it cannot be.</span>
+    virtual bool pullOut(CarRef car, PlaceRef space) = 0;
+    <span class="c">// beginTrip: `person` drives `car` to the kerb lane beside `toSpace`. With `fractionDone` above 0 (a person raised</span>
+    <span class="c">// from far part-way through the drive from `fromSpace`) the car is first put that far along. False: no route.</span>
+    virtual bool beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) = 0;
+    <span class="c">// endTrip: stop driving where the car is; no report follows. Harmless for a car on no trip.</span>
+    virtual void endTrip(CarRef car) = 0;
+    <span class="c">// removeCar: the car leaves the lane for `space` and stands in it.</span>
+    virtual void park(CarRef car, PlaceRef space) = 0;
+    <span class="c">// changeDestination (ADR-0442): the trip `car` is on (or is waiting to set off on) now ends in the kerb lane beside</span>
+    <span class="c">// `toSpace`, by the route from where the car is. False: it cannot be (no trip, or no route there: then the trip</span>
+    <span class="c">// keeps its old end, and no report follows).</span>
+    virtual bool changeDestination(CarRef car, PlaceRef toSpace) = 0;</pre>
+  </div>
+  <p>In the city, the drive skill is two layers. <code>brain::DrivingSkill</code> (<code>brain_driving.cpp</code>) maps
+    each call onto the driving library's front door, one for one, and turns the driving's events into the brain's.
+    <code>CityBrain::Impl::LabDrive</code> wraps it with what a real car needs: getting the person into the seat,
+    waiting in the space until the lane beside is clear, driving into a driveway by hand. (The <code>Lab</code> prefix
+    on <code>LabWorld</code>, <code>LabWalk</code>, <code>LabDrive</code> and <code>LabRide</code> is left over from the
+    one-resident brain lab; they run every city now.)</p>
+
+  <h2>The city side: who owns a car, and where it stands</h2>
+  <p><b>Who owns one.</b> Households are drawn from the city's real dwellings (<code>households.h</code>,
+    <code>planHouseholds</code>), and the cars a household owns are drawn by its kind of home from
+    <code>people.lua</code> <code>cars</code> (UK census shares, then raised for flats by Glenn's choice in ADR-0737).
+    A car is made only if it gets a place to stand at load. Its body is dealt from the fleet, skipping buses, taxis,
+    the fire engine (<code>serviceVehicle</code>), company vehicles (<code>owner = "company"</code>, ADR-0741) and, for
+    a garage stall, anything taller than the deck's headroom (ADR-0740). Nobody in a household is given the car: a plan
+    prices it only if it is free that moment, and whoever reaches it first takes it (ADR-0443).</p>
+  <p><b>Where it stands.</b> Every place a car can stand is a <i>place</i> the brain can hold
+    (<code>brain::RoadPlaces</code>), and every one of them is stated in the road model, not guessed:</p>
+  <table>
+    <tr><th>Where</th><th>In the road model</th><th>How a car gets in and out</th></tr>
+    <tr><td>Kerb space</td><td><code>KerbSpace</code> beside a street (ADR-0439)</td><td>The driving pulls out of it and
+      into it along a lane-change curve (<code>placeCarInSpace</code>, <code>Trip::pullInOffset</code>)</td></tr>
+    <tr><td>House driveway</td><td><code>ModelDriveway</code>, one household's (ADR-0731)</td><td>Off the road: the brain
+      turns it in nose first and backs it out along a smoothed line (<code>tickManoeuvres</code>); the garage door is
+      raised for it</td></tr>
+    <tr><td>Car park stall</td><td><code>ModelDriveway</code> with <code>shared = true</code> (ADR-0732)</td><td>The
+      same manoeuvre, through the gate and down the aisle</td></tr>
+    <tr><td>Garage stall</td><td>A shared <code>ModelDriveway</code> with heights and headroom (ADR-0736, 0740)</td>
+      <td>The same, up the ramps deck by deck; the car carries <code>CityCarOnDeck</code></td></tr>
+  </table>
+  <p><b>The one table of spaces.</b> <code>CityBrain::Impl</code> keeps which car is in which space
+    (<code>occupant</code>) and which space is held for which driver (<code>held</code>, from when the space is chosen
+    nearing the door until they park). Everything else the brain knows about a car is on the car's entity, in
+    <code>CityCarKept</code>: where it stands, who holds it, whose outing it is on, and its phase (ADR-0455):</p>
+  <div class="code">
+    <div class="hd"><span>CityCarPhase: what a household's car is doing</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/city_car.h#L101-L115">src/apps/citysim/city_car.h</a></div>
+<pre>enum class CityCarPhase : uint8_t {
+    Standing,         <span class="c">// in a kerb space, or left standing in a lane</span>
+    WaitingForRoom,   <span class="c">// in its space, its driver aboard, waiting for the kerb lane to be clear</span>
+    OnRoad,           <span class="c">// the driving's (pulling out of its space and into one included: on the driving's curve)</span>
+    <span class="c">// DRIVEN BY THE CLOCK (ADR-0516): its holder is far and on a leg by car, so the brain's clock stands for the drive.</span>
+    <span class="c">// It is in no kerb space (the one it left is free) and not on the road: nowhere, not drawn and not seen</span>
+    <span class="c">// (carNowhere). It stands again when the drive ends: in the leg's space as parking begins, or, the drive given up,</span>
+    <span class="c">// in the free space nearest where the clock had it.</span>
+    Away,
+    <span class="c">// A HOUSE'S DRIVEWAY (ADR-0731): off the road, driven by the brain along the way between the lane before the</span>
+    <span class="c">// driveway and its stall (CityBrain::Impl::tickManoeuvres): nose first in from the lane, or backing out to it (its</span>
+    <span class="c">// driver aboard, giving way to the street before its rear is in the lane; on the road once it is in it).</span>
+    TurningIn,
+    BackingOut,
+};</pre>
+  </div>
+  <p><b>The outing.</b> From leaving home to getting back is one outing (ADR-0714). A car parked on any trip but the one
+    home stays on its driver's outing: until they bring it home, every trip of theirs that is not a short hop
+    (800 m on foot) is made in it, and nobody else in the household may take it. This is why someone who drove to work
+    drives home.</p>
+
+  <h2>The life of one car trip</h2>
+  <div class="diagram">
+    <svg viewBox="0 0 880 330" role="img" aria-label="A car trip in three rows over time. The brain goes walking, pulling_out, driving, parking, walking. The car goes Standing, WaitingForRoom, OnRoad, Standing. The driving places the car, runs a trip, reports Parked and removes it.">
+      <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+        <path d="M0,0 L10,5 L0,10 z" fill="#6f8fb0"/></marker></defs>
+      <g font-family="system-ui, sans-serif" font-size="13" text-anchor="middle">
+        <text x="14" y="60" fill="#7f93a8" font-size="12" text-anchor="start">THE BRAIN</text>
+        <text x="14" y="76" fill="#7f93a8" font-size="11" text-anchor="start">(state)</text>
+        <text x="14" y="154" fill="#7f93a8" font-size="12" text-anchor="start">THE CAR</text>
+        <text x="14" y="170" fill="#7f93a8" font-size="11" text-anchor="start">(CityCarPhase)</text>
+        <text x="14" y="248" fill="#7f93a8" font-size="12" text-anchor="start">THE DRIVING</text>
+        <text x="14" y="264" fill="#7f93a8" font-size="11" text-anchor="start">(library)</text>
+        <!-- brain row -->
+        <rect x="110" y="34" width="130" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="175" y="54" fill="#cfe4ff">walking</text>
+        <text x="175" y="72" fill="#93a6ba" font-size="12">to where the car</text>
+        <text x="175" y="88" fill="#93a6ba" font-size="12">stands</text>
+        <rect x="256" y="34" width="150" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="331" y="54" fill="#cfe4ff">pulling_out</text>
+        <text x="331" y="72" fill="#93a6ba" font-size="12">claims the car</text>
+        <text x="331" y="88" fill="#93a6ba" font-size="12">start minutes: 7.5 s</text>
+        <rect x="424" y="34" width="172" height="62" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="510" y="54" fill="#cfe4ff">driving</text>
+        <text x="510" y="72" fill="#93a6ba" font-size="12">until "parked"</text>
+        <text x="510" y="88" fill="#93a6ba" font-size="12">150 m out: space chosen</text>
+        <rect x="614" y="34" width="130" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="679" y="54" fill="#cfe4ff">parking</text>
+        <text x="679" y="72" fill="#93a6ba" font-size="12">takes the space</text>
+        <text x="679" y="88" fill="#93a6ba" font-size="12">end minutes: 15 s</text>
+        <rect x="762" y="34" width="106" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="815" y="54" fill="#cfe4ff">walking</text>
+        <text x="815" y="72" fill="#93a6ba" font-size="12">to the door</text>
+        <line x1="240" y1="65" x2="252" y2="65" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="406" y1="65" x2="420" y2="65" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="596" y1="65" x2="610" y2="65" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="744" y1="65" x2="758" y2="65" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <!-- car row -->
+        <rect x="110" y="128" width="130" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="175" y="148" fill="#cfe4ff">Standing</text>
+        <text x="175" y="166" fill="#93a6ba" font-size="12">kerb space, drive-</text>
+        <text x="175" y="182" fill="#93a6ba" font-size="12">way or stall</text>
+        <rect x="256" y="128" width="150" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="331" y="148" fill="#cfe4ff">WaitingForRoom</text>
+        <text x="331" y="166" fill="#93a6ba" font-size="12">kerb lane not clear</text>
+        <text x="331" y="182" fill="#93a6ba" font-size="12">(or BackingOut)</text>
+        <rect x="424" y="128" width="172" height="62" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="510" y="148" fill="#cfe4ff">OnRoad</text>
+        <text x="510" y="166" fill="#93a6ba" font-size="12">has CityCarOnLane;</text>
+        <text x="510" y="182" fill="#93a6ba" font-size="12">pose copied from the driving</text>
+        <rect x="614" y="128" width="130" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="679" y="148" fill="#cfe4ff">Standing</text>
+        <text x="679" y="166" fill="#93a6ba" font-size="12">in the space</text>
+        <text x="679" y="182" fill="#93a6ba" font-size="12">(or TurningIn)</text>
+        <rect x="762" y="128" width="106" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="815" y="148" fill="#cfe4ff">Standing</text>
+        <text x="815" y="166" fill="#93a6ba" font-size="12">home, or on</text>
+        <text x="815" y="182" fill="#93a6ba" font-size="12">an outing</text>
+        <line x1="240" y1="159" x2="252" y2="159" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="406" y1="159" x2="420" y2="159" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="596" y1="159" x2="610" y2="159" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="744" y1="159" x2="758" y2="159" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <!-- driving row -->
+        <rect x="256" y="222" width="150" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="331" y="242" fill="#cfe4ff">placeCarInSpace</text>
+        <text x="331" y="260" fill="#93a6ba" font-size="12">then beginTrip</text>
+        <text x="331" y="276" fill="#93a6ba" font-size="12">(CityBrain tickCars)</text>
+        <rect x="424" y="222" width="172" height="62" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="510" y="242" fill="#cfe4ff">a Trip</text>
+        <text x="510" y="260" fill="#93a6ba" font-size="12">notice, decide, move</text>
+        <text x="510" y="276" fill="#93a6ba" font-size="12">pulls in on a curve</text>
+        <rect x="614" y="222" width="130" height="62" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="679" y="242" fill="#cfe4ff">Parked event</text>
+        <text x="679" y="260" fill="#93a6ba" font-size="12">then removeCar</text>
+        <text x="679" y="276" fill="#93a6ba" font-size="12">(LabDrive::park)</text>
+        <line x1="406" y1="253" x2="420" y2="253" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <line x1="596" y1="253" x2="610" y2="253" stroke="#6f8fb0" stroke-width="1.6" marker-end="url(#ar2)"/>
+        <text x="440" y="316" fill="#e6c07b" font-size="12">Far: the same states, ended by the clock; the car is Away, drawn along its route (CityCarOnClock), and stands again as parking begins.</text>
+      </g>
+    </svg>
+  </div>
+  <p class="cap">One drive, in three rows that move together. The start and end times are <code>travel.lua</code>'s car
+    row (<code>start_minutes = 0.125</code>, <code>end_minutes = 0.25</code>, ADR-0697).</p>
+  <ol>
+    <li><b>Pulling out.</b> The person walks to where the car stood when they planned. If it has gone, or someone else
+      has claimed it, <code>pulling_out</code> raises <code>vehicle_gone</code> and they plan again. Otherwise they
+      claim it and get in (<code>Agent::inCar</code>: they are drawn in the car, not on foot).</li>
+    <li><b>Waiting for room.</b> <code>beginTrip</code> does not put the car on the road at once. The car waits in its
+      space (<code>WaitingForRoom</code>) until <code>LaneRoom</code> says the kerb lane is empty from 30 m behind to
+      3 m ahead, looking back round corners along every path that leads into it. Then the brain's
+      <code>tickCars</code> calls <code>placeCarInSpace</code> and begins the trip, and the car drives out on the
+      driving's own curve. A car that waits longer than <code>set_off_wait_minutes</code> (1.5) is given up as
+      <code>blocked</code>, and the person plans without it. Out of a driveway or stall, the car first backs out by
+      hand (<code>BackingOut</code>) and gives way to the street at the end of its way.</li>
+    <li><b>Driving.</b> The driving library has the car. 150 m from the end the brain chooses the free space nearest
+      the door and holds it; if that is not the one the plan aimed at, the drive is sent there
+      (<code>changeDestination</code>). The trip ends by pulling in on a lane-change curve, and the driving reports
+      <code>Parked</code>.</li>
+    <li><b>Parking.</b> <code>parking</code> takes the space. If another car got there first it asks the world for the
+      next free space near the door, ring by ring further out (600 m, then 1,200, 2,400 and 20,000 m: in effect
+      anywhere, ADR-0713), and goes back to <code>driving</code>. Otherwise the car leaves the driving
+      (<code>removeCar</code>) and stands; into a driveway or stall it turns in by hand first.</li>
+  </ol>
+
+  <h2>The driving library</h2>
+  <p><code>driving::Driving</code> is the front door: one object that is given the road, steps traffic a tick at a time,
+    takes trips in ("this person drives this car to that place") and hands events back. A host steers trips, never
+    cars. Each tick:</p>
+  <div class="code">
+    <div class="hd"><span>Driving::tick: lights, plan, settle, move, crashes</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/driving/driving.cpp#L36-L71">src/apps/driving/driving.cpp</a></div>
+<pre>void Driving::tick(Real dt) {
+<span class="c">    // ...</span>
+    if (hasRules_ &amp;&amp; roads_ &amp;&amp; dt &gt; 0) {
+        step_ = dt;
+        <span class="c">// (lights that answer the traffic move on first, so every reader this tick reads one state: ADR-0729)</span>
+        if (lightsRun_ &amp;&amp; !rightOfWay_.live.empty()) {
+            callSignals();
+            stepSignals(rightOfWay_, lightTiming_, signalCalls_, clockSeconds_);
+        }
+        plan();   <span class="c">// (times its own parts)</span>
+<span class="c">        // ...</span>
+        settleClaims();
+        tickParts_.settle += lap(t);
+        move(dt);
+        tickParts_.move += lap(t);
+        if (crashesOn_) crash();
+        const uint64_t look = std::max&lt;uint64_t&gt;(1, static_cast&lt;uint64_t&gt;(std::llround(1.0 / static_cast&lt;double&gt;(dt))));
+        if (tickCount_ % look == 0) {
+            breakRings();
+            seeTraffic();
+            weighWays();
+        }
+        tickParts_.crash += lap(t);
+    }
+    ++tickParts_.ticks;
+    ++tickCount_;
+    clockSeconds_ += dt;
+    if (measurements_) measurements_-&gt;observe(*this);   <span class="c">// it only watches</span>
+}</pre>
+  </div>
+  <p><b>Plan</b> is where drivers think. Each driven car first writes on the <b>board of announcements</b> when its front
+    and tail will be on each crossing point of the junctions within its look-ahead time (about 8 s,
+    <code>announce.h</code>). Then each driver whose turn it is (by default every 0.1 s, spread over the ticks by car
+    number) brings its junction plans up to date, judges from the board whether it must give way, notices its facts
+    and decides. The decisions run on the job pool and only read the cars as they stood at the start of the tick, so
+    the order cars are visited changes nothing (ADR-0566). <b>Settle</b> grants or refuses room beyond a junction, one
+    car at a time in a fixed order. <b>Move</b> works out each car's speed from what it decided and the car ahead,
+    and moves it along its way.</p>
+  <div class="code">
+    <div class="hd"><span>Driving::decideCar: notice the facts, then decide by the rules</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/driving/driving.cpp#L1457-L1467">src/apps/driving/driving.cpp</a></div>
+<pre>        <span class="c">// What it decides now it holds until its next turn to decide (#281: a bend's speed allows for that).</span>
+        view.decideInterval = static_cast&lt;Real&gt;(every) * step_;
+        noticeFacts(view, facts_, wanted_, sc.noticed, sc.notice);
+        const NoticedFact&amp; arrived = sc.noticed[arrivedSlot_];
+        if (arrived.present &amp;&amp; arrived.yes) {
+            p.arrived = true;
+            ds.used = true;
+            return;
+        }
+        decide(rules_, sc.noticed, ruleSet_, t-&gt;person, sc.decision);
+        p.held.decided = true;</pre>
+  </div>
+  <p>A <b>fact</b> is a named value a driver notices ("the car ahead is 12 m away", "this lane ends in 40 m"), worked out
+    by one small C++ function registered under that name (<code>notice.h</code>). A <b>rule</b> turns facts into
+    <b>answers</b>, and there are only four kinds: a place to stop by (the nearest wins), a top speed (the lowest wins),
+    an intention such as "change lane" (the most urgent wins) and an action such as the horn. Because answers combine
+    by that fixed arithmetic, rules need no priorities and never refer to each other. The rules are a Lua file:</p>
+  <div class="code">
+    <div class="hd"><span>rules/lab.lua: the first rules a driver follows</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/assets/scripts/rules/lab.lua#L353-L362">assets/scripts/rules/lab.lua</a></div>
+<pre>  rules = {
+    { name = "speed limit",       give = { top_speed = "my_limit" } },
+    { name = "lower limit ahead", give = { top_speed = "slower_ahead" } },
+    { name = "bend ahead",        give = { top_speed = "corner_speed" } },
+    { name = "lane ends",         when = "lane_ends_ahead", give = { stop_at = "lane_end" } },
+    { name = "arrive",            give = { stop_at = "destination" } },
+    <span class="c">-- Stop at the junction's line while the gap is too small (or until come to rest, where everyone stops first).</span>
+    { name = "give way",          when = "must_give_way", give = { stop_at = "give_way_line" } },
+    <span class="c">-- Don't block the box (issue #264; CVC 22526 (a), unverified): refused room beyond a junction, wait at its line.</span>
+    { name = "no room beyond",    when = "no_room_beyond", give = { stop_at = "room_line" } },</pre>
+  </div>
+  <p>The parts of a driver's judgement, each its own file:</p>
+  <table>
+    <tr><th>File</th><th>What it decides</th></tr>
+    <tr><td><code>act.h</code></td><td>Following and stopping: the Intelligent Driver Model (Treiber et al. 2000) eases
+      toward a speed and off the thing ahead; Krauss's safe speed caps it so the car could always stop.</td></tr>
+    <tr><td><code>junction_plan.h</code></td><td>A plan per junction ahead: its connector, where along it the body can
+      wait, when the car is committed.</td></tr>
+    <tr><td><code>announce.h</code>, <code>conflict.h</code>, <code>give_way.h</code></td><td>Who will be where and when;
+      who goes first at each crossing point (one resolver, so two cars never both wait for each other); whether my gap
+      is big enough.</td></tr>
+    <tr><td><code>right_of_way.h</code>, <code>signal_programme.h</code>, <code>rule_set.h</code></td><td>Who gives way
+      to whom at every junction, worked out at load from the rule set; the traffic lights as pure functions of the
+      clock, fixed or actuated (ADR-0729).</td></tr>
+    <tr><td><code>room.h</code></td><td>Do not enter a box you cannot leave: room beyond the junction.</td></tr>
+    <tr><td><code>lane_change.h</code></td><td>MOBIL's safety and incentive tests: changing lane for the route, passing
+      slower traffic (ADR-0715), letting in, and pulling out of and into kerb spaces on the same curve.</td></tr>
+    <tr><td><code>things.h</code></td><td>Anything in the way that the driving does not drive (people, the player, a car
+      left in the road): stop short, sound the horn, go round, or find another way (ADR-0451, 0710).</td></tr>
+    <tr><td><code>wait_graph.h</code>, <code>measure.h</code>, <code>trace.h</code></td><td>Watching only: who waits for
+      whom (a ring of space is gridlock, a ring of right-of-way is a bug), the measurements table, the driver card.</td></tr>
+  </table>
+  <p><b>Nothing arbitrates.</b> There is no traffic controller handing out turns and no timeouts that unstick cars: a
+    long wait is fixed in the drivers' habits or in the roads (the driving's orientation page, and ADR-0708: drivers
+    decide on facts at once, not after timers). The one exception is a ring of cars each waiting for the next: it is looked for once a second
+    and broken as soon as it is found (ADR-0705, <code>kRingBreakSeconds = 0</code>).</p>
+  <p><b>The road it drives on.</b> The driving holds the road model and asks it every road fact: each junction's
+    control, each lane's posted limit, which turn a connector makes, where a kerb space is (ADR-0436). Cars move on the
+    model's <b>lane level</b>: a graph of <b>paths</b>, each a lane along a street or a <b>connector</b> through a
+    junction, with the <b>crossing points</b> where two paths' bodies could touch worked out once. Routes come from the
+    engine's one router (<code>engine/procgen/city/roads/route.h</code>), the same one walkers use. How that model is
+    built is on <a href="roads.html">The road network</a>.</p>
+
+  <h2>Near and far</h2>
+  <div class="diagram">
+    <svg viewBox="0 0 880 360" role="img" aria-label="Near and far: a ring of 280 m round the player raises people and their cars to near; beyond 350 m they are lowered to far. Near: skills run and the car is on the driving's road. Far: the clock runs the state, and the car is away, drawn along its route.">
+      <g font-family="system-ui, sans-serif" font-size="13" text-anchor="middle">
+        <circle cx="180" cy="180" r="160" fill="none" stroke="#2c3d50" stroke-width="1.6" stroke-dasharray="6 5"/>
+        <circle cx="180" cy="180" r="128" fill="#131a24" stroke="#3b82f6" stroke-width="1.6"/>
+        <circle cx="180" cy="180" r="6" fill="#e6c07b"/>
+        <text x="180" y="204" fill="#cfe4ff" font-size="12">the player</text>
+        <text x="180" y="220" fill="#93a6ba" font-size="11">(or the followed person)</text>
+        <text x="180" y="72" fill="#8ec5ff" font-size="12">280 m: raised to near</text>
+        <text x="180" y="14" fill="#93a6ba" font-size="12">350 m: lowered to far</text>
+        <rect x="120" y="120" width="22" height="10" rx="2" fill="#8ec5ff"/>
+        <rect x="222" y="250" width="22" height="10" rx="2" fill="#8ec5ff"/>
+        <rect x="30" y="300" width="22" height="10" rx="2" fill="#e6c07b"/>
+        <rect x="318" y="60" width="22" height="10" rx="2" fill="#e6c07b"/>
+        <rect x="380" y="20" width="480" height="104" rx="9" fill="#131a24" stroke="#3b82f6"/>
+        <text x="620" y="42" fill="#cfe4ff">Near: inside 280 m</text>
+        <text x="620" y="62" fill="#93a6ba" font-size="12">brain: skills run (walking, DrivingSkill, riding)</text>
+        <text x="620" y="80" fill="#93a6ba" font-size="12">car: on the driving's road (CityCarOnLane), drawn</text>
+        <text x="620" y="98" fill="#93a6ba" font-size="12">a kinematic box per drawn car; the player's own car is Jolt</text>
+        <text x="620" y="116" fill="#93a6ba" font-size="12">bus: on the road; riders get on and off at its stops</text>
+        <rect x="380" y="136" width="480" height="52" rx="9" fill="#131a24" stroke="#2c3d50"/>
+        <text x="620" y="158" fill="#cfe4ff">280 to 350 m</text>
+        <text x="620" y="177" fill="#93a6ba" font-size="12">each keeps the level they had, so nobody flickers at the edge</text>
+        <rect x="380" y="200" width="480" height="140" rx="9" fill="#131a24" stroke="#e6c07b"/>
+        <text x="620" y="222" fill="#cfe4ff">Far: beyond 350 m</text>
+        <text x="620" y="242" fill="#93a6ba" font-size="12">brain: no skill; a state ends when its planned time is up</text>
+        <text x="620" y="260" fill="#93a6ba" font-size="12">car: Away, off the road and out of its space (ADR-0516)</text>
+        <text x="620" y="278" fill="#93a6ba" font-size="12">drawn along its route by the clock (CityCarOnClock, ADR-0738)</text>
+        <text x="620" y="296" fill="#93a6ba" font-size="12">seen by nobody: no queues, no lights, no physics</text>
+        <text x="620" y="314" fill="#93a6ba" font-size="12">bus: its line run by the timetable (ADR-0574)</text>
+        <text x="620" y="332" fill="#93a6ba" font-size="12">roaming cars: stay on the driving's road everywhere</text>
+      </g>
+    </svg>
+  </div>
+  <p class="cap">One ring for people, their cars and the buses: <code>pedPromoteRadius</code> (280 m) and
+    <code>pedDemoteRadius</code> (350 m) round the player, the same radii the walkers use. The person the camera
+    follows is always near (ADR-0724). The brain's third level, Middle, is not built and runs as Near.</p>
+
+  <p>The brain owns how much attention each person gets (ADR-0493). <code>CityBrain::Impl::detailWanted</code> measures
+    a far driver from where their car is drawn on its route, not the straight line between the leg's ends, so a route
+    that passes the player raises its driver at the right moment. The machine then steps them at that level:</p>
+  <div class="code">
+    <div class="hd"><span>Machine::step: raised, lowered, and the clock</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/brain/brain.cpp#L703-L735">src/apps/citysim/brain/brain.cpp</a></div>
+<pre>void Machine::step(AgentId who, Detail level) {
+    AgentBrain&amp; a = agents_[who];
+    const BrainTime now = world_.now();
+    const bool wasNear = static_cast&lt;Detail&gt;(a.detail) != Detail::Far;
+    const bool nearNow = level != Detail::Far;   <span class="c">// Middle is not built: it runs as Near</span>
+    if (nearNow &amp;&amp; !wasNear) {
+        <span class="c">// RAISED: brought up to date by the clock as a far person, then the state is taken up part-way</span>
+        runClock(who, false);
+        agents_[who].detail = static_cast&lt;uint8_t&gt;(level);
+        AgentBrain&amp; r = agents_[who];
+        StepContext ctx = contextFor(who, now);
+        const StateFns&amp; fns = table_.states[r.state].fns;
+        if (fns.enterMidLeg) {
+            const EventId raised = fns.enterMidLeg(ctx, r, fractionDone(ctx, r));
+            if (raised != kNoId) answer(who, raised, 0, now, 0);
+        }
+    } else if (!nearNow &amp;&amp; wasNear) {
+        <span class="c">// LOWERED: the skill stops; the state carries on by the clock, from its planned end (or from now, when the</span>
+        <span class="c">// skill was running late)</span>
+        leaveState(who, ExitWhy::Lowered, now);
+        a.detail = static_cast&lt;uint8_t&gt;(level);
+        if (table_.states[a.state].ends == Ends::Skill &amp;&amp; a.stateDue != kNever &amp;&amp; a.stateDue &lt; now) a.stateDue = now;
+    }
+    agents_[who].detail = static_cast&lt;uint8_t&gt;(level);
+    const StateFns&amp; fns = table_.states[agents_[who].state].fns;
+    if (nearNow &amp;&amp; fns.step) {
+        StepContext ctx = contextFor(who, now);
+        fns.step(ctx, agents_[who]);
+    }
+    if (nearNow) checkIn(who, now);
+    if (nearNow) checkNear(who, now);
+    runClock(who, nearNow);
+}</pre>
+  </div>
+  <p>Being <b>lowered</b> while driving takes the car off the road; the clock drives the rest of the leg (ADR-0517).
+    Being <b>raised</b> mid-drive puts the car that far along its route, a little further on if another car is in the
+    way (<code>DrivingSkill::placeAlong</code>, ADR-0518). A far drive used to be invisible: in December 78 cars were
+    on outings on a ci_town morning but only 4 to 11 were on the road at once (ADR-0737). Since ADR-0738 each far drive finds its
+    route once and is posed along it by the share of the leg's planned time gone:</p>
+  <div class="code">
+    <div class="hd"><span>tickFarCars: a far drive posed along its route by the clock</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/city_brain.cpp#L2104-L2117">src/apps/citysim/city_brain.cpp</a></div>
+<pre>        if (!d.route.found) {
+            if (onClock) ecs-&gt;remove&lt;CityCarOnClock&gt;(c);
+            continue;
+        }
+        const Real done = std::clamp(static_cast&lt;Real&gt;(t - std::min(t, b-&gt;stateEntered)) /
+                                         static_cast&lt;Real&gt;(b-&gt;stateDue - b-&gt;stateEntered), Real(0), Real(1));
+        Vec2 at = carPos(c), heading = carHeading(poseOf(c));
+        if (!driving::poseAlong(d.route, *skill-&gt;roads(), done * d.route.metres, at, heading)) continue;
+        <span class="c">// (put down on its first pose -- not slid there from the space it left -- and slid between ticks after)</span>
+        if (fresh || !onClock) standAt(c, at, heading);
+        else writeCarPose(c, at, heading);
+        if (!onClock) ecs-&gt;add&lt;CityCarOnClock&gt;(c, CityCarOnClock{});
+        if (CityCarOnClock* clock = ecs-&gt;get&lt;CityCarOnClock&gt;(c)) clock-&gt;moving = done &lt; 1;
+        ++carsOnClock;</pre>
+  </div>
+  <div class="shots">
+    <figure class="shot">
+      <img src="img/brain-and-driving/far_van.webp" alt="A brown box van seen from above and behind, in the left lane of a wide street at a crosswalk, its tail lamps lit">
+      <figcaption>A far driver's van, drawn by the clock in its lane on ci_town's old town streets (ADR-0738). Nothing
+        else sees it: it does not stop at the light ahead.</figcaption>
+    </figure>
+    <figure class="shot">
+      <img src="img/brain-and-driving/far_turn.webp" alt="A crossroads from above with crosswalks on every arm; a small vehicle is crossing the middle of the junction on a turning path, a parked green car at the kerb on the left">
+      <figcaption>Another far drive crossing a junction on its turn connector: the route is the driving's own, so the
+        pose follows the lane graph.</figcaption>
+    </figure>
+  </div>
+  <p><b>Physics.</b> Since ADR-0716 a driven car is a lane car, always: the driving's record is where it is. Every drawn
+    car has a kinematic Jolt box moved from that record each fixed step (<code>CityPhysicsSystem</code>), so the
+    player bumps into it, but nothing is ever written back into the driving. The earlier near tier, which switched
+    cars near the player into Jolt cars and copied their poses back, was deleted after its copy back silently failed at ci_town's junction 29:
+    the body drove off, the record stayed behind, and a crowd waited 45 minutes for a phantom car. Jolt has a car only when the player has one: taking a car with E makes the
+    same entity a <code>Vehicle</code>, and a Jolt car that hits a lane car fast enough (4.5 m/s,
+    <code>struck_at</code>) makes it a wreck.</p>
+
+  <h2>The one-off services</h2>
+  <p>Besides household cars there are other vehicles, each built its own way. This is what a service layer would
+    generalise, so here is exactly what each one special-cases.</p>
+  <h3>Buses</h3>
+  <p>A bus is one of the <code>DrivingHost</code>'s own cars: it has <code>CityCarRoams</code> like a roaming car, plus
+    <code>CityBusRuns</code> (its line, the stop it is driving to, its dwell). The host sends it to the next stop's
+    kerb lane with <code>exactLane</code> set, and when the driving reports <code>Parked</code> the host keeps it
+    standing there for the service's dwell with its doors open, then sends it on:</p>
+  <div class="code">
+    <div class="hd"><span>DrivingHost::tick: a bus that arrives stands at its stop</span>
+      <a href="https://github.com/GlennSong/raytracer-clang/blob/3f0c272cd51cfa08844fd5734cdf1883c0934fbc/src/apps/citysim/city_driving.cpp#L622-L636">src/apps/citysim/city_driving.cpp</a></div>
+<pre>    for (const driving::CarId car : arrived) {
+        const engine::Entity e = entityOf(car);
+        if (CityBusRuns* bus = carWorld_-&gt;get&lt;CityBusRuns&gt;(e)) {
+            <span class="c">// A BUS AT ITS STOP stands there with its doors open, then drives on to the next</span>
+            bus-&gt;standing = true;
+            bus-&gt;dwellLeft = busService().dwellSeconds;
+            ++bus-&gt;calls;
+            ++counts_.busCalls;
+            if (bus-&gt;freeFlow &gt; 0 &amp;&amp; !bus-&gt;partLeg) {
+                counts_.busDriven += bus-&gt;driving;
+                counts_.busFreeFlow += bus-&gt;freeFlow;
+            }
+            bus-&gt;partLeg = false;
+            continue;
+        }</pre>
+  </div>
+  <p>Around that sit the rest of the bus's own code:</p>
+  <ul>
+    <li><b>Lines and stops</b> are stated in the road file and held by the road model (<code>RoadModel::busStops</code>,
+      <code>busLines</code>; one list of stops that lines call at, ADR-0735), laid by <code>lanes_tool buslines</code>.
+      Service numbers (headway, dwell, capacity, doors) are <code>assets/data/bus_service.json</code>.</li>
+    <li><b>Riders</b>: <code>BusRiders</code> (<code>city_buses.h</code>) holds who waits where for which line and who is
+      aboard, and boards them while a bus stands at their stop. The brain's <code>LabRide</code> hands its people to
+      it; the sim's own walkers use it too (ADR-0484). The timetable it builds is what the trip planner prices a bus
+      by.</li>
+    <li><b>Far buses</b> are the host's own tier, <code>DrivingHost::busTierStep</code>: off the road, the clock runs
+      the line by the timetable, and the bus is drawn along each leg's route (ADR-0574). It uses the same radii as the
+      brain's far drives and the same pose helper (<code>driving::poseAlong</code>), but it is separate code.</li>
+    <li><b>The player aboard</b>: <code>BusRideSystem</code> (<code>city_bus_ride.*</code>, <code>city_bus_cabin.cpp</code>)
+      walks you through the doors and down the aisle in the bus's frame; <code>CityCarCarriesPlayer</code> keeps it
+      off physics while you ride (ADR-0486).</li>
+    <li><b>Drawing</b>: doors (<code>busDoorsOpenness</code>), destination boards and seated riders in
+      <code>CityRenderSystem</code>.</li>
+  </ul>
+  <h3>Roaming cars</h3>
+  <p>Cars with nobody in them that drive round for ever (<code>CityCarRoams</code>): the traffic lab's test traffic, and
+    since ADR-0739 a share of 0.04 per home in towns, standing in for deliveries, visitors and through traffic. The host
+    puts each down and sends it to a random place in its road part, hashed from the seed and the car's number
+    (<code>trip_places.h</code>), and again on every arrival. They have no far tier: they stay on the driving's road
+    wherever they are.</p>
+  <h3>Taxis, the fire engine, company vehicles</h3>
+  <p>These exist only as bodies today. The old driving's cabs and hailing went with ADR-0460, and the parked fire
+    engines with ADR-0461. What is left: <code>VehicleType::Taxi</code> and <code>FireEngine</code> in the fleet,
+    named by the renderer and kept out of ordinary traffic by <code>serviceVehicle</code>; the brain's
+    <code>hailing</code> state, in the data but not built. Company vehicles (the step van and the small truck) are
+    marked as data, <code>owner = "company"</code> on their fleet slots, so households never own them; ADR-0741 lists
+    what is owed: they belong to a depot, a warehouse yard, a shop or a kerb, and drive delivery trips and come
+    back.</p>
+  <h3>Trains</h3>
+  <p>Trains are not on the driving at all. <code>RailSim</code> runs them on their own track by a timetable, and
+    <code>TrainRiders</code> carries people in at the stations. To the brain a train is a way like the bus
+    (<code>travel.lua</code> <code>train</code>, network <code>rail</code>), using the same <code>waiting</code> and
+    <code>riding</code> states; <code>LabRide</code> sends rail legs to <code>TrainRiders</code> and bus legs to
+    <code>BusRiders</code>. See <a href="trains.html">Trains</a>.</p>
+
+  <h3>What is done more than once</h3>
+  <p>Seen side by side, these are the mechanisms that exist in more than one copy, which a service layer would
+    otherwise add a third of:</p>
+  <table>
+    <tr><th>Job</th><th>Household cars</th><th>Buses</th><th>Roaming cars</th></tr>
+    <tr><td>Who decides where it goes</td><td>The brain (a person's plan)</td><td><code>DrivingHost</code>, the line's
+      next stop</td><td><code>DrivingHost</code>, a random place</td></tr>
+    <tr><td>Standing still at a place</td><td>Off the road, in a space the brain's table holds</td><td>On the road, the
+      host's dwell timer (the driving's trip <code>Hold</code> exists but only tests use it)</td><td>Never</td></tr>
+    <tr><td>Far from the player</td><td>Brain clock: <code>FarDrive</code>, <code>tickFarCars</code></td>
+      <td>Host clock: <code>busTierStep</code></td><td>None: always on the road</td></tr>
+    <tr><td>Driven off the lane graph</td><td>Driveways, stalls, garage ramps by hand (<code>tickManoeuvres</code>)</td>
+      <td>No</td><td>No</td></tr>
+    <tr><td>People aboard</td><td>The driver (<code>Agent::inCar</code>)</td><td><code>BusRiders</code></td>
+      <td>Nobody</td></tr>
+  </table>
+  <p>And two ways of saying "not a household's car": the C++ list in <code>serviceVehicle</code> (bus, fire engine,
+    taxi) and the data flag <code>owner = "company"</code>.</p>
+
+  <div class="note history"><p><b>How it got here.</b> The driving library was built from June to November 2026 as a
+    second driving beside the city sim's own (lane graph and crossing points ADR-0398 to 0400, giving way 0401 to 0409,
+    lights 0406, room beyond 0407). The agent brain followed as a library: the record, the states as data and near and
+    far (ADR-0440), one resident's whole trip (0441), households and a shared car (0443), and each car one entity
+    (0444, 0453, 0455). The old driving was then deleted in pieces, buses and cabs with it (ADR-0456 to 0463), and
+    buses came back on the road model (0481 to 0486). The "one brain" plan put the brain on the city's real households
+    and their role's day (0490 to 0493); far drives moved the car away by the clock (0516 to 0518); the planning queue
+    (0529) and the parallel phases (0560, 0566) made it scale. In December the "fluid days" work let people change
+    their minds on the way (check-ins 0690, choosing the space near the end 0692), and the driving was rebuilt for
+    robustness: a driver in the wrong lane drives on (0700), decisions on facts, not timers (0708), another way out of
+    a jam (0712), parking found on arrival (0713), the outing (0714), passing (0715), and ONE TRUTH for a driven car,
+    the driving's record, with the near tier's physics cars deleted (0716). Then parking, to get cars onto the streets
+    at all: roaming cars retired where people live (0730), driveways and garages (0731), car parks (0732), shopping
+    carried (0733), shared bus stops (0735), drivable parking garages (0736), more cars for flats (0737), far drives
+    drawn (0738), a few roamers back (0739), garage headroom (0740) and no company vehicles at home (0741), which ends
+    on the service layer as the next thing owed.</p></div>
+
+  <h2>Where to look</h2>
+  <h3>Files</h3>
+  <ul class="files">
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain.h">src/apps/citysim/brain/brain.h</a> — the Machine: events, states, the planning queue, near and far</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain_record.h">src/apps/citysim/brain/brain_record.h</a> — the 120-byte record</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain_skills.h">src/apps/citysim/brain/brain_skills.h</a> — World, WalkSkill, DriveSkill, RideSkill, Planner</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain_states.cpp">src/apps/citysim/brain/brain_states.cpp</a> — what each state does</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain_driving.h">src/apps/citysim/brain/brain_driving.h</a> — RoadPlaces, DrivingSkill, LaneRoom</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/brain/brain_planner.h">src/apps/citysim/brain/brain_planner.h</a> and <a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/trip_plan.h">trip_plan.h</a> — pricing the ways</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_brain.h">src/apps/citysim/city_brain.h</a> / <a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_brain.cpp">.cpp</a> — the city's World and skills, cars, spaces, driveways, far drives, days</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_car.h">src/apps/citysim/city_car.h</a> — the car entity's components and phases</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/households.h">src/apps/citysim/households.h</a> — households and the cars they own</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_driving.h">src/apps/citysim/city_driving.h</a> — DrivingHost: the tick, roaming cars, buses and their far tier</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_buses.h">src/apps/citysim/city_buses.h</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/citysim/city_bus_ride.h">city_bus_ride.h</a> — riders, and the player aboard</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/src/apps/driving/driving.h">src/apps/driving/driving.h</a> — the driving's front door (and <code>docs/driving-orientation.md</code>, its file-by-file map)</li>
+    <li><a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/scripts/brain.lua">assets/scripts/brain.lua</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/scripts/travel.lua">travel.lua</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/scripts/people.lua">people.lua</a>, <a href="https://github.com/GlennSong/raytracer-clang/blob/main/assets/scripts/rules/lab.lua">rules/lab.lua</a> — the data</li>
+  </ul>
+  <h3>Asking a running viewer</h3>
+  <table>
+    <tr><th>Verb</th><th>Answers</th></tr>
+    <tr><td><code>brain? [who]</code>, <code>residents?</code></td><td>One resident's intent, plan, leg, state, cars and why
+      the plan was chosen; everyone in a line each</td></tr>
+    <tr><td><code>parking?</code></td><td>How drives ended: parked, next space asked, further out, none free, left in the
+      road, cars on outings and drawn far, driveway turn-ins and garage doors</td></tr>
+    <tr><td><code>driveways?</code></td><td>Every driveway, its garage door, and the car in it</td></tr>
+    <tr><td><code>driving?</code></td><td>The driving's cars in one line: placed, moving, standing, trips, tick cost</td></tr>
+    <tr><td><code>driver? &lt;car&gt;</code></td><td>One car's driver card: its recent decisions and why</td></tr>
+    <tr><td><code>waiting?</code>, <code>signals? [junction]</code></td><td>Who waits for whom; the traffic lights</td></tr>
+    <tr><td><code>things?</code>, <code>near?</code>, <code>crosswalks?</code></td><td>What is in drivers' ways; the
+      player's take and give-back, strikes and horns; people at crosswalks</td></tr>
+    <tr><td><code>buses?</code>, <code>trains?</code></td><td>Each bus and train, where it is, its riders</td></tr>
+    <tr><td><code>goto [who] &lt;marker&gt;</code>, <code>brain follow</code></td><td>Send a resident somewhere; follow them
+      with the camera</td></tr>
+  </table>
+  <h3>Tests and labs</h3>
+  <ul>
+    <li><code>brain_tests</code>: the brain on stand-in skills (<code>tests/brain_fakes.cpp</code>):
+      <code>test_brain_trip.cpp</code> (a walk-drive-walk's states and times, taken spaces, far by the clock),
+      <code>test_brain_scale.cpp</code> (1,000 people, the same hash twice), <code>test_brain_driving.cpp</code> (the
+      real drive skill).</li>
+    <li><code>driving_tests</code>: the driving on small hand-made roads (<code>tests/driving_test_roads.h</code>):
+      rules, the tick, junctions, giving way, the conflict resolver, trip places, lane changes.</li>
+    <li><code>level_tests</code>: <code>level_brain_lab_*</code> (<code>tests/test_brain_lab.cpp</code>, on
+      <code>assets/levels/tests/brain_lab.json</code>), <code>level_city_brain_*</code> and the crowd cases on
+      <code>ci_town.json</code>, <code>level_traffic_lab_v2_*</code> on <code>traffic_lab.json</code>.</li>
+    <li><code>physics_tests</code>: <code>near_tier_*</code> (lane cars and walkers, the player's take and strike) and
+      the bus-ride cases on <code>assets/levels/labs/bus_lab.json</code>.</li>
+    <li>Labs: <code>ci_town</code> (the town everything above was measured in), <code>brain_lab</code> (a few residents,
+      the parking cases), <code>traffic_lab</code> (nobody lives there: roaming cars test the rules),
+      <code>bus_lab</code>, <code>river_town</code>.</li>
+  </ul>
+
+  <footer>Code excerpts from commit <code>3f0c272c</code> (branch claude/fluid-days, 2026-12-20). Drawn from ADR-0398
+    to 0416, 0436, 0439, 0440 to 0463, 0481 to 0486, 0490 to 0495, 0516 to 0518, 0529, 0560, 0566, 0574, 0690, 0692,
+    0697, 0700 to 0741, and <code>docs/driving-orientation.md</code>.</footer>
+</div>
+</body>
+</html>
