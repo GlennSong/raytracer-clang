@@ -33668,3 +33668,33 @@ and answers are the same; `driver?` reads the staged car's card when asked rathe
 - `level_traffic_lab_first_cars_stand_at_their_stop_lines` moved from test_brain_lab.cpp to test_traffic_lab_v2.cpp,
   with the stop-line measure both use in a shared header (tests/stop_line_measure.h).
 - ADR-0705 and ADR-0706 are in number order in this file; `Driving::decideCar`'s body is indented once, not twice.
+
+## ADR-0759 — The review's per-tick costs, measured on the island: none is worth a change
+
+**Why.** Review P2-6/P2-7 (space searches walk every street; far drives find a route each) and P3-9/P3-10 (tickCars and
+followCars walk every household car every tick; BusRiders sorts every tick). ADR-0747 measured the first two on
+ci_town and owed island_8. Measure before optimising.
+
+**How.** `RT_BRAIN_LEVEL=island_8_nature.json RT_TEST_FILTER=level_city_brain_runs_every_household level_tests`,
+headless, under `ulimit -v 30000000`, alone on the machine, after `rt_bake` of island_8 (4 min 32 s). Five sim
+minutes, 9,000 ticks, from 10.5 h: 113,913 brain people (102,057 far), 12,913 household cars, 160 buses. New timers
+for the walks over the cars (`CityBrainCost::tickCars`, `followCars`) and for BusRiders' tick (`BusRiders::Counts`),
+printed beside ADR-0747's.
+
+**Measured.** Against a whole step of 88.9 ms a tick (the driving 67.2 ms of it; the brain 1.86 ms):
+
+| What | Count | In all | Each | Worst | A tick |
+|---|---|---|---|---|---|
+| Space searches (`spacesFor`) | 709 | 750 ms | 1.06 ms | 1.65 ms | 0.083 ms |
+| Far drives' routes | 311 | 139 ms | 0.45 ms | 8.37 ms | 0.015 ms |
+| `tickCars` (every household car) | 9,000 | 1,201 ms | 0.13 ms | 1.20 ms | 0.133 ms |
+| `followCars` (twice a tick) | 18,000 | 1,029 ms | 0.06 ms | 0.62 ms | 0.114 ms |
+| BusRiders' tick (its sorts) | 8,319 | 79 ms | 0.01 ms | 0.13 ms | 0.009 ms |
+
+On ci_town (the gate's one minute): tickCars 0.007 ms a tick, followCars 0.003 ms, a space search 0.21 ms.
+
+**Decision.** No change. Together these are 0.35 ms of an 89 ms step: under half a percent. A space search costs seven
+times what it does on ci_town (it walks every street) but there are about two a second; a spatial index for
+`kerbSpacesNear` would save under 0.1 ms a tick. The one spike is a far drive's route at 8.4 ms, once, against the
+driving's own worst tick of 5.25 s at the start. The island's cost is the driving (67 ms a tick); that is where a
+speed-up would be found, not here.
