@@ -33178,3 +33178,20 @@ into a junction (station 7.3, lanes from 14.3): owed.
 any moment. Of 84 people sampled who had planned a trip, 62 ruled the car out as "no car": half of ci_town's
 households own none (people.lua `cars`, UK census shares; 740 of the 1024 households live in flats, 52% of them
 carless). Car ownership, not parking, is now what keeps cars off the street.
+
+## ADR-0737 — More households in flats own a car
+
+**Why.** After ADR-0736 parking no longer held cars back in ci_town (496 of 512 made). Ownership did: 62 of 84 people
+sampled at the morning's start ruled the car out as "no car", because 740 of the 1024 households live in flats and
+the flats used the UK census's shares (52% carless). Glenn chose to raise them (2026-12-19).
+
+**What changed.** people.lua `cars`, flats: none 0.52 -> 0.25, one 0.42 -> 0.60, two 0.06 -> 0.15. Data only.
+
+**Measured (ci_town).** Cars drawn 512 -> 757, made 496 -> 643 (114 with no space within the reach: flats more than
+~460 m from a garage, kerbs held to the residents' share). Same morning window from 07:45 at 8x, at 08:39: cars out
+on outings 49 -> 78. Cars moving on the road at once stayed 4-11, and car trips begun near the player 68 -> 63:
+the extra trips are almost all beyond the near ring (280 m, `pedPromoteRadius`), where a drive is the clock's and no
+car is on the road or drawn. Far walkers are drawn along their route (ADR-0495); far drivers are not.
+
+**Owed.** Far drivers drawn along their route, as far walkers are, so a street beyond the ring has its traffic; the
+114 cars still without a space.

@@ -149,8 +149,10 @@ people.brain = {
       shares = { { cars = 0, share = 0.15 }, { cars = 1, share = 0.45 }, { cars = 2, share = 0.33 }, { cars = 3, share = 0.07 } } },
     { home = "small block", most_dwellings = 8,
       shares = { { cars = 0, share = 0.33 }, { cars = 1, share = 0.55 }, { cars = 2, share = 0.12 } } },
+    -- (flats: Glenn, 2026-12-19, wanting more cars on the road -- the UK census's 52% carless left half ci_town's
+    -- households without one; a quarter carless is nearer a car-going town's flats)
     { home = "flats",
-      shares = { { cars = 0, share = 0.52 }, { cars = 1, share = 0.42 }, { cars = 2, share = 0.06 } } },
+      shares = { { cars = 0, share = 0.25 }, { cars = 1, share = 0.60 }, { cars = 2, share = 0.15 } } },
   },
   -- WHERE A CAR MAY STAND (ADR-0573): a household's car holds a free kerb space within `reach` metres' walk of home, the
   -- nearest first of the `looked_at` nearest; a car going anywhere parks by the same rule. [~ estimate: 600 m, about seven
