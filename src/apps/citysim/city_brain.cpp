@@ -3681,7 +3681,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             if (cs.space.rfind("driveway ", 0) == 0)
                 if (const int dw = std::atoi(cs.space.c_str() + 9); dw >= 0 && static_cast<std::size_t>(dw) < im.model->driveways.size())
                     tallest = im.model->driveways[static_cast<std::size_t>(dw)].headroom;
-            const int slot = sim.ambientSlotFor(static_cast<int>(number), tallest);
+            const int slot = sim.ambientSlotFor(static_cast<int>(number), tallest, true);   // (a household's: ADR-0741)
             const VehicleBody& body = sim.fleetBody(slot);
             const int cls = slot >= 0 && slot < static_cast<int>(classOfSlot.size()) ? classOfSlot[static_cast<std::size_t>(slot)] : -1;
             const uint32_t drivenAs = cls >= 0 && cls < static_cast<int>(im.d->vehicleClasses().size()) ? static_cast<uint32_t>(cls) : 0u;

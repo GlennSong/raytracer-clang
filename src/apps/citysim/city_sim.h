@@ -333,6 +333,7 @@ inline bool serviceVehicle(VehicleType t) {
 struct VehicleBody {
     Real length = 4.2, width = 1.8, height = 1.3;
     VehicleType type = VehicleType::Sedan;
+    bool company = false;   // a business's vehicle (vehicles.lua slot owner = "company", ADR-0741): no household's car
 };
 
 // The BUILT-IN fleet: a fixed, deterministic set of body slots. A car takes
@@ -422,17 +423,19 @@ public:
     // UNDER A ROOF (ADR-0740): `tallest` > 0, the car is kept where only that much clears it (a garage deck): the deal
     // skips bodies taller -- a household that keeps its car in a garage has one that fits (Glenn, 2026-12-19: "meant
     // for cars and pickups, suvs and not small trucks"). None fits: the deal without the roof.
-    int ambientSlotFor(int i, Real tallest = 0) const {
+    // A HOUSEHOLD'S CAR (`household`, ADR-0741): never a company's vehicle (the step van, the box truck).
+    int ambientSlotFor(int i, Real tallest = 0, bool household = false) const {
         const int n = fleetSize();
         if (n <= 0) return 0;
         if (ambientBus) return ((i % n) + n) % n;
         const auto usable = [&](int s2) {
-            return !serviceVehicle(fleetBody(s2).type) && (tallest <= 0 || fleetBody(s2).height <= tallest);
+            return !serviceVehicle(fleetBody(s2).type) && (tallest <= 0 || fleetBody(s2).height <= tallest) &&
+                   !(household && fleetBody(s2).company);
         };
         int count = 0;
         for (int s2 = 0; s2 < n; ++s2)
             if (usable(s2)) ++count;
-        if (count <= 0) return tallest > 0 ? ambientSlotFor(i) : ((i % n) + n) % n;   // (a fleet of only buses)
+        if (count <= 0) return tallest > 0 || household ? ambientSlotFor(i) : ((i % n) + n) % n;   // (a fleet of only buses)
         int want = ((i % count) + count) % count;
         for (int s2 = 0; s2 < n; ++s2) {
             if (!usable(s2)) continue;

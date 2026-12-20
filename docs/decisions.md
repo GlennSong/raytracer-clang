@@ -33264,3 +33264,20 @@ van photographed for ADR-0738 had a garage stall.
 over the way) and that it is 2.1..2.9 m: 2.60 m on all four plans. ci_town: on the decks 262 cars -- sedans,
 hatchbacks, SUVs, jeeps, pickups, convertibles, offroaders, motorcycles, mopeds -- and no small truck or step van;
 the town's 10 small trucks and 4 step vans stand in driveways and car parks. Cars made unchanged (643). No bake change.
+
+## ADR-0741 — Households do not own company vehicles
+
+**Why.** Glenn, 2026-12-20: "households probably should not own the taller trucks. Those are owned by companies and
+would need to go into their own depot, warehouse, or parked along roads." After ADR-0740 ci_town's households still
+owned 10 small box trucks and 4 parcel step vans.
+
+**What changed.** A fleet slot may say who owns it: vehicles.lua `FLEET_SLOTS`, `owner = "company"` on the step van
+and the small truck, published on the catalogue entry and read as `VehicleBody::company` (`fleetSlotOwner`). The
+household car deal (`ambientSlotFor(number, tallest, household = true)`, the brain's one call for a household's car)
+skips company bodies, as it skips buses and taxis. Data only for a new kind of company vehicle: mark its slot.
+
+**Measured (ci_town).** Household cars in driveways and stalls: 14 company vehicles -> 0; cars made unchanged (643).
+
+**Owed (next, Glenn's words).** Company vehicles belong to a place: a warehouse's or depot's yard, a shop's, or a kerb
+along the road; they drive delivery trips and come back. Until then the only company vehicles on the road are some of
+the roaming cars (ADR-0739), which still draw from every ordinary body.

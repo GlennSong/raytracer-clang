@@ -128,6 +128,9 @@ bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, s
 // hatch"): its `drivable` recipe (the menu's -- "kit_suv") and its paint `color`, so a car taken from the traffic is
 // built as the car N drops: panels, dents, its damage tuning. False when the slot names none.
 bool loadFleetDrivable(ScriptVM& vm, int slot, std::string& recipe, Vec3& color);
+// WHO OWNS A SLOT'S VEHICLES (ADR-0741): the catalogue entry's `owner` ("company": a business's, never a household's
+// car); "" when it names none
+std::string fleetSlotOwner(ScriptVM& vm, int slot);
 
 }  // namespace engine
 
