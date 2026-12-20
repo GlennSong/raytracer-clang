@@ -7,7 +7,7 @@
 //   RoadPlaces    the road model's kerb parking spaces as places the brain can hold (ADR-0439's questions:
 //                 RoadModel::frontageAt, kerbSpacesNear, kerbSpacePose, kerbLaneBeside). The road part of a World; a
 //                 host's World adds its doors, its cars and its clock.
-//   DrivingSkill  the brain's DriveSkill over the driving library's front door (apps/driving/driving.h), call for call,
+//   LaneDrivingSkill  the brain's DriveSkill over the driving library's front door (apps/driving/driving.h), call for call,
 //                 and the driving's events handed to the machine as the data's events of the same names.
 //
 //   LaneRoom      whether a lane is empty where a car leaving its kerb space would be put, looked at back along the
@@ -29,18 +29,23 @@
 namespace citysim {
 namespace brain {
 
-// Where a place meets the lanes: the kerb lane path beside it and how far along. What DrivingSkill asks.
+// Where a place meets the lanes, for a car: what LaneDrivingSkill asks.
 class KerbLanes {
 public:
     virtual ~KerbLanes() = default;
-    virtual bool kerbLane(PlaceRef place, driving::PathPoint& out) const = 0;
+    // The point of the kerb lane beside the place where a car `carLength` long has its FRONT when it stands there (the
+    // driving places a car by its front). The length is the caller's, every call (ADR-0753: it was set beforehand on
+    // the host, and a call that forgot used the last car's).
+    virtual bool kerbLane(PlaceRef place, Real carLength, driving::PathPoint& out) const = 0;
     // How far a car standing in the place has its middle from that lane's line (m, + toward the lane's kerb side, as
     // the driving reads an offset: Driving::offsetBeside): 0 for a place in the lane itself, which is all a host that
     // knows no driving can say. A car pulls out of a space and into one on the driving's curve across this.
     virtual Real kerbOffset(PlaceRef) const { return 0; }
+    // The driving's vehicle class of the car (its own, every call: ADR-0753). A host with one kind of car: 0.
+    virtual uint32_t vehicleClassOf(CarRef) const { return 0; }
 };
 
-class RoadPlaces : public KerbLanes {
+class RoadPlaces {
 public:
     // `tag` is OR-ed into every handle given out, so a host can tell these places from its own (its doors). The low
     // kIndexBits bits count the spaces handed out.
@@ -61,8 +66,9 @@ public:
     PlaceRef placeOfDriveway(std::size_t index) const;
     // Where a car in the space stands (RoadModel::kerbSpacePose).
     bool positionOf(PlaceRef place, Vec2& out) const;
-    // The kerb lane beside the space (RoadModel::kerbLaneBeside): where its car pulls out to and stops to turn in.
-    bool kerbLane(PlaceRef place, driving::PathPoint& out) const override;
+    // The kerb lane beside the space (RoadModel::kerbLaneBeside), at the space's middle: where its car pulls out to and
+    // stops to turn in. (A host's KerbLanes turns this into where a car's front is.)
+    bool laneBeside(PlaceRef place, driving::PathPoint& out) const;
     // The kerb spaces near a door, nearest first by walking distance (RoadModel::frontageAt, then kerbSpacesNear), no
     // farther than `reach` metres on foot and at most `most`. The caller picks the first that is free.
     std::vector<PlaceRef> spacesNear(Vec2 door, Real reach, std::size_t most) const;
@@ -75,10 +81,14 @@ private:
     static uint64_t keyOf(const engine::KerbSpace& s);
 };
 
-class DrivingSkill : public DriveSkill {
+// THE DRIVE ON THE LANES (named for its role, ADR-0758; was DrivingSkill): a car handle placed in, driven along and
+// taken out of the driving library's lanes, and the driving's events turned into the brain's. It owns no car: no
+// body, no household, no space held -- a host with cars of its own (the city's HouseholdDriving, city_brain.cpp) wraps
+// it; a test drives it bare.
+class LaneDrivingSkill : public DriveSkill {
 public:
-    // Every car is placed as vehicle class `vehicleClass` of the driving's table (one class for now).
-    DrivingSkill(driving::Driving& driving, const KerbLanes& lanes, uint32_t vehicleClass);
+    // Each car is placed as its own vehicle class (KerbLanes::vehicleClassOf) of the driving's table.
+    LaneDrivingSkill(driving::Driving& driving, const KerbLanes& lanes);
     // The data's events the driving's six kinds of event arrive as, by name. False, with `err` naming brain.lua, when
     // the table lacks one.
     bool bindEvents(const BrainTable& table, std::string* err);
@@ -113,7 +123,7 @@ public:
 private:
     driving::Driving& driving_;
     const KerbLanes& lanes_;
-    uint32_t vehicleClass_;
+    Real lengthOf(uint32_t vehicleClass) const;   // (the driving's class table; 0 for a class it lacks)
     EventId events_[driving::kEventKindCount];
     std::vector<driving::CarId> endedHere_;   // cars whose trip this skill ended since the last report
     std::vector<driving::CarId> refusedHere_; // cars whose new destination the driving refused since the last report

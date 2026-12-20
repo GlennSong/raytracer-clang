@@ -92,8 +92,8 @@ TEST_CASE(level_city_brain_runs_every_household) {
                 loadS, b.residentCount(), sim.agents().size(), b.cars().size(), b.markers().size(), residentMb());
     // THE TOWNS' OWN BUS LINES AND THE REGIONAL PAIR (ADR-0574, laid by `lanes_tool buslines <level> --towns --regional`:
     // the level's pin in brainLevel()): held, every leg driven by the fleet's bus
-    if (sim.drivingV2()) {
-        const driving::Driving& d = *sim.drivingV2();
+    if (sim.driving()) {
+        const driving::Driving& d = *sim.driving();
         const int busClass = d.vehicleClasses().indexOf("bus");
         CHECK(busClass >= 0);
         std::size_t stops = 0;
@@ -211,6 +211,13 @@ TEST_CASE(level_city_brain_runs_every_household) {
             std::printf("    [brain] far drives' routes %llu (%.1f ms, worst %.2f); searches for spaces near %llu (%.1f ms, worst %.2f)\n",
                         static_cast<unsigned long long>(bc.farDriveRoutes.n), bc.farDriveRoutes.ms, bc.farDriveRoutes.worstMs,
                         static_cast<unsigned long long>(bc.spaceSearches.n), bc.spaceSearches.ms, bc.spaceSearches.worstMs);
+            // (the review's P3-9/P3-10, measured: ADR-0759)
+            const citysim::BusRiders::Counts& rc = sim.buses().counts();
+            std::printf("    [brain] household cars' walks: tickCars %llu (%.1f ms, worst %.2f), followCars %llu (%.1f ms, worst %.2f); "
+                        "bus riders' ticks %llu (%.1f ms, worst %.2f)\n",
+                        static_cast<unsigned long long>(bc.tickCars.n), bc.tickCars.ms, bc.tickCars.worstMs,
+                        static_cast<unsigned long long>(bc.followCars.n), bc.followCars.ms, bc.followCars.worstMs,
+                        static_cast<unsigned long long>(rc.ticks), rc.tickMs, rc.worstTickMs);
         }
         // WHY THE PEOPLE STANDING OUTSIDE STAND (ADR-0539): by where their day went, near and far
         for (const std::pair<const std::string, std::pair<int, int>>& w : b.standingWhy())
@@ -340,7 +347,7 @@ TEST_CASE(level_trip_estimates_fit_the_routes) {
     const int walk = travel.find("walk"), car = travel.find("car");
     CHECK(walk >= 0 && car >= 0);
     if (walk < 0 || car < 0) return;
-    const citysim::TripNetwork net{sim.roads(), &sim.walker(), sim.drivingV2(), &sim.transit(), &sim.walkParts()};
+    const citysim::TripNetwork net{sim.roads(), &sim.walker(), sim.driving(), &sim.transit(), &sim.walkParts()};
     // (where trips begin and end: the brain's markers, people's stands beside each place)
     const citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr);

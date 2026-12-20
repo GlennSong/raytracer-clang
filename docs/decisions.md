@@ -32084,29 +32084,6 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 
 **Tests.** Driving unit tests 203/203. The brain lab's crash-and-tow case passes. traffic_lab_v2's hash is unchanged: no wreck blocks anyone in its five minutes.
 
-## ADR-0706: After a crash, the car is reset and its driver begins again at a hospital or at home
-
-**Date:** 2026-12-14. **Asked by Glenn:** "The car should reset and the agent should either restart at home or the hospital."
-
-**Before.** A crash left the car as a wreck where it stood and its driver "in a crash" beside it. When the wreck was cleared, the car was towed to the free kerb space nearest the crash, and the driver got up and planned on from the crash site without the car.
-
-**Now** (when the wreck is cleared, so the wreck's own rules are unchanged; see ADR-0704):
-- **The car is reset.** It's towed to the free kerb space nearest its household's home. If no home is known, it goes to the space nearest the crash, as before.
-- **The driver begins again indoors.** It's either at the nearest hospital, by a seeded roll of `crash_hospital_share`, or at home. They're placed with no plan (`Machine::placeAt`), the way the warm start places people, so their day carries on from there.
-  - Their `got_up` event is dropped, since they're no longer in a crash.
-  - If there's nowhere to put them, they get up and go on from the wreck as before.
-- Counted as `crashToHospital` and `crashToHome` in the brain's counts.
-
-**Data.**
-- `brain.lua` gets `crash_hospital_share = 0.5`. The 0.5 is a judgement.
-- `places.lua` gets a `hospital` place kind: civic, keyed to the architect's `hospital` recipe, with the tag `hospital`. Its C++ fallback copy is in place_kinds.cpp.
-- A town with no hospital sends everyone home.
-
-**Owed.**
-- The driver still stands by the wreck until it clears, for up to `wreck_seconds` if it blocks nobody. Glenn can choose to have them taken away sooner.
-- No test covers the hospital branch yet: the brain lab has no hospital.
-
-**Tests.** The brain lab's crash case now checks that Ana begins again at home and that her car stands in its home space (`s19`) again. Brain lab 15/15, test_agent_goals 13/13, test_brain_table 6/6, test_brain_driving 2/2.
 ## ADR-0705: A ring of waits that stands for 5 s is broken
 
 **Date:** 2026-12-14. **Plan:** dynamic driving, step 2 ("no deadlock, ever").
@@ -32134,6 +32111,29 @@ So a person the brain still ran near, between 280 and 350 m, walked the near sim
 - Driving unit tests 203/203. traffic_lab_v2's hash is unchanged (`a42cc6d2f32a2bd8`): none of its rings stood 5 s. Only its known #320 failure remains.
 - test_city_crowd's "no ring at any minute" check becomes "no ring left unbroken" (`RingCounts::unbroken == 0`). A minute's look can catch a ring in its first seconds. Before this change, that run had bus 694 in a give-way ring from minute 17 to the end, at rest 1,534 s. After it, rings were seen at minutes 6 and 11 only, and none at the end.
 
+## ADR-0706: After a crash, the car is reset and its driver begins again at a hospital or at home
+
+**Date:** 2026-12-14. **Asked by Glenn:** "The car should reset and the agent should either restart at home or the hospital."
+
+**Before.** A crash left the car as a wreck where it stood and its driver "in a crash" beside it. When the wreck was cleared, the car was towed to the free kerb space nearest the crash, and the driver got up and planned on from the crash site without the car.
+
+**Now** (when the wreck is cleared, so the wreck's own rules are unchanged; see ADR-0704):
+- **The car is reset.** It's towed to the free kerb space nearest its household's home. If no home is known, it goes to the space nearest the crash, as before.
+- **The driver begins again indoors.** It's either at the nearest hospital, by a seeded roll of `crash_hospital_share`, or at home. They're placed with no plan (`Machine::placeAt`), the way the warm start places people, so their day carries on from there.
+  - Their `got_up` event is dropped, since they're no longer in a crash.
+  - If there's nowhere to put them, they get up and go on from the wreck as before.
+- Counted as `crashToHospital` and `crashToHome` in the brain's counts.
+
+**Data.**
+- `brain.lua` gets `crash_hospital_share = 0.5`. The 0.5 is a judgement.
+- `places.lua` gets a `hospital` place kind: civic, keyed to the architect's `hospital` recipe, with the tag `hospital`. Its C++ fallback copy is in place_kinds.cpp.
+- A town with no hospital sends everyone home.
+
+**Owed.**
+- The driver still stands by the wreck until it clears, for up to `wreck_seconds` if it blocks nobody. Glenn can choose to have them taken away sooner.
+- No test covers the hospital branch yet: the brain lab has no hospital.
+
+**Tests.** The brain lab's crash case now checks that Ana begins again at home and that her car stands in its home space (`s19`) again. Brain lab 15/15, test_agent_goals 13/13, test_brain_table 6/6, test_brain_driving 2/2.
 ## ADR-0707: Wrecks stand 30 s, not 10 minutes (replaces ADR-0704)
 
 **Date:** 2026-12-14. **Glenn:** "It should not be 10 min. Maybe 30s? A lot of this has to move faster."
@@ -33501,3 +33501,170 @@ minutes. Two runs gave the same hashes.
 **Still failing, on purpose.** `touches.spells == 0` is a rule, not a pin: no two cars touch. On ci_town it was 1
 before this sweep and is 4 after it (the roaming cars drive with different habits now that their drivers are their own
 people). Left failing and owed: the cars that touch need finding, not the number moving.
+
+## ADR-0752 — Cars on one car park's way see each other; how a car manoeuvres is data
+
+**Why.** ADR-0736 left it said plainly: two cars on one garage ramp or car park aisle passed through each other. A
+car turning into or backing out of its stall (`tickManoeuvres`) looked only for people on foot. Its speeds and
+distances were seven C++ constants (review P3-5).
+
+**What changed.**
+- *A car waits for the car ahead on its way.* Each manoeuvring car holds while another's body is within its own half
+  length, the other's and a gap (`car_gap`, 1 m) ahead of its middle, the way it is moving, at its level (two decks of a
+  garage do not see each other). Two cars each ahead of the other -- met head on -- let the one leaving go on (then the
+  lower number). Counted as `heldForCar`.
+- *A car park's way is open to one direction at a time.* The way in and the way out cross the same aisles and ramps,
+  and one drawn line has no room for two cars passing: a car entering waits at the mouth while any car is backing or
+  driving out of that car park; a car leaving waits in its stall while any car is on its way in past the mouth. No car
+  ever waits on a timer: each waits on where the others are.
+- *The way a car is moving* is now read toward the point half its length on. A 0.3 m step read the first bend of a car
+  park's way backward at the mouth, so a car just handed over "looked" behind itself.
+- *Only the manoeuvring cars are walked.* `setPhase` keeps the set of cars turning in or backing out (by number);
+  `tickManoeuvres` walks that, not every household car (part of P3-9).
+- *The numbers are data:* people.lua `brain.parking.manoeuvre` (turn_in_speed 2.5, back_out_speed 1.6,
+  deck_above_ground 1.0, walker_clear 1.4, car_gap 1.0, doorway_nose 2.6, door_reach 30, give_way_at 5.0, room_behind
+  30, room_ahead 3) and `brain.parking.stall_walk_detour` (1.3, which city_sim's dealing and the brain's space search
+  each wrote as a constant). Same values as before; the population cache key is unchanged while the detour is 1.3.
+
+**Not moved into the driving library.** The driving drives lane paths of the road model's lane graph; a driveway's or
+car park's way is not one (the model's `via` points, door heights, deck heights, people on foot from the walks). Making
+it one is a road-model change (the lanes tag) and a second kind of path in the driving -- more than one mover's worth of
+gain. The manoeuvre stays in the host, now aware of the other cars.
+
+**Checked.** level_city_cars_two_cars_on_one_way_keep_apart sends two of ci_town's free cars into the same car park
+through one mouth, the second as the first is 1 m along: the two never both move while one is inside the other's
+length, and both end in their stalls (the second held 73 ticks). With the rule switched off for the check, they moved
+through each other for 2424 ticks.
+
+## ADR-0753 — A car's length goes with every kerb-lane question; the drive skill places each car as its own class
+
+**Why.** Review P3-1 and P3-2. `FrontPoints` (the city's answer to "where in the kerb lane is a car's front when it
+stands beside this space?") kept the car's length as hidden state: `fronts->of(c)` set it, and every later call read
+it. A call that forgot used the previous car's length, and two calls (`putOnRoute`, `setOffFrom`) were bare `of(c);`
+lines whose only job was setting it for a call further down. And `DrivingSkill` placed every car as one vehicle class,
+the first household car's, given at start-up: wrong for a mixed fleet, on a path the city happened never to reach.
+
+**What changed.**
+- `KerbLanes::kerbLane(place, carLength, out)`: the length is an argument, every call. `FrontPoints` keeps no state;
+  its callers pass the car (`kerbLane(place, car, out)`, `frontAt(mid, length, out)`); the bare `of(c);` lines are gone.
+- `KerbLanes::vehicleClassOf(car)`: the skill asks each car's class (the city: its body's; a host with one kind of car:
+  0), and its length from the driving's class table. `DrivingSkill`'s single `vehicleClass_` and its constructor
+  argument are deleted.
+- `RoadPlaces` is no longer a `KerbLanes`: what it answers is the lane beside a space's middle (`laneBeside`), which is
+  not where a car's front is. The one road-model test and the city's two callers use the new name.
+
+## ADR-0754 — A place found out of reach is out of reach only while the facts it was found under hold
+
+**Why.** Review P3-8. `tickChoice` (ADR-0446) kept every place a person had found no way to in a list for ever: one bad
+morning (a car taken, a road part not yet built, a walk ruled out from where they happened to stand) and that shop or
+office was gone from their life. We do not use timers to undo a judgement (no "try again in N hours"), so the refusal
+has to end when something it rested on changes.
+
+**What changed.** A refusal (`Person::NoWay`) records the marker refused, the one of its kind chosen instead, and the
+three facts it was judged under:
+- **the day** (the sim's whole days, from the unwrapped clock): a new day, every refusal is tried again;
+- **where they set out from** (the brain's plan origin, whole centimetres): a person setting out from anywhere else
+  tries it again -- the way from home may fail where the way from work does not;
+- **the car they have** (the brain's `car`): a car come or gone changes which ways they have.
+
+A refusal whose facts no longer all hold is forgotten the next time it is looked at (`insteadOf`, called as the day
+moves on and as a new refusal is made). The day no longer has the refused place written over in it: `tickDay` asks
+`insteadOf` as it moves to each stop, so when the refusal lapses the day's own place comes back by itself.
+
+**Not done.** The road parts changing (a part built, a road closed) is not one of the facts: nothing in the brain is told
+when the road model changes under it, and parts are built at load. When a road can change mid-day, that event should
+clear the refusals too. No test pins ADR-0446's choice (none did before); the crowd's `otherPlaces` pin is 0 on ci_town
+and stays 0.
+
+## ADR-0755 — Start-up stands a dealt car in its space by the space's numbers, not its name
+
+**Why.** Review P3-6. The households the city deals itself (`brain_people.cpp`) wrote each car's space as its display
+name ("s19 along 3", "driveway 12"); the brain then parsed "driveway " back off the front with `atoi`, and for a kerb
+space walked the few spaces near the marker comparing `placeName(space) == "space " + name`. A dealt space further out
+than that search was never found, and the brain refused the whole start-up.
+
+**What changed.**
+- `engine::CityHousehold::Car` carries the space by its numbers: `driveway` (a driveway or car-park stall), or
+  `kerbStreet`/`kerbDir`/`kerbIndex`. The dealer fills those in; the brain turns them straight into a place
+  (`placeOfDriveway`, `placeOf(KerbSpace)`), with no search and no names.
+- A level file still writes a space by name (`"space": "s19 along 3"`); `RoadModel::spaceNamed` reads it once, at
+  start-up, into the same numbers (an unknown name refuses with that name). Nothing matches by name any more.
+- `road_model_26` checks a space's name reads back to the same space and that a name that is none is refused.
+
+## ADR-0756 — The brain asks a line for its riders; the bus and train riders stay two systems behind one interface
+
+**Why.** Review: BusRiders, TrainRiders, and the brain's ride skill branching on `network == "rail"` (in `waitFor`,
+`aboard`, and the stop names) should be one riders system with the network as data.
+
+**What was done.** A `Riders` interface (city_buses.h): `wait`, `aboard`, `cancel`, `stopName`, and
+`waitsInTheStreet` (a bus stop's own seats, ADR-0575, vs a station platform that places its riders itself). BusRiders and
+TrainRiders implement it with one signature. `CitySim::ridersOf(line)` gives each timetable line its riders, set as the
+timetable is joined (rebuildTransit); the brain's ride skill and its place names ask the line and never compare a
+network's name. Cancelling a ride asks every network's riders (`allRiders`).
+
+**Why not one system.** Reading both, the merge is a redesign, not a merge:
+- *What a vehicle is.* A bus is a world entity the driving moves (found by `CityBusRuns`, its seats a spot group keyed
+  by the entity); a train is an index into RailSim's list with coaches, its seats one spot group per coach keyed by
+  number. A merged rider would need a "vehicles of line L, which stop they stand at, doors open" source that both
+  feed -- which RailSim and the driving do not have today.
+- *The ride's phases.* A train ride has timed footways in and out of the station (Entering, Leaving) and a platform
+  spot; a bus ride has none and waits on the stop's seats. The timetable's `accessSeconds` could make the footway data
+  (a bus stop's is 0), but the platform placement and the coach seating are their own code either way.
+- *Pins.* Both systems' counts (`busWaits`, `busRides`, `trainRides`) and the crowd's hash ride on the order each
+  carries people; a merged rider changes when each boards.
+That is a piece of work of its own (a vehicles-at-stops source for both, then one rider list), not this review's.
+`RideEvent::train` stays (the brain counts bus and train rides apart for the pins).
+
+## ADR-0757 — The crash's state and the place a driver begins again at are brain.lua's
+
+**Why.** Review P3-5 (AGENTS.md rule 2, kinds are data): the brain named the state `"crashed"` and the place tag
+`"hospital"` in C++.
+
+**What changed.** brain.lua's `crash_hospital_share` becomes
+`after_crash = { state = "crashed", begin_again_at = "hospital", share = 0.5 }`: the state a driver in a crash is in,
+the places.lua tag of where they begin again, and the chance. The table checks the state names a state; the city reads
+the tag and the state from the table. The rail network's name in the ride skill went with ADR-0756.
+
+**Left.** The event and group names the brain's behaviours are written against (`boarded`, `alighted`, `at_place`,
+the `walk` skill) are the contract between the C++ behaviours and brain.lua, checked at load, not kinds. The bus
+system finds its fleet class by the name `"bus"` (city_buses.cpp, city_sim.cpp, city_render.cpp) and
+`defaultPlaceKindCatalog` (place_kinds.cpp) is a C++ copy of places.lua's kinds; both predate this review and are
+filed under #172.
+
+## ADR-0758 — Real names for the city's skills; the driving's questions answered by the system that steps it; the review's last small findings
+
+**Why.** The 2026-12-20 review's naming and P3 findings, and the docs writer's notes, that ADR-0750 left owed.
+
+**Names.**
+- The city's World and skills were named for the one-resident brain lab they began in, and now run every city:
+  `LabWorld` is `CityWorld`, `LabWalk` `CityWalking`, `LabRide` `CityRiding`, `LabDrive` `HouseholdDriving`.
+- `HouseholdDriving` and `brain::DrivingSkill` were not merged: the brain library's skill drives a car handle on the
+  lanes and owns no car, and the brain's own tests drive it bare (test_brain_driving.cpp), while the city's wraps it
+  with the household car's entity, its space, its driver getting in and out, and the turn in and back out. The split
+  is kept and named for its roles: `brain::LaneDrivingSkill` (the drive on the lanes) inside `HouseholdDriving`.
+- `drivingV2` / `drivingV2_` / `drivingV2Mutable` / `startDrivingV2` / `useDrivingV2` are `driving` / `driving_` /
+  `drivingMutable` / `startDriving` / `useDriving`: there is one driving.
+
+**The driving's questions** (`driving?`, `driver?`, `waiting?`, `signals?`, `lanegraph?`) moved from CityWalkerSystem,
+which never touched the driving, to CityRenderSystem, which owns the sim and steps it (city_driving_verbs.cpp). Names
+and answers are the same; `driver?` reads the staged car's card when asked rather than every step.
+
+**Diagnostics (review P3-4), each kept, and why.**
+- `staleWalks` and its warning: issue #338 (a city-side walk left running after its walker stopped) is still open, and
+  this is how it is seen.
+- `RT_PLANS_ONE_BY_ONE`: ADR-0560's A/B switch for the batched plans, the one that found the batch's double-planning
+  bug; ADR-0560 is in force and names it as the switch.
+- `kTestCar` and `occupyForTest`: three brain lab cases (a taken space answered with the next) put a phantom car in a
+  space with it.
+
+**Small findings.**
+- Stale comments brought up to date: brain_skills.h and brain.lua on `parked` (a trip pulls into its space);
+  things.h (the near tier's swept box, `seeAhead`, went with ADR-0716); city_physics.h (a car becomes a Jolt car only
+  when the player takes it); city_sim.h and city_poses.cpp (no fire engine or cab is stationed); city_sim.cpp (no "old"
+  driving); city_brain.h (the ways include bus and train; the manoeuvres see walkers and each other); brain_states.h;
+  city_car.h (no vehicle rows, no near tier's switch); docs/driving-orientation.md (no near tier's physics cars).
+- brain.lua: the `choose_place` comment that had no key under it joined the `near_event` it explains; the `waiting`
+  and `riding` labels say a stop or a station, a bus or a train.
+- `level_traffic_lab_first_cars_stand_at_their_stop_lines` moved from test_brain_lab.cpp to test_traffic_lab_v2.cpp,
+  with the stop-line measure both use in a shared header (tests/stop_line_measure.h).
+- ADR-0705 and ADR-0706 are in number order in this file; `Driving::decideCar`'s body is indented once, not twice.

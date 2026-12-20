@@ -226,6 +226,7 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
     };
     if (!stateNamed("start", spec.start, t.start)) return false;
     if (!stateNamed("no_plan", spec.noPlan, t.noPlan)) return false;
+    if (!spec.crashState.empty() && !stateNamed("after_crash.state", spec.crashState, t.crashState)) return false;
     const int intentEvent = t.event(spec.intentEvent);
     if (intentEvent < 0)
         return refuse("intent_event", spec.intentEvent.empty() ? "is missing"
@@ -259,9 +260,9 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
     if (spec.replayFromHour >= 24 || (spec.replayFromHour < 0 && spec.replayFromHour != -1))
         return refuse("replay_from_hour", "must be an hour of the day, 0 up to 24, or -1");
     t.replayFromHour = spec.replayFromHour;
-    if (!(spec.crashHospitalShare >= 0 && spec.crashHospitalShare <= 1))
-        return refuse("crash_hospital_share", "must be a share, 0 up to 1");
-    t.crashHospitalShare = spec.crashHospitalShare;
+    if (!(spec.crashPlaceShare >= 0 && spec.crashPlaceShare <= 1)) return refuse("after_crash.share", "must be a share, 0 up to 1");
+    t.crashPlaceTag = spec.crashPlaceTag;
+    t.crashPlaceShare = spec.crashPlaceShare;
     if (spec.intents.empty()) return refuse("intents", "is empty");
     for (const IntentSpec& i : spec.intents) {
         if (i.name.empty()) return refuse("intents", "has a row with no name");

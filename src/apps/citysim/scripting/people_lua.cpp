@@ -295,6 +295,23 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             k.parkingReach = numField(L, pk, "reach", k.parkingReach);
             k.parkingLookedAt = static_cast<int>(numField(L, pk, "looked_at", k.parkingLookedAt));
             k.parkingResidentsShare = numField(L, pk, "residents_share", k.parkingResidentsShare);
+            k.stallWalkDetour = numField(L, pk, "stall_walk_detour", k.stallWalkDetour);
+            lua_getfield(L, pk, "manoeuvre");   // (ADR-0752)
+            if (lua_istable(L, -1)) {
+                const int mv = lua_gettop(L);
+                citysim::BrainPeopleRules::Manoeuvre& m = k.manoeuvre;
+                m.turnInSpeed = numField(L, mv, "turn_in_speed", m.turnInSpeed);
+                m.backOutSpeed = numField(L, mv, "back_out_speed", m.backOutSpeed);
+                m.deckAboveGround = numField(L, mv, "deck_above_ground", m.deckAboveGround);
+                m.clear = numField(L, mv, "walker_clear", m.clear);
+                m.carGap = numField(L, mv, "car_gap", m.carGap);
+                m.doorwayNose = numField(L, mv, "doorway_nose", m.doorwayNose);
+                m.doorReach = numField(L, mv, "door_reach", m.doorReach);
+                m.giveWayAt = numField(L, mv, "give_way_at", m.giveWayAt);
+                m.pullOutRoomBehind = numField(L, mv, "room_behind", m.pullOutRoomBehind);
+                m.pullOutRoomAhead = numField(L, mv, "room_ahead", m.pullOutRoomAhead);
+            }
+            lua_pop(L, 1);
             lua_getfield(L, pk, "further");
             if (lua_istable(L, -1)) {
                 k.parkingFurther.clear();

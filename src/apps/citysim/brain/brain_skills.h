@@ -54,8 +54,9 @@ public:
 
 // DRIVING. Each call maps onto one call of the driving library's front door (apps/driving/driving.h), named beside it.
 // The driving's reports come back as the events `parked`, `no_route`, `cannot_park`, `missed_turn`, `crashed` and
-// `ended_early`. (`parked` is the driving's word for "stopped at the destination, in the kerb lane beside the space";
-// getting into the space and out of the car is the brain's parking state.)
+// `ended_early`. (`parked` is the driving's word for "stopped at the destination": a trip to a kerb space pulls into the
+// space on its last metres, so the car stands in it -- or, a trip begun too near its end for the curve, in the lane
+// beside it. Turning up a driveway, and getting out of the car, are the brain's parking state.)
 class DriveSkill {
 public:
     virtual ~DriveSkill() = default;

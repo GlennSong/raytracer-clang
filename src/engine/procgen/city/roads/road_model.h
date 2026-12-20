@@ -796,6 +796,9 @@ struct RoadModel {
     // A SPACE'S NAME, for a person and for a log: "<street id> along <index>" for the kerb of the traffic running along
     // the spine, "<street id> against <index>" for the other. Empty for a space that is not valid.
     std::string kerbSpaceName(const KerbSpace& space) const;
+    // ...AND BACK, as a level file writes a space: a kerb space's name (kerbSpaceName) into `kerb`, or "driveway <n>"
+    // (drivewayName) into `driveway`. False: no such space. (ADR-0755: read once, at load; nothing matches by name.)
+    bool spaceNamed(const std::string& name, int& driveway, KerbSpace& kerb) const;
     // WHERE A CAR STANDING IN A SPACE IS: on the parking band's middle line (the street's centre line at the space's
     // middle station, moved toward that kerb by the cross-section's parkingOffset), facing the way the traffic beside
     // it runs. False: the space is not valid, or its street has no centre line.

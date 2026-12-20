@@ -685,7 +685,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // and ADR-0476: the walk points are set out on them and a route walks them like any sidewalk.)
     sim_.setJunctionPad(sidewalk_);
     sim_.ambientBus = params_.ambientBus;   // the households' cars' bodies (ambientSlotFor)
-    // THE LEVEL'S CARS are the driving's own: entities that drive round for ever, made when it begins (startDrivingV2;
+    // THE LEVEL'S CARS are the driving's own: entities that drive round for ever, made when it begins (startDriving;
     // ADR-0453), on a level that names a rule set. The sim makes no drivers of its own (the old driving went with
     // ADR-0461): a level with no rule set has no traffic.
     const bool drives = !params_.drivingRules.empty();
@@ -711,7 +711,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     sim_.build(pedCount, params_.seed);
     // THE DRIVING (#234): the driving library runs on a level that names a rule set (given its road below)
     if (drives) {
-        sim_.useDrivingV2(true);
+        sim_.useDriving(true);
         if (drivingClasses.empty()) {   // (no scripted fleet: one class a built-in slot)
             drivingClasses = builtInDrivingClasses();
             drivingClassOfSlot.clear();
@@ -740,7 +740,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         });
         if (model) LOG_INFO << "[citysim] the level's road model, lane level: " << line;
         else if (lanesCity) LOG_WARN << "[citysim] the level's road model is not built: " << line;
-        if (const driving::Driving* d2 = sim_.drivingV2()) {
+        if (const driving::Driving* d2 = sim_.driving()) {
             if (model) {
                 // a class carrying a tag the road was not checked for can use no turn open to that tag: say so
                 const std::vector<std::string>& roadTags = model->laneLevel.vehicleTagNames;
@@ -900,14 +900,14 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // THE NEW MODEL BEGINS (v2 with a rule set; #255, ADR-0453): the level's cars are made, entities that drive round
     // for ever, put down on the lane graph and driven by the rules. A rule set that is refused leaves the level loading
     // with the new model off and no traffic.
-    if (sim_.drivingV2() && !params_.drivingRules.empty()) {
+    if (sim_.driving() && !params_.drivingRules.empty()) {
         std::string report;
-        if (sim_.startDrivingV2(world, params_.drivingRules, drivingCars, drivingClassOfSlot, &report)) {
+        if (sim_.startDriving(world, params_.drivingRules, drivingCars, drivingClassOfSlot, &report)) {
             LOG_INFO << "[citysim] driving v2: " << report << ", by the rule set " << params_.drivingRules;
             // THE BUS LINES THE ROAD FILE STATES (ADR-0481), checked for the fleet's bus class as the driving now drives:
             // its rules in (turns closed to a class), lane changes as it allows them. A line no bus could drive is found
             // at load.
-            const driving::Driving* d2 = sim_.drivingV2();
+            const driving::Driving* d2 = sim_.driving();
             const engine::RoadModel* model = d2 ? d2->model() : nullptr;
             if (d2 && model && !model->busLines.empty()) {
                 const int bus = d2->vehicleClasses().indexOf("bus");
@@ -924,9 +924,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         } else {
             LOG_WARN << "[citysim] driving v2 is OFF on this level, so it has no traffic: " << report;
-            sim_.useDrivingV2(false);
+            sim_.useDriving(false);
         }
-    } else if (sim_.drivingV2()) {
+    } else if (sim_.driving()) {
         LOG_INFO << "[citysim] driving v2: no rule set named (citysim.drivingRules), so it drives no cars";
     }
 #ifdef RT_ENABLE_SCRIPTING
@@ -1603,7 +1603,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // MODEL'S kerb spaces (RoadModel::kerbSpacesOf: stated once, asked here), each outline where a car in the space
         // stands (kerbSpacePose). Where it does not, none (the old driving's own bays were painted there until ADR-0461).
         const engine::RoadModel* spacesOf =
-            sim_.drivingHost().active() && sim_.drivingV2() ? sim_.drivingV2()->model() : nullptr;
+            sim_.drivingHost().active() && sim_.driving() ? sim_.driving()->model() : nullptr;
         // The outline mesh above is drawn for a space this long (its ticks 3.12 m either side of the middle); a space of
         // another length stretches it, so the ticks keep their place in the space.
         constexpr Real kOutlineDrawnFor = 7.0;
@@ -1843,7 +1843,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     std::vector<engine::CityHousehold> households = params_.households;
     std::vector<int> residentAgents;   // (empty: the level's own residents only, each the next walker)
     // (ADR-0494: on a level with no driving too, where they walk and ride and nobody has a car)
-    const bool driven = sim_.drivingV2() && sim_.drivingV2()->model() && sim_.drivingHost().active();
+    const bool driven = sim_.driving() && sim_.driving()->model() && sim_.drivingHost().active();
     if (params_.brainPeople != 0 && sim_.roads() && sim_.roads()->built) {
         // WHERE PEOPLE CAN WALK TO AND FROM: the part of the walks a walker can get round that a place's stand joins
         // (CitySim::walkJoin, the very join a walk from or to it starts and ends by: the brain sends its people to their
@@ -1857,7 +1857,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // keeps those of the car's own class, so these are among them); as many of them free as its household has cars, which the home then holds, each car
         // naming its space (ADR-0493: there is no least number of spaces a home must have; a household has the cars it
         // can park)
-        const engine::RoadModel& model = driven ? *sim_.drivingV2()->model() : *sim_.roads();
+        const engine::RoadModel& model = driven ? *sim_.driving()->model() : *sim_.roads();
         // (the households' cars hold the kerb spaces dealt them with the households: CitySim::assignPlaces, ADR-0573)
         const auto onFoot = [&](Vec2 p, const engine::RoadFrontage&) {
             engine::WalkPoint joined;
@@ -1889,7 +1889,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         }
     }
-    if ((!markers.empty() || !residents.empty()) && ((sim_.drivingV2() && sim_.drivingHost().active()) || params_.brainPeople != 0)) {
+    if ((!markers.empty() || !residents.empty()) && ((sim_.driving() && sim_.drivingHost().active()) || params_.brainPeople != 0)) {
         std::string brainReport;
         if (sim_.startBrain(world, markers, residents, households, residentAgents, drivingClassOfSlot, &brainReport,
                             params_.drivableSpacesOnly, &places_))
@@ -1941,7 +1941,7 @@ int CityRenderSystem::headFaceNumber(driving::Lamp face) {
 }
 
 driving::HeadShows CityRenderSystem::signalHeadShows(std::size_t head) const {
-    const driving::Driving* d = sim_.drivingHost().active() ? sim_.drivingV2() : nullptr;
+    const driving::Driving* d = sim_.drivingHost().active() ? sim_.driving() : nullptr;
     if (!d || !d->lightsRun() || !d->roads() || d->model() != headsModel_ || head >= headJunctions_.size())
         return driving::HeadShows{};
     return driving::headAt(*d->roads(), d->rightOfWay(), headJunctions_[head],
@@ -1951,7 +1951,7 @@ driving::HeadShows CityRenderSystem::signalHeadShows(std::size_t head) const {
 void CityRenderSystem::tieSignalHeads(World& world) {
     // Where the new driving drives (its model is one city of the level's road model), each head attached to an arm
     // of that city's junctions shows the lamps of the lane level's junction there; elsewhere it is dark (ADR-0456).
-    const driving::Driving* d = sim_.drivingHost().active() ? sim_.drivingV2() : nullptr;
+    const driving::Driving* d = sim_.drivingHost().active() ? sim_.driving() : nullptr;
     const engine::RoadModel* model = d ? d->model() : nullptr;
     if (model == headsModel_ && headJunctions_.size() == signalHeads_.size()) return;
     headsModel_ = model;
@@ -1996,7 +1996,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // the sim clock keeps determinism intact.
     // (the new driving's cars blink off ITS clock: the agent sim's does not run in a level with nobody walking -- the
     // traffic lab -- and an indicator read off it stayed lit without blinking)
-    const bool blinkOn = engine::lampBlinkOn(sim_.drivingV2() ? static_cast<Real>(sim_.drivingV2()->clockSeconds())
+    const bool blinkOn = engine::lampBlinkOn(sim_.driving() ? static_cast<Real>(sim_.driving()->clockSeconds())
                                                               : sim_.seconds());
     std::unordered_map<int, uint32_t> masks;   // the lit lamps of each drawn car, by its key in carAgentIds_
     // Darkness from the SUN where a render view has staged one (the
@@ -2031,7 +2031,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // THE CARS, which are entities (ADR-0444, ADR-0453): lit from the driving's own braking (its acceleration, or held
     // at rest; its indicator from Driving::signalSide), while on a trip (a car at rest is dark (ADR-0341):
     // standing in its space, or left in a lane)
-    if (drawCars && sim_.drivingV2()) {
+    if (drawCars && sim_.driving()) {
         world.each<CityCarBody, CityCarLink, CityCarOnLane>([&](Entity e, CityCarBody& body, CityCarLink& link, CityCarOnLane& lane) {
             AgentDrawCache& dc = drawCache(entityCarKey(body.id));
             const Real prev = dc.fresh ? lane.speed : dc.prevSpeed;
@@ -3721,7 +3721,7 @@ void CityRenderSystem::step(World& world, Real dt) {
                      << "; car poses " << posesMs / n;
             // the driving's tick, part by part (Driving::tickParts), over the same window
             static driving::Driving::TickParts partsWere;
-            if (const driving::Driving* d = sim_.drivingV2()) {
+            if (const driving::Driving* d = sim_.driving()) {
                 const driving::Driving::TickParts& p = d->tickParts();
                 const double dn = static_cast<double>(std::max<uint64_t>(1, p.ticks - partsWere.ticks));
                 LOG_INFO << "[stats] the driving's tick (ms a tick, over " << (p.ticks - partsWere.ticks) << " ticks, "
@@ -3827,6 +3827,7 @@ void CityRenderSystem::onStart(engine::FrameContext& ctx) {
             }
             return "ok " + groundResult_;
         });
+    bindDrivingVerbs(ctx);
 }
 
 void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {

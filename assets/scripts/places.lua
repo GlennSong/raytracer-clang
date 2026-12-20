@@ -47,7 +47,7 @@ places = {
     field     = { type = "park", recipes = { "sports_field" }, tags = { "campus", "grounds", "sports" }, said = "sports field" },
 
     -- A HOSPITAL (the architect's `hospital` recipe, a landmark): where a driver hurt in a crash begins again
-    -- (brain.lua crash_hospital_share)
+    -- (brain.lua after_crash)
     hospital  = { type = "civic", recipes = { "hospital" }, tags = { "hospital" } },
   },
 

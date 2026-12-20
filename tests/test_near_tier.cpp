@@ -124,9 +124,9 @@ struct Rig {
         // the A/B that shows the crowd test catching it)
         if (!std::getenv("RT_NEAR_BOX_LATE")) near.useBoxes(&bridge);
         vehicles.onStart(c);
-        ok = city.sim().drivingV2() != nullptr;
+        ok = city.sim().driving() != nullptr;
     }
-    driving::Driving& d() { return *city.simMutable().drivingV2Mutable(); }
+    driving::Driving& d() { return *city.simMutable().drivingMutable(); }
     // one fixed step, in the app's order: physics, the city (the driving's tick), the city's car bridge, the cars
     void frame() {
         if (withUpdate) {
@@ -273,7 +273,7 @@ std::vector<LabRoute> labRoutes(const driving::Driving& d, Real runUp, Real runO
 constexpr driving::PersonId kLabPerson = 0xFFFF0000u;
 Entity labCar(Rig& rig, uint32_t id, int slot, uint32_t cls, const driving::PathPoint& front, const driving::PathPoint& to,
               std::string* why) {
-    driving::Driving* d = rig.city.simMutable().drivingV2Mutable();
+    driving::Driving* d = rig.city.simMutable().drivingMutable();
     if (!d || cls >= d->vehicleClasses().size()) {
         if (why) *why = "the level has no new driving, or no such vehicle class";
         return Entity{};

@@ -166,6 +166,7 @@ std::string BrainPeopleRules::describe() const {
         o << "\n";
     }
     o << "parking " << parkingReach << " " << parkingLookedAt << " " << parkingResidentsShare << "\n";
+    if (stallWalkDetour != 1.3) o << "stall walk " << stallWalkDetour << "\n";   // (the old constant: the key unchanged)
     return o.str();
 }
 

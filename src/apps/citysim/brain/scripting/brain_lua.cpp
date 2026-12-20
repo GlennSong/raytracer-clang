@@ -27,7 +27,7 @@ public:
             lua_settop(L, top);
             return;
         }
-        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "replay_from_hour", "crash_hospital_share", "intents",
+        checkKeys(bt, "brain", {"start", "no_plan", "intent_event", "changed_event", "late_event", "near_event", "plan_budget_ms", "plan_estimate_ms", "replay_from_hour", "after_crash", "intents",
                                 "events", "states"});
         {
             const int estimate = pushField(bt, "plan_estimate_ms");
@@ -42,9 +42,18 @@ public:
             lua_pop(L, 1);
         }
         {
-            const int share = pushField(bt, "crash_hospital_share");
-            if (lua_type(L, share) == LUA_TNUMBER) spec.crashHospitalShare = lua_tonumber(L, share);
-            else if (!lua_isnil(L, share)) fail("brain.crash_hospital_share", "is " + describe(share) + ", expected a share, 0 to 1");
+            const int after = pushField(bt, "after_crash");
+            if (lua_istable(L, after)) {
+                checkKeys(after, "brain.after_crash", {"state", "begin_again_at", "share"});
+                spec.crashState = text(after, "brain.after_crash", "state", "");
+                spec.crashPlaceTag = text(after, "brain.after_crash", "begin_again_at", "");
+                const int share = pushField(after, "share");
+                if (lua_type(L, share) == LUA_TNUMBER) spec.crashPlaceShare = lua_tonumber(L, share);
+                else if (!lua_isnil(L, share)) fail("brain.after_crash.share", "is " + describe(share) + ", expected a share, 0 to 1");
+                lua_pop(L, 1);
+            } else if (!lua_isnil(L, after)) {
+                fail("brain.after_crash", "is " + describe(after) + ", expected a table");
+            }
             lua_pop(L, 1);
         }
         {

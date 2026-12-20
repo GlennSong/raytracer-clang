@@ -1313,6 +1313,36 @@ std::string RoadModel::kerbSpaceName(const KerbSpace& space) const {
     return streets[space.street.index].id + (space.dir > 0 ? " along " : " against ") + std::to_string(space.index);
 }
 
+bool RoadModel::spaceNamed(const std::string& name, int& driveway, KerbSpace& kerb) const {
+    driveway = -1;
+    kerb = KerbSpace();
+    const std::string dw = "driveway ";
+    const auto number = [](const std::string& n, unsigned long& out) {
+        if (n.empty() || n.size() > 9 || n.find_first_not_of("0123456789") != std::string::npos) return false;
+        out = std::stoul(n);
+        return true;
+    };
+    unsigned long i = 0;
+    if (name.compare(0, dw.size(), dw) == 0) {
+        if (!number(name.substr(dw.size()), i) || i >= driveways.size()) return false;
+        driveway = static_cast<int>(i);
+        return true;
+    }
+    for (const std::string side : {std::string(" along "), std::string(" against ")}) {
+        const std::size_t at = name.rfind(side);
+        if (at == std::string::npos) continue;
+        if (!number(name.substr(at + side.size()), i)) return false;
+        const std::string street = name.substr(0, at);
+        for (std::size_t s = 0; s < streets.size(); ++s)
+            if (streets[s].id == street) {
+                kerb = kerbSpace(ModelStreetId(static_cast<uint32_t>(s)), side == " along " ? 1 : -1, static_cast<uint32_t>(i));
+                return kerb.valid();
+            }
+        return false;
+    }
+    return false;
+}
+
 bool RoadModel::kerbSpacePose(const KerbSpace& space, KerbSpacePose& out) const {
     if (space.street.index >= streets.size()) return false;
     const ModelStreet& S = streets[space.street.index];

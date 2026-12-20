@@ -8,7 +8,7 @@
 #include "../../engine/script_assets.h"   // loadScriptCode: travel.lua (ADR-0573)
 #include "scripting/travel_lua.h"
 #include "../../engine/scripting/script_vm.h"
-#include "../../log.h"     // the new driving's cars are entities (startDrivingV2)
+#include "../../log.h"     // the new driving's cars are entities (startDriving)
 #include "../../hash.h"   // lowbias32
 
 #include "../../profile.h"
@@ -203,10 +203,10 @@ void CitySim::setRoads(std::shared_ptr<const engine::RoadModel> roads, std::stri
             walkKerbOff_[w] = static_cast<float>(stretch ? k.width * 0.5 : engine::roads::lanes::kWalkFromKerb);
         }
     }
-    if (!drivingV2_) return;
-    driving::VehicleClasses classes = drivingV2_->vehicleClasses();
-    drivingV2_.emplace(roads_.get());
-    drivingV2_->setVehicleClasses(std::move(classes));
+    if (!driving_) return;
+    driving::VehicleClasses classes = driving_->vehicleClasses();
+    driving_.emplace(roads_.get());
+    driving_->setVehicleClasses(std::move(classes));
 }
 
 // ---- THE WALK ROUTE (#306 piece 6, W3): where a walker on its route is, and how a route begins --------------------
@@ -583,12 +583,12 @@ uint32_t CitySim::nextCarNumber(engine::World& world) const {
     return next;
 }
 
-bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile, int cars,
+bool CitySim::startDriving(engine::World& world, const std::string& rulesFile, int cars,
                              const std::vector<int>& classOfSlot, std::string* report) {
     std::string why;
-    if (!drivingV2_ || !drivingV2_->roads()) why = "the new model has no road (see `lanegraph?`)";
+    if (!driving_ || !driving_->roads()) why = "the new model has no road (see `lanegraph?`)";
     else if (drivingHost_.active()) why = "the new model already runs on this level";
-    else if (!loadDrivingRules(rulesFile, *drivingV2_, &why)) why = "rule set refused: " + why;
+    else if (!loadDrivingRules(rulesFile, *driving_, &why)) why = "rule set refused: " + why;
     if (!why.empty()) {
         if (report) *report = why;
         return false;
@@ -596,14 +596,14 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // LANE CHANGES (sitting 5): routes plan them where the rule set has the lane change step to carry them out. On by
     // default since letting in, dropping back, the zipper at merges and parking on the same curve (ADR-0489 had them
     // opt-in); RT_LANE_CHANGES=0 turns them off: every route then keeps to lanes the car's own lane leads into.
-    driving::DrivingSettings settings = drivingV2_->settings();
+    driving::DrivingSettings settings = driving_->settings();
     const char* laneChanges = std::getenv("RT_LANE_CHANGES");
-    settings.laneChanges = drivingV2_->laneChangeStep() && !(laneChanges && std::string(laneChanges) == "0");
-    drivingV2_->setSettings(settings);
+    settings.laneChanges = driving_->laneChangeStep() && !(laneChanges && std::string(laneChanges) == "0");
+    driving_->setSettings(settings);
 
     // THE CARS THAT DRIVE ROUND FOR EVER (city_car.h CityCarRoams): each one entity, with nobody in it; where it is
     // comes from the driving once the hand-over has put it down.
-    const uint32_t classes = static_cast<uint32_t>(drivingV2_->vehicleClasses().size());
+    const uint32_t classes = static_cast<uint32_t>(driving_->vehicleClasses().size());
     for (int k = 0; k < cars; ++k) {
         CityCarBody body;
         body.id = nextCarNumber(world);
@@ -628,8 +628,8 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // from stop to stop, at the free-flow speed times the measured traffic factor, and every stop's wait) needs for the headway the service file asks
     // (city_driving.h busService), at most its cap; spread evenly round the line, each starting at its own stop. Drawn as
     // the fleet's bus (the slot whose class is "bus"). The hand-over runs them (DrivingHost).
-    const engine::RoadModel* model = drivingV2_->model();
-    const int busClass = drivingV2_->vehicleClasses().indexOf("bus");
+    const engine::RoadModel* model = driving_->model();
+    const int busClass = driving_->vehicleClasses().indexOf("bus");
     int busSlot = -1;
     for (std::size_t s = 0; s < classOfSlot.size() && busSlot < 0; ++s)
         if (classOfSlot[s] == busClass) busSlot = static_cast<int>(s);
@@ -655,7 +655,7 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
                 pa.along = a.along;
                 pb.path = b.path;
                 pb.along = b.along;
-                const engine::roads::Route r = a.valid() && b.valid() ? drivingV2_->routeBetween(static_cast<uint32_t>(busClass), pa, pb)
+                const engine::roads::Route r = a.valid() && b.valid() ? driving_->routeBetween(static_cast<uint32_t>(busClass), pa, pb)
                                                                       : engine::roads::Route();
                 drivable = r.found;
                 loop += r.seconds * kind->trafficFactor + service.dwellSeconds;
@@ -698,10 +698,10 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // THE PEOPLE ON THEM (ADR-0484): the timetable they are priced by, and who rides
     buses_.reset();
     brainRideEvents_.clear();
-    if (buses && model) buses_.build(*model, *drivingV2_, walker_.open, world);
+    if (buses && model) buses_.build(*model, *driving_, walker_.open, world);
     rebuildTransit();
     drivingHost_.setBusLegRoutes(std::move(legRoutes));
-    const std::string line = drivingHost_.begin(*drivingV2_, world, seed_);
+    const std::string line = drivingHost_.begin(*driving_, world, seed_);
     if (report) *report = line;
     return true;
 }
@@ -792,13 +792,13 @@ void CitySim::build(int pedCount, uint32_t seed) {
     if (roads_ && roads_->built) walkPoints_.build(*roads_, walker_.open, walkParts_);
     // THE NEW DRIVING MODEL STARTS OVER TOO (issue #284): the agents and vehicles it was handed are about to go. Its host
     // forgets them (seats kept would name new agents as the new model's and keep them from the old one), and the model
-    // is made afresh on the same road with the same vehicle classes: no cars, no trips, no rules until startDrivingV2.
-    if (drivingV2_) {
-        drivingV2_->attachMeasurements(nullptr);
-        driving::VehicleClasses classes = drivingV2_->vehicleClasses();
-        const engine::RoadModel* roads = drivingV2_->model();
-        drivingV2_.emplace(roads);
-        drivingV2_->setVehicleClasses(std::move(classes));
+    // is made afresh on the same road with the same vehicle classes: no cars, no trips, no rules until startDriving.
+    if (driving_) {
+        driving_->attachMeasurements(nullptr);
+        driving::VehicleClasses classes = driving_->vehicleClasses();
+        const engine::RoadModel* roads = driving_->model();
+        driving_.emplace(roads);
+        driving_->setVehicleClasses(std::move(classes));
     }
     drivingHost_.reset();
     buses_.reset();
@@ -1089,9 +1089,9 @@ void CitySim::assignPlaces(const PlaceMap& places) {
     // has cars, of those beside a lane every vehicle class drives; a car with none is not had. So the job draw below sees
     // the cars that will stand somewhere, and the brain stands each car in the space dealt here.
     const engine::RoadModel* carModel =
-        drivingV2_ && drivingV2_->model() && drivingHost_.active() ? drivingV2_->model() : nullptr;
+        driving_ && driving_->model() && drivingHost_.active() ? driving_->model() : nullptr;
     EveryClassParts everyClass;
-    if (carModel) everyClass.build(*drivingV2_, kKerbLaneEndMargin);
+    if (carModel) everyClass.build(*driving_, kKerbLaneEndMargin);
     const engine::RoadModel* frontModel = carModel ? carModel : roads_.get();
     const std::unordered_map<std::string, uint32_t> streetOf = frontModel ? streetIndex(*frontModel) : std::unordered_map<std::string, uint32_t>{};
     std::vector<engine::RoadFrontage> frontOf(places.places().size());
@@ -1179,9 +1179,8 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             // A CAR PARK'S STALL for the rest (ADR-0732): the nearest free ones within the walk (straight, the way round
             // allowed for as spacesFor does), their car park's residents' share not yet held, its lanes in and out drivable
             if (hh.cars < asked) {
-                constexpr Real kStallWalkDetour = 1.3;   // (as CityBrain spacesFor)
                 const Vec2 site = places.places()[hh.place].site;
-                for (const int dw : carModel->sharedStallsNear(site, parking.parkingReach / kStallWalkDetour)) {
+                for (const int dw : carModel->sharedStallsNear(site, parking.parkingReach / parking.stallWalkDetour)) {
                     if (stallsHeld.count(dw)) continue;
                     const engine::ModelDriveway& d = carModel->driveways[static_cast<std::size_t>(dw)];
                     uint32_t& left = parkLeft[{d.site.x, d.site.y}];
@@ -2296,6 +2295,9 @@ void CitySim::setRail(const std::vector<engine::RailTrack>& tracks) {
 void CitySim::rebuildTransit() {
     transit_ = buses_.timetable();     // (the bus lines first: a line's index is its bus line's)
     trainRiders_.addTimetable(transit_);
+    // (each line's riders, by where it came from: ADR-0756)
+    ridersOfLine_.assign(transit_.lines.size(), &trainRiders_);
+    for (std::size_t l = 0; l < buses_.timetable().lines.size() && l < ridersOfLine_.size(); ++l) ridersOfLine_[l] = &buses_;
     transit_.linkTransfers(busService().changeWalkMetres);   // (where a rider can change lines, ADR-0574)
 }
 
@@ -2820,12 +2822,12 @@ Vec2 CitySim::roundCars(Vec2 p, Vec2 dir) const {
     constexpr Real kClear = kWalkerHalfAcross + 0.25;
     constexpr Real kEase = 1.5;
     constexpr Real kAcross = 0.5;   // (sine of the angle between the walker's way and the car: above it, crossing it)
-    if (!drivingV2_ || !drivingV2_->roads()) return p;
-    const engine::LaneGraph& roads = *drivingV2_->roads();
-    const driving::VehicleClasses& classes = drivingV2_->vehicleClasses();
-    for (const driving::Car& c : drivingV2_->cars()) {
+    if (!driving_ || !driving_->roads()) return p;
+    const engine::LaneGraph& roads = *driving_->roads();
+    const driving::VehicleClasses& classes = driving_->vehicleClasses();
+    for (const driving::Car& c : driving_->cars()) {
         if (!c.path.valid() || c.vehicleClass >= classes.size()) continue;
-        const driving::CarPose pose = driving::carPose(roads, classes, drivingV2_->ruleSet(), c);
+        const driving::CarPose pose = driving::carPose(roads, classes, driving_->ruleSet(), c);
         const driving::PlanBody b = driving::planBody(c.id, pose, classes.at(c.vehicleClass).length, classes.at(c.vehicleClass).width);
         const Real dx = p.x - b.x, dz = p.y - b.z;
         if (dx * dx + dz * dz > 100.0) continue;   // (no car body reaches 10 m from its middle)
@@ -2930,9 +2932,9 @@ CitySim::CrossingGate CitySim::crossingGate(const Agent& a, Real target) const {
     gate.crossing = nextCrossing(a);
     if (!gate.crossing.found || gate.crossing.toHold < 0) return gate;
     const engine::ModelCrosswalk* c = roads_->crosswalk(gate.crossing.crosswalk);
-    const driving::WalkSignal ws = drivingV2_ && drivingV2_->lightsRun()
-                                       ? driving::walkAtCrosswalk(drivingV2_->rightOfWay(), gate.crossing.crosswalk,
-                                                                  drivingV2_->clockSeconds())
+    const driving::WalkSignal ws = driving_ && driving_->lightsRun()
+                                       ? driving::walkAtCrosswalk(driving_->rightOfWay(), gate.crossing.crosswalk,
+                                                                  driving_->clockSeconds())
                                        : driving::WalkSignal::None;
     bool go = false;
     if (c && c->control == engine::CrosswalkControl::Lights && ws != driving::WalkSignal::None) {
@@ -3187,20 +3189,20 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
     // (ADR-0616: serially, after the tick's phases; no plan reads it -- in the world's seconds, the clock the ground
     //  soaks and dries by, so a person wets as the street does: #377 review 6)
     stepWetness(hoursPerSecond > 0.0 ? simDt * hoursPerSecond * 3600.0 : simDt);   // (a held clock: the weather's 1:1)
-    // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
-    // each is into its agent); with none handed over it ticks an empty world.
-    if (drivingV2_) {
+    // THE DRIVING (#234), after the people: it drives the cars handed to it (and its hand-over copies where each is into
+    // its agent); with none handed over it ticks an empty world.
+    if (driving_) {
         {   // (walkers waiting at a kerb call the lights that answer the traffic: ADR-0729)
             std::vector<uint32_t> waiting;
             for (const Agent& a : agents_)
                 if (a.moving && a.crosswalkAt >= 0 && !a.onCrosswalk) waiting.push_back(static_cast<uint32_t>(a.crosswalkAt));
             std::sort(waiting.begin(), waiting.end());
             waiting.erase(std::unique(waiting.begin(), waiting.end()), waiting.end());
-            drivingV2_->setWalkCalls(std::move(waiting));
+            driving_->setWalkCalls(std::move(waiting));
         }
-        if (drivingV2_->thingStep()) {   // (what stands on the roads: ADR-0451)
+        if (driving_->thingStep()) {   // (what stands on the roads: ADR-0451)
             thingsForDriving(thingsScratch_);
-            drivingV2_->setThingsOnRoad(thingsScratch_);
+            driving_->setThingsOnRoad(thingsScratch_);
         }
         if (drivingHost_.active()) {
             // (the buses' far tier on the brain's near ring round the player, ADR-0574)
@@ -3210,9 +3212,9 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
             tier.promote = pedPromoteRadius;
             tier.demote = pedDemoteRadius;
             drivingHost_.setBusTier(tier, buses_.any() ? &buses_.timetable() : nullptr);
-            drivingHost_.tick(*drivingV2_, simDt);
+            drivingHost_.tick(*driving_, simDt);
         }
-        else drivingV2_->tick(simDt);
+        else driving_->tick(simDt);
     }
     // THE PEOPLE ON THE BUSES (ADR-0484), after the buses moved: on and off at the stops the buses stand at, reported to
     // the brain
@@ -3333,7 +3335,7 @@ CitySim::Census CitySim::census(engine::World* world) const {
                                                                 CityCarLink& link) {
             if (link.driver >= 0) return;
             ++c.emptyCars;
-            const driving::Car* car = drivingV2_ ? drivingV2_->car(driving::CarId(body.id)) : nullptr;
+            const driving::Car* car = driving_ ? driving_->car(driving::CarId(body.id)) : nullptr;
             c.emptyCarsOnRoad += car ? 1 : 0;
             c.emptyCarsDriven += car && car->driven ? 1 : 0;
         });
@@ -3377,18 +3379,18 @@ const char* CitySim::crossingKindWord(CrossingKind k) {
 bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool bigger, std::string* why) const {
     const engine::RoadModel* m = roads_.get();
     const engine::ModelCrosswalk* c = m ? m->crosswalk(crosswalk) : nullptr;
-    if (!c || !drivingV2_ || !drivingV2_->roads()) return true;
+    if (!c || !driving_ || !driving_->roads()) return true;
     const CrossingTuning& t = people_.crossing;
     const Real personal = static_cast<Real>(t.startUpLo + (t.startUpHi - t.startUpLo) * engine::unit24(engine::hashPair(a.uid, kStartUpSalt)));
     const Real margin = std::max(static_cast<Real>(t.bolderFloor), personal - static_cast<Real>(t.bolderPerSecond) * waited);
     Real need = c->length / static_cast<Real>(t.walkSpeed) + margin;
     if (bigger) need *= static_cast<Real>(t.jaywalkGap);
-    const engine::LaneGraph& roads = *drivingV2_->roads();
-    const driving::PathLists& lists = drivingV2_->pathLists();
+    const engine::LaneGraph& roads = *driving_->roads();
+    const driving::PathLists& lists = driving_->pathLists();
     // the cars that would cross it (on a path the model says crosses it, or on the lane leading into one), as a person
     // sees them: how far off, how fast, whether braking
     const auto threat = [&](const driving::PathEntry& e, Real distance) {
-        const driving::Car* car = drivingV2_->car(e.car);
+        const driving::Car* car = driving_->car(e.car);
         if (!car || car->speed < kCarStanding || car->acceleration < -kCarSlowing) return false;   // standing or slowing: go
         const bool held = distance / car->speed < need;
         if (held && why)
@@ -3402,7 +3404,7 @@ bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool b
             // (it waits for something else -- the car ahead, a gap in the junction -- and nobody waits for it to go:
             // waiting for it while it waited behind a driver waiting for them stood 12 people and two cars 20 minutes
             // on brain_crowd's j81). A car standing short of it has stopped for them.
-            const driving::Car* on = drivingV2_->car(e.car);
+            const driving::Car* on = driving_->car(e.car);
             const bool standing = on && on->speed < kCarStanding;
             if (e.rear <= x.to && e.front >= x.from && !standing) {
                 if (why) *why = "car " + std::to_string(e.car.index) + " on the crosswalk, path " + std::to_string(x.path.index);
@@ -3415,7 +3417,7 @@ bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool b
         // (a car coming up the lane in is no threat when it plainly goes another way through the junction: its
         // driver's way on, read as a watcher reads a car lined up for a turn)
         for (const driving::PathEntry& e : lists.on(lane))
-            if (e.why == driving::OnPath::Front && drivingV2_->mayGoOnto(e.car, lane, x.path) &&
+            if (e.why == driving::OnPath::Front && driving_->mayGoOnto(e.car, lane, x.path) &&
                 threat(e, roads.paths[lane.index].length - e.front + x.from))
                 return false;
     }

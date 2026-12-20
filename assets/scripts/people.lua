@@ -170,7 +170,16 @@ people.brain = {
   -- ring by ring (metres on foot from the door), at every space in each, drives to the nearest free one and walks
   -- the rest. Never given up while a space is free anywhere in the last ring: a car left in a lane blocks the street.
   -- [~ estimates: 15 and 30 minutes' walk, then the whole of any town we have]
-  parking = { reach = 600, looked_at = 512, residents_share = 0.75, further = { 1200, 2400, 20000 } },
+  -- `stall_walk_detour`: a car park's stall is reckoned this many times its straight distance from the door on foot.
+  -- `manoeuvre` (ADR-0752): how a car turns into and backs out of a driveway or a car park's stall, off the lanes --
+  -- speeds (m/s), the clear round its leading end kept for walkers and the gap kept behind another car on the same way
+  -- (m), how far out of a garage door that is down it stops, how near the mouth a car of its own raises the door, how
+  -- much of the way is left where it gives way to the street, and the clear lane it needs behind and ahead to join it.
+  parking = { reach = 600, looked_at = 512, residents_share = 0.75, further = { 1200, 2400, 20000 },
+              stall_walk_detour = 1.3,
+              manoeuvre = { turn_in_speed = 2.5, back_out_speed = 1.6, deck_above_ground = 1.0, walker_clear = 1.4,
+                            car_gap = 1.0, doorway_nose = 2.6, door_reach = 30, give_way_at = 5.0,
+                            room_behind = 30, room_ahead = 3 } },
   -- THE OUTING (Glenn, 2026-12-15: "if they did drive to work, they have to drive home, so they can't just leave their
   -- car parked somewhere and take a bus home"): from leaving home to getting back is one outing. Left home in the car,
   -- every trip until the one home is made in it, but for a hop on foot: a trip ending within `hop_on_foot_m` of where

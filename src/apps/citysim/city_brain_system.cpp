@@ -164,7 +164,7 @@ void CityBrainSystem::onStop(engine::FrameContext& ctx) {
 std::string CityBrainSystem::markersLine() const {
     const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
     if (!b) return "err this level states no markers (citysim.markers)";
-    const engine::RoadModel* model = city_.sim().drivingV2() ? city_.sim().drivingV2()->model() : nullptr;
+    const engine::RoadModel* model = city_.sim().driving() ? city_.sim().driving()->model() : nullptr;
     std::string s = "ok " + std::to_string(b->markers().size()) + " markers:";
     for (const BrainMarker& m : b->markers()) {
         const std::string street = model && m.frontage.street.index < model->streets.size()
@@ -375,7 +375,7 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
     }
     // THE LAST DRIVER WHO TOOK ANOTHER WAY (ADR-0712): the way it had, red and dashed, and the way it took, green, from
     // its front; a post over the car
-    if (const driving::Driving* d = sim.drivingV2(); d && !d->wayChoiceCounts().recent.empty()) {
+    if (const driving::Driving* d = sim.driving(); d && !d->wayChoiceCounts().recent.empty()) {
         const driving::Driving::WayChoiceCounts::Switch& sw = d->wayChoiceCounts().recent.back();
         for (std::size_t i = 1; i < sw.before.size(); ++i)
             pieces(ctx.debug, on(sw.before[i - 1]) + Vec3(0, 0.3, 0), on(sw.before[i]) + Vec3(0, 0.3, 0), kWayHadColour, true);
@@ -416,7 +416,7 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         } else if (leg.underWay && b.residentCar(followed_) >= 0) {
             // at the wheel, once the driving has a route for the trip: its lanes and the turns between them, from the
             // car's front bumper on (so the line does not lie over the car)
-            const driving::Driving* d = sim.drivingV2();
+            const driving::Driving* d = sim.driving();
             const driving::CarId car(static_cast<uint32_t>(b.residentCar(followed_)));
             const driving::Trip* trip = d ? d->trip(d->tripOf(car)) : nullptr;
             const driving::Car* placed = d ? d->car(car) : nullptr;

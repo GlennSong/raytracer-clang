@@ -67,12 +67,12 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
     citysim::CitySim& sim = lc.city.simMutable();
     // (the sim is built with nobody driving since ADR-0461: its agents are the people on foot)
     const int walkers = static_cast<int>(sim.agents().size());
-    CHECK(sim.drivingV2() != nullptr && sim.drivingHost().active());
+    CHECK(sim.driving() != nullptr && sim.drivingHost().active());
     citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr && bp->hasResident());
-    if (!sim.drivingV2() || !bp || !bp->hasResident()) return;
+    if (!sim.driving() || !bp || !bp->hasResident()) return;
     citysim::CityBrain& b = *bp;
-    const driving::Driving& d = *sim.drivingV2();
+    const driving::Driving& d = *sim.driving();
     World& world = lc.world;
     const int minutes = std::getenv("RT_CROWD_MINUTES") ? std::atoi(std::getenv("RT_CROWD_MINUTES")) : kRiverMinutes;
     const double mbLoaded = residentMb();
@@ -677,7 +677,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         // 0xdd321595a67bc0f3 -> 0x659b1c876c912b61 (ADR-0573: cars by kind of home, jobs by kind of work; the counts above)
         // 0x659b1c876c912b61 -> 0x2535e5473f25d700 (ADR-0575: the covered shelters; the counts above)
         // 0x2535e5473f25d700 -> 0xadae258bcc254a11 (ADR-0751: re-pinned on ci_town)
-        CHECK(hash == 0xadae258bcc254a11ull);
+        // 0xadae258bcc254a11 -> 0x9ca264bfed921239 (ADR-0752: a manoeuvring car reads the way it moves half its length
+        // on, so where it looks for walkers moved; every count the same)
+        CHECK(hash == 0x9ca264bfed921239ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 4u);   // (13 -> 4, ADR-0751: ci_town's 3 lines)
@@ -902,7 +904,9 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
         CHECK(c.drivenByClock == 5u && c.farParked == 3u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 2u && c.loweredOnRoad == 2u);
         CHECK(c.raisedOnRoute == 1u && c.raiseWaited == 0u);
-        CHECK(hash == 0x3ec2a9fa1ee13fd9ull);
+        // 0x3ec2a9fa1ee13fd9 -> 0xbf7f65d04dd579cf (ADR-0753..0757: most likely the car raised mid-drive, now put along
+        // its route as its own class rather than the first household car's; every count above the same)
+        CHECK(hash == 0xbf7f65d04dd579cfull);
     }
 }
 

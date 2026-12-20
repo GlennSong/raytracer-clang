@@ -319,7 +319,8 @@ struct Agent {
 // The kind of body a vehicle wears (ADR-0061 Phase 4: one composable vehicle,
 // varied by a Body component). Dimensions come from the shared fleet table below,
 // so the sim (following distance, colliders) and the renderer (mesh, lift) agree.
-// FireEngine: a fire station's (2026-10-13), stationed in its bays -- never dealt to ordinary traffic, like the bus.
+// FireEngine, Taxi: the fleet's classes of those names draw as them (city_render.cpp); nothing places either today (the
+// fire stations' stationed engines and the cab ranks went with the old driving, ADR-0461). Bus: a line's bus.
 enum class VehicleType : uint8_t { Sedan, Hatchback, SUV, Pickup, Van, BoxTruck, Bus, FireEngine, Taxi };
 
 // A body's physical dimensions (metres) + its type. `length` is the travel axis;
@@ -818,10 +819,10 @@ public:
     void setDaySchedule(bool on) { daySchedule_ = on; }
     bool daySchedule() const { return daySchedule_; }
     // THE DRIVING (#234; a level that names citysim.drivingRules): on, the sim holds a driving::Driving and ticks it once
-    // per sim tick. Until startDrivingV2 begins it, it ticks an empty world. Off drops it.
-    void useDrivingV2(bool on) { if (on) drivingV2_.emplace(); else drivingV2_.reset(); }
-    // ...and the kinds of vehicle it knows (#248: one class per fleet class, read with the fleet). No-op under v1.
-    void setDrivingVehicleClasses(driving::VehicleClasses c) { if (drivingV2_) drivingV2_->setVehicleClasses(std::move(c)); }
+    // per sim tick. Until startDriving begins it, it ticks an empty world. Off drops it.
+    void useDriving(bool on) { if (on) driving_.emplace(); else driving_.reset(); }
+    // ...and the kinds of vehicle it knows (#248: one class per fleet class, read with the fleet). No-op with no driving.
+    void setDrivingVehicleClasses(driving::VehicleClasses c) { if (driving_) driving_->setVehicleClasses(std::move(c)); }
     // THE LEVEL'S ROAD MODEL (ADR-0480): its built model (engine::LevelRoadModel::builtCity; its lane level holds the
     // walks people walk by and the lanes the cars drive), handed over on EVERY level with a lane-built city, whether or not
     // the level drives, and held here for as long as the sim and the driving read it, with the one line that says what it
@@ -832,18 +833,18 @@ public:
     const engine::roads::RouteWalker& walker() const { return walker_; }   // (people on foot, as the router sees them)
     const engine::ReachableParts& walkParts() const { return walkParts_; }   // (...and the parts of the walks they can get round)
     const std::string& roadsReport() const { return roadsReport_; }
-    // The new model, read-only; null when the level drives v1.
-    const driving::Driving* drivingV2() const { return drivingV2_ ? &*drivingV2_ : nullptr; }
-    // ...and to place, send and carry cars of its own in (the near tier, city_near.h; ADR-0447). Null under v1.
-    driving::Driving* drivingV2Mutable() { return drivingV2_ ? &*drivingV2_ : nullptr; }
-    // THE NEW MODEL BEGINS (#255, ADR-0453; city_driving.h): reads the rule set `rulesFile` and gives it to the model,
+    // The driving, read-only; null when the level does not drive.
+    const driving::Driving* driving() const { return driving_ ? &*driving_ : nullptr; }
+    // ...and to place, send and give back cars in (the brain, the near tier's give-back, city_near.h). Null: no driving.
+    driving::Driving* drivingMutable() { return driving_ ? &*driving_ : nullptr; }
+    // THE DRIVING BEGINS (#255, ADR-0453; city_driving.h): reads the rule set `rulesFile` and gives it to the model,
     // then makes `cars` cars that drive round for ever (the level's citysim.cars; city_car.h CityCarRoams), entities of
     // `world` with nobody in them, each numbered by nextCarNumber, drawn as the fleet slot the sim deals that number
     // (ambientSlotFor) and driven as that slot's driving class (`classOfSlot`: per slot, an index into the model's
     // vehicle classes, or -1 for the first); and the hand-over puts them down and sends them on trips from then on.
     // False, with the reason in `report`, when there is no new model or the rule set is refused; then nothing is made.
     // On success `report` says what was done. Call once, after build.
-    bool startDrivingV2(engine::World& world, const std::string& rulesFile, int cars, const std::vector<int>& classOfSlot,
+    bool startDriving(engine::World& world, const std::string& rulesFile, int cars, const std::vector<int>& classOfSlot,
                         std::string* report);
     // THE NEXT FREE CAR NUMBER: past every row of the vehicle list and every car entity of `world` (city_car.h).
     uint32_t nextCarNumber(engine::World& world) const;
@@ -866,8 +867,8 @@ public:
     bool playerLeftCar(engine::World& world, engine::Entity car);
     // THE RESIDENTS WITH THE AGENT BRAIN (ADR-0441, ADR-0443; city_brain.h, where these are defined): the level's
     // markers, its residents and the households whose cars they share, driven by the brain library over this sim's
-    // walking and the new driving. Call once, after startDrivingV2 has succeeded. False, with the reason in `report`,
-    // when it cannot be set up; then the level has no such residents. `classOfSlot` as startDrivingV2's. The
+    // walking and the new driving. Call once, after startDriving has succeeded. False, with the reason in `report`,
+    // when it cannot be set up; then the level has no such residents. `classOfSlot` as startDriving's. The
     // households' cars are entities of `world` (ADR-0444; city_car.h). brain(): null when there is none.
     bool startBrain(engine::World& world, const std::vector<engine::CityMarker>& markers,
                     const std::vector<engine::CityResident>& residents, const std::vector<engine::CityHousehold>& households,
@@ -914,6 +915,9 @@ public:
     // THE TRANSIT TIMETABLE the brain plans rides by: the bus lines (city_buses.h), then the rail lines. A line's
     // `source` is its index in its own network.
     const TransitTimetable& transit() const { return transit_; }
+    // THE RIDERS WHO CARRY a line of the timetable (null: no such line), and every network's (ADR-0756)
+    Riders* ridersOf(uint32_t line) const { return line < ridersOfLine_.size() ? ridersOfLine_[line] : nullptr; }
+    std::vector<Riders*> allRiders() { return {&buses_, &trainRiders_}; }
     // Is this pedestrian ON THE STREET to be drawn (and given a body)? A
     // walker, someone pausing outside -- not someone indoors, in a car, or far. The walker system and the renderer both ask.
     bool pedVisible(int i) const;
@@ -1504,17 +1508,18 @@ private:
     std::vector<uint8_t> crowdHas_;
     Real thinkPeriod_ = 0.35;   // reactive re-decide cadence (s), staggered per agent
     bool daySchedule_ = true;   // false: everyone at home, held for a director (setDaySchedule)
-    std::optional<driving::Driving> drivingV2_;   // the new driving model, when the level asks for it (useDrivingV2)
+    std::optional<driving::Driving> driving_;   // the new driving model, when the level asks for it (useDriving)
     // The level's road model (setRoads), the driving's road too: shared, so its address stays put while the driving
     // holds a pointer to it.
     std::shared_ptr<const engine::RoadModel> roads_;
     std::string roadsReport_ = "no lane graph yet";
-    DrivingHost drivingHost_;   // the hand-over to the new model (startDrivingV2); inactive on a v1 level
-    // THE PEOPLE ON THE BUSES (ADR-0484), made with the buses in startDrivingV2; the brain's residents' rides are reported
+    DrivingHost drivingHost_;   // the hand-over to the new model (startDriving); inactive on a v1 level
+    // THE PEOPLE ON THE BUSES (ADR-0484), made with the buses in startDriving; the brain's residents' rides are reported
     // to it (brainRideEvents_)
     BusRiders buses_;
     std::vector<RideEvent> brainRideEvents_;   // ...and the trains' riders' (trainRiders_), in the order they happened
     TransitTimetable transit_;
+    std::vector<Riders*> ridersOfLine_;   // [timetable line] (rebuildTransit)
     void rebuildTransit();   // transit_ from the buses' and the trains' (after either is made)
     CityPoses poses_;           // where the bodies are each fixed step (poses())
     // The resident with the agent brain and everything it needs (startBrain; city_brain.h). It reads and moves this

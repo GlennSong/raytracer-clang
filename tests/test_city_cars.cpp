@@ -34,7 +34,7 @@ namespace {
 
 constexpr Real kStep = 1.0 / 60.0;
 constexpr Real kEveryoneNear = 1.0e6;
-// The fastest a car off the road moves on its own (city_brain.cpp kTurnInSpeed 2.5 m/s, backing 1.6), with room
+// The fastest a car off the road moves on its own (people.lua manoeuvre turn_in_speed 2.5 m/s, backing 1.6), with room
 constexpr Real kManoeuvreMostPerSecond = 3.0;
 constexpr Real kStoodStill = 0.001;   // m: a standing car that moved less than this did not move
 
@@ -274,7 +274,7 @@ TEST_CASE(level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them) {
     // AND EVERY BUS'S DRIVER IS NOBODY THE BRAIN RUNS (ADR-0749): a person numbered apart from the residents
     int busTrips = 0, residentsNumbered = 0;
     world.each<citysim::CityBusRuns, citysim::CityCarBody>([&](engine::Entity, citysim::CityBusRuns&, citysim::CityCarBody& body) {
-        const driving::Driving& d = *sim.drivingV2();
+        const driving::Driving& d = *sim.driving();
         const driving::TripId trip = d.tripOf(driving::CarId(body.id));
         const driving::Trip* t = trip.valid() ? d.trip(trip) : nullptr;
         if (!t) return;
@@ -284,4 +284,94 @@ TEST_CASE(level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them) {
     std::printf("    [cars] buses on trips %d, their drivers numbered as residents %d\n", busTrips, residentsNumbered);
     CHECK(busTrips > 0);
     CHECK(residentsNumbered == 0);
+}
+
+// TWO CARS ON ONE CAR PARK'S WAY (ADR-0752; ADR-0736 said two cars on one ramp passed through each other): two of the
+// town's free cars are sent into two free stalls of the same car park at once, from the same mouth. The second waits
+// behind the first; neither body is ever inside the other's; both end in their stalls.
+TEST_CASE(level_city_cars_two_cars_on_one_way_keep_apart) {
+    Town town;
+    CHECK(town.b != nullptr);
+    if (!town.b) return;
+    citysim::CityBrain& b = *town.b;
+    World& world = town.lc.world;
+    const engine::RoadModel* model = town.sim->roads();
+    CHECK(model != nullptr);
+    if (!model) return;
+    // the car park with the most stalls, two of them (far apart along its way: the second car follows the first's path)
+    std::map<std::pair<Real, Real>, std::vector<int>> parks;
+    for (std::size_t i = 0; i < model->driveways.size(); ++i)
+        if (model->driveways[i].shared) parks[{model->driveways[i].site.x, model->driveways[i].site.y}].push_back(static_cast<int>(i));
+    std::vector<int> stalls;
+    for (const std::pair<const std::pair<Real, Real>, std::vector<int>>& p : parks)
+        if (p.second.size() > stalls.size()) stalls = p.second;
+    std::printf("    [cars] car parks %zu, the biggest %zu stalls\n", parks.size(), stalls.size());
+    CHECK(stalls.size() >= 2u);
+    if (stalls.size() < 2u) return;
+    // two free cars, standing, into the two stalls whose ways are longest (deep in the car park: the most way shared)
+    std::sort(stalls.begin(), stalls.end(), [&](int a, int c) {
+        const engine::ModelDriveway& da = model->driveways[static_cast<std::size_t>(a)];
+        const engine::ModelDriveway& dc = model->driveways[static_cast<std::size_t>(c)];
+        return (da.stall - da.mouth).length() > (dc.stall - dc.mouth).length();
+    });
+    // the first sent in; once it is a little way along, the second behind it (as a car the driving hands over next)
+    std::vector<int> sent, into;
+    const auto sendOne = [&]() {
+        for (const int car : b.cars()) {
+            if (std::find(sent.begin(), sent.end(), car) != sent.end()) continue;
+            for (const int dw : stalls) {
+                if (std::find(into.begin(), into.end(), dw) != into.end()) continue;
+                // (the second through the first's mouth: the same way in)
+                if (!into.empty() && (model->driveways[static_cast<std::size_t>(dw)].mouth -
+                                      model->driveways[static_cast<std::size_t>(into[0])].mouth).length() > 0.1)
+                    continue;
+                if (b.turnInForTest(car, dw)) {
+                    sent.push_back(car);
+                    into.push_back(dw);
+                    return;
+                }
+            }
+        }
+    };
+    sendOne();
+    CHECK(sent.size() == 1u);
+    if (sent.size() != 1u) return;
+    const Vec2 firstFrom = seeOf(world, b.carEntity(sent[0])).pos;
+    for (int t = 0; t < 600 && (seeOf(world, b.carEntity(sent[0])).pos - firstFrom).length() < 1.0; ++t) town.step();
+    sendOne();
+    CHECK(sent.size() == 2u);
+    if (sent.size() != 2u) return;
+    // THE RULE: the two never both move while their middles are nearer than a car's length (one inside the other,
+    // along the way). Before ADR-0752 the second drove on through the first.
+    constexpr Real kOneInOther = 4.0;
+    int closedIn = 0;
+    Real closest = 1.0e9;
+    bool bothIn = false;
+    Seen was[2];
+    for (int i = 0; i < 2; ++i) was[i] = seeOf(world, b.carEntity(sent[static_cast<std::size_t>(i)]));
+    for (int t = 0; t < 3600 * 3 && !bothIn; ++t) {
+        town.step();
+        Seen s[2];
+        for (int i = 0; i < 2; ++i) s[i] = seeOf(world, b.carEntity(sent[static_cast<std::size_t>(i)]));
+        if (manoeuvring(s[0].phase) && manoeuvring(s[1].phase)) {
+            const Real apart = (s[0].pos - s[1].pos).length();
+            closest = std::min(closest, apart);
+            const bool bothMoved = (s[0].pos - was[0].pos).length() > kStoodStill && (s[1].pos - was[1].pos).length() > kStoodStill;
+            if (apart < kOneInOther && bothMoved) {
+                if (closedIn < 3)
+                    std::printf("    [cars] t=%d both moved %.2f m apart (moved %.3f and %.3f m)\n", t, static_cast<double>(apart),
+                                static_cast<double>((s[0].pos - was[0].pos).length()),
+                                static_cast<double>((s[1].pos - was[1].pos).length()));
+                ++closedIn;
+            }
+        }
+        was[0] = s[0];
+        was[1] = s[1];
+        bothIn = s[0].phase == citysim::CityCarPhase::Standing && s[1].phase == citysim::CityCarPhase::Standing;
+    }
+    std::printf("    [cars] two cars into car park stalls %d and %d: closest %.2f m, ticks both moving one in the other %d, both in "
+                "%s, held for a car %u ticks\n", into[0], into[1], static_cast<double>(closest), closedIn, bothIn ? "yes" : "no",
+                b.counts().heldForCar);
+    CHECK(closedIn == 0);
+    CHECK(bothIn);
 }

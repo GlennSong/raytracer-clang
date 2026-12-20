@@ -263,7 +263,7 @@ std::vector<TransitLine> CityMapToolSystem::transitLines() const {
     // THE BUS LINES (ADR-0574; Glenn: the bus routes on the map): each along the routes its buses drive, a dark casing
     // and its colour, as the rail -- a town's own loops thin, the regional lines between the towns thicker; the colour
     // the line's label's (its town number, or X1, X2), from the one transit palette
-    const driving::Driving* d = city_.sim().drivingV2();
+    const driving::Driving* d = city_.sim().driving();
     const engine::RoadModel* model = d ? d->model() : nullptr;
     if (d && model && d->roads()) {
         const engine::LaneGraph& g = *d->roads();
@@ -660,7 +660,7 @@ std::vector<engine::Renderer::UiQuad> CityMapToolSystem::composeFrame(engine::Wo
     // THE BUSES, live (ADR-0574): every stop a small ringed dot -- larger on a regional line -- and every bus a dot in its
     // line's colour, wherever it is (on the road, or where the clock has it)
     if (city_.built())
-        if (const driving::Driving* d = city_.sim().drivingV2())
+        if (const driving::Driving* d = city_.sim().driving())
             if (const engine::RoadModel* model = d->model()) {
                 for (const engine::ModelBusLine& line : model->busLines) {
                     const float r = line.kind == "regional" ? 5.0f : 3.0f;

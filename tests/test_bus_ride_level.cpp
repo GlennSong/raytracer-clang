@@ -131,7 +131,7 @@ struct Rig {
         vehicles.onStart(c);
         prefabs.onStart(c);
         fly().positionLocked = true;
-        ok = city.sim().drivingV2() != nullptr && body().valid();
+        ok = city.sim().driving() != nullptr && body().valid();
     }
 
     Entity body() {
@@ -379,7 +379,7 @@ TEST_CASE(bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next
             if (const citysim::CityCarOnLane* ol = r.world.get<citysim::CityCarOnLane>(b))
                 if (ol->speed < 0.1)
                     std::printf("    [bus ride] the bus at rest, not at a stop; its driver card:\n%s\n",
-                                r.city.sim().drivingV2()->describeCar(ol->car).c_str());
+                                r.city.sim().driving()->describeCar(ol->car).c_str());
     }
     std::printf("    [bus ride] pushed at the shut door for %.1f s; off while it drove %d; at stop %u now, standing %d\n",
                 pushedAtShutDoor / static_cast<double>(perSecond), offWhileDriving ? 1 : 0, runsOf(r, b)->stop,

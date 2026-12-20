@@ -47,7 +47,7 @@ engine::RoadModel twoLanes() {
 // Places 0, 1 and 3 are 10 m, 60 m and 90 m along lane 0; place 2 is off the road.
 class TwoPlaces : public KerbLanes {
 public:
-    bool kerbLane(PlaceRef place, driving::PathPoint& out) const override {
+    bool kerbLane(PlaceRef place, Real, driving::PathPoint& out) const override {   // (a car's front at the point itself)
         if (place.id > 3) return false;
         out.path = engine::PathId(place.id == 2 ? 9u : 0u);
         out.along = place.id == 0 ? 10 : place.id == 3 ? 90 : 60;
@@ -113,7 +113,7 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     classes.add(car);
     d.setVehicleClasses(classes);
     const TwoPlaces lanes;
-    DrivingSkill skill(d, lanes, 0);
+    LaneDrivingSkill skill(d, lanes);
 
     Lab lab;
     CHECK(lab.ok);
@@ -197,7 +197,7 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     BrainTable lacking = lab.table;
     for (std::string& name : lacking.events)
         if (name == "cannot_park") name = "somewhere_else";
-    DrivingSkill other(d, lanes, 0);
+    LaneDrivingSkill other(d, lanes);
     CHECK(!other.bindEvents(lacking, &err));
     CHECK(err == "brain.lua: events has no `cannot_park`, which the driving reports");
 }

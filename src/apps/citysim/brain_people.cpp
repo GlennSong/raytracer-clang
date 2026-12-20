@@ -242,13 +242,23 @@ bool brainPeopleFromHouseholds(const CitySim& sim, const PlaceMap& places, const
         use(home, who.size());
         engine::CityHousehold made;
         made.name = "h" + std::to_string(h);
-        // (each car names the space it holds, so the brain stands it in exactly that one)
-        if (driveway >= 0 && cars > 0)
-            made.cars.push_back(engine::CityHousehold::Car{home.marker.name, engine::drivewayName(driveway)});
-        for (const engine::KerbSpace& sp : holdingSpaces)
-            made.cars.push_back(engine::CityHousehold::Car{home.marker.name, model.kerbSpaceName(sp)});
-        for (int k = 0; k < stallCars; ++k)
-            made.cars.push_back(engine::CityHousehold::Car{home.marker.name, engine::drivewayName(stalls[static_cast<std::size_t>(k)])});
+        // (each car gives the space it holds by its numbers, so the brain stands it in exactly that one: ADR-0755)
+        const auto inDriveway = [&](int dw) {
+            engine::CityHousehold::Car c;
+            c.near = home.marker.name;
+            c.driveway = dw;
+            return c;
+        };
+        if (driveway >= 0 && cars > 0) made.cars.push_back(inDriveway(driveway));
+        for (const engine::KerbSpace& sp : holdingSpaces) {
+            engine::CityHousehold::Car c;
+            c.near = home.marker.name;
+            c.kerbStreet = static_cast<int>(sp.street.index);
+            c.kerbDir = sp.dir;
+            c.kerbIndex = sp.index;
+            made.cars.push_back(c);
+        }
+        for (int k = 0; k < stallCars; ++k) made.cars.push_back(inDriveway(stalls[static_cast<std::size_t>(k)]));
         out.cars += static_cast<int>(holding.size()) + stallCars + (driveway >= 0 && cars > 0 ? 1 : 0);
         // ITS PEOPLE, each the agent who is them
         for (const int a : who) {

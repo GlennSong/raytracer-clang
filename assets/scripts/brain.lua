@@ -73,10 +73,10 @@ brain = {
   late_event = "running_late",
   -- NEARING (fluid days step 4): a near person in a state with a `near` row comes within its `metres` of the leg's end
   -- and is sent this event, once per leg end. A driver answers it by choosing the space now (`choose_space`): the free
-  -- space nearest the door, held from then on. The plan's space is only an estimate and is never held.
-  near_event = "nearing",
-  -- On foot, the trip's last leg: the place their day chose of a kind (a cafe, a shop) is looked at again
+  -- space nearest the door, held from then on. The plan's space is only an estimate and is never held. On foot, the
+  -- trip's last leg, it is the place their day chose of a kind (a cafe, a shop) that is looked at again
   -- (`choose_place`): closed since they set out, they choose another of the same kind from where they are.
+  near_event = "nearing",
   -- THE PLANNING BUDGET (ADR-0529; Glenn: "queue up agents wanting to plan and then only do a max set of plans per
   -- tick ... It's fine if an agent is a bit late"): milliseconds of planning a tick, after which everyone else wanting
   -- to plan (a day setting out, a try again) waits their turn -- near people first, then far in the order they asked.
@@ -95,9 +95,10 @@ brain = {
   replay_from_hour = 4,
   -- AFTER A CRASH (Glenn, 2026-12-14: "The car should reset and the agent should either restart at home or the
   -- hospital"): as the wreck is cleared, the car stands again near its household's home, and its driver begins again
-  -- indoors -- at the nearest hospital with this chance (a seeded roll), else, or with no hospital in town, at home.
-  -- 0.5 [~] a judgement.
-  crash_hospital_share = 0.5,
+  -- indoors -- at the nearest place tagged `begin_again_at` (places.lua tags) with chance `share` (a seeded roll), else,
+  -- or with no such place in town, at home. `state`: the state a driver in a crash is in (below). share 0.5 [~] a
+  -- judgement.
+  after_crash = { state = "crashed", begin_again_at = "hospital", share = 0.5 },
 
   intents = {
     { name = "be_at", arrive = "indoors" },
@@ -164,7 +165,8 @@ brain = {
     { name = "pulling_out", label = "getting into the car", group = "travelling", skill = "drive", ends = "clock",
       clock = "done", where = "leg_start",
       on = { done = "driving" } },
-    -- `parked` is the driving's word for "stopped at the destination, in the lane beside the space". A new intent at
+    -- `parked` is the driving's word for "stopped at the destination": a trip to a kerb space pulls into it on its last
+    -- metres (one begun too near its end for the curve stops in the lane beside it). A new intent at
     -- the wheel redirects the drive. `blocked` (raised here when the car has waited its way's set_off_wait_minutes
     -- for a clear lane to leave its space into) is answered by the failed-leg rule: plan again without the car
     -- LATE AT THE WHEEL (a check-in; the ci_town car that drove 15 min on a 5.4 min plan): the trip is planned again
@@ -191,10 +193,10 @@ brain = {
     -- `boarding` and `alighting` stay NOT BUILT.
     -- THE BUS IS LATE (a check-in): twice the mean wait and two minutes, and they go another way from the stop (the
     -- failed-leg rule: plan again without the bus). An ESTIMATE
-    { name = "waiting", label = "waiting at a stop", group = "transit", skill = "ride", ends = "skill", clock = "boarded",
+    { name = "waiting", label = "waiting at a stop or a station", group = "transit", skill = "ride", ends = "skill", clock = "boarded",
       where = "leg_start", late = { factor = 2.0, slack_seconds = 120, again_seconds = 300 },
       on = { boarded = "riding", new_intent = "replan", running_late = "replan_without" } },
-    { name = "riding", label = "riding the bus", group = "transit", skill = "ride", ends = "skill", clock = "alighted",
+    { name = "riding", label = "riding a bus or a train", group = "transit", skill = "ride", ends = "skill", clock = "alighted",
       where = "along_leg",
       on = { alighted = "next_leg" } },
     { name = "boarding", label = "boarding", group = "transit" },     -- NOT BUILT (inside `waiting`)
@@ -225,7 +227,7 @@ brain = {
       on = { got_up = "resume", possessed = "possessed" } },
     { name = "stuck", label = "stuck", group = "body", holds = true, on = { freed = "resume", possessed = "possessed" } },
     -- after a crash: the person stands by the wreck until it is cleared, then begins again at a hospital or at home
-    -- (crash_hospital_share; CityBrain, before `got_up` reaches them). `got_up` only for someone the city could not
+    -- (after_crash; CityBrain, before `got_up` reaches them). `got_up` only for someone the city could not
     -- place: they go on from where they stand, without the car.
     { name = "crashed", label = "in a crash", group = "body", holds = true,
       on = { got_up = "replan_without", possessed = "possessed" } },

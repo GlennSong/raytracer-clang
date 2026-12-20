@@ -1212,7 +1212,10 @@ struct CityResident {
 // A HOUSEHOLD (ADR-0443; docs/agent-brain-design.md section 12): the residents who live together and the cars they
 // share. Nobody is assigned a car: whoever reaches one first takes it, and it stays where its last driver left it.
 // Each car states the marker it starts near (`near`: the nearest free kerb space to that marker on foot) and may name
-// the space itself as the road model names it (`space`: "s19 along 3", looked for among the spaces near that marker).
+// the space itself as the road model names it (`space`: "s19 along 3" or "driveway 12", as a level file writes it).
+// A household the city deals itself (brain_people.cpp) gives the space by its numbers instead (ADR-0755: the brain
+// matched the dealt space's display name among the few spaces near the marker, and refused the whole brain when the
+// dealt one was further out).
 //   "households": [{"name": "east", "members": ["ana", "ben"], "cars": [{"near": "home"}]}, ...]
 struct CityHousehold {
     std::string name;
@@ -1220,6 +1223,9 @@ struct CityHousehold {
     struct Car {
         std::string near;
         std::string space;
+        int driveway = -1;                  // the road model's driveway (or car park stall) it stands in
+        int kerbStreet = -1, kerbDir = 0;   // ...or the kerb space: its street, its side (+1 along, -1 against)...
+        uint32_t kerbIndex = 0;             // ...and its number along that side
     };
     std::vector<Car> cars;
 };

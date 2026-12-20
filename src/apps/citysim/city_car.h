@@ -21,8 +21,8 @@
 //                       pose and its kerb space (the brain's table of spaces) and nothing moves it.
 //
 // THE CAR'S NUMBER is the same in the brain (its CarRef), in the driving (its CarId) and in the drawing. Car entities
-// are numbered on from the last number in use (CitySim::nextCarNumber: past the sim's vehicle rows, which are only
-// added while the city is built, and past every car entity), so a car's number is never a row's or another car's.
+// are numbered on from the last number in use (CitySim::nextCarNumber: past every car entity), so no two cars share a
+// number.
 //
 // A PERSON IN THE CAR is a sim agent on foot whose `inCar` names the car: they are not drawn on foot. The car is the
 // authority on where they are: their own place and heading (Agent::pos, heading) follow the car's every tick, one way
@@ -32,7 +32,7 @@
 //                       it (or, off the road, standing level on the ground), at the place between the tick's start and
 //                       end this step stands for. Set once every fixed step after the sim's step (city_poses.h
 //                       CityPoses::stepCarPoses), for every car entity that is not a Jolt car; the one pose the car's kinematic
-//                       box (city_physics.cpp), the near tier's switch into physics (city_near.cpp toPhysics), the
+//                       box (city_physics.cpp), the
 //                       player's seats in it and the drawing all read.
 //
 // THE DRAWING (city_render.cpp) walks these entities and puts each into the city's instanced car groups, the same
@@ -43,12 +43,12 @@
 //                       place the brain plans with, which of the brain's people has it, and its slide between its kerb
 //                       space and the lane. The brain keeps no record of its own beside it.
 //
-// THE PLAYER'S CAR (ADR-0445, ADR-0455): the player takes any car entity one way, CitySim::playerTakesCar (the key,
-// CityVehicleSystem, and sitting in a car of the near tier both call it): the brain lets a household's car go, the
+// THE PLAYER'S CAR (ADR-0445, ADR-0455): the player takes any car entity one way, CitySim::playerTakesCar (the key, in
+// CityVehicleSystem): the brain lets a household's car go, the
 // hand-over one it sends, and CityCarLink::away says the player has it. With the key the SAME entity gains an
 // engine::Vehicle (VehicleSystem's: the Jolt car, its wheels, lamps and engine note) and loses its CityCarOnLane; from
 // then VehicleSystem moves and draws it and nothing here does (carsNear, the bake, carTickBegins all pass over an
-// entity with a Vehicle). Left and stopped, a household's car loses its Vehicle (the near tier) and is given back one
+// entity with a Vehicle). Left and stopped, a household's car loses its Vehicle (city_near.cpp) and is given back one
 // way, CitySim::playerLeftCar (#293).
 //
 // A CAR THAT DRIVES ROUND FOR EVER (ADR-0453): the traffic lab's cars (citysim.cars on a level the new driving drives)
@@ -212,9 +212,8 @@ inline void setOnClock(engine::World& world, engine::Entity e, bool on, bool mov
     world.get<CityCarOnClock>(e)->moving = moving;
 }
 
-// THE PLAYER RIDES IN IT (ADR-0486): a bus with the player aboard as a passenger (BusRideSystem sets and clears it). The
-// near tier leaves it on the driving -- never a physical car, which would push the passenger's capsule out of its solid
-// body -- and hands it back if it was one.
+// THE PLAYER RIDES IN IT (ADR-0486): a bus with the player aboard as a passenger (BusRideSystem sets and clears it). It
+// stays on the driving -- never a physical car, which would push the passenger's capsule out of its solid body.
 struct CityCarCarriesPlayer {};
 
 // NOWHERE: not drawn and not seen. A car that drives round for ever which the driving does not have (no lane component,
@@ -253,7 +252,7 @@ struct CarSeen {
 };
 // THE CITY'S CARS WITHIN `radius` OF `p` (radius below zero: every one), appended to `out` in the World's order: every
 // car entity (a household's, or one that drives round for ever) with CityCarBody, not away, not nowhere (carNowhere)
-// and with no engine::Vehicle (a car the player holds, or the near tier carries, is VehicleSystem's, found as a Vehicle
+// and with no engine::Vehicle (a car the player holds is VehicleSystem's, found as a Vehicle
 // like any physical car: one car, one representation). Its speed and "on a trip" are its CityCarOnLane's; a car off the
 // road stands still. (The old driving's cars were listed first until ADR-0461.)
 // `which`: every car (All), or only the cars on a lane (OnLane), the only ones that can be moving. A car of the city moves

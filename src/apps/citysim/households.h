@@ -123,6 +123,23 @@ struct BrainPeopleRules {
     // space in each (m on foot from the door; people.lua brain.parking.further). Not in describe(): the dealing of
     // home spaces does not read it
     std::vector<double> parkingFurther;
+    // A STALL'S WALK (people.lua brain.parking.stall_walk_detour): a car park's stall is reckoned this many times its
+    // straight distance from the door on foot (the way round). The dealing reads it (describe()).
+    double stallWalkDetour = 1.3;
+    // HOW A CAR TURNS INTO AND BACKS OUT OF A DRIVEWAY OR STALL (people.lua brain.parking.manoeuvre, ADR-0752; were
+    // C++ constants in city_brain.cpp)
+    struct Manoeuvre {
+        double turnInSpeed = 2.5;          // m/s along the way, nose first
+        double backOutSpeed = 1.6;         // m/s backing
+        double deckAboveGround = 1.0;      // m over a garage's ground floor: up its ramps or on a deck, off the walks
+        double clear = 1.4;                // m round the point just past its leading end kept clear of walkers
+        double carGap = 1.0;               // m kept behind another car on the same way (ADR-0752)
+        double doorwayNose = 2.6;          // its nose ahead of its middle: it stops this far out of a door that is down
+        double doorReach = 30.0;           // a car of its own on the road this near the mouth wants the door up
+        double giveWayAt = 5.0;            // m of the way left when its rear reaches the lane: it gives way there
+        double pullOutRoomBehind = 30.0;   // m clear behind in the lane for a car to pull or back out into it
+        double pullOutRoomAhead = 3.0;     // ...and ahead
+    } manoeuvre;
     // THE OUTING (people.lua brain.outing.hop_on_foot_m): a car left this far or less on foot from home is home; a trip
     // ending this near where a car on an outing stands is a hop on foot (lunch near work), and leaves the car there
     double outingHop = 800.0;

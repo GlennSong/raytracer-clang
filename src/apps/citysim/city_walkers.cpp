@@ -1144,15 +1144,6 @@ void CityWalkerSystem::driveWalkers(engine::FrameContext& ctx) {
                                ragdolls_.describe(pw));
 }
 
-// The answer to `driver?` and `waiting?` when the level has no driving.
-static constexpr const char* kDrivingV2Off = "the driving is off on this level (it runs where the level names citysim.drivingRules)";
-// A control reply is one line: the driving library's text, its lines joined by " | ".
-static std::string oneLine(std::string text) {
-    while (!text.empty() && text.back() == '\n') text.pop_back();
-    for (std::size_t at = text.find('\n'); at != std::string::npos; at = text.find('\n', at)) text.replace(at, 1, " | ");
-    return text;
-}
-
 void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
     onKnock_ = ctx.events.listen<engine::KnockRequest>([this](const engine::KnockRequest&) { knockPending_ = true; });
     for (const char* q : {"walkers?", "knock?", "flicker?", "activities?", "speeders?"})
@@ -1166,49 +1157,6 @@ void CityWalkerSystem::onStart(engine::FrameContext& ctx) {
             }
             return "ok " + whoResult_;
         });
-    // `driver? <car>` / `driver?`: the same for a car in the new driving model; `waiting?` answers at once.
-    if (ctx.commands != nullptr) {
-        answerDriver_ = ctx.commands->bind("driver?", "CityWalkerSystem", [this](const engine::ControlCommand& cmd) -> std::string {
-            if (!cmd.args.empty()) {
-                driverQuery_ = cmd.args[0];
-                return "ok staged (poll `driver?`)";
-            }
-            return "ok " + driverResult_;
-        });
-        answerWaiting_ = ctx.commands->bind("waiting?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
-            const driving::Driving* d = city_.sim().drivingV2();
-            return "ok " + (d ? oneLine(d->describeWaiting(d->waitReport())) : std::string(kDrivingV2Off));
-        });
-        // `signals? [junction]`: the traffic lights (ADR-0729) -- how many junctions have lights, fixed and actuated; with a
-        // junction id, its controller (or its fixed programme) in one line; alone, every lit junction's line
-        answerSignals_ = ctx.commands->bind("signals?", "CityWalkerSystem", [this](const engine::ControlCommand& cmd) -> std::string {
-            const driving::Driving* d = city_.sim().drivingV2();
-            if (!d) return std::string("ok ") + kDrivingV2Off;
-            if (!cmd.args.empty()) return "ok " + d->signalLine(static_cast<uint32_t>(std::strtoul(cmd.args[0].c_str(), nullptr, 10)));
-            const driving::RightOfWay& row = d->rightOfWay();
-            int lit = 0, actuated = 0;
-            std::string lines;
-            for (uint32_t j = 0; j < row.junctions.size(); ++j) {
-                if (!row.junctions[j].running()) continue;
-                ++lit;
-                actuated += row.junctions[j].actuated ? 1 : 0;
-                lines += " | " + d->signalLine(j);
-            }
-            return "ok " + std::to_string(lit) + " junctions with lights, " + std::to_string(actuated) + " actuated" + lines;
-        });
-        // `lanegraph?`: the level's road model the sim holds (its people walk and its cars drive on its lane level) -- the
-        // load's own line: what it holds, and whether it came from the cache or was built (and how long that took). Every
-        // lanes level has one, whether or not it drives (ADR-0480).
-        answerLaneGraph_ = ctx.commands->bind("lanegraph?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
-            return "ok " + city_.sim().roadsReport();
-        });
-        // `driving?`: the new model's cars at a glance -- placed, moving, standing, trips, cars put down again, routes
-        // not found, mean speed, tick cost (city_driving.h)
-        answerDriving_ = ctx.commands->bind("driving?", "CityWalkerSystem", [this](const engine::ControlCommand&) -> std::string {
-            const driving::Driving* d = city_.sim().drivingV2();
-            return "ok " + (d ? city_.sim().drivingHost().describe(*d) : std::string(kDrivingV2Off));
-        });
-    }
 }
 
 void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
@@ -1237,19 +1185,6 @@ void CityWalkerSystem::fixedUpdate(engine::FrameContext& ctx) {
                     r += b;
                 }
             whoResult_ = q + ": " + r;
-        }
-    }
-    // `driver? <car>`: the car's driver card, answered every step while asked (poll `driver?`)
-    if (!driverQuery_.empty()) {
-        const driving::Driving* d = city_.sim().drivingV2();
-        const driving::CarId id(static_cast<uint32_t>(std::atoi(driverQuery_.c_str())));
-        driverResult_ = driverQuery_ + ": " + (d ? oneLine(d->describeCar(id)) : std::string(kDrivingV2Off));
-        // (where it is on the map, to look at it: `camera` there)
-        if (const driving::Car* car = d && d->roads() ? d->car(id) : nullptr; car && car->path.valid()) {
-            const driving::CarPose pose = driving::carPose(*d->roads(), d->vehicleClasses(), d->ruleSet(), *car);
-            char b[96];
-            std::snprintf(b, sizeof b, " | front at %.1f %.1f %.1f", pose.front.x, pose.front.y, pose.front.z);
-            driverResult_ += b;
         }
     }
     // The population scan: this step's slice of it (the whole pass spans the 2 s window).

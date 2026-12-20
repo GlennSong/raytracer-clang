@@ -21,9 +21,6 @@
 // nearest the shop, walk", and the space held at work is let go for the new one. Also: the sim placing its population
 // again while they drive moves neither the driver nor the car.
 //
-// level_traffic_lab_first_cars_stand_at_their_stop_lines: the 300-car lab, where the first car of each queue at a red
-// light stands against the model's stop line.
-//
 // level_brain_lab_a_taken_space_is_answered_with_the_next: another car takes the space held for them while they drive;
 // beside it they are told the next nearest free space and drive on to that one.
 //
@@ -36,6 +33,7 @@
 
 #include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
+#include "stop_line_measure.h"   // where a car stands against its stop line (shared with the traffic lab)
 
 #include "../src/apps/citysim/city_brain.h"
 #include "../src/apps/citysim/city_car.h"
@@ -58,6 +56,7 @@
 #include <vector>
 
 using namespace engine;
+using namespace stop_line;
 
 namespace {
 
@@ -72,9 +71,6 @@ constexpr Real kOverLimitTolerance = 0.5;
 constexpr Real kParkedWithin = 0.01;
 // A walk ends within this of where it was going (city_brain.h kWalkArrivedWithin, 0.3 m).
 constexpr Real kStandsWithin = citysim::kWalkArrivedWithin;
-// A car has stopped at a stop line when, within this far of the end of the lane it arrived by, it was slower than the
-// driving's own "standing" speed (traffic_state.h kStandingBelow).
-constexpr Real kStopLineWithin = 15.0;
 // The longest a case runs, in simulated seconds: three times the longest trip here.
 constexpr int kLongestRun = 30 * 60;
 
@@ -134,67 +130,6 @@ struct JunctionEntry {
     Real entrySpeed = 0;
 };
 
-// ONE TIME THE CAR STOOD AT THE END OF A LANE THAT ARRIVES AT A JUNCTION: where three things say its stop line is and
-// where the car was. Every distance is metres ALONG THE LANE, measured from the model's stop line (the paint's bar):
-// below zero is before the line (the side the car arrives from), above zero is past it, into the junction.
-struct LineStop {
-    double at = 0;                  // the driving's clock when it first stood
-    uint32_t path = engine::kNoIndex;
-    driving::Lamp lamp = driving::Lamp::Dark;   // of the connector its route takes next, when it first stood
-    Real modelLine = 0;             // the model's stop line (ModelArm::stopLine), as a station of its road's spine
-    Real laneEndStation = 0;        // the station the lane path ends at (Path::stationTo): the driving's line
-    Real drivingLine = 0;           // the driving's line: the lane path's end (the junction plan's startOdometer)
-    Real front = 0, rear = 0;       // the driving's car: its front bumper (Car::along) and its rear (a class length back)
-    Real drawnFront = 0, drawnRear = 0;   // the body as drawn: the sim vehicle's middle, half its drawn length each way
-    Real classLength = 0, drawnLength = 0;
-};
-// A car at a red light stands with its front AT OR BEFORE its stop line and no more than this far behind it, both as
-// the driving has it and as it is drawn. (The driving brings a front to rest within its rule set's at_line_within of
-// the line; 1.5 m is a third of a car, near enough that nobody would say it stopped short.)
-constexpr Real kStandsBehindLineWithin = 1.5;
-// "At" the line allows this much past it: a drawn body is laid on a chord of the lane, a few millimetres off its curve.
-constexpr Real kAtTheLine = 0.02;
-
-// Is `c` standing at the end of a lane that arrives at a junction? Then `s` is where the three say the line is and where
-// the car is (its `at`, `path` and `lamp` are the caller's: they belong to the moment the stand began).
-// (`drawnAt` and `drawnLength`: the middle of the body as drawn, and its drawn length: a sim vehicle row's for the lab's
-// cars, a household car entity's for the brain's)
-bool measureAtLine(const driving::Driving& d, const engine::RoadModel& model, const driving::Car& c, Vec2 drawnAt,
-                   Real drawnLength, LineStop& s) {
-    const engine::LaneGraph& roads = model.laneLevel;
-    const engine::Path& path = roads.paths[c.path.index];
-    const engine::ModelJunction* junction = model.arrivesAt(c.path);
-    if (!c.driven || !(c.speed < driving::kStandingBelow) || path.kind != engine::PathKind::Lane || !junction ||
-        path.arm >= junction->arms.size() || path.length - c.along > kStopLineWithin)
-        return false;
-    s.modelLine = junction->arms[path.arm].stopLine;
-    s.laneEndStation = path.stationTo;
-    // the model's line as metres along this path (RoadModel::alongPathAt: the one placing of a station on a path)
-    const Real lineAlong = model.alongPathAt(c.path, s.modelLine);
-    s.drivingLine = path.length - lineAlong;
-    s.classLength = d.vehicleClasses().at(c.vehicleClass).length;
-    s.drawnLength = drawnLength;
-    s.front = c.along - lineAlong;
-    s.rear = s.front - s.classLength;
-    // the drawn body, laid along the lane's direction at the line
-    const engine::Vec2 lineAt = roads.pointAt(c.path, lineAlong), way = roads.directionAt(c.path, lineAlong);
-    const Real middle = engine::dot(drawnAt - lineAt, way);
-    s.drawnFront = middle + drawnLength * Real(0.5);
-    s.drawnRear = middle - drawnLength * Real(0.5);
-    return true;
-}
-// The lamp of the connector `c`'s way takes next (dark: no trip, or no junction with lights ahead of it on its way).
-driving::Lamp lampAhead(const driving::Driving& d, const driving::Car& c) {
-    const engine::LaneGraph& roads = *d.roads();
-    const driving::Trip* trip = d.trip(d.tripOf(c.id));
-    if (!trip) return driving::Lamp::Dark;
-    for (std::size_t k = trip->wayAt; k < trip->way.paths.size(); ++k) {
-        const engine::PathId next = trip->way.paths[k];
-        if (next.index < roads.paths.size() && roads.paths[next.index].kind == engine::PathKind::Connector)
-            return driving::lampAt(roads, d.rightOfWay(), next, d.clockSeconds());
-    }
-    return driving::Lamp::Dark;
-}
 const char* lampName(driving::Lamp lamp) {
     static const char* const kLamps[] = {"dark", "green", "yellow", "red", "red-may-turn"};
     return kLamps[static_cast<int>(lamp)];
@@ -217,7 +152,7 @@ struct CarWatch {
     std::string lastStates;
 
     void look(World& world, const citysim::CitySim& sim, const citysim::CityBrain& b, Vec2 start) {
-        const driving::Driving& d = *sim.drivingV2();
+        const driving::Driving& d = *sim.driving();
         const CarView v = carView(world, b, b.residentCar());
         farthestFromStart = std::max(farthestFromStart, (v.pos - start).length());
         const driving::Car* c = d.car(driving::CarId(static_cast<uint32_t>(b.residentCar())));
@@ -429,7 +364,7 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const engine::RoadModel& model = *r.sim().driving()->model();
 
     // AT HOME: standing at the marker, the car in the kerb space nearest it on foot
     CHECK(b.markers().size() == 8u);
@@ -445,7 +380,7 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     // the marker's post is drawn beside them, not through them: kMarkerPostOffset away, further from the road than they
     CHECK(approxEqual((b.markers()[0].post - b.markers()[0].stand).length(), citysim::kMarkerPostOffset, kSamePoint));
     CHECK((b.markers()[0].post - b.markers()[0].frontage.on).length() > (b.markers()[0].stand - b.markers()[0].frontage.on).length());
-    CHECK(r.sim().drivingV2()->carCount() == 0u);
+    CHECK(r.sim().driving()->carCount() == 0u);
     // THE SIM PLACING ITS POPULATION AGAIN (the viewer opens a level at its hour; a `daynight` jump) does not carry the
     // resident off: they are the brain's (Agent::brainOwned, ADR-0442), and the placing leaves them exactly as they
     // were -- looked at straight after it, before any tick could put them back, and again a tick later. (Seen in the
@@ -509,7 +444,7 @@ TEST_CASE(level_brain_lab_one_resident_makes_the_trip) {
     CHECK(approxEqual(r.car().pos.x, pose.at.x, kParkedWithin) && approxEqual(r.car().pos.y, pose.at.y, kParkedWithin));
     CHECK(approxEqual(r.car().heading.x, pose.facing.x, kParkedWithin) && approxEqual(r.car().heading.y, pose.facing.y, kParkedWithin));
     CHECK(r.car().driver < 0);
-    CHECK(r.sim().drivingV2()->carCount() == 0u);
+    CHECK(r.sim().driving()->carCount() == 0u);
     {
         // THE PARKED BODY IS INSIDE ITS PAINTED BAY AND OFF THE SIDEWALK, AND FACES THE WAY ITS KERB'S TRAFFIC RUNS. The
         // bay is the street's parking band (its middle `parkingOffset` from the centre line, `parking` wide) over the
@@ -594,8 +529,8 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
-    const driving::Driving& d = *r.sim().drivingV2();
+    const engine::RoadModel& model = *r.sim().driving()->model();
+    const driving::Driving& d = *r.sim().driving();
     std::string why;
     CHECK(b.goTo("work", &why));
     CHECK(r.until([&] { return b.stateName() == "driving" && r.watch.ticksDriven > 30u * 60u; }));
@@ -611,7 +546,7 @@ TEST_CASE(level_brain_lab_a_goto_while_driving_redirects_the_drive) {
         r.lc.city.simMutable().setClock(9.0);
         CHECK(approxEqual((r.car().pos - carWas).length(), 0, kSamePoint) &&
               approxEqual((r.person().pos - personWas).length(), 0, kSamePoint));
-        CHECK(b.inCar(0) && r.sim().drivingV2()->car(car) != nullptr);
+        CHECK(b.inCar(0) && r.sim().driving()->car(car) != nullptr);
     }
     // TOLD TO BE AT THE SHOP WHILE DRIVING TO WORK: the drive is redirected at the next tick. The same trip of the same
     // car now ends beside the space nearest the shop; the plan is "drive there, walk"; nobody got out and nothing was
@@ -666,7 +601,7 @@ TEST_CASE(level_brain_lab_a_space_taken_early_is_chosen_round_near_the_end) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const engine::RoadModel& model = *r.sim().driving()->model();
     std::string why;
     CHECK(b.goTo("work", &why));
     CHECK(r.until([&] { return b.stateName() == "driving"; }));
@@ -693,7 +628,7 @@ TEST_CASE(level_brain_lab_a_taken_space_is_answered_with_the_next) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const engine::RoadModel& model = *r.sim().driving()->model();
     std::string why;
     CHECK(b.goTo("work", &why));
     CHECK(r.until([&] { return b.heldSpace().valid(); }));   // (chosen near the end)
@@ -773,7 +708,7 @@ TEST_CASE(level_brain_lab_every_space_near_the_door_taken_parks_further_out) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const engine::RoadModel& model = *r.sim().driving()->model();
     const Real reach = static_cast<Real>(r.sim().people().brain.parkingReach);
     const std::vector<engine::KerbSpaceNear> nearWork =
         model.kerbSpacesNear(b.markers()[1].frontage, reach, std::numeric_limits<std::size_t>::max());
@@ -798,81 +733,6 @@ TEST_CASE(level_brain_lab_every_space_near_the_door_taken_parks_further_out) {
     checkDrove(r.watch);
 }
 
-// THE 300-CAR LAB, THE SAME QUESTION: where does the FIRST car of each queue at a red light stand, against the model's
-// stop line? Two minutes of the traffic lab (RT_LAB_LINE_SECONDS for more), looked at ten times a second: every driven
-// car at rest at the end of a lane arriving at a junction, with no car between it and the line, whose light is red.
-// Held: the driving's line is the model's, and the front the driving has is at or before it. Reported and not held: how
-// far behind it the fronts stand, and the body AS DRAWN (a lab car is drawn at its fleet slot's length, which may differ
-// from its driving class's: the hand-over draws the middle of the class's body).
-TEST_CASE(level_traffic_lab_first_cars_stand_at_their_stop_lines) {
-    LoadedCity lc("traffic_lab.json");
-    CHECK(lc.ok);
-    if (!lc.ok) return;
-    const citysim::CitySim& sim = lc.city.sim();
-    const driving::Driving* d = sim.drivingV2();
-    CHECK(d != nullptr);
-    if (!d) return;
-    const engine::RoadModel& model = *d->model();
-    const Real seconds = std::getenv("RT_LAB_LINE_SECONDS") ? std::atof(std::getenv("RT_LAB_LINE_SECONDS")) : 120.0;
-    const int steps = static_cast<int>(seconds / kStep + 0.5);
-    constexpr int kLookEvery = 6;
-    constexpr Real kJustAhead = 0.01;   // a car's own front is not "a car ahead of it"
-    uint64_t looks = 0, pastLine = 0, drawnPastLine = 0, farBehind = 0, linesApart = 0, sizesDiffer = 0;
-    Real frontMost = -1e9, frontLeast = 1e9, drawnMost = -1e9, drawnLeast = 1e9, frontSum = 0;
-    LineStop worst, worstDrawn;
-    for (int i = 0; i < steps; ++i) {
-        lc.city.step(lc.world, kStep);
-        if (i % kLookEvery != 0) continue;
-        // (the lab's cars are car entities, ADR-0453: where each is drawn from, and its drawn length, by its number)
-        std::map<uint32_t, std::pair<Vec2, Real>> drawn;
-        lc.world.each<citysim::CityCarBody, engine::Transform>([&](Entity, citysim::CityCarBody& b, engine::Transform& t) {
-            drawn[b.id] = {citysim::carPosition(t), b.length};
-        });
-        for (const driving::Car& c : d->cars()) {
-            const std::map<uint32_t, std::pair<Vec2, Real>>::const_iterator v = drawn.find(c.id.index);
-            if (v == drawn.end()) continue;
-            LineStop s;
-            if (!measureAtLine(*d, model, c, v->second.first, v->second.second, s)) continue;
-            const engine::Path& path = model.laneLevel.paths[c.path.index];
-            bool first = true;
-            for (const driving::PathEntry& e : driving::carsOnStretch(d->pathLists(), c.path, c.along + kJustAhead, path.length))
-                first = first && e.car == c.id;
-            if (!first || lampAhead(*d, c) != driving::Lamp::Red) continue;
-            s.at = d->clockSeconds();
-            s.path = c.path.index;
-            ++looks;
-            linesApart += approxEqual(s.drivingLine, 0, kWrittenStation) ? 0 : 1;
-            sizesDiffer += approxEqual(s.classLength, s.drawnLength, kWrittenStation) ? 0 : 1;
-            pastLine += atOrBefore(s.front, 0, kAtTheLine) ? 0 : 1;
-            drawnPastLine += atOrBefore(s.drawnFront, 0, kAtTheLine) ? 0 : 1;
-            farBehind += atOrPast(s.front, -kStandsBehindLineWithin, kAtTheLine) ? 0 : 1;
-            frontSum += s.front;
-            if (s.front > frontMost) worst = s;
-            frontMost = std::max(frontMost, s.front);
-            frontLeast = std::min(frontLeast, s.front);
-            if (s.drawnFront > drawnMost) worstDrawn = s;
-            drawnMost = std::max(drawnMost, s.drawnFront);
-            drawnLeast = std::min(drawnLeast, s.drawnFront);
-        }
-    }
-    std::printf("    [lab-lines] %.0f s, %zu cars: %llu looks at a first car standing at a red light (metres along the lane from the "
-                "model's stop line; below 0 is before it)\n",
-                seconds, d->carCount(), static_cast<unsigned long long>(looks));
-    std::printf("    [lab-lines] the driving's line apart from the model's: %llu looks. The driving's front: furthest on %+.2f, "
-                "furthest back %+.2f, mean %+.2f; past the line %llu looks; more than %.1f m behind it %llu looks\n",
-                static_cast<unsigned long long>(linesApart), frontMost, frontLeast, looks ? frontSum / static_cast<Real>(looks) : Real(0),
-                static_cast<unsigned long long>(pastLine), kStandsBehindLineWithin, static_cast<unsigned long long>(farBehind));
-    std::printf("    [lab-lines] the body as drawn: front furthest on %+.2f (t=%.1f path %u: class %.2f m, drawn %.2f m), furthest "
-                "back %+.2f; past the line %llu looks; drawn at another length than its class %llu looks\n",
-                drawnMost, worstDrawn.at, worstDrawn.path, worstDrawn.classLength, worstDrawn.drawnLength, drawnLeast,
-                static_cast<unsigned long long>(drawnPastLine), static_cast<unsigned long long>(sizesDiffer));
-    CHECK(looks > 100u);
-    CHECK(linesApart == 0u);
-    CHECK(pastLine == 0u);
-    // (every lab car is drawn at its class's length today, so the body as drawn is held too; a fleet slot drawn longer
-    // than its class would put a drawn nose past the line and fail here, which is the fault to find)
-    CHECK(sizesDiffer > 0u || drawnPastLine == 0u);
-}
 
 // ---- SEVERAL RESIDENTS, A SHARED HOUSEHOLD CAR, AND INTERRUPTIONS (ADR-0443; design sections 7 and 12) -----------------------
 //
@@ -936,7 +796,7 @@ TEST_CASE(level_brain_lab_six_residents_in_three_households) {
     std::printf("    [brain-lab] east's car in %s; trio's car in %s\n", b.carSpaceName(kAna).c_str(), b.carSpaceName(kCat).c_str());
     CHECK(b.carSpaceName(kAna) == "s19 along 3");
     CHECK(b.carSpaceName(kCat) == "s229 along 3");
-    CHECK(r.sim().drivingV2()->carCount() == 0u);
+    CHECK(r.sim().driving()->carCount() == 0u);
     // EACH PLANS WITH WHAT THEY HAVE, told by name: fay (no car, a scooter) rides it home; dan (a board) rides his to
     // the shop; cat, with neither, takes the household's car to `far`
     std::string why;
@@ -974,7 +834,7 @@ TEST_CASE(level_brain_lab_whoever_reaches_the_household_car_first_takes_it) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const engine::RoadModel& model = *r.sim().drivingV2()->model();
+    const engine::RoadModel& model = *r.sim().driving()->model();
     std::string why;
     // (both set off together: Ben stands nearer the car. Until ADR-0500 Ana was sent a second earlier, and won the race
     // once the household's standing spots moved her nearer -- her walk to the car 4 s -> 2.5 s, Ben's 1.9 s)
@@ -1084,7 +944,7 @@ TEST_CASE(level_brain_lab_a_parked_car_taken_by_somebody_else) {
                 b.planReason(kAna).c_str());
     CHECK(stateNames(b, kAna) == "standing walking pulling_out walking");
     CHECK(b.planText(kAna) == "walk>work" && !b.heldSpace(kAna).valid());
-    CHECK(b.counts().boarded == 0u && r.sim().drivingV2()->carCount() == 0u);
+    CHECK(b.counts().boarded == 0u && r.sim().driving()->carCount() == 0u);
     // LEFT AGAIN WHERE IT STOOD: free, in its space, and a plan made now prices it
     CHECK(b.alight(other));
     CHECK(r.sim().agents()[static_cast<std::size_t>(other)].inCar == -1 && r.car(kAna).driver == -1);
@@ -1106,7 +966,7 @@ TEST_CASE(level_brain_lab_the_player_takes_the_car_from_under_its_driver) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    const driving::Driving& d = *r.sim().drivingV2();
+    const driving::Driving& d = *r.sim().driving();
     const engine::RoadModel& model = *d.model();
     const int car = b.cars()[0];
     std::string why;
@@ -1299,7 +1159,7 @@ TEST_CASE(level_brain_lab_a_household_car_is_one_entity_drawn_from_its_own_pose)
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
     World& world = r.lc.world;
-    const driving::Driving& d = *r.sim().drivingV2();
+    const driving::Driving& d = *r.sim().driving();
     const std::vector<int> cars = b.cars();
     CHECK(cars.size() == 2u);
     if (cars.size() != 2u) return;
@@ -1417,7 +1277,7 @@ TEST_CASE(level_brain_lab_every_system_that_looks_for_cars_sees_a_household_car)
     {
         const CarView v = carView(world, b, car);
         const citysim::CarSeen c = find(v.pos);
-        const driving::Car* placed = r.sim().drivingV2()->car(driving::CarId(static_cast<uint32_t>(car)));
+        const driving::Car* placed = r.sim().driving()->car(driving::CarId(static_cast<uint32_t>(car)));
         CHECK(c.entity == e && c.onRoad && c.moving && c.driver == b.residentAgent(kAna));
         CHECK(placed != nullptr && approxEqual(c.speed, placed ? placed->speed : -1, kSamePoint));
         std::printf("    [brain-lab] carsNear finds the household car on the road at %.1f m/s\n", c.speed);
@@ -1428,7 +1288,7 @@ TEST_CASE(level_brain_lab_every_system_that_looks_for_cars_sees_a_household_car)
     const Vec2 heldAt = carView(world, b, car).pos;
     r.step();
     CHECK(!find(heldAt).entity.valid());
-    CHECK(!world.has<citysim::CityCarOnLane>(e) && r.sim().drivingV2()->car(driving::CarId(static_cast<uint32_t>(car))) == nullptr);
+    CHECK(!world.has<citysim::CityCarOnLane>(e) && r.sim().driving()->car(driving::CarId(static_cast<uint32_t>(car))) == nullptr);
     int drawn = 0;
     for (const Entity g : r.lc.city.carGroups())
         if (const InstanceGroup* group = world.get<InstanceGroup>(g))
@@ -1463,7 +1323,7 @@ std::string answersDisagree(Run& r, int car) {
     const citysim::CarSeen* found = nullptr;
     for (const citysim::CarSeen& c : seen)
         if (c.entity == e) found = &c;
-    const bool inDriving = r.sim().drivingV2()->car(driving::CarId(static_cast<uint32_t>(car))) != nullptr;
+    const bool inDriving = r.sim().driving()->car(driving::CarId(static_cast<uint32_t>(car))) != nullptr;
     const bool onLane = world.has<citysim::CityCarOnLane>(e);
     char buf[256];
     std::snprintf(buf, sizeof buf, "away %d, holder %d, posed %d, says the player %d, seen %d, in the driving %d, on a lane %d",
@@ -1516,7 +1376,7 @@ TEST_CASE(level_brain_lab_who_has_a_car_has_one_answer) {
     // ...DRIVES IT HOME (put there: the second kerb space by home, a little off and askew, as a player parks) AND GIVES
     // IT BACK, the one way, where it stands
     {
-        const engine::RoadModel& model = *r.sim().drivingV2()->model();
+        const engine::RoadModel& model = *r.sim().driving()->model();
         const std::vector<engine::KerbSpaceNear> nearHome = model.kerbSpacesNear(b.markers()[0].frontage, sim.people().brain.parkingReach, 2);
         CHECK(nearHome.size() == 2u);
         if (nearHome.size() != 2u) return;
@@ -1547,13 +1407,13 @@ TEST_CASE(level_brain_lab_who_has_a_car_has_one_answer) {
 // work; while her car is under way a stranger's car is set down overlapping it, again and again, until a contact rolls a
 // crash (the lab's crash_chance, a seeded roll per contact). Her car is a wreck where it stands, her trip is over, and
 // she is "in a crash"; after the rule set's wreck_seconds the wreck is cleared: she begins again at home (the lab has
-// no hospital; brain.lua crash_hospital_share), and the car is reset -- towed to the free kerb space nearest home
+// no hospital; brain.lua after_crash), and the car is reset -- towed to the free kerb space nearest home
 // (Glenn, 2026-12-14).
 TEST_CASE(level_brain_lab_a_crash_leaves_a_wreck_its_driver_goes_on_and_the_car_is_towed) {
     Run r;
     if (!r.b) return;
     citysim::CityBrain& b = *r.b;
-    driving::Driving* d = r.lc.city.simMutable().drivingV2Mutable();
+    driving::Driving* d = r.lc.city.simMutable().drivingMutable();
     CHECK(d && d->crashStep());
     if (!d || !d->crashStep()) return;
     std::string why;

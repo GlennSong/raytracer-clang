@@ -1208,22 +1208,22 @@ void Application::registerCityVerbs() {
     // `driver? <car>`: the driving's card for one car (a level that names citysim.drivingRules); `waiting?`: who waits for whom
     commandTable.add("driver?", "driver? [car id]",
                      "With an id, ask for a car's driver card in the new driving model; alone, read it (refreshed every step).",
-                     unanswered("a CityWalkerSystem: play mode on a city level"));
+                     unanswered("a CityRenderSystem: play mode on a city level"));
     commandTable.add("waiting?", "waiting?",
                      "Who is waiting for whom in the new driving model: counts, loops, the longest queue and its head.",
-                     unanswered("a CityWalkerSystem: play mode on a city level"));
+                     unanswered("a CityRenderSystem: play mode on a city level"));
     // `signals?`: the traffic lights, fixed and actuated (ADR-0729)
     commandTable.add("signals?", "signals? [junction id]",
                      "The traffic lights in the new driving model: how many junctions have lights and how many answer the traffic; each one's phase, stage, time left and next phase (one junction with an id).",
-                     unanswered("a CityWalkerSystem: play mode on a city level"));
+                     unanswered("a CityRenderSystem: play mode on a city level"));
     // `lanegraph?`: the road the driving drives on
     commandTable.add("lanegraph?", "lanegraph?",
                      "The new driving model's lane graph: paths, sections, junctions, connectors, refused turns, how much a car can get round, and whether it came from the cache or was built.",
-                     unanswered("a CityWalkerSystem: play mode on a city level"));
+                     unanswered("a CityRenderSystem: play mode on a city level"));
     // `driving?`: the driving's cars at a glance
     commandTable.add("driving?", "driving?",
                      "The new driving model's cars in one line: how many are placed, moving and standing, trips begun and arrived, cars put down again from a road's end, routes not found, mean speed, and what a tick costs.",
-                     unanswered("a CityWalkerSystem: play mode on a city level"));
+                     unanswered("a CityRenderSystem: play mode on a city level"));
 }
 
 // Asking the ground and the buildings

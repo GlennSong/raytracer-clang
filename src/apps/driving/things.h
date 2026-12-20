@@ -10,13 +10,11 @@
 // What a driver knows of the thing ahead of it is a THING AHEAD: how far along its way, how fast it moves along it, how
 // far to the side of its line it is and how wide.
 //
-// WHO ANSWERS:
-//   - a MIDDLE car (a lane car): the driving, from the things the host says stand on the roads this tick (RoadThing, one
-//     list the world writes to: Driving::setThingsOnRoad). Each is looked for along the car's own way ahead
-//     (findThingAhead): a thing whose middle is closer to the car's line than the two half widths and a clearance is in
-//     its way.
-//   - a NEAR car (a physics car the host carries): the host, from physics: a box the car's width swept along the line it
-//     means to drive (Driving::seeAhead, before the tick). Physics also says whether there is room to go round it.
+// WHO ANSWERS: the driving, for every car it drives, from the things the host says stand on the roads this tick
+// (RoadThing, one list the world writes to: Driving::setThingsOnRoad). Each is looked for along the car's own way ahead
+// (findThingAhead): a thing whose middle is closer to the car's line than the two half widths and a clearance is in its
+// way. (The near tier's physics cars, which the host answered for by a swept box -- Driving::seeAhead -- went with
+// ADR-0716: a car is a physics car only once the player takes it, and then it has left the driving.)
 //
 // WHAT A DRIVER DOES WITH IT is the rule set's (rules/lab.lua): the facts below, the action `horn` and the intentions
 // `pass` (swerve) and `way` (another), registered here (registerThingAnswers). The move step acts on them

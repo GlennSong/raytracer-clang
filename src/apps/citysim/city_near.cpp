@@ -94,7 +94,7 @@ void CityNearSystem::onStart(engine::FrameContext& ctx) {
     // a driven car's kinematic box. Closing fast enough, the driving makes the struck car a wreck where it stands.
     onCollision_ = ctx.events.listen<engine::Collision>([this](const engine::Collision& col) {
         if (col.persisted || !world_ || !boxes_) return;
-        driving::Driving* d = city_.simMutable().drivingV2Mutable();
+        driving::Driving* d = city_.simMutable().drivingMutable();
         if (!d) return;
         engine::PhysicsWorld& pw = physics_.physicsWorld();
         bool aIsVehicle = false, bIsVehicle = false;
@@ -136,7 +136,7 @@ void CityNearSystem::onStart(engine::FrameContext& ctx) {
                       "ways so far.",
                       [this](const engine::ControlCommand&) -> std::string {
                           if (!world_) return "err no world yet";
-                          const driving::Driving* d = city_.sim().drivingV2();
+                          const driving::Driving* d = city_.sim().driving();
                           if (!d || !d->roads()) return "err no driving";
                           std::string out = "ok";
                           char buf[256];
@@ -167,7 +167,7 @@ void CityNearSystem::onStart(engine::FrameContext& ctx) {
                       [this](const engine::ControlCommand&) -> std::string {
                           if (!world_) return "err no world yet";
                           const citysim::CitySim& sim = city_.sim();
-                          const driving::Driving* d = sim.drivingV2();
+                          const driving::Driving* d = sim.driving();
                           const engine::RoadModel* m = d ? d->model() : nullptr;
                           if (!d || !m || !d->roads()) return "err no driving";
                           std::string out = "ok";
@@ -248,7 +248,7 @@ void CityNearSystem::update(engine::FrameContext& ctx) {
 
 void CityNearSystem::fixedUpdate(engine::FrameContext& ctx) {
     world_ = &ctx.world;
-    const driving::Driving* d = city_.sim().drivingV2();
+    const driving::Driving* d = city_.sim().driving();
     if (!d) return;
     giveBack(ctx.world);
     soundHorns(ctx, *d);

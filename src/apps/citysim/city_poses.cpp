@@ -44,9 +44,11 @@ int CityCarModels::variantOf(int slot, VehicleType type) const {
     const int n = count();
     int v = slot;
     if (v >= n) v %= n;
-    if (type == VehicleType::Bus && bus >= 0 && bus < n) v = bus;                  // a bus parked in its depot
-    if (type == VehicleType::FireEngine && fire >= 0 && fire < n) v = fire;        // in its bay
-    if (type == VehicleType::Taxi && taxi >= 0 && taxi < n) v = taxi;              // a cab at the kerb
+    // (a body of a class with a model of its own: a line's bus, as the driving runs it; a fire engine or a cab, should a
+    // car of that class be dealt -- nothing stations either since the stationed vehicles went, ADR-0461)
+    if (type == VehicleType::Bus && bus >= 0 && bus < n) v = bus;
+    if (type == VehicleType::FireEngine && fire >= 0 && fire < n) v = fire;
+    if (type == VehicleType::Taxi && taxi >= 0 && taxi < n) v = taxi;
     return v;
 }
 

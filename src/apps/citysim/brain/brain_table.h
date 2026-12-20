@@ -100,8 +100,12 @@ struct BrainSpec {
     // A DAY ALREADY UNDER WAY AT THE START (`replay_from_hour`, fluid days step 5): each role day is played forward from
     // this hour of the day (0-24) to the level's start hour, and begun where it left them. -1: nobody's is (everyone
     // starts at home, and the whole morning's backlog sets out at once).
-    // AFTER A CRASH (`crash_hospital_share`): the chance its driver begins again at a hospital rather than at home.
-    double crashHospitalShare = 0;
+    // AFTER A CRASH (`after_crash`, ADR-0757): the state a driver in a crash is in (`state`); the place tag
+    // (places.lua) of where they begin again as the wreck is cleared (`begin_again_at`), and the chance they do
+    // rather than at home (`share`). Empty state: nobody is begun again (they get up where they stand).
+    std::string crashState;
+    std::string crashPlaceTag;
+    double crashPlaceShare = 0;
     double replayFromHour = -1;
     std::vector<StateSpec> states;
     std::vector<EventSpec> events;
@@ -223,7 +227,9 @@ struct BrainTable {
     double planBudgetMs = 0;        // BrainSpec::planBudgetMs
     double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
     double replayFromHour = -1;     // BrainSpec::replayFromHour
-    double crashHospitalShare = 0;  // BrainSpec::crashHospitalShare
+    StateId crashState = kNoId;     // BrainSpec::crashState (kNoId: none)
+    std::string crashPlaceTag;      // BrainSpec::crashPlaceTag
+    double crashPlaceShare = 0;     // BrainSpec::crashPlaceShare
 
     int state(const std::string& name) const;     // -1: none
     int event(const std::string& name) const;

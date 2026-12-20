@@ -31,6 +31,7 @@
 #include <limits>
 #include <deque>
 #include <map>
+#include <set>
 #include <unordered_map>
 
 namespace citysim {
@@ -221,6 +222,7 @@ struct CityBrain::Impl {
     using CarPhase = CityCarPhase;
     using Car = engine::Entity;
     std::vector<Car> cars;
+    std::set<uint32_t> manoeuvring;   // the cars turning in or backing out, by number (setPhase keeps it)
     uint32_t firstCar = 0;
     // kerb space (place id) -> the car in it: CityCarKept::standing seen from the space, written only by standIn and
     // leaveSpace (ADR-0746; and occupyForTest's phantom car)
@@ -299,8 +301,17 @@ struct CityBrain::Impl {
         double gapAskedAt = -1e9;       // (the sim's total hours) when a loose end was last asked about and declined
         uint64_t setOutTick = 0;        // the brain tick their day last began a trip (not read again that tick)
         BrainTime farWalkSince = brain::kNever;   // the walk whose route the crowd draws them along (farWalkDrawn)
-        // the places (marker indices) they have found no way to, with every way they had to try ruled out (tickChoice)
-        std::vector<uint32_t> noWayTo;
+        // THE PLACES THEY FOUND NO WAY TO (tickChoice, ADR-0754), each with the facts it was found under -- the day, the
+        // place they set out from, the car they had -- and the place of its kind they go to instead. A refusal holds
+        // only while all three facts do; any one changed and the place is tried again.
+        struct NoWay {
+            uint32_t marker = 0;
+            int instead = -1;
+            int64_t day = 0;
+            int32_t fromX = 0, fromZ = 0;
+            uint32_t car = 0;
+        };
+        std::vector<NoWay> noWay;
         brain::IntentKind intentKind = 0;
         bool heldByDirector = false;          // a director moves them (the brain's `possessed` state)
         std::string reason;                   // why their last plan was chosen, or why there was none
@@ -400,20 +411,20 @@ struct CityBrain::Impl {
     std::vector<brain::Transition> traceAll;   // the machine's, shared out to each person's own after every tick
 
     // (made in start, in this order; the machine last)
-    struct LabWorld;
-    struct LabWalk;
-    struct LabDrive;
+    struct CityWorld;
+    struct CityWalking;
+    struct HouseholdDriving;
     struct FrontPoints;
     struct NotingPlanner;
-    std::unique_ptr<LabWorld> world;
+    std::unique_ptr<CityWorld> world;
     std::unique_ptr<NotingPlanner> planner;
     std::unique_ptr<FrontPoints> fronts;
-    std::unique_ptr<brain::DrivingSkill> skill;
+    std::unique_ptr<brain::LaneDrivingSkill> skill;
     std::unique_ptr<brain::LaneRoom> room;   // whether a lane is clear to pull out into
-    std::unique_ptr<LabWalk> walk;
-    struct LabRide;
-    std::unique_ptr<LabRide> ride;
-    std::unique_ptr<LabDrive> drive;
+    std::unique_ptr<CityWalking> walk;
+    struct CityRiding;
+    std::unique_ptr<CityRiding> ride;
+    std::unique_ptr<HouseholdDriving> drive;
     std::unique_ptr<brain::Machine> machine;
 
     // ---- the sim's own things -----------------------------------------------------------------------------------------
@@ -511,6 +522,8 @@ struct CityBrain::Impl {
     }
     BrainTime now() const { return static_cast<BrainTime>(std::llround(sim.simSeconds_ * kMillis)); }
     Real lengthOf(Car c) const { return d->vehicleClasses().at(bodyOf(c).vehicleClass).length; }
+    // how a car manoeuvres off the lanes (people.lua brain.parking.manoeuvre, ADR-0752)
+    const BrainPeopleRules::Manoeuvre& manoeuvre() const { return sim.people().brain.manoeuvre; }
     // anyone out on foot within `r` of `p` (not indoors, not in a car)
     bool walkerNear(Vec2 p, Real r) const {
         std::vector<int> near;
@@ -657,11 +670,8 @@ struct CityBrain::Impl {
         }
         if (stopKnown(place)) {
             const TransitTimetable::Line& tl = transit().lines[stopLine(place)];
-            const std::size_t src = static_cast<std::size_t>(std::max(0, tl.source));
-            if (tl.network == "bus" && model && src < model->busLines.size() && stopIndex(place) < model->busLines[src].calls.size())
-                return "stop " + model->stopOf(model->busLines[src], stopIndex(place)).name + " (line " + model->busLines[src].id + ")";
-            if (tl.network == "rail" && src < sim.rail_.lines().size() && stopIndex(place) < sim.rail_.lines()[src].stops.size())
-                return "station " + sim.rail_.lines()[src].stops[stopIndex(place)].name + " (rail line " + sim.rail_.lines()[src].name + ")";
+            if (const Riders* r = sim.ridersOf(stopLine(place)))
+                if (std::string name = r->stopName(tl.source, stopIndex(place)); !name.empty()) return name;
         }
         engine::KerbSpace space;
         if (isSpace(place) && spaces->spaceOf(place, space)) return "space " + model->kerbSpaceName(space);
@@ -760,7 +770,7 @@ struct CityBrain::Impl {
         if (!drivableSpacesOnly) return true;
         if (cls >= placesOfClass.size()) return false;   // (a class the driving does not have)
         driving::PathPoint lane;
-        if (!spaces->kerbLane(space, lane)) return false;
+        if (!spaces->laneBeside(space, lane)) return false;
         const uint32_t in = placesOfClass[cls].partOf(lane.path);
         return in != driving::kNoTripPart && (part == kAnyTripPart || in == part);
     }
@@ -774,7 +784,7 @@ struct CityBrain::Impl {
         if (const driving::Car* on = d->car(idOf(c))) return placesOfClass[cls].partOf(on->path);
         driving::PathPoint lane;
         const PlaceRef standing = keptOf(c).standing;
-        if (standing.valid() && spaces->kerbLane(standing, lane)) return placesOfClass[cls].partOf(lane.path);
+        if (standing.valid() && spaces->laneBeside(standing, lane)) return placesOfClass[cls].partOf(lane.path);
         return kAnyTripPart;
     }
     // THE LEVEL ASKS FOR IT (citysim.drivableSpacesOnly; brain_crowd does): without it every kerb space is offered, as
@@ -820,8 +830,8 @@ struct CityBrain::Impl {
         const Real walk = reach > 0 ? reach : parking.parkingReach;
         const std::size_t looked = most > 0 ? most : static_cast<std::size_t>(parking.parkingLookedAt);
         // then the kerb spaces and the CAR PARKS' STALLS (ADR-0732) within the walk, nearest first on foot: a kerb
-        // space by its walk, a stall by its straight distance from the door times kStallWalkDetour (the way round)
-        constexpr Real kStallWalkDetour = 1.3;
+        // space by its walk, a stall by its straight distance from the door times people.lua's stall_walk_detour
+        const Real detour = parking.stallWalkDetour;
         std::vector<std::pair<Real, PlaceRef>> near;
         for (const engine::KerbSpaceNear& found : kerbSpacesOffered(*model, frontage, walk, looked, [&](const engine::KerbSpace& s) {
                  const PlaceRef place = spaces->placeOf(s);
@@ -830,10 +840,10 @@ struct CityBrain::Impl {
             near.emplace_back(found.distance, spaces->placeOf(found.space));
         if (placed) {
             std::size_t stalls = 0;
-            for (const int dw : model->sharedStallsNear(at, walk / kStallWalkDetour)) {
+            for (const int dw : model->sharedStallsNear(at, walk / detour)) {
                 const PlaceRef place = spaces->placeOfDriveway(static_cast<std::size_t>(dw));
                 if (!place.valid() || !drivable(place, cls, part)) continue;
-                near.emplace_back((model->driveways[static_cast<std::size_t>(dw)].stall - at).length() * kStallWalkDetour, place);
+                near.emplace_back((model->driveways[static_cast<std::size_t>(dw)].stall - at).length() * detour, place);
                 if (++stalls >= looked) break;
             }
         }
@@ -947,6 +957,11 @@ struct CityBrain::Impl {
         const CarPhase was = keptOf(c).phase;
         keptOf(c).phase = p;
         keptOf(c).waitingSince = p == CarPhase::WaitingForRoom ? now() : brain::kNever;
+        // (the cars off the lanes on a driveway's way, by number: tickManoeuvres walks these, not every car)
+        const bool wasMoving = was == CarPhase::TurningIn || was == CarPhase::BackingOut;
+        const bool isMoving = p == CarPhase::TurningIn || p == CarPhase::BackingOut;
+        if (isMoving && !wasMoving) manoeuvring.insert(numberOf(c));
+        else if (wasMoving && !isMoving) manoeuvring.erase(numberOf(c));
         // AWAY, IT IS ON THE CLOCK (ADR-0738): drawn along its drive's route (tickFarCars); back, it is not
         if (p == CarPhase::Away && was != CarPhase::Away) farDrives[numberOf(c)] = FarDrive();
         else if (was == CarPhase::Away && p != CarPhase::Away) {
@@ -973,6 +988,20 @@ struct CityBrain::Impl {
     void tickWalks(Real dt);
     void tickCars();
     void tickManoeuvres(Real dt);   // cars turning into and backing out of driveways (ADR-0731)
+    // a manoeuvring car on its way (ADR-0752): where, moving which way, at what height, through which car park
+    struct ManoeuvreAt {
+        Vec2 at, moving, site;
+        Real y = kOffDeck, half = 0, halfWidth = 0;
+        bool overGround = false, shared = false, entering = false;
+    };
+    bool manoeuvreState(Car c, ManoeuvreAt& out) const;
+    bool carAheadOnWay(Car c, const ManoeuvreAt& me) const;
+    bool wayOpenToEnter(const engine::ModelDriveway& dw, Car except) const;
+    // (a car park's stalls share its site: city_sim's dealing keys its car parks by it too)
+    static bool sameCarPark(const engine::ModelDriveway& a, const engine::ModelDriveway& b) {
+        return a.site.x == b.site.x && a.site.y == b.site.y;
+    }
+    bool wayOpenToLeave(const engine::ModelDriveway& dw, Car except) const;
     // ...one backing out whose trip is called off drives back in from where it is on its way
     void backIn(Car c);
     // the lane end of a driveway's way: the kerb lane before it, and the traffic's direction there
@@ -1052,6 +1081,8 @@ struct CityBrain::Impl {
     static constexpr double kReplayLiveHours = 1.0 / 60.0;   // (a trip begun this close to the start is made live)
     bool fireDay(AgentId who, GoalEvent e);
     void tickChoice(AgentId who);
+    bool refusalHolds(const Person::NoWay& n, const brain::AgentBrain& a) const;
+    int insteadOf(AgentId who, uint32_t marker);   // the marker chosen instead of `marker`, while that holds (-1: none)
     void parkInSpace(Car c, PlaceRef space);
     void towAway(Car c);
     Vec2 homeOfCar(Car c) const;
@@ -1066,7 +1097,7 @@ struct CityBrain::Impl {
     // `who` is far and drives a car that is away: they stay far until it can be put on their route (step 3)
     bool drivingAway(AgentId who) const;
     // ...raised: their car is put on the road `fraction` of the way along its route from `from` to `to`'s kerb lanes
-    // (DrivingSkill::placeAlong), standing, its pose the driving's (true); false: no route, or no room
+    // (LaneDrivingSkill::placeAlong), standing, its pose the driving's (true); false: no route, or no room
     bool placeAwayCar(AgentId who);
     bool putOnRoute(Car c, PlaceRef from, PlaceRef to, Real fraction);
     void shareOutTrace();
@@ -1167,13 +1198,6 @@ DrivewayWay drivewayWay(Vec2 laneAt, Vec2 laneDir, const engine::ModelDriveway& 
     for (std::size_t i = 1; i < w.p.size(); ++i) w.s[i] = w.s[i - 1] + (w.p[i] - w.p[i - 1]).length();
     return w;
 }
-constexpr Real kTurnInSpeed = 2.5;     // m/s along the way, nose first
-constexpr Real kBackOutSpeed = 1.6;    // m/s backing
-constexpr Real kDeckAboveGround = 1.0;   // m over a garage's ground floor: up its ramps or on a deck, off the walks
-constexpr Real kManoeuvreClear = 1.4;  // m round the point just past a manoeuvring car's leading end kept clear of walkers
-constexpr Real kDoorwayNose = 2.6;     // a car's nose ahead of its middle: turning in, it stops this far out of a door that is down
-constexpr Real kGarageDoorReach = 30;  // a car of its own on the road this near its driveway's mouth wants the door up
-constexpr Real kBackOutGiveWay = 5.0;  // m of the way left when its rear reaches the lane: it gives way to the street there
 }  // namespace
 
 // ---- The kerb lane beside a place, as the point a car's FRONT is at ---------------------------------------------------
@@ -1184,12 +1208,9 @@ constexpr Real kBackOutGiveWay = 5.0;  // m of the way left when its rear reache
 struct CityBrain::Impl::FrontPoints : brain::KerbLanes {
     explicit FrontPoints(Impl& i) : im(i) {}
     Impl& im;
-    Real length = 0;
-    FrontPoints& of(Car c) {
-        length = im.lengthOf(c);
-        return *this;
-    }
-    bool frontAt(const driving::PathPoint& mid, driving::PathPoint& out) const {
+    // (the car's length is passed every call, ADR-0753: it was set beforehand by `of(c)`, and a call that forgot used
+    // the last car's)
+    bool frontAt(const driving::PathPoint& mid, Real length, driving::PathPoint& out) const {
         if (!im.d->roads() || mid.path.index >= im.d->roads()->paths.size()) return false;
         const Real pathLength = im.d->roads()->paths[mid.path.index].length;
         const Real lowest = length, highest = pathLength - kKerbLaneEndMargin;
@@ -1198,16 +1219,19 @@ struct CityBrain::Impl::FrontPoints : brain::KerbLanes {
         out.along = std::clamp(mid.along + length * Real(0.5), lowest, highest);
         return true;
     }
-    bool kerbLane(PlaceRef place, driving::PathPoint& out) const override {
+    bool kerbLane(PlaceRef place, Real length, driving::PathPoint& out) const override {
         driving::PathPoint mid;
-        return im.spaces->kerbLane(place, mid) && frontAt(mid, out);
+        return im.spaces->laneBeside(place, mid) && frontAt(mid, length, out);
     }
     Real kerbOffset(PlaceRef place) const override {
         driving::PathPoint mid;
         Vec2 at;
         if (im.spaces->drivewayOf(place)) return 0;   // (a driveway's trip ends in the lane: the brain turns it in)
-        return im.spaces->kerbLane(place, mid) && im.spaces->positionOf(place, at) ? im.d->offsetBeside(mid, at) : Real(0);
+        return im.spaces->laneBeside(place, mid) && im.spaces->positionOf(place, at) ? im.d->offsetBeside(mid, at) : Real(0);
     }
+    uint32_t vehicleClassOf(CarRef ref) const override { return im.classOf(ref); }
+    // (the same for a car of the city's own)
+    bool kerbLane(PlaceRef place, Car c, driving::PathPoint& out) const { return kerbLane(place, im.lengthOf(c), out); }
 };
 
 // ---- The planner, with each person's reason kept ------------------------------------------------------------------------
@@ -1246,8 +1270,8 @@ struct CityBrain::Impl::NotingPlanner : brain::Planner {
 };
 
 // ---- The world's answers ---------------------------------------------------------------------------------------------
-struct CityBrain::Impl::LabWorld : brain::World {
-    explicit LabWorld(Impl& i) : im(i) {}
+struct CityBrain::Impl::CityWorld : brain::World {
+    explicit CityWorld(Impl& i) : im(i) {}
     Impl& im;
 
     BrainTime now() const override { return im.now(); }
@@ -1495,7 +1519,7 @@ struct CityBrain::Impl::LabWorld : brain::World {
         CityCarKept& k = im.keptOf(c);
         // A FAR DRIVE ENDS (ADR-0516): no drive skill has the car the clock drove; it stands in the space, where a car
         // in it stands, and is drawn again from there (no slide from where it last stood). A near car is moved in by
-        // the drive skill (LabDrive::park, ADR-0742).
+        // the drive skill (HouseholdDriving::park, ADR-0742).
         if (k.phase == CarPhase::Away) {
             engine::KerbSpacePose pose;
             Vec2 kerbward;
@@ -1535,10 +1559,9 @@ struct CityBrain::Impl::LabWorld : brain::World {
     bool placeAgain(AgentId who, PlaceRef& out) override { return im.placeAgain(who, out); }
 };
 
-// ---- Walking: the sim's own -------------------------------------------------------------------------------------------
-// ---- Riding: the brain's RideSkill, on the buses of the road file's lines (ADR-0484): the sim's riders carry them -------
-struct CityBrain::Impl::LabRide : brain::RideSkill {
-    explicit LabRide(Impl& i) : im(i) {}
+// ---- Riding: the brain's RideSkill on the timetable's lines (ADR-0484): each line's riders carry them (ADR-0756) ---------
+struct CityBrain::Impl::CityRiding : brain::RideSkill {
+    explicit CityRiding(Impl& i) : im(i) {}
     Impl& im;
 
     // (a line of the transit timetable: a bus line, carried by the sim's bus riders, or a rail line, by its train riders)
@@ -1551,14 +1574,13 @@ struct CityBrain::Impl::LabRide : brain::RideSkill {
             Impl::stopLine(board) != line || Impl::stopLine(alight) != line)
             return false;
         const int agent = im.people[who].agent;
-        if (tl->network == "rail") {
-            // in at the station's way in (the walk there ended at it): the train riders take them from the street
-            if (!im.sim.trainRiders_.wait(agent, tl->source, static_cast<int>(Impl::stopIndex(board)), static_cast<int>(Impl::stopIndex(alight))))
-                return false;
+        Riders* riders = im.sim.ridersOf(line);
+        if (!riders || !riders->wait(agent, tl->source, Impl::stopIndex(board), Impl::stopIndex(alight))) return false;
+        // (in at a station's way in, the walk there ended at it: the station's riders take them from the street)
+        if (!riders->waitsInTheStreet()) {
             ++im.counts.trainWaits;
             return true;
         }
-        if (!im.sim.buses_.wait(agent, static_cast<uint32_t>(tl->source), Impl::stopIndex(board), Impl::stopIndex(alight))) return false;
         Agent& a = im.agentOf(who);
         a.indoors = false;   // (standing at the stop: the walk there left them on its waiting place)
         // A SEAT WHILE THEY WAIT (ADR-0575): someone near takes a free seat at the stop -- the shelter's bench, among the
@@ -1586,23 +1608,23 @@ struct CityBrain::Impl::LabRide : brain::RideSkill {
     bool aboard(AgentId who, uint32_t line, PlaceRef alight) override {
         const TransitTimetable::Line* tl = lineOf(line);
         if (who >= im.people.size() || !tl || tl->source < 0 || !Impl::isStop(alight) || Impl::stopLine(alight) != line) return false;
-        const int agent = im.people[who].agent;
-        if (tl->network == "rail") {
-            if (!im.sim.trainRiders_.aboard(agent, tl->source, static_cast<int>(Impl::stopIndex(alight)))) return false;
-        } else if (!im.sim.buses_.aboard(agent, static_cast<uint32_t>(tl->source), Impl::stopIndex(alight), im.machine->whereIs(who, im.now()))) {
+        Riders* riders = im.sim.ridersOf(line);
+        if (!riders || !riders->aboard(im.people[who].agent, tl->source, Impl::stopIndex(alight), im.machine->whereIs(who, im.now())))
             return false;
-        }
         im.agentOf(who).indoors = true;
         return true;
     }
     void cancel(AgentId who) override {
         if (who >= im.people.size()) return;
-        im.sim.buses_.cancel(im.people[who].agent, im.sim.agents_);
-        // (a seat taken while waiting goes with the wait, ADR-0575)
         const int ag = im.people[who].agent;
+        // (the street's riders first, then the seat taken while waiting at their stop goes with the wait, ADR-0575;
+        // then the riders who wait inside, who placed their own riders)
+        for (Riders* r : im.sim.allRiders())
+            if (r->waitsInTheStreet()) r->cancel(ag, im.sim.agents_);
         if (ag >= 0 && static_cast<std::size_t>(ag) < im.sim.agents_.size() && im.sim.agents_[static_cast<std::size_t>(ag)].seatPhase != 0)
             im.sim.releaseSeat(im.sim.agents_[static_cast<std::size_t>(ag)]);
-        im.sim.trainRiders_.cancel(im.people[who].agent, im.sim.agents_);
+        for (Riders* r : im.sim.allRiders())
+            if (!r->waitsInTheStreet()) r->cancel(ag, im.sim.agents_);
     }
 };
 
@@ -1624,8 +1646,9 @@ void CityBrain::Impl::tickRides() {
     sim.brainRideEvents_.clear();
 }
 
-struct CityBrain::Impl::LabWalk : brain::WalkSkill {
-    explicit LabWalk(Impl& i) : im(i) {}
+// ---- Walking: the sim's own -------------------------------------------------------------------------------------------
+struct CityBrain::Impl::CityWalking : brain::WalkSkill {
+    explicit CityWalking(Impl& i) : im(i) {}
     Impl& im;
 
     const engine::ModelDriveway* isSpaceOrNull(PlaceRef place) const { return im.isSpace(place) ? im.drivewayOf(place) : nullptr; }
@@ -1768,9 +1791,10 @@ void CityBrain::Impl::tickWalks(Real dt) {
     }
 }
 
-// ---- Driving: the brain's DrivingSkill, with a real car round it -------------------------------------------------------
-struct CityBrain::Impl::LabDrive : brain::DriveSkill {
-    explicit LabDrive(Impl& i) : im(i) {}
+// ---- Driving: a household's car (ADR-0758; was LabDrive) -- the entity, its space held and let go, its driver getting
+// in and out, the turn in and the back out -- round the brain's LaneDrivingSkill, which drives it on the lanes ---------
+struct CityBrain::Impl::HouseholdDriving : brain::DriveSkill {
+    explicit HouseholdDriving(Impl& i) : im(i) {}
     Impl& im;
 
     // The person who has the car gets in. The car stays in its space until its trip begins.
@@ -1781,12 +1805,12 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
         if (holder != brain::kNoAgent && !im.aboard(c) && !im.getIn(holder, c)) return false;
         if (im.onRoad(c)) return true;   // left in a lane by an earlier trip: it sets off from there
         driving::PathPoint front;
-        return im.fronts->of(c).kerbLane(space, front);
+        return im.fronts->kerbLane(space, c, front);
     }
     bool beginTrip(CarRef ref, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) override {
         const Car c = im.car(ref);
         driving::PathPoint to;
-        if (!c.valid() || im.keptOf(c).heldBy == kOutsider || !im.fronts->of(c).kerbLane(toSpace, to)) return false;
+        if (!c.valid() || im.keptOf(c).heldBy == kOutsider || !im.fronts->kerbLane(toSpace, c, to)) return false;
         CityCarKept& k = im.keptOf(c);
         // AWAY, ITS DRIVER RAISED MID-DRIVE (ADR-0518): put that far along its route (tickMachine does it before the
         // raise; one raised another way -- everyone near at once -- is put here), never back in the space it left
@@ -1835,7 +1859,7 @@ struct CityBrain::Impl::LabDrive : brain::DriveSkill {
     bool changeDestination(CarRef ref, PlaceRef toSpace) override {
         const Car c = im.car(ref);
         driving::PathPoint to;
-        if (!c.valid() || im.keptOf(c).heldBy == kOutsider || !im.fronts->of(c).kerbLane(toSpace, to)) return false;
+        if (!c.valid() || im.keptOf(c).heldBy == kOutsider || !im.fronts->kerbLane(toSpace, c, to)) return false;
         CityCarKept& k = im.keptOf(c);
         if (k.tripWanted) {
             k.tripTo = toSpace;
@@ -1956,7 +1980,7 @@ void CityBrain::Impl::standAt(Car c, Vec2 pos, Vec2 heading, Real deckY) {
 // arrival distance of the space's own place; it stays exactly there, and pulls out from there (CityCarKept::spaceFront).
 // A car not in the space -- a trip begun too near it to pull in ended in the lane (the driving's
 // KerbMoveCounts::stoppedInLane) -- is put where a car in the space stands, and counted. (Only for a car on the road:
-// LabDrive::park, ADR-0742; a far drive's end is takeSpace's.)
+// HouseholdDriving::park, ADR-0742; a far drive's end is takeSpace's.)
 void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
     engine::KerbSpacePose pose;
     Vec2 kerbward;
@@ -1989,7 +2013,7 @@ void CityBrain::Impl::parkInSpace(Car c, PlaceRef space) {
     driving::PathPoint front;
     bool pulledIn = false;
     if (const driving::Car* on = d->car(id)) {
-        pulledIn = std::fabs(on->offset - fronts->of(c).kerbOffset(space)) <= kInSpaceWithin;
+        pulledIn = std::fabs(on->offset - fronts->kerbOffset(space)) <= kInSpaceWithin;
         front.path = on->path;
         front.along = on->along;
         CarRef ref;
@@ -2034,7 +2058,7 @@ Vec2 CityBrain::Impl::homeOfCar(Car c) const {
 }
 
 // THE DRIVER OF A CLEARED WRECK BEGINS AGAIN (Glenn, 2026-12-14: "the agent should either restart at home or the
-// hospital"): indoors, at the hospital nearest the crash by a seeded roll of brain.lua crash_hospital_share (none in
+// hospital"): indoors, at the hospital nearest the crash by a seeded roll of brain.lua after_crash (none in
 // town: home), else at home -- in their intent's arriving state, with no plan (Machine::placeAt), so their day carries on
 // from there. False: nowhere to put them (they get up and go on from the wreck, brain.lua `got_up`).
 bool CityBrain::Impl::beginAgainAfterCrash(AgentId who) {
@@ -2042,9 +2066,9 @@ bool CityBrain::Impl::beginAgainAfterCrash(AgentId who) {
     Person& p = people[who];
     Agent& a = agentOf(who);
     int at = -1;
-    const double share = machine->table().crashHospitalShare;
+    const double share = machine->table().crashPlaceShare;
     if (places && share > 0 && engine::unit24(engine::hashPair(static_cast<uint32_t>(who), static_cast<uint32_t>(tickNumber))) < share) {
-        const uint32_t hospital = sim.placeKinds().tag("hospital");
+        const uint32_t hospital = sim.placeKinds().tag(machine->table().crashPlaceTag);
         PlaceId nearest = kNoPlace;
         Real best = 0;
         for (std::size_t i = 0; hospital != 0 && i < places->places().size(); ++i) {
@@ -2189,7 +2213,6 @@ bool CityBrain::Impl::placeAwayCar(AgentId who) {
 bool CityBrain::Impl::putOnRoute(Car c, PlaceRef from, PlaceRef to, Real fraction) {
     CarRef ref;
     ref.id = numberOf(c);
-    fronts->of(c);
     if (!skill->placeAlong(ref, bodyOf(c).vehicleClass, from, to, fraction)) return false;
     syncLane(c);
     // ITS POSE IS THE DRIVING'S from now: put there, drawn from there (no slide from the space it last stood in)
@@ -2238,6 +2261,11 @@ void CityBrain::Impl::tickCars() {
         // OUT OF A DRIVEWAY (ADR-0731): it backs out along its way at once; it gives way to the street at its end
         if (k.phase == CarPhase::WaitingForRoom) {
             if (const engine::ModelDriveway* dw = drivewayOf(k.standing)) {
+                // (out of a car park's stall only while nobody is on the way in: ADR-0752)
+                if (dw->shared && !wayOpenToLeave(*dw, c)) {
+                    ++counts.heldForCar;
+                    continue;
+                }
                 if (!(dw->shared ? parkExitEnd(*dw, k.manoeuvreAt, k.manoeuvreDir) : drivewayLaneEnd(*dw, k.manoeuvreAt, k.manoeuvreDir))) continue;
                 k.manoeuvred = 0;
                 setPhase(c, CarPhase::BackingOut);
@@ -2248,10 +2276,10 @@ void CityBrain::Impl::tickCars() {
             driving::PathPoint front;
             const Real length = lengthOf(c);
             if (k.spaceFront.path.valid()) front = k.spaceFront;   // (where the driving left it, pulling in)
-            else if (!fronts->of(c).kerbLane(k.standing, front)) continue;
-            if (!room->clear(front, length, kPullOutRoomBehind, kPullOutRoomAhead)) {
+            else if (!fronts->kerbLane(k.standing, c, front)) continue;
+            if (!room->clear(front, length, manoeuvre().pullOutRoomBehind, manoeuvre().pullOutRoomAhead)) {
                 ++counts.waitedForRoom;
-            } else if (d->placeCarInSpace(id, bodyOf(c).vehicleClass, front, fronts->of(c).kerbOffset(k.standing))) {
+            } else if (d->placeCarInSpace(id, bodyOf(c).vehicleClass, front, fronts->kerbOffset(k.standing))) {
                 // placed standing in its space beside the kerb lane: its trip begins at once, and it drives out on
                 // the driving's curve across
                 counts.worstKerbHandOver = std::max(counts.worstKerbHandOver, awayFromDriving(c, carPos(c)));
@@ -2269,7 +2297,7 @@ bool CityBrain::Impl::parkExitFront(Car c, const engine::ModelDriveway& dw, driv
     driving::PathPoint mid;
     mid.path = lane.path;
     mid.along = lane.along;
-    return fronts->of(c).frontAt(mid, front);
+    return fronts->frontAt(mid, lengthOf(c), front);
 }
 
 bool CityBrain::Impl::setOffFrom(Car c, const driving::PathPoint& keptFront) {
@@ -2283,7 +2311,6 @@ bool CityBrain::Impl::setOffFrom(Car c, const driving::PathPoint& keptFront) {
     ++counts.pulledOut;
     if (!k.tripWanted) return true;
     k.tripWanted = false;
-    fronts->of(c);
     // (no route: the driving queues its own "no route" for the person, which the skill passes on)
     if (skill->beginTrip(ref, k.tripPerson, k.tripFrom, k.tripTo, 0)) {
         ++counts.tripsBegun;
@@ -2314,8 +2341,89 @@ void CityBrain::Impl::backIn(Car c) {
 // CARS TURNING INTO AND BACKING OUT OF DRIVEWAYS (ADR-0731): each along its way at its speed, drawn where it is on it.
 // Backing out it gives way to the street before its rear reaches the lane (the room the kerb's pull-out asks); at the
 // lane end it is put on the road, facing the traffic, and its trip begins there.
+// WHERE A MANOEUVRING CAR IS on its way, and which way it is moving (ADR-0752). False: it has no way.
+bool CityBrain::Impl::manoeuvreState(Car c, ManoeuvreAt& out) const {
+    const CityCarKept& k = keptOf(c);
+    const engine::ModelDriveway* dw = drivewayOf(k.standing);
+    if (!dw) return false;
+    const DrivewayWay way = drivewayWay(k.manoeuvreAt, k.manoeuvreDir, *dw);
+    const Real m = k.manoeuvred, len = way.length();
+    const bool in = k.phase == CarPhase::TurningIn;
+    const Real tNow = way.tOf(in ? m : len - m);
+    // (the way it is moving: toward the point half its length on -- a step of 0.3 m read the way's first bend backward)
+    const Real look = std::max(Real(0.3), lengthOf(c) * 0.5);
+    const Real tNext = way.tOf(in ? std::min(len, m + look) : std::max(Real(0), len - m - look));
+    out.at = way.at(tNow);
+    const Vec2 moving = way.at(tNext) - out.at;
+    out.moving = moving.length() > 1e-6 ? moving * (1 / moving.length()) : way.dir(tNow) * (in ? 1 : -1);
+    out.y = way.yAt(tNow);
+    // (up a garage's ramps or on a deck above its ground floor: off the walks, ADR-0736)
+    out.overGround = !std::isnan(out.y) && dw->decked() && out.y > dw->viaY.front() + manoeuvre().deckAboveGround;
+    out.site = dw->site;
+    out.shared = dw->shared;
+    out.entering = in;
+    out.half = lengthOf(c) * 0.5;
+    out.halfWidth = d->vehicleClasses().at(bodyOf(c).vehicleClass).width * 0.5;
+    return true;
+}
+
+// ANOTHER CAR ON THE SAME WAY, JUST AHEAD (ADR-0752; ADR-0736 said two cars on one ramp passed through each other): a
+// manoeuvring car holds while another's body is within its own half length, the other's and the gap kept, ahead of its
+// middle the way it is moving, at its level. Two cars each ahead of the other (met head on): the one leaving the car
+// park goes on, then the lower number -- the start rules (wayOpenToEnter, wayOpenToLeave) keep that rare.
+bool CityBrain::Impl::carAheadOnWay(Car c, const ManoeuvreAt& me) const {
+    const auto ahead = [&](const ManoeuvreAt& a, const ManoeuvreAt& b) {
+        const bool sameLevel = std::isnan(a.y) || std::isnan(b.y) ? a.overGround == b.overGround : std::abs(a.y - b.y) < 2.0;
+        if (!sameLevel) return false;
+        const Vec2 rel = b.at - a.at;
+        const Real along = rel.x * a.moving.x + rel.y * a.moving.y;
+        const Real across = std::abs(rel.x * a.moving.y - rel.y * a.moving.x);
+        // (along 0, side by side or one on the other: ahead of both, and the tie below lets one go)
+        return along >= 0 && along < a.half + b.half + manoeuvre().carGap && across < a.halfWidth + b.halfWidth;
+    };
+    for (const uint32_t number : manoeuvring) {
+        const Car o = carNumbered(static_cast<int>(number));
+        if (!o.valid() || o == c) continue;
+        ManoeuvreAt other;
+        if (!manoeuvreState(o, other) || !ahead(me, other)) continue;
+        if (ahead(other, me)) {   // (head on: one goes on)
+            const bool mine = me.entering != other.entering ? !me.entering : numberOf(c) < number;
+            if (mine) continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+// THE START RULES on a car park's shared ways (ADR-0752): a car entering waits at the mouth while any car is leaving
+// through the same car park; a car leaving waits in its stall while any car is on its way in (past the mouth). The ways
+// in and out cross the same aisles and ramps, and one drawn line has no room for two cars passing.
+bool CityBrain::Impl::wayOpenToEnter(const engine::ModelDriveway& dw, Car except) const {
+    for (const uint32_t number : manoeuvring) {
+        const Car o = carNumbered(static_cast<int>(number));
+        if (!o.valid() || o == except || keptOf(o).phase != CarPhase::BackingOut) continue;
+        const engine::ModelDriveway* odw = drivewayOf(keptOf(o).standing);
+        if (odw && odw->shared && sameCarPark(*odw, dw)) return false;
+    }
+    return true;
+}
+bool CityBrain::Impl::wayOpenToLeave(const engine::ModelDriveway& dw, Car except) const {
+    for (const uint32_t number : manoeuvring) {
+        const Car o = carNumbered(static_cast<int>(number));
+        if (!o.valid() || o == except || keptOf(o).phase != CarPhase::TurningIn || keptOf(o).manoeuvred <= 0) continue;
+        const engine::ModelDriveway* odw = drivewayOf(keptOf(o).standing);
+        if (odw && odw->shared && sameCarPark(*odw, dw)) return false;
+    }
+    return true;
+}
+
 void CityBrain::Impl::tickManoeuvres(Real dt) {
-    for (const Car c : cars) {
+    const BrainPeopleRules::Manoeuvre& mv = manoeuvre();
+    // (a copy: a car done with its manoeuvre leaves the set as it is walked)
+    const std::vector<uint32_t> numbers(manoeuvring.begin(), manoeuvring.end());
+    for (const uint32_t number : numbers) {
+        const Car c = carNumbered(static_cast<int>(number));
+        if (!c.valid()) continue;
         CityCarKept& k = keptOf(c);
         if (k.phase != CarPhase::TurningIn && k.phase != CarPhase::BackingOut) continue;
         const engine::ModelDriveway* dw = drivewayOf(k.standing);
@@ -2324,30 +2432,24 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
             continue;
         }
         const DrivewayWay way = drivewayWay(k.manoeuvreAt, k.manoeuvreDir, *dw);
+        ManoeuvreAt me;
+        if (!manoeuvreState(c, me)) continue;
         // SOMEONE ON FOOT IN THE WAY (a car park's aisles are walked: ADR-0734): a car turning in or backing out holds
-        // while anyone stands or walks just past its leading end, the way it is moving
-        {
-            const Real m = k.manoeuvred, len = way.length();
-            const Real tNow = way.tOf(k.phase == CarPhase::TurningIn ? m : len - m);
-            const Real tNext = way.tOf(k.phase == CarPhase::TurningIn ? std::min(len, m + 0.3) : std::max(Real(0), len - m - 0.3));
-            Vec2 moving = way.at(tNext) - way.at(tNow);
-            // (up a garage's ramps or on a deck above its ground floor nobody is on foot: the walks reach only its
-            // ground floor, ADR-0736 -- someone walking there, under the car, is not in its way)
-            const Real yHere = way.yAt(tNow);
-            const bool overGround = !std::isnan(yHere) && dw->decked() && yHere > dw->viaY.front() + kDeckAboveGround;
-            if (!overGround && moving.length() > 1e-6) {
-                moving = moving * (1 / moving.length());
-                const Vec2 ahead = way.at(tNow) + moving * (lengthOf(c) * 0.5 + kManoeuvreClear * 0.5);
-                if (walkerNear(ahead, kManoeuvreClear)) {
-                    ++counts.heldForWalker;
-                    continue;
-                }
-            }
+        // while anyone stands or walks just past its leading end, the way it is moving. (Up a garage's ramps or on a
+        // deck above its ground floor nobody is on foot: the walks reach only its ground floor, ADR-0736.)
+        if (!me.overGround && walkerNear(me.at + me.moving * (me.half + mv.clear * 0.5), mv.clear)) {
+            ++counts.heldForWalker;
+            continue;
+        }
+        // ANOTHER CAR IN THE WAY, or a car park's way not yet open to it (ADR-0752)
+        if (carAheadOnWay(c, me) || (k.phase == CarPhase::TurningIn && dw->shared && k.manoeuvred <= 0 && !wayOpenToEnter(*dw, c))) {
+            ++counts.heldForCar;
+            continue;
         }
         if (k.phase == CarPhase::TurningIn) {
-            // up to its garage's doorway and no further while the door is down (its nose 2.5 m ahead of its middle)
-            const Real step = kTurnInSpeed * dt;
-            if (!doorUp(*dw) && way.length() - (k.manoeuvred + step) < dw->garage + kDoorwayNose) continue;
+            // up to its garage's doorway and no further while the door is down (its nose ahead of its middle)
+            const Real step = mv.turnInSpeed * dt;
+            if (!doorUp(*dw) && way.length() - (k.manoeuvred + step) < dw->garage + mv.doorwayNose) continue;
             k.manoeuvred += step;
             if (k.manoeuvred >= way.length()) {
                 writeCarPose(c, dw->stall, dw->inward, deckYOf(k.standing));
@@ -2367,16 +2469,16 @@ void CityBrain::Impl::tickManoeuvres(Real dt) {
         // forward through the gate into the lane past the entrance.
         if (!doorUp(*dw)) continue;
         driving::PathPoint front;
-        const bool laneKnown = dw->shared ? parkExitFront(c, *dw, front) : fronts->of(c).kerbLane(k.standing, front);
+        const bool laneKnown = dw->shared ? parkExitFront(c, *dw, front) : fronts->kerbLane(k.standing, c, front);
         const Real left = way.length() - k.manoeuvred;
-        if (left <= kBackOutGiveWay && laneKnown && !room->clear(front, lengthOf(c), kPullOutRoomBehind, kPullOutRoomAhead)) {
+        if (left <= mv.giveWayAt && laneKnown && !room->clear(front, lengthOf(c), mv.pullOutRoomBehind, mv.pullOutRoomAhead)) {
             ++counts.waitedForRoom;   // (giving way to the street)
             if (k.waitingSince == brain::kNever) k.waitingSince = now();
             continue;
         }
         k.waitingSince = brain::kNever;
         const Real backOnly = dw->shared && !dw->via.empty() ? (dw->stall - dw->via.back()).length() : way.length();
-        k.manoeuvred = std::min(way.length(), k.manoeuvred + (k.manoeuvred < backOnly ? kBackOutSpeed : kTurnInSpeed) * dt);
+        k.manoeuvred = std::min(way.length(), k.manoeuvred + (k.manoeuvred < backOnly ? mv.backOutSpeed : mv.turnInSpeed) * dt);
         const Real t = way.tOf(way.length() - k.manoeuvred);
         if (k.manoeuvred < backOnly) {   // (reversing: its nose toward the stall, swinging toward the way out)
             const Vec2 outNose = Vec2() - way.dir(way.tOf(way.length() - backOnly - Real(0.5)));
@@ -2415,7 +2517,14 @@ void CityBrain::Impl::tickDay(AgentId who) {
     const std::size_t at = p.dayAt < 0 ? p.day.size() - 1 : static_cast<std::size_t>(p.dayAt);
     if (now() - a.stateEntered < p.day[at].dwell) return;
     p.dayAt = static_cast<int>((at + 1) % p.day.size());
-    machine->setIntent(who, p.intentKind, p.day[static_cast<std::size_t>(p.dayAt)].place);
+    PlaceRef next = p.day[static_cast<std::size_t>(p.dayAt)].place;
+    // (a place they found no way to, while that still holds: the one of its kind they chose instead, ADR-0754)
+    if (isMarker(next) && markerIndex(next) < markers.size())
+        if (const int instead = insteadOf(who, markerIndex(next)); instead >= 0) {
+            const PlaceRef there = markerPlace(instead, who);
+            if (there.valid()) next = there;
+        }
+    machine->setIntent(who, p.intentKind, next);
 }
 
 // A MARKER, resolved against the road model (a level's, or one a role's day makes for a place).
@@ -3376,9 +3485,26 @@ bool CityBrain::Impl::fireDay(AgentId who, GoalEvent e) {
 // was found not to work (a leg of it could not be done, so it is ruled out: the brain's `ruledOut`) judges that place
 // out of reach: they remember it, and choose the nearest place of the same kind (engine::CityMarker::kind, a data
 // name) they have not found out of reach, in a straight line from where they stand (ties: the lower marker number), and
-// want to be there instead; their day goes there from now on in place of the old one. Not a time limit and not a count
-// of tries: the judgement is made the moment the plan fails that way, once per place. A place of no kind, or no other
-// place of its kind left: nothing changes, and they wait and try again as before (brain.lua `no_way`).
+// want to be there instead; their day goes there in place of the old one while the refusal holds. Not a time limit and
+// not a count of tries: the judgement is made the moment the plan fails that way, once per place -- and it holds only
+// while the FACTS it was made under do (ADR-0754, review P3-8; it held for ever): the same day, setting out from the
+// same place, with the same car. A new day, a start from somewhere else, or a car come or gone, and the place is tried
+// again. A place of no kind, or no other place of its kind left: nothing changes, and they wait and try again as before
+// (brain.lua `no_way`).
+bool CityBrain::Impl::refusalHolds(const Person::NoWay& n, const brain::AgentBrain& a) const {
+    return n.day == static_cast<int64_t>(std::floor(sim.clockTotalHours_ / 24.0)) && n.fromX == a.originX &&
+           n.fromZ == a.originZ && n.car == a.car;
+}
+int CityBrain::Impl::insteadOf(AgentId who, uint32_t marker) {
+    Person& p = people[who];
+    const brain::AgentBrain& a = machine->agent(who);
+    // (refusals whose facts no longer hold are forgotten as they are met)
+    p.noWay.erase(std::remove_if(p.noWay.begin(), p.noWay.end(), [&](const Person::NoWay& n) { return !refusalHolds(n, a); }),
+                  p.noWay.end());
+    for (const Person::NoWay& n : p.noWay)
+        if (n.marker == marker) return n.instead;
+    return -1;
+}
 void CityBrain::Impl::tickChoice(AgentId who) {
     const brain::AgentBrain& a = machine->agent(who);
     if (a.state != table.noPlan || a.ruledOut == 0) return;
@@ -3389,12 +3515,24 @@ void CityBrain::Impl::tickChoice(AgentId who) {
     const std::string& kind = markers[from].kind;
     if (kind.empty()) return;
     Person& p = people[who];
-    if (std::find(p.noWayTo.begin(), p.noWayTo.end(), from) == p.noWayTo.end()) p.noWayTo.push_back(from);
+    insteadOf(who, from);   // (forgets what no longer holds)
+    Person::NoWay refused;
+    refused.marker = from;
+    refused.day = static_cast<int64_t>(std::floor(sim.clockTotalHours_ / 24.0));
+    refused.fromX = a.originX;
+    refused.fromZ = a.originZ;
+    refused.car = a.car;
+    const auto isRefused = [&](uint32_t m) {
+        if (m == from) return true;
+        for (const Person::NoWay& n : p.noWay)
+            if (n.marker == m) return true;
+        return false;
+    };
     const Vec2 here = agentOf(who).pos;
     int best = -1;
     Real bestAway = 0;
     for (uint32_t m = 0; m < markers.size(); ++m) {
-        if (markers[m].kind != kind || std::find(p.noWayTo.begin(), p.noWayTo.end(), m) != p.noWayTo.end()) continue;
+        if (markers[m].kind != kind || isRefused(m)) continue;
         const Real away = (markers[m].stand - here).length();
         if (best >= 0 && !engine::strictlyPast(bestAway, away, engine::kSamePoint)) continue;
         best = static_cast<int>(m);
@@ -3404,8 +3542,10 @@ void CityBrain::Impl::tickChoice(AgentId who) {
     takeSpot(best, who);
     const PlaceRef to = markerPlace(best, who);
     if (!to.valid()) return;
-    for (Stop& s : p.day)
-        if (s.place.id == wanted.id) s.place = to;
+    refused.instead = best;
+    p.noWay.erase(std::remove_if(p.noWay.begin(), p.noWay.end(), [&](const Person::NoWay& n) { return n.marker == from; }),
+                  p.noWay.end());
+    p.noWay.push_back(refused);
     LOG_INFO << "[brain] " << p.name << ": no way to " << markers[from].name << ", so " << markers[static_cast<std::size_t>(best)].name
              << " instead (the nearest " << kind << " not found out of reach, " << fmt("%.0f m", bestAway) << ")";
     ++counts.otherPlaces;
@@ -3482,7 +3622,7 @@ void CityBrain::Impl::outsiderLeft(Car c) {
         driving::PathPoint mid, front;
         mid.path = lane.path;
         mid.along = lane.along;
-        if (!onRoad(c) && onTheRoad && fronts->of(c).frontAt(mid, front) && room->clear(front, lengthOf(c), kLeftRoom, kLeftRoom))
+        if (!onRoad(c) && onTheRoad && fronts->frontAt(mid, lengthOf(c), front) && room->clear(front, lengthOf(c), kLeftRoom, kLeftRoom))
             d->placeCar(id, bodyOf(c).vehicleClass, front);
         syncLane(c);
         k.stranded = !onRoad(c);
@@ -3541,9 +3681,9 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
     // WITH NO DRIVING (ADR-0494: a level that names no citysim.drivingRules -- the island, the metros), the brain's
     // people walk and ride, and no household has a car: there is nothing to drive one on. The old sim's people had none
     // there either (ADR-0461).
-    const bool driven = sim.drivingV2_ && sim.drivingV2_->roads() && sim.drivingV2_->hasRules() && sim.drivingHost_.active();
+    const bool driven = sim.driving_ && sim.driving_->roads() && sim.driving_->hasRules() && sim.drivingHost_.active();
     if (!sim.roads() || !sim.roads()->built || sim.walker_.open.empty()) return refuse("the city's road model has no walks");
-    im.d = driven ? &*sim.drivingV2_ : nullptr;
+    im.d = driven ? &*sim.driving_ : nullptr;
     im.model = driven ? im.d->model() : sim.roads();
     im.ecs = &world;
     {
@@ -3702,7 +3842,7 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         im.people.push_back(person);
     }
 
-    im.world = std::make_unique<Impl::LabWorld>(im);
+    im.world = std::make_unique<Impl::CityWorld>(im);
     im.planner = std::make_unique<Impl::NotingPlanner>(im, TripNetwork{sim.roads(), &sim.walker_, im.d, &sim.transit_, &sim.walkParts_},
                                                        im.travel, *im.world);
     im.fronts = std::make_unique<Impl::FrontPoints>(im);
@@ -3735,35 +3875,43 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
             if (im.cars.empty()) im.firstCar = number;
             if (number != im.firstCar + im.cars.size())
                 return refuse(at + ": car number " + std::to_string(number) + " does not follow the household cars before it");
+            // THE SPACE IT WAS DEALT, by its numbers (ADR-0755); a level file's space by the name it writes, read once
+            PlaceRef dealt;
+            int dealtDriveway = cs.driveway;
+            engine::KerbSpace dealtKerb;
+            if (dealtDriveway < 0 && cs.kerbStreet < 0 && !cs.space.empty() &&
+                !im.model->spaceNamed(cs.space, dealtDriveway, dealtKerb))
+                return refuse(at + ": the road model has no space \"" + cs.space + "\"");
+            if (cs.kerbStreet >= 0) {
+                dealtKerb.street = engine::ModelStreetId(static_cast<uint32_t>(cs.kerbStreet));
+                dealtKerb.dir = cs.kerbDir;
+                dealtKerb.index = cs.kerbIndex;
+            }
+            if (dealtDriveway >= 0) dealt = im.spaces->placeOfDriveway(static_cast<std::size_t>(dealtDriveway));
+            else if (dealtKerb.valid()) dealt = im.spaces->placeOf(dealtKerb);
             // (kept under a garage's deck, ADR-0740: a body that fits under it)
             Real tallest = 0;
-            if (cs.space.rfind("driveway ", 0) == 0)
-                if (const int dw = std::atoi(cs.space.c_str() + 9); dw >= 0 && static_cast<std::size_t>(dw) < im.model->driveways.size())
-                    tallest = im.model->driveways[static_cast<std::size_t>(dw)].headroom;
+            if (dealtDriveway >= 0 && static_cast<std::size_t>(dealtDriveway) < im.model->driveways.size())
+                tallest = im.model->driveways[static_cast<std::size_t>(dealtDriveway)].headroom;
             const int slot = sim.ambientSlotFor(static_cast<int>(number), tallest, true);   // (a household's: ADR-0741)
             const VehicleBody& body = sim.fleetBody(slot);
             const int cls = slot >= 0 && slot < static_cast<int>(classOfSlot.size()) ? classOfSlot[static_cast<std::size_t>(slot)] : -1;
             const uint32_t drivenAs = cls >= 0 && cls < static_cast<int>(im.d->vehicleClasses().size()) ? static_cast<uint32_t>(cls) : 0u;
-            // ...standing in the free kerb space nearest the marker on foot that it can drive from
+            // ...standing in the space it was dealt, free; none dealt: the free kerb space nearest the marker on foot that
+            // it can drive from
             PlaceRef chosen;
-            // (a driveway or car park stall named: that one, free; ADR-0732 -- a stall is dealt by the household's site,
-            // which need not be among the nearest few to its door)
-            if (cs.space.rfind("driveway ", 0) == 0) {
-                const int dw = std::atoi(cs.space.c_str() + 9);
-                const PlaceRef place = dw >= 0 ? im.spaces->placeOfDriveway(static_cast<std::size_t>(dw)) : PlaceRef();
-                if (place.valid() && im.occupant.count(place.id) == 0) chosen = place;
-            }
-            for (const PlaceRef space : chosen.valid() ? std::vector<PlaceRef>{} : im.spacesFor(im.markerPlace(marker, 0), drivenAs, kAnyTripPart)) {
+            const bool given = dealtDriveway >= 0 || dealtKerb.valid();
+            if (given && dealt.valid() && im.occupant.count(dealt.id) == 0) chosen = dealt;
+            for (const PlaceRef space : given ? std::vector<PlaceRef>{} : im.spacesFor(im.markerPlace(marker, 0), drivenAs, kAnyTripPart)) {
                 if (im.occupant.count(space.id) > 0) continue;
-                if (!cs.space.empty() && im.placeName(space) != "space " + cs.space) continue;
                 chosen = space;
                 break;
             }
             engine::KerbSpacePose pose;
             Vec2 kerbward;
             if (!chosen.valid() || !im.spacePose(chosen, pose, kerbward))
-                return refuse(at + (cs.space.empty() ? std::string() : " in space \"" + cs.space + "\"") +
-                              ": no such free kerb parking space within " + fmt("%.0f m", sim.people().brain.parkingReach) + " on foot of the marker");
+                return refuse(at + (given ? std::string(" in its space") : std::string()) +
+                              ": no such free parking space" + (given ? std::string() : " within " + fmt("%.0f m", sim.people().brain.parkingReach) + " on foot of the marker"));
             CityCarBody carBody;
             carBody.id = number;
             carBody.slot = slot;
@@ -3794,14 +3942,14 @@ bool CityBrain::start(engine::World& world, const std::vector<engine::CityMarker
         im.households.push_back(h);
     }
     if (carsNotMade > 0) line += "; no driving on this level: " + std::to_string(carsNotMade) + " household cars not made";
-    if (im.d) im.skill = std::make_unique<brain::DrivingSkill>(*im.d, *im.fronts, im.cars.empty() ? 0u : im.bodyOf(im.cars.front()).vehicleClass);
+    if (im.d) im.skill = std::make_unique<brain::LaneDrivingSkill>(*im.d, *im.fronts);
     // (the hand-over copies the driving's pose into each car entity while the driving has it: it has the world since
-    // the driving began, startDrivingV2)
+    // the driving began, startDriving)
     if (im.skill && !im.skill->bindEvents(im.table, &err)) return refuse(err);
-    im.walk = std::make_unique<Impl::LabWalk>(im);
-    if (im.d) im.drive = std::make_unique<Impl::LabDrive>(im);
+    im.walk = std::make_unique<Impl::CityWalking>(im);
+    if (im.d) im.drive = std::make_unique<Impl::HouseholdDriving>(im);
     im.machine = std::make_unique<brain::Machine>(im.table, *im.world, *im.planner, im.walk.get(), im.drive.get());
-    im.ride = std::make_unique<Impl::LabRide>(im);
+    im.ride = std::make_unique<Impl::CityRiding>(im);
     im.farOf.assign(residents.size(), 0);
     im.dueOf.assign(residents.size(), brain::kNever);
     im.dayGateOf.assign(residents.size(), 0.0);
@@ -3899,7 +4047,11 @@ void CityBrain::tick(Real dt) {
     Impl& im = *impl_;
     if (!im.machine) return;
     const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
-    im.followCars();   // (the driving has moved the cars on the road: their people with them, before anyone plans)
+    {
+        const std::chrono::steady_clock::time_point tf = std::chrono::steady_clock::now();
+        im.followCars();   // (the driving has moved the cars on the road: their people with them, before anyone plans)
+        im.cost.followCars.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count());
+    }
     // the driving's reports for the households' cars, taken from the hand-over (which drains the driving's events)
     std::vector<driving::Event> events = im.d ? im.sim.drivingHost_.takeGuestEvents() : std::vector<driving::Event>{};
     for (std::vector<driving::Event>::iterator e = events.begin(); e != events.end();) {
@@ -3910,7 +4062,7 @@ void CityBrain::tick(Real dt) {
             if (const Impl::Car c = im.car(ref); c.valid()) im.towAway(c);
             // (placed: they are no longer in a crash, so the event that would get them up is not theirs to have)
             if (e->person < im.people.size() &&
-                static_cast<int>(im.machine->agent(static_cast<AgentId>(e->person)).state) == im.table.state("crashed") &&
+                static_cast<int>(im.machine->agent(static_cast<AgentId>(e->person)).state) == im.table.crashState &&
                 im.beginAgainAfterCrash(static_cast<AgentId>(e->person))) {
                 e = events.erase(e);
                 continue;
@@ -3929,10 +4081,14 @@ void CityBrain::tick(Real dt) {
     ++im.tickNumber;   // (before the machine: a day set out by the planning queue's turn is not read again this tick)
     im.tickMachine();
     im.cost.machineMs += msSince(part);
+    part = Clock::now();
     im.tickCars();
+    im.cost.tickCars.add(msSince(part));
     im.tickFarCars();
     im.tickManoeuvres(dt);
+    part = Clock::now();
     im.followCars();   // (...and the cars sliding between a space and the lane)
+    im.cost.followCars.add(msSince(part));
     const Real dtHours = dt * im.sim.hoursPerSecond();
     part = Clock::now();
     const double total = im.sim.clockTotalHours_;
@@ -4518,7 +4674,7 @@ bool CityBrain::garageDoorWanted(int driveway) const {
         const CityCarKept& k = impl_->keptOf(c);
         // (on the road: coming home to it, or just gone from it)
         if (k.phase == CityCarPhase::OnRoad && (impl_->drivewayOf(k.standing) == &d || impl_->drivewayOf(k.tripTo) == &d) &&
-            (impl_->carPos(c) - d.mouth).length() < kGarageDoorReach)
+            (impl_->carPos(c) - d.mouth).length() < impl_->manoeuvre().doorReach)
             return true;
         if (impl_->drivewayOf(k.standing) != &d) continue;
         if (k.phase == CityCarPhase::WaitingForRoom || k.phase == CityCarPhase::TurningIn || k.phase == CityCarPhase::BackingOut) return true;
@@ -4677,6 +4833,28 @@ bool CityBrain::carsSound(std::string* why) const {
 void CityBrain::occupyForTest(const engine::KerbSpace& space) {
     const PlaceRef place = impl_->spaces->placeOf(space);
     if (place.valid()) impl_->occupant[place.id] = kTestCar;
+}
+
+bool CityBrain::turnInForTest(int car, int driveway) {
+    Impl& im = *impl_;
+    const Impl::Car c = im.carNumbered(car);
+    if (!c.valid() || driveway < 0 || static_cast<std::size_t>(driveway) >= im.model->driveways.size()) return false;
+    CityCarKept& k = im.keptOf(c);
+    if (k.phase != CityCarPhase::Standing || k.heldBy != brain::kNoAgent || im.onRoad(c)) return false;
+    const PlaceRef stall = im.spaces->placeOfDriveway(static_cast<std::size_t>(driveway));
+    CarRef ref;
+    ref.id = static_cast<uint32_t>(car);
+    if (!stall.valid() || !im.spaceFree(stall, ref, brain::kNoAgent)) return false;
+    const engine::ModelDriveway& dw = im.model->driveways[static_cast<std::size_t>(driveway)];
+    const Vec2 toward = dw.via.empty() ? dw.stall - dw.mouth : dw.via.front() - dw.mouth;
+    im.standIn(c, stall);
+    k.manoeuvreAt = dw.mouth;
+    k.manoeuvreDir = toward.length() > 1e-6 ? toward * (1 / toward.length()) : dw.inward;
+    k.manoeuvred = 0;
+    k.tripWanted = false;
+    im.writeCarPose(c, dw.mouth, k.manoeuvreDir);
+    im.setPhase(c, CityCarPhase::TurningIn);
+    return true;
 }
 
 // ---- Somebody the brain does not own (ADR-0443) ---------------------------------------------------------------------------

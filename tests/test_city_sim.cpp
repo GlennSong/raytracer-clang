@@ -24,16 +24,16 @@ TEST_CASE(city_sim_driving_ticks_alongside_the_people) {
     CitySim v1, v2;
     scene.build(v1, 35, 99);
     scene.build(v2, 35, 99);
-    v2.useDrivingV2(true);
-    CHECK(v1.drivingV2() == nullptr);
-    CHECK(v2.drivingV2() != nullptr);
+    v2.useDriving(true);
+    CHECK(v1.driving() == nullptr);
+    CHECK(v2.driving() != nullptr);
     const int steps = 2000;
     const Real dt = 0.1;
     for (int i = 0; i < steps; ++i) {
         v1.step(dt, 0.3);
         v2.step(dt, 0.3);
     }
-    const driving::Driving* d = v2.drivingV2();
+    const driving::Driving* d = v2.driving();
     CHECK(d != nullptr);
     if (d) {
         CHECK(d->tickCount() == static_cast<uint64_t>(steps));   // the default rate ticks every step

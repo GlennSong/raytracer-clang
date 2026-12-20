@@ -1169,356 +1169,356 @@ void Driving::decideCar(std::size_t i, DecideSlot& ds) const {
     const Trip* t = trips_.get(tripOfRecord_[i]);
     const VehicleClass& cls = vehicleClasses_.at(c.vehicleClass);
 
-        Planned& p = ds.p;
-        p.record = i;
-        p.trip = tripOfRecord_[i];
-        PathPoint front;
-        front.path = c.path;
-        front.along = c.along;
-        p.legReached = t->legReached;
-        const RoutePlace place = placeOnRoute(t->route, *roads_, front, t->legReached);
-        if (place.part == RoutePart::Leg || place.part == RoutePart::Turn) p.legReached = place.index;
-        // How far it looks: far enough to stop, and (with the junction step) as far as it travels in its junction
-        // look-ahead time, so a junction is planned for, and announced, that long before the car gets there.
-        Real lookAhead = lookAheadDistance(c.speed, cls.brake);
-        if (junctionsOn_) {
-            lookAhead = std::max(lookAhead, c.speed * junctionNumbers_.lookAheadTime);
-            // ... and never short of the junctions already planned for: the look-ahead shrinks as a car slows, and a plan
-            // dropped and made again would forget what the driver decided there.
-            for (std::size_t k = 0; k < t->junctions.count; ++k) {
-                const JunctionPlan& jp = t->junctions.plans[k];
-                if (!jp.connector.valid() || jp.connector.index >= roads_->paths.size()) continue;
+    Planned& p = ds.p;
+    p.record = i;
+    p.trip = tripOfRecord_[i];
+    PathPoint front;
+    front.path = c.path;
+    front.along = c.along;
+    p.legReached = t->legReached;
+    const RoutePlace place = placeOnRoute(t->route, *roads_, front, t->legReached);
+    if (place.part == RoutePart::Leg || place.part == RoutePart::Turn) p.legReached = place.index;
+    // How far it looks: far enough to stop, and (with the junction step) as far as it travels in its junction
+    // look-ahead time, so a junction is planned for, and announced, that long before the car gets there.
+    Real lookAhead = lookAheadDistance(c.speed, cls.brake);
+    if (junctionsOn_) {
+        lookAhead = std::max(lookAhead, c.speed * junctionNumbers_.lookAheadTime);
+        // ... and never short of the junctions already planned for: the look-ahead shrinks as a car slows, and a plan
+        // dropped and made again would forget what the driver decided there.
+        for (std::size_t k = 0; k < t->junctions.count; ++k) {
+            const JunctionPlan& jp = t->junctions.plans[k];
+            if (!jp.connector.valid() || jp.connector.index >= roads_->paths.size()) continue;
+            lookAhead = std::max(lookAhead, static_cast<Real>(jp.startOdometer - c.odometer) +
+                                                roads_->paths[jp.connector.index].length);
+            // ...and, with the thing step, a car's length and a stand-off past the box: whether something stands
+            // there, leaving it no room, is seen at the line (things.h thing_stop)
+            if (thingsOn_ && k == 0)
                 lookAhead = std::max(lookAhead, static_cast<Real>(jp.startOdometer - c.odometer) +
-                                                    roads_->paths[jp.connector.index].length);
-                // ...and, with the thing step, a car's length and a stand-off past the box: whether something stands
-                // there, leaving it no room, is seen at the line (things.h thing_stop)
-                if (thingsOn_ && k == 0)
-                    lookAhead = std::max(lookAhead, static_cast<Real>(jp.startOdometer - c.odometer) +
-                                                        roads_->paths[jp.connector.index].length + cls.length +
-                                                        thingStandOff_ + passClearance_);
-            }
+                                                    roads_->paths[jp.connector.index].length + cls.length +
+                                                    thingStandOff_ + passClearance_);
         }
-        // The way ahead, and the junctions on it: plans kept, dropped and made before the driver notices anything. With
-        // room beyond (#264), as far again as a claim at the nearest junction needs: through each junction its body
-        // would not fit before (room.h roomReach; at most room_through_junctions more looks).
-        for (uint32_t look = 0;; ++look) {
-            p.way = wayAhead(t->route, *roads_, c.path, c.along, lookAhead, p.legReached);
-            p.junctions = t->junctions;
-            p.planUpdate = PlanUpdate();
-            updateJunctionPlans(*model_, rightOfWay_, c, cls.length, p.way, tickCount_, clockSeconds_, p.junctions,
-                                p.planUpdate, tagsOf(c.vehicleClass));
-            if (!roomOn_ || look >= roomNumbers_.throughJunctions) break;
-            const Real further = roomReach(*roads_, roomRoads_, p.junctions, c, p.way,
-                                           roomNeeded(cls, roomNumbers_.standstillGap), roomNumbers_);
-            if (!(further > lookAhead)) break;
-            lookAhead = further;
+    }
+    // The way ahead, and the junctions on it: plans kept, dropped and made before the driver notices anything. With
+    // room beyond (#264), as far again as a claim at the nearest junction needs: through each junction its body
+    // would not fit before (room.h roomReach; at most room_through_junctions more looks).
+    for (uint32_t look = 0;; ++look) {
+        p.way = wayAhead(t->route, *roads_, c.path, c.along, lookAhead, p.legReached);
+        p.junctions = t->junctions;
+        p.planUpdate = PlanUpdate();
+        updateJunctionPlans(*model_, rightOfWay_, c, cls.length, p.way, tickCount_, clockSeconds_, p.junctions,
+                            p.planUpdate, tagsOf(c.vehicleClass));
+        if (!roomOn_ || look >= roomNumbers_.throughJunctions) break;
+        const Real further = roomReach(*roads_, roomRoads_, p.junctions, c, p.way,
+                                       roomNeeded(cls, roomNumbers_.standstillGap), roomNumbers_);
+        if (!(further > lookAhead)) break;
+        lookAhead = further;
+    }
+    Real reach = -c.along;
+    for (const engine::PathId path : p.way.paths) reach += roads_->paths[path.index].length;
+    p.wayEnds = reach < lookAhead && p.way.paths.size() < kMaxFollowedPaths;
+    // (with lane changes, a way that stops short only because the route wants the lane beside -- its last lane leads
+    // on, just not where this trip goes, and is not the destination's -- is not a place to come to rest: the driver
+    // moves over, or past its last chance is routed again from its lane, and never stands in a through lane waiting)
+    if (p.wayEnds && changingLanes() && !p.way.paths.empty()) {
+        const engine::PathId last = p.way.paths.back();
+        if (!sameSection(last, t->destination.path) && roads_->paths[last.index].next.count > 0) p.wayEnds = false;
+    }
+    if (reach < lookAhead && p.way.paths.size() >= kMaxFollowedPaths) {
+        // Cut short by the cap on paths followed, not by how far the driver looks: counted, never silent.
+        ++ds.lookAheadsCut;
+    }
+    // ... and whether it must give way at them, judged from this tick's board.
+    if (junctionsOn_) {
+        GiveWayInputs in{*roads_,   rightOfWay_, ruleSet_,   roadRules_,
+                         board_,    resolver_,   junctionNumbers_, c,
+                         cls.length, cls.brake,  static_cast<Real>(every) * step_, t->person,
+                         clockSeconds_, p.junctions, {}, lightsRun_ ? &lightTiming_ : nullptr, cls.hardestBrake};
+        in.way = &p.way;   // the lanes on it judge their crossing points too (issue #284)
+        in.behind = &behind_;
+        if (changingLanes()) in.lettingIn = &lettingIn_;   // (a driver holding back to let me in is not coming)
+        for (std::size_t k = 0; k < kMaxJunctionPlans; ++k) {
+            in.lineIn[k] = kNever;
+            if (k >= p.junctions.count) continue;
+            for (const std::pair<engine::PathId, Real>& lt : lineTimes_[i])
+                if (lt.first == p.junctions.plans[k].connector) in.lineIn[k] = lt.second;
         }
-        Real reach = -c.along;
-        for (const engine::PathId path : p.way.paths) reach += roads_->paths[path.index].length;
-        p.wayEnds = reach < lookAhead && p.way.paths.size() < kMaxFollowedPaths;
-        // (with lane changes, a way that stops short only because the route wants the lane beside -- its last lane leads
-        // on, just not where this trip goes, and is not the destination's -- is not a place to come to rest: the driver
-        // moves over, or past its last chance is routed again from its lane, and never stands in a through lane waiting)
-        if (p.wayEnds && changingLanes() && !p.way.paths.empty()) {
-            const engine::PathId last = p.way.paths.back();
-            if (!sameSection(last, t->destination.path) && roads_->paths[last.index].next.count > 0) p.wayEnds = false;
+        judgeGiveWay(in, p.verdict);
+        p.lineIn = in.lineIn;
+        // Room beyond (#264): deciding to go at a junction it holds no room at is asking for it; refused at its last
+        // ask, it waits at that line (its facts read where).
+        if (roomOn_) {
+            p.roomAsk = roomToAsk(p.junctions, c, p.verdict, roomNumbers_, &p.roomAskInside);
+            p.roomStop = roomStopFor(p.junctions, c, roomNumbers_);
         }
-        if (reach < lookAhead && p.way.paths.size() >= kMaxFollowedPaths) {
-            // Cut short by the cap on paths followed, not by how far the driver looks: counted, never silent.
-            ++ds.lookAheadsCut;
-        }
-        // ... and whether it must give way at them, judged from this tick's board.
-        if (junctionsOn_) {
-            GiveWayInputs in{*roads_,   rightOfWay_, ruleSet_,   roadRules_,
-                             board_,    resolver_,   junctionNumbers_, c,
-                             cls.length, cls.brake,  static_cast<Real>(every) * step_, t->person,
-                             clockSeconds_, p.junctions, {}, lightsRun_ ? &lightTiming_ : nullptr, cls.hardestBrake};
-            in.way = &p.way;   // the lanes on it judge their crossing points too (issue #284)
-            in.behind = &behind_;
-            if (changingLanes()) in.lettingIn = &lettingIn_;   // (a driver holding back to let me in is not coming)
-            for (std::size_t k = 0; k < kMaxJunctionPlans; ++k) {
-                in.lineIn[k] = kNever;
-                if (k >= p.junctions.count) continue;
-                for (const std::pair<engine::PathId, Real>& lt : lineTimes_[i])
-                    if (lt.first == p.junctions.plans[k].connector) in.lineIn[k] = lt.second;
-            }
-            judgeGiveWay(in, p.verdict);
-            p.lineIn = in.lineIn;
-            // Room beyond (#264): deciding to go at a junction it holds no room at is asking for it; refused at its last
-            // ask, it waits at that line (its facts read where).
-            if (roomOn_) {
-                p.roomAsk = roomToAsk(p.junctions, c, p.verdict, roomNumbers_, &p.roomAskInside);
-                p.roomStop = roomStopFor(p.junctions, c, roomNumbers_);
-            }
-        }
+    }
 
-        DriverView view{c,          cls,       t->person,  p.way,         *roads_,     cars_,     pathLists_,
-                        ruleSet_,   roadRules_, lookAhead, &t->destination, &t->holds, &p.junctions, &rightOfWay_};
-        view.destinationExact = t->exactLane;
-        if (junctionsOn_) {
-            view.board = &board_;
-            view.giveWay = &p.verdict;
+    DriverView view{c,          cls,       t->person,  p.way,         *roads_,     cars_,     pathLists_,
+                    ruleSet_,   roadRules_, lookAhead, &t->destination, &t->holds, &p.junctions, &rightOfWay_};
+    view.destinationExact = t->exactLane;
+    if (junctionsOn_) {
+        view.board = &board_;
+        view.giveWay = &p.verdict;
+    }
+    if (roomOn_) view.room = &p.roomStop;
+    // WHAT IS IN ITS WAY (ADR-0451): the things on the road
+    ThingView things;
+    if (thingsOn_) {
+        {
+            const std::vector<engine::PathId> after(p.way.paths.size() > 1 ? p.way.paths.begin() + 1 : p.way.paths.end(),
+                                                    p.way.paths.end());
+            things.thing = findThingAhead(*roads_, c.path, c.along, after, lookAhead, cls.width * Real(0.5), c.offset,
+                                          passClearance_, seenThings_, c.speed, &seenThingGrid_);
         }
-        if (roomOn_) view.room = &p.roomStop;
-        // WHAT IS IN ITS WAY (ADR-0451): the things on the road
-        ThingView things;
-        if (thingsOn_) {
-            {
-                const std::vector<engine::PathId> after(p.way.paths.size() > 1 ? p.way.paths.begin() + 1 : p.way.paths.end(),
-                                                        p.way.paths.end());
-                things.thing = findThingAhead(*roads_, c.path, c.along, after, lookAhead, cls.width * Real(0.5), c.offset,
-                                              passClearance_, seenThings_, c.speed, &seenThingGrid_);
-            }
-            ThingWatch& w = *ds.watch;   // (its own: made before the phase)
-            if (!things.thing.found || things.thing.id != w.id) {
-                w.id = things.thing.found ? things.thing.id : 0;
+        ThingWatch& w = *ds.watch;   // (its own: made before the phase)
+        if (!things.thing.found || things.thing.id != w.id) {
+            w.id = things.thing.found ? things.thing.id : 0;
+            w.still = false;
+            w.waiting = false;
+            w.honked = false;
+            w.askedAnotherWayTick = 0;
+        }
+        if (things.thing.found) {
+            ++ds.things.seen;
+            const bool inJunction = (things.thing.path.valid() && things.thing.path.index < roads_->paths.size() &&
+                                     roads_->paths[things.thing.path.index].kind == engine::PathKind::Connector) ||
+                                    roads_->paths[c.path.index].kind == engine::PathKind::Connector;
+            if (inJunction && c.speed < kStandingBelow) ++ds.things.atJunctions;
+            if (things.thing.moves < kThingStillBelow) {
+                if (!w.still) w.stillSince = tickCount_;
+                w.still = true;
+                things.stood = static_cast<Real>(static_cast<double>(tickCount_ - w.stillSince) * step_);
+            } else {
                 w.still = false;
-                w.waiting = false;
-                w.honked = false;
-                w.askedAnotherWayTick = 0;
             }
-            if (things.thing.found) {
-                ++ds.things.seen;
-                const bool inJunction = (things.thing.path.valid() && things.thing.path.index < roads_->paths.size() &&
-                                         roads_->paths[things.thing.path.index].kind == engine::PathKind::Connector) ||
-                                        roads_->paths[c.path.index].kind == engine::PathKind::Connector;
-                if (inJunction && c.speed < kStandingBelow) ++ds.things.atJunctions;
-                if (things.thing.moves < kThingStillBelow) {
-                    if (!w.still) w.stillSince = tickCount_;
-                    w.still = true;
-                    things.stood = static_cast<Real>(static_cast<double>(tickCount_ - w.stillSince) * step_);
-                } else {
-                    w.still = false;
-                }
-                if (c.speed < kStandingBelow) {
-                    if (!w.waiting) w.waitingSince = tickCount_;
-                    w.waiting = true;
-                    things.waited = static_cast<Real>(static_cast<double>(tickCount_ - w.waitingSince) * step_);
-                } else {
-                    w.waiting = false;
-                }
+            if (c.speed < kStandingBelow) {
+                if (!w.waiting) w.waitingSince = tickCount_;
+                w.waiting = true;
+                things.waited = static_cast<Real>(static_cast<double>(tickCount_ - w.waitingSince) * step_);
             } else {
                 w.waiting = false;
             }
-            things.honkedAt = w.honked;
-            w.last = things.thing;
-            // PEOPLE ON CROSSWALKS (ADR-0452): the nearest crosswalk ahead my way crosses with someone on it, or about to
-            // step on it
-            {
-                const std::vector<engine::PathId> after(p.way.paths.size() > 1 ? p.way.paths.begin() + 1 : p.way.paths.end(),
-                                                        p.way.paths.end());
-                things.crosswalk = findCrosswalkAhead(*model_, c.path, c.along, after, lookAhead, c.speed, crosswalkDecel_,
-                                                      crosswalkPeople_);
-                things.crosswalkStandOff = crosswalkStandOff_;
-                uint32_t& was = *ds.crosswalkWas;   // (its own: made before the phase)
-                if (things.crosswalk.found && things.crosswalk.crosswalk != was) {
-                    const engine::ModelCrosswalk* cw = model_->crosswalk(things.crosswalk.crosswalk);
-                    if (cw) ++ds.things.crosswalkGiveWays[static_cast<std::size_t>(cw->control)];
-                }
-                was = things.crosswalk.found ? things.crosswalk.crosswalk : engine::kNoIndex;
-                // (standing for someone who is only waiting at the kerb: both hesitate, until the person sees it stand)
-                if (things.crosswalk.found && !things.crosswalk.someoneOn && c.speed < kStandingBelow)
-                    ++ds.things.crosswalkStandOffs;
-            }
-            things.standOff = thingStandOff_;
-            things.myLength = cls.length;
-            for (std::size_t k = 0; k < p.junctions.count; ++k) {
-                const JunctionPlan& jp = p.junctions.plans[k];
-                if (!jp.connector.valid() || jp.connector.index >= roads_->paths.size()) continue;
-                const Real toLine = static_cast<Real>(jp.startOdometer - c.odometer);
-                if (toLine < 0) continue;
-                things.lineAt = toLine;
-                things.boxEndsAt = toLine + roads_->paths[jp.connector.index].length;
-                break;
-            }
-            p.thing = things.thing;
-            view.things = &things;
+        } else {
+            w.waiting = false;
         }
-        // ITS LANE (lane_change.h; sitting 5): whether its route needs another lane of this road, how long it may stay in
-        // its own, and the gap in the lane beside it. Not while it is already moving across, nor for a car physics carries.
-        LaneChangeView lane;
-        // (in the destination's own stretch it does not move over for it: level with it in any lane of that stretch is
-        // there, as the arrive fact reads a destination -- a short stretch has no room for a move anyway)
-        const bool lanesLooked = changingLanes();
-        // (...unless it must end in the destination's own lane: then it moves over in that stretch too)
-        // (...and only in the route's LAST leg: a destination behind the car in its own stretch is reached round the
-        // block, and in that first leg it must change lanes for its route like any other -- ci_town's car 45, at the end
-        // of a lane that did not lead on, 2.1 km short, for good: ADR-0721)
-        const bool inDestinationStretch = sameSection(c.path, t->destination.path) &&
-                                          p.legReached + 1 >= static_cast<uint32_t>(t->route.legs.size());
-        if (lanesLooked && !c.besidePath.valid() && (t->exactLane || !inDestinationStretch)) {
-            lane.need = lanesToCross(t->route, c.path, p.legReached);
-            lane.last = lastChance(t->route, c.path, c.along, p.legReached);
-            if (lane.need.onRoute && lane.need.lanes > 0) {
-                ++ds.lanes.wanted;
-                // (the move needs room: where it must begin at the latest; a lane with no way on is waited in, there)
-                // (room for every move still needed: the one after this one begins where this one ends)
-                // (each move measured as the router plans one: across the widest lane, not this lane's width -- a move is
-                // laid by the car's actual offset across, a hair more than the lane's width, and a driver stopped at a
-                // line measured by the width stood 0.1 m past where its move still fitted, for good: ci_town's car 421,
-                // 268 cars behind it in 20 minutes; and a stop is reached only to within kWaitLineSlack)
-                lane.changeBy = lane.last.metres - kWaitLineSlack -
-                                static_cast<Real>(std::max<uint32_t>(lane.need.inLeg, 1)) *
-                                    laneMoveShortest(std::max(roads_->paths[c.path.index].width, kWidestLaneAcross), cls.tightestTurnRadius);
-                // (while it still needs the change, on whichever piece of lane it has rolled onto: tied to the lane it
-                // missed on, it was let go a metre later, on the next piece of the same road, and drove to its end)
-                lane.mustWait = t->waitToChange;
-                lane.byChoice = t->laneByChoice;
-                lane.gap = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, lane.need.toward == Across::TowardKerb,
-                                       laneChangeBrake_, kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
-                                       [&](const Car& who, Real gap, Real speedAhead) {
-                                           return followAcceleration(who, gap, speedAhead);
-                                       });
-                waiveForLetIn(c, lane.gap);
-                if (lane.gap.safe && landsInAMeeting(c, lane.gap, cls.length)) lane.gap.safe = false;
+        things.honkedAt = w.honked;
+        w.last = things.thing;
+        // PEOPLE ON CROSSWALKS (ADR-0452): the nearest crosswalk ahead my way crosses with someone on it, or about to
+        // step on it
+        {
+            const std::vector<engine::PathId> after(p.way.paths.size() > 1 ? p.way.paths.begin() + 1 : p.way.paths.end(),
+                                                    p.way.paths.end());
+            things.crosswalk = findCrosswalkAhead(*model_, c.path, c.along, after, lookAhead, c.speed, crosswalkDecel_,
+                                                  crosswalkPeople_);
+            things.crosswalkStandOff = crosswalkStandOff_;
+            uint32_t& was = *ds.crosswalkWas;   // (its own: made before the phase)
+            if (things.crosswalk.found && things.crosswalk.crosswalk != was) {
+                const engine::ModelCrosswalk* cw = model_->crosswalk(things.crosswalk.crosswalk);
+                if (cw) ++ds.things.crosswalkGiveWays[static_cast<std::size_t>(cw->control)];
             }
-            // PASSING (ADR-0715; MOBIL's incentive, Kesting, Treiber & Helbing 2007 eq. 4-5): my route is content with my
-            // lane, I am rolling, and not in my destination's stretch. Held back by the car ahead, I weigh the lane beside
-            // on each side: my acceleration there against here, less the braking I would put on the car I cut in front of
-            // (times the politeness), leaning toward the kerb lane by the bias. With nobody ahead, only the kerb side is
-            // weighed: the bias brings a passing car back. The best side whose gain beats the threshold, with a safe gap.
-            else if (passingOn_ && lane.need.lanes == 0 && !t->waitToChange && c.speed >= kLaneChangeLeastSpeed &&
-                     !inDestinationStretch) {
-                const std::vector<engine::PathId> onlyMine;
-                const Neighbour ahead = carAhead(*roads_, cars_, pathLists_, c.id, onlyMine, kPassLookAhead);
-                const Real top = std::max(c.held.decided ? c.held.topSpeed : cls.topSpeed, c.speed);
-                // (my acceleration behind a car `gap` ahead going `speed`; none: a free road, the look's length ahead)
-                const auto mine = [&](bool found, Real gap, Real speed) {
-                    return found ? followAcceleration(c, gap, speed) : followAcceleration(c, kPassLookAhead, top);
-                };
-                const Real here = mine(ahead.found(), ahead.gap, ahead.speed);
-                Real bestGain = passThreshold_;
-                for (int side = 0; side < 2; ++side) {
-                    const bool towardKerb = side == 0;
-                    if (!ahead.found() && !towardKerb) continue;
-                    LaneGap g = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, towardKerb, laneChangeBrake_,
-                                            kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
-                                            [&](const Car& who, Real gap, Real speedAhead) {
-                                                return followAcceleration(who, gap, speedAhead);
-                                            });
-                    if (!g.target.valid() || !g.safe || landsInAMeeting(c, g, cls.length)) continue;
-                    if (roads_->paths[g.target.index].length - g.targetAlong < kPassLeastRoom) continue;
-                    const Car* there = g.ahead.valid() ? car(g.ahead) : nullptr;
-                    Real gain = mine(there != nullptr, g.gapAhead, there ? there->speed : 0) - here;
-                    // (the car I would cut in front of: its acceleration behind me, against behind the car ahead of me there)
-                    if (const Car* follower = g.behind.valid() ? car(g.behind) : nullptr) {
-                        const Real after = followAcceleration(*follower, g.gapBehind, c.speed);
-                        const Real before = there ? followAcceleration(*follower, g.gapBehind + cls.length + g.gapAhead, there->speed)
-                                                  : followAcceleration(*follower, kPassLookAhead, follower->speed + 1);
-                        gain += passPoliteness_ * (after - before);
-                    }
-                    gain += towardKerb ? keepKerbBias_ : -keepKerbBias_;
-                    if (gain > bestGain) {
-                        bestGain = gain;
-                        lane.gap = g;
-                        lane.need.toward = towardKerb ? Across::TowardKerb : Across::TowardOffside;
-                        lane.passing = true;
-                        lane.gain = gain;
-                    }
-                }
-                if (lane.passing) ++ds.lanes.passWanted;
-            }
+            was = things.crosswalk.found ? things.crosswalk.crosswalk : engine::kNoIndex;
+            // (standing for someone who is only waiting at the kerb: both hesitate, until the person sees it stand)
+            if (things.crosswalk.found && !things.crosswalk.someoneOn && c.speed < kStandingBelow)
+                ++ds.things.crosswalkStandOffs;
         }
-        if (lanesLooked) {
-            // ITS INDICATOR: on while it wants the lane beside with no safe gap, and must have it -- it waits for one, or
-            // it has a last chance -- so a driver there may let it in.
-            if (lane.need.onRoute && lane.need.lanes > 0 && lane.gap.target.valid() && !lane.gap.safe &&
-                (lane.mustWait || lane.last.needed) &&
-                (!lane.byChoice || !lane.last.needed || lane.last.metres < comeBackWithin_))
-                ds.indicate = DecideSlot::Write::Set, ds.indicating = Indicating{lane.gap.target, lane.gap.targetAlong - c.along,
-                                                                                 lane.need.toward == Across::TowardKerb, false};
-            else if (const Indicating merge = mergeWait(c); merge.into.valid())
-                ds.indicate = DecideSlot::Write::Set, ds.indicating = merge;
-            else
-                ds.indicate = DecideSlot::Write::Erase;
-            // A CAR WANTING INTO MINE, ahead of my front: the one I let in already while it still indicates (zipper),
-            // else the nearest within the distance I would leave it (its body and my following gap at my speed)
-            const Real reach = cls.length + std::max(c.speed, Real(5)) * static_cast<Real>(personalValue(gapKept_, gapKeptHash_, t->person)) * 2;
-            Real front = 0, rear = 0;
-            const std::map<CarId, CarId>::const_iterator had = lettingIn_.find(c.id);
-            // (only a car whose rear would be ahead of my front: one already level with me I cannot drop behind -- held
-            // to it, I stood on the join's stretch while it gave way to me, both for good: #323)
-            if (had != lettingIn_.end() && indicatedInto(had->second, c.path, &front, &rear) && rear > c.along) {
-                lane.wantingIn = had->second;
-                lane.wantingInGap = rear - c.along;
-            } else {
-                for (const std::pair<const CarId, Indicating>& ind : indicating_) {
-                    if (ind.first == c.id || ind.second.into != c.path) continue;
-                    if (!indicatedInto(ind.first, c.path, &front, &rear) || rear <= c.along || rear - c.along > reach) continue;
-                    if (!lane.wantingIn.valid() || rear - c.along < lane.wantingInGap) {
-                        lane.wantingIn = ind.first;
-                        lane.wantingInGap = rear - c.along;
-                    }
+        things.standOff = thingStandOff_;
+        things.myLength = cls.length;
+        for (std::size_t k = 0; k < p.junctions.count; ++k) {
+            const JunctionPlan& jp = p.junctions.plans[k];
+            if (!jp.connector.valid() || jp.connector.index >= roads_->paths.size()) continue;
+            const Real toLine = static_cast<Real>(jp.startOdometer - c.odometer);
+            if (toLine < 0) continue;
+            things.lineAt = toLine;
+            things.boxEndsAt = toLine + roads_->paths[jp.connector.index].length;
+            break;
+        }
+        p.thing = things.thing;
+        view.things = &things;
+    }
+    // ITS LANE (lane_change.h; sitting 5): whether its route needs another lane of this road, how long it may stay in
+    // its own, and the gap in the lane beside it. Not while it is already moving across, nor for a car physics carries.
+    LaneChangeView lane;
+    // (in the destination's own stretch it does not move over for it: level with it in any lane of that stretch is
+    // there, as the arrive fact reads a destination -- a short stretch has no room for a move anyway)
+    const bool lanesLooked = changingLanes();
+    // (...unless it must end in the destination's own lane: then it moves over in that stretch too)
+    // (...and only in the route's LAST leg: a destination behind the car in its own stretch is reached round the
+    // block, and in that first leg it must change lanes for its route like any other -- ci_town's car 45, at the end
+    // of a lane that did not lead on, 2.1 km short, for good: ADR-0721)
+    const bool inDestinationStretch = sameSection(c.path, t->destination.path) &&
+                                      p.legReached + 1 >= static_cast<uint32_t>(t->route.legs.size());
+    if (lanesLooked && !c.besidePath.valid() && (t->exactLane || !inDestinationStretch)) {
+        lane.need = lanesToCross(t->route, c.path, p.legReached);
+        lane.last = lastChance(t->route, c.path, c.along, p.legReached);
+        if (lane.need.onRoute && lane.need.lanes > 0) {
+            ++ds.lanes.wanted;
+            // (the move needs room: where it must begin at the latest; a lane with no way on is waited in, there)
+            // (room for every move still needed: the one after this one begins where this one ends)
+            // (each move measured as the router plans one: across the widest lane, not this lane's width -- a move is
+            // laid by the car's actual offset across, a hair more than the lane's width, and a driver stopped at a
+            // line measured by the width stood 0.1 m past where its move still fitted, for good: ci_town's car 421,
+            // 268 cars behind it in 20 minutes; and a stop is reached only to within kWaitLineSlack)
+            lane.changeBy = lane.last.metres - kWaitLineSlack -
+                            static_cast<Real>(std::max<uint32_t>(lane.need.inLeg, 1)) *
+                                laneMoveShortest(std::max(roads_->paths[c.path.index].width, kWidestLaneAcross), cls.tightestTurnRadius);
+            // (while it still needs the change, on whichever piece of lane it has rolled onto: tied to the lane it
+            // missed on, it was let go a metre later, on the next piece of the same road, and drove to its end)
+            lane.mustWait = t->waitToChange;
+            lane.byChoice = t->laneByChoice;
+            lane.gap = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, lane.need.toward == Across::TowardKerb,
+                                   laneChangeBrake_, kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
+                                   [&](const Car& who, Real gap, Real speedAhead) {
+                                       return followAcceleration(who, gap, speedAhead);
+                                   });
+            waiveForLetIn(c, lane.gap);
+            if (lane.gap.safe && landsInAMeeting(c, lane.gap, cls.length)) lane.gap.safe = false;
+        }
+        // PASSING (ADR-0715; MOBIL's incentive, Kesting, Treiber & Helbing 2007 eq. 4-5): my route is content with my
+        // lane, I am rolling, and not in my destination's stretch. Held back by the car ahead, I weigh the lane beside
+        // on each side: my acceleration there against here, less the braking I would put on the car I cut in front of
+        // (times the politeness), leaning toward the kerb lane by the bias. With nobody ahead, only the kerb side is
+        // weighed: the bias brings a passing car back. The best side whose gain beats the threshold, with a safe gap.
+        else if (passingOn_ && lane.need.lanes == 0 && !t->waitToChange && c.speed >= kLaneChangeLeastSpeed &&
+                 !inDestinationStretch) {
+            const std::vector<engine::PathId> onlyMine;
+            const Neighbour ahead = carAhead(*roads_, cars_, pathLists_, c.id, onlyMine, kPassLookAhead);
+            const Real top = std::max(c.held.decided ? c.held.topSpeed : cls.topSpeed, c.speed);
+            // (my acceleration behind a car `gap` ahead going `speed`; none: a free road, the look's length ahead)
+            const auto mine = [&](bool found, Real gap, Real speed) {
+                return found ? followAcceleration(c, gap, speed) : followAcceleration(c, kPassLookAhead, top);
+            };
+            const Real here = mine(ahead.found(), ahead.gap, ahead.speed);
+            Real bestGain = passThreshold_;
+            for (int side = 0; side < 2; ++side) {
+                const bool towardKerb = side == 0;
+                if (!ahead.found() && !towardKerb) continue;
+                LaneGap g = findLaneGap(*roads_, cars_, pathLists_, c, cls.length, towardKerb, laneChangeBrake_,
+                                        kerbwardPerpSign(ruleSet_.drivesOn), pathsBefore_,
+                                        [&](const Car& who, Real gap, Real speedAhead) {
+                                            return followAcceleration(who, gap, speedAhead);
+                                        });
+                if (!g.target.valid() || !g.safe || landsInAMeeting(c, g, cls.length)) continue;
+                if (roads_->paths[g.target.index].length - g.targetAlong < kPassLeastRoom) continue;
+                const Car* there = g.ahead.valid() ? car(g.ahead) : nullptr;
+                Real gain = mine(there != nullptr, g.gapAhead, there ? there->speed : 0) - here;
+                // (the car I would cut in front of: its acceleration behind me, against behind the car ahead of me there)
+                if (const Car* follower = g.behind.valid() ? car(g.behind) : nullptr) {
+                    const Real after = followAcceleration(*follower, g.gapBehind, c.speed);
+                    const Real before = there ? followAcceleration(*follower, g.gapBehind + cls.length + g.gapAhead, there->speed)
+                                              : followAcceleration(*follower, kPassLookAhead, follower->speed + 1);
+                    gain += passPoliteness_ * (after - before);
+                }
+                gain += towardKerb ? keepKerbBias_ : -keepKerbBias_;
+                if (gain > bestGain) {
+                    bestGain = gain;
+                    lane.gap = g;
+                    lane.need.toward = towardKerb ? Across::TowardKerb : Across::TowardOffside;
+                    lane.passing = true;
+                    lane.gain = gain;
                 }
             }
-            p.laneSeen = true;
-            view.laneChange = &lane;
+            if (lane.passing) ++ds.lanes.passWanted;
         }
-        // What it decides now it holds until its next turn to decide (#281: a bend's speed allows for that).
-        view.decideInterval = static_cast<Real>(every) * step_;
-        noticeFacts(view, facts_, wanted_, sc.noticed, sc.notice);
-        const NoticedFact& arrived = sc.noticed[arrivedSlot_];
-        if (arrived.present && arrived.yes) {
-            p.arrived = true;
-            ds.used = true;
-            return;
-        }
-        decide(rules_, sc.noticed, ruleSet_, t->person, sc.decision);
-        p.held.decided = true;
-        if (p.laneSeen) {
-            p.lane = lane;
-            if (laneKind_ < sc.decision.intentions.size()) p.changeLane = sc.decision.intentions[laneKind_].given;
-            if (letInKind_ < sc.decision.intentions.size()) p.letIn = sc.decision.intentions[letInKind_].given;
-            if (p.letIn && lane.wantingIn.valid()) {
-                const std::map<CarId, CarId>::const_iterator letting = lettingIn_.find(c.id);
-                if (letting == lettingIn_.end() || letting->second != lane.wantingIn) ++ds.lanes.letIn;
-                ds.letIn = DecideSlot::Write::Set;
-                ds.lettingIn = lane.wantingIn;
-            } else
-                ds.letIn = DecideSlot::Write::Erase;
-            if (gapKind_ < sc.decision.intentions.size()) p.dropBack = sc.decision.intentions[gapKind_].given;
-            if (p.dropBack && lane.gap.blocker.valid() && lane.gap.target.valid()) {
-                const std::map<CarId, DropBack>::const_iterator was = droppingBack_.find(c.id);
-                if (was == droppingBack_.end() || was->second.behind != lane.gap.blocker) ++ds.lanes.droppedBack;
-                ds.dropBack = DecideSlot::Write::Set;
-                ds.droppingBack = DropBack{lane.gap.blocker, lane.gap.target, lane.gap.targetAlong - c.along};
-            }
-            else
-                ds.dropBack = DecideSlot::Write::Erase;
-        }
-        if (thingsOn_ && p.thing.found) {
-            for (const ActionAnswer& a : sc.decision.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
-            if (passKind_ < sc.decision.intentions.size()) p.pass = sc.decision.intentions[passKind_].given;
-            if (wayKind_ < sc.decision.intentions.size()) p.anotherWay = sc.decision.intentions[wayKind_].given;
-        }
-        if (sc.decision.stop.given) {
-            p.held.hasStop = true;
-            p.held.stopAt = c.odometer + sc.decision.stop.distance;
-            p.held.stopRule = sc.decision.stop.why.rule;
-            // What the stop waits for: the place fact that gave it says (a give-way line waits for the car given way to).
-            const RuleIndex r = sc.decision.stop.why.rule;
-            const FactSlot slot = r < rules_.program.rules.size() ? rules_.program.rules[r].stopAt : kNoFact;
-            if (slot < facts_.size()) {
-                p.held.stopFor = facts_.at(slot).stopFor;
-                // Giving way to a body already on the crossing point: a matter of space (issue #284; wait_graph.h).
-                if (p.held.stopFor == StopFor::GivingWay && sc.noticed[slot].forABody) p.held.stopFor = StopFor::ForABody;
-                if (givesWay(p.held.stopFor) || p.held.stopFor == StopFor::NoRoom)
-                    p.held.stopCar = sc.noticed[slot].aboutCar;
+    }
+    if (lanesLooked) {
+        // ITS INDICATOR: on while it wants the lane beside with no safe gap, and must have it -- it waits for one, or
+        // it has a last chance -- so a driver there may let it in.
+        if (lane.need.onRoute && lane.need.lanes > 0 && lane.gap.target.valid() && !lane.gap.safe &&
+            (lane.mustWait || lane.last.needed) &&
+            (!lane.byChoice || !lane.last.needed || lane.last.metres < comeBackWithin_))
+            ds.indicate = DecideSlot::Write::Set, ds.indicating = Indicating{lane.gap.target, lane.gap.targetAlong - c.along,
+                                                                             lane.need.toward == Across::TowardKerb, false};
+        else if (const Indicating merge = mergeWait(c); merge.into.valid())
+            ds.indicate = DecideSlot::Write::Set, ds.indicating = merge;
+        else
+            ds.indicate = DecideSlot::Write::Erase;
+        // A CAR WANTING INTO MINE, ahead of my front: the one I let in already while it still indicates (zipper),
+        // else the nearest within the distance I would leave it (its body and my following gap at my speed)
+        const Real reach = cls.length + std::max(c.speed, Real(5)) * static_cast<Real>(personalValue(gapKept_, gapKeptHash_, t->person)) * 2;
+        Real front = 0, rear = 0;
+        const std::map<CarId, CarId>::const_iterator had = lettingIn_.find(c.id);
+        // (only a car whose rear would be ahead of my front: one already level with me I cannot drop behind -- held
+        // to it, I stood on the join's stretch while it gave way to me, both for good: #323)
+        if (had != lettingIn_.end() && indicatedInto(had->second, c.path, &front, &rear) && rear > c.along) {
+            lane.wantingIn = had->second;
+            lane.wantingInGap = rear - c.along;
+        } else {
+            for (const std::pair<const CarId, Indicating>& ind : indicating_) {
+                if (ind.first == c.id || ind.second.into != c.path) continue;
+                if (!indicatedInto(ind.first, c.path, &front, &rear) || rear <= c.along || rear - c.along > reach) continue;
+                if (!lane.wantingIn.valid() || rear - c.along < lane.wantingInGap) {
+                    lane.wantingIn = ind.first;
+                    lane.wantingInGap = rear - c.along;
+                }
             }
         }
-        // The top speed to aim for: the rules' when it is below what the car can do, else the class's own.
-        p.held.topSpeed = cls.topSpeed;
-        p.held.topSpeedRule = kNoRule;
-        if (sc.decision.topSpeed.given && sc.decision.topSpeed.speed < cls.topSpeed) {
-            p.held.topSpeed = std::max(Real(0), sc.decision.topSpeed.speed);
-            p.held.topSpeedRule = sc.decision.topSpeed.why.rule;
-        }
-        if (settings_.trace) {
-            // The reasons behind what it will hold, copied out before the next driver's decision reuses sc.decision.
-            if (p.held.hasStop) p.stopWhy = keepReason(sc.decision, sc.decision.stop.why);
-            if (p.held.topSpeedRule != kNoRule) p.topSpeedWhy = keepReason(sc.decision, sc.decision.topSpeed.why);
-        }
+        p.laneSeen = true;
+        view.laneChange = &lane;
+    }
+    // What it decides now it holds until its next turn to decide (#281: a bend's speed allows for that).
+    view.decideInterval = static_cast<Real>(every) * step_;
+    noticeFacts(view, facts_, wanted_, sc.noticed, sc.notice);
+    const NoticedFact& arrived = sc.noticed[arrivedSlot_];
+    if (arrived.present && arrived.yes) {
+        p.arrived = true;
         ds.used = true;
+        return;
+    }
+    decide(rules_, sc.noticed, ruleSet_, t->person, sc.decision);
+    p.held.decided = true;
+    if (p.laneSeen) {
+        p.lane = lane;
+        if (laneKind_ < sc.decision.intentions.size()) p.changeLane = sc.decision.intentions[laneKind_].given;
+        if (letInKind_ < sc.decision.intentions.size()) p.letIn = sc.decision.intentions[letInKind_].given;
+        if (p.letIn && lane.wantingIn.valid()) {
+            const std::map<CarId, CarId>::const_iterator letting = lettingIn_.find(c.id);
+            if (letting == lettingIn_.end() || letting->second != lane.wantingIn) ++ds.lanes.letIn;
+            ds.letIn = DecideSlot::Write::Set;
+            ds.lettingIn = lane.wantingIn;
+        } else
+            ds.letIn = DecideSlot::Write::Erase;
+        if (gapKind_ < sc.decision.intentions.size()) p.dropBack = sc.decision.intentions[gapKind_].given;
+        if (p.dropBack && lane.gap.blocker.valid() && lane.gap.target.valid()) {
+            const std::map<CarId, DropBack>::const_iterator was = droppingBack_.find(c.id);
+            if (was == droppingBack_.end() || was->second.behind != lane.gap.blocker) ++ds.lanes.droppedBack;
+            ds.dropBack = DecideSlot::Write::Set;
+            ds.droppingBack = DropBack{lane.gap.blocker, lane.gap.target, lane.gap.targetAlong - c.along};
+        }
+        else
+            ds.dropBack = DecideSlot::Write::Erase;
+    }
+    if (thingsOn_ && p.thing.found) {
+        for (const ActionAnswer& a : sc.decision.actions) p.horn = p.horn || (a.action != kNoAction && a.action == hornAction_);
+        if (passKind_ < sc.decision.intentions.size()) p.pass = sc.decision.intentions[passKind_].given;
+        if (wayKind_ < sc.decision.intentions.size()) p.anotherWay = sc.decision.intentions[wayKind_].given;
+    }
+    if (sc.decision.stop.given) {
+        p.held.hasStop = true;
+        p.held.stopAt = c.odometer + sc.decision.stop.distance;
+        p.held.stopRule = sc.decision.stop.why.rule;
+        // What the stop waits for: the place fact that gave it says (a give-way line waits for the car given way to).
+        const RuleIndex r = sc.decision.stop.why.rule;
+        const FactSlot slot = r < rules_.program.rules.size() ? rules_.program.rules[r].stopAt : kNoFact;
+        if (slot < facts_.size()) {
+            p.held.stopFor = facts_.at(slot).stopFor;
+            // Giving way to a body already on the crossing point: a matter of space (issue #284; wait_graph.h).
+            if (p.held.stopFor == StopFor::GivingWay && sc.noticed[slot].forABody) p.held.stopFor = StopFor::ForABody;
+            if (givesWay(p.held.stopFor) || p.held.stopFor == StopFor::NoRoom)
+                p.held.stopCar = sc.noticed[slot].aboutCar;
+        }
+    }
+    // The top speed to aim for: the rules' when it is below what the car can do, else the class's own.
+    p.held.topSpeed = cls.topSpeed;
+    p.held.topSpeedRule = kNoRule;
+    if (sc.decision.topSpeed.given && sc.decision.topSpeed.speed < cls.topSpeed) {
+        p.held.topSpeed = std::max(Real(0), sc.decision.topSpeed.speed);
+        p.held.topSpeedRule = sc.decision.topSpeed.why.rule;
+    }
+    if (settings_.trace) {
+        // The reasons behind what it will hold, copied out before the next driver's decision reuses sc.decision.
+        if (p.held.hasStop) p.stopWhy = keepReason(sc.decision, sc.decision.stop.why);
+        if (p.held.topSpeedRule != kNoRule) p.topSpeedWhy = keepReason(sc.decision, sc.decision.topSpeed.why);
+    }
+    ds.used = true;
 }
 
 // ...CARRIED OUT, in car order: the slots' plans to planned_, their counts summed, and the maps other drivers read written.

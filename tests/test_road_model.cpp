@@ -2615,7 +2615,7 @@ TEST_CASE(road_model_26_kerb_spaces_are_handed_to_the_agent_brain_as_places) {
     // the kerb lane beside it, as the driving is told it: the lane running north, driven 1.75 m from the centre line
     // (ADR-0450), 47.9 m along
     driving::PathPoint lane;
-    CHECK(places.kerbLane(near[0], lane));
+    CHECK(places.laneBeside(near[0], lane));
     KerbSpace nearest;
     places.spaceOf(near[0], nearest);
     const KerbLanePlace models = m.kerbLaneBeside(nearest);
@@ -2623,10 +2623,17 @@ TEST_CASE(road_model_26_kerb_spaces_are_handed_to_the_agent_brain_as_places) {
     CHECK(samePlace(m.laneLevel.pointAt(lane.path, lane.along), Vec2(1.75, -102.1)));
     // the same space asked again is the same handle; a handle that is not one of these is refused
     CHECK(places.placeOf(nearest) == near[0]);
+    // ...and a space's name, as a level file writes it, read back to the same space (ADR-0755); a name that is none, none
+    {
+        int dw = -2;
+        KerbSpace named;
+        CHECK(m.spaceNamed(m.kerbSpaceName(nearest), dw, named) && dw == -1 && places.placeOf(named) == near[0]);
+        CHECK(!m.spaceNamed("no street along 3", dw, named) && !m.spaceNamed("driveway x", dw, named));
+    }
     CHECK(places.spacesNear(Vec2(9, -100), 15.0, 10) == near);
     citysim::brain::PlaceRef foreign;
     foreign.id = 3;
-    CHECK(!places.owns(foreign) && !places.positionOf(foreign, at) && !places.kerbLane(foreign, lane));
+    CHECK(!places.owns(foreign) && !places.positionOf(foreign, at) && !places.laneBeside(foreign, lane));
     foreign.id = kTag | 0x0FFFFFFFu;   // (past every space's number: was kTag | 99, when only the five asked for were numbered)
     CHECK(!places.owns(foreign));
 }

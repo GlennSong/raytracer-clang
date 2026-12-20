@@ -693,6 +693,11 @@ private:
     engine::ControlAnswers answers_;   // traffic? opensigns? findplace? pin? jitter?
     uint32_t busesAnswerBakes_ = 0;    // (bakes since `buses?` was last written while nobody asked, ADR-0622)
     engine::ControlCommands::Binding answerGround_;
+    // THE DRIVING'S QUESTIONS (city_driving_verbs.cpp, ADR-0758): driving? driver? waiting? signals? lanegraph?
+    void bindDrivingVerbs(engine::FrameContext& ctx);
+    std::string driverCard() const;     // `driver?`'s answer for the staged car
+    std::string driverQuery_;           // `driver? <car>`: the car asked about
+    engine::ControlCommands::Binding answerDriver_, answerWaiting_, answerLaneGraph_, answerDriving_, answerSignals_;
     engine::Entity signalGroups_[kLensColourCount];   // the lit arrow lenses, by LensColour
     engine::Entity signalPostGroup_;   // the static pole+arm+head assemblies
     engine::Entity parkBayGroup_;      // curbside bay outline markings (R6b)

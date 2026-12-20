@@ -3727,7 +3727,7 @@ TEST_CASE(level_traffic_lab_cars_do_not_freeze_in_a_junction) {
     // THE LAB'S CARS are car entities the new driving moves (ADR-0453), each with a lane component while on the road;
     // why one stands is what held it in the driving (its binding limit: driving::Limit)
     struct Stop { std::size_t agent; Real t0, len; Vec2 at; bool box; int why; };
-    const driving::Driving* d = sim.drivingV2();
+    const driving::Driving* d = sim.driving();
     CHECK(d != nullptr);
     if (!d) return;
     std::map<uint32_t, Real> since;

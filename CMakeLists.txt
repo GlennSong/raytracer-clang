@@ -677,6 +677,7 @@ add_library(citysim STATIC
     src/apps/citysim/city_car.cpp       # a household's car as one entity: its components (ADR-0444)
     src/apps/citysim/city_poses.cpp     # where the city's bodies are each fixed step: cars and walkers (ADR-0454)
     src/apps/citysim/city_render.cpp
+    src/apps/citysim/city_driving_verbs.cpp   # the driving's questions on the control channel (ADR-0758)
     src/apps/citysim/city_spectate.cpp   # spectate camera: cycle + follow NPCs (headless-safe)
     # (trip_plan.cpp, the trip planner, is compiled in the `brain` library above, which citysim links)
     src/apps/citysim/city_brain.cpp      # the resident with the agent brain: the world, walking and driving for real (ADR-0441)
