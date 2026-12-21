@@ -7,7 +7,11 @@
 // The CPU never touches a far person per frame: it writes a record when a far trip changes (CityRenderSystem).
 // THE POSED WALKERS (ADR-0528), after the far records: a near person with no capsule, written by the CPU on each sim tick
 // (where it was as the tick began and where it is, its heading both ends, its pose's kind), slid along the tick here.
+// ...and a walker with a body, written on each fixed step and slid along the step (ADR-0691).
+// THEIR POSES (ADR-0691): a skinned kind's walker is posed here -- its clips sampled between their frames, blended, as a
+// joint palette (one matrix a joint) at its row, after the rows; mesh.vert skins the body by it.
 layout(local_size_x = 64) in;
+const uint kJoints = 24u;   // Renderer::kCrowdJoints
 
 struct Agent {
     uint routeOff;   // first entry in Routes
@@ -39,14 +43,24 @@ layout(std430, binding = 2) readonly buffer Agents { Agent A[]; };
 layout(std430, binding = 3) readonly buffer Kinds { Kind K[]; };
 layout(std430, binding = 4) buffer Cmds { Cmd C[]; };
 layout(std430, binding = 5) writeonly buffer Instances { vec4 I[]; };   // 4 columns per instance
-struct Posed {       // 48 bytes: Renderer::CrowdPosed
-    float fx, fy, fz, tx, ty, tz;   // where it was as the tick began, where it is (the body's middle)
+struct Posed {       // 80 bytes: Renderer::CrowdPosed
+    float fx, fy, fz, tx, ty, tz;   // where it was as the slide began, where it is (the body's middle)
     float yawFrom, yawTo;           // atan2(heading.x, heading.y), both ends
     float scale;
     uint kind;
-    float pad0, pad1;   // pad0: how wet (ADR-0616)
+    float wet;                      // how wet (ADR-0616)
+    uint clips;                     // clip A (low 16 bits), clip B (high); 0xFFFF none
+    float tA0, tA1, tB0, tB1;       // their times (unwrapped) as the slide begins and ends
+    float blend0, blend1;           // A's weight over B, both ends
+    uint flags;                     // 1: a step record (the step's slide, not the tick's)
+    float pad;
 };
 layout(std430, binding = 6) readonly buffer PosedWalkers { Posed P[]; };
+// THE CLIPS (ADR-0691): kJoints joints a frame, each three vec4 rows of an affine skinning matrix (the body's framing in)
+layout(std430, binding = 7) readonly buffer ClipFrames { vec4 F[]; };
+// the header (x the first skinned row, y the step records' slide this frame, z last frame's in this step's terms, w the
+// clips), then a uvec4 a clip: its first frame, its frames, its rate (float bits), its length (float bits)
+layout(std430, binding = 8) readonly buffer Clips { uvec4 CT[]; };
 
 layout(push_constant) uniform Push {
     vec4 planes[6];   // the view's planes, normalised (inside: dot(n, p) + d >= 0); the last (the far plane's slot) is
@@ -71,12 +85,51 @@ void writePrev(uint o, vec3 rt, vec3 fw, float sc, vec3 p) {
 vec3 linkFrom(uint l) { return vec3(L[l * 6u], L[l * 6u + 1u], L[l * 6u + 2u]); }
 vec3 linkTo(uint l) { return vec3(L[l * 6u + 3u], L[l * 6u + 4u], L[l * 6u + 5u]); }
 
+// ONE JOINT OF ONE CLIP at `t` seconds (looping): its two frames either side, mixed -- three rows
+void clipJoint(uint clip, float t, uint j, out vec4 r0, out vec4 r1, out vec4 r2) {
+    const uvec4 c = CT[1u + clip];
+    const float fps = uintBitsToFloat(c.z), dur = uintBitsToFloat(c.w);
+    float u = dur > 0.0 ? mod(t, dur) * fps : 0.0;
+    const uint n = max(c.y, 1u);
+    const uint f0 = min(uint(u), n - 1u), f1 = (f0 + 1u) % n;
+    const float a = clamp(u - float(f0), 0.0, 1.0);
+    const uint o0 = (c.x + f0) * kJoints * 3u + j * 3u, o1 = (c.x + f1) * kJoints * 3u + j * 3u;
+    r0 = mix(F[o0], F[o1], a);
+    r1 = mix(F[o0 + 1u], F[o1 + 1u], a);
+    r2 = mix(F[o0 + 2u], F[o1 + 2u], a);
+}
+// THE PALETTE at slide fraction `s` into the palette row `at` (kJoints matrices from `at`, in rows of 4 vec4)
+void writePalette(Posed r, float s, uint at) {
+    const uint ca = r.clips & 0xFFFFu, cb = r.clips >> 16u;
+    const float tA = mix(r.tA0, r.tA1, s), tB = mix(r.tB0, r.tB1, s);
+    const float w = cb == 0xFFFFu ? 1.0 : clamp(mix(r.blend0, r.blend1, s), 0.0, 1.0);
+    for (uint j = 0u; j < kJoints; ++j) {
+        vec4 a0, a1, a2;
+        clipJoint(ca, tA, j, a0, a1, a2);
+        if (w < 1.0) {
+            vec4 b0, b1, b2;
+            clipJoint(cb, tB, j, b0, b1, b2);
+            a0 = mix(b0, a0, w);
+            a1 = mix(b1, a1, w);
+            a2 = mix(b2, a2, w);
+        }
+        // (rows to a mat4's columns)
+        const uint o = (at + j) * 4u;
+        I[o] = vec4(a0.x, a1.x, a2.x, 0.0);
+        I[o + 1u] = vec4(a0.y, a1.y, a2.y, 0.0);
+        I[o + 2u] = vec4(a0.z, a1.z, a2.z, 0.0);
+        I[o + 3u] = vec4(a0.w, a1.w, a2.w, 1.0);
+    }
+}
+
 // THE SLIDE ALONG THE TICK, copied from src/apps/citysim/tick_slide.h (tickSlidePos, tickSlideYaw): the C++ rule
 // CityRenderSystem::drawnAgentPos uses. Change one, change both. (The snap of a placement, 8 m or more, is the CPU's:
 // it writes such a walker with both ends the same.)
 void posed(uint j) {
     const Posed r = P[j];
-    const float t = clamp(uintBitsToFloat(pc.counts.w), 0.0, 1.0);
+    // (a step record slides along the engine's step, ADR-0691: the clock the frame's entities are drawn by)
+    const bool step = (r.flags & 1u) != 0u;
+    const float t = clamp(step ? uintBitsToFloat(CT[0].y) : uintBitsToFloat(pc.counts.w), 0.0, 1.0);
     vec3 p = mix(vec3(r.fx, r.fy, r.fz), vec3(r.tx, r.ty, r.tz), t);
     float dy = r.yawTo - r.yawFrom;
     const float PI = 3.14159265358979;
@@ -84,7 +137,7 @@ void posed(uint j) {
     while (dy < -PI) dy += 2.0 * PI;
     const float yaw = r.yawFrom + dy * t;
     // last frame: the same slide at last frame's fraction (before this tick's start: carried back along it)
-    const float tp = clamp(pc.planes[5].y, -1.0, 1.0);
+    const float tp = clamp(step ? uintBitsToFloat(CT[0].z) : pc.planes[5].y, -1.0, 1.0);
     const vec3 pp = mix(vec3(r.fx, r.fy, r.fz), vec3(r.tx, r.ty, r.tz), tp);
     const float yawP = r.yawFrom + dy * tp;
     const Kind k = K[r.kind];
@@ -99,10 +152,16 @@ void posed(uint j) {
     const vec3 rt = vec3(fw.z, 0.0, -fw.x);
     I[o] = vec4(rt * r.scale, 0.0);
     I[o + 1u] = vec4(0.0, r.scale, 0.0, 0.0);
-    I[o + 2u] = vec4(fw * r.scale, r.pad0);   // (the bottom row's z: how wet, ADR-0616)
+    I[o + 2u] = vec4(fw * r.scale, r.wet);   // (the bottom row's z: how wet, ADR-0616)
     I[o + 3u] = vec4(p, 1.0);
     const vec3 fwP = vec3(sin(yawP), 0.0, cos(yawP));
     writePrev(o, vec3(fwP.z, 0.0, -fwP.x), fwP, r.scale, pp);
+    // ITS POSE (ADR-0691): the palette now and last frame, after the rows and their previous poses
+    const uint row = k.base + idx, skinStart = CT[0].x, runRows = floatBitsToUint(pc.planes[5].z);
+    if ((r.clips & 0xFFFFu) == 0xFFFFu || row < skinStart || row >= runRows) return;
+    const uint skinRows = runRows - skinStart, slot = row - skinStart;
+    writePalette(r, t, 2u * runRows + slot * kJoints);
+    writePalette(r, tp, 2u * runRows + (skinRows + slot) * kJoints);
 }
 
 // Where a far traveller stands `d` metres along its route, and its heading there (`dir`, in xz)

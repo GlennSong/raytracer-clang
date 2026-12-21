@@ -705,6 +705,9 @@ struct Vehicle {
     // The manual headlight switch (ADR-0059); `driverModel` is the occupant shown in the seat while occupied.
     bool lightsOn = false;               // manual switch: forces headlights ON
     Entity driverModel;                  // driver capsule (stowed when unoccupied)
+    // WHO SITS AT ITS WHEEL, as a mesh (origin on the hip point, facing +Z), set by whoever made the car before
+    // VehicleSystem builds it (the city: one of its kit people, ADR-0711). None: the engine's seated figure.
+    MeshHandle driverLook;
 
     // Lamp state, so the player's car behaves like the city's traffic rather than
     // having only a manual headlight toggle: headlights come on at dusk, brake
@@ -1209,7 +1212,10 @@ struct CityResident {
 // A HOUSEHOLD (ADR-0443; docs/agent-brain-design.md section 12): the residents who live together and the cars they
 // share. Nobody is assigned a car: whoever reaches one first takes it, and it stays where its last driver left it.
 // Each car states the marker it starts near (`near`: the nearest free kerb space to that marker on foot) and may name
-// the space itself as the road model names it (`space`: "s19 along 3", looked for among the spaces near that marker).
+// the space itself as the road model names it (`space`: "s19 along 3" or "driveway 12", as a level file writes it).
+// A household the city deals itself (brain_people.cpp) gives the space by its numbers instead (ADR-0755: the brain
+// matched the dealt space's display name among the few spaces near the marker, and refused the whole brain when the
+// dealt one was further out).
 //   "households": [{"name": "east", "members": ["ana", "ben"], "cars": [{"near": "home"}]}, ...]
 struct CityHousehold {
     std::string name;
@@ -1217,6 +1223,9 @@ struct CityHousehold {
     struct Car {
         std::string near;
         std::string space;
+        int driveway = -1;                  // the road model's driveway (or car park stall) it stands in
+        int kerbStreet = -1, kerbDir = 0;   // ...or the kerb space: its street, its side (+1 along, -1 against)...
+        uint32_t kerbIndex = 0;             // ...and its number along that side
     };
     std::vector<Car> cars;
 };
@@ -1226,9 +1235,10 @@ struct CitySimConfig {
     // citysim bridge computes counts from the built nav graph's lane-km /
     // sidewalk-km, so a metropolis is busy and a hamlet is quiet from the
     // same recipe. Flat counts remain as overrides.
-    int cars = 40;
+    // CARS THAT DRIVE ROUND FOR EVER, with nobody in them (ADR-0730): only on a level where nobody lives (the traffic
+    // lab). Where people live, every car on the road is someone's trip, by the way they chose (and the buses).
+    int cars = 0;
     int pedestrians = 40;
-    float carsPerLaneKm = 10.0f;   // density mode: ambient cars per lane-km
     float pedsPerKm = 6.0f;        // density mode: walkers per sidewalk-km
     // (The old driving's buses and cabs are gone, ADR-0460: busRoutes, busStops, buses, busMaxWalk, busService,
     // busCommuteShare, taxiFraction, hailChance and hailMinMetres in a level file are not read.)
@@ -1301,17 +1311,16 @@ struct CitySimConfig {
     // added to what the level states. -1 (the default since ADR-0499, the old sim's people gone): every household.
     // 0: none -- the city's people stand where they were made.
     int brainPeople = -1;
+    // `"brainHouseholds": ["family", ...]`: people.lua household kinds the brain takes first, in the order named (each
+    // kind's households in the seeded order), before any other (a lab of a few people that are one family: day_lab). Empty: every kind alike.
+    std::vector<std::string> brainHouseholds;
+    // `"followOnLoad": true`: the camera starts on the brain's first resident (`brain follow`), indoors or out -- a lab
+    // that is about watching them (brain_lab, day_lab). Off (the default), the level starts on the player: with every
+    // household on the brain (ADR-0499) the first resident was usually at home, and the view stayed locked on their house.
+    bool followOnLoad = false;
     // `"drivableSpacesOnly": true` (ADR-0446): the brain offers its households only kerb spaces a car can drive away
     // from and back to (apps/citysim/city_brain.h). brain_lab, built before it, does not ask.
     bool drivableSpacesOnly = false;
-    // THE NEAR TIER (ADR-0448; design section 4): the driven cars nearest the player are physics cars, up to `cap`
-    // (0: none); a car comes in within `enter` metres and goes back beyond `leave`; at most `perStep` switch in a fixed
-    // step, nearest first. "near": {"cap": 100, "enter": 150, "leave": 180, "per_step": 3}
-    struct NearTier {
-        int cap = 0;
-        double enter = 0, leave = 0;
-        int perStep = 0;
-    } near;
     bool ambientBus = false;             // a test lab's ambient rotation includes the bus body (wheel_lab)
                                          // (no schedule) — the lab car keeps lapping
     // Scripted goal tables (ADR-0064): the loaded TEXT of the level's

@@ -45,6 +45,8 @@ struct AgeBand {
     std::vector<std::pair<int, double>> stages;
     // HOW TALL, against a grown adult (1): at its youngest age and at its oldest, in a line between (a child grows)
     double heightLo = 1.0, heightHi = 1.0;
+    // HOW FAST THEY WALK, against an adult's (ADR-0727): at its youngest age and its oldest, in a line between
+    double paceLo = 1.0, paceHi = 1.0;
 };
 
 // Some members of a household, all of one band (drawn once for the group: a couple is two adults, not an adult and
@@ -108,10 +110,41 @@ struct BrainPeopleRules {
             if (h.mostDwellings < 0 || static_cast<int64_t>(dwellings) <= h.mostDwellings) return &h;
         return nullptr;
     }
-    // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest
-    double parkingReach = 400.0;
-    int parkingLookedAt = 64;
-    double parkingResidentsShare = 1.0;   // of each kerb, the most the households' cars hold (the rest for arrivals)
+    // CARS THAT DRIVE ROUND FOR EVER where people live (ADR-0739; Glenn, 2026-12-19, "a small percentage of roamers"):
+    // this many per home in the town, nobody in them, put on the road when the driving begins -- the traffic that is
+    // not the residents' own trips (deliveries, visitors, someone passing through). 0: none (ADR-0730's rule).
+    double roamingPerHome = 0.0;
+    // WHERE A CAR MAY STAND: a free kerb space within parkingReach m on foot, of the parkingLookedAt nearest. (The
+    // defaults are people.lua's brain.parking, ADR-0750: they disagreed -- 400/64/1.0 here, 600/512/0.75 there.)
+    double parkingReach = 600.0;
+    int parkingLookedAt = 512;
+    double parkingResidentsShare = 0.75;   // of each kerb, the most the households' cars hold (the rest for arrivals)
+    // NONE FREE WITHIN parkingReach (a driver nearing or at the door): the rings looked in further out, in turn, every
+    // space in each (m on foot from the door; people.lua brain.parking.further). Not in describe(): the dealing of
+    // home spaces does not read it
+    std::vector<double> parkingFurther;
+    // A STALL'S WALK (people.lua brain.parking.stall_walk_detour): a car park's stall is reckoned this many times its
+    // straight distance from the door on foot (the way round). The dealing reads it (describe()).
+    double stallWalkDetour = 1.3;
+    // HOW A CAR TURNS INTO AND BACKS OUT OF A DRIVEWAY OR STALL (people.lua brain.parking.manoeuvre, ADR-0752; were
+    // C++ constants in city_brain.cpp)
+    struct Manoeuvre {
+        double turnInSpeed = 2.5;          // m/s along the way, nose first
+        double backOutSpeed = 1.6;         // m/s backing
+        double deckAboveGround = 1.0;      // m over a garage's ground floor: up its ramps or on a deck, off the walks
+        double clear = 1.4;                // m round the point just past its leading end kept clear of walkers
+        double carGap = 1.0;               // m kept behind another car on the same way (ADR-0752)
+        double doorwayNose = 2.6;          // its nose ahead of its middle: it stops this far out of a door that is down
+        double doorReach = 30.0;           // a car of its own on the road this near the mouth wants the door up
+        double giveWayAt = 5.0;            // m of the way left when its rear reaches the lane: it gives way there
+        double pullOutRoomBehind = 30.0;   // m clear behind in the lane for a car to pull or back out into it
+        double pullOutRoomAhead = 3.0;     // ...and ahead
+    } manoeuvre;
+    // THE OUTING (people.lua brain.outing.hop_on_foot_m): a car left this far or less on foot from home is home; a trip
+    // ending this near where a car on an outing stands is a hop on foot (lunch near work), and leaves the car there
+    double outingHop = 800.0;
+    // ...and how near their home's door counts as at home, where a car not on an outing is theirs to take
+    double outingAtHome = 150.0;
     std::vector<std::pair<std::string, double>> traits;  // (travel.lua trait, share of people), by name
     std::string intent;                                  // brain.lua's `intents` row
     bool given = false;                                  // people.lua has the table
@@ -143,6 +176,8 @@ struct PeopleCatalog {
     int tie(const std::string& name) const;
     // A body's height at `age` against a grown adult's: its band's height line (1 for an age no band holds).
     double heightAt(int age) const;
+    // ...and their walking pace at `age` against an adult's (1 for an age no band holds)
+    double paceAt(int age) const;
     // What is wrong with it ("" when nothing): a share-less band or type, a dwelling size no type fits, a hall rule
     // that names no beds stage, a stage with no job and no role, a lodger band with a walk-only stage, a tie whose
     // other side does not answer it, a household tie naming a group it has not got.
@@ -177,6 +212,11 @@ struct HouseholdPlan {
     // THE CARS' KERB SPACES (ADR-0573): per household, the spaces its cars hold, nearest first (CitySim::assignPlaces
     // deals them with the households; Household::cars is how many); and the cars drawn, and of them those with none
     std::vector<std::vector<engine::KerbSpaceNear>> carSpaces;
+    // ...and the household's own DRIVEWAY, its first car's (ADR-0731): an index in the road model's driveways, -1 none
+    std::vector<int> carDriveway;
+    // ...and the CAR PARK STALLS its other cars hold (ADR-0732), where the kerbs near home had no space left: indices in
+    // the road model's driveways (shared ones)
+    std::vector<std::vector<int>> carStalls;
     int carsAsked = 0, carsNoSpace = 0;
     std::vector<Resident> people;
     int asked = 0;               // the people it was asked to house

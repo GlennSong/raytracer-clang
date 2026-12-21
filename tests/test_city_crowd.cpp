@@ -67,12 +67,12 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
     citysim::CitySim& sim = lc.city.simMutable();
     // (the sim is built with nobody driving since ADR-0461: its agents are the people on foot)
     const int walkers = static_cast<int>(sim.agents().size());
-    CHECK(sim.drivingV2() != nullptr && sim.drivingHost().active());
+    CHECK(sim.driving() != nullptr && sim.drivingHost().active());
     citysim::CityBrain* bp = sim.brain();
     CHECK(bp != nullptr && bp->hasResident());
-    if (!sim.drivingV2() || !bp || !bp->hasResident()) return;
+    if (!sim.driving() || !bp || !bp->hasResident()) return;
     citysim::CityBrain& b = *bp;
-    const driving::Driving& d = *sim.drivingV2();
+    const driving::Driving& d = *sim.driving();
     World& world = lc.world;
     const int minutes = std::getenv("RT_CROWD_MINUTES") ? std::atoi(std::getenv("RT_CROWD_MINUTES")) : kRiverMinutes;
     const double mbLoaded = residentMb();
@@ -130,7 +130,7 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         const int busClass = d.vehicleClasses().indexOf("bus");
         CHECK(busClass >= 0);
         std::size_t stops = 0;
-        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.stops.size();
+        for (const engine::ModelBusLine& bl : d.model()->busLines) stops += bl.calls.size();
         const std::vector<std::string> faults = busClass >= 0 ? d.busLineProblems(static_cast<uint32_t>(busClass)) : std::vector<std::string>();
         std::printf("    [river] bus lines %zu (%zu stops), %zu faults\n", d.model()->busLines.size(), stops, faults.size());
         for (const std::string& f : faults) std::printf("    [river]   %s\n", f.c_str());
@@ -257,14 +257,6 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
                     static_cast<unsigned long long>(rc.alightings), static_cast<unsigned long long>(rc.leftFull), b.counts().busRides,
                     b.counts().busWaits);
     }
-    // WHAT THE PLANS PUT ON THE FREEWAY (#306 sweep bug 4): legs by car priced and chosen, and those with metres on it
-    {
-        const citysim::brain::PlanRoadCounts rc = b.planRoadCounts();
-        std::printf("    [river] legs by car: priced %llu (on the freeway %llu, %.1f km), chosen %llu (on the freeway %llu, %.1f km)\n",
-                    static_cast<unsigned long long>(rc.pricedLegs), static_cast<unsigned long long>(rc.pricedOnFreeway),
-                    rc.pricedFreewayMetres / 1000.0, static_cast<unsigned long long>(rc.chosenLegs),
-                    static_cast<unsigned long long>(rc.chosenOnFreeway), rc.chosenFreewayMetres / 1000.0);
-    }
     const driving::WaitReport end = d.waitReport();
     const uint64_t hash = crowdtest::crowdHash(b, sim, world);
     std::printf("    [river] at the end: %zu rings of waits (%u gridlocks, %u deadlocks); the most cars on the road at once %d "
@@ -374,8 +366,15 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
     CHECK(lc.city.signalHeadCount() > 0u);
     CHECK(tied == lc.city.signalHeadCount());
 
-    // NO RING OF WAITS AT ANY MINUTE
-    CHECK(ringsSeen == 0);
+    // NO RING OF WAITS LEFT STANDING (ADR-0705, ADR-0708): a ring may form for a moment and is broken as soon as it is
+    // found (a minute's look can catch one first: `ringsSeen` is reported, not held). Two cars each following the other
+    // across a join (#427, a following bug that clears itself in about 20 s) cannot be broken that way: reported
+    // (`unbroken`), and none may be left at the end.
+    const driving::Driving::RingCounts& rings = d.ringCounts();
+    std::printf("    [river] rings of waits: %d seen at the minute looks; the driving's: %llu seen, %llu broken, %llu unbroken looks\n",
+                ringsSeen, static_cast<unsigned long long>(rings.seen), static_cast<unsigned long long>(rings.broken),
+                static_cast<unsigned long long>(rings.unbroken));
+    CHECK(end.loops.empty());
     // EVERY WALK SIGNAL WALKS in some phase (a crosswalk that never shows WALK strands its walkers behind the kerb)
     CHECK(d.rightOfWay().counts.walksNever == 0u);
     CHECK(d.signalProblems().empty());
@@ -542,31 +541,63 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
     // (riders' waits 3 -> 2, the residents' 3 -> 2); and the bus check passes again (bus 12 stood 105.1 s at most)
     // (ADR-0575, the bus stops covered shelters: their walls in the walkers' way, their benches the people waiting's --
     // trips by car 140 -> 138, parked 130 -> 128, arrivals 2968 -> 2962, set out 3302 -> 3304, arrived 2946 -> 2940)
+    // (every pinned number on one line, to re-pin from)
+    std::printf("    [river] pins: residents %d households %d cars %zu withCar %d homeMarkers %zu mostOnRoad %d at %d trips %u "
+                "parked %u arrivals %u setOut %u dayArrivals %u toWork %u nowhere %u noWay %u noPlans %u touches %llu "
+                "hash 0x%016llx buses %u busCalls %u waits %u boardings %u alightings %u leftFull %u busWaits %u busRides %u\n",
+                b.residentCount(), households, b.cars().size(), withCar, homeMarkers, mostOnRoad, mostOnRoadAt,
+                b.counts().tripsBegun, b.counts().parkedReports, b.machine()->counts().arrivals, b.counts().daySetOut,
+                b.counts().dayArrivals, b.counts().dayToWork, b.counts().dayNowhere, b.counts().dayNoWay,
+                b.machine()->counts().noPlans,
+                static_cast<unsigned long long>(sim.drivingHost().measurements().rows().touches.spells),
+                static_cast<unsigned long long>(hash), sim.drivingHost().counts().buses, sim.drivingHost().counts().busCalls,
+                sim.buses().counts().waits, sim.buses().counts().boardings, sim.buses().counts().alightings,
+                sim.buses().counts().leftFull, b.counts().busWaits, b.counts().busRides);
+    // RE-PINNED 2026-12-20 (ADR-0751): stale since ADR-0671 moved the case to ci_town (5106 residents then were
+    // river_town's); every number below is ci_town's at ADR-0750, the run printed on the "pins" line above.
     if (minutes == kRiverMinutes) {
-        CHECK(b.residentCount() == 5106);
-        CHECK(households == 2715);
-        CHECK(b.cars().size() == 747u);
-        CHECK(withCar == 1115);
-        CHECK(homeMarkers == 280u);
-        CHECK(mostOnRoad == 80);
-        CHECK(mostOnRoadAt == 8);
-        CHECK(b.counts().tripsBegun == 138u);
-        CHECK(b.counts().parkedReports == 128u);
+        CHECK(b.residentCount() == 1901);
+        CHECK(households == 1024);
+        CHECK(b.cars().size() == 643u);
+        CHECK(withCar == 904);
+        CHECK(homeMarkers == 300u);
+        CHECK(mostOnRoad == 68);
+        CHECK(mostOnRoadAt == 27);
+        CHECK(b.counts().tripsBegun == 41u);
+        CHECK(b.counts().parkedReports == 35u);
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
-        CHECK(b.machine()->counts().arrivals == 2962u);
+        CHECK(b.machine()->counts().arrivals == 572u);
         // THE DAY (ADR-0491): nobody arrives at a place that is shut; every worker reaching their job does so inside their
         // shift; 436 trips begun, 392 arrived, 218 at work. Nowhere to go twice (one person's job has no street beside
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 3304u);
-        CHECK(b.counts().dayArrivals == 2940u);
-        CHECK(b.counts().dayToWork == 1799u);
-        CHECK(b.counts().dayNowhere == 4u);
-        CHECK(b.counts().dayNoWay == 35u);
-        CHECK(b.machine()->counts().noPlans == 152u);
+        CHECK(b.counts().daySetOut == 694u);
+        CHECK(b.counts().dayArrivals == 572u);
+        CHECK(b.counts().dayToWork == 154u);
+        CHECK(b.counts().dayNowhere == 1u);
+        CHECK(b.counts().dayNoWay == 0u);
+        CHECK(b.machine()->counts().noPlans == 0u);
         // (failing with lane changes on, 2 spells, #327; none since ADR-0490's people)
+        // (FAILING on ci_town, ADR-0751: 1 spell before the 2026-12-20 review's fixes, 4 after -- the roaming cars'
+        // draws moved with their drivers' numbers, ADR-0749. A rule, not a pin: left failing, owed. CAUSE (2026-12-20,
+        // issue #437): 3 of the 4 spells are at one lane drop, lanes 804 and 805 into 811, which has no join record --
+        // nothing orders the two cars, so they reach 811 side by side)
+        {   // (each touch, for the record: which cars, the kind, where, how long, and each side's path and what held it)
+            const driving::TouchRow& t = sim.drivingHost().measurements().rows().touches;
+            std::vector<driving::TouchSpell> all = t.kept;
+            for (const driving::TouchSpell& o : t.open()) all.push_back(o);
+            for (const driving::TouchSpell& sp : all)
+                std::printf("    TOUCH cars %u %u kind %s at %.1f %.1f from %.1f s for %.1f s depth %.2f gap %.2f\n",
+                            static_cast<unsigned>(sp.a.car.index), static_cast<unsigned>(sp.b.car.index), driving::touchKindKey(sp.kind), sp.x, sp.z, sp.firstSeconds, sp.seconds(),
+                            sp.worstDepth, sp.bandGap);
+            for (const driving::TouchSpell& sp : all)
+                for (const driving::TouchSide* sd : {&sp.a, &sp.b})
+                    std::printf("      car %u path %u along %.1f speed %.1f driven %d bigger %d bound %d by car %u\n", static_cast<unsigned>(sd->car.index),
+                                static_cast<unsigned>(sd->path.index), sd->along, sd->speed, int(sd->driven), int(sd->drawnBigger),
+                                int(sd->binding.by), static_cast<unsigned>(sd->binding.car.index));
+        }
         CHECK(sim.drivingHost().measurements().rows().touches.spells == 0u);
         // 0x9757add914fdb773 -> 0x4b8f868f3d5e05e0 (ADR-0458): 27 paths' crossings of 5 crosswalks on sloping junctions
         // are each one whole record now, so who gives way to whom there moved; every count above is unchanged
@@ -645,13 +676,16 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         // 0x8429db675a879476 -> 0xdd321595a67bc0f3 (ADR-0524's prefabs and ADR-0571's spots: the counts above)
         // 0xdd321595a67bc0f3 -> 0x659b1c876c912b61 (ADR-0573: cars by kind of home, jobs by kind of work; the counts above)
         // 0x659b1c876c912b61 -> 0x2535e5473f25d700 (ADR-0575: the covered shelters; the counts above)
-        CHECK(hash == 0x2535e5473f25d700ull);
+        // 0x2535e5473f25d700 -> 0xadae258bcc254a11 (ADR-0751: re-pinned on ci_town)
+        // 0xadae258bcc254a11 -> 0x9ca264bfed921239 (ADR-0752: a manoeuvring car reads the way it moves half its length
+        // on, so where it looks for walkers moved; every count the same)
+        CHECK(hash == 0x9ca264bfed921239ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
-        CHECK(sim.drivingHost().counts().buses == 13u);
+        CHECK(sim.drivingHost().counts().buses == 4u);   // (13 -> 4, ADR-0751: ci_town's 3 lines)
         // (165 -> 147, ADR-0490: bus 6 stood behind car 118, #333; 147 -> 160, ADR-0491: bus 4 stood there instead)
         // (160 -> 182, ADR-0493: nobody stands in junction 62's turn now that the old sim walks nobody, #333)
-        CHECK(sim.drivingHost().counts().busCalls == 177u);   // (167 -> 177, ADR-0573: the cars and the jobs)   // (182 -> 167, ADR-0524/0571: the prefabs, the spots)   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
+        CHECK(sim.drivingHost().counts().busCalls == 39u);   // (177 -> 39, ADR-0751: ci_town)   // (167 -> 177, ADR-0573: the cars and the jobs)   // (182 -> 167, ADR-0524/0571: the prefabs, the spots)   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
         // ...and no bus stands in the road, away from a stop, for minutes: a red light and a queue are the most it waits
         // (87 s); a bus held by something that never goes was 410 s
         // (FAILING from ADR-0490 to ADR-0491, the sim's own walkers standing in junction 62's turn, #333; passes since
@@ -677,8 +711,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
             // (ADR-0524/0571, the prefabs and the spots: three residents waited at a stop, none boarded in the 30 minutes;
             // waits 0 -> 3, the residents' waits 0 -> 3)
             // (ADR-0573, the cars and the jobs: two residents waited, none boarded; waits 3 -> 2, the residents' 3 -> 2)
-            CHECK(rc.waits == 2u && rc.boardings == 0u && rc.alightings == 0u && rc.leftFull == 0u);
-            CHECK(b.counts().busWaits == 2u && b.counts().busRides == 0u);
+            // (ADR-0751, ci_town: residents ride -- waits 20, boardings 10, got off 8; the residents' waits 20, rides 8)
+            CHECK(rc.waits == 20u && rc.boardings == 10u && rc.alightings == 8u && rc.leftFull == 0u);
+            CHECK(b.counts().busWaits == 20u && b.counts().busRides == 8u);
             // (the check that some of the sim's own walkers rode too went with them, ADR-0499: every rider is the brain's)
         }
     }
@@ -703,9 +738,9 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
     const int ticksPerMinute = static_cast<int>(60.0 / kStep + 0.5);
     const int kFarMinutes = std::getenv("RT_FAR_MINUTES") ? std::atoi(std::getenv("RT_FAR_MINUTES")) : 15;
     int mostFar = 0;
-    // THE FAR CAR TIER (ADR-0516), looked at every minute: a car away is its far holder's, who is driving, and is not
-    // drawn; no far person's car is on the road
-    int mostAway = 0, awayDrawn = 0, awayNotDriving = 0, farOnRoad = 0;
+    // THE FAR CAR TIER (ADR-0516), looked at every minute: a car away is its far holder's, who is driving, and is drawn
+    // only on the clock, along its drive's route (ADR-0738); no far person's car is on the road
+    int mostAway = 0, awayDrawn = 0, awayOnClock = 0, awayNotDriving = 0, farOnRoad = 0;
     for (int minute = 1; minute <= kFarMinutes; ++minute) {
         for (int t = 0; t < ticksPerMinute; ++t) {
             sim.setTierCenter(player);
@@ -718,7 +753,9 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
             const bool far = holder >= 0 && b.residentFar(holder);
             if (k.phase == citysim::CityCarPhase::Away) {
                 ++away;
-                awayDrawn += lc.world.has<citysim::CityCarPose>(e) ? 1 : 0;
+                const bool onClock = lc.world.has<citysim::CityCarOnClock>(e);
+                awayOnClock += onClock ? 1 : 0;
+                awayDrawn += lc.world.has<citysim::CityCarPose>(e) && !onClock ? 1 : 0;
                 awayNotDriving += far && b.stateName(holder) == "driving" ? 0 : 1;
             }
             // (on a leg by car: a far person's wreck waits on the road for the tow, as a near one's does)
@@ -736,10 +773,10 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
                     c.daySetOut, c.dayArrivals, c.dayNowhere, c.dayNoWay, c.dayArrivedShut, c.dayToWork, c.dayToWorkOffShift,
                     b.cost().ms / std::max<uint64_t>(1, b.cost().ticks), b.cost().worstMs);
         std::printf("    [far] %2d min: cars away %d | far drives set off %u, stood in their space %u, given up %u | lowered "
-                    "driving %u (on the road %u) | raised mid-drive %u (no room yet %u) | away and drawn %d, away and not a far "
+                    "driving %u (on the road %u) | raised mid-drive %u (no room yet %u) | away and drawn off the clock %d, on the clock %d, away and not a far "
                     "driver's %d, a far driver's on the road %d\n",
                     minute, away, c.drivenByClock, c.farParked, c.awayLeft, c.loweredDriving, c.loweredOnRoad, c.raisedOnRoute,
-                    c.raiseWaited, awayDrawn, awayNotDriving, farOnRoad);
+                    c.raiseWaited, awayDrawn, awayOnClock, awayNotDriving, farOnRoad);
     }
     const citysim::CityBrainCounts& c = b.counts();
     const uint64_t hash = crowdtest::crowdHash(b, sim, lc.world);
@@ -752,6 +789,7 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
     CHECK(b.machine()->counts().errors == 0u);
     CHECK(b.machine()->counts().refused == 0u);
     CHECK(awayDrawn == 0);
+    CHECK(awayOnClock > 0);   // (ADR-0738: far drives are drawn along their routes)
     CHECK(awayNotDriving == 0);
     CHECK(farOnRoad == 0);
     CHECK(c.farParked > 0u);
@@ -851,16 +889,24 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
     // 0x014955f42a37a81f)
     // (ADR-0575, the covered shelters, their walls in the walkers' way and their benches the waiting riders': every count
     // the same; 0x014955f42a37a81f -> 0x278ccbe4ae19822c)
+    std::printf("    [far] pins: mostFar %d lowered %u raised %u farVisits %u setOut %u dayArrivals %u toWork %u drivenByClock %u "
+                "farParked %u awayLeft %u loweredDriving %u loweredOnRoad %u raisedOnRoute %u raiseWaited %u hash 0x%016llx\n",
+                mostFar, c.lowered, c.raised, c.farVisits, c.daySetOut, c.dayArrivals, c.dayToWork, c.drivenByClock,
+                c.farParked, c.awayLeft, c.loweredDriving, c.loweredOnRoad, c.raisedOnRoute, c.raiseWaited,
+                static_cast<unsigned long long>(hash));
     if (kFarMinutes == 15) {
-        CHECK(mostFar == 3072);
-        CHECK(c.lowered == 3311u && c.raised == 656u && c.farVisits == 3197u);
+        // RE-PINNED on ci_town (ADR-0751; the numbers above were river_town's): 0x278ccbe4ae19822c -> 0x3ec2a9fa1ee13fd9
+        CHECK(mostFar == 243);
+        CHECK(c.lowered == 270u && c.raised == 27u && c.farVisits == 126u);
         // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 2241 ->
         // 2244, at work 1555 -> 1558)
-        CHECK(c.daySetOut == 2726u && c.dayArrivals == 2268u && c.dayToWork == 1603u);
-        CHECK(c.drivenByClock == 164u && c.farParked == 40u && c.awayLeft == 0u);
-        CHECK(c.loweredDriving == 84u && c.loweredOnRoad == 84u);
-        CHECK(c.raisedOnRoute == 123u && c.raiseWaited == 0u);
-        CHECK(hash == 0x278ccbe4ae19822cull);
+        CHECK(c.daySetOut == 351u && c.dayArrivals == 258u && c.dayToWork == 114u);
+        CHECK(c.drivenByClock == 5u && c.farParked == 3u && c.awayLeft == 0u);
+        CHECK(c.loweredDriving == 2u && c.loweredOnRoad == 2u);
+        CHECK(c.raisedOnRoute == 1u && c.raiseWaited == 0u);
+        // 0x3ec2a9fa1ee13fd9 -> 0xbf7f65d04dd579cf (ADR-0753..0757: most likely the car raised mid-drive, now put along
+        // its route as its own class rather than the first household car's; every count above the same)
+        CHECK(hash == 0xbf7f65d04dd579cfull);
     }
 }
 
@@ -923,10 +969,10 @@ TEST_CASE(level_city_crowd_without_the_driving_the_brain_still_runs_everyone) {
                 "groups\n", c.daySpots, resting, playing, onTheWay, sim.sessions().size());
     CHECK(c.daySpots > 50u);
     CHECK(resting + playing > 10);
-    CHECK(b.residentCount() > 5000);
+    CHECK(b.residentCount() > 1500);   // (ci_town's 1901: ADR-0751; > 5000 was river_town's)
     CHECK(b.cars().empty());
     CHECK(c.tripsBegun == 0u);
-    CHECK(c.dayArrivals > 1000u && c.dayToWork > 500u);
+    CHECK(c.dayArrivals > 100u && c.dayToWork > 50u);   // (ci_town: 166 and 74 in the ten minutes)
     CHECK(c.dayArrivedShut == 0u && c.dayToWorkOffShift == 0u);
     CHECK(b.machine()->counts().errors == 0u && b.machine()->counts().refused == 0u);
     // PINNED from the run of 2026-11-24 (ADR-0494): 2568 set out, 2087 arrived, 1419 at work in ten minutes; 2104
@@ -951,8 +997,11 @@ TEST_CASE(level_city_crowd_without_the_driving_the_brain_still_runs_everyone) {
     // arrived 1966 the same, at work 1381 -> 1383, arrivals 1978 -> 1977)
     // (ADR-0573, jobs drawn by kind of work, no longer all 300-900 m from home: set out 2501 -> 2527, arrived 1966 ->
     // 2040, at work 1383 -> 1467, arrivals 1977 -> 2052)
-    CHECK(c.daySetOut == 2527u && c.dayArrivals == 2040u && c.dayToWork == 1467u);
-    CHECK(b.machine()->counts().arrivals == 2052u);
+    std::printf("    [no-driving] pins: residents %d setOut %u dayArrivals %u toWork %u arrivals %u\n", b.residentCount(),
+                c.daySetOut, c.dayArrivals, c.dayToWork, b.machine()->counts().arrivals);
+    // (ADR-0751, re-pinned on ci_town, where the case has run since ADR-0671)
+    CHECK(c.daySetOut == 246u && c.dayArrivals == 166u && c.dayToWork == 74u);
+    CHECK(b.machine()->counts().arrivals == 166u);
 }
 
 // THE SIM'S PARALLEL PHASES ARE REPEATABLE (ADR-0560): the far case's town (the player by junction 62, people near and
@@ -991,10 +1040,12 @@ TEST_CASE(level_city_crowd_parallel_is_repeatable) {
                     static_cast<unsigned long long>(lc.city.anewBakes()));
         CHECK(sim.poses().sleepersMissed() == 0u);
         CHECK(lc.city.keptMismatches() == 0u);
-        CHECK(lc.city.patchedBakes() > 0u);   // (#364: cars park and pull out in three minutes, and are patched in)
-        std::printf("    [repeat] %d thread(s): %d min, plans %llu (refused in apply %llu), state hash %016llx, drawn %016llx\n",
+        // (#364: cars that park or pull out are patched in. ADR-0689: priced by estimate, ci_town's first three minutes
+        // may have no drive at all -- its one drive by the routes' prices was a 411 m trip a hair quicker than walking)
+        if (bp->counts().tripsBegun > 0u) CHECK(lc.city.patchedBakes() > 0u);
+        std::printf("    [repeat] %d thread(s): %d min, plans %llu (spaces chosen near the end %llu), state hash %016llx, drawn %016llx\n",
                     threads, minutes, static_cast<unsigned long long>(bp->machine()->counts().plans),
-                    static_cast<unsigned long long>(bp->machine()->counts().planRefused), static_cast<unsigned long long>(hash),
+                    static_cast<unsigned long long>(bp->machine()->counts().spacesChosenNear), static_cast<unsigned long long>(hash),
                     static_cast<unsigned long long>(drawn));
         return hash ^ (drawn * 0x9E3779B97F4A7C15ull);   // (the state and what is drawn: ADR-0561's poses and bake)
     };

@@ -80,6 +80,7 @@ struct Announcement {
     bool cannotStop = false;       // it cannot keep its front short of the stretch even braking as hard as it can (after
                                    // one decide interval, unless it already holds a stop there): it will be on it
     bool arrivalFixed = false;     // its arrival at its line is fixed (JunctionPlan::arrivalFixed)
+    bool waved = false;            // waved through a ring of give-ways (PlanAnnouncer::waved)
     uint64_t arrivalTick = 0;      // ... at this tick ("equal to within a tick" compares these)
     bool committed = false;        // it can no longer wait short of its next crossing stretch (JunctionPlan::commitAt;
                                    // design 9.4; task D4 orders by it)
@@ -222,6 +223,7 @@ struct PlanAnnouncer {
     double frontLimit = kNever;    // the odometer reading its front cannot pass (a stopped car beyond the line, less the
                                    // standstill gap; kNever: none): it is not going for a crossing beyond, and is never
                                    // clear of one it would stop on
+    bool waved = false;            // waved through: the one of a ring of give-ways that goes (ADR-0712)
     bool neverClear = false;       // queued for this line behind a car that holds a stop at or short of it (not a full
                                    // stop first): it comes to rest behind that car, short of every stretch's end
     engine::TagMask tags = engine::kEveryVehicle;   // its vehicle class's tags on these roads (which records concern it)

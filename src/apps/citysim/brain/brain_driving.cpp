@@ -30,7 +30,19 @@ uint64_t RoadPlaces::keyOf(const engine::KerbSpace& s) {
 }
 
 bool RoadPlaces::owns(PlaceRef place) const {
-    return place.valid() && (place.id & ~kIndexMask) == tag_ && (place.id & kIndexMask) < spaces_.size();
+    return place.valid() && (place.id & ~kIndexMask) == tag_ && (place.id & kIndexMask) < spaces_.size() + model_.driveways.size();
+}
+
+const engine::ModelDriveway* RoadPlaces::drivewayOf(PlaceRef place) const {
+    if (!owns(place)) return nullptr;
+    const uint32_t i = place.id & kIndexMask;
+    return i >= spaces_.size() ? &model_.driveways[i - spaces_.size()] : nullptr;
+}
+
+PlaceRef RoadPlaces::placeOfDriveway(std::size_t index) const {
+    PlaceRef out;
+    if (index < model_.driveways.size() && spaces_.size() + index < kIndexMask) out.id = tag_ | static_cast<uint32_t>(spaces_.size() + index);
+    return out;
 }
 
 PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) const {
@@ -42,12 +54,16 @@ PlaceRef RoadPlaces::placeOf(const engine::KerbSpace& space) const {
 }
 
 bool RoadPlaces::spaceOf(PlaceRef place, engine::KerbSpace& out) const {
-    if (!owns(place)) return false;
+    if (!owns(place) || (place.id & kIndexMask) >= spaces_.size()) return false;
     out = spaces_[place.id & kIndexMask];
     return true;
 }
 
 bool RoadPlaces::positionOf(PlaceRef place, Vec2& out) const {
+    if (const engine::ModelDriveway* d = drivewayOf(place)) {
+        out = d->stall;
+        return true;
+    }
     engine::KerbSpace space;
     engine::KerbSpacePose pose;
     if (!spaceOf(place, space) || !model_.kerbSpacePose(space, pose)) return false;
@@ -55,10 +71,11 @@ bool RoadPlaces::positionOf(PlaceRef place, Vec2& out) const {
     return true;
 }
 
-bool RoadPlaces::kerbLane(PlaceRef place, driving::PathPoint& out) const {
+bool RoadPlaces::laneBeside(PlaceRef place, driving::PathPoint& out) const {
     engine::KerbSpace space;
-    if (!spaceOf(place, space)) return false;
-    const engine::KerbLanePlace lane = model_.kerbLaneBeside(space);
+    const engine::ModelDriveway* d = drivewayOf(place);
+    if (!d && !spaceOf(place, space)) return false;
+    const engine::KerbLanePlace lane = d ? model_.drivewayLane(*d) : model_.kerbLaneBeside(space);
     if (!lane.valid()) return false;
     out.path = lane.path;
     out.along = lane.along;
@@ -76,12 +93,16 @@ std::vector<PlaceRef> RoadPlaces::spacesNear(Vec2 door, Real reach, std::size_t 
     return out;
 }
 
-DrivingSkill::DrivingSkill(driving::Driving& driving, const KerbLanes& lanes, uint32_t vehicleClass)
-    : driving_(driving), lanes_(lanes), vehicleClass_(vehicleClass) {
+LaneDrivingSkill::LaneDrivingSkill(driving::Driving& driving, const KerbLanes& lanes) : driving_(driving), lanes_(lanes) {
     for (EventId& e : events_) e = kNoId;
 }
 
-bool DrivingSkill::bindEvents(const BrainTable& table, std::string* err) {
+Real LaneDrivingSkill::lengthOf(uint32_t vehicleClass) const {
+    const driving::VehicleClasses& classes = driving_.vehicleClasses();
+    return vehicleClass < classes.size() ? classes.at(vehicleClass).length : Real(0);
+}
+
+bool LaneDrivingSkill::bindEvents(const BrainTable& table, std::string* err) {
     for (uint8_t k = 0; k < driving::kEventKindCount; ++k) {
         const int e = table.event(kDrivingEventNames[k]);
         if (e < 0) {
@@ -93,48 +114,60 @@ bool DrivingSkill::bindEvents(const BrainTable& table, std::string* err) {
     return true;
 }
 
-bool DrivingSkill::pullOut(CarRef car, PlaceRef space) {
+bool LaneDrivingSkill::pullOut(CarRef car, PlaceRef space) {
     const driving::CarId id(car.id);
     if (driving_.car(id)) return true;   // already on the road (left in the lane by an earlier trip)
     driving::PathPoint at;
-    return lanes_.kerbLane(space, at) && driving_.placeCarInSpace(id, vehicleClass_, at, lanes_.kerbOffset(space));
+    const uint32_t cls = lanes_.vehicleClassOf(car);
+    return lanes_.kerbLane(space, lengthOf(cls), at) && driving_.placeCarInSpace(id, cls, at, lanes_.kerbOffset(space));
 }
 
-bool DrivingSkill::beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) {
+bool LaneDrivingSkill::beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) {
     const driving::CarId id(car.id);
     // a car not yet on the road starts from the space it was planned from, or, part-way through the drive, that far
     // along its route
+    const uint32_t cls = lanes_.vehicleClassOf(car);
     if (!driving_.car(id)) {
-        const bool placed = fractionDone > 0 ? placeAlong(car, vehicleClass_, fromSpace, toSpace, fractionDone) : pullOut(car, fromSpace);
+        const bool placed = fractionDone > 0 ? placeAlong(car, cls, fromSpace, toSpace, fractionDone) : pullOut(car, fromSpace);
         if (!placed) return false;
     }
     driving::PathPoint to;
-    if (!lanes_.kerbLane(toSpace, to)) return false;
+    if (!lanes_.kerbLane(toSpace, lengthOf(cls), to)) return false;
     return driving_.beginTrip(id, static_cast<driving::PersonId>(person), to, lanes_.kerbOffset(toSpace)).valid();
 }
 
-bool DrivingSkill::placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) {
+bool LaneDrivingSkill::placeAlong(CarRef car, uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) {
     const driving::CarId id(car.id);
     if (driving_.car(id)) return true;
     driving::PathPoint from, to;
-    if (!driving_.roads() || !lanes_.kerbLane(fromSpace, from) || !lanes_.kerbLane(toSpace, to)) return false;
-    return driving::putCarAlong(driving_, id, vehicleClass, from, to, fractionDone, kPlaceStep, kPlaceGap, kPlaceTries);
+    const Real length = lengthOf(vehicleClass);
+    if (!driving_.roads() || !lanes_.kerbLane(fromSpace, length, from) || !lanes_.kerbLane(toSpace, length, to)) return false;
+    return driving::putCarAlong(driving_, id, vehicleClass, from, to, fractionDone);
 }
 
-void DrivingSkill::endTrip(CarRef car) {
+bool LaneDrivingSkill::routeFor(uint32_t vehicleClass, PlaceRef fromSpace, PlaceRef toSpace, driving::Route& out) const {
+    driving::PathPoint from, to;
+    const Real length = lengthOf(vehicleClass);
+    if (!driving_.roads() || !lanes_.kerbLane(fromSpace, length, from) || !lanes_.kerbLane(toSpace, length, to)) return false;
+    out = driving_.routeBetween(vehicleClass, from, to);
+    return out.found;
+}
+
+void LaneDrivingSkill::endTrip(CarRef car) {
     const driving::CarId id(car.id);
     const driving::TripId trip = driving_.tripOf(id);
     if (trip.valid() && driving_.endTrip(trip)) endedHere_.push_back(id);
 }
 
-void DrivingSkill::park(CarRef car, PlaceRef) { driving_.removeCar(driving::CarId(car.id)); }
+void LaneDrivingSkill::park(CarRef car, PlaceRef) { driving_.removeCar(driving::CarId(car.id)); }
 
-bool DrivingSkill::changeDestination(CarRef car, PlaceRef toSpace) {
+bool LaneDrivingSkill::changeDestination(CarRef car, PlaceRef toSpace) {
     const driving::CarId id(car.id);
     const driving::TripId trip = driving_.tripOf(id);
     const engine::LaneGraph* roads = driving_.roads();
     driving::PathPoint to;
-    if (!trip.valid() || !driving_.car(id) || !roads || !lanes_.kerbLane(toSpace, to)) return false;
+    if (!trip.valid() || !driving_.car(id) || !roads || !lanes_.kerbLane(toSpace, lengthOf(lanes_.vehicleClassOf(car)), to))
+        return false;
     // (a place off the road is refused here, so that the one way the driving can still refuse is "no route", which it
     // reports itself)
     if (to.path.index >= roads->paths.size() || to.along < 0 || to.along > roads->paths[to.path.index].length) return false;
@@ -143,9 +176,9 @@ bool DrivingSkill::changeDestination(CarRef car, PlaceRef toSpace) {
     return false;
 }
 
-void DrivingSkill::report(Machine& machine) { report(machine, driving_.drainEvents()); }
+void LaneDrivingSkill::report(Machine& machine) { report(machine, driving_.drainEvents()); }
 
-void DrivingSkill::report(Machine& machine, const std::vector<driving::Event>& events) {
+void LaneDrivingSkill::report(Machine& machine, const std::vector<driving::Event>& events) {
     for (const driving::Event& e : events) {
         const uint8_t kind = static_cast<uint8_t>(e.kind);
         if (kind >= driving::kEventKindCount || events_[kind] == kNoId) continue;

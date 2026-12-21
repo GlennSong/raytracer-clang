@@ -1,5 +1,7 @@
 #include "brain_planner.h"
 
+#include <cstdio>
+
 namespace citysim {
 namespace brain {
 
@@ -8,7 +10,6 @@ static_assert(kMaxLegs == kMaxPlanLegs, "the brain's record and the trip planner
 void TripPlanner::noted(const PlanAsk&, const PlanNote& note) {
     lastReason_ = note.reason;
     lastError_ = note.error;
-    roadCounts_.add(note.roads);
 }
 
 bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const {
@@ -23,7 +24,10 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
         const World::WeatherHere w = world_.weatherAt(ask.from);
         req.rainMmH = w.rainMmH;
         req.feelsLikeC = w.feelsLikeC;
+        req.sun = w.sun;
     }
+    world_.walking(ask.agent, req.walkPace, req.mindsWalking);
+    req.loads = world_.loadsOn(ask.agent, ask.to);
     for (int way = 0; way < static_cast<int>(travel_.modes.size()); ++way)
         if ((ask.ruledOut >> way) & 1u) req.ruledOut.push_back(way);
     // THE HOUSEHOLD'S CAR: where it stands now, whether it is free now, and the space near the door it would be left
@@ -35,9 +39,12 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
     if (ask.atTheWheel) carPoint = ask.from;
     const bool carKnown = ask.car.valid() && ask.car.id <= kMaxHandle &&
                           (ask.atTheWheel || (world_.carStanding(ask.car, carAt) && world_.positionOf(carAt, carPoint)));
-    const bool haveCar = carKnown && world_.spaceNear(ask.to, ask.car, ask.agent, leaveAt) && world_.positionOf(leaveAt, leavePoint);
+    // (where the drive will be left: the kerb nearest the door, or, at the wheel already driving to a space for it, that)
+    const bool aimed = ask.atTheWheel && ask.aimAt.valid();
+    if (aimed) leaveAt = ask.aimAt;
+    const bool haveCar = carKnown && (aimed || world_.kerbNear(ask.to, ask.car, leaveAt)) && world_.positionOf(leaveAt, leavePoint);
     if (ask.atTheWheel && !haveCar) {
-        note.error = "at the wheel, and there is no free kerb space near place " + std::to_string(ask.to.id);
+        note.error = "at the wheel, and there is no kerb space near place " + std::to_string(ask.to.id);
         return false;
     }
     if (haveCar) {
@@ -46,25 +53,25 @@ bool TripPlanner::plan(const PlanAsk& ask, PlanLegs& out, PlanNote& note) const 
             if (travel_.modes[i].ownVehicle) {
                 OwnedVehicle v{static_cast<int>(i), carPoint, leavePoint, isFree, ask.atTheWheel, world_.carClass(ask.car)};
                 v.onLane = ask.atTheWheel && world_.carOnLane(ask.car, v.lane);
+                v.mustTake = !ask.atTheWheel && isFree && world_.carComesHome(ask.agent, ask.car, ask.to);
                 req.vehicles.push_back(v);
             }
     }
-    const TripPlan trip = planTrip(nav_, travel_, req);
-    note.reason = trip.reason;
-    for (std::size_t o = 0; o < trip.options.size(); ++o) {
-        if (!trip.options[o].possible) continue;
-        const bool chosen = static_cast<int>(o) == trip.chosen;
-        for (const TripLeg& leg : trip.options[o].legs) {
-            if (leg.mode < 0 || !travel_.modes[static_cast<std::size_t>(leg.mode)].roads) continue;
-            const Real onFreeway = kindMetres(travel_, leg, "freeway");
-            ++note.roads.pricedLegs;
-            note.roads.pricedOnFreeway += onFreeway > 0 ? 1 : 0;
-            note.roads.pricedFreewayMetres += onFreeway;
-            if (!chosen) continue;
-            ++note.roads.chosenLegs;
-            note.roads.chosenOnFreeway += onFreeway > 0 ? 1 : 0;
-            note.roads.chosenFreewayMetres += onFreeway;
+    TripPlan trip = planTrip(nav_, travel_, req);
+    // (the car on an outing has no way there -- no route, a part of the roads it cannot leave: any way, rather than none)
+    if (!trip.valid()) {
+        bool had = false;
+        for (OwnedVehicle& v : req.vehicles) {
+            had = had || v.mustTake;
+            v.mustTake = false;
         }
+        if (had) trip = planTrip(nav_, travel_, req);
+    }
+    note.reason = trip.reason;
+    if (req.loads > 0) {   // (carrying: said, so the choice can be read)
+        char said[48];
+        std::snprintf(said, sizeof said, " (carrying %.3g load%s)", static_cast<double>(req.loads), req.loads == 1 ? "" : "s");
+        note.reason += said;
     }
     if (!trip.valid()) {
         note.error = "no way there (" + trip.reason + ")";

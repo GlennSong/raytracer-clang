@@ -57,6 +57,36 @@ rigs.kinds = {
     { name = "spin_rear_r", parent = "susp_rear_r", motion = { turn = { 1, 0, 0 } } },
   },
 
+  -- A PERSON (#407, ADR-0684): the standard humanoid every character in the engine is mapped onto when it loads, so
+  -- the walk, IK, ragdolls and the crowd pass ask for a joint by this name, never by a file's own. Parent-first.
+  -- `need = true`: a character without it is refused (the rest are optional: the low-poly kit has no upper_chest; a
+  -- joint whose parent a character lacks hangs from the nearest one it has). How each source tool names these joints
+  -- is `rigs.sources.humanoid` below. Ball joints: no motion limits yet (the ragdolls' come with #407 step 1f).
+  humanoid = {
+    { name = "hips", need = true },
+    { name = "spine", parent = "hips", need = true },
+    { name = "chest", parent = "spine", need = true },
+    { name = "upper_chest", parent = "chest" },
+    { name = "neck", parent = "upper_chest", need = true },
+    { name = "head", parent = "neck", need = true },
+    { name = "shoulder.L", parent = "upper_chest" },
+    { name = "upper_arm.L", parent = "shoulder.L", need = true },
+    { name = "forearm.L", parent = "upper_arm.L", need = true },
+    { name = "hand.L", parent = "forearm.L", need = true },
+    { name = "shoulder.R", parent = "upper_chest" },
+    { name = "upper_arm.R", parent = "shoulder.R", need = true },
+    { name = "forearm.R", parent = "upper_arm.R", need = true },
+    { name = "hand.R", parent = "forearm.R", need = true },
+    { name = "thigh.L", parent = "hips", need = true },
+    { name = "shin.L", parent = "thigh.L", need = true },
+    { name = "foot.L", parent = "shin.L", need = true },
+    { name = "toe.L", parent = "foot.L" },
+    { name = "thigh.R", parent = "hips", need = true },
+    { name = "shin.R", parent = "thigh.R", need = true },
+    { name = "foot.R", parent = "shin.R", need = true },
+    { name = "toe.R", parent = "foot.R" },
+  },
+
   crane = {
     -- the cab turns on the mast without end; the boom lifts from level; the hook line runs out below the boom's tip.
     -- (The line runs along the boom's own "down", so it leans with the boom. A line that hangs plumb and swings
@@ -64,6 +94,37 @@ rigs.kinds = {
     { name = "cabin", motion = { turn = { 0, 1, 0 } } },
     { name = "boom", parent = "cabin", motion = { turn = { -1, 0, 0 }, min = 0, max = 75 } },
     { name = "hook", parent = "boom", motion = { slide = { 0, -1, 0 }, min = 0, max = 6 } },
+  },
+}
+
+-- WHAT OTHER TOOLS CALL A KIND'S JOINTS: sources[kind][family] = { joint = that family's name, ... }, with `prefix` put
+-- in front of every name. A family that names nothing uses the joint names themselves. A joint a family leaves out
+-- it does not have. A new source tool is a new table here.
+rigs.sources = {
+  humanoid = {
+    -- ours: the joint names themselves (the low-poly kit, assets/characters/lowpoly)
+    ours = {},
+
+    -- Blender Rigify's deform bones (DEF-); its split twist bones (DEF-upper_arm.L.001) fold into their parent
+    rigify = {
+      prefix = "DEF-",
+      hips = "spine", spine = "spine.001", chest = "spine.002", upper_chest = "spine.003",
+      neck = "spine.004", head = "spine.006",
+      ["shoulder.L"] = "shoulder.L", ["upper_arm.L"] = "upper_arm.L", ["forearm.L"] = "forearm.L", ["hand.L"] = "hand.L",
+      ["shoulder.R"] = "shoulder.R", ["upper_arm.R"] = "upper_arm.R", ["forearm.R"] = "forearm.R", ["hand.R"] = "hand.R",
+      ["thigh.L"] = "thigh.L", ["shin.L"] = "shin.L", ["foot.L"] = "foot.L", ["toe.L"] = "toe.L",
+      ["thigh.R"] = "thigh.R", ["shin.R"] = "shin.R", ["foot.R"] = "foot.R", ["toe.R"] = "toe.R",
+    },
+
+    -- Mixamo (Catherine): mixamorig:Hips ...
+    mixamo = {
+      prefix = "mixamorig:",
+      hips = "Hips", spine = "Spine", chest = "Spine1", upper_chest = "Spine2", neck = "Neck", head = "Head",
+      ["shoulder.L"] = "LeftShoulder", ["upper_arm.L"] = "LeftArm", ["forearm.L"] = "LeftForeArm", ["hand.L"] = "LeftHand",
+      ["shoulder.R"] = "RightShoulder", ["upper_arm.R"] = "RightArm", ["forearm.R"] = "RightForeArm", ["hand.R"] = "RightHand",
+      ["thigh.L"] = "LeftUpLeg", ["shin.L"] = "LeftLeg", ["foot.L"] = "LeftFoot", ["toe.L"] = "LeftToeBase",
+      ["thigh.R"] = "RightUpLeg", ["shin.R"] = "RightLeg", ["foot.R"] = "RightFoot", ["toe.R"] = "RightToeBase",
+    },
   },
 }
 
@@ -85,7 +146,7 @@ function rigs.apply(m, kind, places)
     if place or under then                 -- given a place, or following a parent that was
       place = place or {}
       local motion = {}
-      for k, v in pairs(joint.motion) do motion[k] = v end
+      for k, v in pairs(joint.motion or {}) do motion[k] = v end
       if place.min ~= nil then motion.min = place.min end
       if place.max ~= nil then motion.max = place.max end
       local opts = { pos = place.pos, turn = place.turn, motion = motion }

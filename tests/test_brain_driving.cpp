@@ -47,7 +47,7 @@ engine::RoadModel twoLanes() {
 // Places 0, 1 and 3 are 10 m, 60 m and 90 m along lane 0; place 2 is off the road.
 class TwoPlaces : public KerbLanes {
 public:
-    bool kerbLane(PlaceRef place, driving::PathPoint& out) const override {
+    bool kerbLane(PlaceRef place, Real, driving::PathPoint& out) const override {   // (a car's front at the point itself)
         if (place.id > 3) return false;
         out.path = engine::PathId(place.id == 2 ? 9u : 0u);
         out.along = place.id == 0 ? 10 : place.id == 3 ? 90 : 60;
@@ -113,7 +113,7 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     classes.add(car);
     d.setVehicleClasses(classes);
     const TwoPlaces lanes;
-    DrivingSkill skill(d, lanes, 0);
+    LaneDrivingSkill skill(d, lanes);
 
     Lab lab;
     CHECK(lab.ok);
@@ -145,7 +145,8 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     CHECK(d.endTrip(d.tripOf(seven)));
     skill.report(*lab.machine);
     lab.tick();
-    CHECK(lab.machine->counts().events == 1u);
+    // (2 since fluid days step 4: `ended_early`, and the walk it plans is begun within 100 m of its end, so `nearing`)
+    CHECK(lab.machine->counts().events == 2u);
     CHECK(lab.machine->counts().plans == 1u);   // (`ended_early` plans again, by the table)
     // a destination that is not on the road: no trip
     CHECK(!skill.beginTrip(carRef(7), who, place(0), place(2), 0));
@@ -196,7 +197,7 @@ TEST_CASE(brain_driving_skill_maps_onto_the_driving_call_for_call) {
     BrainTable lacking = lab.table;
     for (std::string& name : lacking.events)
         if (name == "cannot_park") name = "somewhere_else";
-    DrivingSkill other(d, lanes, 0);
+    LaneDrivingSkill other(d, lanes);
     CHECK(!other.bindEvents(lacking, &err));
     CHECK(err == "brain.lua: events has no `cannot_park`, which the driving reports");
 }

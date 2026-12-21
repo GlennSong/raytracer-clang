@@ -173,7 +173,6 @@ bool registerRoomFacts(FactRegistry& registry, std::vector<std::string>* problem
     reader.numbers.push_back(need(kNumberRoomToWaitInside, UnitFamily::Ratio));
     reader.numbers.push_back(need(kNumberRoomArrivalSlack, UnitFamily::Time));
     reader.numbers.push_back(need(kNumberRoomCyclesThrough, UnitFamily::Ratio));
-    reader.numbers.push_back(need(kNumberRoomAnotherWay, UnitFamily::Time));
     std::string why;
     if (!registry.addReader(reader, &why)) {
         ok = false;
@@ -185,10 +184,10 @@ bool registerRoomFacts(FactRegistry& registry, std::vector<std::string>* problem
 bool hasRoomStep(const FactRegistry& registry) { return registry.findReader(kRoomReaderName) != nullptr; }
 
 bool readRoomNumbers(const RuleSet& rules, RoomNumbers& out, std::string* why) {
-    constexpr std::size_t kCount = 8;
+    constexpr std::size_t kCount = 7;
     const char* names[kCount] = {kNumberStandstillGap,        kNumberAtLineWithin,      kNumberRoomThroughJunctions,
                                  kNumberRoomClearOfCrosswalk, kNumberRoomToWaitInside, kNumberRoomArrivalSlack,
-                                 kNumberRoomCyclesThrough,    kNumberRoomAnotherWay};
+                                 kNumberRoomCyclesThrough};
     double values[kCount] = {};
     for (std::size_t i = 0; i < kCount; ++i) {
         const Number* n = rules.findNumber(names[i]);
@@ -206,7 +205,6 @@ bool readRoomNumbers(const RuleSet& rules, RoomNumbers& out, std::string* why) {
     out.toWaitInside = values[4] != 0;
     out.arrivalSlack = static_cast<Real>(std::max(0.0, values[5]));
     out.cyclesThrough = static_cast<Real>(std::max(0.0, values[6]));
-    out.anotherWayAfter = static_cast<Real>(std::max(0.0, values[7]));
     return true;
 }
 
@@ -1138,6 +1136,21 @@ void RoomLedger::settle(const RoomWorld& world, std::vector<RoomSeat>& seats) {
                 a.at = plans.plans[a.plans[j]].junction;
             }
         }
+        // A RING OF WAITS BROKEN HERE (ADR-0705): granted, through its own junction only, into the lane measured.
+        if (!a.granted && r.forced) {
+            if (a.junctions == 0) {
+                const RoomAnswer m = measure(world, seat, cl.plan, noGrants_);
+                if (m.junctions > 0) a = m;
+            }
+            if (a.junctions > 0) {
+                a.granted = true;
+                a.junctions = 1;
+                a.refusal = RoomRefusal::None;
+                a.by = CarId();
+                ++counts_.forced;
+            }
+        }
+        r.forced = false;
         r.had = a.room;
         if (!a.granted) {
             r.state = RoomState::Refused;

@@ -8,7 +8,7 @@
 #include "../../engine/script_assets.h"   // loadScriptCode: travel.lua (ADR-0573)
 #include "scripting/travel_lua.h"
 #include "../../engine/scripting/script_vm.h"
-#include "../../log.h"     // the new driving's cars are entities (startDrivingV2)
+#include "../../log.h"     // the new driving's cars are entities (startDriving)
 #include "../../hash.h"   // lowbias32
 
 #include "../../profile.h"
@@ -71,7 +71,16 @@ constexpr Real kPedVisionHalfAngle = 1.2;  // ~69 deg to each side (wide periphe
 constexpr Real kPedMaxLateral = 1.6;       // furthest a walker leans off its path (m)
 // (...toward the road, only as far as the walk's own kerb allows: Agent::kerbRoom, #314. kPedRoadsideRoom, a 0.7 m
 // limit for every pavement from an assumed 1 m verge, went with it.)
-constexpr Real kPedLateralRate = 1.6;      // how fast that lean changes (m/s) — smooth, not a pop
+// THE STEP ASIDE FLOWS (#406): the lean moves at most at a stepping-aside pace, its speed eased in and out (1.6 m/s,
+// faster than walking, turned the body 49 degrees off its path whenever the lean changed, and the lean flipped every
+// think: the body swung left and right several times a second); the body turns toward its motion gently and no more
+// than about 17 degrees off its path
+constexpr Real kPedLateralRate = 0.6;      // the fastest the lean changes (m/s)
+constexpr Real kPedLateralAccel = 1.2;     // how quickly that sideways speed builds or dies (m/s^2)
+constexpr Real kPedLateralGain = 1.5;      // the sideways speed wanted per metre still to go (1/s)
+constexpr Real kPedFaceOffMax = 0.3;       // the furthest the body turns off its path (rad, ~17 degrees)
+constexpr Real kPedFaceTurnRate = 1.2;     // how fast it turns toward that (rad/s)
+constexpr Real kPedBodyTurnRate = 4.0;     // the fastest its body turns at all, a corner too (rad/s: 90 degrees in 0.4 s)
 constexpr Real kPedBodyMin = 0.5;          // hard floor: bodies never closer than this
 constexpr Real kPoleClearance = 0.7;       // a walker keeps its centre this far from a pole
 constexpr Real kPlayerClearance = 1.1;     // ...and this far from the PLAYER (a wide berth,
@@ -151,9 +160,11 @@ driving::VehicleClasses builtInDrivingClasses() {
     driving::VehicleClasses out;
     for (int s = 0; s < kFleetSize; ++s) {
         const VehicleBody& b = kFleet[s];
-        out.add(driving::deriveVehicleClass("fleet_slot_" + std::to_string(s), b.length, b.width,
-                                            b.length * driving::kUnknownWheelbaseShareOfLength,
-                                            driving::kUnknownMaxSteerDegrees));
+        driving::VehicleClass c = driving::deriveVehicleClass("fleet_slot_" + std::to_string(s), b.length, b.width,
+                                                              b.length * driving::kUnknownWheelbaseShareOfLength,
+                                                              driving::kUnknownMaxSteerDegrees);
+        c.height = b.height;
+        out.add(std::move(c));
     }
     return out;
 }
@@ -192,10 +203,10 @@ void CitySim::setRoads(std::shared_ptr<const engine::RoadModel> roads, std::stri
             walkKerbOff_[w] = static_cast<float>(stretch ? k.width * 0.5 : engine::roads::lanes::kWalkFromKerb);
         }
     }
-    if (!drivingV2_) return;
-    driving::VehicleClasses classes = drivingV2_->vehicleClasses();
-    drivingV2_.emplace(roads_.get());
-    drivingV2_->setVehicleClasses(std::move(classes));
+    if (!driving_) return;
+    driving::VehicleClasses classes = driving_->vehicleClasses();
+    driving_.emplace(roads_.get());
+    driving_->setVehicleClasses(std::move(classes));
 }
 
 // ---- THE WALK ROUTE (#306 piece 6, W3): where a walker on its route is, and how a route begins --------------------
@@ -258,34 +269,210 @@ Real CitySim::routeLeft(const Agent& a) const {
     return std::max(Real(0), left);
 }
 
-Vec2 CitySim::routePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
+// ROUND A HANDOVER between two walk steps, people cut across instead of walking to one step's end and stepping
+// sideways to the next one's start. A sidewalk's line ends where its kerb ends, but a corner's walk runs on the corner's
+// own curve, about 2.5 m to the side (ci_town, 2026-12-14), so walking to each end and hopping drew a loop at every
+// corner (Glenn: "the green agent line moving around in circles around the corners"). Over the last metres of one step,
+// the gap and the first metres of the next, a walker eases from the one line onto the other. Not onto or off a
+// crossing: a walker waits at the crossing's kerb end, and steps onto it from there.
+namespace {
+constexpr Real kHandoverEase = 2.0;     // m of each step eased over, at most (half a short step)
+constexpr Real kHandoverLeast = 0.3;    // m: a gap smaller than this is walked as it is
+}
+
+Vec2 CitySim::stepPoint(const Agent& a, int leg, Real d, Vec2* dir) const {
     const engine::LaneGraph& G = roads_->laneLevel;
     const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
     const Real along = std::fabs(s.to - s.from);
     const Real sgn = s.forward ? 1.0 : -1.0;
-    if (d <= along || leg + 1 >= static_cast<int>(a.route.steps.size())) {
-        const Real at = s.from + sgn * std::clamp(d, Real(0), along);
-        const Vec2 p = G.pointAt(s.walk, at);
+    const Real at = s.from + sgn * std::clamp(d, Real(0), along);
+    const Real w = G.walks[s.walk.index].length;
+    const Vec2 q0 = G.pointAt(s.walk, std::clamp(at - 0.75, Real(0), w)), q1 = G.pointAt(s.walk, std::clamp(at + 0.75, Real(0), w));
+    const Vec2 t = (q1 - q0) * sgn;
+    const Real l = t.length();
+    const Vec2 heading = l > 1e-6 ? t * (1.0 / l) : (dir && dir->length() > 0.5 ? *dir : Vec2(1, 0));
+    if (dir) *dir = heading;
+    Vec2 p = G.pointAt(s.walk, at);
+    const Real file = fileAt(a, leg, d);
+    if (file != 0) {
+        const Vec2 right(heading.y, -heading.x);
+        p = p + (stretchSide(a, leg) > 0 ? right * -1.0 : right) * file;
+    }
+    return p;
+}
+
+int8_t CitySim::stretchSide(const Agent& a, int leg) const {
+    if (leg < 0 || leg >= static_cast<int>(a.route.steps.size())) return 0;
+    const engine::roads::WalkStep& st = a.route.steps[static_cast<std::size_t>(leg)];
+    if (roads_->laneLevel.walks[st.walk.index].street == engine::kNoIndex) return 0;
+    const int8_t ws = st.walk.index < walkRoadSide_.size() ? walkRoadSide_[st.walk.index] : int8_t(0);
+    return static_cast<int8_t>(st.forward ? ws : -ws);
+}
+
+Real CitySim::fileAt(const Agent& a, int leg, Real d) const {
+    constexpr Real kFileEase = 4.0;   // m: over this much of a step's start and end a walker moves into its file (a
+                                      // metre across at most: a quarter of a metre sideways for each metre on)
+    const int8_t side = stretchSide(a, leg);
+    if (side == 0) return 0;
+    const engine::LaneGraph& G = roads_->laneLevel;
+    const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
+    const Real along = std::fabs(s.to - s.from);
+    const Real half = walkKerbOff_[s.walk.index];
+    const Real room = std::max(Real(0), half - kWalkerHalfAcross);
+    const Real file = std::clamp(walkerVerge(a) - half, -room, room);
+    // Kept whole where the step meets another stretch on the same side, or a corner it is handed over to (the
+    // handover eases the walker from where they are onto the corner's line in one move -- easing the file to the line
+    // first, then out again to a corner walk laid off it (#423), walked a jog toward the kerb and back). Eased out
+    // toward a crossing (walked on its line) or the road's other side.
+    const auto whole = [&](int k) {
+        if (stretchSide(a, k) == side) return true;
+        if (k < 0 || k >= static_cast<int>(a.route.steps.size())) return false;
+        const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(k)];
+        if (G.walks[n.walk.index].modelCrosswalk != engine::kNoIndex || stretchSide(a, k) != 0) return false;
+        const int lo = std::min(leg, k);
+        const engine::roads::WalkStep& x = a.route.steps[static_cast<std::size_t>(lo)];
+        const engine::roads::WalkStep& y = a.route.steps[static_cast<std::size_t>(lo + 1)];
+        return (G.pointAt(y.walk, y.from) - G.pointAt(x.walk, x.to)).length() >= kHandoverLeast;
+    };
+    const Real easeIn = whole(leg - 1) ? Real(1) : std::clamp(d / kFileEase, Real(0), Real(1));
+    const Real easeOut = whole(leg + 1) ? Real(1) : std::clamp((along - d) / kFileEase, Real(0), Real(1));
+    return file * std::min(easeIn, easeOut);
+}
+
+Real CitySim::handoverEase(const Agent& a, int leg) const {
+    const engine::LaneGraph& G = roads_->laneLevel;
+    const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
+    // (a crossing's: a metre at most, inside its stripes -- where a kerb's walk begins a little behind the crossing's
+    // end, walked square it turned back on itself)
+    constexpr Real kCrossingEase = 1.0;
+    const Real most = G.walks[s.walk.index].modelCrosswalk != engine::kNoIndex ? kCrossingEase : kHandoverEase;
+    return std::min(most, std::fabs(s.to - s.from) * 0.5);
+}
+
+void CitySim::dropCornerStubs(engine::roads::WalkRoute& route) const {
+    // A STUB: a corner step shorter than this (not a crossing, not a street's stretch), between two other steps whose ends lie off its own -- the short
+    // corner piece between a crossing's kerb end and the next sidewalk, 0.5-1.5 m long and 3-4 m from both (ci_town):
+    // walking it meant stepping 3 m sideways to it and 3 m back. The walker heads straight from the one to the other.
+    constexpr Real kStubShorter = 6.0;
+    if (route.steps.size() < 3) return;
+    const engine::LaneGraph& G = roads_->laneLevel;
+    std::vector<uint32_t> newIndex(route.steps.size(), 0);
+    std::vector<engine::roads::WalkStep> kept;
+    for (std::size_t k = 0; k < route.steps.size(); ++k) {
+        const engine::roads::WalkStep& st = route.steps[k];
+        const bool inner = k > 0 && k + 1 < route.steps.size();
+        const bool crossing = G.walks[st.walk.index].modelCrosswalk != engine::kNoIndex;
+        const bool stretch = G.walks[st.walk.index].street != engine::kNoIndex;
+        bool stub = inner && !crossing && !stretch && std::fabs(st.to - st.from) < kStubShorter;
+        if (stub) {
+            const engine::roads::WalkStep& p = kept.back();
+            const engine::roads::WalkStep& n = route.steps[k + 1];
+            const Real in = (G.pointAt(st.walk, st.from) - G.pointAt(p.walk, p.to)).length();
+            const Real out = (G.pointAt(n.walk, n.from) - G.pointAt(st.walk, st.to)).length();
+            stub = in >= kHandoverLeast || out >= kHandoverLeast;
+        }
+        newIndex[k] = static_cast<uint32_t>(kept.size());   // (a crossing never is one, so its index stays exact)
+        if (!stub) kept.push_back(st);
+    }
+    if (kept.size() == route.steps.size()) return;
+    for (engine::roads::WalkCrossing& c : route.crossings)
+        if (c.step < newIndex.size()) c.step = newIndex[c.step];
+    route.steps = std::move(kept);
+}
+
+// ...EASED ON AND OFF THE WALKS (Agent::leadFrom / leadTo): over its first leadInLen metres from where it stood, over
+// its last leadOutLen to where it is going, by smoothstep -- the walker's own way across a car park's aisle or a lawn
+Vec2 CitySim::routePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
+    const int steps = static_cast<int>(a.route.steps.size());
+    const bool in = leg == 0 && a.leadInLen > 0 && d < a.leadInLen;
+    const Real lastLen = leg == steps - 1 ? legLength(a, leg) : 0;
+    const bool out = leg == steps - 1 && a.leadOutLen > 0 && d > lastLen - a.leadOutLen;
+    if (!in && !out) return routeLinePoint(a, leg, d, dir);
+    const auto eased = [&](Real at) {
+        Vec2 p = routeLinePoint(a, leg, at, nullptr);
+        if (leg == 0 && a.leadInLen > 0 && at < a.leadInLen) {
+            const Real u = std::clamp(at / a.leadInLen, Real(0), Real(1)), w = u * u * (3 - 2 * u);
+            p = a.leadFrom + (p - a.leadFrom) * w;
+        }
+        if (leg == steps - 1 && a.leadOutLen > 0 && at > lastLen - a.leadOutLen) {
+            const Real u = std::clamp((at - (lastLen - a.leadOutLen)) / a.leadOutLen, Real(0), Real(1)), w = u * u * (3 - 2 * u);
+            p = p + (a.leadTo - p) * w;
+        }
+        return p;
+    };
+    const Vec2 p = eased(d);
+    if (dir) {
+        Vec2 base(1, 0);
+        routeLinePoint(a, leg, d, &base);
+        const Vec2 t = eased(d + 0.1) - eased(std::max(Real(0), d - 0.1));
+        *dir = t.length() > 1e-4 ? t * (1 / t.length()) : base;
+    }
+    return p;
+}
+
+Vec2 CitySim::routeLinePoint(const Agent& a, int leg, Real d, Vec2* dir) const {
+    const engine::LaneGraph& G = roads_->laneLevel;
+    const int steps = static_cast<int>(a.route.steps.size());
+    const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(leg)];
+    const Real along = std::fabs(s.to - s.from);
+    // THE HANDOVER this point is in, if any: between leg `h` and `h + 1`, `x` metres past leg h's end (below 0: still
+    // on it; past the gap: on the next)
+    int h = -1;
+    Real x = 0;
+    // (between the walker's own points, in their file: two stretches meeting square at a street corner meet on their
+    // lines, but a walker a metre in from the kerb turns that corner a metre in -- eased round it, not hooked)
+    const auto gapAfter = [&](int k) {   // (on the lines: what is walked across the join)
+        const engine::roads::WalkStep& p = a.route.steps[static_cast<std::size_t>(k)];
+        const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(k + 1)];
+        return (G.pointAt(n.walk, n.from) - G.pointAt(p.walk, p.to)).length();
+    };
+    const auto eased = [&](int k) {
+        if (gapAfter(k) >= kHandoverLeast) return true;
+        const engine::roads::WalkStep& p = a.route.steps[static_cast<std::size_t>(k)];
+        return (stepPoint(a, k + 1, 0, nullptr) - stepPoint(a, k, std::fabs(p.to - p.from), nullptr)).length() >= kHandoverLeast;
+    };
+    if (leg + 1 < steps && d > along - handoverEase(a, leg) && eased(leg)) {
+        h = leg;
+        x = d - along;
+    } else if (leg > 0 && d < handoverEase(a, leg) && eased(leg - 1)) {
+        h = leg - 1;
+        x = gapAfter(leg - 1) + d;
+    }
+    if (h >= 0) {
+        const Real gap = gapAfter(h);
+        const Real before = handoverEase(a, h), after = handoverEase(a, h + 1);
+        const Real hAlong = std::fabs(a.route.steps[static_cast<std::size_t>(h)].to - a.route.steps[static_cast<std::size_t>(h)].from);
+        // (`travelled` runs 0 .. span over the handover: the last `before` metres of the one line and the first `after`
+        // of the next are each walked evenly over it, and the walker is eased from the one to the other)
+        const Real span = std::max(gap + before + after, Real(1e-6));
+        const Real u = std::clamp((x + before) / span, Real(0), Real(1));
+        const Real w = u * u * (3 - 2 * u);   // (smoothstep: no kink where the easing begins or ends)
+        Vec2 da(1, 0), db(1, 0);
+        const Vec2 pa = stepPoint(a, h, hAlong - before + before * u, &da);
+        const Vec2 pb = stepPoint(a, h + 1, after * u, &db);
+        const Vec2 p = pa + (pb - pa) * w;
         if (dir) {
-            const Real w = G.walks[s.walk.index].length;
-            const Vec2 q0 = G.pointAt(s.walk, std::clamp(at - 0.75, Real(0), w)), q1 = G.pointAt(s.walk, std::clamp(at + 0.75, Real(0), w));
-            const Vec2 t = (q1 - q0) * sgn;
+            const Vec2 t = da * (1 - w) + db * w;
             const Real l = t.length();
-            *dir = l > 1e-6 ? t * (1.0 / l) : (dir->length() > 0.5 ? *dir : Vec2(1, 0));
+            *dir = l > 1e-6 ? t * (1.0 / l) : da;
         }
         return p;
     }
-    // across the gap to the next step's start
+    if (d <= along || leg + 1 >= steps) return stepPoint(a, leg, d, dir);
+    // across a small gap to the next step's start
     const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(leg + 1)];
     const Vec2 e = G.pointAt(s.walk, s.to), b = G.pointAt(n.walk, n.from);
     const Real gap = (b - e).length();
     const Real u = gap > 1e-6 ? std::clamp((d - along) / gap, Real(0), Real(1)) : 1.0;
     if (dir && gap > 1e-6) *dir = (b - e) * (1.0 / gap);
-    return e + (b - e) * u;
+    // (in the walker's file across the join, at each end's own: the steps' points are)
+    const Vec2 fe = stepPoint(a, leg, along, nullptr) - e, fb = stepPoint(a, leg + 1, 0, nullptr) - b;
+    return e + (b - e) * u + fe * (1 - u) + fb * u;
 }
 
 void CitySim::beginRoute(Agent& a, engine::roads::WalkRoute route) {
     a.route = std::move(route);
+    dropCornerStubs(a.route);
     a.leg = 0;
     a.distOnLeg = 0;
     a.speed = 0;
@@ -302,7 +489,7 @@ void CitySim::beginRoute(Agent& a, engine::roads::WalkRoute route) {
     a.tickFromHeading = a.heading;
 }
 
-bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
+bool CitySim::sendAgentTo(int agentIndex, Vec2 dest, const engine::StatedFrontage* fromAt, const engine::StatedFrontage* toAt) {
     if (agentIndex < 0 || agentIndex >= static_cast<int>(agents_.size()) || !roads_) return false;
     Agent& a = agents_[static_cast<std::size_t>(agentIndex)];
     engine::WalkPoint from, to;
@@ -328,8 +515,15 @@ bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
                          dest.y, why.c_str());
         return false;
     };
-    if (!onRoute(a) && !walkJoin(a.pos, from)) return refuse("where it stands joins no walk");
-    if (!walkJoin(dest, to)) return refuse("where it is going joins no walk");
+    const auto joinStated = [&](const engine::StatedFrontage* at, engine::WalkPoint& out) {
+        if (!at || !(at->onStreet() || at->onWalkway())) return false;
+        const engine::WalkJoin j = roads_->walkJoinOn(*at, walker_.open, &walkParts_);
+        if (!j.valid()) return false;
+        out = j.at;
+        return true;
+    };
+    if (!onRoute(a) && !joinStated(fromAt, from) && !walkJoin(a.pos, from)) return refuse("where it stands joins no walk");
+    if (!joinStated(toAt, to) && !walkJoin(dest, to)) return refuse("where it is going joins no walk");
     engine::roads::WalkRoute r = engine::roads::findWalkRoute(*roads_, walker_, from, to);
     // NOTHING has been changed yet, so a refusal leaves the agent its day.
     if (!r.found || r.steps.empty()) {
@@ -343,6 +537,18 @@ bool CitySim::sendAgentTo(int agentIndex, Vec2 dest) {
     a.tripGoal = walkPoints_.nearestNode(dest);
     const bool underWay = a.moving;
     const Vec2 was = a.pos;
+    // ON AND OFF THE WALKS: standing outdoors off them (a car just left, a bench), the walk eases on from there; going
+    // to a point off them (a car's door), it eases off to it -- within kLeadMost, never from indoors
+    {
+        const engine::LaneGraph& G = roads_->laneLevel;
+        const Vec2 start = G.pointAt(r.steps.front().walk, r.steps.front().from), end = G.pointAt(r.steps.back().walk, r.steps.back().to);
+        const Real inLen = (start - was).length(), outLen = (dest - end).length();
+        const bool standingOut = !underWay && !a.indoors && a.inCar < 0;
+        a.leadFrom = was;
+        a.leadInLen = standingOut && inLen > 0.3 && inLen <= kLeadMost ? static_cast<float>(inLen) : 0.0f;
+        a.leadTo = dest;
+        a.leadOutLen = outLen > 0.3 && outLen <= kLeadMost ? static_cast<float>(outLen) : 0.0f;
+    }
     beginRoute(a, std::move(r));
     if (underWay) a.tickFromPos = was;   // (a re-plan, not a placement: drawn on from where it was)
     // A DIRECTOR'S ERRAND OVERRIDES THE DAY: the reactive state and the day's label move with it (left Resting or AtHome,
@@ -377,12 +583,12 @@ uint32_t CitySim::nextCarNumber(engine::World& world) const {
     return next;
 }
 
-bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile, int cars,
+bool CitySim::startDriving(engine::World& world, const std::string& rulesFile, int cars,
                              const std::vector<int>& classOfSlot, std::string* report) {
     std::string why;
-    if (!drivingV2_ || !drivingV2_->roads()) why = "the new model has no road (see `lanegraph?`)";
+    if (!driving_ || !driving_->roads()) why = "the new model has no road (see `lanegraph?`)";
     else if (drivingHost_.active()) why = "the new model already runs on this level";
-    else if (!loadDrivingRules(rulesFile, *drivingV2_, &why)) why = "rule set refused: " + why;
+    else if (!loadDrivingRules(rulesFile, *driving_, &why)) why = "rule set refused: " + why;
     if (!why.empty()) {
         if (report) *report = why;
         return false;
@@ -390,14 +596,14 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // LANE CHANGES (sitting 5): routes plan them where the rule set has the lane change step to carry them out. On by
     // default since letting in, dropping back, the zipper at merges and parking on the same curve (ADR-0489 had them
     // opt-in); RT_LANE_CHANGES=0 turns them off: every route then keeps to lanes the car's own lane leads into.
-    driving::DrivingSettings settings = drivingV2_->settings();
+    driving::DrivingSettings settings = driving_->settings();
     const char* laneChanges = std::getenv("RT_LANE_CHANGES");
-    settings.laneChanges = drivingV2_->laneChangeStep() && !(laneChanges && std::string(laneChanges) == "0");
-    drivingV2_->setSettings(settings);
+    settings.laneChanges = driving_->laneChangeStep() && !(laneChanges && std::string(laneChanges) == "0");
+    driving_->setSettings(settings);
 
     // THE CARS THAT DRIVE ROUND FOR EVER (city_car.h CityCarRoams): each one entity, with nobody in it; where it is
     // comes from the driving once the hand-over has put it down.
-    const uint32_t classes = static_cast<uint32_t>(drivingV2_->vehicleClasses().size());
+    const uint32_t classes = static_cast<uint32_t>(driving_->vehicleClasses().size());
     for (int k = 0; k < cars; ++k) {
         CityCarBody body;
         body.id = nextCarNumber(world);
@@ -422,8 +628,8 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // from stop to stop, at the free-flow speed times the measured traffic factor, and every stop's wait) needs for the headway the service file asks
     // (city_driving.h busService), at most its cap; spread evenly round the line, each starting at its own stop. Drawn as
     // the fleet's bus (the slot whose class is "bus"). The hand-over runs them (DrivingHost).
-    const engine::RoadModel* model = drivingV2_->model();
-    const int busClass = drivingV2_->vehicleClasses().indexOf("bus");
+    const engine::RoadModel* model = driving_->model();
+    const int busClass = driving_->vehicleClasses().indexOf("bus");
     int busSlot = -1;
     for (std::size_t s = 0; s < classOfSlot.size() && busSlot < 0; ++s)
         if (classOfSlot[s] == busClass) busSlot = static_cast<int>(s);
@@ -434,7 +640,7 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
         legRoutes.resize(model->busLines.size());
         for (uint32_t li = 0; li < model->busLines.size(); ++li) {
             const engine::ModelBusLine& line = model->busLines[li];
-            const std::size_t n = line.stops.size();
+            const std::size_t n = line.calls.size();
             const BusService::Kind* kind = service.kindOf(line.kind);
             if (!kind) {
                 LOG_WARN << "[buses] line " << line.id << ": kind \"" << line.kind << "\" is not in the bus service file: no bus runs it";
@@ -443,13 +649,13 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
             Real loop = 0;
             bool drivable = true;
             for (std::size_t k = 0; k < n && drivable; ++k) {
-                const engine::KerbLanePlace a = model->busStopLane(line.stops[k]), b = model->busStopLane(line.stops[(k + 1) % n]);
+                const engine::KerbLanePlace a = model->busStopLane(model->stopOf(line, k)), b = model->busStopLane(model->stopOf(line, (k + 1) % n));
                 driving::PathPoint pa, pb;
                 pa.path = a.path;
                 pa.along = a.along;
                 pb.path = b.path;
                 pb.along = b.along;
-                const engine::roads::Route r = a.valid() && b.valid() ? drivingV2_->routeBetween(static_cast<uint32_t>(busClass), pa, pb)
+                const engine::roads::Route r = a.valid() && b.valid() ? driving_->routeBetween(static_cast<uint32_t>(busClass), pa, pb)
                                                                       : engine::roads::Route();
                 drivable = r.found;
                 loop += r.seconds * kind->trafficFactor + service.dwellSeconds;
@@ -492,10 +698,10 @@ bool CitySim::startDrivingV2(engine::World& world, const std::string& rulesFile,
     // THE PEOPLE ON THEM (ADR-0484): the timetable they are priced by, and who rides
     buses_.reset();
     brainRideEvents_.clear();
-    if (buses && model) buses_.build(*model, *drivingV2_, walker_.open, world);
+    if (buses && model) buses_.build(*model, *driving_, walker_.open, world);
     rebuildTransit();
     drivingHost_.setBusLegRoutes(std::move(legRoutes));
-    const std::string line = drivingHost_.begin(*drivingV2_, world, seed_);
+    const std::string line = drivingHost_.begin(*driving_, world, seed_);
     if (report) *report = line;
     return true;
 }
@@ -586,13 +792,13 @@ void CitySim::build(int pedCount, uint32_t seed) {
     if (roads_ && roads_->built) walkPoints_.build(*roads_, walker_.open, walkParts_);
     // THE NEW DRIVING MODEL STARTS OVER TOO (issue #284): the agents and vehicles it was handed are about to go. Its host
     // forgets them (seats kept would name new agents as the new model's and keep them from the old one), and the model
-    // is made afresh on the same road with the same vehicle classes: no cars, no trips, no rules until startDrivingV2.
-    if (drivingV2_) {
-        drivingV2_->attachMeasurements(nullptr);
-        driving::VehicleClasses classes = drivingV2_->vehicleClasses();
-        const engine::RoadModel* roads = drivingV2_->model();
-        drivingV2_.emplace(roads);
-        drivingV2_->setVehicleClasses(std::move(classes));
+    // is made afresh on the same road with the same vehicle classes: no cars, no trips, no rules until startDriving.
+    if (driving_) {
+        driving_->attachMeasurements(nullptr);
+        driving::VehicleClasses classes = driving_->vehicleClasses();
+        const engine::RoadModel* roads = driving_->model();
+        driving_.emplace(roads);
+        driving_->setVehicleClasses(std::move(classes));
     }
     drivingHost_.reset();
     buses_.reset();
@@ -730,7 +936,7 @@ void CitySim::build(int pedCount, uint32_t seed) {
 
 namespace {
 // ---- the population cache (CitySim::setPopulationCacheDir) --------------------------------------------
-constexpr uint32_t kPopulationFormat = 16;   // (16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
+constexpr uint32_t kPopulationFormat = 19;   // (19: cars with no kerb space near home hold a car park stall, ADR-0732; 18, 17: a house's first car stands in its own driveway, held once, ADR-0731; 16: a carless worker's job by bus with changes, the transit lines in the key, ADR-0574; 15: each household's cars drawn with it by its kind of home and dealt their kerb spaces, jobs by kind of work (roles.lua commute), ADR-0573; 14: homes, jobs and rests are spots on the road model's walks, not street-map nodes, #306; 13: no drivers -- the record keeps no mode or archetype, ADR-0463; 12: no buses, no towns -- the bus network's street networks -- and no bus commuters, ADR-0460; 11: a walker's job is in reach on foot, by train or by bus, its commute timed so; 10: roles from life stages and jobs, lodgers; 9: households in the dwellings, life stages decide who works; 8: place kinds from places.lua, not campus codes; 7: homes and jobs drawn by floor area; 6: garage stalls are bays) bump when assignPlaces' rules or this record change
 struct Fnv : engine::bundle::Fnv {
     void real(Real v) { const double d = static_cast<double>(v); pod(d); }
     void vec(const engine::Vec2& v) { real(v.x); real(v.y); }
@@ -839,6 +1045,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 a.household = static_cast<int32_t>(h);
                 a.age = r.age;
                 a.stage = static_cast<int8_t>(r.stage);
+                a.speedFactor = static_cast<float>(paceFactor(a.brain) * people_.paceAt(a.age));   // (age and gait, ADR-0727)
                 housemates[h].push_back({ai, r.group});
             }
         }
@@ -874,6 +1081,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 const Resident r = drawLodger(people_, a.brain * 0x2545F491u);
                 a.age = r.age;
                 a.stage = static_cast<int8_t>(r.stage);
+                a.speedFactor = static_cast<float>(paceFactor(a.brain) * people_.paceAt(a.age));   // (age and gait, ADR-0727)
             }
     }
     // THE CARS' KERB SPACES, DEALT WITH THE HOUSEHOLDS (ADR-0573): each household, in a seeded order, holds as many of
@@ -881,9 +1089,9 @@ void CitySim::assignPlaces(const PlaceMap& places) {
     // has cars, of those beside a lane every vehicle class drives; a car with none is not had. So the job draw below sees
     // the cars that will stand somewhere, and the brain stands each car in the space dealt here.
     const engine::RoadModel* carModel =
-        drivingV2_ && drivingV2_->model() && drivingHost_.active() ? drivingV2_->model() : nullptr;
+        driving_ && driving_->model() && drivingHost_.active() ? driving_->model() : nullptr;
     EveryClassParts everyClass;
-    if (carModel) everyClass.build(*drivingV2_, kKerbLaneEndMargin);
+    if (carModel) everyClass.build(*driving_, kKerbLaneEndMargin);
     const engine::RoadModel* frontModel = carModel ? carModel : roads_.get();
     const std::unordered_map<std::string, uint32_t> streetOf = frontModel ? streetIndex(*frontModel) : std::unordered_map<std::string, uint32_t>{};
     std::vector<engine::RoadFrontage> frontOf(places.places().size());
@@ -891,6 +1099,8 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         for (const Place& p : places.places()) frontOf[p.id] = placeFrontage(p, p.id, *frontModel, streetOf);
     {
         households_.carSpaces.assign(households_.households.size(), {});
+        households_.carDriveway.assign(households_.households.size(), -1);
+        households_.carStalls.assign(households_.households.size(), {});
         households_.carsAsked = 0;
         households_.carsNoSpace = 0;
         std::vector<std::size_t> order(households_.households.size());
@@ -903,6 +1113,7 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>> offered;
         using SpaceKey = std::tuple<uint32_t, int, uint32_t>;
         std::set<SpaceKey> held;
+        std::set<int> drivewaysHeld;   // (a house of several households: its driveway is the first one's)
         const BrainPeopleRules& parking = people_.brain;
         // (each kerb's spaces, and how many the households may hold of them: people.lua brain.parking residents_share)
         std::map<std::pair<uint32_t, int>, uint32_t> kerbLeft;
@@ -911,6 +1122,16 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             for (const engine::ModelKerbRun& run : carModel->kerbRuns) kerbTotal[{run.street.index, run.dir}] += run.count;
             for (const std::pair<const std::pair<uint32_t, int>, uint32_t>& kt : kerbTotal)
                 kerbLeft[kt.first] = static_cast<uint32_t>(std::floor(parking.parkingResidentsShare * kt.second + 1e-9));
+        }
+        // (each car park's stalls likewise: the residents' share of them, by the car park's site; ADR-0732)
+        std::map<std::pair<Real, Real>, uint32_t> parkLeft;
+        std::set<int> stallsHeld;
+        if (carModel) {
+            std::map<std::pair<Real, Real>, uint32_t> parkTotal;
+            for (const engine::ModelDriveway& d : carModel->driveways)
+                if (d.shared) ++parkTotal[{d.site.x, d.site.y}];
+            for (const auto& pt : parkTotal)
+                parkLeft[pt.first] = static_cast<uint32_t>(std::floor(parking.parkingResidentsShare * pt.second + 1e-9));
         }
         for (const std::size_t h : order) {
             Household& hh = households_.households[h];
@@ -922,6 +1143,16 @@ void CitySim::assignPlaces(const PlaceMap& places) {
             if (!carModel || hh.place == kNoPlace) {
                 households_.carsNoSpace += asked;
                 continue;
+            }
+            // ITS OWN DRIVEWAY first (ADR-0731): a house's lot grew one, beside a lane every class drives (one household
+            // to a house: nobody else holds it)
+            if (const int dw = carModel->drivewayAt(places.places()[hh.place].site); dw >= 0 && !drivewaysHeld.count(dw)) {
+                const engine::KerbLanePlace lane = carModel->drivewayLane(carModel->driveways[static_cast<std::size_t>(dw)]);
+                if (lane.valid() && everyClass.laneUsable(lane.path)) {
+                    households_.carDriveway[h] = dw;
+                    drivewaysHeld.insert(dw);
+                    if (++hh.cars >= asked) continue;
+                }
             }
             std::unordered_map<PlaceId, std::vector<engine::KerbSpaceNear>>::iterator it = offered.find(hh.place);
             if (it == offered.end()) {
@@ -944,6 +1175,23 @@ void CitySim::assignPlaces(const PlaceMap& places) {
                 held.insert(key);
                 households_.carSpaces[h].push_back(found);
                 if (++hh.cars >= asked) break;
+            }
+            // A CAR PARK'S STALL for the rest (ADR-0732): the nearest free ones within the walk (straight, the way round
+            // allowed for as spacesFor does), their car park's residents' share not yet held, its lanes in and out drivable
+            if (hh.cars < asked) {
+                const Vec2 site = places.places()[hh.place].site;
+                for (const int dw : carModel->sharedStallsNear(site, parking.parkingReach / parking.stallWalkDetour)) {
+                    if (stallsHeld.count(dw)) continue;
+                    const engine::ModelDriveway& d = carModel->driveways[static_cast<std::size_t>(dw)];
+                    uint32_t& left = parkLeft[{d.site.x, d.site.y}];
+                    if (left == 0) continue;
+                    const engine::KerbLanePlace in = carModel->drivewayLane(d), out = carModel->drivewayExitLane(d);
+                    if (!in.valid() || !out.valid() || !everyClass.laneUsable(in.path) || !everyClass.laneUsable(out.path)) continue;
+                    --left;
+                    stallsHeld.insert(dw);
+                    households_.carStalls[h].push_back(dw);
+                    if (++hh.cars >= asked) break;
+                }
             }
             households_.carsNoSpace += asked - hh.cars;
         }
@@ -1717,7 +1965,6 @@ void CitySim::assignPlaces(const PlaceMap& places) {
         }
     }
     assignSideJobs();     // the students' evening jobs (before the staffing: their shifts staff the place)
-    indexNightVenues();   // where the sleepers go out to (eveningVenue)
     indexVenueStaffing();   // ...and only to places somebody is working at
 }
 
@@ -1821,45 +2068,6 @@ CitySim::VenueStaffing CitySim::venueStaffing(Real clock) const {
         if (v.staffed >> hr & 1u) ++s.staffedNow;
     }
     return s;
-}
-
-void CitySim::indexNightVenues() {
-    nightVenues_.clear();
-    for (int vi = 0; vi < static_cast<int>(venues_.size()); ++vi) {
-        const Venue& v = venues_[static_cast<std::size_t>(vi)];
-        if (v.type != PlaceType::Restaurant && v.type != PlaceType::Bar && v.type != PlaceType::Club) continue;
-        const int64_t cx = static_cast<int64_t>(std::floor(v.door.x / 250.0)), cz = static_cast<int64_t>(std::floor(v.door.y / 250.0));
-        nightVenues_[(cx << 32) ^ (cz & 0xffffffff)].push_back(vi);
-    }
-}
-
-int CitySim::eveningVenue(const Agent& a, Real eveningStart) const {
-    Real ss = 0, se = 0;
-    if (sideShiftTonight(a, ss, se)) return a.sideVenue;   // a shift night: at the evening job
-    if (nightVenues_.empty() || walkPoints_.empty() || a.home < 0) return -1;
-    constexpr Real kReach = 1200.0;
-    const Vec2 p = a.homeDoor;
-    const Real at = std::fmod(eveningStart + 0.3, Real(24));
-    std::vector<std::pair<Real, int>> near;
-    const int64_t cx = static_cast<int64_t>(std::floor(p.x / 250.0)), cz = static_cast<int64_t>(std::floor(p.y / 250.0));
-    for (int64_t x = cx - 5; x <= cx + 5; ++x)
-        for (int64_t z = cz - 5; z <= cz + 5; ++z) {
-            auto it = nightVenues_.find((x << 32) ^ (z & 0xffffffff));
-            if (it == nightVenues_.end()) continue;
-            for (int vi : it->second) {
-                const Venue& v = venues_[static_cast<std::size_t>(vi)];
-                const Real d2 = (v.door - p).lengthSquared();
-                if (d2 > kReach * kReach || v.node == a.home || !v.openAt(at)) continue;
-                near.push_back({d2, vi});
-            }
-        }
-    if (near.empty()) return -1;
-    const std::size_t k = std::min<std::size_t>(6, near.size());
-    std::partial_sort(near.begin(), near.begin() + static_cast<long>(k), near.end());
-    const long night = static_cast<long>(std::floor((clockTotalHours_ - 12.0) / 24.0));
-    uint32_t h = a.brain * 0x2545F491u ^ static_cast<uint32_t>(night) * 0x9E3779B9u;
-    h ^= h >> 15; h *= 0x846ca68bU; h ^= h >> 16;
-    return near[h % k].second;
 }
 
 Ride CitySim::rideOf(int i) const {
@@ -1992,21 +2200,17 @@ Vec2 CitySim::idlePose(int node, uint32_t brain) const {
 // chosen once per trip and kept in outingTo (a trip resumed after a bus leg keeps it), the pick's venue, seat or
 // session held as the pickers hold them. -1: nothing to pick for this state (its target is fixed, or none was found).
 // The one chooser: the sim's own trips (startGoalTrip) and the brain's day (CityBrain, ADR-0491).
-int CitySim::choosePickedNode(Agent& a, int origin, const GoalState& s) {
-    const bool errandMenu = s.target == GoalTarget::Shop && catalog_.menu("errand");
-    if (!(s.target == GoalTarget::Outing || s.target == GoalTarget::Lunch || s.target == GoalTarget::Campus ||
-          s.target == GoalTarget::Activity || errandMenu)) {
+
+int CitySim::choosePickedNode(Agent& a, int origin, const GoalState& s, const ActivityScorer* scorer, std::string* why) {
+    const std::string want = goalWant(s);
+    // (the shop's errand only when the catalog has one: else the agent's own shop, a fixed target)
+    if (want.empty() || (s.target == GoalTarget::Shop && catalog_.find(want) < 0)) {
         a.tripVenue = -1;
         a.outingTo = -1;
         return -1;
     }
     if (a.outingTo >= 0) return a.outingTo;
-    const int chosen = s.target == GoalTarget::Outing ? pickOuting(a, origin)
-                       : errandMenu ? pickFromMenu(a, origin, *catalog_.menu("errand"))
-                       : s.target == GoalTarget::Lunch ? pickLunch(a, origin)
-                       : s.target == GoalTarget::Campus ? pickCampusBreak(a, origin)
-                       : !s.menu.empty() && catalog_.menu(s.menu) ? pickFromMenu(a, origin, *catalog_.menu(s.menu))
-                                                                  : pickActivity(a, origin, s);
+    const int chosen = chooseActivity(a, origin, want, scorer, why);
     a.outingTo = chosen;
     return chosen;
 }
@@ -2044,7 +2248,7 @@ int CitySim::restEvents(const Agent& a, const GoalState& s, GoalEvent (&out)[kRe
 // night's plan). The one reckoning of when a rest ends: the sim's own sleepers (goalThink) and the brain's (ADR-0496).
 // (The work window opens at departWorkHour -- the arrival less the trip -- and closes at departHome; before ADR-0496 a
 // sleeper at home woke at departWork, the arrival itself, and so left late by its whole trip.)
-Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s) const {
+Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s, bool noon) const {
     const Real dwell = a.restDwell > 0 ? a.restDwell : s.dwellHours;
     Real hoursUntil = kNeverWakes;
     if (dwell > 0) hoursUntil = std::max(Real(0), dwell - a.goalHours);
@@ -2056,8 +2260,8 @@ Real CitySim::hoursUntilRestEvent(const Agent& a, const GoalState& s) const {
     }
     Real eveStart = 0, eveEnd = 0;
     if (eveningPlan(a, eveStart, eveEnd)) hoursUntil = std::min(hoursUntil, ahead(inWindow(clockHours_, eveStart, eveEnd) ? eveEnd : eveStart));
-    const Real noon = ahead(12.0);
-    if (noon > 1e-6) hoursUntil = std::min(hoursUntil, noon);
+    const Real toNoon = ahead(12.0);
+    if (noon && toNoon > 1e-6) hoursUntil = std::min(hoursUntil, toNoon);
     return hoursUntil;
 }
 
@@ -2091,6 +2295,9 @@ void CitySim::setRail(const std::vector<engine::RailTrack>& tracks) {
 void CitySim::rebuildTransit() {
     transit_ = buses_.timetable();     // (the bus lines first: a line's index is its bus line's)
     trainRiders_.addTimetable(transit_);
+    // (each line's riders, by where it came from: ADR-0756)
+    ridersOfLine_.assign(transit_.lines.size(), &trainRiders_);
+    for (std::size_t l = 0; l < buses_.timetable().lines.size() && l < ridersOfLine_.size(); ++l) ridersOfLine_[l] = &buses_;
     transit_.linkTransfers(busService().changeWalkMetres);   // (where a rider can change lines, ADR-0574)
 }
 
@@ -2144,17 +2351,6 @@ engine::Vec2 CitySim::freeStandingSpot(const Agent& a, engine::Vec2 want,
     return roomiest;
 }
 
-// Somewhere NEAR to go next on an outing: an open park, cafe, store,
-// supermarket, restaurant or civic building within a short walk -- or just a
-// walk round the block (a random street corner 150-450 m off). Weighted so a
-// park or a coffee is likelier than the town hall; never straight back to
-// the stop just left. Sets a.tripVenue (-1 for the plain walk).
-int CitySim::pickOuting(Agent& a, int origin) {
-    // the role's own day out (roles.lua `outings`: a child's kid_outing), else the outing menu
-    const Menu* m = a.role < roles_.roles.size() ? catalog_.menu(roles_.roles[a.role].day.outingMenu) : nullptr;
-    if (!m) m = catalog_.menu("outing");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 // ---- THE CATALOG'S CHOOSER (activities framework, step A) --------------------------------------------------------
 
@@ -2170,6 +2366,50 @@ const std::string& CitySim::venueKindName(int venue) const {
         venueKindNamesFor_ = venuesVersion_;
     }
     return venueKindNames_[static_cast<std::size_t>(venue)];
+}
+
+bool CitySim::inPickPart(int node) const {
+    if (pickPart_ < 0 || node < 0 || node >= walkPoints_.nodeCount()) return true;
+    const int part = walkPoints_.part[static_cast<std::size_t>(node)];
+    return part < 0 || partGroup(part) == pickPart_;
+}
+
+int CitySim::partGroup(int part) const {
+    if (partGroupsFor_[0] != walkPoints_.part.size() || partGroupsFor_[1] != transit_.lines.size()) {
+        int parts = 0;
+        for (const int pt : walkPoints_.part) parts = std::max(parts, pt + 1);
+        std::vector<int> up(static_cast<std::size_t>(parts));
+        for (int i = 0; i < parts; ++i) up[static_cast<std::size_t>(i)] = i;
+        const std::function<int(int)> root = [&](int x) {
+            while (up[static_cast<std::size_t>(x)] != x) x = up[static_cast<std::size_t>(x)] = up[static_cast<std::size_t>(up[static_cast<std::size_t>(x)])];
+            return x;
+        };
+        for (const TransitTimetable::Line& line : transit_.lines) {
+            int first = -1;
+            for (const TransitTimetable::Stop& stop : line.stops) {
+                const int node = walkPoints_.nearestNode(stop.wait);
+                const int pt = node >= 0 ? walkPoints_.part[static_cast<std::size_t>(node)] : -1;
+                if (pt < 0) continue;
+                if (first < 0) first = pt;
+                else up[static_cast<std::size_t>(root(pt))] = root(first);
+            }
+        }
+        partGroups_.assign(static_cast<std::size_t>(parts), 0);
+        for (int i = 0; i < parts; ++i) partGroups_[static_cast<std::size_t>(i)] = root(i);
+        partGroupsFor_[0] = walkPoints_.part.size();
+        partGroupsFor_[1] = transit_.lines.size();
+    }
+    return part >= 0 && part < static_cast<int>(partGroups_.size()) ? partGroups_[static_cast<std::size_t>(part)] : part;
+}
+
+const CitySim::KindVenues* CitySim::venuesOfKind(const std::string& kind) const {
+    if (venuesByKindFor_ != venuesVersion_) {
+        venuesByKind_.clear();
+        for (int i = 0; i < static_cast<int>(venues_.size()); ++i) venuesByKind_[venueKindName(i)].venues.push_back(i);
+        venuesByKindFor_ = venuesVersion_;
+    }
+    const std::unordered_map<std::string, KindVenues>::const_iterator it = venuesByKind_.find(kind);
+    return it == venuesByKind_.end() ? nullptr : &it->second;
 }
 
 void CitySim::withinReach(CellIndex& index, uint64_t version, int count, const std::function<Vec2(int)>& at, Vec2 here,
@@ -2228,7 +2468,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
     if (di < 0 || di >= static_cast<int>(catalog_.defs.size()) || walkPoints_.empty()) return -1;
     const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(di)];
     const Real h = clockHours_;
-    if (!hourIn(h, d.hourLo, d.hourHi)) return -1;
+    if (!hourIn(h, d.hourLo, d.hourHi) && !(d.anyHourByName && di == choosingNamed_)) return -1;
     if (d.bringOwnEighths > 0 && static_cast<int>((a.brain >> 13) & 7u) < d.bringOwnEighths) return -1;
     if (d.inShift && !inWindow(clockHours_, departWorkHour(a), a.departHome)) return -1;
     const int fromNode = d.fromHome && a.home >= 0 && a.home < walkPoints_.nodeCount() ? a.home : origin;
@@ -2252,7 +2492,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                             [&](int i) { return areas_[static_cast<std::size_t>(i)].center; }, here, d.distHi, nearAreas);
                 for (int ai : nearAreas)
                     if (const ActivityArea& ar = areas_[static_cast<std::size_t>(ai)]; ar.kind == k && (ar.tags & d.tags) == d.tags &&
-                        (ar.center - here).lengthSquared() <= d.distHi * d.distHi) { if (count) *count += 1; }
+                        (ar.center - here).lengthSquared() <= d.distHi * d.distHi && inPickPart(ar.node)) { if (count) *count += 1; }
                 return -1;
             }
             const int ai = joinSession(a, di, here, d.distLo, d.distHi, d.nearest);
@@ -2281,7 +2521,8 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
                         [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
             for (int si : near)
                 if (const ActivitySpot& sp = seats_[static_cast<std::size_t>(si)];
-                    spotFree(si) && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude)) {
+                    spotFree(si) && (q.kinds & spotKindBit(sp.kind)) && (sp.tags & q.tags) == q.tags && !(sp.tags & q.exclude) &&
+                    inPickPart(sp.node)) {
                     const Real d2 = (sp.pos - here).lengthSquared();
                     if (d2 >= q.minDist * q.minDist && d2 <= q.maxDist * q.maxDist) ++n;
                 }
@@ -2303,13 +2544,25 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         bool sideSite = false;
         for (const std::string& k : d.sites) sideSite = sideSite || k == "side_job";
         const int sideTonight = sideSite && sideShiftTonight(a, ss, se) && inWindow(h, ss - 1.0, se) ? a.sideVenue : -1;
-        std::vector<int> near;
-        withinReach(venueIndex_, venuesVersion_, static_cast<int>(venues_.size()),
-                    [&](int i) { return walkPoints_.nodes[static_cast<std::size_t>(venues_[static_cast<std::size_t>(i)].node)]; },
-                    here, d.distHi, near);
+        // (the venues of the row's kinds within reach, by kind: ascending, as one scan of every venue gave them)
+        std::vector<int> near, ofKind;
+        for (const std::string& k : d.sites) {
+            const KindVenues* kv = venuesOfKind(k);
+            if (!kv) continue;
+            withinReach(kv->index, venuesVersion_, static_cast<int>(kv->venues.size()),
+                        [&](int j) {
+                            return walkPoints_.nodes[static_cast<std::size_t>(venues_[static_cast<std::size_t>(kv->venues[static_cast<std::size_t>(j)])].node)];
+                        },
+                        here, d.distHi, ofKind);
+            for (int j : ofKind) near.push_back(kv->venues[static_cast<std::size_t>(j)]);
+        }
+        if (sideTonight >= 0) near.push_back(sideTonight);
+        std::sort(near.begin(), near.end());
+        near.erase(std::unique(near.begin(), near.end()), near.end());
         for (int i : near) {
             const Venue& v = venues_[static_cast<std::size_t>(i)];
-            if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h))) continue;
+            if (i == prevVenue || v.node == origin || (i != sideTonight && !v.openAt(h)) || !inPickPart(v.node)) continue;
+            if (i != sideTonight && choosing_ && choosing_->leftLately(a, v.place)) continue;   // (not back so soon)
             const std::string& vk = venueKindName(i);
             bool want = i == sideTonight;
             for (const std::string& k : d.sites) want = want || k == vk;
@@ -2317,6 +2570,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
             const Real d2 = (walkPoints_.nodes[static_cast<std::size_t>(v.node)] - here).lengthSquared();
             if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi) continue;
             cand.push_back({d2, i});
+            if (countOnly) break;   // (asked only whether the row has a site: the first answers it, ADR-0694)
         }
         if (countOnly) { if (count) *count += static_cast<int>(cand.size()); }
         else if (!cand.empty()) {
@@ -2340,7 +2594,7 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
         for (int tries = 0; tries < 48; ++tries) {
             const int cand = static_cast<int>(rnd() % static_cast<uint32_t>(n));
             const Real d2 = (walkPoints_.nodes[static_cast<std::size_t>(cand)] - here).lengthSquared();
-            if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi) continue;
+            if (d2 < d.distLo * d.distLo || d2 > d.distHi * d.distHi || !inPickPart(cand)) continue;
             a.tripActivity = di;   // (every spot is on a walk)
             return cand;
         }
@@ -2348,58 +2602,128 @@ int CitySim::tryActivity(Agent& a, int origin, int di, int prevVenue, bool count
     return -1;
 }
 
-int CitySim::pickFromMenu(Agent& a, int origin, const Menu& m) {
+const std::string& CitySim::roleName(const Agent& a) const {
+    static const std::string none;
+    return a.role < roles_.roles.size() ? roles_.roles[a.role].name : none;
+}
+
+bool CitySim::rowFor(const Agent& a, const ActivityDef& d) const {
+    const std::string& role = roleName(a);
+    for (const std::string& r : d.notForRoles)
+        if (r == role) return false;
+    if (d.forRoles.empty()) return true;
+    for (const std::string& r : d.forRoles)
+        if (r == role) return true;
+    return false;
+}
+
+int CitySim::chooseActivity(Agent& a, int origin, const std::string& want, const ActivityScorer* scorer, std::string* why) {
     const int prev = a.tripVenue;
     a.tripVenue = -1;
     a.tripActivity = -1;
     releaseSeat(a);
     if (walkPoints_.empty() || origin < 0 || origin >= walkPoints_.nodeCount()) return -1;
-    const MenuBand* band = nullptr;
-    for (const MenuBand& b : m.bands)
-        if (hourIn(clockHours_, b.hourLo, b.hourHi)) { band = &b; break; }
-    if (!band) return -1;
-    // FIRST: tried in order, each with its chance
-    for (const MenuEntry& e : band->first) {
-        if (static_cast<Real>(rnd() % 1000u) >= e.chance * 1000.0) continue;
-        const int node = tryActivity(a, origin, catalog_.find(e.activity), prev, false, nullptr);
-        if (node >= 0) return node;
+    // ONLY PLACES THEY CAN GET TO (ADR-0696): without a way out of their part of the walks, places in it
+    struct PartFor {
+        int& part;
+        ~PartFor() { part = -1; }
+    } partFor{pickPart_};
+    struct ChoosingFor {
+        const ActivityScorer*& by;
+        ~ChoosingFor() { by = nullptr; }
+    } choosingFor{choosing_};
+    choosing_ = scorer;
+    struct NamedFor {
+        int& row;
+        ~NamedFor() { row = -1; }
+    } namedFor{choosingNamed_};
+    pickPart_ = scorer && !scorer->leavesPart(a) && walkPoints_.part[static_cast<std::size_t>(origin)] >= 0
+                    ? partGroup(walkPoints_.part[static_cast<std::size_t>(origin)])
+                    : -1;
+    // WHICH ROWS: theirs to take, serving the want
+    const int named = catalog_.find(want);
+    choosingNamed_ = named;
+    std::vector<int> rows;
+    for (int di = 0; di < static_cast<int>(catalog_.defs.size()); ++di) {
+        const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(di)];
+        if (!rowFor(a, d)) continue;
+        if (named >= 0) {
+            if (di != named) continue;
+        } else if (!d.first) {
+            bool serves = false;
+            for (const std::pair<std::string, double>& r : d.refills)
+                serves = serves || (r.second > 0 && (want == "any" || r.first == want));
+            if (!serves) continue;
+        }
+        rows.push_back(di);
     }
-    // THEN a weighted pick: a per-site activity weighs as much again for every site it could go to
-    std::vector<std::pair<Real, int>> cum;   // cumulative weight -> entry
-    Real total = 0;
-    for (std::size_t k = 0; k < band->pick.size(); ++k) {
-        const MenuEntry& e = band->pick[k];
-        const int di = catalog_.find(e.activity);
-        if (di < 0) continue;
+    // FIRST: a row that is taken whenever it has a site for them (an evening shift on a shift night)
+    for (int di : rows)
+        if (catalog_.defs[static_cast<std::size_t>(di)].first) {
+            const int node = tryActivity(a, origin, di, prev, false, nullptr);
+            if (node >= 0) {
+                if (why) *why = "want " + want + ": first " + catalog_.defs[static_cast<std::size_t>(di)].name;
+                return node;
+            }
+        }
+    // THEN WEIGHED: the rows with a site, each by the scorer (a per-site row once for every site), one drawn by weight
+    std::vector<int> open;
+    for (int di : rows) {
+        if (catalog_.defs[static_cast<std::size_t>(di)].first) continue;
         int n = 0;
         tryActivity(a, origin, di, prev, true, &n);
         if (n <= 0) continue;
-        const Real w = e.weight * (catalog_.defs[static_cast<std::size_t>(di)].perSite ? n : 1);
-        if (w <= 0) continue;
-        total += w;
+        open.push_back(di);
+    }
+    if (open.empty()) {
+        if (why) *why = "want " + want + ": " + std::to_string(rows.size()) + " rows, none with a site now";
+        return -1;
+    }
+    std::vector<double> w;
+    if (scorer && scorer->weighs()) {
+        scorer->score(a, want, open, w);
+    } else {
+        w.assign(open.size(), 0.0);
+        for (std::size_t k = 0; k < open.size(); ++k) {
+            for (const std::pair<std::string, double>& r : catalog_.defs[static_cast<std::size_t>(open[k])].refills) w[k] += r.second;
+            if (open[k] == named) w[k] = std::max(w[k], 1.0);
+        }
+    }
+    std::vector<std::pair<Real, int>> cum;   // cumulative weight -> index into open
+    Real total = 0;
+    for (std::size_t k = 0; k < open.size(); ++k) {
+        if (k >= w.size() || !(w[k] > 0)) continue;
+        total += w[k];   // (one offer, however many sites: which cafe is the row's own pick, not more coffee)
         cum.push_back({total, static_cast<int>(k)});
     }
-    if (cum.empty()) return -1;
+    if (why) {
+        *why = "want " + want + ":";
+        char b[96];
+        for (std::size_t k = 0; k < open.size(); ++k) {
+            std::snprintf(b, sizeof b, " %s %.3g", catalog_.defs[static_cast<std::size_t>(open[k])].name.c_str(), k < w.size() ? w[k] : 0.0);
+            *why += b;   // (no count of sites: a row's places are counted only to the first, ADR-0694)
+        }
+    }
+    if (cum.empty()) {
+        if (why) *why += " -> nothing weighs";
+        return -1;
+    }
     const Real roll = static_cast<Real>(rnd() % 100000u) / 100000.0 * total;
     std::size_t at = 0;
     while (at + 1 < cum.size() && roll > cum[at].first) ++at;
-    // the chosen one, then (if its site has gone) the others in order
+    // the drawn one, then (if its site has gone) the others in order
     for (std::size_t t = 0; t < cum.size(); ++t) {
-        const MenuEntry& e = band->pick[static_cast<std::size_t>(cum[(at + t) % cum.size()].second)];
-        const int node = tryActivity(a, origin, catalog_.find(e.activity), prev, false, nullptr);
-        if (node >= 0) return node;
+        const int di = open[static_cast<std::size_t>(cum[(at + t) % cum.size()].second)];
+        const int node = tryActivity(a, origin, di, prev, false, nullptr);
+        if (node >= 0) {
+            if (why) *why += " -> " + catalog_.defs[static_cast<std::size_t>(di)].name;
+            return node;
+        }
     }
+    if (why) *why += " -> no site left";
     return -1;
 }
 
-// A STUDENT'S BREAK between classes (campus milestone 4): a session in the
-// library, a sit on a bench on the quad or a bleacher by the pitch, a walk
-// across the quad -- and at midday, lunch out like anyone. Sets tripVenue or
-// tripSeat; -1 = no stop (the table's NoRoute row: straight back to class).
-int CitySim::pickCampusBreak(Agent& a, int origin) {
-    const Menu* m = catalog_.menu("student_break");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 int CitySim::pickCampusSeat(Agent& a, Vec2 here) {
     // a free seat on the campus (within 120 m of the quad or the field: tagSpots), one of the nearest six to here
@@ -2474,24 +2798,66 @@ void CitySim::assignStudents(const PlaceMap& places) {
     }
 }
 
-// Lunch OUT: a walker at work, in its shift, goes to one of the few nearest
-// open cafes or restaurants. About three in eight brought lunch and stay in;
-// a car commuter stays in too (its car is parked at work -- a lunch trip
-// would drive it round the block). -1 = no trip (the table's NoRoute row).
-int CitySim::pickLunch(Agent& a, int origin) {
-    const Menu* m = catalog_.menu("lunch");
-    return m ? pickFromMenu(a, origin, *m) : -1;
-}
 
 // WHERE A WALKER ON ITS ROUTE STANDS (W3): on its step's walk at the metres walked (LaneGraph::pointAt), at the walk's
 // own height (heightAt), facing the way it walks; on a street's walk, in its own file across the walk -- its distance in
 // from the kerb as before, walkerVerge, measured from the walk's middle (the sidewalk's), eased in over the first and last
 // metres of the step so the file is taken up and given back without a jump; between two steps, across the short gap
 // from one walk's end to the next walk's start. (The old step's links, its corner curves and its stop lines are gone.)
+bool CitySim::onCrossingNow(const Agent& a, Real d) const {
+    // (on a crossing's step, or within a few metres of one: the handover onto it and off it)
+    constexpr Real kNear = 3.0;
+    const engine::LaneGraph& G = roads_->laneLevel;
+    const auto crossing = [&](int k) {
+        return k >= 0 && k < static_cast<int>(a.route.steps.size()) &&
+               G.walks[a.route.steps[static_cast<std::size_t>(k)].walk.index].modelCrosswalk != engine::kNoIndex;
+    };
+    if (crossing(a.leg)) return true;
+    if (crossing(a.leg + 1) && legLength(a, a.leg) - d < kNear) return true;
+    return crossing(a.leg - 1) && d < kNear;
+}
+
+Vec2 CitySim::roundCars(Vec2 p, Vec2 dir) const {
+    // Clear of a car's body by half a walker and a little; eased in over this much to its side, so nobody jumps.
+    constexpr Real kClear = kWalkerHalfAcross + 0.25;
+    constexpr Real kEase = 1.5;
+    constexpr Real kAcross = 0.5;   // (sine of the angle between the walker's way and the car: above it, crossing it)
+    if (!driving_ || !driving_->roads()) return p;
+    const engine::LaneGraph& roads = *driving_->roads();
+    const driving::VehicleClasses& classes = driving_->vehicleClasses();
+    for (const driving::Car& c : driving_->cars()) {
+        if (!c.path.valid() || c.vehicleClass >= classes.size()) continue;
+        const driving::CarPose pose = driving::carPose(roads, classes, driving_->ruleSet(), c);
+        const driving::PlanBody b = driving::planBody(c.id, pose, classes.at(c.vehicleClass).length, classes.at(c.vehicleClass).width);
+        const Real dx = p.x - b.x, dz = p.y - b.z;
+        if (dx * dx + dz * dz > 100.0) continue;   // (no car body reaches 10 m from its middle)
+        const Real s = dx * b.ux + dz * b.uz;     // along the car, + toward its front
+        const Real l = -dx * b.uz + dz * b.ux;    // across it, signed
+        const Real endAt = b.halfLength + kClear;
+        const Real side = b.halfWidth + kClear;
+        const Real dirAlong = dir.x * b.ux + dir.y * b.uz, dirAcross = -dir.x * b.uz + dir.y * b.ux;
+        if (std::fabs(dirAcross) >= kAcross) {
+            // Crossing the car: round its end. WHICH end is read off the walker's way, not where they are -- the end
+            // nearer to where their line crosses the car's middle line -- so it holds over the whole pass (the end
+            // nearer the walker flipped as they passed a car standing square across the way: a 3 m jump).
+            if (std::fabs(s) >= endAt || std::fabs(l) >= side + kEase) continue;
+            const Real sLine = s + (-l / dirAcross) * dirAlong;
+            const Real u = std::clamp((side + kEase - std::fabs(l)) / kEase, Real(0), Real(1));
+            const Real w = u * u * (3 - 2 * u);
+            p = p + Vec2(b.ux, b.uz) * (((sLine >= 0 ? endAt : -endAt) - s) * w);
+        } else {
+            // Walking along it: round its side, the side their line is on.
+            if (std::fabs(l) >= side || std::fabs(s) >= endAt + kEase) continue;
+            const Real u = std::clamp((endAt + kEase - std::fabs(s)) / kEase, Real(0), Real(1));
+            const Real w = u * u * (3 - 2 * u);
+            p = p + Vec2(-b.uz, b.ux) * (((l >= 0 ? side : -side) - l) * w);
+        }
+    }
+    return p;
+}
+
 void CitySim::refreshPose(Agent& a) const {
     if (!onRoute(a) || !roads_) return;
-    constexpr Real kFileEase = 4.0;   // m: over this much of a step's start and end a walker moves into its file (a
-                                      // metre across at most: a quarter of a metre sideways for each metre on)
     const engine::LaneGraph& G = roads_->laneLevel;
     const engine::roads::WalkStep& s = a.route.steps[static_cast<std::size_t>(a.leg)];
     const Real along = std::fabs(s.to - s.from);
@@ -2506,25 +2872,20 @@ void CitySim::refreshPose(Agent& a) const {
         const int8_t ws = s.walk.index < walkRoadSide_.size() ? walkRoadSide_[s.walk.index] : int8_t(0);
         side = static_cast<int8_t>(s.forward ? ws : -ws);
         if (side != 0) {
-            // its line's distance from its kerb, and on a street's stretch the walker's own file across it (a corner walk
-            // is walked on its line)
-            const Real half = walkKerbOff_[s.walk.index];
-            const Real room = std::max(Real(0), half - kWalkerHalfAcross);
-            const bool stretch = G.walks[s.walk.index].street != engine::kNoIndex;
-            const Real file = stretch ? std::clamp(walkerVerge(a) - half, -room, room) : Real(0);   // + away from the road
-            const Real ease = std::clamp(std::min(d, along - d) / kFileEase, Real(0), Real(1));
-            const Vec2 right(dir.y, -dir.x);
-            const Vec2 away = side > 0 ? right * -1.0 : right;
-            p = p + away * (file * ease);
-            // ...and how far it may lean toward the road: to the walk's kerb edge, less half a body
-            kerbRoom = std::max(Real(0), half + file * ease - kWalkerHalfAcross);
+            // (the file is in the route point: here only how far the walker may lean toward the road -- to the walk's
+            // kerb edge, less half a body)
+            kerbRoom = std::max(Real(0), walkKerbOff_[s.walk.index] + fileAt(a, a.leg, d) - kWalkerHalfAcross);
         }
     } else if (a.leg + 1 < static_cast<int>(a.route.steps.size())) {
         const engine::roads::WalkStep& n = a.route.steps[static_cast<std::size_t>(a.leg + 1)];
         const Real gap = std::max(Real(1e-6), legLength(a, a.leg) - along);
         const Real u = std::clamp((d - along) / gap, Real(0), Real(1));
         height = G.heightAt(s.walk, s.to) * (1.0 - u) + G.heightAt(n.walk, n.from) * u;
+        if (stretchSide(a, a.leg) != 0 && stretchSide(a, a.leg + 1) == stretchSide(a, a.leg)) side = stretchSide(a, a.leg);
     }
+    // ROUND A CAR STANDING ACROSS THE WAY (Glenn, 2026-12-13: "the agent walked through the car"): on a crossing, or
+    // stepping on or off one, a car whose body lies on the walker's line is walked round -- eased to its nearer end.
+    if (onCrossingNow(a, d)) p = roundCars(p, dir);
     a.pos = p;
     a.heading = dir;
     a.roadSide = side;
@@ -2571,9 +2932,9 @@ CitySim::CrossingGate CitySim::crossingGate(const Agent& a, Real target) const {
     gate.crossing = nextCrossing(a);
     if (!gate.crossing.found || gate.crossing.toHold < 0) return gate;
     const engine::ModelCrosswalk* c = roads_->crosswalk(gate.crossing.crosswalk);
-    const driving::WalkSignal ws = drivingV2_ && drivingV2_->lightsRun()
-                                       ? driving::walkAtCrosswalk(drivingV2_->rightOfWay(), gate.crossing.crosswalk,
-                                                                  drivingV2_->clockSeconds())
+    const driving::WalkSignal ws = driving_ && driving_->lightsRun()
+                                       ? driving::walkAtCrosswalk(driving_->rightOfWay(), gate.crossing.crosswalk,
+                                                                  driving_->clockSeconds())
                                        : driving::WalkSignal::None;
     bool go = false;
     if (c && c->control == engine::CrosswalkControl::Lights && ws != driving::WalkSignal::None) {
@@ -2828,13 +3189,20 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
     // (ADR-0616: serially, after the tick's phases; no plan reads it -- in the world's seconds, the clock the ground
     //  soaks and dries by, so a person wets as the street does: #377 review 6)
     stepWetness(hoursPerSecond > 0.0 ? simDt * hoursPerSecond * 3600.0 : simDt);   // (a held clock: the weather's 1:1)
-    // THE NEW DRIVING MODEL (#234), after the old one: it drives the cars handed to it (and its hand-over copies where
-    // each is into its agent); with none handed over it ticks an empty world.
-    if (drivingV2_) {
-        if (beforeDriving_) beforeDriving_(*drivingV2_);   // (where the cars physics carries really are: ADR-0447)
-        if (drivingV2_->thingStep()) {   // (what stands on the roads: ADR-0451)
+    // THE DRIVING (#234), after the people: it drives the cars handed to it (and its hand-over copies where each is into
+    // its agent); with none handed over it ticks an empty world.
+    if (driving_) {
+        {   // (walkers waiting at a kerb call the lights that answer the traffic: ADR-0729)
+            std::vector<uint32_t> waiting;
+            for (const Agent& a : agents_)
+                if (a.moving && a.crosswalkAt >= 0 && !a.onCrosswalk) waiting.push_back(static_cast<uint32_t>(a.crosswalkAt));
+            std::sort(waiting.begin(), waiting.end());
+            waiting.erase(std::unique(waiting.begin(), waiting.end()), waiting.end());
+            driving_->setWalkCalls(std::move(waiting));
+        }
+        if (driving_->thingStep()) {   // (what stands on the roads: ADR-0451)
             thingsForDriving(thingsScratch_);
-            drivingV2_->setThingsOnRoad(thingsScratch_);
+            driving_->setThingsOnRoad(thingsScratch_);
         }
         if (drivingHost_.active()) {
             // (the buses' far tier on the brain's near ring round the player, ADR-0574)
@@ -2844,9 +3212,9 @@ void CitySim::step(Real dt, Real hoursPerSecond) {
             tier.promote = pedPromoteRadius;
             tier.demote = pedDemoteRadius;
             drivingHost_.setBusTier(tier, buses_.any() ? &buses_.timetable() : nullptr);
-            drivingHost_.tick(*drivingV2_, simDt);
+            drivingHost_.tick(*driving_, simDt);
         }
-        else drivingV2_->tick(simDt);
+        else driving_->tick(simDt);
     }
     // THE PEOPLE ON THE BUSES (ADR-0484), after the buses moved: on and off at the stops the buses stand at, reported to
     // the brain
@@ -2938,7 +3306,8 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
                 [&](int i) { return seats_[static_cast<std::size_t>(i)].pos; }, here, q.maxDist, near);
     for (int i : near) {
         const ActivitySpot& s = seats_[static_cast<std::size_t>(i)];
-        if (!spotFree(i) || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude)) continue;
+        if (!spotFree(i) || !(q.kinds & spotKindBit(s.kind)) || (s.tags & q.tags) != q.tags || (s.tags & q.exclude) ||
+            !inPickPart(s.node)) continue;
         const Real d2 = (s.pos - here).lengthSquared();
         if (d2 < q.minDist * q.minDist || d2 > q.maxDist * q.maxDist) continue;
         c.push_back({d2, i});
@@ -2951,19 +3320,6 @@ int CitySim::pickSpot(Agent& a, Vec2 here, const ActivityQuery& q) {
     return pick;
 }
 
-int CitySim::pickActivity(Agent& a, int origin, const GoalState& st) {
-    a.tripVenue = -1;
-    releaseSeat(a);
-    if (walkPoints_.empty() || origin < 0 || origin >= walkPoints_.nodeCount()) return -1;
-    ActivityQuery q;
-    q.kinds = st.spotKinds ? st.spotKinds : spotKindBit(SpotKind::Sit);
-    q.tags = st.spotTags;
-    q.exclude = (st.spotTags & spot_tag::kTransit) ? 0u : spot_tag::kTransit;   // (a bus stop's seats only when asked for, ADR-0575)
-    const int s = pickSpot(a, walkPoints_.nodes[static_cast<std::size_t>(origin)], q);
-    if (s < 0) return -1;
-    a.tripSeat = s;
-    return seats_[static_cast<std::size_t>(s)].node;
-}
 
 const CitySim::ActivitySpot* CitySim::usingSpot(int i) const {
     if (i < 0 || i >= static_cast<int>(agents_.size())) return nullptr;
@@ -2979,7 +3335,7 @@ CitySim::Census CitySim::census(engine::World* world) const {
                                                                 CityCarLink& link) {
             if (link.driver >= 0) return;
             ++c.emptyCars;
-            const driving::Car* car = drivingV2_ ? drivingV2_->car(driving::CarId(body.id)) : nullptr;
+            const driving::Car* car = driving_ ? driving_->car(driving::CarId(body.id)) : nullptr;
             c.emptyCarsOnRoad += car ? 1 : 0;
             c.emptyCarsDriven += car && car->driven ? 1 : 0;
         });
@@ -3023,18 +3379,18 @@ const char* CitySim::crossingKindWord(CrossingKind k) {
 bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool bigger, std::string* why) const {
     const engine::RoadModel* m = roads_.get();
     const engine::ModelCrosswalk* c = m ? m->crosswalk(crosswalk) : nullptr;
-    if (!c || !drivingV2_ || !drivingV2_->roads()) return true;
+    if (!c || !driving_ || !driving_->roads()) return true;
     const CrossingTuning& t = people_.crossing;
     const Real personal = static_cast<Real>(t.startUpLo + (t.startUpHi - t.startUpLo) * engine::unit24(engine::hashPair(a.uid, kStartUpSalt)));
     const Real margin = std::max(static_cast<Real>(t.bolderFloor), personal - static_cast<Real>(t.bolderPerSecond) * waited);
     Real need = c->length / static_cast<Real>(t.walkSpeed) + margin;
     if (bigger) need *= static_cast<Real>(t.jaywalkGap);
-    const engine::LaneGraph& roads = *drivingV2_->roads();
-    const driving::PathLists& lists = drivingV2_->pathLists();
+    const engine::LaneGraph& roads = *driving_->roads();
+    const driving::PathLists& lists = driving_->pathLists();
     // the cars that would cross it (on a path the model says crosses it, or on the lane leading into one), as a person
     // sees them: how far off, how fast, whether braking
     const auto threat = [&](const driving::PathEntry& e, Real distance) {
-        const driving::Car* car = drivingV2_->car(e.car);
+        const driving::Car* car = driving_->car(e.car);
         if (!car || car->speed < kCarStanding || car->acceleration < -kCarSlowing) return false;   // standing or slowing: go
         const bool held = distance / car->speed < need;
         if (held && why)
@@ -3048,7 +3404,7 @@ bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool b
             // (it waits for something else -- the car ahead, a gap in the junction -- and nobody waits for it to go:
             // waiting for it while it waited behind a driver waiting for them stood 12 people and two cars 20 minutes
             // on brain_crowd's j81). A car standing short of it has stopped for them.
-            const driving::Car* on = drivingV2_->car(e.car);
+            const driving::Car* on = driving_->car(e.car);
             const bool standing = on && on->speed < kCarStanding;
             if (e.rear <= x.to && e.front >= x.from && !standing) {
                 if (why) *why = "car " + std::to_string(e.car.index) + " on the crosswalk, path " + std::to_string(x.path.index);
@@ -3058,8 +3414,12 @@ bool CitySim::gapToCross(const Agent& a, uint32_t crosswalk, Real waited, bool b
         }
         const engine::PathId lane = x.path.index < roads.paths.size() ? roads.paths[x.path.index].from : engine::PathId();
         if (!lane.valid() || lane.index >= roads.paths.size()) continue;
+        // (a car coming up the lane in is no threat when it plainly goes another way through the junction: its
+        // driver's way on, read as a watcher reads a car lined up for a turn)
         for (const driving::PathEntry& e : lists.on(lane))
-            if (e.why == driving::OnPath::Front && threat(e, roads.paths[lane.index].length - e.front + x.from)) return false;
+            if (e.why == driving::OnPath::Front && driving_->mayGoOnto(e.car, lane, x.path) &&
+                threat(e, roads.paths[lane.index].length - e.front + x.from))
+                return false;
     }
     return true;
 }
@@ -3092,6 +3452,7 @@ void CitySim::thingsForDriving(std::vector<driving::RoadThing>& out) const {
         t.at = a.pos;
         t.halfAcross = kWalkerHalfAcross;
         t.velocity = a.moving ? a.heading * a.speed : Vec2();
+        t.person = true;
         // (where they stand against a crosswalk, ADR-0452: on it, or at its kerb plainly about to cross)
         if (a.moving && a.crosswalkAt >= 0 && (a.onCrosswalk || a.aboutToCross)) {
             t.crosswalk = static_cast<uint32_t>(a.crosswalkAt);
@@ -3158,6 +3519,18 @@ bool CitySim::restPose(int i, RestPose& out) const {
     out.face = a.heading;
     out.hip = 0;
     return true;
+}
+
+const std::vector<std::string>* CitySim::idleOf(int i) const {
+    if (i < 0 || i >= static_cast<int>(agents_.size())) return nullptr;
+    const Agent& a = agents_[static_cast<std::size_t>(i)];
+    if (a.seatPhase != 2 || a.speed > 0 || a.session < 0 || a.session >= static_cast<int>(sessions_.size())) return nullptr;
+    const Session& se = sessions_[static_cast<std::size_t>(a.session)];
+    if (se.formation == Formation::Roam || se.def < 0) return nullptr;
+    const ActivityDef& d = catalog_.defs[static_cast<std::size_t>(se.def)];
+    if (a.sessionRole < 0 || a.sessionRole >= static_cast<int>(d.roles.size())) return nullptr;
+    const RoleDef& r = d.roles[static_cast<std::size_t>(a.sessionRole)];
+    return r.pose == Pose::Stand && !r.idles.empty() ? &r.idles : nullptr;
 }
 
 const CitySim::SeatSpot* CitySim::seatedOn(int i) const {
@@ -3230,7 +3603,7 @@ int CitySim::joinSession(Agent& a, int di, Vec2 here, Real distLo, Real distHi, 
         const ActivityArea& ar = areas_[static_cast<std::size_t>(i)];
         bool kind = false;
         for (const std::string& k : d.sites) kind = kind || k == ar.kind;
-        if (!kind || (ar.tags & d.tags) != d.tags) continue;
+        if (!kind || (ar.tags & d.tags) != d.tags || !inPickPart(ar.node)) continue;
         const Real d2 = (ar.center - here).lengthSquared();
         if (d2 < distLo * distLo || d2 > distHi * distHi) continue;
         cand.push_back({d2, i});
@@ -3435,7 +3808,7 @@ Vec2 CitySim::memberPlace(const Session& se, int agentIndex, Vec2* face) const {
     Vec2 p = se.center, f = se.axis;
     switch (se.formation) {
         case Formation::Circle: {
-            const Real r = std::max(static_cast<Real>(d.radius), Real(0.75) * n / Real(6.2831853));
+            const Real r = std::max(static_cast<Real>(d.radius), static_cast<Real>(d.spacing) * n / Real(6.2831853));
             const Real ang = 6.2831853 * k / n + static_cast<Real>(se.def) * 0.7;
             const Vec2 out(std::cos(ang), std::sin(ang));
             p = se.center + out * (n == 1 ? 0.0 : r);
@@ -3745,10 +4118,15 @@ CitySim::WeatherHere CitySim::weatherAt(engine::Vec2 at) const {
         w.field->windAt(at.x, at.y, u, v);
         h.rainMmH = w.field->rainAt(at.x, at.y);
         const float air = engine::temperatureHereC(w.air, w.field->coverAt(at.x, at.y), w.field->heightAt(at.x, at.y));
-        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v));
+        h.humidity = w.field->humidityAt(at.x, at.y);
+        h.feelsLikeC = engine::feelsLikeC(air, std::sqrt(u * u + v * v), h.humidity);
+        h.sun = std::max(0.0f, w.sunY) * (1.0f - std::clamp(w.field->coverAt(at.x, at.y), 0.0f, 1.0f));
     } else {
         h.rainMmH = w.rainMmH;
-        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs);
+        h.humidity = w.humidity;
+        h.feelsLikeC = engine::feelsLikeC(w.air.meanC + w.air.swingC, w.windMs, h.humidity);
+        const float cover = w.kind == 0 ? 0.0f : w.kind == 1 ? 0.3f : w.kind == 2 ? 0.9f : 1.0f;   // (clear, fair, overcast, storm)
+        h.sun = std::max(0.0f, w.sunY) * (1.0f - cover);
     }
     return h;
 }
@@ -3937,7 +4315,10 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
     else for (int k : street_) crowdHas_[static_cast<std::size_t>(k)] = 0;   // (set only for walkers out on the street)
     for (int ki : street_) {
         Agent& a = agents_[static_cast<std::size_t>(ki)];
-        if (!a.moving) { a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0); }
+        if (!a.moving) {
+            a.state = Agent::State::Resting; a.lateralOffset = 0; a.crowdOffset = Vec2(0, 0);
+            a.lateralSpeed = 0; a.faceOff = 0; a.leanRight = Vec2(0, 0); a.faceDir = Vec2(0, 0);
+        }
     }
     // THE LEAN, A PHASE ON THE JOB POOL (ADR-0567): each walker looks round from the sensed snapshot (made above) and the
     // grid (not moved here), and writes its own Agent and its crowd base: no walker reads another's place in it.
@@ -3999,22 +4380,68 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             // snapshot last had it — so two approaching walkers part early and
             // smoothly. The answer is COMMITTED (leanTarget) until the next
             // think. Poles are static and eternal: no memory needed.
-            Real bias = 0; bool saw = false;
-            auto consider = [&](const Vec2& p) {
-                if (!engine::sees(cone, p)) return;
-                Real fd = engine::forwardDistance(cone, p);
-                if (fd <= 0.1 || fd >= kPedVisionRange) return;
-                saw = true;
-                Real side = (a.pos.x - p.x) * rightv.x + (a.pos.y - p.y) * rightv.y;
-                Real w = (kPedVisionRange - fd) / kPedVisionRange;   // nearer -> stronger
-                bias += (side >= 0 ? 1.0 : -1.0) * w;                // pass on the side I'm on
-            };
+            // A CLEAR LINE DOWN THE SIDEWALK (#406; Glenn, 2026-12-11: "it makes no sense for him to walk right where the
+            // trees and other street objects are and then turn away to avoid them and then turn right back into said
+            // obstacles especially when there's so much more space on the sidewalk"). The walker does not dodge what
+            // comes along its path line: it looks down the sidewalk ahead, scores each sideways line it could walk
+            // (from the kerb's limit to the far side of its room) by what stands on it -- the street's fixed things for
+            // kPedLineLookahead metres, the people it remembers where they will be -- and walks the clearest, the least
+            // move from where it is. It keeps that line until another is clearly better (kPedLineSwitchGain), so a row
+            // of trees is walked past on one line, not dodged tree by tree.
+            constexpr Real kHalfBody = 0.3;
+            constexpr Real kPedLineLookahead = 12.0;   // how far down the sidewalk a line is judged (m)
+            constexpr Real kPedLineStep = 0.2;         // the lines tried, this far apart (m)
+            constexpr Real kPedLineSwitchGain = 0.3;   // how much clearer another line must be to move to it
+            struct Thing { Real ahead, across, need; };
+            thread_local std::vector<Thing> things;   // (the lean may run on the job pool: each thread its own)
+            things.clear();
+            bool anyInView = false;
             for (const engine::TrackedBody& t : a.memory.tracks()) {
                 if (t.confidence < kMemoryActConfidence) continue;
-                consider(t.pos + t.vel * kPedAnticipation);
+                const Vec2 p = t.pos + t.vel * kPedAnticipation;
+                if (!engine::sees(cone, p)) continue;
+                const Real fd = engine::forwardDistance(cone, p);
+                if (fd <= 0.1 || fd >= kPedVisionRange) continue;
+                anyInView = true;
+                things.push_back({fd, dot(p - a.pos, rightv), kPedBodyMin + kHalfBody});
             }
-            forObstaclesNear(a.pos, kPedVisionRange + 1.0, [&](const StaticObstacle& o) { consider(o.p); });   // poles, furniture
-            a.leanTarget = std::max(Real(-1), std::min(Real(1), bias)) * kPedMaxLateral;
+            const Vec2 mid = a.pos + travel * (kPedLineLookahead * 0.5);
+            forObstaclesNear(mid, kPedLineLookahead * 0.5 + kPedMaxLateral + 1.0, [&](const StaticObstacle& o) {
+                const Vec2 d = o.p - a.pos;
+                const Real fd = dot(d, travel);
+                if (fd <= -0.3 || fd >= kPedLineLookahead) return;   // (behind, or too far down the street to matter yet)
+                const Real across = dot(d, rightv);
+                if (std::fabs(across) > kPedMaxLateral + o.clearance + kHalfBody) return;   // (off any line it could walk)
+                if (fd < kPedVisionRange) anyInView = true;
+                things.push_back({fd, across, o.clearance + kHalfBody});
+            });
+            // the lines it may walk: no nearer the road than its kerb allows
+            Real lo = -kPedMaxLateral, hi = kPedMaxLateral;
+            if (onStreet(a)) {
+                const Real kerb = static_cast<Real>(a.kerbRoom);
+                if (a.roadSide > 0) hi = std::min(hi, kerb); else lo = std::max(lo, -kerb);
+            }
+            const auto cost = [&](Real line) {
+                Real c = 0;
+                for (const Thing& t : things) {
+                    const Real gap = std::fabs(t.across - line);
+                    if (gap >= t.need) continue;
+                    // in the way: more the more squarely, and the nearer it is
+                    c += (1.0 + (t.need - gap) / t.need) * (1.0 + (kPedLineLookahead - std::max(Real(0), t.ahead)) / kPedLineLookahead);
+                }
+                return c + 0.25 * std::fabs(line - a.lateralOffset) + 0.05 * std::fabs(line);
+            };
+            Real best = std::clamp(a.leanTarget, lo, hi), bestCost = cost(best);
+            const Real keepCost = bestCost;
+            for (Real line = lo; line <= hi + 1e-6; line += kPedLineStep) {
+                const Real c = cost(line);
+                if (c < bestCost) { bestCost = c; best = line; }
+            }
+            if (keepCost - bestCost > kPedLineSwitchGain) a.leanTarget = best;
+            else a.leanTarget = std::clamp(a.leanTarget, lo, hi);
+            // (with nothing about at all, back to the path's line)
+            if (things.empty() && !anyInView) a.leanTarget = 0;
+            const bool saw = anyInView && std::fabs(a.leanTarget) > 0.05;
             // Held at a signal (advance() parked us at the kerb, speed 0,
             // Waiting): keep the honest red ring rather than repainting Walking.
             if (!(a.speed == 0 && a.state == Agent::State::Waiting))
@@ -4025,8 +4452,21 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         // (continuous, not a pop): grows while the decision says "step aside",
         // decays back to the path once a think says clear. This is what lets you
         // herd a walker like a boid.
+        // A TURN IN THE PATH (a corner, the next step of its route): the lean it had is where its body is, not a number
+        // of metres to its new right -- so its sideways part is measured afresh from the new path, and the rest (along
+        // the new path) is handed to the crowd's offset, which eases it back (#406)
+        if (a.leanRight.lengthSquared() > 0.5 && (a.lateralOffset != 0 || a.lateralSpeed != 0)) {
+            const Real same = dot(a.leanRight, rightv);
+            if (same < 0.9999) {
+                const Vec2 world = a.leanRight * a.lateralOffset;
+                const Real kept = dot(world, rightv);
+                a.crowdOffset = a.crowdOffset + (world - rightv * kept);
+                a.lateralOffset = kept;
+                a.lateralSpeed = static_cast<float>(a.lateralSpeed * same);
+            }
+        }
+        a.leanRight = rightv;
         Real prev = a.lateralOffset;
-        Real maxDelta = kPedLateralRate * dt;
         // TOWARD THE ROAD (its side of the walk: Agent::roadSide, + its right) only as far as its walk's kerb allows
         // (Agent::kerbRoom, #314) -- a full 1.6 m lean put a walker stepping round someone 0.6 m into the carriageway
         // (walkersInRoad: "avoiding, in the street it walks along"); toward the buildings, the whole lean -- and where the
@@ -4035,7 +4475,12 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         const Real leanGoal = onStreet(a) && towardRoad > a.kerbRoom
                                   ? -static_cast<Real>(a.roadSide) * std::min(std::fabs(a.leanTarget), kPedMaxLateral)
                                   : a.leanTarget;
-        Real delta = std::max(-maxDelta, std::min(maxDelta, leanGoal - prev));
+        // the sideways speed it wants (more the further it has to go, no more than a stepping-aside pace), reached with
+        // a bounded acceleration, so the step aside starts and ends softly
+        const Real wantSpeed = std::clamp((leanGoal - prev) * kPedLateralGain, -kPedLateralRate, kPedLateralRate);
+        const Real dv = std::clamp(wantSpeed - static_cast<Real>(a.lateralSpeed), -kPedLateralAccel * dt, kPedLateralAccel * dt);
+        a.lateralSpeed = static_cast<float>(a.lateralSpeed + dv);
+        Real delta = static_cast<Real>(a.lateralSpeed) * dt;
         a.lateralOffset = prev + delta;
 
         a.pos.x += rightv.x * a.lateralOffset;
@@ -4047,11 +4492,23 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
         // Turn to face where it's actually moving (forward walk + the sideways
         // drift), so the body visibly rotates as it steers away. Uses the ped's
         // OWN speed (personality-scaled), not the nominal walk speed.
+        // (#406: toward it gently, never far off the path -- a person stepping round a pole still faces down the street)
         Real walk = a.speed > 0.1 ? a.speed : kWalkSpeed * a.speedFactor;
-        Vec2 vel(travel.x * walk + rightv.x * (delta / dt),
-                 travel.y * walk + rightv.y * (delta / dt));
-        Real vl = std::sqrt(vel.x * vel.x + vel.y * vel.y);
-        if (vl > 1e-6) a.heading = Vec2(vel.x / vl, vel.y / vl);
+        const Real wantOff = std::clamp(std::atan2(static_cast<Real>(a.lateralSpeed), walk), -kPedFaceOffMax, kPedFaceOffMax);
+        const Real turn = std::clamp(wantOff - static_cast<Real>(a.faceOff), -kPedFaceTurnRate * dt, kPedFaceTurnRate * dt);
+        a.faceOff = static_cast<float>(a.faceOff + turn);
+        // (an angle off `travel` toward its right: rightv is travel turned a quarter clockwise)
+        const Real co = std::cos(static_cast<Real>(a.faceOff)), si = std::sin(static_cast<Real>(a.faceOff));
+        Vec2 face(travel.x * co + rightv.x * si, travel.y * co + rightv.y * si);
+        if (a.faceDir.lengthSquared() > 0.5) {
+            // from where it faced, turned toward that by no more than the body's turn rate
+            const Real cross = a.faceDir.x * face.y - a.faceDir.y * face.x, d = dot(a.faceDir, face);
+            const Real ang = std::atan2(cross, d), step = std::clamp(ang, -kPedBodyTurnRate * dt, kPedBodyTurnRate * dt);
+            const Real c2 = std::cos(step), s2 = std::sin(step);
+            face = Vec2(a.faceDir.x * c2 - a.faceDir.y * s2, a.faceDir.x * s2 + a.faceDir.y * c2);
+        }
+        a.faceDir = face;
+        a.heading = face;
     });
     // Hard body-overlap floor: several symmetric relaxation passes so two people
     // (whether or not they saw each other) never interpenetrate.
@@ -4266,12 +4723,27 @@ void CitySim::stepTick(Real dt, Real hoursPerSecond) {
             clearOfPolesAndPlayer(agents_[static_cast<std::size_t>(active_[static_cast<std::size_t>(k)])]);
         });
     };
+    // (where each walker stood before the berth passes: what they move it by is KEPT below)
+    pushedFrom_.resize(agents_.size());
+    for (int k : active_) pushedFrom_[static_cast<std::size_t>(k)] = agents_[static_cast<std::size_t>(k)].pos;
     clearAll();
     // ...a pass at a time with the poles' and the player's berth, which hold last (a hard rule:
     // walkers_keep_a_wide_berth_around_the_player); the two settle together
     for (int pass = 0; pass < 4; ++pass) {
         relaxWalkers(kRelaxPassesWithPoles);
         clearAll();
+    }
+    // THE BERTH IS KEPT (#406): its sideways part goes into the walker's lean, and its sideways speed toward what pushed
+    // it stops. A walker's place is rebuilt from its path and lean every tick, so a push left out of the lean was undone
+    // on the next tick and done again on the one after: a walker brushing a tree pit was shoved 0.5 m off it and back
+    // in a few frames
+    for (int k : active_) {
+        Agent& a = agents_[static_cast<std::size_t>(k)];
+        if (!a.moving || a.leanRight.lengthSquared() < 0.5) continue;
+        const Real side = dot(a.pos - pushedFrom_[static_cast<std::size_t>(k)], a.leanRight);
+        if (std::fabs(side) < 1e-6) continue;
+        a.lateralOffset += side;
+        if (static_cast<Real>(a.lateralSpeed) * side < 0) a.lateralSpeed = 0;
     }
 
 

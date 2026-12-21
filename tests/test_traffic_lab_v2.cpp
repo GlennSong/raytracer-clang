@@ -36,6 +36,7 @@
 
 #include "../src/engine/asset_root.h"   // levelFile (ADR-0671)
 #include "test_framework.h"
+#include "stop_line_measure.h"   // where a car stands against its stop line
 
 #include "../src/apps/citysim/city_render.h"
 #include "../src/apps/citysim/city_spectate.h"   // isSpectatableCar, nextSpectateTarget
@@ -218,7 +219,14 @@ constexpr double kLongestStand = 100.0;
 // change its design named, seen here and not on the other levels, the lab's merges): 0xeded05b162a7469c ->
 // 0xd3d95530dfdcea09. At 5 minutes arrived 177 -> 178, moving 200 -> 193, standing 100 -> 107, mean speed 6.06 ->
 // 5.94 m/s; give-ways 160 -> 149. The same failures (queues 2.86 -> 2.87 s a car, Jumps 176 -> 178, #320).
-constexpr uint64_t kFiveMinuteStateHash = 0xd3d95530dfdcea09ull;
+// #418 (ADR-0699: a car queued behind me any number of cars back, in my lane or in the lane my nose stands in, is never
+// given way to): 0xd3d95530dfdcea09 -> 0xe860ff46388e0025. At 5 minutes arrived 178 -> 177, moving 193 -> 198, standing
+// 107 -> 102, mean speed 5.94 -> 5.86 m/s. The same failures (queues 2.87 -> 2.86 s a car, Jumps 178 -> 176, #320).
+// ADR-0700 (a driver that misses its turn with no route keeping its lane drives on through the junction and is routed
+// again past it, instead of standing in its lane for a gap): 0xe860ff46388e0025 -> 0x59698830aeeb4bff. At 5 minutes
+// arrived 177 -> 177, standing 102 -> 105, mean speed 5.86 -> 5.85 m/s. The same failures (queues 2.86 -> 2.87 s a car,
+// Jumps 176 -> 174, #320).
+constexpr uint64_t kFiveMinuteStateHash = 0xb75acdb18e9305ddull;
 // THE SOAK'S LIMITS (thirty minutes, issues #265 and #284):
 // - THE LONGEST STAND: two of the lab's longest light cycles (kSoakStandCycles times RightOfWayCounts::longestCycle,
 //   92.8 s at six-approach junction 21 since #284: 185.6 s). The arithmetic: a car that arrives just as its turn's
@@ -351,7 +359,7 @@ TEST_CASE(level_traffic_lab_v2_drives) {
     if (!lc.ok) return;
     citysim::CityRenderSystem& city = lc.city;
     const citysim::CitySim& sim = city.sim();
-    const driving::Driving* d = sim.drivingV2();
+    const driving::Driving* d = sim.driving();
     CHECK(d != nullptr);
     if (!d) return;
     CHECK(d->hasRules());
@@ -864,7 +872,7 @@ TEST_CASE(level_traffic_lab_v2_drives) {
                     static_cast<unsigned long long>(pc.waitedInside), static_cast<unsigned long long>(pc.gaveWayOnALane),
                     d->board().most());
         // ANOTHER WAY (issue #284): drivers refused room for long that asked for a way avoiding that turn, and took one.
-        std::printf("    [lab-v2] another way: %llu drivers refused room for room_refused_another_way asked for one, %llu "
+        std::printf("    [lab-v2] another way: %llu drivers refused room where the wait could never end asked for one, %llu "
                     "took one\n",
                     static_cast<unsigned long long>(pc.askedAnotherWay), static_cast<unsigned long long>(pc.tookAnotherWay));
         // CONTACT AND CRASHES (sitting 7)
@@ -1143,7 +1151,7 @@ TEST_CASE(level_traffic_lab_v2_same_every_run) {
         LoadedCity lc("traffic_lab.json");
         CHECK(lc.ok);
         if (!lc.ok) return;
-        const driving::Driving* d = lc.city.sim().drivingV2();
+        const driving::Driving* d = lc.city.sim().driving();
         CHECK(d != nullptr);
         if (!d) return;
         // EVERY TICK (issue #284: it was once a second, so two runs could part and meet again between looks unseen).
@@ -1226,7 +1234,7 @@ TEST_CASE(level_traffic_lab_v2_soak) {
         if (!lc.ok) return;
         citysim::CityRenderSystem& city = lc.city;
         const citysim::CitySim& sim = city.sim();
-        const driving::Driving* d = sim.drivingV2();
+        const driving::Driving* d = sim.driving();
         CHECK(d != nullptr);
         if (!d) return;
         const engine::LaneGraph& roads = *d->roads();
@@ -1465,7 +1473,7 @@ TEST_CASE(level_traffic_lab_v2_soak) {
     LoadedCity again("traffic_lab.json");
     CHECK(again.ok);
     if (!again.ok) return;
-    const driving::Driving* d2 = again.city.sim().drivingV2();
+    const driving::Driving* d2 = again.city.sim().driving();
     CHECK(d2 != nullptr);
     if (!d2) return;
     std::size_t differ = 0, compared = 0;
@@ -1511,7 +1519,7 @@ TEST_CASE(level_traffic_lab_v2_one_road_model_is_published_and_driven_on) {
     CHECK(model.attachments.size() > 1500u);
     CHECK(level->laneLevelReport.find("3358 paths") != std::string::npos);
     // the driving reads this object's lane level, not a copy and not a model of its own
-    const driving::Driving* d = lc.city.sim().drivingV2();
+    const driving::Driving* d = lc.city.sim().driving();
     CHECK(d != nullptr);
     if (d) CHECK(d->roads() == &model.laneLevel);
     // THE KERB PARKING SPACES ARE THE MODEL'S, AND THE PAINT DRAWS THOSE (ADR-0439). 129 of the lab's 132 local streets
@@ -1588,13 +1596,13 @@ TEST_CASE(level_traffic_lab_v2_refused_rules_leave_the_lab_without_traffic) {
     CHECK(lc.ok);
     if (!lc.ok) return;
     const citysim::CitySim& sim = lc.city.sim();
-    CHECK(sim.drivingV2() == nullptr);
+    CHECK(sim.driving() == nullptr);
     CHECK(!sim.drivingHost().active());
     for (int i = 0; i < 60 * 5; ++i) lc.city.step(lc.world, kStep);
     int cars = 0;
     lc.world.each<citysim::CityCarBody>([&](Entity, citysim::CityCarBody&) { ++cars; });
     std::printf("    [lab-v2] rule set refused: the new model is %s; %d car entities\n",
-                sim.drivingV2() ? "on" : "off", cars);
+                sim.driving() ? "on" : "off", cars);
     CHECK(cars == 0);
 }
 
@@ -1611,24 +1619,24 @@ TEST_CASE(level_traffic_lab_v2_rebuild_hands_over_again) {
     CHECK(drivers > 0);
     CHECK(lc.city.build(lc.world, lc.assets.get(), nullptr));
     const citysim::CitySim& sim = lc.city.sim();
-    CHECK(sim.drivingV2() != nullptr);
+    CHECK(sim.driving() != nullptr);
     CHECK(sim.drivingHost().active());
-    if (!sim.drivingV2() || !sim.drivingHost().active()) return;
+    if (!sim.driving() || !sim.drivingHost().active()) return;
     const citysim::DrivingCounts& n = sim.drivingHost().counts();
     std::printf("    [lab-v2] built again: %u drivers handed over (%u the first time), %u placed, %llu trips begun, %zu cars "
                 "in the model\n",
-                n.drivers, drivers, n.placed, static_cast<unsigned long long>(n.tripsBegun), sim.drivingV2()->carCount());
+                n.drivers, drivers, n.placed, static_cast<unsigned long long>(n.tripsBegun), sim.driving()->carCount());
     CHECK(n.drivers == drivers);
     CHECK(n.placed == n.drivers);
     CHECK(n.tripsBegun == n.placed);   // counted afresh, not carried over
-    CHECK(sim.drivingV2()->carCount() == n.placed);
+    CHECK(sim.driving()->carCount() == n.placed);
     // The cars of the last build are gone: the World holds this build's cars only, each one on the road (ADR-0453: one
     // representation of a car).
     uint32_t cars = 0, onRoad = 0;
     lc.world.each<citysim::CityCarBody, citysim::CityCarRoams>([&](Entity e, citysim::CityCarBody& body, citysim::CityCarRoams&) {
         ++cars;
         const citysim::CityCarOnLane* lane = lc.world.get<citysim::CityCarOnLane>(e);
-        if (lane && lane->car.index == body.id && sim.drivingV2()->car(lane->car)) ++onRoad;
+        if (lane && lane->car.index == body.id && sim.driving()->car(lane->car)) ++onRoad;
     });
     CHECK(cars == n.drivers);
     CHECK(onRoad == n.drivers);
@@ -1645,7 +1653,7 @@ TEST_CASE(level_traffic_lab_v2_the_cars_are_counted_followed_and_taken) {
     CHECK(lc.ok);
     if (!lc.ok) return;
     citysim::CitySim& sim = lc.city.simMutable();
-    if (!sim.drivingV2()) return;
+    if (!sim.driving()) return;
     for (int i = 0; i < 60 * 5; ++i) lc.city.step(lc.world, kStep);
     const uint32_t cars = sim.drivingHost().counts().drivers;
     CHECK(cars == 300u);
@@ -1671,11 +1679,11 @@ TEST_CASE(level_traffic_lab_v2_the_cars_are_counted_followed_and_taken) {
     CHECK(sim.playerTakesCar(lc.world, taken));
     CHECK(!sim.playerTakesCar(lc.world, taken));   // (once)
     CHECK(lc.world.get<citysim::CityCarLink>(taken)->away);   // (the player's: ADR-0455)
-    CHECK(sim.drivingV2()->car(driving::CarId(number)) == nullptr);
+    CHECK(sim.driving()->car(driving::CarId(number)) == nullptr);
     CHECK(!lc.world.has<citysim::CityCarRoams>(taken) && !lc.world.has<citysim::CityCarOnLane>(taken));
     CHECK(citysim::carEntityNumbered(lc.world, number) == taken);
     for (int i = 0; i < 60 * 5; ++i) lc.city.step(lc.world, kStep);
-    CHECK(sim.drivingV2()->car(driving::CarId(number)) == nullptr);   // never put down again
+    CHECK(sim.driving()->car(driving::CarId(number)) == nullptr);   // never put down again
     CHECK(sim.drivingHost().counts().drivers == cars - 1 && sim.drivingHost().counts().placed == cars - 1);
     CHECK(sim.census(&lc.world).emptyCars == static_cast<int>(cars) - 1);
     CHECK(!citysim::isSpectatableCar(lc.world, taken));
@@ -1693,7 +1701,7 @@ TEST_CASE(level_traffic_lab_v2_the_signal_heads_show_the_new_drivings_lamps) {
     LoadedCity lc("traffic_lab.json");
     CHECK(lc.ok);
     if (!lc.ok) return;
-    const driving::Driving* d = lc.city.sim().drivingV2();
+    const driving::Driving* d = lc.city.sim().driving();
     CHECK(d != nullptr && d->lightsRun() && d->roads() != nullptr);
     if (!d || !d->roads()) return;
     const engine::LaneGraph& roads = *d->roads();
@@ -1770,4 +1778,80 @@ TEST_CASE(level_traffic_lab_v2_the_signal_heads_show_the_new_drivings_lamps) {
     CHECK(arrowsWanted > 0u);
     CHECK(arrowsMissing == 0u);
     CHECK(extraArrows == 0u);
+}
+
+// THE FIRST CAR OF EACH QUEUE AT A RED LIGHT (moved here from test_brain_lab.cpp, ADR-0758): where does the FIRST car of each queue at a red light stand, against the model's
+// stop line? Two minutes of the traffic lab (RT_LAB_LINE_SECONDS for more), looked at ten times a second: every driven
+// car at rest at the end of a lane arriving at a junction, with no car between it and the line, whose light is red.
+// Held: the driving's line is the model's, and the front the driving has is at or before it. Reported and not held: how
+// far behind it the fronts stand, and the body AS DRAWN (a lab car is drawn at its fleet slot's length, which may differ
+// from its driving class's: the hand-over draws the middle of the class's body).
+TEST_CASE(level_traffic_lab_first_cars_stand_at_their_stop_lines) {
+    LoadedCity lc("traffic_lab.json");
+    CHECK(lc.ok);
+    if (!lc.ok) return;
+    const citysim::CitySim& sim = lc.city.sim();
+    const driving::Driving* d = sim.driving();
+    CHECK(d != nullptr);
+    if (!d) return;
+    const engine::RoadModel& model = *d->model();
+    const Real seconds = std::getenv("RT_LAB_LINE_SECONDS") ? std::atof(std::getenv("RT_LAB_LINE_SECONDS")) : 120.0;
+    const int steps = static_cast<int>(seconds / kStep + 0.5);
+    constexpr int kLookEvery = 6;
+    constexpr Real kJustAhead = 0.01;   // a car's own front is not "a car ahead of it"
+    uint64_t looks = 0, pastLine = 0, drawnPastLine = 0, farBehind = 0, linesApart = 0, sizesDiffer = 0;
+    Real frontMost = -1e9, frontLeast = 1e9, drawnMost = -1e9, drawnLeast = 1e9, frontSum = 0;
+    stop_line::LineStop worst, worstDrawn;
+    for (int i = 0; i < steps; ++i) {
+        lc.city.step(lc.world, kStep);
+        if (i % kLookEvery != 0) continue;
+        // (the lab's cars are car entities, ADR-0453: where each is drawn from, and its drawn length, by its number)
+        std::map<uint32_t, std::pair<Vec2, Real>> drawn;
+        lc.world.each<citysim::CityCarBody, engine::Transform>([&](Entity, citysim::CityCarBody& b, engine::Transform& t) {
+            drawn[b.id] = {citysim::carPosition(t), b.length};
+        });
+        for (const driving::Car& c : d->cars()) {
+            const std::map<uint32_t, std::pair<Vec2, Real>>::const_iterator v = drawn.find(c.id.index);
+            if (v == drawn.end()) continue;
+            stop_line::LineStop s;
+            if (!stop_line::measureAtLine(*d, model, c, v->second.first, v->second.second, s)) continue;
+            const engine::Path& path = model.laneLevel.paths[c.path.index];
+            bool first = true;
+            for (const driving::PathEntry& e : driving::carsOnStretch(d->pathLists(), c.path, c.along + kJustAhead, path.length))
+                first = first && e.car == c.id;
+            if (!first || stop_line::lampAhead(*d, c) != driving::Lamp::Red) continue;
+            s.at = d->clockSeconds();
+            s.path = c.path.index;
+            ++looks;
+            linesApart += approxEqual(s.drivingLine, 0, kWrittenStation) ? 0 : 1;
+            sizesDiffer += approxEqual(s.classLength, s.drawnLength, kWrittenStation) ? 0 : 1;
+            pastLine += atOrBefore(s.front, 0, stop_line::kAtTheLine) ? 0 : 1;
+            drawnPastLine += atOrBefore(s.drawnFront, 0, stop_line::kAtTheLine) ? 0 : 1;
+            farBehind += atOrPast(s.front, -stop_line::kStandsBehindLineWithin, stop_line::kAtTheLine) ? 0 : 1;
+            frontSum += s.front;
+            if (s.front > frontMost) worst = s;
+            frontMost = std::max(frontMost, s.front);
+            frontLeast = std::min(frontLeast, s.front);
+            if (s.drawnFront > drawnMost) worstDrawn = s;
+            drawnMost = std::max(drawnMost, s.drawnFront);
+            drawnLeast = std::min(drawnLeast, s.drawnFront);
+        }
+    }
+    std::printf("    [lab-lines] %.0f s, %zu cars: %llu looks at a first car standing at a red light (metres along the lane from the "
+                "model's stop line; below 0 is before it)\n",
+                seconds, d->carCount(), static_cast<unsigned long long>(looks));
+    std::printf("    [lab-lines] the driving's line apart from the model's: %llu looks. The driving's front: furthest on %+.2f, "
+                "furthest back %+.2f, mean %+.2f; past the line %llu looks; more than %.1f m behind it %llu looks\n",
+                static_cast<unsigned long long>(linesApart), frontMost, frontLeast, looks ? frontSum / static_cast<Real>(looks) : Real(0),
+                static_cast<unsigned long long>(pastLine), stop_line::kStandsBehindLineWithin, static_cast<unsigned long long>(farBehind));
+    std::printf("    [lab-lines] the body as drawn: front furthest on %+.2f (t=%.1f path %u: class %.2f m, drawn %.2f m), furthest "
+                "back %+.2f; past the line %llu looks; drawn at another length than its class %llu looks\n",
+                drawnMost, worstDrawn.at, worstDrawn.path, worstDrawn.classLength, worstDrawn.drawnLength, drawnLeast,
+                static_cast<unsigned long long>(drawnPastLine), static_cast<unsigned long long>(sizesDiffer));
+    CHECK(looks > 100u);
+    CHECK(linesApart == 0u);
+    CHECK(pastLine == 0u);
+    // (every lab car is drawn at its class's length today, so the body as drawn is held too; a fleet slot drawn longer
+    // than its class would put a drawn nose past the line and fail here, which is the fault to find)
+    CHECK(sizesDiffer > 0u || drawnPastLine == 0u);
 }

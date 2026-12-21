@@ -413,6 +413,44 @@ TEST_CASE(mesh_audit_vehicles_and_people) {
     CHECK(total.clean());
 }
 
+// A CAR'S FAR FORMS FIT INSIDE IT (Glenn, 2026-12-18: "if I pull up and away from it the LOD of the vehicles change and
+// when they do a long beam appears ... It's the gray truck"): every fleet car's mid and far meshes lie inside the
+// hero's box (its body, glass and chassis), give or take 10 cm.
+TEST_CASE(fleet_far_forms_fit_inside_the_car) {
+    ScriptVM vm;
+    openProcgenLibrary(vm);
+    openModuleLoader(vm, makeModuleSource(std::string(RT_SOURCE_DIR) + "/assets/scripts"));
+    std::ifstream in(std::string(RT_SOURCE_DIR) + "/assets/scripts/vehicles.lua");
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string err;
+    CHECK(vm.doString(ss.str(), &err));
+    auto boxOf = [](const RenderMesh& m, Vec3& lo, Vec3& hi) {
+        for (const auto& v : m.vertices) {
+            lo = Vec3(std::min(lo.x, v.position.x), std::min(lo.y, v.position.y), std::min(lo.z, v.position.z));
+            hi = Vec3(std::max(hi.x, v.position.x), std::max(hi.y, v.position.y), std::max(hi.z, v.position.z));
+        }
+    };
+    int bad = 0;
+    for (int slot = 0; slot < fleetSlotCount(vm); ++slot) {
+        CarBodyRecipe body;
+        if (!loadFleetCarBody(vm, slot, body, &err)) continue;
+        Vec3 lo(1e30, 1e30, 1e30), hi(-1e30, -1e30, -1e30);
+        for (const RenderMesh* m : {&body.mesh, &body.glass, &body.chassis, &body.interior}) boxOf(*m, lo, hi);
+        for (const std::pair<const char*, const RenderMesh*> lod : {std::make_pair("mid", &body.mid), std::make_pair("far", &body.far)}) {
+            if (lod.second->vertices.empty()) continue;
+            Vec3 l(1e30, 1e30, 1e30), h(-1e30, -1e30, -1e30);
+            boxOf(*lod.second, l, h);
+            const Real out = std::max({lo.x - l.x, lo.y - l.y, lo.z - l.z, h.x - hi.x, h.y - hi.y, h.z - hi.z});
+            std::printf("    [fleet lod] %2d %-14s %s: %.2f..%.2f x %.2f..%.2f x %.2f..%.2f (hero %.2f..%.2f x %.2f..%.2f x %.2f..%.2f)%s\n",
+                        slot, body.className.c_str(), lod.first, l.x, h.x, l.y, h.y, l.z, h.z, lo.x, hi.x, lo.y, hi.y, lo.z, hi.z,
+                        out > 0.1 ? "  <-- OUTSIDE" : "");
+            bad += out > 0.1;
+        }
+    }
+    CHECK(bad == 0);
+}
+
 // NOTHING IN A BUILDING IS SEE-THROUGH FROM BELOW (Glenn, 2026-10-13: "in the skyscraper stairwells there's issues
 // too"): engine::auditUndersides over towers grown outside and in -- every floor, landing and tread over 2 m up has
 // something facing down under it (a ceiling, a flight's soffit).

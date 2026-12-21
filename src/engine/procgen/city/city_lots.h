@@ -82,6 +82,16 @@ struct OpenLotBook {
     std::vector<std::string> gardenBeds;
     Real gardenBedLength = 2.4, gardenBedWidth = 1.2;
     std::string gardenShed, gardenWater, gardenCompost;
+    // CAR PARKS AROUND TOWN (ADR-0732): by district name, the share of its lots that are a surface car park instead of
+    // a building (rolled lot by lot, among lots on a street of this size); none listed, none
+    std::map<std::string, Real> carParkShare;
+    Real carParkMinArea = 500, carParkMaxArea = 3000;
+    // ...and of those, by district name, the share that are a MULTI-STOREY GARAGE instead (ADR-0736), where the
+    // garage's decks and ramps fit the lot; one that does not fit stays a surface car park
+    std::map<std::string, Real> garageShare;
+    // ...and by district name, the share of its BLOCKS that are one multi-storey garage, where its lots are too small
+    // for one (an old town's)
+    std::map<std::string, Real> garageBlockShare;
 };
 // The largest fountain the book lists whose radius is at most `room`; empty when none fits. `radius`: the one chosen's.
 std::string fountainFor(Real room, Real* radius = nullptr);
@@ -112,6 +122,7 @@ struct BuildingUnit {
     bool enterable = false;   // grown with openDoorway (LotParams::enterableAt)
     std::vector<Vec3> beacons;   // aviation lamp centres (world), from the grammar's "beacon" attaches
     std::vector<RoofItem> roof;  // what stands on the roof (BuildingMesh::roof): walled by the collider
+    std::string recipe;          // a unit that is not the lot's recipe (a house's garage, "house_garage"); empty: the lot's
 };
 
 struct LotBuilding {
@@ -190,6 +201,15 @@ struct LotBuilding {
     // above the ground -- the citysim's seats like the benches'
     struct SitSpot { Vec2 at, face{0, 1}; Real hip = 0.45; };
     std::vector<SitSpot> sitSpots;
+    // A DRIVEWAY (ADR-0731): a house's own place to leave a car, paved from the lot line to a stall beside the house.
+    // `stall` is where a car standing in it has its middle, `inward` the way it faces there (nose in: away from the
+    // street), `mouth` the middle of where it meets the lot's street edge, `width` its paved width. The road model takes
+    // it at load as an entrance on the street the mouth fronts (RoadModel::stateDriveways): no kerb space across it, a
+    // dropped kerb there, and the household's car left in it. World XZ.
+    // `garage`: the stall is in the house's garage (a unit of its own, recipe "house_garage"), this far in from its
+    // door; 0, an open stall
+    struct Driveway { Vec2 stall, inward{0, 1}, mouth; Real width = 3.0; Real garage = 0; };
+    std::vector<Driveway> driveways;
     // The grown massings + regen keys + doors (ADR-0080). Parks/greens: empty.
     std::vector<BuildingUnit> units;
     // SITE PLAN (skyscrapers v2, ADR-0086): the lot's ground around the
@@ -699,6 +719,16 @@ constexpr int kMassBoxTile = 8;
 void appendLotMassBox(RenderMesh& out, const LotBuilding& lot,
                       const Vec3& sideColor, const Vec3& roofColor,
                       Real bottomY = std::numeric_limits<Real>::quiet_NaN());
+
+// A MULTI-STOREY GARAGE is rolled only where its layout holds at least this many stalls (ADR-0736) [~ estimate: two
+// surface car parks' worth]
+constexpr std::size_t kGarageFewestStalls = 40;
+// A SURFACE CAR PARK'S SIZES (sculptCarPark; the loader reads the aisles to steer cars to and from its stalls,
+// ADR-0732): a stall 2.7 x 5 m (Glenn, 2026-12-18: "those stalls need to be a bit wider"; the big-box lots' 2.7 m), its
+// aisles 6 m (a wider bay needs less aisle to swing into; UK guidance pairs 6 m with a 2.4 m bay), the cross aisle along
+// the street edge the same. (Measured: 5.5 m stalls or a 7 m aisle and no downtown lot left unbuilt is deep enough
+// for one row -- test lots_that_do_not_build_get_a_use.)
+constexpr Real kCarParkStallW = 2.7, kCarParkStallL = 5.0, kCarParkAisle = 6.0;
 
 // THE PARKING LOT'S STALLS (a big box's or a mall's lot, as sculptParking stripes it): each stall's centre and the
 // way a car parked nose-in faces, height left 0 (the lot's plate). `facing`: the store's faceDir (the lot's frame

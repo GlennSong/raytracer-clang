@@ -228,13 +228,14 @@ TEST_CASE(bus_stops_take_the_shelter_where_the_pavement_has_room_else_the_post) 
         return st;
     };
     ModelBusLine local, regional, other;
+    m.busStops = {stopAt("S01", mid - 20), stopAt("S02", mid + 20)};
     local.id = "L1";
-    local.stops = {stopAt("L1-01", mid - 20)};
+    local.calls = {0};
     regional.id = "X1";
     regional.kind = "regional";
-    regional.stops = {stopAt("X1-01", mid + 20)};
+    regional.calls = {1};
     other.id = "L2";
-    other.stops = {stopAt("L2-01", mid - 16)};   // (4 m from L1's: the same stop)
+    other.calls = {0};   // (L1's stop: one stop, both lines on its timetable)
     m.busLines = {local, regional, other};
     StreetFurnitureParams fp;
     // the shelter: too wide a pavement asked of a local stop, room for a regional one; then the post, anywhere

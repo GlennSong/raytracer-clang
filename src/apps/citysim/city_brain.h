@@ -4,7 +4,7 @@
 // THE RESIDENTS WITH THE AGENT BRAIN (docs/agent-brain-design.md sections 7, 9 and 12; ADR-0441, ADR-0443): the city
 // sim's side of the brain library (brain/). On a level that states MARKERS (named points beside streets, components.h
 // CityMarker) and RESIDENTS (CityResident), each is driven by the brain's machine: they want to be at a marker, plan the trip with
-// the trip planner (walk, car, skateboard, as travel.lua's rows and their traits allow), and carry it out with the
+// the trip planner (walk, car, bus, train, skateboard, scooter: travel.lua's rows, as their traits allow), and carry it out with the
 // sim's own walking and the new driving.
 //
 // Words: a PLACE is a handle the brain stores and hands back: here a marker, a kerb parking space of the road model,
@@ -22,7 +22,7 @@
 //               off them straight (stepAgentToward, by the walk skill's stepsOffThePaths), at the way's speed and on
 //               its board where the way is one (Agent::directedPace, directedRide). Reports `arrived`, or the walking
 //               state's own failure event when there is no way on foot.
-//   driving     the brain's DrivingSkill over driving::Driving, with the parts a real car needs round it: the person
+//   driving     the brain's LaneDrivingSkill over driving::Driving, with the parts a real car needs round it: the person
 //               gets in (Agent::inCar: they are in the car, not drawn on foot); when the kerb lane beside the space is
 //               clear the car is placed in it and drawn easing out of the space, then the trip begins; when the driving
 //               reports "parked" and the space is taken, the car leaves the driving and is drawn easing into the
@@ -63,10 +63,11 @@
 // in a kerb space when it is in one, otherwise at a point, put into the kerb lane beside that point so it can be
 // driven away. A DIRECTOR HOLDING ONE OF THE BRAIN'S PEOPLE (the possession channel) is the brain's `possessed` state.
 //
-// INTERIM, said plainly: the car slides sideways between its space and the lane (real pulling out and parking come
-// with lane changes); a car the player leaves at a point is drawn where it was left and driven from the kerb lane
-// beside it; a household's car has no physics body of its own until the player takes it (only the kinematic box every
-// drawn car instance gets, city_physics.cpp), and the near tier's while it is near; nothing here is saved.
+// INTERIM, said plainly: a car turns into and backs out of its space along a drawn path (CityCarPhase TurningIn,
+// BackingOut: tickManoeuvres), holding for a walker in its way and for another car on the same way (ADR-0752) but
+// seeing nothing else (a wall, a car of the driving's); a car the player leaves at a point is drawn where it was left and
+// driven from the kerb lane beside it; a household's car has no physics body of its own until the player takes it
+// (only the kinematic box every drawn car instance gets, city_physics.cpp); nothing here is saved.
 //
 // WHAT THE BRAIN KNOWS ABOUT A CAR IS ON THE CAR (ADR-0455): its CityCarKept component (city_car.h), beside its
 // CityCarLink (household, driver, away). The brain holds only the cars' entities in the order they were made.
@@ -74,7 +75,7 @@
 // Same result every run: nothing reads the wall clock, and the machine answers events in a fixed order.
 
 #include "brain/brain.h"
-#include "brain/brain_planner.h"   // PlanRoadCounts
+#include "brain/brain_planner.h"
 #include "../../engine/world.h"   // engine::Entity: a household's car (ADR-0444)
 #include "../../engine/procgen/city/polygon.h"
 #include "../../engine/procgen/city/roads/road_model.h"
@@ -101,13 +102,8 @@ class PlaceMap;
 using engine::Real;
 using engine::Vec2;
 
-// HOW THE GLUE BEHAVES (metres, seconds), named once.
-// The kerb lane counts as clear for pulling out when no car's body is on its path from this far behind where the
-// car's rear will be (a car arriving at a local street's 11 m/s and braking gently stops in about this), measured on
-// back along every path leading into the lane where the lane itself begins nearer (brain_driving.h LaneRoom) ...
-constexpr Real kPullOutRoomBehind = 30.0;
-// ... to this far ahead of where its front will be.
-constexpr Real kPullOutRoomAhead = 3.0;
+// HOW THE GLUE BEHAVES (metres, seconds), named once. (The room a car needs in the lane to pull or back out into it,
+// and how it manoeuvres off the lanes, are people.lua's brain.parking.manoeuvre: ADR-0752.)
 // A car's front is put no nearer than this to the end of a lane path, so a car standing beside a space has no part in
 // a junction (the hand-over's own margin for a place a trip may end, city_driving.h kPlaceMargin).
 constexpr Real kKerbLaneEndMargin = 2.0;
@@ -172,10 +168,18 @@ struct CityBrainCounts {
     uint32_t boarded = 0;          // times the person got into the car
     uint32_t pulledOut = 0;        // times the car was placed in the kerb lane from a space
     uint32_t waitedForRoom = 0;    // ticks a car waited in its space for the kerb lane to be clear
+    uint32_t heldForWalker = 0;    // ticks a car turning in or backing out held for someone on foot in its way
+    uint32_t heldForCar = 0;       // ...for another car on its way, or a car park's way not open to it (ADR-0752)
     uint32_t tripsBegun = 0;
     uint32_t parkedReports = 0;    // the driving's "parked" events for the resident's car
     uint32_t parkedInSpace = 0;    // times the car left the driving, standing in its space
-    uint32_t towed = 0;            // wrecks cleared and towed to a kerb space (sitting 7)
+    uint32_t towed = 0;            // wrecks cleared and towed to a kerb space near home (sitting 7; 2026-12-14)
+    uint32_t stranded = 0;         // cars left with no free space anywhere they could be driven from (ADR-0744)
+    uint32_t strandedRecovered = 0;   // ...towed to a space near home later (tickCars)
+    uint32_t crashToHospital = 0;  // drivers begun again at a hospital as their wreck was cleared
+    uint32_t crashToHome = 0;      // ... at home
+    uint32_t turnedIn = 0, backedOut = 0;   // cars into and out of their driveways (ADR-0731)
+    uint32_t backOutRefused = 0;   // ...backed out to the lane's end and refused a place there (ADR-0750; should be none)
     uint32_t refusedInSpace = 0;   // trips refused as the car was placed to pull out: it went back into its space
     // The farthest (m) a car moved as it was handed between its kerb space and the driving: placed to pull out (where
     // the driving puts it against where it stood: millimetres), or put in its space when it did not drive in.
@@ -183,7 +187,11 @@ struct CityBrainCounts {
     uint32_t putInSpace = 0;       // ...of them, cars not driven into the space (ended in the lane): put there, a jump
     uint32_t alighted = 0;
     uint32_t walksBegun = 0, walksArrived = 0, walksBlocked = 0;
-    uint32_t nextSpaces = 0;       // times a taken space was answered with another
+    uint32_t nextSpaces = 0;       // times the next free space was asked for (a taken space; a space chosen near the end)
+    uint32_t spacesFurtherOut = 0; // ...found only further out than the parking reach (people.lua parking.further)
+    uint32_t noSpaceAnywhere = 0;  // ...none free in any ring
+    uint32_t leftInLane = 0;       // cars a driver got out of and left standing on the road (should be none)
+    uint32_t placesClosedNear = 0; // places of a kind found closed on nearing them (fluid days step 4)
     uint32_t redirected = 0;       // times a trip under way (or about to set off) was given a new end
     uint32_t otherPlaces = 0;      // times a person with no way to a place chose another of its kind (ADR-0446)
     // ADR-0443: somebody the brain does not own and a household's car
@@ -199,7 +207,9 @@ struct CityBrainCounts {
     uint32_t trainRides = 0;       // ...and came out at the far station
     // ADR-0491: their role's day
     uint32_t daySetOut = 0;        // trips the day began (a GoTo state given a marker)
-    uint32_t warmStarted = 0;      // ...of them, begun at the level's start already there, arrived (ADR-0678)
+    uint32_t warmStarted = 0;      // ...of them, begun at the level's start away from home, where their day left them (step 5)
+    uint32_t replaySettingOut = 0; // ...of them, on a trip at the start too early in it to be put at its end (step 5)
+    uint32_t replayTrips = 0;      // trips their days made, played forward at load to the start hour (step 5)
     uint32_t dayArrivals = 0;      // ...that arrived
     uint32_t dayNowhere = 0;       // GoTo states with nowhere to go: no place picked, or no street beside it (NoRoute)
     uint32_t dayNoWay = 0;         // trips the brain found no way for (NoRoute)
@@ -207,6 +217,11 @@ struct CityBrainCounts {
     uint32_t dayArrivedShut = 0;   // arrivals at a venue not open at that hour
     uint32_t dayToWork = 0;        // arrivals at their job's place
     uint32_t dayToWorkOffShift = 0;   // ...outside their work window (late, or after it)
+    // ADR-0688: the agenda's two choices
+    uint32_t dayPutOff = 0;        // firm entries put off an hour (needs.lua keep)
+    uint32_t dayLooseEnds = 0;     // loose ends at home gone out for (needs.lua gap)
+    // left a loose end's stop for work, the commute timed from the stop (further than home: left the earlier, ADR-0690)
+    uint32_t dayLeftStopForWork = 0;
     // ADR-0493: the attention they get
     uint32_t lowered = 0, raised = 0;   // times a person went far, and came near again
     uint64_t farVisits = 0;             // far people visited because their clock was due
@@ -219,9 +234,9 @@ struct CityBrainCounts {
     uint32_t loweredDriving = 0, loweredOnRoad = 0;
     // ADR-0518: a far driver raised mid-drive: their car put part-way along its route, or no room there (they stay far)
     uint32_t raisedOnRoute = 0, raiseWaited = 0;
-    uint32_t raisedAtStart = 0;
+    uint32_t raisedAtStart = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
     // ADR-0539: park visits with no seat or group of their own: given a seat in the park, or spent out of sight there
-    uint32_t parkSeated = 0, parkOutOfSight = 0;   // ...of them put within kAtStartWithin of the space the drive began from (should be none)
+    uint32_t parkSeated = 0, parkOutOfSight = 0;
 };
 
 // WHAT ITS TICKS COST on the wall clock (reporting only; nothing reads it back): how many, their sum and the worst.
@@ -236,6 +251,9 @@ struct CityBrainCost {
     // ...and inside them: trips planned (the machine's) and set out by a day (the days'; the place chosen), in all
     double planMs = 0, setOutMs = 0;
     double worstPlanMs = 0, worstSetOutMs = 0;   // ...and the dearest one of each
+    // the choices weighed by needs.lua `score` (ADR-0680): how many, and the time in Lua
+    uint64_t choices = 0;
+    double chooseMs = 0;
     uint64_t plans = 0;
     // ...and how many people's days were read (past their gate), of them on their way to a place, and rests read for
     // their next event (CitySim::restEvents), in all
@@ -244,6 +262,11 @@ struct CityBrainCost {
     // crowd, and a car put part-way along its route when its driver is raised mid-drive
     struct Timed { uint64_t n = 0; double ms = 0, worstMs = 0; void add(double t) { ++n; ms += t; worstMs = worstMs > t ? worstMs : t; } };
     Timed farWalkRoutes, raisedCars;
+    // ...a far drive's route, to draw it on the clock (one a leg: tickFarCars), and the searches for spaces near a door
+    // or a point (spacesFor: each walks every street, kerbSpacesNear) -- measured for the review's P2-6/P2-7 (ADR-0747)
+    Timed farDriveRoutes, spaceSearches;
+    // ...and the walks over every household car each tick (tickCars, followCars; the review's P3-9, measured: ADR-0759)
+    Timed tickCars, followCars;
     uint64_t worstTick = 0;       // the tick the worst was (ADR-0529)
     double worstSettledMs = 0;    // ...and the worst past the first kSettledTicks (the load's first ticks left out)
     // THE PLANNING QUEUE (ADR-0529; brain.lua plan_budget_ms): waiting now, the most at once, the longest anyone waited
@@ -306,6 +329,9 @@ public:
     std::vector<int> householdOf(int who) const;
     int residentAgent(int who = 0) const;     // the sim's agent index (-1: none)
     int residentOfAgent(int agent) const;     // which resident a sim agent is (-1: none of them)
+    // THE WATCHED RESIDENT (ADR-0724): the one the camera follows, run near wherever they are (-1: none), so a followed
+    // person's drive is a car on the road, never the clock's.
+    void setWatched(int who);
     // THE HOUSEHOLDS' CARS (ADR-0444): each is one entity (city_car.h), named here by its number (CityCarBody::id,
     // which is also its car id in the driving).
     // The number of the car `who` would plan with now: one of their household's (-1: it has none).
@@ -341,18 +367,18 @@ public:
     std::string standingAt(int who = 0) const;
     // The marker they want to be at, as its place in markers() (-1: none).
     int wantedMarker(int who = 0) const;
+    // What the marker's place is, in words ("Mele Coffee, a cafe on Dogwood St"); empty for a marker of no place.
+    std::string markerTitle(int marker) const;
     // Where `who` stands when they are at marker `marker`: their own spot (kStandApart).
     Vec2 standSpot(int who, int marker) const;
     // Why their last plan was chosen ("walk 9.3 min, car 7.2 min (...): car"), or why there was none ("no way there
     // (...)"). Empty: they have not planned yet.
     std::string planReason(int who = 0) const;
-    // Every state a resident entered, as "indoors@0 walking@1500 ..." (milliseconds).
+    // The states a resident entered -- their last 32 at least (ADR-0748) -- as "indoors@0 walking@1500 ..." (milliseconds).
     std::string traceText(int who = 0) const;
     const std::vector<brain::Transition>& trace(int who = 0) const;
     const brain::Machine* machine() const;
     const CityBrainCounts& counts() const;
-    // What the plans put on the roads: legs by car priced and chosen, and those on the freeway (brain_planner.h).
-    brain::PlanRoadCounts planRoadCounts() const;
     const CityBrainCost& cost() const;
     // THE CARS THE BRAIN CHANGED off the road since the list was last taken (ADR-0569): placed, a driver in or out, away
     // or back, its kept phase set. CityPoses takes them each step (a standing car is looked at only when named). False:
@@ -369,6 +395,12 @@ public:
     void insidePlaces(std::unordered_map<PlaceId, PlaceInside>& out) const;
     // Who is far, and why each near person is near (`brain? attention`).
     std::string attentionText() const;
+    // THE FLUID DAYS MEASURES (step 7), one line: people moving, waiting to set out or plan, and staying, near and far;
+    // trips set out and arrived; near legs against their plan's time; changes of way or place on the way; the brain's
+    // ms a tick. Logged with the stats (RT_DUMP_STATS) and printed by the measuring test.
+    std::string measuresText() const;
+    // EVERYONE'S METERS (needs?, ADR-0679): each meter's mean and how many are low, each trait's mean and range
+    std::string needsText() const;
     brain::BrainTime now() const;
     std::vector<BrainPlanLeg> planLegs(int who = 0) const;
 
@@ -388,13 +420,40 @@ public:
     // outsider has it), and its name.
     engine::KerbSpace carSpace(int who = 0) const;
     std::string carSpaceName(int who = 0) const;
-    // The space held for a resident (not valid: none).
+    // Whose outing the car `who` would plan with is on (people.lua brain.outing): the resident who left it away from
+    // their home and has not brought it back (-1: nobody's; it is home)
+    int carOuting(int who = 0) const;
+    // How many of the households' cars are on an outing now (left away from home by someone not yet back with them)
+    int carsOnOutings() const;
+    std::size_t carsOnClock() const;   // away with a far driver and drawn along their route this tick (ADR-0738)
+    std::size_t carsInDriveways() const;   // standing in a driveway, or turning in or backing out of one (ADR-0731)
+    // GARAGE DOORS (ADR-0731): a driveway in a garage wants its door up while its car is getting ready to back out, is
+    // turning in or backing out, or is on the road within reach of it (coming home, or just gone); whoever moves the
+    // doors says when one is up. A car goes through the doorway only with its door up.
+    std::size_t drivewayCount() const;
+    bool garageDoorAt(int driveway, Vec2& at) const;   // false: an open stall, no garage
+    bool garageDoorWanted(int driveway) const;
+    void setGarageDoorUp(int driveway, bool up);
+    bool garageDoorIsUp(int driveway) const;
+    // driveways?: each driveway, its garage and door, and the car that stands in it (what it is doing, who holds it)
+    std::string drivewaysLine() const;
+    // The space held for a resident (not valid: none). Held only from when the car nears it (fluid days step 4).
     engine::KerbSpace heldSpace(int who = 0) const;
+    // The space a resident's plan drives to: the end of its first car leg from the one under way (not valid: none). An
+    // estimate until the car nears it, then the space chosen there.
+    engine::KerbSpace drivingTo(int who = 0) const;
     // ARE THE HOLDS SOUND (ADR-0443)? No two people hold one space; nobody holds a space another car stands in; a
     // person with no vehicle leg left in their plan holds none. False, with the fault in `why`.
     bool holdsSound(std::string* why) const;
+    // IS WHERE THE CARS STAND ONE TRUTH (ADR-0746)? Every space's car stands in that space, off the road and not away;
+    // every car off the road and not away whose standing place is a space is that space's car; no drive still to come
+    // ends in another household's driveway (ADR-0748). False, with the fault.
+    bool carsSound(std::string* why) const;
     // TEST SUPPORT: another car is put in `space` (as far as the table of spaces knows; nothing is drawn).
     void occupyForTest(const engine::KerbSpace& space);
+    // TEST SUPPORT (ADR-0752): household car `car`, standing and nobody's, is set turning into the road model's
+    // driveway `driveway` (a car park's stall, free) from that stall's mouth, as a car the driving just handed over.
+    bool turnInForTest(int car, int driveway);
 
     // SOMEBODY THE BRAIN DOES NOT OWN AND A HOUSEHOLD'S CAR (ADR-0443, ADR-0444).
     // The household car nobody is in nearest `p`, within `radius` (-1: none): what a director means by "that one".

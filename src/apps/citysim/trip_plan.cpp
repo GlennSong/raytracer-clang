@@ -278,8 +278,24 @@ TransitJourney bestJourney(const TransitTimetable& tt, const std::vector<std::pa
     return best;
 }
 
+TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, Real roadSlowdown, Real walkPace,
+                    Real feelsLikeC) {
+    TripLeg leg;
+    if (mode < 0 || mode >= static_cast<int>(cat.modes.size())) return leg;
+    const TravelMode& m = cat.modes[static_cast<std::size_t>(mode)];
+    leg.mode = mode;
+    leg.from = from;
+    leg.to = to;
+    leg.metres = (to - from).length() * m.detour;
+    const Real speed = m.roads ? m.estimateSpeed / std::max(Real(1), roadSlowdown) : m.speedFor(walkPace, feelsLikeC);
+    leg.minutes = (speed > 0 ? leg.metres / speed / 60.0 : 0.0) + m.startMinutes + m.endMinutes;
+    return leg;
+}
+
 TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRequest& req) {
     TripPlan plan;
+    // (the roads as slow as the last trips on them found them: traffic in the estimate, ADR-0722)
+    const Real slowdown = nav.driving ? nav.driving->trafficSlowdown() : Real(1);
     plan.from = req.from;
     plan.to = req.to;
     const int maxLegs = std::min(req.maxLegs, kMaxPlanLegs);
@@ -296,6 +312,10 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
     const OwnedVehicle* inHand = nullptr;
     for (const OwnedVehicle& ov : req.vehicles)
         if (ov.inHand && !inHand) inHand = &ov;
+    // ...AND ONE ON AN OUTING: the trip is made in it, no other way priced (an outing that left home in it ends in it)
+    const OwnedVehicle* mustTake = nullptr;
+    for (const OwnedVehicle& ov : req.vehicles)
+        if (ov.mustTake && ov.free && !mustTake) mustTake = &ov;
     // THE BEST SO FAR (weighted minutes of the possible options priced already), and the least a metre on foot can be
     // minded (the cheapest weight over speed of the ways on foot the person has): a ride whose walks in a straight line
     // at that, and its ride, cannot beat the best so far is never chosen (ties go to the earlier row), so its walks are
@@ -304,7 +324,16 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
     Real footPerMetre = std::numeric_limits<Real>::infinity();   // weighted minutes a metre, at best
     for (const TravelMode& fm : cat.modes)
         if (!fm.roads && !fm.isTransit() && !fm.ownVehicle && has(fm) && fm.speed > 0)
-            footPerMetre = std::min(footPerMetre, fm.weightIn(req.rainMmH, req.feelsLikeC) / (fm.speed * 60.0));
+            footPerMetre = std::min(footPerMetre, fm.weightIn(req.rainMmH, req.feelsLikeC, req.sun, req.mindsWalking, req.loads) /
+                                                      (fm.speedFor(req.walkPace, req.feelsLikeC) * 60.0));
+    // TWO POINTS JOINED ON FOOT (ADR-0689): each joins the walks in the same part (TripNetwork::walkParts), or the parts
+    // are not known; a point that joins no walk is left to the leg (its route, when it begins)
+    const auto footJoined = [&](Vec2 a, Vec2 b) {
+        if (!nav.walkParts || !nav.model || !nav.walker) return true;
+        const engine::WalkJoin ja = nav.model->walkJoinNear(a, nav.walker->open, nav.walkParts);
+        const engine::WalkJoin jb = nav.model->walkJoinNear(b, nav.walker->open, nav.walkParts);
+        return !ja.valid() || !jb.valid() || ja.part == jb.part;
+    };
     TransitJourney sharedJourney;   // (the transit ways' journey with changes, ADR-0574)
     bool journeyDone = false;
     for (std::size_t i = 0; i < cat.modes.size(); ++i) {
@@ -312,11 +341,15 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
         const int mode = static_cast<int>(i);
         TripOption o;
         o.mode = mode;
-        auto leg = [&](int legMode, Vec2 a, Vec2 b, LegEnd end, const std::string& whyNot, uint32_t vehicleClass = 0,
-                       const engine::PathPoint* fromLane = nullptr) {
-            TripLeg l;
-            if (!planLeg(nav, cat, legMode, a, b, l, vehicleClass, fromLane)) { o.why = whyNot; return false; }
+        // (by estimate: whether a route there exists is found when the leg begins, ADR-0689 -- but on foot, not across
+        // parts of the walks no footpath joins)
+        auto leg = [&](int legMode, Vec2 a, Vec2 b, LegEnd end) {
             const TravelMode& lm = cat.modes[static_cast<std::size_t>(legMode)];
+            if (!lm.roads && !lm.isTransit() && !footJoined(a, b)) {
+                o.why = "no way on foot (no footpath joins the two)";
+                return false;
+            }
+            TripLeg l = estimateLeg(cat, legMode, a, b, slowdown, req.walkPace, req.feelsLikeC);
             if (tooLong(lm, l)) {
                 o.why = "too far for " + lm.name + " (" + minutesText(l.minutes) + " min, at most " +
                         minutesText(lm.longestLegMinutes) + ")";
@@ -329,15 +362,17 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
         // TO AND FROM A VEHICLE: by the way the table fixes for it, or else by the cheapest way on foot the person has
         // (weighted minutes; ties to the earlier row), so someone with a board skates to the car when that is quicker.
         auto footLeg = [&](Vec2 a, Vec2 b, LegEnd end, const std::string& whyNot) {
-            if (m.access >= 0) return leg(m.access, a, b, end, whyNot + " by " + cat.modes[static_cast<std::size_t>(m.access)].name);
+            if (m.access >= 0) return leg(m.access, a, b, end);
             TripLeg best;
             Real bestWeighted = 0;
+            if (!footJoined(a, b)) { o.why = whyNot + " on foot (no footpath joins the two)"; return false; }
             for (std::size_t f = 0; f < cat.modes.size(); ++f) {
                 const TravelMode& fm = cat.modes[f];
                 if (fm.roads || fm.isTransit() || fm.ownVehicle || !has(fm) || ruledOut(static_cast<int>(f))) continue;
                 TripLeg l;
-                if (!planLeg(nav, cat, static_cast<int>(f), a, b, l) || tooLong(fm, l)) continue;
-                const Real weighted = l.minutes * fm.weightIn(req.rainMmH, req.feelsLikeC);
+                l = estimateLeg(cat, static_cast<int>(f), a, b, slowdown, req.walkPace, req.feelsLikeC);
+                if (tooLong(fm, l)) continue;
+                const Real weighted = l.minutes * fm.weightIn(req.rainMmH, req.feelsLikeC, req.sun, req.mindsWalking, req.loads);
                 if (best.mode < 0 || weighted < bestWeighted) {
                     best = std::move(l);
                     bestWeighted = weighted;
@@ -358,9 +393,10 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
             o.why = "no " + m.transit + " line";
         } else if (inHand && inHand->mode != mode) {
             o.why = "at the wheel of the " + cat.modes[static_cast<std::size_t>(inHand->mode)].name;
+        } else if (!inHand && mustTake && mustTake->mode != mode) {
+            o.why = "on an outing in the " + cat.modes[static_cast<std::size_t>(mustTake->mode)].name + ": it comes home";
         } else if (inHand) {
-            o.possible = leg(mode, inHand->at, inHand->leaveAt, LegEnd::VehicleLeft, "no route by " + m.name, inHand->vehicleClass,
-                             inHand->onLane ? &inHand->lane : nullptr) &&
+            o.possible = leg(mode, inHand->at, inHand->leaveAt, LegEnd::VehicleLeft) &&
                          footLeg(inHand->leaveAt, req.to, LegEnd::Door, "no route from where the " + m.name + " is left");
         } else if (m.isTransit()) {
             // BY BUS OR TRAIN (ADR-0484; step 4f): on foot to a stop, the wait (half the line's headway), the way in, the
@@ -406,7 +442,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
                     const std::vector<TransitTimetable::Stop>& st = tt->lines[static_cast<std::size_t>(r.line)].stops;
                     const TravelMode& rm = cat.modes[static_cast<std::size_t>(rowFor(r.line))];
                     bound += (st[static_cast<std::size_t>(r.board)].wait - prev).length() * footPerMetre +
-                             (rm.startMinutes + r.seconds / 60.0 + rm.endMinutes) * rm.weightIn(req.rainMmH, req.feelsLikeC);
+                             (rm.startMinutes + r.seconds / 60.0 + rm.endMinutes) * rm.weightIn(req.rainMmH, req.feelsLikeC, req.sun, req.mindsWalking, req.loads);
                     prev = st[static_cast<std::size_t>(r.alight)].wait;
                 }
                 bound += (req.to - prev).length() * footPerMetre;
@@ -443,8 +479,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
                 }
             }
         } else if (!m.ownVehicle) {
-            o.possible = leg(mode, req.from, req.to, LegEnd::Door,
-                             "no route on the " + std::string(m.roads ? "roads" : "footpaths"));
+            o.possible = leg(mode, req.from, req.to, LegEnd::Door);
         } else {
             const OwnedVehicle* v = nullptr;
             for (const OwnedVehicle& ov : req.vehicles)
@@ -455,7 +490,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
                 o.why = "the " + m.name + " is in use";
             } else {
                 o.possible = footLeg(req.from, v->at, LegEnd::Vehicle, "no route to the " + m.name) &&
-                             leg(mode, v->at, v->leaveAt, LegEnd::VehicleLeft, "no route by " + m.name, v->vehicleClass) &&
+                             leg(mode, v->at, v->leaveAt, LegEnd::VehicleLeft) &&
                              footLeg(v->leaveAt, req.to, LegEnd::Door, "no route from where the " + m.name + " is left");
             }
         }
@@ -466,7 +501,7 @@ TripPlan planTrip(const TripNetwork& nav, const TravelCatalog& cat, const TripRe
         if (o.possible) {
             for (const TripLeg& l : o.legs) {
                 o.minutes += l.minutes;
-                o.weighted += l.minutes * cat.modes[static_cast<std::size_t>(l.mode)].weightIn(req.rainMmH, req.feelsLikeC);
+                o.weighted += l.minutes * cat.modes[static_cast<std::size_t>(l.mode)].weightIn(req.rainMmH, req.feelsLikeC, req.sun, req.mindsWalking, req.loads);
             }
             bestSoFar = std::min(bestSoFar, o.weighted);
         } else {

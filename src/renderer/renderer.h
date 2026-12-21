@@ -1216,21 +1216,43 @@ public:
         float maxDistance = 2000.0f;
         float minDistance = 0.0f;   // stand-ins are for distance: none nearer than this
         bool castsShadow = false;   // drawn into the shadow cascades too (the near walkers', ADR-0528)
+        // SKINNED ON THE GPU (ADR-0691, #407 step 2): `mesh` is a bind-pose body whose vertices carry their joints and
+        // weights in the texcoord (packSkinInfluences), posed by each record's clips (setCrowdClips)
+        bool skinned = false;
     };
     struct CrowdAgent {   // 32 bytes, as crowd.comp reads it
         uint32_t routeOff = 0, routeLen = 0;
         float dist0 = 0, t0 = 0, speed = 0, side = 0;
         uint32_t kind = 0, live = 0;   // live: bit 0; bits 8..15 how wet, 0..255 (ADR-0616)
     };
-    // A POSED WALKER (ADR-0528): a near person with no capsule, slid by crowd.comp along the sim's tick from where it
-    // was as the tick began to where it is (its heights and headings both ends), drawn as `kind` (one pose of one
-    // outfit) at `scale`. 48 bytes, as crowd.comp reads it.
+    // A POSED WALKER (ADR-0528): a near person, slid by crowd.comp from where it was to where it is (its heights and
+    // headings both ends), drawn as `kind` at `scale`. A tick record (ADR-0528: a walker with no capsule) slides
+    // along the sim's tick; a STEP record (`flags` & kPosedStep: a walker with a body, ADR-0691) along the engine's
+    // fixed step, as an entity is drawn between its last two step poses.
+    // ITS POSE (ADR-0691) on a skinned kind: clip A at time tA, blended over clip B at tB by `blend` (A's weight),
+    // each from its value at the slide's start (0) to its end (1); times run on unwrapped (a loop wraps on the GPU).
+    // clipB = kNoClip: A alone. 80 bytes, as crowd.comp reads it.
+    static constexpr uint32_t kNoClip = 0xFFFFu;
+    static constexpr uint32_t kPosedStep = 1u;
     struct CrowdPosed {
         float from[3] = {0, 0, 0}, to[3] = {0, 0, 0};
         float yawFrom = 0, yawTo = 0;   // atan2(heading.x, heading.y), as the CPU poses
         float scale = 1;
         uint32_t kind = 0;
-        float pad[2] = {0, 0};   // [0] how wet (ADR-0616)
+        float wet = 0;                  // how wet (ADR-0616)
+        uint32_t clips = kNoClip | (kNoClip << 16);   // clip A (low 16 bits), clip B (high): setCrowdClips' indices
+        float tA0 = 0, tA1 = 0, tB0 = 0, tB1 = 0;
+        float blend0 = 1, blend1 = 1;
+        uint32_t flags = 0;
+        float pad = 0;
+    };
+    // THE CLIPS THE CROWD IS POSED BY (ADR-0691): each clip sampled at a fixed rate into `frames` -- per frame
+    // kCrowdJoints joints, each 12 floats (an affine skinning matrix's three rows), the body's framing folded in --
+    // and looped by the GPU between its frames.
+    static constexpr uint32_t kCrowdJoints = 24;
+    struct CrowdClip {
+        uint32_t firstFrame = 0, frames = 1;
+        float fps = 30, duration = 0;   // (frames / fps = duration for a loop)
     };
     virtual bool supportsGpuCrowd() const { return false; }
     // FLAG_LOD_BAND drawn (the dithered band): without it a surface draws whole, so a caller crossfading two
@@ -1248,8 +1270,11 @@ public:
     virtual void setCrowdClock(float /*simSeconds*/) {}
     // The posed walkers (ADR-0528), all of them each time they change; and how far through the sim's tick the frame is
     // drawn (0..1, the slide's fraction: tick_slide.h)
-    virtual void setCrowdPosed(const std::vector<CrowdPosed>& /*posed*/) {}
-    virtual void setCrowdPosedClock(float /*tickFraction*/) {}
+    // `newTick`: the tick records are a new tick's (last frame's tick fraction was the tick before's). The step
+    // records' clock: how far through the fixed step the frame is drawn, and last frame's in this step's terms.
+    virtual void setCrowdPosed(const std::vector<CrowdPosed>& /*posed*/, bool /*newTick*/) {}
+    virtual void setCrowdPosedClock(float /*tickFraction*/, float /*stepFraction*/, float /*stepPrevFraction*/) {}
+    virtual void setCrowdClips(const std::vector<float>& /*frames*/, const std::vector<CrowdClip>& /*clips*/) {}
     virtual uint32_t crowdTravellers() const { return 0; }   // live records last uploaded (telemetry)
     virtual uint32_t crowdDrawn() const { return 0; }        // instances the GPU emitted, a frame or two ago
 

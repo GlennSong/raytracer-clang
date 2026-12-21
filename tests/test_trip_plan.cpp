@@ -1,8 +1,8 @@
 // THE TRIP PLANNER (ADR-0415, src/apps/citysim/trip_plan.h): every way of travelling priced as a whole trip, leg by
-// leg, and the fewest weighted minutes chosen. On a straight 2 km street (a road file built as a level's roads are,
-// model_scene.h), every leg routed over the road model's walks by the one router (#306: the street map went). A leg's
-// metres are its route on the walks plus the steps from each end to the walk; the numbers below are read off those, not
-// worked out by hand from a hand-made map. The shipped travel.lua is read in test_agent_goals.cpp (it needs the
+// leg, and the fewest weighted minutes chosen -- BY ESTIMATE (ADR-0689): each leg's straight line times its way's detour
+// at its speed; nothing is routed until a leg begins, and only two towns no footpath joins refuse a walk. On a straight
+// 2 km street (a road file built as a level's roads are, model_scene.h). How near the estimates come to the routes is
+// measured on a real level (test_city_brain.cpp level_trip_estimates_fit_the_routes). The shipped travel.lua is read in test_agent_goals.cpp (it needs the
 // scripting build); these build their table here.
 #include "test_framework.h"
 
@@ -24,14 +24,16 @@ namespace {
 struct Street {
     const citytest::ModelScene* scene = nullptr;
     engine::roads::RouteWalker walker;
-    std::shared_ptr<driving::Driving> driving;   // its router prices the drives
-    TripNetwork net() const { return TripNetwork{scene->model.get(), &walker, driving.get()}; }
+    std::shared_ptr<driving::Driving> driving;   // its router routes the drives (planLeg)
+    engine::ReachableParts walkParts;            // the walks' parts: a walk between two is refused
+    TripNetwork net() const { return TripNetwork{scene->model.get(), &walker, driving.get(), nullptr, &walkParts}; }
 };
 Street street(const citytest::ModelScene& s) {
     Street out;
     out.scene = &s;
     out.walker = engine::roads::bindWalker(*s.model, "walker", 1.4);
     out.driving = citytest::tripDriving(*s.model);
+    out.walkParts = engine::reachableWalks(s.model->laneLevel, out.walker.open);
     return out;
 }
 const Street& longStreet() {
@@ -44,10 +46,13 @@ TravelCatalog walkAndCar() {
     TravelMode walk;
     walk.name = "walk";
     walk.speed = 5.0 / 3.6;
+    walk.detour = 1.2;
     TravelMode car;
     car.name = "car";
     car.roads = true;
     car.speed = 0;
+    car.detour = 1.2;
+    car.estimateSpeed = 10.0;   // (36 km/h)
     car.startMinutes = 1.0;
     car.endMinutes = 1.5;
     car.ownVehicle = true;
@@ -87,19 +92,18 @@ TEST_CASE(trip_plan_walks_a_short_trip_and_drives_a_long_one) {
     CHECK(shortTrip.options.size() == 2);
     CHECK(shortTrip.choice()->mode == 0);
     const TripLeg& walkShort = shortTrip.options[0].legs[0];
+    CHECK(near(walkShort.metres, 200.0 * 1.2, 1e-6));   // the straight line times the detour
     CHECK(near(shortTrip.options[0].minutes, walkShort.metres / (5.0 / 3.6) / 60.0, 1e-9));
-    CHECK(walkShort.metres >= 200.0 && walkShort.metres < 230.0);   // the sidewalk, and the steps to it at each end
-    // 1500 m: the car two short walks and a drive along the street at a local street's speed, and its 2.5 fixed minutes
+    // 1500 m: the car two short walks and a drive along the street at its estimate speed, and its 2.5 fixed minutes
     const TripPlan longTrip = planTrip(nav, cat, goTo(1520));
     CHECK(longTrip.choice()->mode == 1);
     const TripOption& car = longTrip.options[1];
     CHECK(car.possible && car.legs.size() == 3);
     if (car.legs.size() != 3) return;
     CHECK(car.legs[0].mode == 0 && car.legs[1].mode == 1 && car.legs[2].mode == 0);
-    CHECK(car.legs[1].metres >= 1460.0 && car.legs[1].metres < 1500.0);
-    CHECK(near(car.legs[1].minutes, car.legs[1].metres / engine::classSpeed(engine::RoadClass::Local) / 60.0 + 2.5, 1e-6));
-    CHECK(near(kindMetres(cat, car.legs[1], "streets"), car.legs[1].metres, 1e-6));
-    CHECK(describeRoads(cat, car.legs[0]).empty());   // (a walk has no roads to tell apart)
+    CHECK(near(car.legs[1].metres, 1460.0 * 1.2, 1e-6));   // (the car's space to where it is left, 1460 m)
+    CHECK(near(car.legs[1].minutes, car.legs[1].metres / 10.0 / 60.0 + 2.5, 1e-6));
+    CHECK(describeRoads(cat, car.legs[1]).empty());   // (an estimate has no roads to tell apart)
     CHECK(near(car.minutes, car.legs[0].minutes + car.legs[1].minutes + car.legs[2].minutes, 1e-9));
     CHECK(car.minutes < longTrip.options[0].minutes);
     std::printf("    %s\n    %s\n", shortTrip.reason.c_str(), longTrip.reason.c_str());
@@ -121,26 +125,16 @@ TEST_CASE(trip_plan_legs_follow_the_way_s_network_end_to_end) {
     CHECK(near((car.legs[0].to - car.legs[1].from).length(), 0, 1e-9));
     CHECK(near((car.legs[1].to - car.legs[2].from).length(), 0, 1e-9));
     CHECK(near((car.legs[2].to - p.to).length(), 0, 1e-9));
-    // the drive is routed by the driving's router (the one its cars drive by), kerb lane to kerb lane, not over the
-    // walks: its metres and minutes are that route's, every metre of it on the street kind of road
-    const TripLeg& drive = car.legs[1];
-    CHECK(!drive.route.found);
-    const engine::KerbLanePlace a = longStreet().scene->model->kerbLaneBeside(longStreet().scene->model->frontageAt(drive.from));
-    const engine::KerbLanePlace b = longStreet().scene->model->kerbLaneBeside(longStreet().scene->model->frontageAt(drive.to));
-    CHECK(a.valid() && b.valid());
-    if (!a.valid() || !b.valid()) return;
-    engine::PathPoint pa, pb;
-    pa.path = a.path;
-    pa.along = a.along;
-    pb.path = b.path;
-    pb.along = b.along;
-    const engine::roads::Route r = longStreet().driving->routeBetween(0, pa, pb);
-    std::printf("    drive %.1f m in %.2f min (the router: %.1f m in %.1f s)\n", drive.metres, drive.minutes, r.metres, r.seconds);
-    CHECK(r.found && near(drive.metres, r.metres, 1e-9) && near(r.metres, 1460.0, 1.0));
-    CHECK(near(drive.minutes, r.seconds / 60.0 + cat.modes[1].startMinutes + cat.modes[1].endMinutes, 1e-9));
-    CHECK(drive.kindMetres.size() == 3 && near(drive.kindMetres[0], drive.metres, 1e-6) && drive.kindStretches[0] == 1);
-    const TripLeg& w = p.options[0].legs[0];
-    CHECK(w.route.found && w.metres >= w.route.metres - 1e-9 && w.metres < w.route.metres + 20.0);
+    // NOTHING IS ROUTED to choose (ADR-0689): each leg is its estimate; its route is found when it begins
+    for (const TripLeg& l : car.legs) {
+        CHECK(!l.route.found);
+        CHECK(near(l.minutes, estimateLeg(cat, l.mode, l.from, l.to).minutes, 1e-9));
+    }
+    // ...and the routed leg (planLeg, what a leg begins with) exists: on this straight street a little shorter than the
+    // estimate's detour says
+    TripLeg routed;
+    CHECK(planLeg(nav, cat, 1, car.legs[1].from, car.legs[1].to, routed));
+    CHECK(routed.metres > 1400.0 && routed.metres < car.legs[1].metres);
 }
 
 TEST_CASE(trip_plan_without_a_car_walks_and_says_why) {
@@ -158,11 +152,11 @@ TEST_CASE(trip_plan_without_a_car_walks_and_says_why) {
 TEST_CASE(trip_plan_weight_counts_a_minute_the_person_minds) {
     const TripNetwork nav = longStreet().net();
     TravelCatalog cat = walkAndCar();
-    cat.modes[1].weight = 4.0;   // someone who hates driving: the car's ~6 min count as ~24
+    cat.modes[1].weight = 6.0;   // someone who hates driving: the car's ~6 min count as ~33
     const TripPlan p = planTrip(nav, cat, goTo(1520));
     CHECK(p.choice()->mode == 0);
     CHECK(p.options[1].weighted > p.options[0].weighted);
-    CHECK(near(p.options[1].weighted, p.options[1].legs[0].minutes + 4.0 * p.options[1].legs[1].minutes +
+    CHECK(near(p.options[1].weighted, p.options[1].legs[0].minutes + 6.0 * p.options[1].legs[1].minutes +
                                           p.options[1].legs[2].minutes, 1e-9));
 }
 
@@ -189,9 +183,27 @@ TEST_CASE(trip_plan_a_way_ruled_out_is_not_taken) {
     CHECK(!p.options[1].possible);
 }
 
-TEST_CASE(trip_plan_no_route_on_its_network_is_no_option) {
+// THE CAR COMES HOME (people.lua brain.outing; Glenn, 2026-12-15: "if they did drive to work, they have to drive home"):
+// a car on an outing with them is the trip's way even where walking would win; it is not, where it is not free.
+TEST_CASE(trip_plan_a_car_on_an_outing_is_the_way_even_where_a_walk_wins) {
+    const TripNetwork nav = longStreet().net();
+    const TravelCatalog cat = walkAndCar();
+    TripRequest r = goTo(220);   // (200 m: walking wins, as above)
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.vehicles[0].mustTake = true;
+    const TripPlan p = planTrip(nav, cat, r);
+    CHECK(p.valid() && p.choice()->mode == 1);
+    CHECK(!p.options[0].possible && p.options[0].why.find("it comes home") != std::string::npos);
+    std::printf("    %s\n", p.reason.c_str());
+    r.vehicles[0].free = false;   // (someone else has it: any way)
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+}
+
+TEST_CASE(trip_plan_a_walk_no_footpath_joins_is_no_option) {
     // two streets with nothing between them (each a T, as a road file with a junction gets a lane level): a
-    // destination on the other one cannot be reached by either way
+    // destination on the other one is no walk -- the walks' parts say so without routing (ADR-0689). A drive is still
+    // priced by estimate: which roads a car can get between is the brain's (the kerb spaces in the car's own part,
+    // ADR-0563), and a drive that cannot be made is found when it begins.
     engine::RoadGraph g;
     for (int s = 0; s < 2; ++s) {
         const int base = static_cast<int>(g.nodes.size());
@@ -211,10 +223,15 @@ TEST_CASE(trip_plan_no_route_on_its_network_is_no_option) {
     r.to = Vec2(5100, -6);
     r.vehicles.push_back(OwnedVehicle{1, Vec2(30, -3), Vec2(5090, -3)});
     const TripPlan p = planTrip(nav, cat, r);
-    CHECK(!p.valid());
-    CHECK(p.options[0].why == "no route on the footpaths");
-    CHECK(p.options[1].why == "no route by car");
-    CHECK(p.reason.find(": no way there") != std::string::npos);
+    CHECK(!p.options[0].possible);
+    CHECK(p.options[0].why == "no way on foot (no footpath joins the two)");
+    // the car: the walk to it and from where it is left are each within one street, so it is priced
+    CHECK(p.options[1].possible && p.chosen == 1);
+    // with no car, nothing
+    r.vehicles.clear();
+    const TripPlan none = planTrip(nav, cat, r);
+    CHECK(!none.valid());
+    CHECK(none.reason.find(": no way there") != std::string::npos);
 }
 
 // (trip_plan_drive_minutes_are_the_router_s_road_class_times went with the street map, #306: it priced a drive up a
@@ -407,6 +424,7 @@ TEST_CASE(trip_plan_rain_and_cold_send_a_walk_onto_the_bus) {
     TripNetwork nav = s.net();
     nav.transit = &tt;
     TravelCatalog cat = walkAndCar();
+    cat.modes[0].detour = 1.0;        // (one straight street: the walk along it is its straight line)
     cat.modes[0].rainPerMmH = 0.15;   // walking, in the rain...
     cat.modes[0].rainMost = 2.5;
     cat.modes[0].coldBelowC = 12;     // ...and in the cold
@@ -436,4 +454,43 @@ TEST_CASE(trip_plan_rain_and_cold_send_a_walk_onto_the_bus) {
     r.feelsLikeC = -8;   // a bitter morning: 20 degrees under 12, minded 1.6 times (the most)
     const TripPlan cold = planTrip(nav, cat, r);
     CHECK(cold.choice()->mode == 2 && near(cold.options[0].weighted, 1.6 * cold.options[0].minutes, 1e-9));
+}
+
+// CARRYING (ADR-0733): the same trip with nothing walks and with two loads of shopping takes the bus -- a minute on foot
+// minded 40% more a load (travel.lua `carrying`), a minute on the bus 10% -- and half a load alone does not.
+TEST_CASE(trip_plan_a_load_of_shopping_sends_a_walk_onto_the_bus) {
+    const Street& s = longStreet();
+    TransitTimetable tt;
+    TransitTimetable::Line line;
+    line.network = "bus";
+    line.source = 0;
+    line.headwaySeconds = 480;
+    for (const Real x : {200.0, 800.0, 1400.0, 1900.0}) line.stops.push_back(TransitTimetable::Stop{Vec2(x, -6), 100.0, 0});
+    tt.lines = {line};
+    TripNetwork nav = s.net();
+    nav.transit = &tt;
+    TravelCatalog cat = walkAndCar();
+    cat.modes[0].detour = 1.0;
+    cat.modes[0].carryPerLoad = 0.4;
+    cat.modes[0].carryMost = 2.2;
+    TravelMode bus;
+    bus.name = "bus";
+    bus.transit = "bus";
+    bus.speed = 0;
+    bus.carryPerLoad = 0.1;
+    bus.carryMost = 1.3;
+    cat.modes.push_back(bus);
+    TripRequest r;
+    r.from = Vec2(200, -6);
+    r.to = Vec2(700, -6);
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.loads = 2;   // the week's shop: walking minded 1.8 times, the bus 1.2
+    const TripPlan laden = planTrip(nav, cat, r);
+    std::printf("    laden: %s\n", laden.reason.c_str());
+    CHECK(laden.valid() && laden.choice()->mode == 2);
+    CHECK(near(laden.options[0].weighted, 1.8 * laden.options[0].minutes, 1e-9));
+    r.loads = 0.5;   // a small bag: 1.2 times, not enough
+    CHECK(planTrip(nav, cat, r).choice()->mode == 0);
+    r.loads = 9;     // never more than `most`
+    CHECK(near(planTrip(nav, cat, r).options[0].weighted, 2.2 * planTrip(nav, cat, r).options[0].minutes, 1e-9));
 }

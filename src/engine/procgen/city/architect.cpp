@@ -164,6 +164,7 @@ uint8_t civicRoomsFor(const std::string& recipe) {
     if (recipe == "factory") return 15;
     if (recipe == "brick_warehouse" || recipe == "metal_shed") return 16;
     if (recipe == "hotel") return 17;
+    if (recipe == "house_garage") return kGarageCivicRooms;   // (a house's garage unit, ADR-0731)
     return 0;
 }
 
@@ -1279,13 +1280,14 @@ void recipeVilla(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     out.name = "villa";
 }
 
-// The RANCH house: one wide storey, low hip roof, an attached garage bay.
+// The RANCH house: one wide storey, low hip roof, and always a garage at the end of its driveway (ADR-0731: it wore a
+// roller door painted on its side wall, into the living room).
 void recipeRanchHouse(BuildingRecipe& out, ProcRng& rng, RecipeCtx&) {
     BuildingParams& p = out.params;
     p.floors = 1;
     p.groundRetail = false;
     dress(p, rng.next() < 0.6 ? FacadeStyle::Wood : FacadeStyle::Painted, rng);
-    p.sideBays = 1;                    // the attached garage
+    out.garageShare = 1.0;
     p.roofStyle = BuildingParams::RoofStyle::Hip;
     p.roofPitch = rng.in(0.3, 0.45);
     out.massing = BuildingRecipe::Massing::RectYard;
@@ -2494,6 +2496,12 @@ BuildingRecipe architectMallWings(uint32_t seed) {
     out.params.floorHeight = 5.5;
     out.params.core = 1;              // its own circulation: escalators, a glass lift
     out.name = "mall_wings";
+    return out;
+}
+
+BuildingRecipe architectGarage(uint32_t seed, Real shortSide, Real lotArea) {
+    BuildingRecipe out;
+    architectRecipeByName("parking_garage", seed, 0.3, shortSide, lotArea, out);
     return out;
 }
 

@@ -56,7 +56,18 @@ nlohmann::json twoStopLine(const ModelStreet& street, const std::string& lineId)
 const citytest::ModelScene& withLines(const std::string& name, const RoadGraph& g, const nlohmann::json& lines) {
     return citytest::sceneNamed("buslines_" + name, [&g, &lines, name]() {
         nlohmann::json file = citytest::roadFileOf(g, name);
-        file["bus_lines"] = lines;
+        // (the lines below are written with their stops inside: the file states them as one shared list, ADR-0735)
+        nlohmann::json stops = nlohmann::json::array(), named = lines;
+        for (nlohmann::json& L : named) {
+            nlohmann::json ids = nlohmann::json::array();
+            for (const nlohmann::json& st : L["stops"]) {
+                stops.push_back(st);
+                ids.push_back(st["id"]);
+            }
+            L["stops"] = ids;
+        }
+        file["bus_stops"] = stops;
+        file["bus_lines"] = named;
         return citytest::modelScene(file);
     });
 }
@@ -73,9 +84,10 @@ TEST_CASE(bus_line_stated_in_the_road_file_is_held_with_its_stops_on_the_roads) 
     if (m.busLines.size() != 1u) return;
     const ModelBusLine& line = m.busLines.front();
     std::printf("    [bus] line %s \"%s\": %zu stops on street %s (%.1f to %.1f)\n", line.id.c_str(), line.name.c_str(),
-                line.stops.size(), S.id.c_str(), S.from, S.to);
-    CHECK(line.id == "L1" && line.stops.size() == 2u);
-    for (const ModelBusStop& stop : line.stops) {
+                line.calls.size(), S.id.c_str(), S.from, S.to);
+    CHECK(line.id == "L1" && line.calls.size() == 2u);
+    for (const uint32_t c : line.calls) {
+        const ModelBusStop& stop = m.busStops[c];
         CHECK(stop.street.valid() && m.streets[stop.street.index].id == S.id);
         const KerbLanePlace k = m.busStopLane(stop);
         const WalkJoin w = m.busStopWalk(stop);
@@ -166,15 +178,30 @@ TEST_CASE(bus_planner_lays_loops_with_stops_along_them_that_can_be_driven) {
     CHECK(plan.hubs >= 3 && !plan.lines.empty());
     CHECK(plan.coverage > 0.6 && plan.streetShare > 0.2);
     for (const ModelBusLine& L : plan.lines) {
-        CHECK(L.stops.size() >= 3u);
-        for (std::size_t i = 0; i < L.stops.size(); ++i) {
-            const ModelBusStop& s = L.stops[i];
+        CHECK(L.calls.size() >= 3u);
+        for (std::size_t i = 0; i < L.calls.size(); ++i) {
+            const ModelBusStop& s = plan.stops[L.calls[i]];
             CHECK(m.streets[s.street.index].section.sidewalkOnKerb(s.kerb));   // beside a sidewalk
-            const KerbLanePlace a = m.busStopLane(s), b = m.busStopLane(L.stops[(i + 1) % L.stops.size()]);
+            const KerbLanePlace a = m.busStopLane(s), b = m.busStopLane(plan.stops[L.calls[(i + 1) % L.calls.size()]]);
             CHECK(a.valid() && b.valid());
             if (a.valid() && b.valid()) CHECK((a.at - b.at).length() > 60.0);   // not crowded together
         }
     }
+    // SHARED STOPS (ADR-0735): no two stops on one kerb of one street near each other, whichever lines call at them;
+    // where lines share a street they share its stops
+    int shared = 0, crowded = 0;
+    for (std::size_t i = 0; i < plan.stops.size(); ++i) {
+        int calling = 0;
+        for (const ModelBusLine& L : plan.lines) calling += std::count(L.calls.begin(), L.calls.end(), static_cast<uint32_t>(i)) > 0 ? 1 : 0;
+        shared += calling > 1 ? 1 : 0;
+        for (std::size_t j = i + 1; j < plan.stops.size(); ++j) {
+            const ModelBusStop &a = plan.stops[i], &b = plan.stops[j];
+            if (a.street == b.street && a.kerb == b.kerb && std::fabs(a.station - b.station) < 60.0) ++crowded;
+        }
+    }
+    std::printf("    [planner] %zu stops, %d called at by more than one line, %d pairs crowded on one kerb\n", plan.stops.size(), shared, crowded);
+    CHECK(crowded == 0);
+    CHECK(shared > 0);
     // INTO THE ROAD FILE AND BACK: the file with the lines written in, built again, holds them; the driving finds no
     // fault; the city's bake key does not see them
     nlohmann::json file = citytest::roadFileOf(citytest::gridCity([] {
@@ -187,10 +214,10 @@ TEST_CASE(bus_planner_lays_loops_with_stops_along_them_that_can_be_driven) {
                                                "grid");
     const std::string text = file.dump(2);
     std::string err;
-    const std::string written = roads::lanes::insertBusLinesText(text, engine::roads::busLinesJson(plan.lines), &err);
+    const std::string written = roads::lanes::insertBusLinesText(text, engine::roads::busStopsJson(plan.stops), engine::roads::busLinesJson(plan.lines, plan.stops), &err);
     CHECK(!written.empty());
     CHECK(roads::lanes::keyedRoadFileText(written) == roads::lanes::keyedRoadFileText(text));
-    const std::string again = roads::lanes::insertBusLinesText(written, engine::roads::busLinesJson(plan.lines), &err);
+    const std::string again = roads::lanes::insertBusLinesText(written, engine::roads::busStopsJson(plan.stops), engine::roads::busLinesJson(plan.lines, plan.stops), &err);
     CHECK(again == written);   // written again: the same bytes
     const citytest::ModelScene& back = citytest::sceneNamed("buslines_planned_grid", [&written]() {
         return citytest::modelScene(nlohmann::json::parse(written));

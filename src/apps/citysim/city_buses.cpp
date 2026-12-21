@@ -7,6 +7,7 @@
 #include "../../engine/procgen/city/roads/road_model.h"
 
 #include <algorithm>
+#include <chrono>
 
 namespace citysim {
 
@@ -15,6 +16,7 @@ void BusRiders::reset() {
     riders_.clear();
     timetable_ = TransitTimetable();
     world_ = nullptr;
+    model_ = nullptr;
     counts_ = Counts();
 }
 
@@ -22,6 +24,7 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
                       engine::World& world) {
     reset();
     world_ = &world;
+    model_ = &model;
     const int bus = d.vehicleClasses().indexOf("bus");
     const BusService& service = busService();
     if (bus < 0 || model.busLines.empty() || !service.usable) return;
@@ -34,11 +37,11 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
         const BusService::Kind* kind = service.kindOf(line.kind);
         tl.headwaySeconds = (kind ? kind->headwayMinutes : 60.0) * 60.0;
         std::vector<TransitTimetable::Stop>& stops = tl.stops;
-        const std::size_t n = line.stops.size();
+        const std::size_t n = line.calls.size();
         for (std::size_t k = 0; k < n; ++k) {
             TransitTimetable::Stop st;
-            const engine::WalkJoin w = model.busStopWalk(line.stops[k], openWalks);
-            const engine::KerbLanePlace a = model.busStopLane(line.stops[k]), b = model.busStopLane(line.stops[(k + 1) % n]);
+            const engine::WalkJoin w = model.busStopWalk(model.stopOf(line, k), openWalks);
+            const engine::KerbLanePlace a = model.busStopLane(model.stopOf(line, k)), b = model.busStopLane(model.stopOf(line, (k + 1) % n));
             st.wait = w.valid() ? w.point : a.at;
             Real drive = 600;   // (no route: a leg nobody would wait for; Driving::busLineProblems said so at load)
             if (a.valid() && b.valid()) {
@@ -57,7 +60,9 @@ void BusRiders::build(const engine::RoadModel& model, const driving::Driving& d,
     }
 }
 
-bool BusRiders::wait(int agent, uint32_t line, uint32_t board, uint32_t alight) {
+bool BusRiders::wait(int agent, int lineIn, uint32_t board, uint32_t alight) {
+    if (lineIn < 0) return false;
+    const uint32_t line = static_cast<uint32_t>(lineIn);
     if (line >= timetable_.lines.size() || board >= timetable_.lines[line].stops.size() || alight >= timetable_.lines[line].stops.size())
         return false;
     leaveSeatOf(agent);
@@ -72,7 +77,9 @@ bool BusRiders::wait(int agent, uint32_t line, uint32_t board, uint32_t alight) 
     return true;
 }
 
-bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
+bool BusRiders::aboard(int agent, int lineIn, uint32_t alight, Vec2 near) {
+    if (lineIn < 0) return false;
+    const uint32_t line = static_cast<uint32_t>(lineIn);
     if (line >= timetable_.lines.size() || alight >= timetable_.lines[line].stops.size()) return false;
     leaveSeatOf(agent);
     riders_.erase(std::remove_if(riders_.begin(), riders_.end(), [agent](const Rider& r) { return r.agent == agent; }), riders_.end());
@@ -81,8 +88,38 @@ bool BusRiders::aboard(int agent, uint32_t line, uint32_t alight) {
     r.line = line;
     r.alight = alight;
     r.onBoard = true;
+    // THEIR BUS: the line's nearest where the clock has them (ties: the lower numbered, so a run repeats). None of the
+    // line's buses in the world yet: the first the tick sees.
+    if (world_) {
+        Real best = 0;
+        uint32_t bestId = 0;
+        world_->each<CityBusRuns, CityCarBody>([&](engine::Entity e, CityBusRuns& runs, CityCarBody& body) {
+            const engine::Transform* t = world_->get<engine::Transform>(e);
+            if (runs.line != line || !t) return;
+            const Real d2 = (carPosition(*t) - near).lengthSquared();
+            if (!r.bus.valid() || d2 < best || (d2 == best && body.id < bestId)) {
+                r.bus = e;
+                best = d2;
+                bestId = body.id;
+            }
+        });
+    }
+    if (r.bus.valid()) takeSeat(r);
     riders_.push_back(r);
     return true;
+}
+
+std::string BusRiders::stopName(int line, uint32_t stop) const {
+    if (!model_ || line < 0 || static_cast<std::size_t>(line) >= model_->busLines.size()) return std::string();
+    const engine::ModelBusLine& L = model_->busLines[static_cast<std::size_t>(line)];
+    if (stop >= L.calls.size()) return std::string();
+    return "stop " + model_->stopOf(L, stop).name + " (line " + L.id + ")";
+}
+
+engine::Entity BusRiders::busOf(int agent) const {
+    for (const Rider& r : riders_)
+        if (r.agent == agent && r.onBoard) return r.bus;
+    return engine::Entity{};
 }
 
 void BusRiders::cancel(int agent, std::vector<Agent>& agents) {
@@ -136,6 +173,16 @@ int BusRiders::aboardOn(engine::Entity bus) const {
 std::vector<RideEvent> BusRiders::tick(std::vector<Agent>& agents) {
     std::vector<RideEvent> out;
     if (!world_ || riders_.empty()) return out;
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    tickRiders(agents, out);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    ++counts_.ticks;
+    counts_.tickMs += ms;
+    counts_.worstTickMs = std::max(counts_.worstTickMs, ms);
+    return out;
+}
+
+void BusRiders::tickRiders(std::vector<Agent>& agents, std::vector<RideEvent>& out) {
     std::vector<std::pair<uint32_t, engine::Entity>> buses;
     world_->each<CityBusRuns, CityCarBody>(
         [&](engine::Entity e, CityBusRuns&, CityCarBody& body) { buses.push_back({body.id, e}); });
@@ -195,7 +242,6 @@ std::vector<RideEvent> BusRiders::tick(std::vector<Agent>& agents) {
         }
         riders_.swap(keep);
     }
-    return out;
 }
 
 }  // namespace citysim

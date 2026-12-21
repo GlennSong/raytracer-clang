@@ -392,7 +392,7 @@ void VehicleSystem::createVehicles(FrameContext& ctx) {
         // A SEATED occupant, not a capsule. The capsule proved a car was
         // occupied; this shows who is driving it, posed from the same SAE manikin
         // the interior is packaged around so it fits the seat it sits in.
-        if (!driverMesh.valid())
+        if (!driverMesh.valid() && !v->driverLook.valid())
             driverMesh = ctx.assets.acquireMesh(buildSeatedOccupant(), "vehicle:driver");
         if (v->lamps.empty()) {
             // No marker data (hand-built or legacy body): the cones fall back to the corners. The car's LEFT is +X
@@ -414,9 +414,10 @@ void VehicleSystem::createVehicles(FrameContext& ctx) {
             ctx.world.add<Transform>(v->driverModel, dt);
             ctx.world.add<PrevTransform>(v->driverModel, {dt});
             Renderable r;
-            r.mesh = driverMesh;
-            r.material.albedo = Vec3(0.30, 0.34, 0.48);
-            r.material.roughness = 0.7f;
+            // (a look of the maker's -- a person in their own clothes' colours, matte -- or the engine's figure, tinted)
+            r.mesh = v->driverLook.valid() ? v->driverLook : driverMesh;
+            r.material.albedo = v->driverLook.valid() ? Vec3(1, 1, 1) : Vec3(0.30, 0.34, 0.48);
+            r.material.roughness = v->driverLook.valid() ? 0.85f : 0.7f;
             r.material.opacity = 1.0f;
             r.drawClass = DrawClass::SimBody;
             ctx.world.add<Renderable>(v->driverModel, r);

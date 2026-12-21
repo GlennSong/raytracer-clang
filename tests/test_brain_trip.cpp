@@ -231,10 +231,11 @@ TEST_CASE(brain_trip_no_route_and_cannot_park_plan_again_without_the_car) {
     }
 }
 
-// A TAKEN SPACE, AND A WORLD THAT NAMES THE NEXT (ADR-0441). Another car takes the far space (1300 m) during the drive,
-// and there is a free one at 1200 m, the next nearest to the door. Beside the taken space at 282 s the person is told
-// the one at 1200 m: the leg now ends there, and they drive to it, 100 m in 12.5 s, park (90 s), and walk the 300 m to
-// the door (216 s). The car is not ruled out and nothing is planned again.
+// A TAKEN SPACE, AND A WORLD THAT NAMES THE NEXT (ADR-0441). The space is chosen 150 m out (at 263 s: the far space,
+// 1300 m, still free), then another car takes it before they reach it (270 s); there is a free one at 1200 m, the next
+// nearest to the door. Beside the taken space at 282 s the person is told the one at 1200 m: the leg now ends there,
+// and they drive to it, 100 m in 12.5 s, park (90 s), and walk the 300 m to the door (216 s). The car is not ruled out
+// and nothing is planned again.
 TEST_CASE(brain_trip_a_taken_space_is_answered_with_the_next_when_the_world_names_one) {
     Scene s(Detail::Near);
     if (!s.lab.ok) return;
@@ -242,7 +243,8 @@ TEST_CASE(brain_trip_a_taken_space_is_answered_with_the_next_when_the_world_name
     s.lab.world.offersNextSpace = true;
     s.setOut();
     CHECK(s.lab.planOf(s.who) == "walk>2 car>3 walk>1");
-    s.lab.runTo(200000);
+    s.lab.runTo(270000);
+    CHECK(s.lab.machine->counts().spacesChosenNear == 1u && s.lab.machine->counts().spacesMovedNear == 0u);
     s.lab.world.addCar(s.farSpace);
     s.lab.runTo(700000);
     CHECK(s.lab.traceOf(s.who) ==
@@ -253,6 +255,51 @@ TEST_CASE(brain_trip_a_taken_space_is_answered_with_the_next_when_the_world_name
     CHECK(s.lab.world.spaceCar[nextSpace.id] == s.car.id);       // their car stands in the next space
     CHECK(s.lab.world.spaceCar[s.farSpace.id] == 1u);             // ...and the other car's in the one it took
     CHECK(s.lab.world.cars[0].heldBy == kNoAgent && s.lab.world.cars[0].standing == nextSpace);
+}
+
+// THE SPACE IS CHOSEN NEAR THE END (fluid days step 4). The plan names the far space (1300 m) as an estimate and does
+// not hold it. Another car takes it during the drive (200 s). 150 m out the driver chooses again: the free space
+// nearest the door is the one at 1200 m, so the drive goes there instead, and they park at 269.5 s (12.5 s sooner than
+// driving to the taken space and on), park (90 s) and walk the 300 m in (216 s). One plan; nothing ruled out.
+TEST_CASE(brain_trip_the_space_is_chosen_near_the_end_of_the_drive) {
+    Scene s(Detail::Near);
+    if (!s.lab.ok) return;
+    const PlaceRef nextSpace = s.lab.space(1200);
+    s.lab.world.offersNextSpace = true;
+    s.setOut();
+    CHECK(s.lab.planOf(s.who) == "walk>2 car>3 walk>1");
+    s.lab.runTo(200000);
+    s.lab.world.addCar(s.farSpace);
+    s.lab.runTo(700000);
+    CHECK(s.lab.traceOf(s.who) == "walking@0 pulling_out@72000 driving@132000 parking@269500 walking@359500 indoors@575500");
+    const AgentBrain& a = s.lab.machine->agent(s.who);
+    CHECK(a.ruledOut == 0 && s.lab.machine->counts().plans == 1u);
+    CHECK(s.lab.machine->counts().spacesChosenNear == 1u && s.lab.machine->counts().spacesMovedNear == 1u);
+    CHECK(s.lab.planOf(s.who) == "walk>2 car>" + std::to_string(nextSpace.id) + " walk>1");
+    CHECK(s.lab.world.spaceCar[nextSpace.id] == s.car.id);
+}
+
+// THE PLACE IS LOOKED AT AGAIN NEAR THE END (fluid days step 4). On the trip's last leg (the walk from the far space
+// to the door), 100 m out, the world is asked whether the place is still good; it names another door, 1450 m (the
+// first found closed). That is their new intent: the walk is planned again from where they are, and they go in there.
+// The walk to the car, which ends at the car and not the place, asks nothing; the new place is looked at in its turn
+// (still good: the fake names another only once).
+TEST_CASE(brain_trip_the_place_is_looked_at_again_near_the_end) {
+    Scene s(Detail::Near);
+    if (!s.lab.ok) return;
+    const PlaceRef other = s.lab.door(1450);
+    s.lab.world.placeAgainTo = other;
+    s.setOut();
+    CHECK(s.lab.planOf(s.who) == "walk>2 car>3 walk>1");
+    s.lab.runTo(372000);
+    CHECK(s.lab.world.placeAgainAsked == 0 && s.lab.machine->counts().placesCheckedNear == 0u);   // (not the last leg yet)
+    s.lab.runTo(900000);
+    CHECK(s.lab.world.placeAgainAsked == 2);
+    CHECK(s.lab.machine->counts().placesCheckedNear == 2u && s.lab.machine->counts().placesChangedNear == 1u);
+    const AgentBrain& a = s.lab.machine->agent(s.who);
+    CHECK(a.intentTarget == other.id);
+    CHECK(s.lab.stateName(s.who) == "indoors");
+    std::printf("    [trip] the place chosen again: %s\n", s.lab.traceOf(s.who).c_str());
 }
 
 TEST_CASE(brain_trip_possessed_suspends_the_intent_and_release_resumes_it) {
@@ -546,12 +593,12 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         s.lab.drive->laneBusy = true;
         s.setOut();
         s.lab.runTo(252000);
-        CHECK(s.lab.stateName(s.who) == "driving" && s.lab.drive->waitingToSetOff(s.car));
+        CHECK(s.lab.stateName(s.who) == "driving" && (s.lab.drive->waitingToSetOffSince(s.car) != kNever));
         s.lab.runTo(252500);
         const AgentBrain& a = s.lab.machine->agent(s.who);
         CHECK(s.lab.stateName(s.who) == "walking" && a.ruledOut == (1u << kCar));
         CHECK(s.lab.planOf(s.who) == "walk>1" && a.legSeconds[0] == 1008);
-        CHECK(s.lab.drive->ended == 1 && !s.lab.drive->waitingToSetOff(s.car));
+        CHECK(s.lab.drive->ended == 1 && (s.lab.drive->waitingToSetOffSince(s.car) == kNever));
         Vec2 at;
         CHECK(s.lab.drive->where(s.car, at) && approxEqual(at, Vec2(100, 0), engine::kSamePoint));   // it never moved
         CHECK(s.lab.world.cars[0].heldBy == kNoAgent);
@@ -565,7 +612,7 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         s.lab.drive->laneBusy = true;
         s.setOut();
         s.lab.runTo(180000);
-        CHECK(s.lab.drive->waitingToSetOff(s.car));
+        CHECK((s.lab.drive->waitingToSetOffSince(s.car) != kNever));
         s.lab.drive->laneBusy = false;
         s.lab.runTo(700000);
         CHECK(s.lab.traceOf(s.who) == "walking@0 pulling_out@72000 driving@132000 parking@330500 walking@420500 indoors@564500");
@@ -585,9 +632,45 @@ TEST_CASE(brain_trip_a_car_that_cannot_set_off_is_given_up_as_blocked_after_its_
         lab.machine->setIntent(who, 0, door);
         lab.tick();
         lab.runTo(3600000);
-        CHECK(lab.traceOf(who) == "walking@0 pulling_out@72000 driving@132000");
-        CHECK(lab.drive->waitingToSetOff(car));
+        // (ADR-0690: the check-ins find the drive late -- half again its planned 150 s and two minutes, 345 s -- and
+        // route it again from where the car stands; each new route's time runs from then, so every 345 s, ten times in
+        // the hour; it never sets off)
+        CHECK(lab.traceOf(who) == "walking@0 pulling_out@72000 driving@132000 driving@477000 driving@822000 driving@1167000 "
+                                  "driving@1512000 driving@1857000 driving@2202000 driving@2547000 driving@2892000 "
+                                  "driving@3237000 driving@3582000");
+        CHECK(lab.machine->counts().redirects == 10u);
+        CHECK((lab.drive->waitingToSetOffSince(car) != kNever));
     }
+}
+
+// A CHECK-IN FINDS A WALKER LATE (ADR-0690): 500 m planned at 360 s, walked at half the pace. At half again the plan and a
+// minute (600 s) they are sent `running_late`, and the walking row plans again from where they are (5/6 of the way):
+// 83 m, planned 60 s, walked in 120 -- under its own late mark (150 s), so no second check-in. Indoors at 720 s, as the
+// slow walk would have had them anyway: the check-in changed the plan, not the body.
+TEST_CASE(brain_trip_a_check_in_finds_a_slow_walker_late_and_plans_again_from_there) {
+    Lab lab;
+    CHECK(lab.ok);
+    if (!lab.ok) return;
+    const PlaceRef home = lab.door(0), shop = lab.door(500);
+    const AgentId who = lab.person(home, 0, CarRef(), Detail::Near);
+    lab.walk->pace = 0.5;
+    lab.machine->setIntent(who, 0, shop);
+    lab.tick();
+    CHECK(lab.machine->agent(who).legSeconds[0] == 360u);
+    lab.runTo(800000);
+    CHECK(lab.traceOf(who) == "walking@0 walking@600000 indoors@720000");
+    const BrainCounts& c = lab.machine->counts();
+    CHECK(c.lateIn[lab.machine->table().state("walking")] == 1u && c.lateWayChanged == 0u && c.plans == 2u);
+    // FAR, nobody is late: the clock stands for the walk
+    Lab far;
+    if (!far.ok) return;
+    const AgentId f = far.person(far.door(0), 0, CarRef(), Detail::Far);
+    far.walk->pace = 0.5;
+    far.machine->setIntent(f, 0, far.door(500));
+    far.tick();
+    far.runTo(800000);
+    CHECK(far.traceOf(f) == "walking@0 indoors@360000");
+    CHECK(far.machine->counts().lateIn[far.machine->table().state("walking")] == 0u);
 }
 
 // A WALK THAT CANNOT REACH ITS END, AND A PERSON WITH NO WAY THERE (ADR-0443). The stand-in walking has a gap in the

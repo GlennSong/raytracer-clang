@@ -3434,8 +3434,9 @@ static Real emitSteeple(BuildingMesh& out, const Vec3& cXZ, const Vec3& r3,
 // The bays' layout along a face W wide: how many, their width, the end margin, the pier between two. Shared by the
 // facade (emitBayFront) and whoever parks behind the doors (vehicleBayDoors: a fire station's engines).
 struct BayRow { int n = 0; Real margin = 1.0, bayW = 0, gap = 0.8; };
-static BayRow bayRowFor(Real W, int groundBays) {
+static BayRow bayRowFor(Real W, int groundBays, const BuildingParams& p) {
     BayRow r;
+    if (bayTakesRollerDoor(p)) r.margin = 0.6;   // (a house's garage: one car's bay between narrow piers)
     r.n = std::max(1, groundBays);
     r.bayW = (W - 2 * r.margin - (r.n - 1) * r.gap) / r.n;
     while (r.n > 1 && r.bayW < 3.2) {   // cramped front: fewer, proper-width bays
@@ -3452,7 +3453,7 @@ void emitBayFront(BuildingMesh& out, const Face& fr,
                   const BuildingParams& p, const Vec3& wallColor) {
     RenderMesh wall, detail, trim;
     const Real W = fr.width, H = fr.height;
-    const BayRow row = bayRowFor(W, p.groundBays);
+    const BayRow row = bayRowFor(W, p.groundBays, p);
     const int n = row.n;
     const Real gap = row.gap, bayW = row.bayW, margin = row.margin;
     if (n == 0) {   // no room for even one bay: plain wall face
@@ -3480,6 +3481,12 @@ void emitBayFront(BuildingMesh& out, const Face& fr,
         MeshBuilder::emitQuad(wall, bL, bL + in, tL + in, tL, fr.h, wallColor);        // jamb
         MeshBuilder::emitQuad(wall, bR + in, bR, tR, tR + in, fr.h * -1, wallColor);   // jamb
         MeshBuilder::emitQuad(wall, tL, tL + in, tR + in, tR, fr.v * -1, wallColor);   // head
+        if (bayTakesRollerDoor(p)) {
+            // A GARAGE'S BAY: the opening alone, its jambs and head -- the garage_door prefab stands in it (a lot
+            // piece: drawn near and far, solid, raised and lowered by its use)
+            out.attaches.push_back({fr.at((x0 + x1) * 0.5, 0), fr.n, "baydoor", x1 - x0, bayH});
+            continue;
+        }
         if (baysStandOpen(p)) {
             // A FIRE STATION's bays stand OPEN (a factory's and a warehouse's loading bays too) (Glenn, 2026-10-13: "a fire truck should be an actual truck" -- the
             // engines are seen from the street, and driven out): the roller door rolled up on its drum under the
@@ -3537,6 +3544,7 @@ RenderMaterial floorFinishFor(const BuildingParams& params) {
     // then for MORE materials): two woods, stone tile, marble, carpet.
     RenderMaterial m = materialFor(PartId::InteriorFloor, params.wallColor);
     if (params.bigBox == 6) return materialFor(PartId::InteriorFloorMarble, params.wallColor);   // a mall's polished floors
+    if (params.civicRooms == kGarageCivicRooms) return materialFor(PartId::InteriorFloorTile, params.wallColor);   // a garage's concrete
     // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
     // upper bit and the stair/paint picks LEAK into the floor pick (the
     // stair-axis census caught the correlation). 8 values % 5 biases the
@@ -3564,6 +3572,7 @@ RenderMaterial floorFinishFor(const BuildingParams& params) {
 
 PartId floorFinishPartFor(const BuildingParams& params) {
     if (params.bigBox == 6) return PartId::InteriorFloorMarble;   // (as floorFinishFor)
+    if (params.civicRooms == kGarageCivicRooms) return PartId::InteriorFloorTile;
     // Bits 6-8 ONLY (& 7 before % 5): without the mask, %5 consumes every
     // upper bit and the stair/paint picks LEAK into the floor pick (the
     // stair-axis census caught the correlation). 8 values % 5 biases the
@@ -5151,7 +5160,8 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
     // SHOPS is its shops (single-storey shop buildings streamed empty: 56 of 377 on the island)
     const bool shopsOnly = storeys.size() == 1 && params.groundRetail && !params.campus;
     // ...and a one-storey CIVIC HALL is its hall: a church's nave, a cinema, a market hall (room_plan.cpp hallPlan)
-    const bool hallOnly = storeys.size() == 1 && (params.civicRooms == 7 || params.civicRooms == 8 || params.civicRooms == 14);
+    const bool hallOnly = storeys.size() == 1 && (params.civicRooms == 7 || params.civicRooms == 8 || params.civicRooms == 14 ||
+                                                  params.civicRooms == kGarageCivicRooms);   // (and a house's garage)
     if (storeys.size() < 2 && !params.bigBox && !shopsOnly && !hallOnly) return out;
     // The core (M5) and the storey window [kA, kB).
     const CorePlan core = coreFor(plan, params, entranceEdge);
@@ -5954,6 +5964,10 @@ struct GarageLayout {
     Real rampHalf = 0, s0 = 0, s1 = 0;   // the ramp strip: x in [-rampHalf, rampHalf], y in [s0, s1]
     Real portal0 = 0, portal1 = 0;       // the portal's span along the front (x)
     Real rowB = 0;              // > 0: the second row of stalls (along the rail) is this deep
+    Real lintel = 0;            // the portal's clear height (ADR-0740)
+    static constexpr Real kSlab = 0.25;   // a deck's thickness: its underside this far below its top
+    // the clear height on level k (0: the ground), under the deck above; the roof (the last level) is open sky: 0
+    Real clearAt(std::size_t k) const { return k + 1 < levels.size() ? levels[k + 1] - levels[k] - kSlab : Real(0); }
     Vec2 at(Real x, Real y) const { return c + u * x + v * y; }
 };
 static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
@@ -5962,9 +5976,14 @@ static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
     Poly2 plan = planIn;
     ensureCCW(plan);
     const OBB2 ob = orientedBoundingBox(plan);
-    const int la = ob.longAxis();
-    G.c = ob.center; G.u = ob.axis[la]; G.v = ob.axis[1 - la];
-    G.hl = ob.half[la]; G.hw = ob.half[1 - la];
+    // ITS FRONT FACES THE STREET (ADR-0736): v is the box's axis most along the way the building faces, whichever side
+    // that is (it was always the short axis, so on a lot whose street side was the short one the portal opened onto a
+    // neighbour); u runs along the street
+    const Vec2 face(p.faceDir.x, p.faceDir.z);
+    const int va = face.length() > 1e-6 && std::fabs(dot(ob.axis[0], face)) > std::fabs(dot(ob.axis[1], face)) ? 0
+                 : face.length() > 1e-6 ? 1 : 1 - ob.longAxis();
+    G.c = ob.center; G.u = ob.axis[1 - va]; G.v = ob.axis[va];
+    G.hl = ob.half[1 - va]; G.hw = ob.half[va];
     if (std::fabs(area(plan)) < 0.85 * 4 * G.hl * G.hw) return G;
     for (int k = 0; k < 10; ++k) {   // shrunk until its corners stand on the plan
         bool in = true;
@@ -5983,9 +6002,12 @@ static GarageLayout garageLayout(const Poly2& planIn, const BuildingParams& p) {
     const Real rowA = 5.0, aisle = 6.0;
     if (2 * G.hl < 2 * G.rampHalf + 2 * 7.0 || G.s0 - (-G.hw + rowA) < aisle) return G;
     G.rowB = G.s0 - 0.2 - (-G.hw + rowA) - aisle >= 5.0 ? 5.0 : 0.0;
-    G.portal0 = -G.rampHalf - 6.5;                 // in front of the ramps' foot, at the low end
-    G.portal1 = G.portal0 + 6.5;
-    if (G.portal0 < -G.hl + 0.6) { G.portal0 = -G.hl + 0.6; G.portal1 = G.portal0 + 6.5; }
+    // THE PORTAL IN THE MIDDLE OF THE FRONT (ADR-0736): as far from either end of the street side as it can be. Beside
+    // the ramps' foot, near a corner, it opened into the junction at the end of a short street or of a whole block,
+    // where the street has no lane to turn in from; the ground aisle runs the whole front, so any portal reaches the ramps
+    G.portal0 = -3.25;
+    G.portal1 = 3.25;
+    G.lintel = std::min(Real(2.6), gh - 0.3);
     G.ok = true;
     return G;
 }
@@ -6011,7 +6033,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
         const Vec3 a = W(x0, y0, h), b = W(x1, y0, h), c = W(x1, y1, h), d = W(x0, y1, h);
         if (out) {
             MeshBuilder::emitQuad(slabs, a, b, c, d, up, deckCol);
-            if (!ground) MeshBuilder::emitQuad(under, a - up * 0.25, b - up * 0.25, c - up * 0.25, d - up * 0.25, up * -1.0, conc);
+            if (!ground) MeshBuilder::emitQuad(under, a - up * GarageLayout::kSlab, b - up * GarageLayout::kSlab, c - up * GarageLayout::kSlab, d - up * GarageLayout::kSlab, up * -1.0, conc);
         }
         colQuad(a, b, c, d);
     };
@@ -6051,7 +6073,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
             const Vec3 nn = n.y < 0 ? n * -1.0 : n;
             if (out) {
                 MeshBuilder::emitQuad(slabs, a, b, c, d, nn, deckCol * 0.95);
-                MeshBuilder::emitQuad(under, a - up * 0.25, b - up * 0.25, c - up * 0.25, d - up * 0.25, nn * -1.0, conc);
+                MeshBuilder::emitQuad(under, a - up * GarageLayout::kSlab, b - up * GarageLayout::kSlab, c - up * GarageLayout::kSlab, d - up * GarageLayout::kSlab, nn * -1.0, conc);
                 // painted arrows: a chevron every 5 m up the ramp
                 for (Real x = -G.rampHalf + 3.0; x < G.rampHalf - 2.0; x += 5.0) {
                     const Real t = (x + G.rampHalf) / (2 * G.rampHalf);
@@ -6107,7 +6129,7 @@ static void buildGarage(const GarageLayout& G, const BuildingParams& p, Real bas
                     if (l.width > 0.3) emitParkingDeckRect(*out, l, p, p.wallColor);
                     if (r.width > 0.3) emitParkingDeckRect(*out, r, p, p.wallColor);
                     RenderMesh w;
-                    const Real ly = std::min(Real(2.6), fr.height - 0.3);
+                    const Real ly = G.lintel;
                     MeshBuilder::emitQuad(w, fr.at(g0, ly), fr.at(g1, ly), fr.at(g1, fr.height), fr.at(g0, fr.height), fr.n, p.wallColor);
                     appendToPart(*out, p.wallPart, w);
                     // the clearance bar and the sign: a blue board with a white P
@@ -6195,6 +6217,63 @@ bool garagePortalOf(const Poly2& plan, const BuildingParams& params, Vec2& at, V
     if (!G.ok) return false;
     at = G.at((G.portal0 + G.portal1) * 0.5, -G.hw);
     out = G.v * -1.0;
+    return true;
+}
+
+// THE WAY TO EACH STALL (ADR-0736), from the same layout buildGarage draws and collides: in at the portal, across the
+// ground to the ramp strip, up a ramp a level (every ramp rises along +u), off its top, round onto the aisle and back
+// along it to the next ramp's foot, and so on to the stall's level; there along the aisle to beside the stall. The
+// aisle runs between the front row and the row along the rail; the turn at each end of the strip has the strip's and
+// the aisle's width (12 m and more) to come round in.
+bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, Vec2& portal, Vec2& out, std::vector<GarageWay>& ways) {
+    ways.clear();
+    const GarageLayout G = garageLayout(plan, params);
+    if (!G.ok) return false;
+    portal = G.at((G.portal0 + G.portal1) * 0.5, -G.hw);
+    out = G.v * -1.0;
+    std::vector<GarageStall> st;
+    buildGarage(G, params, 0.0, false, nullptr, nullptr, nullptr, &st);
+    constexpr Real kGroundSkin = 0.03;   // (the ground deck's top over the base, as buildGarage lays it)
+    constexpr Real kOffRamp = 3.0;       // past a ramp's top, onto the deck, before turning round
+    constexpr Real kOntoRamp = 3.5;      // before a ramp's foot, where the turn onto it starts
+    const Real rowAFront = -G.hw + 0.25 + 5.0, rowBFront = G.rowB > 0 ? G.s0 - 0.25 - G.rowB : G.s0;
+    const Real ya = (rowAFront + rowBFront) * 0.5, ys = (G.s0 + G.s1) * 0.5, px = (G.portal0 + G.portal1) * 0.5;
+    auto P = [&](Real x, Real y, Real h) { const Vec2 q = G.at(x, y); return Vec3(q.x, baseY + h, q.y); };
+    auto levelOf = [&](Real y) {
+        int best = 0;
+        for (std::size_t k = 1; k < G.levels.size(); ++k)
+            if (std::fabs(G.levels[k] - y) < std::fabs(G.levels[static_cast<std::size_t>(best)] - y)) best = static_cast<int>(k);
+        return best;
+    };
+    for (const GarageStall& s : st) {
+        GarageWay w;
+        w.stall = s.at;
+        w.face = s.face;
+        w.y = baseY + s.y;
+        const int L = levelOf(s.y);
+        const Real sx = dot(s.at - G.c, G.u);
+        w.via.push_back(P(px, -G.hw, kGroundSkin));
+        w.via.push_back(P(px, ya, kGroundSkin));
+        if (L > 0) {
+            for (int k = 0; k < L; ++k) {
+                const Real h0 = k == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(k)];
+                // along the aisle to the ramp's foot (from the portal, or round from the last ramp's top), onto it
+                w.via.push_back(P(-G.rampHalf - kOntoRamp, ya, h0));
+                w.via.push_back(P(-G.rampHalf - kOntoRamp, ys, h0));
+                w.via.push_back(P(-G.rampHalf, ys, h0));
+                const Real h1 = G.levels[static_cast<std::size_t>(k + 1)];
+                w.via.push_back(P(G.rampHalf, ys, h1));
+                w.via.push_back(P(G.rampHalf + kOffRamp, ys, h1));
+                w.via.push_back(P(G.rampHalf + kOffRamp, ya, h1));
+            }
+        }
+        w.via.push_back(P(sx, ya, L == 0 ? kGroundSkin : G.levels[static_cast<std::size_t>(L)]));
+        // (under the portal's lintel, and every level it drives on to the stall's: the lowest clear height of them)
+        w.headroom = G.lintel;
+        for (int k = 0; k <= L; ++k)
+            if (const Real c = G.clearAt(static_cast<std::size_t>(k)); c > 0) w.headroom = std::min(w.headroom, c);
+        ways.push_back(std::move(w));
+    }
     return true;
 }
 
@@ -7210,7 +7289,7 @@ std::vector<std::pair<Vec2, Vec2>> vehicleBayDoors(const Poly2& planIn, const Bu
     const std::size_t e = entranceEdgeFor(plan, params);
     if (e >= plan.size()) return doors;
     const Face fr = Face::ofEdge(plan, e, 0, params.groundHeight);
-    const BayRow row = bayRowFor(fr.width, params.groundBays);
+    const BayRow row = bayRowFor(fr.width, params.groundBays, params);
     outward = Vec2(fr.n.x, fr.n.z);
     for (int b = 0; b < row.n; ++b) {
         const Real x0 = row.margin + b * (row.bayW + row.gap);

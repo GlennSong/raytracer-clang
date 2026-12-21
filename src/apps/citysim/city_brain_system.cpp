@@ -5,6 +5,8 @@
 #include "city_sim.h"
 #include "city_spectate.h"
 #include "screen_project.h"
+#include "../../engine/prefab_batch.h"
+#include "../../log.h"
 
 #include <algorithm>
 #include <cctype>
@@ -48,6 +50,8 @@ constexpr Real kLookNear = 6.0;
 constexpr Real kLookHeight = 1.0;
 const Vec3 kMarkerColour(1.00, 0.78, 0.16);   // the waypoint's gold (the trip lab's destination post)
 const Vec3 kWantedColour(1.00, 1.00, 1.00);   // the marker the followed resident wants to be at
+const Vec3 kWayHadColour(0.95, 0.15, 0.15);   // the way the last driver to take another way had (red, dashed)
+const Vec3 kWayTakenColour(0.20, 0.95, 0.30); // ...and the way it took (green)
 
 // A straight line from `a` to `b` in pieces no longer than kLineStep; `dashed`: kDash drawn, kDash left out.
 void pieces(engine::DebugDraw& debug, const Vec3& a, const Vec3& b, const Vec3& colour, bool dashed) {
@@ -102,6 +106,40 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
     ctx.commands->add("residents?", "residents?",
                       "Every resident with the agent brain: name, household, what they are doing and where.",
                       [this](const engine::ControlCommand&) { return residentsLine(); }, kOwner);
+    ctx.commands->add("needs?", "needs?",
+                      "Everyone's meters (needs.lua, ADR-0679): each one's mean and how many are low, each trait's mean "
+                      "and range. One person's: brain? <who>.",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          return b && b->hasResident() ? "ok " + b->needsText() : std::string(kNoBrain);
+                      }, kOwner);
+    ctx.commands->add("parking?", "parking?",
+                      "How the residents' drives ended so far: parked in a space, the next free space asked for (a space "
+                      "taken, or chosen nearing the door), of them found only further out than the parking reach, none "
+                      "free anywhere, cars left standing on the road (should be none), and cars on an outing now (ADR-0714).",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          if (!b || !b->hasResident()) return std::string(kNoBrain);
+                          const CityBrainCounts& c = b->counts();
+                          char buf[512];
+                          std::snprintf(buf, sizeof buf,
+                                        "ok parked in a space %u (far, by the clock %u); next free space asked %u, found "
+                                        "only further out %u, none free anywhere %u; left on the road %u; cars on an "
+                                        "outing now %d of %zu, drawn far on their way %zu; driveways: %zu cars in one now, turned in %u, backed out %u, held "
+                                        "for someone on foot %u ticks; garage doors raised %u, up for a car %u",
+                                        c.parkedInSpace, c.farParked, c.nextSpaces, c.spacesFurtherOut, c.noSpaceAnywhere,
+                                        c.leftInLane, b->carsOnOutings(), b->cars().size(), b->carsOnClock(), b->carsInDriveways(), c.turnedIn,
+                                        c.backedOut, c.heldForWalker, doorsRaised_, carsUnderDoors_);
+                          return std::string(buf);
+                      }, kOwner);
+    ctx.commands->add("driveways?", "driveways?",
+                      "Every house driveway (ADR-0731): where its stall is, whether it is in a garage and the door is up, "
+                      "and the car that stands in it: what it is doing and which resident holds it.",
+                      [this](const engine::ControlCommand&) {
+                          const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+                          if (!b || !b->hasResident()) return std::string(kNoBrain);
+                          return "ok " + b->drivewaysLine();
+                      }, kOwner);
     ctx.commands->add("markers?", "markers?",
                       "Every marker of the level: its name, street, station, kerb and where a person stands at it.",
                       [this](const engine::ControlCommand&) { return markersLine(); }, kOwner);
@@ -109,10 +147,11 @@ void CityBrainSystem::onStart(engine::FrameContext& ctx) {
                       "A resident with the agent brain (the followed one, or the one named) wants to be at that marker from "
                       "now: they plan the trip and make it. Stops their day table (brain day on resumes it). Poll brain?.",
                       [this](const engine::ControlCommand& c) { return gotoVerb(c); }, kOwner);
-    ctx.commands->add("brain", "brain trait [who] <name> on|off | day [who|all] on|off | follow [who|off] | labels on|off | attention",
+    ctx.commands->add("brain", "brain trait [who] <name> on|off | day [who|all] on|off | follow [who|car <n>|off] | labels on|off | attention",
                       "Give or take one of a resident's traits (travel.lua: has_board, has_scooter), used from their next "
-                      "plan; switch a day table; put the camera on the next resident or the one named, or let it go (then "
-                      "`camera` places it); show or hide the places' and residents' names. With no name: the followed "
+                      "plan; switch a day table; put the camera on the next resident, the one named or the one driving car "
+                      "<n> (a car nobody drives: the car), or let it go (then `camera` places it); drag to swing round, "
+                      "scroll to zoom; show or hide the places' and residents' names. With no name: the followed "
                       "resident.",
                       [this](const engine::ControlCommand& c) { return brainVerb(c); }, kOwner);
 }
@@ -125,7 +164,7 @@ void CityBrainSystem::onStop(engine::FrameContext& ctx) {
 std::string CityBrainSystem::markersLine() const {
     const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
     if (!b) return "err this level states no markers (citysim.markers)";
-    const engine::RoadModel* model = city_.sim().drivingV2() ? city_.sim().drivingV2()->model() : nullptr;
+    const engine::RoadModel* model = city_.sim().driving() ? city_.sim().driving()->model() : nullptr;
     std::string s = "ok " + std::to_string(b->markers().size()) + " markers:";
     for (const BrainMarker& m : b->markers()) {
         const std::string street = model && m.frontage.street.index < model->streets.size()
@@ -167,7 +206,7 @@ std::string CityBrainSystem::gotoVerb(const engine::ControlCommand& cmd) {
 
 std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
     const std::string usage =
-        "err usage: brain trait [who] <name> on|off | day [who|all] on|off | follow [who|off] | labels on|off | attention";
+        "err usage: brain trait [who] <name> on|off | day [who|all] on|off | follow [who|car <n>|off] | labels on|off | attention";
     CityBrain* b = city_.built() ? city_.simMutable().brain() : nullptr;
     if (!b || !b->hasResident()) return kNoBrain;
     if (cmd.args.empty()) return usage;
@@ -215,6 +254,13 @@ std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
         spectate_.letGo();
         return "ok the camera is let go (`camera <x> <y> <z> <pitch> <yaw>` places it; `brain follow <who>` takes it back)";
     }
+    if (what == "follow" && cmd.args.size() == 3 && lower(cmd.args[1]) == "car") {
+        // a car by its number (driver?, traffic?): its driver when it has one, else the car itself (ADR-0717)
+        if (cmd.args[2].empty() || cmd.args[2].find_first_not_of("0123456789") != std::string::npos) return usage;
+        spectate_.followCar(static_cast<uint32_t>(std::strtoul(cmd.args[2].c_str(), nullptr, 10)));
+        return "ok following car " + cmd.args[2] + " from the next frame: the person at its wheel when it has one, else "
+               "the car (no such car: nothing changes)";
+    }
     if (what == "follow" && cmd.args.size() == 2) {
         const int who = b->residentNamed(cmd.args[1]);
         if (who < 0) return noSuch;
@@ -226,20 +272,89 @@ std::string CityBrainSystem::brainVerb(const engine::ControlCommand& cmd) {
 }
 
 void CityBrainSystem::update(engine::FrameContext& ctx) {
-    const CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
+    CityBrain* b = city_.built() ? city_.sim().brain() : nullptr;
     if (!b) {
         camOnce_ = false;
         followed_ = 0;
         return;
     }
     if (b->hasResident() && followed_ >= b->residentCount()) followed_ = 0;
-    // the camera on the followed resident: once when the level comes up, and when asked
-    if (b->hasResident() && (!camOnce_ || followAsked_)) {
+    // the camera on the followed resident: once when the level comes up (a lab that asks: followOnLoad), and when asked
+    if (b->hasResident() && ((!camOnce_ && city_.params().followOnLoad) || followAsked_)) {
         spectate_.follow(b->residentAgent(followed_));
         camOnce_ = true;
         followAsked_ = false;
     }
+    // ONE FOLLOW (ADR-0724): whoever the camera is on ([ ], K, follow car) is the followed resident -- the panels, the
+    // label and brain? show them -- and while the camera follows them they are run near, wherever they are.
+    if (b->hasResident() && !followAsked_ && !spectate_.pending() && spectate_.spectating() && !spectate_.followedCar().valid()) {
+        const int r = b->residentOfAgent(spectate_.followedAgent());
+        if (r >= 0) followed_ = r;
+    }
+    b->setWatched(b->hasResident() && spectate_.spectating() && !spectate_.followedCar().valid() &&
+                          b->residentOfAgent(spectate_.followedAgent()) == followed_
+                      ? followed_
+                      : -1);
+    garageDoors(ctx, *b);
     if (city_.brainOverlay()) draw(ctx);   // (debug: off until asked, `overlay brain on` or the / key)
+}
+
+// GARAGE DOORS (ADR-0731): the brain says which doors its cars want up; each is raised or lowered by its own use (the
+// prefab's "raise"/"lower", woken to move as the player's switch would move it), and the brain is told when one is up
+// far enough for a car to pass under it.
+void CityBrainSystem::garageDoors(engine::FrameContext& ctx, CityBrain& b) {
+    constexpr const char* kDoorPrefab = "house_garage_door";
+    constexpr Real kFindWithin = 1.5;     // the door copy stands within this of the driveway's doorway
+    constexpr Real kCarClears = 1.8;      // the door's bottom this high: a car passes under it
+    engine::World& world = ctx.world;
+    if (doorsOf_ != &b) {
+        doorsOf_ = &b;
+        doors_.assign(b.drivewayCount(), GarageDoor());
+        std::size_t found = 0, wanted = 0;
+        for (std::size_t i = 0; i < doors_.size(); ++i) {
+            Vec2 at;
+            if (!b.garageDoorAt(static_cast<int>(i), at)) continue;
+            ++wanted;
+            Real best = kFindWithin;
+            world.each<engine::PrefabBatches>([&](engine::Entity holder, engine::PrefabBatches& pb) {
+                for (std::size_t k = 0; k < pb.copies.size(); ++k) {
+                    const engine::PrefabBatches::Copy& c = pb.copies[k];
+                    if (c.gone || c.prefab != kDoorPrefab || c.uses.empty()) continue;
+                    const Real d = (Vec2(c.at.position.x, c.at.position.z) - at).length();
+                    if (d < best) {
+                        best = d;
+                        doors_[i] = GarageDoor{holder, static_cast<uint32_t>(k)};
+                    }
+                }
+            });
+            if (doors_[i].holder.valid()) ++found;
+        }
+        if (wanted > 0) LOG_INFO << "[citysim] garage doors: " << found << " of " << wanted << " garages' doors found";
+    }
+    for (std::size_t i = 0; i < doors_.size(); ++i) {
+        const GarageDoor& g = doors_[i];
+        if (!g.holder.valid() || !world.alive(g.holder)) {
+            b.setGarageDoorUp(static_cast<int>(i), true);   // (no door to wait for)
+            continue;
+        }
+        engine::PrefabBatches* pb = world.get<engine::PrefabBatches>(g.holder);
+        if (pb == nullptr || g.copy >= pb->copies.size()) continue;
+        const bool want = b.garageDoorWanted(static_cast<int>(i));
+        if (engine::batchUseOn(world, pb->copies[g.copy], 0) != want) {
+            engine::wakeBatchCopy(world, g.holder, g.copy);   // (it moves awake; it goes back once it is still)
+            engine::setBatchUseOn(world, g.holder, g.copy, 0, want);
+            if (want) ++doorsRaised_;
+            pb = world.get<engine::PrefabBatches>(g.holder);
+        }
+        const engine::PrefabBatches::Copy& c = pb->copies[g.copy];
+        const engine::ProcPose* pose = &c.pose;
+        if (c.awake.valid() && world.alive(c.awake))
+            if (const engine::ModelInstance* mi = world.get<engine::ModelInstance>(c.awake)) pose = &mi->pose;
+        const std::map<std::string, Real>::const_iterator s1 = pose->values.find("section_1");
+        const bool up = want && s1 != pose->values.end() && s1->second >= kCarClears;
+        if (up && !b.garageDoorIsUp(static_cast<int>(i))) ++carsUnderDoors_;
+        b.setGarageDoorUp(static_cast<int>(i), up);
+    }
 }
 
 void CityBrainSystem::draw(engine::FrameContext& ctx) {
@@ -258,6 +373,19 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         ctx.debug.line(foot, foot + Vec3(0, kPostHeight, 0), colour);
         ctx.debug.circle(foot + Vec3(0, kPostHeight, 0), Vec3(0, 1, 0), kMarkerRingRadius * 0.5, colour);
     }
+    // THE LAST DRIVER WHO TOOK ANOTHER WAY (ADR-0712): the way it had, red and dashed, and the way it took, green, from
+    // its front; a post over the car
+    if (const driving::Driving* d = sim.driving(); d && !d->wayChoiceCounts().recent.empty()) {
+        const driving::Driving::WayChoiceCounts::Switch& sw = d->wayChoiceCounts().recent.back();
+        for (std::size_t i = 1; i < sw.before.size(); ++i)
+            pieces(ctx.debug, on(sw.before[i - 1]) + Vec3(0, 0.3, 0), on(sw.before[i]) + Vec3(0, 0.3, 0), kWayHadColour, true);
+        for (std::size_t i = 1; i < sw.after.size(); ++i)
+            pieces(ctx.debug, on(sw.after[i - 1]) + Vec3(0, 0.6, 0), on(sw.after[i]) + Vec3(0, 0.6, 0), kWayTakenColour, false);
+        if (const driving::Car* car = d->car(sw.car); car && d->roads()) {
+            const Vec3 foot = on(d->roads()->pointAt(car->path, car->along));
+            ctx.debug.line(foot, foot + Vec3(0, 2 * kPostHeight, 0), kWayTakenColour);
+        }
+    }
     if (!b.hasResident()) return;
 
     // THE FOLLOWED RESIDENT'S PLAN, each leg in its way's colour: along its route once it has one, and until then a
@@ -272,8 +400,14 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         std::vector<Vec3> pts;
         if (leg.underWay && onFoot && a.moving && a.route.found) {
             // on foot: the pavements they will take, then straight to where the walk ends
+            // (joined to the route a couple of metres on: a walker stepping round something -- a street tree -- stands
+            // off its line, and joining their place to the pose beside them drew a hook back toward the kerb)
+            constexpr Real kJoinAhead = 2.0;
             pts.push_back(on(a.pos));
-            sim.walkPoses(who, kLineStep, [&](const Agent& c) { pts.push_back(on(c.pos)); });
+            sim.walkPoses(who, kLineStep, [&](const Agent& c) {
+                if (pts.size() == 1 && (c.pos - a.pos).length() < kJoinAhead) return;
+                pts.push_back(on(c.pos));
+            });
             pts.push_back(on(leg.to));
         } else if (leg.underWay && onFoot) {
             // the last steps off the pavements, walked straight
@@ -282,7 +416,7 @@ void CityBrainSystem::draw(engine::FrameContext& ctx) {
         } else if (leg.underWay && b.residentCar(followed_) >= 0) {
             // at the wheel, once the driving has a route for the trip: its lanes and the turns between them, from the
             // car's front bumper on (so the line does not lie over the car)
-            const driving::Driving* d = sim.drivingV2();
+            const driving::Driving* d = sim.driving();
             const driving::CarId car(static_cast<uint32_t>(b.residentCar(followed_)));
             const driving::Trip* trip = d ? d->trip(d->tripOf(car)) : nullptr;
             const driving::Car* placed = d ? d->car(car) : nullptr;
@@ -411,12 +545,29 @@ void CityBrainSystem::render(engine::FrameContext& ctx) {
         ui_.label(ctx.renderer, q, static_cast<float>(px.x), static_cast<float>(px.y) - 22.0f * k, b->residentName(who), 14.0f * k,
                   who == followed_ ? white : pale, back, 4.0f * k);
     }
+    // WHERE THE FOLLOWED PERSON IS GOING, over the place itself at any distance: its name or kind, and how far
+    if (b->hasResident()) {
+        const int to = b->wantedMarker(followed_);
+        if (to >= 0) {
+            const BrainMarker& m = b->markers()[static_cast<std::size_t>(to)];
+            const Vec3 top(m.post.x, city_.surfaceY(m.post) + kPostHeight, m.post.y);
+            Vec2 px;
+            if (worldToScreen(vp, top, W, H, px)) {
+                const std::string title = b->markerTitle(to);
+                const std::string text = b->residentName(followed_) + " is going to " + (title.empty() ? m.name : title) +
+                                         fmt("  (%.0f m)", static_cast<double>((top - cam.position).length()));
+                ui_.label(ctx.renderer, q, static_cast<float>(px.x), static_cast<float>(px.y) - 30.0f * k, text, 17.0f * k, gold, back, 5.0f * k);
+            }
+        }
+    }
     const float fs = 17.0f * k, gap = fs * 1.35f, pad = 10.0f * k, x0 = 16.0f * k, y0 = 16.0f * k;
     if (b->hasResident()) {
         std::vector<std::string> lines;
         const brain::AgentBrain& a = b->machine()->agent(static_cast<brain::AgentId>(followed_));
         const int wants = b->wantedMarker(followed_);
-        const std::string want = wants >= 0 ? b->markers()[static_cast<std::size_t>(wants)].name : std::string("?");
+        const std::string title = b->markerTitle(wants);
+        const std::string want = wants >= 0 ? b->markers()[static_cast<std::size_t>(wants)].name + (title.empty() ? std::string() : " (" + title + ")")
+                                            : std::string("?");
         const std::string house = b->householdName(followed_);
         lines.push_back("Following: " + b->residentName(followed_) + (house.empty() ? std::string() : ", household " + house) +
                         "   (resident " + std::to_string(followed_ + 1) + " of " + std::to_string(b->residentCount()) +

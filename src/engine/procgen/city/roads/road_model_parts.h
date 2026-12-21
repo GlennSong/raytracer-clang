@@ -380,9 +380,10 @@ struct ModelBusStop {
     Real station = 0;                // metres along the street's road's spine
     int kerb = 1;                    // +1 or -1
 };
-// A BUS LINE: its stops in the order a bus calls at them, round and round: from the last it drives on to the first. A
-// line that goes there and back is a loop too, its way back calling at stops on the other kerb (a stop serves the
-// traffic on its own kerb only).
+// A BUS LINE: the stops it calls at, in order, round and round: from the last it drives on to the first. A line that
+// goes there and back is a loop too, its way back calling at stops on the other kerb (a stop serves the traffic on its
+// own kerb only). A STOP IS SHARED (Glenn, 2026-12-19: "If two bus routes overlap they should be the same bus stop but
+// note the multiple routes"): the stops are one list (RoadModel::busStops), and a line names the ones it calls at.
 struct ModelBusLine {
     std::string id;                  // unique in the road file ("R1")
     std::string name;                // "River Loop"
@@ -392,7 +393,7 @@ struct ModelBusLine {
     // WHAT ITS BOARDS SAY for the line (ADR-0574): the planner's, per town ("1", "2" in each town; "X1" between towns).
     // Empty: its number in the file.
     std::string label;
-    std::vector<ModelBusStop> stops;
+    std::vector<uint32_t> calls;     // its stops, in calling order: indices into the stop list it was read with
 };
 
 }  // namespace engine

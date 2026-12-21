@@ -132,13 +132,13 @@ void FakeWorld::parkCar(CarRef car, AgentId who, PlaceRef space) {
     if (positionOf(space, at)) noteBody(who, at);
 }
 
-bool FakeWorld::spaceNear(PlaceRef door, CarRef car, AgentId, PlaceRef& out) const {
+bool FakeWorld::kerbNear(PlaceRef door, CarRef, PlaceRef& out) const {
     Vec2 at;
     if (!positionOf(door, at)) return false;
     bool found = false;
     Real best = 0;
     for (std::size_t i = 0; i < places.size(); ++i) {
-        if (spaceCar[i] == kNotSpace || (spaceCar[i] != CarRef::kNone && spaceCar[i] != car.id)) continue;
+        if (spaceCar[i] == kNotSpace) continue;   // (free or not: a drive aims at the nearest)
         const Real d = (places[i] - at).lengthSquared();
         if (!found || d < best) {   // (a tie keeps the earlier space)
             found = true;
@@ -195,7 +195,7 @@ bool FakeWalk::walk(AgentId who, WayId way, Vec2 from, PlaceRef to, Real fractio
     w.to = end;
     w.way = way;
     w.fraction = fractionDone;
-    spanFrom(world_.clock, millisFor((end - from).length(), speeds_[way]), fractionDone, w.start, w.end);
+    spanFrom(world_.clock, millisFor((end - from).length(), speeds_[way] * pace), fractionDone, w.start, w.end);
     ++started;
     return true;
 }
@@ -304,7 +304,7 @@ bool FakeDrive::changeDestination(CarRef car, PlaceRef toSpace) {
     return true;
 }
 
-bool FakeDrive::waitingToSetOff(CarRef car) const { return car.id < trips.size() && trips[car.id].waiting; }
+BrainTime FakeDrive::waitingToSetOffSince(CarRef car) const { return car.id < trips.size() && trips[car.id].waiting ? 0 : kNever; }
 
 void FakeDrive::park(CarRef car, PlaceRef space) {
     Trip& t = tripOf(car);
@@ -442,6 +442,8 @@ TravelCatalog testTravel() {
     car.name = "car";
     car.roads = true;
     car.speed = 0;
+    car.detour = 1.0;           // (a straight street: the estimate is the straight line...)
+    car.estimateSpeed = 8.0;    // (...at the local street's speed, as the router drives it)
     car.startMinutes = 1.0;
     car.endMinutes = 1.5;
     car.setOffWaitMinutes = 2.0;

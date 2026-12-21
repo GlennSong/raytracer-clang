@@ -37,7 +37,9 @@ BodyPose lieBodyPose(int variant);   // (any int: wrapped round)
 // body's REAL horizontal speed, so the legs move exactly as fast as the ground goes by, and below kWalkAnimMinSpeed
 // the phase holds and the body stands -- a held body never moonwalks. The walkers bake kWalkPoses poses of it and
 // hop between them; the player's body is posed every step at its exact swing.
-constexpr int kWalkPoses = 6;             // baked poses per stride cycle (pose 0 stands)
+// (16, not 6: six held each pose for ~0.18 s at a walk -- 14 frames at 76 fps -- and two of the six are the legs-
+// together crossing, so a walker read as stand, stride, stand, stride: the "flicker" Glenn saw, #406)
+constexpr int kWalkPoses = 16;            // baked poses per stride cycle (pose 0 stands)
 constexpr Real kMaxSwing = 0.55;          // peak limb pitch (radians, ~32 deg)
 constexpr Real kStrideLength = 1.5;       // metres per full walk cycle
 constexpr Real kWalkAnimMinSpeed = 0.3;   // below this the body stands

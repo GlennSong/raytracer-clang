@@ -58,6 +58,10 @@ enum class ArrowKind : uint8_t {
     ForABody,       // that car's body is already on the crossing point I must cross: I wait for it to clear it (#284)
 };
 constexpr uint8_t kArrowKindCount = 4;
+// A ring of waits that has stood this long is broken (Driving::breakRings, ADR-0705) [s]. 0: as soon as it is found
+// (Glenn, 2026-12-14: no artificial waits, ADR-0708). Rings are looked for once a second: a cadence for the cost of
+// finding them, not a wait.
+constexpr Real kRingBreakSeconds = 0.0;
 
 // One row per arrow kind, in enum order: the words for it ("car 3 <words> car 9") and what it is about.
 struct ArrowKindInfo {

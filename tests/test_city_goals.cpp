@@ -35,7 +35,7 @@ TEST_CASE(goal_default_table_is_the_daily_round) {
     int commute = t.findState("ToWork");
     int work = t.findState("AtWork");
     int ret = t.findState("ReturnHome");
-    CHECK(t.stateCount() == 14);   // the day's ten, and a night out's four (addNightOut)
+    CHECK(t.stateCount() == 17);   // the day's ten, a night out's four, a loose end's three (roles.lua agenda)
     CHECK(t.entry() == home);
     CHECK(t.state(home).action == GoalAction::Rest);
     CHECK(t.state(commute).action == GoalAction::GoTo);
@@ -67,7 +67,20 @@ TEST_CASE(goal_default_table_is_the_daily_round) {
     CHECK(t.onEvent(lunchAt, GoalEvent::DwellDone) == back);
     CHECK(t.onEvent(back, GoalEvent::Arrived) == pm);
     CHECK(t.onEvent(pm, GoalEvent::DepartHome) == shopGo);
-    CHECK(t.onEvent(ret, GoalEvent::NoRoute) == pm);
+    CHECK(t.onEvent(ret, GoalEvent::NoRoute) == shopAt);   // (back to the stay they set out from)
+    // going to work is FIRM (kept or put off by discipline: needs.lua keep); the rest is not
+    CHECK(t.state(commute).firm);
+    CHECK(!t.state(back).firm);
+    // A LOOSE END: from home, out for a meter, and home -- or straight to work when the shift comes meanwhile
+    const int needGo = t.findState("NeedGo"), needStay = t.findState("NeedStay"), needHome = t.findState("NeedHome");
+    CHECK(t.onEvent(home, GoalEvent::Need) == needGo);
+    CHECK(t.state(needGo).want == "need");
+    CHECK(t.onEvent(needGo, GoalEvent::Arrived) == needStay);
+    CHECK(t.onEvent(needGo, GoalEvent::NoRoute) == home);
+    CHECK(t.onEvent(needStay, GoalEvent::DwellDone) == needHome);
+    CHECK(t.onEvent(needStay, GoalEvent::DepartWork) == commute);
+    CHECK(t.onEvent(needHome, GoalEvent::Arrived) == home);
+    CHECK(t.onEvent(work, GoalEvent::Need) == -1);   // only from home
     // Labels the tests/renderers read (Agent::activity) come from the states.
     CHECK(t.state(home).activity == Activity::AtHome);
     CHECK(t.state(commute).activity == Activity::Commuting);
@@ -380,4 +393,68 @@ TEST_CASE(people_live_and_work_where_the_floor_space_is) {
     CHECK(inFlats > 5 * inHouses);   // 18000 m2 against 1800: ten to one
     CHECK(inHouses > 0);             // ...and the houses are still lived in
     CHECK(atTower > 2 * atShops);    // the walkers' band and the drivers' draws both lean to the tower
+}
+
+// THE AGENDA COMPILER (ADR-0688): a loop runs until its mark; `at` leaves home; a bad agenda is refused, not guessed.
+TEST_CASE(agenda_compiles_loops_marks_and_refuses_what_cannot_run) {
+    using E = AgendaEntry;
+    auto go = [](GoalTarget t, const std::string& name, const std::string& at = "", const std::string& fail = "") {
+        E e;
+        e.kind = E::Kind::Go;
+        e.target = t;
+        e.name = name;
+        e.at = at;
+        e.fail = fail;
+        return e;
+    };
+    auto stay = [](double hours, const std::string& name, const std::string& till = "") {
+        E e;
+        e.kind = E::Kind::Stay;
+        e.hours = hours;
+        e.name = name;
+        e.till = till;
+        return e;
+    };
+    RoleDay d;
+    E loop;
+    loop.kind = E::Kind::Loop;
+    loop.till = "evening_end";
+    loop.body = {stay(0.5, "Sip"), go(GoalTarget::Activity, "Hop", "", "leave")};
+    d.agenda = {go(GoalTarget::Activity, "Out", "evening", "home"), loop, go(GoalTarget::Home, "Back")};
+    std::string err;
+    GoalTable t = buildDayTable(d, &err);
+    CHECK(err.empty());
+    if (!err.empty()) std::printf("    %s\n", err.c_str());
+    const int home = t.findState("AtHome"), out = t.findState("Out"), sip = t.findState("Sip"), hop = t.findState("Hop"),
+              back = t.findState("Back");
+    CHECK(t.onEvent(home, GoalEvent::Evening) == out);
+    CHECK(t.onEvent(out, GoalEvent::Arrived) == sip);
+    CHECK(t.onEvent(out, GoalEvent::NoRoute) == home);
+    CHECK(t.onEvent(sip, GoalEvent::DwellDone) == hop);
+    CHECK(t.onEvent(sip, GoalEvent::EveningOver) == back);   // (the loop's mark ends every stay in it)
+    CHECK(t.onEvent(hop, GoalEvent::Arrived) == sip);        // round again
+    CHECK(t.onEvent(hop, GoalEvent::NoRoute) == back);       // fail = "leave": out of the loop
+    CHECK(t.onEvent(back, GoalEvent::Arrived) == home);
+    // refused: nothing leaves home for the first entry; a name that names nothing; a mark that is no mark; a day that
+    // does not end at home
+    RoleDay noAt;
+    noAt.agenda = {go(GoalTarget::Work, "W"), go(GoalTarget::Home, "H")};
+    buildDayTable(noAt, &err);
+    CHECK(err.find("`at`") != std::string::npos);
+    RoleDay badName;
+    badName.agenda = {go(GoalTarget::Work, "W", "shift_start", "Nowhere"), stay(1, "S"), go(GoalTarget::Home, "H")};
+    err.clear();
+    const GoalTable refused = buildDayTable(badName, &err);
+    CHECK(err.find("Nowhere") != std::string::npos);
+    CHECK(refused.stateCount() == 1);   // (just AtHome: everyone stays in)
+    RoleDay badMark;
+    badMark.agenda = {go(GoalTarget::Work, "W", "teatime"), stay(1, "S"), go(GoalTarget::Home, "H")};
+    err.clear();
+    buildDayTable(badMark, &err);
+    CHECK(err.find("teatime") != std::string::npos);
+    RoleDay noHome;
+    noHome.agenda = {go(GoalTarget::Work, "W", "shift_start"), stay(1, "S")};
+    err.clear();
+    buildDayTable(noHome, &err);
+    CHECK(err.find("going home") != std::string::npos);
 }

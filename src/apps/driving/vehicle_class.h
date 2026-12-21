@@ -54,6 +54,7 @@ struct VehicleClass {
     Real length = 0;             // nose to tail
     Real width = 0;              // side to side
     Real wheelbase = 0;          // the middle of the front (steered) axle to the middle of the back axle(s)
+    Real height = 0;             // ground to roof: what it fits under (a garage deck, ADR-0740); 0, not known
     // The tightest circle it can drive, as the radius traced by the MIDDLE OF THE BACK AXLE (the point that follows
     // the path most simply: it never slides sideways). The front and the corners swing wider.
     Real tightestTurnRadius = 0;

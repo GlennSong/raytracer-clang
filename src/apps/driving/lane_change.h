@@ -48,6 +48,19 @@ constexpr const char* kFactCarBlockingGap = "car_blocking_my_gap";
 constexpr const char* kIntentionGap = "gap";
 constexpr const char* kWordDropBack = "drop_back";
 constexpr const char* kNumberLaneChangeBrake = "lane_change_safe_brake";   // m/s2: MOBIL's b_safe
+// PASSING (ADR-0715): yes/no: my route is content with my lane, and the lane beside is worth moving into -- MOBIL's
+// incentive criterion (Kesting, Treiber & Helbing 2007, eq. 4-5), with a bias toward the kerb lane -- and safe
+constexpr const char* kFactBetterLane = "better_lane";
+constexpr const char* kNumberPassPoliteness = "lane_pass_politeness";   // MOBIL's p: how much the car I cut in front of counts
+constexpr const char* kNumberPassThreshold = "lane_pass_threshold";     // m/s2: MOBIL's a_th: the least gain worth a move
+constexpr const char* kNumberKeepKerbBias = "keep_kerb_bias";           // m/s2: MOBIL's a_bias toward the kerb lane
+// A LANE BY CHOICE (ADR-0720): yes/no: I moved into this lane to get past, and my route wants me back in another of this
+// road's lanes further on -- I stay in it until my last chance nears (come_back_within), as a driver uses an open lane
+// and merges back before it ends
+constexpr const char* kFactLaneByChoice = "lane_by_choice";
+// m: how far before my last chance a car in a lane by choice moves back; a pass into such a lane needs more room than this
+// before that last chance (absent: no pass into a lane the route would have to leave, as before)
+constexpr const char* kNumberComeBackWithin = "come_back_within";
 constexpr const char* kNumberLaneChangeSeconds = "lane_change_seconds";    // s: how long the move across takes
 constexpr const char* kIntentionLane = "lane";
 constexpr const char* kWordChange = "change";
@@ -100,6 +113,24 @@ constexpr Real kMoveDoneWithin = 0.01;
 constexpr Real kDropBackBelow = 1.0;
 // Waiting to merge: a car held to give way this near (m) to where its lane joins another shows it wants in [~].
 constexpr Real kMergeWaitWithin = 5.0;
+// A driver waiting for a gap stops this much (m) before the last place a move across still fits: a stop is reached only
+// to within rounding, and a hair past that place no move ever fits again [~].
+constexpr Real kWaitLineSlack = 0.5;
+// THE LIVE TRAFFIC PICTURE (ADR-0712), measured by the cars that got through: a section's time is the running mean of theirs (each new one this
+// share of it), forgotten after this many seconds with nobody leaving; and a section counts as slow only if it takes this many times its free-flow time [~]
+constexpr Real kLiveMeanWeight = 0.3;
+constexpr Real kLiveForgetSeconds = 120.0;
+constexpr Real kLiveSlowerThanFree = 1.2;
+// A driver at rest takes another way only if it is this share quicker and saves this many seconds [~]
+constexpr Real kWayClearlyQuicker = 0.25;
+constexpr Real kWaySecondsSaved = 20.0;
+// PASSING (ADR-0715): how far ahead a driver looks for the car holding it back, and how far beyond a free road it
+// reckons its own acceleration at (m) [~ a judgement: a city block]; and the least room left in the lane it would pass
+// in, from where it would be to that lane's end (m) [~ a judgement: room to draw level and get past one car]
+constexpr Real kPassLookAhead = 100.0;
+constexpr Real kPassLeastRoom = 60.0;
+// A crawl across from rest at a lane's end (Driving::changeLanes) is no shorter than this many of the car's own lengths [~].
+constexpr Real kCrawlMoveLengths = 1.0;
 inline Real laneMoveShortest(Real across, Real tightestRadius) {
     return kMoveMargin * std::sqrt(6 * std::fabs(across) * std::max(tightestRadius, Real(1)));
 }
@@ -156,6 +187,8 @@ struct LaneChangeView {
     LaneGap gap;               // the lane beside, toward the one I want, and its gap
     // Where my move across must begin at the latest, from my front (m): last.metres less the shortest move it can make.
     Real changeBy = 0;
+    // I am in this lane by choice (passed into it; ADR-0720): my route wanting another is no hurry until my last chance nears
+    bool byChoice = false;
     // NO WAY ON FROM MY LANE (routed again past my last chance, and nothing led on from it): I wait for a gap, stopped
     // no further on than changeBy (never below 0), and move across from there, from rest if I must.
     bool mustWait = false;
@@ -164,6 +197,10 @@ struct LaneChangeView {
     // from my front to where its rear would be in my lane. Not valid: none.
     CarId wantingIn;
     Real wantingInGap = 0;
+    // PASSING (ADR-0715): my route is content with my lane (need.lanes 0), and `gap` is the lane beside worth moving into
+    // (toward `need.toward`) by MOBIL's incentive; `gain` its advantage over staying, bias and politeness counted (m/s2)
+    bool passing = false;
+    Real gain = 0;
 };
 
 // THE LANE BESIDE `me` TOWARD `towardKerb` AND ITS GAP: where I would be in it, who would be ahead and behind, and

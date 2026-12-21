@@ -8,7 +8,6 @@
     "busStops": 0,
     "buses": 0,
     "cars": 1,
-    "carsPerLaneKm": 35.0,
     "debugWidgets": false,
     "detailDistance": 300,
     "districts": {
@@ -61,7 +60,6 @@
     "wander": false,
     "schedule": false,
     "busCommuteShare": 0.0,
-    "controlSigns": true,
     "graph": "assets/lanelab/planned/agent_lab_lanelab.json"
   },
   "dayNight": {

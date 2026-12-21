@@ -86,6 +86,12 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
     // ORDER: an `order` array names them in the order they are listed (the C++ catalog's); otherwise sorted names
     std::vector<std::string> names = strings(L, at, "order");
     if (names.empty()) names = keys(L, at);
+    // (a row the order leaves out was dropped without a word: breakfast, 2026-12-17. Every row is in it.)
+    for (const std::string& k : keys(L, at))
+        if (k != "order" && std::find(names.begin(), names.end(), k) == names.end()) {
+            lua_settop(L, base);
+            return fail(err, "activities." + k + ": not in activities.order (a row left out of the order is never loaded)");
+        }
     for (const std::string& name : names) {
         if (name == "order") continue;
         lua_getfield(L, at, name.c_str());
@@ -112,10 +118,12 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
             return fail(err, "activities." + name + ": hours / minutes / distance must be { lo, hi }");
         }
         d.nearest = static_cast<int>(num(L, dt, "nearest", 0));
-        d.perSite = flag(L, dt, "per_site");
         d.walkersOnly = flag(L, dt, "walkers_only");
         d.inShift = flag(L, dt, "in_shift");
+        d.anyHourByName = flag(L, dt, "any_hour_by_name");
         d.bringOwnEighths = static_cast<int>(num(L, dt, "bring_own_eighths", 0));
+        d.carries = num(L, dt, "carries", 0);
+        if (d.carries < 0) { lua_settop(L, base); return fail(err, "activities." + name + ": carries is a number of loads, 0 or more"); }
         { const std::string from = str(L, dt, "from");
           if (!from.empty() && from != "home" && from != "here") { lua_settop(L, base); return fail(err, "activities." + name + ": from is home or here"); }
           d.fromHome = from == "home"; }
@@ -160,6 +168,18 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
                 else if (ps == "sit_ground") r.pose = citysim::Pose::SitGround;
                 else if (ps == "lie") r.pose = citysim::Pose::Lie;
                 else { lua_settop(L, base); return fail(err, "activities." + name + ": unknown pose `" + ps + "`"); }
+                // idle = "talk" | { "talk", "listen", ... }
+                lua_getfield(L, ri, "idle");
+                if (lua_type(L, -1) == LUA_TSTRING) r.idles.push_back(lua_tostring(L, -1));
+                else if (lua_istable(L, -1)) {
+                    const lua_Integer ni = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                    for (lua_Integer k = 1; k <= ni; ++k) {
+                        lua_rawgeti(L, -1, k);
+                        if (lua_type(L, -1) == LUA_TSTRING) r.idles.push_back(lua_tostring(L, -1));
+                        lua_pop(L, 1);
+                    }
+                }
+                lua_pop(L, 1);
                 d.roles.push_back(r);
                 lua_pop(L, 1);
             }
@@ -177,6 +197,25 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
         else if (fm == "spread") d.formation = citysim::Formation::Spread;
         else { lua_settop(L, base); return fail(err, "activities." + name + ": unknown formation `" + fm + "`"); }
         d.radius = num(L, dt, "radius", 0);
+        d.spacing = num(L, dt, "spacing", 0.75);
+        // WHAT IT REFILLS (ADR-0680): refills = { <meter> = amount (0..1), ... }, the meters needs.lua names
+        lua_getfield(L, dt, "refills");
+        if (lua_istable(L, -1)) {
+            const int ft = lua_gettop(L);
+            for (const std::string& k : keys(L, ft)) {
+                const double v = num(L, ft, k.c_str(), -1);
+                if (v < 0 || v > 1) { lua_settop(L, base); return fail(err, "activities." + name + ".refills." + k + ": an amount 0..1"); }
+                d.refills.push_back({k, v});
+            }
+            std::sort(d.refills.begin(), d.refills.end());   // (a fixed order, whatever the table's)
+        } else if (!lua_isnil(L, -1)) {
+            lua_settop(L, base);
+            return fail(err, "activities." + name + ".refills: a table of meter = amount");
+        }
+        lua_pop(L, 1);
+        d.forRoles = strings(L, dt, "only_for");   // (`for` is Lua's own word)
+        d.notForRoles = strings(L, dt, "not_for");
+        d.first = flag(L, dt, "first");
         if (d.perform == citysim::Perform::Roam && d.roles.empty()) {
             lua_settop(L, base);
             return fail(err, "activities." + name + ": a roaming group needs its roles");
@@ -185,48 +224,6 @@ bool loadActivityCatalog(ScriptVM& vm, citysim::ActivityCatalog& out, std::strin
         lua_pop(L, 1);
     }
     lua_pop(L, 1);
-    lua_getglobal(L, "menus");
-    if (lua_istable(L, -1)) {
-        const int mt = lua_gettop(L);
-        std::vector<std::string> menuNames = strings(L, mt, "order");
-        if (menuNames.empty()) menuNames = keys(L, mt);
-        for (const std::string& mname : menuNames) {
-            if (mname == "order") continue;
-            lua_getfield(L, mt, mname.c_str());
-            if (!lua_istable(L, -1)) { lua_settop(L, base); return fail(err, "menus." + mname + ": not a table"); }
-            const int bt = lua_gettop(L);
-            citysim::Menu m;
-            m.name = mname;
-            const int nb = static_cast<int>(luaL_len(L, bt));
-            for (int i = 1; i <= nb; ++i) {
-                lua_rawgeti(L, bt, i);
-                const int band = lua_gettop(L);
-                citysim::MenuBand b;
-                if (!pair(L, band, "hours", b.hourLo, b.hourHi)) { lua_settop(L, base); return fail(err, "menus." + mname + ": bad hours"); }
-                for (const char* field : {"first", "pick"}) {
-                    lua_getfield(L, band, field);
-                    if (lua_istable(L, -1)) {
-                        const int ft = lua_gettop(L);
-                        const int ne = static_cast<int>(luaL_len(L, ft));
-                        for (int k = 1; k <= ne; ++k) {   // { "activity", number }
-                            lua_rawgeti(L, ft, k);
-                            citysim::MenuEntry e;
-                            lua_rawgeti(L, -1, 1); e.activity = lua_isstring(L, -1) ? lua_tostring(L, -1) : ""; lua_pop(L, 1);
-                            lua_rawgeti(L, -1, 2); const double v = lua_tonumber(L, -1); lua_pop(L, 1);
-                            lua_pop(L, 1);
-                            if (c.find(e.activity) < 0) { lua_settop(L, base); return fail(err, "menus." + mname + ": unknown activity `" + e.activity + "`"); }
-                            if (field[0] == 'f') { e.chance = v; b.first.push_back(e); } else { e.weight = v; b.pick.push_back(e); }
-                        }
-                    }
-                    lua_pop(L, 1);
-                }
-                m.bands.push_back(b);
-                lua_pop(L, 1);
-            }
-            c.menus.push_back(m);
-            lua_pop(L, 1);
-        }
-    }
     lua_settop(L, base);
     out = std::move(c);
     return true;

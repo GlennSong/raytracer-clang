@@ -149,6 +149,8 @@ return {
   venetian_blind = { recipe = "window_coverings", args = { kind = "venetian", width = 1.0, height = 1.2 } },
   roller_blind = { recipe = "projector_screen", args = { width = 1.2, drop = 1.3 } },
   garage_door = { recipe = "roller_shutter", args = { width = 2.5, height = 2.1, sections = 6, finish = "white" } },
+  -- a house's garage door (ADR-0731): a car's width with room either side to get in and out
+  house_garage_door = { recipe = "roller_shutter", args = { width = 3.2, height = 2.2, sections = 6, finish = "white" } },
   record_player = { recipe = "home_small", args = { wood = "walnut" } },
   metronome = { recipe = "home_small", args = { kind = "metronome", wood = "walnut" } },
   globe = { recipe = "home_small", args = { kind = "globe" } },

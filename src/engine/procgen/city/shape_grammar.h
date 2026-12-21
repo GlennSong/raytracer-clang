@@ -865,6 +865,12 @@ bool garageColliderOf(const Poly2& plan, const BuildingParams& params, Real base
                       std::vector<uint32_t>& indices);
 std::vector<ParkingStall> garageStallsOf(const Poly2& plan, const BuildingParams& params);
 bool garagePortalOf(const Poly2& plan, const BuildingParams& params, Vec2& at, Vec2& out);
+// ...and THE WAY TO EACH STALL (ADR-0736): the stall, the way a car parked in it faces, its height (world), and `via`,
+// the points (world, y each one's height) a car drives through from the portal to beside the stall: across the ground,
+// up the ramps to its level and along its aisle. The last point is on the aisle beside the stall.
+// `headroom`: the lowest clear height on the way in and over the stall (the portal's lintel, the decks above; ADR-0740)
+struct GarageWay { Vec2 stall, face; Real y = 0; std::vector<Vec3> via; Real headroom = 0; };
+bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, Vec2& portal, Vec2& out, std::vector<GarageWay>& ways);
 
 // Is plan edge `e` a party wall (it lies on one of params' party lines, facing out across it)?
 // ...on `storey` (-1: on any storey): a wall that stops at a lower neighbour's top is no party wall above it.
@@ -918,6 +924,10 @@ std::vector<WallCut> wallCuts(const Poly2& plan, const BuildingParams& params, R
 // A building whose bay doors stand OPEN (rolled up, each bay a way in): a fire station's (its engines), a factory's
 // and a warehouse's (their loading bays) -- civicRooms 9, 15, 16.
 inline bool baysStandOpen(const BuildingParams& p) { return p.civicRooms == 9 || p.civicRooms == 15 || p.civicRooms == 16; }
+// A HOUSE'S GARAGE (ADR-0731; architect.h civicRoomsFor "house_garage"): its bay is an OPENING the garage_door prefab
+// hangs in (the lot places it, city_lots.cpp), not a painted door; its one room the car's (room_plan.cpp)
+constexpr uint8_t kGarageCivicRooms = 18;
+inline bool bayTakesRollerDoor(const BuildingParams& p) { return p.civicRooms == kGarageCivicRooms; }
 std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params);
 // A building's FIRE ESCAPE as a walker meets it: its treads, landings and rails, world space (empty: none). The
 // LadderSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.

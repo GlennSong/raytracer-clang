@@ -338,6 +338,7 @@ bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, s
     const std::string where = "vehicle.fleet[" + std::to_string(slot + 1) + "]";
     driving::VehicleClass c =
         driving::deriveVehicleClass(body.className, body.length, body.width, body.wheelbase, body.maxSteerDegrees);
+    c.height = body.height;
     lua_State* L = luaState(vm);
     const int base = lua_gettop(L);
     if (!pushFleetSlot(L, base, slot, where, err)) return false;
@@ -346,6 +347,16 @@ bool loadFleetDrivingClass(ScriptVM& vm, int slot, driving::VehicleClass& out, s
     lua_settop(L, base);
     if (ok) out = std::move(c);
     return ok;
+}
+
+std::string fleetSlotOwner(ScriptVM& vm, int slot) {
+    lua_State* L = luaState(vm);
+    const int base = lua_gettop(L);
+    const std::string where = "vehicle.fleet[" + std::to_string(slot + 1) + "]";
+    if (!pushFleetSlot(L, base, slot, where, nullptr)) return std::string();
+    std::string owner = strField(L, lua_gettop(L), "owner");
+    lua_settop(L, base);
+    return owner;
 }
 
 bool loadFleetDrivable(ScriptVM& vm, int slot, std::string& recipe, Vec3& color) {

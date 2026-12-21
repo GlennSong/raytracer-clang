@@ -278,6 +278,7 @@ void announcePlan(const engine::LaneGraph& roads, const JunctionPlan& plan, cons
         a.committed = plan.committed;
         a.committedTick = plan.committedTick;
         a.who = car.who.index;
+        a.waved = car.waved;
         out.add(a);
     }
 }

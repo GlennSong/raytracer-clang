@@ -12,9 +12,30 @@ namespace driving {
 
 namespace {
 
-// Is car `who` queued behind me (GiveWayInputs::behind)?
+// How many cars back along my queue `queuedBehindMe` looks: far enough for any queue a junction gives way across.
+constexpr std::size_t kQueueLookBack = 256;
+
+// Is car `who` queued behind me (GiveWayInputs::behind), directly or further back: behind the car behind me, and so on?
+// Each arrow is one car following another, so a car any number of arrows back can never pass me either. Only the car
+// directly behind was asked once, and ci_town's car 522 then gave way at a merge to car 117, four cars back in its own
+// queue (117 behind 516 behind 531 behind 240 behind 522): a deadlock that froze some 200 cars (#418).
 bool queuedBehindMe(const GiveWayInputs& in, uint64_t who) {
-    return in.behind && std::binary_search(in.behind->begin(), in.behind->end(), std::make_pair(static_cast<uint64_t>(in.me.id.index), who));
+    if (!in.behind) return false;
+    const std::vector<std::pair<uint64_t, uint64_t>>& arrows = *in.behind;   // (the car ahead, the car behind it), sorted
+    // Nearest first (each queue behind me a car at a time): a car can have two queues behind it -- in its own lane, and
+    // in the lane its nose stands in at a merge -- and going down one first spent the whole look-back on a 190-car
+    // queue before the 4th car of the other (#418).
+    std::vector<uint64_t> seen{static_cast<uint64_t>(in.me.id.index)};
+    for (std::size_t next = 0; next < seen.size() && seen.size() < kQueueLookBack; ++next) {
+        const uint64_t ahead = seen[next];
+        const std::pair<uint64_t, uint64_t> first{ahead, 0};
+        for (std::vector<std::pair<uint64_t, uint64_t>>::const_iterator it = std::lower_bound(arrows.begin(), arrows.end(), first);
+             it != arrows.end() && it->first == ahead; ++it) {
+            if (it->second == who) return true;
+            if (std::find(seen.begin(), seen.end(), it->second) == seen.end()) seen.push_back(it->second);
+        }
+    }
+    return false;
 }
 
 bool knownPath(const engine::LaneGraph& roads, engine::PathId p) { return p.valid() && p.index < roads.paths.size(); }

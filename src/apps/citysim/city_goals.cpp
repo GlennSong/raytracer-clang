@@ -7,7 +7,7 @@ namespace citysim {
 namespace {
 const char* kEventNames[] = {"departWork", "departHome", "arrived",
                              "noRoute",    "idle",       "dwellDone",
-                             "evening",    "eveningOver"};
+                             "evening",    "eveningOver", "need"};
 static_assert(sizeof(kEventNames) / sizeof(kEventNames[0]) ==
                   static_cast<std::size_t>(GoalEvent::Count),
               "goal event names out of sync with GoalEvent");
@@ -62,22 +62,33 @@ int GoalTable::addState(const std::string& name, GoalAction action,
                         GoalTarget target, Activity activity, double dwellHours) {
     int id = machine_.addState(name);
     if (id >= static_cast<int>(states_.size())) states_.resize(id + 1);
-    states_[id] = {name, action, target, activity, dwellHours};
+    states_[id] = {name, action, target, activity, dwellHours, std::string(), false};
     return id;
 }
 
-bool GoalTable::setMenu(const std::string& name, const std::string& menu) {
+std::string goalWant(const GoalState& s) {
+    if (!s.want.empty()) return s.want;
+    switch (s.target) {
+        case GoalTarget::Lunch: return "lunch";
+        case GoalTarget::Shop: return "errand";
+        case GoalTarget::Outing:
+        case GoalTarget::Campus:
+        case GoalTarget::Activity: return "any";
+        default: return "";
+    }
+}
+
+bool GoalTable::setWant(const std::string& name, const std::string& want) {
     const int id = machine_.findState(name);
     if (id < 0 || id >= static_cast<int>(states_.size())) return false;
-    states_[static_cast<std::size_t>(id)].menu = menu;
+    states_[static_cast<std::size_t>(id)].want = want;
     return true;
 }
 
-bool GoalTable::setActivity(const std::string& name, uint32_t spotKinds, uint32_t spotTags) {
+bool GoalTable::setFirm(const std::string& name, bool firm) {
     const int id = machine_.findState(name);
     if (id < 0 || id >= static_cast<int>(states_.size())) return false;
-    states_[static_cast<std::size_t>(id)].spotKinds = spotKinds;
-    states_[static_cast<std::size_t>(id)].spotTags = spotTags;
+    states_[static_cast<std::size_t>(id)].firm = firm;
     return true;
 }
 
@@ -116,12 +127,8 @@ std::string GoalTable::describe() const {
         if (s.action == GoalAction::GoTo)
             out += std::string(" ") + targetName(s.target);
         out += std::string(" activity=") + activityName(s.activity);
-        if (s.target == GoalTarget::Activity) {
-            char buf[48];
-            std::snprintf(buf, sizeof(buf), " spots=%x/%x", s.spotKinds, s.spotTags);
-            out += buf;
-            if (!s.menu.empty()) out += " menu=" + s.menu;
-        }
+        if (!s.want.empty()) out += " want=" + s.want;
+        if (s.firm) out += " firm";
         if (s.dwellHours > 0) {
             char buf[32];
             std::snprintf(buf, sizeof(buf), " dwell=%g", s.dwellHours);

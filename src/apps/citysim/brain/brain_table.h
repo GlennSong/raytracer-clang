@@ -61,6 +61,14 @@ struct StateSpec {
     // with no way there waits before trying again). 0: not stated. Only for a state the clock ends whose behaviour
     // has no `lasts` function of its own.
     double seconds = 0;
+    // A CHECK-IN (ADR-0690, `late = { factor, slack_seconds, again_seconds }`): a near person still in it after its
+    // planned time times `factor`, plus `slack_seconds`, is sent the table's `late_event`; and again every
+    // `again_seconds` while they stay in it. 0: never checked. Only for a state a skill ends (its time is a plan's).
+    double lateFactor = 0, lateSlackSeconds = 0, lateAgainSeconds = 0;
+    // NEARING (fluid days step 4, `near = { metres }`): a near person in it comes within `metres` of the leg's end and
+    // is sent the table's `near_event`, once per leg end (again if the leg's end changes). 0: never. Only for a state a
+    // skill ends, along a leg.
+    double nearMetres = 0;
     std::vector<std::pair<std::string, std::string>> on;   // event -> a state or a verb
 };
 struct EventSpec {
@@ -79,16 +87,26 @@ struct BrainSpec {
     // The event a person is sent when something they plan with has changed (ADR-0443: their household's car became
     // free or was moved, they were given a board). Empty: none is sent.
     std::string changedEvent;
+    // The event a check-in sends a person running late (ADR-0690, `late_event`). Empty: none, and no state may check in.
+    std::string lateEvent;
+    // The event sent a person nearing their leg's end (`near_event`). Empty: none, and no state may have `near`.
+    std::string nearEvent;
     // THE PLANNING BUDGET (ADR-0529): the wall-clock milliseconds of planning a tick may spend before people wanting
     // to plan wait their turn (brain.lua `plan_budget_ms`). 0: no budget, everyone plans at once.
     double planBudgetMs = 0;
     // ...and what one turn costs it (`plan_estimate_ms`): a set-out with its plan, or another plan. An estimate, not the
     // wall clock, so a tick plans the same whatever the machine (the island's measured average: 0.3 ms)
     double planEstimateMs = 0.3;
-    // A DAY ALREADY UNDER WAY AT THE START (`warm_start_hours`, ADR-0678): someone whose day had them leave more than this
-    // many hours before the level's start hour begins at the place it sent them, arrived; the rest leave from home. -1:
-    // nobody does (everyone starts at home and the whole morning's backlog sets out at once).
-    double warmStartHours = -1;
+    // A DAY ALREADY UNDER WAY AT THE START (`replay_from_hour`, fluid days step 5): each role day is played forward from
+    // this hour of the day (0-24) to the level's start hour, and begun where it left them. -1: nobody's is (everyone
+    // starts at home, and the whole morning's backlog sets out at once).
+    // AFTER A CRASH (`after_crash`, ADR-0757): the state a driver in a crash is in (`state`); the place tag
+    // (places.lua) of where they begin again as the wreck is cleared (`begin_again_at`), and the chance they do
+    // rather than at home (`share`). Empty state: nobody is begun again (they get up where they stand).
+    std::string crashState;
+    std::string crashPlaceTag;
+    double crashPlaceShare = 0;
+    double replayFromHour = -1;
     std::vector<StateSpec> states;
     std::vector<EventSpec> events;
     std::vector<IntentSpec> intents;
@@ -155,7 +173,7 @@ struct BehaviourSet {
 };
 
 // ---- THE COMPILED TABLE ------------------------------------------------------------------------------------------------------
-enum class Verb : uint8_t { Refuse, Ignore, Go, NextLeg, Replan, ReplanWithout, Resume, Redirect, ReplanAfresh };
+enum class Verb : uint8_t { Refuse, Ignore, Go, NextLeg, Replan, ReplanWithout, Resume, Redirect, ReplanAfresh, ChooseSpace, ChoosePlace };
 struct Answer {
     Verb verb = Verb::Refuse;
     StateId state = kNoId;        // Go: where
@@ -172,6 +190,10 @@ struct StateRow {
     bool holds = false;
     bool seen = true;
     BrainTime fixedMillis = 0;    // the data's `seconds` (0: none): how long the state lasts when its behaviour does not say
+    // its check-in (StateSpec::lateFactor): 0 factor, none
+    double lateFactor = 0;
+    BrainTime lateSlackMillis = 0, lateAgainMillis = 0;
+    double nearMetres = 0;        // StateSpec::nearMetres: 0, never
     StateFns fns;
     EventId raises[kMaxRaises] = {kNoId, kNoId, kNoId, kNoId};
 };
@@ -200,9 +222,14 @@ struct BrainTable {
     StateId start = kNoId, noPlan = kNoId;
     EventId intentEvent = kNoId;
     EventId changedEvent = kNoId;   // kNoId: the data names none
+    EventId lateEvent = kNoId;      // BrainSpec::lateEvent; kNoId: none
+    EventId nearEvent = kNoId;      // BrainSpec::nearEvent; kNoId: none
     double planBudgetMs = 0;        // BrainSpec::planBudgetMs
     double planEstimateMs = 0.3;    // BrainSpec::planEstimateMs
-    double warmStartHours = -1;     // BrainSpec::warmStartHours
+    double replayFromHour = -1;     // BrainSpec::replayFromHour
+    StateId crashState = kNoId;     // BrainSpec::crashState (kNoId: none)
+    std::string crashPlaceTag;      // BrainSpec::crashPlaceTag
+    double crashPlaceShare = 0;     // BrainSpec::crashPlaceShare
 
     int state(const std::string& name) const;     // -1: none
     int event(const std::string& name) const;

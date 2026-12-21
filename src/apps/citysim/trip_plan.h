@@ -70,6 +70,12 @@ struct TravelMode {
     // driving router's own time for the route (Driving::routeBetween: each lane and turn at its free-flow speed), the
     // time it chose the route by.
     Real speed = 1.4;
+    // THE ESTIMATE A WAY IS CHOSEN BY (ADR-0689; travel.lua `detour`, `estimate_kmh`): a leg of it is its straight line
+    // times `detour` -- the route's metres over the straight line's, measured on the levels -- at its speed: on the
+    // footpaths the way's own, on the roads `estimate_kmh` (the lane router's time over the route's metres, measured).
+    // Not used by a transit way (its walks are walking's, its rides the timetable's).
+    Real detour = 1;
+    Real estimateSpeed = 0;      // m/s (the table says km/h); the roads only
     Real startMinutes = 0;       // fixed minutes at the start of a leg of it (unlocking, pulling out)
     Real endMinutes = 0;         // ...and at its end (finding the space, parking, locking)
     // THE LONGEST A LEG OF IT WAITS TO SET OFF, in minutes (travel.lua `set_off_wait_minutes`): a car ready to leave
@@ -86,12 +92,30 @@ struct TravelMode {
     // below coldBelowC), no further than coldMost. (A negative rate and a `most` under 1: a way minded less in the rain.)
     // Left out: 1 in any weather.
     Real rainPerMmH = 0, rainMost = 1, coldBelowC = 0, coldPerDegree = 0, coldMost = 1;
+    // ...and HEAT (ADR-0727; travel.lua `heat`): times (1 + heatPerDegree x the degrees it feels above heatAboveC),
+    // no further than heatMost, where full sun adds sunAddsC to how warm it feels (sun: 0 none .. 1 clear, high sun).
+    Real heatAboveC = 99, heatPerDegree = 0, heatMost = 1, sunAddsC = 0;
+    // ...and A LOAD (ADR-0733; travel.lua `carrying`): times (1 + carryPerLoad x the loads carried), no further than
+    // carryMost -- bags of shopping are a weight on foot, less of one on a bus, none in a car's boot
+    Real carryPerLoad = 0, carryMost = 1;
+    // A PERSON'S OWN WAY (ADR-0727; travel.lua `paced`): its speed is times the person's pace (age, gait), and a
+    // minute of it is minded as much as the person minds walking. Walking is.
+    bool paced = false;
     static Real towardMost(Real f, Real most) { return std::clamp(f, std::min(Real(1), most), std::max(Real(1), most)); }
-    Real weightIn(Real rainMmH, Real feelsLikeC) const {
+    Real weightIn(Real rainMmH, Real feelsLikeC, Real sun = 0, Real mindsWalking = 1, Real loads = 0) const {
         const Real rain = towardMost(1 + rainPerMmH * std::max(Real(0), rainMmH), rainMost);
         const Real cold = towardMost(1 + coldPerDegree * std::max(Real(0), coldBelowC - feelsLikeC), coldMost);
-        return weight * rain * cold;
+        const Real heat = towardMost(1 + heatPerDegree * std::max(Real(0), feelsLikeC + sunAddsC * sun - heatAboveC), heatMost);
+        const Real carry = towardMost(1 + carryPerLoad * std::max(Real(0), loads), carryMost);
+        return weight * rain * cold * heat * carry * (paced ? mindsWalking : Real(1));
     }
+    // ...and SLOWER IN THE HEAT (ADR-0728; travel.lua `heat_pace`): times (1 - heatPacePerDegree x the degrees it feels
+    // above heatPaceAboveC), no slower than heatPaceLeast
+    Real heatPaceAboveC = 99, heatPacePerDegree = 0, heatPaceLeast = 1;
+    Real heatPace(Real feelsLikeC) const {
+        return std::max(heatPaceLeast, 1 - heatPacePerDegree * std::max(Real(0), feelsLikeC - heatPaceAboveC));
+    }
+    Real speedFor(Real pace, Real feelsLikeC = 15) const { return paced ? speed * pace * heatPace(feelsLikeC) : speed; }
     engine::Vec3 colour{1, 1, 1};   // its colour when a plan is drawn
 };
 
@@ -185,6 +209,10 @@ struct OwnedVehicle {
     // IN HAND ON THE ROAD: where it is on its lane (its drive is priced from there, not from the kerb lane beside `at`)
     bool onLane = false;
     engine::PathPoint lane;
+    // ON AN OUTING IN IT (people.lua brain.outing): they left home in it, and this trip is no hop on foot from where it
+    // stands, so the trip is made in it (the walk to it and from where it is left, as any drive) and no other way is
+    // priced: the car comes home.
+    bool mustTake = false;
 };
 
 struct TripRequest {
@@ -194,6 +222,12 @@ struct TripRequest {
     uint32_t traits = 0;         // what the person has: bit i for TravelCatalog::traits[i]
     // the weather it sets out in (ADR-0611): the rain falling there, mm an hour, and how cold it feels, C
     Real rainMmH = 0, feelsLikeC = 15;
+    Real sun = 0;                // how much sun is on them (0 none .. 1 a clear sky, the sun high: ADR-0727)
+    // THE PERSON (ADR-0727): their walking pace against an adult's 1 (age, gait) and how much they mind a minute on
+    // foot (1 plain; more, they would rather ride)
+    Real walkPace = 1, mindsWalking = 1;
+    // WHAT THEY CARRY on it (ADR-0733): loads of shopping (activities.lua `carries`), going to buy it or bringing it home
+    Real loads = 0;
     int maxLegs = kMaxPlanLegs;  // a way needing more legs than this is refused (never more than kMaxPlanLegs)
 };
 
@@ -280,16 +314,20 @@ TransitJourney bestJourney(const TransitTimetable& tt, const std::vector<std::pa
 
 // The network a plan is routed on: the road model, the walker on its walks (route.h bindWalker), the driving, whose
 // router prices a leg on the roads (none: no leg on the roads can be made), and the transit timetable (none: no bus,
-// no train).
+// no train). THE PARTS OF THE WALKS (ADR-0689): which walks a walker can get between (reachableWalks over the walker's
+// open walks): a leg on foot whose ends join different parts is no leg (none: not checked) -- the one thing about a walk
+// the estimate cannot see, two towns no footpath joins.
 struct TripNetwork {
     const engine::RoadModel* model = nullptr;
     const engine::roads::RouteWalker* walker = nullptr;
     const driving::Driving* driving = nullptr;
     const TransitTimetable* transit = nullptr;
+    const engine::ReachableParts* walkParts = nullptr;
     bool valid() const;
 };
 
-// One leg by `mode` from `from` to `to`. ON FOOT: each end joined to the walks by position (RoadModel::walkJoinNear),
+// One leg by `mode` from `from` to `to`, ROUTED (what a leg's estimate is measured against: the level test
+// level_trip_estimates_fit_the_routes). ON FOOT: each end joined to the walks by position (RoadModel::walkJoinNear),
 // routed between them by the walker. ON THE ROADS: each end at the kerb lane beside it (frontageAt, kerbLaneBeside),
 // routed between them by the driving's router for a car of `vehicleClass` (Driving::routeBetween): its lanes, its
 // turns and its free-flow time, freeways included; a car already on the road from where it is (`fromLane`). False (leg
@@ -297,7 +335,16 @@ struct TripNetwork {
 bool planLeg(const TripNetwork& net, const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, TripLeg& out,
              uint32_t vehicleClass = 0, const engine::PathPoint* fromLane = nullptr);
 
-// Every option, and the choice.
+// ONE LEG BY ESTIMATE (ADR-0689): `mode` from `from` to `to` without routing -- the straight line times the way's
+// detour at its speed (on the roads its estimate_kmh), plus its start and end minutes. What a way is chosen by; the
+// leg's real route is found when the leg begins, by whatever carries it out. No route, no road kinds.
+// `roadSlowdown`: how much slower than empty the roads are now (Driving::trafficSlowdown, ADR-0722): a way on the
+// roads is priced at its estimate speed over it -- what the person expects, traffic included.
+TripLeg estimateLeg(const TravelCatalog& cat, int mode, Vec2 from, Vec2 to, Real roadSlowdown = 1, Real walkPace = 1,
+                    Real feelsLikeC = 15);
+
+// Every option, PRICED BY ESTIMATE (estimateLeg; a ride by the timetable and straight walks), and the choice. Nothing is
+// routed: a person sets out choosing only a way, and each leg is routed as it begins (ADR-0689).
 TripPlan planTrip(const TripNetwork& net, const TravelCatalog& cat, const TripRequest& req);
 
 // "car 6.0 min (2.0 walk + 3.0 car + 1.0 walk)", or "car -- no car" when it is not possible.

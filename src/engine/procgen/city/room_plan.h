@@ -77,8 +77,9 @@ enum class RoomKind : uint8_t { Office, Flat, Hall, Living, Kitchen, Bath, Bed, 
                                 ShopFloor, Warehouse, HotelLobby,
                                 CopyRoom, PhoneBooths, WaterCooler,
                                 SalesFloor, CashDesk, FittingRooms, Stockroom,   // a department store's (floor_programs.lua)
-                                HotelRoom, HotelSuite, LinenRoom };              // a hotel's
-constexpr RoomKind kLastRoomKind = RoomKind::LinenRoom;
+                                HotelRoom, HotelSuite, LinenRoom,                // a hotel's
+                                Garage };                                        // a house's (ADR-0731)
+constexpr RoomKind kLastRoomKind = RoomKind::Garage;
 
 struct RoomWall {
     Vec2 a, b;           // world XZ, the wall's centre line

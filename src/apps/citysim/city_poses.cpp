@@ -44,9 +44,11 @@ int CityCarModels::variantOf(int slot, VehicleType type) const {
     const int n = count();
     int v = slot;
     if (v >= n) v %= n;
-    if (type == VehicleType::Bus && bus >= 0 && bus < n) v = bus;                  // a bus parked in its depot
-    if (type == VehicleType::FireEngine && fire >= 0 && fire < n) v = fire;        // in its bay
-    if (type == VehicleType::Taxi && taxi >= 0 && taxi < n) v = taxi;              // a cab at the kerb
+    // (a body of a class with a model of its own: a line's bus, as the driving runs it; a fire engine or a cab, should a
+    // car of that class be dealt -- nothing stations either since the stationed vehicles went, ADR-0461)
+    if (type == VehicleType::Bus && bus >= 0 && bus < n) v = bus;
+    if (type == VehicleType::FireEngine && fire >= 0 && fire < n) v = fire;
+    if (type == VehicleType::Taxi && taxi >= 0 && taxi < n) v = taxi;
     return v;
 }
 
@@ -152,7 +154,7 @@ std::vector<Vec3> CityPoses::halfExtents(const CitySim& sim) const {
 
 Mat4 CityPoses::carEntityPose(const CitySim& sim, const CityCarOnLane* lane, const engine::Transform& t,
                               const engine::Transform& prev, int variant, const std::vector<Vec3>& he, FitMemory* memory,
-                              Real dt, Real* roadRef) const {
+                              Real dt, Real* roadRef, bool onDeck) const {
     const Real period = sim.tickPeriod();
     const Real tickT = period > 0.0 ? std::clamp(sim.secondsSinceTick() / period, Real(0), Real(1)) : Real(1);
     Vec2 pos = carPosition(t), heading = carHeading(t);
@@ -168,8 +170,10 @@ Mat4 CityPoses::carEntityPose(const CitySim& sim, const CityCarOnLane* lane, con
     const Real ref = lane ? lane->roadYFrom + (lane->roadY - lane->roadYFrom) * tickT : Real(0);
     if (roadRef) *roadRef = ref;
     Mat4 m;
-    if (!lane || !bodyOnWheels(variant, true, pos.x, pos.y, heading, memory, dt,
-                               [&](Real px, Real pz, Real) { return ground.deckSurfaceNear(px, pz, ref); }, m))
+    if (!lane && onDeck)   // (on a garage's deck or ramp: its own height, blended across the tick as its place is)
+        m = parkedCarPose(variant, pos, heading, prev.position.y + (t.position.y - prev.position.y) * tickT, he);
+    else if (!lane || !bodyOnWheels(variant, true, pos.x, pos.y, heading, memory, dt,
+                                    [&](Real px, Real pz, Real) { return ground.deckSurfaceNear(px, pz, ref); }, m))
         m = parkedCarPose(variant, pos, heading, -1e30, he);
     return m;
 }
@@ -227,7 +231,7 @@ void CityPoses::stepCarPoses(World& world, const CitySim& sim, Real dt) {
         };
         world.each<CityCarOnLane, CityCarBody>([&](Entity e, CityCarOnLane&, CityCarBody&) { name(e); });
         world.each<engine::Vehicle, CityCarBody>([&](Entity e, engine::Vehicle&, CityCarBody&) { name(e); });
-        world.each<CityBusOnClock, CityCarBody>([&](Entity e, CityBusOnClock&, CityCarBody&) { name(e); });   // (the clock moves it)
+        world.each<CityCarOnClock, CityCarBody>([&](Entity e, CityCarOnClock&, CityCarBody&) { name(e); });   // (the clock moves it)
         for (const Entity e : awake_) name(e);
         for (const Entity e : touched) name(e);
         std::sort(poseCars_.begin(), poseCars_.end(), [](Entity a, Entity b) { return a.index < b.index; });
@@ -310,7 +314,8 @@ CityPoses::CarPools::CarPools(World& world)
       transform(world.componentPool<engine::Transform>()), prev(world.componentPool<engine::PrevTransform>()),
       vehicle(world.componentPool<engine::Vehicle>()), kept(world.componentPool<CityCarKept>()),
       roams(world.componentPool<CityCarRoams>()), lane(world.componentPool<CityCarOnLane>()),
-      pose(world.componentPool<CityCarPose>()), clock(world.componentPool<CityBusOnClock>()) {}
+      pose(world.componentPool<CityCarPose>()), clock(world.componentPool<CityCarOnClock>()),
+      deck(world.componentPool<CityCarOnDeck>()) {}
 
 
 bool CityPoses::applyCarPose(World& world, Entity e, const CarPoseCall& call) {
@@ -368,7 +373,7 @@ CityPoses::CarPoseCall CityPoses::decideCarPose(const CarPools& pools, Entity e,
         hasIn(pools.pose, e))
         return call;   // (Keep)
     call.what = CarPoseCall::Do::Put;
-    call.pose.body = carEntityPose(sim, lane, now, prev->value, variant, he, &memory, dt, &call.pose.road);
+    call.pose.body = carEntityPose(sim, lane, now, prev->value, variant, he, &memory, dt, &call.pose.road, hasIn(pools.deck, e));
     parked.valid = standing;
     parked.at = now.position;
     parked.qx = now.orientation.x;

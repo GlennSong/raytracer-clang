@@ -116,9 +116,7 @@ struct Rig {
         if (!LevelLoader::load(engine::levelFile(level, RT_SOURCE_DIR), world, *renderer, view, assets,
                                false))
             return;
-        // the town's ambient cars thinned to a handful (0.1 a lane-km, from 10: ~9 cars): the buses are what is ridden,
-        // and the driving's look ahead over every car of the town is most of a ci_town rig's time (#395)
-        world.each<CitySimConfig>([](Entity, CitySimConfig& c) { c.carsPerLaneKm = 0.1f; });
+        // (no cars with nobody in them to thin since ADR-0730: the town's cars are its people's trips, and the buses)
         if (!city.build(world, &assets, nullptr)) return;
         pad.connected = true;
         actions.bindAxis("cam_forward", GamepadAxis::LeftY, -1.0);   // (CameraSystem's movement axes, as the trace test)
@@ -133,7 +131,7 @@ struct Rig {
         vehicles.onStart(c);
         prefabs.onStart(c);
         fly().positionLocked = true;
-        ok = city.sim().drivingV2() != nullptr && body().valid();
+        ok = city.sim().driving() != nullptr && body().valid();
     }
 
     Entity body() {
@@ -381,7 +379,7 @@ TEST_CASE(bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next
             if (const citysim::CityCarOnLane* ol = r.world.get<citysim::CityCarOnLane>(b))
                 if (ol->speed < 0.1)
                     std::printf("    [bus ride] the bus at rest, not at a stop; its driver card:\n%s\n",
-                                r.city.sim().drivingV2()->describeCar(ol->car).c_str());
+                                r.city.sim().driving()->describeCar(ol->car).c_str());
     }
     std::printf("    [bus ride] pushed at the shut door for %.1f s; off while it drove %d; at stop %u now, standing %d\n",
                 pushedAtShutDoor / static_cast<double>(perSecond), offWhileDriving ? 1 : 0, runsOf(r, b)->stop,
@@ -427,7 +425,7 @@ TEST_CASE(bus_lab_the_player_walks_onto_a_bus_rides_it_and_walks_off_at_the_next
 }
 
 // A BUS NEAR THE PLAYER KEEPS TO ITS LANE AND ITS LINE (#397, ADR-0674, ADR-0675): the player stood in the middle of the
-// bus lab, the near tier hands the cars within 150 m to the physics engine -- but not the bus, whose class is
+// bus lab (once the near tier handed cars within 150 m to physics; since ADR-0716 none) -- and not the bus, whose class is
 // `lane_only` (vehicles.lua): a physics bus could not stand at a stop and pull out again (it crept into the kerb while
 // braked and caught it with a steered wheel on setting off; on ci_town one stood for good on a free road). Over seven
 // minutes the bus goes round its whole line -- every stop called at -- and is never a physics car, while the near tier
@@ -440,7 +438,6 @@ TEST_CASE(bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_sto
     r.place(Vec3(150, 0.5, 80));   // (the middle of the two blocks: the near ring reaches most of the loop)
     std::map<uint32_t, uint64_t> callsAtStart, callsNow;
     std::map<uint32_t, int> physicalSteps, nearSteps;
-    int physicalCarSteps = 0;
     for (int i = 0; i < 420 * perSecond; ++i) {
         r.frame();
         r.world.each<citysim::CityBusRuns, citysim::CityCarBody, Transform>(
@@ -451,7 +448,6 @@ TEST_CASE(bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_sto
                 const Vec3 off = t.position - r.centre();
                 if (std::sqrt(off.x * off.x + off.z * off.z) < 150) ++nearSteps[body.id];
             });
-        r.world.each<citysim::CityNearCar>([&](Entity, citysim::CityNearCar&) { ++physicalCarSteps; });
     }
     CHECK(!callsNow.empty());
     for (const auto& [id, calls] : callsNow) {
@@ -463,8 +459,6 @@ TEST_CASE(bus_lab_a_bus_near_the_player_keeps_to_its_lane_and_calls_at_every_sto
         CHECK(nearSteps[id] > 0);
         CHECK(physicalSteps[id] == 0);
     }
-    std::printf("    [near bus] the near tier carried the other cars for %.1f car-seconds\n", physicalCarSteps / static_cast<double>(perSecond));
-    CHECK(physicalCarSteps > 0);
 }
 
 // THE BOARDS STAY ON THEIR BUSES (ADR-0574 step 3): every board instance a bake puts on a bus -- front, rear, side and the

@@ -119,7 +119,7 @@ public:
     // level on the ground. `roadRef`: the lane height it is stood by (0 off the road).
     Mat4 carEntityPose(const CitySim& sim, const CityCarOnLane* lane, const engine::Transform& t,
                        const engine::Transform& prev, int variant, const std::vector<Vec3>& he, FitMemory* memory,
-                       Real dt, Real* roadRef) const;
+                       Real dt, Real* roadRef, bool onDeck = false) const;
 
     // EVERY CAR ENTITY'S CityCarPose, once a fixed step after the sim's step (`dt`: the step). A phase on the job pool
     // (ADR-0561, sim_phase.h): each car's pose decided on its own -- its own fit memory, read-only everything else --
@@ -170,7 +170,8 @@ private:
         engine::SparseSet<CityCarRoams>* roams = nullptr;
         engine::SparseSet<CityCarOnLane>* lane = nullptr;
         engine::SparseSet<CityCarPose>* pose = nullptr;
-        engine::SparseSet<CityBusOnClock>* clock = nullptr;   // (a bus on the clock, ADR-0574)
+        engine::SparseSet<CityCarOnClock>* clock = nullptr;   // (a bus on the clock, ADR-0574)
+        engine::SparseSet<CityCarOnDeck>* deck = nullptr;     // (on a garage's deck, ADR-0736)
         explicit CarPools(engine::World& world);
     };
     // ...decided: reads the world and the sim, writes only `memory` (the car's own; null: none made, the car has no body)

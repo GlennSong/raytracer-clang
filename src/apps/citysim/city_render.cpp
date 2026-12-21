@@ -16,7 +16,6 @@
 #include "city_brain.h"                               // the households' cars (ADR-0444)
 #include "city_car.h"                                 // ...which are entities
 #include "city_driving.h"                             // busDoorsOpenness: how far a bus's doors are open (ADR-0487)
-#include "city_near.h"                                // CityNearCar: a near car the driving sees by itself (ADR-0451)
 #include "brain_people.h"                             // the brain's people from the city's households (ADR-0490)
 #include "../../engine/procgen/city/polyline.h"       // distToSegment
 
@@ -38,8 +37,7 @@
 #ifdef RT_ENABLE_IMGUI
 #include <imgui.h>                                   // Living City debug section
 #endif
-#include "../../engine/procgen/vehicle/occupant.h"   // the driver seated in a see-into vehicle
-#include "../../engine/player/driver_seat.h"         // seatedPose: a rider astride a bike
+#include "../../hash.h"
 #include "../../engine/interior_occupants.h"         // people inside a streamed interior (campus M4)
 #include "../../engine/procgen/furniture_kit.h"
 #ifdef RT_ENABLE_SCRIPTING
@@ -249,6 +247,17 @@ bool CityRenderSystem::clockIsDark(Real clockHours) {
     return clockHours < kHeadlightDawn || clockHours > kHeadlightDusk;
 }
 
+engine::MeshHandle CityRenderSystem::driverLookMesh(engine::World& world, const CityCarBody& body) const {
+    const int v = parkedVariant(body.slot, body.type);
+    const bool bars = v >= 0 && v < static_cast<int>(carSeatGeom_.size()) && !carSeatGeom_[static_cast<std::size_t>(v)].wheel;
+    const std::vector<Entity>& pool = bars ? riderLooks_ : driverLooks_;
+    if (pool.empty()) return engine::MeshHandle{};
+    // (the name its instance is drawn under while the city draws it: bakeMoving's)
+    const uint64_t drawn = kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8);
+    const InstanceGroup* g = world.get<InstanceGroup>(pool[lookOf(drawn, pool.size())]);
+    return g ? g->mesh : engine::MeshHandle{};
+}
+
 bool CityRenderSystem::carOccupied(int ai) const {
     if (ai < 0 || ai >= static_cast<int>(sim_.agents().size())) return false;
     const Agent& a = sim_.agents()[static_cast<std::size_t>(ai)];
@@ -314,6 +323,15 @@ bool CityRenderSystem::agentWorldPose(int agentId, Vec3& outPos,
     return true;
 }
 
+bool CityRenderSystem::agentGhostPose(int agentId, Vec3& outPos, Vec2& outHeading) const {
+    if (agentId < 0 || agentId >= static_cast<int>(sim_.agents().size())) return false;
+    const Agent& a = sim_.agents()[static_cast<std::size_t>(agentId)];
+    if (a.released) return false;
+    outPos = Vec3(a.pos.x, groundAt(a.pos.x, a.pos.y) + a.elevation, a.pos.y);
+    outHeading = a.heading;
+    return true;
+}
+
 bool CityRenderSystem::build(World& world, AssetManager* assets,
                              std::function<double(double, double)> ground) {
     struct StartupTotal {
@@ -327,7 +345,6 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     world.each<engine::CitySimConfig>([&](Entity, engine::CitySimConfig& c) {
         params_.cars = c.cars;
         params_.pedestrians = c.pedestrians;
-        params_.carsPerLaneKm = c.carsPerLaneKm;
         params_.pedsPerKm = c.pedsPerKm;
         params_.maxAmbient = c.maxAmbient;
         params_.nearTarget = c.nearTarget;
@@ -335,15 +352,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // RT_MAX_AMBIENT=<n>: the population cap per class for this run (scale tests on a real level without
         // editing it -- the bake never sees it)
         if (const char* m = std::getenv("RT_MAX_AMBIENT")) params_.maxAmbient = std::max(6, std::atoi(m));
-        // RT_DENSITY_SCALE=<k>: the level's cars per lane-km and walkers per km times k (with RT_MAX_AMBIENT: the
-        // scale runs past what the streets were sized for)
-        if (const char* k = std::getenv("RT_DENSITY_SCALE")) {
-            const double f = std::max(0.01, std::atof(k));
-            params_.carsPerLaneKm *= f;
-            params_.pedsPerKm *= f;
-        }
-        // RT_CARS_SCALE=<k>: cars per lane-km alone times k (the busy-streets A/B: more cars, the same walkers)
-        if (const char* k = std::getenv("RT_CARS_SCALE")) params_.carsPerLaneKm *= std::max(0.01, std::atof(k));
+        // RT_DENSITY_SCALE=<k>: the level's walkers per km times k (with RT_MAX_AMBIENT: the scale runs past what the
+        // streets were sized for). (The cars' density went with ADR-0730: cars are the people's trips.)
+        if (const char* k = std::getenv("RT_DENSITY_SCALE")) params_.pedsPerKm *= std::max(0.01, std::atof(k));
         params_.seed = c.seed;
         params_.hoursPerSecond = c.hoursPerSecond;
         params_.startHour = c.startHour;
@@ -361,7 +372,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         params_.residents = c.residents;
         params_.households = c.households;
         params_.brainPeople = c.brainPeople;
+        params_.brainHouseholds = c.brainHouseholds;
         params_.drivableSpacesOnly = c.drivableSpacesOnly;
+        params_.followOnLoad = c.followOnLoad;
         params_.ambientBus = c.ambientBus;
         params_.agentScript = c.agentScript;
         params_.vehicleScript = c.vehicleScript;
@@ -509,12 +522,11 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                  << bySize[3] << ", 4-bed " << bySize[4] << ", 5+ " << bySize[5] << ")"
                  << (hallBeds > 0 ? ", hall beds " + std::to_string(hallBeds) : std::string());
 
-    // DENSITY population (roads-v2.1 4c): -1 counts are computed from the
-    // graph itself — cars per LANE-km of carriageway, walkers per km of
-    // sidewalk (both sides of every street) — so population scales with the
-    // city instead of a flat number tuned for one level.
-    int carCount = params_.cars, pedCount = params_.pedestrians;
-    if (carCount < 0 || pedCount < 0) {
+    // DENSITY population (roads-v2.1 4c): -1 walkers are computed from the graph itself -- walkers per km of sidewalk
+    // (both sides of every street) -- so population scales with the city instead of a flat number tuned for one level.
+    // CARS WITH NOBODY IN THEM: the level's count where nobody lives, none where people do (ADR-0730)
+    int carCount = homeDwellings > 0 ? 0 : std::max(0, params_.cars), pedCount = params_.pedestrians;
+    if (pedCount < 0) {
         // (the road model's streets, each lane of each; and its sidewalk and walkway walks)
         Real laneKm = 0, walkKm = 0;
         for (const engine::ModelStreet& s : roadModel->streets)
@@ -522,15 +534,11 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         for (const engine::Walk& w : roadModel->laneLevel.walks)
             if (w.street != engine::kNoIndex || w.modelWalkway != engine::kNoIndex) walkKm += w.length * 1e-3;
         const int ceiling = std::max(6, params_.maxAmbient);
-        if (carCount < 0)
-            carCount = std::clamp(
-                static_cast<int>(laneKm * params_.carsPerLaneKm), 6, ceiling);
         if (pedCount < 0)
             pedCount = std::clamp(
                 static_cast<int>(walkKm * params_.pedsPerKm), 6, ceiling);
-        LOG_INFO << "[citysim] density population: " << carCount << " cars ("
-                 << laneKm << " lane-km), " << pedCount << " walkers ("
-                 << walkKm << " sidewalk-km)";
+        LOG_INFO << "[citysim] density population: " << pedCount << " walkers (" << walkKm << " sidewalk-km; "
+                 << laneKm << " lane-km of road)";
         // NO MORE PEOPLE THAN HOMES (Glenn, 2026-11-01: "Do a cap for now"). The streets ask for so many; the
         // dwellings and the halls' beds hold so many (planHouseholds, the same draw assignPlaces makes). A density
         // population is cut to what is housed, cars and walkers alike, keeping walkers enough for the children and
@@ -650,6 +658,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                     carDrivable_.push_back(recipe);
                     carPaint_.push_back(paint);
                 }
+                body.company = engine::fleetSlotOwner(fleetVM_, v) == "company";   // (ADR-0741)
+                body.service = engine::fleetSlotOwner(fleetVM_, v) == "service";   // (ADR-0750)
                 {   // how it drives, for the new driving model (#248)
                     driving::VehicleClass dc;
                     std::string dErr;
@@ -675,11 +685,21 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // and ADR-0476: the walk points are set out on them and a route walks them like any sidewalk.)
     sim_.setJunctionPad(sidewalk_);
     sim_.ambientBus = params_.ambientBus;   // the households' cars' bodies (ambientSlotFor)
-    // THE LEVEL'S CARS are the driving's own: entities that drive round for ever, made when it begins (startDrivingV2;
+    // THE LEVEL'S CARS are the driving's own: entities that drive round for ever, made when it begins (startDriving;
     // ADR-0453), on a level that names a rule set. The sim makes no drivers of its own (the old driving went with
     // ADR-0461): a level with no rule set has no traffic.
     const bool drives = !params_.drivingRules.empty();
-    const int drivingCars = drives ? carCount : 0;
+    // CARS WITH NOBODY IN THEM (ADR-0730): where nobody lives, the level's count -- the traffic lab's cars are how the
+    // driving rules are tested. Where people live, the residents' own trips are the traffic, and beside them a small
+    // share that drives round for ever (people.lua brain.roaming.per_home, ADR-0739; Glenn, 2026-12-19): the traffic
+    // that is nobody's who lives here. Not people: kept out of the housing count above.
+    const int roamers = homeDwellings > 0
+                            ? static_cast<int>(std::lround(sim_.people().brain.roamingPerHome * static_cast<double>(homeDwellings)))
+                            : carCount;
+    const int drivingCars = drives ? roamers : 0;
+    if (drives && homeDwellings > 0)
+        LOG_INFO << "[citysim] " << roamers << " cars with nobody in them, driving round (" << sim_.people().brain.roamingPerHome
+                 << " per home of " << homeDwellings << ")" << (params_.cars > 0 ? "; the level's own count is not used where people live" : "");
     if (!drives && carCount > 0)
         LOG_INFO << "[citysim] " << carCount << " cars asked for, but the level names no rule set (citysim.drivingRules): no traffic";
     { const auto tT0 = std::chrono::steady_clock::now();
@@ -691,7 +711,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     sim_.build(pedCount, params_.seed);
     // THE DRIVING (#234): the driving library runs on a level that names a rule set (given its road below)
     if (drives) {
-        sim_.useDrivingV2(true);
+        sim_.useDriving(true);
         if (drivingClasses.empty()) {   // (no scripted fleet: one class a built-in slot)
             drivingClasses = builtInDrivingClasses();
             drivingClassOfSlot.clear();
@@ -720,7 +740,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         });
         if (model) LOG_INFO << "[citysim] the level's road model, lane level: " << line;
         else if (lanesCity) LOG_WARN << "[citysim] the level's road model is not built: " << line;
-        if (const driving::Driving* d2 = sim_.drivingV2()) {
+        if (const driving::Driving* d2 = sim_.driving()) {
             if (model) {
                 // a class carrying a tag the road was not checked for can use no turn open to that tag: say so
                 const std::vector<std::string>& roadTags = model->laneLevel.vehicleTagNames;
@@ -880,14 +900,14 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     // THE NEW MODEL BEGINS (v2 with a rule set; #255, ADR-0453): the level's cars are made, entities that drive round
     // for ever, put down on the lane graph and driven by the rules. A rule set that is refused leaves the level loading
     // with the new model off and no traffic.
-    if (sim_.drivingV2() && !params_.drivingRules.empty()) {
+    if (sim_.driving() && !params_.drivingRules.empty()) {
         std::string report;
-        if (sim_.startDrivingV2(world, params_.drivingRules, drivingCars, drivingClassOfSlot, &report)) {
+        if (sim_.startDriving(world, params_.drivingRules, drivingCars, drivingClassOfSlot, &report)) {
             LOG_INFO << "[citysim] driving v2: " << report << ", by the rule set " << params_.drivingRules;
             // THE BUS LINES THE ROAD FILE STATES (ADR-0481), checked for the fleet's bus class as the driving now drives:
             // its rules in (turns closed to a class), lane changes as it allows them. A line no bus could drive is found
             // at load.
-            const driving::Driving* d2 = sim_.drivingV2();
+            const driving::Driving* d2 = sim_.driving();
             const engine::RoadModel* model = d2 ? d2->model() : nullptr;
             if (d2 && model && !model->busLines.empty()) {
                 const int bus = d2->vehicleClasses().indexOf("bus");
@@ -896,7 +916,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 } else {
                     const std::vector<std::string> problems = d2->busLineProblems(static_cast<uint32_t>(bus));
                     std::size_t stops = 0;
-                    for (const engine::ModelBusLine& bl : model->busLines) stops += bl.stops.size();
+                    for (const engine::ModelBusLine& bl : model->busLines) stops += bl.calls.size();
                     LOG_INFO << "[citysim] bus lines: " << model->busLines.size() << " (" << stops << " stops), " << problems.size()
                              << " faults";
                     for (const std::string& p : problems) LOG_WARN << "[citysim] " << p;
@@ -904,26 +924,24 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         } else {
             LOG_WARN << "[citysim] driving v2 is OFF on this level, so it has no traffic: " << report;
-            sim_.useDrivingV2(false);
+            sim_.useDriving(false);
         }
-    } else if (sim_.drivingV2()) {
+    } else if (sim_.driving()) {
         LOG_INFO << "[citysim] driving v2: no rule set named (citysim.drivingRules), so it drives no cars";
     }
 #ifdef RT_ENABLE_SCRIPTING
-    // THE ACTIVITY CATALOG (activities framework): what there is to go and do, and the menus that choose -- from
-    // assets/scripts/activities.lua when it is there (the built-in catalog otherwise: the same, by test)
+    // THE ACTIVITY CATALOG (activities framework): what there is to go and do, who may and what it refills -- from
+    // assets/scripts/activities.lua; no C++ copy (#192): without it nobody goes anywhere chosen
     {
         const std::string code = engine::loadScriptCode("activities.lua", "");
-        if (!code.empty()) {
-            engine::ScriptVM vm;
-            std::string err;
-            citysim::ActivityCatalog cat;
-            if (vm.doString(code, &err) && engine::loadActivityCatalog(vm, cat, &err)) {
-                LOG_INFO << "[citysim] activities: " << cat.defs.size() << " activities, " << cat.menus.size() << " menus (activities.lua)";
-                sim_.setActivityCatalog(std::move(cat));
-            } else {
-                LOG_WARN << "[citysim] activities.lua: " << err << " (using the built-in catalog)";
-            }
+        engine::ScriptVM vm;
+        std::string err;
+        citysim::ActivityCatalog cat;
+        if (!code.empty() && vm.doString(code, &err) && engine::loadActivityCatalog(vm, cat, &err)) {
+            LOG_INFO << "[citysim] activities: " << cat.defs.size() << " activities (activities.lua)";
+            sim_.setActivityCatalog(std::move(cat));
+        } else {
+            LOG_ERROR << "[citysim] activities.lua: " << (code.empty() ? std::string("not found") : err) << " (no chosen stops)";
         }
     }
     {   // THE ROLES (roles.lua): every resident's day, built from its role's parts
@@ -1336,42 +1354,49 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             carFarGroups_.push_back(fe);
         }
 
-        // PEOPLE ON THE BUS: seated figures posed from the same SAE manikin as
-        // the player's driver, at a bus's seat height. Only built when some
-        // slot publishes seats, so ordinary cities pay nothing.
-        busDriverGroup_ = Entity{};
-        busRiderGroup_ = Entity{};
+        // THE PEOPLE IN VEHICLES (ADR-0711): kit people -- the walkers' own bodies and clothes -- posed by the kit's
+        // "drive" (at a car's or a bus's wheel), "ride" (astride a motorbike) and "sit" (a bus's seats) clips, origin
+        // on the hip point, the point every vehicle seat names. A few looks of each, a vehicle's picked by its id.
+        // (They were the SAE manikin and the old block body, two people nobody walking the street looked like; Glenn,
+        // 2026-12-14: "How come they aren't the new agents? We should get rid of the old ones.")
         busStanderGroup_ = Entity{};
-        bool anySeats = false;
-        for (char hd : carHasDriver_) anySeats = anySeats || hd;
+        driverLooks_.clear();
+        riderLooks_.clear();
+        busRiderLooks_.clear();
+        bool anySeats = false, anyWheel = false, anyBars = false;
+        for (std::size_t v = 0; v < carHasDriver_.size(); ++v) {
+            if (!carHasDriver_[v]) continue;
+            const bool bars = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel;
+            anyBars = anyBars || bars;
+            anyWheel = anyWheel || !bars;
+        }
         for (const std::vector<Vec3>& ps : carPassengerSeats_) anySeats = anySeats || !ps.empty();   // (a bus's riders)
-        if (assets && anySeats) {
-            auto person = [&](Vec3 shirt, Vec3 trousers, Vec3 skin, Real arms,
-                              const std::string& key) {
-                engine::OccupantParams op;
-                op.hipToHeel = 0.45;      // a bus seat, not a sedan's
-                op.sittingHeight = 0.86;  // a bus has the headroom a sedan lacks
-                op.backAngle = 12.0;
-                op.armReach = arms;
-                op.shirt = shirt;
-                op.trousers = trousers;
-                op.skin = skin;
-                Entity e = world.create();
-                InstanceGroup g;
-                g.mesh = assets->acquireMesh(engine::buildSeatedOccupant(op), key);
-                g.material = carMaterial();
-                g.renderLayer = engine::LayerSim;
-                g.drawClass = engine::DrawClass::SimBody;
-                g.drawDistance = 160.0;   // a face in a window: gone by a block
-                world.add<InstanceGroup>(e, g);
-                return e;
+        if (assets) {
+            const auto looks = [&](const char* clip, const std::vector<int>& bodies, int dealt, Real drawDistance,
+                                   std::vector<Entity>& out) {
+                for (std::size_t i = 0; i < bodies.size(); ++i) {
+                    const int outfit = static_cast<int>((dealt + i * 7) % static_cast<std::size_t>(personOutfitCount()));
+                    InstanceGroup g;
+                    g.mesh = assets->acquireMesh(buildVehicleSeatedPersonMesh(outfit, bodies[i], clip),
+                                                 std::string("city:") + clip + "_look" + std::to_string(i));
+                    // (a person's matte cloth and skin, as every walker: in the cars' half-metal paint they read as grey
+                    // upholstery in the shade of a cabin, ADR-0709)
+                    g.material = pedMaterial();
+                    g.renderLayer = engine::LayerSim;
+                    g.drawClass = engine::DrawClass::SimBody;
+                    g.drawDistance = drawDistance;
+                    out.push_back(world.create());
+                    world.add<InstanceGroup>(out.back(), g);
+                }
             };
-            // The driver in uniform, hands on the wheel: a LIGHT shirt, because
-            // navy on the navy moquette vanished into the seat from the kerb.
-            busDriverGroup_ = person(Vec3(0.66, 0.76, 0.90), Vec3(0.10, 0.12, 0.20),
-                                     Vec3(0.72, 0.54, 0.42), 72.0, "city:busdriver");
-            // ...and the riders (ADR-0485): hands in the lap, in everyday colours
-            busRiderGroup_ = person(Vec3(0.62, 0.30, 0.26), Vec3(0.22, 0.24, 0.30), Vec3(0.80, 0.62, 0.50), 20.0, "city:busrider");
+            // (nobody under age drives; a bus's riders are anyone)
+            if (anyWheel) looks("drive", {kKitAdult, kKitAdult, kKitElder, kKitAdult, kKitAdult, kKitElder}, 3, 0, driverLooks_);
+            if (anyBars) looks("ride", {kKitAdult, kKitAdult, kKitAdult, kKitAdult}, 5, 0, riderLooks_);
+            if (anySeats)
+                looks("sit", {kKitAdult, kKitElder, kKitAdult, kKitChild, kKitAdult, kKitAdult, kKitElder, kKitAdult}, 1, 160.0,
+                      busRiderLooks_);
+        }
+        if (assets && anySeats) {
             // ...and those who found no seat free, standing in the aisle (ADR-0577)
             busStanderGroup_ = world.create();
             InstanceGroup sg;
@@ -1392,23 +1417,6 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 return v >= 0 && v < static_cast<int>(carSeatPlans_.size()) ? &carSeatPlans_[static_cast<std::size_t>(v)] : nullptr;
             });
         }
-        // RIDERS ASTRIDE (a motorcycle, a moped): a slot whose seat has bars draws its own rider, posed by the
-        // player's seat rule (seatedPose: hands on the grips, feet on the pegs, the seat's lean) -- the same body the
-        // player rides in, so an NPC bike and the one you drop agree. Nothing to see through: always drawn on a trip.
-        carRiderGroups_.assign(carGroups_.size(), Entity{});
-        for (std::size_t v = 0; assets && v < carGroups_.size() && v < carSeatGeom_.size(); ++v) {
-            if (carSeatGeom_[v].wheel || v >= carHasDriver_.size() || !carHasDriver_[v]) continue;
-            InstanceGroup g;
-            g.mesh = assets->acquireMesh(engine::buildPosedPerson(engine::seatedPose(carSeatGeom_[v], {}, 0, 0, 1),
-                                                                  static_cast<int>(v)),
-                                         "city:rider" + std::to_string(v));
-            g.material = pedMaterial();
-            g.renderLayer = engine::LayerSim;
-            g.drawClass = engine::DrawClass::SimBody;
-            carRiderGroups_[v] = world.create();
-            world.add<InstanceGroup>(carRiderGroups_[v], g);
-        }
-
         // FLEET VERDICT — loud, unmissable, once per build. "Why is the city
         // using the OLD cars?" was asked twice while terminal probes showed the
         // script loading fine; this line settles it from the user's own console.
@@ -1429,6 +1437,14 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                      << " tris/car avg; " << midCount << " mid-range bodies, "
                      << midTriangles / std::max(1, midCount) << " tris avg; " << farCount << " far stand-ins, "
                      << farTriangles / std::max(1, farCount) << " tris avg";
+        {   // (which models can be seen into: a model with no cabin keeps opaque glass, its driver unseen)
+            std::string none;
+            for (std::size_t v = 0; v < carInteriorGroups_.size(); ++v)
+                if (!carInteriorGroups_[v].valid() && v < carHasDriver_.size() && carHasDriver_[v] &&
+                    !(v < carSeatGeom_.size() && !carSeatGeom_[v].wheel))
+                    none += " " + std::to_string(v) + (v < carDrivable_.size() ? "(" + carDrivable_[v] + ")" : "");
+            if (!none.empty()) LOG_WARN << "[citysim] fleet: no cabin to see into (driver never seen) in slots" << none;
+        }
     }
     pedGroup_ = world.create();
     { InstanceGroup g; g.mesh = pedMesh; g.material = pedMaterial();
@@ -1480,7 +1496,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         indoorBodyGroup_ = world.create();
         InstanceGroup b = g;
-        b.mesh = pedMesh;
+        // a kit person standing, as the seated ones are (the six blocks are the far crowd's, never someone in the room)
+        b.mesh = assets->acquireMesh(buildKitPersonMesh(0, kKitAdult, "stand", 0), "city:indoor_stand");
         world.add<InstanceGroup>(indoorBodyGroup_, b);
     }
     for (int s = 0; s < kLensColourCount; ++s) {
@@ -1586,7 +1603,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // MODEL'S kerb spaces (RoadModel::kerbSpacesOf: stated once, asked here), each outline where a car in the space
         // stands (kerbSpacePose). Where it does not, none (the old driving's own bays were painted there until ADR-0461).
         const engine::RoadModel* spacesOf =
-            sim_.drivingHost().active() && sim_.drivingV2() ? sim_.drivingV2()->model() : nullptr;
+            sim_.drivingHost().active() && sim_.driving() ? sim_.driving()->model() : nullptr;
         // The outline mesh above is drawn for a space this long (its ticks 3.12 m either side of the middle); a space of
         // another length stretches it, so the ticks keep their place in the space.
         constexpr Real kOutlineDrawnFor = 7.0;
@@ -1635,6 +1652,17 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             if (r.drawClass == engine::DrawClass::Furniture) furniture.push_back(engine::Vec2(t.position.x, t.position.z));
         });
         sim_.addStaticObstacles(furniture, 0.75);
+        // ...and the STREET TREES in their pits (drawn as scenery, so not furniture above: walkers went straight through
+        // them, #406; Glenn: "he's really hellbent on walking into the path of every tree on the street"). A pit is
+        // 1.4 m square: its half for clearance
+        std::size_t treeCount = 0;
+        world.each<engine::StreetFurniture>([&](Entity, engine::StreetFurniture& f) {
+            std::vector<engine::Vec2> trees;
+            trees.reserve(f.streetTrees.size());
+            for (const Vec3& t : f.streetTrees) trees.push_back(engine::Vec2(t.x, t.z));
+            sim_.addStaticObstacles(trees, 0.7);
+            treeCount += trees.size();
+        });
         // ...and the walls and posts of the kerb props that stand by their own shapes (a bus shelter, ADR-0575): a point
         // every 0.8 m along each, with a narrow clearance, so a walker goes round the shelter, not through its glass
         {
@@ -1644,7 +1672,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             furniture.insert(furniture.end(), walls.begin(), walls.end());
         }
         LOG_INFO << "[citysim] walkers steer round " << sim_.staticObstacleCount() << " static obstacles ("
-                 << poleCount << " signal poles, " << furniture.size() << " pieces of street furniture)";
+                 << poleCount << " signal poles, " << furniture.size() << " pieces of street furniture, " << treeCount
+                 << " street trees)";
     }
 
     // Crosswalks are painted into the ROAD TEXTURE now (ADR-0062): the road mesher
@@ -1814,7 +1843,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     std::vector<engine::CityHousehold> households = params_.households;
     std::vector<int> residentAgents;   // (empty: the level's own residents only, each the next walker)
     // (ADR-0494: on a level with no driving too, where they walk and ride and nobody has a car)
-    const bool driven = sim_.drivingV2() && sim_.drivingV2()->model() && sim_.drivingHost().active();
+    const bool driven = sim_.driving() && sim_.driving()->model() && sim_.drivingHost().active();
     if (params_.brainPeople != 0 && sim_.roads() && sim_.roads()->built) {
         // WHERE PEOPLE CAN WALK TO AND FROM: the part of the walks a walker can get round that a place's stand joins
         // (CitySim::walkJoin, the very join a walk from or to it starts and ends by: the brain sends its people to their
@@ -1828,7 +1857,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
         // keeps those of the car's own class, so these are among them); as many of them free as its household has cars, which the home then holds, each car
         // naming its space (ADR-0493: there is no least number of spaces a home must have; a household has the cars it
         // can park)
-        const engine::RoadModel& model = driven ? *sim_.drivingV2()->model() : *sim_.roads();
+        const engine::RoadModel& model = driven ? *sim_.driving()->model() : *sim_.roads();
         // (the households' cars hold the kerb spaces dealt them with the households: CitySim::assignPlaces, ADR-0573)
         const auto onFoot = [&](Vec2 p, const engine::RoadFrontage&) {
             engine::WalkPoint joined;
@@ -1839,7 +1868,8 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             BrainPeople made;
             std::string err;
             if (!brainPeopleFromHouseholds(sim_, places_, model,
-                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, params_.seed, made, &err)) {
+                                           params_.brainPeople < 0 ? std::numeric_limits<int>::max() : params_.brainPeople, onFoot, params_.seed, made, &err,
+                                           params_.brainHouseholds)) {
                 LOG_WARN << "[citysim] the brain's people from the households: " << err;
             } else {
                 LOG_INFO << "[citysim] the brain's people from the households: " << made.describe();
@@ -1859,7 +1889,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             }
         }
     }
-    if ((!markers.empty() || !residents.empty()) && ((sim_.drivingV2() && sim_.drivingHost().active()) || params_.brainPeople != 0)) {
+    if ((!markers.empty() || !residents.empty()) && ((sim_.driving() && sim_.drivingHost().active()) || params_.brainPeople != 0)) {
         std::string brainReport;
         if (sim_.startBrain(world, markers, residents, households, residentAgents, drivingClassOfSlot, &brainReport,
                             params_.drivableSpacesOnly, &places_))
@@ -1911,7 +1941,7 @@ int CityRenderSystem::headFaceNumber(driving::Lamp face) {
 }
 
 driving::HeadShows CityRenderSystem::signalHeadShows(std::size_t head) const {
-    const driving::Driving* d = sim_.drivingHost().active() ? sim_.drivingV2() : nullptr;
+    const driving::Driving* d = sim_.drivingHost().active() ? sim_.driving() : nullptr;
     if (!d || !d->lightsRun() || !d->roads() || d->model() != headsModel_ || head >= headJunctions_.size())
         return driving::HeadShows{};
     return driving::headAt(*d->roads(), d->rightOfWay(), headJunctions_[head],
@@ -1921,7 +1951,7 @@ driving::HeadShows CityRenderSystem::signalHeadShows(std::size_t head) const {
 void CityRenderSystem::tieSignalHeads(World& world) {
     // Where the new driving drives (its model is one city of the level's road model), each head attached to an arm
     // of that city's junctions shows the lamps of the lane level's junction there; elsewhere it is dark (ADR-0456).
-    const driving::Driving* d = sim_.drivingHost().active() ? sim_.drivingV2() : nullptr;
+    const driving::Driving* d = sim_.drivingHost().active() ? sim_.driving() : nullptr;
     const engine::RoadModel* model = d ? d->model() : nullptr;
     if (model == headsModel_ && headJunctions_.size() == signalHeads_.size()) return;
     headsModel_ = model;
@@ -1966,7 +1996,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // the sim clock keeps determinism intact.
     // (the new driving's cars blink off ITS clock: the agent sim's does not run in a level with nobody walking -- the
     // traffic lab -- and an indicator read off it stayed lit without blinking)
-    const bool blinkOn = engine::lampBlinkOn(sim_.drivingV2() ? static_cast<Real>(sim_.drivingV2()->clockSeconds())
+    const bool blinkOn = engine::lampBlinkOn(sim_.driving() ? static_cast<Real>(sim_.driving()->clockSeconds())
                                                               : sim_.seconds());
     std::unordered_map<int, uint32_t> masks;   // the lit lamps of each drawn car, by its key in carAgentIds_
     // Darkness from the SUN where a render view has staged one (the
@@ -2001,7 +2031,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // THE CARS, which are entities (ADR-0444, ADR-0453): lit from the driving's own braking (its acceleration, or held
     // at rest; its indicator from Driving::signalSide), while on a trip (a car at rest is dark (ADR-0341):
     // standing in its space, or left in a lane)
-    if (drawCars && sim_.drivingV2()) {
+    if (drawCars && sim_.driving()) {
         world.each<CityCarBody, CityCarLink, CityCarOnLane>([&](Entity e, CityCarBody& body, CityCarLink& link, CityCarOnLane& lane) {
             AgentDrawCache& dc = drawCache(entityCarKey(body.id));
             const Real prev = dc.fresh ? lane.speed : dc.prevSpeed;
@@ -2024,7 +2054,7 @@ void CityRenderSystem::syncCarLamps(World& world) {
     // A BUS ON THE CLOCK (ADR-0574): its lamps as a car rolling on its trip, from the mask alone (no light of its own:
     // it is past the near ring, where the lamps' lights are not looked at)
     if (drawCars) {
-        world.each<CityCarBody, CityCarLink, CityBusOnClock>([&](Entity, CityCarBody& body, CityCarLink& link, CityBusOnClock& clock) {
+        world.each<CityCarBody, CityCarLink, CityCarOnClock>([&](Entity, CityCarBody& body, CityCarLink& link, CityCarOnClock& clock) {
             const int v = parkedVariant(body.slot, body.type);
             if (!clock.moving || v < 0 || v >= static_cast<int>(carLights_.size())) return;
             const engine::VehicleLamps lamps = engine::vehicleLampState(engine::LampMotion::Rolling, 10.0, 10.0, dark, 0);
@@ -2075,8 +2105,8 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
     for (std::size_t L = 0; L < model->busLines.size(); ++L) {
         const engine::ModelBusLine& line = model->busLines[L];
         Real a2 = 0;   // the loop's turn, from its stops (x east, z down the map)
-        for (std::size_t k = 0; k < line.stops.size(); ++k) {
-            const Vec2 p = model->busStopLane(line.stops[k]).at, q = model->busStopLane(line.stops[(k + 1) % line.stops.size()]).at;
+        for (std::size_t k = 0; k < line.calls.size(); ++k) {
+            const Vec2 p = model->busStopLane(model->stopOf(line, k)).at, q = model->busStopLane(model->stopOf(line, (k + 1) % line.calls.size())).at;
             a2 += p.x * q.y - q.x * p.y;
         }
         // (the line's own label, its town's number or a regional one, ADR-0574; none: its number in the file)
@@ -2084,8 +2114,8 @@ void CityRenderSystem::makeBusBoards(engine::FrameContext& ctx) {
         busLineRow_[L] = row(number + "|" + (a2 > 0 ? "CLOCKWISE" : "ANTICLOCKWISE"));
         // (a stop's timetable lists the lines calling there, each its number and its name: "2|SALTWOOD LINE 2")
         busNameRow_[L] = row(number + "|" + upper(line.name.empty() ? line.id : line.name));
-        for (const engine::ModelBusStop& stop : line.stops) {
-            std::string name = stop.name;
+        for (const uint32_t c : line.calls) {
+            std::string name = model->busStops[c].name;
             const std::size_t sp = name.find_last_of(' ');
             if (sp != std::string::npos && sp + 1 < name.size() &&
                 name.find_first_not_of("0123456789", sp + 1) == std::string::npos)
@@ -2272,7 +2302,7 @@ void CityRenderSystem::syncBusBoards(World& world) {
             }
         out += "; " + std::to_string(busBoardsDrawn_) + " boards drawn, " + std::to_string(busRidersDrawn_) + " riders drawn, " +
                std::to_string(busDoorsDrawn_) + " door parts drawn (" + std::to_string(busDoorsOpenDrawn_) + " leaves open)" +
-               (busRiderGroup_.valid() ? "" : " (no rider group: no slot has seats)") + busRiderNote_;
+               (busRiderLooks_.empty() ? " (no rider looks: no slot has seats)" : "") + busRiderNote_;
         for (const std::pair<uint32_t, std::string>& r : rows) out += r.second;
         answers_.set("buses?", out);
     }
@@ -2337,8 +2367,12 @@ void CityRenderSystem::syncBusBoards(World& world) {
         stand->boundsCenter = Vec3(0, 0, 0);
         stand->boundsRadius = 6000.0;
     }
-    if (InstanceGroup* riders = busRiderGroup_.valid() ? world.get<InstanceGroup>(busRiderGroup_) : nullptr) {
-        riders->beginStep();
+    if (!busRiderLooks_.empty()) {
+        std::vector<InstanceGroup*> looks;
+        for (Entity g : busRiderLooks_) {
+            looks.push_back(world.get<InstanceGroup>(g));
+            if (looks.back()) looks.back()->beginStep();
+        }
         world.each<CityBusRuns, CityCarBody, CityCarLink>([&](Entity e, CityBusRuns& runs, CityCarBody& body, CityCarLink& link) {
             if (runs.far) return;   // (a bus on the clock: its body only, ADR-0574)
             const int v = parkedVariant(body.slot, body.type);
@@ -2371,8 +2405,11 @@ void CityRenderSystem::syncBusBoards(World& world) {
                 // turned to face the way its seat faces (a wall bench: the aisle); the figure faces +Z
                 const Vec3 f = k < facing.size() ? facing[k] : Vec3(0, 0, 1);
                 const Quat turn = Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(f.x, f.z));
-                riders->push(*drawn * Mat4::trs(s, turn, Vec3(1, 1, 1)),
-                             (uint64_t(0x6C) << 56) | (uint64_t(body.id) << 12) | static_cast<uint64_t>(k));
+                // (who sits there: a look by the bus and the seat -- the rider's own body when the sim says who, owed)
+                InstanceGroup* riders = looks[engine::hashPair(body.id, static_cast<uint32_t>(k)) % looks.size()];
+                if (riders)
+                    riders->push(*drawn * Mat4::trs(s, turn, Vec3(1, 1, 1)),
+                                 (uint64_t(0x6C) << 56) | (uint64_t(body.id) << 12) | static_cast<uint64_t>(k));
             }
             // standing: down the aisle's middle from its front, 0.6 m apart, facing forward (a standing body is built about
             // its middle, 0.9 m over its feet, on the doors' floor)
@@ -2389,9 +2426,13 @@ void CityRenderSystem::syncBusBoards(World& world) {
                 }
             }
         });
-        riders->boundsCenter = Vec3(0, 0, 0);
-        riders->boundsRadius = 6000.0;
-        busRidersDrawn_ = riders->transforms.size();
+        busRidersDrawn_ = 0;
+        for (InstanceGroup* riders : looks) {
+            if (!riders) continue;
+            riders->boundsCenter = Vec3(0, 0, 0);
+            riders->boundsRadius = 6000.0;
+            busRidersDrawn_ += riders->transforms.size();
+        }
     }
     // (a group's cull sphere would otherwise be its transforms' at the last refresh, or none: the boards travel the
     // town with their buses, so the town's)
@@ -2575,7 +2616,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
     engine::SparseSet<CityCarBody>* bodies = world.componentPool<CityCarBody>();
     engine::SparseSet<CityCarLink>* links = world.componentPool<CityCarLink>();
     engine::SparseSet<CityCarPose>* poses = world.componentPool<CityCarPose>();
-    engine::SparseSet<CityBusOnClock>* clocks = world.componentPool<CityBusOnClock>();
+    engine::SparseSet<CityCarOnClock>* clocks = world.componentPool<CityCarOnClock>();
     // (a bus on the clock moves as a lane car does, every step: baked with them, never into the standing prefix, ADR-0574)
     const auto onLane = [&](Entity e) {
         return (lanes && lanes->containsIndex(e.index)) || (clocks && clocks->containsIndex(e.index));
@@ -2831,20 +2872,32 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         }
     }
     // THE REST, EVERY BAKE: the cars on a lane in the lanes' order, then those off one somebody is at the wheel of
-    const auto bakeMoving = [&](Entity e, const CityCarBody& body, const CityCarLink& link, const CityCarPose& pose, bool lane) {
+    drivenEmpty_.clear();
+    const auto bakeMoving = [&](Entity e, const CityCarBody& body, const CityCarLink& link, const CityCarPose& pose, bool lane,
+                                bool driven) {
         const int v = parkedVariant(body.slot, body.type);
         if (v < 0 || v >= static_cast<int>(cars.size()) || !cars[static_cast<std::size_t>(v)]) return;
         InstanceGroup* g = cars[static_cast<std::size_t>(v)];
         // (a car on a lane: its instance, where the lamps go, ADR-0569)
         if (lane) onLaneInstances_.push_back({static_cast<uint32_t>(v), static_cast<uint32_t>(g->transforms.size())});
         g->push(pose.body, kCarEntityInstance | (static_cast<uint64_t>(body.id) << 8));
-        carAgentIds_[static_cast<std::size_t>(v)].push_back(entityCarDrawKey(body, link));
+        const int key = entityCarDrawKey(body, link);
+        carAgentIds_[static_cast<std::size_t>(v)].push_back(key);
+        // ON A TRIP WITH NOBODY SEATED: a far driver's (ADR-0517: a far person sits in no car, to save the work, but
+        // the brain has them driving it). Drawn with somebody at the wheel all the same -- the seated figure is
+        // nobody in particular -- or every car away from the player crossed town empty (Glenn, 2026-12-14: "how come
+        // we don't see agents driving in cars?")
+        if (driven && link.driver < 0) drivenEmpty_.insert(key);
         (void)e;
     };
     world.each<CityCarOnLane, CityCarBody, CityCarLink, CityCarPose>(
-        [&](Entity e, CityCarOnLane&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
-    world.each<CityBusOnClock, CityCarBody, CityCarLink, CityCarPose>(
-        [&](Entity e, CityBusOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) { bakeMoving(e, body, link, pose, true); });
+        [&](Entity e, CityCarOnLane& on, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            bakeMoving(e, body, link, pose, true, on.driven);
+        });
+    world.each<CityCarOnClock, CityCarBody, CityCarLink, CityCarPose>(
+        [&](Entity e, CityCarOnClock&, CityCarBody& body, CityCarLink& link, CityCarPose& pose) {
+            bakeMoving(e, body, link, pose, true, false);
+        });
     std::size_t keep = 0;
     for (const Entity e : kept_.offLane) {
         const CityCarBody* body = world.alive(e) && bodies ? bodies->get(e.index) : nullptr;
@@ -2854,7 +2907,7 @@ void CityRenderSystem::syncCarEntities(World& world, std::vector<InstanceGroup*>
         if (!pose || onLane(e) || keptStanding(*body, *link, false, v)) continue;   // (on a lane now, or unposed; not
                                                                                        // standing: checked above)
         kept_.offLane[keep++] = e;
-        bakeMoving(e, *body, *link, *pose, false);
+        bakeMoving(e, *body, *link, *pose, false, false);
     }
     kept_.offLane.resize(keep);
 }
@@ -3032,34 +3085,44 @@ void CityRenderSystem::syncGroups(World& world) {
     // posed on the same pose, on the driver's seat. (The passengers a bus or a
     // cab carried went with them, ADR-0460.)
     {
-        InstanceGroup* drv = world.get<InstanceGroup>(busDriverGroup_);
-        if (drv) drv->beginStep();
-        // THE NEAR SWAP (fleet v2): the kNearCount moving cars nearest the player, within kNearIn m (kept
+        // (the people at the wheel and astride, ADR-0711: a look each, by the vehicle)
+        std::vector<InstanceGroup*> drivers, riders;
+        for (Entity g : driverLooks_) drivers.push_back(world.get<InstanceGroup>(g));
+        for (Entity g : riderLooks_) riders.push_back(world.get<InstanceGroup>(g));
+        for (InstanceGroup* g : drivers) if (g) g->beginStep();
+        for (InstanceGroup* g : riders) if (g) g->beginStep();
+        // THE NEAR SWAP (fleet v2): the kNearCount moving cars nearest the camera, within kNearIn m (kept
         // until kNearOut, so a car at the edge does not flicker), draw clear glass, their cabin and driver.
+        // Centred on the camera, not the player (Glenn, 2026-12-14: flying the camera round the city showed no
+        // drivers at all, because the cars it looked at were all far from the player). Playing, the camera is on
+        // the player anyway. Before the first frame: the sim's centre.
         {
             constexpr Real kNearIn = 50.0, kNearOut = 58.0;
             constexpr std::size_t kNearCount = 12;
             std::vector<std::pair<Real, int>> cand;
-            if (sim_.hasTierCenter()) {
-                const Vec2 c = sim_.tierCenter();
+            int noCabin = 0;
+            if (haveSwapCentre_ || sim_.hasTierCenter()) {
+                const Vec2 c = haveSwapCentre_ ? swapCentre_ : sim_.tierCenter();
                 for (std::size_t v = 0; v < cars.size() && v < carSeeInto_.size(); ++v) {
                     if (!cars[v] || carSeeInto_[v]) continue;
                     // (from the standing cars' prefix on: nobody is at the wheel of any of those, ADR-0569)
                     const std::size_t from = v < kept_.standing.size() ? kept_.standing[v] : 0;
                     for (std::size_t k = from; k < carAgentIds_[v].size() && k < cars[v]->transforms.size(); ++k) {
                         const int ai = carAgentIds_[v][k];
-                        if (ai < 0) continue;
-                        if (!carOccupied(ai)) continue;   // a car left at the kerb is not swapped: nobody in it
+                        if (!atWheel(ai)) continue;   // a car left at the kerb is not swapped: nobody in it
                         // (where the car is drawn: a household car's driver is not where the car is, ADR-0444)
                         const Mat4& xf = cars[v]->transforms[k];
                         const Real d = (Vec2(xf.m[0][3], xf.m[2][3]) - c).length();
-                        if (d < (nearSwap_.count(ai) ? kNearOut : kNearIn)) cand.push_back({d, ai});
+                        if (d >= (nearSwap_.count(ai) ? kNearOut : kNearIn)) continue;
+                        if (!carInteriorGroups_[v].valid()) { ++noCabin; continue; }   // (nothing to see in: kept opaque)
+                        cand.push_back({d, ai});
                     }
                 }
             }
             std::sort(cand.begin(), cand.end());
             nearSwap_.clear();
             for (std::size_t i = 0; i < cand.size() && i < kNearCount; ++i) nearSwap_.insert(cand[i].second);
+            nearNoCabin_ = noCabin;
         }
         for (std::size_t v = 0; v < cars.size() && v < carGlassGroups_.size(); ++v) {
             if (!cars[v]) continue;
@@ -3097,7 +3160,7 @@ void CityRenderSystem::syncGroups(World& world) {
                 const int ai = k < ids.size() ? ids[k] : -1;
                 // near-swapped only when the slot HAS a cabin to show (a kit body without one keeps its glass
                 // opaque rather than showing an empty shell through clear glass)
-                const bool seen = always || (ai >= 0 && nearSwap_.count(ai) && cabin);
+                const bool seen = always || (nearSwap_.count(ai) && cabin);
                 if (seen) {
                     if (clear) clear->push(xf, body | 1);
                     if (cabin) cabin->push(xf, body | 2);
@@ -3118,24 +3181,24 @@ void CityRenderSystem::syncGroups(World& world) {
             keptBounds(opaque, kept_.opaque[v], kc, kr, anew);
             keptBounds(cabin, kept_.cabin[v], kc, kr, anew);
             const bool hasDriver = carHasDriver_[v] != 0;
-            InstanceGroup* rider = v < carRiderGroups_.size() && carRiderGroups_[v].valid() ? world.get<InstanceGroup>(carRiderGroups_[v]) : nullptr;
-            if (rider) rider->beginStep();
-            if (!hasDriver) continue;
+            // a seat with bars is ridden astride (a motorbike's, a bicycle's); a wheel is driven (a car's, a bus's)
+            const std::vector<InstanceGroup*>& pool = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel ? riders : drivers;
+            if (!hasDriver || pool.empty()) continue;
             for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
-                if (ai < 0) continue;   // a car with nobody at its wheel: nobody aboard
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
                 const Mat4& xf = cars[v]->transforms[k];
                 // NOBODY SITS IN A PARKED CAR (Glenn: "npc bodies sitting dormant in their parked cars ... They should
                 // either be in a house dormant or disappeared"): a driver is in the seat only while the car is on a
                 // trip (moving); at rest the person is indoors and the car stands empty
-                if (!carOccupied(ai)) continue;
+                if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
-                if (rider || drv) (rider ? rider : drv)->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
+                if (InstanceGroup* g = pool[lookOf(body, pool.size())])
+                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
             }
-            refreshBounds(rider);
         }
-        refreshBounds(drv);
+        for (InstanceGroup* g : drivers) refreshBounds(g);
+        for (InstanceGroup* g : riders) refreshBounds(g);
     }
 
     sec(3);
@@ -3535,6 +3598,8 @@ void CityRenderSystem::step(World& world, Real dt) {
             any = true;
         });
         world.each<engine::WeatherField>([&](Entity, engine::WeatherField& f) { if (f.sim) { w.field = f.sim; any = true; } });
+        w.sunY = solarElevation_;   // (the sun the last frame lit by: ADR-0727)
+        any = true;
         // (the `rain` command's rain is in the field now, a disc round the camera like the panel's -- ADR-0636: the
         //  city's people get it from there, as from any rain)
         if (w.field) w.rainMmH = 0.0f;
@@ -3581,6 +3646,11 @@ void CityRenderSystem::step(World& world, Real dt) {
     // tieredAgents; deterministic for a deterministic world.
     {
         bool haveCentre = false;
+        // A FOLLOWED PERSON first (setViewFocus): the view is on them, so the bodies are drawn round them
+        if (hasViewFocus_) {
+            sim_.setTierCenter(viewFocus_);
+            haveCentre = true;
+        }
         // THE PLAYER, identified by ControlledBy — not "the first entity that
         // happens to have a CharacterController". Every walker has one of
         // those, so this used to centre the whole tier bubble on an arbitrary
@@ -3651,7 +3721,7 @@ void CityRenderSystem::step(World& world, Real dt) {
                      << "; car poses " << posesMs / n;
             // the driving's tick, part by part (Driving::tickParts), over the same window
             static driving::Driving::TickParts partsWere;
-            if (const driving::Driving* d = sim_.drivingV2()) {
+            if (const driving::Driving* d = sim_.driving()) {
                 const driving::Driving::TickParts& p = d->tickParts();
                 const double dn = static_cast<double>(std::max<uint64_t>(1, p.ticks - partsWere.ticks));
                 LOG_INFO << "[stats] the driving's tick (ms a tick, over " << (p.ticks - partsWere.ticks) << " ticks, "
@@ -3667,6 +3737,7 @@ void CityRenderSystem::step(World& world, Real dt) {
             }
             // the brain's own split (CityBrainCost, since the start)
             if (sim_.brain()) LOG_INFO << "[stats] the brain since the start: " << sim_.brain()->cost().describe();
+            if (sim_.brain()) LOG_INFO << "[stats] fluid days measures: " << sim_.brain()->measuresText();
             tickSimMs = otherSimMs = posesMs = crowdMs = drivingMs = brainMs = wetMs = 0;
             tickSteps = otherSteps = 0;
         }
@@ -3756,6 +3827,7 @@ void CityRenderSystem::onStart(engine::FrameContext& ctx) {
             }
             return "ok " + groundResult_;
         });
+    bindDrivingVerbs(ctx);
 }
 
 void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
@@ -3966,14 +4038,33 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         nearKindsSent_ = nearCrowd_.kindsVersion;
         nearPosedSent_ = nearCrowd_.posedVersion - 1;   // (the runs laid again: the records sent again too)
     }
-    if (nearCrowd_.posedVersion != nearPosedSent_) {
-        ctx.renderer.setCrowdPosed(nearCrowd_.posed);
+    // THE CLIPS the near people are posed by (ADR-0691), when one was added
+    if (nearCrowd_.clipsVersion != nearClipsSent_) {
+        ctx.renderer.setCrowdClips(nearCrowd_.clipFrames, nearCrowd_.clips);
+        nearClipsSent_ = nearCrowd_.clipsVersion;
+    }
+    // the tick records and the step records (ADR-0691), as one list, when either changed
+    const bool newTick = nearCrowd_.posedVersion != nearPosedSent_;
+    if (newTick || nearCrowd_.steppedVersion != nearSteppedSent_) {
+        nearSent_.assign(nearCrowd_.posed.begin(), nearCrowd_.posed.end());
+        nearSent_.insert(nearSent_.end(), nearCrowd_.stepped.begin(), nearCrowd_.stepped.end());
+        ctx.renderer.setCrowdPosed(nearSent_, newTick);
         nearPosedSent_ = nearCrowd_.posedVersion;
+        nearSteppedSent_ = nearCrowd_.steppedVersion;
     }
     {
         const Real period = sim_.tickPeriod();
-        const Real behind = (1.0 - std::clamp(ctx.interpolation, 0.0, 1.0)) * ctx.clock.fixedStep();
-        ctx.renderer.setCrowdPosedClock(static_cast<float>(tickSlideFraction(sim_.secondsSinceTick() - behind, period)));
+        const Real alpha = std::clamp(ctx.interpolation, 0.0, 1.0);
+        const Real behind = (1.0 - alpha) * ctx.clock.fixedStep();
+        // the step records' slide: the frame's own blend between the last two steps (the entities'), and last frame's in
+        // this step's terms -- one less for each step since (ADR-0691)
+        const float stepFrac = static_cast<float>(alpha);
+        const float stepPrev = stepFracValid_ ? stepFracLast_ - static_cast<float>(nearCrowd_.steps - stepsAtFrame_) : stepFrac;
+        stepFracLast_ = stepFrac;
+        stepsAtFrame_ = nearCrowd_.steps;
+        stepFracValid_ = true;
+        ctx.renderer.setCrowdPosedClock(static_cast<float>(tickSlideFraction(sim_.secondsSinceTick() - behind, period)), stepFrac,
+                                        stepPrev);
     }
     crowdDrawnSeen_ = static_cast<int>(ctx.renderer.crowdDrawn());
 }
@@ -4206,6 +4297,9 @@ void CityRenderSystem::measureJitter(engine::FrameContext& ctx) {
 }
 
 void CityRenderSystem::update(engine::FrameContext& ctx) {
+    // where the camera is, for the near swap (drivers drawn in the cars nearest what you are looking at)
+    swapCentre_ = Vec2(ctx.view.camera.position.x, ctx.view.camera.position.z);
+    haveSwapCentre_ = true;
     feedGpuCrowd(ctx);
     // the OPEN signs' staff: a thirtieth of them asked "at work?" each frame (dealOpenSigns counts the flags)
     if (built_ && !signedStaff_.empty()) {
@@ -4325,19 +4419,27 @@ void CityRenderSystem::update(engine::FrameContext& ctx) {
                 char tb[256];
                 std::snprintf(tb, sizeof(tb), "within 300 m: %d out of doors, %d indoors, %d out on the street",
                               nearPeds, nearIndoors, nearK);
-                // ...and the riders astride (a motorcycle's): how many are drawn, the nearest one's spot -- a probe aims there
-                int riders = 0; Vec3 riderAt(0, 0, 0); Real riderD = 1e30;
-                for (Entity re : carRiderGroups_)
-                    if (const InstanceGroup* rg = re.valid() ? ctx.world.get<InstanceGroup>(re) : nullptr)
-                        for (const Mat4& m : rg->transforms) {
-                            ++riders;
-                            const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]);
-                            const Real d = (Vec2(at.x, at.z) - cam).length();
-                            if (d < riderD) { riderD = d; riderAt = at; }
-                        }
-                char rb[128];
-                std::snprintf(rb, sizeof(rb), "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m)", riders, riderAt.x, riderAt.y,
-                              riderAt.z, riders ? riderD : -1.0);
+                // ...and the figures drawn in the seats: riders astride (a bike's) and drivers at the wheel (a car seen into,
+                // a bus), each with the nearest one's spot and which way it faces -- a probe aims there
+                struct Seated { int n = 0; Vec3 at{0, 0, 0}; Vec2 facing{0, 0}; Real d = 1e30; };
+                Seated riders, drivers;
+                const auto count = [&](const InstanceGroup* g, Seated& s) {
+                    if (!g) return;
+                    for (const Mat4& m : g->transforms) {
+                        ++s.n;
+                        const Vec3 at(m.m[0][3], m.m[1][3], m.m[2][3]);
+                        const Real d = (Vec2(at.x, at.z) - cam).length();
+                        if (d < s.d) { s.d = d; s.at = at; s.facing = Vec2(m.m[0][2], m.m[2][2]); }
+                    }
+                };
+                for (Entity g : riderLooks_) count(ctx.world.get<InstanceGroup>(g), riders);
+                for (Entity g : driverLooks_) count(ctx.world.get<InstanceGroup>(g), drivers);
+                char rb[480];
+                std::snprintf(rb, sizeof(rb),
+                              "; riders astride %d drawn, nearest %.1f %.1f %.1f (%.0f m); drivers seen at the wheel %d (cars seen into "
+                              "%zu; %d more at the wheel in reach whose model has no cabin), nearest %.1f %.1f %.1f (%.0f m) facing %.2f %.2f",
+                              riders.n, riders.at.x, riders.at.y, riders.at.z, riders.n ? riders.d : -1.0, drivers.n, nearSwap_.size(), nearNoCabin_,
+                              drivers.at.x, drivers.at.y, drivers.at.z, drivers.n ? drivers.d : -1.0, drivers.facing.x, drivers.facing.y);
                 answers_.set("traffic?", std::string(tb) + pileWho + rb);
             }
         }
@@ -4799,7 +4901,7 @@ void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
             halves.push_back(std::max(Real(1.5), v.config.chassisHalfExtent.z));   // a CAR: held short by its length
         });
     // THE SAME, AS THINGS ON THE ROAD for the new driving's drivers (ADR-0451): the player on foot, and every physics
-    // car the driving does not drive (the player's, one left standing) -- a near car it drives it sees by itself
+    // car (the player's, one left standing: the driving drives none, ADR-0716)
     {
         std::vector<driving::RoadThing> things;
         ctx.world.each<engine::Transform, engine::CharacterController, engine::ControlledBy>(
@@ -4808,11 +4910,11 @@ void CityRenderSystem::fixedUpdate(engine::FrameContext& ctx) {
                 th.id = kPlayerThing;
                 th.at = Vec2(t.position.x, t.position.z);
                 th.halfAcross = CitySim::kWalkerHalfAcross;
+                th.person = true;
                 things.push_back(th);
             });
         uint32_t next = kPlayerThing + 1;
-        ctx.world.each<engine::Transform, engine::Vehicle>([&](engine::Entity e, engine::Transform& t, engine::Vehicle& v) {
-            if (ctx.world.has<CityNearCar>(e)) return;
+        ctx.world.each<engine::Transform, engine::Vehicle>([&](engine::Entity, engine::Transform& t, engine::Vehicle& v) {
             driving::RoadThing th;
             th.id = next++;
             th.at = Vec2(t.position.x, t.position.z);
@@ -4893,7 +4995,8 @@ bool CityRenderSystem::wheelGaps(World& world, Entity car, std::vector<Real>& ga
     // The four-wheel fit itself (carEntityPose without the tilt filter's memory: a pure read of the fit, not the
     // filtered pose the car's CityCarPose holds), and the surface it stands it on: the deck nearest its lane height.
     Real ref = 0;
-    const Mat4 m = sim_.poses().carEntityPose(sim_, lane, *t, prev->value, slot, carGroupHalfExtents(), nullptr, bakeDt_, &ref);
+    const Mat4 m = sim_.poses().carEntityPose(sim_, lane, *t, prev->value, slot, carGroupHalfExtents(), nullptr, bakeDt_, &ref,
+                                                      world.has<CityCarOnDeck>(car));
     if (pose) *pose = m;
     for (const CarWheel& w : carWheels_[static_cast<std::size_t>(slot)]) {
         const Vec3 c = m.transformPoint(Vec3(w.pos.x, w.pos.y - w.radius, w.pos.z));

@@ -61,10 +61,15 @@ struct BusPlanParams {
     bool bothWays = false;
     Real stopsWithin = 0;       // 0: stops all along the line (a town's own lines)
     int stopsPerHub = 2;
+    // THE STOPS ALREADY LAID (ADR-0735): another plan's (a town's own lines, before the lines between towns). A line
+    // driving past one on its own kerb calls at it, and lays no stop of its own within `shareReach` before it.
+    std::vector<ModelBusStop> stops;
+    Real shareReach = 0;        // metres along the kerb (0: half the spacing)
 };
 
 struct BusPlan {
-    std::vector<ModelBusLine> lines;
+    std::vector<ModelBusStop> stops;   // every stop the lines call at: the given ones first (ids kept), then the new
+    std::vector<ModelBusLine> lines;   // ...their `calls` index `stops`
     int hubs = 0;
     Real coverage = 0;          // share of the sidewalk streets' length within `reach` of a stop
     Real streetShare = 0;       // share of the sidewalk streets' length a bus drives
@@ -77,9 +82,12 @@ struct BusPlan {
 // lanes).
 BusPlan planBusLines(const RoadModel& model, const RouteClass& bus, const BusPlanParams& params = {});
 
-// The lines as the road file states them (ADR-0481): [{"id", "name", "stops": [{"id", "name", "street", "station",
-// "kerb"}]}].
-nlohmann::json busLinesJson(const std::vector<ModelBusLine>& lines);
+// THE STOPS NO LINE CALLS AT LEFT OUT, and the rest numbered in order ("S01", ...), the lines' calls following them.
+void keepCalledStops(std::vector<ModelBusStop>& stops, std::vector<ModelBusLine>& lines);
+// The stops and the lines as the road file states them (ADR-0481, ADR-0735): "bus_stops": [{"id", "name", "street",
+// "station", "kerb"}] and "bus_lines": [{"id", "name", "kind", "label", "stops": ["<stop id>", ...]}].
+nlohmann::json busStopsJson(const std::vector<ModelBusStop>& stops);
+nlohmann::json busLinesJson(const std::vector<ModelBusLine>& lines, const std::vector<ModelBusStop>& stops);
 
 }  // namespace engine::roads
 

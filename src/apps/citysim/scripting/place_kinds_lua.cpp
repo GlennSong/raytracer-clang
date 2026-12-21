@@ -86,6 +86,7 @@ bool loadPlaceKindCatalog(ScriptVM& vm, citysim::PlaceKindCatalog& out, std::str
         k.recipes = strings(L, t, "recipes");
         k.tagNames = strings(L, t, "tags");
         k.m2PerBed = num(L, t, "bed_m2", 0);
+        k.said = str(L, t, "said");
         lua_pop(L, 1);   // kind
         c.kinds.push_back(std::move(k));
     }

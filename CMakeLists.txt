@@ -266,6 +266,9 @@ add_library(engine_core STATIC
     src/engine/anim/mannequin.cpp
     src/engine/anim/skinned_mesh.cpp
     src/engine/anim/skin_import.cpp
+    src/engine/anim/clip.cpp
+    src/engine/anim/rig_roles.cpp
+    src/engine/anim/character_kit.cpp
     src/engine/audio/audio_engine.cpp
     src/engine/audio/sfx.cpp
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
@@ -654,6 +657,7 @@ add_library(citysim STATIC
     src/apps/citysim/control_policy_file.cpp   # the shared control placement policy, read from its files (ADR-0422)
     src/apps/citysim/city_goals.cpp
     src/apps/citysim/city_roles.cpp
+    src/apps/citysim/needs.cpp          # a person's meters and traits (needs.lua, ADR-0679)
     src/apps/citysim/activities.cpp
     src/apps/citysim/rail_sim.cpp   # trains on the road builder's tracks: lines, timetable, carriage poses
     src/apps/citysim/city_rail_riders.cpp   # people taking the train: stations on the streets, who is where
@@ -673,6 +677,7 @@ add_library(citysim STATIC
     src/apps/citysim/city_car.cpp       # a household's car as one entity: its components (ADR-0444)
     src/apps/citysim/city_poses.cpp     # where the city's bodies are each fixed step: cars and walkers (ADR-0454)
     src/apps/citysim/city_render.cpp
+    src/apps/citysim/city_driving_verbs.cpp   # the driving's questions on the control channel (ADR-0758)
     src/apps/citysim/city_spectate.cpp   # spectate camera: cycle + follow NPCs (headless-safe)
     # (trip_plan.cpp, the trip planner, is compiled in the `brain` library above, which citysim links)
     src/apps/citysim/city_brain.cpp      # the resident with the agent brain: the world, walking and driving for real (ADR-0441)
@@ -690,6 +695,7 @@ if(RT_ENABLE_SCRIPTING)
         src/apps/citysim/scripting/agent_goals.cpp
         src/apps/citysim/scripting/activities_lua.cpp
         src/apps/citysim/scripting/roles_lua.cpp
+        src/apps/citysim/scripting/needs_lua.cpp
         src/apps/citysim/scripting/place_kinds_lua.cpp
         src/apps/citysim/scripting/people_lua.cpp
         # (travel_lua.cpp, travel.lua's reader, is compiled in the `brain` library with the planner it reads for)
@@ -965,6 +971,7 @@ add_executable(run_tests
     tests/test_debug_draw.cpp
     tests/test_skeleton.cpp
     tests/test_skin.cpp
+    tests/test_character_kit.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)
     src/renderer/null_renderer.cpp   # Renderer::create (the UI kit's textures, uploaded nowhere)
@@ -1169,6 +1176,7 @@ add_executable(level_tests
     tests/test_prefab_street_crowd.cpp # the test street's walks and walkers, on its own hand-drawn blocks (#377)
     tests/test_city_crowd.cpp       # ci_town's crowd on the new driving (river_town's until ADR-0671; ADR-0457)
     tests/test_city_brain.cpp       # the brain runs every household of ci_town (RT_BRAIN_LEVEL: the island), far by attention (ADR-0496, 0670)
+    tests/test_city_cars.cpp        # ci_town's household cars keep their rules: no jumps, trips set off, nothing stranded (ADR-0742..)
     tests/test_bus_study.cpp        # why so few ride the buses: every plan watched (a study, 2026-12-02)
     tests/test_walk_join_levels.cpp # where a place joins the walks: the street map's look-ups beside the one query (ADR-0468)
     # Drives the real LevelLoader, which needs a Renderer. NullRenderer
@@ -1219,6 +1227,12 @@ if(RT_BUILD_DEMOS)
     target_include_directories(skin_demo PRIVATE src)
     target_compile_options(skin_demo PRIVATE -Wall -Wextra)
     target_link_libraries(skin_demo PRIVATE engine_core)
+
+    # the low-poly people walking through the engine's skinning (ADR-0684)
+    add_executable(character_demo tools/character_demo.cpp ${CORE_SOURCES})
+    target_include_directories(character_demo PRIVATE src)
+    target_compile_options(character_demo PRIVATE -Wall -Wextra)
+    target_link_libraries(character_demo PRIVATE engine_core)
 
     if(RT_ENABLE_AUDIO AND NOT EMSCRIPTEN)
         add_executable(audio_demo tools/audio_demo.cpp)
@@ -1316,7 +1330,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/systems/motion_audio_system.cpp   # the player's moves, heard: wind, grapple, canopy, boards
         src/apps/citysim/city_physics.cpp   # kinematic colliders for AI cars (needs Jolt)
         src/apps/citysim/city_vehicles.cpp  # NPC cars as real engine Vehicles (ADR-0062)
-        src/apps/citysim/city_near.cpp      # the near tier's car: the new driving's intent carried out by Jolt (ADR-0447)
+        src/apps/citysim/city_near.cpp      # the city's cars round the player: taking, giving back, struck (ADR-0716)
         src/apps/citysim/city_walkers.cpp   # NPC walkers as physics characters (ADR-0062)
         src/apps/citysim/walker_ragdolls.cpp   # the few walkers knocked flying, as ragdolls
         src/apps/citysim/train_system.cpp   # trains drawn, and the player aboard one
@@ -1344,7 +1358,7 @@ if(RT_ENABLE_PHYSICS)
         tests/test_prefab_physics.cpp   # a stamped crane's boom stops a falling box (#191 step 7)
         tests/test_prefab_motion_physics.cpp   # a crane's boom, swung, sweeps a box off a post (#191 step 8)
         tests/test_fleet_springs.cpp    # every fleet car put down on its own springs (spawnHeight)
-        tests/test_near_tier.cpp        # a physics car carrying out the new driving, against a lane car (ADR-0447)
+        tests/test_near_tier.cpp        # the city's cars round the player: lane cars with boxes, taken and given back (ADR-0716)
         tests/test_bus_ride_level.cpp   # ci_town: the player walks onto a bus, rides it, walks off (ADR-0486)
         tests/test_city_map.cpp
         tests/test_building_collider.cpp
@@ -1358,7 +1372,8 @@ if(RT_ENABLE_PHYSICS)
         src/engine/rope_line.cpp
         src/engine/riding.cpp
         src/apps/citysim/city_physics.cpp
-        src/apps/citysim/city_near.cpp           # the near tier's test bed (ADR-0447)
+        src/apps/citysim/city_near.cpp           # the city's cars round the player: taking, giving back, struck (ADR-0716)
+        src/apps/citysim/city_vehicles.cpp       # E on a city car: a drivable one (ADR-0445)
         src/apps/citysim/city_walkers.cpp        # the walkers, a near LOD (ADR-0538)
         src/apps/citysim/walker_ragdolls.cpp     # ...which a walker knocked flying becomes
         src/apps/citysim/city_bus_ride.cpp       # the player aboard a bus (ADR-0486)
@@ -1414,7 +1429,7 @@ function(rt_build_vulkan_shaders)
     endif()
     set(VK_SHADER_SRC_DIR ${CMAKE_SOURCE_DIR}/shaders/vulkan)
     file(MAKE_DIRECTORY ${VK_SHADER_OUT_DIR})
-    set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag mesh_shadow_glass.frag terrain.vert
+    set(VK_SHADERS mesh.vert mesh.frag mesh_wire.frag mesh_shadow.vert mesh_shadow_skin.vert mesh_shadow_alpha.vert mesh_shadow_alpha.frag mesh_shadow_glass.frag terrain.vert
                    sky.vert sky.frag probes.vert probes.frag composite.vert composite.frag bloom.frag
                    gtao.frag gtao_blur.frag ssr.frag taa.frag dof.frag brdf_lut.frag
                    clouds.frag clouds_composite.frag clouds_resolve.frag

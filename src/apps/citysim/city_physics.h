@@ -51,7 +51,8 @@ public:
         for (const auto& kv : carProxies_) out.push_back({kv.second.id, kv.second.he, kv.first});
         return out;
     }
-    // A HOUSEHOLD CAR THAT HAS JUST BECOME A JOLT CAR (the near tier, ADR-0449): its kinematic box goes NOW. Left to
+    // A HOUSEHOLD CAR THAT HAS JUST BECOME A JOLT CAR (the player took it: the one way a car becomes one since ADR-0716
+    // retired the near tier's physics cars): its kinematic box goes NOW. Left to
     // the next sync it outlived the switch by one physics step, and the new chassis was made inside it: shoved,
     // damaged and off its lane (measured headless with the boxes on: 1040 chassis hits). False: it had no box.
     bool dropEntityCarBox(engine::World& world, engine::Entity car);

@@ -99,4 +99,7 @@ new branch.
 - No hungarian notation
 - Smart pointers for heap ownership, stack alloc for math types
 - One header + one .cpp per module, minimal includes
-- See AGENTS.md for full coding standards
+
+The project rules (one source of truth, data-driven, branches, gates) are imported here so they load every session:
+
+@AGENTS.md

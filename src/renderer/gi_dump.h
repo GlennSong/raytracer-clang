@@ -19,7 +19,7 @@ struct GiProbeDump {
     int perRow = 1, rows = 1, probes = 0;                  // the atlas's layout (probes along a row, rows)
     float origin[2][4] = {};                               // each box: its first probe's grid index, its spacing (w)
     int counts[2][4] = {};                                 // each box: probes along x, y, z; its first slot (w)
-    std::vector<float> slots;                              // 4 a slot: the probe's grid index, 1 live / 0 dead / -1 unfilled
+    std::vector<float> probeSlots;                                // 4 a slot: the probe's grid index, 1 live / 0 dead / -1 unfilled
     std::vector<uint16_t> irradiance;                      // the atlas, RGBA16F, (perRow * 8) x (rows * 8), E / pi
     int roomFirst = 0, roomCount = 0;                      // the room probes' slots (room-probes plan step 2)
     // THE ROOM GRIDS AS THE SHADER HAS THEM (gi_common.glsl giRoomGrid): 16 floats a grid -- centre x z, u x z | the
@@ -124,8 +124,8 @@ inline std::string giDumpRoomReport(const GiProbeDump& d, const Vec3& P) {
         const int ox = k & 1, oy = (k >> 1) & 1, oz = (k >> 2) & 1;
         const int cx = std::min(bx + ox, n[0] - 1), cy = std::min(by + oy, n[1] - 1), cz = std::min(bz + oz, n[2] - 1);
         const int slot = d.roomFirst + n[3] + (cx * n[2] + cz) * n[1] + cy;
-        if (slot < 0 || static_cast<std::size_t>(slot) * 4 + 3 >= d.slots.size()) continue;
-        const float* s = &d.slots[static_cast<std::size_t>(slot) * 4];
+        if (slot < 0 || static_cast<std::size_t>(slot) * 4 + 3 >= d.probeSlots.size()) continue;
+        const float* s = &d.probeSlots[static_cast<std::size_t>(slot) * 4];
         const char* state = s[3] < -1.5f ? "no probe" : s[3] < 0.0f ? "unfilled" : s[3] < 0.5f ? "dead" : "live";
         float L[3];
         for (int j = 0; j < 3; ++j) L[j] = giDumpLuminance(d, slot, dirs[j]);
@@ -169,8 +169,8 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
     //  overwrite each other -- the flicker of a wrong slot wrap -- however the wrap maps them)
     int held = 0;
     const int places = nx * ny * nz;
-    for (int k = d.counts[c][3]; k < d.counts[c][3] + places && static_cast<std::size_t>(k) * 4 + 3 < d.slots.size(); ++k) {
-        const float* s = &d.slots[static_cast<std::size_t>(k) * 4];
+    for (int k = d.counts[c][3]; k < d.counts[c][3] + places && static_cast<std::size_t>(k) * 4 + 3 < d.probeSlots.size(); ++k) {
+        const float* s = &d.probeSlots[static_cast<std::size_t>(k) * 4];
         const int x = static_cast<int>(s[0]) - static_cast<int>(d.origin[c][0]), y = static_cast<int>(s[1]) - static_cast<int>(d.origin[c][1]),
                   z = static_cast<int>(s[2]) - static_cast<int>(d.origin[c][2]);
         if (s[3] >= 0.0f && x >= 0 && y >= 0 && z >= 0 && x < nx && y < ny && z < nz) ++held;
@@ -186,8 +186,8 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
     for (int k = 0; k < 8; ++k) {
         const int gx = bx + (k & 1), gy = by + ((k >> 1) & 1), gz = bz + ((k >> 2) & 1);
         const int slot = d.counts[c][3] + (mod(gy, ny) * nz + mod(gz, nz)) * nx + mod(gx, nx);
-        if (slot < 0 || static_cast<std::size_t>(slot) * 4 + 3 >= d.slots.size()) continue;
-        const float* s = &d.slots[static_cast<std::size_t>(slot) * 4];
+        if (slot < 0 || static_cast<std::size_t>(slot) * 4 + 3 >= d.probeSlots.size()) continue;
+        const float* s = &d.probeSlots[static_cast<std::size_t>(slot) * 4];
         const bool here = static_cast<int>(s[0]) == gx && static_cast<int>(s[1]) == gy && static_cast<int>(s[2]) == gz;
         const char* state = !here || s[3] < 0 ? "unfilled" : s[3] < 0.5f ? "dead" : "live";
         float L[3];
@@ -207,8 +207,8 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
     if (d.roomCount > 0) {
         int rl = 0, rd = 0, ru = 0, nearest = -1;
         double best = 1e30;
-        for (int k = d.roomFirst; k < d.roomFirst + d.roomCount && static_cast<std::size_t>(k) * 4 + 3 < d.slots.size(); ++k) {
-            const float* s = &d.slots[static_cast<std::size_t>(k) * 4];
+        for (int k = d.roomFirst; k < d.roomFirst + d.roomCount && static_cast<std::size_t>(k) * 4 + 3 < d.probeSlots.size(); ++k) {
+            const float* s = &d.probeSlots[static_cast<std::size_t>(k) * 4];
             if (s[3] < -1.5f) continue;   // (a grid point that is no probe)
             if (s[3] < 0.0f) ++ru; else if (s[3] < 0.5f) ++rd; else ++rl;
             const double dd = (Vec3(s[0], s[1], s[2]) - P).length();
@@ -218,7 +218,7 @@ inline std::string giDumpReport(const GiProbeDump& d, const Vec3& P) {
                       d.roomCount, rl, rd, ru);
         out += line;
         if (nearest >= 0) {
-            const float* s = &d.slots[static_cast<std::size_t>(nearest) * 4];
+            const float* s = &d.probeSlots[static_cast<std::size_t>(nearest) * 4];
             const double k = d.ambient * d.exposure * 0.7;
             std::snprintf(line, sizeof line, " nearest room probe (%.2f %.2f %.2f) %s: a 0.7 surface facing up %.3g, down %.3g, sideways %.3g |",
                           s[0], s[1], s[2], s[3] < 0.0f ? "unfilled" : s[3] < 0.5f ? "dead" : "live",

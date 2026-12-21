@@ -51,8 +51,16 @@ const ArrowKindInfo& arrowKindInfo(ArrowKind kind) {
     return kArrowKinds[i < kArrowKindCount ? i : 0];
 }
 
+// (at rest and not speeding up -- or held at a stop all but reached: there the follower asks to close the last few
+// centimetres for ever while the stop holds it at rest. Counted as speeding up, ci_town's cars 222 and 316 hid a ring
+// of three at a junction for 200 s, and no ring was ever seen to break: ADR-0712)
+constexpr Real kAtTheStopWithin = 0.5;   // m [~]
+
 bool isWaiting(const Car& car) {
-    return car.driven && car.held.decided && car.speed < kStandingBelow && !(car.acceleration > 0);
+    if (!car.driven || !car.held.decided || !(car.speed < kStandingBelow)) return false;
+    if (!(car.acceleration > 0)) return true;
+    return car.binding.by == Limit::Stop && car.held.hasStop &&
+           static_cast<Real>(car.held.stopAt - car.odometer) < kAtTheStopWithin;
 }
 
 WaitReason waitReasonOf(const Car& car) {

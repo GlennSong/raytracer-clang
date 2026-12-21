@@ -12,9 +12,12 @@
 --   walks = true    they never drive: a child, a student in a hall
 --   beds  = true    they live in a hall's beds (places tagged beds), not a dwelling
 --
--- people.bands.<name> = { ages = { lo, hi }, stages = { <stage> = share, ... }, height = n | { lo, hi } }
+-- people.bands.<name> = { ages = { lo, hi }, stages = { <stage> = share, ... }, height = n | { lo, hi }, pace = n | { lo, hi } }
 --   an age band, the life stages people of those ages lead, and how tall they are against a grown adult (1): at the
---   band's youngest age and its oldest, in a line between (a child grows; default 1)
+--   band's youngest age and its oldest, in a line between (a child grows; default 1); and how fast they walk against an
+--   adult's 1.4 m/s (`pace`, ADR-0727), the same way. Comfortable gait speeds (Bohannon 1997; children from gait
+--   studies, ~1.0-1.1 m/s at 5-6): a child of 5 0.75 growing to an adult's; an adult 1 easing to 0.92 by 64; 65 0.88
+--   (~1.25 m/s) to 90 0.62 (~0.87 m/s). Each person's own gait (0.85-1.15) is times this. [measured means, rounded]
 --
 -- people.households.<name> = { share = n, beds = { lo, hi }, members = { group, ... } }
 --   a kind of household: its share, the dwellings it fits (bedrooms lo..hi; 0 a studio) and who it is. A group is
@@ -46,10 +49,10 @@ people = {
   bands = {
     order = { "child", "young", "adult", "senior" },
     -- (no babies or toddlers: nobody yet carries one, and a two-year-old does not walk to the park alone)
-    child  = { ages = { 5, 17 },  stages = { child = 1 }, height = { 0.62, 0.97 } },
+    child  = { ages = { 5, 17 },  stages = { child = 1 }, height = { 0.62, 0.97 }, pace = { 0.75, 0.97 } },
     young  = { ages = { 18, 24 }, stages = { working = 0.6, at_home = 0.4 } },
-    adult  = { ages = { 25, 64 }, stages = { working = 0.8, at_home = 0.2 }, height = { 1, 0.99 } },
-    senior = { ages = { 65, 90 }, stages = { working = 0.15, retired = 0.85 }, height = { 0.98, 0.94 } },
+    adult  = { ages = { 25, 64 }, stages = { working = 0.8, at_home = 0.2 }, height = { 1, 0.99 }, pace = { 1, 0.92 } },
+    senior = { ages = { 65, 90 }, stages = { working = 0.15, retired = 0.85 }, height = { 0.98, 0.94 }, pace = { 0.88, 0.62 } },
   },
 
   ties = {
@@ -146,16 +149,45 @@ people.brain = {
       shares = { { cars = 0, share = 0.15 }, { cars = 1, share = 0.45 }, { cars = 2, share = 0.33 }, { cars = 3, share = 0.07 } } },
     { home = "small block", most_dwellings = 8,
       shares = { { cars = 0, share = 0.33 }, { cars = 1, share = 0.55 }, { cars = 2, share = 0.12 } } },
+    -- (flats: Glenn, 2026-12-19, wanting more cars on the road -- the UK census's 52% carless left half ci_town's
+    -- households without one; a quarter carless is nearer a car-going town's flats)
     { home = "flats",
-      shares = { { cars = 0, share = 0.52 }, { cars = 1, share = 0.42 }, { cars = 2, share = 0.06 } } },
+      shares = { { cars = 0, share = 0.25 }, { cars = 1, share = 0.60 }, { cars = 2, share = 0.15 } } },
   },
+  -- CARS THAT DRIVE ROUND FOR EVER where people live (ADR-0739; Glenn, 2026-12-19: "a small percentage of roamers"):
+  -- this many per home, nobody in them -- the traffic that is not the residents' own trips: deliveries, visitors,
+  -- someone passing through. They drive everywhere, near or far from the player. [~ estimate: one car in twenty-five
+  -- homes; ci_town's 1024 homes, about 40]
+  roaming = { per_home = 0.04 },
   -- WHERE A CAR MAY STAND (ADR-0573): a household's car holds a free kerb space within `reach` metres' walk of home, the
   -- nearest first of the `looked_at` nearest; a car going anywhere parks by the same rule. [~ estimate: 600 m, about seven
   -- minutes' walk; 64 spaces were taken up by a block of flats' near kerbs]
   -- `residents_share`: of each kerb of each street, at most this share of its spaces is held by the households' cars,
   -- the rest left for cars arriving (a car going to work or the shops parks near the door it goes to; with every
   -- space held, there was nowhere to park and nobody drove). [~ estimate: a quarter of the kerb for visitors]
-  parking = { reach = 600, looked_at = 512, residents_share = 0.75 },
+  -- `further` (Glenn, 2026-12-15: "you can't really weigh parking. You wouldn't know till you get there"): a driver
+  -- with no free space within `reach` of the door -- nearing it, or beside a space just taken -- looks further out,
+  -- ring by ring (metres on foot from the door), at every space in each, drives to the nearest free one and walks
+  -- the rest. Never given up while a space is free anywhere in the last ring: a car left in a lane blocks the street.
+  -- [~ estimates: 15 and 30 minutes' walk, then the whole of any town we have]
+  -- `stall_walk_detour`: a car park's stall is reckoned this many times its straight distance from the door on foot.
+  -- `manoeuvre` (ADR-0752): how a car turns into and backs out of a driveway or a car park's stall, off the lanes --
+  -- speeds (m/s), the clear round its leading end kept for walkers and the gap kept behind another car on the same way
+  -- (m), how far out of a garage door that is down it stops, how near the mouth a car of its own raises the door, how
+  -- much of the way is left where it gives way to the street, and the clear lane it needs behind and ahead to join it.
+  parking = { reach = 600, looked_at = 512, residents_share = 0.75, further = { 1200, 2400, 20000 },
+              stall_walk_detour = 1.3,
+              manoeuvre = { turn_in_speed = 2.5, back_out_speed = 1.6, deck_above_ground = 1.0, walker_clear = 1.4,
+                            car_gap = 1.0, doorway_nose = 2.6, door_reach = 30, give_way_at = 5.0,
+                            room_behind = 30, room_ahead = 3 } },
+  -- THE OUTING (Glenn, 2026-12-15: "if they did drive to work, they have to drive home, so they can't just leave their
+  -- car parked somewhere and take a bus home"): from leaving home to getting back is one outing. Left home in the car,
+  -- every trip until the one home is made in it, but for a hop on foot: a trip ending within `hop_on_foot_m` of where
+  -- the car stands (lunch near work) leaves it there. Left without it, no car is theirs to take until they are home
+  -- (their day brought them there, or they stand within `at_home_m` of its door). The outing ends when the car is
+  -- parked on the trip home -- by where the trip was going, not by how near home the space is (a block of flats' cars
+  -- stand as much as the parking reach away). [~ estimates: ten minutes' walk; a street's length]
+  outing = { hop_on_foot_m = 800, at_home_m = 150 },
   traits = { has_board = 0.08, has_scooter = 0.05 },
   intent = "be_at",
 }

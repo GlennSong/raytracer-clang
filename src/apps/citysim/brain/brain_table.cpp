@@ -18,7 +18,7 @@ const VerbName kVerbs[] = {
     {"refuse", Verb::Refuse},         {"ignore", Verb::Ignore},
     {"next_leg", Verb::NextLeg},      {"replan", Verb::Replan},
     {"replan_without", Verb::ReplanWithout}, {"resume", Verb::Resume},
-    {"redirect", Verb::Redirect},     {"replan_afresh", Verb::ReplanAfresh},
+    {"redirect", Verb::Redirect},     {"choose_space", Verb::ChooseSpace},     {"choose_place", Verb::ChoosePlace},     {"replan_afresh", Verb::ReplanAfresh},
 };
 
 bool verbOf(const std::string& word, Verb& out) {
@@ -149,6 +149,23 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
                 return refuse(key + ".seconds", "is set, but the behaviour of `" + s.name + "` says how long it lasts itself");
             row.fixedMillis = static_cast<BrainTime>(std::lround(s.seconds * kMillisPerSecond));
         }
+        if (s.lateFactor != 0 || s.lateSlackSeconds != 0 || s.lateAgainSeconds != 0) {
+            if (row.ends != Ends::Skill) return refuse(key + ".late", "is set, but a skill does not end the state (ends = skill)");
+            if (!(s.lateFactor >= 1) || !std::isfinite(s.lateFactor)) return refuse(key + ".late.factor", "must be 1 or more");
+            if (!(s.lateSlackSeconds >= 0) || !std::isfinite(s.lateSlackSeconds))
+                return refuse(key + ".late.slack_seconds", "must be 0 or more");
+            if (!(s.lateAgainSeconds > 0) || !std::isfinite(s.lateAgainSeconds))
+                return refuse(key + ".late.again_seconds", "must be above 0");
+            row.lateFactor = s.lateFactor;
+            row.lateSlackMillis = static_cast<BrainTime>(std::lround(s.lateSlackSeconds * kMillisPerSecond));
+            row.lateAgainMillis = static_cast<BrainTime>(std::lround(s.lateAgainSeconds * kMillisPerSecond));
+        }
+        if (s.nearMetres != 0) {
+            if (row.ends != Ends::Skill || row.where != Where::AlongLeg)
+                return refuse(key + ".near", "is set, but the state is not one a skill ends along a leg (ends = skill, where = along_leg)");
+            if (!(s.nearMetres > 0) || !std::isfinite(s.nearMetres)) return refuse(key + ".near.metres", "must be above 0");
+            row.nearMetres = s.nearMetres;
+        }
         t.states.push_back(row);
     }
     // ...and no functions without a state
@@ -175,9 +192,9 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
             return refuse("events." + ev.name + ".otherwise", "names `" + ev.otherwise + "`" + neither);
         if (otherwise[e].verb == Verb::Resume)
             return refuse("events." + ev.name + ".otherwise", "is resume, which only a row of a state that holds may say");
-        if (otherwise[e].verb == Verb::Redirect)
+        if (otherwise[e].verb == Verb::Redirect || otherwise[e].verb == Verb::ChooseSpace)
             return refuse("events." + ev.name + ".otherwise",
-                          "is redirect, which only a row of a state that can be sent elsewhere may say");
+                          "is " + ev.otherwise + ", which only a row of a state that can be sent elsewhere may say");
     }
     for (std::size_t s = 0; s < spec.states.size(); ++s) {
         const StateSpec& st = spec.states[s];
@@ -194,8 +211,8 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
             if (!answerOf(row.second, a)) return refuse(key, "names `" + row.second + "`" + neither);
             if (a.verb == Verb::Resume && !st.holds)
                 return refuse(key, "is resume, but `" + st.name + "` does not hold (holds = true)");
-            if (a.verb == Verb::Redirect && !t.states[s].fns.retarget)
-                return refuse(key, "is redirect, but the behaviour of `" + st.name + "` cannot be sent elsewhere (it has no "
+            if ((a.verb == Verb::Redirect || a.verb == Verb::ChooseSpace) && !t.states[s].fns.retarget)
+                return refuse(key, "is " + row.second + ", but the behaviour of `" + st.name + "` cannot be sent elsewhere (it has no "
                                    "retarget function)");
             t.on[s][static_cast<std::size_t>(e)] = a;
         }
@@ -209,6 +226,7 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
     };
     if (!stateNamed("start", spec.start, t.start)) return false;
     if (!stateNamed("no_plan", spec.noPlan, t.noPlan)) return false;
+    if (!spec.crashState.empty() && !stateNamed("after_crash.state", spec.crashState, t.crashState)) return false;
     const int intentEvent = t.event(spec.intentEvent);
     if (intentEvent < 0)
         return refuse("intent_event", spec.intentEvent.empty() ? "is missing"
@@ -219,11 +237,32 @@ bool compileBrainTable(const BrainSpec& spec, const BehaviourSet& behaviours, Br
         if (changed < 0) return refuse("changed_event", "names `" + spec.changedEvent + "`, which is not an event");
         t.changedEvent = static_cast<EventId>(changed);
     }
+    if (!spec.nearEvent.empty()) {
+        const int nearing = t.event(spec.nearEvent);
+        if (nearing < 0) return refuse("near_event", "names `" + spec.nearEvent + "`, which is not an event");
+        t.nearEvent = static_cast<EventId>(nearing);
+    }
+    if (!spec.lateEvent.empty()) {
+        const int late = t.event(spec.lateEvent);
+        if (late < 0) return refuse("late_event", "names `" + spec.lateEvent + "`, which is not an event");
+        t.lateEvent = static_cast<EventId>(late);
+    }
+    for (const StateRow& r : t.states) {
+        if (r.nearMetres > 0 && t.nearEvent == kNoId)
+            return refuse("states." + r.name + ".near", "is set, but the brain names no near_event to send");
+        if (r.lateFactor > 0 && t.lateEvent == kNoId)
+            return refuse("states." + r.name + ".late", "is set, but the brain names no late_event to send");
+    }
     if (spec.planBudgetMs < 0) return refuse("plan_budget_ms", "is below 0");
     t.planBudgetMs = spec.planBudgetMs;
     if (!(spec.planEstimateMs > 0)) return refuse("plan_estimate_ms", "is not above 0");
     t.planEstimateMs = spec.planEstimateMs;
-    t.warmStartHours = spec.warmStartHours;
+    if (spec.replayFromHour >= 24 || (spec.replayFromHour < 0 && spec.replayFromHour != -1))
+        return refuse("replay_from_hour", "must be an hour of the day, 0 up to 24, or -1");
+    t.replayFromHour = spec.replayFromHour;
+    if (!(spec.crashPlaceShare >= 0 && spec.crashPlaceShare <= 1)) return refuse("after_crash.share", "must be a share, 0 up to 1");
+    t.crashPlaceTag = spec.crashPlaceTag;
+    t.crashPlaceShare = spec.crashPlaceShare;
     if (spec.intents.empty()) return refuse("intents", "is empty");
     for (const IntentSpec& i : spec.intents) {
         if (i.name.empty()) return refuse("intents", "has a row with no name");

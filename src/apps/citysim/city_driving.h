@@ -66,6 +66,12 @@ struct EveryClassParts {
 };
 // Picks tried for one car before trying again on the next tick.
 constexpr uint32_t kPlaceTries = 64;
+// THE HOST'S OWN DRIVERS (ADR-0749): a roaming car's or a bus's driver is the person kOwnDriverPersons + its car's
+// number, apart from the brain's people (their AgentIds, from 0), whose household cars the driving also drives. The
+// driving draws a driver's habits from who they are (personalValue): numbered alike, resident 5 and car 5's driver
+// drove alike.
+constexpr driving::PersonId kOwnDriverPersons = driving::PersonId(1) << 32;
+inline driving::PersonId ownDriver(uint32_t car) { return kOwnDriverPersons | car; }
 // A car's brake lamps are lit while its acceleration is below minus this (m/s2): firmer than easing off the
 // accelerator, and always when it is held at rest.
 constexpr Real kBrakeLampDecel = 0.5;
@@ -132,7 +138,7 @@ public:
     void reset();
 
     // THE DRIVING BEGINS on the car entities of `world` (city_car.h), which it has from now on. Its own cars, every
-    // entity with CityCarRoams (made by CitySim::startDrivingV2), are each put down and sent on a trip, in the order of
+    // entity with CityCarRoams (made by CitySim::startDriving), are each put down and sent on a trip, in the order of
     // their numbers; picks are hashed from `seed`. Measurements are attached to `d`. Returns one line saying what was
     // done.
     std::string begin(driving::Driving& d, engine::World& world, uint32_t seed);
@@ -167,7 +173,7 @@ public:
         engine::Vec2 centre{0, 0};
         Real promote = 0, demote = 0;
     };
-    // THE LINES' LEGS AS THE BUSES DRIVE THEM, routed once where the fleet is sized (CitySim::startDrivingV2): by line,
+    // THE LINES' LEGS AS THE BUSES DRIVE THEM, routed once where the fleet is sized (CitySim::startDriving): by line,
     // from each stop to the next (a leg not found: an empty route). The far tier poses its buses along them.
     void setBusLegRoutes(std::vector<std::vector<driving::Route>> routes) { busLegRoutes_ = std::move(routes); }
     // ...as they are (the map draws each line along them)

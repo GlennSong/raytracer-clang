@@ -1,6 +1,7 @@
 #ifndef RAYTRACER_APPS_CITYSIM_CITY_RENDER_H
 #define RAYTRACER_APPS_CITYSIM_CITY_RENDER_H
 
+#include "../../hash.h"
 #include "../../engine/system.h"
 #include "../../engine/components.h"   // engine::AuthoredPlace (level-authored places)
 #include "city_car.h"      // CityCarBody, CityCarLink (entityCarDrawKey)
@@ -35,9 +36,8 @@ namespace citysim {
 // pose-bake logic is unit-tested headless; mesh upload is the only part that
 // needs the AssetManager (skipped, with null mesh handles, when absent).
 struct CityRenderParams {
-    int cars = 40;          // -1 = by density (carsPerLaneKm over the nav)
+    int cars = 0;           // cars with nobody in them: only where nobody lives (ADR-0730)
     int pedestrians = 40;   // -1 = by density (pedsPerKm over the sidewalks)
-    Real carsPerLaneKm = 10.0;
     Real pedsPerKm = 6.0;
     // Ceiling on each density-derived count (CitySimConfig::maxAmbient). The
     // bridge used to clamp at a literal 400, which halved metro v2: its own
@@ -98,7 +98,9 @@ struct CityRenderParams {
     std::vector<engine::CityMarker> markers;   // named points beside streets (CitySimConfig::markers, ADR-0441)
     std::vector<engine::CityResident> residents;     // the people with the agent brain (CitySimConfig::residents; city_brain.h)
     std::vector<engine::CityHousehold> households;   // ...and the households whose cars they share (ADR-0443)
+    std::vector<std::string> brainHouseholds;   // (CitySimConfig::brainHouseholds: kinds taken first)
     int brainPeople = 0;   // the city's own households' people the brain runs (CitySimConfig::brainPeople; ADR-0490)
+    bool followOnLoad = false;         // the camera starts on the brain's first resident (CitySimConfig::followOnLoad)
     bool drivableSpacesOnly = false;   // kerb spaces a car can drive from and back to only (CitySimConfig, ADR-0446)
     bool ambientBus = false;               // ambient rotation includes the bus body (wheel_lab)
     // Scripted goal tables (ADR-0064): the SOURCE of an agents.lua-style script
@@ -170,6 +172,9 @@ public:
     // false for an out-of-range / released / unreported (no external body) agent.
     bool agentWorldPose(int agentId, engine::Vec3& outPos,
                         engine::Vec2& outHeading) const;
+    // ...where the sim has them whether or not a body is drawn (indoors, hidden): the ghost's pos on the ground. For a
+    // camera asked to follow someone who is inside (brain follow): it frames their building until they come out.
+    bool agentGhostPose(int agentId, engine::Vec3& outPos, engine::Vec2& outHeading) const;
 
     // A HANDOFF FOR PEDESTRIANS (ADR-0062): when a CityWalkerSystem owns them
     // as physics characters, this bridge stops baking the instanced ped boxes
@@ -284,6 +289,10 @@ public:
     // the sun (headless): on before dawn and after dusk.
     static bool clockIsDark(Real clockHours);
     int loadMultiplier() const { return loadMul_; }
+    // WHERE THE VIEW IS: the person the spectate camera follows (city_spectate.h), or none (the player). The tier
+    // centre -- who is simulated near, drawn and given a body -- follows it.
+    void setViewFocus(engine::Vec2 at) { viewFocus_ = at; hasViewFocus_ = true; }
+    void clearViewFocus() { hasViewFocus_ = false; }
     CitySim& simMutable() { return sim_; }   // the bridges: the take-a-car path, the near tier
     // A household car's key in carAgentIds_ while nobody is at its wheel: below every parked row's (-2 - row), as the
     // car's number is past every row (city_car.h). Public for the physics bridge, which keys its boxes by it.
@@ -308,7 +317,6 @@ public:
     uint64_t keptBakes() const { return keptBakes_; }     // (bakes that kept the prefix, and that baked it anew)
     uint64_t anewBakes() const { return anewBakes_; }
     uint64_t patchedBakes() const { return patchedBakes_; }   // (bakes that kept the prefix and patched it, #364)
-    int taxiVariant() const { return taxiVariant_; }   // the slot the cabs draw as (-1: the fleet has none)
     engine::Entity carGroup() const { return carGroups_.empty() ? engine::Entity{} : carGroups_[0]; }
     engine::Entity pedGroup() const { return pedGroup_; }
     engine::Entity signalGroup(LensColour c) const { return signalGroups_[static_cast<int>(c)]; }
@@ -508,6 +516,8 @@ private:
     // the fleet's slots whose class is a bus ("bus", "bus_standing")
     std::vector<int> busVariants_;
     CitySim sim_;
+    engine::Vec2 viewFocus_{0, 0};   // setViewFocus
+    bool hasViewFocus_ = false;
     // THE DRAWN MODELS' BODY FACTS AND THE GROUND are the sim's (city_poses.h, ADR-0454): this host loads them at build
     // and draws from them, by these names
     int& busVariant_ = sim_.poses().models.bus;     // fleet slot that draws as a bus (-1 = none): the first of busVariants_
@@ -592,16 +602,28 @@ private:
     void feedGpuCrowd(engine::FrameContext& ctx);
     bool crowdInit_ = false, gpuCrowd_ = false;
     std::vector<engine::Renderer::CrowdKind> farCrowdKinds_;   // the far kinds (0: the box person), the near ones after
-    uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0;
+    uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0, nearSteppedSent_ = 0, nearClipsSent_ = 0;
+    std::vector<engine::Renderer::CrowdPosed> nearSent_;   // (the tick records, then the step records: one upload)
+    uint64_t stepsAtFrame_ = 0;
+    float stepFracLast_ = 0;
+    bool stepFracValid_ = false;
 public:
     // THE POSED WALKERS (ADR-0528): the walker system's near people with no capsule, drawn by the GPU crowd. Their kinds
     // (one pose of one outfit, each) come after the far ones, so a posed walker's `kind` is nearKindBase() plus its
     // own; each list's version is bumped when it changes, and the frame's feed sends what changed.
+    // ...and the walkers with a body, as step records (ADR-0691: written on each fixed step, `steps` counting them), and
+    // the clips the near people are posed by (their frames and table, as Renderer::setCrowdClips takes them).
     struct NearCrowd {
         std::vector<engine::Renderer::CrowdKind> kinds;
         uint32_t kindsVersion = 0;
         std::vector<engine::Renderer::CrowdPosed> posed;
         uint32_t posedVersion = 0;
+        std::vector<engine::Renderer::CrowdPosed> stepped;
+        uint32_t steppedVersion = 0;
+        uint64_t steps = 0;
+        std::vector<float> clipFrames;
+        std::vector<engine::Renderer::CrowdClip> clips;
+        uint32_t clipsVersion = 0;
     };
     NearCrowd& nearCrowd() { return nearCrowd_; }
     uint32_t nearKindBase() const { return static_cast<uint32_t>(farCrowdKinds_.size()); }
@@ -671,6 +693,11 @@ private:
     engine::ControlAnswers answers_;   // traffic? opensigns? findplace? pin? jitter?
     uint32_t busesAnswerBakes_ = 0;    // (bakes since `buses?` was last written while nobody asked, ADR-0622)
     engine::ControlCommands::Binding answerGround_;
+    // THE DRIVING'S QUESTIONS (city_driving_verbs.cpp, ADR-0758): driving? driver? waiting? signals? lanegraph?
+    void bindDrivingVerbs(engine::FrameContext& ctx);
+    std::string driverCard() const;     // `driver?`'s answer for the staged car
+    std::string driverQuery_;           // `driver? <car>`: the car asked about
+    engine::ControlCommands::Binding answerDriver_, answerWaiting_, answerLaneGraph_, answerDriving_, answerSignals_;
     engine::Entity signalGroups_[kLensColourCount];   // the lit arrow lenses, by LensColour
     engine::Entity signalPostGroup_;   // the static pole+arm+head assemblies
     engine::Entity parkBayGroup_;      // curbside bay outline markings (R6b)
@@ -713,7 +740,7 @@ private:
     std::vector<std::string> carDrivable_;
     std::vector<engine::Vec3> carPaint_;
     // ...and its seat (the handling's `seat`): a seat with BARS, not a wheel, is ridden astride, so the slot draws
-    // its own rider (carRiderGroups_) posed by the player's seat rule instead of the car driver
+    // a rider astride (riderLooks_) instead of a driver at the wheel
     std::vector<engine::SeatGeometry> carSeatGeom_;
     // SEE-INTO VEHICLES (the bus; Glenn: "we should see the npcs sitting on
     // the bus. There should be a driver"). Per variant, indexed like
@@ -723,29 +750,36 @@ private:
     std::vector<engine::Entity> carGlassGroups_;
     // FLEET V2 GLASS. Per slot: the same glass OPAQUE with a reflective glass material (traffic at large),
     // the cabin apart from the shell, and whether the slot is always seen into (the bus). An ordinary car
-    // near the player draws clear glass + cabin + driver instead of the opaque glass (the near swap).
+    // near the camera draws clear glass + cabin + driver instead of the opaque glass (the near swap).
     std::vector<engine::Entity> carGlassOpaqueGroups_;
+    engine::Vec2 swapCentre_;        // where the camera was at the last frame: the near swap's centre
+    bool haveSwapCentre_ = false;
     std::vector<engine::Entity> carInteriorGroups_;
     std::vector<engine::MeshHandle> carGlassMesh_, carCabinMesh_;
     std::vector<char> carSeeInto_;
     std::vector<float> carGlassOpacity_;
     std::vector<char> carOpenSeat_;   // nothing round the driver (a convertible), by slot
-    // The agents drawn see-through this bake (nearest the player, with hysteresis).
+    // The agents drawn see-through this bake (nearest the camera, with hysteresis).
     std::unordered_set<int> nearSwap_;
+    int nearNoCabin_ = 0;   // ...cars in its reach at the wheel whose model has no cabin to show (kept opaque, `traffic?`)
+    // The draw keys of the cars on a trip with nobody seated in them (a far driver's, ADR-0517), this bake
+    std::unordered_set<int> drivenEmpty_;
+    // Somebody at the wheel of the car drawn under `key` (carAgentIds_): a seated person, or a far driver's car on a trip
+    bool atWheel(int key) const { return key >= 0 ? carOccupied(key) : drivenEmpty_.count(key) != 0; }
     std::vector<engine::Vec3> carDriverSeat_;
     std::vector<engine::Vec3> carRearHip_;   // per slot: the back bench's hip point (its middle), where carHasRear_
     std::vector<char> carHasRear_;
     std::vector<char> carHasDriver_;
-    engine::Entity busDriverGroup_{};
+    // THE PEOPLE IN VEHICLES (ADR-0711): kit people posed by the kit's drive / ride / sit clips (origin on the hip point),
+    // a few looks each, a vehicle's picked by its id: at the wheel of a car or a bus, astride a bike, in a bus's seats
+    std::vector<engine::Entity> driverLooks_, riderLooks_, busRiderLooks_;
     // THE RIDERS ABOARD A BUS (ADR-0485): seated figures, one on each of its seats in order for each rider aboard
     // (BusRiders::aboardOn); per slot, its recipe's passenger seats (hip points, body frame)
-    engine::Entity busRiderGroup_{};
     std::vector<std::vector<engine::Vec3>> carPassengerSeats_;
     std::vector<std::vector<engine::Vec3>> carPassengerFacing_;   // beside each seat: the way its rider faces
     std::vector<SeatPlan> carSeatPlans_;   // ...each seat's row and the order riders fill them (ADR-0577)
     engine::Entity busStanderGroup_;          // the riders standing in a bus's aisle, no seat free (ADR-0577)
     std::vector<std::vector<engine::Vec3>> carDoors_;             // per slot: its doors' floor points (a bus's)
-    std::vector<engine::Entity> carRiderGroups_;   // per slot: its rider astride (invalid: a car's driver, if any)
     // THE DRAW CACHE (bytes per agent; Glenn: "Why do you keep putting off this work?"): what the drawers keep per
     // drawn thing -- a car entity's speed for the brake-light test (by entityCarKey), a far walker's ground height --
     // for the things actually DRAWN, not arrays sized for all 100,000. Entries not touched for a while are swept.
@@ -774,6 +808,14 @@ private:
     // The variant a car of fleet slot `slot` and body `type` is drawn as when nobody is driving it (the sim's models:
     // CityCarModels::variantOf).
     int parkedVariant(int slot, VehicleType type) const { return sim_.poses().models.variantOf(slot, type); }
+public:
+    // THE PERSON AT A CAR'S WHEEL (ADR-0711): which of the looks (a pool) a car drawn under instance name `drawnId`
+    // gets -- the same while the city draws it and once it is a physics car (driverLookMesh, for the near tier)
+    static std::size_t lookOf(uint64_t drawnId, std::size_t pool) {
+        return engine::hashPair(static_cast<uint32_t>(drawnId), static_cast<uint32_t>(drawnId >> 32)) % pool;
+    }
+    engine::MeshHandle driverLookMesh(engine::World& world, const CityCarBody& body) const;
+private:
     // The seats of a car drawn as variant `v`: the driver's first, the front passenger's, the back bench's.
     bool seatsOfVariant(int v, std::vector<engine::Vec3>& seats) const;
     // debug ground rings, one per Agent::State (indexed by it)

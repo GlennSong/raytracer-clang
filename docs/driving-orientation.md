@@ -68,8 +68,7 @@ code is dead until C3b deletes it). Look cars up through the entities (`World::e
 **One pose per car per fixed step (ADR-0454).** Where a car entity's body is this step, on its wheels on the deck, is
 `CityCarPose`, set once every fixed step after `sim.step` by the sim's pose module (`city_poses.h` `CityPoses`, held by
 `CitySim::poses()`: `stepCarPoses`, and `poseCarNow` for a car made between steps). The four-wheel fit, its tilt
-filter, the ground it stands on, the models' wheels and the walkers' pose live there too; `CityRenderSystem` only draws. Its kinematic box (`CityPhysicsSystem`), the near tier's switch into
-physics (`toPhysics`), the player's seats in it (`carEntitySeatsOf`) and the drawing all read it; the drawing's
+filter, the ground it stands on, the models' wheels and the walkers' pose live there too; `CityRenderSystem` only draws. Its kinematic box (`CityPhysicsSystem`), the player's seats in it (`carEntitySeatsOf`) and the drawing all read it; the drawing's
 blend of one bake to the next is drawing only. The Transform stays the sim's record (plan place at the tick's end,
 PrevTransform at its start). Never read a car's place for anything but drawing from the car instance groups.
 
@@ -77,17 +76,18 @@ PrevTransform at its start). Never read a car's place for anything but drawing f
 it knows (where the car stands as a place it plans with, which resident has it, its slide between kerb space and
 lane, a trip wanted) is the car's `CityCarKept`, beside `CityCarLink` (household, driver, `away`: the player has it).
 The brain holds only the entities, found from a car's number at once. **The player takes any car one way,
-`CitySim::playerTakesCar`** (the key and the near tier both call it; it tells the brain for a household's car and the
-hand-over for a roaming one), **and gives a household's car back one way, `CitySim::playerLeftCar`** (the near tier,
-once the car has stopped). Never call the brain's or the hand-over's `takenByPlayer` from a new place.
+`CitySim::playerTakesCar`** (the key, in `CityVehicleSystem`; it tells the brain for a household's car and the
+hand-over for a roaming one), **and gives a household's car back one way, `CitySim::playerLeftCar`** (`city_near.cpp`,
+once the player is out and the car has stopped). Never call the brain's or the hand-over's `takenByPlayer` from a new place.
 
 Words: a **path** is one curve a car can be on, a **lane** (along a street) or a **connector** (through a junction).
 The **lane level** is the table of paths the road model builds (`RoadModel::laneLevel`). A **crossing point** is a
 stretch where two paths' bodies (or a path and a crosswalk) could touch. A **fact** is a named value a driver notices
 ("the car ahead is 12 m away"); a **rule** turns facts into **answers** (a place to stop by, a top speed, an intention,
 an action). A **rule set** is one Lua file of rules and numbers (`assets/scripts/rules/lab.lua`). A **lane car** is
-moved by the driving along its lane; a **physics car** (a **near** car) is a Jolt car the host carries out the driver's
-wishes with.
+moved by the driving along its lane; every car the driving drives is one, near the player or far (ADR-0716 deleted the
+near tier's **physics cars**, Jolt cars the host carried out the driver's wishes with). A car is a Jolt car only once the
+player takes it, and then it has left the driving.
 
 ## 1. The rules that apply here
 
@@ -136,7 +136,7 @@ wishes with.
 |---|---|
 | `citysim/city_driving.h/.cpp` | `DrivingHost`: runs the driving's tick; puts its own cars (those that drive round for ever) down and sends them on trip after trip; copies every car entity's pose from the driving; answers `driving?`. |
 | `citysim/city_car.h/.cpp` | Every car the new driving moves is one ECS entity (ADR-0444, ADR-0453): pose, body, household, driver, `away`; a lane component while the driving has it; `CityCarRoams` on a car with nobody in it that drives round for ever (the traffic lab's); `CityCarKept`, the brain's facts, on a household's car (ADR-0455); `carsNear`; the one take and give-back (`CitySim::playerTakesCar`, `playerLeftCar`). |
-| `citysim/city_near.h/.cpp` | The near tier (ADR-0447..0450): the cars nearest the player as Jolt cars carrying out their drivers' intent, switched on one entity; physics sweeps answer "what is in my way" for them (ADR-0451). |
+| `citysim/city_near.h/.cpp` | The city's cars around the player (ADR-0716; was the near tier, ADR-0447..0451): a car the player has left given back once it stops, a lane car the player's car strikes made a wreck, the driving's horns played. No car the driving drives is a Jolt car. Beyond the town around the player a car is on the clock instead (the FAR tier, `CityCarOnClock`): drawn along its route from the share of the drive done, `driving::poseOnClock`, and put back into the driving part-way with `driving::putCarAlong` -- one mechanism for household cars (`CityBrain` `tickFarCars`) and buses (`busTierStep`), ADR-0747. |
 | `citysim/brain_people.h/.cpp` | The brain's people from the city's own households (ADR-0490): homes, members, cars in kerb spaces near home; a place's marker (`placeMarkerSpec`). |
 | `citysim/city_brain.h/.cpp` | The residents with the agent brain: what they want, their trips, carried out with the sim's walking and the new driving. |
 | `citysim/city_sim.h/.cpp` (parts) | The sim, which walks every person on foot over the road model's walks by the one router (`findWalkRoute`; ADR-0480 W3): `thingsForDriving` writes them into the driving's things each tick; `nextCrossing` (the crossings their routes hold), `crossingGate`, `gapToCross`, `jaywalks` make them wait at a crosswalk's kerb end and cross (ADR-0452). |
@@ -192,8 +192,6 @@ Build with `cmake --build build-viewer --target driving_tests level_tests physic
 - A household car given back mid-street on brain_lab where it was taken 30 s into a drive: the household plans with it
   and the driving refuses every trip from where it was put in the kerb lane, retried every minute (ADR-0455, not
   looked into).
-- traffic_lab has no near tier: switched on (river_town's `citysim.near`, as brain_crowd's was), no two Jolt cars touch, but a few near cars
-  leave their carriageway on some streets and stand off their lane for minutes. How it was measured is in ADR-0453.
 - river_town (ADR-0457, measured, not filed yet):
   - a queue of about 40 residents waiting at crosswalk 123's kerb end (lane junction 29, near -142 482) reaches back
     over lane 388, and car 91 stands behind it ("something in the way") from minute 5 to the end; the people at the

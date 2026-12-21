@@ -1,0 +1,138 @@
+#include "rig_roles.h"
+
+#include "../../log.h"
+#include "../script_assets.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/lua_state.h"
+#include "../scripting/script_vm.h"
+#endif
+
+namespace engine {
+namespace anim {
+
+int RigTable::roleIndex(const std::string& role) const {
+    for (size_t i = 0; i < roles.size(); i++)
+        if (roles[i].name == role) return static_cast<int>(i);
+    return -1;
+}
+
+RigTable parseRigTable(const std::string& source, const std::string& kind, std::string* error) {
+    RigTable out;
+#ifdef RT_ENABLE_SCRIPTING
+    // rigs.lua is a module (`return rigs`): run the chunk and keep what it returns.
+    ScriptVM vm;
+    lua_State* L = luaState(vm);
+    const int base = lua_gettop(L);
+    if (luaL_loadbuffer(L, source.data(), source.size(), "rigs.lua") != LUA_OK || lua_pcall(L, 0, 1, 0) != LUA_OK) {
+        if (error) *error = lua_isstring(L, -1) ? lua_tostring(L, -1) : "rigs.lua did not run";
+        lua_settop(L, base);
+        return {};
+    }
+    if (!lua_istable(L, -1)) {
+        if (error) *error = "rigs.lua returns no table";
+        lua_settop(L, base);
+        return {};
+    }
+    // kinds[kind] = { { name = "hips", need = true }, { name = "spine", parent = "hips", ... }, ... }
+    lua_getfield(L, -1, "kinds");
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, kind.c_str());
+        if (lua_istable(L, -1)) {
+            const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+            for (lua_Integer i = 1; i <= n; i++) {
+                lua_rawgeti(L, -1, i);
+                if (lua_istable(L, -1)) {
+                    RigTable::Role role;
+                    lua_getfield(L, -1, "name");
+                    if (lua_type(L, -1) == LUA_TSTRING) role.name = lua_tostring(L, -1);
+                    lua_pop(L, 1);
+                    lua_getfield(L, -1, "need");
+                    role.need = lua_toboolean(L, -1);
+                    lua_pop(L, 1);
+                    if (!role.name.empty()) out.roles.push_back(role);
+                }
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
+    // sources[kind] = { family = { prefix = "...", joint = "its name", ... } }
+    lua_getfield(L, -1, "sources");
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, kind.c_str());
+        if (lua_istable(L, -1)) {
+            lua_pushnil(L);
+            while (lua_next(L, -2)) {
+                if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                    RigTable::Family family;
+                    lua_pushnil(L);
+                    while (lua_next(L, -2)) {
+                        if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING) {
+                            const std::string key = lua_tostring(L, -2);
+                            if (key == "prefix") family.prefix = lua_tostring(L, -1);
+                            else family.names[key] = lua_tostring(L, -1);
+                        }
+                        lua_pop(L, 1);
+                    }
+                    out.families[lua_tostring(L, -2)] = std::move(family);
+                }
+                lua_pop(L, 1);
+            }
+        }
+    }
+    lua_settop(L, base);
+    if (out.roles.empty() && error) *error = "rigs.kinds." + kind + " lists no joints";
+#else
+    (void)source;
+    (void)kind;
+    if (error) *error = "built without Lua";
+#endif
+    return out;
+}
+
+const RigTable& humanoidRig() {
+    static const RigTable table = [] {
+        const std::string code = loadScriptCode("rigs.lua", "");
+        if (code.empty()) {
+            LOG_WARN << "[rigs] no rigs.lua: no character can be mapped onto the humanoid";
+            return RigTable{};
+        }
+        std::string err;
+        RigTable t = parseRigTable(code, "humanoid", &err);
+        if (!t.valid()) LOG_WARN << "[rigs] rigs.lua: " << err;
+        else LOG_INFO << "[rigs] humanoid: " << t.roles.size() << " joints, " << t.families.size() << " source families";
+        return t;
+    }();
+    return table;
+}
+
+int RoleMap::joint(const RigTable& table, const std::string& role) const {
+    const int r = table.roleIndex(role);
+    return r < 0 || r >= static_cast<int>(joints.size()) ? -1 : joints[r];
+}
+
+RoleMap mapRoles(const RigTable& table, const Skeleton& skeleton, const std::string& family) {
+    RoleMap out;
+    std::map<std::string, RigTable::Family>::const_iterator fam = table.families.find(family);
+    if (fam == table.families.end()) {
+        out.missing.push_back("(no rig family '" + family + "' in rigs.lua)");
+        return out;
+    }
+    const RigTable::Family& f = fam->second;
+    out.joints.assign(table.roles.size(), -1);
+    for (size_t i = 0; i < table.roles.size(); i++) {
+        const std::string& role = table.roles[i].name;
+        std::string name = role;
+        if (!f.names.empty()) {
+            std::map<std::string, std::string>::const_iterator it = f.names.find(role);
+            name = it == f.names.end() ? std::string() : it->second;
+        }
+        if (!name.empty()) out.joints[i] = skeleton.find(f.prefix + name);
+        if (out.joints[i] < 0 && table.roles[i].need) out.missing.push_back(role);
+    }
+    return out;
+}
+
+}  // namespace anim
+}  // namespace engine

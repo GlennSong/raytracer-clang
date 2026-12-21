@@ -44,7 +44,7 @@ bool CitySim::playerTakesCar(engine::World& world, engine::Entity car) {
     if (!body || !link || link->away) return false;
     // (each owner says yes or no and sets CityCarLink::away when it lets the car go: the one record of it)
     if (link->household >= 0) return brain_ && brain_->takenByPlayer(static_cast<int>(body->id));
-    if (world.has<CityCarRoams>(car)) return drivingV2_ && drivingHost_.takenByPlayer(*drivingV2_, car);
+    if (world.has<CityCarRoams>(car)) return driving_ && drivingHost_.takenByPlayer(*driving_, car);
     return false;
 }
 

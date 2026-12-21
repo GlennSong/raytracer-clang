@@ -94,6 +94,22 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
             if (!(kmh > 0)) return fail(L, base, err, "`" + m.name + "`: speed_kmh must be positive");
             m.speed = kmh / 3.6;
         }
+        // THE ESTIMATE IT IS CHOSEN BY (ADR-0689): a way on the footpaths or the roads says its detour (the route's
+        // metres over the straight line's, measured), and a way on the roads its estimate_kmh (the router's time over
+        // the route's metres, measured) -- never assumed
+        if (!m.isTransit()) {
+            m.detour = numField(L, mt, "detour", 0.0);
+            if (!(m.detour >= 1.0)) return fail(L, base, err, "`" + m.name + "`: detour must be given, and at least 1");
+        } else if (numField(L, mt, "detour", 0.0) != 0.0) {
+            return fail(L, base, err, "`" + m.name + "`: a " + net + " way has no detour -- its walks are walking's");
+        }
+        const double estimateKmh = numField(L, mt, "estimate_kmh", 0.0);
+        if (m.roads) {
+            if (!(estimateKmh > 0)) return fail(L, base, err, "`" + m.name + "`: a way on the roads needs estimate_kmh");
+            m.estimateSpeed = estimateKmh / 3.6;
+        } else if (estimateKmh != 0.0) {
+            return fail(L, base, err, "`" + m.name + "`: only a way on the roads has estimate_kmh");
+        }
         m.startMinutes = numField(L, mt, "start_minutes", 0.0);
         m.endMinutes = numField(L, mt, "end_minutes", 0.0);
         if (m.startMinutes < 0 || m.endMinutes < 0)
@@ -102,6 +118,7 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
         if (m.setOffWaitMinutes < 0)
             return fail(L, base, err, "`" + m.name + "`: set_off_wait_minutes cannot be negative");
         m.ownVehicle = boolField(L, mt, "own_vehicle", false);
+        m.paced = boolField(L, mt, "paced", false);
         m.weight = numField(L, mt, "weight", 1.0);
         if (!(m.weight > 0)) return fail(L, base, err, "`" + m.name + "`: weight must be positive");
         m.colour = vec3Field(L, mt, "colour", m.colour);
@@ -128,6 +145,16 @@ bool loadTravelCatalog(ScriptVM& vm, citysim::TravelCatalog& out, std::string* e
         if (!weatherTable("cold", {{"below_c", &m.coldBelowC}, {"per_degree", &m.coldPerDegree}, {"most", &m.coldMost}}) ||
             !(m.coldMost > 0))
             return fail(L, base, err, "`" + m.name + "`: cold is { below_c = t, per_degree = x, most = y > 0 }");
+        if (!weatherTable("heat", {{"above_c", &m.heatAboveC}, {"per_degree", &m.heatPerDegree}, {"most", &m.heatMost},
+                                   {"sun_adds_c", &m.sunAddsC}}) ||
+            !(m.heatMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: heat is { above_c = t, per_degree = x, most = y > 0, sun_adds_c = s }");
+        if (!weatherTable("heat_pace", {{"above_c", &m.heatPaceAboveC}, {"per_degree", &m.heatPacePerDegree},
+                                        {"least", &m.heatPaceLeast}}) ||
+            !(m.heatPaceLeast > 0))
+            return fail(L, base, err, "`" + m.name + "`: heat_pace is { above_c = t, per_degree = x, least = y > 0 }");
+        if (!weatherTable("carrying", {{"per_load", &m.carryPerLoad}, {"most", &m.carryMost}}) || !(m.carryMost > 0))
+            return fail(L, base, err, "`" + m.name + "`: carrying is { per_load = x, most = y > 0 }");
         lua_getfield(L, mt, "weather");
         const bool oldWeather = !lua_isnil(L, -1);
         lua_pop(L, 1);

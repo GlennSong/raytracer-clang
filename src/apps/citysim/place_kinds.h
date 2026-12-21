@@ -31,6 +31,7 @@ struct PlaceKind {
     std::vector<std::string> recipes;    // the recipes that grow this kind
     std::vector<std::string> tagNames;
     uint32_t tags = 0;                   // tagNames as PlaceKindCatalog::tag bits (internTags)
+    std::string said;                    // how it is said in a sentence ("civic building"); empty: its name
     double m2PerBed = 0;                 // a hall's beds: one per this much floor (0: not a hall)
 };
 

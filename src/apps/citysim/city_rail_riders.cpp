@@ -232,7 +232,8 @@ bool TrainRiders::platformSpot(int st, int line, int k, Vec2& pos, Real& top, Ve
     return true;
 }
 
-bool TrainRiders::wait(int agent, int line, int board, int alight) {
+bool TrainRiders::wait(int agent, int line, uint32_t boardAt, uint32_t alightAt) {
+    const int board = static_cast<int>(boardAt), alight = static_cast<int>(alightAt);
     const int from = stationOf(line, board), to = stationOf(line, alight);
     if (!rail_ || from < 0 || to < 0 || board == alight) return false;
     TrainRide r;
@@ -250,7 +251,15 @@ bool TrainRiders::wait(int agent, int line, int board, int alight) {
     return true;
 }
 
-bool TrainRiders::aboard(int agent, int line, int alight) {
+std::string TrainRiders::stopName(int line, uint32_t stop) const {
+    if (!rail_ || line < 0 || static_cast<std::size_t>(line) >= rail_->lines().size()) return std::string();
+    const RailLine& L = rail_->lines()[static_cast<std::size_t>(line)];
+    if (stop >= L.stops.size()) return std::string();
+    return "station " + L.stops[stop].name + " (rail line " + L.name + ")";
+}
+
+bool TrainRiders::aboard(int agent, int line, uint32_t alightAt, engine::Vec2) {
+    const int alight = static_cast<int>(alightAt);
     const int to = stationOf(line, alight);
     if (!rail_ || to < 0) return false;
     // the line's train with the least running left to the stop (on an open line, only one short of it)

@@ -391,6 +391,10 @@ return {
   roller_blind_in_use = { model = "roller_blind", physics = { body = "static" }, script = "projector_screen_roll.lua" },
   garage_door = { model = "garage_door", physics = { body = "static" }, draw = { class = "structure" },
     uses = { { at = "switch", say = "raise", back = "lower", move = { section_1 = 2.13, section_2 = 1.78, section_3 = 1.43, section_4 = 1.08, section_5 = 0.73, section_6 = 0.38 }, speed = 0.35, sound = "winch" } } },
+  -- a house's garage door in its bay (city_lots.cpp, ADR-0731): raised and lowered by its switch, and by the city
+  -- for the household's car
+  house_garage_door = { model = "house_garage_door", physics = { body = "static" }, draw = { class = "structure" },
+    uses = { { at = "switch", say = "raise", back = "lower", move = { section_1 = 2.23, section_2 = 1.86, section_3 = 1.50, section_4 = 1.13, section_5 = 0.76, section_6 = 0.40 }, speed = 0.35, sound = "winch" } } },
   garage_door_in_use = { model = "garage_door", physics = { body = "static" }, draw = { class = "structure" }, script = "roller_shutter_run.lua" },
   record_player = { model = "record_player", physics = { body = "static" },
     uses = { { at = "cover", say = "open", id = "cover", back = "close", move = { cover = 65 }, speed = 60, sound = "cupboard" },

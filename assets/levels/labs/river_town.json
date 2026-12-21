@@ -11,13 +11,6 @@
   "brainPeople": -1,
   "drivableSpacesOnly": true,
   "drivingRules": "rules/lab.lua",
-  "near": {
-   "cap": 100,
-   "enter": 150,
-   "leave": 180,
-   "per_step": 3
-  },
-  "carsPerLaneKm": 35.0,
   "debugWidgets": false,
   "detailDistance": 300,
   "districts": {

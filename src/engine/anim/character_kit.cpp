@@ -1,0 +1,334 @@
+#include "character_kit.h"
+
+#include "../../log.h"
+#include "../asset_root.h"
+#include "../mesh_builder.h"
+#ifdef RT_ENABLE_SCRIPTING
+#include "../scripting/lua_state.h"
+#include "../scripting/script_vm.h"
+#endif
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <sstream>
+
+namespace engine {
+namespace anim {
+
+namespace {
+
+#ifdef RT_ENABLE_SCRIPTING
+std::vector<std::string> stringList(lua_State* L, int idx) {
+    std::vector<std::string> out;
+    if (!lua_istable(L, idx)) return out;
+    const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, idx));
+    for (lua_Integer i = 1; i <= n; i++) {
+        lua_rawgeti(L, idx, i);
+        if (lua_type(L, -1) == LUA_TSTRING) out.push_back(lua_tostring(L, -1));
+        lua_pop(L, 1);
+    }
+    return out;
+}
+
+bool colourAt(lua_State* L, int idx, Vec3& out) {
+    if (!lua_istable(L, idx)) return false;
+    Real c[3];
+    for (int k = 0; k < 3; k++) {
+        lua_rawgeti(L, idx, k + 1);
+        c[k] = static_cast<Real>(lua_tonumber(L, -1));
+        lua_pop(L, 1);
+    }
+    out = Vec3(c[0], c[1], c[2]);
+    return true;
+}
+
+std::map<std::string, CharacterKit::Outfit> outfits(lua_State* L, int idx) {
+    std::map<std::string, CharacterKit::Outfit> out;
+    if (!lua_istable(L, idx)) return out;
+    lua_pushnil(L);
+    while (lua_next(L, idx < 0 ? idx - 1 : idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+            CharacterKit::Outfit o;
+            lua_getfield(L, -1, "colours");
+            o.colours = stringList(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "hides");
+            o.hides = stringList(L, -1);
+            lua_pop(L, 1);
+            lua_getfield(L, -1, "pieces");
+            o.pieces = stringList(L, -1);
+            lua_pop(L, 1);
+            out[lua_tostring(L, -2)] = std::move(o);
+        }
+        lua_pop(L, 1);
+    }
+    return out;
+}
+
+std::map<std::string, std::string> stringMap(lua_State* L, int idx) {
+    std::map<std::string, std::string> out;
+    if (!lua_istable(L, idx)) return out;
+    lua_pushnil(L);
+    while (lua_next(L, idx < 0 ? idx - 1 : idx)) {
+        if (lua_type(L, -2) == LUA_TSTRING && lua_type(L, -1) == LUA_TSTRING)
+            out[lua_tostring(L, -2)] = lua_tostring(L, -1);
+        lua_pop(L, 1);
+    }
+    return out;
+}
+
+bool readManifest(const std::string& source, CharacterKit& kit, std::map<std::string, std::string>& files,
+                  std::string& err) {
+    ScriptVM vm;
+    if (!vm.doString(source, &err)) return false;
+    lua_State* L = luaState(vm);
+    const int base = lua_gettop(L);
+    lua_getglobal(L, "character");
+    if (!lua_istable(L, -1)) {
+        err = "no global `character` table";
+        lua_settop(L, base);
+        return false;
+    }
+    auto str = [&](const char* field, const char* fallback) {
+        lua_getfield(L, -1, field);
+        std::string s = lua_type(L, -1) == LUA_TSTRING ? lua_tostring(L, -1) : fallback;
+        lua_pop(L, 1);
+        return s;
+    };
+    kit.rig = str("rig", "ours");
+    kit.forward = str("forward", "+z");
+    lua_getfield(L, -1, "bodies");
+    files = stringMap(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "clips");
+    kit.clipNames = stringMap(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "idles");   // idles = { wait = { "look_about", ... } }
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING) kit.idleSets[lua_tostring(L, -2)] = stringList(L, -1);
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "pieces");
+    kit.pieces = stringList(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "tops");
+    kit.tops = outfits(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "bottoms");
+    kit.bottoms = outfits(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "hairs");
+    kit.hairs = stringList(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "shoes");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                Vec3 sole(0.5, 0.5, 0.5);
+                lua_getfield(L, -1, "sole");
+                colourAt(L, -1, sole);
+                lua_pop(L, 1);
+                kit.shoes[lua_tostring(L, -2)] = sole;
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "palettes");
+    if (lua_istable(L, -1)) {
+        lua_pushnil(L);
+        while (lua_next(L, -2)) {
+            if (lua_type(L, -2) == LUA_TSTRING && lua_istable(L, -1)) {
+                std::vector<Vec3> list;
+                const lua_Integer n = static_cast<lua_Integer>(lua_rawlen(L, -1));
+                for (lua_Integer i = 1; i <= n; i++) {
+                    lua_rawgeti(L, -1, i);
+                    Vec3 c;
+                    if (colourAt(L, -1, c)) list.push_back(c);
+                    lua_pop(L, 1);
+                }
+                kit.palettes[lua_tostring(L, -2)] = std::move(list);
+            }
+            lua_pop(L, 1);
+        }
+    }
+    lua_pop(L, 1);
+    lua_getfield(L, -1, "hair_palette");
+    kit.hairPalette = stringMap(L, -1);
+    lua_pop(L, 1);
+    lua_settop(L, base);
+    return true;
+}
+#endif
+
+// A tiny deterministic stream (splitmix64): the same seed deals the same person on every platform.
+struct Deal {
+    uint64_t s;
+    uint64_t next() {
+        uint64_t z = (s += 0x9E3779B97F4A7C15ULL);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+    size_t pick(size_t n) { return n ? static_cast<size_t>(next() % n) : 0; }
+};
+
+Vec3 linear(const Vec3& c) {
+    return Vec3(std::pow(c.x, Real(2.2)), std::pow(c.y, Real(2.2)), std::pow(c.z, Real(2.2)));
+}
+
+template <class Map>
+std::string pickKey(const Map& m, Deal& d) {
+    if (m.empty()) return {};
+    typename Map::const_iterator it = m.begin();
+    std::advance(it, static_cast<long>(d.pick(m.size())));
+    return it->first;
+}
+
+}  // namespace
+
+const Clip* CharacterKit::clip(const std::string& body, const std::string& name) const {
+    std::map<std::string, Body>::const_iterator b = bodies.find(body);
+    if (b == bodies.end()) return nullptr;
+    std::map<std::string, std::string>::const_iterator n = clipNames.find(name);
+    return b->second.model.clip(n == clipNames.end() ? name : n->second);
+}
+
+CharacterKit loadCharacterKitFrom(const std::string& dir) {
+    CharacterKit kit;
+    kit.dir = dir;
+    const std::string manifest = dir + "/character.lua";
+    std::ifstream in(manifest);
+    if (!in) {
+        LOG_WARN << "[characters] no " << manifest;
+        return {};
+    }
+    std::stringstream ss;
+    ss << in.rdbuf();
+#ifdef RT_ENABLE_SCRIPTING
+    std::map<std::string, std::string> files;
+    std::string err;
+    if (!readManifest(ss.str(), kit, files, err)) {
+        LOG_WARN << "[characters] " << manifest << ": " << err;
+        return {};
+    }
+    const RigTable& table = humanoidRig();
+    for (const std::pair<const std::string, std::string>& entry : files) {
+        const std::string& body = entry.first;
+        const std::string& file = entry.second;
+        CharacterKit::Body b;
+        b.model = loadSkinnedModel(dir + "/" + file);
+        if (!b.model.valid()) {
+            LOG_WARN << "[characters] " << dir << ": body '" << body << "' (" << file << ") did not load";
+            continue;
+        }
+        b.roles = mapRoles(table, b.model.skeleton, kit.rig);
+        if (!b.roles.ok()) {
+            std::string list;
+            for (const std::string& m : b.roles.missing) list += (list.empty() ? "" : ", ") + m;
+            LOG_WARN << "[characters] " << dir << ": body '" << body << "' lacks roles: " << list;
+            continue;
+        }
+        kit.bodies[body] = std::move(b);
+    }
+    if (kit.bodies.empty()) {
+        LOG_WARN << "[characters] " << dir << ": no body loaded";
+        return {};
+    }
+    LOG_INFO << "[characters] " << dir << ": " << kit.bodies.size() << " body type(s), " << kit.tops.size()
+             << " tops, " << kit.bottoms.size() << " bottoms, " << kit.hairs.size() << " hairs";
+#else
+    LOG_WARN << "[characters] built without Lua: " << manifest << " not read";
+    return {};
+#endif
+    return kit;
+}
+
+CharacterKit loadCharacterKit(const std::string& name) {
+    for (const std::string& dir : {assetPath("assets/characters/" + name), std::string("assets/characters/") + name,
+                                   std::string("../assets/characters/") + name}) {
+        std::error_code ec;
+        if (std::filesystem::exists(dir + "/character.lua", ec)) return loadCharacterKitFrom(dir);
+    }
+    LOG_WARN << "[characters] no kit '" << name << "' under assets/characters";
+    return {};
+}
+
+KitPerson dealKitPerson(const CharacterKit& kit, const std::string& body, uint64_t seed) {
+    KitPerson p;
+    Deal d{seed * 0x2545F4914F6CDD1DULL + 0x1234567ULL};
+    p.body = body;
+    p.top = pickKey(kit.tops, d);
+    p.bottom = pickKey(kit.bottoms, d);
+    p.hair = kit.hairs.empty() ? std::string() : kit.hairs[d.pick(kit.hairs.size())];
+    p.shoe = pickKey(kit.shoes, d);
+    auto from = [&](const std::string& palette) {
+        std::map<std::string, std::vector<Vec3>>::const_iterator it = kit.palettes.find(palette);
+        if (it == kit.palettes.end() || it->second.empty()) return Vec3(0.6, 0.6, 0.6);
+        return it->second[d.pick(it->second.size())];
+    };
+    p.colour["skin"] = from("skin");
+    p.colour["top"] = from("top");
+    p.colour["bottom"] = from("bottom");
+    p.colour["shoes"] = from("shoes");
+    std::map<std::string, std::string>::const_iterator hp = kit.hairPalette.find(body);
+    p.colour["hair"] = from(hp == kit.hairPalette.end() ? "hair" : hp->second);
+    std::map<std::string, Vec3>::const_iterator sole = kit.shoes.find(p.shoe);
+    p.colour["sole"] = sole == kit.shoes.end() ? Vec3(0.5, 0.5, 0.5) : sole->second;
+    return p;
+}
+
+std::vector<SkinnedMesh> kitPersonMeshes(const CharacterKit& kit, const KitPerson& person) {
+    std::vector<SkinnedMesh> out;
+    std::map<std::string, CharacterKit::Body>::const_iterator b = kit.bodies.find(person.body);
+    if (b == kit.bodies.end()) return out;
+    const CharacterKit::Outfit none;
+    auto outfit = [](const std::map<std::string, CharacterKit::Outfit>& m, const std::string& k,
+                     const CharacterKit::Outfit& fallback) -> const CharacterKit::Outfit& {
+        std::map<std::string, CharacterKit::Outfit>::const_iterator it = m.find(k);
+        return it == m.end() ? fallback : it->second;
+    };
+    const CharacterKit::Outfit& top = outfit(kit.tops, person.top, none);
+    const CharacterKit::Outfit& bottom = outfit(kit.bottoms, person.bottom, none);
+    auto has = [](const std::vector<std::string>& v, const std::string& s) {
+        return std::find(v.begin(), v.end(), s) != v.end();
+    };
+    std::set<std::string> pieces(kit.pieces.begin(), kit.pieces.end());
+    for (const std::string& p : top.pieces) pieces.insert(p);
+    for (const std::string& p : bottom.pieces) pieces.insert(p);
+    if (!person.hair.empty()) pieces.insert(person.hair);
+    if (!person.shoe.empty()) pieces.insert(person.shoe);
+    auto colourOf = [&](const std::string& slot) {
+        std::map<std::string, Vec3>::const_iterator it = person.colour.find(slot);
+        return linear(it == person.colour.end() ? Vec3(0.6, 0.6, 0.6) : it->second);
+    };
+    const std::string regionTag = "region.", slotTag = "slot.";
+    for (const SkinnedMesh& m : b->second.model.meshes) {
+        std::string slot;
+        if (m.name == "body") {
+            if (m.material.rfind(regionTag, 0) != 0) continue;
+            const std::string region = m.material.substr(regionTag.size());
+            if (has(top.hides, region) || has(bottom.hides, region)) continue;
+            slot = has(top.colours, region) ? "top" : has(bottom.colours, region) ? "bottom" : "skin";
+        } else {
+            if (!pieces.count(m.name)) continue;
+            slot = m.material.rfind(slotTag, 0) == 0 ? m.material.substr(slotTag.size()) : "skin";
+        }
+        SkinnedMesh copy = m;
+        copy.baseColor = colourOf(slot);
+        MeshBuilder::paint(copy.bind, copy.baseColor);
+        out.push_back(std::move(copy));
+    }
+    return out;
+}
+
+}  // namespace anim
+}  // namespace engine

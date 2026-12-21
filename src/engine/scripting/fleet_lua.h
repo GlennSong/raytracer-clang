@@ -51,6 +51,7 @@ bool loadFleetHandling(ScriptVM& vm, int slot, VehicleSpec& out, std::string* er
 struct FleetSlotBody {
     std::string className;
     Real length = 0, width = 0, wheelbase = 0, maxSteerDegrees = 0;
+    Real height = 0;   // ground to roof (what fits under a garage deck, ADR-0740)
 };
 bool loadFleetSlotBody(ScriptVM& vm, int slot, FleetSlotBody& out, std::string* err = nullptr);
 

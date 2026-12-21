@@ -123,6 +123,9 @@ struct Agent {
     // `speed` from `vLastTick` (sim seconds), moved by the crowd shader alone -- the sim does not move them (not
     // `moving`), and their own body is not drawn (`indoors`).
     bool farWalk = false;
+    // RUN FAR BY THE BRAIN (ADR-0702): its level, for the walker bodies to follow -- the brain lowers a person only
+    // beyond pedDemoteRadius and raises them only inside pedPromoteRadius, so between the two only it knows which
+    bool brainFar = false;
     bool playerControlled = false;
     // DIRECTED (ADR-0091): a director owns this agent's plan — the possession
     // channel now, a model later. The goal layer leaves it entirely alone (no
@@ -173,6 +176,9 @@ struct Agent {
     // assignPlaces runs before the clock rate is set, and the sky changes the
     // rate at runtime, so an hour baked at assignment would be wrong twice.
     float commuteSeconds = 0;
+    // ...and from where they are, while out on a loose end (ADR-0690: a stop further from work than home is left
+    // earlier, so the errand does not make them late). 0: at home, or not out on one; the commute from home holds.
+    float awayCommuteSeconds = 0;
     Activity activity = Activity::AtHome;
     // Goal layer (ADR-0064): the agent's current state in its archetype's
     // GoalTable, plus the in-world hours spent resting in it (feeds the
@@ -195,6 +201,12 @@ struct Agent {
     uint8_t seatPhase = 0;
     engine::Vec2 seatBack{0, 0};
     float loopS = 0;   // running a loop (a Jog spot): how far round it (m)
+    // ON AND OFF THE WALKS (Glenn, 2026-12-18, a driver jumped 36 m from a car park stall to the pavement): a walk
+    // that sets out from where it stands off the walks -- beside a car just left, a bench -- eases onto its route over
+    // its first `leadInLen` metres from `leadFrom`; one going to a point off the walks -- a car's door -- eases off it
+    // over its last `leadOutLen` to `leadTo` (CitySim::routePoint). 0: on and off at the route's own ends.
+    engine::Vec2 leadFrom{0, 0}, leadTo{0, 0};
+    float leadInLen = 0, leadOutLen = 0;
     int tripActivity = -1;   // the catalog activity this trip is for (CitySim::catalog_), -1 none
     int atActivity = -1;     // ...and the one it arrived for, while it stays (telemetry: `activities?`)
     int session = -1;        // the group activity session it is in (CitySim::sessions_), -1 none
@@ -263,6 +275,17 @@ struct Agent {
     // Continuous sideways lean off the path (ADR-0061), rate-limited, so a walker
     // steers smoothly around what it sees instead of popping. Decays back to 0.
     Real lateralOffset = 0;
+    // ...moved smoothly (#406, Glenn 2026-12-11: "People move out of the way of the obstacle and it would all flow
+    // smoothly as they walk"): its sideways speed, eased toward what the lean needs with a bounded acceleration; and
+    // how far its body is turned off its path (radians), turned toward its motion at a bounded rate and never far
+    float lateralSpeed = 0;
+    float faceOff = 0;
+    // the right of the path the lean was last measured from: at a corner the lean is measured afresh from the new path
+    // and the body stays where it was (a 1 m lean to the old right, kept as a lean to the new right, jumped 1.4 m)
+    engine::Vec2 leanRight{0, 0};
+    // the way its body faced last tick: it turns from there toward its motion at a bounded rate (a corner taken over a
+    // few tenths of a second, not in one frame)
+    engine::Vec2 faceDir{0, 0};
     // Where the CROWD has put it off its path (the overlap floor's push, KEPT): re-applied each tick, so a packed
     // doorway is spaced out once and stays spaced, rather than snapped back onto the path line and shoved apart
     // afresh every tick (1.5-3 m hops at 13 m/s, the speed watchdog's "avoiding" walkers). Eases back to the path.
@@ -296,13 +319,9 @@ struct Agent {
 // The kind of body a vehicle wears (ADR-0061 Phase 4: one composable vehicle,
 // varied by a Body component). Dimensions come from the shared fleet table below,
 // so the sim (following distance, colliders) and the renderer (mesh, lift) agree.
-// FireEngine: a fire station's (2026-10-13), stationed in its bays -- never dealt to ordinary traffic, like the bus.
+// FireEngine, Taxi: the fleet's classes of those names draw as them (city_render.cpp); nothing places either today (the
+// fire stations' stationed engines and the cab ranks went with the old driving, ADR-0461). Bus: a line's bus.
 enum class VehicleType : uint8_t { Sedan, Hatchback, SUV, Pickup, Van, BoxTruck, Bus, FireEngine, Taxi };
-// A SERVICE body is never dealt to ambient traffic or a kerb bay: the fire engine is its station's; the bus and the
-// taxi are the services' (their old driving went with ADR-0460; the bodies stay in the fleet for the new driving's)
-inline bool serviceVehicle(VehicleType t) {
-    return t == VehicleType::Bus || t == VehicleType::FireEngine || t == VehicleType::Taxi;
-}
 
 // A body's physical dimensions (metres) + its type. `length` is the travel axis;
 // car-following keeps cars a bumper apart from THIS, so a longer truck naturally
@@ -310,6 +329,10 @@ inline bool serviceVehicle(VehicleType t) {
 struct VehicleBody {
     Real length = 4.2, width = 1.8, height = 1.3;
     VehicleType type = VehicleType::Sedan;
+    bool company = false;   // a business's vehicle (vehicles.lua slot owner = "company", ADR-0741): no household's car
+    // A SERVICE'S (owner = "service", ADR-0750: the cabs', a fire station's, the buses'): never dealt to ambient traffic
+    // or a kerb bay. (Was a C++ list of three VehicleTypes.)
+    bool service = false;
 };
 
 // The BUILT-IN fleet: a fixed, deterministic set of body slots. A car takes
@@ -353,10 +376,26 @@ struct SensedGhost {
     int id = -1;
 };
 
+// WHO WEIGHS A CHOICE (ADR-0680): for one person, each catalog row's weight (0 or less: not this). The brain's weighs
+// by the person's meters through needs.lua `score`; CitySim::chooseActivity asks it once per choice.
+class ActivityScorer {
+public:
+    virtual ~ActivityScorer() = default;
+    virtual void score(const Agent& a, const std::string& want, const std::vector<int>& rows, std::vector<double>& weights) const = 0;
+    // ...whether it weighs at all (false: the plain weighing, the rows' own refills; still asked the question below)
+    virtual bool weighs() const { return true; }
+    // ...and whether this person can get to a place in another part of the walks (ADR-0696): a part is a set of walks a
+    // walker can get round (city_walk_points.h); someone who cannot leave theirs chooses only places in it
+    virtual bool leavesPart(const Agent& a) const { (void)a; return true; }
+    // ...and whether they left this place too lately to choose it again (ADR-0725; the visit history's)
+    virtual bool leftLately(const Agent& a, PlaceId place) const { (void)a; (void)place; return false; }
+};
+
 class CitySim {
 public:
     // THE PEOPLE ON THE BUSES (ADR-0484)
     const BusRiders& buses() const { return buses_; }
+    BusRiders& busesMutable() { return buses_; }   // (a test putting someone aboard: test_city_cars.cpp)
 
     // `pedCount` agents on foot over the walk points of the road model handed in (setRoads first: city_walk_points.h), seeded by
     // `seed`. Deterministic (ADR-0002). Nobody is built driving: the cars are the driving's car entities (city_car.h;
@@ -381,17 +420,25 @@ public:
     // A test lab can put the bus in the ambient rotation (citysim.ambientBus) to drive it over every
     // road with the rest -- a wandering driver never parks, so the bay problem above does not arise.
     bool ambientBus = false;
-    int ambientSlotFor(int i) const {
+    // UNDER A ROOF (ADR-0740): `tallest` > 0, the car is kept where only that much clears it (a garage deck): the deal
+    // skips bodies taller -- a household that keeps its car in a garage has one that fits (Glenn, 2026-12-19: "meant
+    // for cars and pickups, suvs and not small trucks"). None fits: the deal without the roof.
+    // A HOUSEHOLD'S CAR (`household`, ADR-0741): never a company's vehicle (the step van, the box truck).
+    int ambientSlotFor(int i, Real tallest = 0, bool household = false) const {
         const int n = fleetSize();
         if (n <= 0) return 0;
         if (ambientBus) return ((i % n) + n) % n;
-        int usable = 0;
+        const auto usable = [&](int s2) {
+            return !fleetBody(s2).service && (tallest <= 0 || fleetBody(s2).height <= tallest) &&
+                   !(household && fleetBody(s2).company);
+        };
+        int count = 0;
         for (int s2 = 0; s2 < n; ++s2)
-            if (!serviceVehicle(fleetBody(s2).type)) ++usable;
-        if (usable <= 0) return ((i % n) + n) % n;   // a fleet of only buses
-        int want = ((i % usable) + usable) % usable;
+            if (usable(s2)) ++count;
+        if (count <= 0) return tallest > 0 || household ? ambientSlotFor(i) : ((i % n) + n) % n;   // (a fleet of only buses)
+        int want = ((i % count) + count) % count;
         for (int s2 = 0; s2 < n; ++s2) {
-            if (serviceVehicle(fleetBody(s2).type)) continue;
+            if (!usable(s2)) continue;
             if (want-- == 0) return s2;
         }
         return 0;
@@ -443,9 +490,13 @@ public:
         engine::AirTemperature air;       // the hour's (a fair default: 15 C, no swing)
         std::shared_ptr<const engine::WeatherSim> field;
         float rainMmH = 0.0f, windMs = 0.0f;
+        float sunY = 0.0f;                // the sun's height: its direction's up part (the sky's, ADR-0727)
+        float humidity = 0.6f;            // relative humidity, 0..1, where there is no field (ADR-0728)
     };
     struct WeatherHere {
         float rainMmH = 0.0f, feelsLikeC = 15.0f;
+        float sun = 0.0f;   // how much sun is on them: the sun's height (0 down .. 1 overhead) times the clear sky (ADR-0727)
+        float humidity = 0.6f;   // relative humidity, 0..1 (ADR-0728; feelsLikeC has it in already)
     };
     void setWeather(Weather w) { weather_ = std::move(w); }
     // hold the weather as set (a test's): the sky's is not copied in
@@ -488,10 +539,6 @@ public:
     // home two to five and a half hours later (by 02:30 at the latest). Its own bits and the night's number: a
     // different crowd every night, the same one for the same night. The share is the role's (ResidentRole::nightOutShare).
     bool eveningPlan(const Agent& a, Real& start, Real& end) const;
-    // WHERE TONIGHT, for an agent nobody is simulating (a sleeper, a city seeded at 21:00): one of the six nearest
-    // restaurants, bars or clubs to home, in its own town, within 1.2 km and open when its evening starts -- which
-    // one, from its own bits and the night's number (the same place all evening). -1: nowhere (a night in).
-    int eveningVenue(const Agent& a, Real eveningStart) const;
     // Whether tonight (noon to noon) is one of agent a's evening shifts (its role's side_job `nights`), and the shift's
     // hours if so.
     bool sideShiftTonight(const Agent& a, Real& start, Real& end) const;
@@ -501,7 +548,8 @@ public:
     Ride rideOf(int agentIndex) const;
     Real ridePace(const Agent& a) const;
     Real departWorkHour(const Agent& a) const {
-        const Real travel = a.commuteSeconds * (hoursPerSecond_ > 0 ? hoursPerSecond_ : 0.0);
+        const Real travel = (a.awayCommuteSeconds > 0 ? a.awayCommuteSeconds : a.commuteSeconds) *
+                            (hoursPerSecond_ > 0 ? hoursPerSecond_ : 0.0);
         Real h = std::fmod(a.departWork - travel, 24.0);
         if (h < 0) h += 24.0;
         return h;
@@ -707,7 +755,10 @@ public:
     // put on their sidewalks from their stated frontage). Under way, it starts from the point on its route it stands at
     // (the errand changes the plan, never the pose). False when out of range, when either end joins no walk or no route
     // leads there: the agent keeps its current plan (nothing is changed before the route is found).
-    bool sendAgentTo(int agentIndex, engine::Vec2 dest);
+    // `fromAt` / `toAt`: where the walk's start / end states it joins the walks (a car park stall's aisle path,
+    // ModelDriveway::walkAt); null or stating nothing, joined by position (walkJoin).
+    bool sendAgentTo(int agentIndex, engine::Vec2 dest, const engine::StatedFrontage* fromAt = nullptr,
+                     const engine::StatedFrontage* toAt = nullptr);
     // The `k` spots nearest `p`, nearest first. Linear scan + partial sort: a director's command, not a per-frame path.
     std::vector<int> nearestNodesTo(engine::Vec2 p, int k) const { return walkPoints_.nearestNodes(p, k); }
     // THE WALK FROM SPOT `from` TO SPOT `to` (the one router, findWalkRoute, between their points on the walks): not
@@ -726,9 +777,28 @@ public:
     Real legLength(const Agent& a, int leg) const;
     // Metres of the route still to walk from where the agent is.
     Real routeLeft(const Agent& a) const;
+    // Is `a` on a crossing at `d` metres into its step, or stepping on or off one?
+    bool onCrossingNow(const Agent& a, Real d) const;
+    // `p` eased round any car whose body lies on it, for a walker going `dir` (a walker crossing past a car standing over
+    // the way goes round its end, one walking along it round its side).
+    engine::Vec2 roundCars(engine::Vec2 p, engine::Vec2 dir) const;
+    // Drops a route's corner stubs: short corner pieces off the line between their neighbours (a walker cuts across).
+    void dropCornerStubs(engine::roads::WalkRoute& route) const;
+    // One walk step at `d` metres along it (clamped), in the walker's own file across it, and its heading.
+    engine::Vec2 stepPoint(const Agent& a, int leg, Real d, engine::Vec2* dir) const;
+    // The walker's file on a step at `d` metres along it: metres off the walk's line, + away from the road (0 off a
+    // street's stretch), eased in and out where the step meets a crossing or the other side.
+    Real fileAt(const Agent& a, int leg, Real d) const;
+    // The side of the road step `leg` is a street stretch on, as walked (0: a corner, a crossing, out of the route).
+    int8_t stretchSide(const Agent& a, int leg) const;
+    // How many metres of a step's end (or start) a walker eases over onto the next one (a metre at most on a crossing).
+    Real handoverEase(const Agent& a, int leg) const;
     // Where a step of `a`'s route is at `d` metres from its start (along its walk, then across the gap to the next
-    // step's start), and which way it runs there (on the walk's line: no file across it).
+    // step's start), and which way it runs there (on the walk's line: no file across it). Round a handover between
+    // steps whose ends do not meet it eases from the one line onto the next (no loop at a corner).
     engine::Vec2 routePoint(const Agent& a, int leg, Real d, engine::Vec2* dir = nullptr) const;
+    engine::Vec2 routeLinePoint(const Agent& a, int leg, Real d, engine::Vec2* dir) const;   // (on the walks: no lead in or out)
+    static constexpr Real kLeadMost = 15.0;   // the farthest a walk eases on or off the walks (m)
     // Moves the agent `metres` on along its route (no rule applied: the far tier's glide, a pose preview); true once
     // past its end, `stopShort` holding it that many metres before the end instead.
     bool glideAlong(Agent& a, Real metres, Real stopShort = -1) const;
@@ -749,10 +819,10 @@ public:
     void setDaySchedule(bool on) { daySchedule_ = on; }
     bool daySchedule() const { return daySchedule_; }
     // THE DRIVING (#234; a level that names citysim.drivingRules): on, the sim holds a driving::Driving and ticks it once
-    // per sim tick. Until startDrivingV2 begins it, it ticks an empty world. Off drops it.
-    void useDrivingV2(bool on) { if (on) drivingV2_.emplace(); else drivingV2_.reset(); }
-    // ...and the kinds of vehicle it knows (#248: one class per fleet class, read with the fleet). No-op under v1.
-    void setDrivingVehicleClasses(driving::VehicleClasses c) { if (drivingV2_) drivingV2_->setVehicleClasses(std::move(c)); }
+    // per sim tick. Until startDriving begins it, it ticks an empty world. Off drops it.
+    void useDriving(bool on) { if (on) driving_.emplace(); else driving_.reset(); }
+    // ...and the kinds of vehicle it knows (#248: one class per fleet class, read with the fleet). No-op with no driving.
+    void setDrivingVehicleClasses(driving::VehicleClasses c) { if (driving_) driving_->setVehicleClasses(std::move(c)); }
     // THE LEVEL'S ROAD MODEL (ADR-0480): its built model (engine::LevelRoadModel::builtCity; its lane level holds the
     // walks people walk by and the lanes the cars drive), handed over on EVERY level with a lane-built city, whether or not
     // the level drives, and held here for as long as the sim and the driving read it, with the one line that says what it
@@ -760,22 +830,21 @@ public:
     // it, keeping its vehicle classes; it has no cars yet, so nothing else is lost. Null: the level has no built model.
     void setRoads(std::shared_ptr<const engine::RoadModel> roads, std::string report);
     const engine::RoadModel* roads() const { return roads_.get(); }
+    const engine::roads::RouteWalker& walker() const { return walker_; }   // (people on foot, as the router sees them)
+    const engine::ReachableParts& walkParts() const { return walkParts_; }   // (...and the parts of the walks they can get round)
     const std::string& roadsReport() const { return roadsReport_; }
-    // The new model, read-only; null when the level drives v1.
-    const driving::Driving* drivingV2() const { return drivingV2_ ? &*drivingV2_ : nullptr; }
-    // ...and to place, send and carry cars of its own in (the near tier, city_near.h; ADR-0447). Null under v1.
-    driving::Driving* drivingV2Mutable() { return drivingV2_ ? &*drivingV2_ : nullptr; }
-    // WRITTEN BEFORE EACH TICK OF THE NEW MODEL (ADR-0447): where each car physics carries really is (the near tier's
-    // Driving::carriedAt). Empty: nothing. One hook; a second setter replaces the first.
-    void setBeforeDriving(std::function<void(driving::Driving&)> hook) { beforeDriving_ = std::move(hook); }
-    // THE NEW MODEL BEGINS (#255, ADR-0453; city_driving.h): reads the rule set `rulesFile` and gives it to the model,
+    // The driving, read-only; null when the level does not drive.
+    const driving::Driving* driving() const { return driving_ ? &*driving_ : nullptr; }
+    // ...and to place, send and give back cars in (the brain, the near tier's give-back, city_near.h). Null: no driving.
+    driving::Driving* drivingMutable() { return driving_ ? &*driving_ : nullptr; }
+    // THE DRIVING BEGINS (#255, ADR-0453; city_driving.h): reads the rule set `rulesFile` and gives it to the model,
     // then makes `cars` cars that drive round for ever (the level's citysim.cars; city_car.h CityCarRoams), entities of
     // `world` with nobody in them, each numbered by nextCarNumber, drawn as the fleet slot the sim deals that number
     // (ambientSlotFor) and driven as that slot's driving class (`classOfSlot`: per slot, an index into the model's
     // vehicle classes, or -1 for the first); and the hand-over puts them down and sends them on trips from then on.
     // False, with the reason in `report`, when there is no new model or the rule set is refused; then nothing is made.
     // On success `report` says what was done. Call once, after build.
-    bool startDrivingV2(engine::World& world, const std::string& rulesFile, int cars, const std::vector<int>& classOfSlot,
+    bool startDriving(engine::World& world, const std::string& rulesFile, int cars, const std::vector<int>& classOfSlot,
                         std::string* report);
     // THE NEXT FREE CAR NUMBER: past every row of the vehicle list and every car entity of `world` (city_car.h).
     uint32_t nextCarNumber(engine::World& world) const;
@@ -798,8 +867,8 @@ public:
     bool playerLeftCar(engine::World& world, engine::Entity car);
     // THE RESIDENTS WITH THE AGENT BRAIN (ADR-0441, ADR-0443; city_brain.h, where these are defined): the level's
     // markers, its residents and the households whose cars they share, driven by the brain library over this sim's
-    // walking and the new driving. Call once, after startDrivingV2 has succeeded. False, with the reason in `report`,
-    // when it cannot be set up; then the level has no such residents. `classOfSlot` as startDrivingV2's. The
+    // walking and the new driving. Call once, after startDriving has succeeded. False, with the reason in `report`,
+    // when it cannot be set up; then the level has no such residents. `classOfSlot` as startDriving's. The
     // households' cars are entities of `world` (ADR-0444; city_car.h). brain(): null when there is none.
     bool startBrain(engine::World& world, const std::vector<engine::CityMarker>& markers,
                     const std::vector<engine::CityResident>& residents, const std::vector<engine::CityHousehold>& households,
@@ -846,6 +915,9 @@ public:
     // THE TRANSIT TIMETABLE the brain plans rides by: the bus lines (city_buses.h), then the rail lines. A line's
     // `source` is its index in its own network.
     const TransitTimetable& transit() const { return transit_; }
+    // THE RIDERS WHO CARRY a line of the timetable (null: no such line), and every network's (ADR-0756)
+    Riders* ridersOf(uint32_t line) const { return line < ridersOfLine_.size() ? ridersOfLine_[line] : nullptr; }
+    std::vector<Riders*> allRiders() { return {&buses_, &trainRiders_}; }
     // Is this pedestrian ON THE STREET to be drawn (and given a body)? A
     // walker, someone pausing outside -- not someone indoors, in a car, or far. The walker system and the renderer both ask.
     bool pedVisible(int i) const;
@@ -903,10 +975,10 @@ public:
     const std::vector<Venue>& venues() const { return venues_; }
     // How many agents assignPlaces made students (0 without a campus with a residence and a teaching hall).
     int studentCount() const { return students_; }
-    // Does this agent's role spend the day OUT, not at work (roles.lua `commute = false`: a child, someone at home,
-    // the retired)?
+    // Does this agent's role spend the day OUT, not at work (its roles.lua agenda goes nowhere near work: a child,
+    // someone at home, the retired)?
     bool daysOut(const Agent& a) const {
-        return a.role < roles_.roles.size() && !roles_.roles[a.role].day.commute;
+        return a.role < roles_.roles.size() && !roles_.roles[a.role].day.goesToWork();
     }
     // A student: a resident of a hall's beds (people.lua's stage with beds) with a class to go to.
     bool isStudent(const Agent& a) const {
@@ -914,6 +986,17 @@ public:
     }
     void setActivityCatalog(ActivityCatalog c) { catalog_ = std::move(c); }
     const ActivityCatalog& activityCatalog() const { return catalog_; }
+    // THE ONE CHOOSER (ADR-0680): the catalog's rows this person may take (the row's `only_for` / `not_for` roles) that serve
+    // `want` -- a meter's name: the rows that refill it; an activity's name: that row; "any": every row that refills
+    // something -- with a site open to them now (tryActivity's rules: hours, distance, who). A `first` row with a site
+    // is taken outright; else each row is weighed (`scorer`; none: the sum of its refills) -- once, however many sites it has --
+    // and one drawn by weight. Its site is booked (tripVenue / tripSeat / a session) and its node returned;
+    // -1: nothing.
+    // `why`, when given: the choice told in a line -- each row with a site, its weight and sites, and the one drawn.
+    int chooseActivity(Agent& a, int origin, const std::string& want, const ActivityScorer* scorer, std::string* why = nullptr);
+    // May this agent's role take this row (`only_for` / `not_for`)?
+    bool rowFor(const Agent& a, const ActivityDef& d) const;
+    const std::string& roleName(const Agent& a) const;
     // Debug: agent i's follow gap and its minimum (computeGaps), +inf with no leader.
     Real debugGap(int i) const { return i >= 0 && i < static_cast<int>(gaps_.size()) ? gaps_[static_cast<std::size_t>(i)] : -1; }
     Real debugMinGap(int i) const { return i >= 0 && i < static_cast<int>(minGaps_.size()) ? minGaps_[static_cast<std::size_t>(i)] : -1; }
@@ -1006,6 +1089,11 @@ public:
         bool raised = false;   // Lie on furniture (a sun lounger): `hip` is its bed's height, not the ground
     };
     bool restPose(int agentIndex, RestPose& out) const;
+    // The idle loops a body plays while it stands held in its group's place (its role's `idle`, activities.lua), or
+    // nullptr: walking there, not in a group, in a group that runs about, or one whose role has none.
+    // The goal table an agent's day runs on (its role's: roles.lua agenda, buildDayTable).
+    const GoalTable& dayTableOf(const Agent& a) const { return tableFor(a); }
+    const std::vector<std::string>* idleOf(int agentIndex) const;
     // EVERYTHING ABOUT ONE AGENT, on one line (the `who?` and `speeders?` debug commands): tier, where, how fast,
     // what it is doing (trip, seat, activity, session), its route leg and link, its rest, its leash.
     std::string describeAgent(int agentIndex) const;
@@ -1147,20 +1235,21 @@ private:
     int indexOf(const Agent& a) const {
         return static_cast<int>(&a - agents_.data());
     }
-    // The node a picked GoTo goes to (an outing, lunch, a campus break, an activity, the errand menu), its venue, seat
-    // or session held; -1: the state's target is fixed, or nothing was found. Shared with the brain's day (ADR-0491).
-    int choosePickedNode(Agent& a, int origin, const GoalState& s);
+    // The node a chosen GoTo goes to (an outing, lunch, a campus break, a night out, the errand: chooseActivity with
+    // the state's want), its venue, seat or session held; -1: the state's target is fixed, or nothing was found. Shared
+    // with the brain's day (ADR-0491); `scorer` weighs the rows for this person (the brain's: needs.lua `score`).
+    int choosePickedNode(Agent& a, int origin, const GoalState& s, const ActivityScorer* scorer = nullptr, std::string* why = nullptr);
     // A resting agent's events this tick in the order they are tried; how many (shared with the brain's day).
     static constexpr int kRestEvents = 4;
     // Is the clock inside the agent's work window [the hour it leaves for work, departHome)?
     bool inWorkWindow(const Agent& a) const;
     // How long until a resting agent has something to decide (hours; kNoRestEvent: never). Shared with the brain.
-    Real hoursUntilRestEvent(const Agent& a, const GoalState& s) const;
+    // (`noon`: false leaves out the noon wake -- the next night's plan -- for the hours a loose end has free)
+    Real hoursUntilRestEvent(const Agent& a, const GoalState& s, bool noon = true) const;
     int restEvents(const Agent& a, const GoalState& s, GoalEvent (&out)[kRestEvents]) const;
     // How long a visit lasts (hours): the activity's minutes, else its kind of site's; drawn from the agent's stream.
     Real visitHours(Agent& a);
     Real jitterHours(Agent& a, Real lo, Real hi);
-    void applyTaxiFraction();
     // WHAT AN AGENT'S DAY IS: its ROLE's table (setRoleCatalog), which the brain runs (ADR-0491)
     const GoalTable& tableFor(const Agent& a) const { return roleTables_[static_cast<std::size_t>(dayRoleOf(a))]; }
     GoalTable& tableFor(const Agent& a) { return const_cast<GoalTable&>(static_cast<const CitySim&>(*this).tableFor(a)); }
@@ -1173,18 +1262,14 @@ private:
         return r;
     }
     bool outingStroller(const Agent& a) const { return daysOut(a) && dayRoleOf(a) == static_cast<int>(a.role); }
-    int pickOuting(Agent& a, int origin);   // GoalTarget::Outing -> a node (sets tripVenue)
-    int pickCampusBreak(Agent& a, int origin);   // GoalTarget::Campus -> a node (tripVenue / tripSeat)
     // Free seats near the campus (quad benches, bleachers): the seats within reach of a quad or field venue.
     int pickCampusSeat(Agent& a, engine::Vec2 here);
-    int pickActivity(Agent& a, int origin, const GoalState& s);   // GoalTarget::Activity -> the spot's node (tripSeat)
     // Tags each spot by where it stands, once the places are known (assignPlaces): campus (near a quad or a
     // field), sports (near a field).
     void tagSpots();
-    // THE CATALOG (activities.h): what there is to go and do, and the menus that choose. pickFromMenu chooses an
-    // activity and its site -- a place, a spot or a street corner -- and returns the node to walk to (tripVenue /
-    // tripSeat / tripActivity set), -1 for nothing.
-    int pickFromMenu(Agent& a, int origin, const Menu& m);
+    // THE CATALOG (activities.h): what there is to go and do. tryActivity books one row's site -- a place, a spot, a
+    // group's area or a street corner -- and returns the node to walk to (tripVenue / tripSeat / tripActivity set), -1
+    // for nothing; with countOnly, it counts the row's sites instead.
     int tryActivity(Agent& a, int origin, int def, int prevVenue, bool countOnly, int* count);
     std::string venueKind(const Venue& v) const;
     // THE PICKERS' INDEXES (ADR-0513): seats and venues by 256 m cell, and each venue's kind name worked out once, so a
@@ -1197,7 +1282,28 @@ private:
     void withinReach(CellIndex& index, uint64_t version, int count, const std::function<engine::Vec2(int)>& at,
                      engine::Vec2 here, Real reach, std::vector<int>& out) const;
     const std::string& venueKindName(int venue) const;
-    mutable CellIndex seatIndex_, venueIndex_, areaIndex_;
+    mutable CellIndex seatIndex_, areaIndex_;
+    // THE PART OF THE WALKS A PICK IS MADE IN (ADR-0696): set by chooseActivity for its own length, -1 when the person
+    // can leave their part; every candidate the pick reads (a venue, a seat, a group's area, a street corner) is in it
+    int pickPart_ = -1;
+    bool inPickPart(int node) const;
+    // WHO IS CHOOSING (ADR-0725): chooseActivity's scorer for its own length, so a venue they left lately is passed over
+    const ActivityScorer* choosing_ = nullptr;
+    int choosingNamed_ = -1;   // ...and the row asked for by name, if one was (its hours may not bind it: anyHourByName)
+    // ...as a group of parts: parts a transit line joins (its stops' waiting places in each) are one group, since a rider
+    // gets between them; made when first asked for, again when the walk points or the lines change
+    int partGroup(int part) const;
+    mutable std::vector<int> partGroups_;
+    mutable std::size_t partGroupsFor_[2] = {~std::size_t(0), ~std::size_t(0)};   // (walk points, lines)
+    // THE VENUES BY KIND, each kind its own cell index (ADR-0694): a pick reads only the venues of the kinds its row
+    // wants within reach -- one index of every venue had the island's picks read ~400 venues a row, 0.7 ms a pick
+    struct KindVenues {
+        std::vector<int> venues;   // (ascending)
+        mutable CellIndex index;   // (made when first asked for, as the others)
+    };
+    const KindVenues* venuesOfKind(const std::string& kind) const;
+    mutable std::unordered_map<std::string, KindVenues> venuesByKind_;
+    mutable uint64_t venuesByKindFor_ = ~uint64_t(0);
     // the walkways' lines as clearOfWalks samples them (a segment every couple of metres), by 32 m cell (ADR-0513)
     mutable std::vector<std::pair<engine::Vec2, engine::Vec2>> walkSegs_;
     mutable std::unordered_map<int64_t, std::vector<int>> walkSegCells_;
@@ -1207,7 +1313,6 @@ private:
     mutable uint64_t venueKindNamesFor_ = ~uint64_t(0);
     uint64_t seatsVersion_ = 0, venuesVersion_ = 0;   // (moved on whenever the seats or the venues are made again)
     std::string siteKindOf(const Agent& a) const;   // the kind of site the agent's trip is for (arrival's dwell)
-    int pickLunch(Agent& a, int origin);    // GoalTarget::Lunch  -> a node, or -1
     engine::Vec2 freeStandingSpot(const Agent& a, engine::Vec2 want, engine::Vec2 along) const;
     void rebuildRoleTables();   // every role's day, from roles_
     // A walker on a walk beside a road (a street's sidewalk or footway stretch, or a corner walk round a junction's kerb:
@@ -1283,6 +1388,7 @@ private:
     std::vector<driving::RoadThing> thingsScratch_;
     std::vector<Real> externalHalf_;                // parallel: a vehicle's half length, 0 = a person
     struct StaticObstacle { engine::Vec2 p; Real clearance; };
+    std::vector<engine::Vec2> pushedFrom_;            // each walker's place before the berth passes (step scratch)
     std::vector<StaticObstacle> staticObstacles_;     // host-injected, static (setStaticObstacles / addStaticObstacles)
     std::unordered_map<int64_t, std::vector<int>> obstacleCells_;   // by 8 m cell
     Real obstacleMaxClearance_ = 0;
@@ -1345,12 +1451,9 @@ private:
         for (const ResidentRole& r : defaultRoleCatalog().roles) v.push_back(buildDayTable(r.day));
         return v;
     }();
-    ActivityCatalog catalog_ = defaultActivityCatalog();
+    ActivityCatalog catalog_;   // (activities.lua, setActivityCatalog: no C++ copy, #192)
     int students_ = 0;
     std::vector<Venue> venues_;
-    // the night's venues (restaurants, bars, clubs) by 250 m cell, for eveningVenue (indexNightVenues)
-    std::unordered_map<int64_t, std::vector<int>> nightVenues_;
-    void indexNightVenues();
     // THE EVENING JOBS (roles.lua side_job): each holder of a role with one, by its share, takes one of the four nearest
     // venues of its kinds open through its shift, within reach of home. Before indexVenueStaffing: their shifts staff it.
     void assignSideJobs();
@@ -1405,20 +1508,20 @@ private:
     std::vector<uint8_t> crowdHas_;
     Real thinkPeriod_ = 0.35;   // reactive re-decide cadence (s), staggered per agent
     bool daySchedule_ = true;   // false: everyone at home, held for a director (setDaySchedule)
-    std::optional<driving::Driving> drivingV2_;   // the new driving model, when the level asks for it (useDrivingV2)
+    std::optional<driving::Driving> driving_;   // the new driving model, when the level asks for it (useDriving)
     // The level's road model (setRoads), the driving's road too: shared, so its address stays put while the driving
     // holds a pointer to it.
     std::shared_ptr<const engine::RoadModel> roads_;
     std::string roadsReport_ = "no lane graph yet";
-    DrivingHost drivingHost_;   // the hand-over to the new model (startDrivingV2); inactive on a v1 level
-    // THE PEOPLE ON THE BUSES (ADR-0484), made with the buses in startDrivingV2; the brain's residents' rides are reported
+    DrivingHost drivingHost_;   // the hand-over to the new model (startDriving); inactive on a v1 level
+    // THE PEOPLE ON THE BUSES (ADR-0484), made with the buses in startDriving; the brain's residents' rides are reported
     // to it (brainRideEvents_)
     BusRiders buses_;
     std::vector<RideEvent> brainRideEvents_;   // ...and the trains' riders' (trainRiders_), in the order they happened
     TransitTimetable transit_;
+    std::vector<Riders*> ridersOfLine_;   // [timetable line] (rebuildTransit)
     void rebuildTransit();   // transit_ from the buses' and the trains' (after either is made)
     CityPoses poses_;           // where the bodies are each fixed step (poses())
-    std::function<void(driving::Driving&)> beforeDriving_;   // setBeforeDriving
     // The resident with the agent brain and everything it needs (startBrain; city_brain.h). It reads and moves this
     // sim's agents directly, as the hand-over above does, so it is a friend. Null: none.
     friend class CityBrain;

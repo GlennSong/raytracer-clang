@@ -87,6 +87,7 @@ struct CarTrace {
     uint32_t written = 0;        // entries ever written on this trip (the ring keeps the last kTraceLength)
     TracedReason heldStop;       // why the place to stop by it holds (rule kNoRule: none held, or not traced)
     TracedReason heldTopSpeed;   // why the top speed it holds
+    std::string lane;            // its lane, as it last looked: the move it needs and the gap beside (empty: none needed)
     std::array<PlanNote, kPlanNoteLength> planNotes;
     uint32_t planNotesWritten = 0;   // plan notes ever written on this trip (the ring keeps the last kPlanNoteLength)
     std::array<GiveWayNote, kGiveWayNoteLength> giveWayNotes;

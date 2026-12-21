@@ -83,6 +83,37 @@ public:
     }
     Entity followingEntity() const { return followTarget; }
 
+    // WATCHING SOMEONE ELSE (ADR-0717): the same chase rig as the player's car -- drag or the stick swings round them,
+    // scroll zooms, the swing kept relative to their heading -- on a target that is not the player's. It wins over the
+    // player's own chase while it is set. A target is an entity (a car: drawn at its interpolated pose, as the player's
+    // car is) or, for one with no entity of its own (a person in the crowd), a pose fed every frame. Its rig is its own:
+    // watching someone never moves the player's chase arm, and a new target starts behind them.
+    void watchEntity(Entity e) {
+        if (e != watched_ || watchedPose_) watch_.orbitYaw = 0;
+        watched_ = e;
+        watchedPose_ = false;
+    }
+    void watchPose(const Vec3& position, Real headingDegrees) {
+        if (!watchedPose_) watch_.orbitYaw = 0;
+        watched_ = Entity{};
+        watchedPose_ = true;
+        watchPos_ = position;
+        watchYaw_ = headingDegrees;
+    }
+    void stopWatching() {
+        watched_ = Entity{};
+        watchedPose_ = false;
+    }
+    bool watching() const { return watched_.valid() || watchedPose_; }
+    // How the watch frames what it follows: the arm (and its zoom range), the aim's height above the target, the tilt.
+    void setWatchFraming(Real distance, Real minDistance, Real maxDistance, Real aimHeight, Real pitch) {
+        watch_.distance = distance;
+        watch_.minDistance = minDistance;
+        watch_.maxDistance = maxDistance;
+        watch_.targetHeight = aimHeight;
+        watch_.orbitPitch = pitch;
+    }
+
     // For the camera panel (and future pose sources): request a view switch
     // (validity is re-checked next update; an invalid handle means the editor)
     // and place a camera at the current editor framing.
@@ -111,6 +142,15 @@ private:
     FollowCameraController follow;
     Entity followTarget;        // valid => chase this entity (vehicle), overrides all
     Entity followSeen_;         // ...as it was last update: a change is a camera switch (the TAA history goes, ADR-0661)
+    // the watch (watchEntity / watchPose): its own rig of the same kind
+    FollowCameraController watch_;
+    Entity watched_;
+    bool watchedPose_ = false;
+    Vec3 watchPos_;
+    Real watchYaw_ = 0;
+    bool watchSeen_ = false;    // watching as of last update (a change is a camera switch)
+    // the chase: put `rig` on a target at `pos` heading `yawDeg`, with this frame's look and zoom, into the view
+    void chase(FrameContext& ctx, FollowCameraController& rig, const Vec3& pos, Real yawDeg);
     CameraController* active = &orbit;
     bool flyActive = false;
     bool freeLook = false;      // detached freecam: mouse looks without a button

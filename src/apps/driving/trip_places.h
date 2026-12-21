@@ -100,12 +100,23 @@ struct TripPlacing {
 TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId car, uint32_t vehicleClass, Real gap,
                             uint32_t seed, PersonId person, uint32_t& draw, uint32_t maxTries);
 
-// PUT A CAR DOWN PART-WAY ALONG ITS ROUTE (ADR-0518; a bus raised mid-leg, ADR-0574): the route from `from` to `to` for
-// `vehicleClass`, the point `fractionDone` of its length along it, standing there when `roomFor` has `gap` round it;
-// else `step` metres further on, `tries` places in all. False: no route, or no room at any of them. The car must not
-// already be placed.
-bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to,
-                 Real fractionDone, Real step, Real gap, int tries);
+// ---- THE FAR TIER: A VEHICLE ON THE CLOCK (ADR-0747) ----------------------------------------------------------------
+// A vehicle nobody watches is off the road, and a clock says how much of its leg is done: a household car whose driver
+// is far (ADR-0516, the brain's clock), a bus running its timetable far (ADR-0574, the line's clock). What the clock is
+// differs; how such a vehicle is drawn and how it is put back on the road do not, and are these two, for both.
+//
+// DRAWN: `done` (0..1) of the way along its leg's route -- the point on the path it is on there (a lane, or a turn's
+// connector), and the way that path runs there. False: no route (it is not drawn moving; it stays where it was), or the
+// lane graph is not the one it was found on.
+bool poseOnClock(const Route& route, const engine::LaneGraph& roads, Real done, engine::Vec2& at, engine::Vec2& heading);
+
+// RAISED: put on the road `done` of the way along the route from `from` to `to` for `vehicleClass`, standing there when
+// `roomFor` has kRaiseGap round it, else kRaiseStep metres further on, kRaiseTries places in all. False: no route, or no
+// room at any of them (it stays on the clock, and is tried again). The car must not already be placed.
+constexpr Real kRaiseStep = 10.0;   // m on along the route between tries
+constexpr Real kRaiseGap = 3.0;     // m clear of any other car, ahead and behind
+constexpr int kRaiseTries = 5;
+bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to, Real done);
 
 // SEND A PLACED CAR SOMEWHERE: a trip for `person` to a place picked in the part the car's front is on, picking again
 // (Destination question, draws counted as above) while the trip is refused, at most `maxTries` picks. Each refusal for

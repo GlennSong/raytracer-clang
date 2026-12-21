@@ -10,13 +10,11 @@
 // What a driver knows of the thing ahead of it is a THING AHEAD: how far along its way, how fast it moves along it, how
 // far to the side of its line it is and how wide.
 //
-// WHO ANSWERS:
-//   - a MIDDLE car (a lane car): the driving, from the things the host says stand on the roads this tick (RoadThing, one
-//     list the world writes to: Driving::setThingsOnRoad). Each is looked for along the car's own way ahead
-//     (findThingAhead): a thing whose middle is closer to the car's line than the two half widths and a clearance is in
-//     its way.
-//   - a NEAR car (a physics car the host carries): the host, from physics: a box the car's width swept along the line it
-//     means to drive (Driving::seeAhead, before the tick). Physics also says whether there is room to go round it.
+// WHO ANSWERS: the driving, for every car it drives, from the things the host says stand on the roads this tick
+// (RoadThing, one list the world writes to: Driving::setThingsOnRoad). Each is looked for along the car's own way ahead
+// (findThingAhead): a thing whose middle is closer to the car's line than the two half widths and a clearance is in its
+// way. (The near tier's physics cars, which the host answered for by a swept box -- Driving::seeAhead -- went with
+// ADR-0716: a car is a physics car only once the player takes it, and then it has left the driving.)
 //
 // WHAT A DRIVER DOES WITH IT is the rule set's (rules/lab.lua): the facts below, the action `horn` and the intentions
 // `pass` (swerve) and `way` (another), registered here (registerThingAnswers). The move step acts on them
@@ -53,6 +51,9 @@ struct RoadThing {
     // walk signal to change is not about to cross: the world says nothing of them.
     uint32_t crosswalk = engine::kNoIndex;
     bool onCrosswalk = false;
+    // SOMEONE, not something: a walker or the player, who moves on by themselves. A crate, a road block or a car left
+    // standing does not (thing_stays).
+    bool person = false;
 };
 
 // ---- PEOPLE ON CROSSWALKS (ADR-0452) ----------------------------------------------------------------------------------
@@ -96,6 +97,7 @@ struct ThingAhead {
     Real moves = 0;        // how fast it moves at all (m/s): a person crossing moves, though not along my way
     Real side = 0;         // its middle's distance from my line (m; + toward the kerb side)
     Real halfAcross = 0;   // how far it reaches either side of its middle (m)
+    bool person = false;   // someone (RoadThing::person; a near car: the character it hit), not something
     engine::PathId path;   // the path it stands on (another way goes round that)
     // ROOM TO GO ROUND IT: worked out with the thing (a lane car: by the lane's width; a near car: by physics), and the
     // sideways offset from my line that clears it (+ toward the kerb side).
@@ -213,6 +215,10 @@ constexpr const char* kFactThingStop = "thing_stop";       // place: where I sto
                                                            // at the line of a junction beyond which it leaves me no room)
 constexpr const char* kFactThingSpeed = "thing_speed";     // m/s: how fast it moves along my way
 constexpr const char* kFactThingStood = "thing_stood";     // s: how long it has stood still in my way (0 moving)
+// yes/no: the thing in my way stands still and will not move by itself -- something, not someone: a crate, a road block,
+// a car nobody drives (a wreck, a car left in the lane) -- or someone standing who did not move when I sounded my horn.
+// A driver acts on it at once (Glenn, 2026-12-14: no artificial waits; ADR-0708, ADR-0710). Someone moving moves on.
+constexpr const char* kFactThingStays = "thing_stays";
 constexpr const char* kFactRoomToPass = "room_to_pass";    // yes/no: there is room to go round it
 constexpr const char* kFactWaited = "waited_for_it";       // s: how long I have stood behind it (0 moving)
 constexpr const char* kFactCrosswalkPerson = "person_at_crosswalk";   // yes/no: someone on, or about to step on, a
@@ -237,6 +243,7 @@ struct ThingView {
     ThingAhead thing;
     Real stood = 0;
     Real waited = 0;
+    bool honkedAt = false;   // I have sounded my horn at it (and it is still the thing in my way)
     Real standOff = 0;
     // The nearest junction line ahead and the end of that junction's box beyond it (m from my front; < 0: none): a thing
     // just beyond a junction that leaves no room for me past the box is stopped for at the line.

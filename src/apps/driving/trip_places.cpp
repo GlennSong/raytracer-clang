@@ -109,20 +109,31 @@ bool roomFor(const engine::LaneGraph& roads, const PathLists& lists, const PathP
     return carsOnStretch(lists, front.path, rear - gap, front.along + gap).empty();
 }
 
-bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to,
-                 Real fractionDone, Real step, Real gap, int tries) {
+bool putCarAlong(Driving& driving, CarId car, uint32_t vehicleClass, const PathPoint& from, const PathPoint& to, Real done) {
     const engine::LaneGraph* roads = driving.roads();
     if (!roads || vehicleClass >= driving.vehicleClasses().size()) return false;
     const Route route = driving.routeBetween(vehicleClass, from, to);
     if (!route.found) return false;
     const Real length = driving.vehicleClasses().at(vehicleClass).length;
-    const Real first = std::clamp(fractionDone, Real(0), Real(1)) * route.metres;
-    for (int k = 0; k < tries; ++k) {
+    const Real first = std::clamp(done, Real(0), Real(1)) * route.metres;
+    for (int k = 0; k < kRaiseTries; ++k) {
         PathPoint at;
-        if (!pointAlong(route, *roads, first + step * static_cast<Real>(k), at)) return false;
-        if (roomFor(*roads, driving.pathLists(), at, length, gap) && driving.placeCar(car, vehicleClass, at)) return true;
+        if (!pointAlong(route, *roads, first + kRaiseStep * static_cast<Real>(k), at)) return false;
+        if (roomFor(*roads, driving.pathLists(), at, length, kRaiseGap) && driving.placeCar(car, vehicleClass, at)) return true;
     }
     return false;
+}
+
+bool poseOnClock(const Route& route, const engine::LaneGraph& roads, Real done, engine::Vec2& at, engine::Vec2& heading) {
+    PathPoint p;
+    if (!route.found) return false;
+    const Real metres = std::clamp(done, Real(0), Real(1)) * route.metres;
+    if (!pointAlong(route, roads, metres, p) || p.path.index >= roads.paths.size()) return false;
+    const Real len = roads.paths[p.path.index].length;
+    at = roads.pointAt(p.path, p.along);
+    const engine::Vec2 ahead = roads.pointAt(p.path, std::min(len, p.along + 1)) - roads.pointAt(p.path, std::max(Real(0), p.along - 1));
+    if (ahead.length() > engine::kSamePoint) heading = ahead;   // (a path of no length there: the heading it had)
+    return true;
 }
 
 TripPlacing putCarSomewhere(Driving& driving, const TripPlaces& places, CarId car, uint32_t vehicleClass, Real gap,

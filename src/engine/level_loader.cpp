@@ -118,6 +118,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <set>
 #include <memory>
 #include <unordered_map>
 #include <array>
@@ -266,14 +267,10 @@ static void readCityMarkers(const json& cs, const std::string& levelPath, CitySi
     // A CROWD MADE FROM THE ROADS (ADR-0446): the file under assets/scripts that says what to make
     // THE CITY'S OWN HOUSEHOLDS, RUN BY THE BRAIN (ADR-0490): how many of their people
     cfg.brainPeople = std::max(-1, cs.value("brainPeople", -1));   // (every household, unless the level says: ADR-0499)
+    if (cs.contains("brainHouseholds") && cs["brainHouseholds"].is_array())
+        for (const auto& k : cs["brainHouseholds"]) if (k.is_string()) cfg.brainHouseholds.push_back(k.get<std::string>());
     cfg.drivableSpacesOnly = cs.value("drivableSpacesOnly", false);
-    if (cs.contains("near") && cs["near"].is_object()) {   // the near tier (ADR-0448)
-        const json& n = cs["near"];
-        cfg.near.cap = n.value("cap", 0);
-        cfg.near.enter = n.value("enter", 0.0);
-        cfg.near.leave = std::max(cfg.near.enter, n.value("leave", 0.0));
-        cfg.near.perStep = n.value("per_step", 0);
-    }
+    cfg.followOnLoad = cs.value("followOnLoad", false);
 }
 
 
@@ -4906,6 +4903,8 @@ bool LevelLoader::load(const std::string& path,
                 }
                 if (lb.pavedLot.size() >= 3) sealedLotPolys->push_back(lb.pavedLot);
                 if (lb.plan.size() >= 3) sealedLotPolys->push_back(lb.plan);
+                // a building lot's paving: a house's driveway and front walk (ADR-0731)
+                for (const engine::Poly2& sp : lb.sealed) if (sp.size() >= 3) sealedLotPolys->push_back(sp);
             }
             // BLOCK GRADING CASCADE (ADR-0075 P2, re-enabled roads-v2.1 R4):
             // the old attempt extracted faces from the GRAPH (none on a
@@ -6442,7 +6441,8 @@ bool LevelLoader::load(const std::string& path,
         cfg.pedDemoteRadius = cs.value("pedDemoteRadius", cfg.pedDemoteRadius);
         cfg.localHz = cs.value("localHz", cfg.localHz);
         cfg.adaptiveRate = cs.value("adaptiveRate", cfg.adaptiveRate);
-        cfg.carsPerLaneKm = cs.value("carsPerLaneKm", cfg.carsPerLaneKm);
+        // (carsPerLaneKm: ADR-0730, the density of cars with nobody in them, is gone; a level that still sets it loads as
+        //  before and nothing reads it)
         cfg.pedsPerKm = cs.value("pedsPerKm", cfg.pedsPerKm);
         cfg.maxAmbient = cs.value("maxAmbient", cfg.maxAmbient);
         cfg.nearTarget = cs.value("nearTarget", cfg.nearTarget);
@@ -6920,6 +6920,166 @@ bool LevelLoader::load(const std::string& path,
                              << " ground tiles (" << all.groups << " groups, " << all.transforms << " transforms); one at " << first.x << " " << first.y << " " << first.z;
                 }
             }
+            {   // THE LOTS' DRIVEWAYS (ADR-0731), stated to the level's built road model: each finds its street there, and
+                // no kerb space is left across its entrance. Added to any a city loaded before this one stated.
+                std::shared_ptr<engine::RoadModel> model;
+                world.each<engine::LevelRoadModel>([&](Entity, engine::LevelRoadModel& m) { if (!model) model = m.builtCity(); });
+                std::size_t mine = 0;
+                if (model) {
+                    std::vector<engine::ModelDriveway> all = model->driveways;
+                    for (const engine::LotBuilding& lb : grown.lots)
+                        for (const engine::LotBuilding::Driveway& dw : lb.driveways) {
+                            engine::ModelDriveway d;
+                            d.stall = dw.stall;
+                            d.inward = dw.inward;
+                            d.mouth = dw.mouth;
+                            d.width = dw.width;
+                            d.site = lb.site;
+                            d.garage = dw.garage;
+                            all.push_back(d);
+                            ++mine;
+                        }
+                    // A CAR PARK'S STALLS (sculptCarPark's areas: each "car_bay", nose in along its axis, and the
+                    // "car_gate" where its drive meets the street edge, axis out): each stall a shared driveway reached
+                    // through the gate, along the cross aisle behind the street edge, and up its own aisle.
+                    // where a person getting out beside a stall joins the walks: the nearest of its lot's own paths to the
+                    // aisle beside it, within an aisle's width (none: joined by position)
+                    auto lotPathNear = [](const engine::LotBuilding& lb, Vec2 at) {
+                        engine::StatedFrontage f;
+                        Real best = engine::kCarParkAisle;
+                        for (const engine::ModelWalkway& w : lb.walkways) {
+                            if (w.id.empty() || w.line.size() < 2) continue;
+                            const engine::PolylineNearest near = engine::nearestOnPolyline(at, w.line);
+                            if (!(near.dist < best)) continue;
+                            best = near.dist;
+                            Real along = 0;
+                            for (std::size_t s = 0; s < near.seg; ++s) along += (w.line[s + 1] - w.line[s]).length();
+                            along += (w.line[near.seg + 1] - w.line[near.seg]).length() * near.t;
+                            f = engine::StatedFrontage();
+                            f.walkway = w.id;
+                            f.along = along;
+                        }
+                        return f;
+                    };
+                    std::size_t carParks = 0, parkStalls = 0;
+                    constexpr Real kToSidewalk = 1.3;   // (the gate's middle is the lot's edge: the mouth the sidewalk's)
+                    for (const engine::LotBuilding& lb : grown.lots) {
+                        const engine::LotBuilding::Area* gate = nullptr;
+                        for (const engine::LotBuilding::Area& a : lb.areas)
+                            if (a.kind == "car_gate") gate = &a;
+                        if (!gate || gate->axis.length() < 1e-6) continue;
+                        const Vec2 out = normalize(gate->axis), in = Vec2() - out, across(-in.y, in.x);
+                        // the cross aisle's middle: half an aisle short of the nearest stall row's front
+                        Real feeder = 1e30;
+                        for (const engine::LotBuilding::Area& a : lb.areas)
+                            if (a.kind == "car_bay") feeder = std::min(feeder, dot(a.center - gate->center, in) - a.halfW - engine::kCarParkAisle * 0.5);
+                        if (feeder > 1e29) continue;
+                        feeder = std::max(feeder, Real(1.5));
+                        const Vec2 inGate = gate->center + in * feeder;
+                        ++carParks;
+                        for (const engine::LotBuilding::Area& a : lb.areas) {
+                            if (a.kind != "car_bay" || a.axis.length() < 1e-6) continue;
+                            const Vec2 nose = normalize(a.axis);
+                            const Vec2 aisle = a.center - nose * (a.halfL + engine::kCarParkAisle * 0.5);   // where its car turns in off the aisle
+                            engine::ModelDriveway d;
+                            d.stall = a.center;
+                            d.inward = nose;
+                            d.mouth = gate->center + out * kToSidewalk;
+                            d.width = 6.0;   // (two ways through the gate)
+                            d.site = lb.site;
+                            d.shared = true;
+                            d.via = {gate->center, inGate, inGate + across * dot(aisle - inGate, across), aisle};
+                            // on foot: the nearest of the lot's own paths to the aisle beside the stall (its aisle path)
+                            d.walkAt = lotPathNear(lb, aisle);
+                            all.push_back(d);
+                            ++mine;
+                            ++parkStalls;
+                        }
+                    }
+                    if (carParks > 0) LOG_INFO << "[roads] car parks: " << carParks << " with " << parkStalls << " stalls, shared";
+                    // A PARKING GARAGE'S STALLS (ADR-0736): every stall on every deck a shared driveway, its way in from
+                    // the portal up the ramps (garageWaysOf: the layout its decks are drawn and collide from), each point
+                    // at its height; on foot, the lot's path along the ground floor's aisle beneath it
+                    std::size_t garages = 0, garageStalls = 0;
+                    for (const engine::LotBuilding& lb : grown.lots)
+                        for (const engine::BuildingUnit& u : lb.units) {
+                            if (!u.params.parkingDecks || u.plan.size() < 3) continue;
+                            Vec2 portal, out;
+                            std::vector<engine::GarageWay> ways;
+                            if (!engine::garageWaysOf(u.plan, u.params, lb.baseY, portal, out, ways) || ways.empty()) continue;
+                            ++garages;
+                            for (const engine::GarageWay& gw : ways) {
+                                engine::ModelDriveway d;
+                                d.stall = gw.stall;
+                                d.stallY = gw.y;
+                                d.headroom = gw.headroom;
+                                d.inward = gw.face;
+                                d.mouth = portal + out * kToSidewalk;
+                                d.width = 6.0;
+                                d.site = lb.site;
+                                d.shared = true;
+                                for (const Vec3& q : gw.via) {
+                                    d.via.push_back(Vec2(q.x, q.z));
+                                    d.viaY.push_back(q.y);
+                                }
+                                d.walkAt = lotPathNear(lb, d.via.back());
+                                all.push_back(d);
+                                ++mine;
+                                ++garageStalls;
+                            }
+                        }
+                    if (garages > 0) LOG_INFO << "[roads] parking garages: " << garages << " with " << garageStalls << " stalls on their decks, shared";
+                    const std::size_t before = model->driveways.size();
+                    if (mine > 0) {
+                        const std::size_t kept = model->stateDriveways(std::move(all));
+                        LOG_INFO << "[roads] driveways: " << mine << " grown on this city's lots; the road model holds " << kept
+                                 << " (each on a street, its entrance kept clear of kerb spaces)";
+                        for (std::size_t i = 0; i < model->driveways.size() && i < 3; ++i)
+                            LOG_INFO << "[roads]   driveway " << i << ": stall " << model->driveways[i].stall.x << " "
+                                     << model->driveways[i].stall.y << ", mouth " << model->driveways[i].mouth.x << " "
+                                     << model->driveways[i].mouth.y;
+                        // THE DROPPED KERB at each entrance: a concrete ramp in the gutter from the road up to the
+                        // sidewalk's top, the entrance's width, drawn and solid (a player's car rolls up it). The
+                        // sidewalk slab stands kSidewalkLift over the deck (deck_mesh.h); the ramp's toe 0.7 m out.
+                        constexpr Real kRampLift = 0.12, kRampReach = 0.7;
+                        std::size_t ramps = 0;
+                        std::set<std::pair<Real, Real>> ramped;   // (a car park's stalls share one gate: one ramp)
+                        for (std::size_t i = before; i < model->driveways.size(); ++i) {
+                            const engine::ModelDriveway& dw = model->driveways[i];
+                            if (!ramped.insert({dw.mouth.x, dw.mouth.y}).second) continue;
+                            const engine::RoadFrontage f = model->frontageOn(dw.street, dw.station, dw.dir);
+                            if (!f.valid()) continue;
+                            const Vec2 kerb = f.on + f.towards * f.section->carriagewayHalfWidth();
+                            const Vec2 toe = kerb - f.towards * kRampReach, t(-f.towards.y, f.towards.x);
+                            Real y = 0;
+                            if (!model->streetHeightAt(dw.street, kerb, y)) continue;
+                            const Real hw = (dw.to - dw.from) * 0.5;
+                            const Vec2 c[4] = {kerb - t * hw, kerb + t * hw, toe + t * hw, toe - t * hw};
+                            const Real top[4] = {y + kRampLift + 0.005, y + kRampLift + 0.005, y + 0.008, y + 0.008};
+                            Vec3 foot[4], head[4];
+                            for (int k = 0; k < 4; ++k) {
+                                foot[k] = Vec3(c[k].x, y - 0.06, c[k].y);
+                                head[k] = Vec3(c[k].x, top[k], c[k].y);
+                            }
+                            engine::RenderMesh ramp;
+                            engine::MeshBuilder::emitBlock(ramp, foot, head, Vec3(0.66, 0.65, 0.62));
+                            buildingsMc.append(ramp);
+                            InstanceGroup g;
+                            g.mesh = assets.acquireMesh(ramp, "roads:dropped_kerb:" + std::to_string(i));
+                            g.material.albedo = Vec3(1, 1, 1);
+                            g.material.roughness = 0.85f;
+                            g.transforms.push_back(Mat4());
+                            g.boundsCenter = Vec3(kerb.x, y, kerb.y);
+                            g.boundsRadius = hw + 1.0;
+                            g.drawDistance = 250.0;
+                            g.drawClass = engine::DrawClass::Furniture;
+                            world.add<InstanceGroup>(world.create(), g);
+                            ++ramps;
+                        }
+                        LOG_INFO << "[roads] dropped kerbs: " << ramps << " driveway entrances";
+                    }
+                }
+            }
             {   // THE GROWN LOTS by recipe, boxed (ADR-0359): what `frame lot` and `lots?` find
                 engine::LotSites ls;
                 for (const engine::LotBuilding& lb : grown.lots) {
@@ -7048,7 +7208,9 @@ bool LevelLoader::load(const std::string& path,
                     // exterior draws them, the parapets standing, the top cut through over the core's stairs
                     // (the roof exit). Strips and compounds keep the one prism.
                     bool tiered = false;
-                    if (!garage && units.size() == 1) {
+                    std::size_t ownUnits = 0;   // (a house's garage is a unit of its own, walled on its own below)
+                    for (const engine::BuildingUnit& u : units) ownUnits += u.recipe != "house_garage";
+                    if (!garage && ownUnits == 1) {
                         const engine::BuildingUnit& u = units.front();
                         // The core's shafts cut every setback deck; the stairs' shafts cut the roof where
                         // the core reaches it.
@@ -7068,6 +7230,13 @@ bool LevelLoader::load(const std::string& path,
                         buildingsMc.vertices, buildingsMc.indices, lb.plan,
                         base, top, lb.baseY + 0.05, doorCuts,
                         lb.baseY - lb.groundY);
+                    // A HOUSE'S GARAGE (ADR-0731): a unit outside the lot's plan, its own prism at its own height, its bay
+                    // the gap a car drives in by
+                    for (const engine::BuildingUnit& u : units)
+                        if (u.recipe == "house_garage" && u.plan.size() >= 3)
+                            engine::appendBuildingPrism(buildingsMc.vertices, buildingsMc.indices, u.plan, u.baseY - 0.3,
+                                                        u.baseY + u.params.groundHeight + 0.2, u.baseY + 0.05, doorCuts,
+                                                        u.baseY - lb.groundY);
                     // WHAT STANDS ON THE ROOF collides (the tanks, the HVAC, the masts' bases, a lantern, a screen's
                     // ring): the items the grow recorded, walled on the deck they stand on.
                     for (const engine::BuildingUnit& u : units)
@@ -7085,7 +7254,7 @@ bool LevelLoader::load(const std::string& path,
                     for (const engine::BuildingUnit& u : units) {
                         cityB.records.push_back({u.plan, u.baseY, lb.groundY,
                                                  lb.height, u.params, u.doors,
-                                                 u.enterable, lb.recipe,
+                                                 u.enterable, u.recipe.empty() ? lb.recipe : u.recipe,
                                                  lb.type, lb.district});
                         cityB.records.back().beacons = u.beacons;
                         cityB.records.back().roof = u.roof;
@@ -8281,11 +8450,11 @@ bool LevelLoader::load(const std::string& path,
                     g_loadedScriptFiles.push_back(sp);
             }
 #endif
-            // THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): stop, give-way, do-not-enter and one-way signs, in a
-            // level that asks for them (citysim.controlSigns; agent_lab first) and whose road file states its controls.
-            // Placed with the furniture, after the signal poles and before what gives way to them.
-            const bool controlSignsWanted = modelFurniture && root.contains("citysim") && root["citysim"].is_object() &&
-                                            root["citysim"].value("controlSigns", false);
+            // THE SIGNS THAT FOLLOW FROM THE ROAD'S FACTS (ADR-0424): stop, give-way, do-not-enter and one-way signs, in
+            // every city level whose road file states its controls (ADR-0698: they were drawn only where a level asked,
+            // agent_lab, while the cars obeyed the controls everywhere). Placed with the furniture, after the signal
+            // poles and before what gives way to them.
+            const bool controlSignsWanted = modelFurniture && root.contains("citysim") && root["citysim"].is_object();
 #ifdef RT_ROADS_LANES
             std::vector<CityControlSigns> controlSigns;
 #endif
@@ -8414,6 +8583,37 @@ bool LevelLoader::load(const std::string& path,
                         clearRoomForSigns(planned, controlSigns);
                     }
 #endif
+                    // A DRIVEWAY'S ENTRANCE IS KEPT CLEAR (ADR-0731): no street tree, lamp or kerb prop where a car
+                    // crosses the kerb into a house's driveway
+                    if (furnitureModel)
+                        if (const std::shared_ptr<engine::RoadModel> built = furnitureModel->builtCity(); built && !built->driveways.empty()) {
+                            const auto inEntrance = [&](const Vec3& p) {
+                                for (const engine::ModelDriveway& dw : built->driveways) {
+                                    const Vec2 out = dw.toStreet(), side(-out.y, out.x);
+                                    const Vec2 rel = Vec2(p.x, p.z) - dw.mouth;
+                                    const Real across = std::fabs(dot(rel, side)), ahead = dot(rel, out);
+                                    if (across < dw.width * 0.5 + 1.5 && ahead > -1.0 && ahead < 9.0) return true;
+                                }
+                                return false;
+                            };
+                            const std::size_t trees = planned.trees.size(), props = planned.props.size();
+                            planned.trees.erase(std::remove_if(planned.trees.begin(), planned.trees.end(),
+                                                               [&](const engine::StreetTree& t) { return inEntrance(t.base); }),
+                                                planned.trees.end());
+                            planned.props.erase(std::remove_if(planned.props.begin(), planned.props.end(),
+                                                               [&](const engine::KerbProp& k) { return inEntrance(k.base); }),
+                                                planned.props.end());
+                            std::size_t lamps = 0;
+                            for (std::size_t i = planned.lampBases.size(); i-- > 0;)
+                                if (inEntrance(planned.lampBases[i])) {
+                                    planned.lampBases.erase(planned.lampBases.begin() + static_cast<std::ptrdiff_t>(i));
+                                    if (i < planned.lampHeads.size()) planned.lampHeads.erase(planned.lampHeads.begin() + static_cast<std::ptrdiff_t>(i));
+                                    if (i < planned.lampStreets.size()) planned.lampStreets.erase(planned.lampStreets.begin() + static_cast<std::ptrdiff_t>(i));
+                                    ++lamps;
+                                }
+                            LOG_INFO << "[furniture] driveway entrances kept clear: " << (trees - planned.trees.size()) << " street trees, "
+                                     << lamps << " lamps, " << (props - planned.props.size()) << " kerb props not planted";
+                        }
                     return planned;
                 }();
             if (!fplan.unpoledApproaches.empty()) {

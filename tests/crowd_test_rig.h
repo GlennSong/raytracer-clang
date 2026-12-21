@@ -49,7 +49,7 @@ struct LoadedCrowd {
 // One number over the run's end state: the driving's own state hash, then every resident's brain record byte for byte
 // and their place to the centimetre, then every household car's place to the centimetre.
 inline uint64_t crowdHash(const citysim::CityBrain& b, const citysim::CitySim& sim, engine::World& world) {
-    uint64_t h = sim.drivingV2()->stateHash();
+    uint64_t h = sim.driving()->stateHash();
     const auto mix = [&](uint32_t v) { h = h * 1099511628211ull ^ engine::hashPair(static_cast<uint32_t>(h >> 32), v); };
     for (int who = 0; who < b.residentCount(); ++who) {
         const citysim::brain::AgentBrain& a = b.machine()->agent(static_cast<citysim::brain::AgentId>(who));

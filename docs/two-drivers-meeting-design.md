@@ -167,7 +167,15 @@ enough; what is new is facts and rules.
 a crash). Stand-offs are broken by habits (a long wait makes a driver bolder, seeded so it is not both at once);
 crashes are counted. Both are measured, and a bad count is fixed in the habits.
 
-## 7. How a decision is carried out (agreed with Glenn, 2026-11-16)
+## 7. How a decision is carried out (agreed with Glenn, 2026-11-16; replaced 2026-12-15, ADR-0716)
+
+> **Replaced (ADR-0716).** The physics car below was built (ADR-0447/0448) and then removed. Its record was written
+> from Jolt only within 4 m (`carriedAt`); past that the write was refused silently and the record froze, a phantom car
+> that walkers waited on for 45 minutes at ci_town's j29. Glenn: "we should have one source of truth". Now every driven
+> car is a lane car whose record is the only truth, with a kinematic box near the player; Jolt has a car only when the
+> player takes one (and it stops being driven), and a lane car the player's car strikes becomes a wreck where it
+> stands. The "off the road" case below was never built. The section is kept as the record of what was tried.
+
 
 **Deciding is the same near and middle.** About ten times a second the driver turns what it perceives into an
 INTENT: the line to follow (its lane's centre along its route, or an offset curve for a lane change or a swerve), how
@@ -291,7 +299,7 @@ Optional lane changes (the faster lane) and the far tier's clock queue and GPU c
 Settled (Glenn, 2026-11-16):
 - **The crash chance in the middle tier**: very low. Most unseen contacts go on; a rule-set number, starting at 1 in
   50. Every contact is still counted, crash or not.
-- **How long a wreck stays**: 10 game minutes to start (rule-set number).
+- **How long a wreck stays**: 30 game seconds (rule-set number `wreck_seconds`; 10 minutes until Glenn, 2026-12-14: "It should not be 10 min. Maybe 30s?").
 - **The order**: cars as ECS entities first (sitting 1).
 - **The pinned lab run**: needs no decision; it follows the standing rule (never re-pinned silently: old, new, why).
 

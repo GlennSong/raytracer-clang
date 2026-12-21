@@ -1487,14 +1487,14 @@ static void openFence(LotBuilding& g, BuildingMesh& kit, const OpenFrame& f, Rea
 }
 
 // THE CAR PARK: a surface lot off the street. A cross aisle along the street edge (the gate in its middle), aisles
-// running in from it, perpendicular stalls 2.5 x 5 m both sides of each aisle; asphalt, white stall lines, a hedge
+// running in from it, perpendicular stalls (kCarParkStallW x kCarParkStallL) both sides of each aisle; asphalt, white stall lines, a hedge
 // along the street and the sides, a lamp pole at each aisle's far end, a pay machine by the gate, trees in the
 // corners. Every stall is an area "car_bay" (axis: nose in), the gate an area "car_gate" (axis: out to the street):
 // the host makes them a garage the citysim's drivers park in, as it does a depot's bays. Type "depot" for the host:
 // paved and sealed, ground-relative, no place for the schedules.
 static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint32_t seed, std::vector<RenderMesh>* outParts) {
     if (!outParts || outParts->size() < kLotPartSlots) return false;
-    constexpr Real stallW = 2.5, stallL = 5.0, aisleW = 6.0, frontAisle = 6.0, verge = 1.4;
+    constexpr Real stallW = kCarParkStallW, stallL = kCarParkStallL, aisleW = kCarParkAisle, frontAisle = kCarParkAisle, verge = 1.4;
     OpenFrame f;
     if (!openFrameOf(poly, frontage, 0.8, stallL + aisleW + 2 * verge, frontAisle + 2 * stallW + verge, f)) return false;
     ProcRng rng(mix(seed, 0xCA7FA2Cu));
@@ -1546,6 +1546,22 @@ static bool sculptCarPark(LotBuilding& g, const Poly2& poly, Vec2 frontage, uint
                 ++stalls;
             }
         }
+    }
+    // THE WAY ON FOOT (Glenn, 2026-12-18: a driver who parked here was jumped 36 m to the pavement): paths for the
+    // walkers in from the gate, along the cross aisle and down the middle of each aisle, so someone getting out beside
+    // their car steps into the aisle and walks out through the gate (and back to it)
+    {
+        const Real yCross = f.y0 + verge + frontAisle * 0.5, yEnd = sy0 + nAlong * stallW - 0.5;
+        addPath(g, f.W(gx, yOut), f.W(gx, yCross), 1.5, kFootwayKind);
+        std::vector<Real> xs{gx};
+        for (int k = 0; k < nMod; ++k) {
+            const Real ac = single ? mx0 + aisleW * 0.5 : mx0 + k * module + module * 0.5;
+            xs.push_back(ac);
+            addPath(g, f.W(ac, yCross), f.W(ac, yEnd), 1.5, kFootwayKind, false);
+        }
+        std::sort(xs.begin(), xs.end());
+        for (std::size_t i = 1; i < xs.size(); ++i)
+            if (xs[i] - xs[i - 1] > 0.5) addPath(g, f.W(xs[i - 1], yCross), f.W(xs[i], yCross), 1.5, kFootwayKind, false);
     }
     {
         LotBuilding::Area ar;
@@ -2088,7 +2104,9 @@ static LotPathCounts stateLotPathsOn(std::vector<LotBuilding>& out, const LotRoa
     constexpr Real kPathEndsMeet = 0.8;       // two ends this near are one meeting point
     constexpr Real kTeeReach = 1.6;           // an end this near another path's middle tees into it (or half its width + 0.2)
     constexpr Real kTeeEdge = 0.02;           // ...and not within this fraction of that path's ends (an end meets there)
-    constexpr Real kPathStreetReach = 14.0;   // a loose end this near a street's centre line lands on its sidewalk
+    constexpr Real kPathStreetReach = 14.0;   // a loose end this near a street's centre line lands on its sidewalk ...
+    constexpr Real kPathPastSidewalk = 6.0;   // ... or this near its sidewalk's outer edge, on a wide street (a car park's
+                                              // gate 17.5 m from a boulevard's centre line, 2026-12-18)
     constexpr Real kDoorOnPathReach = 4.0;    // a door this near a path opens onto it ...
     constexpr Real kDoorFarFromStreet = 6.0;  // ... when it stands this far or more past the street's pavement
     constexpr Real kCrossStep = 0.5;          // a path is looked along at this spacing for a carriageway under it
@@ -2162,11 +2180,12 @@ static LotPathCounts stateLotPathsOn(std::vector<LotBuilding>& out, const LotRoa
             if (E.meets.onWalkway()) { ++n.onWalkway; continue; }
             if (mayReachStreet) {
                 const LotRoads::Found f = roads.nearestFrontable(q);
-                if (f.road >= 0 && strictlyBefore(f.distance, kPathStreetReach, kSamePoint)) {
+                const LotRoad* road = f.road >= 0 ? roads.roadOf(f) : nullptr;
+                const Real reach = std::max(kPathStreetReach, road ? road->halfWidth + road->sidewalk + kPathPastSidewalk : Real(0));
+                if (f.road >= 0 && strictlyBefore(f.distance, reach, kSamePoint)) {
                     E.meets = roads.frontageOf(f, q);
                     // a station past where that kerb's sidewalk runs (by a junction, nearer it than where a person steps
                     // off the kerb): stated at the kerb end when that is near; farther, the path meets no sidewalk there
-                    const LotRoad* road = roads.roadOf(f);
                     if (E.meets.onStreet() && road && !std::isnan(road->sidewalkFrom) && !std::isnan(road->sidewalkTo)) {
                         const Real lo = std::min(road->sidewalkFrom, road->sidewalkTo), hi = std::max(road->sidewalkFrom, road->sidewalkTo);
                         const Real kerbEnd = std::min(std::max(E.meets.station, lo), hi);
@@ -2277,6 +2296,8 @@ void sculptDoorWalks(const LotBuilding& b, const LotRoads& roads, Real sidewalkW
         }
 }
 
+// (a lot's pad stops lanesPadFalloff short of the sidewalk, feathered: a driveway is paved on over it, a little past)
+constexpr Real kDrivewayToSidewalk = 1.3;
 // YARD SCULPTING: a house lot earns a FRONT WALK from its door to the street
 // boundary, a clipped hedge along the front lot line (with a gap where the
 // walk crosses), and a back-yard tree spot or two.
@@ -2321,6 +2342,7 @@ void sculptYard(LotBuilding& b, const Poly2& lotPoly, const Poly2& house,
         RenderMesh& path = (*outParts)[drapedSlot(PartId::Path)];
         Vec2 perp(-f.y, f.x);
         const Real hw = 0.55;
+        b.sealed.push_back(Poly2{door - perp * hw, door + perp * hw, walkEnd + perp * hw, walkEnd - perp * hw});   // (no grass on it)
         const int segs = std::max(1, static_cast<int>(std::ceil(tExit / 1.0)));
         for (int s = 0; s < segs; ++s) {
             Vec2 q0 = door + f * (tExit * s / segs);
@@ -2334,8 +2356,53 @@ void sculptYard(LotBuilding& b, const Poly2& lotPoly, const Poly2& house,
                 Vec3(0, 1, 0), Vec3(0.72, 0.70, 0.65));
         }
     }
+    // THE DRIVEWAY (ADR-0731): paved from the back of its stall to just past the lot's edge (over the pad's feather to the
+    // sidewalk), ground-relative like the walk, a joint every metre; sealed (no grass on it). The kerb it meets is
+    // dropped at load from the road model's entrance (RoadModel::stateDriveways), not here: the street is not the lot's.
+    // ITS MOUTH ON THE LOT'S OWN STREET EDGE: the house was placed inside the buildable site, a few metres in from the
+    // lot line; the driveway runs on to the lot line itself, and over the pad's feather to the sidewalk's back edge
+    for (LotBuilding::Driveway& dw : b.driveways) {
+        const Vec2 out = Vec2() - dw.inward;
+        Real tExit = -1;
+        for (std::size_t i = 0; i < lotPoly.size(); ++i) {
+            const Vec2& a = lotPoly[i];
+            const Vec2 d = lotPoly[(i + 1) % lotPoly.size()] - a;
+            const Real den = cross(out, d);
+            if (std::fabs(den) < 1e-9) continue;
+            const Real t = cross(a - dw.stall, d) / den, u = cross(a - dw.stall, out) / den;
+            if (t > 0.2 && u >= 0 && u <= 1) tExit = std::max(tExit, t);
+        }
+        if (tExit > 0) dw.mouth = dw.stall + out * (tExit + kDrivewayToSidewalk);
+    }
+    const auto onDriveway = [&](Vec2 p, Real margin) {
+        for (const LotBuilding::Driveway& dw : b.driveways) {
+            const Vec2 back = dw.stall + dw.inward * 2.7;
+            if (distToSegment(p, back, dw.mouth) < dw.width * 0.5 + margin) return true;
+        }
+        return false;
+    };
+    for (const LotBuilding::Driveway& dw : b.driveways) {
+        RenderMesh& pave = (*outParts)[drapedSlot(PartId::Path)];
+        const Vec2 out = Vec2() - dw.inward;                 // toward the street
+        const Vec2 side(-out.y, out.x);
+        const Real hw = dw.width * 0.5;
+        // from the back of an open stall, or from a garage's door (its own floor is inside)
+        const Vec2 from = dw.garage > 0 ? dw.stall - dw.inward * dw.garage : dw.stall + dw.inward * 2.7, to = dw.mouth;
+        const Real len = (to - from).length();
+        const int segs = std::max(1, static_cast<int>(std::ceil(len / 1.0)));
+        const Vec3 col(0.60, 0.59, 0.56);
+        for (int k = 0; k < segs; ++k) {
+            const Vec2 q0 = from + (to - from) * (static_cast<Real>(k) / segs);
+            const Vec2 q1 = from + (to - from) * (static_cast<Real>(k + 1) / segs);
+            MeshBuilder::emitQuad(pave, Vec3(q0.x - side.x * hw, 0.05, q0.y - side.y * hw),
+                                  Vec3(q0.x + side.x * hw, 0.05, q0.y + side.y * hw),
+                                  Vec3(q1.x + side.x * hw, 0.05, q1.y + side.y * hw),
+                                  Vec3(q1.x - side.x * hw, 0.05, q1.y - side.y * hw), Vec3(0, 1, 0), col);
+        }
+        b.sealed.push_back(Poly2{from - side * hw, from + side * hw, to + side * hw, to - side * hw});
+    }
     // The front HEDGE: clipped boxes along the street-facing lot edge, a gap
-    // where the walk crosses. Roughly half the houses keep one.
+    // where the walk crosses (and the driveway). Roughly half the houses keep one.
     if (rng.next() < 0.55) {
         BuildingMesh kit;
         const Vec3 up(0, 1, 0);
@@ -2363,6 +2430,7 @@ void sculptYard(LotBuilding& b, const Poly2& lotPoly, const Poly2& house,
             for (int k = 0; k < n; ++k) {
                 Vec2 hc = a + dir * (0.8 + 2.0 * k + 1.0) - nrm * 0.6;
                 if (distToSegment(hc, door, walkEnd) < 1.4) continue;   // walk gap
+                if (onDriveway(hc, 1.0)) continue;                       // driveway gap
                 if (!pointInPolygon(lotPoly, hc)) continue;
                 Vec3 t3(dir.x, 0, dir.y), n3(nrm.x, 0, nrm.y);
                 // Bedded 5 cm: ground-relative, so the base sits in the grass
@@ -2386,6 +2454,7 @@ void sculptYard(LotBuilding& b, const Poly2& lotPoly, const Poly2& house,
         if (dot(tp - hc, f) > 0) continue;               // not the front yard
         if (inner.size() < 3 || !pointInPolygon(inner, tp)) continue;
         if (pointInPolygon(house, tp)) continue;
+        if (onDriveway(tp, 1.5)) continue;
         b.treeSpots.push_back(Vec3(tp.x, rng.in(0.8, 1.2), tp.y));
     }
 }
@@ -4368,6 +4437,48 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 bigBoxCentres.push_back(centroid(foot));
             }
         }
+        // A WHOLE BLOCK AS A PARKING GARAGE (ADR-0736): where a district's lots are too small for a garage of their own
+        // (an old town's terraces, 10 x 12 m), open_lots.lua's share of its blocks is one garage for the quarter's
+        // cars, rolled from the block's own dice, where the garage's layout (garageWaysOf) fits the block facing its
+        // longest street edge
+        if (p.openLots && outParts && !(lots.size() == 1 && (lots.front().wholeBlock || lots.front().bigBox))) {
+            const OpenLotBook& book = openLotBook();
+            const std::map<std::string, Real>::const_iterator share = book.garageBlockShare.find(districtName(bf.tag));
+            ProcRng gRng(mix(bf.pp.seed, 0x6a7a6eB1u));
+            bool ok = share != book.garageBlockShare.end() && gRng.next() < share->second && !padOnCarriageway(foot);
+            for (std::size_t i = 0; i < foot.size() && ok && nearFreeway; ++i) if (nearFreeway(foot[i])) ok = false;
+            if (ok && p.trackKeepOut && p.trackKeepOut(foot)) ok = false;
+            Vec2 front(0, 0);
+            Real longest = -1;
+            const Real sgn = signedArea(foot) >= 0 ? Real(1) : Real(-1);
+            for (std::size_t i = 0; i < foot.size() && ok; ++i) {
+                const Vec2 a = foot[i], c = foot[(i + 1) % foot.size()];
+                if (bf.pp.isFrontage && !bf.pp.isFrontage(a, c)) continue;
+                const Vec2 d = c - a;
+                const Real len = d.length();
+                if (len > longest && len > Real(1e-6)) {
+                    longest = len;
+                    front = Vec2(d.y, -d.x) * (sgn / len);
+                }
+            }
+            if (ok && longest > 0) {
+                BuildingRecipe gr = architectGarage(gRng.bits(), 40.0, std::fabs(area(foot)));
+                gr.params.faceDir = Vec3(front.x, 0, front.y);
+                Vec2 portal, outward;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(foot, gr.params, 0, portal, outward, ways) && ways.size() >= kGarageFewestStalls) {
+                    Lot whole;
+                    whole.footprint = foot;
+                    whole.area = std::fabs(area(foot));
+                    whole.wholeBlock = true;
+                    whole.garage = true;
+                    whole.frontage = front;
+                    whole.district = lots.empty() ? 0 : lots.front().district;
+                    lots.clear();
+                    lots.push_back(std::move(whole));
+                }
+            }
+        }
         // THE BUS DEPOT (Glenn, 2026-10-08: "There should probably be a dedicated bus depot they return to at end of
         // day"): out at the edge of town, an industrial or commercial block -- 48 m and more across, near-flat -- may be
         // the buses' yard: rows of bus bays, a maintenance shed at the back, a fence round it (sculptBusDepot). One in
@@ -5087,11 +5198,43 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
         // (a lot that is already something -- a big-box block's store, a campus's halls, a bus depot, a car park -- is
         // no candidate: the planner picked the biggest lots, and a landmark it put on one was lost, not moved; a beach
         // town's market hall and police post went to its car-park blocks)
+        // CAR PARKS AROUND TOWN (ADR-0732): open_lots.lua's share of each district's lots on a street, of a car park's
+        // size, rolled lot by lot from the lot's own dice (a tile grown alone rolls them the same), before the landmarks
+        // are planned (which skip a car park)
+        if (p.openLots && outParts) {
+            const OpenLotBook& book = openLotBook();
+            for (LotCand& c : cands) {
+                if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark || c.lot.garage) continue;
+                const std::string district = districtName(binfos[c.block].tag);
+                const std::map<std::string, Real>::const_iterator share = book.carParkShare.find(district);
+                if (share == book.carParkShare.end() || share->second <= 0) continue;
+                const Real a = area(c.lot.footprint);
+                if (a < book.carParkMinArea || a > book.carParkMaxArea || c.lot.frontage.length() < 1e-6) continue;
+                const uint32_t h = mix(binfos[c.block].pp.seed, static_cast<uint32_t>(c.key) * 2654435761u + 0xCA7u);
+                if (!(static_cast<Real>(h % 10000u) < share->second * 10000.0)) continue;
+                c.lot.carPark = true;
+                // A MULTI-STOREY GARAGE instead (ADR-0736): the district's share of its car parks, where the garage's own
+                // layout (garageWaysOf: the one it is drawn, collides and is parked in by) fits the lot facing its street
+                const std::map<std::string, Real>::const_iterator gs = book.garageShare.find(district);
+                const uint32_t hg = mix(h, 0x6a7a6e5u);
+                if (gs == book.garageShare.end() || !(static_cast<Real>(hg % 10000u) < gs->second * 10000.0)) continue;
+                BuildingRecipe gr;
+                if (!architectRecipeByName("parking_garage", hg, 0.3, 40.0, a, gr)) continue;
+                const Vec2 fd = normalize(c.lot.frontage);
+                gr.params.faceDir = Vec3(fd.x, 0, fd.y);
+                Vec2 portal, out;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(c.lot.footprint, gr.params, 0, portal, out, ways) && ways.size() >= kGarageFewestStalls) {
+                    c.lot.carPark = false;
+                    c.lot.garage = true;
+                }
+            }
+        }
         std::vector<LandmarkCand> lmc;
         std::vector<std::size_t> lmOf;   // each candidate's lot
         for (std::size_t ci = 0; ci < cands.size(); ++ci) {
             const LotCand& c = cands[ci];
-            if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark) continue;
+            if (c.lot.bigBox || c.lot.campus || c.lot.depot || c.lot.carPark || c.lot.garage) continue;
             OBB2 ob = orientedBoundingBox(c.lot.footprint);
             LandmarkCand lc;
             lc.tag = binfos[c.block].tag;
@@ -5683,6 +5826,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 lot.depot ? architectBusDepot() :
                 lot.campus ? architectCampus(lot.campus, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u)) :
                 lot.paseo ? architectPaseo(lot.paseo, mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u)) :
+                lot.garage ? architectGarage(mix(pp.seed, static_cast<uint32_t>(li) * 7u + 3u), shortSide, area(site)) :
                 cand.landmark >= 0
                     ? architectLandmark(static_cast<LandmarkKind>(cand.landmark),
                                         shortSide, area(site),
@@ -6262,7 +6406,87 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // A HOUSE sits on a small centred rectangle, not the whole lot —
             // the rest of the parcel reads as its yard (residential realism).
             bool yardApplied = false;
-            if (planOk && rec.massing == BuildingRecipe::Massing::RectYard) {
+            Poly2 garagePlan;          // a house's garage (ADR-0731): grown beside it, sharing its side wall
+            Vec2 garageToward;         // out of the house into the garage, and that shared wall's plane
+            Real garageAt = 0;
+            // ...and A DRIVEWAY (ADR-0731; Glenn, 2026-12-18: "Houses in the suburbs should have driveways"): the house
+            // stands to one side of its lot, the other side a paved strip from the street edge to a stall beside it.
+            // Tried first; a lot too narrow or too tapered for house and strip keeps the centred house with no driveway.
+            if (planOk && rec.massing == BuildingRecipe::Massing::RectYard && rec.placeType == "home" && bp.faceDir.length() > 1e-6) {
+                const Vec2 f = normalize(Vec2(bp.faceDir.x, bp.faceDir.z));   // toward the street
+                // the lot's axis across the street (the one least along f), and its half width
+                const int lat = std::fabs(dot(obb.axis[0], f)) <= std::fabs(dot(obb.axis[1], f)) ? 0 : 1;
+                const int lon = 1 - lat;
+                // WHICH SIDE: the lot's own roll
+                const Real side = (mix(pp.seed, static_cast<uint32_t>(li) * 131u + 7u) & 1u) ? 1.0 : -1.0;
+                const Vec2 s = obb.axis[lat] * side;   // toward the driveway's side
+                constexpr Real kDriveWidth = 3.2, kDriveStrip = 4.6, kOtherSide = 1.0, kStallLength = 5.4;
+                // a garage's width (a bay of 3.2 m between 0.6 m piers, the house_garage_door prefab's opening: a car
+                // and room to get in and out; Glenn, 2026-12-18: "a little bit wider"), and its car's middle this far
+                // in from the door
+                constexpr Real kGarageWidth = 4.4, kGarageStall = 3.0;
+                const Real W = obb.half[lat];
+                Real hwL = std::min({W - 1.6, rec.yardHalfWMax, (2 * W - kDriveStrip - kOtherSide) * 0.5});
+                Real hwD = std::min(obb.half[lon] - 1.6, rec.yardHalfDMax);
+                const Vec2 cLon = obb.axis[lon] * dot(centroid(site) - obb.center, obb.axis[lon]);
+                for (int attempt = 0; attempt < 4 && hwL > 3.5 && hwD > 3.5 && !yardApplied; ++attempt) {
+                    const Vec2 c = obb.center + cLon + s * (W - kDriveStrip - hwL);
+                    const Vec2 aL = obb.axis[lat], aD = obb.axis[lon];
+                    const Poly2 house{c - aL * hwL - aD * hwD, c + aL * hwL - aD * hwD, c + aL * hwL + aD * hwD, c - aL * hwL + aD * hwD};
+                    // the strip's centre line, beside the house; the stall's middle a little behind the house's front
+                    const Vec2 lineAt = obb.center + cLon + s * (W - kDriveStrip * 0.5);
+                    const Real front = dot(c - lineAt, f) + hwD * std::fabs(dot(aD, f)) + hwL * std::fabs(dot(aL, f));
+                    const Vec2 stall = lineAt + f * (front - kStallLength * 0.5 - 0.6);
+                    // the mouth: on along f from the stall to the lot's edge
+                    Real tExit = -1;
+                    for (std::size_t i = 0; i < site.size(); ++i) {
+                        const Vec2& a = site[i];
+                        const Vec2 d = site[(i + 1) % site.size()] - a;
+                        const Real den = cross(f, d);
+                        if (std::fabs(den) < 1e-9) continue;
+                        const Real t = cross(a - stall, d) / den, u = cross(a - stall, f) / den;
+                        if (t > 0.2 && u >= 0 && u <= 1) tExit = std::max(tExit, t);
+                    }
+                    bool clear = tExit > kStallLength * 0.5;
+                    const Vec2 sp(-f.y, f.x);
+                    const Vec2 back = stall - f * (kStallLength * 0.5);
+                    for (const Vec2& v : house)
+                        clear = clear && pointInPolygon(site, v) && !(lotRoads.known() && !lotRoads.clearOf(v));
+                    for (const Vec2& v : {back + sp * (kDriveWidth * 0.5), back - sp * (kDriveWidth * 0.5)})
+                        clear = clear && pointInPolygon(site, v);
+                    if (clear) {
+                        plan = house;
+                        yardApplied = true;
+                        LotBuilding::Driveway dw{stall, Vec2() - f, stall + f * tExit, kDriveWidth};
+                        // ITS GARAGE (ADR-0731; Glenn, 2026-12-18: "we should be able to build a house with a garage"):
+                        // a one-storey building of its own, grown by the grammar on the strip beside the house, the
+                        // house's side wall shared, as deep as the house and flush with its front; its bay faces the
+                        // street, and the stall is inside it. The lot's roll and the recipe's share say whether.
+                        const uint32_t gh = mix(pp.seed, static_cast<uint32_t>(li) * 977u + 31u);
+                        if (static_cast<Real>(gh % 1000u) < rec.garageShare * 1000.0) {
+                            const Poly2 gp{c + s * hwL - aD * hwD, c + s * (hwL + kGarageWidth) - aD * hwD,
+                                           c + s * (hwL + kGarageWidth) + aD * hwD, c + s * hwL + aD * hwD};
+                            bool fits = true;
+                            for (const Vec2& v : gp) fits = fits && pointInPolygon(site, v) && !(lotRoads.known() && !lotRoads.clearOf(v));
+                            if (fits) {
+                                garagePlan = gp;
+                                ensureCCW(garagePlan);
+                                garageToward = s;
+                                garageAt = dot(s, c + s * hwL);
+                                const Vec2 gc = c + s * (hwL + kGarageWidth * 0.5);
+                                const Real hD = hwD * std::fabs(dot(aD, f)) + hwL * std::fabs(dot(aL, f));
+                                dw.stall = gc + f * (hD - kGarageStall);
+                                dw.garage = kGarageStall;
+                                dw.mouth = dw.stall + f * tExit;   // (made exact by sculptYard)
+                            }
+                        }
+                        b.driveways.push_back(dw);
+                    }
+                    hwL *= 0.85;
+                    hwD *= 0.85;
+                }
+            }
+            if (planOk && !yardApplied && rec.massing == BuildingRecipe::Massing::RectYard) {
                 Real hw2 = std::min(obb.half[0] - 1.6, rec.yardHalfWMax);
                 Real hd2 = std::min(obb.half[1] - 1.6, rec.yardHalfDMax);
                 // Frontage-first lots are TRAPEZOIDS (v2 step 10), so a house
@@ -6899,6 +7123,13 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                     if (!stepBlocked(alt)) bp.faceDir = alt.faceDir;
                 }
             }
+            // A HOUSE WITH A GARAGE (ADR-0731): the house's side wall is shared with it (blank, no windows into it)
+            const bool garaged = planOk && garagePlan.size() == 4 && bp.partyWalls < 4;
+            if (garaged) {
+                bp.partyN[bp.partyWalls] = garageToward;
+                bp.partyAt[bp.partyWalls] = garageAt;
+                ++bp.partyWalls;
+            }
             if (planOk) {
                 if (wantsDoorway(plan, bp)) bp.openDoorway = true;
                 bm = growPlanBuilding(plan, bp, b.baseY);
@@ -6921,7 +7152,81 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             if (bm.parts.empty()) return;
             const std::size_t unitAt = b.units.size();
             collectUnit(b, b.plan, bp, b.baseY, bm);
-            if (planOk && bp.partyWalls > 0) {
+            if (bp.parkingDecks) {
+                // A PARKING GARAGE'S WAY ON FOOT (ADR-0736): in at its portal from the street and along its ground floor's
+                // aisle, the path a driver who parked on any deck joins (stairs up the decks are owed)
+                Vec2 portal, outward;
+                std::vector<GarageWay> ways;
+                if (garageWaysOf(b.plan, bp, b.baseY, portal, outward, ways) && !ways.empty() && ways.front().via.size() >= 2) {
+                    const Vec2 inside(ways.front().via[1].x, ways.front().via[1].z);
+                    addPath(b, portal, inside, 1.5, kFootwayKind);
+                    const Vec2 along(-outward.y, outward.x);
+                    Real lo = 0, hi = 0;
+                    for (const GarageWay& w : ways) {
+                        const Real t = dot(Vec2(w.via.back().x, w.via.back().z) - inside, along);
+                        lo = std::min(lo, t);
+                        hi = std::max(hi, t);
+                    }
+                    if (hi - lo > 1.0) addPath(b, inside + along * lo, inside + along * hi, 1.5, kFootwayKind, false);
+                }
+            }
+            if (garaged) {
+                // THE GARAGE: one storey on the pad (its floor the driveway's height, not up the house's plinth), the
+                // house's wall colour and roof, its bay on the street face (civicRooms 18: the opening the house_garage_door
+                // prefab hangs in) and its one room the car's (room_plan.cpp); the wall it shares with the house blank
+                BuildingParams gp = bp;
+                gp.partyWalls = 1;
+                gp.partyN[0] = Vec2() - garageToward;
+                gp.partyAt[0] = -garageAt;
+                gp.partyDoors = 0;
+                gp.floors = 0;            // (the ground storey only: `floors` counts the ones above it)
+                gp.groundHeight = 3.0;   // (its bay 0.8 under that: the door's 2.2 m)
+                // no steps up to it (the house's stoop, porch or portico): its floor is the driveway's
+                gp.entranceSteps = false;
+                gp.porch = false;
+                gp.portico = 0;
+                gp.entranceDropBelow = 0;
+                gp.groundRetail = false;
+                gp.residential = false;
+                gp.groundBays = 1;
+                gp.sideBays = 0;
+                gp.civicRooms = kGarageCivicRooms;
+                gp.backDoor = false;
+                gp.fireEscape = false;
+                gp.openDoorway = true;
+                gp.roofPitch = std::min(gp.roofPitch, Real(0.35));
+                gp.seed = mix(bp.seed, 0x6a7a6eu);
+                const Real gBase = b.groundY + 0.05;
+                BuildingMesh gm = growPlanBuilding(garagePlan, gp, gBase);
+                if (std::getenv("RT_GARAGE_DEBUG")) {
+                    int bays = 0, ents = 0;
+                    for (const AttachPoint& ap : gm.attaches) { bays += ap.tag == "baydoor"; ents += ap.tag == "entrance"; }
+                    std::fprintf(stderr, "[garage] %s at (%.1f, %.1f): floors %d ground %.2f bays %d face (%.2f, %.2f) edge %zu "
+                                         "edges %.2f %.2f %.2f %.2f height %.2f: %d bay doors, %d entrances\n",
+                                 rec.name.c_str(), garagePlan[0].x, garagePlan[0].y, gp.floors, gp.groundHeight, gp.groundBays,
+                                 gp.faceDir.x, gp.faceDir.z, entranceEdgeFor(garagePlan, gp),
+                                 (garagePlan[1] - garagePlan[0]).length(), (garagePlan[2] - garagePlan[1]).length(),
+                                 (garagePlan[3] - garagePlan[2]).length(), (garagePlan[0] - garagePlan[3]).length(), gm.height, bays, ents);
+                }
+                if (!gm.parts.empty()) {
+                    collectUnit(b, garagePlan, gp, gBase, gm);
+                    b.sealed.push_back(garagePlan);   // (no grass grows through its floor)
+                    b.units.back().recipe = "house_garage";
+                    mergeParts(outParts, gm);
+                    if (outFlatParts) mergeParts(outFlatParts, growPlanBuilding(garagePlan, gp, gBase, FacadeDetail::Flat));
+                    // ITS DOOR: the house_garage_door prefab (roller_shutter.lua, a 3.2 x 2.2 m opening) in the bay, a hand's
+                    // breadth in from the face; raised and lowered by its switch, and by the city for the car
+                    for (const AttachPoint& ap : gm.attaches)
+                        if (ap.tag == "baydoor") {
+                            const Vec2 n(ap.normal.x, ap.normal.z);
+                            b.furniture.push_back(outdoorPrefab("house_garage_door", Vec2(ap.position.x, ap.position.z) - n * 0.2, n, 0,
+                                                                gBase, false));
+                        }
+                } else {
+                    for (LotBuilding::Driveway& dw : b.driveways) dw.garage = 0;   // (no garage grew: an open stall)
+                }
+            }
+            if (planOk && bp.partyWalls > 0 && !garaged) {
                 attached.push_back({out.size(), unitAt, static_cast<int>(bf.key), plan, bp, b.baseY,
                                     mergePartsRuns(outParts, bm), mergePartsRuns(outFlatParts, bmFlat)});
             } else {

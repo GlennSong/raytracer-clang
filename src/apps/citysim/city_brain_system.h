@@ -62,6 +62,7 @@ private:
     std::string markersLine() const;
     std::string residentsLine() const;
     void draw(engine::FrameContext& ctx);
+    void garageDoors(engine::FrameContext& ctx, CityBrain& b);
     // What the view's centre is on: a resident (`who`), or a household's car (`car`, its number), or neither (both -1).
     void lookedAt(const engine::FrameContext& ctx, const CityBrain& b, int& who, int& car) const;
 
@@ -72,6 +73,12 @@ private:
     int followed_ = 0;             // the followed resident: the camera's, the panel's, and a nameless verb's
     bool camOnce_ = false;         // the camera was put on them once, when the level came up
     bool followAsked_ = false;     // `brain follow`: put the camera on followed_ at the next update
+    // GARAGE DOORS (ADR-0731): each garage driveway's door, a lot prefab copy (its holder and copy; holder invalid: none
+    // found), looked up once per brain
+    struct GarageDoor { engine::Entity holder; uint32_t copy = 0; };
+    std::vector<GarageDoor> doors_;
+    const CityBrain* doorsOf_ = nullptr;
+    unsigned doorsRaised_ = 0, carsUnderDoors_ = 0;   // (parking?: raised for a car; and up far enough for one to pass)
 };
 
 }  // namespace citysim

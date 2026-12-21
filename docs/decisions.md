@@ -31173,3 +31173,2528 @@ The bus cases that test buses move there. ci_town keeps the cases about its own 
 **Known.** A driver warm-started at work has left the household car at home: their trip home is planned from where the car stands. Nobody begins part-way along a trip; the quarter hour's leavers are the street's first walkers.
 
 **Result.** ci_town: 763 of 1,823 residents begin where their day sent them. test_city_brain passes (2/2). Runs that start before 6:30 are unchanged; runs that start later no longer match their earlier final state hashes.
+
+## ADR-0679: Every person has meters (energy, hunger, social, fun) and a discipline, named in needs.lua
+
+**Glossary.** *Meter*: a number per person from 0 (empty) to 1 (full) that rises or falls by the hour depending on what they are doing, with a *low mark* below which the need presses. *Trait*: a fixed number per person, drawn once with the population. *Discipline*: the trait for doing the necessary things (work, school, getting home); in place of money. *Activity*: the day's seven labels (at home, commuting, at work, returning, shopping, outing, lunch).
+
+**Context.** The first step of the fluid-days plan (`~/.claude/plans/fluid-goals.md`). Glenn, 2026-12-11: "we should have meters like the ones in the sims... energy (tiredness), social (meeting up with people), hunger (go out to cafes), fun (shopping, sunbathing, etc)", and "a discipline for doing the necessary things in life which would mostly drive the agents to go to work or school". He agreed the meters live in C++ and the data names them, "because then we could add new meters down the line".
+
+**Decision.**
+- `assets/scripts/needs.lua` names the meters and traits and gives each meter's low mark, start range and rate per hour for each activity (`default` for the rest). It names each trait's range and where most people are. A new meter is a new entry in the file. There is no C++ copy of the file (#192): the brain refuses to start without it, as without travel.lua and brain.lua. The loader refuses an unknown activity, a mark outside 0..1, or a meter listed twice.
+- `citysim::Needs` (`needs.h`) stores everyone's meters together and lazily. Each person's values are kept as of one moment, along with the activity they have been doing since. A read adds the rate times the hours since, clamped to 0..1. A change of activity settles the meters and starts the new rates. When a meter will cross its low mark is worked out by arithmetic (`lowAt`), so the later steps can wake a person then instead of checking each tick. Nothing is done a tick for anyone: the island's 100k cost nothing.
+- Starting values and traits come from the person's own hash (`Agent::brain`) as keyed rolls (`src/hash.h` `hashPair` with the meters' own salt, #195). The same person starts the same. A trait is drawn on a triangle over its range peaking at `mostly`: discipline is 0.2..1, mostly 0.85, mean about 0.68.
+- The brain (`CityBrain`) holds them. It loads needs.lua beside travel.lua, begins everyone after the setup (after the warm start, ADR-0678, so a warm-started worker begins at work), and settles them where it changes a person's activity (`setOut`, `fireDay`).
+- Seen: `brain? <who>` ends with their meters and traits; `needs?` gives each meter's mean and how many are low, and each trait's mean and range.
+
+**Known.** The rates hang off the day's seven activities for now. The plan's next step moves refilling onto the activities (`refills` on each `activities.lua` row: a cafe refills hunger, a bar social), leaving these rates as the steady drain. Nothing reads the meters yet to choose; that is the next step (the one chooser). needs.lua is read at load; editing it while the viewer runs is owed (with the rest of the brain's files).
+
+**Result.** ci_town at 7:45: 1,823 people, energy mean 0.80, hunger 0.65, social 0.71, fun 0.64, none low; discipline mean 0.68 (0.22..1.00). After an hour at 24-minute days: 35 hungry, 107 low on fun. Behaviour and final state hashes are unchanged (nothing chooses by the meters yet). test_agent_goals 13/13.
+
+## ADR-0680: One chooser: a person wants by their meters, activities.lua rows say what they refill, needs.lua `score` weighs
+
+**Glossary.** *Want*: what a person going out is after: a meter's name ("hunger"), an activity's name ("lunch"), or "any" (whatever their meters say). *Row*: one entry of `activities.lua` (a coffee, a bench, a game of tag). *Refills*: a row's list of meters it does good, each with an amount from 0 to 1. *Scorer*: the thing that gives each row a weight for one person; the brain's calls a Lua function. *Menu*: the old hand-weighted lists of rows per role and hour, now gone.
+
+**Context.** Step 1b of the fluid-days plan (`~/.claude/plans/fluid-goals.md`). Six pickers chose where people went: `pickOuting`, `pickLunch`, `pickCampusBreak`, `pickFromMenu`, `pickActivity`, and `eveningVenue`. Five of them were wrappers that picked a menu by name, and the menus were hand weights per role and hour, unmoved by anything the person felt. `eveningVenue` had no callers left. Glenn, 2026-12-11: "those seem very specific, so a generalized approach is better", "please try and not duplicate agent brain functionality", and the choosing should be Lua so it "can be tuned on the fly". `activities.lua` also had a C++ copy (`defaultActivityCatalog`, against #192).
+
+**Decision.**
+- **One chooser.** `CitySim::chooseActivity(agent, origin, want, scorer)` replaces the six pickers. It is still called through `choosePickedNode`, which the brain's day calls at set-out.
+  1. **Which rows.** It offers the rows the person's role may take that serve the want. A row can be limited with `only_for` or `not_for` (roles.lua names; `for` is a Lua keyword). A meter want takes the rows that refill that meter. An activity want takes that one row. "any" takes every row that refills something.
+  2. **First rows.** A row marked `first` (the evening shift) is taken outright when it has a site.
+  3. **Weighing.** Every other row with a site open to them now is weighed by the scorer. The site rules are `tryActivity`'s, unchanged: hours, distance band, tags, walkers only, in shift. A row is weighed once however many sites it has; `per_site`, which multiplied it by its sites, is deleted (watching day_lab, 34 shops made browsing outweigh a child's game of tag twenty to one when fun was low). One row is drawn by weight, and its site is booked as before.
+- **What a stop wants is data.** `GoalState::want`, from `want =` in agents.lua or roles.lua (`outings`, `evening`, `pause.want`), replaces `menu`. With none given, `goalWant` takes it from the target: lunch → "lunch", the shop → "errand", an outing, a campus break or an activity → "any". The goal-state spot query (`spot = { kinds, tags }`) is gone: a row does that job.
+- **`activities.lua` rows say what they refill**, for example `coffee = { refills = { hunger = 0.3, social = 0.3, energy = 0.2 }, ... }`. The menus are deleted: a row's own `hours` and the person's meters do their job. There is no C++ copy of the file now. City rendering loads it, and the brain refuses to start if a row refills a meter needs.lua does not name.
+- **needs.lua `score(person, name)` weighs.**
+  - It runs in its own Lua VM that holds activities.lua too, on the brain's thread, only at a choice.
+  - `person` carries the want, the role, the hour, the meters with their low marks, and the traits.
+  - As shipped: each refilled meter (only the wanted one, unless the want is "any") counts its amount times how empty the meter is, squared. Below its low mark that emptiness counts three times over (`choosing.below_low`). A small `choosing.floor` keeps a full person going somewhere.
+  - With no scorer (a sim without the brain, in tests), a row weighs the sum of its refills.
+- **Arriving refills.** When the brain's day arrives at a stop, the row's refills are added to the person's meters. The per-hour rates that stood in for this (lunch +0.9 hunger, outing social and fun, shopping fun) are removed. The rates are now the steady drain, plus what home and work do.
+- **Seen in the cost line.** `brain cost` adds how many choices were weighed in Lua and their total time.
+- **Seen per person.** `brain? <who>` shows the stop being chosen or used and their last choice in a line: every row offered with its weight and number of sites, and the one drawn.
+
+**Result.** day_lab over an afternoon: a child low on fun (0.10) weighed tag 5.9, skate 5.1, catch 4.4, browse 2.9, and drew catch; a hungry worker (0.24) weighed a meal 4.6 and a coffee 1.6, and drew the meal, arriving with hunger 0.88; an adult low on social drew dinner. ci_town: 42 choices weighed in Lua in 0.7 ms all told. test_agent_goals 13/13, test_city_sim 10/10 (with the new `one_chooser_serves_a_want_from_the_rows_that_serve_it`), test_city_goals 9/9, the citysim files of run_tests green; level_tests test_city_brain 2/2, test_brain_lab 14/14. test_city_crowd (river_town, nightly) was red before on pins set before anyone chooses (residents 5106, households 2715); its trip pins will move with the choosing and are re-pinned once the behaviour is agreed.
+
+**Known.**
+- **Walking and the clock.** Near bodies walk at real speed while a 24-minute day runs the clock 60 times faster, so a 2.5-minute walk takes 2.5 game hours of draining meters (r7's lunch break). Not this change's; owed.
+- **Choices.** A row's reach is still its distance band. The plan's distance falloff, how full a place is, and a person's taste come with the offer boards (step 2). The refill amounts are first guesses, to be tuned by watching day_lab.
+- **Refill timing.** A refill is added all at once on arrival, not over the stay.
+- **Kids, students, workers.** Kids' days out now choose from every row a child may take, not only the playground menu. Students' breaks can take a coffee near class. Workers on lunch break still take only the lunch row (their want is "lunch").
+- **Still owed.** The other duties (work, home, class) are still the role's day table and not wants (step 3, the agenda). Editing the Lua while the viewer runs is owed.
+
+## ADR-0681: A walker steps aside in one smooth movement and keeps facing down its path (#406)
+
+**Glossary.** *Lean*: how far a walker has moved sideways off its path line to get round something (`Agent::lateralOffset`). *Think*: the walker's look round, every 0.35 s, which decides the lean it wants. *Facing*: which way its body points (`Agent::heading`, what the crowd is drawn with).
+
+**Context.** Glenn, 2026-12-11, watching day_lab: "the walking is crazy since there's a lot of wiggle left and right over and over", "why does the agent flicker as he walks?", and "People move out of the way of the obstacle and it would all flow smoothly as they walk." Measured (r7 on a sidewalk past a lamp post and a bin, sampled five times a second):
+- **The facing snapped.** It jumped between the path, about 45° right and about 50° left, every 0.2–0.4 s. 23 of 120 samples turned more than 20°, 1212° of turning in 7 s.
+  - The body faced its actual motion, and the lean moved at 1.6 m/s, faster than walking (1.37 m/s). So any change of lean turned the body about 49° off its path.
+  - The side to pass on was chosen afresh at every think, from the sum of what was ahead. It flipped as the walker drifted across a pole's line, or as a pole on one side and a bin on the other came nearer in turn.
+- **The body jumped at corners.** It jumped 1.4–2.4 m where the path turned. The lean was kept as metres to the walker's right, and the right turns with the path.
+
+**Decision.**
+- **One side, kept.** The side to pass on (`Agent::passSide`) is chosen when something first comes into view and kept while anything is in view. With nothing in view the lean wants 0.
+- **The step aside is eased.** The lean moves at most at 0.6 m/s (`kPedLateralRate`, was 1.6). Its sideways speed (`Agent::lateralSpeed`) builds and dies at 1.2 m/s² and is asked for in proportion to the distance still to go. So it starts and ends softly.
+- **The body turns gently.** It turns toward its motion by no more than 0.3 rad (about 17°) off its path, at 1.2 rad/s (`Agent::faceOff`). Its whole facing turns at most 4 rad/s (`Agent::faceDir`), so a corner is taken over a few tenths of a second.
+- **A turn of the path keeps the body where it is.** The lean is measured afresh against the new path (`Agent::leanRight`), and what is left over, along the new path, goes to the crowd's offset, which already eases back to the path.
+
+**Result.** The same walk: no sample turned more than 20° (the most was 16°), 342° of turning in all, and no jumps (the largest step between samples was 0.22 m, against 1.4–2.4 m). The lean changes by at most 0.060 m per 0.1 s step (test_city_flow, now bounded at 0.065 on straights). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, test_city_perception, test_city_possess, test_city_spectate, test_agent_memory: all green; level_tests test_prefab_street_crowd 1/1, test_city_brain 2/2, test_brain_lab 14/14, test_walk_join_levels 1/1; physics_tests walk* 11/11.
+
+**Known.** A walker now passes a pole or a person more slowly sideways, and so begins the step earlier or brushes closer. The overlap floor still keeps bodies 0.5 m apart. Nothing yet keeps the new line once clear: the lean still eases back to the path when nothing is in view, though now slowly and without a snap.
+
+## ADR-0682: Walkers see street trees, step round only what is on their line, and keep their berth (#406)
+
+**Context.** Glenn, 2026-12-11, watching r7 on day_lab after ADR-0681: "he's really hellbent on walking into the path of every tree on the street", "why is the agent so focused keeping only that line?", "he was doing so good walking away from the trees, but then he just had to walk right back into the path of the trees". Found:
+- **Trees were not obstacles.** Walkers steered round signal poles, things drawn as furniture and shelter walls. Street trees are drawn as scenery, so the 962 in day_lab were invisible to them, though the loader records every trunk (`StreetFurniture::streetTrees`).
+- **Everything in view pushed.** Every body and fixed thing in the 69° cone pushed the walker toward "the side I'm on", things beside the line included. Then, once the cone was clear, the walker eased back to the sidewalk's middle line.
+- **Pushes were forgotten.** The push that keeps a walker out of a pole or pit moved them, but a walker's place is rebuilt from its path and lean every tick. So it was undone on the next tick and done again on the one after: 0.5–0.9 m shoves back and forth.
+
+**Decision.**
+- **Trees count.** city_render hands the sim every street tree as an obstacle with clearance 0.7 m (half the 1.4 m pit).
+- **Only what is in the way.**
+  - A thing counts only when it stands on the line the walker is walking now (its lean), within its clearance plus half a body (0.3 m).
+  - The nearest such thing is passed on the side away from it, by just enough to clear it.
+  - That side is kept while it is that thing being passed (`Agent::passWhat`).
+- **Keep the line.** With nothing in the way, the walker keeps the line it is on while anything is in view, and drifts back to the path only on a clear stretch.
+- **The berth is kept.** The sideways part of the berth passes (poles, trees, the player, and bodies settled with them) goes into the lean, and any sideways speed toward the pusher stops.
+
+**Result.** r7's walk on day_lab, 120 samples:
+- steering 55% of the time (was 90%);
+- 250° of turning in all (was 342°);
+- no sample turned more than 20°;
+- the largest step between samples was 0.32 m (0.89 m before the berth was kept).
+
+Tests: test_city_flow bounds the lean's change per step at 0.15 m (the 0.6 m/s pace plus a kept bump off another body; 0.143 measured). test_city 40/40, test_city_flow 4/4, test_city_sim 10/10, perception, possess, spectate and agent_memory are green; test_prefab_street_crowd 1/1 and physics walk* 11/11 too.
+
+**Known.** The sidewalk's walking line is its middle, 2.5 m from the kerb on a 5 m sidewalk, 1 m from the tree line. A walker who steps toward the kerb for something at the shop side can meet the trees, and then steps back.
+
+## ADR-0683: A walker picks a clear line down the sidewalk and walks it (#406)
+
+**Glossary.** *Line*: how far to one side of the sidewalk's middle a walker walks (its lean, `Agent::lateralOffset`).
+
+**Context.** After ADR-0682 Glenn saw r7 still walk toward each tree, step round it, and come back: "why not walk on the part of the sidewalk without obstacles?", and "it's not a matter of rigid distance, but of the avoidance". The walker only reacted to the next thing on its line. Nothing made it look for a line that was clear all the way.
+
+**Decision.** This replaces ADR-0682's "only what is in the way" and its pass side.
+- **Score each line.** At each think, the walker scores every line from its kerb limit to the far side of its room, 0.2 m apart.
+- **What a line costs:**
+  - each fixed thing (poles, furniture, trees, shelter walls) standing on that line within the next 12 m;
+  - each remembered person on it, where they will be;
+  - more the more squarely the thing stands on the line, and the nearer it is;
+  - plus a little for moving off the present line, and less for leaving the middle.
+- **Keep the line.** The walker moves only when another line is clearly better (by 0.3). So a row of trees is walked past on one line, not dodged tree by tree.
+- With nothing about at all, the line goes back to the path's middle.
+
+**Result.** r7 on day_lab: 80% of samples on a line off the middle, 222° of turning in all (was 250°), no sample turned more than 20°. In the shot he walks the open middle of the sidewalk with the tree row at the kerb.
+
+Tests: test_city 40/40, test_city_flow 4/4 (lean change per step at most 0.101 m), test_city_sim 10/10, perception, possess, spectate and agent_memory green; test_prefab_street_crowd 1/1, test_walk_join_levels 1/1, physics walk* 11/11.
+
+## ADR-0684: The low-poly people come in as an asset: a character kit, the humanoid in the rig tables, clips (#407 step 1a-1d)
+
+**Context.** #407 makes `anim::Skeleton` the one rig and brings authored characters into the engine. Glenn had the
+low-poly people made in Blender first (`~/Claude/characters/lowpoly-person`: box-modelled, one welded body, kids and
+elders, outfits by region, a gait-curve walk) and wanted to see them move there before they became game assets. He
+accepted them on 2026-12-11. Their 21 bones are already named by role, so they replace "the procedural block body
+rebuilt as a skinned mesh" in the plan, and the walk needs clips (step 3) pulled forward.
+
+**Decision.**
+- **The kit is a folder:** `assets/characters/lowpoly/` holds one `.glb` per body type (adult, child, elder; about
+  120 KB each) and `character.lua`, the manifest. Each `.glb` holds the rig, the body with one material per body
+  REGION (`region.torso_hi`), every piece with one material per colour SLOT (`slot.hair`: heads, neck, four hairs,
+  skirt, two shoes), and the `walk` clip (one stride, loops). Blender writes them: `build_v2.py` → `anim_walk.py`
+  → `export_kit.py` (`rebuild_all.sh`, `KIT_ONLY=1`). The `.blend` stays outside the repo.
+- **A person is dealt from the manifest** (`anim::dealKitPerson`, `kitPersonMeshes`): a body type, top, bottom,
+  hair, shoe and a colour per slot, from a seed. The tops and bottoms say which regions they colour, which they hide
+  (a skirt hides the pelvis and upper thighs, so nothing under it pokes through) and which pieces they add. A new
+  top, hair or colour is a manifest edit (kinds are data).
+- **The standard humanoid is a kind in the rig tables** (`assets/scripts/rigs.lua`, #191, where the car and crane
+  already list their joints): `rigs.kinds.humanoid` lists the joints parent-first (`need` marks the ones a character
+  must have), and the new `rigs.sources.humanoid` gives each source tool's names for them: `ours`, `rigify` (DEF-
+  bones), `mixamo`. One table of a kind's joints, not a second file; no C++ copy. `anim::humanoidRig` reads the
+  module's returned table; `anim::mapRoles` maps a loaded skeleton onto the joints; a body lacking a needed one is
+  refused, logged. Code that poses people will ask for these names, not a file's own. (`rigs.apply` now tolerates a
+  joint with no `motion`: the humanoid's are ball joints until the ragdoll limits come in step 1f.)
+- **Clips:** `skin_import` reads glTF animations into `anim::Clip` (per joint T / R / S keys; LINEAR and STEP as
+  keyed, CUBICSPLINE by its values; quantised keys refused); `anim::sampleClip` interpolates (rotation by slerp) and
+  loops. The importer also keeps each primitive's mesh and material name.
+- **Seen in the engine:** `character_demo` (headless) deals ten people, poses each by the walk clip, skins on the
+  CPU and path-traces the frames.
+
+**What is not done (the rest of step 1).** 1e: the walkers drawn from the kit (posed by the clip; then step 2 moves
+skinning to compute, one kind per outfit × head bin, not × pose). 1f: the player and ragdolls onto the skeleton,
+`BodyPose` and the per-pose meshes deleted. Facing: the files' people face +Z (`forward` in the manifest); the walkers
+will turn them to the engine's convention when they draw them.
+
+**Tests.** `test_character_kit.cpp` (run_tests): rigs.lua's humanoid sources name every needed joint; the kit loads three
+body types with every needed role and weights that sum to one; each walk clip loops and moves the foot more than
+25 cm front to back; the people stand 1.80 / 1.23 / 1.72 m; dealing is repeatable, deals every top, bottom, hair
+and shoe, and a skirt hides its regions and adds its piece.
+
+## ADR-0685: The city's walkers are the kit people (#407 step 1e)
+
+**What it does.** Every walker in the city, whether it has a physics body near the player or is posed by the GPU crowd
+further out, is now drawn as a person dealt from the low-poly character kit (ADR-0684) instead of the ten-box person.
+Each one keeps its outfit number, and that number is the seed for the kit's deal (top, bottom, hair, shoes, colours).
+It is drawn with one of three body types: a child when the sim gives it a body scale under 0.88, an elder at 65 or
+older, otherwise an adult.
+
+**How (for now: baked poses).** The renderer still draws walkers as fixed meshes, one per (outfit, pose, body). So
+`buildKitPersonMesh` samples the kit's clips, skins the person on the CPU and bakes the result. Pose 0 is the "stand"
+clip. Poses 1 to 16 are evenly spaced points through one "walk" stride; the kit's clip starts at a heel strike, a
+quarter of a stride before the engine's legs-together frame. Each mesh is scaled to the engine's 1.8 m person,
+centred on the capsule and faces +Z, the way the old person mesh did. A mesh is built the first time a walker needs
+it, then shared. The far band (the box stand-ins past 60 m) is unchanged.
+
+**Standing is earned.** The kit's stand pose is a different shape from every stride pose (arms down). A walker whose
+speed dips under the walking threshold for a tick or two used to flash between standing and striding. Glenn saw it in
+the viewer: "the people still flicker". `kitPoseIndex` now holds the stride pose until the walker has been still for
+`kKitStandAfter` (0.5 s), and each walker keeps its own clock of how long it has been still. (The old box person did
+not show this because its pose 0 was the same as its legs-together walk frame.)
+
+**No kit, no crash.** If `assets/characters/lowpoly` is missing or broken, the walkers fall back to the ten-box person,
+with one warning in the log.
+
+**Still owed.** Step 2 poses on the GPU (compute skinning), so the stride is continuous instead of 16 steps, and the
+crowd's kinds become one per outfit and body instead of one per outfit, pose and body. Step 1f puts the player and the
+ragdolls on the skeleton. Sitting, sitting on the grass and lying down still use the old meshes. The stride is now matched (below).
+
+**Tests.** `test_city_render`: `kit_walkers_stand_only_after_being_still`. A dip of a few ticks holds the stride pose,
+walking again resets the clock, half a second still stands, and a walking stride never lands on pose 0.
+
+**Feet that keep pace (same day).** Glenn: "their feet are slidey". The legs ran on the engine's shared 1.5 m a cycle
+(`kStrideLength`), whatever distance the clip's steps covered. Now `kitStrideLength` measures each body's stride from
+its own walk clip, in the 1.8 m person's metres. It takes how fast a planted foot slides back under the body and
+multiplies by one cycle's length. Each walker's phase then advances by its speed over that stride times its body
+scale. Measured that way, the clips were short: hip and knee alone, with no pelvis travel or heel-to-toe roll, gave
+the adult only 0.81 m a cycle, which works out to about 200 steps a minute at walking pace. So `anim_walk.py` now
+uses more than the reference gait's range (adult 1.25, child 1.30, elder 0.90). The strides are now 1.27, 1.18 and
+0.86 m. Test: `kit_walkers_stride_with_their_clip`.
+
+## ADR-0686: The kit people sit and lie too (#407)
+
+**Status:** Accepted (2026-12-11). Follows ADR-0685.
+
+**Glossary.**
+- *Held clip:* a clip on the kit's rig that is one pose held (two keys a second apart), not a motion: "sit",
+  "sit_ground", "lie_0", "lie_1", "lie_2".
+- *Seat contact:* the point under the hips where a seat meets the body: the lowest point of the buttocks and the backs
+  of the thighs near the hip.
+
+**Context.** After ADR-0685 the city's walkers and standers were the low-poly kit people, but anyone resting -- on a
+bench or a café chair, on the grass at a picnic, lying in the sun -- was still the old box person (the seated
+manikin, or the jointed box body posed by `lieBodyPose`). Next to the kit people they read as a different species.
+
+**Decision.**
+- *The poses are made in Blender with the rest of the kit* (`~/Claude/characters/lowpoly-person/anim_rest.py`, run
+  between the walk and the export): legs and spine joint by joint, the arms reaching for points with a two-bone IK,
+  baked back to plain rotations so the clip carries no constraints. The lying ones are posed in the standing frame,
+  as `lieBodyPose` was, so the walkers' turn onto the back is unchanged. character.lua names the clips.
+- *One posing helper* in `city_meshes.cpp` (`posedKitPerson`) skins a dealt person at a clip's time, scaled to the
+  1.8 m person; the walking/standing builder and the three resting builders all use it.
+- *Each resting builder keeps the box's contract*, so no caller changed its placement: the seated person's origin
+  is the seat contact (measured on the body in trousers: a skirt's hem hangs lower than what sits on the seat); the
+  grass sitter's lowest point is `kGroundSitHip` under the origin; the lying person is centred like the standing
+  body with its backmost point `kLieHalfDepth` behind the origin. No kit: the boxes, as before.
+- *The walkers' resting meshes are keyed by body type* as well as outfit (and lie variant), like their walking poses.
+  The city render's far-band groups take the adult of outfit 0, as they took the box of outfit 0.
+
+**Measured** (`kit_people_rest_on_what_they_rest_on`, every body type and three outfits): on a 0.45 m seat the
+adult's feet hang 6 cm above the floor (the kit's knee is 0.44 m up: shorter-legged than a seat is built for, so the
+toes are pointed a little); on the grass the buttocks and the feet are both on the ground; lying, turned over, nothing
+is under the ground and a raised knee is at most 0.51 m up.
+
+*Idles: a group that talks* (Glenn, of a chat ring: "I don't know what they're doing"). A role in activities.lua
+may name an `idle`, a kit clip played on the spot while the body stands held in its group's place; the chat's talkers
+play "talk" (4.8 s: the weight from foot to foot, the head from face to face, a hand up to make a point).
+`CitySim::idleOf` answers it; the walkers' pose (`walkerPose`) turns a standing pose into the idle's, on the walker's
+own still-clock offset by who it is, so a ring is not in step. The kit's poses grow by `kKitIdlePoses` (12) per idle
+clip, slots handed out by name (`kitIdlePose`, at most `kKitIdleClips`), so a new idle is a Blender clip and a data
+edit. A ring's rim per member is data too (`spacing`, 0.75 m as before): the chat stands at 1.1 m, a pair 1.4 m
+apart (radius 0.7), six about 2.1 m across, where before neighbours stood shoulder to shoulder. Test
+`a_chat_talks_on_the_spot`.
+
+**Owed.** A skirt seated hangs its hem through a bench's slats; the arm poses in "lie_0" and "lie_2" are rough at
+close range; the idle steps between 12 held poses (smooth once the GPU poses people, step 2).
+
+## ADR-0687: The kit people run, wait and chat with expression (#407)
+
+**Status:** accepted, 2026-12-12
+
+**Context.** The kit people had one animated loop besides the walk: the chat's "talk". Joggers and a kickabout's
+players ran with the walk sped up; anyone stood still on their own was a statue; every member of a chat ring played
+the same talk. Glenn: "add more animations and make them more expressive". (A ring also stood facing every which way:
+the drawn walker kept the way it walked in. Fixed just before this, 0e375322: a walker the sim holds still turns to
+the sim's heading.)
+
+**Decision.**
+- *Eight new clips in the kit* (Blender, ~/Claude/characters/lowpoly-person): "run" (anim_walk.py: running
+  curves from the same gait-lab references as the walk -- a short stance under a bent knee, a long swing with the heel
+  folding high, arms pumping from bent elbows, a forward lean and a lift through the flight; one stride per body
+  type: adult 21 frames, child 17, elder 26) and seven LOOPS ON THE SPOT (anim_idle.py, new): talk (rewritten: a point
+  made and pressed, then both hands open), listen (hands clasped, nodding, looking round), laugh (head back, bent over a
+  hand on the belly), look_about, watch (a look at the wrist), arms_folded and hands_behind. Every loop is 5 s and
+  starts and ends on the stand, so a person cuts from one to another at a loop's end, and stopping never jumps. Their
+  keys are whole poses (the arms by IK against the shoulder, read back as plain rotations: kitpose.py, shared with
+  anim_rest.py), half a second apart or more, since the engine samples a loop at 16 points.
+- *Who plays what is data.* A role's `idle` in activities.lua may be a list, one picked per turn by who and which
+  turn (a name twice is picked twice as often): the chat's talkers listen most, talk often, laugh now and then. A
+  person stood still on their own plays character.lua's `idles.wait` the same way (`kitWaitIdles`). One picker,
+  `kitIdlePose(clips, seconds, body, who)`, serves both.
+- *The run takes over past `kKitRunFrom` (2.2 m/s)*, with its own stride measured off the clip as the walk's is
+  (`kitRunStrideLength`: adult 1.89 m, about 178 steps a minute at a jog). A walker runs when the SIM means it to (its
+  planned speed): a shove that speeds its capsule for a step does not flash it into a run. The stride phase is
+  shared, so breaking into a run keeps the feet where they were.
+- *The pose table grows*: 8 loop slots of 16 poses (was 4 of 12), then 16 run poses (`kKitFirstRunPose`); 161 poses
+  in all. The GPU crowd makes a kind only for an outfit, pose and body somebody near is in.
+
+**Measured.** `kit_people_run_over_a_brisk_walk`: every body runs a longer stride than it walks, over kKitRunFrom the
+poses are the run's, and a running pose reaches 0.76 m from the stand where the walk's furthest is 0.52 m.
+`kit_people_wait_with_loops_from_the_stand`: a turn's first moment is within 3 cm of the stand; a minute plays more
+than one loop. `a_chat_talks_on_the_spot` now covers talk, listen and laugh (0.40-0.59 m from the stand). Seen in
+ci_town: a ring's members listening, then laughing, while others talk.
+
+**Owed.** Sitters and liers are still held poses (a fidget needs the resting path to pose by time, as the standing one
+does). People drawn by other systems (bus stops, staff behind counters) do not wait with loops yet. No props: the
+watch is a wrist, there is no phone. Loops step between 16 held poses until step 2 (GPU skinning). The mesh audit's
+kit people have inward triangles from before this (#411).
+
+## ADR-0688: A role's day is an agenda; discipline keeps firm entries, needs fill the gaps (fluid days step 1)
+
+**Glossary.** *Agenda*: a role's day written as a list of loose entries in `roles.lua`. *Go*: an entry that heads
+somewhere (work, home, lunch) or for something wanted (any activity that refills a meter). *Stay*: an entry that
+waits a while, or until a mark. *Mark*: one of a person's own times -- `shift_start` (leave so as to arrive for it),
+`shift_end`, `evening`, `evening_end` -- set per person as before (CitySim::assignPlaces, eveningPlan). *Firm*: an
+entry the person may put off. *Loose end*: time at home with nothing due, while a meter is low. *Goal table*: the
+state machine the brain runs a day on (ADR-0491).
+
+**What changed.** A role's `day` was a handful of switches (`work_before_break`, `pause`, `errand`, `evening`,
+`commute = false`) that one C++ function, `buildDayTable`, wired into a fixed chain of states. Every new kind of day
+meant a new switch and new C++. Now `roles.lua` writes the day as an agenda, for example the working day:
+
+```lua
+{ at = "shift_start", go = "work", firm = true, name = "ToWork" },
+{ stay = 4.0, till = "shift_end", skip_to = "GoShopping", name = "AtWork" },
+{ go = "lunch", fail = "AtWorkPM", name = "GoBreak" }, { stay = 0.6, name = "OnBreak" },
+{ go = "work", fail = "AtWorkPM", name = "BackToWork" }, { stay = "shift_end", name = "AtWorkPM" },
+{ go = "shop", fail = "next", name = "GoShopping" }, { stay = 0.5, name = "AtShop" },
+{ go = "home", name = "ReturnHome" },
+```
+
+and `{ loop = {...}, till = "<mark>" }` repeats entries (classes and breaks, stops on a day out, stops on a night
+out). The roles share five days written once (working day, shift, classes, day out, night out) and join them with a
+`day(...)` helper. `buildDayTable` is now a compiler. A go becomes a GoTo state, and a stay becomes a Rest state. The
+events that end each one join them: arriving, no way there (`fail`), the stay's length, its mark, or a loop's mark.
+The brain's executor (`tickRoleDay`, `fireDay`, `restEvents`) is unchanged, so the five shared days compile to the
+tables the old switches made. One deliberate difference: when a trip home finds no way, the person goes back to the
+stay they left, not to an afternoon at work.
+
+An agenda that cannot run is refused at load, not guessed at:
+- an unknown word;
+- a name that names nothing;
+- a mark that is not a mark;
+- an entry after home that nothing leaves home for (it needs `at`);
+- a day that does not end going home.
+
+**Two decisions now come from the person.** Both live in `needs.lua`, next to `score`:
+- **`keep(person, place)`**: the chance the person keeps a firm entry when its mark comes. Here it is 0.94 at the
+  usual discipline and 0.68 at the lowest, halved when energy is low. A person who puts it off is asked again an
+  hour later, so they come in late. If the shift ends first they skip the day. The roll is per person per sim hour.
+- **`gap(person)`**: at home, with a meter below its mark and `free` hours before anything is due, which meter to go
+  out for. Here: awake hours only (7 to 22), at least an hour free, the lowest low meter apart from energy. Every
+  agenda gets the excursion for it: `NeedGo` (the one chooser picks a place for that meter), `NeedStay`, then
+  `NeedHome`. If a mark comes while they are out, they leave straight from the stop. The brain wakes a resting
+  person when another of their meters runs low. A meter already low when asked is asked about again only at the day's
+  next wake, so a night of low energy wakes nobody every half hour.
+
+**No C++ copy.** `defaultRoleCatalog` reads `roles.lua` (#192, no C++ copies of Lua catalogs). Without the file, or
+built without Lua, there is one catch-all role whose day is at home, and a warning is logged. The old copy-gate test
+now checks that every role's agenda compiles and that a typo is refused.
+
+**Measures.** The brain's counts gain `dayPutOff` and `dayLooseEnds`; the ci_town brain test prints them. A new
+nightly case, `level_city_brain_agenda_day`, opens ci_town at 06:30 and runs four hours at six times real speed. Its
+first run: 79 put-offs, 265 loose ends gone out for, and of those all but 84 home again or nearly. The arrivals at
+work outside the shift (458) all come in the first hour, from the clock jump re-placing everyone; after it they stay
+flat (+1), so the put-offs do not land people outside their shift. At 60 times speed the day is not the one played:
+a ten-minute walk takes ten game hours, so loose ends pile up on the way (458 people in `NeedGo` at 22:00). `gap`
+checks only the free hours, not the trip; at real speed a trip is a small part of an hour.
+
+**Owed.**
+- `maybe` (an entry with a chance) and loose clock times inside an entry. The plan's `at = {7.5, 8.5}` is the person's
+  own `shift_start` mark for now.
+- Household entries (dinner together).
+- The plan's later steps: ways and stretches, check-ins, late place choice, warm start by replaying the agenda, far
+  people on a coarse agenda.
+
+## ADR-0689: A way is chosen by estimate; only the stretch being started is routed (fluid days step 2)
+
+**What it does.** When a person sets out, the trip planner weighs every way (walk, board, scooter, the household's
+car, bus, train) and picks the quickest. Until now it found a real route for every option just to price it, then
+threw all of them away: the brain routes each stretch (a *leg*: one way from one point to the next) only when the
+person starts it. Now the planner prices each option by an **estimate**: the straight-line distance times the way's
+**detour** (how much longer a real route is than the straight line), at the way's speed, plus its start and end
+minutes. Nothing is routed until the stretch begins, so the car's stretch is the driving's own route.
+
+**Measured, not guessed.** `travel.lua` gains two values per way: `detour` (every way but transit) and `estimate_kmh`
+(roads only: the car's average speed along a real route, junctions and limits included). A new level case,
+`level_trip_estimates_fit_the_routes`, routes 400 pairs of the brain's stands on ci_town both ways and prints the
+medians. On ci_town (2026-12-12): on foot 1.39, by car 1.70 at 54.4 km/h; the table says 1.4, 1.7 and 54. The
+estimate is within a median 8% of the routed time on foot and 4% by car. On river_town and brain_lab the detours are
+a little lower (foot 1.34 to 1.36, car 1.51 to 1.52), and do not change with distance much. The case fails if
+either median error passes 15%. Pricing all 400 pairs both ways: routed 45 ms, by estimate 0.9 ms.
+
+**The one cheap check left: footpaths that do not meet.** On ci_town 167 of 339 foot pairs had no route at all:
+every one lay between two *walk parts* (groups of footpaths that join each other but no other group). The estimate
+would price those walks as fine. So the planner still asks which walk part each end is on (`walkJoinNear`, the
+parts the sim already keeps), and a walk between parts is refused: "no way on foot (no footpath joins the two)".
+Cars need no such check: the brain only drives between kerb spaces in the car's own road part (ADR-0563). A stretch
+that still fails when it starts falls back on the failed-leg rule that was already there (`no_route`, `blocked`:
+plan again without that way).
+
+**What it costs now, and why the planning budget stays.** On island_8_nature a plan costs 0.20 ms (0.115 the
+world's look-ups: where the car stands, a kerb space near the door; 0.083 the pricing), and choosing the place
+0.02 ms more. The old budget counted 0.3. The routing was not most of the cost, so the queue and budget
+(ADR-0529) stay: the island's first minute still has 2,777 people waiting to plan at once. `plan_estimate_ms` is
+set to the new measure, 0.22, so about 11 plans fit a tick instead of 8.
+
+**What changed in the choices.** Estimates are right on average but not for each trip. A short walk along one
+straight street is priced longer than it is. In the brain lab, Ana's hop to the shop is now 6.1 minutes on foot and
+4.8 by car, so she drives it; the lab's pinned plans are re-pinned (walks 10.5 to 11.9 min and so on), and the
+possession case moved to Fay, who has no car. A far person's stretch lasts its estimated time. On ci_town's first
+five minutes nobody chose the car (by the routes' prices one 411 m trip did); the brain test now checks that a car
+plan is driven only when one was chosen, and prints the ways chosen. For the same reason the crowd's repeatability
+case checks that parked and pulled-out cars are patched in (#364) only when a drive began, so on ci_town that check
+no longer runs; the island test still drives. (The crowd's other three cases were already red, #410.)
+
+**Removed.** The planner's road counts (`PlanRoadCounts`, `planRoadCounts()`) and the crowd test's "what the plans
+put on the freeway" print: they counted roads on routes that are no longer found.
+
+**Owed.**
+- A far walk is already routed when it starts (to place the body along it); its time could replace the estimate.
+- Per-level detours, if a level is found far from the table.
+
+## ADR-0690: Check-ins: running late is an event the brain.lua rows answer; an errand's stop times the commute (fluid days step 3)
+
+**What it does.** A person on their way now notices when they are well behind their plan, and changes gear: walkers
+think again from where they stand, drivers have the drive routed again from where the car is, and someone waiting for a
+late bus goes another way. Separately, someone out on an errand (a *loose end*, ADR-0688) times the walk to work from
+the errand's stop, not from home, so the errand does not make them late.
+
+**Check-ins (`brain.lua`).** A state may carry `late = { factor, slack_seconds, again_seconds }`. A near person still in
+it at its planned time times `factor`, plus `slack_seconds`, is sent the table's `late_event` (`running_late`), and
+again every `again_seconds` while they stay in it. Each state's `on` row says what they do, so a new reaction is a data
+edit. It is built on what was there: the same events table and the verbs `replan`, `redirect`, `replan_without` (no
+second reaction system). The rows (all ESTIMATES, not measured):
+- `walking`, `on_small_wheels`: 1.5x and a minute; `replan` (the walk is routed again, and another way may now be
+  quicker).
+- `driving`: 1.5x and two minutes; `redirect` (the car kept, the driving routes again to wherever the trip now ends).
+- `waiting` for a bus or train: twice the mean wait and two minutes; `replan_without` (the failed-leg rule).
+- `riding`, and states the clock ends: no check-in.
+A far person is never late: the clock stands for their trip. The machine keeps the late mark per person beside the
+record (not in it: the record's 120 bytes are unchanged). Counts: `lateIn` by state, and `lateWayChanged` (the leg
+under way after the answer is of another way). The ci_town brain test prints both.
+
+**What it caught.** In the brain lab, Ben's drive to the ramp was planned at 81 s of driving (the leg's 5.3 min less
+the car's start and end minutes) and took 259 s; a check-in found him late at 241 s and routed the drive again, to the
+same space. Routed pricing gave the same 81 s, so the gap is the driving's real pace against the router's ideal
+times, not the estimate (owed below). A car standing in its space on a way with no set-off limit is now routed again
+every 345 s while it waits (brain_tests re-pinned).
+
+**The errand's commute.** `Agent::awayCommuteSeconds`: set when a loose end's stop is reached, as their own commute
+scaled by the straight line from the stop to work against home's; cleared at the next set-out. `departWorkHour` uses
+it, so both the day's reading (`restEvents`) and its wake time (`hoursUntilRestEvent`) leave the stop in time. Counted
+as `dayLeftStopForWork` (left a stop further from work than home), printed by the agenda test.
+
+**Measured (2026-12-12).** island_8_nature, 15 minutes with about 7,000 people near: 14,560 plans, one drive found
+late, no walker and no bus wait; the brain 1.87 ms a tick as before. The ci_town agenda day (06:30 to 10:30 at 6x):
+seven stops left for work timed from the stop; arrivals at work outside the shift stay flat after the clock jump's
+first hour (458 to 462). The crowd's 1/4/24-thread hashes still agree. A unit case walks someone at half pace: late at
+600 s, planned again from five sixths of the way, indoors at 720 s; the same walk far is never checked.
+
+**Owed.**
+- (Not owed: making the car's plan match the drive. Glenn, 2026-12-12: "that's fine if driving is slower than planned.
+  We can't know the outcome of our decisions until we arrive" -- a plan is a guess, and the check-ins are what answer
+  a drive that runs long.)
+- Check-ins at junctions and stops as well as by time; "stuck" (no progress at all) as its own event.
+- Gear changes beyond replanning: park early and walk, get off the bus a stop early.
+
+## ADR-0691: The near crowd is posed on the GPU: clips sampled between their frames, blended, skinned in the vertex shader (#407 step 2)
+
+**What it does.** The people near the camera move smoothly. Each person is drawn from one mesh in its *bind pose* (the
+pose the skeleton was modelled in), and the graphics card poses it every frame from the clip the person plays and how
+far into it they are. Before this, each person was swapped between whole baked meshes, 16 points through each clip,
+changed once per simulation tick with nothing in between. Glenn: "why does it look like claymation?"
+
+**Glossary.**
+- *Clip*: one of the kit's animations (walk, run, stand, talk, look_about...), a joint pose over time.
+- *Skinning*: moving each vertex by a weighted mix of the joints it hangs from (up to four).
+- *Joint palette*: one matrix for each joint for this person at this moment; the vertex shader skins by it.
+- *Tick record / step record*: what the city writes for the graphics card about one person. A tick record is written
+  each simulation tick, for a walker with no physics body (ADR-0528). A step record is written each fixed engine step,
+  for a walker with a body.
+- *Fade*: a crossfade from one clip to the next over `kKitBlend` (0.25 s).
+
+**How.**
+- **The mesh.** `buildKitSkinMesh(outfit, body)` is the dealt person in the bind pose. Each vertex carries its joints
+  and weights in its texture coordinate (`anim::packSkinInfluences`): four joints at 5 bits each, three weights at 8 bits
+  each, and the fourth weight is what makes them sum to one. Both numbers are whole and under 2^24, so a float holds them
+  exactly. The kit material uses no texture, so the texture coordinate is free. A crowd kind is now one person (outfit x
+  body type), flagged `CrowdKind::skinned`, not one pose of one person. Saltwood's start went from 3,044 kinds to 36.
+- **The clips.** `kitClipFrames` samples each clip a body type plays at 30 frames a second. Each frame is 24 joints
+  (`Renderer::kCrowdJoints`; the kit has 21), each as the three rows of `framing x skin`. The framing is the 1.8 m scale
+  and the -0.9 m centring the CPU's posed people get. Clips are sampled lazily as first played (the walker system's
+  `gpuClip`) and sent with `Renderer::setCrowdClips`.
+- **The record.** `CrowdPosed` is 80 bytes. It holds clip A at times `tA0 -> tA1`, clip B (fading out) at
+  `tB0 -> tB1`, and A's weight `blend0 -> blend1`, from the slide's start to its end. Times only run on (unwrapped);
+  the GPU wraps them into the loop, so a walk never runs backwards across the loop's end. `flags & kPosedStep` marks a
+  step record: it slides along the engine's step with the frame's own interpolation (as an entity is drawn between its
+  last two step poses), not along the tick.
+- **crowd.comp.** For each skinned record it samples A and B between their two nearest frames, blends them, and writes
+  the person's palette after the instance rows. It writes the palette for this frame and for last frame (at last
+  frame's slide fraction) for the motion vectors. Skinned kinds' runs are laid last (`layoutCrowdRuns`), so their rows
+  are one span from `crowdSkinStart`. A frame header (binding 8) carries the first skinned row and the step records'
+  clock.
+- **mesh.vert** skins a draw whose `morphEnd` bits are 3 (a skinned crowd kind; 2 stays "crowd motion only"). Last
+  frame's palette gives its motion. `g.motionRows.w` is the first skinned row. **mesh_shadow_skin.vert** is the shadow
+  cascades' twin; it reads the crowd's descriptor set, so the set is now visible to the vertex stage.
+- **Which people.** Every walker on its feet: posed walkers (tick records, as before), and now walkers with a capsule or
+  an entity (step records written after the walker step). Their entity loses its `Renderable` while the crowd draws
+  them (`wearMesh`). Sitting, ground-sitting and lying stay entity meshes (held poses, nothing to blend). So does a
+  knocked-down body: it wears its CPU pose (`cpuPoseMesh`, `kKitCpuPoses` points a clip), and so does every body when
+  the renderer has no GPU crowd.
+- **What a person plays** is unchanged in rule, only in form. `kitStride` replaces `kitPoseIndex`, `kitIdleClip`
+  replaces `kitIdlePose`, and both now give a clip and a time, not a pose number. `kitAnimTo` keeps the clip playing
+  and starts the fade when it changes. The old per-pose numbering (`kKitPoses`, idle slots, `buildKitPersonMesh(pose)`)
+  is gone.
+
+**Measured.** Saltwood start (island_8_nature, noon, the same pinned eye, `RT_VSYNC=0`, 2,100 frames; 299 walkers
+posed by the GPU crowd, 35 within 140 m). Frame times are bimodal (frames with and without a sim tick), so the mean is
+the comparison:
+
+| | before | after |
+|---|---|---|
+| mean frame | 14.49 ms (69.0 fps) | 14.16 ms (70.6 fps) |
+| GPU total | 11.30 ms | 11.59 ms (prepass +0.08, scene +0.18) |
+| CPU record | 1.51 ms | 1.16 ms |
+| crowd kinds | 3,044 | 36 |
+
+The GPU pays about 0.3 ms for the palettes and the skinning; the CPU saves more than that by drawing 36 kinds, not
+thousands.
+
+**Tests.** `kit_people_posed_on_the_gpu_are_the_cpu_ones` emulates the GPU (the packed weights, a clip's frame) for
+stand, walk, run, talk and look_about on all three body types. The worst vertex is 0.4 mm from the CPU-posed person.
+`kit_people_fade_from_one_clip_to_the_next` checks the time runs on round the loop and the fade takes kKitBlend. The
+stride, idle and run cases are re-pinned to clip names and times.
+
+**Owed.** The player body and ragdolls are still BodyPose (step 1f). Sitters and liers get no fidgets. A clip change in
+the middle of a fade drops the clip fading out (a small pop). Riders and possessed people on entities between sim
+ticks hold their pose until the next tick. The motion still needs Glenn's eye in a viewer: stills cannot show
+smoothness.
+
+## ADR-0692: Nearing: the parking space is chosen near the end of the drive; a place of a kind is looked at again near its door (fluid days step 4)
+
+**What it does.** A driver no longer reserves a parking space when they set off. About 150 m from it they choose the
+free space nearest the door, and only then hold it; if the space their plan named was taken on the way, they turn for
+another instead of stopping beside the taken one. Someone walking to a cafe or a shop their day chose looks at it again
+100 m from the door: if it has closed since they set out, they choose another place doing the same thing from where
+they are.
+
+**Glossary.**
+- *Hold*: a space marked as someone's, so no other plan is told it (ADR-0441).
+- *Nearing*: a check-in fired once when a near person comes within a state's `near` metres of the end of the leg they
+  are on (from their body; a driver's body is the car).
+- *Place of a kind*: a stop the day chose by activity (a coffee, a browse), not a fixed place (home, work).
+
+**Why.** The plan held its space from the moment it was made, for the whole drive: a space was kept from everyone for
+minutes, and a driver whose space was taken found out only beside it (fluid days plan, "a kind of place becomes one
+place late; parking: the space is picked as the car nears, not at the door"). A place chosen at set-out could close
+before they got there.
+
+**How.**
+- **`brain.lua`**: `near_event = "nearing"`, a `nearing` event, and `near = { metres }` on a state (only one a skill
+  ends along a leg; refused otherwise, and refused with no `near_event`). Rows: `driving` 150 m -> `choose_space`;
+  `walking` and `on_small_wheels` 100 m -> `choose_place`. Both distances are ESTIMATES (about a block; in sight of the
+  door). A new reaction is a data edit.
+- **`Machine::checkNear`**, beside the late check-in: once per state entry and leg end, again after a redirect or when
+  the leg's end changes.
+- **`choose_space`** (`Machine::chooseSpace`): the world's `nextSpace` from the door the next leg walks to; held; when it
+  is not the space the plan named, the leg's end changes and the state's `retarget` sends the drive there (the same
+  path a redirect uses). None free: they drive on, and `parking` takes another or says it cannot park (ADR-0441).
+- **No hold at plan time.** Gone: the plan batch's hold requests and its refusal in apply (ADR-0560's "lower id wins a
+  space": nothing left to win), `World::mayHold`, `BrainCounts::planRefused`, `takePlan`'s holds, redirect's drop and
+  re-hold, and the host's holds in `beginTrip` / `changeDestination`. The plan's space is an estimate, nearest the door
+  at planning time (`spaceNear` still skips spaces others hold, and offers a person their own).
+- **`choose_place`** (`Machine::choosePlace`): only on the trip's last leg; asks `World::placeAgain`. The city's answer
+  (`CityBrain::Impl::placeAgain`): a venue the day chose that is still open (`Venue::openAt`: its hours and someone on
+  shift) stands; closed, another site of the same activity is chosen from where they are (`CitySim::tryActivity`, the
+  closed one left out) and becomes their new intent, answered as any new intent (walking: plan again). Seats and groups
+  were booked at set-out and cannot be lost; homes and workplaces are not chosen; venues have no room count, so open is
+  the whole test.
+- **Counts**: `nearIn` by state, `spacesChosenNear`, `spacesMovedNear`, `noSpaceNear`, `placesCheckedNear`,
+  `placesChangedNear`; the city's `placesClosedNear`. The ci_town brain test prints them. `CityBrain::drivingTo`: the
+  space a plan drives to (the tests' estimate, where they read the hold before).
+
+**Tests.** `brain_trip_the_space_is_chosen_near_the_end_of_the_drive` (the far space taken at 200 s; the driver turns
+for the 1200 m space at 150 m out and parks 12.5 s sooner, one plan), `brain_trip_the_place_is_looked_at_again_near_the_end`
+(the fake world names another door once; the new place is looked at in its turn), and on ci_town's roads
+`level_brain_lab_a_space_taken_early_is_chosen_round_near_the_end` (one park, no stop beside the taken space) beside
+`level_brain_lab_a_taken_space_is_answered_with_the_next` (now taken after it was chosen and held). Re-pinned: the lab's
+"held from the plan" checks read `drivingTo` and "not held yet"; `nearing` makes the shipped table 26 events.
+
+**Not yet.** The place is still chosen at set-out and only looked at again near the end. Choosing among the nearest
+few of a kind only on arrival would mean a picker that searches round the destination rather than out from the start
+(the activity rows' distance bands are measured from where a person sets out). The ci_town brain test's people are far
+from its player, so neither choice fires there; the brain lab covers both on real roads. Far drivers never near: they
+park by the clock, taking the space or the next one at arrival, as before.
+
+## ADR-0693: The day played forward at load: each role day is run from 4:00 to the start hour and begun where it left them (fluid days step 5)
+
+**What it does.** When a level starts at, say, 13:10, nobody is at home waiting for a morning that already happened.
+Each resident's own day is played from 4:00 to 13:10 on a clock of its own, without moving anyone, and they begin
+where it left them: at work, back home, out at lunch, on a stroll. Replaces ADR-0678's one rule (anyone whose day sent
+them out more than a quarter hour before the start begins at work, arrived).
+
+**Glossary.**
+- *Role day*: a person's GoalTable, the states (AtHome, ToWork, AtWork, OnBreak...) and the events between them.
+- *Stop of a kind*: a stop chosen by activity (lunch, an outing), not a fixed place (home, work).
+- *Replay*: playing a day forward at load on a private clock (`CityBrain::Impl::replayDay`).
+
+**How.**
+- brain.lua `replay_from_hour = 4` (was `warm_start_hours`). -1: off, everyone starts at home.
+- A rest fires what is due now (`CitySim::restEvents`, first one with a way out, as a live tick), else jumps to the
+  next turn of its clock (`hoursUntilRestEvent`, no noon look). A stay already over with no way out yet (DwellDone
+  before a window opens) is left out of that jump, else it is "now" forever.
+- A trip takes an estimate: the person's commute pace over the straight line (ADR-0690's rule), else a walk
+  (5 km/h, 1.4 detour).
+- A fixed place (work, home) is found as a set-out finds it (`destinationOf`, split out of `setOut`). A stop of a kind
+  is not chosen while played over (picking every stop of the morning cost the island 16 s at load); it is spent as an
+  estimate drawn per trip (150-800 m, 15-75 minutes unless its state says), and chosen with the real picker only for
+  the stop the start finds them at, the time spent there scaled to its real length.
+- At the start: resting, they are put there arrived; on a trip, at its end, a little early, the rest of the trip
+  added to their stay (else every stroller's two-minute pause ended in the first minute); only a trip begun in the
+  start's last minute sets out live.
+- Not played: meters (begun after, from what they are doing), loose ends (a `need` stop wants "any"), firm entries'
+  put-offs.
+
+**Measured.** ci_town, 1,823 residents: 19-49 ms. The island (113,384; 28,064 begun away from home, 72,657 trips
+played): first version 16 s (every stop picked); picking only the stop they are at, 8.1 s; no walk-point search for a
+fixed place (`destinationOf` skips it, live set-outs too), 7.3 s. Of that, 6.2 s is the final picks themselves (the
+island's picker, ~0.4 ms a pick; the meters' weighing is not the cost, it is off here anyway: nobody's meters are begun).
+OWED to step 6 (far people on a coarse agenda): a far person's stop need not be chosen until they come near or leave it.
+(ADR-0694 then made the picker itself cheaper: 7.3 s -> 2.5 s.) Set-outs a minute after the start, 10:40 / 13:10 / 15:10: first
+minute 62 / 58 / 47, then 16-19 steady from the second minute. The first minute's excess is the replay's own last
+minute (~30 set out live), run by trip estimates shorter than the live walks.
+
+**Bugs met on the way (kept here because they will recur in any replay).**
+- The hour of day must come from the start's hour, not the running total (0 at load).
+- A half-way rule (trips under half done restart live) made the start a backlog: 127 of 1,823 in the first minute.
+- One estimate for every skipped stop put everyone who left together back on the road together.
+- Firing only after a jump skipped any boundary the jump landed on: people stayed home all day.
+
+**Test.** `level_city_brain_day_played_forward_to_the_start` (test_city_brain): ci_town at 13:10; people begun away,
+trips played, more at work than out, the first minute under 4x steady, the second under 2x.
+
+**Estimates.** Trip times, the skipped stop's ranges, the last-minute live window.
+
+## ADR-0694: The activity picker reads venues by kind, and asks only whether a row has one
+
+**What it does.** Choosing a place for an activity (a coffee, a browse, a trip across town) is now about three times
+cheaper on the island, with the same choices made. Found while timing ADR-0693's replay: the island's picks cost
+~0.7 ms each, all of it in reading venues.
+
+**Glossary.**
+- *Row*: one activity in activities.lua (coffee, across_town...), with the kinds of place it goes to (`sites`).
+- *Cell index*: venues bucketed by 256 m square, so a pick reads only those within its reach (ADR-0513).
+
+**How.**
+- One cell index per venue kind (`CitySim::venuesOfKind`, replacing the one `venueIndex_` of every venue). A row reads
+  only its own kinds' venues within reach, merged and sorted into venue order: the candidates the old scan gave, in
+  its order, so every pick is the same.
+- The weighing pass asks each row only whether it has a site: its venue count stops at the first. The count was only
+  ever shown in the choice text (`brain?` "last choice"), which no longer lists it.
+
+**Measured.** island_8_nature load, the day replay's 28,064 picks: 7.3 s -> 3.0 s (by kind) -> 2.5 s (first site
+only). Before, a pick read ~8,600 venues (~400 a row); what is left is `across_town` (8 kinds, a 1.2-3 km ring,
+~3,300 venues a pick). ci_town's replay 28 -> 12 ms, its numbers unchanged. Live set-outs pay the same picker, so the
+planning budget's set-outs are cheaper too (not measured).
+
+**Tests.** test_agent_goals, test_city_sim, `level_city_brain_day_played_forward_to_the_start` (identical numbers).
+
+## ADR-0695: Fluid days measured; far people were already on the coarse agenda (fluid days steps 6 and 7)
+
+**What it does.** Adds one line of measures for the fluid-days brain, logged with the stats and printed by a new
+nightly test, and records what the six steps left behind. Step 6 (far people on a coarse agenda) needed no new code:
+the steps before it already kept far people coarse.
+
+**Glossary.**
+- *Near / far*: people within the attention ring round the player run their skills (walk, drive) leg by leg; far
+  people are moved by the clock, a leg lasting the time its plan gave it.
+- *Leg vs plan*: how long a near person's leg took against the time its plan priced it at (ADR-0689's estimates).
+
+**Step 6: far people are coarse already.** Far legs end by the clock (`Machine::nextAttention`), check-ins (ADR-0690)
+and nearing (ADR-0692) are near-only, and plans are priced by estimate (ADR-0689) with only the starting stretch
+routed. The island's whole brain is 1.46 ms a tick for 113k people (planning 0.09). The one far cost left, choosing
+far people's stops at load, is #417.
+
+**The measures** (`CityBrain::measuresText`; RT_DUMP_STATS logs it; `level_city_brain_measures`, nightly):
+people moving / waiting / staying (near counts), trips set out / arrived / no way, near legs against their plan by
+state (median bin, share at 1.5x and 3x or more; `BrainCounts::legTime`, counted once per state entry where the
+skill ends the leg), changes on the way (late, another way, spaces moved near, places changed near, redirected), and
+the brain's ms a tick.
+
+**Measured.**
+- ci_town, 8:00 + 30 min, the ring on the middle of town: moving 5.0% (65 near), waiting 0%; set out 356, arrived 264,
+  no way 0; near walking legs 172, median under 1.25x, 4% at 1.5x or more; small wheels 19, 26% at 1.5x; late 11, all
+  redirected; brain 0.06 ms a tick.
+- island_8_nature, 10 minutes over Saltwood: moving 2.8% (218 near), waiting 0%; set out 6,512, arrived 3,255, no way
+  106 (1.6%); near legs: walking 139 (18% at 1.5x), small wheels 22 (36%; 5% at 3x), driving 21 (median under 1.5x,
+  43% at 1.5x, 10% at 3x), waiting for a bus 5; late 1, spaces moved near 7, redirected 8; brain 1.46 ms a tick,
+  worst settled 9.4 ms.
+- No before: the old brain had no plan times to measure legs against, and its per-trip counts were different. The
+  brain ms is comparable: ADR-0677 measured the island at ~1.4 ms a tick before these steps.
+
+**Regression and owed list.**
+- Drives run slower than their plans (43% at 1.5x on the island). Accepted (Glenn, ADR-0690): plans are guesses, and
+  the check-ins answer the gap. Not calibrated.
+- Small-wheels legs run slow too (36% at 1.5x): their travel.lua estimate_kmh is probably high. Unmeasured why.
+- 106 trips with no way on the island in 10 minutes. Not looked at.
+- test_city_crowd's pinned numbers and hashes are red (#410), the same with and without these steps' later changes.
+- #416 the car's pull-out wait, #417 far stops chosen at load, #413-#415 animation.
+- Owed from the steps: `maybe` and household agenda entries (1); junction and stop check-ins, park-early and
+  get-off-early (3); picking among the nearest few of a kind around the destination (4); the replay's first minute
+  ~3x steady (5).
+
+## ADR-0696: A place of a kind is chosen only where the person can get to
+
+**What it does.** People without a car no longer choose a cafe, a park or a trip across town in a part of the island
+their footpaths do not reach. On island_8_nature those choices were nearly all of the trips with no way: 54 in five
+minutes, now 3.
+
+**Glossary.**
+- *Part*: a set of walks a walker can get round (`ReachableParts`, city_walk_points.h). Two points in one part reach
+  each other on foot; another town, or a piece cut off by a river or a freeway, is another part.
+- *Group of parts*: parts a transit line joins (its stops' waiting places are in each), so a rider gets between them.
+- *Place of a kind*: a stop the day chooses by activity (activities.lua), not a fixed place (home, work).
+
+**How.**
+- `ActivityScorer` (the brain's side of a pick) answers two more questions: whether it weighs by meters (`weighs`; the
+  load replay does not) and whether this person can leave their part (`leavesPart`: they drive and their household has
+  a car).
+- `CitySim::chooseActivity` sets the group of parts it picks in for its own length (`pickPart_`, -1 for a driver), and
+  every candidate it reads -- venues, seats (`pickSpot`), groups' areas (`joinSession`), street corners -- must be in
+  that group (`inPickPart`). The groups are made once from the walk points and the transit lines (`partGroup`).
+- The planner's own reasons for no way are tallied in the measures line (ADR-0695), so the next kind shows up.
+
+**Found by.** The measures line: 106 trips with no way in ten minutes on the island, 52 of 54 in a five-minute run
+"no footpath joins the two", all from Outing (a pick) or ReturnHome. The ReturnHome ones were far people the load
+replay had put at a pick they could not walk home from; that pick goes through the same rule now.
+
+**Left.** 3 in five minutes, also "no footpath joins": not looked at. A driver whose car is in use still may choose
+across parts (the plan then fails, as before).
+
+## ADR-0697: Getting into a car and parking it take seconds, not minutes (#416)
+
+**What changed.** The car's row in `travel.lua` now gives `start_minutes = 0.125` (7.5 s: getting in and pulling out)
+and `end_minutes = 0.25` (15 s: into the space, out, locking up). They were 2 minutes each. The brain uses these numbers
+two ways: as how long the `pulling_out` and `parking` states last on screen, and as part of a car leg's price when a
+way is chosen. Both now use the short times.
+
+**Why.** Glenn, watching a driver on ci_town (2026-12-13): the person sat in the car for two minutes before it moved.
+"Moving shouldn't be instantaneous but clearly it shouldn't take so much time to go from one style of transport to
+another ... we should see the car moving in 5-10 s."
+
+**What the 2 minutes had been doing.** They were set (2026-11-16) as a price, so that a short drive lost to a walk;
+they were never meant as a time to watch. Asked whether to keep that hassle as a price only, Glenn chose real times
+only. So the car now wins short trips it used to lose: in brain_lab, a person with a skateboard drives to a shop a
+3-minute skate away, and Dan drives a 1.6-minute walk when the car stands beside him.
+
+**Tests.** brain_lab: the states last 7.5 s and 15 s; Ben's car leg is priced 1.8 min (was 5.5); the board cases are
+now made with the household's car already taken (the car wins otherwise); the first drive meets 2 red lights (was 1),
+its timing moved.
+
+**Left.** Driving in ci_town is slow for other reasons, filed from the same videos: the merge deadlock (#418), the
+lane-change jam (#419), parking through parked cars (#420), and the all-way stops and early braking (#421). More short
+drives will add to those until they are fixed.
+
+## ADR-0698: Stop, give-way and one-way signs are drawn in every city level that states its controls
+
+**What changed.** The signs that follow from a junction's control (ADR-0424: stop, stop with the ALL WAY plaque, yield,
+one-way, do not enter) are placed and drawn in every city level whose road file states its junctions' controls. They
+were drawn only where a level asked (`citysim.controlSigns`, which agent_lab alone set); the switch is gone.
+
+**Why.** Glenn, 2026-12-13, watching cars stop at ci_town's junctions: "I know we have road signs. For some reason
+they're not in the map." The cars obeyed the controls everywhere (rules/lab.lua); only the signs were missing.
+
+**What it gives.** ci_town: 120 signs (64 stop with the all-way plaque, 42 stop, 4 yield, 8 one-way, 2 do not enter),
+2 not placed. Placement is at load, with the furniture; no bake changes (agent_lab's `citysim` block loses its switch,
+so its lots re-bake once).
+
+**Left.** A sign can stand behind a street tree's crown (seen at ci_town's j4).
+
+## ADR-0699: A driver never gives way to a car anywhere in a queue behind it, in its lane or the lane its nose is in (#418)
+
+**What happened.** ci_town, four minutes after load, every load: five cars in a ring that could never move. Car 522
+stood at the end of a merging lane with its nose in the main lane, giving way to car 117 on the main lane. But 117 stood
+behind 516, behind 531, behind 240, and 240 had stopped behind 522's nose. 522 waited for 117 and 117, through the queue,
+for 522. Some 200 cars queued behind it, and the fleet's mean speed fell to about 3.5 m/s.
+
+**The rule that should have held** (`queuedBehindMe`, give_way.cpp): a car queued behind me cannot pass me, so I never
+give way to it. It failed two ways:
+1. *Only one lane.* The queue arrows (`Driving::behind_`) came from the cars' order on each path and from `carAhead`. A
+   car stopped behind another car's nose on a different path (a merge) had no arrow. Now a car whose last binding was a
+   car ahead (`Car::binding`, kept while it stands) is queued behind that car.
+2. *Only the car directly behind, then a deep-first search with a 64-car budget.* The rule asked only for the car right
+   behind me; made to follow the queue back, it went down 522's own lane first -- a 190-car queue -- and spent its
+   budget before the 4th car of the other. Now it looks nearest first, across every queue behind me, up to 256 cars.
+
+**Measured.** ci_town, 10 minutes: no loop (before: the same loop at minute 4, every run). traffic_lab_v2's 5-minute
+state moved (arrived 178 -> 177, mean speed 5.94 -> 5.86 m/s; its two failing measurements unchanged, #320). Driving
+unit tests 203/203, traffic sense 7/7, brain_lab 15/15, city brain 6/6.
+
+**Left.** ci_town still jams: a car that cannot make its lane change stands for good at the head of a queue that
+reached 264 cars in 10 minutes (#419), and the mean speed ended about where it did (3.7 m/s).
+
+## ADR-0700: A driver in the wrong lane drives on and plans again; it never stands for a route (#419)
+
+**Glossary.** *Missed turn*: the car could not get into the lane its route needs before the junction. *Squeezing*: taking
+a turn the road model closed to the car's class (too tight, or left to smaller vehicles), as the last way on.
+
+**The principle** (Glenn, 2026-12-13): "if I get stuck in the wrong lane, there's only one way to go, I have to continue
+forward and find another way around. Cars cannot deadlock." A route is a guide; when it stops working the driver does
+the best thing it can now. Plan: `~/.claude/plans/dynamic-driving.md`, step 1.
+
+**What happened.** A car that found no gap to change lanes asked for a route keeping its lane to the end of the stretch
+and never changing lanes anywhere in it again. In ci_town that often had none, and the car then stopped in its lane to
+wait for a gap -- for good, in heavy traffic: car 155 had 264 cars behind it after 10 minutes.
+
+**Now.** With no such route the car *drives on*: it follows its lane through the next junction (its connectors) to the
+lane past it with the cheapest way on to its destination (`Driving::driveOnRoute`, `Trip::driveOnTo`), and once its
+front is on that lane it is routed again -- or drives on again. It still stops to wait only where its lane leads nowhere
+(a lane that ends). The target lies past a real junction, not on the next piece of the same road: a way that ended
+there stopped short of the junction's lights, and traffic_lab_v2's car 249 saw a red 20 m off at 14 m/s and ran it.
+
+**Squeezing.** Four ci_town cars drove on into lanes whose only way on is a turn the corner fit left to mopeds and
+motorcycles (#422). Where nothing else leads on, a driver takes it anyway (`Driving::squeezeClass`: every turn open,
+however tight); it may clip the kerb. The road model's fault is #422.
+
+**Seen in `driving?`:** lane changes wanted, begun, done, missed (drove on; through a turn closed to it; waited in a
+lane that ends), let in, dropped back.
+
+**Measured.** ci_town, 8 minutes: cars waiting with no reason 0 (4 with drive-on alone, before squeezing), no loops,
+"wait to change lanes" heads no queue (it headed the longest, 264 cars, before). traffic_lab_v2 5 minutes: arrived
+177, mean speed 5.86 -> 5.85 m/s, nobody onto a red; its two #320 failures unchanged. Driving unit tests 203/203,
+brain_lab 15/15.
+
+**Left.** ci_town's longest queue now stands behind two wrecks of a crash at a junction mouth (wrecks stand 600 s): the
+car behind cannot go round, and another way does not help because the wreck is on a lane its route does not use. Mean
+speed still falls (5.3 m/s at 6 minutes). Next in the plan: no deadlock ever (step 2), edging in (step 3).
+
+## ADR-0701: Walkers ease across walk joins, drop corner stubs, step round cars on crossings; the followed person is drawn
+
+**Date:** 2026-12-14. **Issues:** #423 (the source fix owed).
+
+**What Glenn saw.** Glenn followed a resident with the brain overlay on and reported three problems:
+- The green route line drew loops at sidewalk corners ("moving around in circles around the corners").
+- The person walked through a car standing over a crosswalk.
+- With brain follow, there was no person on screen at all.
+
+**Why.**
+- *Loops.* In the lane level's walk graph, the corner walks and the sidewalk walks around them don't share end points. They sit about 2.5 m apart, sideways to the walking direction (#423). There are also short corner stubs, 0.5–1.5 m long, that lie off both lines. Walkers walked to the end of one walk, stepped sideways to the next, and doubled back.
+- *Through the car.* A car that has stopped (under 0.5 m/s) on a crosswalk does not hold walkers back. That is deliberate: waiting for such cars deadlocked brain_crowd. But nothing moved the walker out of the car's way, so they walked through it.
+- *No person.* The body bubble is the area round the camera where people get simulated near, drawn and given a body. It was centred on the player. Brain follow moves the camera but not the player, so the followed person could be outside the bubble and not drawn.
+
+**What changed** (all in the sim at load time; no bake):
+- `CitySim::routePoint` blends across each join. Over the last 2 m of one walk and the first 2 m of the next, the position moves smoothly from one line to the other, so there is no sideways hop. Crosswalk steps are kept exact.
+- Between two sidewalk stretches on the same side of the street, the walker keeps their own place across the sidewalk at the join. Before, it was eased to the centre line at every join.
+- `dropCornerStubs` removes inner steps shorter than 3 m that lie off the line. Over 31 ci_town routes, sharp reversals fell from 29 to 1.
+- On or within 3 m of a crosswalk, `roundCars` moves the walker along the car's length to its nearer end, with a clearance and a 1.5 m ease. Seen in ci_town: a van stood across the crosswalk mouth, and the woman waiting there went round its nose instead of through it.
+- `CitySpectateSystem` gives the render the followed person's position as the view focus. While following, the bubble is centred there. When following stops, or the followed person is in a car, the focus is cleared and the bubble goes back to the player.
+- The brain overlay's line joins the route about 2 m ahead of the walker. This removes the hook drawn when someone steps round a street tree.
+
+**Follow-up the same day** (after following r776 from her door to her car):
+- A walker's place across the sidewalk is now part of the route point itself (`CitySim::fileAt`, inside `stepPoint`). At a corner, the join eases the walker straight from where they are onto the corner. Before, the line first moved back to the centre line and then out again, a 2 m jog toward the kerb and back.
+- A join is also eased when the walker's own points are apart, even if the walk lines meet. Two sidewalks meeting square at a street corner had made a 0.5 m hook.
+- Corner stubs shorter than 6 m are dropped, up from 3 m (ci_town's are 3.0–3.4 m). Sidewalk stretches are never dropped.
+- The last metre of a crosswalk is eased onto the next walk, which can start a little behind the crosswalk's end.
+- `roundCars` now chooses which end of a car to go round from the walker's line, not their position at that instant. Before, a car standing square across the crosswalk flipped the choice halfway past it, a 3 m jump. A walker moving along a car goes round its side.
+- New test `level_walker_lines_never_double_back` (test_walk_join_levels): over four minutes of ci_town (89 routes), no posed line turns back more than 120°, except where the route's own steps turn back (2: an acute block corner and a cul-de-sac turning circle).
+
+**The real fix is owed.** The corner walks should be laid to meet the sidewalk ends (#423). That needs a lanes tag bump. Once it's done, the join easing can come out.
+
+**Tests.** Unchanged and green: test_city_sim, test_walk_join_levels, test_prefab_street_crowd, test_brain_lab and test_city_brain. test_city_crowd has the same three red cases as #410, with no new checks failing.
+
+## ADR-0702: A person has a walker body while the brain runs them near (no undrawn band between the radii)
+
+**Date:** 2026-12-14.
+
+**What Glenn saw.** People "were showing up earlier yesterday but then were not later that day." A followed person, r776, was nowhere on screen.
+
+**Why.** Two systems decided who is near, each by its own rule:
+- **The brain** lowers a person to far only beyond `pedDemoteRadius` (350 m), and raises them only inside `pedPromoteRadius` (280 m). In between, a person keeps whatever level they had, and everyone starts near at load. A near person is walked by the sim and has no GPU-crowd route (ADR-0495 draws only far walkers).
+- **The walker system** (ADR-0538) gave someone a body only once they came inside 280 m, judged by distance alone.
+
+So a person the brain still ran near, between 280 and 350 m, walked the near sim drawn by nothing. With the player at spawn in ci_town, 8 of 23 people on foot were undrawn, all 300–363 m away, r776 among them at 302 m. A probe on d9b74164 (2026-12-12, before any of the 13th's commits) found 10 undrawn: the same people at the same distances. Nothing from the 13th caused it. The gap is ADR-0538's, and it shows whenever the view is on someone in that band. Brain follow used to leave the bubble on the player (fixed in ADR-0701), so a followed person who walked out to 300 m vanished.
+
+**What changed.**
+- `Agent::brainFar` holds the brain's level. `CityBrain::Impl::setLevel` writes it.
+- `CityWalkerSystem` gives the brain's people a body while `!brainFar` and within `pedDemoteRadius`, and takes it away when the brain lowers them or they pass 350 m. That cap matters because the brain lowers far people over its first 30 ticks: without it, the whole island would get bodies at load.
+- Agents that aren't the brain's keep the old ring.
+
+**Checked.**
+- ci_town probe (player at spawn, everyone on foot checked with `who?` after 2 minutes): 0 of 24 undrawn, against 8 of 23 before.
+- The GPU crowd still draws far walkers: 1–2 at a time in ci_town (`RT_DUMP_STATS`).
+- Tests: test_city_render 34/34, test_city_sim, test_walk_join_levels, test_city_brain and test_brain_lab are green. test_city_crowd has the same three red cases as #410. test_near_tier has two red cases, and both fail the same with the old rule (A/B): `a_near_car_with_no_way_past` (listed in ADR-0499) and `in_the_crowd_follows_the_player`'s chassis hits (#336).
+
+**Owed.** A test that nobody is simulated near and drawn by nothing, wherever the player stands.
+
+## ADR-0703: A driver waiting at a lane's end is never stranded past where its move fits
+
+**Date:** 2026-12-14. **Issues:** #425 (the road model's dead-end lane), dynamic driving plan step 2.
+
+**What happened.** In ci_town, 20 minutes at 4× speed, one car stood at the head of the town's longest queue from minute 3 to the end: car 421, then car 161, with up to 271 cars behind. Mean speed fell from 9.2 to 3.0 m/s. Both were in lane 810, the middle lane of a three-lane one-way approach to a T junction. It's painted straight on, so it has no way through the junction (#425). A car there must change lanes, from a standstill if need be (`Trip::waitToChange`), but neither could ever move:
+- **Car 421 stopped 0.1 m past where its move fitted.** Its wait line (`changeBy`) was measured with its own lane's width. The move is laid by the car's actual offset across, 3.67 m, a hair more than the width, and the stop overshoots by rounding. From then on `fits` was false, and six cars in the next lane holding back to let it in made no difference.
+- **Car 161, a step van,** was routed onto the lane late and came onto it at 9.9 m/s with its wait line 3 m ahead. It stopped 4 m past the line, with 11.5 m of room for a 15.6 m move.
+
+**What changed.**
+- The wait line measures each move across the widest lane (`kWidestLaneAcross`, as the router plans moves) and stops `kWaitLineSlack` (0.5 m) short.
+- **A crawl across.** A driver waiting at a lane's end, at rest, whose normal move no longer fits, steers across from rest in whatever room is left, down to its own length (`kCrawlMoveLengths`). The move still never runs into a junction. It's counted as `crawled` in `driving?`.
+- `driver? <car>` now ends with where the car's front is on the map, so you can put the camera on it.
+
+**Measured** (ci_town, 20 minutes at 4×, the same probe):
+- Before: the "wait to change lanes" queue grew to 271 cars and never cleared.
+- After: it peaks at 37 in the first two minutes and then clears, with 1 crawl.
+- What remains: a 216-car queue behind crash wrecks at a junction mouth (minutes 3–10, cleared when the wrecks are), short-lived two-car gridlock rings (each gone within a minute or two), and no deadlocks.
+
+**Tests.** Driving unit tests 203/203; test_city_drive, test_room_plan and test_room_grids are green. traffic_lab_v2 is re-pinned (`kFiveMinuteStateHash`): arrived 177 either way, mean speed 5.85 → 5.84 m/s. Its two #320 failures (jumps, queue emptying) are unchanged.
+
+## ADR-0704: A wreck that blocks a driver is cleared sooner
+
+**Date:** 2026-12-14. **Plan:** dynamic driving, step 2 (no car stands for good).
+
+**What happened.** Crash wrecks stand for `wreck_seconds` (600 s; Glenn, 2026-11-16). In ci_town two wrecks stopped across a junction mouth at about (-162, 984). The cars behind them had no room to go round, and "another way round it" found no route that avoided the junction. From minute 3 to minute 11 the queue behind car 22 grew to 216 cars.
+
+**Glenn's choice (2026-12-14).** Clear blocking wrecks sooner. Don't teach drivers to turn round yet.
+
+**What changed.**
+- A new rule-set number, `wreck_blocking_seconds` (90 s in lab.lua; the number is a judgement). Once a driver has stood behind a wreck that long, the wreck is cleared then, as if the tow came quickly.
+- How "stood behind" is known: the driver's thing watch (`ThingWatch`) names the wreck as the thing in its way, and it has been at rest since `waitingSince`.
+- Wrecks that block nobody still stand the full `wreck_seconds`.
+- Without the number, wrecks behave as before.
+- New counts: `CrashCounts::clearedBlocking`. `driving?` now reports crashes, wrecks and clears.
+
+**Measured** (ci_town, 20 minutes at 4×, the ADR-0703 probe): 3 crashes left 6 wrecks, and all 6 were cleared early. No "something in the way" queue reaches 8 cars, where before one grew to 216. What remains are queues at red lights (up to 121 cars), brief two-car gridlock rings, and no deadlocks. Mean speed at minute 20 is 3.8 m/s, against 3.6 before.
+
+**Tests.** Driving unit tests 203/203. The brain lab's crash-and-tow case passes. traffic_lab_v2's hash is unchanged: no wreck blocks anyone in its five minutes.
+
+## ADR-0705: A ring of waits that stands for 5 s is broken
+
+**Date:** 2026-12-14. **Plan:** dynamic driving, step 2 ("no deadlock, ever").
+
+**Glossary.**
+- *Ring of waits*: cars that each wait for the next, round to the first. In ci_town every ring seen was two cars, each waiting at a junction's line for room beyond it, behind the other's tail.
+- *Gridlock* and *deadlock*: a gridlock ring is made only of waits for space. A deadlock ring includes a wait for right of way.
+
+**What happened.** With ADR-0703 and ADR-0704 in, ci_town still formed two-car gridlock rings now and then. Each cleared within a minute, almost certainly when one car gave up and asked for another way (`anotherWayAfter`). Nothing guaranteed that, though, and the plan's rule is that no rule may leave a car standing for good.
+
+**What changed.**
+- Once a second, `Driving::breakRings` finds the rings (`findLoops` over `waitingCars`) and times each one by its set of cars.
+- A ring that has stood for `kRingBreakSeconds` (5 s; shorter rings are left alone, since they form for a moment as cars move on) is broken:
+  - Of its cars waiting for room beyond a junction, the one whose claim at its line was asked first gets `RoomClaim::forced`.
+  - That car's next ask is granted, into the lane it measured and through its own junction only. It pulls forward into what room there is, as a driver in a stand-off at last does.
+- A ring with no car waiting for room can't be broken this way. It is counted as `unbroken`, and is a bug to look at.
+- `driving?` reports rings seen, broken and unbroken. `RoomCounts::forced` counts the forced grants.
+
+**Measured** (ci_town, 20 minutes at 4×):
+- 128 rings formed: 124 cleared by themselves within 5 s, 4 were broken, 0 were left unbroken. No deadlocks.
+- Mean speed at minute 20 was 4.1 m/s, against 3.8 before this change and 3.0 before ADR-0703.
+- The longest queues left are at red lights, which steps 5 and 6 (#421) are about.
+
+**Tests.**
+- Driving unit tests 203/203. traffic_lab_v2's hash is unchanged (`a42cc6d2f32a2bd8`): none of its rings stood 5 s. Only its known #320 failure remains.
+- test_city_crowd's "no ring at any minute" check becomes "no ring left unbroken" (`RingCounts::unbroken == 0`). A minute's look can catch a ring in its first seconds. Before this change, that run had bus 694 in a give-way ring from minute 17 to the end, at rest 1,534 s. After it, rings were seen at minutes 6 and 11 only, and none at the end.
+
+## ADR-0706: After a crash, the car is reset and its driver begins again at a hospital or at home
+
+**Date:** 2026-12-14. **Asked by Glenn:** "The car should reset and the agent should either restart at home or the hospital."
+
+**Before.** A crash left the car as a wreck where it stood and its driver "in a crash" beside it. When the wreck was cleared, the car was towed to the free kerb space nearest the crash, and the driver got up and planned on from the crash site without the car.
+
+**Now** (when the wreck is cleared, so the wreck's own rules are unchanged; see ADR-0704):
+- **The car is reset.** It's towed to the free kerb space nearest its household's home. If no home is known, it goes to the space nearest the crash, as before.
+- **The driver begins again indoors.** It's either at the nearest hospital, by a seeded roll of `crash_hospital_share`, or at home. They're placed with no plan (`Machine::placeAt`), the way the warm start places people, so their day carries on from there.
+  - Their `got_up` event is dropped, since they're no longer in a crash.
+  - If there's nowhere to put them, they get up and go on from the wreck as before.
+- Counted as `crashToHospital` and `crashToHome` in the brain's counts.
+
+**Data.**
+- `brain.lua` gets `crash_hospital_share = 0.5`. The 0.5 is a judgement.
+- `places.lua` gets a `hospital` place kind: civic, keyed to the architect's `hospital` recipe, with the tag `hospital`. Its C++ fallback copy is in place_kinds.cpp.
+- A town with no hospital sends everyone home.
+
+**Owed.**
+- The driver still stands by the wreck until it clears, for up to `wreck_seconds` if it blocks nobody. Glenn can choose to have them taken away sooner.
+- No test covers the hospital branch yet: the brain lab has no hospital.
+
+**Tests.** The brain lab's crash case now checks that Ana begins again at home and that her car stands in its home space (`s19`) again. Brain lab 15/15, test_agent_goals 13/13, test_brain_table 6/6, test_brain_driving 2/2.
+## ADR-0707: Wrecks stand 30 s, not 10 minutes (replaces ADR-0704)
+
+**Date:** 2026-12-14. **Glenn:** "It should not be 10 min. Maybe 30s? A lot of this has to move faster."
+
+**What changed.**
+- `wreck_seconds` goes from 600 s to 30 s. The 600 s was Glenn's own starting number, from 2026-11-16.
+- So a driver in a crash begins again at a hospital or at home (ADR-0706) 30 s after it, and the car is back near home at the same moment.
+- ADR-0704's `wreck_blocking_seconds` (90 s) could no longer ever fire, so it's deleted, along with `CrashCounts::clearedBlocking`. There's one rule for how long a wreck stands.
+
+**Tests.** Driving unit tests 203/203; the brain lab's crash case passes. traffic_lab_v2's hash is unchanged: no wreck in its five minutes.
+
+**Other slow waits, for Glenn to look at** (unchanged here):
+- `room_refused_another_way`: 60 s refused room before looking for another way.
+- `progress_window`: 60 s.
+- brain.lua `no_way`: retries every 60 s.
+- Check-ins (`late`): 60–120 s slack, then again every 120–300 s.
+- `wait_before_another_way`: 15 s (8–30), how long a driver stands behind something in the way before looking for another way.
+
+## ADR-0708: Drivers decide on the facts at once, not after timers
+
+**Date:** 2026-12-14. **Glenn:** "I don't think we should artificially wait for things especially when it comes to agent decision making and especially while driving."
+
+**The rule.** A driver acts when the facts call for it, never after "stood N seconds" timers. Physical waits stay: a red light, a car ahead, a person crossing, a wreck being towed (30 s, ADR-0707).
+
+**What changed.** Three timers in the driving were replaced by the fact each one stood in for.
+
+1. **Something standing in the lane.** Before, a driver waited `wait_before_passing` (3 s) and then went round, or waited `wait_before_another_way` (15 s) and then looked for another way.
+   - A new fact, `thing_stays`: the thing is a car nobody drives (a wreck, a car left in the lane) and it stands still.
+   - On it, at once: go round where there's room, otherwise another way.
+   - A person, or a car someone drives, moves on, so the driver waits behind it (and sounds the horn) as the road makes it.
+   - Both numbers are gone from lab.lua. The facts `thing_stood` and `waited_for_it` stay for reading.
+2. **Refused room at a junction.** Before, a driver refused for `room_refused_another_way` (60 s) asked for another way, and took it only where its first turn showed green.
+   - Now it asks as soon as the wait can never end (`waitCanNeverEnd`: the stretch beyond is too short, there's a stop ahead it can't wait at, or the lights on the way through never let it through). It takes the new way whatever that light shows, since a red ends and this wait doesn't.
+   - It asks once per refused turn (`Trip::anotherWayFor`), so it doesn't search for a route every tick.
+   - Refused room behind a queue is a physical wait. A ring of such waits is broken (ADR-0705).
+   - The number is gone from lab.lua and the room reader.
+3. **Rings of waits** are broken as soon as they're found (`kRingBreakSeconds` 5 → 0). Rings are still looked for once a second. That's a cadence for what finding them costs, not a wait.
+
+**Found.** Two cars at a join can each follow the other: a ring of two "behind" arrows, which no rule can break (#427). It clears by itself in about 20 s. Until #427 is fixed, test_city_crowd holds "no ring at the end of the run" instead of "none unbroken".
+
+**Measured** (ci_town, 20 minutes at 4×):
+- No ring was seen at any minute's look; the ring breaker counted 20 rings, of which 9 were broken.
+- 1 crash. The lane-change "wait in a lane that ends" happened 7 times, with 1 crawl across.
+- Mean speed at minute 20 was 3.7 m/s, within the run-to-run spread of these probes (3.6–4.1).
+
+**Tests.** Driving unit tests 203/203. traffic_lab_v2 is re-pinned (`b75acdb18e9305dd`): arrived 177 and moving 194, the same as before. The brain lab's crash case passes.
+
+**Not changed here (the brain, not the driving):**
+- brain.lua `no_way` retries every 60 s.
+- Check-ins (`late`) have 60–120 s of slack.
+- `room_cycles_through` is a ratio, not a wait.
+
+Those are next under the same rule.
+
+
+## ADR-0709: Drivers are drawn in the cars you look at
+
+**Date:** 2026-12-14. **Glenn:** "how come we don't see agents driving in cars?"
+
+**Why nobody was seen driving.** Three things, each enough on its own:
+1. **The swap followed the player, not the camera.** Cars have dark, reflective windows. Only the 12 moving cars nearest the "centre" switch to clear glass with the cabin and a driver inside, and the centre was the player. Flying the camera round the city, every car it looked at was far from the player. The swap now centres on the camera; when you play, the camera is on the player anyway.
+2. **Most cars had nobody recorded at the wheel.** A person far from the player isn't seated in their car, to save work (ADR-0517). The car still drives its trip, but with an empty driver slot, and the swap skipped it. In ci_town that was every one of the 612 moving cars. A car on a trip now counts as having somebody at the wheel for drawing, seated or not. The figure in the seat is nobody in particular, so nothing is lost.
+3. **The figure in the seat looked like upholstery.** Every car drew the bus driver: a figure sized for a bus seat's headroom, in the cars' half-metal paint. Metallic shading turned shirt and skin dull grey, and in a cabin's shade it read as part of the seats. Now every model but the bus draws its own figure, posed in that model's own seat by the player's seat rule (`seatedPose` with the model's `handling.seat`: hands on the wheel, feet on the pedals), in a person's matte material and an outfit by model. That's the same body the player is when driving that car (ADR-0252, ADR-0254). The bus keeps its driver in uniform, now matte too.
+
+**Asking about it.** `traffic?` now ends with the riders astride and the drivers seen at the wheel: how many, how many cars are seen into, and the nearest one's spot and facing, so a probe can aim a camera at a driver.
+
+**Measured** (ci_town, three spots away from the player): cars seen into went from 0 to 3–12 near the camera. Close shots show drivers through the windscreen of a convertible and a hatchback.
+
+**Not changed:** the swap still covers 12 cars within 50 m. Raising that should be measured against frame time first.
+
+## ADR-0710: Something in the road is driven round at once; someone is waited for until they ignore the horn
+
+**Date:** 2026-12-14. Fixes a mistake in ADR-0708.
+
+**What went wrong.** ADR-0708 made `thing_stays` ("this won't move by itself, so act now") true only for a car nobody drives. Every other kind of thing in a lane, such as a crate or a road block, never counted as staying. With the waiting timers gone, nothing told the driver to go round or find another way, so it stood behind the thing for good. The near-tier tests caught it: a car stopped 3.2 m short of a crate and never moved again, and a car at a road block never looked for another way.
+
+**The rule now.** What matters is whether the thing in the way is *someone* or *something*:
+- **Something** (a crate, a road block, a wreck, a car left in the lane) won't move. Once it's standing still, the driver goes round it where there's room, otherwise looks for another way. No stop, no horn: you steer round a box in the road.
+- **Someone** (a walker, the player) moves on by themselves, so the driver stops short and waits, as the road makes anyone wait. It sounds its horn once, standing close behind them. If they're still standing there after the horn, they're treated as staying and the driver goes round them. That's a reaction to what happened (they ignored the horn), not a countdown.
+
+**How.** The things on the road now say whether they are a person (`RoadThing::person`, `ThingAhead::person`): walkers and the player on foot are, and a near car's sweep marks a character it hits as one. The driver's view carries whether it has honked at the thing (`ThingView::honkedAt`, from `ThingWatch::honked`). `thing_stays` is "standing still, and not a person or already honked at". lab.lua's rules are unchanged apart from their comments.
+
+**Tests.**
+- test_near_tier: the player case passes (stops 3.2 m short, honks, goes round, arrives). The crate case is now "goes round a crate at once" (no stop) and passes. The road block finds another way at once; its arrival is still the known #328 failure.
+- Driving unit tests 203/203. traffic_lab_v2's state hash is unchanged (`b75acdb18e9305dd`).
+- Two test people (a crosswalk walker, a walker crossing ahead of a near car) are now marked as people.
+
+## ADR-0711: The people in vehicles are the kit people
+
+**Why.** Glenn, 2026-12-14, on seeing drivers at last (ADR-0709): "How come they aren't the new agents? We should get rid
+of the old ones." Walkers, bench sitters and lying people became kit people in ADR-0685/0686, but every seat in a
+vehicle kept an older figure: car drivers and bikers were the block body posed by `seatedPose`, bus drivers, bus riders
+and train riders the SAE manikin (`buildSeatedOccupant`). Two kinds of person nobody on the pavement looked like.
+
+**What.**
+- The kit gains two held clips, made in Blender (`~/Claude/characters/lowpoly-person/anim_rest.py`): **drive** (reclined,
+  feet on the pedals, hands on the wheel at quarter to three) and **ride** (astride a motorbike, the pelvis tipped
+  forward to the bars, feet on the pegs). Their hands and feet are put on the player's seat numbers about the hip point
+  (`SeatGeometry`'s car defaults; the motorcycle's `seat` in vehicles.lua). The script prints how far each wrist missed
+  its mark; both reach 0.000 m on all three bodies. (Two traps found: an arm that starts dead straight gives Blender's
+  IK nothing to bend, so the elbow starts bent 30 degrees; and the spine bones alone cannot lean a rider far enough,
+  so the root bone tips and the thighs take the tip back out.)
+- `buildVehicleSeatedPersonMesh(outfit, body, clip)` poses a kit person and puts the origin on the hip point (midway
+  between the hip joints), the point every vehicle seat names.
+- The renderer keeps a few looks of each: 6 drivers (adults and elders, no children at a wheel), 4 riders, 8 bus
+  riders (anyone). A vehicle's look is picked by hashing its id, so a car keeps its driver. A car's and a bus's driver
+  are drawn with `drive`, a bike's with `ride`, bus riders with `sit`. Train riders are three kit people sitting.
+- Gone: `carRiderGroups_` (one block body per vehicle model), `busDriverGroup_`, `busRiderGroup_`, and the manikin in
+  the train. The manikin stays only as the no-kit fallback, the engine's own `vehicle:driver` and a Lua binding.
+
+- **The near physics cars too** (same day, Glenn: "I see block people on motorcycles and I saw them in cars"): the cars
+  nearest the camera are real physics vehicles, and VehicleSystem gave each the engine's seated figure. `Vehicle`
+  now carries a `driverLook` mesh; the near tier sets it to the look the city drew that car with (`driverLookMesh`,
+  the same `lookOf` hash), so the driver stays the same person as the car changes tiers. No look set: the engine's
+  figure, for the engine's own vehicles. `traffic?` also counts the cars at the wheel in reach whose model has no
+  cabin, and the fleet log warns of such models (none in ci_town).
+
+**Owed.**
+- The player's own body in a seat is still the block body, posed live (steering, pedalling): its own job.
+- A bicycle's rider uses the motorbike's `ride` pose (bars and pegs ~10 cm off a bicycle's); a `cycle` clip with turning
+  cranks would fix it.
+- A bus rider's look is the bus and seat's, not the actual rider's body and clothes.
+- The child and elder bodies reach a wheel scaled to their size; at an adult's wheel their hands are a little off.
+
+**Tests.** run_tests kit/seat cases and physics_tests bus cases pass. Seen in ci_town (seatprobe): kit drivers at the
+wheel of a convertible and a van, and the bus driver at its wheel.
+
+## ADR-0712: Drivers stuck in traffic take another way
+
+**Why.** Glenn, watching ci_town, 2026-12-14: "When I'm stuck in traffic, I can't teleport out of traffic... The
+drivers need to be agile and come up with alternate routes... they should just start taking alternate routes instead
+of being stuck." He was looking at a ring of cars at junction 38 (an all-way stop): car 85 giving way to bus 694,
+which gave way to car 222, which gave way to car 85. Nothing moved, though there were side streets any of them could
+have turned into. Before this, a driver only looked for another way at a junction it could never get through
+(ADR-0708); in a jam or a ring it simply waited.
+
+**What changed.** Three things, all in `driving.cpp`, and none is a timer (ADR-0708's rule stands: drivers act on
+facts).
+
+1. **A live traffic picture.** Once a second, `seeTraffic()` gives each road section a "what it costs right now"
+   time: its length over the mean speed of the cars on it. A jam counts as a crawl (`kJamCrawl`, 1 m/s), never as
+   for ever. A section with nobody on it is free flow. The router already took per-section times
+   (`SectionSeconds`), but until now nothing fed it live ones.
+2. **A driver come to rest weighs its way.** Once per stop (`Trip::lookedThisStop`), a driver held by *another
+   car* (a car ahead, a car it gives way to, no room beyond) prices the rest of its route by the live picture. It
+   then finds the best way from where it stands and takes it if it is clearly quicker: by `kWayClearlyQuicker`
+   (25%) and `kWaySecondsSaved` (20 s). It keeps its own lane at the start (it turns off ahead; it does not swerve
+   out of a queue from rest). A driver held by the road itself (a red light, a stop sign, its destination) does not
+   weigh: the road will let it go. Without that limit, re-routing cars running red lights broke the
+   `give_way_284_f2` test.
+3. **A ring is driven out of.** When `breakRings()` finds cars waiting on each other in a loop, each car in the
+   ring, and each car whose chain of waits reaches the ring, asks for a way that avoids its next turn
+   (`takeWayAvoiding`, shared with ADR-0708's `askAnotherWay`). Forced room (ADR-0705) is the fallback only when
+   nobody could go another way.
+
+**A bug the new re-routing exposed.** A driver who misses its turn (its lane does not lead where its route goes, and
+there is no gap to move across) is routed again from its lane, once per lane (`missedOn`). But that "once" survived
+any later new route. ci_town's car 65 missed its turn on lane 310 and was routed on. A later new route again wanted a
+move across, and its one rescue was already spent. It stood at the end of the lane with four cars behind it until
+Glenn spotted it ("It's been sitting at the stop sign for minutes now"). Now each new route counts up
+`Trip::routeSerial`, and the rescue is spent only on the route it chose itself (`missedRoute`).
+
+**Seen.** `driving?` adds "cars that went another way round one" and "ways weighed at rest / quicker ways taken".
+ci_town, 8 minutes after loading: no rings, 2,168 drivers weighed their way at rest, 79 took a quicker one, and no
+car stood at the end of its way with a queue behind it. driving_tests 203/203.
+
+**Second pass, same day (Glenn: "fix the costs and show me").**
+- *Costs are measured, not guessed.* A section's live time is now the running mean of how long cars actually took to
+  get through it (red-light waits included), plus the longest any car still on it has been there. The first version
+  divided length by the cars' current speed, so a queue at a red light read as a jam and drivers dodged every light.
+- *A blocked turn costs what it has cost.* A driver at the head of its line, waiting on its own turn, counts the time
+  it has waited there as part of that turn's cost. It weighs again whenever its way has grown a quarter dearer since it
+  last looked, avoiding that turn and any turn it gave up on earlier in the same stop (without that, car 0 in
+  `room_27` flipped back to the turn into a full lane). Car 222 sat 230 s at a turn it could never make; it now leaves.
+- *Rings of give-ways are waved through.* The wait graph missed rings because a car held 0.1 m short of its stop reads
+  as "speeding up" for ever (`isWaiting`). Counted now, the junction 38 ring (cars 222, 316, bus 694) showed up at
+  once. Such a ring is a right-of-way standoff, so going round the block is the wrong cure: the ring breaker waves one
+  car through (the one that reached its line first, of those not held by a body in their way), a new resolver question
+  `waved` asked straight after the physical ones. Going round the block is kept for rings of space (jams).
+  `give_way_7`'s four-cars-at-once case forms such a ring for an instant; the test now fails on a ring still standing
+  a second later, not on one forming.
+- `driving?` names the last eight drivers who switched and the four slowest sections; the brain overlay draws the
+  newest switch's old way (red, dashed) and new way (green).
+
+**Seen, and not good yet.** In ci_town after about 12 sim-minutes: 226 quicker ways taken, but 296 of 695 cars waiting
+(163 on the first pass), and 9 rings of space nobody could break. Some new ways are long loops round several blocks:
+a section with one stuck car on it reads as 700 s. Those stuck cars are an older bug: a lone car whose known way ends
+part way along its lane ("the end of its way, 0.0 m ahead"; mopeds 569 and 284, motorcycle 688, jeep 202 -- moped 569
+in the same spot as yesterday, before any of this). Three of four are two-wheelers.
+
+**Third pass: the lone stuck cars were near cars.** Jeep 202 and mopeds 569 and 284 all stand near where the camera
+starts, so physics drives them (`carried_`). The plan step skips lane changes for carried cars, and with them the
+missed-turn rescue: a near car whose route wanted another lane drove to its lane's end and stood there for good. A
+carried car still does not step across, but it now reads its last chance, and past it is routed again from its own lane
+like any driver. ci_town after 5 minutes: 121 of 699 cars waiting (296 before), no rings, no lone stuck cars; the slowest
+sections are real queues on one arterial (sections 351-361). physics_tests: the same two known reds. The road-block test
+(#328) now drives instead of standing, but circles back to the blocked lane: the driver does not remember a blocked road.
+
+**Owed.**
+- Why the pairwise right-of-way answers formed the junction 38 ring at all. Car 222 read car 85, held 0.1 m before
+  its line, as "on the crossing point". That is the root; this ADR drives round it.
+- Re-choosing at each junction while moving, not only at rest.
+- A driver who went another way round a block should remember it (the road-block test circles back to it).
+- The arterial queues (sections 351-361): where they start, and why.
+- Whether a car that changes route right at its line can enter before asking for room again (suspected, not shown).
+- physics_tests: near_tier no-way-past (#328) and near-crowd chassis hits (42, pinned 8) fail as before this change.
+- Measure how often a quicker way turns out slower (drivers following each other onto the same side street).
+
+## ADR-0713: Parking is found on arrival, further out if the near kerbs are full
+
+**Context.** Glenn, 2026-12-15: "the agents should keep moving if they're in traffic and get somewhere to park when they
+reach their destination", and "in reality you can't really weigh parking. You wouldn't know till you get there." Two
+things did the opposite. The trip planner offered the household car only if a free kerb space near the destination
+existed at the moment of planning (`World::spaceNear`), so people knew the parking in advance. And a driver who found
+no free space within the parking reach (people.lua `brain.parking.reach`, 600 m) at the door raised `cannot_park`,
+planned again without the car, and got out where it stood: in a traffic lane, where it blocked everyone behind.
+
+This is step 1 of the resident travel plan (`~/.claude/plans/resident-travel-choice.md`).
+
+**Decision.**
+- A drive aims at the kerb space nearest the door, **free or not** (`World::kerbNear`, replacing `spaceNear`). Nobody
+  knows which spaces are free until they get there. The space actually used is still chosen nearing the door
+  (`Machine::chooseSpace`, fluid days step 4) and beside a space found taken (the parking state), by `nextSpace`.
+- `nextSpace` looks near the door first, as before. If nothing is free within the parking reach, it looks further out
+  ring by ring: people.lua `brain.parking.further` (1200 m, 2400 m, 20000 m: in effect, anywhere), at every space in
+  each ring, not just the nearest `looked_at`. The driver drives there and walks the rest.
+- A driver re-planned at the wheel for the same door (running late) keeps aiming at the space they are already
+  driving to (`PlanAsk::aimAt`). Without this they forgot what they had found out: the new plan aimed at the full kerb
+  by the door again, they chose the far space again nearing it, and went round. In the brain lab with every space
+  within 600 m of work taken, that was five laps; now it is one re-plan.
+- Counted, and shown by the new verb `parking?`: next free space asked, found only further out, none free anywhere,
+  and cars left on the road (`leftInLane`, counted wherever a driver gets out of a car on the road; should be 0).
+
+**Not changed.** A household's home space is still dealt from the free spaces near home within the reach (that is
+where the car lives, not a trip's parking). Far drivers (ADR-0516) park through the same `takeSpace`/`nextSpace`.
+Only if no space is free anywhere in the last ring does `cannot_park` still leave the car where it stands: counted, so
+we see it.
+
+**Test.** `level_brain_lab_every_space_near_the_door_taken_parks_further_out`: all 586 spaces within 600 m of work
+taken before setting off; the resident still drives, parks in a space beyond the reach, walks in, and leaves nothing
+on the road.
+
+**Owed.** People remembering where parking was bad (a per-person memory of searches, built only from what happened to
+them). The rest of the travel plan: choosing car or no car once per outing, traffic in the car estimate, a personal
+lean.
+
+## ADR-0714: The outing: a car taken from home comes home
+
+**Context.** Glenn, 2026-12-15: "if they did drive to work, they have to drive home, so they can't just leave their car
+parked somewhere and take a bus home (although in reality you could do that)." Each trip was planned on its own: from
+work, the bus could price cheaper than the walk back to the car, and the car stayed at work. The next morning it was
+not at home, so the bus won again. And a household car parked at work by one person was free for anyone else to drive
+off. This is step 2 of `~/.claude/plans/resident-travel-choice.md`.
+
+**Decision.** From leaving home to getting back is one *outing* (transport planners' "tour").
+- A car parked or left on any trip but the one home is on its driver's outing (`CityCarKept::outingOf`). Parked on the
+  trip home, the outing is over. *Where the trip was going* decides it, not how near home the space is: a block of
+  flats' cars stand up to the parking reach (600 m) from the door, and the brain lab's work is 655 m from home.
+- On an outing, the car is the one they plan with (`World::carOffered`), and a trip that is no hop on foot from where it
+  stands is made in it (`World::carComesHome` → `OwnedVehicle::mustTake`): walking to it and from where it is left, as
+  any drive, and no other way priced. A hop (the trip ends within people.lua `brain.outing.hop_on_foot_m`, 800 m, of
+  the car: lunch near work) prices every way as usual, and a walk leaves the car where it stands.
+- Nobody else in the household takes a car on someone's outing (`carFreeFor`, `claimCar`).
+- Out without a car, no car is offered until they are home: their day brought them there, or they stand within
+  `at_home_m` (150 m) of its door.
+- If the car on an outing has no way there at all (no route; a road part it cannot leave), the plan is made again
+  without the rule, rather than leave the person with no plan.
+- `parking?` shows how many cars are on an outing now.
+
+**Changed behaviour.** `level_brain_lab_whoever_reaches_the_household_car_first_takes_it`: ben drives the car to the
+ramp; ana, sent there, used to take it home and leave ben to walk. Now it is ben's to bring home, and ana walks.
+
+**Not modelled.** Leaving the car and coming back for it another day (Glenn: "in reality you could do that"). A far
+person (ADR-0516) follows the same rules through the same world calls.
+
+**Tests.** `trip_plan_a_car_on_an_outing_is_the_way_even_where_a_walk_wins`; `level_brain_lab_the_car_comes_home_and_a_hop_is_walked`.
+
+## ADR-0715: Drivers pass slower traffic, and keep to the kerb lane otherwise
+
+**Context.** Glenn, 2026-12-15: "I'd like to have the agents be able to drive more robustly." Drivers changed lanes
+only when their route needed it (sitting 5). A car behind a slow van in the kerb lane of an empty two-lane road followed
+it all the way. Our lane changes used MOBIL's safety criterion (Kesting, Treiber & Helbing 2007) but not its other half,
+the incentive: is the lane beside worth moving into?
+
+**Decision.**
+- A new fact, `better_lane` (`lane_change.cpp`), is worked out for a driver whose route is content with its lane, who is
+  rolling, not waiting to change, and not in its destination's stretch. Held back by the car ahead (within
+  `kPassLookAhead`, 100 m), it weighs the lane beside on each side by MOBIL's incentive:
+  its acceleration there minus here (the IDM, by its own following: `followAcceleration`), plus `lane_pass_politeness` ×
+  the change in acceleration of the car it would cut in front of, plus `keep_kerb_bias` toward the kerb lane (minus it
+  toward the offside). The best side whose gain beats `lane_pass_threshold`, with a safe gap (the existing criterion,
+  and not into a meeting), and at least `kPassLeastRoom` (60 m) of that lane left, is `better_lane`. With nobody ahead,
+  only the kerb side is weighed: the bias brings a passing car back.
+- A new rule in `rules/lab.lua`: "change lanes for a better lane" (`better_lane` and `gap_beside` → `lane = change`).
+  Its three numbers are in the rule set (Treiber's published values, marked as estimates). A rule set without them
+  never passes and loads as before.
+- The move (`Driving::changeLanes`) plans the route again from the lane beside, and is taken only if that route keeps
+  to that lane here (no change back needed within `kPassLeastRoom`). Otherwise the driver, once across, would want
+  straight back. The new route is the trip's from the move on.
+- Counted in `driving?`: a better lane seen, moved over, no route keeping it.
+
+**Test.** `trip_places_6c_a_slow_van_ahead_is_passed`: four 250 m stretches, a 4 m/s van 60 m ahead in the kerb lane.
+Without passing the car follows it in (arrives at 216 s); with it the car moves out, gets by, comes back to the kerb
+lane (two moves, no swinging) and arrives at 80 s.
+
+**Traffic lab A/B** (level_traffic_lab_v2_drives, five minutes, passing on / off): lane changes begun 770 / 408;
+the same checks fail both ways (the queue-emptying row, ADR-0426; the five-minute state hash; the rebuild case's
+report). The "jumps" row (a front moving further in a tick than its speed carries it) fails both ways too, but passing
+raises it from 179 to 792 car-ticks, worst 0.022 m against 0.020 m: more moves across, each with the same small jump.
+Owed: find the jump in a move across.
+
+**Not yet.** Choosing the shorter queue at a red light (MOBIL weighs it, but `kLaneChangeLeastSpeed` keeps a car at rest
+from moving across). Passing by personality (a patient driver and a hurried one). Overtaking on a two-way road into the
+opposite lane: never; `findLaneGap` offers only lanes going the same way.
+
+## ADR-0716: One truth for a driven car: the driving's record
+
+**Context.** Glenn, at ci_town's j29 (2026-12-15): a crowd stood on the corners for 45 minutes waiting for a car that
+never came. The car was a near-tier car (ADR-0447/0448), which existed twice: a Jolt body that moved, and the driving's
+record of it. The body's pose was written back into the record each step, but only within 4 m of where the record
+already was (`carriedAt`). Past that, the write was refused without a word. The body drove off and the record stayed
+behind, a phantom that the walkers' gap check saw coming at them for ever. Glenn: "I'm worried that the logic is too
+convoluted", and, choosing between keeping the physics car (fixing the copy) and dropping it: "go with B - we should
+have one source of truth."
+
+**Decision.**
+- **A driven car is a lane car, always.** The driving's record (lane, distance along, offset, speed) is where the car
+  is. Near the player it has a kinematic box (CityPhysicsSystem, ADR-0449), moved from the record every fixed step,
+  so the player's car and the player bump into it. Nothing ever writes a Jolt pose back into the driving.
+- **Jolt has a car only when the player has one.** The player takes a city car with E (CityVehicleSystem, ADR-0445):
+  it stops being driven and becomes a Vehicle. Getting out, once it is slower than `kGiveBackBelow`, gives it back to
+  its household where it stands (unchanged from #293). The driver put out of it keeps the car on their outing
+  (ADR-0714), so they plan with it from where the player left it.
+- **Struck: a wreck where it stands.** When a Jolt car's chassis meets a driven car's box (`engine::Collision`), the
+  near system asks the driving to `strike` it with the contact's closing speed. At the rule set's `struck_at` (4.5 m/s,
+  about 10 mph, a judgement) or faster, the car is a wreck as in a crash between drivers: its trip over, a Crashed
+  event, cleared after `wreck_seconds`. Slower is a bump, counted and nothing else. A rule set without `struck_at`
+  never wrecks a car this way. The struck car is not shoved; it stops where it was.
+- **Deleted in one sweep:** the near tier's switching (lane ↔ physics around the player), its controller and pure
+  pursuit for driven cars, the driving's carried cars (`carry`, `carriedAt`, `CarIntent`, `seeAhead`, the carried
+  branches in the move step and the thing view), `NearTier` in the components and the levels' `"near"` blocks, the
+  `near route` / `near queue` verbs and the brain lab probe's `near` scenario. `CityNearSystem` keeps what is still its
+  job: the player taking and giving back, the strike listener, horns, `near?`, `things?`, `crosswalks?`.
+- **Walkers read the way a car is going.** The gap check (`CitySim::gapToCross`) counted every car on a lane leading
+  into a crosswalk's connector as coming over it. Now a car whose driver has chosen another way through the junction
+  (`Driving::mayGoOnto`, from its way ahead) is not a threat. Undecided cars and cars on no trip still are.
+
+**Tests.** physics_tests `near_tier_*` (7 cases): the take and give-back now on a lane car taken mid-street with E;
+`near_tier_the_players_car_strikes_a_lane_car_into_a_wreck` (traffic lab: a drivable car sent 12 m/s faster into a lane
+car's back, struck 1, the driving's struck 1, a wreck). Lane cars stopping for a crossing person, the kerb lane
+keeping clear, walker LOD, repeatability and boxes following their cars pass as before.
+
+**Suites** (against the runs before the sweep): driving_tests 204/204, brain_tests 27/27, physics_tests 153/153,
+brain_lab 16/16, bus 2/2. The city crowd cases fail the same 34 checks as before (#428; their pinned counts and hashes),
+the traffic lab the same 3 (ADR-0715's A/B). run_tests has 3 failures this change does not touch: bare tolerance
+literals in `things.cpp` (from ADR-0710), the vehicle and people mesh audit, and a walker lean jump in
+`test_city_flow` (no driving in it).
+
+**Watched.** ci_town after the sweep, 15 minutes, one look a minute: walkers waiting at a kerb more than a minute: none
+in 13 of the looks, 1 and 2 in the others; the longest wait 97 s (it was 45 minutes at j29 before). Two crashes
+between drivers (four wrecks). 280 horns from 92 cars (ADR-0710's horn for someone in the road), none stuck honking.
+
+**Not yet.**
+- The struck car could become a Jolt body and be shoved (a physics wreck) instead of stopping dead. Later, if a hit
+  looks wrong.
+- A car left inside a junction's box is off the road to the brain (ADR-0448) and nobody drives it again until towed.
+- Getting out the moment the car stops: holding the brake at rest puts the box in reverse and the car creeps back at
+  3.7 m/s with no pedal pressed. A vehicle-handling question, not this change's.
+- A walker whose crossing never offers a gap still waits there; jaywalking along the block or walking to the next
+  crossing is owed, if the watch shows it is needed now the phantom is gone.
+
+## ADR-0717: Following someone uses the car's chase camera
+
+**Context.** Glenn, 2026-12-15: "if we follow an agent, can we have the ability to rotate the camera around? ... scroll
+to zoom in and out. This would be similar to how the train functionality works when you're sitting in it." The follow
+camera (CitySpectateSystem, `brain follow`, K with `[` `]`) was a third copy of the chase camera. It fed its rig the
+scroll only, with the angle pinned to the target's heading. The player's car (CameraSystem's chase camera) and a seat on
+a bus or train (PlayerSystem's over-the-shoulder camera) both let you swing round and zoom. All three use
+`FollowCameraController`. And: "We should be able to follow the agent in any state right?"
+
+**Decision.**
+- CameraSystem has a **watch**: the same chase code as the player's car (`chase`, one function for both), its own rig
+  of the same kind, on a target that isn't the player's. Drag or the stick swings round them, scroll zooms (car 3-40 m,
+  on foot 2-30 m), and the swing stays relative to their heading. A target is an entity (`watchEntity`: drawn at its
+  interpolated pose, as the player's car is) or a pose fed each frame (`watchPose`: a person in the crowd, who has no
+  entity). While set, it wins over the player's own chase camera.
+- CitySpectateSystem keeps one job, **who** is watched, and no longer has a camera of its own. A person is followed in
+  every state: on foot (their drawn body, or where the sim has them); in a car at the wheel or not (the car entity
+  itself, from `Agent::inCar`); on a bus or a train (where it carries them); indoors (their building, until they come
+  out).
+- `brain follow car <n>`: the person at its wheel when it has one (followed in and out of it), else the car itself.
+
+**Tests.** run_tests spectate (4), camera (38), follow (44) pass. In a ci_town viewer: car 433 (a motorbike) and four
+other cars followed from behind through traffic; a resident indoors followed at their building.
+
+**Not a bug.** A stopped motorbike once showed its rider and headlight to the watch. Checked on a moving one (car 403):
+it is seen from behind, as it should be. The watch had been swung round in front, because the mouse always swings it
+in play mode (the fly camera is pinned, so mouse look is on with no button held).
+
+## ADR-0718 — Where someone is going, in words: brain? and the follow label name the place
+**Status:** Provisional · **Date:** 2026-12-15
+
+What it does: a destination used to show only as its marker, `place_378`, and nothing said what that was. Now
+`brain?`, the follow HUD's "Wants to be at" line and a label over the place itself say it in words: the place's own
+name when it has one, its kind, and the street its door is on: "place_378 (a cafe on Third Parkway)",
+"Sunset Fitness, a shop on River Avenue". The label stands over the destination's post at any distance, with how far
+it is: "r1617 is going to Sunset Fitness, a shop on River Avenue (87 m)".
+
+**One description** (`CityBrain::Impl::placeTitle`, public as `markerTitle`), read by all three. It asks what the place
+already carries (`Place::name`, `Place::kind`, its entrance) and the road model's `streetNameNear`; it stores nothing.
+
+**Kinds say themselves in data.** A kind's name is a word for the code ("civic", "quad"), not always one for a
+sentence. places.lua kinds take an optional `said` ("civic building", "teaching hall", "residence hall", "college
+quad", "sports field"); absent, the kind's name is used. The C++ fallback catalog carries the same words, and
+`places_lua_is_the_built_in_place_kinds` keeps the two equal (`describe` prints `said`).
+
+**Measured:** brain_tests 27/27; run_tests place cases 38/38 and `places_lua_is_the_built_in_place_kinds` 1/1. Seen in
+ci_town: walkers and drivers name cafes, shops, homes and a residence hall, and the label over a walker's destination.
+
+## ADR-0719 — Let in, so go: a car let into the lane it must have moves across, however close the car holding for it stopped
+**Status:** Provisional · **Date:** 2026-12-15
+
+**What went wrong.** ci_town's northern road comes in three lanes wide and narrows to two, so the kerb lane's cars must
+move over (lane 810 into 809, at its last chance). Every morning from about 8:00 the town locked solid: by 8:30, 500 of
+its 697 cars stood still, and stayed standing. Walked back to its head, every queue ended at the same pair:
+- car 291, waiting at the end of lane 810 for a gap in 809 ("wait to change lanes"), signalling;
+- car 371, in 809 behind where 291's rear would be, stopped to LET IT IN (the "let in" rule) -- but 0.9 m short of that
+  spot, under the 2 m a car leaves standing, because it had already rolled up that close before 291 signalled.
+
+291's gap check (MOBIL's safety criterion: could the car behind brake hard enough?) read a car 0.9 m behind as about to
+hit it and refused. 371 would not come on, holding for 291. Each waited for the other for good, and the queue behind them
+backed through junction after junction across the town.
+
+**The rule.** When the only thing wrong with the gap beside is the car behind in it, and that car is stopped and is
+letting ME in (`lettingIn_`), the gap is safe while we do not overlap (`Driving::waiveForLetIn`, read where the gap is
+judged and again where the move is taken). A car holding back for you is not coming on; its braking is no question. That
+is how a zipper works on a real road. The check before it (the space ahead, nobody alongside) is untouched: findLaneGap
+returns on those first, so a gap refused "for the car behind" always had them clear.
+
+**Seeing it.** `driver?` now shows a car's way (the paths it means to follow, whether it is on them, whether the way ends)
+and its lane as it last looked: the move its route needs, its last chance, whether it waits, and the gap beside -- safe
+or not, the cars ahead and behind and how far, and the car that blocks it. Neither was visible before; the deadlock was
+found with them.
+
+**Measured.**
+- `trip_places_6b` case D (new): car 1 waits at its lane's end; a driven car stopped 0.9 m behind in the lane beside
+  lets it in. Without this rule neither arrives in 90 s; with it, both arrive by 30 s. (The test's rules gained lab.lua's
+  "let in" rule, which the game's drivers have.)
+- driving_tests 204/204.
+- ci_town 7:45-8:30 at 6x: standing cars now rise and fall (430 at 8:18, 314 at 8:24) instead of locking at 500; the
+  queue at the narrowing flows, its head an all-way stop further in. What is left is congestion, not a lock: about 600
+  of the 697 cars are roamers (ADR-0453), on a town this size.
+
+- `RT_TEST_FILTER=traffic_lab level_tests`: 9/11, the same three checks failing with this rule switched off (jumps 792
+  car-ticks, queues 2.78 s a car, the pinned five-minute hash): already red before it. The lab's hash moves with it
+  (`1ea9f239340c19df` off, `d471fe2935fca562` on); the pin, `b75acdb18e9305dd`, was already stale and is left for
+  whoever re-greens the lab.
+
+**Owed:** the stuck step van seen first (car 341, at "the end of its way" 1.6 km short of its trip's end) was not seen
+again in three runs; the new `driver?` lines will say why the next time it happens.
+
+## ADR-0720 — A lane by choice: cars use an open lane their route must leave later, and move back before it ends
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What Glenn saw.** r776's jeep in a long queue on ci_town's northern road, two lanes of it packed while the lanes beside
+stood open. The road narrows further on, so those lanes end (or turn off); every route kept to the lanes that carry on,
+and the passing rule (ADR-0715) would not move a car into a lane its route would have to leave again -- "else the driver,
+across, would want straight back". `driving?` counted it: a better lane seen 100,612 times, taken 3,350, refused for
+that reason 97,258.
+
+**What drivers do.** Use the open lane, and merge back in the last few hundred metres before it ends (zipper merging,
+ADR-0719's other half). So:
+- **A fact, `lane_by_choice`** (lane_change.h): I passed into this lane and my route wants me back in another of this
+  road's lanes further on. Kept on the trip (`Trip::laneByChoice`): set when a pass move is taken, cleared by a move for
+  the route or when the route is content with the lane again.
+- **A number, `come_back_within`** (lab.lua, 200 m, a judgement from lane-drop signs): how far before my last chance I
+  move back. A pass into a lane the route must leave needs more room than this (and kPassLeastRoom) before that last
+  chance; a rule set without the number passes as before.
+- **The rules (data):** "change lanes for my route" now holds `not lane_by_choice`; a new "back for my route" moves a car
+  in a lane by choice back once its last chance is within `come_back_within`. A car in a lane by choice signals only then.
+  Cars that never chose a lane behave as before.
+
+**Measured.** driving_tests 204/204 (the test rule sets have no `come_back_within`: unchanged). ci_town 7:45-8:45 at 6x,
+half traffic (350 cars): passes 13,046 (was 3,350), refused for the route 7,809 (was 97,258); the northern road's
+standing queue is gone by 8:45 (~/Pictures/Raytracer/ci_town_north_road_clear_0845.png). Cars standing town-wide moved
+little (218 at 8:00, 160-190 after): those are at lights and junctions.
+
+## ADR-0721 — Drivers never stand at the end of a lane that goes on: three rules that left them there
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What happened.** On ci_town's morning (half traffic, ADR-0720), cars stood for good at the ends of lanes that lead on
+-- the step van 341 again, then cars 45, 67 and 221 -- each with a queue behind it; cars standing town-wide climbed to
+253 by 8:48. Three driver rules were wrong, each for every driver in its situation (Glenn: fix how drivers use the
+roads, not single cars):
+
+1. **A destination behind the car in its own stretch.** The plan step looked at no lanes in the destination's stretch
+   ("level with it in any lane is there"). True on the route's last leg; but a destination BEHIND the car on the same
+   road is reached round the block, and in that first leg the car must still change lanes for its route. Car 45 never
+   looked, never moved to the kerb lane, and stood at the end of its lane 2.1 km short. Now only in the last leg
+   (`inDestinationStretch`, also used by passing).
+2. **At its last chance, in a lane that goes on, the driver drives on -- every time.** The missed-turn rescue was asked
+   once per lane per route; a car whose one ask was spent on a route still wanting the change stood at the lane's end.
+   Now, at its last chance (`last_chance` within kWaitLineSlack) in a lane that leads on and not waiting in a lane that
+   ends, it drives on in its lane and plans again (`driveOnRoute`), whatever it asked before. Only a lane that truly
+   ends still means waiting for a gap (ADR-0719's zipper).
+3. **No junction ahead.** Driving on looked only for lanes past a junction's connectors. On the freeway, lanes run
+   straight on into the next stretches and exits split off as lanes, so there was none within reach (car 67, from 7:50).
+   With none, it now drives on along its own road: the lanes it runs into in later stretches, nearest first (at most 8).
+
+`driver?` gained two lines that found these: "its route here" (when the way ends short: the leg, each lane's changes,
+where the lane really leads, the next leg's lanes) and "moving across" (a lane move under way).
+
+**Measured.** driving_tests 204/204, measurement reports unchanged. ci_town 7:45-8:54 at 6x: cars stuck at the end of
+their way 0 (was 1-2 each run); standing 122-196 after 8:00 (was 187-253 the run before, 160-230 the runs before that);
+drove on 370, through a turn closed to the class 305 (was 55 and 5: more drive-ons take a squeeze turn -- worth a look).
+
+## ADR-0722 — An S that cut its own kerb holds its lane longer; drive estimates include the traffic
+**Status:** Provisional · **Date:** 2026-12-16
+
+**What Glenn saw.** On ci_town's northern road (four lanes, then three, into junction 59) traffic queued in one lane
+while the others stood empty. Every car turning there had to be in it: of the arm's three lanes at the junction, the
+middle one led nowhere and the kerb one only into a tight left. The road file states all three going straight on
+across the junction (into s114); the lane graph had closed those turns -- "fits no vehicle: it leaves the paved road".
+
+**Why.** A straight on that jogs sideways (here ~20 m over a ~55 m junction) is drawn as an S of two arcs that begins
+to swing the moment it leaves the stop line, and so cut the kerb corner at the mouth of its own road. The fitter retried
+smaller arcs for a single-arc turn that cut a kerb, never for an S.
+
+**What changed.**
+- `connectorShape` takes `holdFrom` / `holdTo`: metres more straight on the lane's own line at either end (after the
+  shared 5 cm lead-in, which every connector at a lane end keeps bit for bit).
+- `fitConnector`: an S that takes a vehicle off the paved road is tried again holding its lane longer at the start or
+  the end (kHoldTries steps up to kMostHeld of the way); the shape keeping the most vehicles on the road is kept.
+- kLanesBuildTag 2026-12-16.1: every lanes level's roads are built again.
+- **Travel estimate (Glenn: expectations should include traffic, not the ideal).** `Driving::trafficSlowdown()`: the
+  last 50 arrivals' time taken over their free-flow time when begun (1 until 5 have arrived). `planTrip` prices a way
+  on the roads at estimate_kmh over it.
+
+**Measured.** ci_town: turns fitting no vehicle 30 -> 22; junction 59 9 -> 3, its arm's three lanes now all lead on
+(each into lane 726); traffic_lab 66 -> 40 (crossing points 11 -> 13: the turns opened cross others); grid_city 2 -> 0.
+lanes_tests 158/158, driving_tests 204/204. ci_town morning: r776 crossed the junction by a new turn and arrived 8:36
+(the run before, still 980 m out at 8:27). Cars standing town-wide did not drop (125-225); the slowdown estimate
+learns only from trips that finish, so it under-reads a jam while it builds (r776's 4.6 min against ~49).
+
+## ADR-0723 — Where each person has been: a visit history, 8 bytes a visit
+
+**Why.** Following r776 through a morning, the only way to know where they had been was to watch, or to read old
+logs. Glenn asked for a history that would still be cheap at 100k residents.
+
+**What.** Each resident keeps their last 8 visits in a ring beside the people (not in the brain record the sim's
+step walks): 64 bytes a person, 6.4 MB at 100k. A visit is one `uint64`: the marker (16 bits), the minute of the day
+they arrived (11), the minutes they stayed (12; "still there" while open) and the way they came (4; "already there"
+when no trip led to it). The brain tells the world two facts and keeps nothing itself: `World::arrived` (the intent
+reached, the way being the leg that used a car, bus or train, else the last leg, since a car trip ends on foot) and
+`World::setOff` (the intent moved away from a place). The day's starting place counts as a visit (`addAgent`,
+`placeAt`). Only markers with a place behind them count: bare street points a stroll passes, kerb spaces and stops
+are not visits. `brain?` prints them, oldest first: `07:45 a home on River Avenue (already there, 51 min); 08:36 a cafe
+on Third Parkway (by car, 24 min); ...`.
+
+**Limits.** Minutes of the day, not dates: a stay over midnight reads as its length modulo a day, and a visit's day is
+not kept. Nothing reads the history yet but people (a later "not the same café twice" rule could).
+
+## ADR-0724 — One follow: the person the camera is on is the person the panels show, and they are run near
+
+**Why.** There were two "followed" people. K, `[` and `]` moved the camera (CitySpectateSystem); `brain follow` set the
+brain overlay's person (the panel, the gold "going to" label, `brain?`). Glenn cycled with `]` and the panels stayed on
+r776. And the camera's person was not kept near: r776's drive at 9:24 ran on the clock (no car on the road) while the
+camera looked elsewhere.
+
+**What.**
+- In a city with residents, `[` and `]` step through the residents in their own order; roaming cars and people
+  without a brain are not in the cycle. A city without residents cycles as before (agents, then cars).
+- K starts on the resident nearest the view (the tier centre) who is outdoors, not on the next by number.
+- The brain overlay takes its person from the camera each frame: whoever the camera follows (by K, `[ ]`, `follow car`
+  of a resident's car) is the followed resident. `brain follow <who>` still points the camera, so both ways agree.
+- A followed resident whose body goes out of sight (indoors) is kept, as `brain follow` already kept them; the camera
+  no longer hops to a stranger.
+- `CityBrain::setWatched`: while the camera follows a resident, `detailWanted` answers Near for them wherever they
+  are, so their drives are cars on the road (ADR-0518 raises a clock-run leg back onto it).
+
+## ADR-0725 — Not the same again so soon: choosing reads the visit history
+
+**Why.** The visit history (ADR-0723) showed people repeating themselves: café then café, the same park twice in a
+morning. The one chooser (ADR-0680) weighed each row by the person's meters only, and the only place it passed over was
+the venue they had just come from.
+
+**What.**
+- **Visits keep more.** A visit now keeps the sim minute it began, unwrapped (20 bits, about two years), not the
+  minute of the day, so yesterday's 9:00 café is not "just now" at 9:00 today; and the activities.lua row done there
+  (8 bits), written where the day's arrival refills the meters (`noteActivity`). Still 8 bytes a visit.
+- **An activity done lately weighs less.** needs.lua's `person` gains `recent = { <row> = minutes since they left
+  it }`; `score` scales a row done within `choosing.again_after` (120) minutes by `since / again_after` (being there
+  now: 0). A discount, not a ban.
+- **A place left lately is not offered.** `ActivityScorer::leftLately` asks the history; the venue loop of
+  `tryActivity` passes over a venue left within `choosing.place_again_after` (180) minutes. The chooser holds its
+  scorer while it chooses (`CitySim::choosing_`). Both numbers are needs.lua's (`NeedsScore::number`).
+- `brain?` shows each visit's activity.
+
+**Measured** (ci_town, 398 residents, 7:45 to noon, windows 0 vs as shipped): the same place again within 3 h 7 -> 0;
+the same freely chosen activity again within 2 h 55 -> 14; lunch or an errand twice within 2 h 39 -> 23.
+
+**Not covered.** A stop the day asks for by name (`want = "lunch"`, the errand) is not weighed, so it can repeat.
+`lunch` has no hours (it is also a night-shift worker's meal break), so people take it at 7:45: a design question,
+put to Glenn.
+
+## ADR-0726 — Breakfast in the morning, lunch at midday; a row left out of the order is refused
+
+**Why.** The visit history showed "lunch" at 7:45 and again at 9:20: the `lunch` row had no hours. It could not
+simply be given some, because a worker's meal break asks for it by name at whatever hour their shift puts it.
+Glenn, 2026-12-17: "add a breakfast row and keep lunch for midday. Lunch should be at noon or 1 ... ideally, but it
+depends when the npc is done their previous thing in the morning."
+
+**What.**
+- `breakfast` (activities.lua): a cafe near where they are, 6:30-10:30, refilling hunger 0.7, social 0.2,
+  energy 0.2.
+- `lunch` is offered 11:30-14:30. Within that window it is taken when the person's morning is done, as the one
+  chooser draws it.
+- **`any_hour_by_name`** (a row field): its hours bind a free choice only. A stop that asks for the row by name (a
+  meal break) takes it at any hour. `CitySim::choosingNamed_` tells `tryActivity` which row was named.
+- **Every row must be in `activities.order`.** A row missing from it was dropped without a word (breakfast was, the
+  first time), so the loader now refuses one.
+
+**Measured** (ci_town, 398 residents, 7:45 to 14:00):
+- lunch by hour: before 7-11 (61, none after 11); now 63, of which 50 at 12-13. The 5 at 9-10 are early shifts'
+  meal breaks, asked by name.
+- breakfast: 59, at 7-10.
+- same place again within 3 h: 0.
+
+## ADR-0727 — Each person walks at their own pace, some would rather ride, and the sun counts as weather
+
+**Why.** Every trip was priced as if everyone walked at an adult's 5 km/h, and the only weather a way was minded in was
+rain and cold. Glenn, 2026-12-17: "kids should take more time cause they're smaller and elders because they are
+slower. Adults might also just want to take a bus vs. walk. Hot and sunny is also a weather factor and not just rain.
+Maybe some agents don't like walking." The body also walked at its own personal pace (0.85-1.15), but the plan
+priced the walk at 1.0, so the plan and the body disagreed.
+
+**What.**
+- **Pace by age** (people.lua band `pace`, like `height`: a line from the band's youngest age to its oldest). A child
+  of 5 walks at 0.75 of an adult's pace, growing to 0.97 by 17. An adult eases from 1 to 0.92 by 64. A senior goes
+  from 0.88 at 65 to 0.62 at 90 (about 0.9 m/s). Comfortable gait speeds (Bohannon 1997), means rounded.
+  `Agent::speedFactor` is now the person's gait times the pace for their age.
+- **One pace for the plan and the body.** A travel.lua way marked `paced` (walking) has its speed times the person's
+  pace (`TravelMode::speedFor`). The planner prices a walk at it (`TripRequest::walkPace`, filled by the world's new
+  `walking(who, pace, mindsWalking)` hook), and the walk skill sets the body's pace from the same call.
+- **Some people don't like walking.** needs.lua trait `minds_walking`: drawn per person in 0.8..2.5, mostly 1. A minute
+  of a `paced` way is weighed times it, so someone at 2 takes the bus at half the distance anyone else would.
+- **Heat and sun** (travel.lua `heat = { above_c, per_degree, most, sun_adds_c }`, like `cold`). A way is minded more,
+  or less, by the degrees it feels above `above_c`, where full sun adds `sun_adds_c` to how hot it feels in the open.
+  The sun is the sky's (the solar elevation) times the clear sky where the person is (the weather field's cover).
+  Walking: 4% a degree over 26 C, at most 1.8, the sun adding 7 C (an estimate from the UTCI's range). A board:
+  slightly less. A car, bus or train: a little less minded in the heat (most 0.95).
+
+**Tests.** test_trip_plan, test_agent_goals (people.lua is still defaultPeopleCatalog, now with paces), test_city_sim
+and test_city_goals pass.
+
+## ADR-0728 — Humidity in how warm it feels; the heat slows people, tires them and keeps them in
+
+**Why.** Glenn, 2026-12-17: "Maybe we need to have a temperature? Oh and humidity. That should affect people and
+make them move slower. Or tire easier or stay inside more." There was already a temperature: each day's mean and
+swing, varied by cloud and height, and "feels like" with wind chill. The weather simulation also tracks relative
+humidity across the island, but people never saw it, and nothing but the choice of a way of travelling read the
+weather at all.
+
+**What.**
+- **The heat index.** `engine::feelsLikeC(air, wind, rh)` uses the NWS heat index (Rothfusz 1990, Steadman's simple
+  form below 80 F) when the air is 26.7 C or more and the humidity is known; the wind chill stays for the cold. The
+  weather field gives `humidityAt(x, z)`. With no field (tests) the sim's `Weather::humidity` is used (0.6).
+  32 C at 70% now feels like about 41 C.
+- **Slower in the heat.** travel.lua `heat_pace = { above_c, per_degree, least }` on a paced way: walking is 1.5%
+  slower a degree it feels over 24 C, never below 0.8. The planner and the body both use it
+  (`TravelMode::speedFor(pace, feelsLikeC)`).
+- **Tire easier.** needs.lua `heat = { above_c, per_degree, most, not_while }` on a meter. A draining rate is times
+  (1 + per_degree x the degrees it feels above), at most `most`, except during the `not_while` activities (indoors).
+  Energy: 5% a degree over 27 C, at most twice, not at home or at work. The feels-like is taken where the person is
+  when they begin the activity (`Needs::setActivity`), which keeps the meters lazily evaluated.
+- **Stay inside more.** The person needs.lua scores now has `weather = { feels_like, rain, sun, humidity }`. `score`
+  weighs an outdoor row (perform outside, spot, wander, roam) by `out_in(weather)`: down 7% a degree over 27 C (the sun
+  adding up to 7 C), 25% per mm/h of rain, 5% a degree under 5 C, never below 0.15. Indoor rows are untouched, so a
+  cafe, a shop or the library wins more of the choices.
+
+**Tests.** test_weather_sim (the heat index against the NWS table), test_agent_goals (energy's heat drain and its
+exemptions), test_trip_plan, test_city_sim, test_city_goals.
+
+## ADR-0729 — Traffic lights that answer the traffic: one signal system, fixed or actuated per control
+
+**Why.** Measuring ci_town on 2026-12-17, 210-225 of its 359 cars stood at once, and one red-light queue reached 70.
+Every junction's lights ran the clock's fixed programme: a 40 s target cycle shared equally between its phases with no
+traffic counts. At a five-phase junction the yellows and all-reds take most of that, so each green is clamped up to its
+7 s shortest and the cycle stretches to about 60 s. Each direction got 7 s of green a minute, 3-4 cars, however long
+its queue, and every empty direction got its 7 s too. Glenn, 2026-12-18: "start the signal system".
+
+**What.**
+- **One signal system, the timing kind as data.** A control row with lights says `timing = "fixed"` (the default: the
+  clock's programme and its green wave, ADR-0406) or `timing = "actuated"`. The lab's `signal` control is actuated. The
+  junction table keeps each junction's kind (`JunctionRules::actuated`, from its control in `buildRightOfWay`). The
+  light clock keeps it only where the rule set states the three numbers: `green_passage` (3 s), `green_most` (40 s)
+  and `signal_detect_distance` (40 m).
+- **A controller per actuated junction** (`RightOfWay::live`, `stepSignals`), stepped once a tick before anyone
+  plans, so every reader in a tick reads one state:
+  - a phase nobody calls is passed over;
+  - a green with a car still coming on one of its movements is held `green_passage` more, up to `green_most`;
+  - past its shortest, a green no longer held ends when another phase is called, and the next phase is the first
+    called after it, in order (nothing starves);
+  - with nothing else called it rests green, and the first call ends it at once.
+- **Safe changes between any two phases.** Each movement's yellow and all-red (the ITE formulas, as before) are kept
+  per connector (`RightOfWay::clears`). A change from phase p to phase q clears what loses its green by the longest of
+  them, so skipping a phase never skips a clearance.
+- **Calls** (`Driving::callSignals`). A driven car whose next line is within the detection distance calls the phases
+  its movement is green in. If its movement is green now, it holds the green. Walkers waiting at a kerb are handed in
+  by the host (`Driving::setWalkCalls`) and call the phases their crosswalk walks in. A green begun for a walker lasts
+  at least the walk and its clearance, and once its walk is clearing it is held no more, so FLASHING never turns back
+  to WALK. An actuated junction shows WALK only in a green begun for a walker: a walker arriving mid-green waits for
+  the next.
+- **Readers unchanged.** `signalAt` answers from the controller for an actuated junction: the past from its last few
+  stages, the present as it stands, and the near future as things stand (the green ends at its present end, a lower
+  bound, and then the next phase's shortest green). `SignalNow::next` is now the phase it changes to, which `lampAt`
+  reads instead of "the phase after". Drivers, the give-way and room checks, the drawn heads and the walkers' gates
+  needed no change.
+- **`signals? [junction]`**: how many junctions have lights and how many are actuated, and each one's phase, stage,
+  time left and next phase.
+- The fixed-programme tests (walks over a cycle, arrows, a timed green's queue, the green wave through close lights)
+  now state `timing = 'fixed'`. A new test drives a hand-made three-phase controller through resting, skipping, holding,
+  maxing out and its history.
+
+**Left out.** Coordination of actuated lights along a corridor (their green wave is gone), bus priority, and push
+buttons drawn as fixtures (#430). Walk calls work without them.
+
+**Tests.** driving_tests 205/205; brain_tests 27/27.
+
+## ADR-0730 — No cars with nobody in them where people live: the traffic is the people's own trips
+
+**Context.** Measuring the actuated lights (ADR-0729), every one of ci_town's 350 cars on the road turned out to be a
+roaming car: a car with nobody in it, made from the level's `carsPerLaneKm` (5 a lane-km over 69 lane-km), driving round
+for ever (ADR-0453). The town's 1,836 residents made their own trips beside them, mostly on foot. The queues we were
+measuring were the roamers' queues. Glenn, 2026-12-18: "yes, retire the roaming cars and measure again."
+
+**Decision.**
+- A level where people live makes **no car with nobody in it**. Every car on its roads is a resident's trip, by the way
+  they chose (travel.lua), or a bus. A level that still asks for some (`cars` > 0) is told so in the log.
+- A level where nobody lives (the traffic lab) keeps its authored `cars`: they are how the driving rules are tested.
+- The density of such cars is gone: `CitySimConfig::carsPerLaneKm`, its loader line, `CityRenderParams::carsPerLaneKm`,
+  `RT_CARS_SCALE`, and RT_DENSITY_SCALE's share of it. The key is deleted from the 8 levels that set it (a level that
+  still states it loads, and nothing reads it). The lot pass never read it (`kLotCitysimFields`), so no bake changes.
+- `cars` now defaults to 0. Walkers by density (`pedsPerKm`) and `maxAmbient` are unchanged.
+- The near-tier and bus-ride rigs thinned the roamers for speed; they now run the town as it is.
+
+**Measured** (ci_town, 07:45–12:42 at 6×, against the same run with roamers and actuated lights):
+
+| | roamers (350) | people's trips only |
+|---|---|---|
+| cars moving at once | 123–325 | 0–7 |
+| cars waiting | 14–231 | 2–12 |
+| longest queue | 2–95 | 1–10 |
+| car share of trips | 3.4% | 5.4% |
+
+The car share rose because the roads are empty: the car estimate counts busy roads (ADR-0722). Walking is still 77%.
+Why so few cars, measured from the people: 497 household cars, but only 294 have a kerb space and are made at all;
+a car is offered only on a trip from home; one car serves a household. Parking is the choke point, not the choice:
+issue #431 (driveways, lots, garages, kerb cuts).
+
+**Left for later.** Traffic from outside the town (visitors, deliveries, through-traffic) as people and data rows.
+
+**Tests.** driving_tests 205/205; brain_tests 27/27; test_near_tier 7/7; test_bus_ride_level 4/4.
+
+## ADR-0731 — Houses get driveways and garages; a household's car can stand at home
+
+**Context.** Measuring ADR-0730 showed that parking, not choosing, is what keeps cars off ci_town's roads: 497 household
+cars, but only 294 with a kerb space, and a car without a space is never made. Kerb spaces were the only place a car
+could be left. Houses had no driveways. The ranch house had a garage door painted on its side wall with nothing behind
+it and nothing leading to it. Glenn, 2026-12-18: "Houses in the suburbs should have driveways", then, about that
+painted door: "It should be used on an actual garage and we should use the prefab of the open and closable garage
+door", "the garage is probably a part of the building grammar", and "we should be able to build a house with a
+garage". This is step 2 of the parking plan (#431, `~/.claude/plans/parking.md`).
+
+**Decision.**
+- **A driveway is a lot fact** (`LotBuilding::Driveway`: stall, inward, mouth, width, garage). Only homes get one (civic
+  yard recipes such as the school and museum were getting them). The house is set off-centre so a 4.6 m strip on the
+  seeded side holds it. `sculptYard` paves it from the stall to the lot line, plus 1.3 m to meet the sidewalk, and
+  seals it so no grass grows through. Street trees, lamps and kerb props are kept off its entrance at load.
+- **The road model holds every driveway** (`RoadModel::stateDriveways`). Each mouth is placed on its street, and kerb
+  spaces across the entrance (plus a flare) are cut, so no car parks across a driveway. The brain sees a driveway as a
+  place (`RoadPlaces::drivewayOf`), beside kerb spaces, with the kerb lane in front of it.
+- **A household's first car stands in its driveway** (`carDriveway`), and each driveway goes to one household only.
+  A car comes home along its trip to the lane in front, then is turned in nose first by the brain at walking pace. It
+  backs out to the lane, giving way to the street the way a kerb pull-out does (`TurningIn`/`BackingOut` phases).
+- **The garage is grown by the building grammar, not modelled.** It is a one-storey unit beside the house: same wall
+  colour and roof, the house's side wall shared as a party wall, as deep as the house and flush with its front.
+  - Its `civicRooms` code 18 gives it one Garage room with a car stall, a concrete floor and storage shelves
+    (`furniture_rooms.lua` "garage").
+  - Its one bay is 3.2 m between 0.6 m piers, wide enough to open a car door inside (Glenn: "a little bit wider to get
+    in and out").
+  - It has no steps, porch or portico, because its floor is the driveway's.
+  - `BuildingRecipe::garageShare` decides how often a house has one: 0.6 by default, every ranch house.
+  - The lot record names the unit `house_garage`, so its interior is planned as a garage and it gets its own collider.
+- **The door is the openable prefab.** `house_garage_door`, a 3.2 × 2.2 m roller door from `model_kit.roller_shutter`,
+  stands in the bay's opening. The grammar draws only the opening and an attach point. The old hand-modelled
+  `garage.lua` and the painted side door (`sideBays`) are gone. The shutter is drawn in its finish's own material, so a
+  painted door looks painted, not like polished metal.
+- **Cars use the door.** `CityBrainSystem::garageDoors` finds each garage's door copy and raises or lowers it with the
+  prefab's own use, waking the copy to animate as the player's switch would. A door is wanted up while its car is
+  getting ready to back out, is turning in or backing out, or is on the road within 30 m of the mouth (coming home or
+  just gone). A car does not go through the doorway until the door's bottom is 1.8 m up.
+- **New verb `driveways?`:** each driveway, its garage and door, its car's phase and its household's residents.
+  `parking?` counts driveway turn-ins and back-outs, door raises, and doors up for a car.
+
+**Owed.**
+- The kerb is not lowered at the entrance. A concrete wedge in the gutter stands in for it, laid at load. Sidewalks
+  that dip at crossings are #432.
+- No door between the garage and the house. Their floors are at different heights.
+
+**Measured** (ci_town): 4 driveways (2 with garages). 295 cars with a place to stand, against 294 before. ci_town's 120
+homes are mostly flats, so driveways barely move its numbers: 216 cars still have nowhere to stand. Surface car parks
+(step 3) are what will raise them. Seen in the viewer: the cottage's door rises, its scooter waits, rides out under it
+and leaves, and the door comes down. The ranch's car backs out the same way.
+
+**Bakes.** `kLotsBuildTag` 2026-12-18.6, `kLotsVersion` 18, `kLotsFormatVersion` 11, `kPopulationFormat` 18.
+
+**Tests.** test_lot_cache round-trips the garage depth and a unit's recipe.
+
+## ADR-0732 — Car parks around town; their stalls are shared driveways
+
+**Context.** After ADR-0731, ci_town still had 216 of its 511 household cars with nowhere to stand. Its homes are
+mostly flats, so driveways barely helped. It had one surface car park, on a stub street at the town's edge that no car
+could use. A car park was only ever made from a lot that failed to build, or by a settlement mix; district ladders
+never made one. Glenn, 2026-12-18: "keep working on parking to increase the cars and build a balanced simulation",
+then "Yes build out car parks". This is step 3 of the parking plan (#431, `~/.claude/plans/parking.md`).
+
+**Decision.**
+- **Some lots in each district become car parks** (`open_lots.lua` `car_parks`). Each lot on a street with an area of
+  500–3000 m² is rolled from its own dice, before the landmark planner runs, at a district's share: commercial 7%,
+  financial 6%, old town and industrial 4%, residential 2%. These shares are estimates, to be tuned by measuring the cars
+  that have nowhere to stand. A rolled lot is `Lot::carPark`, sculpted by the same `sculptCarPark` as before. Because the
+  dice are the lot's own, a 1 km tile grown alone rolls the same car parks (ADR-0504).
+- **Stall size.** Stalls are 2.7 × 5 m with 6 m aisles (`kCarParkStallW/L`, `kCarParkAisle`, `city_lots.h`). Glenn:
+  "those stalls need to be a bit wider". Measured: 5.5 m stalls or 7 m aisles leave no downtown lot that fails to build
+  deep enough for even one row.
+- **Each stall is a shared driveway.** In the road model it is a `ModelDriveway` with `shared = true`. Its `via` is the
+  way from the gate along the cross aisle to the stall's aisle, and its mouth is at the gate. The brain drives a car
+  along a smoothed line from the lane through the gate and aisles, nose first into the stall, at turning-in speed. Out,
+  it backs only into its aisle, its nose swinging round to face the way out, then drives forward through the gate into
+  the lane past the entrance (`drivewayExitLane`).
+- **Anyone may use a stall.** A household with no kerb space near home is dealt the nearest free stalls within the
+  parking reach, at most `residents_share` of each car park. That is only where the car stands at load: on the road,
+  stalls are offered beside kerb spaces by walking distance (straight distance × 1.3 for the way round) to any driver,
+  and the nearest free one wins.
+- **Each car park entrance gets one dropped kerb**, not one per stall.
+- **Fixed:** `brain?` crashed for anyone whose car was turning in or backing out. ADR-0731 added those phases but did not
+  name them. Every phase name table now has a `static_assert` on its size.
+
+**Measured** (ci_town): 5 car parks with 180 stalls. 400 cars now have a place to stand, against 295 before. Seen in
+the viewer: a car backs out of its stall, swings round in the aisle, drives through the gate and into the street; another
+turns in from the lane through the gate and down the aisle into its stall, with a steady pace and no jumps.
+
+**Owed.**
+- A driver who parks in a car park gets out beside the car, then is jumped about 36 m to the nearest pavement: the
+  aisles are not part of the walking network. A walker leaving a stall needs a way from it to the walks.
+- Big-box stores' lots draw stalls but do not yet state them, so nobody parks there.
+- The player's own car has not been driven into a car park. Parked cars are solid to it, each with a physics box.
+- People walk up to `parking.reach` (600 m) to reach their car. That is the same rule kerb spaces use, but it makes
+  stalls less attractive than a kerb space near the door.
+
+**Bakes.** `kLotsBuildTag` 2026-12-18.8, `kPopulationFormat` 19.
+
+## ADR-0733 — Shopping is carried: a load weighs on a walk, and the day's errands are known at the door
+
+**Context.** In ci_town, at 09:42 only 1 of 80 sampled trips was by car, and 26 of 400 cars were out at all. Each trip
+takes the fewest weighted minutes, and in a small town walking nearly always wins. Glenn, 2026-12-18: "An errand to buy
+something would require a car potentially. A multi-errand run might require a car or public transit."
+
+**Decision.**
+- **An activity can send you away carrying** (`activities.lua` `carries`, in loads; 1 is a bag or two of shopping).
+  These are estimates: groceries 2, the errand home 1, browsing a shop 0.5.
+- **A load weighs on a way of travelling** (`travel.lua` `carrying = { per_load, most }`), like rain, cold and heat
+  already do: the weight × (1 + per_load × loads), no further than `most`. A minute on foot counts 40% more per load, at
+  most 2.2 times. Small wheels count 70% more per load, at most 3 times. A bus or train counts 10% more, at most 1.3
+  times. A car boot counts nothing. Every walk to and from the car carries the load too, so a car left far from home
+  means a long walk with the bags.
+- **What a trip carries** (`World::loadsOn`, `CityBrain`):
+  - every load picked up since the person was last home (their visits' activity rows);
+  - plus the stop they are going to, if it sends them away carrying, because they go meaning to bring it back;
+  - plus, when setting out from home, the loads of every stop their day's agenda makes before it comes home again. The
+    lookahead follows the goal table forward (arrived, stay done, shift over), at most 32 states. A stop wanting "any"
+    is not known yet and counts nothing. This lookahead is why a worker with the errand home in their day takes the
+    car to work: under the outing rule, the way they leave home is the way they come home.
+- `brain?`'s "planned because" line says "(carrying N loads)".
+
+**Measured** (ci_town, the morning commute): by 08:23, 12 of 114 sampled trips were by car (against 1 of 80 by 09:42
+before), and 26 cars were out by 08:23 (as many as by 09:42 before). Of the 22 people walking while carrying, 19 had no
+car to take: their household's one car had gone with someone else, or they have none.
+
+**Owed.** The distance bands of shopping stops are still a walker's (groceries 60–650 m). Someone with a car could go
+further for a bigger store.
+
+**Tests.** `trip_plan_a_load_of_shopping_sends_a_walk_onto_the_bus`: a 500 m trip walks with nothing, takes the bus
+with two loads, still walks with half a load, and is capped at `most`.
+
+## ADR-0734 — On foot in a car park: aisle paths, stated stall frontages, eased steps on and off the walks
+
+**Status:** Accepted, 2026-12-18.
+
+**Why.** Glenn asked for this after ADR-0732: a driver who parked in a car park got out beside the car, then
+jumped 36 m to the pavement. People walk only on the walks (pavements, crossings and paths that lots state), and
+a car park stated none, so a walk from a stall began at the nearest street. The same jump ran the other way: someone
+walking to a parked car reached the gate and appeared in it.
+
+**What changed.**
+- *Paths.* `sculptCarPark` adds footways: one in from the gate to the cross aisle, one along the cross aisle, one
+  down the middle of each aisle. They are ordinary lot paths (ADR-0476), stated with the lot's other paths.
+- *Reaching a wide street.* A loose lot path end landed on a street only within 14 m of its centre line. A car
+  park's gate on a boulevard was 17.5 m out, so 4 of ci_town's 5 gates dead-ended. A loose end now also lands within
+  6 m of the street's sidewalk edge (`halfWidth + sidewalk + 6`), whichever reach is larger: narrow streets are
+  unchanged. ci_town: street ends 7 -> 12 (four gates and a park path that had missed at 18.6 m).
+- *The stall states where a walker joins.* `ModelDriveway::walkAt`, a `StatedFrontage` on the lot's nearest aisle
+  path, set by the level loader when it makes the stall. A position search (`walkJoinNear`) joins only streets, by
+  design, so the stall says it; nothing guesses (the roads rule).
+- *The brain passes it.* `CitySim::sendAgentTo` takes optional `fromAt` / `toAt` frontages. The brain's walk passes
+  the stall's when the walk goes to a parking space, and when it sets off from the space the person just got out of
+  (`Person::leftCarIn`, set by `getOut`, read once).
+- *Eased on and off.* A walk that sets off from a point off the walks (beside a car, a bench) eases onto its route
+  over the first metres, and one going to a point off them eases off at the end (`Agent::leadFrom/leadTo`,
+  `CitySim::routePoint` over `routeLinePoint`), up to 15 m. Past that it still starts at the route.
+- *Cars hold for people on foot.* A car turning in or backing out holds while anyone stands or walks within 1.4 m
+  just past its leading end, the way it is moving (`parking?` counts the ticks held).
+
+**Measured (ci_town).** Getting out of stall 52: the walk starts on the aisle path 5.6 m away, eased there.
+Walking to stall 31: along the cross aisle, down the aisle, stops beside the car (1.3 m from its middle, as at a
+kerb space). 5 minutes with every arriving car sent to a stall (sim speed 4): no car held for a walker, none stuck.
+
+**Not seen.** A car actually holding: car park aisles were quiet, and staging it with a possessed walker failed (the
+possessed body froze on the pavement outside the hedge: the known planner/body tether problem, not the car park).
+The player is not in the crowd grid, so a manoeuvring car does not hold for the player.
+
+**Owed.**
+- One of ci_town's gates is more than 3 m past where its street's pavement ends (beside a junction): its paths still
+  dead-end there, and walks from it start at the pavement.
+- People standing off the walks more than 15 m away (on lawns, in yards) still jump to the route's start; 11 of 13
+  sampled walk starts were on pavements 15–48 m away.
+- House driveways state nothing: a few metres, covered by the ease.
+
+**Tests.** `lots_that_do_not_build_get_a_use`: every car park has a path from its gate, and every stall an aisle path
+within 1 m of its aisle point. `kLotsBuildTag` 2026-12-18.9.
+
+## ADR-0735 — A bus stop is shared: one list of stops, lines name the ones they call at
+
+**Status:** Accepted, 2026-12-19.
+
+**Why.** Glenn, looking at ci_town: "I notice on one of the streets there are two bus stops next to one another... If
+two bus routes overlap they should be the same bus stop but note the multiple routes." Each line laid its own stops
+along its loop, one every `spacing` metres, blind to the others. ci_town had 3 lines and 11 stops, and 6 pairs on one
+kerb of one street: three on the very same spot under two names ("Fifth Avenue" and "ci_town"), three 13–18 m apart.
+The street furniture merged stops within 12 m into one shelter, a guess by distance, so the 13 m and 18 m pairs got
+two shelters.
+
+**What changed.**
+- *One list.* `RoadModel::busStops` (and `RoadLabGraph::busStops`): each stop once. `ModelBusLine::calls` replaces
+  the line's own stop copies: indices into the list, in calling order. `RoadModel::stopOf(line, k)` reads a call,
+  `linesAt(stop)` the lines calling at a stop. Road model format 22.
+- *The road file.* A top-level `"bus_stops": [{id, name, street, station, kerb}]` beside `"bus_lines"`, whose
+  `"stops"` are now stop ids. `insertBusLinesText` writes both; both stay out of the bake key.
+- *The planner shares.* A line driving past a stop already laid on its own kerb calls at it (once at least half a
+  spacing since its last), and lays no stop of its own within `shareReach` of one on its kerb, either way along the
+  lane (a stop behind where its loop began is passed at the loop's end). `BusPlanParams::stops` carries the stops
+  already laid into the next plan, so a town's lines and the regional lines share; `keepCalledStops` drops stops no
+  line calls at and numbers the rest S01, S02... `lanes_tool buslines` threads them and reports how many are shared.
+- *One shelter per stop, by identity.* The street furniture places a stop's shelter or post once, its timetable
+  listing every line from `linesAt`; the 12 m merge is gone.
+
+**Measured.** ci_town re-planned (`lanes_tool buslines assets/levels/tests/ci_town.json --towns --regional
+--lane-changes --write`): 11 stops -> 7, three called at by two lines (Fifth Avenue: line 1 and X2; ci_town and
+Southby: X1 and X2), no two stops on one kerb within 100 m. Loads with 0 bus faults. The planner test grid: 102
+stops, 7 shared, 0 pairs within 60 m on one kerb.
+
+**Not re-planned (Glenn: ci_town first).** river_town, island_8_nature and bus_lab were converted to the new format
+mechanically (each line's stops listed once, same ids and places), so they load exactly as before, duplicates
+included. Re-plan them with `lanes_tool buslines` when ci_town is approved.
+
+**Owed.** A rider waits for the one line their trip planned, not for any line calling at the stop that would do.
+
+**Tests.** `bus_planner_lays_loops_with_stops_along_them_that_can_be_driven` checks no crowded pairs and some shared
+stops; the street furniture test calls two lines at one stop and expects one post listing both.
+
+## ADR-0736 — A parking garage can be driven: its stalls are shared driveways with heights, and more of them grow
+
+**Why.** In ci_town three in four people setting out had no car. Of the cars the households should have had, 105
+were never made for want of a place to stand, most of them in the old town (about 1 km north), whose 10 x 12 m lots
+leave no room for a driveway. The town had parking garages, but only as buildings: a box with decks nobody could
+drive up, so no car could be kept in one.
+
+**What changed.**
+- *The garage faces its street.* `garageLayout` takes its depth axis (v) from the plan's `faceDir`, so the portal
+  and the ground-floor aisle open on the frontage instead of whichever side was longest.
+- *Its ways in are stated by the building, not guessed.* `garageWaysOf` (shape_grammar) lays, for every stall, the
+  path a car drives from the portal: along the ground aisle, round to the ramp strip at the back, up each ramp and
+  round each deck to the next, and along the stall's own deck to it. Each point has a height. The test
+  `every_parking_garage_stall_has_a_way_in_that_can_be_driven` checks on four plans and facings that every way lies on
+  the garage's own collider (within 8 cm), has no slab over it lower than a car, and ends at its stall's height.
+- *Each stall is a shared driveway with a height.* The loader states every garage stall as a `ModelDriveway`
+  (shared, as a car park's stalls are since ADR-0732) with `viaY` beside `via` and `stallY`; stalls over one another
+  are told apart by height. The brain's driveway manoeuvre (`DrivewayWay`) carries heights with its points, so a car
+  turning in or backing out climbs and descends the ramps; a car on a deck carries `CityCarOnDeck` and is drawn at its
+  own height rather than set on the ground.
+- *Leaving a garage is driving, not waiting.* A car backing out down four decks takes two minutes and more. The
+  driving state's give-up after `set_off_wait_minutes` was timed from when the person got in, so it gave up on the
+  ramps, and the car was set down where it was, half way down. The question is now *since when* the car has been
+  waiting (`waitingToSetOffSince`): waiting for room in its space, or giving way to the street at the end of its way
+  out. A car whose driver gives up part way out turns back into its stall; part way in, it goes on in.
+- *Nobody walks over a car on a deck.* A manoeuvring car holds for someone on foot only on the ground floor; the
+  walks reach only that floor (see owed).
+- *More garages grow.* The car-park roll on a lot big enough can give a garage instead (`car_parks.garage_share`
+  in open_lots.lua: financial 0.8, commercial 0.5, oldtown 1.0), kept only when the footprint holds at least 40
+  stalls (`kGarageFewestStalls`). The old town, whose lots are too small, can give a whole block to one
+  (`car_parks.garage_blocks`: oldtown 0.12), facing its longest frontage. The old town's car-park share went 0.04 ->
+  0.08. Lots tag 2026-12-19.1 (approved by Glenn for parking on 2026-12-18).
+
+**Measured (ci_town, RT_NOCACHE).** 4 garages with 750 stalls, beside 4 car parks with 164. Cars made 416 -> 425 of
+521 wanted (the rest stand as the clock has them away). Old town small blocks: 72 of 139 -> 114 of 120 made. A car
+in a stall 12.2 m up backed out, came down 12.2 -> 9.2 -> 6.2 -> 3.2 -> 0.1 m round each deck, and was on the road
+in about 150 s, its driver then driving on (before the set-off fix the same trip was given up on the ramps and taken
+by bus). Morning at 4x from 07:45: 26 car trips begun by 08:01, 12 cars out at once; there is no baseline of this
+window from before, so whether the street is busier is not yet measured.
+
+**Owed.**
+- Stairs and walks up the decks: a driver walks to the ground-floor aisle path below their stall
+  (`stateLotPathsOn` flattens path heights to the ground and joins paths in 2D).
+- Two-way ramps without lane discipline: two cars on one ramp pass through each other.
+- The flats still miss 74 cars; they are far from the garages. Flats' own parking is the next choice.
+- A garage whose plan grows smaller than its footprint fails `garageWaysOf` and is a box nobody drives into.
+- Surface car parks could state their ways the same way garages do, instead of the loader's via.
+- Mall garages (bigBox) are now drivable too; not yet looked at in the viewer.
+- A before/after count of cars on the street over the same morning window.
+
+**Follow-up (lots tag 2026-12-19.2): the portal in the middle of the front.** Two of the four garages (288 stalls)
+had no lane at all: the portal stood beside the ramps' foot, near a front corner, and on a short avenue its mouth fell
+at station 0.4 and 76.9 of streets whose lanes run 11.2..70.2 and 31.2..75.2 -- inside the junction. Nobody near
+could be given a stall, so the flats beside them had no cars. The portal is now centred on the front, as far from
+either junction as it can be, and every way runs along the ground aisle to the ramps' foot first, as it already did
+on the upper decks. ci_town: garages 4 with 736 stalls, all with lanes; cars made 425 -> 496 of 512; flats 292 ->
+354 of 366; cars with no space 87 -> 16. One surface car park (30 stalls, a corner lot at -323 -130) still opens
+into a junction (station 7.3, lanes from 14.3): owed.
+
+**The morning, measured after.** From 07:45: 68 car trips begun by 08:39, 49 cars out on outings, 4-10 moving at
+any moment. Of 84 people sampled who had planned a trip, 62 ruled the car out as "no car": half of ci_town's
+households own none (people.lua `cars`, UK census shares; 740 of the 1024 households live in flats, 52% of them
+carless). Car ownership, not parking, is now what keeps cars off the street.
+
+## ADR-0737 — More households in flats own a car
+
+**Why.** After ADR-0736 parking no longer held cars back in ci_town (496 of 512 made). Ownership did: 62 of 84 people
+sampled at the morning's start ruled the car out as "no car", because 740 of the 1024 households live in flats and
+the flats used the UK census's shares (52% carless). Glenn chose to raise them (2026-12-19).
+
+**What changed.** people.lua `cars`, flats: none 0.52 -> 0.25, one 0.42 -> 0.60, two 0.06 -> 0.15. Data only.
+
+**Measured (ci_town).** Cars drawn 512 -> 757, made 496 -> 643 (114 with no space within the reach: flats more than
+~460 m from a garage, kerbs held to the residents' share). Same morning window from 07:45 at 8x, at 08:39: cars out
+on outings 49 -> 78. Cars moving on the road at once stayed 4-11, and car trips begun near the player 68 -> 63:
+the extra trips are almost all beyond the near ring (280 m, `pedPromoteRadius`), where a drive is the clock's and no
+car is on the road or drawn. Far walkers are drawn along their route (ADR-0495); far drivers are not.
+
+**Owed.** Far drivers drawn along their route, as far walkers are, so a street beyond the ring has its traffic; the
+114 cars still without a space.
+
+## ADR-0738 — Far drives are drawn along their routes
+
+**Why.** After ADR-0737, 78 cars were out at 08:39 but only 4-11 ever moved on the road. Beyond the near ring
+(280 m round the player, `pedPromoteRadius`) a drive is the brain's clock: the car was away, not on the road and not
+drawn (ADR-0516). Far walkers have been drawn along their routes since ADR-0495; far drivers never were.
+
+**What happens.**
+- *One tag for a car the clock moves.* `CityBusOnClock` (ADR-0574) is now `CityCarOnClock`: drawn, its lamps lit as
+  a rolling car, baked as a moving car, no physics box, and nowhere to everything else. A far bus and a far household
+  car both carry it.
+- *The route, once per drive.* When a car goes away (`setPhase` to Away) it gets a `FarDrive` record. Each tick
+  (`tickFarCars`), while its driver is on the leg it drives, the route from the leg's start space to its end space is
+  found once (`DrivingSkill::routeFor`: the route `placeAlong` puts a raised driver's car on), and found again if the
+  leg's ends change. The car is posed at the share of the route that the clock has the drive done
+  ((now - state entered) / (state due - state entered)), put down on its first pose and slid between ticks after.
+- *One helper for the pose.* `driving::poseAlong(route, roads, metres, at, heading)` (trip_places) is the point on the
+  path the car is on there and the way the path runs; the far bus code now uses it too.
+- *Judging a far driver's distance* from where their car is drawn, as ADR-0495 does for far walkers (on the straight
+  line, a drive that passes inside the ring would raise its driver too early).
+- `parking?` adds "drawn far on their way N"; `brain?` gives an away car's drawn place.
+
+**Checked (ci_town).** Player teleported to the old town (-56, 1080): 4-11 far cars drawn at once, matching the
+residents driving less the near ones. In the viewer, paused: a box van in its lane by the centre line, tail lamps lit,
+and a small car crossing a junction on its turn connector. Far-people case: no away car drawn off the clock, some
+drawn on it (new check `awayOnClock > 0`), no far driver's car on the road.
+
+**Not changed.** A far car is not on the driving's road: nothing else sees it, it does not stop at lights or queue.
+
+**Owed.** The ci_town crowd cases' counts were pinned at ADR-0671 (Dec 10) against an older, bigger ci_town (5106
+residents; it has 1901 now) and have been red since; they are not re-pinned here. Measuring `routeFor`'s cost on the
+island, where far drives are many.
+
+## ADR-0739 — A small share of roaming cars where people live
+
+**Why.** Glenn, 2026-12-19: "Maybe we should have a small percentage of roamers?" ADR-0730 had retired the cars with
+nobody in them where people live. The streets carry traffic that is not the residents' own trips: deliveries,
+visitors, someone passing through.
+
+**What changed.** people.lua `brain.roaming = { per_home = 0.04 }`: this many roaming cars per home (dwelling), put on
+the road when the driving begins and driving round for ever (`CityCarRoams`, as the traffic lab's). Where nobody lives
+the level's own `citysim.cars` still counts; where people live it is not used. Kept out of the housing count (nobody
+is in them). `per_home` must be 0..1.
+
+**Measured (ci_town, 1420 dwellings).** 57 roamers. Moving on the road 4-11 -> 53-61, mean speed 10-12 m/s, crashes
+0, wrecks 0, the driving 0.44-0.63 ms a tick over five minutes at 4x. 3-6 roamer trips found no route and picked again.
+
+## ADR-0740 — A garage deck has headroom: only what fits under it parks there
+
+**Why.** Glenn, 2026-12-19: "I don't think trucks can park in there. They're too tall. It's meant for cars and
+pickups, suvs and not small trucks." The decks clear 2.75-2.85 m and the portal's lintel 2.6 m, above every car,
+SUV, van and pickup (1.45-1.95 m) -- but a box truck is 2.9 m, and nothing kept one out: households own them, and the
+van photographed for ADR-0738 had a garage stall.
+
+**What changed.**
+- *The garage states its headroom.* `GarageLayout::lintel` (min(2.6, ground storey - 0.3), the one number the portal
+  is drawn with) and `clearAt(level)` (storey less the slab, `kSlab` 0.25, the one number the slabs are drawn with).
+  Each `GarageWay::headroom` is the lowest of the lintel and the clear height of every level the way drives on; the
+  loader puts it on the stall's `ModelDriveway::headroom` (0: open sky), with `fits(height)`.
+- *The fleet knows heights.* `FleetSlotBody::height` (the catalogue's size), `driving::VehicleClass::height`, set where
+  the fleet's classes are made.
+- *Only what fits is offered.* `drivable` (every space a brain car is offered passes it) refuses a stall whose
+  headroom is lower than the class's height. A household whose plan keeps its car in a garage stall is dealt a body
+  that fits (`ambientSlotFor(number, tallest)` skips taller bodies, as it skips buses).
+
+**Checked.** The garage-ways test checks every way's stated headroom against the collider (no slab's underside lower
+over the way) and that it is 2.1..2.9 m: 2.60 m on all four plans. ci_town: on the decks 262 cars -- sedans,
+hatchbacks, SUVs, jeeps, pickups, convertibles, offroaders, motorcycles, mopeds -- and no small truck or step van;
+the town's 10 small trucks and 4 step vans stand in driveways and car parks. Cars made unchanged (643). No bake change.
+
+## ADR-0741 — Households do not own company vehicles
+
+**Why.** Glenn, 2026-12-20: "households probably should not own the taller trucks. Those are owned by companies and
+would need to go into their own depot, warehouse, or parked along roads." After ADR-0740 ci_town's households still
+owned 10 small box trucks and 4 parcel step vans.
+
+**What changed.** A fleet slot may say who owns it: vehicles.lua `FLEET_SLOTS`, `owner = "company"` on the step van
+and the small truck, published on the catalogue entry and read as `VehicleBody::company` (`fleetSlotOwner`). The
+household car deal (`ambientSlotFor(number, tallest, household = true)`, the brain's one call for a household's car)
+skips company bodies, as it skips buses and taxis. Data only for a new kind of company vehicle: mark its slot.
+
+**Measured (ci_town).** Household cars in driveways and stalls: 14 company vehicles -> 0; cars made unchanged (643).
+
+**Owed (next, Glenn's words).** Company vehicles belong to a place: a warehouse's or depot's yard, a shop's, or a kerb
+along the road; they drive delivery trips and come back. Until then the only company vehicles on the road are some of
+the roaming cars (ADR-0739), which still draw from every ordinary body.
+
+## ADR-0742 — One park: a car is moved into its space once, and never again at the end
+
+**Why.** The 2026-12-20 review of the brain and the driving (P1-1, P2-2). Parking a car took three calls that
+overlapped: `World::takeSpace` as parking began (which already moved the car in -- `parkInSpace`), then at the end of
+the parking state's 15 s both `DriveSkill::park` and `World::parkCar`. The second move, `LabDrive::park`, put the car
+exactly where a car in its space stands, whatever it was doing. For a car the driving had pulled in, that was a small
+pop (up to 3.4 cm, seen on 7 cars in six minutes of ci_town) and it threw away `spaceFront`, the point the car pulls
+out from again. For a car still turning up a driveway or a car park's aisles -- a drive of longer than 15 s up a
+garage's ramps -- it was a jump into the stall. `pullOutExit` called the same move for a car that had not moved at all.
+And `parkCar` wrote the space and its occupant a second time.
+
+**What changed.** Each call has one job, once:
+- `World::takeSpace` (as parking begins): the space is the car's -- its occupant and `CityCarKept::standing`. A car the
+  clock drove (far, `Away`) has no drive skill, so the world stands it in the space itself (this moved here from
+  `parkInSpace`).
+- `DriveSkill::park` (straight after, near only): the car leaves the road for the space -- pulled in where the
+  driving left it, or turned in up a driveway (`parkInSpace`). A car already off the road is left where it is.
+- `World::parkCar` (the state's end): the person gets out; the outing is noted; their hold goes. Nothing moves the car.
+- `pullOutExit` no longer parks: `pullOut` only puts the driver in, so a car given up there is where it was.
+
+**Checked.** A new level_tests file, `test_city_cars.cpp` (ci_town, every household run by the brain, everyone near),
+watches every household car every tick: a standing car off the road never moves, and a car turning in or backing out
+never moves faster than a manoeuvre does. Before: 7 standing cars moved (worst 0.034 m). After: 0. brain_lab's one
+resident still parks within 1 cm of its space's pose (the driving pulls it in there).
+
+**Found along the way, not this change.** Five checks in `test_brain_lab.cpp` fail on HEAD before and after this
+change -- the red-light count (2) and four plan-reason/state-list pins from ADR-0689-era prices.
+`level_city_brain_runs_every_household` at its nightly five minutes fails its far-tier check (`awayDrawn == 0 &&
+awayNotDriving == 0 && farOnRoad == 0`; the push run's one minute passes), and `level_trip_estimates_fit_the_routes`
+fails `median(carOff) < 0.15` (by car the estimate is off by 16%). All were red on HEAD before ADR-0742, measured by
+building HEAD's sources in this checkout; left for their owners.
+
+## ADR-0743 — A car taken while it turns in sets off once it is in
+
+**Why.** Review P1-2. `beginTrip` on a car in its stall sets `tripWanted` and moves a `Standing` car to
+`WaitingForRoom`, which backs it out. A car still *turning in* (a driver called off their trip as it backed out, so it
+turned back in, and someone took it meanwhile; or a household member claiming it as it arrived) kept its phase; when
+the turn-in finished, `tickManoeuvres` set it `Standing` with the trip still wanted. Nothing sets a standing car off,
+so the driver sat in it for good.
+
+**What changed.** At the end of a turn-in the car is `WaitingForRoom` if its trip is wanted, `Standing` if not: it backs
+out again as any car given a trip in its stall does.
+
+**Checked.** `level_city_cars_keep_their_rules` turns the first car it sees beginning to back out round into a
+finished turn-in, its trip still wanted. Before: it never set off (17,657 car-ticks standing with a trip wanted and
+its driver aboard). After: it backs out and sets off; 0 such ticks.
+
+## ADR-0744 — A stranded car is nobody's outing, and is towed home; a car is stood by a driver's rules
+
+**Why.** Review P1-3 and P2-4. A car stood "in the free space nearest" a point (a far drive given up, a wreck towed)
+with none free near was stranded where it was. Two things then went wrong:
+- `leaveCar` noted the outing after standing it, so the stranded car stayed its driver's outing. `carOffered` hands a
+  person their outing's car first, and `carStanding` refuses a stranded one, so that person never drove again.
+- Nothing ever moved a stranded car again.
+And the search itself (`standInSpaceNear`) took any kerb space near by straight distance: one no car of its class
+could leave, outside its part of the road, or another household's driveway -- not what a driver looking for a space
+is offered (`spacesFor` and `drivable`).
+
+**What changed.**
+- One search: `freeSpaceNear` (near first by `spacesFor`, then the `further` rings of people.lua) is what a driver's
+  next space (`nextSpace`) and a car stood somewhere (`standInSpaceNear`) both use. `spacesFor` takes a point as well as
+  a place.
+- Stranded, a car is nobody's outing, and leaves every space it was in. `tickCars` tries every stranded car nobody has
+  once a minute (`kStrandedRetryMillis`): towed to the free space nearest its home, its household told.
+- `CityBrainCounts::stranded` and `strandedRecovered`.
+
+**Checked.** `level_city_cars_keep_their_rules` strands a parked car on its household's first member's outing at
+10 s. Before: still stranded, still an outing, after six minutes. After: towed to a space at 60 s, nobody's outing.
+No car the town strands on its own is ever an outing.
+
+## ADR-0745 — A rider raised mid-ride is on the bus beside them
+
+**Why.** Review P1-4. Someone raised from far part-way through a bus ride is put "aboard a bus of the line"
+(`BusRiders::aboard`) with no bus named; the riders' tick then gave them the first bus of the line it looked at -- the
+lowest numbered -- wherever it was, and carried them there. On a line with two buses that is a jump of up to the line's
+length, and the wrong stop times.
+
+**What changed.** `aboard` takes where the clock has the rider (`Machine::whereIs`) and gives them the line's bus
+nearest it (ties: the lower numbered), and their seat on it, as the trains' riders already take the line's train due
+soonest. No bus of the line in the world: the tick's first, as before. `BusRiders::busOf` answers which bus.
+
+**Checked.** `level_city_cars_a_rider_raised_mid_ride_is_on_the_bus_beside_them`: on ci_town once a line has two buses
+at least 50 m apart, a resident put aboard beside the higher-numbered one is on it. The old way: the lowest numbered.
+
+## ADR-0746 — Where a car stands is one truth
+
+**Why.** Review P2-1. A household car's place was kept twice: `CityCarKept::standing` (where it stands, or last stood
+while it is on the road or away) and the brain's `occupant` map (which car is in each space). Eleven places wrote one
+or the other, `parkCar` wrote both a second time, and `leaveEverySpace` walked the whole map to clear a car. Nothing
+said which was right when they disagreed.
+
+**What changed.** `standing` is the truth. `occupant` is only that truth seen from the space's side (is anyone in it?),
+written by two functions and nowhere else: `standIn(car, place)` (it stands there from now: in the space's entry when
+the place is a space) and `leaveSpace(car)` (it leaves its space for the road, the clock or an outsider: the entry
+goes, `standing` still names the space). Every former writer -- start-up, takeSpace, the driving pulling out and a
+refused trip putting it back, a far drive, standing a car somewhere, an outsider taking and leaving it -- calls one of
+them. `leaveEverySpace` is gone (a look-up, not a walk). `occupyForTest`'s phantom car is the one other entry.
+
+**Checked.** `CityBrain::carsSound` holds the two sides to each other: every space's car stands in that space, off the
+road and not away, and every car standing in a space off the road is that space's car. `level_city_cars_keep_their_rules`
+asks it every second of its six minutes on ci_town: never unsound.
+
+## ADR-0747 — One far tier for buses and household cars; what the space searches and far routes cost
+
+**Why.** Review P2-3, and groundwork for a service layer (#436). Two vehicles go "on the clock" when nobody near watches
+them: a household car whose driver is far (the brain's clock, ADR-0516/0738) and a bus running its line far (the
+timetable's clock, ADR-0574). Each had its own code for the same three things -- where to draw it along its leg, how to
+mark it on the clock, how to put it back on the road part-way -- with the raise's numbers written twice (10 m, 3 m,
+5 tries: `DrivingSkill::kPlace*` and literals in `busTierStep`). The brain side also worked out by hand how much of a
+drive was done (the share of the state's time gone), a question for the machine.
+
+**What changed.**
+- *One pose*: `driving::poseOnClock(route, roads, done, at, heading)`, for both. No route: not drawn moving (a household
+  car is nowhere, as before; a bus stays where it was -- it used to slide in a straight line from its last stop through
+  whatever stood between, and every ci_town bus leg has a route).
+- *One raise*: `driving::putCarAlong(d, car, class, from, to, done)` with `kRaiseStep`, `kRaiseGap`, `kRaiseTries` named
+  once, in trip_places.h. `DrivingSkill::kPlace*` and the bus's literals are gone.
+- *One marking*: `setOnClock(world, e, on, moving)` (city_car.h).
+- *The share done*: `Machine::stateShareDone(a, at)`, asked by `tickFarCars` and `placeAwayCar`.
+What still differs is only what the clock is: the brain's state for a car, the line's timetable for a bus. A service
+layer would own the second.
+
+**Measured (P2-6, P2-7; `CityBrainCost::spaceSearches`, `farDriveRoutes`).** On ci_town:
+- Space searches (`spacesFor`, which walks every street through `kerbSpacesNear`): everyone near, six minutes, 346
+  searches, 48.9 ms in all, 0.14 ms each, the worst 1.24 ms. Most far, five minutes: 334, 44.7 ms, worst 0.39 ms.
+- Far drives' routes (one a leg, not one a tick): 15 in five minutes, 1.3 ms in all, the worst 0.20 ms.
+Neither is worth a change at this size. **Owed:** the same numbers on island_8 (113k people, far more streets: a search
+walks all of them), before deciding on a spatial index for `kerbSpacesNear`.
+
+**Also.** `level_city_brain_runs_every_household`'s far-tier check counted a car away and drawn as a fault; since
+ADR-0738 a far drive is drawn on the clock along its route, so the check was red at its nightly five minutes. It now
+counts a car away and drawn *not* on the clock.
+
+## ADR-0748 — Wrecks are nobody's; a drive is never priced into another's driveway; state histories are bounded
+
+Three small findings of the 2026-12-20 review (P2-5, P2-9, P2-8).
+
+**A wreck is nobody's to take (P2-5).** A crashed car stands where it crashed for `wreck_seconds` (30 s) until the
+driving clears it. In that time `Driving::beginTrip` accepted it, and the brain offered it (`carStanding`,
+`carFreeFor`), so a household member could claim the wreck and drive it off; when its time was up `towAway` parked a
+car the driving still had on a trip. Now `beginTrip` refuses a wreck, the brain offers none (`Impl::wreck`), and a
+crash no longer counts as a driver leaving a car in a lane (`leftInLane`, which should be none). Checked: the
+driving's `crash_1` case now begins a trip for one of its wrecks and is refused (before: the wreck set off, and was never
+cleared); brain_lab's crash case holds `leftInLane == 0` while the wreck stands.
+
+**A plan is priced at a space the car may use (P2-9).** `spacesFor` offers a house's driveway first at its own door,
+whoever is asking; `kerbNear` (the space a plan prices a drive to) took it as it came, so a visitor's drive to a house
+was priced as parking in that house's private driveway, at no walk -- until nearing or parking moved it, or it ended in
+`cannot_park`. `kerbNear` now takes the nearest the car may be left in (`drivewayIsFor`). `carsSound` checks that no
+drive still to come ends in another household's driveway. (ci_town's six-minute run had no such visit before the fix
+either; the check is a guard.)
+
+**Each person keeps their last 32 states (P2-8).** `CityBrain::trace` kept every state each person ever entered: 30-60
+a sim day, 16 bytes each -- 50-100 MB a sim day on the island. It now keeps the last `kTraceKept` (32), trimmed once
+past 48. Tests read at most a dozen; the screen reads the last 8. ci_town after six minutes: the longest kept is 7.
+
+## ADR-0749 — The host's own drivers are numbered apart from the residents
+
+**Why.** The docs writer's note on the review. The driving gives each driver their habits -- speed, patience, the gap
+kept -- from who they are (`personalValue(setting, person)`). A resident's drives carry their brain number (0, 1, 2,
+...); a roaming car's or a bus's carried its car number, from the same small numbers. So resident 5 and car 5's driver
+drove exactly alike. Events are routed by car, not by person, so nothing else mixed them up.
+
+**What changed.** `ownDriver(car)` = `kOwnDriverPersons | car` (1 << 32 above the residents) for every trip and draw the
+host makes for its own cars (city_driving.h). Checked: on ci_town every bus on a trip has a driver numbered apart from
+the residents. The roaming cars' draws moved with it, so the crowd's pins move (re-pinned at the end of this sweep).
+
+## ADR-0750 — The review's small findings: service vehicles are data, the parking defaults agree, dead code gone
+
+The P3 findings of the 2026-12-20 review and the docs writer's notes, in one place: what was fixed, and what is owed.
+
+**Fixed.**
+- *Service vehicles are data (kinds are data).* Which fleet bodies are never dealt to ambient traffic -- the cab, the
+  fire engine, the buses -- was a C++ list of three `VehicleType`s (`serviceVehicle`). It is now the fleet slot's
+  `owner = "service"` in vehicles.lua, read beside ADR-0741's `owner = "company"` into `VehicleBody::service`.
+- *The parking defaults agree.* households.h defaulted to reach 400 m, the 64 nearest, residents' share 1.0;
+  people.lua says 600, 512, 0.75. The C++ defaults are now people.lua's, so a table missing a field means the same.
+- *A car refused at the end of its driveway tells its driver (P3-11).* A car backing out whose place in the lane was
+  refused tried again every tick for ever, its driver never told. It now waits there like any car waiting for room
+  (`waitingSince`), which reaches the driver as `blocked`; counted as `backOutRefused` (should be none).
+- *The brain never puts down a car the player holds (P3-7).* `takeSpace` refuses an outsider's car, as the drive
+  skill already did.
+- *A crash is not a car left in a lane (P3-3)* -- ADR-0748.
+- *Dead code deleted:* `CitySim::setBeforeDriving` and its hook (nobody set it), the `applyTaxiFraction` declaration
+  (no definition), `CityRenderSystem::taxiVariant()` (no caller). `Driving::placeHold`/`releaseHold` stay: the driving's
+  own tests use them.
+- *Stale comments:* brain_states.h (the bus states are built), city_brain.h (cars turn in and back out along a path;
+  a comment on the wrong counter), city_car.h (no "old sim's" cars), the orientation page (the far tier, ADR-0747).
+
+**Owed, with why.**
+- P3-1 `FrontPoints::of(c)` sets the car's length as hidden state for the later kerb-lane calls; passing the length
+  through `kerbLane`/`kerbOffset` touches every caller of the KerbLanes interface. P3-2 `DrivingSkill::vehicleClass_`
+  (a single class, a path the city never takes) goes with it.
+- P3-4 leftover diagnostics (`staleWalks`, `RT_PLANS_ONE_BY_ONE`, the `kTestCar` hook): each needs Glenn's word on
+  whether it still earns its place.
+- P3-5 kinds and numbers named in C++ (`"hospital"`, `"rail"`, the manoeuvre speeds and distances): a data move with
+  vehicle and place data, not a sweep for this review.
+- P3-6 start-up matches dealt spaces by display name, and P3-8 `tickChoice` blacklisting a place after one failure
+  (a design call on brain.lua's own `no_way` retry).
+- P3-9/P3-10 per-tick walks over every household car and the per-tick sorts in `BusRiders`/`ownCars`: measured
+  small at ci_town; to measure on the island with the far-tier timers (ADR-0747).
+- The `Lab*` names for the real city's World and skills, and anything needing a lots-tag bump.
+
+## ADR-0751 — The crowd test's pins re-pinned on ci_town
+
+**Why.** ADR-0671 moved test_city_crowd's cases from river_town to ci_town, but the nightly pins kept river_town's
+numbers (5106 residents, 13 buses, the hashes), so the three pinned cases failed every nightly run since, and nobody
+could tell a real change from the stale pins. The review's sweep (ADR-0742..0750) also moved the roaming cars' draws
+(ADR-0749), so a re-pin was due anyway.
+
+**What.** Every pinned number is now ci_town's at ADR-0750, read from a new "pins" line each case prints (so the next
+re-pin is one run): 1901 residents in 1024 households, 643 cars; the most on the road 68 (minute 27); 41 trips by car,
+35 parked; 572 arrivals; 4 buses on 3 lines calling 39 times; residents waited 20 times and rode 8. The far case
+(15 minutes): at most 243 far, 270 lowered, 27 raised. With no driving: 246 set out, 166 arrived, 74 at work in ten
+minutes. Two runs gave the same hashes.
+
+**Still failing, on purpose.** `touches.spells == 0` is a rule, not a pin: no two cars touch. On ci_town it was 1
+before this sweep and is 4 after it (the roaming cars drive with different habits now that their drivers are their own
+people). Left failing and owed: the cars that touch need finding, not the number moving.
+
+## ADR-0752 — Cars on one car park's way see each other; how a car manoeuvres is data
+
+**Why.** ADR-0736 left it said plainly: two cars on one garage ramp or car park aisle passed through each other. A
+car turning into or backing out of its stall (`tickManoeuvres`) looked only for people on foot. Its speeds and
+distances were seven C++ constants (review P3-5).
+
+**What changed.**
+- *A car waits for the car ahead on its way.* Each manoeuvring car holds while another's body is within its own half
+  length, the other's and a gap (`car_gap`, 1 m) ahead of its middle, the way it is moving, at its level (two decks of a
+  garage do not see each other). Two cars each ahead of the other -- met head on -- let the one leaving go on (then the
+  lower number). Counted as `heldForCar`.
+- *A car park's way is open to one direction at a time.* The way in and the way out cross the same aisles and ramps,
+  and one drawn line has no room for two cars passing: a car entering waits at the mouth while any car is backing or
+  driving out of that car park; a car leaving waits in its stall while any car is on its way in past the mouth. No car
+  ever waits on a timer: each waits on where the others are.
+- *The way a car is moving* is now read toward the point half its length on. A 0.3 m step read the first bend of a car
+  park's way backward at the mouth, so a car just handed over "looked" behind itself.
+- *Only the manoeuvring cars are walked.* `setPhase` keeps the set of cars turning in or backing out (by number);
+  `tickManoeuvres` walks that, not every household car (part of P3-9).
+- *The numbers are data:* people.lua `brain.parking.manoeuvre` (turn_in_speed 2.5, back_out_speed 1.6,
+  deck_above_ground 1.0, walker_clear 1.4, car_gap 1.0, doorway_nose 2.6, door_reach 30, give_way_at 5.0, room_behind
+  30, room_ahead 3) and `brain.parking.stall_walk_detour` (1.3, which city_sim's dealing and the brain's space search
+  each wrote as a constant). Same values as before; the population cache key is unchanged while the detour is 1.3.
+
+**Not moved into the driving library.** The driving drives lane paths of the road model's lane graph; a driveway's or
+car park's way is not one (the model's `via` points, door heights, deck heights, people on foot from the walks). Making
+it one is a road-model change (the lanes tag) and a second kind of path in the driving -- more than one mover's worth of
+gain. The manoeuvre stays in the host, now aware of the other cars.
+
+**Checked.** level_city_cars_two_cars_on_one_way_keep_apart sends two of ci_town's free cars into the same car park
+through one mouth, the second as the first is 1 m along: the two never both move while one is inside the other's
+length, and both end in their stalls (the second held 73 ticks). With the rule switched off for the check, they moved
+through each other for 2424 ticks.
+
+## ADR-0753 — A car's length goes with every kerb-lane question; the drive skill places each car as its own class
+
+**Why.** Review P3-1 and P3-2. `FrontPoints` (the city's answer to "where in the kerb lane is a car's front when it
+stands beside this space?") kept the car's length as hidden state: `fronts->of(c)` set it, and every later call read
+it. A call that forgot used the previous car's length, and two calls (`putOnRoute`, `setOffFrom`) were bare `of(c);`
+lines whose only job was setting it for a call further down. And `DrivingSkill` placed every car as one vehicle class,
+the first household car's, given at start-up: wrong for a mixed fleet, on a path the city happened never to reach.
+
+**What changed.**
+- `KerbLanes::kerbLane(place, carLength, out)`: the length is an argument, every call. `FrontPoints` keeps no state;
+  its callers pass the car (`kerbLane(place, car, out)`, `frontAt(mid, length, out)`); the bare `of(c);` lines are gone.
+- `KerbLanes::vehicleClassOf(car)`: the skill asks each car's class (the city: its body's; a host with one kind of car:
+  0), and its length from the driving's class table. `DrivingSkill`'s single `vehicleClass_` and its constructor
+  argument are deleted.
+- `RoadPlaces` is no longer a `KerbLanes`: what it answers is the lane beside a space's middle (`laneBeside`), which is
+  not where a car's front is. The one road-model test and the city's two callers use the new name.
+
+## ADR-0754 — A place found out of reach is out of reach only while the facts it was found under hold
+
+**Why.** Review P3-8. `tickChoice` (ADR-0446) kept every place a person had found no way to in a list for ever: one bad
+morning (a car taken, a road part not yet built, a walk ruled out from where they happened to stand) and that shop or
+office was gone from their life. We do not use timers to undo a judgement (no "try again in N hours"), so the refusal
+has to end when something it rested on changes.
+
+**What changed.** A refusal (`Person::NoWay`) records the marker refused, the one of its kind chosen instead, and the
+three facts it was judged under:
+- **the day** (the sim's whole days, from the unwrapped clock): a new day, every refusal is tried again;
+- **where they set out from** (the brain's plan origin, whole centimetres): a person setting out from anywhere else
+  tries it again -- the way from home may fail where the way from work does not;
+- **the car they have** (the brain's `car`): a car come or gone changes which ways they have.
+
+A refusal whose facts no longer all hold is forgotten the next time it is looked at (`insteadOf`, called as the day
+moves on and as a new refusal is made). The day no longer has the refused place written over in it: `tickDay` asks
+`insteadOf` as it moves to each stop, so when the refusal lapses the day's own place comes back by itself.
+
+**Not done.** The road parts changing (a part built, a road closed) is not one of the facts: nothing in the brain is told
+when the road model changes under it, and parts are built at load. When a road can change mid-day, that event should
+clear the refusals too. No test pins ADR-0446's choice (none did before); the crowd's `otherPlaces` pin is 0 on ci_town
+and stays 0.
+
+## ADR-0755 — Start-up stands a dealt car in its space by the space's numbers, not its name
+
+**Why.** Review P3-6. The households the city deals itself (`brain_people.cpp`) wrote each car's space as its display
+name ("s19 along 3", "driveway 12"); the brain then parsed "driveway " back off the front with `atoi`, and for a kerb
+space walked the few spaces near the marker comparing `placeName(space) == "space " + name`. A dealt space further out
+than that search was never found, and the brain refused the whole start-up.
+
+**What changed.**
+- `engine::CityHousehold::Car` carries the space by its numbers: `driveway` (a driveway or car-park stall), or
+  `kerbStreet`/`kerbDir`/`kerbIndex`. The dealer fills those in; the brain turns them straight into a place
+  (`placeOfDriveway`, `placeOf(KerbSpace)`), with no search and no names.
+- A level file still writes a space by name (`"space": "s19 along 3"`); `RoadModel::spaceNamed` reads it once, at
+  start-up, into the same numbers (an unknown name refuses with that name). Nothing matches by name any more.
+- `road_model_26` checks a space's name reads back to the same space and that a name that is none is refused.
+
+## ADR-0756 — The brain asks a line for its riders; the bus and train riders stay two systems behind one interface
+
+**Why.** Review: BusRiders, TrainRiders, and the brain's ride skill branching on `network == "rail"` (in `waitFor`,
+`aboard`, and the stop names) should be one riders system with the network as data.
+
+**What was done.** A `Riders` interface (city_buses.h): `wait`, `aboard`, `cancel`, `stopName`, and
+`waitsInTheStreet` (a bus stop's own seats, ADR-0575, vs a station platform that places its riders itself). BusRiders and
+TrainRiders implement it with one signature. `CitySim::ridersOf(line)` gives each timetable line its riders, set as the
+timetable is joined (rebuildTransit); the brain's ride skill and its place names ask the line and never compare a
+network's name. Cancelling a ride asks every network's riders (`allRiders`).
+
+**Why not one system.** Reading both, the merge is a redesign, not a merge:
+- *What a vehicle is.* A bus is a world entity the driving moves (found by `CityBusRuns`, its seats a spot group keyed
+  by the entity); a train is an index into RailSim's list with coaches, its seats one spot group per coach keyed by
+  number. A merged rider would need a "vehicles of line L, which stop they stand at, doors open" source that both
+  feed -- which RailSim and the driving do not have today.
+- *The ride's phases.* A train ride has timed footways in and out of the station (Entering, Leaving) and a platform
+  spot; a bus ride has none and waits on the stop's seats. The timetable's `accessSeconds` could make the footway data
+  (a bus stop's is 0), but the platform placement and the coach seating are their own code either way.
+- *Pins.* Both systems' counts (`busWaits`, `busRides`, `trainRides`) and the crowd's hash ride on the order each
+  carries people; a merged rider changes when each boards.
+That is a piece of work of its own (a vehicles-at-stops source for both, then one rider list), not this review's.
+`RideEvent::train` stays (the brain counts bus and train rides apart for the pins).
+
+## ADR-0757 — The crash's state and the place a driver begins again at are brain.lua's
+
+**Why.** Review P3-5 (AGENTS.md rule 2, kinds are data): the brain named the state `"crashed"` and the place tag
+`"hospital"` in C++.
+
+**What changed.** brain.lua's `crash_hospital_share` becomes
+`after_crash = { state = "crashed", begin_again_at = "hospital", share = 0.5 }`: the state a driver in a crash is in,
+the places.lua tag of where they begin again, and the chance. The table checks the state names a state; the city reads
+the tag and the state from the table. The rail network's name in the ride skill went with ADR-0756.
+
+**Left.** The event and group names the brain's behaviours are written against (`boarded`, `alighted`, `at_place`,
+the `walk` skill) are the contract between the C++ behaviours and brain.lua, checked at load, not kinds. The bus
+system finds its fleet class by the name `"bus"` (city_buses.cpp, city_sim.cpp, city_render.cpp) and
+`defaultPlaceKindCatalog` (place_kinds.cpp) is a C++ copy of places.lua's kinds; both predate this review and are
+filed under #172.
+
+## ADR-0758 — Real names for the city's skills; the driving's questions answered by the system that steps it; the review's last small findings
+
+**Why.** The 2026-12-20 review's naming and P3 findings, and the docs writer's notes, that ADR-0750 left owed.
+
+**Names.**
+- The city's World and skills were named for the one-resident brain lab they began in, and now run every city:
+  `LabWorld` is `CityWorld`, `LabWalk` `CityWalking`, `LabRide` `CityRiding`, `LabDrive` `HouseholdDriving`.
+- `HouseholdDriving` and `brain::DrivingSkill` were not merged: the brain library's skill drives a car handle on the
+  lanes and owns no car, and the brain's own tests drive it bare (test_brain_driving.cpp), while the city's wraps it
+  with the household car's entity, its space, its driver getting in and out, and the turn in and back out. The split
+  is kept and named for its roles: `brain::LaneDrivingSkill` (the drive on the lanes) inside `HouseholdDriving`.
+- `drivingV2` / `drivingV2_` / `drivingV2Mutable` / `startDrivingV2` / `useDrivingV2` are `driving` / `driving_` /
+  `drivingMutable` / `startDriving` / `useDriving`: there is one driving.
+
+**The driving's questions** (`driving?`, `driver?`, `waiting?`, `signals?`, `lanegraph?`) moved from CityWalkerSystem,
+which never touched the driving, to CityRenderSystem, which owns the sim and steps it (city_driving_verbs.cpp). Names
+and answers are the same; `driver?` reads the staged car's card when asked rather than every step.
+
+**Diagnostics (review P3-4), each kept, and why.**
+- `staleWalks` and its warning: issue #338 (a city-side walk left running after its walker stopped) is still open, and
+  this is how it is seen.
+- `RT_PLANS_ONE_BY_ONE`: ADR-0560's A/B switch for the batched plans, the one that found the batch's double-planning
+  bug; ADR-0560 is in force and names it as the switch.
+- `kTestCar` and `occupyForTest`: three brain lab cases (a taken space answered with the next) put a phantom car in a
+  space with it.
+
+**Small findings.**
+- Stale comments brought up to date: brain_skills.h and brain.lua on `parked` (a trip pulls into its space);
+  things.h (the near tier's swept box, `seeAhead`, went with ADR-0716); city_physics.h (a car becomes a Jolt car only
+  when the player takes it); city_sim.h and city_poses.cpp (no fire engine or cab is stationed); city_sim.cpp (no "old"
+  driving); city_brain.h (the ways include bus and train; the manoeuvres see walkers and each other); brain_states.h;
+  city_car.h (no vehicle rows, no near tier's switch); docs/driving-orientation.md (no near tier's physics cars).
+- brain.lua: the `choose_place` comment that had no key under it joined the `near_event` it explains; the `waiting`
+  and `riding` labels say a stop or a station, a bus or a train.
+- `level_traffic_lab_first_cars_stand_at_their_stop_lines` moved from test_brain_lab.cpp to test_traffic_lab_v2.cpp,
+  with the stop-line measure both use in a shared header (tests/stop_line_measure.h).
+- ADR-0705 and ADR-0706 are in number order in this file; `Driving::decideCar`'s body is indented once, not twice.
+
+## ADR-0759 — The review's per-tick costs, measured on the island: none is worth a change
+
+**Why.** Review P2-6/P2-7 (space searches walk every street; far drives find a route each) and P3-9/P3-10 (tickCars and
+followCars walk every household car every tick; BusRiders sorts every tick). ADR-0747 measured the first two on
+ci_town and owed island_8. Measure before optimising.
+
+**How.** `RT_BRAIN_LEVEL=island_8_nature.json RT_TEST_FILTER=level_city_brain_runs_every_household level_tests`,
+headless, under `ulimit -v 30000000`, alone on the machine, after `rt_bake` of island_8 (4 min 32 s). Five sim
+minutes, 9,000 ticks, from 10.5 h: 113,913 brain people (102,057 far), 12,913 household cars, 160 buses. New timers
+for the walks over the cars (`CityBrainCost::tickCars`, `followCars`) and for BusRiders' tick (`BusRiders::Counts`),
+printed beside ADR-0747's.
+
+**Measured.** Against a whole step of 88.9 ms a tick (the driving 67.2 ms of it; the brain 1.86 ms):
+
+| What | Count | In all | Each | Worst | A tick |
+|---|---|---|---|---|---|
+| Space searches (`spacesFor`) | 709 | 750 ms | 1.06 ms | 1.65 ms | 0.083 ms |
+| Far drives' routes | 311 | 139 ms | 0.45 ms | 8.37 ms | 0.015 ms |
+| `tickCars` (every household car) | 9,000 | 1,201 ms | 0.13 ms | 1.20 ms | 0.133 ms |
+| `followCars` (twice a tick) | 18,000 | 1,029 ms | 0.06 ms | 0.62 ms | 0.114 ms |
+| BusRiders' tick (its sorts) | 8,319 | 79 ms | 0.01 ms | 0.13 ms | 0.009 ms |
+
+On ci_town (the gate's one minute): tickCars 0.007 ms a tick, followCars 0.003 ms, a space search 0.21 ms.
+
+**Decision.** No change. Together these are 0.35 ms of an 89 ms step: under half a percent. A space search costs seven
+times what it does on ci_town (it walks every street) but there are about two a second; a spatial index for
+`kerbSpacesNear` would save under 0.1 ms a tick. The one spike is a far drive's route at 8.4 ms, once, against the
+driving's own worst tick of 5.25 s at the start. The island's cost is the driving (67 ms a tick); that is where a
+speed-up would be found, not here.

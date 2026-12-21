@@ -188,6 +188,9 @@ struct ControlKind {
     // signal_programme.h), a junction with this control is treated as the control named here (`when_dark`; a dark or
     // flashing-red signal is an all-way stop). Empty: it keeps its own row, its lights fixed at their first phase.
     std::string whenDark;
+    // HOW ITS LIGHTS ARE TIMED (`timing`, ADR-0729): "fixed" (the default: the clock's programme, the green wave) or
+    // "actuated" (each junction's controller serves the phases its cars and walkers call: signal_programme.h)
+    bool actuated = false;
 
     bool hasLights() const;               // its settle list asks `light`
 };

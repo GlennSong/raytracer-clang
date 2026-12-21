@@ -54,6 +54,7 @@ constexpr const char* kKeyTurnOnRed = "turn_on_red";
 constexpr const char* kKeyMovement = "movement";
 constexpr const char* kKeyAfter = "after";
 constexpr const char* kKeyWhenDark = "when_dark";
+constexpr const char* kKeyTiming = "timing";   // (ADR-0729) "fixed" | "actuated"
 constexpr const char* kKeyBetweenJunctions = "between_junctions";
 
 // A number's value is the first entry of its table.
@@ -310,7 +311,8 @@ protected:
         keysOf(list, names, odd);
         for (const std::string& o : odd) fail(path, "has the key " + o + ", which is not a name; expected control names");
         const std::vector<std::string> allowed = {kKeySettle,    kKeyEveryoneStops, kKeyGivesWayOnGreen, kKeyArrow,
-                                                  kKeyProtectedWhen, kKeyArrowWhen, kKeyTurnOnRed, kKeyWhenDark};
+                                                  kKeyProtectedWhen, kKeyArrowWhen, kKeyTurnOnRed, kKeyWhenDark,
+                                                  kKeyTiming};
         std::vector<ControlKind> controls;
         for (const std::string& name : names) {
             const int mark = lua_gettop(L);
@@ -408,11 +410,21 @@ protected:
                 }
                 lua_settop(L, mark + 1);
             }
+            {
+                const int v = pushField(ct, kKeyTiming);
+                std::string timing;
+                if (!lua_isnil(L, v) && (!stringAt(v, timing) || (timing != "fixed" && timing != "actuated"))) {
+                    fail(controlPath + "." + kKeyTiming, "is " + describe(v) + ", expected \"fixed\" or \"actuated\"");
+                    ok = false;
+                }
+                k.actuated = timing == "actuated";
+                lua_settop(L, mark + 1);
+            }
             // Lights' tables mean nothing to a control with no lights: a slip of the pen, said so.
             if (!k.hasLights() && (k.givesWayOnGreen != 0 || k.arrow != 0 || !k.protectedWhen.empty() || k.turnOnRed ||
-                                   !k.whenDark.empty())) {
+                                   !k.whenDark.empty() || k.actuated)) {
                 fail(controlPath, "gives " + std::string(kKeyGivesWayOnGreen) + ", " + kKeyArrow + ", " + kKeyTurnOnRed +
-                                      " or " + kKeyWhenDark + ", which only a control whose settle list asks \"" +
+                                      ", " + kKeyWhenDark + " or " + kKeyTiming + ", which only a control whose settle list asks \"" +
                                       settleQuestionWord(SettleQuestion::Light) + "\" can use");
                 ok = false;
             }

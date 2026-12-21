@@ -87,7 +87,13 @@ rule_set = {
                  { name = "an oncoming lane to cross", opposing_lanes = 1,
                    source = "[~] Glenn's default (2026-11-17): protected then permissive wherever a far turn gives way, after FHWA Traffic Signal Timing Manual 2008 (FHWA-HOP-08-024) section 4.3.6, which lists the factors without a single rule" },
                },
-               turn_on_red = { movement = "near_turn", after = "full_stop" }, when_dark = "all_way_stop" },
+               turn_on_red = { movement = "near_turn", after = "full_stop" }, when_dark = "all_way_stop",
+               -- LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729; Glenn, 2026-12-18: "start the signal system"): each junction's
+               -- controller serves the phases its cars and walkers call -- a phase nobody waits for is passed over, a
+               -- green with cars still coming is held (green_passage), to green_most -- instead of the clock's equal
+               -- shares, which gave each of five phases 7 s a minute however long its queue (a 70-car queue in ci_town).
+               -- "fixed" keeps the clock's programme and its green wave.
+               timing = "actuated" },
     -- AN ALL-WAY STOP: everyone stops at the line; then whoever got there first goes; of two arriving together, the one
     -- coming from the other's kerb side; then by movement. Source: CVC 22450 (a) (stop at the limit line of a stop
     -- sign), 21800 (a), (c) (the first to arrive; at an all-way stop, of two arriving together, yield to the vehicle on
@@ -199,12 +205,6 @@ rule_set = {
     -- programme between them (the light clock's owed work, ADR-0406).
     room_cycles_through = { 1.5, unit = "ratio",
       source = "[~] a guess to tune: once a cycle is coordinated; twice as long apart is a wait of two cycles at the first line" },
-    -- ANOTHER WAY (issue #284; design 9.6 point 2): a driver refused room at a junction's line, having asked there this
-    -- long, asks for a way from where it is that does not take that turn, and takes one if there is one (otherwise it
-    -- waits on); it asks again no sooner than this long after. A driver's choice of where to go, never a push through.
-    room_refused_another_way = { 60, unit = "s",
-      source = "[~] a guess to tune: about one of the lab's longer light cycles (the six-approach junctions run 89-93 s), so a car waits out at least most of a cycle before it gives up its turn" },
-
     -- THE MEASUREMENTS' NO-PROGRESS ROW (issue #284; the lab's judge, not a driving rule): a car on a trip that advanced
     -- less than progress_least over the last progress_window, and is not moving off, makes no progress; it is excused
     -- while what holds it still applies (a car ahead, a red, a car it gives way to). A car creeping a few centimetres
@@ -235,6 +235,13 @@ rule_set = {
     -- traffic counts to share it by), held between these.
     green_shortest = { 7.0, unit = "s", source = "[~] a guess to tune: a short minimum green that still lets a few queued cars away" },
     green_longest = { 30.0, unit = "s", source = "[~] a guess to tune" },
+    -- LIGHTS THAT ANSWER THE TRAFFIC (ADR-0729; a control's `timing = "actuated"`): a car within the detection distance of
+    -- its line calls its phase; one still coming on a green holds it the passage time more, to the longest. Fully
+    -- actuated control (FHWA Traffic Signal Timing Manual 2008, chapter 5: passage time ~2-4 s with stop-line and
+    -- advance detection; maximum green ~30-60 s on arterials). [~ the values are the manual's ranges' middles]
+    green_passage = { 3.0, unit = "s", source = "FHWA Traffic Signal Timing Manual 2008 section 5.3: passage time ~2-4 s (cited from memory)" },
+    green_most = { 40.0, unit = "s", source = "FHWA Traffic Signal Timing Manual 2008 section 5.3: maximum green ~30-60 s on arterials (cited from memory)" },
+    signal_detect_distance = { 40, unit = "m", source = "[~] a guess to tune: about where an advance loop sits on a 30 mph street (some 3 s out)" },
     signal_cycle = { 40.0, unit = "s",
       source = "[~] (once in the deleted signals.lua, ADR-0456): keep a two-phase cycle short, so one red's queue fits a small city block" },
     -- THE GREEN WAVE: each junction's cycle starts as much later as a car at this speed takes to drive to it from the
@@ -278,8 +285,24 @@ rule_set = {
     -- The move across, from one lane's line to the next.
     lane_change_seconds = { 4.0, unit = "s",
       source = "[~] driving-model-design.md section 10's 3-4 s; field studies of lane-change duration report means of 4-5 s (from memory, unverified): to tune against what the lab shows" },
+    -- PASSING (ADR-0715; Glenn, 2026-12-15: "I'd like to have the agents be able to drive more robustly"): a driver whose
+    -- route is content with its lane moves into the lane beside when it would go quicker there -- MOBIL's incentive.
+    -- The gain must beat this threshold, counting the car it would cut in front of by this politeness, and leaning
+    -- toward the kerb lane by this bias (keep to the kerb lane unless passing: UK Highway Code rule 264, Japan's Road
+    -- Traffic Act article 20; drives on the left here, so the kerb lane is the left one).
+    lane_pass_politeness = { 0.2, unit = "ratio",
+      source = "Kesting, Treiber & Helbing 2007 (TRR 1999), section on the politeness factor: p between 0 (selfish) and 1; 0.2 to 0.5 typical; [~] 0.2, from memory" },
+    lane_pass_threshold = { 0.2, unit = "m/s2",
+      source = "Kesting, Treiber & Helbing 2007, table 1: a_th = 0.1 m/s2 (from memory); [~] 0.2 here, a little calmer, to tune against the lab" },
+    keep_kerb_bias = { 0.3, unit = "m/s2",
+      source = "Kesting, Treiber & Helbing 2007, eq. 5 (asymmetric 'keep right' rule): a_bias = 0.3 m/s2 (from memory); toward the kerb lane here" },
     -- Within this of my last chance with no gap, I come level with one by dropping back behind the car closing it
     -- (design section 6: a joining car slows or speeds up along a ramp instead of stopping at its end).
+    -- A LANE BY CHOICE (ADR-0720): a car that passed into a lane its route must leave further on (a lane that ends, or
+    -- turns off) stays in it until this far before its last chance, then moves back -- as drivers fill an open lane and
+    -- merge where it ends. A pass into such a lane needs more room than this before that last chance.
+    come_back_within = { 200, unit = "m",
+      source = "[~] a judgement: UK lane-drop signs give ~800 yd, 400 yd and 200 yd notice, and drivers merge in the last few hundred metres (from memory); to tune against ci_town's northern narrowing" },
     drop_back_within = { 150, unit = "m",
       source = "[~] a judgement: about a ramp's acceleration lane (UK motorway slip roads run ~200 m, from memory); to tune against the lab" },
     -- CONTACT AND CRASHES (sitting 7; src/apps/driving/contact.h, driving.h CrashCounts). A contact between two cars'
@@ -287,8 +310,13 @@ rule_set = {
     -- they stand, for this long, then they are cleared.
     crash_chance = { 0.02, unit = "ratio",
       source = "Glenn, 2026-11-16 (two-drivers-meeting-design.md section 12, sitting 7): a 1-in-50 roll" },
-    wreck_seconds = { 600, unit = "s",
-      source = "Glenn, 2026-11-16 (sitting 7): wrecks stand 10 game minutes, then are cleared (a tow truck later)" },
+    wreck_seconds = { 30, unit = "s",
+      source = "Glenn, 2026-12-14: \"It should not be 10 min. Maybe 30s? A lot of this has to move faster.\" (was 600 s, his "
+               .. "10 game minutes of 2026-11-16; a blocking wreck was cleared at 90 s, ADR-0704, gone with this)" },
+    -- STRUCK BY THE PLAYER (ADR-0716): the player's car hitting a driven car closing this fast or faster leaves it a
+    -- wreck where it stands (as a crash above, cleared after wreck_seconds); slower, a bump, and it drives on.
+    struck_at = { 4.5, unit = "m/s",
+      source = "[~] a judgement, about 10 mph: bumpers are made to take 2.5 mph unharmed (US 49 CFR 581, from memory); to tune by driving into cars" },
   },
 
   -- THE LIMIT ON A ROAD WITH NONE POSTED, by the road's class (the lane graph's road classes). The control plan posts
@@ -318,13 +346,6 @@ rule_set = {
     -- How slowly this person's comfortable gap shrinks while waiting at a line (gap_shrink is divided by it): a patient
     -- driver (2) waits twice as long before taking a smaller gap.
     patience = { usual = 1.0, low = 0.5, high = 2.0, unit = "ratio", source = "[~] a guess to tune" },
-    -- WHAT IS IN MY WAY (ADR-0451): how long this person waits behind something that stands still in the lane before
-    -- going round it, where there is room ...
-    wait_before_passing = { usual = 3.0, low = 1.5, high = 6.0, unit = "s",
-      source = "[~] a guess to put to Glenn: long enough to stop, sound the horn and see whether it moves" },
-    -- ... and, where there is no room, before looking for another way from where they are.
-    wait_before_another_way = { usual = 15.0, low = 8.0, high = 30.0, unit = "s",
-      source = "[~] a guess to put to Glenn: a person in the road gets a little while to move before the driver gives up its way" },
   },
 
   -- WHAT A DRIVER DOES with what it notices. Answers combine by fixed arithmetic (the nearest place to stop by, the
@@ -374,20 +395,26 @@ rule_set = {
     -- ... sound the horn at it, once, standing close behind it (Glenn: "it would be funny to also get a horn sound") ...
     { name = "horn at what stands in the way",
       when = { all = { "thing_ahead", "standing", { "thing_gap", "<", "horn_within" } } }, give = { action = "horn" } },
-    -- ... go round it where there is room, once I have stood behind it a while and it has not moved ...
-    { name = "go round it",
-      when = { all = { "thing_ahead", "room_to_pass", { "waited_for_it", ">=", "wait_before_passing" },
-                       { "thing_stood", ">=", "wait_before_passing" } } },
-      give = { pass = "swerve" } },
-    -- ... and where there is none, after longer, look for another way from where I am.
-    { name = "another way round it",
-      when = { all = { "thing_ahead", { "not", "room_to_pass" }, { "waited_for_it", ">=", "wait_before_another_way" },
-                       { "thing_stood", ">=", "wait_before_another_way" } } },
+    -- ... and when it stands and will not move by itself -- something, not someone (a crate, a road block, a wreck, a car
+    -- left in the lane), or someone who did not move for my horn -- at once (Glenn, 2026-12-14: "I don't think we should
+    -- artificially wait for things ... especially while driving"; ADR-0708, ADR-0710): go round it where there is room ...
+    { name = "go round it", when = { all = { "thing_ahead", "thing_stays", "room_to_pass" } }, give = { pass = "swerve" } },
+    -- ... and where there is none, look for another way from where I am. (Someone walking moves on: the driver waits for
+    -- them, as the road makes one wait.)
+    { name = "another way round it", when = { all = { "thing_ahead", "thing_stays", { "not", "room_to_pass" } } },
       give = { way = "another" } },
     -- CHANGE LANES FOR MY ROUTE (sitting 5): my route needs the lane beside, and there is a safe gap in it. With no gap,
     -- I keep to my lane; past my last chance I am routed again from it (the move step's, not a rule: I do not stop in a
     -- through lane to wait for one while another way on exists).
-    { name = "change lanes for my route", when = { all = { "wrong_lane", "gap_beside" } }, give = { lane = "change" } },
+    { name = "change lanes for my route", when = { all = { "wrong_lane", "gap_beside", { "not", "lane_by_choice" } } },
+      give = { lane = "change" } },
+    -- BACK FOR MY ROUTE (ADR-0720): in a lane by choice, my last chance nears: I move back while a gap allows.
+    { name = "back for my route",
+      when = { all = { "wrong_lane", "gap_beside", { "last_chance", "<", "come_back_within" } } },
+      give = { lane = "change" } },
+    -- PASSING (ADR-0715): my route is content with my lane, the lane beside is better (MOBIL's incentive, keeping to the
+    -- kerb lane unless passing) and the gap there is safe: I move over, and my route is planned again from there.
+    { name = "change lanes for a better lane", when = { all = { "better_lane", "gap_beside" } }, give = { lane = "change" } },
     -- ...save where nothing leads on from my lane at all: then I stop where a move across still fits and wait there for
     -- a gap, as a driver boxed into a lane that ends must.
     { name = "wait to change lanes", when = "must_wait_to_change", give = { stop_at = "change_wait_line" } },

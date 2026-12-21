@@ -1,0 +1,70 @@
+#ifndef RAYTRACER_ENGINE_ANIM_CHARACTER_KIT_H
+#define RAYTRACER_ENGINE_ANIM_CHARACTER_KIT_H
+
+#include "rig_roles.h"
+#include "skin_import.h"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace engine {
+namespace anim {
+
+// A CHARACTER KIT (ADR-0684, #407 step 1a): a folder under assets/characters/ holding one rigged .glb per body type
+// and character.lua, the manifest that says how to make a person from it -- which body regions a top or bottom
+// colours, which it hides, which pieces it adds, the hairs and shoes, and the colour palettes. The first one is
+// the low-poly people (assets/characters/lowpoly). A new top, hair or colour is a manifest edit; the C++ only
+// follows the tables.
+struct CharacterKit {
+    struct Outfit {
+        std::vector<std::string> colours;   // body regions this garment colours
+        std::vector<std::string> hides;     // body regions not drawn under it
+        std::vector<std::string> pieces;    // kit meshes it adds ("skirt")
+    };
+    struct Body {
+        SkinnedModel model;
+        RoleMap roles;
+    };
+
+    std::string dir, rig, forward;
+    std::map<std::string, Body> bodies;            // "adult" -> its rig, meshes, clips
+    std::map<std::string, std::string> clipNames;  // engine clip -> the file's animation
+    // LOOPS ON THE SPOT by what the person is doing ("wait": stood still a while, alone): each the same length,
+    // starting and ending on the stand, so a person cuts from one to another at a loop's end
+    std::map<std::string, std::vector<std::string>> idleSets;
+    std::vector<std::string> pieces;               // on everyone
+    std::map<std::string, Outfit> tops, bottoms;
+    std::vector<std::string> hairs;
+    std::map<std::string, Vec3> shoes;             // shoe piece -> its sole colour
+    std::map<std::string, std::vector<Vec3>> palettes;
+    std::map<std::string, std::string> hairPalette;   // body type -> the palette its hair is dealt from
+
+    bool valid() const { return !bodies.empty(); }
+    const Clip* clip(const std::string& body, const std::string& name) const;
+};
+
+// Load assets/characters/<name>/ (character.lua + the bodies' .glb). Invalid, with the reason logged, when the
+// manifest is missing or broken or no body loads; a body whose rig lacks a needed role is left out, logged.
+CharacterKit loadCharacterKit(const std::string& name);
+// The same from an explicit folder (tests).
+CharacterKit loadCharacterKitFrom(const std::string& dir);
+
+// One person dealt from a kit. Colours are sRGB as the manifest writes them.
+struct KitPerson {
+    std::string body, top, bottom, hair, shoe;
+    std::map<std::string, Vec3> colour;   // slot -> colour: skin, top, bottom, shoes, sole, hair
+};
+
+// Deal a person of `body` type: every choice and colour from the seed (the same seed, the same person).
+KitPerson dealKitPerson(const CharacterKit& kit, const std::string& body, uint64_t seed);
+
+// The person's meshes on the body's skeleton, painted (linear colour): the body's regions coloured by the outfit
+// (hidden regions left out) and the pieces (everyone's, the bottom's, the hair, the shoe) coloured by slot.
+std::vector<SkinnedMesh> kitPersonMeshes(const CharacterKit& kit, const KitPerson& person);
+
+}  // namespace anim
+}  // namespace engine
+
+#endif

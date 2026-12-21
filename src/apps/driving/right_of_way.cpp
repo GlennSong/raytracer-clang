@@ -466,6 +466,8 @@ RightOfWay buildRightOfWay(const engine::RoadModel& model, const RuleSet& rules,
         JunctionWork& w = work[j];
         if (j < roadRules.controlOfJunction.size() && roadRules.controlOfJunction[j] < rules.controls.size()) {
             jr.control = roadRules.controlOfJunction[j];
+            // (its control's timing; the light clock keeps it only where the rule set states the numbers: ADR-0729)
+            jr.actuated = jr.control < rules.controls.size() && rules.controls[jr.control].actuated;
             if (j < roadRules.darkJunction.size() && roadRules.darkJunction[j]) ++out.counts.junctionsDark;
         } else {
             ++out.counts.junctionsWithoutControl;

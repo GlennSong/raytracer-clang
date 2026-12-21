@@ -109,6 +109,18 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             lua_pop(L, 2);
         }
         lua_pop(L, 1);
+        lua_getfield(L, t, "pace");   // (ADR-0727) one number, or { at its youngest, at its oldest }
+        if (lua_isnumber(L, -1)) {
+            b.paceLo = b.paceHi = lua_tonumber(L, -1);
+        } else if (lua_istable(L, -1)) {
+            lua_rawgeti(L, -1, 1);
+            lua_rawgeti(L, -2, 2);
+            if (!lua_isnumber(L, -2) || !lua_isnumber(L, -1)) return bail("bands." + n + ": pace = n or { lo, hi }");
+            b.paceLo = lua_tonumber(L, -2);
+            b.paceHi = lua_tonumber(L, -1);
+            lua_pop(L, 2);
+        }
+        lua_pop(L, 1);
         std::string unknown;
         if (!shares(L, t, "stages", stageNames, b.stages, unknown)) return bail("bands." + n + ": no stage `" + unknown + "`");
         c.bands.push_back(std::move(b));
@@ -274,14 +286,52 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
             }
         }
         lua_pop(L, 1);
+        lua_getfield(L, b, "roaming");   // brain.roaming (optional): cars with nobody in them, per home (ADR-0739)
+        if (lua_istable(L, -1)) k.roamingPerHome = numField(L, lua_gettop(L), "per_home", k.roamingPerHome);
+        lua_pop(L, 1);
         lua_getfield(L, b, "parking");
         if (lua_istable(L, -1)) {
             const int pk = lua_gettop(L);
             k.parkingReach = numField(L, pk, "reach", k.parkingReach);
             k.parkingLookedAt = static_cast<int>(numField(L, pk, "looked_at", k.parkingLookedAt));
             k.parkingResidentsShare = numField(L, pk, "residents_share", k.parkingResidentsShare);
+            k.stallWalkDetour = numField(L, pk, "stall_walk_detour", k.stallWalkDetour);
+            lua_getfield(L, pk, "manoeuvre");   // (ADR-0752)
+            if (lua_istable(L, -1)) {
+                const int mv = lua_gettop(L);
+                citysim::BrainPeopleRules::Manoeuvre& m = k.manoeuvre;
+                m.turnInSpeed = numField(L, mv, "turn_in_speed", m.turnInSpeed);
+                m.backOutSpeed = numField(L, mv, "back_out_speed", m.backOutSpeed);
+                m.deckAboveGround = numField(L, mv, "deck_above_ground", m.deckAboveGround);
+                m.clear = numField(L, mv, "walker_clear", m.clear);
+                m.carGap = numField(L, mv, "car_gap", m.carGap);
+                m.doorwayNose = numField(L, mv, "doorway_nose", m.doorwayNose);
+                m.doorReach = numField(L, mv, "door_reach", m.doorReach);
+                m.giveWayAt = numField(L, mv, "give_way_at", m.giveWayAt);
+                m.pullOutRoomBehind = numField(L, mv, "room_behind", m.pullOutRoomBehind);
+                m.pullOutRoomAhead = numField(L, mv, "room_ahead", m.pullOutRoomAhead);
+            }
+            lua_pop(L, 1);
+            lua_getfield(L, pk, "further");
+            if (lua_istable(L, -1)) {
+                k.parkingFurther.clear();
+                const int n = static_cast<int>(lua_rawlen(L, -1));
+                for (int i = 1; i <= n; ++i) {
+                    lua_rawgeti(L, -1, i);
+                    if (lua_isnumber(L, -1)) k.parkingFurther.push_back(lua_tonumber(L, -1));
+                    lua_pop(L, 1);
+                }
+            }
+            lua_pop(L, 1);
         }
         lua_pop(L, 1);
+        lua_getfield(L, b, "outing");
+        if (lua_istable(L, -1)) {
+            k.outingHop = numField(L, lua_gettop(L), "hop_on_foot_m", k.outingHop);
+            k.outingAtHome = numField(L, lua_gettop(L), "at_home_m", k.outingAtHome);
+        }
+        lua_pop(L, 1);
+        if (k.outingHop <= 0 || k.outingAtHome <= 0) return bail("brain.outing: hop_on_foot_m and at_home_m must be above 0");
         lua_getfield(L, b, "traits");
         if (lua_istable(L, -1)) {
             const int tt = lua_gettop(L);
@@ -303,6 +353,10 @@ bool loadPeopleCatalog(ScriptVM& vm, citysim::PeopleCatalog& out, std::string* e
         if (!k.cars.empty() && k.cars.back().mostDwellings >= 0) return bail("brain.cars: the last kind of home must take any (no most_dwellings)");
         if (k.parkingReach <= 0 || k.parkingLookedAt <= 0) return bail("brain.parking: reach and looked_at must be above 0");
         if (k.parkingResidentsShare < 0 || k.parkingResidentsShare > 1) return bail("brain.parking: residents_share must be 0..1");
+        if (k.roamingPerHome < 0 || k.roamingPerHome > 1) return bail("brain.roaming: per_home must be 0..1");
+        for (std::size_t i = 0; i < k.parkingFurther.size(); ++i)
+            if (k.parkingFurther[i] <= (i == 0 ? k.parkingReach : k.parkingFurther[i - 1]))
+                return bail("brain.parking.further: each ring must reach further than `reach` and the ring before it");
         if (k.intent.empty()) return bail("brain: no `intent`");
     }
     lua_pop(L, 1);

@@ -58,12 +58,20 @@ struct ConnectorShape {
 // close by one end), two arcs meeting tangent halfway in reach (a biarc). Its tightest point is what a vehicle must
 // manage, so of the two the gentler is taken (one arc always, when a radius is asked for). Arcs are drawn within
 // kArcChordError of the true circle.
+// `holdFrom`, `holdTo`: metres more it runs straight on its lane's line before bending, and straight into its next
+// lane's line after (an S that holds its lane past the kerb corner before it swings across; ADR-0722).
 ConnectorShape connectorShape(const Vec2& from, const Vec2& fromDir, const Vec2& to, const Vec2& toDir,
-                              double maxRadius = kNoBend);
+                              double maxRadius = kNoBend, double holdFrom = 0, double holdTo = 0);
 // Where the largest arc that fits takes a vehicle off the paved road (a near turn's arc cuts the kerb's corner more the
 // larger it is), this many smaller arcs are tried, evenly down to the tightest vehicle's turning radius: the largest
 // that keeps the most vehicles on the road is the connector.
 constexpr int kSmallerArcTries = 16;
+// AN S THAT CUTS A KERB (ADR-0722): where the two arcs of a jog sideways take a vehicle off the paved road (a straight on
+// across a wide junction, swinging over as soon as it leaves the stop line, cut the corner of its own road's mouth),
+// shapes that hold the lane straight longer at one end or the other are tried -- this many steps of each, up to
+// kMostHeld of the way -- and the one that keeps the most vehicles on the road is the connector.
+constexpr int kHoldTries = 8;
+constexpr double kMostHeld = 0.7;
 
 // ---- fitting it to its corner --------------------------------------------------------------------------------------
 

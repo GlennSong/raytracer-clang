@@ -55,12 +55,24 @@ public:
     void releaseCar(CarRef car, AgentId who) override;
     void leaveCar(CarRef car, AgentId who) override;
     void parkCar(CarRef car, AgentId who, PlaceRef space) override;
-    bool spaceNear(PlaceRef door, CarRef car, AgentId who, PlaceRef& out) const override;
+    bool kerbNear(PlaceRef door, CarRef car, PlaceRef& out) const override;
     bool takeSpace(PlaceRef space, CarRef car) override;
     // THE NEXT SPACE (ADR-0441), only when a test asks for it (`offersNextSpace`): the nearest space to the door that
     // no car stands in, other than `taken`. Off, as the world's default: none, and a taken space is "cannot park".
     bool offersNextSpace = false;
     bool nextSpace(PlaceRef door, CarRef car, AgentId who, PlaceRef taken, PlaceRef& out) const override;
+    // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4), only when a test names one (`placeAgainTo`): the place is
+    // found closed, and this is the one chosen instead (once). Not named, as the world's default: still good.
+    PlaceRef placeAgainTo;
+    int placeAgainAsked = 0;
+    bool placeAgain(AgentId who, PlaceRef& out) override {
+        (void)who;
+        ++placeAgainAsked;
+        if (!placeAgainTo.valid()) return false;
+        out = placeAgainTo;
+        placeAgainTo = PlaceRef{};
+        return true;
+    }
     // BUS STOPS (ADR-0484): a stop of a line is a place, where people wait
     PlaceRef addStop(uint32_t line, uint32_t stop, Vec2 at);
     bool stopPlace(uint32_t line, uint32_t stop, PlaceRef& out) const override;
@@ -109,6 +121,8 @@ public:
     Real gapAt = -1;
     uint32_t gapWays = 0xFFFFFFFFu;
     int refusedAtGap = 0;
+    // A SLOW WALKER (ADR-0690's check-ins): every walk goes at its way's speed times this
+    Real pace = 1;
 
 private:
     FakeWorld& world_;
@@ -126,7 +140,7 @@ public:
     // The trip now ends at `toSpace`: a waiting car sets off for there; one on its way goes on from where it is now,
     // at the same speed. False with `noRoute`, or for a car on no trip.
     bool changeDestination(CarRef car, PlaceRef toSpace) override;
-    bool waitingToSetOff(CarRef car) const override;
+    BrainTime waitingToSetOffSince(CarRef car) const override;
     void tick(Machine& machine);
     bool where(CarRef car, Vec2& out) const;    // false: the drive has not touched this car
 
@@ -162,7 +176,8 @@ struct StreetNet {
     TripNetwork net() const;
 };
 StreetNet longStreetNet();
-// The ways of travelling, as numbers: walk 5 km/h (100 m in 72 s); car at the router's speeds (a local street 8 m/s),
+// The ways of travelling, as numbers (each priced by estimate, ADR-0689: on this straight street, detour 1): walk 5 km/h
+// (100 m in 72 s); car at the local street's 8 m/s, the router's speed for it,
 // 1 minute to pull out, 1.5 to park, and at most 2 minutes waiting for a clear lane to set off into; skateboard 10 km/h (100 m in 36 s), for someone with a board, a leg of at most 6
 // minutes (1000 m), a minute of it minded as 1.2; scooter the same at 12 km/h, at most 6 minutes. Each begins in the
 // state travel.lua says.

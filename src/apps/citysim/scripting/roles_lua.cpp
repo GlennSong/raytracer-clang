@@ -1,5 +1,9 @@
 #include "roles_lua.h"
 
+#include <algorithm>
+#include <iterator>
+#include <utility>
+
 #include "../../../engine/scripting/lua_state.h"
 #include "../../../engine/scripting/script_vm.h"
 
@@ -37,9 +41,13 @@ bool pairOf(lua_State* L, int t, const char* key, double& lo, double& hi) {
     return ok;
 }
 bool target(const std::string& s, citysim::GoalTarget& out) {
-    if (s == "lunch") { out = citysim::GoalTarget::Lunch; return true; }
-    if (s == "campus") { out = citysim::GoalTarget::Campus; return true; }
-    if (s == "activity") { out = citysim::GoalTarget::Activity; return true; }
+    static const std::pair<const char*, citysim::GoalTarget> names[] = {
+        {"home", citysim::GoalTarget::Home},   {"work", citysim::GoalTarget::Work},
+        {"shop", citysim::GoalTarget::Shop},   {"lunch", citysim::GoalTarget::Lunch},
+        {"campus", citysim::GoalTarget::Campus}, {"activity", citysim::GoalTarget::Activity},
+        {"outing", citysim::GoalTarget::Outing}};
+    for (const std::pair<const char*, citysim::GoalTarget>& n : names)
+        if (s == n.first) { out = n.second; return true; }
     return false;
 }
 bool label(const std::string& s, citysim::Activity& out) {
@@ -47,6 +55,67 @@ bool label(const std::string& s, citysim::Activity& out) {
     for (int i = 0; i < 7; ++i)
         if (s == names[i]) { out = static_cast<citysim::Activity>(i); return true; }
     return false;
+}
+
+// THE AGENDA (ADR-0688): the list at the top of the stack, entry by entry (see roles.lua's header).
+bool agendaList(lua_State* L, int t, const std::string& where, std::vector<citysim::AgendaEntry>& out, std::string* err) {
+    static const char* known[] = {"go", "want", "as", "at", "firm", "fail", "name", "stay", "till", "skip_to", "loop"};
+    const int n = static_cast<int>(luaL_len(L, t));
+    for (int i = 1; i <= n; ++i) {
+        lua_rawgeti(L, t, i);
+        const int et = lua_gettop(L);
+        const std::string at = where + "[" + std::to_string(i) + "]";
+        if (!lua_istable(L, et)) { lua_pop(L, 1); return fail(err, at + ": not a table"); }
+        lua_pushnil(L);
+        while (lua_next(L, et)) {
+            const std::string key = lua_type(L, -2) == LUA_TSTRING ? lua_tostring(L, -2) : "?";
+            lua_pop(L, 1);
+            if (std::find(std::begin(known), std::end(known), key) == std::end(known)) {
+                lua_pop(L, 2);
+                return fail(err, at + ": unknown word `" + key + "`");
+            }
+        }
+        citysim::AgendaEntry e;
+        e.name = str(L, et, "name");
+        const std::string as = str(L, et, "as");
+        if (!as.empty()) {
+            if (!label(as, e.label)) { lua_pop(L, 1); return fail(err, at + ": unknown `as` `" + as + "`"); }
+            e.labelGiven = true;
+        }
+        e.till = str(L, et, "till");
+        lua_getfield(L, et, "loop");
+        const bool isLoop = lua_istable(L, -1);
+        if (isLoop) {
+            e.kind = citysim::AgendaEntry::Kind::Loop;
+            if (!agendaList(L, lua_gettop(L), at + ".loop", e.body, err)) { lua_pop(L, 2); return false; }
+            if (e.till.empty()) { lua_pop(L, 2); return fail(err, at + ": a loop needs `till`"); }
+        }
+        lua_pop(L, 1);
+        const std::string go = str(L, et, "go");
+        lua_getfield(L, et, "stay");
+        const bool hasStay = !lua_isnil(L, -1);
+        if (lua_isnumber(L, -1)) e.hours = lua_tonumber(L, -1);
+        else if (lua_isstring(L, -1)) e.till = lua_tostring(L, -1);   // stay = "<mark>": until it
+        lua_pop(L, 1);
+        if (!isLoop && go.empty() == !hasStay) { lua_pop(L, 1); return fail(err, at + ": an entry is a `go`, a `stay` or a `loop`"); }
+        if (!go.empty()) {
+            e.kind = citysim::AgendaEntry::Kind::Go;
+            if (!target(go, e.target)) {
+                lua_pop(L, 1);
+                return fail(err, at + ": go must be home, work, shop, lunch, campus, activity or outing, not `" + go + "`");
+            }
+            e.want = str(L, et, "want");
+            e.at = str(L, et, "at");
+            e.firm = flag(L, et, "firm", false);
+            e.fail = str(L, et, "fail");
+        } else if (!isLoop) {
+            e.kind = citysim::AgendaEntry::Kind::Stay;
+            e.skipTo = str(L, et, "skip_to");
+        }
+        out.push_back(std::move(e));
+        lua_pop(L, 1);
+    }
+    return true;
 }
 
 }  // namespace
@@ -78,34 +147,20 @@ bool loadRoleCatalog(ScriptVM& vm, citysim::RoleCatalog& out, std::string* err) 
         r.name = name;
         r.nightOutShare = num(L, t, "night_out", 0);
         citysim::RoleDay& d = r.day;
-        lua_getfield(L, t, "day");
-        if (!lua_istable(L, -1)) { lua_settop(L, base); return fail(err, "roles." + name + ": no `day`"); }
-        const int dt = lua_gettop(L);
-        d.commute = flag(L, dt, "commute", true);
-        d.roam = flag(L, dt, "roam", false);
-        d.outingPause = num(L, dt, "outing_pause", d.outingPause);
-        { const std::string om = str(L, dt, "outings"); if (!om.empty()) d.outingMenu = om; }
-        d.workBeforeBreak = num(L, dt, "work_before_break", 0);
-        d.errand = flag(L, dt, "errand", false);
-        d.eveningMenu = str(L, dt, "evening");
-        lua_getfield(L, dt, "pause");   // the break (`break` is a Lua keyword)
+        d.roam = flag(L, t, "roam", false);
+        lua_getfield(L, t, "agenda");
         if (lua_istable(L, -1)) {
-            const int bt = lua_gettop(L);
-            if (!target(str(L, bt, "target"), d.breakTarget)) {
-                lua_settop(L, base);
-                return fail(err, "roles." + name + ".day.pause: target must be lunch, campus or activity");
-            }
-            d.breakMenu = str(L, bt, "menu");
-            const std::string lb = str(L, bt, "label");
-            if (!lb.empty() && !label(lb, d.breakActivity)) {
-                lua_settop(L, base);
-                return fail(err, "roles." + name + ".day.pause: unknown label `" + lb + "`");
-            }
-            d.breakHours = num(L, bt, "hours", 0);
-            d.breaksRepeat = flag(L, bt, "repeats", false);
+            if (!agendaList(L, lua_gettop(L), "roles." + name + ".agenda", d.agenda, err)) { lua_settop(L, base); return false; }
+        } else if (!d.roam) {
+            lua_settop(L, base);
+            return fail(err, "roles." + name + ": no `agenda`");
         }
-        lua_pop(L, 1);   // pause
-        lua_pop(L, 1);   // day
+        lua_pop(L, 1);
+        {
+            std::string why;
+            buildDayTable(d, &why);
+            if (!why.empty()) { lua_settop(L, base); return fail(err, "roles." + name + ".agenda: " + why); }
+        }
         // job = { places = { kinds }, hours = "authored" }
         lua_getfield(L, t, "job");
         if (lua_istable(L, -1)) {

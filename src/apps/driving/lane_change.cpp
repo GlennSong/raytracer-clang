@@ -27,6 +27,12 @@ void noticeWrongLane(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     out.yes = v.laneChange->need.onRoute && v.laneChange->need.lanes > 0;
 }
 
+void noticeLaneByChoice(const DriverView& v, NoticeScratch&, NoticedFact& out) {
+    if (!v.laneChange) return;
+    out.present = true;
+    out.yes = v.laneChange->byChoice && v.laneChange->need.onRoute && v.laneChange->need.lanes > 0;
+}
+
 void noticeLastChance(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.laneChange || !v.laneChange->last.needed) return;
     out.present = true;
@@ -62,6 +68,13 @@ void noticeCarWantingIn(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     out.yes = v.laneChange->wantingIn.valid();
 }
 
+void noticeBetterLane(const DriverView& v, NoticeScratch&, NoticedFact& out) {
+    if (!v.laneChange) return;
+    out.present = true;
+    out.yes = v.laneChange->passing;
+    if (out.yes && v.laneChange->gap.target.valid()) out.aboutPath = v.laneChange->gap.target;
+}
+
 void noticeCarBlockingGap(const DriverView& v, NoticeScratch&, NoticedFact& out) {
     if (!v.laneChange) return;
     out.present = true;
@@ -74,6 +87,9 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
     std::vector<FactSpec> specs;
     specs.push_back(spec(kFactWrongLane, FactKind::YesNo, UnitFamily::Ratio, noticeWrongLane,
                          "my route needs another lane of this road: a lane beside mine leads on where mine does not"));
+    specs.push_back(spec(kFactLaneByChoice, FactKind::YesNo, UnitFamily::Ratio, noticeLaneByChoice,
+                         "I moved into this lane to get past, and my route wants me back in another lane of this road "
+                         "further on: no hurry until my last chance nears"));
     specs.push_back(spec(kFactLastChance, FactKind::Number, UnitFamily::Length, noticeLastChance,
                          "how far I may still stay in my lane before my route can no longer be kept from it (m)"));
     specs.push_back(spec(kFactMustWaitToChange, FactKind::YesNo, UnitFamily::Ratio, noticeMustWaitToChange,
@@ -86,6 +102,13 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
     specs.push_back(spec(kFactCarBlockingGap, FactKind::YesNo, UnitFamily::Ratio, noticeCarBlockingGap,
                          "my route needs the lane beside and a car there closes the gap I would take: level with me, or "
                          "too near ahead or behind me there"));
+    FactSpec better = spec(kFactBetterLane, FactKind::YesNo, UnitFamily::Ratio, noticeBetterLane,
+                           "my route is content with my lane, and the lane beside is better: held back by the car ahead, I "
+                           "would go quicker there by more than lane_pass_threshold, counting the car I would cut in front of "
+                           "by lane_pass_politeness, and leaning toward the kerb lane by keep_kerb_bias (MOBIL's incentive; "
+                           "the gap there is safe)");
+    // (its numbers are not needs: a rule set without them never passes -- Driving::passingOn_ -- and loads as before)
+    specs.push_back(better);
     FactSpec gap = spec(kFactGapBeside, FactKind::YesNo, UnitFamily::Ratio, noticeGapBeside,
                         "there is a safe gap in the lane beside me toward the one my route needs: after moving in, the car "
                         "behind me there and I each brake no harder than lane_change_safe_brake (MOBIL's safety criterion)");
@@ -114,7 +137,8 @@ bool registerLaneChangeFacts(FactRegistry& registry, std::vector<std::string>* p
 }
 
 bool registerLaneChangeAnswers(AnswerVocabulary& vocabulary, std::string* why) {
-    return vocabulary.addIntention(kIntentionLane, {kWordChange}, "move over into the lane beside, toward the one my route needs",
+    return vocabulary.addIntention(kIntentionLane, {kWordChange},
+                                   "move over into the lane beside: toward the one my route needs, or the better one (passing)",
                                    why) != kNoIntentionKind &&
            vocabulary.addIntention(kIntentionLetIn, {kWordLetIn},
                                    "ease off to let the car indicating into my lane ahead of me in: keep behind where it would be",

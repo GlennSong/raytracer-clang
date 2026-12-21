@@ -54,9 +54,10 @@ struct ActivityQuery {
 // ---- THE CATALOG (activities framework, step A; ~/.claude/plans/activities-framework.md) ----------------------------
 //
 // WHAT a body can go and do (an ActivityDef: which kinds of SITE it happens at, when, how long, how far it is worth
-// walking) and WHO picks what WHEN (a Menu: per hour band, activities tried first with a chance, then a weighted pick).
-// Data -- assets/scripts/activities.lua, with these C++ defaults when there is no script -- so a new errand for the
-// town's residents is a definition and a menu line, not a new chooser in C++.
+// walking, who may, and which meters it refills). Data -- assets/scripts/activities.lua, with no C++ copy (#192) -- so
+// a new errand for the town's residents is a row, not a new chooser in C++. WHO picks what is the one chooser
+// (CitySim::chooseActivity, ADR-0680): the activities that refill what a person wants, weighed by needs.lua `score`.
+// (The hand-weighted menus per role and hour it replaced are gone.)
 //
 // SITE KINDS (strings, so Lua names them): the city's places -- "cafe", "restaurant", "shop", "supermarket", "civic",
 // "park", "library", "teaching", "quad", "field" -- its activity spots -- "seat" (Sit), "bed" (Lie), "stand" (Stand),
@@ -98,6 +99,10 @@ struct RoleDef {
     double speedLo = 1.2, speedHi = 1.6;
     int zone = -1;
     Pose pose = Pose::Stand;   // held in its place (formations other than Roam)
+    // THE IDLES (ADR-0686, ADR-0687): kit loops the body plays on the spot while it is held in its place standing, one
+    // after another, picked by who it is and the turn (a chat's talk, listen, laugh; a name twice, twice as often).
+    // activities.lua `idle` = a name or a list of them. Empty: it stands still.
+    std::vector<std::string> idles;
 };
 
 struct ActivityDef {
@@ -109,12 +114,17 @@ struct ActivityDef {
     double minutesLo = 0, minutesHi = 0;   // how long; 0 = the site kind's own (a coffee, a meal)
     double distLo = 0, distHi = 650;  // straight-line band from where the agent stands (m)
     int nearest = 0;                  // >0: one of the k nearest candidates; 0: every candidate in the band counts
-    bool perSite = false;             // its menu weight is per candidate site (three cafes: three times a coffee)
     bool walkersOnly = false;         // not for someone in their car
     bool inShift = false;             // only inside the agent's working window (lunch)
+    bool anyHourByName = false;       // its hours bind a free choice only: a stop that asks for it by name takes it
+                                      // at any hour (lunch: a night-shift worker's meal break, ADR-0726)
     int bringOwnEighths = 0;          // this many eighths of agents (by their own bits) never go (brought lunch)
     bool fromHome = false;            // the distance band is measured from HOME, not from here (the errand on the
                                       // way home: a shop near home)
+    // WHAT IT SENDS THEM AWAY CARRYING (ADR-0733; activities.lua `carries`): loads, 1 a bag or two of shopping. The trip
+    // to it is priced carrying it (they go meaning to bring it back), and every trip after it until home (travel.lua
+    // `carrying`). 0: nothing.
+    double carries = 0;
     Perform perform = Perform::Inside;
     // A GROUP (perform Roam, an area site): its roles; it starts once `minPlayers` are there, and a session that has
     // not filled within `gatherMinutes` is given up (its players go); `swapAt` (0..1 of the run) swaps the zones.
@@ -126,40 +136,33 @@ struct ActivityDef {
     // (a ring's least radius, the pair's distance apart, the spread's spacing; 0 the formation's own).
     Formation formation = Formation::Roam;
     double radius = 0;
+    // A ring's rim per member (Circle): the ring grows past `radius` to give each this much (0.75 m: shoulder to
+    // shoulder; a chat stands wider, ADR-0686).
+    double spacing = 0.75;
     // Offered only while a session of this activity is running within `distHi` (watching a game).
     std::string during;
     // ON A BOARD (Glenn, 2026-11-02: "roam around the neighborhood on skateboards"): its trips ridden, at paceLo..paceHi
     // times the rider's walking speed (their own bits pick where in the band)
     Ride ride = Ride::None;
     double paceLo = 1, paceHi = 1;
-};
-
-struct MenuEntry {
-    std::string activity;
-    double chance = 0;   // in `first`: tried, in order, with this probability
-    double weight = 0;   // in `pick`: its share of the weighted choice
-};
-struct MenuBand {
-    double hourLo = 0, hourHi = 24;
-    std::vector<MenuEntry> first;
-    std::vector<MenuEntry> pick;
-};
-struct Menu {
-    std::string name;
-    std::vector<MenuBand> bands;
+    // WHAT IT REFILLS (ADR-0680; the meters, needs.lua): a meter's name and how much going does it good (a weight for
+    // choosing, 0..1). The one chooser (CitySim::chooseActivity) offers a person the activities that refill what they
+    // want, and needs.lua's `score` weighs them by how low those meters are.
+    std::vector<std::pair<std::string, double>> refills;
+    // WHO: only the roles in `forRoles` (Lua `only_for`) (roles.lua names; empty: anyone), never those in `notForRoles` (a bar: not a
+    // child's; the playground: a child's)
+    std::vector<std::string> forRoles, notForRoles;
+    // Taken before any weighing whenever it has a site for them (an evening shift on a shift night)
+    bool first = false;
 };
 
 struct ActivityCatalog {
     std::vector<ActivityDef> defs;
-    std::vector<Menu> menus;
     int find(const std::string& name) const;   // -1 when unknown
-    const Menu* menu(const std::string& name) const;
     // Canonical text: two catalogs that describe identically behave identically (the Lua one against these defaults).
     std::string describe() const;
 };
 
-// The built-in catalog: today's outings, lunch and students' breaks exactly (menus "outing", "lunch", "student_break").
-ActivityCatalog defaultActivityCatalog();
 // The minutes a site kind keeps a visitor by default: {lo, hi}.
 void siteKindMinutes(const std::string& kind, double& lo, double& hi);
 // Is the hour inside [lo, hi) (wrapping midnight when lo > hi)?

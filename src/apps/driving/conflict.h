@@ -69,8 +69,9 @@ enum class Question : uint8_t {
     ArrivedFirst,
     Fallback,
     Hesitation,
+    Waved,
 };
-constexpr uint8_t kQuestionCount = 9;
+constexpr uint8_t kQuestionCount = 10;
 // "on_it", "cannot_stop", "committed_first", ... (the names above).
 const char* questionName(Question q);
 // What it means when it decided, from the side of the one going second: "its body is already on the crossing point",
@@ -91,6 +92,7 @@ struct Side {
     bool going = false;              // it can no longer stop at its line
     bool arrivalFixed = false;
     uint64_t arrivalTick = 0;        // its fixed arrival at its line (the earliest)
+    bool waved = false;              // waved through a ring of give-ways (ADR-0712)
 };
 
 // WHAT THE GIVE-WAY TABLE SAYS between the two (right_of_way.h), read from the first side's path.
@@ -129,7 +131,7 @@ struct QuestionSpec {
     Question question;
     Answer (*ask)(const Conflict&);
 };
-constexpr std::size_t kAskedQuestions = 9;
+constexpr std::size_t kAskedQuestions = 10;
 extern const std::array<QuestionSpec, kAskedQuestions> kQuestions;
 
 // ASKS THE QUESTIONS IN ORDER until one answers. Always answers (two sides with one id: the first goes, by LowerId).

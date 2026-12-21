@@ -70,15 +70,10 @@ EventId pullOutEnter(StepContext& ctx, AgentBrain& a) { return pullOutFrom(ctx, 
 EventId pullOutMidLeg(StepContext& ctx, AgentBrain& a, Real) { return pullOutFrom(ctx, a); }
 void pullOutExit(StepContext& ctx, AgentBrain& a, ExitWhy why) {
     if (why == ExitWhy::Done) return;
-    const CarRef car = carOf(a);
-    PlaceRef standing;
-    engine::PathPoint lane;
-    // it never left its space: back off the lane it goes, and, unless the person is only no longer watched, it is
-    // given up. (One an earlier trip left in a lane stays there, on the road: taken off it there, it stood in the lane
-    // where nothing drove round it.)
-    if (ctx.skillsRun && ctx.drive && ctx.world->carStanding(car, standing) && !ctx.world->carOnLane(car, lane))
-        ctx.drive->park(car, standing);
-    if (why != ExitWhy::Lowered) ctx.world->releaseCar(car, ctx.agent);
+    // it never left where it stood (pullOut only puts the driver in it; the trip, and any move, begins in driving):
+    // unless the person is only no longer watched, it is given up. (ADR-0742: this put the car where a car in its
+    // space stands, a second park; nothing had moved it.)
+    if (why != ExitWhy::Lowered) ctx.world->releaseCar(carOf(a), ctx.agent);
 }
 
 // ---- DRIVING: from the kerb lane beside the car's space to the kerb lane beside the space near the door. Its planned
@@ -121,8 +116,9 @@ EventId driveRetarget(StepContext& ctx, AgentBrain& a) {
 void driveStep(StepContext& ctx, AgentBrain& a) {
     const WayRow* way = legWayRow(ctx, a);
     if (!ctx.drive || !way || way->setOffWaitMillis == 0) return;
-    if (ctx.now - a.stateEntered < way->setOffWaitMillis) return;
-    if (ctx.drive->waitingToSetOff(carOf(a))) ctx.machine->post(ctx.agent, raised(ctx, a, 2));
+    const BrainTime since = ctx.drive->waitingToSetOffSince(carOf(a));
+    if (since == kNever || ctx.now - std::max(since, a.stateEntered) < way->setOffWaitMillis) return;
+    ctx.machine->post(ctx.agent, raised(ctx, a, 2));
 }
 void driveExit(StepContext& ctx, AgentBrain& a, ExitWhy why) {
     if (why == ExitWhy::Done) return;
@@ -144,6 +140,10 @@ void driveExit(StepContext& ctx, AgentBrain& a, ExitWhy why) {
 // leg goes to. When it names one, the leg now ends there, it is held for this person, and `space_taken` is raised: the
 // table sends the person back to driving, to that space. When it names none, `cannot_park`, as before. The state's own
 // data says the car took no space, so leaving the state does not park it.
+//
+// ONE PARK (ADR-0742): the space is the world's to give (takeSpace: whose it is from now), the move into it the drive
+// skill's (park: off the lane and into the space, or turned in up a driveway), both once, here; leaving the state at
+// its end only gets the person out (parkCar). The car is not put anywhere again then: it came to rest on its own.
 constexpr uint32_t kTookNoSpace = 1;
 BrainTime parkLasts(const StepContext& ctx, const AgentBrain& a) {
     const WayRow* way = legWayRow(ctx, a);
@@ -151,7 +151,10 @@ BrainTime parkLasts(const StepContext& ctx, const AgentBrain& a) {
 }
 EventId parkEnter(StepContext& ctx, AgentBrain& a) {
     const PlaceRef space = legEndPlace(a);
-    if (ctx.world->takeSpace(space, carOf(a))) return kNoId;
+    if (ctx.world->takeSpace(space, carOf(a))) {
+        if (ctx.skillsRun && ctx.drive) ctx.drive->park(carOf(a), space);
+        return kNoId;
+    }
     a.payload.word = kTookNoSpace;
     PlaceRef door, next;
     door.id = a.legCount > 0 ? a.legEnd[a.legCount - 1] : a.intentTarget;
@@ -170,7 +173,6 @@ void parkExit(StepContext& ctx, AgentBrain& a, ExitWhy why) {
     if (why == ExitWhy::Lowered) return;
     if (why == ExitWhy::Done) {
         if (a.payload.word == kTookNoSpace) return;   // on to another space: the car stays in the lane, still theirs
-        if (ctx.skillsRun && ctx.drive) ctx.drive->park(carOf(a), legEndPlace(a));
         ctx.world->parkCar(carOf(a), ctx.agent, legEndPlace(a));
         return;
     }

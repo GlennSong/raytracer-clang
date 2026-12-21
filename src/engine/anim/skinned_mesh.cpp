@@ -1,5 +1,8 @@
 #include "skinned_mesh.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace engine {
 namespace anim {
 
@@ -31,6 +34,42 @@ RenderMesh skinMesh(const SkinnedMesh& mesh,
         if (tangent.lengthSquared() > 1e-12) v.tangent = normalize(tangent);
     }
     return out;
+}
+
+RenderMesh packSkinInfluences(const SkinnedMesh& mesh) {
+    RenderMesh out = mesh.bind;
+    for (std::size_t i = 0; i < out.vertices.size(); ++i) {
+        VertexWeights vw = i < mesh.influences.size() ? mesh.influences[i] : VertexWeights{};
+        int order[4] = {0, 1, 2, 3};
+        std::sort(order, order + 4, [&](int a, int b) { return vw.weights[a] > vw.weights[b]; });
+        float total = 0;
+        for (int k = 0; k < 4; ++k)
+            if (vw.weights[k] > 0 && vw.joints[k] < kPackedSkinJoints) total += vw.weights[k];
+        uint32_t joints = 0, weights = 0, used = 0;
+        for (int k = 0; k < 4; ++k) {
+            const int s = order[k];
+            const bool ok = total > 0 && vw.weights[s] > 0 && vw.joints[s] < kPackedSkinJoints;
+            joints |= (ok ? vw.joints[s] : 0u) << (5 * k);
+            if (k == 3) break;   // (the fourth weight is the rest)
+            uint32_t q = ok ? static_cast<uint32_t>(std::lround(vw.weights[s] / total * 255.0f)) : 0u;
+            if (total <= 0 && k == 0) q = 255;   // (no weight: joint 0 alone)
+            q = std::min(q, 255u - used);
+            used += q;
+            weights |= q << (8 * k);
+        }
+        out.vertices[i].u = static_cast<float>(joints);
+        out.vertices[i].v = static_cast<float>(weights);
+    }
+    return out;
+}
+
+void appendSkinRows(const std::vector<Mat4>& skinningMatrices, const Mat4& framing, uint32_t jointStride,
+                    std::vector<float>& out) {
+    for (uint32_t j = 0; j < jointStride; ++j) {
+        const Mat4 m = j < skinningMatrices.size() ? framing * skinningMatrices[j] : framing;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c) out.push_back(static_cast<float>(m.m[r][c]));
+    }
 }
 
 }  // namespace anim

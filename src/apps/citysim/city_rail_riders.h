@@ -53,7 +53,7 @@ struct TrainRide {
     int leftBy = -1;              // the last train that stood there full (counted once)
 };
 
-class TrainRiders {
+class TrainRiders : public Riders {
 public:
     // THE SEATS (ADR-0577): a rider getting on books a seat in a coach (the coach is the group in the world's spot book,
     // its seats numbered as its mesh has them), from a coach of their own (by their number) on to the next with one
@@ -94,13 +94,15 @@ public:
     bool platformSpot(int st, int line, int k, engine::Vec2& pos, engine::Real& top, engine::Vec2& face) const;
 
     // `agent` goes in at stop `board` of rail line `line` for a train to stop `alight`. False: no such stops.
-    bool wait(int agent, int line, int board, int alight);
+    bool wait(int agent, int line, uint32_t board, uint32_t alight) override;
     // `agent` is aboard a train of `line` already (raised from far part-way through a ride), getting off at `alight`:
     // on the line's train with the least running left to that stop.
-    bool aboard(int agent, int line, int alight);
+    bool aboard(int agent, int line, uint32_t alight, engine::Vec2 near) override;
     // `agent` rides no train any more: put down on the street at the station they were in (or where they are), seen
     // again. No report follows.
-    void cancel(int agent, std::vector<Agent>& agents);
+    void cancel(int agent, std::vector<Agent>& agents) override;
+    std::string stopName(int line, uint32_t stop) const override;
+    bool waitsInTheStreet() const override { return false; }
     bool riding(int agent) const { return rideOf(agent) != nullptr; }
     const TrainRide* rideOf(int agent) const;
     std::vector<int> passengers() const;   // every rider, ascending

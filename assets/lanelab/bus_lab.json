@@ -281,9 +281,18 @@
    "why": "a local street ends on another: it gives way"
   }
  ],
+ "bus_stops": [
+   {"id":"B1-01","kerb":1,"name":"east","station":95.0,"street":"east"},
+   {"id":"B1-02","kerb":-1,"name":"south/1","station":195.0,"street":"south/1"},
+   {"id":"B1-03","kerb":-1,"name":"south/0","station":71.3,"street":"south/0"},
+   {"id":"B1-04","kerb":-1,"name":"west","station":95.0,"street":"west"},
+   {"id":"B1-05","kerb":1,"name":"north/0","station":25.0,"street":"north/0"},
+   {"id":"B1-06","kerb":1,"name":"north/1","station":163.7,"street":"north/1"},
+   {"id":"B1-07","kerb":1,"name":"east 2","station":25.0,"street":"east"}
+ ],
  "bus_lines": [
-    {"id":"B1","kind":"local","label":"1","name":"Line 1","stops":[{"id":"B1-01","kerb":1,"name":"east","station":95.0,"street":"east"},{"id":"B1-02","kerb":-1,"name":"south/1","station":195.0,"street":"south/1"},{"id":"B1-03","kerb":-1,"name":"south/0","station":71.3,"street":"south/0"},{"id":"B1-04","kerb":-1,"name":"west","station":95.0,"street":"west"},{"id":"B1-05","kerb":1,"name":"north/0","station":25.0,"street":"north/0"},{"id":"B1-06","kerb":1,"name":"north/1","station":163.7,"street":"north/1"},{"id":"B1-07","kerb":1,"name":"east 2","station":25.0,"street":"east"}]}
-  ],
+   {"id":"B1","kind":"local","label":"1","name":"Line 1","stops":["B1-01","B1-02","B1-03","B1-04","B1-05","B1-06","B1-07"]}
+ ],
  "lane_rules": {
   "solid_before_stop_line": 20.0
  },

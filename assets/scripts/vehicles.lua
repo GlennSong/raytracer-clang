@@ -518,6 +518,14 @@ local function kit_far(P, color)
     kit.lamps(Q, lamps, B)
     for _, x in ipairs(lamps.polys) do B:append(x) end
   end
+  -- ...and what the spec builds beside its profile (a box truck's cargo box, a fire engine's body of compartments):
+  -- without it a far truck was a cab alone, and centred on the cab, not where the near truck stands
+  if P.extras then
+    local _, top = B:bounds()
+    local extra = { polys = {}, height = top[2], coarse = true }   -- (the table kit.build hands them)
+    P.extras(extra)
+    for _, x in ipairs(extra.polys) do B:append(x) end
+  end
   local lo, hi = B:bounds()
   B:translate{ 0, -0.5 * hi[2], -0.5 * (lo[3] + hi[3]) }
   local parts = {}
@@ -528,7 +536,9 @@ local function kit_far(P, color)
   local cy, cz = 0.5 * hi[2], 0.5 * (lo[3] + hi[3])
   local tyre = { 0.05, 0.05, 0.055 }
   for _, zc in ipairs(P.axles) do
-    local wx = P.half_width(zc) - P.wheel_w * 0.5 - 0.035
+    -- (the body's width at the axle, or, an axle under the cargo past the profile's end, at that end: Glenn,
+    -- 2026-12-18, a box truck's far form grew a beam 131 m wide where the profile was read 2.5 m past its tail)
+    local wx = P.half_width(math.max(-half, math.min(half, zc))) - P.wheel_w * 0.5 - 0.035
     parts[#parts + 1] = mesh.sweep(mesh.profile.circle(P.wheel_r, 8),
                                    mesh.path.line({ -wx - P.wheel_w * 0.5, P.wheel_r - cy, zc - cz },
                                                   { wx + P.wheel_w * 0.5, P.wheel_r - cy, zc - cz }),
@@ -673,15 +683,19 @@ local FLEET_SLOTS = {
     { kit = "convertible", color = { 0.80, 0.12, 0.10 } },   -- convertible (red)
     { kit = "pickup",      color = { 0.14, 0.30, 0.20 } },   -- pickup (green)
     { kit = "offroad",     color = { 0.55, 0.42, 0.22 } },   -- off-roader (sand)
-    { kit = "taxi",        color = { 0.95, 0.74, 0.08 } },   -- TAXI (cab yellow): dealt to the cabs only, never ambient
-    { kit = "step_van",    color = { 0.36, 0.22, 0.10 } },   -- parcel step van (brown)
-    { kit = "small_truck", color = { 0.90, 0.90, 0.88 } },   -- small box truck (white cab)
+    -- (owner = "service": a service's -- the cabs', a fire station's, the buses' -- never dealt to ambient traffic or a
+    -- household, ADR-0750; it was a C++ list of kinds)
+    { kit = "taxi",        color = { 0.95, 0.74, 0.08 }, owner = "service" },   -- TAXI (cab yellow): dealt to the cabs only
+    -- (owner = "company": a business's, never a household's car -- Glenn, 2026-12-20: "households probably should not
+    -- own the taller trucks. Those are owned by companies"; ADR-0741)
+    { kit = "step_van",    color = { 0.36, 0.22, 0.10 }, owner = "company" },   -- parcel step van (brown)
+    { kit = "small_truck", color = { 0.90, 0.90, 0.88 }, owner = "company" },   -- small box truck (white cab)
     { bike = "motorcycle", color = { 0.75, 0.08, 0.06 } },   -- motorcycle (red): its rider drawn astride
     { bike = "moped",      color = { 0.20, 0.55, 0.62 } },   -- moped (teal): its rider astride too
-    { kit = "fire_engine", color = { 0.70, 0.05, 0.05 } },   -- FIRE ENGINE (fire-engine red): stationed, never traffic
-    { kit = "bus",         color = { 0.86, 0.62, 0.08 } },   -- CITY BUS (municipal yellow): the kit bus (ADR-0349)
+    { kit = "fire_engine", color = { 0.70, 0.05, 0.05 }, owner = "service" },   -- FIRE ENGINE (fire-engine red): stationed
+    { kit = "bus",         color = { 0.86, 0.62, 0.08 }, owner = "service" },   -- CITY BUS (municipal yellow): the kit bus (ADR-0349)
     -- ...and its STANDING-ROOM twin (benches along the walls): the routes are dealt round the bus bodies in turn
-    { kit = "bus_standing", color = { 0.86, 0.62, 0.08 } },
+    { kit = "bus_standing", color = { 0.86, 0.62, 0.08 }, owner = "service" },
 }
 
 -- HOW EACH CLASS DRIVES, for the driving model (#248; read by apps/driving/scripting/vehicle_class_lua.cpp, published
@@ -782,6 +796,7 @@ local function catalogue(slots)
                 handling = kit_handling(P, car, KIT_HANDLING[slot.kit] or {}),
                 driving = DRIVING[slot.kit],     -- how it drives, for the driving model (#248)
                 drivable = "kit_" .. slot.kit,   -- the menu's recipe for this car (nil: none)
+                owner = slot.owner,              -- "company": a business's, never a household's; "service": never ambient (nil: anyone's)
                 color = slot.color,              -- ...and its paint: a car taken from the traffic is built as that
                 build = function() return kit_car(slot.kit, slot.color) end,
             }

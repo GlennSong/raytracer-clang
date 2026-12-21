@@ -54,8 +54,9 @@ public:
 
 // DRIVING. Each call maps onto one call of the driving library's front door (apps/driving/driving.h), named beside it.
 // The driving's reports come back as the events `parked`, `no_route`, `cannot_park`, `missed_turn`, `crashed` and
-// `ended_early`. (`parked` is the driving's word for "stopped at the destination, in the kerb lane beside the space";
-// getting into the space and out of the car is the brain's parking state.)
+// `ended_early`. (`parked` is the driving's word for "stopped at the destination": a trip to a kerb space pulls into the
+// space on its last metres, so the car stands in it -- or, a trip begun too near its end for the curve, in the lane
+// beside it. Turning up a driveway, and getting out of the car, are the brain's parking state.)
 class DriveSkill {
 public:
     virtual ~DriveSkill() = default;
@@ -66,18 +67,20 @@ public:
     virtual bool beginTrip(CarRef car, AgentId person, PlaceRef fromSpace, PlaceRef toSpace, Real fractionDone) = 0;
     // endTrip: stop driving where the car is; no report follows. Harmless for a car on no trip.
     virtual void endTrip(CarRef car) = 0;
-    // removeCar: the car leaves the lane for `space` and stands in it.
+    // removeCar: the car leaves the lane for `space`, which the world has just given it (World::takeSpace), and comes
+    // to rest in it. Called once, as parking begins (ADR-0742); a car already off the road is left where it is.
     virtual void park(CarRef car, PlaceRef space) = 0;
     // changeDestination (ADR-0442): the trip `car` is on (or is waiting to set off on) now ends in the kerb lane beside
     // `toSpace`, by the route from where the car is. False: it cannot be (no trip, or no route there: then the trip
     // keeps its old end, and no report follows).
     virtual bool changeDestination(CarRef car, PlaceRef toSpace) = 0;
-    // IS THE CAR STILL WAITING TO SET OFF on the trip it was given: in its space, the lane beside it not yet clear?
-    // The driving state asks it once a tick, to give the wait up after the way's limit (travel.lua
-    // `set_off_wait_minutes`). A skill that puts a car in the lane at once answers no.
-    virtual bool waitingToSetOff(CarRef car) const {
+    // SINCE WHEN THE CAR HAS BEEN WAITING TO SET OFF on the trip it was given: in its space, the lane beside it not yet
+    // clear (kNever: not waiting -- standing in the lane, or still driving out of a garage, ADR-0736). The driving state
+    // asks it once a tick, to give the wait up after the way's limit (travel.lua `set_off_wait_minutes`), timed from
+    // when the wait began. A skill that puts a car in the lane at once answers kNever.
+    virtual BrainTime waitingToSetOffSince(CarRef car) const {
         (void)car;
-        return false;
+        return kNever;
     }
 };
 
@@ -86,12 +89,22 @@ class World {
 public:
     virtual ~World() = default;
     virtual BrainTime now() const = 0;
+    // A VISIT BEGINS AND ENDS (ADR-0723): `who` arrived at the place their intent named, the last leg made `way` (kNoId:
+    // put there, no trip); and `who` set off from `from` for somewhere else. For the world's visit history; the brain
+    // keeps none. The defaults keep nothing.
+    virtual void arrived(AgentId who, PlaceRef place, WayId way) { (void)who; (void)place; (void)way; }
+    virtual void setOff(AgentId who, PlaceRef from) { (void)who; (void)from; }
     // Where a place is, in plan. False: the world does not know it.
     virtual bool positionOf(PlaceRef place, Vec2& out) const = 0;
     // THE WEATHER a trip sets out in (ADR-0610, ADR-0611): the rain falling where it sets out (mm an hour) and how cold
     // it feels there (C, the wind chilling cold air), from the sim's own copy of the weather. A world with none: dry, 15 C.
-    struct WeatherHere { float rainMmH = 0.0f, feelsLikeC = 15.0f; };
+    struct WeatherHere { float rainMmH = 0.0f, feelsLikeC = 15.0f, sun = 0.0f; };   // (sun: 0 none .. 1 clear, high)
+    // HOW `who` WALKS (ADR-0727): their pace against an adult's (age, gait) and how much they mind a minute on foot.
+    // A world with none: 1 and 1.
+    virtual void walking(AgentId who, Real& pace, Real& mindsWalking) const { (void)who; pace = 1; mindsWalking = 1; }
     virtual WeatherHere weatherAt(Vec2 at) const { (void)at; return WeatherHere{}; }
+    // WHAT `who` CARRIES on a trip to `to` (ADR-0733): loads of shopping. A world with none: nothing.
+    virtual Real loadsOn(AgentId who, PlaceRef to) const { (void)who; (void)to; return 0; }
     // Where a person's body is, when one exists (a near person). False: none, and the brain works it out from the plan.
     virtual bool bodyPosition(AgentId who, Vec2& out) const = 0;
 
@@ -102,6 +115,14 @@ public:
         (void)who;
         (void)from;
         return has;
+    }
+    // THE CAR COMES HOME (people.lua brain.outing): `who` left home in `car` and has not brought it back, and a trip to
+    // `to` is no hop on foot from where it stands. Then the trip is made in it. False (the default): any way.
+    virtual bool carComesHome(AgentId who, CarRef car, PlaceRef to) const {
+        (void)who;
+        (void)car;
+        (void)to;
+        return false;
     }
     // THE CLASS A CAR IS DRIVEN AS (the driving's vehicle class): its drive is priced by a route found for that class.
     virtual uint32_t carClass(CarRef car) const {
@@ -142,7 +163,7 @@ public:
     virtual void releaseCar(CarRef car, AgentId who) = 0;
     // `who` gets out wherever the car is now and leaves it there, free.
     virtual void leaveCar(CarRef car, AgentId who) = 0;
-    // `who` leaves it in `space`, free.
+    // `who` gets out of it and leaves it in `space` (which it took as parking began: takeSpace), free. Nothing moves it.
     virtual void parkCar(CarRef car, AgentId who, PlaceRef space) = 0;
     // DRIVEN BY THE CLOCK (ADR-0516): `who`, far, sets off in it, or is lowered while driving it (ADR-0517), and the
     // clock stands for the drive. A world whose cars are things in it takes the car out of its space (and off the road:
@@ -153,11 +174,13 @@ public:
         (void)who;
     }
 
-    // TRIP ENDS. The nearest kerb parking space to a door that `car`, driven by `who`, could be left in this moment
-    // (false: none near). A space `who` holds is theirs to choose: their old plan's hold is let go when the new plan is
-    // taken up (a plan priced with others at once, ADR-0560, is priced before it is).
-    virtual bool spaceNear(PlaceRef door, CarRef car, AgentId who, PlaceRef& out) const = 0;
-    // `car` takes the space. False: another car is in it.
+    // TRIP ENDS. WHERE A DRIVE TO A DOOR AIMS: the kerb parking space nearest `door` that `car` can be driven to and
+    // left in, free or not (false: no such space near). Nobody knows which spaces are free until they get there (Glenn,
+    // 2026-12-15): the drive's space is chosen nearing it (Machine::chooseSpace) and beside it (parking), by nextSpace.
+    virtual bool kerbNear(PlaceRef door, CarRef car, PlaceRef& out) const = 0;
+    // `car` takes the space: it is the car's from now, and the drive skill moves it in (DriveSkill::park, ADR-0742). A
+    // car the clock drives (carDrivenByClock) has no drive skill: the world stands it in the space itself. False:
+    // another car is in it, or it is held for someone else.
     virtual bool takeSpace(PlaceRef space, CarRef car) = 0;
 
     // A SPACE HELD FOR A DRIVER (ADR-0441). `who`'s plan ends a drive in `space`: from now until they park there or
@@ -172,19 +195,26 @@ public:
     // A HOST'S PLAN WHOSE TURN HAS COME (ADR-0529): `who` was queued by Machine::queueHostPlan (a day setting out); the
     // host makes it now.
     virtual void hostPlan(AgentId who) { (void)who; }
-    // Whether `who` may hold `space` now: nobody else holds it (a plan made at once with others is refused in apply
-    // when a lower id took its space first, ADR-0560). The default: yes.
-    virtual bool mayHold(PlaceRef space, AgentId who) const { (void)space; (void)who; return true; }
     // Whether `who` goes in the planning queue's near half: near the player now (the host's own ring). The default:
     // whether the machine steps them near.
     virtual bool nearPlayer(AgentId who, bool steppedNear) const { (void)who; return steppedNear; }
-    // THE SPACE TO TRY NEXT: `car` stands in the lane beside `taken`, which another car is in. The next nearest space
-    // to `door` that is free for `who` this moment. False (the default): none, and the drive ends in "cannot park".
+    // THE SPACE TO TRY NEXT: `car` is nearing `door`, or stands in the lane beside `taken`, which another car is in.
+    // The next nearest space to `door` that is free for `who` this moment: near the door first, then further out ring by
+    // ring (people.lua brain.parking.further). False (the default): none anywhere, and the drive ends in "cannot park".
     virtual bool nextSpace(PlaceRef door, CarRef car, AgentId who, PlaceRef taken, PlaceRef& out) const {
         (void)door;
         (void)car;
         (void)who;
         (void)taken;
+        (void)out;
+        return false;
+    }
+    // THE PLACE CHOSEN AGAIN NEAR THE END (fluid days step 4): `who` is nearing the place their intent names, a place
+    // their day chose of a kind (a cafe, a shop). Is it still good (open, someone on shift)? False (the default): yes,
+    // or there is nothing to choose again (a home, a workplace, a seat or a group held for them). True: it is not, and
+    // the world has chosen another of the same kind from where they are, named in `out` (their new intent's place).
+    virtual bool placeAgain(AgentId who, PlaceRef& out) {
+        (void)who;
         (void)out;
         return false;
     }
@@ -202,6 +232,10 @@ struct PlanAsk {
     // AT THE WHEEL (the verb `redirect`, ADR-0442): the person is in `car` now, on the road at `from`. The plan is
     // made in it: its first leg is that car from here to where it will be left.
     bool atTheWheel = false;
+    // ...AND ALREADY DRIVING TO A SPACE FOR THIS SAME DOOR (planned again on the way: running late): the space they
+    // drive to now, chosen nearing it or beside a taken one. The plan aims there, not at the kerb nearest the door: what
+    // they found out on the way (the near kerbs full) is not forgotten. None: aim at the kerb nearest the door.
+    PlaceRef aimAt;
 };
 // ...and the answer, in the record's own form.
 struct PlanLegs {
@@ -210,25 +244,12 @@ struct PlanLegs {
     uint16_t seconds[kMaxLegs] = {};
     uint8_t count = 0;
 };
-// WHAT THE PLANS PUT ON THE ROADS, counted over every plan made: the legs by a way on the roads in every option priced
-// (whether or not it was chosen), and in the plans chosen; of each, those with metres on the freeway kind of road
-// (travel.lua road_kinds "freeway"), and those metres.
-struct PlanRoadCounts {
-    uint64_t pricedLegs = 0, pricedOnFreeway = 0;
-    uint64_t chosenLegs = 0, chosenOnFreeway = 0;
-    double pricedFreewayMetres = 0, chosenFreewayMetres = 0;
-    void add(const PlanRoadCounts& o) {
-        pricedLegs += o.pricedLegs; pricedOnFreeway += o.pricedOnFreeway; chosenLegs += o.chosenLegs;
-        chosenOnFreeway += o.chosenOnFreeway; pricedFreewayMetres += o.pricedFreewayMetres; chosenFreewayMetres += o.chosenFreewayMetres;
-    }
-};
-// What one plan says about itself: its one-line reason, why it was refused, what it put on the roads, its wall-clock
+// What one plan says about itself: its one-line reason, why it was refused, its wall-clock
 // cost. Written by the plan (its own slot: plans may be made at once on several threads, ADR-0560), taken in by the
 // planner's owner afterwards, in order (Planner::noted).
 struct PlanNote {
     bool ok = false;   // the plan's answer (set by whoever asked it)
     std::string reason, error;
-    PlanRoadCounts roads;
     double ms = 0;
 };
 class Planner {

@@ -95,6 +95,7 @@ const char* cellUseName(RoomKind k) {
         case RoomKind::Courtroom: return "courtroom";
         case RoomKind::Chamber: return "chamber";
         case RoomKind::EngineBay: return "engine bay";
+        case RoomKind::Garage: return "garage";
         case RoomKind::Apparatus: return "apparatus";
         case RoomKind::ShopFloor: return "shop floor";
         case RoomKind::Warehouse: return "warehouse";
@@ -549,6 +550,7 @@ const char* useFill(const Cell& c) {
         case RoomKind::Flat: case RoomKind::Living: case RoomKind::Bed: case RoomKind::Dorm: case RoomKind::Lounge:
         case RoomKind::HotelRoom: case RoomKind::HotelSuite: return "#d8ecc8";
         case RoomKind::LinenRoom: return "#eadcf2";
+        case RoomKind::Garage: return "#b8b8b0";
         case RoomKind::Kitchen: case RoomKind::Bath: case RoomKind::Closet: return "#eadcf2";
         default: return "#e6dccb";
     }

@@ -6,6 +6,7 @@
 #include "../../engine/ai/traffic_sense.h"   // KnockdownTimer
 #include "../../engine/systems/physics_system.h"
 #include "../../renderer/renderer.h"         // engine::MeshHandle
+#include "city_meshes.h"   // KitAnim
 #include "city_render.h"
 #include "walker_ragdolls.h"
 #include "../../engine/control/city_requests.h"
@@ -67,13 +68,15 @@ private:
     engine::Real knockWaited_ = 0;
     bool forcePosed_ = false, posedOn_ = false;
     std::vector<int> posedAgents_;
-    std::unordered_map<int, uint32_t> nearKindOf_;   // a pose mesh's key (poseMesh) -> its near kind
-    uint32_t nearKind(engine::AssetManager& assets, int outfit, int pose, engine::Real bodyScale);
+    // THE NEAR KINDS (ADR-0691): one a person (outfit x body type), its bind pose skinned on the GPU by each record's
+    // clips -- each clip sampled once a body type for the GPU (gpuClip: a clip number and body type -> its index)
+    std::unordered_map<int, uint32_t> nearKindOf_;   // outfit * 3 + body -> its near kind
+    uint32_t nearKind(engine::AssetManager& assets, int outfit, int body);
+    std::unordered_map<int, uint32_t> gpuClipOf_;
+    uint32_t gpuClip(int body, int clip);
     engine::ControlAnswers answers_;   // walkers? knock? flicker? activities? speeders?
     std::string whoQuery_, whoResult_ = "none";   // `who? <id>`: asked once, answered every step
     engine::ControlCommands::Binding answerWho_;
-    std::string driverQuery_, driverResult_ = "none";   // `driver? <car>`: asked once, answered every step, like who?
-    engine::ControlCommands::Binding answerDriver_, answerWaiting_, answerLaneGraph_, answerDriving_;
     void spawnWalkers(engine::FrameContext& ctx);
     void driveWalkers(engine::FrameContext& ctx);
 
@@ -120,6 +123,11 @@ private:
         engine::Vec2 facing{0, 1};         // last real travel direction (render yaw)
         int outfit = 0;                    // deterministic shirt/pants/skin pick
         engine::Real stride = 0;           // walk-cycle phase (advances with speed)
+        engine::Real stillFor = 1.0;       // seconds under walking speed (kitStride: stands after kKitStandAfter)
+        // WHAT IT PLAYS (ADR-0691): its clip and the one fading out, now and as its last record ended (the next record
+        // slides from that to now); `onCrowd` this step: its body drawn by the GPU crowd from a step record
+        KitAnim anim, animDrawn;
+        bool animDrawnValid = false, onCrowd = false;
         engine::Vec2 lastStep{0, 0};       // last step's horizontal velocity (the jitter telemetry)
         bool haveLast = false;
         engine::Real heldFor = 0;          // seconds its plan has been leashed
@@ -220,14 +228,20 @@ private:
     // a handful of pre-built limb-swing poses the walkers hop between by phase.
     // (`bodyScale`: how tall the walker is against an adult -- a child's mesh has its head bigger, as a child's is, before
     // the whole body is scaled down)
-    engine::MeshHandle poseMesh(engine::AssetManager& assets, int outfit, int pose, engine::Real bodyScale = 1);
-    std::unordered_map<int, engine::MeshHandle> poseMeshes_;
-    std::unordered_map<int, engine::MeshHandle> seatedMeshes_;   // by outfit: the walker sitting (M5)
+    // (a person posed on the CPU: what a body wears without the GPU crowd, or knocked down -- a few poses a clip,
+    // kKitCpuPoses; by outfit, body type, clip and pose)
+    engine::MeshHandle cpuPoseMesh(engine::AssetManager& assets, int outfit, int body, const KitAnim& anim);
+    std::unordered_map<uint64_t, engine::MeshHandle> poseMeshes_;
+    // the body's mesh (null: none, the GPU crowd draws it)
+    void wearMesh(engine::World& world, Walker& w, engine::MeshHandle mesh);
+    // its pose on a record: from its last record's to now (ADR-0691)
+    void poseRecord(Walker& w, int body, engine::Renderer::CrowdPosed& rec);
+    std::unordered_map<int, engine::MeshHandle> seatedMeshes_;   // by outfit and body type: the walker sitting (M5)
     // THE BOARDS under the walkers riding one (activities.lua `ride`): a skateboard group and a scooter group,
     // their transforms rewritten each step
     engine::Entity boardGroups_[2];
-    std::unordered_map<int, engine::MeshHandle> groundSitMeshes_;   // by outfit: sitting on the grass
-    std::unordered_map<int, engine::MeshHandle> lieMeshes_;         // by outfit and pose: lying in the sun
+    std::unordered_map<int, engine::MeshHandle> groundSitMeshes_;   // by outfit and body type: sitting on the grass
+    std::unordered_map<int, engine::MeshHandle> lieMeshes_;         // by outfit, pose and body type: lying in the sun
     std::vector<char> haveWalker_;   // agentId -> has a body (reconcile scratch)
     std::vector<int> haveSet_;       // ...the ids marked (cleared next step, not the whole array)
     // THE FLICKER WATCH (Glenn: "agents flickering into view and then out"): a body removed and given back to the

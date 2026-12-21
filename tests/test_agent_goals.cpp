@@ -7,6 +7,7 @@
 #include "../src/apps/citysim/scripting/place_kinds_lua.h"
 #include "../src/apps/citysim/scripting/people_lua.h"
 #include "../src/apps/citysim/scripting/travel_lua.h"
+#include "../src/apps/citysim/scripting/needs_lua.h"
 #include "../src/engine/scripting/script_vm.h"
 
 #include <cmath>
@@ -47,9 +48,9 @@ struct AgentsVM {
 
 }  // namespace
 
-// THE ROLES (city_roles.h): roles.lua is the built-in catalog, and the days it builds are the built-in days -- the
+// THE ROLES (city_roles.h): roles.lua is the catalog (no C++ copy, #192), and every role's agenda compiles -- the
 // residents' tables come from roles, not from hand-written tables in agents.lua.
-TEST_CASE(roles_lua_is_the_built_in_role_catalog) {
+TEST_CASE(roles_lua_is_the_role_catalog) {
     ScriptVM vm;
     std::string err;
     std::ifstream f("assets/scripts/roles.lua");
@@ -61,11 +62,19 @@ TEST_CASE(roles_lua_is_the_built_in_role_catalog) {
     const bool ok = loadRoleCatalog(vm, lua, &err);
     if (!ok) std::printf("    %s\n", err.c_str());
     CHECK(ok);
-    const std::string a = lua.describe(), b = citysim::defaultRoleCatalog().describe();
-    if (a != b) std::printf("    LUA:\n%s\n    C++:\n%s\n", a.c_str(), b.c_str());
-    CHECK(a == b);
-    for (const citysim::ResidentRole& r : lua.roles)
-        CHECK(buildDayTable(r.day).describe() == citysim::builtinDayTable(r.name).describe());
+    CHECK(lua.describe() == citysim::defaultRoleCatalog().describe());   // (the default reads the same file)
+    for (const citysim::ResidentRole& r : lua.roles) {
+        std::string why;
+        const citysim::GoalTable t = buildDayTable(r.day, &why);
+        CHECK(why.empty());
+        CHECK(t.stateCount() > 4);   // (more than home and a loose end)
+    }
+    // a word an agenda entry does not know is refused, not ignored
+    ScriptVM typo;
+    CHECK(typo.doString(ss.str() + "\nroles.child.agenda[1].stay_for = 2", &err));
+    citysim::RoleCatalog typoed;
+    CHECK(!loadRoleCatalog(typo, typoed, &err));
+    CHECK(err.find("stay_for") != std::string::npos);
     // a job found names its role: the first that takes the place (the shopkeeper only on authored hours)
     CHECK(std::string(lua.nameOf(static_cast<citysim::RoleId>(lua.jobRoleFor("cafe", true)))) == "shopkeeper");
     CHECK(std::string(lua.nameOf(static_cast<citysim::RoleId>(lua.jobRoleFor("cafe", false)))) == "worker");
@@ -337,9 +346,9 @@ TEST_CASE(agents_lua_reader_rejects_malformed_tables) {
     CHECK(!loadGoalTable(vm, "badstate", t, &err));   // unknown action name
 }
 
-// ACTIVITY SPOTS (behaviour plan, step 2): a behaviour that asks for "an activity of these kinds, with these tags" is
-// pure Lua -- target "activity" with spot = { kinds, tags } -- and an unknown kind or tag is refused, not guessed.
-TEST_CASE(agents_lua_asks_for_an_activity_by_kind_and_tag) {
+// WHAT A STOP WANTS (ADR-0680): a goto state that is chosen, not fixed, names its want in Lua -- a meter, an activity,
+// or "any" -- and the one chooser serves it (CitySim::chooseActivity).
+TEST_CASE(agents_lua_names_what_a_stop_wants) {
     ScriptVM vm;
     std::string err;
     CHECK(vm.doString(R"lua(
@@ -347,8 +356,7 @@ TEST_CASE(agents_lua_asks_for_an_activity_by_kind_and_tag) {
             loafer = {
                 entry = "Find",
                 states = {
-                    { name = "Find", action = "goto", target = "activity", activity = "Outing",
-                      spot = { kinds = { "sit", "watch" }, tags = { "campus" } } },
+                    { name = "Find", action = "goto", target = "activity", activity = "Outing", want = "hunger" },
                     { name = "Sit", action = "rest", activity = "Outing", dwell = 0.2 },
                 },
                 transitions = {
@@ -356,10 +364,6 @@ TEST_CASE(agents_lua_asks_for_an_activity_by_kind_and_tag) {
                     { from = "Find", event = "noRoute", to = "Sit" },
                     { from = "Sit", event = "dwellDone", to = "Find" },
                 },
-            },
-            bad = {
-                entry = "Find",
-                states = { { name = "Find", action = "goto", target = "activity", spot = { kinds = { "juggle" } } } },
             },
         }
     )lua", &err));
@@ -369,38 +373,59 @@ TEST_CASE(agents_lua_asks_for_an_activity_by_kind_and_tag) {
     CHECK(ok);
     const GoalState& f = t.state(t.findState("Find"));
     CHECK(f.target == GoalTarget::Activity);
-    CHECK(f.spotKinds == (citysim::spotKindBit(citysim::SpotKind::Sit) | citysim::spotKindBit(citysim::SpotKind::Watch)));
-    CHECK(f.spotTags == citysim::spot_tag::kCampus);
-    GoalTable b;
-    CHECK(!loadGoalTable(vm, "bad", b, &err));
+    CHECK(f.want == "hunger");
+    CHECK(citysim::goalWant(f) == "hunger");
+    // (unnamed, a target says its own: lunch is the lunch row, the shop the errand, an outing anything)
+    GoalState g;
+    g.target = GoalTarget::Lunch;
+    CHECK(citysim::goalWant(g) == "lunch");
+    g.target = GoalTarget::Shop;
+    CHECK(citysim::goalWant(g) == "errand");
+    g.target = GoalTarget::Outing;
+    CHECK(citysim::goalWant(g) == "any");
+    g.target = GoalTarget::Home;
+    CHECK(citysim::goalWant(g).empty());
 }
 
-// THE ACTIVITY CATALOG IN LUA (activities framework, step A): assets/scripts/activities.lua describes exactly the
-// catalog built into C++ -- the outings, lunch and students' breaks the town ran on before -- so the script can take
-// over without a change in behaviour; a menu naming an unknown activity, or an unknown site kind, is refused.
+// THE ACTIVITY CATALOG IN LUA (activities framework; ADR-0680): assets/scripts/activities.lua reads as written -- no
+// C++ copy (#192) -- each row with what it refills and who may take it; an unknown site kind, or a refill outside 0..1,
+// is refused, not guessed.
 #include "../src/apps/citysim/scripting/activities_lua.h"
-TEST_CASE(activities_lua_is_the_built_in_catalog) {
+TEST_CASE(activities_lua_reads_and_refuses_what_is_wrong) {
     ScriptVM vm;
     std::string err;
-    std::ifstream f("assets/scripts/activities.lua");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    CHECK(!ss.str().empty());
-    CHECK(vm.doString(ss.str(), &err));
+    CHECK(vm.doString(readFile("assets/scripts/activities.lua"), &err));
     citysim::ActivityCatalog lua;
     const bool ok = loadActivityCatalog(vm, lua, &err);
     if (!ok) std::printf("    %s\n", err.c_str());
     CHECK(ok);
-    const std::string a = lua.describe(), b = citysim::defaultActivityCatalog().describe();
-    if (a != b) std::printf("    LUA:\n%s\n    C++:\n%s\n", a.c_str(), b.c_str());
-    CHECK(a == b);
-    ScriptVM bad;
-    CHECK(bad.doString("activities = { x = { sites = { \"moon\" } } }", &err));
-    citysim::ActivityCatalog c;
-    CHECK(!loadActivityCatalog(bad, c, &err));
-    ScriptVM bad2;
-    CHECK(bad2.doString("activities = { x = { sites = { \"cafe\" } } } menus = { m = { { first = { { \"y\", 1 } } } } }", &err));
-    CHECK(!loadActivityCatalog(bad2, c, &err));
+    const auto row = [&](const char* name) -> const citysim::ActivityDef& {
+        static const citysim::ActivityDef none;
+        const int i = lua.find(name);
+        CHECK(i >= 0);
+        return i >= 0 ? lua.defs[static_cast<std::size_t>(i)] : none;
+    };
+    // (the refills sorted by meter name, whatever the table's order)
+    const citysim::ActivityDef& coffee = row("coffee");
+    CHECK(coffee.refills.size() == 3 && coffee.refills[0].first == "energy" && coffee.refills[1].first == "hunger" &&
+          coffee.refills[1].second == 0.3);
+    CHECK(row("side_job").first && row("side_job").refills.empty());
+    CHECK(row("play").forRoles == std::vector<std::string>{"child"});
+    CHECK(row("drinks").notForRoles == std::vector<std::string>{"child"});
+    // every row but a `first` one refills something (a row that refills nothing is only ever asked for by name)
+    for (const citysim::ActivityDef& d : lua.defs) {
+        if (d.first || d.name == "errand" || d.name == "lunch") continue;
+        if (d.refills.empty()) std::printf("    %s refills nothing\n", d.name.c_str());
+        CHECK(!d.refills.empty());
+    }
+    for (const char* bad : {"activities = { x = { sites = { \"moon\" } } }",
+                            "activities = { x = { sites = { \"cafe\" }, refills = { hunger = 1.5 } } }",
+                            "activities = { x = { sites = { \"cafe\" }, refills = 3 } }"}) {
+        ScriptVM b;
+        citysim::ActivityCatalog c;
+        CHECK(b.doString(bad, &err));
+        CHECK(!loadActivityCatalog(b, c, &err));
+    }
 }
 
 // GETTING OUT OF A CAR'S WAY IS DATA (ADR-0355): people.lua's `people.dodge` reaches the catalog the walkers read,
@@ -421,4 +446,99 @@ TEST_CASE(people_lua_carries_the_dodge_tuning) {
     CHECK(loadPeopleCatalog(plain, d, &err));
     CHECK_APPROX(d.dodge.freezeShare, engine::DodgeTuning().freezeShare, 1e-12);
     CHECK_APPROX(d.dodge.throwCap, engine::DodgeTuning().throwCap, 1e-12);
+}
+
+// A PERSON'S METERS (needs.h, ADR-0679): needs.lua reads as written; a broken file refuses.
+TEST_CASE(needs_lua_reads_and_refuses_what_is_wrong) {
+    ScriptVM vm;
+    std::string err;
+    std::ifstream f("assets/scripts/needs.lua");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    CHECK(!ss.str().empty());
+    CHECK(vm.doString(ss.str(), &err));
+    citysim::NeedsCatalog lua;
+    const bool ok = loadNeedsCatalog(vm, lua, &err);
+    if (!ok) std::printf("    %s\n", err.c_str());
+    CHECK(ok);
+    CHECK(lua.need("energy") == 0 && lua.need("hunger") == 1 && lua.need("social") == 2 && lua.need("fun") == 3);
+    CHECK(lua.trait("discipline") == 0 && lua.traits[0].lo == 0.2f && lua.traits[0].mostly == 0.85f);
+    // (a rate the file does not name is its default: hunger at work drains at -0.15 an hour)
+    CHECK(lua.needs[1].perHour[static_cast<int>(citysim::Activity::AtWork)] == -0.15f);
+    // IN THE HEAT (ADR-0728): energy drains faster out and about when it feels hot, not at home or work
+    {
+        const citysim::NeedDef& e = lua.needs[0];
+        const int out = static_cast<int>(citysim::Activity::Outing), home = static_cast<int>(citysim::Activity::AtHome),
+                  work = static_cast<int>(citysim::Activity::AtWork);
+        CHECK(e.rate(out, 20.0f) == e.perHour[out]);
+        CHECK(e.rate(out, 35.0f) < e.perHour[out] * 1.3f);         // (drains: more negative)
+        CHECK(e.rate(out, 60.0f) >= e.perHour[out] * e.heatMost - 1e-6f);
+        CHECK(e.rate(work, 35.0f) == e.perHour[work] && e.rate(home, 35.0f) == e.perHour[home]);
+    }
+    // refused: an activity that does not exist, a mark outside 0..1, a meter listed twice
+    for (const char* bad : {"needs = { order = {'x'}, x = { per_hour = { at_the_moon = 1 } } }",
+                            "needs = { order = {'x'}, x = { low = 1.5 } }",
+                            "needs = { order = {'x', 'x'}, x = {} }",
+                            "needs = { order = {} }"}) {
+        ScriptVM v;
+        std::string e;
+        citysim::NeedsCatalog c;
+        CHECK(v.doString(bad, &e));
+        CHECK(!loadNeedsCatalog(v, c, &e));
+    }
+    // a new meter is a line of Lua
+    ScriptVM v;
+    std::string e;
+    citysim::NeedsCatalog c;
+    CHECK(v.doString("needs = { order = {'hygiene'}, hygiene = { low = 0.2, per_hour = { default = -0.1, at_home = 0.5 } } }", &e));
+    CHECK(loadNeedsCatalog(v, c, &e) && c.needs.size() == 1 && c.needs[0].perHour[0] == 0.5f && c.needs[0].perHour[2] == -0.1f);
+}
+
+namespace {
+citysim::NeedsCatalog shippedNeeds() {
+    ScriptVM vm;
+    std::string err;
+    citysim::NeedsCatalog c;
+    CHECK(vm.doString(readFile("assets/scripts/needs.lua"), &err) && loadNeedsCatalog(vm, c, &err));
+    return c;
+}
+}  // namespace
+
+TEST_CASE(meters_run_on_by_what_a_person_does) {
+    citysim::Needs n;
+    n.setCatalog(shippedNeeds());
+    n.resize(1000);
+    const int hunger = n.catalog().need("hunger"), energy = n.catalog().need("energy");
+    const int discipline = n.catalog().trait("discipline");
+    for (std::size_t who = 0; who < 1000; ++who) n.begin(who, static_cast<uint32_t>(who * 2654435761u), 8.0, citysim::Activity::AtWork);
+    // the same person, the same start
+    citysim::Needs m;
+    m.setCatalog(shippedNeeds());
+    m.resize(1);
+    m.begin(0, 7u * 2654435761u, 8.0, citysim::Activity::AtWork);
+    CHECK(m.value(0, hunger, 8.0) == n.value(7, hunger, 8.0) && m.trait(0, discipline) == n.trait(7, discipline));
+    // traits in their range, most near `mostly`
+    double sum = 0;
+    for (std::size_t who = 0; who < 1000; ++who) {
+        const float d = n.trait(who, discipline);
+        CHECK(d >= 0.2f && d <= 1.0f);
+        sum += d;
+    }
+    CHECK(sum / 1000.0 > 0.6 && sum / 1000.0 < 0.8);   // (a triangle on 0.2..1 peaking at 0.85: mean 0.68)
+    // at work hunger drains at its default rate; it never goes below 0
+    m.set(0, hunger, 0.8f, 8.0);
+    CHECK(std::fabs(m.value(0, hunger, 10.0) - (0.8f - 2 * 0.15f)) < 1e-4);
+    CHECK(m.value(0, hunger, 30.0) == 0.0f);
+    // when it will be low: (0.8 - 0.3) / 0.15 hours from 8:00
+    CHECK(std::fabs(m.lowAt(0, hunger, 8.0) - (8.0 + 0.5 / 0.15)) < 1e-4);
+    // at home it comes back a little; the change is settled at the moment they switch (a meal out refills it on
+    // arrival instead: activities.lua `refills`, CityBrain)
+    m.setActivity(0, citysim::Activity::AtHome, 10.0);
+    CHECK(std::fabs(m.value(0, hunger, 12.0) - (0.5f + 2 * 0.05f)) < 1e-4);
+    // at home energy comes back, and it is not falling there: never low at this rate
+    m.set(0, energy, 0.2f, 20.0);
+    m.setActivity(0, citysim::Activity::AtHome, 20.0);
+    CHECK(m.low(0, energy, 20.0) && !m.low(0, energy, 21.0));
+    CHECK(m.lowAt(0, energy, 21.0) > 1e30);
+    CHECK(n.census(8.0).find("hunger mean") != std::string::npos);
 }

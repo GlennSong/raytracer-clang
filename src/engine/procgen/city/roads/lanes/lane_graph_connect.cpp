@@ -101,10 +101,14 @@ bool appendBiarc(std::vector<Vec2>& out, const Vec2& q0, const Vec2& t0, const V
 
 // ---- a connector's shape -------------------------------------------------------------------------------------------
 
-ConnectorShape connectorShape(const Vec2& from, const Vec2& fromDir, const Vec2& to, const Vec2& toDir, double maxRadius) {
+ConnectorShape connectorShape(const Vec2& from, const Vec2& fromDir, const Vec2& to, const Vec2& toDir, double maxRadius,
+                              double holdFrom, double holdTo) {
     ConnectorShape shape;
-    const Vec2 q0 = from + fromDir * kConnectorLeadIn, q1 = to - toDir * kConnectorLeadIn;
-    std::vector<Vec2> pts{from, q0};
+    // (the lead-in pieces exactly as every other connector at these lane ends has them; a hold runs on past them)
+    const Vec2 lead0 = from + fromDir * kConnectorLeadIn, lead1 = to - toDir * kConnectorLeadIn;
+    const Vec2 q0 = holdFrom > 0 ? lead0 + fromDir * holdFrom : lead0, q1 = holdTo > 0 ? lead1 - toDir * holdTo : lead1;
+    std::vector<Vec2> pts{from, lead0};
+    if (holdFrom > 0) pts.push_back(q0);
     double tightest = kNoBend;
     const Vec2 v = q1 - q0;
     const double turn = std::atan2(cross(fromDir, toDir), dot(fromDir, toDir));
@@ -137,7 +141,8 @@ ConnectorShape connectorShape(const Vec2& from, const Vec2& fromDir, const Vec2&
     // two arcs where one does not fit; and where one fits only tightly (the lines crossing close by one end), two if
     // their tightest bend is the gentler (unless a radius was asked for)
     if (shaped && shape.singleArc && maxRadius == kNoBend) {
-        std::vector<Vec2> two{from, q0};
+        std::vector<Vec2> two{from, lead0};
+        if (holdFrom > 0) two.push_back(q0);
         double twoTightest = kNoBend;
         if (appendBiarc(two, q0, fromDir, q1, toDir, twoTightest) && twoTightest > tightest) {
             pts = std::move(two);
@@ -149,6 +154,7 @@ ConnectorShape connectorShape(const Vec2& from, const Vec2& fromDir, const Vec2&
     // (the end piece exactly q1 -> to, the same for every connector into that lane)
     if (distance(pts.back(), q1) > kShapeTolerance) pts.push_back(q1);
     else pts.back() = q1;
+    if (holdTo > 0) pts.push_back(lead1);
     pts.push_back(to);
     shape.points = std::move(pts);
     shape.tightestRadius = tightest;
@@ -204,10 +210,10 @@ ConnectorFit fitConnector(const Result& r, const LaneLookup& look, const LaneGra
     };
     // the lanes either side, for sweeping a long body that lies partly on them (swept_body.h)
     const std::vector<Vec2> beforePoints = pathPoints(G, a), afterPoints = pathPoints(G, b);
-    auto attempt = [&](double maxRadius) {
+    auto attempt = [&](double maxRadius, double holdFrom = 0, double holdTo = 0) {
         Trial tr;
         tr.whyClosed.assign(tagCount, std::string());
-        tr.shape = connectorShape(p0, d0, p1, d1, maxRadius);
+        tr.shape = connectorShape(p0, d0, p1, d1, maxRadius, holdFrom, holdTo);
         if (!tr.shape.ok) return tr;
         tr.open = allowed;
         for (uint32_t i = 0; i < tagCount; ++i)
@@ -343,6 +349,19 @@ ConnectorFit fitConnector(const Result& r, const LaneLookup& look, const LaneGra
             if (openCount(tr) > openCount(best)) best = tr;
             if (best.narrowestOff < 0) break;
         }
+    }
+    // AN S THAT CUTS A KERB (ADR-0722): it holds its lane longer at one end or the other before it swings across
+    if (best.shape.ok && !best.shape.singleArc && best.narrowestOff >= 0) {
+        const double ahead = dot(p1 - p0, d0);
+        if (ahead > 0)
+            for (int k = 1; k <= kHoldTries && best.narrowestOff >= 0; ++k) {
+                const double hold = ahead * kMostHeld * k / kHoldTries;
+                for (const bool atStart : {true, false}) {
+                    const Trial tr = atStart ? attempt(kNoBend, hold, 0) : attempt(kNoBend, 0, hold);
+                    if (openCount(tr) > openCount(best)) best = tr;
+                    if (best.narrowestOff < 0) break;
+                }
+            }
     }
     fit.shape = best.shape;
     fit.z = best.z;

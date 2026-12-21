@@ -195,6 +195,12 @@ TEST_CASE(air_temperature_follows_the_hour_the_season_the_cloud_and_the_height) 
     CHECK(feelsLikeC(20.0f, 15.0f) == 20.0f);                       // warm air: no chill
     CHECK(feelsLikeC(0.0f, 10.0f) < -5.0f);                         // 0 C in a 36 km/h wind feels like about -6
     CHECK(feelsLikeC(0.0f, 1.0f) == 0.0f);                          // ...still air: no chill
+    // THE HEAT INDEX (ADR-0728): 32 C at 70% feels like ~41 C (the NWS table: 90 F at 70% is 106 F); dry air hardly
+    // more than itself; below 26.7 C the air as it is; a humidity not known, no heat index
+    CHECK(std::fabs(feelsLikeC(32.0f, 0.0f, 0.70f) - 41.0f) < 1.0f);
+    CHECK(feelsLikeC(32.0f, 0.0f, 0.15f) < 32.5f);
+    CHECK(feelsLikeC(24.0f, 0.0f, 0.90f) == 24.0f);
+    CHECK(feelsLikeC(32.0f, 0.0f) == 32.0f);
 }
 
 // A SNAP SETTLES THE FIELD AFRESH (ADR-0634; #377): `weather storm now` used to leave the simulation drifting from a

@@ -263,6 +263,71 @@ std::string describeCar(const Driving& d, CarId id) {
     else if (c->acceleration < -kSteadyWithin) motion = "slowing";
     out += "on " + placeWords(roads, c->path, c->along) + ", " + one(c->speed) + " m/s, " + motion + "\n";
 
+    // ITS WAY: the paths it means to follow from here, as the plan step last laid them, and whether it is on them
+    {
+        const std::vector<engine::PathId>& way = t->way.paths;
+        const bool onWay = t->wayAt < way.size() && way[t->wayAt] == c->path;
+        out += "its way: ";
+        if (way.empty()) out += "none";
+        for (std::size_t k = 0; k < way.size(); ++k)
+            out += (k ? ", " : "") + pathWords(roads, way[k]) + (k == t->wayAt ? " (at)" : "");
+        out += onWay ? "" : "; IT IS NOT ON IT (on " + pathWords(roads, c->path) + ")";
+        out += t->wayEnds ? "; the way ends (it stops at its end)" : "; the way goes on past what it looks at";
+        if (roads && c->path.valid() && c->path.index < roads->paths.size()) {
+            const engine::Path& here = roads->paths[c->path.index];
+            out += "; this path is " + one(here.length) + " m long and leads on to " + std::to_string(here.next.count) + " path(s)";
+        }
+        out += "\n";
+        if (!t->trace.lane.empty()) out += "its lane: " + t->trace.lane + "\n";
+        // MOVING ACROSS: the lane it left, and how far through its move it is (a car in a move does not look at lanes)
+        if (c->besidePath.valid() || d.laneMove(id)) {
+            out += "moving across: ";
+            out += c->besidePath.valid() ? "from " + pathWords(roads, c->besidePath) : std::string("its front across");
+            if (const LaneMove* m = d.laneMove(id))
+                out += std::string(m->kerb ? ", a kerb move" : ", a lane change") + ", " +
+                       one(static_cast<Real>(c->odometer - m->startOdometer)) + " of " + one(m->length) + " m done" +
+                       (m->frontDone ? ", front done" : "");
+            else
+                out += ", NO MOVE UNDER WAY";
+            out += "\n";
+        }
+        // ITS ROUTE HERE, when the way ends short of the destination: which leg the car is in, what the route thinks of
+        // its lane, where the lane really leads, and the lanes the next leg holds (a way that ends where the route goes
+        // on is a lane the route took for one that leads on)
+        if (t->wayEnds && toGo.onRoute && roads && c->path.valid() && c->path.index < roads->paths.size()) {
+            const Route& r = t->route;
+            const RoutePlace place = placeOnRoute(r, *roads, front, t->legReached);
+            out += "its route here: ";
+            if (place.part != RoutePart::Leg || place.index >= r.legs.size()) {
+                out += "not in a leg (part " + std::to_string(static_cast<int>(place.part)) + ")\n";
+            } else {
+                const RouteLeg& leg = r.legs[place.index];
+                out += "leg " + std::to_string(place.index + 1) + " of " + std::to_string(r.legs.size()) + ", left by " +
+                       pathWords(roads, leg.lane) + "; its lanes:";
+                for (uint32_t k = leg.firstLane; k < leg.firstLane + leg.laneCount && k < r.lanes.size(); ++k) {
+                    const RouteLane& rl = r.lanes[k];
+                    out += " " + std::to_string(rl.lane.index) + " (changes " +
+                           (rl.changes == kCannotFinish ? std::string("never") : std::to_string(rl.changes)) + ", staying " +
+                           (rl.changesIfStaying == kCannotFinish ? std::string("never") : std::to_string(rl.changesIfStaying)) +
+                           ")";
+                }
+                const engine::Path& here = roads->paths[c->path.index];
+                out += "; this lane leads to:";
+                for (uint32_t n = here.next.first; n < here.next.end() && n < roads->nextPaths.size(); ++n)
+                    out += " " + pathWords(roads, roads->nextPaths[n]);
+                if (place.index < r.turns.size())
+                    out += "; the turn after it takes " + pathWords(roads, r.turns[place.index].connector);
+                if (place.index + 1 < r.legs.size()) {
+                    const RouteLeg& nextLeg = r.legs[place.index + 1];
+                    out += "; the next leg's lanes:";
+                    for (uint32_t k = nextLeg.firstLane; k < nextLeg.firstLane + nextLeg.laneCount && k < r.lanes.size(); ++k)
+                        out += " " + std::to_string(r.lanes[k].lane.index);
+                }
+                out += "\n";
+            }
+        }
+    }
+
     // What limits it now. The way from its front on, as the move step reads it.
     std::vector<engine::PathId> after;
     Real toEnd = 0;
