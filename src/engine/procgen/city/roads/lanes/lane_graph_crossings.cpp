@@ -18,6 +18,10 @@ namespace roads::lanes {
 
 namespace {
 
+// (a join stated by the graph alone, #437: the stretch it covers when no vehicle on either lane has a stated length --
+// a long car's length)
+constexpr double kJoinBodyWhenUnknown = 5.0;
+
 // The spatial index's cells are at least as wide as the farthest two points can be apart and still touch; on a world so
 // large that would make more cells than this along one side, they are made wider (fewer, fuller cells; the same pairs).
 constexpr double kMostCellsAcross = 1 << 20;
@@ -683,6 +687,28 @@ CrossingReport findCrossingPoints(LaneGraph& g, const CrossingOptions& opts) {
                 x.otherTo = cFirst ? sb.second : sa.second;
                 const Path& pq = g.paths[q];
                 if (pq.kind == PathKind::Connector && pq.junction == g.paths[c].junction) x.junction = g.paths[c].junction;
+                found.push_back(x);
+            }
+            // A JOIN THE ROADS STATE BUT DO NOT DRAW (#437, ADR-0760): two lanes that lead into one path are a join by
+            // the graph alone. Where the drawing tapers them together the meetings above find it; where it does not --
+            // a lane count changing at a section's end, both lanes running parallel to their ends and the next lane
+            // starting between them -- two cars arriving side by side would meet only on the next path, with nothing
+            // to say who goes first (ci_town's 804 + 805 -> 811: three of four touching spells). Recorded over the last
+            // stretch of each in which a body still on it reaches past the end: the longest body either carries.
+            if (laneFirst && g.paths[q].kind == PathKind::Lane && shareOne(leadsTo[c], leadsTo[q]) &&
+                std::none_of(found.begin(), found.end(), [](const CrossingPoint& f) { return f.meeting == Meeting::Join; })) {
+                const double body = std::max({longestOn[c], longestOn[q], kJoinBodyWhenUnknown});
+                CrossingPoint x;
+                x.meeting = Meeting::Join;
+                x.otherSide = OtherSide::Path;
+                const bool cFirst = c < q;
+                const double lc = A.s.back(), lq = B.s.back();
+                x.a = PathId(cFirst ? c : q);
+                x.other = cFirst ? q : c;
+                x.aFrom = std::max(0.0, (cFirst ? lc : lq) - body);
+                x.aTo = cFirst ? lc : lq;
+                x.otherFrom = std::max(0.0, (cFirst ? lq : lc) - body);
+                x.otherTo = cFirst ? lq : lc;
                 found.push_back(x);
             }
             // two meetings of the pair whose stretches (widened) overlap on both paths are one meeting; a split or a join

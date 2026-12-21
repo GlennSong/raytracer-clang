@@ -33698,3 +33698,27 @@ times what it does on ci_town (it walks every street) but there are about two a 
 `kerbSpacesNear` would save under 0.1 ms a tick. The one spike is a far drive's route at 8.4 ms, once, against the
 driving's own worst tick of 5.25 s at the start. The island's cost is the driving (67 ms a tick); that is where a
 speed-up would be found, not here.
+
+## ADR-0760 — Two lanes that lead into one path always have a join record (#437)
+
+**Why.** test_city_crowd's rule "no two cars touch" failed on ci_town with 4 touching spells. Printing each spell showed
+three at one place: lanes 804 and 805 (section 359, lanes 2 and 3) both lead into lane 811, the road losing a lane where
+one section meets the next. Both lanes run parallel, 3.75 m apart, to their very ends; 811 starts between them. Two
+cars arriving side by side at 12-16 m/s each followed the car ahead on 811 and neither saw the other, so both reached 811
+together (one pair 0.2 m along it at once). The merge's ordering -- the car further along goes first, the other follows
+it (the zipper, traffic_state.cpp; give_way.cpp #323) -- reads a `Meeting::Join` crossing record, and 804/805 had none:
+the record was found only where the drawn centre lines come within touching distance, and these never do. The roaming
+cars (ADR-0739) made it show: they drive these roads all day.
+
+**What changed.** `lane_graph_crossings.cpp`: two lanes whose next paths share one are a join by the graph alone. When the
+drawing gives no join between them, one is recorded over the last stretch of each in which a body still on the lane
+reaches past its end: the longest body either lane carries (`longestOn`; a 5 m car, `kJoinBodyWhenUnknown`, when none
+is stated). By the roads rule the join is stated by the topology, not guessed from the geometry. Lanes tag
+2026-12-20.1 (Glenn's OK, 2026-12-20): every level's lane graph re-bakes.
+
+**Measured (ci_town, test_city_crowd).** Touching spells 4 -> 0. The river case's counts moved with who reached where
+(trips 41 -> 37, set out 694 -> 681, bus calls 39 -> 37, residents' bus rides 8 -> 10) and both hashes are re-pinned;
+the file passes 4/4 for the first time since ADR-0671.
+
+**Not changed (owed).** The drawing: at such a drop each lane's car still steps sideways about 1.9 m in no distance
+where 804/805 end and 811 begins. A real lane drop tapers; drawing one is a road-build change of its own.
