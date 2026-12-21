@@ -534,6 +534,12 @@
   "usage": "shots <prefix> <frames>"
  },
  {
+  "name": "signals?",
+  "owner": "engine",
+  "summary": "The traffic lights in the new driving model: how many junctions have lights and how many answer the traffic; each one's phase, stage, time left and next phase (one junction with an id).",
+  "usage": "signals? [junction id]"
+ },
+ {
   "name": "sim",
   "owner": "engine",
   "summary": "Pause, resume or single-step the sim clock, set its speed, or cap the threads the sim's phases use for this session (sim.threads; RT_SIM_THREADS wins when set).",
