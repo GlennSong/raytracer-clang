@@ -2302,26 +2302,12 @@ constexpr Real kDrivewayToSidewalk = 1.3;
 // boundary, a clipped hedge along the front lot line (with a gap where the
 // walk crosses), and a back-yard tree spot or two.
 void sculptYard(LotBuilding& b, const Poly2& lotPoly, const Poly2& house,
-                const Vec2& face, uint32_t seed, std::vector<RenderMesh>* outParts) {
+                const Vec2& face, const Vec2& door, uint32_t seed, std::vector<RenderMesh>* outParts) {
     if (!outParts || house.size() < 3 || lotPoly.size() < 3 ||
         face.length() < 1e-6)
         return;
     ProcRng rng(mix(seed, 0xF00D5EEDu));
     const Vec2 f = normalize(face);
-    // The DOOR: midpoint of the house edge whose outward normal best faces
-    // the street (the same rule growPlanBuilding uses for the entrance).
-    Real bestDot = -1e30;
-    Vec2 door = centroid(house);
-    for (std::size_t i = 0; i < house.size(); ++i) {
-        const Vec2& a = house[i];
-        const Vec2& e = house[(i + 1) % house.size()];
-        Vec2 d = e - a;
-        const Real len = d.length();
-        if (len < 2.0) continue;
-        Vec2 nrm(d.y / len, -d.x / len);
-        const Real sc = dot(nrm, f);
-        if (sc > bestDot) { bestDot = sc; door = (a + e) * 0.5; }
-    }
     // Ray-exit from the door along the street direction to the lot boundary.
     Real tExit = -1;
     for (std::size_t i = 0; i < lotPoly.size(); ++i) {
@@ -6806,7 +6792,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
                 }
                 const Real qq = effShort / std::max(shortSide, Real(1e-6));
                 if (qq < 0.8 && plazaPoly.size() < 3 && parkingPoly.size() < 3)
-                    bp.floors = std::max(1, static_cast<int>(bp.floors * qq));
+                    bp.floors = std::max(std::min(1, bp.floors), static_cast<int>(bp.floors * qq));   // (a bungalow stays one)
             }
 
             BuildingMesh bm;
@@ -7040,7 +7026,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             }
             if (paved) bp.entranceSteps = false;   // a downtown door is flush with the paving
             if (p.ground && !paved && !bp.entranceSteps && bp.portico == 0 &&
-                bp.groundBays == 0 && !bp.porch && bp.floors > 0)
+                bp.groundBays == 0 && !bp.porch && (bp.floors > 0 || bp.residential))   // (a one-storey house has its step too)
                 bp.entranceSteps = true;
             // PODIUM TOWER massing (density round, "more varied building
             // shapes"): a few-storey podium takes the WHOLE lot plan (street
@@ -7449,7 +7435,7 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // a hedge along the front lot line, back-yard tree spots.
             if (yardApplied)
                 sculptYard(b, lot.footprint, plan,
-                           Vec2(bp.faceDir.x, bp.faceDir.z),
+                           Vec2(bp.faceDir.x, bp.faceDir.z), entranceDoorAt(plan, bp),
                            mix(pp.seed, static_cast<uint32_t>(li) * 29u + 11u),
                            outParts);
             else

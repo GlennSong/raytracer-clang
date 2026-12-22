@@ -204,6 +204,28 @@ function B.balcony(xa, xb, depth, stone)
     for i = 1, 2 do upright(x, zf * i / 3) end
   end
 end
+-- A FLOWER BOX on the sill of one window in a few (the dice `a`, `b` over `from`): a box of `col` and five tufts
+function B.flowers(a, b, from, col, tone)
+  if roll(a, b) <= from then return end
+  local cx = (x0 + x1) / 2
+  local yb, zb = o.sill - 0.012, 0.02
+  B.bar("wood", x0 + 0.06, x1 - 0.06, yb, yb + 0.17, zb, 0.24, col)
+  local n = 5
+  for i = 0, n - 1 do
+    local r = 0.09 + 0.045 * roll(i, b)
+    local c, y, z = x0 + 0.12 + (x1 - x0 - 0.24) * (i + 0.5) / n, yb + 0.17 + r * 0.45, 0.13 + 0.05 * (roll(i, 5.1) - 0.5)
+    local G = i % 3 == 1 and ({ { 0.62, 0.05, 0.06 }, { 0.70, 0.20, 0.32 }, { 0.75, 0.62, 0.58 } })[tone % 3 + 1] or shade({ 0.075, 0.16, 0.04 }, 0.8 + 0.7 * roll(i, 2.2))
+    local top, k = { c, y + r, z }, {}
+    for j = 0, 3 do local t0 = j * 2 * math.pi / 4 + i; k[j + 1] = { c + math.cos(t0) * r * 1.2, y - 0.3 * r * roll(i, j), z + math.sin(t0) * r } end
+    for j = 1, 4 do                                 -- a tuft: four leaves to a point, four hanging under them
+      local p, q = k[j], k[j % 4 + 1]
+      local mx, mz = (p[1] + q[1]) / 2 - c, (p[3] + q[3]) / 2 - z
+      local l = math.sqrt(mx * mx + mz * mz)
+      S.put("detail", mesh.polygon({ p, q, top }, {}, { mx / l * 0.7, 0.71, mz / l * 0.7 }, shade(G, 0.9 + 0.3 * roll(j, i))))
+      S.put("detail", mesh.polygon({ p, q, { c, y - r * 0.7, z } }, {}, { mx / l * 0.7, -0.71, mz / l * 0.7 }, shade(G, 0.6)))
+    end
+  end
+end
 
 return B
 end

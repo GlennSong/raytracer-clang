@@ -1485,11 +1485,12 @@ TEST_CASE(furniture_keeps_out_of_the_outside_doors_and_off_the_windows) {
                 p.openDoorway = true;
                 const std::vector<StoreyPlan> sps = storeyPlans(plan, p);
                 const std::size_t ee = entranceEdgeFor(plan, p);
+                const std::vector<StairRun> climb = stairRuns(plan, p, ee, sps);
                 const int top = std::min<int>(static_cast<int>(sps.size()), 4);   // the ground and the first floors
                 const BuildingMesh in = growInterior(plan, p, 0.0, nullptr, 0, top);
                 for (int k = 0; k < top; ++k) {
                     const StoreyPlan& sp = sps[static_cast<std::size_t>(k)];
-                    const std::vector<WallOpening> ops = storeyOpenings(sp.plan, p, k, sp.y0, sp.h, ee);
+                    const std::vector<WallOpening> ops = storeyOpenings(sp.plan, p, k, sp.y0, sp.h, ee, runOn(climb, k));
                     for (const WallOpening& o : ops) (o.door ? doors : windows)++;
                     for (const PlacedPiece& pp : in.furniture) {
                         const Real y = pp.xform.m[1][3] - sp.y0;
@@ -2298,4 +2299,40 @@ TEST_CASE(a_notched_office_plate_takes_the_office_floor) {
                 rp.rooms.size(), open, meeting, offices, outside);
     CHECK(open > 0 && meeting > 0);
     CHECK(outside == 0);
+}
+
+// A HOUSE IS A WHOLE HOME (ADR-0776), one storey or two: somewhere to sleep, to cook and to wash on every lot size it is
+// grown at, and never three storeys (`floors` counts the ones above the ground: a bungalow had two, a villa three).
+TEST_CASE(every_house_is_a_whole_home_of_one_or_two_storeys) {
+    UseShippedFurniture shipped;
+    const char* recipes[] = {"yard_house", "modern_house", "cottage", "duplex", "ranch_house", "bungalow", "craftsman_house", "villa"};
+    const Real sizes[][2] = {{9, 8}, {11, 9}, {14, 11}, {20, 12}};
+    int houses = 0, noBed = 0, noKitchen = 0, noBath = 0, single = 0;
+    for (const char* rn : recipes)
+        for (uint32_t seed = 1; seed <= 6; ++seed)
+            for (const auto& sz : sizes) {
+                BuildingRecipe rc;
+                if (!architectRecipeByName(rn, seed * 2654435761u, 0.3, sz[1], sz[0] * sz[1], rc)) continue;
+                BuildingParams p = rc.params;
+                p.openDoorway = true;
+                const Poly2 plan = {{0, 0}, {sz[0], 0}, {sz[0], sz[1]}, {0, sz[1]}};
+                const int storeys = static_cast<int>(storeyPlans(plan, p).size());
+                CHECK(storeys >= 1 && storeys <= 2);
+                if (storeys == 1) ++single;
+                const BuildingMesh in = growInterior(plan, p, 0.0, nullptr, 0, storeys);
+                bool bed = false, hob = false, toilet = false;
+                for (const PlacedPiece& pp : in.furniture) {
+                    const std::string n = furniturePieceName(static_cast<Piece>(pp.piece));
+                    if (n.rfind("bed", 0) == 0) bed = true;
+                    if (n == "kitchen_hob") hob = true;
+                    if (n == "toilet") toilet = true;
+                }
+                ++houses;
+                if (!bed || !hob || !toilet)
+                    std::printf("    [home] %s seed %u %.0fx%.0f, %d storeys:%s%s%s\n", rn, seed, sz[0], sz[1], storeys,
+                                bed ? "" : " no bed", hob ? "" : " no kitchen", toilet ? "" : " no bath");
+                noBed += !bed; noKitchen += !hob; noBath += !toilet;
+            }
+    std::printf("    [home] %d houses, %d of one storey; without a bed %d, a kitchen %d, a bath %d\n", houses, single, noBed, noKitchen, noBath);
+    CHECK(noBed == 0 && noKitchen == 0 && noBath == 0);
 }

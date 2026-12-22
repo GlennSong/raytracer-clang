@@ -81,7 +81,7 @@ long badTris(const BuildingMesh& m, const char* what) {
 
 TEST_CASE(facade_kit_belongs_to_its_recipe_only) {
     CHECK(facadeKitFor("brick_loft") != 0);
-    CHECK(facadeKitFor("villa") == 0);
+    CHECK(facadeKitFor("glass_tower") == 0);
     CHECK(facadeKitFor("apartments") != 0);
     CHECK(facadeKitFor("apartments") != facadeKitFor("brick_loft"));
     CHECK(facadeKit(0) == nullptr);
@@ -100,7 +100,8 @@ TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {
 
 // THE TOWN'S KIT stands on whole streets: sound in every look, every wall material and on any plan, and light.
 TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
-    for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments", "oldtown_house", "oldtown_cafe", "oldtown_grand"}) {
+    for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments", "oldtown_house", "oldtown_cafe", "oldtown_grand",
+                             "yard_house", "cottage", "duplex", "ranch_house", "bungalow", "craftsman_house", "villa"}) {
         double worst = 0, plain = 0;
         for (uint32_t seed = 1; seed <= 6; ++seed)
             for (const Poly2& plan : {kCorner, kSkewed})
@@ -146,7 +147,7 @@ TEST_CASE(kit_looks_dress_a_building_the_same_every_time) {
         if (look == nullptr) continue;
         ++seen[static_cast<std::size_t>(look - kit->looks.data())];
         CHECK(look->head < 0 || static_cast<int>(r.params.window.head) == look->head);
-        CHECK(!look->render || r.params.wallPart == PartId::Stucco);
+        CHECK(look->wall < 0 || r.params.wallPart == PartId::Brick || static_cast<int>(r.params.wallPart) == look->wall);
         CHECK(look->course || !r.params.stringCourse);
         BuildingParams again = r.params;
         applyFloorUse(again, "oldtown_house", r.placeType);

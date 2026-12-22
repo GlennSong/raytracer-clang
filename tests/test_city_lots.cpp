@@ -4,6 +4,7 @@
 
 #include "../src/engine/procgen/city/polyline.h"   // distToSegment
 #include "../src/engine/procgen/city/architect.h"
+#include "../src/engine/procgen/city/facade_kit.h"
 #include "../src/engine/procgen/city/building_uses.h"   // recipeIsDebug
 #include "../src/engine/level_params.h"   // readLotGrowParams (the alleys case)
 #include "../src/engine/procgen/city/city_lots.h"
@@ -351,7 +352,7 @@ TEST_CASE(architect_tables_are_coherent) {
         BuildingRecipe ot = architectPick(DistrictTag::OldTown, 12, 160, s);
         CHECK(ot.params.floors <= 3);                               // low
         CHECK(ot.params.roofStyle == BuildingParams::RoofStyle::Hip);   // one look
-        CHECK(ot.params.window.head == OpeningStyle::Head::Round);
+        CHECK(kitLookFor(ot.params) != nullptr);                    // (dressed by the old town's kit, ADR-0775)
     }
     CHECK(finTall >= 30);      // downtown is tall
     CHECK(finPitched == 0);    // and never a cottage roof

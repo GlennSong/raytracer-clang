@@ -34028,3 +34028,29 @@ whether its wall faces the street (`front`): balconies and pediments go only the
 
 What two kits both need is written once: `facade_openings.lua` (the hole in the wall, sashes, casements, shutters, corner
 stones, balcony) and `facade_shopfront.lua`. The town kit now uses them and its meshes did not change.
+
+## ADR-0776 — Houses get fronts of their own, the right height, and a kitchen in every one
+
+**Why.** Houses were the next group in the grammar's plain bays. Looking at them closely showed older faults too: painted
+siding came out brown, bungalows had two storeys and villas three, a wall with a stair behind it had no windows at all, the
+front steps stood beside the door, and no house of 11 x 9 m or less had anything in its kitchen.
+
+**The kits** (facade_kits.lua, all data). `house` (yard house, cottage, duplex, ranch), `porch_house` (bungalow, craftsman)
+and `villa`; row houses joined `town_masonry`. New pieces: `house_bay.lua`, `house_eaves.lua` (gutters and downpipes),
+`house_gable.lua` (rake boards, attic window), `house_porch.lua`. A kit may now name a `gable` and a `porch`. Siding is its
+own near-white surface, `PaintedBoards`, so the paint's colour shows; `WoodSiding` stays the bare timber.
+
+**Height.** `floors` counts the storeys above the ground one, and the house recipes had read it as all of them. They have one
+or two storeys now. A one-storey house grows its interior: living room, bedroom, kitchen and bath on the ground floor.
+
+**The stair's wall.** A face carries the stretch its stair climbs behind (`Face::blind0/1`, set by `groundFace` and
+`upperFace`), and `facadeLayout` leaves only those bays blank. The outside, the inside, the furniture and the far view all
+read it. Shops keep that wall blank for their shelves, and a curtain wall keeps a blank one.
+
+**The front door** has one answer, `entranceDoorAt`: the steps, the porch and the garden path start there.
+
+**Furniture.** A kitchen takes the longest counter that fits; it used to ask for one length and place nothing if that did not
+clear the door. A small bedroom takes a bed without nightstands, or a single. A test grows 192 houses and checks each for a
+bed, a cooker and a toilet.
+
+**Known gap.** The one-storey rule is for houses: other one-storey buildings still plan a stair they never build.

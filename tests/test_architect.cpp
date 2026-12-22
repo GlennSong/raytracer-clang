@@ -321,7 +321,7 @@ TEST_CASE(new_facade_styles_have_seeded_palettes) {
     }
     // The new parts carry the intended surfaces.
     RenderMaterial siding = materialFor(PartId::Siding, Vec3(0.7, 0.7, 0.7));
-    CHECK(siding.surface() == RenderMaterial::Surface::WoodSiding);
+    CHECK(siding.surface() == RenderMaterial::Surface::PaintedBoards);
     RenderMaterial path = materialFor(PartId::Path, Vec3(1, 1, 1));
     CHECK(path.surface() == RenderMaterial::Surface::Pavement);
 }

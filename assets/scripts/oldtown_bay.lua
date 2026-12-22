@@ -216,25 +216,7 @@ elseif style == "plaster" or style == "timber" then
   if rise > 0 then B.ring(pts, cx, cy, t, wallMat, BAND, false, look) else bar(wallMat, x0 - t, x1 + t, head, head + t, 0, 0.022, BAND) end
   for _, x in ipairs{ x0 - t, x1 } do bar(wallMat, x, x + t, o.sill, spring, 0, 0.022, BAND) end
   B.shutters(spring - 0.01, style == "timber" and OAK or PAINT, false, 0.06)
-  if roll((a.variant or 0) + 0.3, storey + look) > 0.62 then   -- a flower box on the sill
-    local yb, zb = o.sill - 0.012, 0.02
-    bar("wood", x0 + 0.06, x1 - 0.06, yb, yb + 0.17, zb, 0.24, OAK)
-    local n = 5
-    for i = 0, n - 1 do
-      local r = 0.09 + 0.045 * roll(i, look + storey)
-      local c, y, z = x0 + 0.12 + (x1 - x0 - 0.24) * (i + 0.5) / n, yb + 0.17 + r * 0.45, 0.13 + 0.05 * (roll(i, 5.1) - 0.5)
-      local G = i % 3 == 1 and ({ { 0.62, 0.05, 0.06 }, { 0.70, 0.20, 0.32 }, { 0.75, 0.62, 0.58 } })[tone % 3 + 1] or shade({ 0.075, 0.16, 0.04 }, 0.8 + 0.7 * roll(i, 2.2))
-      local top, k = { c, y + r, z }, {}
-      for j = 0, 3 do local t0 = j * 2 * math.pi / 4 + i; k[j + 1] = { c + math.cos(t0) * r * 1.2, y - 0.3 * r * roll(i, j), z + math.sin(t0) * r } end
-      for j = 1, 4 do                                 -- a tuft: four leaves to a point, four hanging under them
-        local p, q = k[j], k[j % 4 + 1]
-        local mx, mz = (p[1] + q[1]) / 2 - c, (p[3] + q[3]) / 2 - z
-        local l = math.sqrt(mx * mx + mz * mz)
-        S.put("detail", mesh.polygon({ p, q, top }, {}, { mx / l * 0.7, 0.71, mz / l * 0.7 }, shade(G, 0.9 + 0.3 * roll(j, i))))
-        S.put("detail", mesh.polygon({ p, q, { c, y - r * 0.7, z } }, {}, { mx / l * 0.7, -0.71, mz / l * 0.7 }, shade(G, 0.6)))
-      end
-    end
-  end
+  B.flowers((a.variant or 0) + 0.3, storey + look, 0.62, OAK, tone)
 else   -- stone: a casing with ears, and over it a hood, a pediment on the first floor (pointed and round by turns)
   if street then
     if rise == 0 then

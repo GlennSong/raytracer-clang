@@ -230,6 +230,20 @@ SurfSample evalWood(double u, double v, uint32_t seed) {
     return s;
 }
 
+// Lapped siding, painted: boards 18 cm deep, each one's foot standing proud of the one below and shading it. The paint's
+// colour is the vertex's, so this is near white; it varies a little from board to board and with the grain under it.
+SurfSample evalPaintedBoards(double u, double v, uint32_t seed) {
+    SurfSample s;
+    const double boards = 6;
+    const double row = std::floor(v * boards), fy = v * boards - row;   // 0 at the board's foot, 1 under the next one's
+    const double grain = wrapNoise(u * 0.5, row * 3.1 + v, 40, seed);
+    const double lap = smoothstep(1.0, 0.90, fy);                       // the next board's foot shades the top
+    s.h = mixd(0.40, 0.75 - 0.20 * fy, lap) + 0.04 * (grain - 0.5);
+    s.albedo = Vec3(1, 1, 1) * ((0.94 + 0.04 * ihash(0, static_cast<int>(row), seed) + 0.03 * (grain - 0.5)) * mixd(0.62, 1.0, lap));
+    s.rough = 0.62;
+    return s;
+}
+
 // --- Rooftop HVAC kit (VentGrille / UtilityPanel / FanTop) ---------------
 // Distance to a vertical capsule (stadium) centred in a cell, for punched
 // intake holes: negative inside.
@@ -409,6 +423,7 @@ SurfSample evalSurface(Surface s, double u, double v, uint32_t seed) {
         case Surface::Pavement:        return evalPavement(u, v, seed);
         case Surface::Cobblestone:     return evalCobble(u, v, seed);
         case Surface::WoodSiding:      return evalWood(u, v, seed);
+        case Surface::PaintedBoards:   return evalPaintedBoards(u, v, seed);
         case Surface::VentGrille:      return evalVent(u, v, seed);
         case Surface::UtilityPanel:    return evalUtilityPanel(u, v, seed);
         case Surface::FanTop:          return evalFanTop(u, v, seed);
@@ -503,6 +518,7 @@ double surfaceWorldTileSize(Surface surface) {
         case Surface::Cobblestone:     return 0.9;
         case Surface::CorrugatedMetal: return 1.0;
         case Surface::WoodSiding:      return 1.1;
+        case Surface::PaintedBoards:   return 1.1;   // 6 boards of 18 cm
         case Surface::Pavement:        return 3.6;   // 3 slabs ~1.2 m
         case Surface::Concrete:        return 3.0;
         case Surface::Asphalt:         return 4.0;

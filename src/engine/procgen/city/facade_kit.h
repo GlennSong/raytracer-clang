@@ -27,8 +27,8 @@ struct KitLook {
     std::string style;
     int head = -1;               // its upper windows' heads: 0 flat, 1 a shallow arch, 2 round (-1: the recipe's own)
     bool course = true;          // a moulded band over the street storey and round a setback
-    bool render = false;         // the walls rendered, whatever the recipe picked
-    std::vector<Vec3> walls;     // render and plaster colours, a building one of them (brick keeps its own)
+    int wall = -1;               // the PartId its walls are of, unless the recipe picked brick (-1: the recipe's own)
+    std::vector<Vec3> walls;     // the walls' colours, a building one of them (brick keeps its own)
     std::vector<Vec3> trims;     // its stone's
     std::vector<Vec3> roofs;     // its roof tiles' (a tint on the shingles)
 };
@@ -37,6 +37,8 @@ struct FacadeKit {
     std::string name;
     std::vector<KitLook> looks;           // a building has one of them, by its seed; none: the recipe's own dress
     std::string eaves;                    // the piece under a pitched roof's eaves, along one wall
+    std::string gable;                    // the piece on the triangle of wall at a pitched roof's end
+    std::string porch;                    // the piece on a porch's platform
     std::string bay, crown, post, beam;   // the recipes (scripts); empty: the grammar's own
     // The openings the layout cuts, so every reader (outside, inside, furniture) sees the same ones:
     Real pier = 1.0;       // the wall between two upper windows (m)

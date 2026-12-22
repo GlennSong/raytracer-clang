@@ -679,9 +679,15 @@ struct ProgramEntry { RoomKind kind; Real weight; Real minW; };
 // What a floor of a house holds. The ground floor is where you live; the
 // floors above are bedrooms off the landing. Entries come out biggest
 // first, so a small plate drops the study before it drops the bathroom.
-std::vector<ProgramEntry> houseProgram(int storey, Real area) {
+std::vector<ProgramEntry> houseProgram(int storey, int above, Real area) {
     std::vector<ProgramEntry> prog;
-    if (storey == 0) {
+    if (storey == 0 && above == 0) {   // ONE STOREY: the whole house on it, the bath before a second bedroom
+        prog.push_back({RoomKind::Living, 1.8, 3.0});
+        prog.push_back({RoomKind::Bed, 1.2, 2.6});
+        prog.push_back({RoomKind::Kitchen, 1.2, 2.4});
+        prog.push_back({RoomKind::Bath, 0.7, 2.0});
+        for (int i = 1; i < std::min(3, static_cast<int>(area / 38.0)); ++i) prog.push_back({RoomKind::Bed, 1.1, 2.6});
+    } else if (storey == 0) {
         prog.push_back({RoomKind::Living, 1.8, 3.0});
         prog.push_back({RoomKind::Kitchen, 1.3, 2.6});
         if (area > 68.0) prog.push_back({RoomKind::Bed, 1.1, 2.6});   // a study, or a ground bedroom
@@ -793,7 +799,7 @@ static RoomPlan housePlan(const Poly2& planIn, const BuildingParams& params, con
     // many minimum widths a band can actually hold.
     std::vector<ProgramEntry> lo, hi;
     Real wLo = 0, wHi = 0, mLo = 0, mHi = 0;
-    for (const ProgramEntry& e : houseProgram(storey, LA * LB)) {
+    for (const ProgramEntry& e : houseProgram(storey, params.floors, LA * LB)) {
         const bool preferLo = bandLo && (!bandHi || wLo <= wHi);
         if (preferLo && mLo + e.minW <= LA) { lo.push_back(e); wLo += e.weight; mLo += e.minW; }
         else if (bandHi && mHi + e.minW <= LA) { hi.push_back(e); wHi += e.weight; mHi += e.minW; }

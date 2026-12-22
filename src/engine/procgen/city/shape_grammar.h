@@ -51,7 +51,7 @@ enum class PartId : uint8_t {
     // (materialFor packs the Surface id into the RenderMaterial flags).
     Brick, Concrete, Stucco, Metal,
     Wood,    // rooftop water tanks, timber details
-    Siding,  // painted wood-siding facades (WoodSiding surface, colour in verts)
+    Siding,  // painted wood-siding facades (PaintedBoards surface, colour in verts)
     Path,    // walking paths / front walks (Pavement surface)
     Foliage, // hedges, planter greenery (lot landscaping)
     Vent,    // HVAC intake grille (VentGrille surface, long faces)
@@ -428,6 +428,9 @@ constexpr Real kCoreTierMin = 14.0;
 // Shared by growPlanBuilding, interiorLayout callers and growInterior so no
 // two layers ever pick different front doors.
 std::size_t entranceEdgeFor(const Poly2& plan, const BuildingParams& params);
+// WHERE THE FRONT DOOR IS on that edge, at the wall: a front of an even number of bays has it half a bay off the middle.
+// The steps, the porch and the garden path all start here.
+Vec2 entranceDoorAt(const Poly2& plan, const BuildingParams& params);
 
 // The building's interior floor finish (dark walnut / light oak / stone
 // tile), seed-picked. The streamed-interior system binds the matching
@@ -487,7 +490,7 @@ struct WallOpening;   // room_plan.h
 // ends on the plan edge, world XZ, and the edge's outward normal. The layout emitBayFront draws. Empty: none.
 std::vector<std::pair<Vec2, Vec2>> vehicleBayDoors(const Poly2& plan, const BuildingParams& params, Vec2& outward);
 std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams& params, int storey, Real y0, Real h,
-                                        std::size_t entranceEdge);
+                                        std::size_t entranceEdge, const struct StairRun* on = nullptr);   // `on`: the stair of this upper storey (runOn)
 
 // The interior wall inset: the inner face of the exterior wall, where the room planner's rooms stop.
 Real interiorWallInset(const BuildingParams& p);

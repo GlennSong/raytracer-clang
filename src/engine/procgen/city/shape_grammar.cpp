@@ -393,9 +393,9 @@ RenderMaterial materialFor(PartId id, const Vec3& wallColor) {
             m.setSurface(RenderMaterial::Surface::RoofShingle); break;
         case PartId::Siding:
             // Painted siding: the paint colour rides in vertex colour (like
-            // Brick/Stucco); the WoodSiding surface adds the board detail.
+            // Brick/Stucco); the PaintedBoards surface adds the boards.
             m.albedo = wallColor; m.metallic = 0.0f; m.roughness = 0.80f;
-            m.setSurface(RenderMaterial::Surface::WoodSiding); break;
+            m.setSurface(RenderMaterial::Surface::PaintedBoards); break;
         case PartId::Path:
             m.albedo = wallColor; m.metallic = 0.0f; m.roughness = 0.95f;
             m.setSurface(RenderMaterial::Surface::Pavement); break;
@@ -1061,7 +1061,8 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
         // mid-storey, so every reader (the facade, its far tier, the inner wall) fills the bay with wall unchanged.
         // ...and a BIG BOX's walls are blank but for its doors (the sign and the entry glazing dress the front), as is
         // a campus hall's stair wall but for its quad door (no pane behind the flights)
-        if (!o.entrance && (fr.width < 1.2 || o.wx1 - o.wx0 < 0.55 || p.bigBox || stairDoor || partyDoor)) {
+        const bool blind = fr.blind1 > fr.blind0 && o.x0 < fr.blind1 && o.x1 > fr.blind0;   // (a stair climbs behind it)
+        if (!o.entrance && (blind || fr.width < 1.2 || o.wx1 - o.wx0 < 0.55 || p.bigBox || stairDoor || partyDoor)) {
             const Real mid = (o.x0 + o.x1) * 0.5;
             o.wx0 = o.wx1 = mid;
             o.sill = o.head = fh * 0.5;
@@ -1312,6 +1313,31 @@ std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params) {
 
 namespace {
 
+// THE STAIR'S STRETCH of the wall it climbs along: no window there, its flights would cross the panes. The rest of the
+// wall keeps its windows (the whole wall was blank: twenty metres of it, on a villa).
+static void blindAtStair(Face& fr, const InteriorLayout& il) {
+    const Real x = dot(il.stairFoot - Vec2(fr.bl.x, fr.bl.z), Vec2(fr.h.x, fr.h.z));
+    const Real way = dot(il.stairDir, Vec2(fr.h.x, fr.h.z)) >= 0 ? 1.0 : -1.0;
+    const Real end = x + way * (il.run + 1.0);
+    fr.blind0 = std::min(x, end) - 0.2;
+    fr.blind1 = std::max(x, end) + 0.2;
+}
+// Edge `e` of the ground storey, and of an upper one whose stair is `on` (runOn; null: none).
+static Face groundFace(const Poly2& plan, const BuildingParams& params, std::size_t e, Real y, Real h, std::size_t entranceEdge) {
+    Face fr = Face::ofEdge(plan, e, y, h);
+    if (params.openDoorway && e != entranceEdge && !params.curtainWall)
+        if (const InteriorLayout il = interiorLayout(plan, params, entranceEdge); il.hasStair && il.edge == e) {
+            blindAtStair(fr, il);
+            if (params.groundRetail) { fr.blind0 = 0; fr.blind1 = fr.width; }   // (a shop's shelves want that wall)
+        }
+    return fr;
+}
+static Face upperFace(const Poly2& plan, const StairRun* on, std::size_t e, Real y, Real h) {
+    Face fr = Face::ofEdge(plan, e, y, h);
+    if (on != nullptr && on->sides == plan.size() && on->il.edge == e) blindAtStair(fr, on->il);
+    return fr;
+}
+
 static FacadeMode groundModeFor(const Poly2& plan, const BuildingParams& params, std::size_t e,
                                 std::size_t entranceEdge) {
     if (e == entranceEdge && params.groundBays > 0) return FacadeMode::Solid;
@@ -1326,7 +1352,8 @@ static FacadeMode groundModeFor(const Poly2& plan, const BuildingParams& params,
         const InteriorLayout il = interiorLayout(plan, params, entranceEdge);
         // a campus hall's stair hugs its rear wall -- the one facing the quad: blank still, but with its quad door
         if (il.hasStair && e == il.edge)
-            return params.campus && params.backDoor && e == rearEdgeOf(plan, params) ? FacadeMode::StairDoor : FacadeMode::Solid;
+            return params.campus && params.backDoor && e == rearEdgeOf(plan, params) ? FacadeMode::StairDoor
+                 : params.solidFacade || params.curtainWall ? FacadeMode::Solid : FacadeMode::Residential;   // (its windows clear of the flight: groundFace)
     }
     if (mode == FacadeMode::Retail && params.retailStreetOnly) {
         const Vec2 a = plan[e], b = plan[(e + 1) % plan.size()];
@@ -2800,6 +2827,7 @@ static void emitBalconyRun(BuildingMesh& out, const Face& fr,
     const Real depth = 1.25, railH = 0.95;
     const Vec3 railCol(0.22, 0.23, 0.25);
     for (int b = 0; b < bays; ++b) {
+        if (fr.blind1 > fr.blind0 && b * bw < fr.blind1 && (b + 1) * bw > fr.blind0) continue;   // (no window behind it)
         const Real cx = (b + 0.5) * bw;
         emitBox(out, Scope{fr.at(cx - w * 0.5, -0.07), {fr.h, up, fr.n},
                            Vec3(w, 0.14, depth)},
@@ -2816,19 +2844,60 @@ static void emitBalconyRun(BuildingMesh& out, const Face& fr,
     }
 }
 
+// The kit's name of the building's own wall material (kitPartNamed reads it back).
+static const char* kitWallName(PartId part) {
+    switch (part) {
+        case PartId::Brick: return "brick";
+        case PartId::Stucco: return "stucco";
+        case PartId::Concrete: return "concrete";
+        case PartId::Siding: return "siding";
+        case PartId::Metal: return "sheet";
+        default: return "wall";
+    }
+}
+// The building's look, one number for all of its pieces: a kit reads its style and its paint off it.
+static int kitLook(const BuildingParams& p) { return static_cast<int>((p.seed ^ (p.seed >> 11)) % 20u); }
+
+// (one piece for every bay of one size)
+static Real kitMm(Real v) { return std::round(v * 1000.0) / 1000.0; }
+// What every piece of a building's kit is told: its look, its wall's material and its colours.
+static nlohmann::json kitDress(const BuildingParams& p, const Vec3& wallColor) {
+    nlohmann::json args = {{"look", kitLook(p)}, {"wall", kitWallName(p.wallPart)},
+                           {"color", {kitMm(wallColor.x), kitMm(wallColor.y), kitMm(wallColor.z)}},
+                           {"trim", {kitMm(p.trimColor.x), kitMm(p.trimColor.y), kitMm(p.trimColor.z)}}};
+    if (const KitLook* look = kitLookFor(p); look != nullptr) {
+        args["style"] = look->style;
+        if (!look->roofs.empty()) {
+            const Vec3 c = kitColour(look->roofs, p.seed, 3);
+            args["roof"] = {kitMm(c.x), kitMm(c.y), kitMm(c.z)};
+        }
+    }
+    return args;
+}
+
+static Real entranceDoorX(const Face& fr, const BuildingParams& p) {
+    for (const BayOpening& o : facadeLayout(fr, FacadeMode::Entrance, p).open)
+        if (o.entrance && !o.shopDoor) return (o.x0 + o.x1) * 0.5;
+    return fr.width * 0.5;
+}
 // PORCH: the covered timber entrance — platform + steps, corner posts, and a
 // flat canopy with a fascia board — centred on the door (bungalow/craftsman).
 static void emitPorch(BuildingMesh& out, const Face& fr,
-                      const BuildingParams& p) {
+                      const BuildingParams& p, const Vec3& wallColor, Real cx) {
     const Vec3 up(0, 1, 0);
-    const Real w = std::min(fr.width - 0.8, Real(4.6));
+    const Real w = std::min(2 * std::min(cx, fr.width - cx) - 0.4, Real(4.6));   // (as wide either side of the door)
     if (w < 2.2) return;
     const Real depth = 1.9, platH = 0.28;
     const Real roofY = std::min(fr.height - 0.3, Real(2.75));
-    const Real cx = fr.width * 0.5;
     const Vec3 wood = materialFor(PartId::Wood, p.wallColor).albedo;
     emitEntranceSteps(out, fr, cx, w, platH, depth, PartId::Concrete,
                       p.trimColor * 0.9, p.entranceDropBelow);
+    if (const FacadeKit* kit = facadeKit(p.facadeKit); kit != nullptr && !kit->porch.empty()) {
+        nlohmann::json args = kitDress(p, wallColor);
+        args.update({{"w", kitMm(w)}, {"depth", kitMm(depth)}, {"plat", kitMm(platH)}, {"top", kitMm(roofY)}, {"wall_top", kitMm(fr.height)}});
+        appendKitPiece(out, kit->porch, args, kitFrameOf(fr, cx - w * 0.5));
+        return;
+    }
     const int posts = w > 3.6 ? 3 : 2;
     for (int i = 0; i < posts; ++i) {
         const Real x = cx - w * 0.5 + 0.12 + (w - 0.38) * (Real(i) / (posts - 1));
@@ -4339,6 +4408,7 @@ InteriorLayout interiorLayout(const Poly2& planIn, const BuildingParams& params,
                               std::size_t entranceEdge) {
     Poly2 plan = planIn;
     if (plan.size() < 3 || params.bigBox >= 6) return {};
+    if (params.floors <= 0 && params.residential && !params.groundRetail) return {};   // (a one-storey house: nothing to climb to)
     ensureCCW(plan);
     // A building with a CORE climbs by its stairwells: no straight stair, no
     // well (the core's shafts are the holes — coreSlabHoles).
@@ -4488,6 +4558,16 @@ std::vector<LobbyPiece> lobbyDressing(const Poly2& plan, std::size_t entranceEdg
 // racks of clothes), and across the back the STOCKROOM behind a wall with two doors. Rooms carry the trade:
 // Shop styles 7-10 the chain's floor (7 + chain - 1), 11 the checkouts, 12 the stockroom.
 static std::vector<ShopFront> mallLevelFronts(const Poly2& plan, const BuildingParams& params, int k);   // (after mallLevel)
+
+Vec2 entranceDoorAt(const Poly2& planIn, const BuildingParams& params) {
+    Poly2 plan = planIn;
+    ensureCCW(plan);
+    const std::size_t e = entranceEdgeFor(plan, params);
+    if (e >= plan.size()) return centroid(plan);
+    const Face fr = Face::ofEdge(plan, e, 0, params.groundHeight);
+    const Vec3 at = fr.at(entranceDoorX(fr, params), 0);
+    return Vec2(at.x, at.z);
+}
 
 std::vector<ShopFront> shopFrontsOf(const Poly2& planIn, const BuildingParams& params) {
     std::vector<ShopFront> out;
@@ -5344,7 +5424,7 @@ std::vector<ShopRoomRect> shopRoomsOf(const Poly2& planIn, const BuildingParams&
 // upper storeys' as the inner wall reads them (the pilaster-less copy), a curtain wall's glass above its spandrel the
 // whole face along. Each span lies on the inner face, `inset` in from the plan edge, where a room's side is.
 std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams& params, int storey, Real y0, Real h,
-                                        std::size_t entranceEdge) {
+                                        std::size_t entranceEdge, const StairRun* on) {
     std::vector<WallOpening> out;
     if (mechanicalStorey(params, storey)) return out;
     const Real inset = interiorInset(params);
@@ -5352,7 +5432,8 @@ std::vector<WallOpening> storeyOpenings(const Poly2& splan, const BuildingParams
     upperP.pilasters = false;
     const FacadeMode upMode = params.solidFacade ? FacadeMode::Solid : FacadeMode::Residential;
     for (std::size_t e = 0; e < splan.size(); ++e) {
-        const Face fr = Face::ofEdge(splan, e, y0, h);
+        const Face fr = storey == 0 ? groundFace(splan, params, e, y0, h, entranceEdge)
+                                    : upperFace(splan, params.openDoorway ? on : nullptr, e, y0, h);
         if (fr.width < 1e-6) continue;
         auto at = [&](Real x) { const Vec3 p = fr.at(x, 0) + fr.n * -inset; return Vec2(p.x, p.z); };
         {   // A WIDE OPENING in a party wall (ADR-0180): the run is a doorway, floor to ceiling, kept clear
@@ -5593,7 +5674,9 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
     // ...and a one-storey CIVIC HALL is its hall: a church's nave, a cinema, a market hall (room_plan.cpp hallPlan)
     const bool hallOnly = storeys.size() == 1 && (params.civicRooms == 7 || params.civicRooms == 8 || params.civicRooms == 14 ||
                                                   params.civicRooms == kGarageCivicRooms);   // (and a house's garage)
-    if (storeys.size() < 2 && !params.bigBox && !shopsOnly && !hallOnly) return out;
+    // ...and a one-storey HOUSE is the whole home (a bungalow, a ranch house)
+    const bool homeOnly = storeys.size() == 1 && params.residential && !params.groundRetail;
+    if (storeys.size() < 2 && !params.bigBox && !shopsOnly && !hallOnly && !homeOnly) return out;
     // The core (M5) and the storey window [kA, kB).
     const CorePlan core = coreFor(plan, params, entranceEdge);
     const int nS = static_cast<int>(storeys.size());
@@ -5768,7 +5851,7 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
             ceilingIn = &storeys[k + 1].plan;
         for (std::size_t e = 0; e < spk.plan.size(); ++e) {
             const Face fr = ceilingIn ? Face::ofEdgeRuled(spk.plan, *ceilingIn, e, baseY + spk.y0, spk.h)
-                                          : Face::ofEdge(spk.plan, e, baseY + spk.y0, spk.h);
+                                          : upperFace(spk.plan, params.openDoorway ? runOn(runs, ki) : nullptr, e, baseY + spk.y0, spk.h);
             if (partyEdge(spk.plan, params, e, static_cast<int>(k))) {   // the party wall: painted plaster, no windows
                 emitInsetSkin(out, spk.plan, e, baseY + spk.y0, spk.h,
                               interiorInset(params), interiorPaintFor(params), false);
@@ -6000,7 +6083,7 @@ BuildingMesh growInterior(const Poly2& planIn, const BuildingParams& params,
         RoomPlan rp = storeyRooms(plan, params, baseY, storeys, ki, core, runs, entranceEdge).rp;
         // (RT_FURNITURE_BLIND_OPENINGS=1: the A/B -- furnished as before the outside doors and windows were known)
         static const bool blindOpenings = std::getenv("RT_FURNITURE_BLIND_OPENINGS") != nullptr;
-        if (!blindOpenings) rp.openings = storeyOpenings(spk.plan, params, ki, baseY + spk.y0, spk.h, entranceEdge);
+        if (!blindOpenings) rp.openings = storeyOpenings(spk.plan, params, ki, baseY + spk.y0, spk.h, entranceEdge, runOn(runs, ki));
         if (std::getenv("RT_ROOMS_DEBUG")) {   // what this storey was laid as: its rooms by kind
             std::map<std::string, int> kinds;
             for (const Room& room : rp.rooms) ++kinds[cellUseName(room.kind)];
@@ -6754,31 +6837,6 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
     return true;
 }
 
-// The kit's name of the building's own wall material (kitPartNamed reads it back).
-static const char* kitWallName(PartId part) {
-    switch (part) {
-        case PartId::Brick: return "brick";
-        case PartId::Stucco: return "stucco";
-        case PartId::Concrete: return "concrete";
-        case PartId::Siding: return "siding";
-        case PartId::Metal: return "sheet";
-        default: return "wall";
-    }
-}
-// The building's look, one number for all of its pieces: a kit reads its style and its paint off it.
-static int kitLook(const BuildingParams& p) { return static_cast<int>((p.seed ^ (p.seed >> 11)) % 20u); }
-
-// (one piece for every bay of one size)
-static Real kitMm(Real v) { return std::round(v * 1000.0) / 1000.0; }
-// What every piece of a building's kit is told: its look, its wall's material and its colours.
-static nlohmann::json kitDress(const BuildingParams& p, const Vec3& wallColor) {
-    nlohmann::json args = {{"look", kitLook(p)}, {"wall", kitWallName(p.wallPart)},
-                           {"color", {kitMm(wallColor.x), kitMm(wallColor.y), kitMm(wallColor.z)}},
-                           {"trim", {kitMm(p.trimColor.x), kitMm(p.trimColor.y), kitMm(p.trimColor.z)}}};
-    if (const KitLook* look = kitLookFor(p); look != nullptr) args["style"] = look->style;
-    return args;
-}
-
 // ONE FACE OF ONE STOREY IN A FACADE KIT (facade_kit.h): the layout's bays, each the kit's piece at its exact size. The
 // grammar keeps what the rest of the engine reads: the panes (lit at night, a room behind them) and the door's place.
 static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, const BuildingParams& p, const FacadeKit& kit,
@@ -6805,12 +6863,12 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
                                {"left", kitMm(leftEnd ? ks.mitreLeft : 0)}, {"right", kitMm(rightEnd ? ks.mitreRight : 0)},
                                {"variant", static_cast<int>(positionHash(fr.at((o.x0 + o.x1) * 0.5, 0)) % 4u)}});
         appendKitPiece(out, kit.bay, args, kitFrameOf(fr, fr.width - o.x1));
+        if (blank) continue;
         if (o.entrance) {
             out.attaches.push_back({fr.at((o.wx0 + o.wx1) * 0.5, 0), fr.n,
                                     o.shopDoor ? "shopdoor" : o.backDoor ? "backdoor" : "entrance", o.wx1 - o.wx0, o.head});
             continue;
         }
-        if (blank) continue;
         const bool lit = litWindow(fr.at(o.wx0, o.sill));
         RenderMesh& pane = lit ? glassLit : glass;
         const std::size_t v0 = pane.vertices.size();
@@ -7004,13 +7062,10 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         }
         FacadeMode mode = groundModeFor(plan, params, i, entranceEdge);
         (void)groundMode;
-        // The stairwell hugs one wall; ANY window there reads wrong from
-        // both sides -- Solid mode's clerestory strip included (device:
-        // "the wall along which the stairwell was still had windows"). The
-        // stair edge gets a TRUE blank wall: plain quads both sides, no
-        // opening layout at all.
+        // The stairwell hugs one wall; a window across its flights reads wrong from both sides, so its stretch of that wall
+        // is blind (groundFace). A curtain wall's stair stands against a blank one.
         bool stairEdge = false;
-        if (full && params.openDoorway && i != entranceEdge) {
+        if (full && params.openDoorway && params.curtainWall && i != entranceEdge) {
             const InteriorLayout ilw =
                 interiorLayout(plan, params, entranceEdge);
             stairEdge = ilw.hasStair && i == ilw.edge;
@@ -7044,13 +7099,13 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         if (kit != nullptr) {
             KitStorey ks{0, params.floors + 1, 0, 0, full, clearLobby};
             kitMitres(plan, i, ks.mitreLeft, ks.mitreRight);
-            emitKitFace(out, Face::ofEdge(plan, i, y, gh), mode, params, *kit, wallColor, ks);
+            emitKitFace(out, groundFace(plan, params, i, y, gh, entranceEdge), mode, params, *kit, wallColor, ks);
         } else if (params.curtainWall && mode != FacadeMode::Entrance && mode != FacadeMode::Retail)
             emitCurtainWallRect(out, Face::ofEdge(plan, i, y, gh), wallColor, detail, clearLobby, curtainStyleOf(params));
         else if (full)
-            emitFacadeRect(out, Face::ofEdge(plan, i, y, gh), mode, params, wallColor, clearLobby);
+            emitFacadeRect(out, groundFace(plan, params, i, y, gh, entranceEdge), mode, params, wallColor, clearLobby);
         else
-            emitFlatFacadeRect(out, Face::ofEdge(plan, i, y, gh), mode, params, wallColor);
+            emitFlatFacadeRect(out, groundFace(plan, params, i, y, gh, entranceEdge), mode, params, wallColor);
         // THE SHOP SIGNS: over every shop on a storefront edge, a fascia board -- a dark backing, a lit face in
         // the trade's colour (it glows at night), and a line of letter blocks up close.
         if (mode == FacadeMode::Retail || mode == FacadeMode::Entrance) {
@@ -7093,7 +7148,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         // with an inner face at -wallThickness so the room reads as a room,
         // not as a view through to the sky.
         if (full && params.openDoorway) {
-            const Face ifr = Face::ofEdge(plan, i, y, gh);
+            const Face ifr = groundFace(plan, params, i, y, gh, entranceEdge);
             if (params.curtainWall && mode != FacadeMode::Entrance && mode != FacadeMode::Retail) {
                 emitInsetSkin(out, plan, i, y, gh, interiorInset(params),
                               Vec3(1, 1, 1), false, PartId::GlassClear);
@@ -7127,7 +7182,8 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
     // The covered timber PORCH (bungalow/craftsman) — brings its own platform
     // and steps, so it replaces the classical entrance elements.
     if (full && params.porch) {
-        emitPorch(out, Face::ofEdge(plan, entranceEdge, y, gh), params);
+        const Face pfr = Face::ofEdge(plan, entranceEdge, y, gh);
+        emitPorch(out, pfr, params, wallColor, entranceDoorX(pfr, params));
     } else
     // CLASSICAL entrance elements on the street face: a portico (colonnade +
     // entablature + pediment over porch steps) or bare entrance steps.
@@ -7136,10 +7192,13 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         if (params.portico > 0 && efr.width > 7.0)
             emitPortico(out, efr, params, params.portico, params.trimColor);
         else
-            emitEntranceSteps(out, efr, efr.width * 0.5,
-                              std::min(efr.width * 0.5, Real(5.0)), 0.4, 1.4,
-                              PartId::Concrete, params.trimColor * 0.92,
-                              params.entranceDropBelow);
+{
+            // under the door, and a house's no wider than its door wants (they ran half the front, five metres of them)
+            const Real cx = entranceDoorX(efr, params);
+            const bool home = params.residential && !params.groundRetail && params.floors <= 2;
+            emitEntranceSteps(out, efr, cx, std::min({efr.width * 0.5, 2 * std::min(cx, efr.width - cx), home ? Real(2.4) : Real(5.0)}),
+                              0.4, 1.4, PartId::Concrete, params.trimColor * 0.92, params.entranceDropBelow);
+        }
     }
     emitPlanSlab(out, plan, y + 0.05, 0.1, PartId::Ground,
                  materialFor(PartId::Ground, wallColor).albedo);
@@ -7345,6 +7404,8 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         }
         ruledUp = ceiling != nullptr;
         auto edgeFace = [&](std::size_t e) { return ceiling ? Face::ofEdgeRuled(cur, *ceiling, e, y, fh) : Face::ofEdge(cur, e, y, fh); };
+        const StairRun* stairOn = params.openDoorway ? runOn(stairs, i + 1) : nullptr;
+        auto wallFace = [&](std::size_t e) { return upperFace(cur, stairOn, e, y, fh); };   // (blind where the stair climbs)
         const bool plant = mechanicalStorey(params, i + 1);
         for (std::size_t e = 0; e < cur.size(); ++e) {
             if (plant) {
@@ -7375,44 +7436,18 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                 if (drawn) continue;
             }
             if (kit != nullptr && !params.curtainWall) {
-                const StairRun* sr = params.openDoorway ? runOn(stairs, i + 1) : nullptr;
-                if (!(sr && sr->sides == cur.size() && e == sr->il.edge)) {   // (not the stair's blank wall: below)
-                    KitStorey ks{i + 1, params.floors + 1, 0, 0, full, false};
-                    kitMitres(cur, e, ks.mitreLeft, ks.mitreRight);
-                    emitKitFace(out, Face::ofEdge(cur, e, y, fh), FacadeMode::Residential, upper, *kit, wallColor, ks);
-                    continue;
-                }
+                KitStorey ks{i + 1, params.floors + 1, 0, 0, full, false};
+                kitMitres(cur, e, ks.mitreLeft, ks.mitreRight);
+                emitKitFace(out, wallFace(e), FacadeMode::Residential, upper, *kit, wallColor, ks);
+                continue;
             }
             if (params.curtainWall)
                 emitCurtainWallRect(out, edgeFace(e), wallColor,
                                     detail, false, curtainStyleOf(params));
-            else if (full) {
-                // the stair's blank wall on this storey: the run that owns it (the ground's, or one moved inboard)
-                bool stairEdgeU = false;
-                if (params.openDoorway) {
-                    const StairRun* sr = runOn(stairs, i + 1);
-                    stairEdgeU = sr && sr->sides == cur.size() && e == sr->il.edge;
-                }
-                if (stairEdgeU) {
-                    const Face bfr = Face::ofEdge(cur, e, y, fh);
-                    RenderMesh bw;
-                    MeshBuilder::emitQuad(bw, bfr.at(0, 0), bfr.at(bfr.width, 0),
-                             bfr.at(bfr.width, bfr.height),
-                             bfr.at(0, bfr.height), bfr.n, wallColor);
-                    appendToPart(out, params.wallPart, bw);
-                } else {
-                    emitFacadeRect(out, Face::ofEdge(cur, e, y, fh),
-                                   params.solidFacade
-                                       ? FacadeMode::Solid
-                                       : FacadeMode::Residential,
-                                   upper, wallColor);
-                }
-            }
+            else if (full)
+                emitFacadeRect(out, wallFace(e), params.solidFacade ? FacadeMode::Solid : FacadeMode::Residential, upper, wallColor);
             else
-                emitFlatFacadeRect(out, Face::ofEdge(cur, e, y, fh),
-                                   params.solidFacade ? FacadeMode::Solid
-                                                      : FacadeMode::Residential,
-                                   upper, wallColor);
+                emitFlatFacadeRect(out, wallFace(e), params.solidFacade ? FacadeMode::Solid : FacadeMode::Residential, upper, wallColor);
             // BALCONIES on street-facing edges, second storey and up.
             if (full && params.balconies && !params.curtainWall &&
                 !params.solidFacade && i >= 1) {
@@ -7423,7 +7458,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                     Vec2 nrm(d.y / len, -d.x / len);
                     if (nrm.x * params.faceDir.x + nrm.y * params.faceDir.z >
                         0.3)
-                        emitBalconyRun(out, Face::ofEdge(cur, e, y, fh), params);
+                        emitBalconyRun(out, wallFace(e), params);
                 }
             }
         }
@@ -7474,9 +7509,19 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                 Real left = 0, right = 0;
                 kitMitres(pr.walls, e, left, right);
                 nlohmann::json args = kitDress(params, wallColor);
-                args.update({{"w", kitMm(cf.width)}, {"pitch", kitMm(pr.pitch)}, {"over", kitMm(pr.eave[e])},
+                args.update({{"w", kitMm(cf.width)}, {"pitch", kitMm(pr.pitch)}, {"over", kitMm(pr.eave[e])}, {"drop", kitMm(y - baseY)},
                              {"left", kitMm(left)}, {"right", kitMm(right)}, {"full", full}});
                 appendKitPiece(out, kit->eaves, args, kitFrameOf(cf));
+            }
+        if (kit != nullptr && !kit->gable.empty())   // the triangle of wall at each open end
+            for (std::size_t e = 0; e < pr.eave.size(); ++e) {
+                if (pr.eave[e] >= 0.1 || partyEdge(pr.walls, params, e)) continue;
+                const Face cf = Face::ofEdge(pr.walls, e, y, 1.0);
+                Real left = 0, right = 0;
+                kitMitres(pr.walls, e, left, right);
+                nlohmann::json args = kitDress(params, wallColor);
+                args.update({{"w", kitMm(cf.width)}, {"pitch", kitMm(pr.pitch)}, {"over", 0.4}, {"left", kitMm(left)}, {"right", kitMm(right)}, {"full", full}});
+                appendKitPiece(out, kit->gable, args, kitFrameOf(cf));
             }
         const Real rise = pr.rise, rh = pr.halfRidge;
         const Vec3 up(0, 1, 0), C(pr.mid.x, y, pr.mid.y), r3(pr.along.x, 0, pr.along.y), f3(-pr.along.y, 0, pr.along.x);
@@ -7517,7 +7562,8 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         const bool roofExit = full && ecore.valid && coreReachesRoof(params);
         if (roofExit) {
             RenderMesh slab;
-            MeshBuilder::emitPlanPrism(slab, cur, coreRoofHoles(ecore), y - 0.15, y + 0.05,
+            const Poly2 deck = params.parapet > 0 ? offsetPlan(cur, 0.06) : cur;
+            MeshBuilder::emitPlanPrism(slab, deck.size() == cur.size() ? deck : cur, coreRoofHoles(ecore), y - 0.15, y + 0.05,
                                        roofDeckColour(params));
             appendToPart(out, PartId::Roof, slab);
             CoreMeshes bk;
@@ -7526,7 +7572,9 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             appendToPart(out, kit != nullptr ? params.wallPart : PartId::Trim, bk.shell);
             appendToPart(out, PartId::Roof, bk.lid);
         } else {
-            emitPlanSlab(out, cur, y + 0.05, 0.2, PartId::Roof,
+            // (behind the parapet: at the plan's own edge its rim showed through the wall as a ragged dark strip)
+            const Poly2 deck = params.parapet > 0 ? offsetPlan(cur, 0.06) : cur;
+            emitPlanSlab(out, deck.size() == cur.size() ? deck : cur, y + 0.05, 0.2, PartId::Roof,
                          roofDeckColour(params));
         }
         if (params.parapet > 0) {
@@ -7534,7 +7582,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             // brick parapet) with a trim coping; glass/solid facades keep the
             // whole lip in trim so the ring doesn't read as floating cladding.
             const bool plainLip = params.curtainWall || params.solidFacade;
-            emitPlanParapet(out, cur, y + 0.05, params.parapet,
+            emitPlanParapet(out, cur, y, params.parapet + 0.05,
                             plainLip ? materialFor(PartId::Trim, wallColor).albedo
                                      : wallColor,
                             plainLip ? PartId::Trim : params.wallPart,

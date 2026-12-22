@@ -52,6 +52,8 @@ KitBook readBook() {
         k.bay = j.value("bay", std::string());
         k.crown = j.value("crown", std::string());
         k.eaves = j.value("eaves", std::string());
+        k.gable = j.value("gable", std::string());
+        k.porch = j.value("porch", std::string());
         if (j.contains("looks"))
             for (const nlohmann::json& l : j["looks"]) {
                 static const std::map<std::string, int> kHeads = {{"flat", 0}, {"segmental", 1}, {"round", 2}};
@@ -60,7 +62,9 @@ KitBook readBook() {
                 const auto head = kHeads.find(l.value("head", std::string()));
                 look.head = head == kHeads.end() ? -1 : head->second;
                 look.course = l.value("course", true);
-                look.render = l.value("render", false);
+                static const std::map<std::string, PartId> kWalls = {{"stucco", PartId::Stucco}, {"siding", PartId::Siding}, {"wall", PartId::Wall}};
+                const auto wall = kWalls.find(l.value("wall", std::string()));
+                look.wall = wall == kWalls.end() ? -1 : static_cast<int>(wall->second);
                 look.walls = coloursOf(l, "walls");
                 look.trims = coloursOf(l, "trims");
                 look.roofs = coloursOf(l, "roofs");
@@ -118,7 +122,7 @@ PartId kitPartNamed(const std::string& material, bool indoors) {
     const std::string& name = fin == finishes.end() ? material : fin->second;
     static const std::map<std::string, PartId> parts = {
         {"brick", PartId::Brick}, {"wall", PartId::Wall}, {"stucco", PartId::Stucco}, {"siding", PartId::Siding}, {"sheet", PartId::Metal}, {"trim", PartId::Trim}, {"detail", PartId::Detail},
-        {"concrete", PartId::Concrete}, {"roof", PartId::Roof}, {"door", PartId::Door}, {"wood", PartId::FurnitureWood},
+        {"concrete", PartId::Concrete}, {"roof", PartId::Roof}, {"shingle", PartId::Shingle}, {"door", PartId::Door}, {"wood", PartId::FurnitureWood},
         {"metal", PartId::FurnitureMetal}, {"lit", PartId::LitBand}, {"glass", PartId::GlassClear}, {"pane", PartId::Glass}};
     if (!indoors && name == "wood") return PartId::Wood;
     if (!indoors && name == "metal") return PartId::Detail;
@@ -152,9 +156,8 @@ void dressInKit(BuildingParams& p) {
     if (look == nullptr) return;
     if (look->head >= 0) p.window.head = static_cast<OpeningStyle::Head>(look->head);
     if (!look->course) p.stringCourse = false;
-    if (look->render) p.wallPart = PartId::Stucco;
-    const bool plastered = p.wallPart == PartId::Stucco || p.wallPart == PartId::Wall;
-    if (plastered && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
+    if (look->wall >= 0 && p.wallPart != PartId::Brick) p.wallPart = static_cast<PartId>(look->wall);
+    if (p.wallPart != PartId::Brick && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
     if (!look->trims.empty()) p.trimColor = kitColour(look->trims, p.seed, 2);
 }
 

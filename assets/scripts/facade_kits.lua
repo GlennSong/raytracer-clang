@@ -8,10 +8,11 @@
 -- bay            the piece for one bay of one storey: the whole wall of it, its opening, frame and trim
 -- crown          the piece along one roof edge
 -- eaves          the piece along one wall under a pitched roof's eaves
+-- gable          the piece on the triangle of wall at a pitched roof's end;  porch  the one on a porch's platform
 -- looks          the ways its buildings can look, each building one of them by its seed: `style` (told to every piece),
 --                `head` of the upper windows (flat, segmental, round), `course` (false: no moulded band over the street storey),
---                `render` (walls rendered whatever the recipe picked),
---                and the colours it picks from: `walls` (render and plaster; brick keeps its own), `trims`, `roofs` (tiles)
+--                `wall` (stucco, siding or wall, unless the recipe picked brick),
+--                and the colours it picks from: `walls` (brick keeps its own), `trims`, `roofs` (tiles)
 -- post, beam     the frame indoors: one post, and one beam (a girder or a joist)
 -- pier           metres of wall between two upper windows;  shop_pier  between two shopfronts
 -- sill, head_drop   an upper window's sill over its floor, and its head under the storey's top
@@ -36,7 +37,7 @@ return {
   -- The ordinary buildings of a town, in the wall material their recipe picks: four looks, a building one of them.
   -- Pairs of sash windows 1.6 m wide and about 1.85 m tall, less than two metres of wall between them.
   town_masonry = {
-    recipes = { "brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments" },
+    recipes = { "brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments", "rowhouses" },
     bay = "town_bay", crown = "town_crown",
     pier = 1.9, shop_pier = 0.44, sill = 0.80, head_drop = 0.55, window_max = 2.1, round_max = 1.15, by_storey = false,
   },
@@ -54,8 +55,50 @@ return {
         trims = { { 0.74, 0.69, 0.58 }, { 0.70, 0.66, 0.58 } }, roofs = { { 0.90, 0.58, 0.44 }, { 0.72, 0.72, 0.78 } } },
       { style = "plaster", course = false, head = "round", walls = { { 0.76, 0.56, 0.30 }, { 0.72, 0.42, 0.29 }, { 0.80, 0.74, 0.60 }, { 0.62, 0.60, 0.44 } },
         trims = { { 0.78, 0.72, 0.60 } }, roofs = { { 1.0, 0.56, 0.40 } } },
-      { style = "timber", course = false, head = "flat", render = true, walls = { { 0.82, 0.79, 0.70 }, { 0.80, 0.72, 0.54 }, { 0.74, 0.58, 0.40 }, { 0.70, 0.50, 0.40 } },
+      { style = "timber", course = false, head = "flat", wall = "stucco", walls = { { 0.82, 0.79, 0.70 }, { 0.80, 0.72, 0.54 }, { 0.74, 0.58, 0.40 }, { 0.70, 0.50, 0.40 } },
         trims = { { 0.62, 0.57, 0.48 } }, roofs = { { 0.90, 0.56, 0.42 }, { 0.80, 0.62, 0.50 } } },
+    },
+  },
+  -- Houses in their yards: painted siding, render or brick, white joinery, gutters and downpipes.
+  house = {
+    recipes = { "yard_house", "cottage", "duplex", "ranch_house" },
+    bay = "house_bay", eaves = "house_eaves", gable = "house_gable", crown = "town_crown",
+    pier = 2.2, sill = 0.85, head_drop = 0.50, window_max = 1.5, round_max = 1.1,
+    looks = {
+      { style = "colonial", course = false, head = "flat", wall = "siding",
+        walls = { { 0.84, 0.83, 0.78 }, { 0.46, 0.54, 0.60 }, { 0.80, 0.71, 0.49 }, { 0.56, 0.62, 0.53 }, { 0.22, 0.27, 0.33 } },
+        trims = { { 0.86, 0.85, 0.82 } }, roofs = { { 0.62, 0.62, 0.66 }, { 0.70, 0.62, 0.54 } } },
+      { style = "farm", course = false, head = "flat", wall = "siding",
+        walls = { { 0.85, 0.84, 0.80 }, { 0.40, 0.12, 0.09 }, { 0.58, 0.53, 0.45 }, { 0.30, 0.33, 0.34 }, { 0.66, 0.70, 0.66 } },
+        trims = { { 0.86, 0.85, 0.82 } }, roofs = { { 0.55, 0.56, 0.58 }, { 0.72, 0.60, 0.50 } } },
+      { style = "cottage", course = false, head = "flat", wall = "stucco",
+        walls = { { 0.83, 0.79, 0.69 }, { 0.80, 0.70, 0.52 }, { 0.76, 0.62, 0.53 }, { 0.70, 0.73, 0.68 } },
+        trims = { { 0.84, 0.82, 0.76 }, { 0.36, 0.27, 0.19 } }, roofs = { { 0.86, 0.60, 0.46 }, { 0.62, 0.64, 0.62 } } },
+    },
+  },
+  porch_house = {
+    recipes = { "bungalow", "craftsman_house" },
+    bay = "house_bay", eaves = "house_eaves", gable = "house_gable", porch = "house_porch", crown = "town_crown",
+    pier = 2.1, sill = 0.80, head_drop = 0.50, window_max = 1.5,
+    looks = {
+      { style = "craftsman", course = false, head = "flat", wall = "siding",
+        walls = { { 0.34, 0.37, 0.26 }, { 0.40, 0.30, 0.21 }, { 0.22, 0.30, 0.25 }, { 0.60, 0.47, 0.28 }, { 0.40, 0.46, 0.50 } },
+        trims = { { 0.80, 0.76, 0.66 }, { 0.84, 0.83, 0.80 } }, roofs = { { 0.60, 0.52, 0.45 }, { 0.52, 0.55, 0.50 } } },
+      { style = "farm", course = false, head = "flat", wall = "siding",
+        walls = { { 0.85, 0.84, 0.80 }, { 0.56, 0.62, 0.53 }, { 0.46, 0.54, 0.60 }, { 0.80, 0.71, 0.49 } },
+        trims = { { 0.86, 0.85, 0.82 } }, roofs = { { 0.58, 0.58, 0.62 }, { 0.72, 0.60, 0.50 } } },
+    },
+  },
+  -- A villa wears the old town's plaster and stone, with a garden round it.
+  villa = {
+    recipes = { "villa" },
+    bay = "oldtown_bay", eaves = "oldtown_eaves", crown = "town_crown",
+    pier = 2.3, sill = 0.60, head_drop = 0.62, window_max = 2.0, round_max = 1.2,
+    looks = {
+      { style = "plaster", course = false, head = "round", walls = { { 0.80, 0.73, 0.58 }, { 0.78, 0.60, 0.42 }, { 0.82, 0.79, 0.71 } },
+        trims = { { 0.78, 0.72, 0.60 } }, roofs = { { 1.0, 0.56, 0.40 } } },
+      { style = "stone", head = "flat", walls = { { 0.80, 0.76, 0.66 }, { 0.76, 0.66, 0.50 } },
+        trims = { { 0.76, 0.72, 0.62 } }, roofs = { { 0.90, 0.58, 0.44 }, { 0.70, 0.70, 0.76 } } },
     },
   },
 }

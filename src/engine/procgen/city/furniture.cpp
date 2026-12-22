@@ -585,7 +585,7 @@ struct ProgramRun {
             case FurnStep::Kind::Counter: {
                 const bool kitchen = st.pattern == "kitchen";
                 const Real wall = kitchen ? std::max(F.f.W, F.f.D) : F.f.W;
-                const int mods = std::clamp(static_cast<int>((wall - (kitchen ? 1.0 : 0.6)) / 0.6), 2, 6);
+                int mods = std::clamp(static_cast<int>((wall - (kitchen ? 1.0 : 0.6)) / 0.6), 2, 6);
                 const Piece base = pickOf(st.base, 0.6, st.d), sink = pickOf(st.sink, 0.6, st.d);
                 const Piece hob = st.hob.valid() ? pickOf(st.hob, 0.6, st.d) : Piece::Count;
                 const Piece tallU = st.tallUnit.valid() ? pickOf(st.tallUnit, 0.6, st.d) : Piece::Count;
@@ -594,8 +594,11 @@ struct ProgramRun {
                 prevPlaced = false;
                 // the run's base units may stand under a window (a sink under the kitchen window); the fridge tower
                 // and the wall cupboards keep off the glass, module by module
-                if (!F.place(mods * 0.6, st.d, sidesOf(st), p, st.tall, clear,
-                             std::max({F.heightOf(base), F.heightOf(sink), F.heightOf(hob)}))) return;
+                // THE LONGEST RUN THAT FITS: a small kitchen has a short one, never none (every house of 11 x 9 m or less
+                // had a kitchen with nothing in it: the run its size asked for did not clear the door)
+                const Real high = std::max({F.heightOf(base), F.heightOf(sink), F.heightOf(hob)});
+                while (!F.place(mods * 0.6, st.d, sidesOf(st), p, st.tall, clear, high))
+                    if (--mods < 2) return;
                 prevPlaced = true;
                 prevSide = p.side;
                 for (int i = 0; i < mods; ++i) {

@@ -85,12 +85,15 @@ furniture_rooms = {
 
   bedroom = {
     -- the bed, head to a wall, between two nightstands; a wardrobe on another wall
-    { wall = { 2.6, 2.12 }, sides = "long", ring_sides = { 1, 3, 0 },
-      set = {
-        { pick = { family = "storage", tags = { "bedroom" } }, x = 0.25, fit = { 0.5, 0.5 } },
-        { pick = { family = "sleeping", tags = { "bedroom" } }, x = 1.3 },
-        { pick = { family = "storage", tags = { "bedroom" } }, x = 2.35, fit = { 0.5, 0.5 } },
-      } },
+    -- (a small room: the bed alone; a smaller one still, a single)
+    { one_of = { { wall = { 2.6, 2.12 }, sides = "long", ring_sides = { 1, 3, 0 },
+        set = {
+          { pick = { family = "storage", tags = { "bedroom" } }, x = 0.25, fit = { 0.5, 0.5 } },
+          { pick = { family = "sleeping", tags = { "bedroom" } }, x = 1.3 },
+          { pick = { family = "storage", tags = { "bedroom" } }, x = 2.35, fit = { 0.5, 0.5 } },
+        } } },
+      fallback = { one_of = { { wall = { 1.7, 2.12 }, sides = { 1, 3, 2, 0 }, pick = { family = "sleeping", tags = { "bedroom" } } } },
+        fallback = { wall = { 1.1, 2.12 }, sides = { 1, 3, 2, 0 }, pick = "single_bed" } } },
     { wall = { 1.2, 0.6 }, sides = { 1, 3, 0, 2 }, tall = true, clear = 0.7, pick = { family = "storage", tags = { "bedroom" } } },
   },
 
