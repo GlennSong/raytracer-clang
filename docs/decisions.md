@@ -33905,3 +33905,49 @@ turning into blocks.
 
 **Not done.** Crouched walking is the walk with bent knees. Swimming is still worked out in code. Feet do not follow stairs.
 A walker knocked into deep water gets up on the river bed.
+
+## ADR-0768 — Nothing in a building is seen from behind; roofs that fit
+
+**Why.** Glenn found stairwell walls you could see through, a water tower with no bottom and roofs that covered their
+buildings oddly. Triangles here are drawn from one side only, so a wall with nothing on its other face is a hole.
+
+**How.**
+
+- **A test that looks** (`tests/test_see_through.cpp`): it stands where a player can stand (on stairs, landings, both sides of
+  doorways, roofs, under the tank, the street) in every recipe, looks 220 ways, and fails on faces seen from behind. It
+  found 1,889 in 3.5 million looks. About 190 are left, a ray here and there along a joint, most on the twisted towers and
+  the parking garage.
+- **Closed:** the stairs' undersides and sides, floor edges poking through glass, the walls behind garage-door fronts.
+- **Pitched roofs fit the plan** (`pitchPlanOf`): each wall is an eave or a gable, and a wall shared with a neighbour is always
+  a gable. The old roof was one rectangle round the whole plan, and ran into the house next door.
+- **Flat roofs** have a covering with grain in it, in one of three colours by the building's seed, and small things on them:
+  vents, flues, split units, rooflights. Those and the water tower are `roof_things.lua` in a light form (`baked`), since
+  a city bakes thousands.
+
+## ADR-0769 — Fire escapes you can climb
+
+**Why.** Glenn: "The fire escapes aren't real and you can't climb them." They were never solid in the game. The code that
+made them so was under `#ifdef RT_ENABLE_PHYSICS` in a library that does not define it, so every build left it out without a
+word. The test passed because it built the solid shape itself.
+
+**How.** `FireEscapeSystem`, compiled with the other physics systems; the test climbs what that system makes. The escape was
+rebuilt as well: the old flight began beside the walkway with its steps already rising, so there was nowhere to step on.
+Now each floor has a balcony, with a landing at each end, and stairs of about 42 degrees between them. On a flat roof a ladder
+goes on from the top balcony.
+
+**Rule.** No `#ifdef RT_ENABLE_PHYSICS` in a file of `engine_core`: it is always off there.
+
+## ADR-0770 — A small building keeps its lifts at the side
+
+**Why.** Glenn: "elevators are always placed in the middle of the floor and that means the entire floor is unusable if the
+building isn't large."
+
+**How.** When the lifts, stairs and the corridor round them would take over 28% of the floor, they go against the wall away
+from the street (`sidePreset`), in a corner when it fits, by a party wall first. Up to six floors that is one stair and one
+lift. On a 20 x 20 m floor the widest clear square goes from 6 m to 13.5 m. The walls behind the shafts keep their windows
+and lose their shops: a shop door there would open onto a shaft. The main entrance and the back door still come first.
+
+Large floors keep the core in the middle. So does any building that steps in, tapers or twists, where a core against the top
+floor's wall would stand out in the floors below; and hospitals, whose wards ring it.
+
+A city already baked keeps its old shop fronts until its lots are baked again.

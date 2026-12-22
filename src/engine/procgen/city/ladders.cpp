@@ -10,8 +10,20 @@ namespace engine {
 bool roofLadderFor(const Poly2& planIn, const BuildingParams& params, Real baseY, Real roofY, LadderSpec& out) {
     if (planIn.size() < 3 || params.roofStyle != BuildingParams::RoofStyle::Flat) return false;
     // ONE WAY UP the back, never both (Glenn, 2026-10-13: "Buildings should have one or the other"): a building with a
-    // fire escape (attached, two to six storeys: the lot pass) climbs by it
-    if (params.fireEscape) return false;
+    // fire escape climbs by it, and its ladder is the last stretch, from the top balcony over the parapet
+    if (params.fireEscape && fireEscapeFits(planIn, params)) {
+        Vec3 at;
+        Vec2 n, rise;
+        if (!fireEscapeTop(planIn, params, baseY, at, n, rise) || roofY - at.y < 1.5 || roofY - at.y > 6.0) return false;
+        out.foot = Vec3(at.x + n.x * 0.20, at.y, at.z + n.y * 0.20);
+        out.out = n;
+        out.width = 0.46;
+        out.landY = roofY;
+        out.topY = roofY + 1.1;
+        out.exit = Vec3(at.x - n.x, roofY, at.z - n.y);
+        out.cage = false;
+        return true;
+    }
     if (params.floors < 1 || params.floors > 4 || params.curtainWall || params.bigBox || params.campus) return false;
     if (roofY - baseY < 3.0) return false;
     const uint32_t h = static_cast<uint32_t>(params.seed) * 2654435761u;

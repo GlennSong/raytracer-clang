@@ -124,6 +124,25 @@ TEST_CASE(facade_kit_frame_keeps_out_of_doors_and_furniture) {
 }
 
 // Two zones of an open floor can stand along one wall: each hangs its pictures, and none through another's.
+// WHAT A CITY BAKES ONTO ITS ROOFS stays light: thousands stand in a city, each in its building's own mesh.
+TEST_CASE(baked_roof_pieces_are_sound_and_light) {
+    const std::pair<const char*, long> kinds[] = {{"water_tower", 640}, {"vent", 130}, {"stack", 150}, {"condenser", 60}, {"skylight", 160}};
+    for (const auto& [kind, most] : kinds) {
+        BuildingMesh out;
+        CHECK(appendKitPiece(out, "roof_things", {{"kind", kind}, {"size", 1.0}, {"baked", true}}, KitFrame{}));
+        long tris = 0;
+        for (const RenderMesh& m : out.parts) {
+            const MeshAudit a = auditMesh(m);
+            CHECK(a.inward == 0);
+            CHECK(a.nonFinite == 0);
+            tris += static_cast<long>(m.indices.size() / 3);
+        }
+        std::printf("    %s: %ld triangles in %zu parts\n", kind, tris, out.parts.size());
+        CHECK(tris > 0);
+        CHECK(tris <= most);
+    }
+}
+
 TEST_CASE(open_floor_pictures_do_not_overlap) {
     const UseShippedRooms shipped;
     long pictures = 0;

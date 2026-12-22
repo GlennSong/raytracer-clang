@@ -1049,6 +1049,7 @@ add_executable(run_tests
     tests/test_regrade.cpp
     tests/test_earthwork.cpp
     tests/test_winding.cpp
+    tests/test_see_through.cpp
     tests/test_road_semantics.cpp
     tests/test_road_layers.cpp
     tests/test_road_offset.cpp
@@ -1330,6 +1331,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/systems/vehicle_system.cpp
         src/engine/systems/carry_system.cpp
         src/engine/systems/nature_collider_system.cpp   # trunk + rock colliders round the player (#55)
+        src/engine/systems/fire_escape_system.cpp   # the fire escapes near the player, solid
         src/engine/systems/footstep_system.cpp   # the player's feet, heard (#62/#63/#64)
         src/engine/systems/motion_audio_system.cpp   # the player's moves, heard: wind, grapple, canopy, boards
         src/apps/citysim/city_physics.cpp   # kinematic colliders for AI cars (needs Jolt)
@@ -1372,6 +1374,7 @@ if(RT_ENABLE_PHYSICS)
         src/engine/physics/physics_world.cpp
         src/engine/physics/jolt_job_adapter.cpp
         src/engine/systems/physics_system.cpp
+        src/engine/systems/fire_escape_system.cpp
         src/engine/locomotion.cpp
         src/engine/rope_line.cpp
         src/engine/riding.cpp

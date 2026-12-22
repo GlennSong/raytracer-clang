@@ -83,11 +83,17 @@ const KitBook& book() {
 }
 
 // The building part a kit's material becomes.
-PartId kitPartNamed(const std::string& name, bool indoors) {
+PartId kitPartNamed(const std::string& material, bool indoors) {
+    // (model_kit's finishes carry the furniture's names: the shared roof pieces are built with them)
+    static const std::map<std::string, std::string> finishes = {
+        {"furniture_wood", "wood"}, {"furniture_metal", "metal"}, {"lit_band", "lit"}, {"stone", "concrete"}, {"masonry", "brick"},
+        {"rubber", "detail"}, {"paint", "detail"}, {"screen", "pane"}};
+    const auto fin = finishes.find(material);
+    const std::string& name = fin == finishes.end() ? material : fin->second;
     static const std::map<std::string, PartId> parts = {
         {"brick", PartId::Brick}, {"wall", PartId::Wall}, {"trim", PartId::Trim}, {"detail", PartId::Detail},
         {"concrete", PartId::Concrete}, {"roof", PartId::Roof}, {"door", PartId::Door}, {"wood", PartId::FurnitureWood},
-        {"metal", PartId::FurnitureMetal}, {"lit", PartId::LitBand}, {"glass", PartId::GlassClear}};
+        {"metal", PartId::FurnitureMetal}, {"lit", PartId::LitBand}, {"glass", PartId::GlassClear}, {"pane", PartId::Glass}};
     if (!indoors && name == "wood") return PartId::Wood;
     if (!indoors && name == "metal") return PartId::Detail;
     const auto it = parts.find(name);

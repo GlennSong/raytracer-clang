@@ -286,6 +286,8 @@ inline int roomFittingOf(const char* name) {
 }
 
 struct BuildingParams;
+// The colour a building's flat roof is covered in, by its seed: tar and chippings, grey felt, or a pale membrane.
+Vec3 roofDeckColour(const BuildingParams& p);
 // How far inside the facade line the inner face of the outside wall is (the wall's depth).
 Real outsideWallDepth(const BuildingParams& p);
 
@@ -934,8 +936,12 @@ constexpr uint8_t kGarageCivicRooms = 18;
 inline bool bayTakesRollerDoor(const BuildingParams& p) { return p.civicRooms == kGarageCivicRooms; }
 std::size_t rearEdgeOf(const Poly2& plan, const BuildingParams& params);
 // A building's FIRE ESCAPE as a walker meets it: its treads, landings and rails, world space (empty: none). The
-// LadderSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.
+// FireEscapeSystem keeps it round the player, so the stair climbs whether the building's interior is streamed or not.
 RenderMesh fireEscapeCollider(const Poly2& plan, const BuildingParams& params, Real baseY);
+bool fireEscapeFits(const Poly2& plan, const BuildingParams& params);   // the rear wall has room for one (fireEscape set)
+// Where a ladder goes on from its top balcony: a point on the wall at that floor, the wall's outward normal, and the
+// way its flights rise along the wall. False: no fire escape.
+bool fireEscapeTop(const Poly2& plan, const BuildingParams& params, Real baseY, Vec3& at, Vec2& out, Vec2& rise);
 // A campus hall's door onto its quad (params.backDoor): the rear face's middle bay, or -- when the stair hugs that wall,
 // as it does in campus halls -- the bay a metre short of the flight's foot. Its centre on the wall and the wall's
 // outward normal; false when there is none. The facade and the floor plan both place it by this.

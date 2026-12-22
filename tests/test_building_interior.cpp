@@ -2,6 +2,8 @@
 // real character can climb — around the well, up the next flight — and the
 // build-on-approach / release-on-leave lifecycle. Walked, not asserted.
 #include "test_framework.h"
+#include "../src/engine/systems/fire_escape_system.h"
+#include <unordered_map>
 #include "../src/engine/asset_manager.h"
 #include "../src/engine/components.h"
 #include "../src/engine/mesh_uploader.h"
@@ -584,28 +586,21 @@ TEST_CASE(character_climbs_the_fire_escape_from_the_yard) {
     p.fireEscape = true;
     RenderMesh collider;
     growInterior(plan, p, 0.0, &collider);
-    // The escape's own collider (fireEscapeCollider): the ladder system's body round the player, resident or
-    // not, since 2026-10-13 -- the interior's collider no longer carries it. Merged here as the two bodies meet.
-    {
-        const RenderMesh escape = fireEscapeCollider(plan, p, 0.0);
-        const uint32_t s0 = static_cast<uint32_t>(collider.vertices.size());
-        collider.vertices.insert(collider.vertices.end(), escape.vertices.begin(), escape.vertices.end());
-        for (uint32_t ix : escape.indices) collider.indices.push_back(s0 + ix);
-    }
     const std::vector<StoreyPlan> st = storeyPlans(plan, p);
-    // The escape on the rear (z = -9) face: the back door takes the end bay (x -6..-2), the stair the rest --
-    // flights from x -1.8 to 4.9 in the outer strip (z -9.85..-10.55), landings along the wall (z -9.05..-9.85).
-    Real fx0 = 1e9, fx1 = -1e9;
-    for (const Vertex& v : collider.vertices)
-        if (v.position.z < -9.8 && v.position.z > -10.6 && v.position.y < 0.5) {
-            fx0 = std::min(fx0, v.position.x);
-        }
-    for (const Vertex& v : collider.vertices)
-        if (v.position.z < -9.8 && v.position.z > -10.6 && std::fabs(v.position.y - st[1].y0) < 0.05)
-            fx1 = std::max(fx1, v.position.x);
+    // (the escape's shape, only to find its ends; the solid one is the FireEscapeSystem's own, below)
+    const RenderMesh escape = fireEscapeCollider(plan, p, 0.0);
+    // The escape on the rear (z = -9) face: the back door takes the end bay (x -6..-2), the stair the rest -- flights in
+    // the outer strip (z -9.95..-10.80), balconies along the wall (z -9.05..-9.95).
+    Real fx0 = 1e9, fx1 = -1e9, bx0 = 1e9;   // the first step over the yard, the balconies' two ends
+    for (const Vertex& v : escape.vertices) {
+        if (v.position.z > -9.9 || v.position.z < -10.9) continue;
+        if (v.position.y > 0.1 && v.position.y < 0.5) fx0 = std::min(fx0, v.position.x);
+        if (std::fabs(v.position.y - st[1].y0) < 0.05) { fx1 = std::max(fx1, v.position.x); bx0 = std::min(bx0, v.position.x); }
+    }
     std::printf("    [escape] first flight foot x %.2f, platform end x %.2f, storeys at %.2f %.2f\n", fx0, fx1,
                 st[1].y0, st[2].y0);
-    CHECK(fx0 > -2.5 && fx0 < 0.0);
+    CHECK(fx0 > -2.5 && fx0 < 2.0);
+    CHECK(bx0 > -2.5 && bx0 < fx1 - 3.0);
 
     PhysicsWorld world;
     world.initialize();
@@ -621,7 +616,15 @@ TEST_CASE(character_climbs_the_fire_escape_from_the_yard) {
         idx.push_back(idx[i + 1]);
     }
     world.addMesh(verts, idx, Vec3(), 0.85);
-    const Real zo = -10.2, zi = -9.45;
+    // solid as the game makes it: the system's own work, from the building's record
+    CityBuildings city;
+    city.records.emplace_back();
+    city.records[0].plan = plan;
+    city.records[0].params = p;
+    std::unordered_map<std::size_t, uint64_t> escapes;
+    syncFireEscapes(world, city, Vec3(0, 1, -12), escapes);
+    CHECK(escapes.size() == 1 && escapes[0] != kNoEscape);
+    const Real zo = -10.37, zi = -9.5;
     CharacterId c = world.addCharacter(0.8, 0.3, Vec3(fx0 - 1.2, 1.2, zo));
     world.optimizeBroadPhase();
     walk(world, c, Vec3(), 60);
@@ -640,12 +643,13 @@ TEST_CASE(character_climbs_the_fire_escape_from_the_yard) {
     std::printf("    [escape] flight 1 end x=%.2f y=%.2f z=%.2f\n", pos.x, pos.y, pos.z);
     CHECK_APPROX(pos.y, st[1].y0 + 1.1, 0.25);
     walkTo(top, zi, 300);                 // onto the landing along the wall
-    walkTo(fx0 + 0.4, zi, 1200);          // back along it to the next flight's foot
+    walkTo(bx0 + 0.45, zi, 1200);          // back along it to the foot landing
     pos = world.characterPosition(c);
     std::printf("    [escape] landing 1 x=%.2f y=%.2f z=%.2f\n", pos.x, pos.y, pos.z);
     CHECK_APPROX(pos.y, st[1].y0 + 1.1, 0.25);
-    CHECK(pos.x < fx0 + 0.8);
-    walkTo(fx0 + 0.4, zo, 300);           // onto the flight
+    CHECK(pos.x < bx0 + 0.8);
+    walkTo(bx0 + 0.45, zo, 300);          // out onto it, before the first step
+    CHECK_APPROX(world.characterPosition(c).y, st[1].y0 + 1.1, 0.1);
     walkTo(top, zo, 1500);
     pos = world.characterPosition(c);
     std::printf("    [escape] flight 2 end x=%.2f y=%.2f z=%.2f\n", pos.x, pos.y, pos.z);

@@ -24,6 +24,7 @@ local a = params{
   size  = { 1.0, min = 0.5, max = 2.5 },       -- a scale on the kind's own size (hvac, water_tower, helipad, antenna)
   count = { 4, min = 1, max = 12, step = 1 },  -- solar
   wood  = kit.wood_names,
+  baked = false,                               -- true: the light form a city bakes into its buildings (water_tower, condenser, vent, stack, skylight)
 }
 local Z = a.size
 local GALV, DARK, WHITE = V(0.66, 0.68, 0.69), V(0.2, 0.21, 0.22), kit.WHITE * 0.9
@@ -55,7 +56,27 @@ local function louvres(x0, x1, y0, y1, z, col)        -- slats across a panel th
   for i = 1, n do c.tilted("metal", V((x0 + x1) / 2, y0 + (i - 0.5) * (y1 - y0) / n, z), V(x1 - x0, 0.012, 0.06), 0.0, 0.6, col) end
 end
 
-if a.kind == "hvac" then
+if a.baked and a.kind == "condenser" then
+  c.box("metal", V(0, 0.05, 0), V(0.9, 0.1, 0.46), 0.0, DARK, 1)
+  c.box("metal", V(0, 0.45, 0), V(0.9, 0.7, 0.36), 0.0, WHITE, 1)
+  c.box("rubber", V(-0.12, 0.45, 0.185), V(0.54, 0.54, 0.012), 0.0, DARK, 1)
+elseif a.baked and a.kind == "vent" then
+  c.box("metal", V(0, 0.1, 0), V(0.5, 0.2, 0.5), 0.0, GALV * 0.8, 1)
+  c.turned("metal", V(0, 0.2, 0), { { 0.15, 0 }, { 0.15, 0.25 }, { 0.26, 0.36 }, { 0.26, 0.5 }, { 0.12, 0.64 }, { 0, 0.66 } }, GALV, nil, 8)
+elseif a.baked and a.kind == "stack" then
+  c.box("metal", V(0, 0.15, 0), V(1.2, 0.3, 0.6), 0.0, GALV * 0.8, 1)
+  for _, x in ipairs{ -0.3, 0.3 } do
+    c.turned("metal", V(x, 0.3, 0), { { 0.16, 0 }, { 0.16, 2.0 }, { 0.28, 2.1 }, { 0, 2.26 } }, GALV, nil, 8)
+  end
+elseif a.baked and a.kind == "skylight" then
+  local W, D, R = 2.4, 1.4, 0.45
+  c.box("metal", V(0, 0.15, 0), V(W, 0.3, D), 0.0, GALV * 0.8, 1)
+  for _, s in ipairs{ -1, 1 } do
+    local ang = s * math.atan(R, D / 2)
+    c.mesh("screen", mesh.translate(mesh.rotate_x(mesh.box{ W - 0.1, 0.02, D / 2 + 0.12 }, ang), { 0, 0.29 + R / 2, s * D / 4 }), V(0.35, 0.42, 0.46))
+    for i = 0, 3 do c.mesh("metal", mesh.translate(mesh.rotate_x(mesh.box{ 0.05, 0.05, D / 2 + 0.12 }, ang), { -W / 2 + 0.05 + i * (W - 0.1) / 3, 0.3 + R / 2, s * D / 4 }), GALV) end
+  end
+elseif a.kind == "hvac" then
   local W, H, D = 3.2 * Z, 1.4 * Z, 1.6 * Z
   for _, z in ipairs{ -D / 2 + 0.1, D / 2 - 0.1 } do c.box("metal", V(0, 0.08, z), V(W + 0.2, 0.16, 0.1), 0.0, DARK, 1) end
   c.box("metal", V(0, 0.16 + H / 2, 0), V(W, H, D), 0.02, GALV, 1)
@@ -96,23 +117,34 @@ elseif a.kind == "cooling_tower" then
 elseif a.kind == "water_tower" then
   local R, TH, LEG = 1.5 * Z, 2.6 * Z, 3.0 * Z
   local wood = kit.wood(a.wood)
+  local lean = a.baked
+  local seg, side = lean and 12 or 20, lean and 3 or 4
   for i = 0, 3 do
     local t = i * math.pi / 2 + math.pi / 4
     local x, z = R * 0.8 * math.cos(t), R * 0.8 * math.sin(t)
     c.box("metal", V(x, LEG / 2, z), V(0.12, LEG, 0.12), 0.0, DARK, 1)
+    c.box("stone", V(x, 0.06, z), V(0.36, 0.12, 0.36), 0.0, V(0.6, 0.6, 0.58), 1)                                      -- its footing
     local t2 = t + math.pi / 2
     local x2, z2 = R * 0.8 * math.cos(t2), R * 0.8 * math.sin(t2)
-    c.rod("metal", V(x, 0.2, z), V(x2, LEG - 0.2, z2), 0.02, DARK, 4)                                                 -- the braces
-    c.rod("metal", V(x2, 0.2, z2), V(x, LEG - 0.2, z), 0.02, DARK, 4)
+    c.rod("metal", V(x, 0.2, z), V(x2, LEG - 0.2, z2), 0.02, DARK, side)                                              -- the braces
+    c.rod("metal", V(x2, 0.2, z2), V(x, LEG - 0.2, z), 0.02, DARK, side)
     c.rod("metal", V(x, LEG, z), V(x2, LEG, z2), 0.06, DARK, 4)
   end
-  c.turned("wood", V(0, LEG + 0.06, 0), { { 0, 0 }, { R, 0 }, { R * 0.96, TH }, { 0, TH } }, wood * 0.8, nil, 20)
-  for i = 0, 5 do c.turned("metal", V(0, LEG + 0.2 + i * (TH - 0.4) / 5, 0), { { R * (1 - 0.04 * i / 5) + 0.002, 0 }, { R * (1 - 0.04 * i / 5) + 0.02, 0.025 }, { R * (1 - 0.04 * i / 5) + 0.002, 0.05 } }, DARK, nil, 20) end
-  c.turned("wood", V(0, LEG + 0.06 + TH, 0), { { R * 1.08, 0 }, { 0, R * 0.7 } }, wood * 0.55, nil, 20)
-  c.mesh("metal", mesh.translate(kit.ball(0.08, 8), { 0, LEG + TH + R * 0.7 + 0.1, 0 }), DARK)
-  for _, x in ipairs{ -0.2, 0.2 } do c.rod("metal", V(x, 0, R + 0.08), V(x, LEG + TH, R + 0.08), 0.015, DARK, 4) end   -- the ladder
-  for i = 1, math.floor((LEG + TH) / 0.3) do c.rod("metal", V(-0.2, i * 0.3, R + 0.08), V(0.2, i * 0.3, R + 0.08), 0.01, DARK, 4) end
-  c.rod("metal", V(0, 0, 0), V(0, LEG, 0), 0.07, DARK, 8)                                                              -- the riser pipe
+  for i = -1, 1 do c.box("wood", V(0, LEG + 0.09, i * R * 0.62), V(R * 1.7, 0.16, 0.12), 0.0, wood * 0.6, 1) end        -- the joists it sits on
+  local TB = LEG + 0.17
+  c.turned("wood", V(0, TB, 0), { { 0, 0 }, { R, 0 }, { R * 0.96, TH }, { 0, TH } }, wood * 0.8, nil, seg)               -- the tank, its floor and all
+  local hoops = lean and 4 or 6
+  for i = 0, hoops - 1 do
+    local f = i / (hoops - 1)
+    local rr, y = R * (1 - 0.04 * f), TB + 0.16 + f * (TH - 0.4)
+    c.turned("metal", V(0, y, 0), { { rr + 0.002, 0 }, { rr + 0.02, 0.025 }, { rr + 0.002, 0.05 } }, DARK, nil, seg)
+  end
+  c.turned("wood", V(0, TB + TH - 0.02, 0), { { 0, 0 }, { R * 1.08, 0 }, { 0, R * 0.7 } }, wood * 0.55, nil, seg)       -- the roof, boarded under its eave
+  if not lean then c.mesh("metal", mesh.translate(kit.ball(0.08, 8), { 0, TB + TH + R * 0.7 + 0.04, 0 }), DARK) end
+  for _, x in ipairs{ -0.2, 0.2 } do c.rod("metal", V(x, 0, R + 0.08), V(x, TB + TH, R + 0.08), 0.015, DARK, side) end   -- the ladder
+  local rung = lean and 0.42 or 0.3
+  for i = 1, math.floor((TB + TH) / rung) do c.rod("metal", V(-0.2, i * rung, R + 0.08), V(0.2, i * rung, R + 0.08), 0.01, DARK, side) end
+  c.rod("metal", V(0, 0, 0), V(0, TB, 0), 0.07, DARK, lean and 6 or 8)                                                 -- the riser pipe
   m:shape("tank", { box = { 2 * R, TH + R * 0.7, 2 * R }, pos = { 0, LEG + (TH + R * 0.7) / 2, 0 } })
   m:shape("stand", { box = { R * 1.4, LEG, R * 1.4 }, pos = { 0, LEG / 2, 0 } })
 elseif a.kind == "water_tank" then

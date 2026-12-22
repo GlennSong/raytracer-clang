@@ -15,6 +15,7 @@
 #include "../engine/systems/teleport_system.h"
 #include "../engine/systems/building_interior_system.h"
 #include "../engine/systems/door_system.h"
+#include "../engine/systems/fire_escape_system.h"
 #include "../engine/systems/ladder_system.h"
 #include "../engine/systems/elevator_system.h"
 #include "../engine/systems/model_motion_system.h"
@@ -271,7 +272,8 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     addSystem<NatureColliderSystem>(physSys);   // trunk + rock colliders round the player (#55)
     addSystem<BuildingInteriorSystem>(&physSys);  // streamed interiors (ADR-0080)
     addSystem<DoorSystem>();  // visual double-acting leaves (ADR-0080)
-    addSystem<LadderSystem>(&physSys);  // roof ladders + vehicles' ladders: climb; fire escapes' colliders (engine/ladder.h)
+    addSystem<LadderSystem>();  // roof ladders + vehicles' ladders: climb (engine/ladder.h)
+    addSystem<FireEscapeSystem>(physSys);  // the fire escapes near the player, solid
     addSystem<ElevatorSystem>(&physSys);  // kinematic cabs + hoistway doors (skyscrapers v2 M5/M6)
     addSystem<ModelMotionSystem>(&physSys);  // stamped prefabs' moving nodes: pieces and kinematic bodies follow (#191 step 8)
     addSystem<PrefabUseSystem>(&physSys);         // open, switch on, sit: what a stamped prefab offers (#191 step 9)

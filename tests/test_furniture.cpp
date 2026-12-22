@@ -332,7 +332,8 @@ TEST_CASE(a_big_box_store_has_its_sign_checkouts_and_stock) {
             for (const Vertex& v : part.vertices) {
                 if (part.materialIndex == static_cast<int>(PartId::LitBand) && v.position.z > 28 && v.position.y > 5) ++signLit;
                 if ((part.materialIndex == static_cast<int>(PartId::Glass) ||
-                     part.materialIndex == static_cast<int>(PartId::GlassLit)) && std::fabs(v.normal.x) > 0.9) ++sideGlass;
+                     part.materialIndex == static_cast<int>(PartId::GlassLit)) && std::fabs(v.normal.x) > 0.9 &&
+                    v.position.y < p.groundHeight) ++sideGlass;   // (a rooflight's panes have edges too)
             }
         }
         CHECK(signLit > 0);
