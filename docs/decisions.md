@@ -34103,3 +34103,25 @@ though every unit test passed.
 the street end behind the balcony. Now each storey of a small block of flats is a whole flat. The living room looks onto
 the street, the bath is furthest from it, and the front door opens into the hall or the living room (houses too). **Owed:** in wide condos about 2 balconies in 100 still
 open off a bathroom (#443).
+
+## ADR-0779 — City trees fit their street: fewer, smaller, and never through a wall
+
+**Why.** #442: street trees grew through building walls into the rooms, which shows now that nearly every building can be
+entered. Glenn, 2026-12-22: "not all of the streets need to be heavily lined with trees ... Maybe wider streets could have
+trees. For residentials and close buildings we could have narrower or smaller trees ... some streets can also have their trees
+removed." The planner kept trees off roads, signs and driveways, but never looked at a wall, nor at how wide the street was: a
+rain tree 22 m across stood on the kerb of a 12 m street.
+
+**By the street's width** (`street_trees` in street_props.lua, all numbers). A street's character still picks its planting. Then
+the width rule thins it: `bare` (the share of streets with no trees), `spacing`, `crown` (the furthest a tree may reach from its
+trunk; a wider one is planted younger) and `kinds` (one that cannot stay small becomes another). Gardens and parks have limits
+of their own.
+
+**Fitted beside the buildings** (`tree_room.h`). Each model's reach is measured from its mesh, 16 ways round and metre by metre
+of height, against the free distance to each storey's walls. A tree that does not fit is turned, then made smaller, then
+swapped for a narrower kind, and only then left out. Leaves may go 0.25 m into a wall, less than its thickness.
+
+**Result.** ci_town has 442 street trees where it had 944. 171 of those reached into a building; none do now.
+
+**Not done.** Masking (a stencil, or cutting trees at the wall in the shader) was considered: nothing is left for it to hide.
+Balconies and other pieces standing out from a wall are not counted as wall, so a leaf may still brush one.

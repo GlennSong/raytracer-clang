@@ -459,7 +459,7 @@ StreetFurniturePlan planStreetFurniture(
         return false;
     };
     auto add = [&](Spaced& s, Vec2 v, Vec2 d) { s.g[keyOf(v, s.spacing)].push_back({v, d}); };
-    Spaced trees{p.character ? Real(24) : std::max(p.treeSpacing, Real(4)), {}}, bins{30.0, {}}, props{std::max(p.propSpacing, Real(10)), {}};
+    Spaced trees{p.character ? Real(45) : std::max(p.treeSpacing, Real(4)), {}}, bins{30.0, {}}, props{std::max(p.propSpacing, Real(10)), {}};
     Spaced lamps{12.0, {}}, poles{12.0, {}};
     for (const Vec3& b : out.lampBases) add(lamps, Vec2(b.x, b.z), Vec2(0, 0));
     for (const SignalSpot& s : out.signals) add(poles, Vec2(s.base.x, s.base.z), Vec2(0, 0));
@@ -483,6 +483,7 @@ StreetFurniturePlan planStreetFurniture(
         const int steps = std::max(1, static_cast<int>(std::ceil(len / Real(1.5))));
         // THIS STREET'S PLANTING: by its character, and the same all along its stated run (streetRun), else along its
         // line (its bearing to 10 degrees, its offset across to 30 m, 700 m stretches along it, its class)
+        const StreetFurnitureParams::TreeRule& rule = K.half * 2 >= p.wideFrom ? p.wide : p.narrow;
         StreetPlanting pl;
         pl.spacing = p.treeSpacing;
         Vec2 lineDir = dir;
@@ -504,6 +505,15 @@ StreetFurniturePlan planStreetFurniture(
                   (static_cast<uint64_t>(off) * 0x94D049BB133111EBull) ^ (static_cast<uint64_t>(along) * 0xD6E8FEB86659FD93ull) ^
                   static_cast<uint64_t>(K.klass) * 0x2545F4914F6CDD1Dull);
             pl = choosePlanting(p.character(mid), K.klass, (k & 0xFFFF) / 65536.0, ((k >> 16) & 0xFFFF) / 65536.0);
+            // ...by the street's width too: fewer, smaller, or none (TreeRule)
+            if (pl.scheme != StreetPlanting::None) {
+                if (((k >> 32) & 0xFFFF) / 65536.0 < rule.bare) pl.scheme = StreetPlanting::None;
+                pl.spacing = std::min(pl.spacing * rule.spacing, Real(45));
+                if (!rule.kinds.empty() && !rule.instead.empty())
+                    for (StreetSpecies& sp : pl.species)
+                        if (std::find(rule.kinds.begin(), rule.kinds.end(), sp) == rule.kinds.end())
+                            sp = rule.instead[(((k >> 48) & 0xFF) + static_cast<std::size_t>(sp)) % rule.instead.size()];
+            }
             ++out.planted[std::min<int>(pl.scheme, 7)];
         }
         for (int side = 0; side < 2; ++side) {
@@ -529,6 +539,7 @@ StreetFurniturePlan planStreetFurniture(
                             out.trees.push_back({Vec3(sp.x, gy(sp.x, sp.y), sp.y),
                                                  pl.scaleLo + (pl.scaleHi - pl.scaleLo) * ((h >> 8) & 0xFF) / 255.0, (h2 >> 20) % 3u,
                                                  pl.species[(h >> 16) % static_cast<uint32_t>(std::max(1, pl.kinds))]});
+                            out.trees.back().crown = rule.crown;
                         }
                         add(trees, sp, kerbDir);
                     }

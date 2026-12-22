@@ -25,6 +25,39 @@ StreetPropCollider readCollider(lua_State* L, int t) {
     return c;
 }
 
+// A list of street tree kinds by name; a name that is none of them is said, and left out
+std::vector<StreetSpecies> speciesList(lua_State* L, int t, const char* key, std::string* err) {
+    std::vector<StreetSpecies> out;
+    lua_getfield(L, t, key);
+    if (lua_istable(L, -1))
+        for (int i = 1, n = static_cast<int>(lua_rawlen(L, -1)); i <= n; ++i) {
+            lua_rawgeti(L, -1, i);
+            const std::string name = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+            lua_pop(L, 1);
+            int k = 0;
+            while (k < static_cast<int>(StreetSpecies::Count) && name != streetSpeciesName(static_cast<StreetSpecies>(k))) ++k;
+            if (k < static_cast<int>(StreetSpecies::Count)) out.push_back(static_cast<StreetSpecies>(k));
+            else if (err) *err += "street_trees: no tree kind '" + name + "'; ";
+        }
+    lua_pop(L, 1);
+    return out;
+}
+
+StreetFurnitureParams::TreeRule treeRule(lua_State* L, int t, const char* key, std::string* err) {
+    StreetFurnitureParams::TreeRule r;
+    lua_getfield(L, t, key);
+    if (lua_istable(L, -1)) {
+        const int at = lua_gettop(L);
+        r.bare = numField(L, at, "bare", r.bare);
+        r.spacing = numField(L, at, "spacing", r.spacing);
+        r.crown = numField(L, at, "crown", r.crown);
+        r.kinds = speciesList(L, at, "kinds", err);
+        r.instead = speciesList(L, at, "instead", err);
+    }
+    lua_pop(L, 1);
+    return r;
+}
+
 }  // namespace
 
 bool loadStreetProps(const std::string& levelDir, StreetPropsSpec& out, std::string* err) {
@@ -108,6 +141,23 @@ bool loadStreetProps(const std::string& levelDir, StreetPropsSpec& out, std::str
         }
         lua_pop(L, 1);
     }
+    lua_getfield(L, t, "street_trees");
+    if (lua_istable(L, -1)) {
+        const int st = lua_gettop(L);
+        out.wideFrom = numField(L, st, "wide_from", out.wideFrom);
+        out.wideTrees = treeRule(L, st, "wide", err);
+        out.narrowTrees = treeRule(L, st, "narrow", err);
+        lua_getfield(L, st, "yard");
+        if (lua_istable(L, -1)) {
+            out.yardKeep = numField(L, lua_gettop(L), "keep", out.yardKeep);
+            out.yardCrown = numField(L, lua_gettop(L), "crown", out.yardCrown);
+        }
+        lua_pop(L, 1);
+        lua_getfield(L, st, "park");
+        if (lua_istable(L, -1)) out.parkCrown = numField(L, lua_gettop(L), "crown", out.parkCrown);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
     lua_getfield(L, t, "knock");
     if (lua_istable(L, -1)) {
         const int k = lua_gettop(L);

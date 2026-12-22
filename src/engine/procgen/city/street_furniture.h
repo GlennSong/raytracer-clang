@@ -159,6 +159,19 @@ struct StreetFurnitureParams {
         Real minPavement = 0, minPavementRegional = 0;
     };
     std::vector<KerbKind> kerbKinds;
+    // HOW MANY TREES, AND HOW BIG, BY THE STREET'S WIDTH (street_props.lua `street_trees`, ADR-0779; Glenn, 2026-12-22:
+    // "Maybe wider streets could have trees. For residentials and close buildings we could have narrower or smaller
+    // trees ... some streets can also have their trees removed"): laid over what the street's character plants. As
+    // declared here it changes nothing.
+    struct TreeRule {
+        Real bare = 0;       // the share of streets with no trees at all
+        Real spacing = 1;    // times the planting's own
+        Real crown = 0;      // the widest a tree may reach from its trunk, metres (0: as it grows)
+        std::vector<StreetSpecies> kinds;     // what may grow here (empty: any)...
+        std::vector<StreetSpecies> instead;   // ...and what takes the place of the rest, a street one kind for one
+    };
+    Real wideFrom = 0;       // a carriageway this wide is a wide street
+    TreeRule wide, narrow;
     // A key the same along one stated street run (the trees' "same street": LevelRoadModel::runKey), 0: none (the
     // bearing key then).
     std::function<uint64_t(int city, int street)> streetRun;
@@ -168,7 +181,9 @@ struct StreetFurnitureParams {
 };
 
 // A street tree (its pit's centre, on the pavement), its size and which of the tree kit's varieties it is.
-struct StreetTree { Vec3 base; Real scale = 1; uint32_t variety = 0; StreetSpecies species = StreetSpecies::Maple; };
+struct StreetTree { Vec3 base; Real scale = 1; uint32_t variety = 0; StreetSpecies species = StreetSpecies::Maple;
+                    Real yaw = 0;      // its turn: set when it is fitted beside the buildings (tree_room.h)
+                    Real crown = 0; }; // the widest it may reach from its trunk (TreeRule; 0: as it grows)
 // A small kerb piece: where it stands, the street's direction there (+X of the prototype), and what it is.
 // `toPavement`: from the street's centre out to the piece (the prototype's +Z), so it faces the right way whichever
 // side of its link the pavement is.

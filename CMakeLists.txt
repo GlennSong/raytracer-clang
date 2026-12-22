@@ -197,6 +197,7 @@ add_library(engine_core STATIC
     src/engine/procgen/city/road_network.cpp
     src/engine/procgen/city/street_kit.cpp
     src/engine/procgen/city/street_furniture.cpp
+    src/engine/procgen/city/tree_room.cpp
     src/engine/procgen/city/street_names.cpp     # the planner's street-name generator (ADR-0420)
     src/engine/procgen/city/street_signs.cpp     # street name signs: plan, lettered atlas, meshes
     src/engine/text/font.cpp                     # TrueType text into images (stb_truetype)
@@ -1060,6 +1061,7 @@ add_executable(run_tests
     tests/test_road_weld.cpp
     tests/test_road_spec.cpp
     tests/test_street_furniture.cpp
+    tests/test_tree_room.cpp
     tests/test_bus_lines.cpp
     tests/test_bus_ride.cpp
     tests/test_street_signs.cpp
