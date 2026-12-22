@@ -28,22 +28,22 @@ furniture_library = {
   },
   lounge_chair = {
     family = "seating", tags = { "living", "lobby", "study" },
-    spots = { { id = "seat", at = seat(0, 0.52, 0.50) } },
-    verbs = { { verb = "sit", spots = { "seat" }, eye = { 0, 1.16, 0.36 }, look = { 0, -0.05, 1 }, exit = { 0, 0, 1.25 } } },
+    spots = { { id = "seat", at = seat(0, 0.45, 0.50) } },
+    verbs = { { verb = "sit", spots = { "seat" }, eye = { 0, 1.09, 0.36 }, look = { 0, -0.05, 1 }, exit = { 0, 0, 1.25 } } },
   },
   sofa = {
     family = "seating", tags = { "living", "lobby" },
     spots = {
-      { id = "l", at = seat(-0.62, 0.50, 0.55) },
-      { id = "m", at = seat(0.0, 0.50, 0.55) },
-      { id = "r", at = seat(0.62, 0.50, 0.55) },
+      { id = "l", at = seat(-0.62, 0.435, 0.55) },
+      { id = "m", at = seat(0.0, 0.435, 0.55) },
+      { id = "r", at = seat(0.62, 0.435, 0.55) },
     },
     verbs = {
-      { verb = "sit", spots = { "l" }, eye = { -0.62, 1.20, 0.45 }, look = { 0, -0.06, 1 }, exit = { -0.62, 0, 1.35 } },
-      { verb = "sit", spots = { "m" }, eye = { 0.0, 1.20, 0.45 }, look = { 0, -0.06, 1 }, exit = { 0.0, 0, 1.35 } },
-      { verb = "sit", spots = { "r" }, eye = { 0.62, 1.20, 0.45 }, look = { 0, -0.06, 1 }, exit = { 0.62, 0, 1.35 } },
+      { verb = "sit", spots = { "l" }, eye = { -0.62, 1.135, 0.45 }, look = { 0, -0.06, 1 }, exit = { -0.62, 0, 1.35 } },
+      { verb = "sit", spots = { "m" }, eye = { 0.0, 1.135, 0.45 }, look = { 0, -0.06, 1 }, exit = { 0.0, 0, 1.35 } },
+      { verb = "sit", spots = { "r" }, eye = { 0.62, 1.135, 0.45 }, look = { 0, -0.06, 1 }, exit = { 0.62, 0, 1.35 } },
       -- lying full length, the head on the left arm, looking up and along the sofa
-      { verb = "lie", label = "lie down", spots = { "l", "m", "r" }, eye = { -0.78, 0.78, 0.52 }, look = { 1, 1.3, 0 },
+      { verb = "lie", label = "lie down", spots = { "l", "m", "r" }, eye = { -0.78, 0.72, 0.52 }, look = { 1, 1.3, 0 },
         exit = { 0, 0, 1.35 } },
     },
   },
@@ -106,12 +106,12 @@ furniture_library = {
   booth = {
     family = "seating", tags = { "bar", "restaurant" },
     spots = {
-      { id = "l", at = seat(-0.68, 0.56, 0.75) },
-      { id = "r", at = seat(0.68, 0.56, 0.75) },
+      { id = "l", at = seat(-0.68, 0.47, 0.75) },
+      { id = "r", at = seat(0.68, 0.47, 0.75) },
     },
     verbs = {
-      { verb = "sit", spots = { "l" }, eye = { -0.72, 1.24, 0.75 }, look = { 1, -0.10, 0 }, exit = { -0.55, 0, 1.75 } },
-      { verb = "sit", spots = { "r" }, eye = { 0.72, 1.24, 0.75 }, look = { -1, -0.10, 0 }, exit = { 0.55, 0, 1.75 } },
+      { verb = "sit", spots = { "l" }, eye = { -0.72, 1.15, 0.75 }, look = { 1, -0.10, 0 }, exit = { -0.55, 0, 1.75 } },
+      { verb = "sit", spots = { "r" }, eye = { 0.72, 1.15, 0.75 }, look = { -1, -0.10, 0 }, exit = { 0.55, 0, 1.75 } },
     },
   },
   bistro_chair = {
@@ -202,9 +202,9 @@ furniture_library = {
       { id = "s2", at = seat(0.85, 0.52, 2.05) },
     },
     verbs = {
-      { verb = "sit", spots = { "n0" }, eye = { -0.85, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { -0.85, 0, -0.60 } },
-      { verb = "sit", spots = { "n1" }, eye = { 0.0, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { 0.0, 0, -0.60 } },
-      { verb = "sit", spots = { "n2" }, eye = { 0.85, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { 0.85, 0, -0.60 } },
+      { verb = "sit", spots = { "n0" }, eye = { -0.85, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { -0.85, 0, -0.45 } },
+      { verb = "sit", spots = { "n1" }, eye = { 0.0, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { 0.0, 0, -0.45 } },
+      { verb = "sit", spots = { "n2" }, eye = { 0.85, 1.22, 0.42 }, look = { 0, -0.10, 1 }, exit = { 0.85, 0, -0.45 } },
       { verb = "sit", spots = { "s0" }, eye = { -0.85, 1.22, 1.98 }, look = { 0, -0.10, -1 }, exit = { -0.85, 0, 3.00 } },
       { verb = "sit", spots = { "s1" }, eye = { 0.0, 1.22, 1.98 }, look = { 0, -0.10, -1 }, exit = { 0.0, 0, 3.00 } },
       { verb = "sit", spots = { "s2" }, eye = { 0.85, 1.22, 1.98 }, look = { 0, -0.10, -1 }, exit = { 0.85, 0, 3.00 } },

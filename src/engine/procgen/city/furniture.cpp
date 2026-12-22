@@ -1053,7 +1053,7 @@ void emitFurniture(std::vector<PlacedPiece>& out, RenderMesh* colliderOut, const
                         }
                         if (!barRun({1, 3}, 3)) counterAtBack();
                         for (int k = 0; k < 2; ++k) booth({3, 1});
-                        along(Piece::Sofa, 2.0, 0.9, {3, 1}, 1);
+                        along(Piece::Sofa, 2.16, 0.94, {3, 1}, 1);
                         highTables();
                         break;
                     }

@@ -33983,3 +33983,14 @@ New: a kitchen sink unit, and worktops on the kitchen units (`cupboard.lua` `top
 cabinet are now the size of what they replace, and a test measures every swap against its place.
 
 Counters that people work behind are still the old pieces: where the staff stand is part of them.
+
+## ADR-0773 — Rooms laid out at the distances people use
+
+**Why.** Glenn asked for "the correct dimensions and distancing for things ... inside the buildings." A sofa stood 21 cm from
+its table, a dining chair and the chairs of a meeting table hard against the wall, and sofa seats were 52 cm high.
+
+**How.** The groups several rooms share are written once in `furniture_rooms.lua` (`sofa_group`, `table_for_two`, `front_desk`),
+each with a tighter one a small room falls back to. Sofa to table 41 cm; 35 cm behind a dining chair before it is pushed
+back; 80 cm more behind a meeting table; sofa, armchair and booth seats at about 45 cm, and the people on them moved down
+with them. Slots too small for their piece had left some rooms without it: the couch in an exam room, the bookshop's
+reading table, the workbench in garages and fire stations, the bench by the fitting rooms.
