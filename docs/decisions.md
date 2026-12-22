@@ -33810,3 +33810,19 @@ near 26,400 to 21,200, its cabin 11,000 to 6,000. car_lab on the RTX 3080: 4.3 t
 triangles were never most of the cost here.
 
 **Not done.** The Metal shaders have no tread.
+
+## ADR-0764 — The brick loft in a town: a level's own building mix, not the architect's
+
+**Why.** Glenn asked to see the brick loft (ADR-0761) in the city, and how `ci_town` fares with it.
+
+**How.** `assets/levels/labs/ci_town_lofts/` is a copy of `ci_town` with an `archetype_book.lua` beside it: the
+architect's commercial table with 8 lots in 100 a brick loft, taken from the brick shops (15 to 10) and the plain loft
+blocks (6 to 3). A level's book is in its bake key already, so only this town baked (4 s). The lots tag is unchanged and
+`ci_town` itself, the CI's level, is as it was. The player starts by a loft and a sedan (ADR-0762),
+and is 1.8 m tall as in most levels: `ci_town`'s is 2.2 m, whose head came through the sedan's roof.
+
+**What it costs.** Four lofts grew among 229 lots. On the RTX 3080 at five cameras, plain against lofts: 8.4 to 12.1 ms a frame
+in both; the differences run from 0.9 ms slower to 0.9 ms faster, which is the noise between two runs. Meshes 654 to 671 MB.
+
+**Not done.** Every loft has the same brick and the same green iron, which would show if there were many. Rolling it in every
+city means the architect's own table, a lots tag bump and a re-bake of every level: Glenn's call.

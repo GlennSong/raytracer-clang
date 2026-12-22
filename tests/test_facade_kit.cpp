@@ -11,6 +11,8 @@
 #include "../src/engine/procgen/city/shape_grammar.h"
 #include "../src/engine/procgen/furniture_library.h"
 #include "../src/engine/scripting/furniture_library_lua.h"
+#include "../src/engine/scripting/procgen_bindings.h"
+#include "../src/engine/scripting/script_vm.h"
 
 #include <cmath>
 #include <fstream>
@@ -138,5 +140,28 @@ TEST_CASE(open_floor_pictures_do_not_overlap) {
         pictures += static_cast<long>(at.size());
     }
     CHECK(pictures > 12);
+}
+// THE LOFT IN A TOWN (ADR-0764): ci_town_lofts' own building mix is a book the engine takes whole, and its shopping
+// streets roll the loft about as often as it asks (8 in 100), and no other district does
+TEST_CASE(ci_town_lofts_book_puts_the_loft_in_the_shopping_streets) {
+    std::ifstream f("assets/levels/labs/ci_town_lofts/archetype_book.lua");
+    std::stringstream code;
+    code << f.rdbuf();
+    CHECK(!code.str().empty());
+    ScriptVM vm;
+    std::string err;
+    const ArchetypeBook book = makeArchetypeBook(vm, code.str(), &err);
+    CHECK(err.empty());
+    CHECK(!book.empty());
+    int lofts = 0, elsewhere = 0;
+    const int rolls = 2000;
+    for (int i = 0; i < rolls; ++i) {
+        const uint32_t seed = static_cast<uint32_t>(i) * 7u + 3u;
+        lofts += architectPick(DistrictTag::Commercial, 18.0, 400.0, seed, 0.5, &book).name == "brick_loft";
+        elsewhere += architectPick(DistrictTag::Residential, 18.0, 400.0, seed, 0.5, &book).name == "brick_loft";
+    }
+    CHECK(lofts > rolls * 5 / 100);
+    CHECK(lofts < rolls * 11 / 100);
+    CHECK(elsewhere == 0);
 }
 #endif
