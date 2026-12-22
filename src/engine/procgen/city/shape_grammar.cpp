@@ -966,7 +966,11 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
         const Real pier = L.retailish ? kit->shopPier : kit->pier;
         margin = std::min(pier, bw * 0.6) * 0.5;
         if (!L.retailish && p.window.head == OpeningStyle::Head::Round) margin = std::max(margin, (bw - kit->roundMax) * 0.5);
-        if (!L.retailish) { sill = kit->sill; head = std::min(fh - kit->headDrop, sill + kit->windowMax); }
+        if (!L.retailish) {
+            const bool onto = kit->balconySill > 0 && p.balconies && fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.3;
+            sill = onto ? kit->balconySill : kit->sill;
+        }
+        if (!L.retailish) { head = std::min(fh - kit->headDrop, kit->sill + kit->windowMax); }
     }
     if (head <= sill) { head = fh * 0.75; sill = fh * 0.2; }
 
@@ -6858,6 +6862,7 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
                                {"rise", kitMm(o.rise)}, {"inset", kitMm(p.windowInset)}, {"depth", kitMm(interiorInset(p))},
                                {"quoins", p.quoins},
                                {"leaf", !p.openDoorway}, {"front", fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.5}, {"retail", L.retailish},
+                               {"balcony", p.balconies && ks.storey >= 2 && kind == std::string("window") && fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.3},
                                {"storey", kit.byStorey ? ks.storey : std::min(ks.storey, 1)}, {"storeys", kit.byStorey ? ks.storeys : 2}, {"full", ks.full},
                                {"left_end", leftEnd}, {"right_end", rightEnd},
                                {"left", kitMm(leftEnd ? ks.mitreLeft : 0)}, {"right", kitMm(rightEnd ? ks.mitreRight : 0)},
@@ -7345,7 +7350,8 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             tierY0 = y;
         } else if (i > 0 && sp.tier != storeys[static_cast<std::size_t>(i)].tier) {
             // A setback landed at this floor: cap the tier below.
-            emitPlanSlab(out, cur, y - 0.05, 0.2, PartId::Roof,
+            const Poly2 deck = offsetPlan(cur, 0.06);   // (behind the wall's face, as the main roof's)
+            emitPlanSlab(out, deck.size() == cur.size() ? deck : cur, y - 0.05, 0.2, PartId::Roof,
                          roofDeckColour(params), shaftHoles);
             bool flushFace = false;
             (void)exposedRuns(cur, sp.plan, flushFace);
@@ -7360,9 +7366,9 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             const bool overhang = !tierNestedIn(cur, sp.plan) && area(sp.plan) > 1.0;
             if (!flush && !overhang)
                 emitPlanParapet(out, offsetPlan(cur, 0.02), y, 0.55,
-                                materialFor(PartId::Trim, wallColor).albedo,
-                                PartId::Trim,
-                                materialFor(PartId::Trim, wallColor).albedo * 0.9);
+                                kit != nullptr ? wallColor : materialFor(PartId::Trim, wallColor).albedo,
+                                kit != nullptr ? params.wallPart : PartId::Trim,   // (a kit's ledge is its wall, carried up)
+                                kit != nullptr ? params.trimColor * 0.85 : materialFor(PartId::Trim, wallColor).albedo * 0.9);
             else
                 for (const ExposedRun& r : (overhang ? runsOutside(runs, sp.plan) : runs))
                     emitParapetRun(out, r.a, r.b, y, 0.55, materialFor(PartId::Trim, wallColor).albedo,

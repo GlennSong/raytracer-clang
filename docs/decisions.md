@@ -34054,3 +34054,24 @@ clear the door. A small bedroom takes a bed without nightstands, or a single. A 
 bed, a cooker and a toilet.
 
 **Known gap.** The one-storey rule is for houses: other one-storey buildings still plan a stair they never build.
+
+## ADR-0777 — Offices and flats get fronts of their own, and balconies you could step out onto
+
+**Why.** Offices were grey concrete boxes with holes in them, and a condo's balconies were hung under ordinary windows with a
+sill at 0.9 m: nobody could have walked out onto one.
+
+**How.** Two more facade kits, all data (facade_kits.lua). `office` (mid-rise, slab, works offices, business park) has four
+looks: prewar stone piers with bronze panels, deep splayed concrete frames, long strips of window, and brick with steel
+windows. `flats` (garden, terrace and tower condos) has three: render with glass balconies, timber with flat bars, brick with
+thin uprights. They share a street storey, `facade_modernfront.lua` (glass in metal frames, a lit canopy over the door), and a
+roof edge, `modern_crown.lua`. Hotels, loft blocks and courtyard blocks joined `town_masonry`.
+
+A kit may give a `balcony_sill`: where the building has balconies, its windows toward the street come down to it and are glass
+doors. The layout says so once, so the rooms behind keep their furniture off them. A look's `wall` may also be concrete or
+brick. A building whose walls are all glass wears no kit.
+
+**Ledges.** The roof slab of a setback stops behind the wall's face, as the main roof's does since ADR-0776; its rim showed
+through as a ragged dark strip. A kit building's ledge is of its own wall.
+
+**Cost.** At most 6300 triangles a storey close up for offices and flats. **Owed:** nobody can walk on the balconies yet: they
+have no collision, and the glass doors do not open.

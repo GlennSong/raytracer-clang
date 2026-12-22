@@ -101,7 +101,8 @@ TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {
 // THE TOWN'S KIT stands on whole streets: sound in every look, every wall material and on any plan, and light.
 TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
     for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments", "oldtown_house", "oldtown_cafe", "oldtown_grand",
-                             "yard_house", "cottage", "duplex", "ranch_house", "bungalow", "craftsman_house", "villa"}) {
+                             "yard_house", "cottage", "duplex", "ranch_house", "bungalow", "craftsman_house", "villa",
+                             "office_midrise", "office_slab", "industrial_office", "office_park", "garden_condo", "terrace_condo", "condo_tower", "hotel", "loft_block", "courtyard_block"}) {
         double worst = 0, plain = 0;
         for (uint32_t seed = 1; seed <= 6; ++seed)
             for (const Poly2& plan : {kCorner, kSkewed})
@@ -109,7 +110,8 @@ TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
                     BuildingRecipe r;
                     CHECK(architectRecipeByName(name, seed * 7919u, 0.25, 20.0, 560.0, r));
                     applyFloorUse(r.params, name, r.placeType);
-                    CHECK(r.params.facadeKit != 0);
+                    CHECK((r.params.facadeKit != 0) != r.params.curtainWall);   // (a glass wall wears none)
+                    if (r.params.curtainWall) continue;
                     r.params.walkableGround = true;
                     r.params.openDoorway = open;
                     {

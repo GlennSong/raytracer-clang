@@ -62,7 +62,8 @@ KitBook readBook() {
                 const auto head = kHeads.find(l.value("head", std::string()));
                 look.head = head == kHeads.end() ? -1 : head->second;
                 look.course = l.value("course", true);
-                static const std::map<std::string, PartId> kWalls = {{"stucco", PartId::Stucco}, {"siding", PartId::Siding}, {"wall", PartId::Wall}};
+                static const std::map<std::string, PartId> kWalls = {{"stucco", PartId::Stucco}, {"siding", PartId::Siding}, {"wall", PartId::Wall},
+                                                                     {"concrete", PartId::Concrete}, {"brick", PartId::Brick}};
                 const auto wall = kWalls.find(l.value("wall", std::string()));
                 look.wall = wall == kWalls.end() ? -1 : static_cast<int>(wall->second);
                 look.walls = coloursOf(l, "walls");
@@ -74,6 +75,7 @@ KitBook readBook() {
         k.beam = j.value("beam", std::string());
         k.pier = j.value("pier", k.pier);
         k.sill = j.value("sill", k.sill);
+        k.balconySill = j.value("balcony_sill", k.balconySill);
         k.headDrop = j.value("head_drop", k.headDrop);
         k.windowMax = j.value("window_max", k.windowMax);
         k.roundMax = j.value("round_max", k.roundMax);
@@ -156,8 +158,9 @@ void dressInKit(BuildingParams& p) {
     if (look == nullptr) return;
     if (look->head >= 0) p.window.head = static_cast<OpeningStyle::Head>(look->head);
     if (!look->course) p.stringCourse = false;
-    if (look->wall >= 0 && p.wallPart != PartId::Brick) p.wallPart = static_cast<PartId>(look->wall);
-    if (p.wallPart != PartId::Brick && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
+    const bool ownBrick = p.wallPart == PartId::Brick;   // (the recipe's brick, or this look's, laid the first time it was dressed)
+    if (look->wall >= 0 && !ownBrick) p.wallPart = static_cast<PartId>(look->wall);
+    if (!ownBrick && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
     if (!look->trims.empty()) p.trimColor = kitColour(look->trims, p.seed, 2);
 }
 

@@ -43,6 +43,7 @@ struct FacadeKit {
     // The openings the layout cuts, so every reader (outside, inside, furniture) sees the same ones:
     Real pier = 1.0;       // the wall between two upper windows (m)
     Real sill = 0.75;      // an upper window's sill over its floor
+    Real balconySill = 0;  // where a building has balconies, the sill of its windows toward the street (0: as the others)
     Real headDrop = 0.7;   // its head under the storey's top
     Real windowMax = 100;  // the tallest an upper window gets
     Real roundMax = 100;   // the widest a round-headed one gets (its arch rises half its width)
