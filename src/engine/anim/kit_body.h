@@ -14,6 +14,7 @@ namespace anim {
 // person's ten blocks are (block_body.h); this puts a character kit's skeleton there and skins its mesh. A free limb
 // takes the blocks' directions. A HELD one -- a hand on a hold or a wheel, a foot on a pedal -- is solved again with the
 // kit's own bones so it lands on the very point, since the kit's arms are shorter and hang from lower down.
+// Or a CLIP plays on the skeleton (`played`), and any two poses, from whichever, are blended between.
 class KitBody {
 public:
     // which of the person is drawn: all; all but the head (the eye is in it); one arm (the first-person
@@ -45,9 +46,24 @@ public:
     // `hinge` (LimbSolve::hingeAxis). Out of reach, the shoulder comes along (it is out of the first-person view).
     Posed armOnly(int side, const Vec3& shoulder, const Quat& facing, const Vec3& grip, const Vec3& hinge, Real scale) const;
 
+    // THE SKELETON WHERE A CLIP HAS IT (ADR-0766): `locals` in the kit file's frame, stood with the ground under it at
+    // `feet`, turned `facing`.
+    Posed played(const Pose& locals, const Vec3& feet, const Quat& facing, Real scale) const;
+    // The legs' swing (and the arms', half as much more) carried `by` times as far from where `about` has them: a longer
+    // stride than the clip's own.
+    Pose strided(Pose locals, const Pose& about, Real by) const;
+    // KNEES BENT: the hips `down` metres lower and the back leant `lean` radians forward, the feet staying where they are.
+    void crouch(Posed& p, Real down, Real lean) const;
+    // One arm put out to `point` (its palm there, or the arm straight toward it), whatever else the body does.
+    void reach(Posed& p, int side, const Vec3& point) const;
+    // From one posed skeleton to another, joint by joint in its parent's frame, so the bones keep their lengths between.
+    Posed blend(const Posed& from, const Posed& to, Real k) const;
+    static Posed moved(Posed p, const Vec3& by);
+
     // The skin over a posed skeleton, its vertices from `origin`.
     RenderMesh mesh(const Posed& posed, Show show, const Vec3& origin) const;
 
+    Vec3 hip(const Posed& posed) const;               // midway between the hip joints
     Vec3 grip(const Posed& posed, int side) const;    // the middle of the palm
     Vec3 wrist(const Posed& posed, int side) const;
     Vec3 sole(const Posed& posed, int side) const;    // under the ankle
@@ -67,6 +83,7 @@ private:
 
     Skeleton skeleton_;
     std::vector<Mat4> bindWorld_;
+    std::vector<Vec3> bindAt_;        // the bind's joints, in the 1.8 m person's metres
     std::array<SkinnedMesh, kShows> skins_;
     std::array<Limb, BlockBody::kLimbs> limbs_;   // ArmL, ArmR, LegL, LegR
     int neck_ = -1, head_ = -1;

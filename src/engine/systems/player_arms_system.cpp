@@ -176,7 +176,9 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         place(kCanopy, top, q, Vec3(0.15 + 0.85 * open, 0.4 + 0.6 * open, 0.3 + 0.7 * open));
         const Vec3 shoulderL = body->position + Vec3(0, 0.5, 0) - side * 0.2;
         const Vec3 shoulderR = body->position + Vec3(0, 0.5, 0) + side * 0.2;
-        const Vec3 from[2] = {armsDrawn ? handWorld_[0] : shoulderL, armsDrawn ? handWorld_[1] : shoulderR};
+        const bool hands = pose->handsDrawn;   // (third person: the body's own hands, on the toggles)
+        const Vec3 from[2] = {armsDrawn ? handWorld_[0] : hands ? pose->drawnHand[0] : shoulderL,
+                              armsDrawn ? handWorld_[1] : hands ? pose->drawnHand[1] : shoulderR};
         const Real span = 2.0 * open + 0.2, droop = -0.75 * open;
         for (int j = 0; j < 4; ++j) {
             const int k = j < 2 ? 0 : 1;
@@ -189,7 +191,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
         }
     };
     // THE ROPE, in either view: the chain PlayerSystem steps (engine/rope_line.h), its hand end moved onto the hand as
-    // drawn -- the right hand in first person, the raised hand over the body in third -- the move fading out along
+    // drawn -- the right hand in first person, the body's own in third (PlayerPose::drawnHand) -- the move fading out along
     // it so the far end stays where the hook is. The hook itself is a dark block on the end.
     auto drawRope = [&](bool armsDrawn) {
         const int n = pose ? pose->ropePoints : 0;
@@ -207,7 +209,7 @@ void PlayerArmsSystem::update(FrameContext& ctx) {
             return;
         }
         ropeShown_ = true;
-        const Vec3 from = armsDrawn ? handWorld_[1] : body->position + Vec3(0, 0.9, 0);
+        const Vec3 from = armsDrawn ? handWorld_[1] : pose->handsDrawn ? pose->drawnHand[1] : pose->rope[0];
         const Vec3 shift = from - pose->rope[0];
         Vec3 pts[PlayerPose::kRopePoints];
         for (int i = 0; i < n; ++i) {

@@ -289,7 +289,7 @@ ArenaState::ArenaState(Window& window, Renderer& renderer,
     // to the renderer as the locomotion-base hint. Must stay after every
     // other camera writer and before RenderSystem. Inert without a headset.
 #ifdef RT_ENABLE_PHYSICS
-    addSystem<PlayerArmsSystem>();   // the block arms on this frame's first-person view (after the camera writers)
+    addSystem<PlayerArmsSystem>();   // the kit person's arms on this frame's first-person view (after the camera writers)
 #endif
     addSystem<XrCameraSystem>();
     addSystem<UnderwaterSystem>();   // the camera under a water surface -> the composite's underwater look (#58)

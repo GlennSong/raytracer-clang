@@ -3,6 +3,7 @@
 #include "test_framework.h"
 
 #include "../src/engine/anim/kit_body.h"
+#include "../src/engine/anim/kit_play.h"
 #include "../src/engine/player/driver_seat.h"
 
 #include <algorithm>
@@ -129,4 +130,61 @@ TEST_CASE(kit_body_keeps_its_shape_in_every_pose) {
             }
         CHECK(worst < 0.25);
     }
+}
+
+// ON ITS FEET (ADR-0766): the crowd's clips played on the player's skeleton.
+TEST_CASE(kit_body_plays_the_crowds_clips) {
+    for (const char* clip : {"stand", "walk", "run", "look_about"}) {
+        anim::KitAnim a;
+        const Real d = anim::kitClipDuration(anim::kKitAdult, clip);
+        CHECK(d > 0);
+        for (Real u : {0.0, 0.3, 0.6}) {
+            anim::kitAnimTo(a, anim::KitClipTime{clip, u * d}, d, 1.0);
+            const anim::KitBody::Posed p =
+                person().played(anim::kitAnimPose(anim::kKitAdult, a), Vec3(4, 2, 7), Quat::identity(), 1.0);
+            Vec3 lo, hi;
+            span(person().mesh(p, anim::KitBody::Whole, Vec3(0, 0, 0)), lo, hi);
+            CHECK(lo.y > 1.97 && lo.y < 2.12);   // a sole on (or, running, just off) the ground
+            CHECK(hi.y > 3.6 && hi.y < 3.95);
+            CHECK(std::abs(person().hip(p).x - 4) < 0.1 && std::abs(person().hip(p).z - 7) < 0.15);
+        }
+    }
+}
+
+TEST_CASE(kit_body_crouches_on_its_own_feet) {
+    anim::KitAnim a;
+    anim::kitAnimTo(a, anim::KitClipTime{"stand", 0}, 0, 1.0);
+    const anim::KitBody::Posed stood = person().played(anim::kitAnimPose(anim::kKitAdult, a), Vec3(0, 0, 0), Quat::identity(), 1.0);
+    anim::KitBody::Posed low = stood;
+    person().crouch(low, 0.34, 0.5);
+    for (int k = 0; k < 2; ++k) CHECK((person().sole(low, k) - person().sole(stood, k)).length() < 0.01);
+    CHECK(person().hip(low).y < person().hip(stood).y - 0.3);
+    Vec3 lo, hi;
+    span(person().mesh(low, anim::KitBody::Whole, Vec3(0, 0, 0)), lo, hi);
+    CHECK(lo.y > -0.02);
+    CHECK(hi.y < 1.5);
+}
+
+TEST_CASE(kit_body_blends_between_a_clip_and_a_hold) {
+    // from a walk to hanging off a bar: half way the bones are still their own lengths, and the ends are the two poses
+    anim::KitAnim a;
+    anim::kitAnimTo(a, anim::KitClipTime{"walk", 0.2}, 0, 1.0);
+    const anim::KitBody::Posed walk = person().played(anim::kitAnimPose(anim::kKitAdult, a), Vec3(0, 0, 0), Quat::identity(), 1.0);
+    anim::KitBody::Posed held = walk;
+    const Vec3 point = person().hip(walk) + Vec3(-0.3, 0.7, 0.35);
+    person().reach(held, 1, point);
+    CHECK((person().grip(held, 1) - point).length() < 0.01);
+    BodyPose lying;
+    lying.position = Vec3(1, 0.3, 0);
+    lying.orientation = Quat::fromAxisAngle(Vec3(1, 0, 0), 1.4);
+    const anim::KitBody::Posed limp = person().pose(poseBlocks(lying), 1.0, {});
+    const Real arm = (person().wrist(walk, 0) - person().grip(walk, 0)).length();
+    for (Real k : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+        const anim::KitBody::Posed p = person().blend(walk, limp, k);
+        CHECK(std::abs((person().wrist(p, 0) - person().grip(p, 0)).length() - arm) < 1e-6);
+        Vec3 lo, hi;
+        span(person().mesh(p, anim::KitBody::Whole, Vec3(0, 0, 0)), lo, hi);
+        CHECK((hi - lo).length() < 2.4);
+    }
+    CHECK((person().grip(person().blend(walk, limp, 1.0), 1) - person().grip(limp, 1)).length() < 1e-9);
 }

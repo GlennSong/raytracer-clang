@@ -270,6 +270,7 @@ add_library(engine_core STATIC
     src/engine/anim/clip.cpp
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
+    src/engine/anim/kit_play.cpp         # what a kit person plays: strides, idles, fades (crowd and player)
     src/engine/anim/kit_body.cpp         # a kit person posed by the block body's moves (the player, ADR-0765)
     src/engine/audio/audio_engine.cpp
     src/engine/audio/sfx.cpp

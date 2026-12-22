@@ -62,6 +62,8 @@ bool KitBody::make(const CharacterKit& kit, const KitPerson& person) {
     std::vector<Vec3> at;
     for (const Mat4& m : bindWorld_) at.push_back(m.transformPoint(Vec3(0, 0, 0)) * fit_);
 
+    bindAt_ = at;
+
     SkinnedMesh whole;
     for (const SkinnedMesh& m : kitPersonMeshes(kit, person)) {
         MeshBuilder::append(whole.bind, m.bind);
@@ -273,6 +275,117 @@ KitBody::Posed KitBody::armOnly(int side, const Vec3& shoulder, const Quat& faci
     p.joints.assign(static_cast<std::size_t>(skeleton_.jointCount()), body);
     aimLimb(p, side, scale, grip, hinge);
     return p;
+}
+
+KitBody::Posed KitBody::played(const Pose& locals, const Vec3& feet, const Quat& facing, Real scale) const {
+    Posed p;
+    p.size = fit_ * scale;
+    p.joints.resize(static_cast<std::size_t>(skeleton_.jointCount()));
+    if (locals.locals.size() != p.joints.size()) return p;
+    const std::vector<Mat4> moves = skinningMatrices(skeleton_, worldJointMatrices(skeleton_, locals));
+    for (std::size_t j = 0; j < moves.size(); ++j) {
+        p.joints[j].turn = facing * Quat::fromRotationMatrix(moves[j]);
+        p.joints[j].shift = feet + facing.rotate(moves[j].transformPoint(Vec3(0, 0, 0)) * p.size);
+    }
+    return p;
+}
+
+Pose KitBody::strided(Pose locals, const Pose& about, Real by) const {
+    if (locals.locals.size() != about.locals.size()) return locals;
+    for (int k = 0; k < BlockBody::kLimbs; ++k) {
+        const std::size_t j = static_cast<std::size_t>(limbs_[static_cast<std::size_t>(k)].upper);
+        const Real reach = k >= 2 ? by : 1 + (by - 1) * 0.5;
+        locals.locals[j].orientation = Quat::slerp(about.locals[j].orientation, locals.locals[j].orientation, reach).normalized();
+    }
+    return locals;
+}
+
+void KitBody::crouch(Posed& p, Real down, Real lean) const {
+    if (down <= 0 && lean == 0) return;
+    const Real scale = p.size / fit_;
+    std::array<Move, 2> feet, toes;
+    for (int s = 0; s < 2; ++s) {
+        const Limb& l = limbs_[static_cast<std::size_t>(2 + s)];
+        feet[static_cast<std::size_t>(s)] = p.joints[static_cast<std::size_t>(l.end)];
+        if (l.toe >= 0) toes[static_cast<std::size_t>(s)] = p.joints[static_cast<std::size_t>(l.toe)];
+    }
+    const int hips = skeleton_.joint(limbs_[2].upper).parent;
+    const Vec3 at = hip(p);
+    const Vec3 left = (hips >= 0 ? p.joints[static_cast<std::size_t>(hips)] : p.joints[0]).turn.rotate(Vec3(1, 0, 0));
+    const Quat tip = Quat::fromAxisAngle(left, lean);
+    // (the hips go back as the back goes forward, to stay over the feet)
+    const Vec3 back = normalize(cross(left, Vec3(0, 1, 0))) * (-0.25 * lean * scale);
+    for (Move& m : p.joints) {
+        m.shift = at + tip.rotate(m.shift - at) + back - Vec3(0, down, 0);
+        m.turn = tip * m.turn;
+    }
+    // the eyes stay on the way ahead
+    Move& head = p.joints[static_cast<std::size_t>(head_)];
+    const Vec3 neck = head(headAt_ * scale);
+    head.turn = Quat::fromAxisAngle(left, -0.8 * lean) * head.turn;
+    head.shift = neck - head.turn.rotate(headAt_ * scale);
+    for (int s = 0; s < 2; ++s) {
+        const Limb& l = limbs_[static_cast<std::size_t>(2 + s)];
+        const Move& foot = feet[static_cast<std::size_t>(s)];
+        const Vec3 knee = p.joints[static_cast<std::size_t>(l.upper)].turn.rotate(Vec3(1, 0, 0));
+        if (hips >= 0) p.joints[static_cast<std::size_t>(l.upper)] = p.joints[static_cast<std::size_t>(hips)];
+        aimLimb(p, 2 + s, scale, foot(l.tip * scale), knee);
+        // the foot as it was, on the ankle the leg reached
+        const Vec3 ankle = p.joints[static_cast<std::size_t>(l.lower)](l.tip * scale), off = ankle - foot(l.tip * scale);
+        p.joints[static_cast<std::size_t>(l.end)] = Move{foot.turn, foot.shift + off};
+        if (l.toe >= 0) {
+            const Move& toe = toes[static_cast<std::size_t>(s)];
+            p.joints[static_cast<std::size_t>(l.toe)] = Move{toe.turn, toe.shift + off};
+        }
+    }
+}
+
+void KitBody::reach(Posed& p, int side, const Vec3& point) const {
+    const Limb& l = limbs_[static_cast<std::size_t>(side)];
+    const int parent = skeleton_.joint(l.upper).parent;
+    if (parent < 0) return;
+    const Move shoulder = p.joints[static_cast<std::size_t>(parent)];
+    p.joints[static_cast<std::size_t>(l.upper)] = shoulder;
+    aimLimb(p, side, p.size / fit_, point, shoulder.turn.rotate(Vec3(-1, 0, 0)));   // (the elbow hangs under it)
+}
+
+KitBody::Posed KitBody::blend(const Posed& from, const Posed& to, Real k) const {
+    if (k >= 1 || from.joints.size() != to.joints.size()) return to;
+    if (k <= 0) return from;
+    Posed out;
+    out.size = from.size + (to.size - from.size) * k;
+    out.joints.resize(to.joints.size());
+    const Real sa = from.size / fit_, sb = to.size / fit_, so = out.size / fit_;
+    for (std::size_t j = 0; j < to.joints.size(); ++j) {
+        const int parent = skeleton_.joint(static_cast<int>(j)).parent;
+        const Move &a = from.joints[j], &b = to.joints[j];
+        const Vec3 pa = a(bindAt_[j] * sa), pb = b(bindAt_[j] * sb);
+        Vec3 at;
+        if (parent < 0) {
+            out.joints[j].turn = Quat::slerp(a.turn, b.turn, k);
+            at = pa + (pb - pa) * k;
+        } else {
+            const std::size_t q = static_cast<std::size_t>(parent);
+            const Move &ma = from.joints[q], &mb = to.joints[q], &mo = out.joints[q];
+            const Quat ta = ma.turn.conjugate(), tb = mb.turn.conjugate();
+            out.joints[j].turn = (mo.turn * Quat::slerp(ta * a.turn, tb * b.turn, k)).normalized();
+            const Vec3 ra = ta.rotate(pa - ma(bindAt_[q] * sa)), rb = tb.rotate(pb - mb(bindAt_[q] * sb));
+            at = mo(bindAt_[q] * so) + mo.turn.rotate(ra + (rb - ra) * k);
+        }
+        out.joints[j].shift = at - out.joints[j].turn.rotate(bindAt_[j] * so);
+    }
+    return out;
+}
+
+KitBody::Posed KitBody::moved(Posed p, const Vec3& by) {
+    for (Move& m : p.joints) m.shift = m.shift + by;
+    return p;
+}
+
+Vec3 KitBody::hip(const Posed& posed) const {
+    const Real scale = posed.size / fit_;
+    return (posed.joints[static_cast<std::size_t>(limbs_[2].upper)](limbs_[2].root * scale) +
+            posed.joints[static_cast<std::size_t>(limbs_[3].upper)](limbs_[3].root * scale)) * 0.5;
 }
 
 RenderMesh KitBody::mesh(const Posed& posed, Show show, const Vec3& origin) const {

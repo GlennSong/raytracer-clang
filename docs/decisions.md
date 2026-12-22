@@ -33853,3 +33853,32 @@ its cabin as built (`seat` in the handling table), and people in it are drawn to
 **Not done.** The walk is still the blocks' stride, not the kit's walk, run and idle clips. A knocked-down walker's ragdoll is
 still blocks, so `BodyMeshes` and `skinnedLimb` stay until it moves over. Traffic drivers' hands stop about 12 cm short of the
 wheel: their one `drive` clip is posed for a nearer one. A level whose player is over 1.8 m tall still scales the person up.
+
+## ADR-0766 — The player plays the crowd's clips
+
+**Why.** ADR-0765 gave the player the kit's skeleton, but the ten-block pose still moved it, walking included: a formula
+swinging straight legs. The crowd plays Blender clips. Glenn asked for the player on the skeletal animation system.
+
+**How.** One system, three things that can say where the skeleton is, and a blend between them:
+
+- **On the feet, clips.** What the crowd plays and when (the strides measured off the clips, the idles, the fades) moved out
+  of the city sim into `engine/anim/kit_play.{h,cpp}`, and both use it. The crowd is still posed on the GPU, the player on the
+  CPU (`KitBody::played`).
+- **Touching the world, the block pose.** Climbing, swimming, seats, boards, the canopy: hands must land where the world is.
+- **Limp, the ragdoll's bodies.**
+- Going from one to another, the pose left behind fades out over 0.08 to 0.5 s, joint by joint in its parent's frame, so
+  the bones keep their lengths (`KitBody::blend`). Getting up off the ground is that blend. Frames between two steps too.
+
+The player goes much faster than the crowd: 6 m/s, and 11 with Shift. The run clip covers 1.9 m a cycle, so its feet would go
+round six times a second. Steps come at a runner's rate instead, with the legs swung up to 1.4 times wider (`strided`). At
+those speeds a planted foot still slides some; a sprint clip would fix it.
+
+**With it.**
+
+- Crouching bends the knees over planted feet, and so does a landing. It used to draw a smaller person.
+- The grapple's rope and the canopy's lines hang from the hands as drawn (`PlayerPose::drawnHand`), and the right arm goes
+  out along the rope. In third person the rope started at a fixed point over the body's middle.
+- A person knocked limp while standing still balanced upright. They now tip the way they face.
+
+**Not done.** No clips yet for a jump, a crouched walk, swimming or a sprint. Feet do not follow stairs or slopes. A knocked-down
+walker of the crowd is still blocks.
