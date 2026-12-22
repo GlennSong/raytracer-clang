@@ -17,6 +17,9 @@ directory for a graphics or OS symbol.
 > hardware — then flip it to `✅` and add a dated line to that file's
 > Verification Log. The matrix is the cross-platform backlog; keep it honest.
 
+> **Native on each platform (ADR-0762).** Vulkan on Windows and Linux, Metal on the Mac, each written for its own GPU:
+> Metal shaders are hand-written, never translated from the GLSL. The look must match, the method need not.
+
 ## The two seams
 
 | Seam | Interface | Crosses as | Implementations |

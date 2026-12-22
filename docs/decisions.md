@@ -33744,3 +33744,19 @@ Fixing those showed three more: far trees as uncut squares, no usable stand-in f
 
 **Not changed (owed).** On Metal a near tree and its far card both draw (no LOD band), and the ground's layers are not
 read: both come with the lit pass. The stand-ins go as each feature is ported.
+
+## ADR-0762 — Each platform runs its GPU natively: Metal shaders are written by hand (#390)
+
+**Why.** Glenn, 2026-12-22: "we want to run as natively as possible between Windows, Linux and Mac, and just so happens
+Mac has its own GPU architecture." Vulkan is the native path on Windows and Linux; on a Mac it is Metal, on a tile-based
+GPU with unified memory. A shader translated from the Vulkan GLSL (SPIRV-Cross) compiles there -- the audit converted all
+54 -- but keeps Vulkan's layouts and passes, so it takes no advantage of that hardware.
+
+**Decision.** The Metal backend is native throughout: hand-written MSL, no shader translation, no Vulkan layer (MoltenVK,
+KosmicKrisp). It uses Apple's own features where they win: tile memory, MetalFX, Metal ray tracing. For Vulkan and Metal
+this is a deliberate exception to keeping one system for one job. WebGPU's shaders are not decided here.
+
+**What it costs.** More shader work, and two sets to keep in step. So:
+- The look must match; the method need not. The Vulkan GLSL is the reference for the look.
+- A ported Metal shader names the GLSL file and commit it follows, so what has changed since can be listed.
+- `docs/renderer-parity.md` stays the ledger; a new Vulkan feature does not wait for Metal.

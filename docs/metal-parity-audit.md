@@ -10,8 +10,7 @@ route decision (#390), and an order of work.
 - Metal builds and runs, but three things are broken today, one of them a crash. None needs the route decision.
 - The gap is structural, not a list of tweaks: Vulkan overrides 47 `Renderer` functions that Metal does not, and
   since 2026-11-07 there are 113 commits to Vulkan's renderer and shaders against 1 to Metal's.
-- **Recommended route: keep a native Metal backend and generate its shaders from the Vulkan GLSL.** All 54 engine
-  shader modules, the three ray-query ones included, convert and compile as Metal 3.0.
+- **Route decided (ADR-0762): native Metal, its shaders written by hand.** The Vulkan GLSL is the reference for the look.
 - The simulation is shared code and needs no port. What is missing on the Mac is how the crowd is *drawn*.
 
 ## Broken now
@@ -59,7 +58,10 @@ Vulkan-only work the ledger had no row for, or only touched in passing:
 
 ## The route (#390)
 
-| Route | Ray tracing | visionOS | Verdict |
+**Decided 2026-12-22 (ADR-0762): the hand-port,** for the sake of running natively on each platform's GPU. The audit had
+recommended generating the MSL; the comparison and the conversion test below are kept as the record.
+
+| Route | Ray tracing | visionOS | The audit's verdict |
 | --- | --- | --- | --- |
 | **Native Metal, MSL generated from our GLSL** | Yes: the generated code uses Metal's own ray queries, and this M3 supports them | Yes, keeps the current XR path | **Recommended** |
 | Vulkan backend on KosmicKrisp | No | No (macOS 26 on Apple silicon only) | Not the product; useful as a same-machine reference |
@@ -86,26 +88,25 @@ conclusion on an older, 500-line `mesh.frag`; it is 1,788 lines now and still co
 
 ### Where the work really is
 
-Not the shaders: the C++ around them. `vulkan_renderer.cpp` is 15,117 lines and `metal_renderer.mm` 5,233. The passes,
-targets, resource binding and history buffers have to be written for Metal. The generated layout (one globals block,
-descriptor sets as argument buffers) also replaces Metal's current hand-made bindings, so the lit pass moves over in
-one step rather than flag by flag.
+The shaders (about 8,400 lines of GLSL against 4,150 of Metal, not all of it needing a port) and, more, the C++ around them. `vulkan_renderer.cpp` is 15,117 lines and `metal_renderer.mm` 5,233. The passes,
+targets, resource binding and history buffers have to be written for Metal. Hand-written shaders
+keep Metal's current bindings, so the lit pass moves over feature by feature.
 
 ## Order of work
 
 Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's saved cameras) and a ledger update.
 
-0. **Stop the breakage (done 2026-12-22).** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`. Small; independent of the route.
-1. **Shader pipeline.** Build step GLSL to `.metallib`, argument-buffer binding, one simple pass (bloom or GTAO) proven
-   against Vulkan. This is the go/no-go for the route; it needs an ADR (new build tools).
-2. **The lit pass.** Globals block, `mesh.vert` / `mesh.frag`, terrain, shadows, 32-byte vertices. The largest step, and
-   it brings most of the ledger's material, foliage, terrain, water, glass and signal rows at once.
+0. **Stop the breakage (done 2026-12-22).** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`.
+1. **The Metal base.** Material flags as a uint, `mesh`'s per-draw data as Vulkan has it, per-pass GPU timing,
+   memoryless targets and fewer full-screen loads and stores.
+2. **The lit pass, a feature at a time.** Ground layers, tree blending and foliage, water, glass, signals, shadows.
 3. **Sky and exposure.** Physical sky, sky cube, aerial volume, auto exposure, clouds. Removes the classic-sky fallback.
-4. **Depth prepass, motion, TAA, MetalFX.** Before the costly effects, given the frame time above.
+4. **Depth prepass, motion, MetalFX.** Before the costly effects, given the frame time above. MetalFX in place of a TAA
+   or FSR 2 port.
 5. **Compute.** Clustered lights (32 lights today, 4,096 on Vulkan), GPU crowd, occlusion culling, rain map.
-6. **Ray tracing.** Acceleration structures, then reflections, lamp shadows, light and room probes. Must be optional:
-   M1 and M2 have no ray-tracing hardware.
-7. **The rest.** Rain and storm look, underwater, game UI layer, per-pass GPU timing, `mem?`.
+6. **Ray tracing.** Metal's acceleration structures, then reflections, lamp shadows, light and room probes. Must be
+   optional: M1 and M2 have no ray-tracing hardware.
+7. **The rest.** Rain and storm look, underwater, game UI layer, `mem?`.
 
 The game UI layer (map tool, in-game text, watch) is small and can go earlier if the Mac is used for play.
 
