@@ -3798,6 +3798,14 @@ void MetalRenderer::endFrame() {
         impl->pendingProbes.clear();
     }
 
+    // Room for every draw of the frame in the instance ring, before anything is encoded from it: a batch that did not
+    // fit was drawn one object at a time (a far crowd: thousands of draws). Half as much again, so it grows seldom.
+    const size_t frameDraws = impl->opaqueDrawCalls.size() + impl->transparentDrawCalls.size() +
+                              impl->overlayDrawCalls.size();
+    if (frameDraws > impl->maxInstances)
+        setInstanceCapacities(static_cast<uint32_t>(frameDraws + frameDraws / 2), impl->shadowMaxInstances,
+                              impl->foliageMaxInstances);
+
     impl->currentCommandBuffer = [impl->commandQueue commandBuffer];
 
     // Wireframe line colour: the lit fragment returns this flat colour when .w > 0.5.
@@ -3881,6 +3889,7 @@ void MetalRenderer::endFrame() {
                             stats.shadowOverflow++;  // caster DROPPED this frame
                             continue;
                         }
+                        if (impl->opaqueDrawCalls[j].material.noShadow) continue;
                         // Debug-gizmo overlays (FLAG_OVERLAY) never cast shadows.
                         if (int(impl->opaqueDrawCalls[j].material.flags) &
                             RenderMaterial::FLAG_OVERLAY) continue;

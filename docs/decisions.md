@@ -33736,7 +33736,9 @@ Fixing those showed three more: far trees as uncut squares, no usable stand-in f
   its cached pictures; a larger one misses the cache by its size and is drawn again once, so no cache version bump.
   Metal's `uploadTexture` refuses a texture past 16,384 a side with a log line and an invalid handle.
 - The far crowd without a GPU one: the feed's own records placed on the CPU each frame (`far_traveller.h`, crowd.comp's
-  rule; change one, change both) into one instance group. `RT_NO_GPU_CROWD=1` on Vulkan runs it, for the A/B.
+  rule; change one, change both) into one instance group,
+  casting no shadow (`RenderMaterial::noShadow`), as on the GPU. Metal's instance buffer grows to the frame's draws, so a
+  large crowd stays one instanced draw. `RT_NO_GPU_CROWD=1` on Vulkan runs it, for the A/B.
 - Metal drops FLAG_SHADOW_ONLY draws after the shadow cascades.
 - Metal passes the material flags to its shaders as a float, exact to 24 bits. Bits 25 to 31 rounded the low flags away
   (a tree card lost its alpha cut), so only the low 24 go across. The lit pass's port makes them a uint.

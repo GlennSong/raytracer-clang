@@ -3,6 +3,7 @@
 #include "test_framework.h"
 
 #include "../src/apps/citysim/far_traveller.h"
+#include "../src/engine/systems/render_system.h"
 
 #include <cmath>
 #include <cstring>
@@ -73,4 +74,11 @@ TEST_CASE(far_traveller_is_not_drawn_once_arrived_or_not_live) {
     a.live = 1;
     a.routeLen = 0;
     CHECK(!citysim::farTravellerModel(a, kLinks, routes, 102.0f, 0.0f, m));
+}
+
+TEST_CASE(far_traveller_material_can_opt_out_of_shadows) {
+    RenderMaterial m;
+    CHECK(castsShadow(m));
+    m.noShadow = true;
+    CHECK(!castsShadow(m));
 }

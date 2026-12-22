@@ -4085,6 +4085,7 @@ void CityRenderSystem::placeFarCrowd(engine::FrameContext& ctx) {
     const engine::Renderer::CrowdKind& kind = farCrowdKinds_[0];
     const Vec3 eye = ctx.view.camera.position;
     const float now = static_cast<float>(sim_.seconds());
+    g->material.noShadow = true;   // (as the GPU crowd's far kinds: thousands would fill the shadow pass's instances)
     g->transforms.clear();
     Mat4 m;
     for (const engine::Renderer::CrowdAgent& r : crowdRec_) {
