@@ -37,6 +37,11 @@ struct StreetPropKind {
     Real sprayRate = 0, sprayUp = 0;
 };
 
+// WHICH TREE a city plants: a recipe of tree_recipes.lua, at one of its ages (empty: as the recipe is)
+struct CityTreeModel {
+    std::string recipe, age;
+};
+
 struct StreetPropsSpec {
     std::vector<StreetPropKind> kinds;
     std::map<std::string, StreetPropCollider> legacy;   // "bin", "bike_rack", "news_boxes"
@@ -44,6 +49,8 @@ struct StreetPropsSpec {
     // `street_trees`: the trees by the street's width, laid into the planner's TreeRules, and the gardens' and parks'
     Real wideFrom = 0;
     StreetFurnitureParams::TreeRule wideTrees, narrowTrees;
+    std::map<StreetSpecies, CityTreeModel> treeModels;  // a street kind's (none: its own name's recipe, as it is)
+    std::vector<CityTreeModel> yardTrees, parkTrees;    // what grows in the gardens, and in the parks and greens
     Real yardKeep = 1, yardCrown = 0, parkCrown = 0;   // the share of yard trees planted; the widest each may reach (0: any)
     Real lampRadius = 0, lampHeight = 0;                // a lamp post's
     // how a piece knocked loose leaves (ADR-0355): this share of the knock's speed on along it, and up this much plus

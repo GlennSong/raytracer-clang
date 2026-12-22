@@ -63,22 +63,24 @@
   "clusterRadius": 13,
   "species": [
    {
-    "kind": "script",
-    "script": "return flora.param_tree(seed, {species='oak'})",
-    "variants": 3,
-    "collide": true
+    "age": "street",
+    "collide": true,
+    "kind": "recipe",
+    "recipe": "oak",
+    "variants": 2
    },
    {
-    "kind": "script",
-    "script": "return flora.param_tree(seed, {species='pine'})",
-    "variants": 3,
-    "collide": true
+    "collide": true,
+    "kind": "recipe",
+    "recipe": "pine",
+    "variants": 2
    },
    {
-    "kind": "script",
-    "script": "return flora.param_tree(seed, {species='birch'})",
-    "variants": 3,
-    "collide": true
+    "age": "street",
+    "collide": true,
+    "kind": "recipe",
+    "recipe": "birch",
+    "variants": 2
    },
    {
     "kind": "rock",

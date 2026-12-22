@@ -627,6 +627,185 @@ int wearTwigCards(TreeMesh& tree, const BranchCardSet& set, const BranchCardSpec
 }
 
 
+BranchCardSet bakeLeafTufts(const TreeRecipe& r, double size, int variants, uint32_t seed) {
+    BranchCardSet set;
+    const LeafKitSpec& lk = r.leafKit;
+    if (!lk.set) return set;
+    const bool flowers = lk.blossomSize > 0.0;
+    const LeafCardAtlas leafAtlas = foliageElementAtlas(r.card, flowers, seed ^ 0x7e11u);
+    if (leafAtlas.albedo.pixels.empty()) return set;
+    CardViewExtras extras;
+    extras.foliageNormal = &leafAtlas.normal;
+    extras.depthShade = 0.45;
+    extras.trueNormals = true;
+    const int palettes = std::max(1, static_cast<int>(r.leafPalettes.size()));
+    const int count = palettes * std::max(1, variants), cols = 4, rows = (count + cols - 1) / cols, cell = 256;
+    const int W = cols * cell, H = rows * cell;
+    for (TextureData* t : {&set.atlas.albedo, &set.atlas.normal}) {
+        t->width = W; t->height = H; t->channels = 4;
+        t->pixels.assign(static_cast<std::size_t>(W) * H * 4, 0);
+    }
+    for (std::size_t i = 3; i < set.atlas.normal.pixels.size(); i += 4) {
+        set.atlas.normal.pixels[i - 3] = 128; set.atlas.normal.pixels[i - 2] = 128; set.atlas.normal.pixels[i - 1] = 255;
+        set.atlas.normal.pixels[i] = 255;
+    }
+    ProcRng h(seed * 2654435761u + 13u);
+    const std::function<double()> rnd = [&]() { return h.next(); };
+    const Vec3 bark = (r.barkColor * 0.5 + r.barkColorHi * 0.5) * 0.55;
+    const double R = 0.5 * size, frame = R * 1.02;
+    set.twigLength = static_cast<float>(size);
+    for (int v = 0; v < count; ++v) {
+        const int paletteNo = v % palettes;
+        const std::function<Vec3()> leafColour = [&]() -> Vec3 {
+            if (!r.leafPalettes.empty() && !r.leafPalettes[static_cast<std::size_t>(paletteNo)].empty()) {
+                const std::vector<Vec3>& pal = r.leafPalettes[static_cast<std::size_t>(paletteNo)];
+                return pal[static_cast<std::size_t>(rnd() * pal.size()) % pal.size()];
+            }
+            return r.leafColor + (r.leafColorHi - r.leafColor) * rnd();
+        };
+        RenderMesh wood, leaves;
+        // shoots across the tuft, each from its own place near the middle and at its own depth (one hub for them all read as
+        // a daisy), the wood behind the leaves; their leaves along them and round their ends, the front ones shading the rest
+        const int shoots = 7;
+        const double leafLen = std::min(lk.size, 0.45 * size);
+        const double fill = flowers ? 0.3 : 0.72;   // (leaf area over the tuft's disc: they overlap, about half is covered)
+        const int perShoot = std::max(2, static_cast<int>(std::lround(fill * PI * R * R / (0.33 * leafLen * leafLen) / shoots)));
+        for (int k = 0; k < shoots; ++k) {
+            const double a = 2.0 * PI * (k + 0.7 * rnd()) / shoots, z = (rnd() - 0.5) * size;
+            const Vec3 dir(std::cos(a), std::sin(a), 0.0), side(-dir.y, dir.x, 0.0);
+            const double reach = std::max(0.3 * R, (R - 0.62 * leafLen) * (0.75 + 0.35 * rnd()));
+            const Vec3 end = dir * reach + Vec3(0, 0, 0.4 * z);
+            const Vec3 from = Vec3(rnd() - 0.5, rnd() - 0.5, 0.0) * (0.7 * R) + Vec3(0, 0, -0.45 * size);
+            MeshBuilder::append(wood, barkTube({from, end + Vec3(0, 0, -0.3 * size)}, {0.012 * size, 0.006 * size}, 4, {bark, bark}));
+            for (int j = 0; j < perShoot; ++j) {
+                const double t = std::pow((j + rnd()) / perShoot, 0.6), sgn = j % 2 ? 1.0 : -1.0;
+                const double off = (lk.angle + (rnd() - 0.5) * 90.0) * PI / 180.0 * (t > 0.92 ? 0.3 : 1.0);
+                const Vec3 ld = normalize(dir * std::cos(off) + side * (sgn * std::sin(off)) + Vec3(0, 0, (rnd() - 0.5) * 0.6));
+                const Vec3 nrm = normalize(Vec3((rnd() - 0.5) * 0.9, (rnd() - 0.5) * 0.9, 1.0));
+                const Vec3 at = from * (1.0 - t) + end * t + Vec3((rnd() - 0.5) * 0.25 * R, (rnd() - 0.5) * 0.25 * R, (0.45 * (1.0 - t) + (rnd() - 0.5) * 0.3) * size);
+                addKitLeaf(leaves, at, ld, nrm, leafLen * (0.75 + 0.4 * rnd()), lk.fold, lk.curl * (0.6 + 0.8 * rnd()), 2,
+                           static_cast<int>(rnd() * (flowers ? 2.0 : 4.0)) % (flowers ? 2 : 4), leafColour() * (0.8 + 0.4 * rnd()));
+            }
+        }
+        if (flowers) {   // the blossoms, thick over the shoots, the odd leaf between
+            const double b = std::min(1.35 * lk.blossomSize, 0.3 * size);
+            const int n = static_cast<int>(0.8 * R * R / (0.25 * b * b));
+            for (int k = 0; k < n; ++k) {
+                const double a = 2.0 * PI * rnd(), q = (R - 0.6 * b) * std::sqrt(rnd());
+                const Vec3 facing = normalize(Vec3((rnd() - 0.5) * 1.2, (rnd() - 0.5) * 1.2, 1.0));
+                addKitBlossom(leaves, Vec3(q * std::cos(a), q * std::sin(a), (rnd() - 0.2) * 0.5 * size), facing, b * (0.8 + 0.4 * rnd()), lk.cup,
+                              rnd() * 2.0 * PI, 2, 2 + static_cast<int>(rnd() * 2.0) % 2, leafColour());
+            }
+        }
+        const int c = v % cols, rr = v / cols;
+        const std::size_t offset = (static_cast<std::size_t>(rr) * cell * W + static_cast<std::size_t>(c) * cell) * 4;
+        renderCardView(wood, leaves, leafAtlas.albedo, false, -frame, frame, -frame, frame, cell, cell, set.colourScale,
+                       set.atlas.albedo.pixels.data() + offset, W * 4, set.atlas.normal.pixels.data() + offset, &extras);
+        BranchCardSet::Picture pic;
+        BranchCardSet::View vw;
+        vw.u0 = static_cast<float>(c) / cols; vw.u1 = static_cast<float>(c + 1) / cols;
+        vw.v0 = static_cast<float>(rr) / rows; vw.v1 = static_cast<float>(rr + 1) / rows;
+        vw.x0 = vw.y0 = static_cast<float>(-frame);
+        vw.x1 = vw.y1 = static_cast<float>(frame);
+        pic.views.push_back(vw);
+        pic.length = static_cast<float>(size);
+        pic.halfWidth = static_cast<float>(frame);
+        pic.palette = r.leafPalettes.empty() ? -1 : paletteNo;
+        pic.kind = 5;
+        set.pictures.push_back(pic);
+    }
+    return set;
+}
+
+int wearLeafTufts(TreeMesh& tree, const BranchCardSet& set, int count, double scale, uint32_t seed) {
+    std::vector<int> pics;
+    for (std::size_t i = 0; i < set.pictures.size(); ++i)
+        if (set.pictures[i].kind == 5 && (set.pictures[i].palette < 0 || tree.palette < 0 || set.pictures[i].palette == tree.palette))
+            pics.push_back(static_cast<int>(i));
+    if (pics.empty() || tree.lobes.empty() || count <= 0) return 0;
+    tree.foliage = 5;
+    ProcRng h(seed * 2246822519u + 21u);
+    const std::function<double()> rnd = [&]() { return h.next(); };
+    const std::function<Vec3()> any = [&]() {   // (a direction, every one as likely)
+        const double z = 2.0 * rnd() - 1.0, a = 2.0 * PI * rnd(), s = std::sqrt(std::max(0.0, 1.0 - z * z));
+        return Vec3(s * std::cos(a), z, s * std::sin(a));
+    };
+    Vec3 mid(0, 0, 0);
+    double area = 0.0, crownR = 0.5, low = 1e30, top = -1e30;
+    for (const TreeMesh::Lobe& l : tree.lobes) { mid = mid + l.centre * (l.radius * l.radius); area += l.radius * l.radius; }
+    mid = mid * (1.0 / std::max(1e-6, area));
+    for (const TreeMesh::Lobe& l : tree.lobes) {
+        crownR = std::max(crownR, (l.centre - mid).length() + l.radius);
+        low = std::min(low, l.centre.y - l.radius);
+        top = std::max(top, l.centre.y + l.radius);
+    }
+    std::vector<Vec3> ends;
+    for (const TreeMesh::Twig& t : tree.twigs) if (t.leafy) ends.push_back(t.b);
+    const double inv = 1.0 / set.colourScale;
+    RenderMesh& m = tree.leaves;
+    int laid = 0;
+    const std::function<void(const Vec3&, const TreeMesh::Lobe&)> lay = [&](const Vec3& at, const TreeMesh::Lobe& lobe) {
+        const BranchCardSet::View& p = set.pictures[static_cast<std::size_t>(pics[static_cast<std::size_t>(rnd() * pics.size()) % pics.size()])].views.front();
+        Vec3 out = (at - lobe.centre) * (1.0 / std::max(0.1f, lobe.radius)) + (at - mid) * (0.9 / crownR);
+        out = out.length() > 1e-6 ? normalize(out) : Vec3(0, 1, 0);
+        const Vec3 face = normalize(out + any() * 0.95);   // (about out of the crown, and every way round it)
+        const Vec3 ref = std::fabs(face.y) < 0.9 ? Vec3(0, 1, 0) : Vec3(1, 0, 0);
+        const Vec3 e1 = normalize(cross(ref, face)), e2 = cross(face, e1);
+        const double roll = 2.0 * PI * rnd(), s = scale * (0.8 + 0.45 * rnd());
+        const Vec3 right = e1 * std::cos(roll) + e2 * std::sin(roll), up = cross(face, right);
+        // the shade: deep in its lobe and low in the crown darker, each tuft a little its own
+        const double deep = std::clamp((at - lobe.centre).length() / std::max(0.1f, lobe.radius), 0.0, 1.1);
+        const double high = std::clamp((at.y - low) / std::max(0.1, top - low), 0.0, 1.0);
+        const double shade = inv * (0.35 + 0.65 * deep * deep) * (0.72 + 0.28 * high) * (0.86 + 0.28 * rnd());
+        const uint32_t b = static_cast<uint32_t>(m.vertices.size());
+        const double xs[2] = {p.x0, p.x1}, ys[2] = {p.y0, p.y1};
+        for (int yi = 0; yi < 2; ++yi)
+            for (int xi = 0; xi < 2; ++xi) {
+                const Vec3 pos = at + right * (xs[xi] * s) + up * (ys[yi] * s);
+                // (the crown's roundness at this corner: a tuft shades across as the crown does)
+                Vec3 nrm = (pos - lobe.centre) * (0.7 / std::max(0.1f, lobe.radius)) + (pos - mid) * (0.9 / crownR) + Vec3(0, 0.25, 0);
+                nrm = nrm.length() > 1e-6 ? normalize(nrm) : out;
+                Vec3 tg = right - nrm * dot(right, nrm);
+                tg = tg.length() > 1e-3 ? normalize(tg) : normalize(cross(up, nrm));
+                Vertex vx(pos, nrm, tg, xi ? p.u1 : p.u0, yi ? p.v0 : p.v1);
+                vx.color = Vec3(shade, shade, shade);
+                m.vertices.push_back(vx);
+            }
+        MeshBuilder::quadFacing(m, b + 0, b + 1, b + 3, b + 2, face);
+        ++laid;
+    };
+    const std::function<const TreeMesh::Lobe&(const Vec3&)> lobeOf = [&](const Vec3& q) -> const TreeMesh::Lobe& {
+        std::size_t best = 0;
+        double bd = 1e30;
+        for (std::size_t i = 0; i < tree.lobes.size(); ++i) {
+            const double d = (q - tree.lobes[i].centre).length() / std::max(0.1f, tree.lobes[i].radius);
+            if (d < bd) { bd = d; best = i; }
+        }
+        return tree.lobes[best];
+    };
+    // two in five at the leafy twigs' ends (they break the lobes' round outline), the rest over the lobes by their faces
+    const int atEnds = ends.empty() ? 0 : std::min<int>(2 * count / 5, 3 * static_cast<int>(ends.size()));
+    for (int k = 0; k < atEnds; ++k) {
+        const Vec3& e = ends[static_cast<std::size_t>(rnd() * ends.size()) % ends.size()];
+        lay(e, lobeOf(e));
+    }
+    for (int tries = 0; laid < count && tries < 6 * count; ++tries) {
+        double pick = rnd() * area;
+        std::size_t li = 0;
+        while (li + 1 < tree.lobes.size() && pick > tree.lobes[li].radius * tree.lobes[li].radius) {
+            pick -= tree.lobes[li].radius * tree.lobes[li].radius;
+            ++li;
+        }
+        const TreeMesh::Lobe& l = tree.lobes[li];
+        const Vec3 at = l.centre + any() * (l.radius * (0.5 + 0.5 * std::sqrt(rnd())));
+        bool hidden = false;   // (deep inside another lobe: nobody sees it)
+        for (const TreeMesh::Lobe& o : tree.lobes)
+            if (&o != &l && (at - o.centre).length() < 0.6 * o.radius) { hidden = true; break; }
+        if (!hidden) lay(at, l);
+    }
+    return laid;
+}
+
 int wearNearLeaves(TreeMesh& tree, const TreeRecipe& r, int leaves, int twigTris, double fillRadius, double fillSpacing,
                    uint32_t seed) {
     const LeafKitSpec& lk = r.leafKit;

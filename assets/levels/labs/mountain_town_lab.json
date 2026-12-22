@@ -11281,14 +11281,15 @@
   "species": [
    {
     "collide": true,
-    "kind": "script",
-    "script": "return flora.scatter_tree(seed, {species='pine'})",
-    "variants": 3
+    "kind": "recipe",
+    "recipe": "pine",
+    "variants": 2
    },
    {
+    "age": "young",
     "collide": true,
-    "kind": "script",
-    "script": "return flora.scatter_tree(seed, {species='oak'})",
+    "kind": "recipe",
+    "recipe": "spruce",
     "variants": 2
    },
    {

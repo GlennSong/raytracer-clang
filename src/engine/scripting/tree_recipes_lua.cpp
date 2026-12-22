@@ -408,6 +408,8 @@ bool readTreeRecipes(ScriptVM& vm, TreeRecipeBook& out, std::string* err) {
                     age.sprig = numField(L, a, "sprig", -1);
                     age.nearLeaves = numField(L, a, "near_leaves", -1);
                     age.nearTwigTris = numField(L, a, "near_twig_tris", -1);
+                    age.tufts = numField(L, a, "tufts", -1);
+                    age.tuftSize = numField(L, a, "tuft_size", -1);
                     if (!readRanges(L, a, "params", age.params, aw, err) || !readRanges(L, a, "vars", age.vars, aw, err)) {
                         lua_settop(L, base);
                         return false;
@@ -481,6 +483,8 @@ bool readTreeRecipes(ScriptVM& vm, TreeRecipeBook& out, std::string* err) {
             bc.fillSpacing = numField(L, ct, "fill_spacing", bc.fillSpacing);
             bc.nearLeaves = std::max(0, static_cast<int>(numField(L, ct, "near_leaves", bc.nearLeaves)));
             bc.nearTwigTris = std::max(0, static_cast<int>(numField(L, ct, "near_twig_tris", bc.nearTwigTris)));
+            bc.tufts = std::max(0, static_cast<int>(numField(L, ct, "tufts", bc.tufts)));
+            bc.tuftSize = std::max(0.05, numField(L, ct, "tuft_size", bc.tuftSize));
             bc.views = std::clamp(static_cast<int>(numField(L, ct, "views", bc.views)), 1, 4);
             bc.cell = std::clamp(static_cast<int>(numField(L, ct, "cell", bc.cell)), 64, 512);
             bc.fold = numField(L, ct, "fold", bc.fold);

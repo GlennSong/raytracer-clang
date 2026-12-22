@@ -34125,3 +34125,31 @@ swapped for a narrower kind, and only then left out. Leaves may go 0.25 m into a
 
 **Not done.** Masking (a stencil, or cutting trees at the wall in the shader) was considered: nothing is left for it to hide.
 Balconies and other pieces standing out from a wall are not counted as wall, so a leaf may still brush one.
+
+## ADR-0780 — The old trees leave the city: young recipe trees with faked foliage
+
+**Why.** Glenn, 2026-12-22: "I mean the 3d trees that were generated before the lsystem and don't use it. Those trees have weird
+spinally branches. They're not of any actual tree variety. We should remove them and use younger trees built with the lsystem
+and ensure that they don't have a ton of geometry, but thick foliage would be good. We'd have to fake the foilage."
+
+**What was old.** Three sources: the script trees (`flora.scatter_tree`, an "oak" and a "pine" the level's scatter stood in every
+park and field, 6 to 12 thousand triangles each at any distance); four street kinds of `real_tree.cpp` (monkeypod,
+poinciana, jacaranda, plumeria: 200 of ci_town's 442); and fallbacks nothing reached. All are deleted, with the old
+generator's two palms, which no level had drawn since the palm recipes. The impostors stay.
+
+**The street age.** Seven species in tree_recipes.lua (oak, beech, maple, birch, river birch, sakura, magnolia) have a `street`
+age: a tree of ten or fifteen years, 5 to 7 m tall, its trunk clear to above head height. A city plants them by data: `models`,
+`yard.trees` and `park.trees` in street_props.lua name a recipe and an age. A level's scatter takes the same
+(`"kind": "recipe"`), so its trees have levels of detail too. Mountain levels get pines and young spruces.
+
+**The leaves are faked: LEAF TUFTS** (`bakeLeafTufts`, `wearLeafTufts` in branch_cards.h). The first try wore the big trees'
+twig cards. Glenn: "those leaf cards don't look good." Packed leaves fused into solid paddles, and each card was lit as its own
+flat plane. A tuft is a small card with a loose handful of leaves at their own size, with gaps between. About 2600 of them are
+scattered through the crown at every angle and lit by the crown's roundness, not the card's. Further out there are fewer and
+larger ones. A tree is about 9 thousand triangles close up and about 850 far away; the same species as a hero tree is 60 to
+100 thousand close up.
+
+**Without Lua** a build has no city trees: the recipes are Lua.
+
+**Left alone.** Forest blocks still grow half their near trees with `real_tree.cpp` (`"recipes": 0.5`, Glenn's choice of
+2026-10-20), and parks keep their few grown oaks. Two stylized labs are untouched.

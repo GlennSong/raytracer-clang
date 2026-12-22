@@ -59,9 +59,9 @@ struct StreetCharacter {
     Real highland = 0;     // 0 below the upland line .. 1 at the mountain line: a hill town's streets (no palms; conifers)
 };
 
-// The street trees' kinds (the loader models each from real_tree.h): the forest's broadleaves and the island's own.
-enum class StreetSpecies : uint8_t { Maple, Oak, Beech, RoyalPalm, CoconutPalm, Monkeypod, Poinciana, Jacaranda, Plumeria, Pine, Spruce, Birch, Count };
-const char* streetSpeciesName(StreetSpecies s);   // its real_tree.h name ("royal_palm", ...)
+// The street trees' kinds (each grown from its recipe in tree_recipes.lua, at the age street_props.lua `street_trees.models` gives).
+enum class StreetSpecies : uint8_t { Maple, Oak, Beech, RoyalPalm, CoconutPalm, RiverBirch, Sakura, Magnolia, Pine, Spruce, Birch, Count };
+const char* streetSpeciesName(StreetSpecies s);   // its name ("royal_palm", ...)
 
 // ONE STREET'S PLANTING: nothing; an avenue of one kind at a close even spacing; a mix; a few survivors with gaps; a
 // row of young saplings; palms. Spacing, size and gaps by the scheme.

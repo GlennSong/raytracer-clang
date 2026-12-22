@@ -89,6 +89,10 @@ struct BranchCardSpec {
     double fillSpacing = 0.35;       // ...about this far apart (0: none)
     int nearLeaves = 6000;           // the hero's leaves one by one (branch_cards.h wearNearLeaves)...
     int nearTwigTris = 9000;         // ...and its fine twigs' bark at most (triangles)
+    // LEAF TUFTS (a small lobed crown; branch_cards.h wearLeafTufts): this many loose tufts of leaves over the hero's
+    // lobes, in place of the leaves one by one and the twig cards (0: none), each `tuftSize` metres across
+    int tufts = 0;
+    double tuftSize = 0.42;
     int heroWoodTris = 8000;         // the hero's trunk and limbs at most (tree_lods.h heroBarkBudget)
 };
 
@@ -134,7 +138,7 @@ struct TreeAge {
                                      //   "F(3)", under every age's trunk -- an open-grown tree's draw untouched)
     int iterations = -1;             // < 0: the recipe's
     std::vector<RecipeRange> params, vars;
-    double sprig = -1, nearLeaves = -1, nearTwigTris = -1;   // < 0: the recipe's branch_cards
+    double sprig = -1, nearLeaves = -1, nearTwigTris = -1, tufts = -1, tuftSize = -1;   // < 0: the recipe's branch_cards
     // ...and numbers SCALED rather than set (`scale = { params = {...}, vars = {...} }`, each a factor): a FORM's way
     // (below), so one form fits every age -- a stand oak's crown 0.6 of whatever crown its age grows
     std::vector<RecipeRange> paramsScale, varsScale;

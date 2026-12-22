@@ -48,8 +48,7 @@ Real deepest(const RealTree& t, const Vec3& foot, const TreeFit& f, const Buildi
 TEST_CASE(no_tree_goes_through_a_wall) {
     int planted = 0, touched = 0, turned = 0, smaller = 0, out = 0;
     Real worst = 0, before = 0;
-    for (const RealSpecies sp : {RealSpecies::Maple, RealSpecies::Oak, RealSpecies::RoyalPalm, RealSpecies::CoconutPalm, RealSpecies::Monkeypod,
-                                 RealSpecies::Poinciana, RealSpecies::Jacaranda, RealSpecies::Plumeria})
+    for (const RealSpecies sp : {RealSpecies::Maple, RealSpecies::Oak, RealSpecies::Beech, RealSpecies::Birch, RealSpecies::Willow, RealSpecies::Pine})
         for (const uint32_t seed : {1u, 7u, 40u}) {
             const RealTree t = realTree(sp, seed, 9.0);
             TreeReach reach;

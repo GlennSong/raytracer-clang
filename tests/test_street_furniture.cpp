@@ -179,12 +179,12 @@ TEST_CASE(streets_are_planted_by_their_character) {
     fp.wideFrom = 15;
     fp.narrow.spacing = 2;
     fp.narrow.crown = 2.3;
-    fp.narrow.kinds = {StreetSpecies::Plumeria};
-    fp.narrow.instead = {StreetSpecies::Plumeria};
+    fp.narrow.kinds = {StreetSpecies::Magnolia};
+    fp.narrow.instead = {StreetSpecies::Magnolia};
     const StreetFurniturePlan few = plan(scene, fp);
     std::printf("    [planting] by width: %zu trees, were %zu\n", few.trees.size(), p.trees.size());
     CHECK(few.trees.size() > 10 && few.trees.size() < p.trees.size() * 6 / 10);
-    for (const StreetTree& t : few.trees) CHECK(t.species == StreetSpecies::Plumeria && t.crown == 2.3);
+    for (const StreetTree& t : few.trees) CHECK(t.species == StreetSpecies::Magnolia && t.crown == 2.3);
     fp.wideFrom = 5;   // (now they count as wide, and the narrow rule leaves them alone)
     CHECK(plan(scene, fp).trees.size() == p.trees.size());
     fp.wideFrom = 15;
