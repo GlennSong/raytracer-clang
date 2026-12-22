@@ -951,7 +951,7 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
         // slimmer span also steepens the arc so the arch reads.
         const bool arched = mode == FacadeMode::Residential &&
                             p.window.head != OpeningStyle::Head::Flat;
-        Real winW = std::min(arched ? Real(1.05) : Real(1.25),
+        Real winW = std::min(arched ? Real(1.20) : Real(1.45),
                              std::max(Real(0.8), bw - 0.8));
         // A STOREFRONT is glazed nearly bay to bay (slim piers), its head under the shop's fascia sign -- not a
         // flat's portrait window: on a tall lobby storey those read as slits (Glenn's first look at the shops).
@@ -965,7 +965,8 @@ static FacadeLayout facadeLayout(const Face& fr, FacadeMode mode,
     if (const FacadeKit* kit = facadeKit(p.facadeKit); kit != nullptr && mode != FacadeMode::Solid) {
         const Real pier = L.retailish ? kit->shopPier : kit->pier;
         margin = std::min(pier, bw * 0.6) * 0.5;
-        if (!L.retailish) { sill = kit->sill; head = fh - kit->headDrop; }
+        if (!L.retailish && p.window.head == OpeningStyle::Head::Round) margin = std::max(margin, (bw - kit->roundMax) * 0.5);
+        if (!L.retailish) { sill = kit->sill; head = std::min(fh - kit->headDrop, sill + kit->windowMax); }
     }
     if (head <= sill) { head = fh * 0.75; sill = fh * 0.2; }
 
@@ -6746,6 +6747,20 @@ bool garageWaysOf(const Poly2& plan, const BuildingParams& params, Real baseY, V
     return true;
 }
 
+// The kit's name of the building's own wall material (kitPartNamed reads it back).
+static const char* kitWallName(PartId part) {
+    switch (part) {
+        case PartId::Brick: return "brick";
+        case PartId::Stucco: return "stucco";
+        case PartId::Concrete: return "concrete";
+        case PartId::Siding: return "siding";
+        case PartId::Metal: return "sheet";
+        default: return "wall";
+    }
+}
+// The building's look, one number for all of its pieces: a kit reads its style and its paint off it.
+static int kitLook(const BuildingParams& p) { return static_cast<int>((p.seed ^ (p.seed >> 11)) % 20u); }
+
 // ONE FACE OF ONE STOREY IN A FACADE KIT (facade_kit.h): the layout's bays, each the kit's piece at its exact size. The
 // grammar keeps what the rest of the engine reads: the panes (lit at night, a room behind them) and the door's place.
 static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, const BuildingParams& p, const FacadeKit& kit,
@@ -6765,7 +6780,9 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
         nlohmann::json args = {{"w", mm(w)}, {"h", mm(fr.height)}, {"kind", kind},
                                {"x0", mm(o.x1 - o.wx1)}, {"x1", mm(o.x1 - o.wx0)}, {"sill", mm(o.sill)}, {"head", mm(o.head)},
                                {"rise", mm(o.rise)}, {"inset", mm(p.windowInset)}, {"depth", mm(interiorInset(p))},
-                               {"storey", ks.storey}, {"storeys", ks.storeys}, {"full", ks.full},
+                               {"look", kitLook(p)}, {"wall", kitWallName(p.wallPart)}, {"quoins", p.quoins},
+                               {"leaf", !p.openDoorway}, {"retail", L.retailish},
+                               {"storey", kit.byStorey ? ks.storey : std::min(ks.storey, 1)}, {"storeys", kit.byStorey ? ks.storeys : 2}, {"full", ks.full},
                                {"left_end", leftEnd}, {"right_end", rightEnd},
                                {"left", mm(leftEnd ? ks.mitreLeft : 0)}, {"right", mm(rightEnd ? ks.mitreRight : 0)},
                                {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
@@ -7464,7 +7481,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
             roofRise = std::max(roofRise, towerTop - y);
         }
     } else {
-        if (full && params.stringCourse && !params.curtainWall) sweptCornice(cur, y - 0.45, 1.25);
+        if (full && params.stringCourse && !params.curtainWall && (kit == nullptr || kit->crown.empty())) sweptCornice(cur, y - 0.45, 1.25);
         // THE ROOF EXIT (architectural toolkit, issue #105, step 1): where the core reaches the roof, the slab
         // is cut through over the stairs' shafts (the mesh library's plan prism walls the cuts) and the core's
         // BULKHEAD stands on the deck over the core, its stair doors opening onto the roof -- a real door, not
@@ -7504,6 +7521,7 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                 appendKitPiece(out, kit->crown,
                                {{"w", mm(cf.width)}, {"bay", mm(cf.width / std::max(1, static_cast<int>(std::lround(cf.width / params.bayWidth))))},
                                 {"parapet", mm(params.parapet)}, {"left", mm(left)}, {"right", mm(right)}, {"full", full},
+                                {"look", kitLook(params)}, {"wall", kitWallName(params.wallPart)},
                                 {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
                                 {"trim", {mm(params.trimColor.x), mm(params.trimColor.y), mm(params.trimColor.z)}}},
                                kitFrameOf(cf));

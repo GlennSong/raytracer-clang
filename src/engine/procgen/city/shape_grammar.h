@@ -38,8 +38,8 @@ constexpr Real INNER_DOOR_WIDTH  = 1.2;   // single-leaf interior opening: a
                                           // 0.6 m player capsule walks through
                                           // it instead of squeezing
 constexpr Real GLASS_THICKNESS   = 0.06;  // a pane reads as glazing, not a plane
-constexpr Real WINDOW_SILL       = 0.9;
-constexpr Real WINDOW_HEAD       = 2.4;   // top of window above its floor
+constexpr Real WINDOW_SILL       = 0.8;
+constexpr Real WINDOW_HEAD       = 2.5;   // top of window above its floor
 constexpr Real PARAPET           = 1.1;   // roof-edge railing height
 }
 

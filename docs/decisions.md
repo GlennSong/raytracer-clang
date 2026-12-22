@@ -33994,3 +33994,20 @@ each with a tighter one a small room falls back to. Sofa to table 41 cm; 35 cm b
 back; 80 cm more behind a meeting table; sofa, armchair and booth seats at about 45 cm, and the people on them moved down
 with them. Slots too small for their piece had left some rooms without it: the couch in an exam room, the bookshop's
 reading table, the workbench in garages and fire stations, the bench by the fitting rooms.
+
+## ADR-0774 — Ordinary town buildings wear a facade kit, and walls are at their real scale
+
+**Why.** Glenn asked for "materials, textures, the building grammar, the correct dimensions". Render had lumps 4 cm across
+and centimetres deep, a brick course was 10 cm, and windows were 1.25 m holes with more than two metres of blank wall between
+them and frames drawn as flat strips.
+
+**How.** The bump of a surface was a share of its tile, so a wide tile's grain stood out by centimetres: `reliefOf`
+(surface_maps.cpp) gives render and concrete a shallow one, the render's grain is 1.5 cm, brick courses are 8 cm. Windows
+everywhere are up to 1.45 m wide (1.2 m arched), 0.8 to 2.5 m over the floor. Six recipes (brick shop, corner shop,
+commercial block, mixed use, walk-ups, apartments) wear the kit `town_masonry`: `town_bay.lua` and `town_crown.lua`, four
+styles by five paints, one per building (`look`), in the wall material the recipe picked (`wall`). Real sashes, sills, heads,
+door cases, timber shopfronts, awnings, cornices.
+
+**Cost.** Up to about 2.8 times the wall triangles close up; no change in frame rate at five street views, 32 MB more in
+ci_town_lofts. A kit may say `by_storey = false`, so its upper storeys share their pieces and a town builds far fewer.
+Houses, old town, offices, civic buildings and towers still use the grammar's own bays: a kit of theirs is a data edit.

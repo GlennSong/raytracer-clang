@@ -29,6 +29,9 @@ struct FacadeKit {
     Real pier = 1.0;       // the wall between two upper windows (m)
     Real sill = 0.75;      // an upper window's sill over its floor
     Real headDrop = 0.7;   // its head under the storey's top
+    Real windowMax = 100;  // the tallest an upper window gets
+    Real roundMax = 100;   // the widest a round-headed one gets (its arch rises half its width)
+    bool byStorey = true;  // its bays differ from storey to storey (false: only the street's from the rest, so far fewer pieces are built)
     Real shopPier = 0.7;   // the pier between two shopfronts
     // The timber frame inside (joist = 0: none)
     Real joist = 0;        // joist spacing

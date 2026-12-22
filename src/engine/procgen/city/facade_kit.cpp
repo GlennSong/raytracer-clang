@@ -48,6 +48,9 @@ KitBook readBook() {
         k.pier = j.value("pier", k.pier);
         k.sill = j.value("sill", k.sill);
         k.headDrop = j.value("head_drop", k.headDrop);
+        k.windowMax = j.value("window_max", k.windowMax);
+        k.roundMax = j.value("round_max", k.roundMax);
+        k.byStorey = j.value("by_storey", k.byStorey);
         k.shopPier = j.value("shop_pier", k.shopPier);
         k.joist = j.value("joist", k.joist);
         k.joistW = j.value("joist_w", k.joistW);
@@ -91,7 +94,7 @@ PartId kitPartNamed(const std::string& material, bool indoors) {
     const auto fin = finishes.find(material);
     const std::string& name = fin == finishes.end() ? material : fin->second;
     static const std::map<std::string, PartId> parts = {
-        {"brick", PartId::Brick}, {"wall", PartId::Wall}, {"trim", PartId::Trim}, {"detail", PartId::Detail},
+        {"brick", PartId::Brick}, {"wall", PartId::Wall}, {"stucco", PartId::Stucco}, {"siding", PartId::Siding}, {"sheet", PartId::Metal}, {"trim", PartId::Trim}, {"detail", PartId::Detail},
         {"concrete", PartId::Concrete}, {"roof", PartId::Roof}, {"door", PartId::Door}, {"wood", PartId::FurnitureWood},
         {"metal", PartId::FurnitureMetal}, {"lit", PartId::LitBand}, {"glass", PartId::GlassClear}, {"pane", PartId::Glass}};
     if (!indoors && name == "wood") return PartId::Wood;

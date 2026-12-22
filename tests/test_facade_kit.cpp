@@ -81,7 +81,9 @@ long badTris(const BuildingMesh& m, const char* what) {
 
 TEST_CASE(facade_kit_belongs_to_its_recipe_only) {
     CHECK(facadeKitFor("brick_loft") != 0);
-    CHECK(facadeKitFor("apartments") == 0);
+    CHECK(facadeKitFor("villa") == 0);
+    CHECK(facadeKitFor("apartments") != 0);
+    CHECK(facadeKitFor("apartments") != facadeKitFor("brick_loft"));
     CHECK(facadeKit(0) == nullptr);
     CHECK(loftParams(3).facadeKit == facadeKitFor("brick_loft"));
 }
@@ -94,6 +96,39 @@ TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {
                 CHECK(!m.parts.empty());
                 CHECK(badTris(m, lod == 0 ? "full" : "flat") == 0);
             }
+}
+
+// THE TOWN'S KIT stands on whole streets: sound in every look, every wall material and on any plan, and light.
+TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
+    for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments"}) {
+        double worst = 0, plain = 0;
+        for (uint32_t seed = 1; seed <= 6; ++seed)
+            for (const Poly2& plan : {kCorner, kSkewed})
+                for (bool open : {true, false}) {
+                    BuildingRecipe r;
+                    CHECK(architectRecipeByName(name, seed * 7919u, 0.25, 20.0, 560.0, r));
+                    applyFloorUse(r.params, name, r.placeType);
+                    CHECK(r.params.facadeKit != 0);
+                    r.params.walkableGround = true;
+                    r.params.openDoorway = open;
+                    {
+                        BuildingParams bare = r.params;
+                        bare.facadeKit = 0;
+                        long tris = 0;
+                        for (const RenderMesh& part : growPlanBuilding(plan, bare, 0.0, FacadeDetail::Full).parts) tris += static_cast<long>(part.indices.size() / 3);
+                        plain = std::max(plain, double(tris) / (bare.floors + 1));
+                    }
+                    for (FacadeDetail d : {FacadeDetail::Full, FacadeDetail::Flat}) {
+                        const BuildingMesh m = growPlanBuilding(plan, r.params, 0.0, d);
+                        CHECK(badTris(m, name) == 0);
+                        long tris = 0;
+                        for (const RenderMesh& part : m.parts) tris += static_cast<long>(part.indices.size() / 3);
+                        if (d == FacadeDetail::Full) worst = std::max(worst, double(tris) / (r.params.floors + 1));
+                    }
+                }
+        std::printf("    %s: at most %.0f triangles a storey (%.0f without the kit)\n", name, worst, plain);
+        CHECK(worst < 9500);
+    }
 }
 
 TEST_CASE(facade_kit_frame_keeps_out_of_doors_and_furniture) {
