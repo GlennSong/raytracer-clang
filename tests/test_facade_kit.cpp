@@ -100,7 +100,7 @@ TEST_CASE(facade_kit_pieces_are_sound_on_any_plan) {
 
 // THE TOWN'S KIT stands on whole streets: sound in every look, every wall material and on any plan, and light.
 TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
-    for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments"}) {
+    for (const char* name : {"brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments", "oldtown_house", "oldtown_cafe", "oldtown_grand"}) {
         double worst = 0, plain = 0;
         for (uint32_t seed = 1; seed <= 6; ++seed)
             for (const Poly2& plan : {kCorner, kSkewed})
@@ -127,8 +127,35 @@ TEST_CASE(town_kit_is_sound_and_light_in_every_look) {
                     }
                 }
         std::printf("    %s: at most %.0f triangles a storey (%.0f without the kit)\n", name, worst, plain);
-        CHECK(worst < 9500);
+        CHECK(worst < (std::string(name).rfind("oldtown", 0) == 0 ? 11000 : 9500));   // (few storeys share a roof and its rafters)
     }
+}
+
+// A KIT'S LOOKS (ADR-0775): every one of them turns up, a building keeps its own however often it is dressed, and its
+// windows' heads, its walls and its band are what the look says.
+TEST_CASE(kit_looks_dress_a_building_the_same_every_time) {
+    const FacadeKit* kit = facadeKit(facadeKitFor("oldtown_house"));
+    CHECK(kit != nullptr && kit->looks.size() >= 4);
+    if (kit == nullptr || kit->looks.empty()) return;
+    std::vector<int> seen(kit->looks.size(), 0);
+    for (uint32_t seed = 1; seed <= 200; ++seed) {
+        BuildingRecipe r;
+        CHECK(architectRecipeByName("oldtown_house", seed * 7919u, 0.25, 14.0, 240.0, r));
+        const KitLook* look = kitLookFor(r.params);
+        CHECK(look != nullptr);
+        if (look == nullptr) continue;
+        ++seen[static_cast<std::size_t>(look - kit->looks.data())];
+        CHECK(look->head < 0 || static_cast<int>(r.params.window.head) == look->head);
+        CHECK(!look->render || r.params.wallPart == PartId::Stucco);
+        CHECK(look->course || !r.params.stringCourse);
+        BuildingParams again = r.params;
+        applyFloorUse(again, "oldtown_house", r.placeType);
+        CHECK(kitLookFor(again) == look);
+        CHECK((again.wallColor - r.params.wallColor).length() < 1e-12);
+        CHECK((again.trimColor - r.params.trimColor).length() < 1e-12);
+        CHECK(again.wallPart == r.params.wallPart && again.window.head == r.params.window.head);
+    }
+    for (int n : seen) CHECK(n >= 200 / static_cast<int>(seen.size()) / 3);
 }
 
 TEST_CASE(facade_kit_frame_keeps_out_of_doors_and_furniture) {

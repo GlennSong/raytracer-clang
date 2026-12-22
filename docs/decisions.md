@@ -34011,3 +34011,20 @@ door cases, timber shopfronts, awnings, cornices.
 **Cost.** Up to about 2.8 times the wall triangles close up; no change in frame rate at five street views, 32 MB more in
 ci_town_lofts. A kit may say `by_storey = false`, so its upper storeys share their pieces and a town builds far fewer.
 Houses, old town, offices, civic buildings and towers still use the grammar's own bays: a kit of theirs is a data edit.
+
+## ADR-0775 — The old town gets fronts of its own; a kit has looks
+
+**Why.** The old town was the largest group still in the grammar's plain bays: beige walls, slate-grey corners and arched
+holes on every house. Part of Glenn's "materials, textures, the building grammar" for all the buildings.
+
+**How.** A facade kit can list `looks`, a building wearing one of them by its seed. A look names a style for the pieces and
+dresses the building itself: its windows' heads, wall and stone colours, roof tiles, whether it has the moulded band over the
+street storey (`KitLook`, `dressInKit`). It is worked out where the kit is assigned, so the outside, the rooms behind and a
+loaded bake agree. The kit `old_town` (house, cafe, grand) has five: French with louvred shutters and iron balconies,
+plaster with board shutters and flower boxes (square or round windows), stone with pediments, and half-timbered.
+
+A kit may also name `eaves`, laid under a pitched roof wall by wall: rafter feet, or a cornice on blocks. A piece is told
+whether its wall faces the street (`front`): balconies and pediments go only there.
+
+What two kits both need is written once: `facade_openings.lua` (the hole in the wall, sashes, casements, shutters, corner
+stones, balcony) and `facade_shopfront.lua`. The town kit now uses them and its meshes did not change.

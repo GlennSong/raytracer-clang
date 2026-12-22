@@ -7,6 +7,11 @@
 -- recipes        the building recipes that wear it
 -- bay            the piece for one bay of one storey: the whole wall of it, its opening, frame and trim
 -- crown          the piece along one roof edge
+-- eaves          the piece along one wall under a pitched roof's eaves
+-- looks          the ways its buildings can look, each building one of them by its seed: `style` (told to every piece),
+--                `head` of the upper windows (flat, segmental, round), `course` (false: no moulded band over the street storey),
+--                `render` (walls rendered whatever the recipe picked),
+--                and the colours it picks from: `walls` (render and plaster; brick keeps its own), `trims`, `roofs` (tiles)
 -- post, beam     the frame indoors: one post, and one beam (a girder or a joist)
 -- pier           metres of wall between two upper windows;  shop_pier  between two shopfronts
 -- sill, head_drop   an upper window's sill over its floor, and its head under the storey's top
@@ -34,5 +39,23 @@ return {
     recipes = { "brick_shop", "corner_shop", "commercial_block", "mixed_use", "walkup_homes", "apartments" },
     bay = "town_bay", crown = "town_crown",
     pier = 1.9, shop_pier = 0.44, sill = 0.80, head_drop = 0.55, window_max = 2.1, round_max = 1.15, by_storey = false,
+  },
+  -- The old town, under hipped tile roofs: lime-washed walls in earth colours, casement windows 1.2 m wide and 2 m tall.
+  old_town = {
+    recipes = { "oldtown_house", "oldtown_cafe", "oldtown_grand" },
+    bay = "oldtown_bay", eaves = "oldtown_eaves", crown = "town_crown",
+    pier = 2.3, shop_pier = 0.44, sill = 0.60, head_drop = 0.62, window_max = 2.0, round_max = 1.2,
+    looks = {
+      { style = "french", head = "flat", walls = { { 0.77, 0.68, 0.50 }, { 0.80, 0.75, 0.64 }, { 0.70, 0.62, 0.53 }, { 0.66, 0.66, 0.60 } },
+        trims = { { 0.80, 0.76, 0.67 } }, roofs = { { 0.66, 0.70, 0.80 }, { 0.78, 0.78, 0.84 } } },
+      { style = "plaster", course = false, head = "flat", walls = { { 0.74, 0.50, 0.24 }, { 0.69, 0.36, 0.23 }, { 0.75, 0.52, 0.42 }, { 0.80, 0.70, 0.46 }, { 0.50, 0.58, 0.62 } },
+        trims = { { 0.76, 0.70, 0.59 } }, roofs = { { 1.0, 0.56, 0.40 }, { 0.95, 0.62, 0.46 } } },
+      { style = "stone", head = "flat", walls = { { 0.76, 0.62, 0.38 }, { 0.73, 0.55, 0.45 }, { 0.58, 0.62, 0.52 }, { 0.80, 0.76, 0.68 } },
+        trims = { { 0.74, 0.69, 0.58 }, { 0.70, 0.66, 0.58 } }, roofs = { { 0.90, 0.58, 0.44 }, { 0.72, 0.72, 0.78 } } },
+      { style = "plaster", course = false, head = "round", walls = { { 0.76, 0.56, 0.30 }, { 0.72, 0.42, 0.29 }, { 0.80, 0.74, 0.60 }, { 0.62, 0.60, 0.44 } },
+        trims = { { 0.78, 0.72, 0.60 } }, roofs = { { 1.0, 0.56, 0.40 } } },
+      { style = "timber", course = false, head = "flat", render = true, walls = { { 0.82, 0.79, 0.70 }, { 0.80, 0.72, 0.54 }, { 0.74, 0.58, 0.40 }, { 0.70, 0.50, 0.40 } },
+        trims = { { 0.62, 0.57, 0.48 } }, roofs = { { 0.90, 0.56, 0.42 }, { 0.80, 0.62, 0.50 } } },
+    },
   },
 }

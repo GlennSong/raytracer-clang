@@ -3421,6 +3421,9 @@ struct PitchedRoof {
     Real rise = 0;          // the ridge over the wall's top
     Vec2 mid, along;        // the ridge's middle and the way it runs
     Real halfRidge = 0;
+    Real pitch = 0;         // metres down per metre out
+    Poly2 walls;            // the outline it stands on, and per edge how far its eave hangs over (0: a gable, a party wall)
+    std::vector<Real> eave;
 };
 namespace {
 struct PitchPlan {
@@ -3508,7 +3511,8 @@ static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y,
         {0.72, 0.80, 0.74},   // mossy grey-green
         {0.90, 0.62, 0.52},   // faded terracotta
     };
-    const Vec3 roofCol = kShingleTint[(static_cast<int>(wallColor.x * 255) * 3 + static_cast<int>(wallColor.y * 255) * 5 +
+    const KitLook* look = kitLookFor(params);
+    const Vec3 roofCol = look != nullptr && !look->roofs.empty() ? kitColour(look->roofs, params.seed, 3) : kShingleTint[(static_cast<int>(wallColor.x * 255) * 3 + static_cast<int>(wallColor.y * 255) * 5 +
                                        static_cast<int>(wallColor.z * 255) * 7) & 3];
     const Real tile = surfaceWorldTileSize(RenderMaterial::Surface::RoofShingle);
     const Vec3 tc = materialFor(PartId::Trim, wallColor).albedo, drop(0, -thick, 0);
@@ -3564,6 +3568,9 @@ static PitchedRoof emitPitchedRoof(BuildingMesh& out, const Poly2& plan, Real y,
     appendToPart(out, params.wallPart, gable);
     res.rise = top - y;
     res.along = pp.along;
+    res.pitch = pitch;
+    res.walls = pp.walls;
+    for (std::size_t e = 0; e < n; ++e) res.eave.push_back(pp.gable[e] ? Real(0) : pp.over[e]);
     Real lo = 1e30, hi = -1e30;
     Vec2 a = ridge.front(), b = a;
     for (const Vec2& q : ridge) {
@@ -6761,12 +6768,22 @@ static const char* kitWallName(PartId part) {
 // The building's look, one number for all of its pieces: a kit reads its style and its paint off it.
 static int kitLook(const BuildingParams& p) { return static_cast<int>((p.seed ^ (p.seed >> 11)) % 20u); }
 
+// (one piece for every bay of one size)
+static Real kitMm(Real v) { return std::round(v * 1000.0) / 1000.0; }
+// What every piece of a building's kit is told: its look, its wall's material and its colours.
+static nlohmann::json kitDress(const BuildingParams& p, const Vec3& wallColor) {
+    nlohmann::json args = {{"look", kitLook(p)}, {"wall", kitWallName(p.wallPart)},
+                           {"color", {kitMm(wallColor.x), kitMm(wallColor.y), kitMm(wallColor.z)}},
+                           {"trim", {kitMm(p.trimColor.x), kitMm(p.trimColor.y), kitMm(p.trimColor.z)}}};
+    if (const KitLook* look = kitLookFor(p); look != nullptr) args["style"] = look->style;
+    return args;
+}
+
 // ONE FACE OF ONE STOREY IN A FACADE KIT (facade_kit.h): the layout's bays, each the kit's piece at its exact size. The
 // grammar keeps what the rest of the engine reads: the panes (lit at night, a room behind them) and the door's place.
 static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, const BuildingParams& p, const FacadeKit& kit,
                         const Vec3& wallColor, const KitStorey& ks) {
     const FacadeLayout L = facadeLayout(fr, mode, p);
-    auto mm = [](Real v) { return std::round(v * 1000.0) / 1000.0; };   // (one piece for every bay of one size)
     RenderMesh glass, glassLit;
     const Real paneIn = ks.full ? p.windowInset : 0.02;
     for (std::size_t b = 0; b < L.open.size(); ++b) {
@@ -6777,17 +6794,16 @@ static void emitKitFace(BuildingMesh& out, const Face& fr, FacadeMode mode, cons
                                  : L.retailish ? "shop" : "window";
         // (the bays run right to left as the street sees them: the first is the right-hand end)
         const bool rightEnd = b == 0, leftEnd = b + 1 == L.open.size();
-        nlohmann::json args = {{"w", mm(w)}, {"h", mm(fr.height)}, {"kind", kind},
-                               {"x0", mm(o.x1 - o.wx1)}, {"x1", mm(o.x1 - o.wx0)}, {"sill", mm(o.sill)}, {"head", mm(o.head)},
-                               {"rise", mm(o.rise)}, {"inset", mm(p.windowInset)}, {"depth", mm(interiorInset(p))},
-                               {"look", kitLook(p)}, {"wall", kitWallName(p.wallPart)}, {"quoins", p.quoins},
-                               {"leaf", !p.openDoorway}, {"retail", L.retailish},
+        nlohmann::json args = kitDress(p, wallColor);
+        args.update({{"w", kitMm(w)}, {"h", kitMm(fr.height)}, {"kind", kind},
+                               {"x0", kitMm(o.x1 - o.wx1)}, {"x1", kitMm(o.x1 - o.wx0)}, {"sill", kitMm(o.sill)}, {"head", kitMm(o.head)},
+                               {"rise", kitMm(o.rise)}, {"inset", kitMm(p.windowInset)}, {"depth", kitMm(interiorInset(p))},
+                               {"quoins", p.quoins},
+                               {"leaf", !p.openDoorway}, {"front", fr.n.x * p.faceDir.x + fr.n.z * p.faceDir.z > 0.5}, {"retail", L.retailish},
                                {"storey", kit.byStorey ? ks.storey : std::min(ks.storey, 1)}, {"storeys", kit.byStorey ? ks.storeys : 2}, {"full", ks.full},
                                {"left_end", leftEnd}, {"right_end", rightEnd},
-                               {"left", mm(leftEnd ? ks.mitreLeft : 0)}, {"right", mm(rightEnd ? ks.mitreRight : 0)},
-                               {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
-                               {"trim", {mm(p.trimColor.x), mm(p.trimColor.y), mm(p.trimColor.z)}},
-                               {"variant", static_cast<int>(positionHash(fr.at((o.x0 + o.x1) * 0.5, 0)) % 4u)}};
+                               {"left", kitMm(leftEnd ? ks.mitreLeft : 0)}, {"right", kitMm(rightEnd ? ks.mitreRight : 0)},
+                               {"variant", static_cast<int>(positionHash(fr.at((o.x0 + o.x1) * 0.5, 0)) % 4u)}});
         appendKitPiece(out, kit.bay, args, kitFrameOf(fr, fr.width - o.x1));
         if (o.entrance) {
             out.attaches.push_back({fr.at((o.wx0 + o.wx1) * 0.5, 0), fr.n,
@@ -7447,9 +7463,21 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
         roofRise = emitSawtoothRoof(out, cur, y, params, wallColor);
     } else if (pitched) {
         // A modest eaves cornice band, then a thin ceiling deck under the roof.
-        if (full && params.stringCourse && !params.curtainWall) sweptCornice(cur, y - 0.30, 0.7);
+        const bool kitEaves = kit != nullptr && !kit->eaves.empty();
+        if (full && params.stringCourse && !params.curtainWall && !kitEaves) sweptCornice(cur, y - 0.30, 0.7);
         emitPlanSlab(out, cur, y + 0.03, 0.15, PartId::Roof, materialFor(PartId::Roof, wallColor).albedo);
         const PitchedRoof pr = emitPitchedRoof(out, cur, y, params, wallColor);
+        if (kitEaves)   // the kit's rafter feet or cornice, wall by wall under the eaves
+            for (std::size_t e = 0; e < pr.eave.size(); ++e) {
+                if (pr.eave[e] < 0.1) continue;
+                const Face cf = Face::ofEdge(pr.walls, e, y, 1.0);
+                Real left = 0, right = 0;
+                kitMitres(pr.walls, e, left, right);
+                nlohmann::json args = kitDress(params, wallColor);
+                args.update({{"w", kitMm(cf.width)}, {"pitch", kitMm(pr.pitch)}, {"over", kitMm(pr.eave[e])},
+                             {"left", kitMm(left)}, {"right", kitMm(right)}, {"full", full}});
+                appendKitPiece(out, kit->eaves, args, kitFrameOf(cf));
+            }
         const Real rise = pr.rise, rh = pr.halfRidge;
         const Vec3 up(0, 1, 0), C(pr.mid.x, y, pr.mid.y), r3(pr.along.x, 0, pr.along.y), f3(-pr.along.y, 0, pr.along.x);
         roofRise = rise;
@@ -7517,14 +7545,10 @@ BuildingMesh growPlanBuilding(const Poly2& planIn, const BuildingParams& params,
                 const Face cf = Face::ofEdge(cur, e, y, 1.0);
                 Real left = 0, right = 0;
                 kitMitres(cur, e, left, right);
-                auto mm = [](Real v) { return std::round(v * 1000.0) / 1000.0; };
-                appendKitPiece(out, kit->crown,
-                               {{"w", mm(cf.width)}, {"bay", mm(cf.width / std::max(1, static_cast<int>(std::lround(cf.width / params.bayWidth))))},
-                                {"parapet", mm(params.parapet)}, {"left", mm(left)}, {"right", mm(right)}, {"full", full},
-                                {"look", kitLook(params)}, {"wall", kitWallName(params.wallPart)},
-                                {"color", {mm(wallColor.x), mm(wallColor.y), mm(wallColor.z)}},
-                                {"trim", {mm(params.trimColor.x), mm(params.trimColor.y), mm(params.trimColor.z)}}},
-                               kitFrameOf(cf));
+                nlohmann::json args = kitDress(params, wallColor);
+                args.update({{"w", kitMm(cf.width)}, {"bay", kitMm(cf.width / std::max(1, static_cast<int>(std::lround(cf.width / params.bayWidth))))},
+                             {"parapet", kitMm(params.parapet)}, {"left", kitMm(left)}, {"right", kitMm(right)}, {"full", full}});
+                appendKitPiece(out, kit->crown, args, kitFrameOf(cf));
             }
         // NIGHT DRESSING of a tall roof (skyscrapers v2 M4, step 2): the
         // things that give a real skyline its colours after dark. All of it

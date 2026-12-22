@@ -170,6 +170,7 @@ void applyFloorUse(BuildingParams& p, const std::string& recipe, const std::stri
     const std::string use = floorUseFor(recipe, placeType);
     p.floorUse = internFloorUse(use);
     p.facadeKit = facadeKitFor(recipe);
+    dressInKit(p);
     p.officeUse = use == "office" && !p.residential;   // (homes over a shop are homes: the recipe says so)
 }
 

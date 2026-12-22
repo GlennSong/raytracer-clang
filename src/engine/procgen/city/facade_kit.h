@@ -22,8 +22,21 @@
 
 namespace engine {
 
+// ONE LOOK a kit's buildings can have: its style (the pieces read it) and what the building itself wears with it.
+struct KitLook {
+    std::string style;
+    int head = -1;               // its upper windows' heads: 0 flat, 1 a shallow arch, 2 round (-1: the recipe's own)
+    bool course = true;          // a moulded band over the street storey and round a setback
+    bool render = false;         // the walls rendered, whatever the recipe picked
+    std::vector<Vec3> walls;     // render and plaster colours, a building one of them (brick keeps its own)
+    std::vector<Vec3> trims;     // its stone's
+    std::vector<Vec3> roofs;     // its roof tiles' (a tint on the shingles)
+};
+
 struct FacadeKit {
     std::string name;
+    std::vector<KitLook> looks;           // a building has one of them, by its seed; none: the recipe's own dress
+    std::string eaves;                    // the piece under a pitched roof's eaves, along one wall
     std::string bay, crown, post, beam;   // the recipes (scripts); empty: the grammar's own
     // The openings the layout cuts, so every reader (outside, inside, furniture) sees the same ones:
     Real pier = 1.0;       // the wall between two upper windows (m)
@@ -49,6 +62,12 @@ struct FacadeKit {
 // The kit of a recipe (its id; 0: none), and a kit by its id (null: none).
 uint8_t facadeKitFor(const std::string& recipe);
 const FacadeKit* facadeKit(uint8_t id);
+// The look a building wears (null: its kit has none, or it has no kit), and the building dressed in it: the same answer
+// however often it is asked, so the outside, the rooms and a loaded bake agree.
+const KitLook* kitLookFor(const BuildingParams& p);
+void dressInKit(BuildingParams& p);
+// The colour a building's own dice take from a look's list (`which` tells one list's pick from another's)
+Vec3 kitColour(const std::vector<Vec3>& list, uint32_t seed, uint32_t which);
 
 // Where a kit piece stands: its origin and its three axes (unit, right-handed).
 struct KitFrame { Vec3 o, x, y, z; };

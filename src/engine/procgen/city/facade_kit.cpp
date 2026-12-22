@@ -28,6 +28,14 @@ Vec3 colourOr(const nlohmann::json& j, const char* key, const Vec3& other) {
     return Vec3(j[key][0].get<double>(), j[key][1].get<double>(), j[key][2].get<double>());
 }
 
+std::vector<Vec3> coloursOf(const nlohmann::json& j, const char* key) {
+    std::vector<Vec3> out;
+    if (j.contains(key))
+        for (const nlohmann::json& c : j[key])
+            if (c.is_array() && c.size() == 3) out.push_back(Vec3(c[0].get<double>(), c[1].get<double>(), c[2].get<double>()));
+    return out;
+}
+
 KitBook readBook() {
     KitBook book;
 #ifdef RT_ENABLE_SCRIPTING
@@ -43,6 +51,21 @@ KitBook readBook() {
         k.name = name;
         k.bay = j.value("bay", std::string());
         k.crown = j.value("crown", std::string());
+        k.eaves = j.value("eaves", std::string());
+        if (j.contains("looks"))
+            for (const nlohmann::json& l : j["looks"]) {
+                static const std::map<std::string, int> kHeads = {{"flat", 0}, {"segmental", 1}, {"round", 2}};
+                KitLook look;
+                look.style = l.value("style", std::string());
+                const auto head = kHeads.find(l.value("head", std::string()));
+                look.head = head == kHeads.end() ? -1 : head->second;
+                look.course = l.value("course", true);
+                look.render = l.value("render", false);
+                look.walls = coloursOf(l, "walls");
+                look.trims = coloursOf(l, "trims");
+                look.roofs = coloursOf(l, "roofs");
+                k.looks.push_back(look);
+            }
         k.post = j.value("post", std::string());
         k.beam = j.value("beam", std::string());
         k.pier = j.value("pier", k.pier);
@@ -112,6 +135,27 @@ uint8_t facadeKitFor(const std::string& recipe) {
 
 const FacadeKit* facadeKit(uint8_t id) {
     return id == 0 || id > book().kits.size() ? nullptr : &book().kits[id - 1u];
+}
+
+const KitLook* kitLookFor(const BuildingParams& p) {
+    const FacadeKit* kit = facadeKit(p.facadeKit);
+    if (kit == nullptr || kit->looks.empty()) return nullptr;
+    return &kit->looks[((p.seed * 2654435761u) >> 12) % kit->looks.size()];
+}
+
+Vec3 kitColour(const std::vector<Vec3>& list, uint32_t seed, uint32_t which) {
+    return list[((seed ^ (which * 0x9e3779b9u)) * 2246822519u >> 13) % list.size()];
+}
+
+void dressInKit(BuildingParams& p) {
+    const KitLook* look = kitLookFor(p);
+    if (look == nullptr) return;
+    if (look->head >= 0) p.window.head = static_cast<OpeningStyle::Head>(look->head);
+    if (!look->course) p.stringCourse = false;
+    if (look->render) p.wallPart = PartId::Stucco;
+    const bool plastered = p.wallPart == PartId::Stucco || p.wallPart == PartId::Wall;
+    if (plastered && !look->walls.empty()) p.wallColor = kitColour(look->walls, p.seed, 1);
+    if (!look->trims.empty()) p.trimColor = kitColour(look->trims, p.seed, 2);
 }
 
 KitFrame kitFrameOf(const Face& fr, Real xFromLeft) {
