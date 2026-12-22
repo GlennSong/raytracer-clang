@@ -347,6 +347,8 @@ Entity CityVehicleSystem::promote(engine::FrameContext& ctx, const Ambient& targ
     };
     addPart(city_.carGlassMesh(slot), city_.carGlassOpacity(slot), 0.06f, 0.0f);
     addPart(city_.carCabinMesh(slot), 1.0f, 0.9f, 0.0f);
+    v.wheelLook = city_.carWheelMesh(slot);   // ...and its own wheels, not plain cylinders
+    if (v.wheelLook.valid()) ctx.assets.retain(v.wheelLook);
 
     // LAMPS from the recipe's markers, for the same reason the wheels come from
     // its layout: without them VehicleSystem places four lenses at guessed

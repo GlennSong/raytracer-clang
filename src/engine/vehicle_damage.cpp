@@ -1,4 +1,6 @@
 #include "vehicle_damage.h"
+
+#include "vehicle_lamps.h"
 #include "mesh_builder.h"
 #include <algorithm>
 #include <cmath>
@@ -54,7 +56,7 @@ bool dentMesh(RenderMesh& mesh, const Vec3& point, const Vec3& inward, Real radi
         const Real t = 1.0 - std::sqrt(dd) / radius;   // 1 at the point, 0 at the rim
         const Real k = t * t * (3.0 - 2.0 * t);
         v.position = v.position + inward * (depth * k);
-        if (v.u <= -999.0f) {
+        if (isLensTag(v.u)) {
             if (k > 0.5) {   // a lens crushed in: the lamp is broken
                 v.u = 0.0f;
                 v.color = v.color * 0.25;

@@ -144,7 +144,8 @@ void main() {
     if ((pc.surfaceFlags.y & (1u << 27)) != 0u) {
         const uint mask = uint(M[0][3] + 0.5);
         M[0][3] = 0.0;
-        const int role = inTexcoord.x < -1000.5 ? int(-1000.0 - inTexcoord.x + 0.5) : 0;
+        // (from -1010 on it is a part's finish, not a lamp: vehicle_lamps.h kFinishTagBase, read by mesh.frag)
+        const int role = inTexcoord.x < -1000.5 && inTexcoord.x > -1009.5 ? int(-1000.0 - inTexcoord.x + 0.5) : 0;
         if (role > 0) {
             // the lens's side of the body: +x is the driver's left (a lens on the centre line is neither)
             const bool blink = (inPosition.x > 0.05 && (mask & 4u) != 0u) || (inPosition.x < -0.05 && (mask & 8u) != 0u);

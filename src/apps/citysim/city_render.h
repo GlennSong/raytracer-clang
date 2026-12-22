@@ -413,6 +413,7 @@ public:
         return carOpenSeat_[static_cast<std::size_t>(((slot % n) + n) % n)] != 0;
     }
     engine::MeshHandle carCabinMesh(int slot) const { return slotOf(carCabinMesh_, slot); }
+    engine::MeshHandle carWheelMesh(int slot) const { return slotOf(carWheelMesh_, slot); }   // one wheel, true size
     float carGlassOpacity(int slot) const {
         return slot >= 0 && static_cast<std::size_t>(slot) < carGlassOpacity_.size() ? carGlassOpacity_[static_cast<std::size_t>(slot)] : 0.30f;
     }
@@ -755,7 +756,7 @@ private:
     engine::Vec2 swapCentre_;        // where the camera was at the last frame: the near swap's centre
     bool haveSwapCentre_ = false;
     std::vector<engine::Entity> carInteriorGroups_;
-    std::vector<engine::MeshHandle> carGlassMesh_, carCabinMesh_;
+    std::vector<engine::MeshHandle> carGlassMesh_, carCabinMesh_, carWheelMesh_;
     std::vector<char> carSeeInto_;
     std::vector<float> carGlassOpacity_;
     std::vector<char> carOpenSeat_;   // nothing round the driver (a convertible), by slot

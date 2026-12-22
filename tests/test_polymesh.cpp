@@ -210,6 +210,15 @@ TEST_CASE(polymesh_raycast_finds_the_surface_and_its_normal) {
     CHECK_APPROX(t, 4.5, 1e-9);            // the +z face at z = 0.5
     CHECK_APPROX(n.z, 1.0, 1e-9);
     CHECK(!raycast(c, Vec3(2.0, 0.0, 5.0), Vec3(0, 0, -1), t, n, f));   // beside the cube: a miss
+    // down the seams of a finely divided one, at an odd slant: never through the skin (a car's plate lost its middle)
+    const PolyMesh fine = subdivide(c, 3);
+    int through = 0;
+    for (const auto& p : fine.pts) {
+        if (p.z < 0.2) continue;
+        const Vec3 d = normalize(Vec3(0.13, -0.27, -1.0));
+        if (!raycast(fine, p - d * 3.0, d, t, n, f) || t > 3.0 + 1e-6) ++through;
+    }
+    CHECK(through == 0);
 }
 
 // A cabin's inner skin is the body's own inside: the region copied, offset inward and flipped.

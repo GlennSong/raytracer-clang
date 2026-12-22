@@ -12,7 +12,53 @@
 -- Axes: x right, y up, z forward (+z is the nose). The body's y = 0 is the GROUND; the city's recipes
 -- shift to the body-centre origin at the end.
 
+-- the pieces a car is fitted out with (wheels, seats, dash, mirrors), in two grades: FIT.fine the driven car's, FIT.street
+local FIT = require "vehicle_parts"
 local kit = {}
+
+-- THE FINISHES (ADR-0762): what each material the kit names IS -- its colour, its roughness, whether it is metal, and
+-- whether it belongs to the cabin (drawn matte, apart from the shell). The one table: the fleet, the drivable cars, the
+-- gallery and the rig lab all paint from it. `body` is the car's own paint and has no row; a `lens` is lit by its role.
+kit.FINISH = {
+  glass     = { color = { 0.16, 0.20, 0.24 }, rough = 0.06 },
+  trim      = { color = { 0.04, 0.04, 0.045 }, rough = 0.70 },
+  gasket    = { color = { 0.025, 0.025, 0.028 }, rough = 0.80 },
+  gloss     = { color = { 0.012, 0.012, 0.014 }, rough = 0.12 },    -- black glass and piano-black plastic
+  grille    = { color = { 0.022, 0.022, 0.024 }, rough = 0.45 },
+  chrome    = { color = { 0.72, 0.73, 0.75 }, rough = 0.14, metal = true },
+  mirror    = { color = { 0.80, 0.82, 0.84 }, rough = 0.05, metal = true },
+  lamp      = { color = { 0.95, 0.95, 0.90 } }, lamp_red = { color = { 0.75, 0.06, 0.05 } },
+  lamp_amber = { color = { 0.85, 0.42, 0.05 } }, lamp_marker = { color = { 0.85, 0.42, 0.05 } },
+  reverse   = { color = { 0.82, 0.82, 0.82 }, rough = 0.15 },       -- a clear lens no lamp state lights
+  reflector = { color = { 0.45, 0.03, 0.03 }, rough = 0.20 },
+  plate     = { color = { 0.86, 0.86, 0.84 }, rough = 0.40 }, plate_rear = { color = { 0.85, 0.66, 0.08 }, rough = 0.40 },
+  cap       = { color = { 0.05, 0.20, 0.55 }, rough = 0.40 },       -- (a washer bottle's)
+  -- the wheels
+  tyre      = { color = { 0.035, 0.035, 0.037 }, rough = 0.92 },
+  rim       = { color = { 0.40, 0.41, 0.43 }, rough = 0.26 },       -- (an alloy is silver paint under lacquer)
+  rim_dark  = { color = { 0.10, 0.10, 0.105 }, rough = 0.45, metal = true },
+  disc      = { color = { 0.30, 0.29, 0.28 }, rough = 0.42 },
+  -- bodies of work
+  bed       = { color = { 0.08, 0.08, 0.09 }, rough = 0.80 }, box = { color = { 0.90, 0.90, 0.88 }, rough = 0.55 },
+  chassis   = { color = { 0.07, 0.07, 0.08 }, rough = 0.70 }, door = { color = { 0.80, 0.81, 0.82 }, rough = 0.50 },
+  tank      = { color = { 0.78, 0.79, 0.80 }, rough = 0.25, metal = true }, trailer = { color = { 0.86, 0.87, 0.88 }, rough = 0.45 },
+  sign      = { color = { 1.0, 0.85, 0.2 }, rough = 0.30 }, beacon = { color = { 0.80, 0.06, 0.05 }, rough = 0.20 },
+  -- the cabin
+  interior  = { color = { 0.35, 0.26, 0.18 }, inside = true }, liner = { color = { 0.45, 0.43, 0.40 }, inside = true },
+  carpet    = { color = { 0.10, 0.10, 0.11 }, inside = true }, seat = { color = { 0.18, 0.17, 0.16 }, inside = true },
+  seat_insert = { color = { 0.23, 0.22, 0.21 }, inside = true },
+  dash      = { color = { 0.055, 0.055, 0.06 }, inside = true }, dash_low = { color = { 0.10, 0.10, 0.105 }, inside = true },
+  steer     = { color = { 0.05, 0.05, 0.05 }, inside = true }, metal_in = { color = { 0.52, 0.53, 0.55 }, inside = true },
+  gloss_in  = { color = { 0.02, 0.02, 0.022 }, inside = true }, screen = { color = { 0.015, 0.016, 0.02 }, inside = true },
+  dial      = { color = { 0.60, 0.62, 0.64 }, inside = true }, needle = { color = { 0.80, 0.10, 0.06 }, inside = true },
+  map       = { color = { 0.10, 0.22, 0.30 }, inside = true },
+}
+-- a material's row; a car's own colours for its cabin (P.cabin = { seat = {r, g, b} }) come first
+function kit.finish(mat) return kit.FINISH[mat] or kit.FINISH.trim end
+function kit.tint(P, mat)
+  if mat == "body" then return P and P.color or { 0.5, 0.5, 0.5 } end
+  return P and P.cabin and P.cabin[mat] or kit.finish(mat).color
+end
 
 local function lerp(a, b, t) return a + (b - a) * t end
 local function clamp01(t) return math.max(0, math.min(1, t)) end
@@ -52,12 +98,14 @@ local function section(P, z)
   local glassBase = inCabin and (belt + 0.02) or (belt + 0.004)
   local rw = inCabin and hw * P.roof_width(z) or hw * 0.86   -- roof edge (or the hood's crown edge)
   local gw = inCabin and hw * P.glass_width or hw * 0.90     -- glass base (tumblehome above it)
+  local sill = P.sill and P.sill(z) or 0.90             -- how far out the underside's edge stands
+  local side = hw + (P.flare and P.flare(z) or 0)       -- the flank's widest, swelling over the wheels
   local corners = {
-    { -hw * 0.90, y0 }, { hw * 0.90, y0 },
-    { hw, ys }, { hw * 0.975, belt },
+    { -hw * sill, y0 }, { hw * sill, y0 },
+    { side, ys }, { hw * 0.975, belt },
     { gw, glassBase }, { rw, roof },
     { -rw, roof }, { -gw, glassBase },
-    { -hw * 0.975, belt }, { -hw, ys },
+    { -hw * 0.975, belt }, { -side, ys },
   }
   local r = P.radii
   local radii = { r.bottom, r.bottom, r.side, r.shoulder, r.glass, r.roof, r.roof, r.glass, r.shoulder, r.side }
@@ -305,6 +353,9 @@ function kit.panel_plan(P)
   return plan
 end
 
+-- how far back door `d` of the plan reaches at every height (its low and its high back edges may differ)
+local function backOf(d) return math.max(d.lo_low or d.lo, d.lo_up or d.lo) end
+
 -- the z of every seam the plan needs (kit.profile makes each a station)
 function kit.seams(P)
   local plan = kit.panel_plan(P)
@@ -346,6 +397,17 @@ function kit.profile(o)
   P.glass = o.glass
   P.glass_width = o.glass_w or 0.93
   P.length, P.width, P.height = L, W, H
+  P.fit, P.cabin, P.wheel = o.fit, o.cabin, o.wheel   -- its fittings (kit.fit), its cabin's colours, its wheel's style
+  -- THE FLANK OVER THE WHEELS: `flare` (m) swells the side out round each arch, and `sill_w` { between the wheels, over
+  -- them } is how far out the lower edge stands -- out at the skin over a wheel, so the arch's lip is the body's edge
+  -- and not a step cut in under it
+  local function nearArch(z)
+    local k = 0
+    for _, zc in ipairs(P.axles) do k = math.max(k, 1 - smooth((math.abs(z - zc) - r * 0.6) / (r * 1.1))) end
+    return k
+  end
+  if o.flare then P.flare = function(z) return o.flare * nearArch(z) end end
+  if o.sill_w then P.sill = function(z) return lerp(o.sill_w[1], o.sill_w[2], nearArch(z)) end end
   -- stations: the ends, the arches, the glass keys (each bracketed so a glass edge is a sharp step)
   local zs = {}
   local function add(z) if z >= -half and z <= half then zs[#zs + 1] = z end end
@@ -383,6 +445,7 @@ function kit.profile(o)
   end
   local archGap = o.arch_gap or 0.075
   local tuck = o.tuck or 0.20
+  local tuckIn = o.tuck_in or 0.30             -- over how much of each end the underside lifts
   function P.bottom(z)
     local y = o.clear
     for _, zc in ipairs(P.axles) do
@@ -390,7 +453,7 @@ function kit.profile(o)
       local d = math.abs(z - zc)
       if d < ra then y = math.max(y, r + math.sqrt(ra * ra - d * d) * 0.97) end
     end
-    local e = math.max(0, math.abs(z) - (half - 0.30)) / 0.30
+    local e = math.max(0, math.abs(z) - (half - tuckIn)) / tuckIn
     return y + tuck * e * e
   end
   local beltKeys = {}
@@ -467,8 +530,8 @@ function kit.patch(S, rule)
   -- polygon, which cut into the body)
   local ring = poly.resample(poly.section({ { -w, -h }, { w, -h }, { w, h }, { -w, h } }, r, rule.segs or 3),
                              rule.points or (rule.coarse and 12 or 24))
-  -- (a coarse patch -- the mid-range body's -- has half the outline's points and one inner ring)
-  local SCALE = rule.coarse and { 1, 1, 0.45 } or { 1, 1, 0.72, 0.45, 0.18 }
+  -- (a coarse patch -- the mid-range body's -- has half the outline's points and one inner ring; `rings = 1` that alone)
+  local SCALE = (rule.coarse or rule.rings == 1) and { 1, 1, 0.45 } or { 1, 1, 0.72, 0.45, 0.18 }
   local secs = {}
   for k, s in ipairs(SCALE) do
     local q = {}
@@ -480,7 +543,7 @@ function kit.patch(S, rule)
   local L = poly.loft{ sections = secs, stations = st, cap_start = false, cap_end = true, cap_crease = 0 }
   -- (on the panel it was cast onto: a tail lamp on a hatch rides the hatch up -- Glenn: "they should be anchored onto
   -- the hatch and move with it and not float separately")
-  L:assign(L:select{}, { mat = rule.mat or "lamp", panel = S:panel_of(face0) })
+  L:assign(L:select{}, { mat = rule.mat or "lamp", panel = rule.panel or S:panel_of(face0) })
   local proud, dome, sink = rule.proud or 0.003, rule.dome or 0.004, rule.sink or 0.012
   L:map(function(x, y, z)
     local ro = { o[1] + right[1] * x + up[1] * y, o[2] + right[2] * x + up[2] * y, o[3] + right[3] * x + up[3] * y }
@@ -528,16 +591,17 @@ function kit.lamps(P, car, S)
                              proud = 0.002, dome = 0, mat = "grille", coarse = coarse })
     if g then
       car.polys[#car.polys + 1] = g
-      local bars = math.max(2, math.floor(gh / 0.06))
+      local bars = P.grille_bars or math.max(2, math.floor(gh / 0.06))
       for i = 1, bars - 1 do
         local y = gy[1] + gh * i / bars
         local b = kit.patch(S, { from = { 0, y, half + 1.0 }, dir = { 0, 0, -1 }, size = { gw * 2 - 0.05, 0.012 },
-                                 r = 0.005, segs = 1, proud = 0.006, dome = 0, sink = 0.004, mat = "chrome",
+                                 r = 0.005, segs = 1, proud = 0.006, dome = 0, sink = 0.004, mat = P.grille_mat or "chrome",
                                  coarse = coarse })
         if b then car.polys[#car.polys + 1] = b end
       end
     end
   end
+  if lens.units then return kit.lamp_units(P, car, S, coarse, car.fine) end
   local hy, ty = P.lamp_y, P.tail_y
   local hx = (lens.head_x or 0.70) * P.half_width(half - 0.25)
   local hwid, hhei = lens.head_w or 0.34, math.min(hy[2] - hy[1], 0.12)
@@ -564,6 +628,211 @@ function kit.lamps(P, car, S)
       end
     end
   end
+end
+
+-- LAMP UNITS (P.lens.units, ADR-0762): a modern car's lamps, wrapped round its corners. Each end's unit is a dark housing
+-- laid on the skin with its lenses standing in it: ahead a pair of round lamps over a thin light bar; behind a red ring
+-- of light, a clear reversing lens inside it. `yaw` (degrees) turns the unit toward its side.
+--   units = { head = { x, y, w, h, yaw }, tail = { x, y, w, h, yaw } }: the middle, measured from the car's
+function kit.lamp_units(P, car, S, coarse, fine)
+  local half = P.length * 0.5
+  local u = P.lens.units
+  for _, sx in ipairs({ 1, -1 }) do
+    for _, ahead in ipairs({ true, false }) do
+      local c = ahead and u.head or u.tail
+      local fz = ahead and 1 or -1
+      local a = math.rad(c.yaw or 0)
+      local dir = { -sx * math.sin(a), 0, -fz * math.cos(a) }
+      local rx, rz = -dir[3], dir[1]                -- along the unit, on the level
+      -- a patch `du` along the unit from its middle, toward the car's side when it is positive
+      local out = (rx * sx > 0) and 1 or -1
+      local z0 = fz * (half - (c.back or 0.10))
+      local function lay(du, dv, w, h, r, mat, proud, dome)
+        local px, pz = sx * c.x + rx * out * du, z0 + rz * out * du
+        local part, at = kit.patch(S, { from = { px - dir[1], c.y + dv, pz - dir[3] }, dir = dir, size = { w, h }, r = r, mat = mat,
+                                        proud = proud, dome = dome or 0.002, coarse = coarse, points = not coarse and (fine and 44 or 20) or nil, segs = fine and 5 or 3,
+                                        rings = not fine and 1 or nil })
+        if part then car.polys[#car.polys + 1] = part end
+        return at
+      end
+      lay(0, 0, c.w, c.h, c.h * 0.32, "gloss", 0.002, 0.002)
+      local at
+      if ahead then
+        local d = c.h * 0.56
+        at = lay(-c.w * 0.05, c.h * 0.10, d, d, d * 0.5, "lamp", 0.004, 0.004)
+        if not coarse then lay(-c.w * 0.05 - d * 1.35, c.h * 0.10, d, d, d * 0.5, "lamp", 0.004, 0.004) end
+        lay(c.w * 0.02, -c.h * 0.33, c.w * 0.82, c.h * 0.11, c.h * 0.05, "lamp", 0.006, 0.001)
+        if not coarse then lay(c.w * 0.36, c.h * 0.10, c.w * 0.13, c.h * 0.34, 0.010, "lamp_amber", 0.005, 0.001) end
+      else
+        at = lay(0, c.h * 0.24, c.w * 0.90, c.h * 0.26, c.h * 0.12, "lamp_red", 0.006, 0.002)
+        lay(c.w * 0.18, -c.h * 0.22, c.w * 0.52, c.h * 0.30, c.h * 0.10, "lamp_red", 0.006, 0.002)
+        if not coarse then lay(-c.w * 0.27, -c.h * 0.22, c.w * 0.30, c.h * 0.30, c.h * 0.10, "reverse", 0.006, 0.002) end
+      end
+      if at then
+        car.markers[#car.markers + 1] = { name = (ahead and "headlight" or "taillight") .. (sx > 0 and "_l" or "_r"), pos = at }
+      end
+    end
+  end
+end
+
+-- THE FITTINGS (ADR-0762): what is fixed to a finished body -- wing mirrors, door handles, wipers, plates, the lower
+-- grille, the badge, exhausts, an aerial. A spec asks for them in its `fit` table; each is cast onto the skin, so it
+-- sits on whatever shape the body came out, and it rides the panel it landed on. Polys go in car.polys (they are the
+-- skin's), solid pieces are returned: { mat, mesh, panel }, in the body's ground space.
+--   fit = { shut = m, mirrors = true, handles = true, wipers = true, plates = { front = y, rear = y },
+--           intake = { y, w, h }, corners = { x, y, w, h }, diffuser = { y, w, h }, skirts = { y, h }, badge = { front = y, rear = y },
+--           exhausts = { x, y }, aerial = z }
+function kit.fit(P, car, S, coarse, fine)
+  local fit = fine and FIT.fine or FIT.street
+  local out = {}
+  local F = P.fit
+  if not F then return out end
+  local half = P.length * 0.5
+  local function put(list, face)
+    for _, p in ipairs(list) do out[#out + 1] = { mat = p.mat, mesh = p.mesh, panel = face and S:panel_of(face) or "body" } end
+  end
+  local function lay(rule)
+    rule.coarse = coarse
+    if not fine then rule.points, rule.rings = rule.points and rule.points * 0.5 or 16, 1 end
+    local part = kit.patch(S, rule)
+    if part then car.polys[#car.polys + 1] = part end
+  end
+  local plan = kit.panel_plan(P)
+  local G = P.glass
+  if F.arches and not coarse then
+    -- THE WHEEL ARCHES' LININGS: a black half drum over each wheel and the wall at its inner end -- through the gap round
+    -- a tyre one sees a lined arch, and from the seats no wheel. Clear of a front wheel at full lock.
+    local r = P.wheel_r + 0.075
+    for i, zc in ipairs(P.axles) do
+      local x1 = P.width * 0.5 - 0.075
+      local x0 = P.width * 0.5 - P.wheel_w - (i == #P.axles and 0.26 or 0.10)
+      local y0, plan2 = P.wheel_r - 0.10, {}
+      local a0 = math.asin((P.wheel_r - y0) / r)
+      local n = fine and 24 or 10
+      for k = 0, n do
+        local a = math.pi + a0 - (math.pi + 2 * a0) * k / n
+        plan2[#plan2 + 1] = { r * math.cos(a), r * math.sin(a) }
+      end
+      local drum = {}
+      for k = 1, #plan2 do             -- (kept under the hood and the shoulder, where they come down over it)
+        local z = zc + plan2[k][1]
+        plan2[k][2] = math.min(plan2[k][2], P.belt(z) - 0.075 - P.wheel_r)
+        drum[k] = { 0, P.wheel_r + plan2[k][2], z }
+      end
+      for _, sx in ipairs({ 1, -1 }) do
+        local band = mesh.sweep(mesh.profile.rect(0.008, x1 - x0), drum, { up = { 1, 0, 0 } })
+        put({ { mat = "trim", mesh = mesh.translate(band, { sx * 0.5 * (x0 + x1), 0, 0 }) } })
+        -- (a plan is x, z: stood on its edge, its thickness across the car)
+        local wall = mesh.rotate_y(mesh.rotate_x(mesh.extrude(plan2, 0.008), -math.pi * 0.5), math.pi * 0.5)
+        put({ { mat = "trim", mesh = mesh.translate(wall, { sx * x0, P.wheel_r, zc }) } })
+      end
+    end
+  end
+  if fine and plan and plan.hood and F.arches then
+    local z0, z1 = G.cowl - 0.02, half - 0.22
+    local y0 = P.bottom(0) + 0.10            -- (the sill's height: over an axle the underside is the arch)
+    -- (the hood's lowest is over its front end, a few centimetres of its own thickness under the skin)
+    local h = P.belt(z1) - 0.09 - y0
+    put(fit.moved(fit.engine(P.width - 2 * P.wheel_w - 0.54, z1 - z0, h), { 0, y0, 0.5 * (z0 + z1) }))
+  end
+  if F.seams and fine then       -- where a bumper meets the body: a dark line across, round the corners
+    for _, s in ipairs({ { F.seams.front, 1 }, { F.seams.rear, -1 } }) do
+      if s[1] then
+        lay{ from = { 0, s[1], s[2] * (half + 1) }, dir = { 0, 0, -s[2] }, size = { P.width * 0.94, 0.006 }, r = 0.0029, segs = 1, mat = "gasket",
+             proud = 0.0012, dome = 0, points = 72 }
+      end
+    end
+  end
+  for _, sx in ipairs({ 1, -1 }) do
+    local function sided(list) return sx > 0 and list or fit.mirrored(list) end
+    if F.mirrors then
+      -- at the foot of the side glass's front corner
+      local z = G.a_side - 0.13
+      local hit, _, face = S:raycast({ sx * 3, P.belt(z) - 0.015, z }, { -sx, 0, 0 })
+      if hit then put(fit.moved(sided(fit.wing_mirror(coarse)), { hit[1] - sx * 0.02, hit[2], hit[3] }), face) end
+    end
+    if F.handles and plan and not coarse then
+      for _, d in ipairs(plan.doors) do
+        -- near the door's back edge, under the shoulder
+        local z = backOf(d) + 0.17
+        local y = P.belt(z) - 0.115
+        local hit, _, face = S:raycast({ sx * 3, y, z }, { -sx, 0, 0 })
+        if hit then
+          lay{ from = { sx * 3, y, z }, dir = { -sx, 0, 0 }, size = { 0.150, 0.052 }, r = 0.022, mat = "gasket", proud = 0.0015, dome = 0 }
+          put(fit.moved(sided(fit.door_handle()), hit), face)
+        end
+      end
+    end
+    if F.skirts and not coarse then
+      local a, b = P.axles[1] + P.wheel_r + 0.16, P.axles[#P.axles] - P.wheel_r - 0.16
+      lay{ from = { sx * 3, F.skirts[1], 0.5 * (a + b) }, dir = { -sx, 0, 0 }, size = { b - a, F.skirts[2] }, r = 0.012, mat = "trim",
+           proud = 0.003, dome = 0, points = 48, panel = "body" }   -- (the sill's: the doors open over it)
+    end
+    if F.corners and not coarse then     -- the bumper's dark corners, a lamp's worth of nothing in each
+      local c = F.corners
+      local x = sx * (c[1] + 0.25)       -- (cast in at a slant from a metre off: it lands that much nearer the middle)
+      lay{ from = { x, c[2], half + 1 }, dir = { -sx * 0.25, 0, -1 }, size = { c[3], c[4] }, r = 0.02, mat = "gloss", proud = 0.002, dome = 0 }
+      lay{ from = { x, c[2] + c[4] * 0.34, half + 1 }, dir = { -sx * 0.25, 0, -1 }, size = { c[3] * 0.8, 0.010 }, r = 0.004, mat = "chrome",
+           proud = 0.006, dome = 0, segs = 1 }
+      lay{ from = { x, c[2] + 0.12, -half - 1 }, dir = { -sx * 0.25, 0, 1 }, size = { 0.20, 0.028 }, r = 0.010, mat = "reflector", proud = 0.003, dome = 0.001 }
+    end
+    if F.exhausts and not coarse then
+      local pipe = mesh.rotate_x(mesh.revolve({ { 0.030, -0.09 }, { 0.036, -0.09 }, { 0.036, 0.0 }, { 0.029, 0.0 }, { 0.028, -0.07 }, { 0, -0.07 } },
+                                              { segs = 20, crease = 40 }), -math.pi * 0.5)
+      put({ { mat = "gasket", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.028, 0.004), math.pi * 0.5), { sx * F.exhausts[1], F.exhausts[2], -half + 0.01 }) } })
+      put({ { mat = "chrome", mesh = mesh.translate(mesh.scale(pipe, { 1.5, 0.9, 1 }), { sx * F.exhausts[1], F.exhausts[2], -half - 0.020 }) } })
+    end
+  end
+  if F.intake then
+    lay{ from = { 0, F.intake[1], half + 1 }, dir = { 0, 0, -1 }, size = { F.intake[2], F.intake[3] }, r = 0.035, mat = "trim", proud = 0.002, dome = 0 }
+  end
+  if F.chin and not coarse then        -- the lip under the nose
+    lay{ from = { 0, F.chin[1], half + 1 }, dir = { 0, 0, -1 }, size = { F.chin[2], F.chin[3] }, r = 0.012, mat = "trim", proud = 0.010, dome = 0, points = 48 }
+  end
+  if F.diffuser then
+    lay{ from = { 0, F.diffuser[1], -half - 1 }, dir = { 0, 0, 1 }, size = { F.diffuser[2], F.diffuser[3] }, r = 0.030, mat = "trim", proud = 0.003, dome = 0 }
+  end
+  if coarse then return out end
+  if F.plates then
+    lay{ from = { 0, F.plates.front, half + 1 }, dir = { 0, 0, -1 }, size = { 0.52, 0.111 }, r = 0.008, mat = "plate", proud = 0.012, dome = 0, sink = 0.004 }
+    lay{ from = { 0, F.plates.rear, -half - 1 }, dir = { 0, 0, 1 }, size = { 0.52, 0.111 }, r = 0.008, mat = "plate_rear", proud = 0.008, dome = 0, sink = 0.004 }
+  end
+  if F.badge then
+    lay{ from = { 0, F.badge.front, half + 1 }, dir = { 0, 0, -1 }, size = { 0.105, 0.052 }, r = 0.026, mat = "chrome", proud = 0.008, dome = 0.005 }
+    lay{ from = { 0, F.badge.rear, -half - 1 }, dir = { 0, 0, 1 }, size = { 0.105, 0.052 }, r = 0.026, mat = "chrome", proud = 0.006, dome = 0.005 }
+  end
+  if F.wipers then
+    -- parked along the screen's foot: each blade a dark strip following the glass, its arm from the cowl
+    local y0 = P.belt(G.cowl) + 0.065
+    for _, w in ipairs({ { -0.64, -0.06 }, { 0.02, 0.60 } }) do
+      local blade, arm = {}, {}
+      for i = 0, 6 do
+        local x = lerp(w[1], w[2], i / 6)
+        local hit, n = S:raycast({ x, y0 + 0.012 * i / 6, half + 1 }, { 0, 0, -1 })
+        if hit then
+          blade[#blade + 1] = { hit[1] + n[1] * 0.012, hit[2] + n[2] * 0.012, hit[3] + n[3] * 0.012 }
+          if i >= 3 then arm[#arm + 1] = { hit[1] + n[1] * 0.026, hit[2] + n[2] * 0.026 - 0.016 * (i - 3) / 3, hit[3] + n[3] * 0.026 } end
+        end
+      end
+      if #blade > 2 then put({ { mat = "tyre", mesh = mesh.sweep(mesh.profile.rect(0.008, 0.020), blade) } }) end
+      if #arm > 1 then
+        local foot = arm[#arm]
+        arm[#arm + 1] = { foot[1] + 0.05, foot[2] - 0.055, foot[3] + 0.045 }
+        put({ { mat = "trim", mesh = mesh.sweep(mesh.profile.rect(0.014, 0.008), arm) } })
+      end
+    end
+  end
+  if F.aerial then
+    local hit, _, face = S:raycast({ 0, P.height + 1, F.aerial }, { 0, -1, 0 })
+    if hit then
+      local fin = mesh.move_by(mesh.rounded_box({ 0.046, 0.060, 0.150 }, 0.018), function(_, p)
+        local t = (p[2] + 0.03) / 0.06
+        return { p[1] * (1 - 0.65 * t), p[2], p[3] * (1 - 0.45 * t) - 0.045 * t }
+      end)
+      put({ { mat = "gloss", mesh = mesh.translate(fin, { 0, hit[2] + 0.022, hit[3] }) } }, face)
+    end
+  end
+  return out
 end
 
 -- a box part whose local +z faces `normal` (its local +y kept as near world up as it can be), centred at `at`
@@ -670,11 +939,29 @@ end
 kit.SPECS = {}
 local S = kit.SPECS
 
+-- THE SEDAN (redrawn in ADR-0762): a mid-size saloon of today. The cabin sits forward over a long wheelbase with a real
+-- back bench, the shoulder rises to a high short deck, the ends are full and square-shouldered, and the skin swells over
+-- each wheel. Sizes are typical ones, not a particular car's.
 S.sedan = function() return kit.profile{
-  name = "sedan", L = 4.70, W = 1.84, H = 1.45, clear = 0.15, r = 0.33, fo = 0.95, ro = 1.05,
-  glass = { cowl = 0.55, a_top = -0.05, c_top = -0.95, deck = -1.45, a_side = 0.45, c_side = -1.05, pillars = { -0.25 } },
-  belt = { { -1, 0.84 }, { -0.87, 0.95 }, { -0.62, 0.98 }, { -0.1, 0.95 }, { 0.23, 0.92 }, { 0.83, 0.84 }, { 1, 0.66 } },
-  windows = { side = { edge = 1.0, corner = 0.8 }, windshield = { edge = 1.0, corner = 0.6 }, back = { edge = 1.0, corner = 0.6 } },
+  name = "sedan", L = 4.70, W = 1.84, H = 1.45, clear = 0.15, r = 0.335, wheel_w = 0.225, axles = { -1.38, 1.40 },
+  glass = { cowl = 0.78, a_top = 0.02, c_top = -1.10, deck = -1.74, a_side = 0.60, c_side = -1.42, pillars = { -0.38 }, pillar_half = 0.055 },
+  belt = { { -1, 0.93 }, { -0.955, 1.03 }, { -0.74, 1.035 }, { -0.3, 0.985 }, { 0.12, 0.955 }, { 0.33, 0.93 }, { 0.75, 0.83 }, { 0.94, 0.74 }, { 1, 0.64 } },
+  roof_drop = { 0.025, 0.055 }, roof_arch = 0.028, ws_exp = 0.86, bl_exp = 0.88, roof_w = { 0.66, 0.74 }, glass_w = 0.925,
+  radii = { bottom = 0.05, side = 0.34, shoulder = 0.055, glass = 0.025, roof = 0.17 },
+  taper = { 0.075, 0.060, 0.62 }, tuck = 0.07, tuck_in = 0.45, arch_gap = 0.042, flare = 0.022, sill_w = { 0.93, 0.985 },
+  hip_back = 1.12, cabin_back = -1.74, wheel = { spokes = 5, rim = 0.70 },
+  lines = { flank = 1.3, panel = 1.0, arch = 3 },
+  windows = { side = { edge = 1.4, corner = 1.0, mat = "chrome", gasket = 0.016 },
+              windshield = { edge = 1.2, corner = 0.7, mat = "gloss", gasket = 0.034 },
+              back = { edge = 1.2, corner = 0.7, mat = "gloss", gasket = 0.030 } },
+  grille_y = { 0.50, 0.655 }, grille_w = 0.50, grille_bars = 4, grille_mat = "chrome",
+  lens = { units = { head = { x = 0.66, y = 0.640, w = 0.44, h = 0.125, yaw = 34, back = 0.12 },
+                     tail = { x = 0.66, y = 0.845, w = 0.46, h = 0.150, yaw = 30, back = 0.10 } } },
+  fit = { shut = 0.005, mirrors = true, handles = true, wipers = true, plates = { front = 0.43, rear = 0.66 },
+          intake = { 0.300, 0.92, 0.120 }, corners = { 0.615, 0.335, 0.20, 0.120 }, diffuser = { 0.320, 1.36, 0.17 }, arches = true,
+          seams = { rear = 0.565 }, chin = { 0.205, 1.44, 0.035 },
+          skirts = { 0.200, 0.050 }, badge = { front = 0.70, rear = 0.86 }, exhausts = { 0.50, 0.30 }, aerial = -0.98 },
+  cabin = { seat = { 0.30, 0.185, 0.105 }, seat_insert = { 0.36, 0.23, 0.14 } },
   color = { 0.62, 0.06, 0.07 } } end
 
 S.taxi = function()
@@ -1072,7 +1359,7 @@ S.semi_tanker = function() return semi("tanker") end
 -- DETAIL AFTER SUBDIVISION: the gasket round each window (a flat rubber band at body level), the glass
 -- pushed in behind it (a dark reveal), and the grille set into the nose. Added to the SMOOTH mesh, so no
 -- later smoothing can pull these centimetre features out of shape -- they stay exactly as built.
-function kit.detail(S, P)
+function kit.detail(S, P, smooth_body)
   local W = P.windows or {}
   local function setIn(group, spec)
     local sel = S:select{ group = group }
@@ -1082,7 +1369,7 @@ function kit.detail(S, P)
     S:inset_region(sel, spec.gasket or 0.016)
     local band = {}
     for f = before, S:face_count() - 1 do band[#band + 1] = f end
-    S:assign(band, { mat = "gasket", group = group .. "_gasket" })
+    S:assign(band, { mat = spec.mat or "gasket", group = group .. "_gasket" })
     local before2 = S:face_count()
     S:extrude(sel, -(spec.depth or 0.012))
     local walls = {}
@@ -1094,19 +1381,33 @@ function kit.detail(S, P)
   setIn("win_side_r", W.side)
   setIn("win_side_l", W.side)
   setIn("win_rear", W.back)
+  -- THE SHUT LINES: round every door, the hood and the trunk a dark line `P.fit.shut` wide, just inside its own edge
+  if smooth_body and P.fit and P.fit.shut then
+    for _, name in ipairs(S:panels()) do
+      if name ~= "body" then
+        local sel = S:select{ panel = name }
+        local before = S:face_count()
+        S:inset_region(sel, P.fit.shut)
+        local line = {}
+        for f = before, S:face_count() - 1 do line[#line + 1] = f end
+        S:assign(line, { mat = "gasket", panel = name })
+      end
+    end
+  end
   return S
 end
 
--- THE INTERIOR (ADR-0140), in the body's ground space, as polys by material:
+-- THE INTERIOR (ADR-0140, furnished with vehicle_parts.lua since ADR-0762), in the body's ground space:
 --   liner   the body's own sheet metal round the cabin (roof, pillars, door panels) copied 4 cm inward and
 --           flipped to face in (poly:extract) -- through clear glass you see a lined cabin, not the far
 --           side of an empty shell
---   carpet  the floor pan; seat: two buckets and (P.rear_seat ~= false, room behind) a bench;
---   dash    a shelf under the windshield with an instrument hood; steer: a wheel on a column; a console
+--   the floor, two front seats, a back bench where there is room (P.rear_seat ~= false), the dashboard, the steering
+--   wheel, a console, the door cards, the mirror and sun visors under the roof
 -- Seats from real proportions: the front hip point ~1.15 m behind the windshield's foot, ~0.27 m above
--- the floor (higher and more upright in a truck). Returns the polys, the driver's hip point and the back bench's
--- (nil when there is none).
-function kit.interior(P, S)
+-- the floor (higher and more upright in a truck). Returns the polys, the driver's hip point, the back bench's
+-- (nil when there is none), the furniture: a list of { mat, mesh, panel }, and where a saloon's trunk begins.
+function kit.interior(P, S, fine)
+  local fit = fine and FIT.fine or FIT.street
   local G = P.glass or {}
   local W = P.width
   local truck = P.truck_seating or false
@@ -1115,20 +1416,40 @@ function kit.interior(P, S)
   local hipZ = zFront - (P.hip_back or 1.15)
   local floorY = P.bottom(hipZ) + 0.12
   local hipY = floorY + (truck and 0.36 or 0.27)
-  local polys = {}
+  local polys, things = {}, {}
   local function add(x) polys[#polys + 1] = x end
+  local function put(list, at, panel)
+    for _, p in ipairs(list) do things[#things + 1] = { mat = p.mat, mesh = mesh.translate(p.mesh, at), panel = panel or "body" } end
+  end
   -- A CARGO body (P.cargo, the step van -- Glenn: "the delivery van has no surface on the inside"): the box
   -- behind the cab is part of the same shell, seen through the cab and the rear window, so the liner runs to
   -- the tail, the floor with it, and a bulkhead stands behind the seats.
   local zLine = P.cargo and (G.deck or zBack) - 0.2 or zBack
   -- the liner: painted faces round the cabin, above the floor
   if not P.open_top then
-    local sel = S:select{ mat = "body", where = function(c)
-      return c[3] < zFront and c[3] > zLine and c[2] > floorY + 0.10 end }
-    if #sel > 0 then
-      local L = S:extract(sel, -0.04, true)
-      L:assign(L:select{}, { mat = "liner" })
-      add(L)
+    -- (a door is a solid panel 6 cm thick once it can open -- kit.build -- so its lining stands inside that)
+    local isDoor = {}
+    for _, name in ipairs(S:panels()) do
+      if name:sub(1, 5) == "door_" then for _, f in ipairs(S:select{ panel = name }) do isDoor[f] = true end end
+    end
+    local fixed, doors = {}, {}
+    for _, f in ipairs(S:select{ mat = "body", where = function(c)
+      return c[3] < zFront and c[3] > zLine and c[2] > floorY - 0.02 end }) do
+      local to = isDoor[f] and doors or fixed
+      to[#to + 1] = f
+    end
+    -- (the body's own side of a shut line is as thick below the glass)
+    local low, high = {}, {}
+    for _, f in ipairs(fixed) do low[f] = true end
+    for _, f in ipairs(S:select{ where = function(c) return c[2] > P.belt(c[3]) end }) do if low[f] then low[f] = nil; high[#high + 1] = f end end
+    local side = {}
+    for _, f in ipairs(fixed) do if low[f] then side[#side + 1] = f end end
+    for _, part in ipairs({ { high, -0.04 }, { side, -0.066 }, { doors, -0.066 } }) do
+      if #part[1] > 0 then
+        local L = S:extract(part[1], part[2], true)
+        L:assign(L:select{}, { mat = "liner" })
+        add(L)
+      end
     end
   end
   -- the floor
@@ -1141,52 +1462,75 @@ function kit.interior(P, S)
     local roofY = P.roof(zBack) - 0.08
     add(kit.box_part({ W - 0.25, roofY - cargoY, 0.04 }, { 0, 0.5 * (cargoY + roofY), zBack - 0.02 }, 3, "liner"))
   end
-  -- seats
-  local function seat(x, z, w)
-    add(kit.box_part({ w, 0.12, 0.50 }, { x, hipY - 0.05, z + 0.08 }, 3, "seat"))
-    add(kit.tilted_box({ w, 0.62, 0.10 }, { x, hipY + 0.30, z - 0.22 }, truck and -8 or -18, "seat"))
-    add(kit.box_part({ w * 0.55, 0.16, 0.10 }, { x, hipY + 0.70, z - 0.33 }, 3, "seat"))   -- head restraint
-  end
+  local lean = truck and 8 or 18
   local dx = W * 0.22
-  seat(-dx, hipZ, 0.50)
-  seat(dx, hipZ, 0.50)
+  for _, x in ipairs({ -dx, dx }) do put(fit.seat(0.50, lean), { x, hipY, hipZ }) end
   local rearZ = hipZ - 0.85
-  local rearHip
+  local rearHip, trunkWall                              -- (the z of the wall between the cabin and a saloon's trunk)
   if P.rear_seat ~= false and rearZ - 0.35 > zBack then
-    seat(0, rearZ, W * 0.66)
+    put(fit.bench(W * 0.68, lean + 4), { 0, hipY, rearZ })
     rearHip = { 0, hipY, rearZ }
+    local plan = kit.panel_plan(P)
+    if plan and plan.trunk and plan.trunk.kind == "lid" then
+      -- a saloon's trunk is shut off from its cabin: a shelf under the back glass, a wall from it down behind the bench
+      local zs, ys = rearZ - 0.36, P.belt(G.deck) - 0.045
+      local z1 = G.deck - 0.05
+      trunkWall = zs
+      if zs - z1 > 0.05 then add(kit.box_part({ W - 0.30, 0.03, zs - z1 }, { 0, ys, 0.5 * (zs + z1) }, 3, "carpet")) end
+      add(kit.box_part({ W - 0.30, ys - floorY, 0.03 }, { 0, 0.5 * (ys + floorY), zs }, 3, "carpet"))
+      local zt = -P.length * 0.5 + 0.12        -- and the trunk's own floor, for when its lid is up
+      add(kit.box_part({ W * 0.62, 0.03, zs - zt }, { 0, P.belt(G.deck) - 0.54, 0.5 * (zs + zt) }, 3, "carpet"))
+    end
   end
-  -- the dashboard, an instrument hood before the driver, the console between the front seats
-  local dashY = P.belt(zFront) - 0.10
-  add(kit.box_part({ W - 0.30, 0.18, 0.42 }, { 0, dashY, zFront - 0.24 }, 3, "dash"))
-  add(kit.box_part({ 0.38, 0.08, 0.16 }, { -dx, dashY + 0.12, zFront - 0.36 }, 3, "dash"))
-  add(kit.box_part({ 0.20, 0.22, 0.60 }, { 0, floorY + 0.13, hipZ + 0.25 }, 3, "dash"))
-  -- the steering wheel: a ring of short spokes-and-rim boxes on a column, facing the driver
+  local dashY = P.belt(zFront) + 0.02                     -- its top edge
+  local dashZ = zFront - 0.45                             -- its face toward the seats
+  put(fit.dash(W - 0.28, 0.40, -dx), { 0, dashY, dashZ })
+  -- the bulkhead before the feet, up behind the dash
+  add(kit.box_part({ W - 0.22, dashY - 0.02 - floorY, 0.04 }, { 0, 0.5 * (dashY - 0.02 + floorY), zFront - 0.06 }, 3, "carpet"))
+  local consoleY = floorY + 0.27
+  put(fit.console(dashZ + 0.10 - (hipZ - 0.16), consoleY - floorY), { 0, consoleY, dashZ + 0.10 })
+  -- the wheel, leaned back from upright (a truck's lies flatter)
   local wc = { -dx, hipY + (truck and 0.45 or 0.38), hipZ + (truck and 0.45 or 0.52) }
-  local rim, n = 0.18, 10
-  for i = 0, n - 1 do
-    local a = 2 * math.pi * i / n
-    local seg = kit.oriented_box({ 0.12, 0.028, 0.028 }, { 0, 0, 0 }, { 0, 0, 1 }, "steer")
-    local c, sn = math.cos(a + math.pi * 0.5), math.sin(a + math.pi * 0.5)
-    local tilt = math.rad(truck and 60 or 25)   -- the wheel's plane leans back from vertical
-    local px, py = rim * math.cos(a), rim * math.sin(a)
-    seg:map(function(x, y, z)
-      local rx, ry = x * c - y * sn, x * sn + y * c   -- tangent along the rim
-      rx, ry = rx + px, ry + py
-      local ty, tz = ry * math.cos(tilt), -ry * math.sin(tilt) + z
-      return wc[1] + rx, wc[2] + ty, wc[3] + tz
-    end)
-    add(seg)
+  put(fit.each(fit.steering(), function(m) return mesh.rotate_x(m, math.rad(truck and 60 or 25)) end), wc)
+  -- the pedals
+  for _, x in ipairs(fine and { -0.12, 0.0, 0.11 } or {}) do
+    put({ { mat = "metal_in", mesh = mesh.rotate_x(mesh.rounded_box({ 0.055, 0.085, 0.012 }, 0.004), 0.5) } },
+        { -dx + x, floorY + 0.13, dashZ + 0.20 })
   end
-  add(kit.tilted_box({ 0.05, 0.05, 0.45 }, { wc[1], wc[2] - 0.06, wc[3] + 0.24 }, truck and 0 or 20, "steer"))
-  return polys, { -dx, hipY, hipZ }, rearHip
+  if not P.open_top then
+    -- a card on each door, riding it
+    for _, d in ipairs((kit.panel_plan(P) or {}).doors or {}) do
+      local z0, z1 = backOf(d) + 0.06, math.min(d.hi_low, d.hi_up) - 0.06
+      if z1 - z0 > 0.4 then
+        local zm = 0.5 * (z0 + z1)
+        local y = P.belt(zm) - 0.20
+        for _, sx in ipairs({ 1, -1 }) do
+          local list = fit.door_card(z1 - z0)
+          local hit = S:raycast({ sx * 3, y, zm }, { -sx, 0, 0 })
+          if hit then
+            put(sx > 0 and list or fit.mirrored(list), { hit[1] - sx * 0.074, y, zm }, "door_" .. d.name .. (sx > 0 and "_l" or "_r"))
+          end
+        end
+      end
+    end
+    -- the mirror on its stalk and the sun visors, under the roof's front edge
+    local roofY = P.roof(G.a_top) - 0.07
+    put({ { mat = "dash", mesh = mesh.rounded_box({ 0.235, 0.065, 0.030 }, 0.014) },
+          { mat = "metal_in", mesh = mesh.translate(mesh.box({ 0.215, 0.048, 0.004 }), { 0, 0, -0.0155 }) },
+          { mat = "dash", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.007, 0.08), -0.5), { 0, 0.045, 0.030 }) } },
+        { 0, roofY - 0.055, G.a_top + 0.10 })
+    for _, x in ipairs({ -dx, dx }) do
+      put({ { mat = "liner", mesh = mesh.rotate_x(mesh.rounded_box({ 0.38, 0.018, 0.16 }, 0.007), 0.10) } }, { x, roofY + 0.005, G.a_top - 0.04 })
+    end
+  end
+  return polys, { -dx, hipY, hipZ }, rearHip, things, trunkWall
 end
 
 -- The body cage (the unsubdivided poly) and its finished form (subdivided + detailed), for inspection
 -- and tests.
 function kit.poly(P, level)
   local B = kit.body(P)
-  return B, kit.detail(B:subdivide(level or 0), P)
+  return B, kit.detail(B:subdivide(level or 0), P, (level or 0) > 0)
 end
 
 -- The whole car at `level` subdivisions, as { parts = { [mat] = Mesh }, wheels = {...}, size = {W,H,L} }
@@ -1195,13 +1539,16 @@ function kit.build(P, level, opts)
   opts = opts or {}
   local B = kit.body(P)
   level = level or P.level or 0
-  local S = kit.detail(level > 0 and B:subdivide(level) or B:copy(), P)
+  local S = kit.detail(level > 0 and B:subdivide(level) or B:copy(), P, level > 0)
   local lo, hi = S:bounds()
   -- extras (boxes, trailer, sign) join before the centring, in ground space
-  local car = { polys = {}, height = hi[2], coarse = opts.coarse }
+  local car = { polys = {}, height = hi[2], coarse = opts.coarse, fine = opts.fine }
   kit.lamps(P, car, S)
-  local cabinPolys, hip, rearHip = {}, nil, nil
-  if P.interior ~= false then cabinPolys, hip, rearHip = kit.interior(P, S) end
+  local fittings = kit.fit(P, car, S, opts.coarse, opts.fine)
+  local cabinPolys, hip, rearHip, furniture, wall = {}, nil, nil, {}, nil
+  if P.interior ~= false then
+    cabinPolys, hip, rearHip, furniture, wall = kit.interior(P, S, opts.fine)
+  end
   -- A BUS's SALOON (P.saloon, the cabin furniture's bus layout, mesh.cabin_interior): the hollow from just behind the
   -- face to just ahead of the tail, its riders' seats and the doors they step off from
   local saloon = nil
@@ -1267,7 +1614,18 @@ function kit.build(P, level, opts)
       thick[#thick + 1] = { skin, t }
       thick[#thick + 1] = { jamb, t, anyPanel }
     end
-    for _, th in ipairs(thick) do if #th[1] > 0 then S:append(S:solidify(th[1], th[2], "body", th[3])) end end
+    for _, th in ipairs(thick) do
+      if #th[1] > 0 then
+        local T = S:solidify(th[1], th[2], "body", th[3])
+        -- (round the windows the inside of the frame is black, not paint: from the seats it is what one sees)
+        if P.fit and not P.open_top then
+          T:assign(T:select{ where = function(c)
+            local z = c[3] + cz
+            return z < P.glass.cowl and z > P.glass.deck and c[2] + cy > P.belt(z) - 0.05 end }, { mat = "trim" })
+        end
+        S:append(T)
+      end
+    end
     parts = S:to_parts{ autosmooth = smoothing, panel = "body" }
     panels = {}
     for _, name in ipairs(names) do
@@ -1287,6 +1645,31 @@ function kit.build(P, level, opts)
     cabin = I:to_parts{ autosmooth = 8, panel = panels and "body" or nil }
     for name, pn in pairs(panels or {}) do pn.cabin = I:to_parts{ autosmooth = 8, panel = name } end
   end
+  -- the solid pieces join their material's mesh, on the panel each rides
+  local function join(list, field)
+    local sets = {}
+    for _, p in ipairs(list) do
+      local host = panels and p.panel and panels[p.panel] or nil
+      local into
+      if host then
+        host[field] = host[field] or {}
+        into = host[field]
+      elseif field == "parts" then into = parts
+      else cabin = cabin or {}; into = cabin end
+      sets[into] = sets[into] or {}
+      sets[into][p.mat] = sets[into][p.mat] or {}
+      local t = sets[into][p.mat]
+      t[#t + 1] = mesh.translate(p.mesh, { 0, -cy, -cz })
+    end
+    for into, byMat in pairs(sets) do
+      for mat, meshes in pairs(byMat) do
+        if into[mat] then table.insert(meshes, 1, into[mat]) end
+        into[mat] = mesh.merge(meshes)
+      end
+    end
+  end
+  join(fittings, "parts")
+  join(furniture, "cabin")
   -- wheels: round, at the axles, just inside the body sides
   local r = P.wheel_r
   local ww = P.wheel_w
@@ -1342,7 +1725,7 @@ function kit.build(P, level, opts)
       local lo2, hi2 = pn.lo, pn.hi
       local x0, x1 = lo2[1] + 0.15, hi2[1] - 0.15
       if name == "trunk" then
-        cargo = { lo = { x0, lo2[2] - 0.50, lo2[3] + 0.05 }, hi = { x1, lo2[2] - 0.05, hi2[3] - 0.05 }, panel = name }
+        cargo = { lo = { x0, lo2[2] - 0.50, lo2[3] + 0.05 }, hi = { x1, lo2[2] - 0.05, (wall and wall - cz or hi2[3]) - 0.05 }, panel = name }
       elseif name == "hatch" then
         cargo = { lo = { x0, lo2[2] + 0.05, lo2[3] + 0.10 }, hi = { x1, lo2[2] + 0.65, lo2[3] + 0.95 }, panel = name }
       else
@@ -1386,37 +1769,17 @@ function kit.hinge(name, lo, hi)
   return { pivot = { 0, ym, 0.5 * (lo[3] + hi[3]) }, axis = { 0, 1, 0 }, open = 0 }
 end
 
--- One wheel as poly parts: a rounded tyre (a lofted ring, subdivided), a dished rim and a hub, facing +x
--- (its axle on x). { tyre = Mesh, rim = Mesh } in wheel-centre space.
-function kit.wheel(r, width, level)
-  local w2 = width * 0.5
-  local rr = r * 0.66                                   -- rim radius
-  -- the tyre's section in (radial, lateral), swept around the axle by lofting rings at angles: build it
-  -- as a loft along x of circular sections instead -- a torus-like tube is simplest as rings at x stations
-  local function ring(rad, n)
-    local pts = {}
-    for i = 0, n - 1 do
-      local a = 2 * math.pi * i / n
-      pts[#pts + 1] = { rad * math.cos(a), rad * math.sin(a) }
-    end
-    return pts
-  end
-  local N = (level or 0) > 0 and 24 or 16   -- a multiple of 4: as tall as it is long (round, not oval)
-  -- tyre: outer tread band with rounded shoulders (rings along the axle), capped by the sidewalls
-  local T = poly.loft{ sections = { ring(rr, N), ring(r * 0.93, N), ring(r, N), ring(r, N), ring(r * 0.93, N), ring(rr, N) },
-                       stations = { -w2, -w2 * 0.92, -w2 * 0.55, w2 * 0.55, w2 * 0.92, w2 }, cap_start = false, cap_end = false }
-  local Tm = (level or 0) > 0 and T:subdivide(level) or T
-  -- the loft ran along z: turn it onto the x axis
-  Tm:map(function(x, y, z) return z, y, -x end)
-  local rim = poly.loft{ sections = { ring(rr * 1.0, N), ring(rr * 0.95, N), ring(rr * 0.35, N), ring(rr * 0.2, N) },
-                         stations = { w2 * 0.60, w2 * 0.70, w2 * 0.62, w2 * 0.75 }, cap_start = true, cap_end = true,
-                         cap_crease = 1 }
-  local Rm = (level or 0) > 0 and rim:subdivide(level) or rim
-  Rm:map(function(x, y, z) return z, y, -x end)
-  local sm = (level or 0) > 0 and 50 or 8
-  local tp = Tm:to_parts{ autosmooth = sm }
-  local rp = Rm:to_parts{ autosmooth = sm }
-  return { tyre = tp.body, rim = rp.body }
+-- One wheel of spec P, { [mat] = Mesh } in wheel-centre space: its axle on x, its outer face toward +x. `detail` 0 the
+-- mid-range car's plain one, 1 traffic near by, 2 the driven car's (its tread cut into blocks). P.wheel = { spokes =, rim = }.
+function kit.wheel(P, detail)
+  detail = detail or 1
+  local w = P.wheel or {}
+  local list = detail == 0 and FIT.street.plain_wheel(P.wheel_r, P.wheel_w)
+               or (detail >= 2 and FIT.fine or FIT.street).wheel(P.wheel_r, P.wheel_w, { spokes = w.spokes, rim = w.rim })
+  local by, out = {}, {}
+  for _, p in ipairs(list) do by[p.mat] = by[p.mat] or {}; table.insert(by[p.mat], p.mesh) end
+  for mat, meshes in pairs(by) do out[mat] = mesh.merge(meshes) end
+  return out
 end
 
 return kit

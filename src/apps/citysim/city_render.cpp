@@ -1078,6 +1078,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
     carInteriorGroups_.clear();
     carSeeInto_.clear();
     carGlassOpacity_.clear();
+    carGlassMesh_.clear();
+    carCabinMesh_.clear();
+    carWheelMesh_.clear();
     carOpenSeat_.clear();
     nearSwap_.clear();
     carDriverSeat_.clear();
@@ -1102,7 +1105,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
             MeshHandle mh{}, chassisMh{};
             std::vector<LampMarker> lights;
             std::vector<CarWheel> wheels;
-            engine::RenderMesh glassMesh, interiorMesh, midMesh, farMesh;
+            engine::RenderMesh glassMesh, interiorMesh, wheelMesh, midMesh, farMesh;
             Real midFrom = 0, farFrom = 0;
             bool seeInto = false;
             bool openSeat = false;
@@ -1144,6 +1147,7 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                             lights.push_back({att.name, att.pos});
                         glassMesh = std::move(recipe.glass);
                         interiorMesh = std::move(recipe.interior);
+                        wheelMesh = std::move(recipe.wheel);
                         midMesh = std::move(recipe.mid);
                         midFrom = static_cast<Real>(recipe.midFrom);
                         farMesh = std::move(recipe.far);
@@ -1242,6 +1246,9 @@ bool CityRenderSystem::build(World& world, AssetManager* assets,
                 carInteriorGroups_.push_back(gi);
                 carGlassMesh_.push_back(glassH);   // for a commandeered car (city_vehicles.cpp): its own glass + cabin
                 carCabinMesh_.push_back(cabinH);
+                carWheelMesh_.push_back(assets && !wheelMesh.vertices.empty()
+                                            ? assets->acquireMesh(wheelMesh, "city:carwheel" + std::to_string(v))
+                                            : MeshHandle{});
                 carSeeInto_.push_back(seeInto ? 1 : 0);
                 carGlassOpacity_.push_back(glassOpacity);
                 carOpenSeat_.push_back(openSeat ? 1 : 0);

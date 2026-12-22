@@ -702,6 +702,8 @@ struct Vehicle {
     Real steerApplied = 0;
     Real slide = 0;                // the player's ride: how hard its tyres slide, 0..1 (VehicleSystem::measureSlide)
     std::vector<Entity> wheelEntities;   // rendered wheels (optional)
+    // ITS WHEEL as drawn, set by whoever made the car (true size, axle on x, outer face toward +x). None: a cylinder.
+    MeshHandle wheelLook;
     // The manual headlight switch (ADR-0059); `driverModel` is the occupant shown in the seat while occupied.
     bool lightsOn = false;               // manual switch: forces headlights ON
     Entity driverModel;                  // driver capsule (stowed when unoccupied)

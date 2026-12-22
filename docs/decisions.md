@@ -33753,3 +33753,34 @@ a tag bump and a re-bake, and its cost at city scale has not been measured.
 
 **Try it.** `assets/levels/labs/brick_loft_lab.json`: the loft, with today's `loft_block` across the avenue. Tests:
 `test_facade_kit.cpp`.
+
+## ADR-0762 — The sedan redrawn, and every car's wheels, cabin and finishes made of real parts
+
+**Why.** Glenn asked for one car with a better body, windshield, doors, tyres and interior. The kit sedan was a smooth
+lump: painted cylinders for wheels when driven, box seats, no mirrors or handles, one shiny paint over everything.
+
+**What a car is made of now.**
+- *Pieces* (`assets/scripts/vehicle_parts.lua`): wheel, seats, bench, dash, steering wheel, console, door card, mirror, handle,
+  engine. Each comes in two grades: `fine` for the car the player drives, `street` for traffic. All kit cars get the wheels
+  and the cabin.
+- *Fittings* (`kit.fit`): a spec's `fit` table asks for mirrors, handles, wipers, plates, arches, shut lines and so on. Each is
+  cast onto the skin and rides the panel it landed on. Only the sedan (and the taxi, made from it) asks today.
+- *One table of finishes* (`kit.FINISH`): colour, roughness, metal or not, cabin or not. It replaced three copies. A car is one
+  mesh with one material, so a part carries its finish in the slot lamp lenses use (`kFinishTagBase`, read by mesh.frag).
+- *A driven car wears its own wheel* (`wheel.mesh`, `Vehicle::wheelLook`), and so does one taken from traffic. Without one it
+  is the plain cylinder as before.
+
+**Bugs found on the way, fixed for every car.**
+- Driven cars were shaded in flat facets: the kit's smooth normals were recomputed on a mesh whose faces share no corners.
+- `raycast` on a poly mesh let a ray slip between two faces when it ran exactly down their seam. Lamps and grilles are cast
+  that way, and points fell inside the body.
+- Jolt handed wheels back turned half round. It never showed on a cylinder.
+
+**Cost** (triangles). The driven sedan went from 27,000 to 105,700: body 45,500, cabin 26,800, wheels 33,400. In traffic: 26,400
+near (was 16,100), 11,000 more for the cabin of the few cars near enough to see into, 4,900 from 50 m. Measured on the RTX
+3080: car_lab, six driven cars, 7.5 ms a frame against 7.1; traffic_lab with 2,500 cars, 12.7 against 12.5.
+
+**Not done.** The other bodies keep their old shape and have no fittings. The Metal shaders do not read the finish tags. The sizes
+are typical ones, not measured from a car.
+
+**Try it.** `assets/levels/labs/car_lab.json`. Tests: `test_vehicle_body.cpp`, `test_polymesh.cpp`.

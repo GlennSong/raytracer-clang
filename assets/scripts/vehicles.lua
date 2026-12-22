@@ -13,6 +13,7 @@
 -- -Z, so the front reads at a glance and "W = drive toward the headlights".
 
 vehicle = {}
+local kit = require "vehicle_kit"
 
 
 -- LAMPS IN THE BODY (ADR-0342, #186): a lens is a part of the body tagged with its ROLE in its texture slot
@@ -26,6 +27,24 @@ local function lens_tag(m, mat)
 end
 local LENS_TINT = { lamp = { 0.95, 0.95, 0.90 }, lamp_red = { 0.75, 0.06, 0.05 },
                     lamp_amber = { 0.85, 0.42, 0.05 }, lamp_marker = { 0.85, 0.42, 0.05 } }
+-- A KIT PART PAINTED (ADR-0762): `mat` in car P's colours (kit.FINISH, the one table; `color` its paint), a lens tagged
+-- with its role, anything that is neither paint nor lens with its own finish, in the same slot (vehicle_lamps.h
+-- kFinishTagBase): u = -1010, or -1011 for metal, v its roughness -- so a tyre in the car's one mesh is rubber
+local function coat(P, mat, m, color)
+  if mat == "body" then return mesh.paint(m, color or kit.tint(P, mat)) end
+  local painted = mesh.paint(m, kit.tint(P, mat))
+  if LENS_ROLE[mat] then return lens_tag(painted, mat) end
+  local f = kit.finish(mat)
+  return f.rough and mesh.set_uv(painted, f.metal and -1011 or -1010, f.rough) or painted
+end
+local function inside(mat) return kit.finish(mat).inside or false end
+local function wheel_mesh(P, detail)   -- one wheel, painted: its axle on x, its face toward +x
+  local by, names, out = kit.wheel(P, detail), {}, {}
+  for mat in pairs(by) do names[#names + 1] = mat end
+  table.sort(names)
+  for i, mat in ipairs(names) do out[i] = coat(P, mat, by[mat]) end
+  return mesh.merge(out)
+end
 local function lens(m, mat) local c = LENS_TINT[mat]; return lens_tag(mesh.paint(m, c), mat) end
 
 -- A CAR'S DAMAGE (ADR-0353/0355; Glenn, 2026-11-06: "move the tuning to lua"): how hard it takes a knock, how it
@@ -113,21 +132,6 @@ local function kit_fuel(name)
 end
 vehicle.kit_fuel = kit_fuel
 
--- THE KIT's FINISHES: a part's colour by its material name (the paint is the slot's), and the drivable car's cabin
-local KIT_TINT = {
-  glass = { 0.16, 0.20, 0.24 }, trim = { 0.04, 0.04, 0.045 }, gasket = { 0.025, 0.025, 0.028 },
-  grille = { 0.06, 0.06, 0.065 }, chrome = { 0.72, 0.73, 0.75 }, lamp = { 0.95, 0.95, 0.90 },
-  lamp_red = { 0.75, 0.06, 0.05 }, interior = { 0.35, 0.26, 0.18 }, bed = { 0.08, 0.08, 0.09 },
-  liner = { 0.62, 0.61, 0.58 },   -- a bus's inside walls and ceiling (ADR-0356)
-  box = { 0.90, 0.90, 0.88 }, chassis = { 0.07, 0.07, 0.08 }, door = { 0.80, 0.81, 0.82 },
-  tank = { 0.78, 0.79, 0.80 }, trailer = { 0.86, 0.87, 0.88 }, sign = { 1.0, 0.85, 0.2 },
-  beacon = { 0.80, 0.06, 0.05 },
-}
--- THE INSIDE FINISHES (Glenn, 2026-11-08: "car interiors should be not shiny -- seats, dashboard, etc."): a part of
--- these materials is the cabin's, drawn in its matte material (roughness 0.9, no metal), never in the body's paint
-local KIT_INSIDE = { interior = true, liner = true, dash = true, seat = true, carpet = true, steer = true }
-local KIT_CABIN_TINT = { liner = { 0.45, 0.43, 0.40 }, carpet = { 0.10, 0.10, 0.11 }, seat = { 0.18, 0.17, 0.16 },
-                         dash = { 0.08, 0.08, 0.09 }, steer = { 0.05, 0.05, 0.05 } }
 -- A KIT BODY's HANDLING (item 23, #117: one handling builder): `P` the kit spec, `car` its kit.build(P, 0), `h`
 -- the handling table (KIT_HANDLING). The drivable spec (kit_drivable) and the fleet slot of the same kit
 -- (catalogue) both publish this, so a commandeered traffic car drives as the one the player drops.
@@ -172,35 +176,30 @@ local function kit_handling(P, car, h, opts)
 end
 local function kit_drivable(specName, opts, h)
   opts = opts or {}
-  local kit = require "vehicle_kit"
   local P = kit.SPECS[specName]()
   if opts.color then P.color = opts.color end
   -- (subdivided once, as the traffic's near bodies are: a dent needs vertices to push -- the faceted body had a
   -- handful per panel and a knock barely showed; ADR-0355)
-  local car = kit.build(P, P.level or 1, { panels = true })
+  local car = kit.build(P, P.level or 1, { panels = true, fine = true })
   -- (its handling from the faceted build, as the traffic's catalogue takes it: the subdivided body is a touch smaller,
   -- and a commandeered car and the one N drops must drive as one)
   local handled = kit.build(P, 0)
   -- a material set (kit.build's parts) as its painted shell and its glass
-  -- (the painted parts, the glass, and the inside finishes: KIT_INSIDE)
+  -- (the painted parts, the glass, and the inside finishes: kit.FINISH `inside`)
   local function painted_set(set)
-    local out, inside = {}, {}
+    local out, within = {}, {}
     for name, part in pairs(set) do
-      if KIT_INSIDE[name] then
-        inside[#inside + 1] = mesh.paint(part, KIT_TINT[name] or KIT_CABIN_TINT[name] or { 0.3, 0.3, 0.3 })
-      elseif name ~= "glass" then
-        local col = name == "body" and P.color or (KIT_TINT[name] or LENS_TINT[name] or { 0.4, 0.4, 0.4 })
-        out[#out + 1] = lens_tag(mesh.paint(part, col), name)
-      end
+      if inside(name) then within[#within + 1] = mesh.paint(part, kit.tint(P, name))
+      elseif name ~= "glass" then out[#out + 1] = coat(P, name, part) end
     end
-    return out, set.glass, inside
+    return out, set.glass, within
   end
-  local shell, glass, inside = painted_set(car.parts)
+  local shell, glass, within = painted_set(car.parts)
   local parts = {}
   if glass then
     -- the glass's own colour is the kit's glass tint, not white: a pane's diffuse colour lies over everything seen
     -- through it, and white was a milky veil from inside (Glenn: the bus's view out "almost all white"; ADR-0378)
-    parts[#parts + 1] = { mesh = glass, albedo = KIT_TINT.glass, metallic = 0.0, roughness = 0.06,
+    parts[#parts + 1] = { mesh = glass, albedo = kit.FINISH.glass.color, metallic = 0.0, roughness = 0.06,
                           opacity = P.glass_opacity or 0.30 }
   end
   -- THE MOVING PANELS (ADR-0352): each door, the hood, the trunk -- its painted shell and its glass, on its hinge
@@ -212,17 +211,17 @@ local function kit_drivable(specName, opts, h)
     local pn = car.panels[name]
     local pshell, pglass, pinside = painted_set(pn.parts)
     local pcabin = pinside
-    for cname, part in pairs(pn.cabin or {}) do pcabin[#pcabin + 1] = mesh.paint(part, KIT_CABIN_TINT[cname] or { 0.3, 0.3, 0.3 }) end
+    for cname, part in pairs(pn.cabin or {}) do pcabin[#pcabin + 1] = mesh.paint(part, kit.tint(P, cname)) end
     if #pshell > 0 or pglass then
       panels[#panels + 1] = { name = name, pivot = pn.hinge.pivot, axis = pn.hinge.axis, open = pn.hinge.open, lo = pn.lo, hi = pn.hi,
                               mass = pn.hinge.mass, slide = pn.hinge.slide,
                               centre = { 0.5 * (pn.lo[1] + pn.hi[1]), 0.5 * (pn.lo[2] + pn.hi[2]), 0.5 * (pn.lo[3] + pn.hi[3]) } }
       if #pshell > 0 then
-        parts[#parts + 1] = { mesh = mesh.recompute_normals(mesh.merge(pshell)), albedo = { 1, 1, 1 },
+        parts[#parts + 1] = { mesh = mesh.merge(pshell), albedo = { 1, 1, 1 },
                               metallic = h.metallic or 0.5, roughness = h.roughness or 0.4, panel = name }
       end
       if pglass then
-        parts[#parts + 1] = { mesh = pglass, albedo = KIT_TINT.glass, metallic = 0.0, roughness = 0.06,
+        parts[#parts + 1] = { mesh = pglass, albedo = kit.FINISH.glass.color, metallic = 0.0, roughness = 0.06,
                               opacity = P.glass_opacity or 0.30, panel = name }
       end
       if #pcabin > 0 then
@@ -230,10 +229,9 @@ local function kit_drivable(specName, opts, h)
       end
     end
   end
-  local cabin = inside
+  local cabin = within
   for name, part in pairs(car.cabin or {}) do
-    local col = KIT_CABIN_TINT[name] or { 0.3, 0.3, 0.3 }
-    cabin[#cabin + 1] = mesh.paint(part, col)
+    cabin[#cabin + 1] = mesh.paint(part, kit.tint(P, name))
   end
   if #cabin > 0 then
     parts[#parts + 1] = { mesh = mesh.merge(cabin), albedo = { 1, 1, 1 }, metallic = 0.0, roughness = 0.9 }
@@ -250,7 +248,8 @@ local function kit_drivable(specName, opts, h)
   spec.damage = kit_damage(P.name)
   spec.fuel = kit_fuel(P.name)
   spec.cargo = car.cargo
-  spec.body = mesh.recompute_normals(mesh.merge(shell))
+  spec.body = mesh.merge(shell)   -- (its normals are the kit's: smooth across faces whose corners are not shared)
+  spec.wheel.mesh = wheel_mesh(P, 2)
   spec.albedo = { 1, 1, 1 }
   spec.metallic = h.metallic or 0.5
   spec.roughness = h.roughness or 0.4
@@ -315,6 +314,7 @@ KIT_HANDLING.bus_standing = KIT_HANDLING.bus   -- (the same bus, another saloon)
 KIT_HANDLING.jeep.anti_roll, KIT_HANDLING.jeep.drift = 1500, { rear_grip = 0.45, slip_deg = 26 }
 KIT_HANDLING.pickup.anti_roll, KIT_HANDLING.pickup.drift = 1800, { rear_grip = 0.42, slip_deg = 28 }
 OFFROAD.anti_roll, OFFROAD.drift = 1200, { rear_grip = 0.5, slip_deg = 22 }
+KIT_HANDLING.taxi = KIT_HANDLING.sedan         -- (the same car in its livery)
 for name, h in pairs(KIT_HANDLING) do
   vehicle["kit_" .. name] = function(seed, opts) return kit_drivable(name, opts, h) end
 end
@@ -322,6 +322,7 @@ function vehicle.offroad(seed, opts) return kit_drivable("offroad", opts, OFFROA
 -- THE OLD NAMES (levels spawn the player's car as "sedan", "hatchback", "jeep", "pickup" or "van"): the kit's cars
 -- since the classic mesh.car builder retired (ADR-0349)
 function vehicle.sedan(seed, opts) return vehicle.kit_sedan(seed, opts) end
+function vehicle.taxi(seed, opts) return vehicle.kit_taxi(seed, opts) end
 function vehicle.hatchback(seed, opts) return vehicle.kit_hatchback(seed, opts) end
 function vehicle.jeep(seed, opts) return vehicle.kit_jeep(seed, opts) end
 function vehicle.pickup(seed, opts) return vehicle.kit_pickup(seed, opts) end
@@ -467,10 +468,6 @@ vehicle.drivable = {
 -- apart, the glass its own part (drawn opaque and reflective, clear near the player), the cabin, lamp markers and the
 -- driver's seat.
 local kit = require "vehicle_kit"
-local KIT_CABIN = {
-  liner = { 0.55, 0.53, 0.50 }, carpet = { 0.10, 0.10, 0.11 }, seat = { 0.22, 0.20, 0.19 },
-  dash = { 0.08, 0.08, 0.09 }, steer = { 0.05, 0.05, 0.05 },
-}
 -- THE FLEET'S BODIES ARE SMOOTH (Glenn, 2026-11-06: "Smooth works"): one Catmull-Clark step over the cage, its
 -- character lines creased (vehicle_kit.lua kit.body). A spec can keep its own `level` (0: faceted).
 local FLEET_KIT_LEVEL = 1
@@ -486,8 +483,7 @@ local function kit_mid(P, color, near, wheels)
   local car = kit.build(P, 0, { coarse = true })
   local parts = {}
   for name, part in pairs(car.parts) do
-    local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.5, 0.5, 0.5 })
-    parts[#parts + 1] = lens_tag(mesh.paint(part, col), name)
+    parts[#parts + 1] = coat(P, name, part, color)
   end
   local m = mesh.transfer_normals(mesh.merge(parts), near, { radius = 0.08 })
   return mesh.merge({ m, wheels })
@@ -530,8 +526,7 @@ local function kit_far(P, color)
   B:translate{ 0, -0.5 * hi[2], -0.5 * (lo[3] + hi[3]) }
   local parts = {}
   for name, part in pairs(B:to_parts{ autosmooth = 8 }) do
-    local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.1, 0.1, 0.11 })
-    parts[#parts + 1] = lens_tag(mesh.paint(part, col), name)
+    parts[#parts + 1] = coat(P, name, part, color)
   end
   local cy, cz = 0.5 * hi[2], 0.5 * (lo[3] + hi[3])
   local tyre = { 0.05, 0.05, 0.055 }
@@ -553,14 +548,13 @@ local function kit_car(spec, color)
   local shell = {}
   local cabinParts = {}
   for name, part in pairs(car.parts) do
-    if KIT_INSIDE[name] then   -- (the inside finishes: the cabin's matte material, not the paint)
-      cabinParts[#cabinParts + 1] = mesh.paint(part, KIT_TINT[name] or KIT_CABIN_TINT[name] or { 0.3, 0.3, 0.3 })
+    if inside(name) then   -- (the inside finishes: the cabin's matte material, not the paint)
+      cabinParts[#cabinParts + 1] = mesh.paint(part, kit.tint(P, name))
     elseif name ~= "glass" then
-      local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.5, 0.5, 0.5 })
-      shell[#shell + 1] = lens_tag(mesh.paint(part, col), name)
+      shell[#shell + 1] = coat(P, name, part, color)
     end
   end
-  local glass = car.parts.glass and mesh.paint(car.parts.glass, KIT_TINT.glass) or nil
+  local glass = car.parts.glass and mesh.paint(car.parts.glass, kit.FINISH.glass.color) or nil
   -- A BUS's DOOR LEAVES (ADR-0356; Glenn: "When the bus driver stops does the bus door open for passengers to get
   -- on?"): each leaf's paint and its glass, and its slide at fully open, for the city to draw apart from the body
   local busDoors = {}
@@ -571,30 +565,34 @@ local function kit_car(spec, color)
     local pn = car.panels[name]
     local paint, leafGlass = {}, nil
     for mname, part in pairs(pn.parts) do
-      if mname == "glass" then leafGlass = mesh.paint(part, KIT_TINT.glass)
-      else paint[#paint + 1] = lens_tag(mesh.paint(part, mname == "body" and color or (KIT_TINT[mname] or { 0.5, 0.5, 0.5 })), mname) end
+      if mname == "glass" then leafGlass = mesh.paint(part, kit.FINISH.glass.color)
+      else paint[#paint + 1] = coat(P, mname, part, color) end
     end
     if #paint > 0 then busDoors[#busDoors + 1] = { body = mesh.merge(paint), glass = leafGlass, slide = pn.hinge.slide } end
   end
-  local w = kit.wheel(P.wheel_r, P.wheel_w, 0)
-  local tyre = mesh.paint(w.tyre, { 0.05, 0.05, 0.055 })
-  local rim = mesh.paint(w.rim, { 0.72, 0.73, 0.75 })
-  local rimL = mesh.rotate_y(rim, math.pi)
-  local wheelParts, layout = {}, {}
-  for _, wh in ipairs(car.wheels) do
-    wheelParts[#wheelParts + 1] = mesh.translate(tyre, wh.pos)
-    wheelParts[#wheelParts + 1] = mesh.translate(wh.pos[1] > 0 and rim or rimL, wh.pos)
-    if wh.dual then
-      wheelParts[#wheelParts + 1] = mesh.translate(tyre, { wh.pos[1] - (wh.pos[1] > 0 and 1 or -1) * (wh.width + 0.03), wh.pos[2], wh.pos[3] })
+  -- the wheels as traffic near by wears them, and the plain ones of the mid-range car
+  local function wheelset(detail)
+    local set = {}
+    local left = wheel_mesh(P, detail)
+    local right = mesh.rotate_y(left, math.pi)
+    for _, wh in ipairs(car.wheels) do
+      local own = wh.pos[1] > 0 and left or right
+      set[#set + 1] = mesh.translate(own, wh.pos)
+      if wh.dual then
+        set[#set + 1] = mesh.translate(own, { wh.pos[1] - (wh.pos[1] > 0 and 1 or -1) * (wh.width + 0.03), wh.pos[2], wh.pos[3] })
+      end
     end
+    return mesh.merge(set)
+  end
+  local layout = {}
+  for _, wh in ipairs(car.wheels) do
     layout[#layout + 1] = { pos = wh.pos, radius = wh.radius, width = wh.width,
                             steered = wh.front, driven = true, hand_brake = not wh.front }
   end
   -- the cabin: a near car shows it through clear glass; an OPEN car (the convertible) always does, so
   -- its cabin rides in the shell and it is a see-into vehicle like the bus
   for name, part in pairs(car.cabin or {}) do
-    local col = KIT_CABIN[name] or { 0.3, 0.3, 0.3 }
-    cabinParts[#cabinParts + 1] = mesh.paint(part, col)
+    cabinParts[#cabinParts + 1] = mesh.paint(part, kit.tint(P, name))
   end
   local open = P.open_top or false
   -- A BUS IS MEANT TO BE SEEN INTO (Glenn: "we should see the npcs sitting on the bus. There should be a driver"): its
@@ -609,11 +607,12 @@ local function kit_car(spec, color)
   -- (the parts' own normals, from P:to_parts' autosmooth: re-deriving them over the merged shell gave the lenses'
   -- folded skirts vertices whose faces cancel -- zero normals, the mesh audit's "badnormal")
   local body = mesh.merge(shell)
-  local wheels = mesh.merge(wheelParts)
+  local wheels = wheelset(1)
   local level = P.level or FLEET_KIT_LEVEL
-  local mid = level > 0 and not car.saloon and kit_mid(P, color, glass and mesh.merge({ body, glass }) or body, wheels) or nil
+  local mid = level > 0 and not car.saloon and kit_mid(P, color, glass and mesh.merge({ body, glass }) or body, wheelset(0)) or nil
   return {
     interior = interior,
+    wheel = wheel_mesh(P, 2),   -- what a car the player takes grows (true size, face toward +x)
     body = body,
     wheels = wheels,
     mid = mid,
@@ -646,10 +645,9 @@ function vehicle.kit_parts(spec, color)
   local function painted(car)
     local shell, glass = {}, nil
     for name, part in pairs(car.parts) do
-      if name == "glass" then glass = mesh.paint(part, KIT_TINT.glass)
+      if name == "glass" then glass = mesh.paint(part, kit.FINISH.glass.color)
       else
-        local col = name == "body" and color or (KIT_TINT[name] or LENS_TINT[name] or { 0.5, 0.5, 0.5 })
-        shell[#shell + 1] = lens_tag(mesh.paint(part, col), name)
+        shell[#shell + 1] = coat(P, name, part, color)
       end
     end
     return mesh.merge(shell), glass

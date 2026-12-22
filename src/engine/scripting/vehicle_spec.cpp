@@ -293,6 +293,14 @@ bool loadVehicleSpec(ScriptVM& vm, const std::string& recipe, uint32_t seed,
     lua_pop(L, 1);
 
     readVehicleHandling(L, t, out);
+    // wheel = { radius=, width=, mesh= }: its size is the handling's (above), its look is read here
+    lua_getfield(L, t, "wheel");
+    if (lua_istable(L, -1)) {
+        lua_getfield(L, -1, "mesh");
+        out.wheelMesh = luaToMesh(L, -1);
+        lua_pop(L, 1);
+    }
+    lua_pop(L, 1);
 
     // damage = { knock_from=, knock_full=, ..., dent = {...}, smoke = {...}, kick = {...}, rough = {...} } (ADR-0355)
     lua_getfield(L, t, "damage");
@@ -424,6 +432,7 @@ void makeVehicle(World& world, AssetManager& assets, const VehicleSpec& spec, En
     v.hasDriverSeat = spec.hasDriverSeat;
     v.openSeat = spec.openSeat;
     v.seat = spec.seat;
+    if (spec.wheelMesh) v.wheelLook = assets.acquireMesh(*spec.wheelMesh);
     v.bodyMesh = spec.body;   // (shared with the spec until the first dent copies it)
     v.bodyMeshBuilt = spec.body;
     v.damage = spec.damage;

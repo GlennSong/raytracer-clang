@@ -1683,10 +1683,10 @@ Mat4 PhysicsWorld::wheelTransform(VehicleId id, int wheel) const {
     if (!impl || id >= impl->vehicles.size()) return Mat4::identity();
     const JPH::VehicleConstraint* c = impl->vehicles[id].constraint.GetPtr();
     if (!c || wheel < 0 || wheel >= impl->vehicles[id].wheels) return Mat4::identity();
-    // The wheel mesh is a cylinder spun about its local X (the axle); pass that as
-    // the model's right, Y as up. Tune to the actual wheel mesh axis on a build.
+    // The wheel's own axes are the chassis's: its axle on X, Y up, Z ahead. (Jolt's "right" is forward x up, which is
+    // -X here: named +X, the wheel came back turned half round -- invisible on a plain cylinder, not on an alloy.)
     JPH::Mat44 m = c->GetWheelWorldTransform(static_cast<JPH::uint>(wheel),
-                                             JPH::Vec3::sAxisX(), JPH::Vec3::sAxisY());
+                                             -JPH::Vec3::sAxisX(), JPH::Vec3::sAxisY());
     return fromJolt(m);
 }
 

@@ -1378,6 +1378,10 @@ std::vector<int> selectWhere(const PolyMesh& m, const std::function<bool(const V
 }
 
 bool raycast(const PolyMesh& m, const Vec3& o, const Vec3& d, double& tOut, Vec3& nOut, int& fOut) {
+    // A ray down the seam between two faces is on the edge of both, and rounding put it outside both: it went through the
+    // skin. (A car's plate and lamps are cast down its middle line, where the seams are; one point fell 60 cm inside.)
+    // This share of a triangle past its edge still counts: far over the rounding, far under a hair on the widest face.
+    constexpr double kEdgeSlack = 1e-9;
     double best = 1e30;
     int hit = -1;
     for (std::size_t f = 0; f < m.faces.size(); ++f) {
@@ -1392,10 +1396,10 @@ bool raycast(const PolyMesh& m, const Vec3& o, const Vec3& d, double& tOut, Vec3
             const double inv = 1.0 / det;
             const Vec3 tv = o - a;
             const double u = dot(tv, pv) * inv;
-            if (u < 0 || u > 1) continue;
+            if (u < -kEdgeSlack || u > 1 + kEdgeSlack) continue;
             const Vec3 qv = cross(tv, e1);
             const double w = dot(d, qv) * inv;
-            if (w < 0 || u + w > 1) continue;
+            if (w < -kEdgeSlack || u + w > 1 + kEdgeSlack) continue;
             const double t = dot(e2, qv) * inv;
             if (t > 1e-9 && t < best) { best = t; hit = static_cast<int>(f); }
         }

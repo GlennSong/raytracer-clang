@@ -713,6 +713,12 @@ void main() {
     if (signalLamp) albedo = pc.albedoMetallic.rgb * inColor / 8.0;
     float metallic = clamp(pc.albedoMetallic.a, 0.0, 1.0);
     float roughness = clamp(pc.emissionRough.a, 0.04, 1.0);
+    // A VEHICLE PART'S OWN FINISH (vehicle_lamps.h kFinishTagBase, ADR-0762): rubber, chrome, black trim in the one body
+    // mesh -- u = -1010 (not metal) or -1011 (metal), v the roughness
+    if ((pc.surfaceFlags.y & (1u << 27)) != 0u && inTexcoord.x < -1009.5) {
+        metallic = inTexcoord.x < -1010.5 ? 1.0 : 0.0;
+        roughness = clamp(inTexcoord.y, 0.04, 1.0);
+    }
     // FLAG_EMISSION_FOLLOWS_PAINT (bit 21): the self-light scales with the paint, as the albedo does
     const bool emissionPaint = (pc.surfaceFlags.y & (1u << 21)) != 0u;
     vec3 emission = pc.emissionRough.rgb * (emissiveTint || emissionPaint ? inColor : vec3(1.0));

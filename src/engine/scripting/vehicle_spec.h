@@ -45,6 +45,9 @@ struct VehicleSpec {
         int panel = -1;              // the moving panel it rides (panels[]), -1: fixed to the chassis
     };
     std::vector<Part> parts;
+    // THE WHEEL as it is drawn (the spec's wheel.mesh, true size, its axle on x, its outer face toward +x); each wheel
+    // on the car's -x side is the same one turned about. None: the engine's plain cylinder.
+    std::shared_ptr<RenderMesh> wheelMesh;
     // THE MOVING PANELS (ADR-0352): a door, the hood, the trunk -- each turning about its hinge (chassis frame; a
     // positive turn of `openDeg` about `axis` opens it). Parts name the panel they ride.
     struct Panel {
