@@ -33826,3 +33826,30 @@ in both; the differences run from 0.9 ms slower to 0.9 ms faster, which is the n
 
 **Not done.** Every loft has the same brick and the same green iron, which would show if there were many. Rolling it in every
 city means the architect's own table, a lots tag bump and a re-bake of every level: Glenn's call.
+
+## ADR-0765 — The player is a kit person
+
+**Why.** Everyone in the city has been a person of the low-poly kit since ADR-0685 and ADR-0711. The player was still ten
+blocks. Glenn asked for the kit model, a plain one for now, with choosing a look to come later.
+
+**How.** The player's moves (climb, swim, glide, swing, drive, go limp) all end as one thing: where ten body blocks are
+(`BodyPose`, `block_body.h`). `anim::KitBody` (`engine/anim/kit_body.h`) puts the kit's skeleton there and skins its mesh, so
+no move was rewritten.
+
+- A free arm or leg takes the blocks' directions. A hand on a hold or a wheel, and a foot on a pedal, is solved again with
+  the kit's own bones so it lands on the very point: the kit's shoulders are 14 cm lower and its arms 6 cm shorter. Where the
+  arm still falls short, the body moves toward the hold.
+- `PlayerBodySystem` keeps the last two steps' blocks and skins the mesh between them each frame, on the CPU, into a new
+  small mesh. A pose that has not changed is not made again. This works in every level and on both renderers; the crowd's GPU
+  skinning belongs to the city sim.
+- The first-person arms are the same person's, 0.7 as thick because they are seen from 30 cm.
+- Who the player is: `player` in `assets/characters/lowpoly/character.lua` (body, top, bottom, hair, shoes, a colour each).
+
+**What the blocks had hidden.** The scooter's hands were aimed 23 cm over the bar, with left and right swapped. The swing's
+rider sat 30 cm over the seat. A kit person's head came through the roof of a low car, the traffic's drivers too, and the
+kit cars' steering wheel was 22 cm past where the seat said the hands go. A car now reports its wheel and its headroom from
+its cabin as built (`seat` in the handling table), and people in it are drawn to fit (`seatFit`).
+
+**Not done.** The walk is still the blocks' stride, not the kit's walk, run and idle clips. A knocked-down walker's ragdoll is
+still blocks, so `BodyMeshes` and `skinnedLimb` stay until it moves over. Traffic drivers' hands stop about 12 cm short of the
+wheel: their one `drive` clip is posed for a nearer one. A level whose player is over 1.8 m tall still scales the person up.

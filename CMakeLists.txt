@@ -270,6 +270,7 @@ add_library(engine_core STATIC
     src/engine/anim/clip.cpp
     src/engine/anim/rig_roles.cpp
     src/engine/anim/character_kit.cpp
+    src/engine/anim/kit_body.cpp         # a kit person posed by the block body's moves (the player, ADR-0765)
     src/engine/audio/audio_engine.cpp
     src/engine/audio/sfx.cpp
     src/engine/audio/engine_voices.cpp   # the running cars, heard: one pool (ADR-0285)
@@ -973,6 +974,7 @@ add_executable(run_tests
     tests/test_skeleton.cpp
     tests/test_skin.cpp
     tests/test_character_kit.cpp
+    tests/test_kit_body.cpp
     tests/test_input_map.cpp
     tests/test_ui_text.cpp   # the game UI's words; the watch's readouts (ADR-0250/0251)
     src/renderer/null_renderer.cpp   # Renderer::create (the UI kit's textures, uploaded nowhere)

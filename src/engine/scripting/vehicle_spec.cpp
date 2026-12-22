@@ -56,6 +56,7 @@ void readVehicleHandling(lua_State* L, int t, VehicleSpec& out) {
         out.seat.foot = vec3Field(L, st, "foot", out.seat.foot);
         out.seat.lean = numField(L, st, "lean", out.seat.lean);
         out.seat.crank = numField(L, st, "crank", out.seat.crank);
+        out.seat.headroom = numField(L, st, "headroom", out.seat.headroom);
         out.seat.wheel = !boolField(L, st, "bars", !out.seat.wheel);
         out.seat.pedals = boolField(L, st, "pedals", out.seat.pedals);
     }

@@ -1494,7 +1494,8 @@ function kit.interior(P, S, fine)
   local consoleY = floorY + 0.27
   put(fit.console(dashZ + 0.10 - (hipZ - 0.16), consoleY - floorY), { 0, consoleY, dashZ + 0.10 })
   -- the wheel, leaned back from upright (a truck's lies flatter)
-  local wc = { -dx, hipY + (truck and 0.45 or 0.38), hipZ + (truck and 0.45 or 0.52) }
+  -- (as far on as a driver's bent arms reach: a hip-to-rim 0.40 m)
+  local wc = { -dx, hipY + (truck and 0.45 or 0.38), hipZ + 0.40 }
   put(fit.each(fit.steering(), function(m) return mesh.rotate_x(m, math.rad(truck and 60 or 25)) end), wc)
   -- the pedals
   for _, x in ipairs(fine and { -0.12, 0.0, 0.11 } or {}) do
@@ -1527,7 +1528,11 @@ function kit.interior(P, S, fine)
       put({ { mat = "liner", mesh = mesh.rotate_x(mesh.rounded_box({ 0.38, 0.018, 0.16 }, 0.007), 0.10) } }, { x, roofY + 0.005, G.a_top - 0.04 })
     end
   end
-  return polys, { -dx, hipY, hipZ }, rearHip, things, trunkWall
+  -- WHERE ITS DRIVER'S HANDS GO, and the room over the hip for the rest of them (engine/player/seat_geometry.h): the
+  -- wheel's own rim, the liner over the head
+  local seatPlan = { grip = { 0.183, wc[2] - hipY, wc[3] - hipZ },
+                     headroom = not P.open_top and P.roof(hipZ - 0.15) - 0.05 - hipY or nil }
+  return polys, { -dx, hipY, hipZ }, rearHip, things, trunkWall, seatPlan
 end
 
 -- The body cage (the unsubdivided poly) and its finished form (subdivided + detailed), for inspection
@@ -1549,9 +1554,9 @@ function kit.build(P, level, opts)
   local car = { polys = {}, height = hi[2], coarse = opts.coarse, fine = opts.fine }
   kit.lamps(P, car, S)
   local fittings = kit.fit(P, car, S, opts.coarse, opts.fine)
-  local cabinPolys, hip, rearHip, furniture, wall = {}, nil, nil, {}, nil
+  local cabinPolys, hip, rearHip, furniture, wall, seatPlan = {}, nil, nil, {}, nil, nil
   if P.interior ~= false then
-    cabinPolys, hip, rearHip, furniture, wall = kit.interior(P, S, opts.fine)
+    cabinPolys, hip, rearHip, furniture, wall, seatPlan = kit.interior(P, S, opts.fine)
   end
   -- A BUS's SALOON (P.saloon, the cabin furniture's bus layout, mesh.cabin_interior): the hollow from just behind the
   -- face to just ahead of the tail, its riders' seats and the doors they step off from
@@ -1714,6 +1719,7 @@ function kit.build(P, level, opts)
   local function shifted(p) return { p[1], p[2] - cy, p[3] - cz } end
   if saloon then
     hip = nil
+    seatPlan = nil
     seat = shifted(saloon.driver_seat)
   end
   if P.sign then lights[#lights + 1] = { name = "dest_sign", pos = shifted(P.sign) } end
@@ -1748,7 +1754,7 @@ function kit.build(P, level, opts)
            seat_facing = seat_facing,
            seat_rows = seat_rows,
            parts = parts, wheels = wheels, size = { hi[1] - lo[1], hi[2], hi[3] - lo[3] }, lift = cy,
-           length = hi[3] - lo[3], spare = spare, color = P.color, lights = lights, driver_seat = seat,
+           length = hi[3] - lo[3], spare = spare, color = P.color, lights = lights, driver_seat = seat, seat = seatPlan,
            -- the back bench's hip point (its middle), when the cabin has one: where a back-seat rider sits
            rear_hip = rearHip and { rearHip[1], rearHip[2] - cy, rearHip[3] - cz } or nil,
            cabin = cabin, panels = panels }

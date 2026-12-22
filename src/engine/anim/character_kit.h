@@ -17,6 +17,13 @@ namespace anim {
 // colours, which it hides, which pieces it adds, the hairs and shoes, and the colour palettes. The first one is
 // the low-poly people (assets/characters/lowpoly). A new top, hair or colour is a manifest edit; the C++ only
 // follows the tables.
+
+// One person of a kit. Colours are sRGB as the manifest writes them.
+struct KitPerson {
+    std::string body, top, bottom, hair, shoe;
+    std::map<std::string, Vec3> colour;   // slot -> colour: skin, top, bottom, shoes, sole, hair
+};
+
 struct CharacterKit {
     struct Outfit {
         std::vector<std::string> colours;   // body regions this garment colours
@@ -41,6 +48,8 @@ struct CharacterKit {
     std::map<std::string, std::vector<Vec3>> palettes;
     std::map<std::string, std::string> hairPalette;   // body type -> the palette its hair is dealt from
 
+    KitPerson player;                              // who the player is until they choose (`player` in the manifest)
+
     bool valid() const { return !bodies.empty(); }
     const Clip* clip(const std::string& body, const std::string& name) const;
 };
@@ -51,11 +60,10 @@ CharacterKit loadCharacterKit(const std::string& name);
 // The same from an explicit folder (tests).
 CharacterKit loadCharacterKitFrom(const std::string& dir);
 
-// One person dealt from a kit. Colours are sRGB as the manifest writes them.
-struct KitPerson {
-    std::string body, top, bottom, hair, shoe;
-    std::map<std::string, Vec3> colour;   // slot -> colour: skin, top, bottom, shoes, sole, hair
-};
+// THE PEOPLE'S KIT (assets/characters/lowpoly), loaded once: the crowd's, the riders' and the player's.
+const CharacterKit& peopleKit();
+// How tall a body type stands in its file, hair and all (m): what scales it to a 1.8 m person.
+Real standingHeight(const CharacterKit& kit, const std::string& body);
 
 // Deal a person of `body` type: every choice and colour from the seed (the same seed, the same person).
 KitPerson dealKitPerson(const CharacterKit& kit, const std::string& body, uint64_t seed);

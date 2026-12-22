@@ -172,6 +172,7 @@ local function kit_handling(P, car, h, opts)
     drift = h.drift,
     wheel = { radius = P.wheel_r, width = h.wheel_width or P.wheel_w },
     wheels = wheels,
+    seat = car.seat,                   -- the wheel's rim and the headroom, from the cabin as built (ADR-0765)
     open_seat = P.open_top or false,   -- a convertible: nothing over the driver, so a crash throws them (ADR-0252)
   }
 end

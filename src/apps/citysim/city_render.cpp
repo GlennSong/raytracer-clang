@@ -3191,6 +3191,7 @@ void CityRenderSystem::syncGroups(World& world) {
             // a seat with bars is ridden astride (a motorbike's, a bicycle's); a wheel is driven (a car's, a bus's)
             const std::vector<InstanceGroup*>& pool = v < carSeatGeom_.size() && !carSeatGeom_[v].wheel ? riders : drivers;
             if (!hasDriver || pool.empty()) continue;
+            const Real fit = v < carSeatGeom_.size() ? engine::seatFit(carSeatGeom_[v].headroom) : Real(1);   // (under its roof)
             for (std::size_t k = standing; k < ids.size() && k < cars[v]->transforms.size(); ++k) {
                 const int ai = ids[k];
                 if (!always && (!nearSwap_.count(ai) || !carInteriorGroups_[v].valid())) continue;   // behind opaque glass: nobody to see
@@ -3201,7 +3202,7 @@ void CityRenderSystem::syncGroups(World& world) {
                 if (!atWheel(ai)) continue;
                 const uint64_t body = k < cars[v]->ids.size() ? cars[v]->ids[k] : 0;
                 if (InstanceGroup* g = pool[lookOf(body, pool.size())])
-                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(1, 1, 1)), body | 3);
+                    g->push(xf * Mat4::trs(carDriverSeat_[v], Quat(), Vec3(fit, fit, fit)), body | 3);
             }
         }
         for (InstanceGroup* g : drivers) refreshBounds(g);

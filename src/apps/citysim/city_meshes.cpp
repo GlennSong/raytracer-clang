@@ -70,10 +70,7 @@ engine::RenderMesh boxLyingPerson(int outfit, int variant) {
 int playerOutfit() { return kNumOutfits - 1; }
 
 namespace {
-const engine::anim::CharacterKit& lowpolyKit() {
-    static const engine::anim::CharacterKit kit = engine::anim::loadCharacterKit("lowpoly");
-    return kit;
-}
+const engine::anim::CharacterKit& lowpolyKit() { return engine::anim::peopleKit(); }
 }  // namespace
 
 
@@ -89,16 +86,7 @@ engine::Real kitBodyHeight(int body) {
     static engine::Real heights[3] = {0, 0, 0};
     engine::Real& h = heights[body < 0 || body > 2 ? 0 : body];
     if (h > 0) return h;
-    const anim::CharacterKit& kit = lowpolyKit();
-    const std::string name = kitBodyName(body);
-    h = 1.8;
-    if (!kit.valid() || !kit.bodies.count(name)) return h;
-    const anim::Skeleton& sk = kit.bodies.at(name).model.skeleton;
-    const std::vector<engine::Mat4> bind = anim::skinningMatrices(sk, anim::worldJointMatrices(sk, anim::Pose::bind(sk)));
-    engine::Real top = 0;
-    for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, anim::dealKitPerson(kit, name, 17u)))
-        for (const engine::Vertex& v : anim::skinMesh(m, bind).vertices) top = std::max(top, v.position.y);
-    if (top > 0) h = top;
+    h = engine::anim::standingHeight(lowpolyKit(), kitBodyName(body));
     return h;
 }
 

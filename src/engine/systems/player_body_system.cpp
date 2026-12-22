@@ -2,8 +2,8 @@
 
 #include "../asset_manager.h"
 #include "../board_meshes.h"   // buildSkateboard, buildScooter
-#include "../body_draw.h"
 #include "../components.h"
+#include "../../log.h"
 #include "../interaction.h"   // Seated
 #include "../mesh_builder.h"
 #include "../player_pose.h"
@@ -28,6 +28,8 @@ Vec3 flat(const Vec3& v) {
     const Real l = std::sqrt(v.x * v.x + v.z * v.z);
     return l > 1e-6 ? Vec3(v.x / l, 0, v.z / l) : Vec3(0, 0, 0);
 }
+
+const Vec3 kAway(0, -100000, 0);
 
 Quat yawTo(const Vec3& face) { return Quat::fromAxisAngle(Vec3(0, 1, 0), std::atan2(face.x, face.z)); }
 
@@ -99,33 +101,23 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
                          (p && body && cc && !world.has<InVehicle>(player) && (seated != nullptr || ragdoll || third));
     if (!made_) {
         if (!visible) return;
-        const MeshHandle box = ctx.assets.acquireMesh(MeshBuilder::box(Vec3(1, 1, 1)), "player:arm_block");
-        const PersonOutfit& o = personOutfit(personOutfitTotal() - 1);
-        for (int i = 0; i < BlockBody::kParts; ++i) {
-            parts_[i] = world.create();
-            Transform away;
-            away.position = Vec3(0, -100000, 0);
-            world.add<Transform>(parts_[i], away);
-            world.add<PrevTransform>(parts_[i], PrevTransform{away});
-            Renderable r;
-            r.mesh = box;
-            r.material.albedo = i == BlockBody::Head ? o.skin : BlockBody::isLeg(i) ? o.pants : o.shirt;
-            r.material.roughness = 0.9f;
-            r.material.metallic = 0.0f;
-            r.material.opacity = 1.0f;
-            r.drawClass = DrawClass::SimBody;
-            world.add<Renderable>(parts_[i], r);
-        }
-        meshes_.warm(ctx.assets);
+        if (!kit_.make(anim::peopleKit(), anim::peopleKit().player)) LOG_WARN << "[player] no kit person: no body in third person";
+        body_ = world.create();
+        Transform away;
+        away.position = kAway;
+        world.add<Transform>(body_, away);
+        world.add<PrevTransform>(body_, PrevTransform{away});
+        Renderable r;
+        r.material.albedo = Vec3(1, 1, 1);   // (the person's colours are in the vertices)
+        r.material.roughness = 0.9f;
+        r.material.metallic = 0.0f;
+        r.material.opacity = 1.0f;
+        r.drawClass = DrawClass::SimBody;
+        world.add<Renderable>(body_, r);
         made_ = true;
     }
-    auto place = [&](int i, const Vec3& at, const Quat& q, const Vec3& size) { this->place(world, i, at, q, size); };
     if (!visible) {
-        if (shown_)
-            for (int i = 0; i < BlockBody::kParts; ++i) {
-                place(i, Vec3(0, -100000, 0), Quat::identity(), Vec3(1, 1, 1));
-                if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
-            }
+        if (shown_) put(world, kAway, kAway);
         shown_ = false;
         haveLast_ = false;   // (the stride re-anchors when it shows again)
         aboard_ = false;
@@ -157,7 +149,11 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
     const Real hDist = std::sqrt(moved.x * moved.x + moved.z * moved.z);
     const Real hSpeed = dt > 0 ? hDist / dt : 0;
 
-    std::array<PartTransform, BlockBody::kParts> blocks;
+    Step step;
+    step.scale = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
+    step.centre = body->position;
+    step.headless = seated != nullptr && !third;
+    Blocks& blocks = step.blocks;
     if (ragdoll) {
         const Real s = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
         for (int i = 0; i < BlockBody::kParts; ++i) {
@@ -185,20 +181,25 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
         }
         facing_ = face;
         stride_ = 0;
+        step.held.hip = true;
         blocks = poseBlocks(pose);
+        step.scale = pose.scale;
     } else if (ps && ps->sitting) {
         // SAT DOWN as a passenger: the body in the seat (procgen/vehicle/occupant.h) -- a car's, low and reclined
         // under its roof, or a bus's or a train's, upright -- its hip `hipBelow` under the rider's centre, facing the
         // way the carrier faces
         // thrown in the seat by what the carrier did (the riding component's sway: a bus pulling up, a cab cornering)
-        BodyPose pose = seatedOccupantPose(ps->carSeat ? carPassenger() : chairOccupant(),
-                                           (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight, ps->sway);
+        const OccupantParams room = ps->carSeat ? carPassenger() : chairOccupant();
+        const Real own = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
+        BodyPose pose = seatedOccupantPose(room, ps->carSeat ? std::min(own, seatFit(room.sittingHeight)) : own, ps->sway);
         const Quat yaw = yawTo(ps->facing);
         pose.position = body->position - Vec3(0, ps->hipBelow, 0) + yaw.rotate(pose.position);
         pose.orientation = yaw * pose.orientation;
         if (flat(ps->facing).lengthSquared() > 0.5) facing_ = flat(ps->facing);
         stride_ = 0;
+        step.held.hip = true;
         blocks = poseBlocks(pose);
+        step.scale = pose.scale;
     } else {
         BodyPose pose;
         pose.position = body->position;
@@ -317,6 +318,9 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
                 // sat on the seat, hands up on the chains, the legs out on the swing forward and tucked on the back
                 const Real th = p->progress;
                 pose.orientation = yawTo(face) * Quat::fromAxisAngle(Vec3(1, 0, 0), -0.6 * th - 0.1);
+                // (the hip joint half a thigh over the seat)
+                pose.position = p->anchor + Vec3(0, 0.1 * pose.scale, 0) -
+                                pose.orientation.rotate(BlockBody::parts()[BlockBody::Torso].joint * pose.scale);
                 reachTo(pose, BlockBody::ArmL, p->handL);
                 reachTo(pose, BlockBody::ArmR, p->handR);
                 const Vec3 legs = normalize(Vec3(0, -0.45 + 0.4 * std::max(Real(0), th), 1.0 - 0.6 * std::max(Real(0), -th)));
@@ -397,60 +401,88 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
                 pose.kneeL = pose.kneeR = 0.45;
                 break;
         }
+        // the hands that hold something land on it whatever the kit's arms measure
+        const bool holds = p->mode == PlayerPose::Mode::Climb || p->mode == PlayerPose::Mode::Ladder ||
+                           p->mode == PlayerPose::Mode::PlaySwing || p->mode == PlayerPose::Mode::Bars ||
+                           (p->mode == PlayerPose::Mode::Mantle && p->progress <= 0.75) ||
+                           (p->mode == PlayerPose::Mode::Board && p->board == 1);
+        step.held.hand[0] = holds;
+        step.held.hand[1] = holds || p->mode == PlayerPose::Mode::Grapple;
+        step.held.hip = p->mode == PlayerPose::Mode::PlaySwing;   // (sat on its seat)
         blocks = poseBlocks(pose);
+        step.scale = pose.scale;
     }
-    // the blocks drawn: the torso and head as blocks, each limb one skinned tube (engine/body_draw.h)
-    const Real scale = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
-    const std::array<BodyPiece, BlockBody::kParts> pieces = meshes_.pieces(ctx.assets, blocks, scale);
-    for (int i = 0; i < BlockBody::kParts; ++i) {
-        const BodyPiece& b = pieces[static_cast<std::size_t>(i)];
-        const bool eyeInside = seated != nullptr && !third && i == BlockBody::Head;   // (first person: no head round the eye)
-        if (!b.drawn || eyeInside) {
-            place(i, Vec3(0, -100000, 0), Quat::identity(), Vec3(1, 1, 1));
-            if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
-            continue;
-        }
-        if (Renderable* r = world.get<Renderable>(parts_[i])) {
-            r->mesh = b.mesh;
-            const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
-            r->instanceWet = wet ? wet->wet : 0.0f;
-        }
-        place(i, b.position, b.orientation, b.scale);
-        if (firstShow || snap)
-            if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
-        rideOffset_[static_cast<std::size_t>(i)] = b.position - body->position;
-    }
+    before_ = firstShow || snap ? step : now_;
+    now_ = step;
     aboard_ = ps != nullptr && !ragdoll;
 }
 
-void PlayerBodySystem::place(World& world, int i, const Vec3& at, const Quat& q, const Vec3& size) {
-    Transform* t = world.get<Transform>(parts_[i]);
-    PrevTransform* pt = world.get<PrevTransform>(parts_[i]);
+void PlayerBodySystem::put(World& world, const Vec3& at, const Vec3& was) {
+    Transform* t = world.get<Transform>(body_);
+    PrevTransform* pt = world.get<PrevTransform>(body_);
     if (!t) return;
-    if (pt) pt->value = *t;   // (rendered between last update's pose and this one)
     t->position = at;
-    t->orientation = q;
-    t->scale = size;
+    if (pt) {
+        pt->value = *t;
+        pt->value.position = was;
+    }
+}
+
+void PlayerBodySystem::wear(FrameContext& ctx, const Step& step) {
+    Renderable* r = ctx.world.get<Renderable>(body_);
+    if (!r || !kit_.valid()) return;
+    const Vec3 origin = step.blocks[BlockBody::Torso].position;
+    bool same = haveMesh_ && step.headless == drawn_.headless && step.scale == drawn_.scale;
+    for (std::size_t i = 0; same && i < step.blocks.size(); ++i) {
+        const PartTransform &a = step.blocks[i], &b = drawn_.blocks[i];
+        const Vec3 moved = (a.position - origin) - (b.position - drawn_.blocks[BlockBody::Torso].position);
+        const Quat& p = a.orientation;
+        const Quat& q = b.orientation;
+        same = moved.lengthSquared() < 1e-10 &&
+               std::abs(p.x - q.x) + std::abs(p.y - q.y) + std::abs(p.z - q.z) + std::abs(p.w - q.w) < 1e-5;
+    }
+    if (same) return;
+    const anim::KitBody::Posed posed = kit_.pose(step.blocks, step.scale, step.held);
+    const MeshHandle old = r->mesh;
+    r->mesh = ctx.assets.acquireMesh(kit_.mesh(posed, step.headless ? anim::KitBody::Headless : anim::KitBody::Whole, origin));
+    ctx.assets.releaseMesh(old);
+    drawn_ = step;
+    haveMesh_ = true;
 }
 
 void PlayerBodySystem::render(FrameContext& ctx) {
-    if (!made_ || !shown_ || (!driving_ && !aboard_)) return;
+    if (!made_ || !shown_) return;
     World& world = ctx.world;
     Entity player;
     world.each<Transform, CharacterController, ControlledBy>(
         [&](Entity e, Transform&, CharacterController&, ControlledBy&) {
             if (!player.valid()) player = e;
         });
+    if (Renderable* r = world.get<Renderable>(body_)) {
+        const Wetness* wet = player.valid() ? world.get<Wetness>(player) : nullptr;   // (how wet, ADR-0616)
+        r->instanceWet = wet ? wet->wet : 0.0f;
+    }
     if (!driving_) {
+        // between the last two steps, as everything that moves is drawn
+        const Real k = std::clamp(static_cast<Real>(ctx.interpolation), Real(0), Real(1));
+        Step frame = now_;
+        for (std::size_t i = 0; i < frame.blocks.size(); ++i) {
+            const PartTransform &a = before_.blocks[i], &b = now_.blocks[i];
+            Vec3 from = a.position, to = b.position;
+            if (aboard_) { from = from - before_.centre; to = to - now_.centre; }
+            frame.blocks[i].position = from + (to - from) * k;
+            frame.blocks[i].orientation = Quat::slerp(a.orientation, b.orientation, k);
+        }
+        wear(ctx, frame);
+        if (!aboard_) {
+            put(world, now_.blocks[BlockBody::Torso].position, before_.blocks[BlockBody::Torso].position);
+            return;
+        }
         // aboard: the rider is where RidingSystem's render put them (the carrier as drawn); the body goes with them
         const Transform* rider = player.valid() ? world.get<Transform>(player) : nullptr;
         if (!rider) return;
-        for (int i = 0; i < BlockBody::kParts; ++i) {
-            Transform* t = world.get<Transform>(parts_[i]);
-            if (!t || t->position.y < -1000) continue;   // (a part not drawn)
-            t->position = rider->position + rideOffset_[static_cast<std::size_t>(i)];
-            if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *t;   // drawn where it is put
-        }
+        const Vec3 at = rider->position + frame.blocks[BlockBody::Torso].position;
+        put(world, at, at);
         return;
     }
     const PlayerPose* p = player.valid() ? world.get<PlayerPose>(player) : nullptr;
@@ -465,29 +497,21 @@ void PlayerBodySystem::render(FrameContext& ctx) {
     Transform drawn;
     drawn.position = Vec3(rider->drawn.m[0][3], rider->drawn.m[1][3], rider->drawn.m[2][3]);
     drawn.orientation = Quat::fromRotationMatrix(rider->drawn);
-    const Real scale = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
+    Step step;
+    step.scale = std::min((cc->halfHeight + cc->radius) / BlockBody::kHalfHeight, seatFit(v->seat.headroom));
+    step.held.hand[0] = step.held.hand[1] = step.held.feet = step.held.hip = true;
     SeatSway sway;
     sway.lean = p->seatLean;
     sway.nod = p->seatNod;
-    const BodyPose pose = seatedPose(v->seat, sway, p->steer, p->crank, scale);
-    std::array<PartTransform, BlockBody::kParts> blocks = poseBlocks(pose);
+    step.blocks = poseBlocks(seatedPose(v->seat, sway, p->steer, p->crank, step.scale));
     const Vec3 hip = v->hipPoint();
-    for (PartTransform& b : blocks) {
+    for (PartTransform& b : step.blocks) {
         b.position = drawn.position + drawn.orientation.rotate(hip + b.position);
         b.orientation = drawn.orientation * b.orientation;
     }
-    const std::array<BodyPiece, BlockBody::kParts> pieces = meshes_.pieces(ctx.assets, blocks, scale);
-    for (int i = 0; i < BlockBody::kParts; ++i) {
-        const BodyPiece& b = pieces[static_cast<std::size_t>(i)];
-        if (b.drawn) {
-            if (Renderable* r = world.get<Renderable>(parts_[i])) r->mesh = b.mesh;
-            place(world, i, b.position, b.orientation, b.scale);
-        } else {
-            place(world, i, Vec3(0, -100000, 0), Quat::identity(), Vec3(1, 1, 1));
-        }
-        // drawn where it is put: the interpolation is already in it
-        if (PrevTransform* pt = world.get<PrevTransform>(parts_[i])) pt->value = *world.get<Transform>(parts_[i]);
-    }
+    wear(ctx, step);
+    // drawn where it is put: the interpolation is already in it
+    put(world, step.blocks[BlockBody::Torso].position, step.blocks[BlockBody::Torso].position);
 }
 
 }  // namespace engine

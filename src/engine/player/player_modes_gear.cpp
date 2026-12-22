@@ -4,6 +4,7 @@
 #include "player_body.h"
 
 #include "../block_body.h"
+#include "../board_meshes.h"   // kScooterGrip
 #include "../player_pose.h"
 #include "../playground.h"
 #include "../systems/underwater_system.h"
@@ -245,10 +246,10 @@ void BoardMode::pose(const PlayerBody& b, const BodyStep& s, PlayerPose& p) cons
     p.board = b.hands.tool == Tool::Scooter ? 1 : 0;
     p.boardHeading = heading;
     p.kick = kickClock > 0 ? 1.0 - kickClock / std::max(b.tune.boardKickTime, Real(0.05)) : 0;
-    const Vec3 side(-heading.z, 0, heading.x);   // the board's left
-    const Vec3 bar = s.t.position + heading * 0.42 + Vec3(0, 0.35, 0);
-    p.handL = bar + side * 0.22;
-    p.handR = bar - side * 0.22;
+    const Vec3 left(heading.z, 0, -heading.x);
+    const Vec3 bar = s.t.position + heading * kScooterGrip.z + Vec3(0, kScooterGrip.y - s.cc.halfHeight - s.cc.radius, 0);
+    p.handL = bar + left * kScooterGrip.x;
+    p.handR = bar - left * kScooterGrip.x;
 }
 
 // --- the swing -----------------------------------------------------------------------------------------------------
@@ -306,7 +307,8 @@ void SwingMode::pose(const PlayerBody& b, const BodyStep& s, PlayerPose& p) cons
     p.handL = sw->pivot + hang * (sw->length * 0.62) + side * 0.22;
     p.handR = sw->pivot + hang * (sw->length * 0.62) - side * 0.22;
     p.wallNormal = sw->forward;
-    p.progress = sw->theta;   // (the swing's angle, for the legs)
+    p.anchor = sw->pivot + hang * sw->length;   // the seat, under the hip
+    p.progress = sw->theta;                     // (the swing's angle, for the legs)
 }
 
 // --- the monkey bars -----------------------------------------------------------------------------------------------

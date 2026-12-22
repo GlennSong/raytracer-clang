@@ -185,7 +185,7 @@ function parts.steering()
   for _, sx in ipairs({ 1, -1 }) do
     add(out, "dash", mesh.translate(mesh.rotate_z(rb({ 0.13, 0.014, 0.018 }, 0.006), sx * 0.12), { sx * 0.10, 0.015, 0.060 }))
   end
-  add(out, "dash", mesh.translate(rb({ 0.095, 0.095, 0.26 }, 0.030), { 0, -0.01, 0.16 }))
+  add(out, "dash", mesh.translate(rb({ 0.095, 0.095, 0.38 }, 0.030), { 0, -0.01, 0.22 }))
   return out
 end
 
