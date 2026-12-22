@@ -373,7 +373,7 @@ std::shared_ptr<const std::function<double(double, double)>> lanesEarthworkField
     return buildEarthworkField(pins, natural, params, seaLevel, stats, &holds);
 }
 
-double lanesSidewalkRise() { return Rules{}.skirtDrop + kSidewalkLift; }
+double lanesSidewalkRise(bool overStreet) { return overStreet ? kSidewalkLift : Rules{}.skirtDrop + kSidewalkLift; }
 
 // The feather lives INSIDE the block: footprints are inset by it, so the ramp ends at the block line.
 // 1 m (was 2): the streets' own strips now carry the ground up to the sidewalk (lanesStreetFinish), and a

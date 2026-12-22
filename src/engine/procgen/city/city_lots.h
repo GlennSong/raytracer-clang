@@ -238,6 +238,15 @@ struct LotBuilding {
     Poly2 padBound;
 };
 
+// The strip between a paved lot's plate, which stops where its pad does, and the sidewalk behind which its lot ends: from
+// the plate's height to the sidewalk's (Glenn, 2026-12-22: "Plazas should also extend out to the sidewalk and be at the
+// same height"). A metre of grass lay there. Drawn with the lot and walked on (level_loader.cpp), world space. None where
+// the two heights are over kApronStep apart: there the plate's side is a wall.
+constexpr Real kApronStep = 0.6;
+constexpr Real kApronTuck = 0.6;   // how far past the lot line it runs (a block begins 0.3 m behind the drawn sidewalk)
+// `sidewalkTop`: LotParams::sidewalkTop. No sidewalk beside an edge, no strip.
+RenderMesh pavingAprons(const LotBuilding& lb, const std::function<bool(Real, Real, Real*)>& sidewalkTop);
+
 struct LotTileHooks;   // (below: the lot pass by tiles)
 struct LotParams {
     // The ground already carries the streets smoothly (a lane city's earthwork field): skip the block
@@ -246,6 +255,8 @@ struct LotParams {
     // The height of the street a building fronts, at a point in front of it (a lane city's decks:
     // lanesStreetHeight). Set, the pad takes the street's height, not the lawn's; unset, the ground's.
     std::function<bool(Real, Real, Real*)> streetHeight;
+    // The top of the sidewalk beside a point, as DRAWN (lanesSidewalkTop); false where there is none within a metre.
+    std::function<bool(Real, Real, Real*)> sidewalkTop;
     // Within the freeway clearance of a freeway or ramp (a lane city's decks: lanesNearFreeway). Set, it replaces
     // the lot graph's own test.
     std::function<bool(Real, Real)> nearFreeway;

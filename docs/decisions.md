@@ -33951,3 +33951,21 @@ Large floors keep the core in the middle. So does any building that steps in, ta
 floor's wall would stand out in the floors below; and hospitals, whose wards ring it.
 
 A city already baked keeps its old shop fronts until its lots are baked again.
+
+## ADR-0771 — A plaza is paving, out to the sidewalk
+
+**Why.** Glenn: plazas "are weirdly triangular. They should not be. Plazas should also extend out to the sidewalk and be at
+the same height as them." A plaza was a deck of its own, 35 cm up, with steps and little walks out to the street.
+
+**How.** A plaza is now a paved lot, like the ones downtown buildings stand on, with the fountain, benches and trees on it. A
+lot that is a wedge (a corner under 55 degrees, or much emptier than the rectangle round it) becomes a green.
+
+**The strip to the sidewalk, on every paved lot** (`pavingAprons`): paving stopped a metre short, with grass between. A strip
+now runs from the paving to just under the sidewalk's edge, and can be walked on. Where the two are over 0.6 m apart there
+is none, and the paving's side is a wall.
+
+**Heights.** Paving stood 15 cm too high in cities where the streets set the ground, because its rise was still counted from
+the older, lower ground. The strip reads the sidewalk's height off the drawn sidewalk (`lanesSidewalkTop`): a rule from the
+street's height was 5 cm out near corners.
+
+Baked cities show this once their lots are baked again.

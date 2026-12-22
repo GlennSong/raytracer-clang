@@ -2327,7 +2327,7 @@ static void emitCrown(BuildingMesh& out, const Vec3& footOrigin, Real width,
             return 1.6 * size;
         }
         const Real ah = rng.in(1.5, 2.1);
-        const Vec3 casing = materialFor(PartId::Metal, p.wallColor).albedo;
+        const Vec3 casing(0.60, 0.62, 0.63);   // galvanised, whatever the walls are
         const Vec3 louvre(0.30, 0.31, 0.33);
         Vec3 po = footOrigin + r * u + f * v;
         emitBox(out, Scope{Vec3(po.x, roofY, po.z), {r, up, f}, Vec3(aw, ah, ad)},
@@ -7754,8 +7754,8 @@ RenderMesh fireEscapeCollider(const Poly2& plan, const BuildingParams& params, R
 
 Vec3 roofDeckColour(const BuildingParams& p) {
     const uint32_t h = ((p.seed ^ 0x3c6ef372u) * 2654435761u) >> 24;   // 0..255
-    if (h < 110) return Vec3(0.27, 0.27, 0.28);      // tar and chippings
-    if (h < 190) return Vec3(0.52, 0.515, 0.50);     // grey mineral felt
+    if (h < 110) return Vec3(0.42, 0.42, 0.43);      // tar and chippings
+    if (h < 190) return Vec3(0.66, 0.655, 0.635);    // grey mineral felt
     return Vec3(0.86, 0.85, 0.81);                   // a pale membrane, dusty
 }
 Real outsideWallDepth(const BuildingParams& p) { return interiorInset(p); }

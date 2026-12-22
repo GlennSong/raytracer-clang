@@ -2500,6 +2500,32 @@ void sculptPaving(const Poly2& lotIn, Real paveY,
     }
 }
 
+void mergeAprons(const LotBuilding& b, const std::function<bool(Real, Real, Real*)>& sidewalkTop, std::vector<RenderMesh>* outParts,
+                 std::vector<RenderMesh>* outFlatParts) {
+    const RenderMesh apron = pavingAprons(b, sidewalkTop);
+    if (apron.indices.empty()) return;
+    for (std::vector<RenderMesh>* parts : {outParts, outFlatParts})
+        if (parts && parts->size() > static_cast<std::size_t>(PartId::Path))
+            MeshBuilder::append((*parts)[static_cast<std::size_t>(PartId::Path)], apron);
+}
+
+// A lot a plaza can fill: it takes up most of the rectangle round it, and has no corner sharper than 55 degrees.
+bool plazaShaped(const Poly2& lotIn) {
+    Poly2 lot;
+    for (const Vec2& q : lotIn)
+        if (lot.empty() || (q - lot.back()).length() > 0.5) lot.push_back(q);
+    while (lot.size() > 3 && (lot.front() - lot.back()).length() <= 0.5) lot.pop_back();
+    if (lot.size() < 4) return false;
+    const OBB2 ob = orientedBoundingBox(lot);
+    if (area(lot) < 0.72 * 4 * ob.half[0] * ob.half[1]) return false;
+    for (std::size_t i = 0; i < lot.size(); ++i) {
+        const Vec2 q = lot[i];
+        const Vec2 a = normalize(lot[(i + lot.size() - 1) % lot.size()] - q), c = normalize(lot[(i + 1) % lot.size()] - q);
+        if (dot(a, c) > std::cos(55.0 * 3.14159265358979 / 180.0)) return false;
+    }
+    return true;
+}
+
 // The FORECOURT of a tower in a plaza (ADR-0086 point 5, the 1961 New York
 // model): the paved strip between the avenue and the tower, dressed the way
 // Seagram's is — two square reflecting pools toward the front corners, a row
@@ -2781,17 +2807,16 @@ void sculptParking(LotBuilding& b, const Poly2& lotP, const SiteFrame& f, Real y
     appendKit(kit, outParts);
 }
 
-void sculptPlaza(LotBuilding& b, const Poly2& planIn,
-                 const std::function<Real(Real, Real)>& ground, uint32_t seed,
-                 std::vector<RenderMesh>* outParts, const LotRoads& roads,
-                 std::vector<TerrainFlatten>* outFlatten = nullptr,
-                 Real meshCell = 3.0) {
-    if (!outParts || planIn.size() < 3) return;
-    Poly2 plan = planIn;
+// The PLAZA stands on its lot's paving (sculptPaving at b.paveY, the sidewalk's height, out to the sidewalk): this
+// dresses it. `rise`: how far the paving and the sidewalks round it stand over the ground.
+void sculptPlaza(LotBuilding& b, const std::function<Real(Real, Real)>& ground, Real rise, uint32_t seed,
+                 std::vector<RenderMesh>* outParts) {
+    if (!outParts || b.pavedLot.size() < 3) return;
+    Poly2 plan = b.pavedLot;
     ensureCCW(plan);   // area() is |signedArea| — the old `area()<0` guard was dead
     ProcRng rng(mix(seed, 0x9A7A5EEDu));
     auto gy = [&](const Vec2& v) { return ground ? ground(v.x, v.y) : Real(0); };
-    const Real slabY = b.groundY + 0.35;          // podium reveal over the pad
+    const Real slabY = b.paveY;
     const Real A = area(plan);
     const Vec2 c = centroid(plan);
     const Vec3 up(0, 1, 0);
@@ -2836,7 +2861,7 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
             Vec2 dir = (e - a) * (1.0 / len);
             Vec2 nOut(dir.y, -dir.x);
             Vec2 m = (a + e) * 0.5;
-            const Real go = gy(m + nOut * 2.2);
+            const Real go = gy(m + nOut * 2.2) + rise;   // (the next lot's paving, or the sidewalk)
             const Real drop = slabY - go;
             if (drop > 2.6) continue;
             if (drop < 0.18) {
@@ -2864,50 +2889,6 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
         }
     }
 
-    // WALKS to the street (P6.3, device: "walking paths"): from each mouth's
-    // foot to the nearest carriageway edge — a paver ribbon that follows the
-    // terrain with side skirts (the same construction the park spokes use),
-    // so the plaza is HOOKED to its sidewalks instead of floating in a lot.
-    if (roads.known()) {
-        RenderMesh walk;
-        for (const Mouth& mo : mouths) {
-            // stop the walk at the carriageway edge, on the mouth's side
-            Vec2 curb{};
-            const Real best = roads.nearestCarriagewayEdge(mo.foot, curb);
-            const Real len = (curb - mo.foot).length();
-            if (best > 1e29 || len < 1.2 || len > 28.0) continue;
-            Vec2 dir = (curb - mo.foot) * (1.0 / len);
-            Vec2 perp(-dir.y, dir.x);
-            const Real hw = 1.0;
-            // Cell-tied joints, same rule as the park spokes.
-            const Real segLen =
-                std::min(Real(3.0), std::max(Real(1.2), meshCell * Real(0.75)));
-            const int segs = std::max(1, static_cast<int>(len / segLen));
-            for (int s = 0; s < segs; ++s) {
-                Vec2 q0 = mo.foot + dir * (len * s / segs);
-                Vec2 q1 = mo.foot + dir * (len * (s + 1) / segs);
-                const Real e0 = 0.08, e1 = 0.08;
-                const Vec3 L0(q0.x - perp.x * hw, gy(q0 - perp * hw) + e0, q0.y - perp.y * hw);
-                const Vec3 R0(q0.x + perp.x * hw, gy(q0 + perp * hw) + e0, q0.y + perp.y * hw);
-                const Vec3 L1(q1.x - perp.x * hw, gy(q1 - perp * hw) + e1, q1.y - perp.y * hw);
-                const Vec3 R1(q1.x + perp.x * hw, gy(q1 + perp * hw) + e1, q1.y + perp.y * hw);
-                MeshBuilder::emitQuad(walk, L0, R0, R1, L1, up, white);
-                // Same flatten stamp as the park spokes (see sculptPark): the
-                // rendered terrain must agree with the ribbon at EVERY LOD.
-                if (outFlatten)
-                    outFlatten->push_back(makeFlattenRamp(
-                        Vec3(q0.x, 0, q0.y), Vec3(q1.x, 0, q1.y),
-                        gy(q0) + 0.03, gy(q1) + 0.03, hw + 0.6, 2.5));
-                const Vec3 drop3(0, -0.45, 0);
-                const Vec3 pL(-perp.x, 0, -perp.y), pR(perp.x, 0, perp.y);
-                MeshBuilder::emitQuad(walk, L0 + drop3, L1 + drop3, L1, L0, pL, white);
-                MeshBuilder::emitQuad(walk, R0 + drop3, R1 + drop3, R1, R0, pR, white);
-            }
-        }
-        MeshBuilder::append((*outParts)[static_cast<std::size_t>(PartId::Path)],
-                            walk);
-    }
-
     // Decorative GUARD FENCE: iron posts + one rail along deck edges that
     // stand above the outside ground, opened at every stair mouth.
     {
@@ -2926,7 +2907,7 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
                 for (const Mouth& mo : mouths)
                     if ((mo.p - pp).length() < mo.halfW + 0.9) return false;
                 // guard only where there is something to guard against
-                return slabY - gy(pp + nOut * 1.4) > 0.55;
+                return slabY - rise - gy(pp + nOut * 1.4) > 0.55;
             };
             for (int pi2 = 0; pi2 <= posts; ++pi2) {
                 Vec2 pp = a + dir * (step * pi2) - nOut * 0.22;   // inboard of edge
@@ -3060,6 +3041,55 @@ void sculptPlaza(LotBuilding& b, const Poly2& planIn,
     b.color = Vec3(1, 1, 1);   // the surfaces carry the plaza's look
 }
 }  // namespace
+
+RenderMesh pavingAprons(const LotBuilding& lb, const std::function<bool(Real, Real, Real*)>& sidewalkTop) {
+    RenderMesh out;
+    if (!sidewalkTop || lb.pavedLot.size() < 3 || lb.lot.size() < 3) return out;
+    Poly2 in = lb.pavedLot, line = lb.lot;
+    ensureCCW(in);
+    ensureCCW(line);
+    const Vec3 up(0, 1, 0), white(1, 1, 1);
+    for (std::size_t i = 0; i < in.size(); ++i) {
+        const Vec2 a = in[i], c = in[(i + 1) % in.size()];
+        const Real len = (c - a).length();
+        if (len < 0.5) continue;
+        const Vec2 d = (c - a) * (1.0 / len), n(d.y, -d.x);
+        // the lot line this edge was drawn in from
+        Real gap = 0;
+        for (std::size_t j = 0; j < line.size() && gap <= 0; ++j) {
+            const Vec2 la = line[j], lc = line[(j + 1) % line.size()];
+            const Real ll = (lc - la).length();
+            if (ll < 0.5 || dot(lc - la, d) < 0.999 * ll) continue;
+            const Real off = dot(la - a, n), t0 = dot(la - a, d), t1 = dot(lc - a, d);
+            if (off > 0.05 && off < 2.5 && std::min(t1, len) - std::max(t0, Real(0)) > 0.5 * len) gap = off;
+        }
+        if (gap <= 0) continue;
+        auto corner = [&](const Vec2& q) {   // the lot's own corner, where the next edge was drawn in too
+            Vec2 best = q + n * gap;
+            for (const Vec2& l : line)
+                if ((l - q).length() < gap * 1.6 && std::fabs(dot(l - q, n) - gap) < 0.05) best = l;
+            return best;
+        };
+        const Vec2 oa = corner(a), oc = corner(c);
+        const int m = std::max(1, static_cast<int>(std::ceil(len / 2.0)));
+        for (int k = 0; k < m; ++k) {
+            const Real t0 = static_cast<Real>(k) / m, t1 = static_cast<Real>(k + 1) / m;
+            const Vec2 p0 = a + (c - a) * t0, p1 = a + (c - a) * t1, q0 = oa + (oc - oa) * t0, q1 = oa + (oc - oa) * t1;
+            Real y0 = 0, y1 = 0;
+            const bool at0 = sidewalkTop(q0.x, q0.y, &y0), at1 = sidewalkTop(q1.x, q1.y, &y1);
+            if (!at0 && !at1) continue;   // no sidewalk behind it
+            if (!at0) y0 = y1;
+            if (!at1) y1 = y0;
+            if (std::fabs(y0 - lb.paveY) > kApronStep || std::fabs(y1 - lb.paveY) > kApronStep) continue;
+            // out past the lot's line, which stops short of the sidewalk, and on under the sidewalk's edge
+            const Vec2 t0o = q0 + n * kApronTuck, t1o = q1 + n * kApronTuck;
+            const Vec3 A(p0.x, lb.paveY, p0.y), B(p1.x, lb.paveY, p1.y), C(t1o.x, y1 - 0.015, t1o.y), D(t0o.x, y0 - 0.015, t0o.y);
+            MeshBuilder::emitQuad(out, A, B, C, D, up, white);
+            MeshBuilder::emitQuad(out, D, C, C - up * 0.4, D - up * 0.4, Vec3(n.x, 0, n.y), white);
+        }
+    }
+    return out;
+}
 
 LotPathCounts stateLotPaths(std::vector<LotBuilding>& lots, const LotRoadInputs* roads, const std::function<Real(Real, Real)>& ground) {
     return stateLotPathsOn(lots, LotRoads(roads, 0), ground);
@@ -6841,10 +6871,13 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // yards, parks and plazas keep their own ground.
             const bool urbanTag = tag == DistrictTag::Financial || tag == DistrictTag::Commercial ||
                                   tag == DistrictTag::OldTown || tag == DistrictTag::Industrial;
-            const bool paved = siteRectified && urbanTag && !ufShort && planOk &&
+            // A PLAZA is paving and nothing else, in any quarter: the same plate, at the sidewalk's height and out to it
+            // (Glenn, 2026-12-22). Its lot has to be a shape for one: a wedge is a green.
+            const bool plazaLot = rec.massing == BuildingRecipe::Massing::Plaza;
+            if (plazaLot && !plazaShaped(lot.footprint)) { emitGreen(); return; }
+            const bool paved = plazaLot || (siteRectified && urbanTag && !ufShort && planOk &&
                                rec.massing != BuildingRecipe::Massing::Park &&
-                               rec.massing != BuildingRecipe::Massing::Plaza &&
-                               rec.massing != BuildingRecipe::Massing::RectYard;
+                               rec.massing != BuildingRecipe::Massing::RectYard);
             if (paved) {
                 b.paveY = p.ground ? b.groundY + (p.sidewalkRise > 0 ? p.sidewalkRise : plinth) : b.baseY;
                 b.baseY = b.paveY;
@@ -6989,21 +7022,18 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             // park/green flatten skip doesn't apply), then dressed with
             // stairs, fencing, fountain, planters, benches. No storeys grown.
             if (rec.massing == BuildingRecipe::Massing::Plaza) {
-                if (!planOk) { emitGreen(); return; }
-                b.plan = plan;               // pad flatten + walkable prism
-                OBB2 pb = orientedBoundingBox(plan);
+                b.plan = b.pavedLot;         // (the pad's flatten, and what the census measures)
+                OBB2 pb = orientedBoundingBox(b.plan);
                 b.site = pb.center;
                 b.width = 2 * pb.half[0];
                 b.depth = 2 * pb.half[1];
                 b.yaw = std::atan2(pb.axis[0].y, pb.axis[0].x);
-                b.baseY = p.ground ? b.groundY : baseYFor(plan);   // no plinth
-                b.height = 0.35;             // the podium IS the massing
-                sculptPlaza(b, plan, meshGround,
-                            mix(pp.seed, static_cast<uint32_t>(li) * 31u + 17u),
-                            outParts, lotRoads, outGrade,
-                            p.groundMeshCell > 0.5 ? p.groundMeshCell : Real(3.0));
+                b.height = 0.02;
+                sculptPaving(b.pavedLot, b.paveY, meshGround, outParts, outFlatParts);
+                if (outParts) mergeAprons(b, p.sidewalkTop, outParts, outFlatParts);
+                sculptPlaza(b, meshGround, b.paveY - b.groundY, mix(pp.seed, static_cast<uint32_t>(li) * 31u + 17u), outParts);
                 LOG_INFO << "[plaza] at (" << b.site.x << ", " << b.site.y
-                         << ") area " << static_cast<int>(area(plan)) << " m2";
+                         << ") area " << static_cast<int>(area(b.plan)) << " m2";
                 pruneTreeSpotsIntoRoad(b.treeSpots);
                 out.push_back(std::move(b));
                 return;
@@ -7235,7 +7265,10 @@ std::vector<LotBuilding> growLotBuildings(const std::vector<Poly2>& blocks,
             }
             b.height = bm.height > 0 ? bm.height : 8.0;
             if (!paved) emitFoundation(outParts, outFlatParts, b.plan, b.groundY, b.baseY);   // the plate is the foundation of a paved lot
-            else sculptPaving(b.pavedLot, b.paveY, meshGround, outParts, outFlatParts);
+            else {
+                sculptPaving(b.pavedLot, b.paveY, meshGround, outParts, outFlatParts);
+                mergeAprons(b, p.sidewalkTop, outParts, outFlatParts);
+            }
             if (paved && plazaPoly.size() >= 3)
                 sculptForecourt(b, plazaPoly, siteFrameOf, b.paveY,
                                 mix(pp.seed, static_cast<uint32_t>(li) * 37u + 23u), outParts);

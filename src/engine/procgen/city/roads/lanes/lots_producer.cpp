@@ -177,6 +177,21 @@ public:
         { BinReader r(bytes.data(), bytes.size()); if (!bundle::getDeckField(r, city.deck)) return fail(pre + "roads/deck: unreadable"); }
         if (!out.readBack(pre + "roads/bands", bytes)) return fail(pre + "roads/bands: missing");
         { BinReader r(bytes.data(), bytes.size()); CurbBandAudit b; if (!bundle::getCurbBands(r, b)) return fail(pre + "roads/bands: unreadable"); city.pavedSidewalk = b.sidewalkWidth; }
+        {   // the drawn sidewalks: what a paved lot's paving comes up to
+            if (!out.readBack(pre + "cells", bytes)) return fail(pre + "cells: missing");
+            nlohmann::json list; try { list = nlohmann::json::parse(bytes.begin(), bytes.end()); } catch (const std::exception&) { return fail(pre + "cells: malformed"); }
+            std::vector<CityCellMesh> walks;
+            for (const nlohmann::json& c : list.value("cells", nlohmann::json::array()))
+                for (const nlohmann::json& m : c.value("materials", nlohmann::json::array())) {
+                    if (m.get<std::string>() != "sidewalk") continue;
+                    CityCellMesh cm; cm.cx = c.value("cx", 0); cm.cz = c.value("cz", 0);
+                    const std::string sec = pre + "cell/" + std::to_string(cm.cx) + "_" + std::to_string(cm.cz) + "/mesh/sidewalk";
+                    if (!out.readBack(sec, bytes)) return fail(sec + ": missing");
+                    BinReader r(bytes.data(), bytes.size()); if (!bundle::getPackedMesh(r, cm.mesh)) return fail(sec + ": unreadable");
+                    walks.push_back(std::move(cm));
+                }
+            city.sidewalkTop = lanesSidewalkTop(walks);
+        }
         // the rail lines, when the city has any: buildings stand clear of them
         if (out.readBack(pre + "rail/tracks", bytes)) {
             try { city.rails = railTracksFromJson(nlohmann::json::parse(bytes.begin(), bytes.end())); } catch (const std::exception&) { return fail(pre + "rail/tracks: malformed"); }
@@ -317,6 +332,7 @@ LotsCityInputs lotsCityInputs(const CityProducts& p) {
     city.pavedSidewalk = p.bands.sidewalkWidth;
     city.deck = p.deck;
     city.rails = p.rails;
+    city.sidewalkTop = lanesSidewalkTop(p.cells);
     return city;
 }
 
@@ -462,6 +478,7 @@ NetLotResult growLotsForLevel(const bundle::LevelInputs& in, const LotsCityInput
     for (const std::string& n : plannedNotes) LOG_WARN << "[lots] the level's road model: " << n;
     gin.roads = &roads;
     gin.pavedSidewalk = city.pavedSidewalk;
+    gin.sidewalkTop = city.sidewalkTop;
     gin.smoothGround = smoothGround;
     if (auto nf = lanesNearFreeway(city.deck, 6.0)) gin.nearFreeway = [nf](Real x, Real z) { return nf(x, z); };
     gin.trackKeepOut = lanesTrackKeepOut(city.deck, city.rails);

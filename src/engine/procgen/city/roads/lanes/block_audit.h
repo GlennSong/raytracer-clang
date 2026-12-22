@@ -46,7 +46,8 @@ double lanesPadFalloff(double sidewalk);
 // conform skirt drops the ground `skirtDrop` under the road envelope and the
 // slab stands `kSidewalkLift` over the deck. The default rule — an authored
 // skirtDrop does not yet travel through the city bundle (open).
-double lanesSidewalkRise();
+// `overStreet`: above the STREET's own height instead, which is what a pad takes where the host knows it (lanesStreetHeight).
+double lanesSidewalkRise(bool overStreet = false);
 // Building pads clipped to the block that holds each lot, feathered no further than the sidewalk. The loader
 // grades a lanelab level with exactly these; the audit checks exactly these.
 std::vector<TerrainFlatten> clipPadsToBlocks(const std::vector<LotBuilding>& lots, const std::vector<Poly2>& blocks, double sidewalk);

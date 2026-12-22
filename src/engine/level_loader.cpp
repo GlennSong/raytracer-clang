@@ -661,6 +661,7 @@ struct LanesPublished {
     // was only ever filled from a lattice net's look, so on a lane-built city it stayed 0
     // and both passes silently did nothing.
     double pavedSidewalk = 0.0;
+    std::function<bool(Real, Real, Real*)> sidewalkTop;   // the drawn sidewalk's top (lanesSidewalkTop)
     double sidewalk = 4.0;                 // the citysim sidewalk, read before entities load
     std::vector<engine::Poly2> blocks;     // the lab's city blocks: the pavement's holes, inset by the sidewalk
     std::vector<std::vector<engine::Vec2>> water;   // rivers and lakes the blocks stand back from (ADR-0104)
@@ -3846,6 +3847,7 @@ static GrownLots growCityLots(
         gin.water = &g_lanes.water;
         gin.roads = &g_lanes.lotRoads;
         gin.pavedSidewalk = g_lanes.pavedSidewalk;
+        gin.sidewalkTop = g_lanes.sidewalkTop;
         engine::NetLotResult r; bool fromBundle = false;
         const auto tl = std::chrono::steady_clock::now();
         auto since = [](const std::chrono::steady_clock::time_point& t) { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count(); };
@@ -4709,6 +4711,7 @@ bool LevelLoader::load(const std::string& path,
             g_lanes.blocks = engine::roads::lanes::blocksFromHoles(cp.holes, 1.5, engine::roads::lanes::kBlockMarginBehindSidewalk,
                                                                    engine::roads::lanes::kMinBlockWidth, &g_lanes.water);
             g_lanes.deck = cp.deck;
+            g_lanes.sidewalkTop = engine::roads::lanes::lanesSidewalkTop(cp.cells);
             g_lanes.deck.buildIndex();      // queried by the scatter, below, and by the poke report
             g_lanes.pavedSidewalk = cp.bands.sidewalkWidth;   // the band a door walks to
             LOG_INFO << "[lanelab] " << g_lanes.blocks.size() << " city blocks published for the terrain pre-pass";
@@ -4902,6 +4905,7 @@ bool LevelLoader::load(const std::string& path,
                     continue;
                 }
                 if (lb.pavedLot.size() >= 3) sealedLotPolys->push_back(lb.pavedLot);
+                if (lb.pavedLot.size() >= 3 && lb.lot.size() >= 3) sealedLotPolys->push_back(lb.lot);   // (and its strip to the sidewalk)
                 if (lb.plan.size() >= 3) sealedLotPolys->push_back(lb.plan);
                 // a building lot's paving: a house's driveway and front walk (ADR-0731)
                 for (const engine::Poly2& sp : lb.sealed) if (sp.size() >= 3) sealedLotPolys->push_back(sp);
@@ -7250,6 +7254,13 @@ bool LevelLoader::load(const std::string& path,
                         engine::appendBuildingPrism(
                             buildingsMc.vertices, buildingsMc.indices, lb.pavedLot,
                             lb.paveY - 1.0, lb.paveY, lb.paveY - 0.5, {}, 0.0);
+                    // ...and the strip from it to the sidewalk (pavingAprons), as drawn
+                    if (g_lanes.sidewalkTop) {
+                        const engine::RenderMesh apron = engine::pavingAprons(lb, g_lanes.sidewalkTop);
+                        const uint32_t from = static_cast<uint32_t>(buildingsMc.vertices.size());
+                        for (const engine::Vertex& v : apron.vertices) buildingsMc.vertices.push_back(v.position);
+                        for (uint32_t ix : apron.indices) buildingsMc.indices.push_back(from + ix);
+                    }
                     // Runtime records: one per grown unit (ADR-0080).
                     for (const engine::BuildingUnit& u : units) {
                         cityB.records.push_back({u.plan, u.baseY, lb.groundY,
