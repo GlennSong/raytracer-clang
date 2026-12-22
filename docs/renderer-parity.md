@@ -195,7 +195,7 @@ How to read the columns:
 | Two-phase mesh upload (pack on a worker) | ✅ | ❌ | ❌ | 8749dba4: `prepareMesh` on a residency worker, `uploadPrepared` on the render thread. Others use the default raw path (hitches, not looks). |
 | Occlusion culling against a recent frame's depth | ✅ | ❌ | ❌ | ADR-0100 (a5e18463): `occlusion_reduce.comp` reduces depth, the CPU tests boxes; hidden objects still cast shadows via FLAG_SHADOW_ONLY. `occlusionDepth()` is null elsewhere, so they simply draw everything (graceful). |
 | FLAG_SHADOW_ONLY honoured | ✅ | ❌ | ❌ | Shadow-map-only draws. Set by occlusion (Vulkan only) **and unconditionally by the forest's impostor shadow cards**, which Metal/WebGPU then draw visibly. |
-| GPU crowd (far travellers placed by compute) | ✅ | ❌ | ❌ | 92308af3 (`crowd.comp`): far cars and people placed from their route and clock on the GPU (100k–515k agents). `supportsGpuCrowd()` false elsewhere, so citysim draws its CPU band (graceful, slower). |
+| GPU crowd (far travellers placed by compute) | ✅ | ❌ | ❌ | 92308af3 (`crowd.comp`): far cars and people placed from their route and clock on the GPU (100k–515k agents). `supportsGpuCrowd()` false elsewhere: near walkers fall back to entities, but far ones are **not drawn** (the CPU band no longer exists; 2026-12-22 audit). |
 | GPU erosion bake (compute) | ✅ | ✅ | ❌ | ADR-0122 / 0123: `erosion.comp` + `erosion_water.comp`, the Linux twin of the Metal bake. A bake, not a frame pass. |
 | Present sync off for benchmarks (`RT_VSYNC=0`) | ✅ | ✅ | — | `setPresentSync`. The browser owns WebGPU's present. |
 
@@ -340,6 +340,11 @@ Dated record of what was confirmed on real hardware, so 🟡→✅ flips are aud
   presets K/M by `RT_DLSS_PRESET`; reflections before vs after the upscale (`RT_SSR_AFTER_UPSCALE=1`), the wet road
   over 8 still frames; the detail bias vs `RT_FSR_LODBIAS=0`. Shots crop_pf_dlssperf_M_vs_K,
   crop_pf_ssr_shimmer_std_dlssq_fsrq_old_new, crop_pf_ssr_dlssq_old_new, crop_pf_grain_native_fsrq_bias0_bias.
+
+- **2026-12-22 (macOS 26.6 / Apple M3):** the Metal viewer builds and runs `prefab_street`, `ci_town` and `forest`.
+  Under the default physical sky night is pure white (`RT_SKY=classic` is fine); `river_town` aborts on a texture wider
+  than Metal's 16,384. Features with no row here, the route test and an order of work:
+  [metal-parity-audit.md](metal-parity-audit.md). No row was flipped to ✅.
 
 ## Known non-goals (all backends)
 Per ADR-0057: unifying the viewer with the offline path tracer and hardware ray
