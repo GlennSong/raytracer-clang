@@ -39,6 +39,11 @@ constexpr Real kIdleAfter = 5.0;      // s stood before it shifts about (the cro
 constexpr Real kCrouchDown = 0.34;    // the hips' drop crouched, and at a hard landing (m, a 1.8 m person)
 constexpr Real kLandDown = 0.22;
 constexpr Real kCrouchLean = 0.5;     // the back's lean, crouched (radians)
+constexpr Real kSprintFrom = 4.0;     // m/s: the run turns into the sprint from here...
+constexpr Real kSprintAll = 10.0;     // ...to here
+constexpr Real kStepDown = 0.1;       // s off the ground, not jumping, before it is a fall and not a stair or a kerb
+constexpr Real kLeapFrom = 4.0;       // m/s: a jump from a run is a leap
+constexpr Real kLongFall = 7.0;       // m/s down: past any jump's end
 constexpr Real kMostStride = 1.4;     // the legs swing at most this much wider than the clip's
 
 // STEPS A SECOND PAIR (cycles/s) at a speed: a runner goes faster by longer strides first, not by quicker feet
@@ -52,7 +57,8 @@ Real blendInto(int was, int now) {
     if (was == limp) return 0.5;     // up off the ground
     if (now == kAboardSat || was == kAboardSat) return 0;
     if (now == static_cast<int>(PlayerPose::Mode::Climb) || now == static_cast<int>(PlayerPose::Mode::Mantle) ||
-        now == static_cast<int>(PlayerPose::Mode::Bars) || now == static_cast<int>(PlayerPose::Mode::Walk))
+        now == static_cast<int>(PlayerPose::Mode::Bars) || now == static_cast<int>(PlayerPose::Mode::Walk) ||
+        now == static_cast<int>(PlayerPose::Mode::Air))
         return 0.15;
     return 0.25;
 }
@@ -106,7 +112,10 @@ anim::KitBody::Posed PlayerBodySystem::onFeet(const PlayerPose& p, const Vec3& f
     const int body = anim::kitBodyIndex(anim::peopleKit().player.body);
     const Real own = speed / scale;   // (as a 1.8 m person's)
     const bool runs = !p.crouched && own > anim::kKitRunFrom;
-    const Real natural = runs ? anim::kitRunStrideLength(body) : anim::kitStrideLength(body);
+    const Real hard = runs ? std::clamp((own - kSprintFrom) / (kSprintAll - kSprintFrom), Real(0), Real(1)) : Real(0);
+    const Real natural = runs ? anim::kitRunStrideLength(body) +
+                                    (anim::kitSprintStrideLength(body) - anim::kitRunStrideLength(body)) * hard
+                              : anim::kitStrideLength(body);
     const Real cycle = std::max(natural, own / cadenceAt(own));
     anim::KitClipTime want;
     if (!anim::kitStride(stride_, stillFor_, own, dt, body, cycle, runs ? cycle : Real(0), want, kStopAfter)) {
@@ -115,6 +124,7 @@ anim::KitBody::Posed PlayerBodySystem::onFeet(const PlayerPose& p, const Vec3& f
         if (want.clip.empty()) want = anim::KitClipTime{"stand", 0};
     }
     anim::kitAnimTo(anim_, want, anim::kitClipDuration(body, want.clip), dt);
+    if (runs) anim_.hard += (hard - anim_.hard) * (1 - std::exp(-dt * 8.0));   // (stopping, the run fades as it was)
     anim::Pose locals = anim::kitAnimPose(body, anim_);
     const Real wider = std::min(kMostStride, natural > 0 ? cycle / natural : Real(1));
     if (own > kFaceSpeed && wider > 1) {
@@ -130,6 +140,18 @@ anim::KitBody::Posed PlayerBodySystem::onFeet(const PlayerPose& p, const Vec3& f
     const Real down = std::max(kCrouchDown * crouch_, kLandDown * land);
     kit_.crouch(posed, down * scale, kCrouchLean * down / kCrouchDown);
     return posed;
+}
+
+// THE BODY OFF THE GROUND: a jump, or from a run a leap, as far through as its speed up says; dropping on, the fall
+anim::KitBody::Posed PlayerBodySystem::inAir(const PlayerPose& p, const Vec3& feet, const Quat& facing, Real scale, Real dt) {
+    const int body = anim::kitBodyIndex(anim::peopleKit().player.body);
+    anim::KitClipTime want;
+    want.clip = p.velocity.y < -kLongFall ? "fall" : leaps_ ? "leap" : "jump";
+    const Real length = anim::kitClipDuration(body, want.clip);
+    want.seconds = want.clip == "fall" ? std::fmod(clock_, std::max(length, Real(0.1)))
+                                       : anim::kitJumpShare(p.velocity.y) * 0.999 * length;   // (its end is not its start)
+    anim::kitAnimTo(anim_, want, length, dt);
+    return kit_.played(anim::kitAnimPose(body, anim_), feet, facing, scale);
 }
 
 void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
@@ -212,6 +234,16 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
     bool playing = false;
     int doing = p->mode == PlayerPose::Mode::Hidden ? static_cast<int>(PlayerPose::Mode::Walk) : static_cast<int>(p->mode);
     step.centre = body->position;
+    // OFF THE GROUND, or only stepping down a kerb or a stair
+    if (p->mode == PlayerPose::Mode::Air) {
+        if (airFor_ == 0) leaps_ = std::sqrt(p->velocity.x * p->velocity.x + p->velocity.z * p->velocity.z) > kLeapFrom;
+        airFor_ += dt;
+    } else {
+        airFor_ = 0;
+    }
+    const bool stepping = p->mode == PlayerPose::Mode::Air && airFor_ < kStepDown && p->velocity.y < 1.0 &&
+                          doing_ == static_cast<int>(PlayerPose::Mode::Walk);
+    if (stepping) doing = static_cast<int>(PlayerPose::Mode::Walk);
     step.headless = seated != nullptr && !third;
     if (ragdoll) {
         const Real s = (cc->halfHeight + cc->radius) / BlockBody::kHalfHeight;
@@ -464,10 +496,15 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
                 step.posed = onFeet(*p, body->position - Vec3(0, now, 0), yawTo(face), pose.scale, hSpeed, dt);
                 playing = true;
                 break;
-            default:   // in the air
+            case PlayerPose::Mode::Air: {
+                const Vec3 feet = body->position - Vec3(0, now, 0);
+                step.posed = stepping ? onFeet(*p, feet, yawTo(face), pose.scale, hSpeed, dt)
+                                      : inAir(*p, feet, yawTo(face), pose.scale, dt);
+                playing = true;
+                break;
+            }
+            default:
                 pose.orientation = yawTo(face);
-                pose.elbowL = pose.elbowR = 0.25;   // nothing rigid: soft knees and elbows
-                pose.kneeL = pose.kneeR = 0.45;
                 break;
         }
         // the hands that hold something land on it whatever the kit's arms measure
@@ -491,7 +528,7 @@ void PlayerBodySystem::fixedUpdate(FrameContext& ctx) {
     // from what it was doing
     const bool fresh = firstShow || snap || now_.posed.joints.empty();
     if (doing != static_cast<int>(PlayerPose::Mode::Walk)) {
-        stillFor_ = 1;   // (back on its feet, it stands)
+        stillFor_ = 0;   // (back on its feet it goes straight on)
         crouch_ = 0;
     }
     if (!fresh && doing != doing_) {

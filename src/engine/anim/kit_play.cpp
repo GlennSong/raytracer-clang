@@ -80,6 +80,18 @@ Real kitRunStrideLength(int body) {
     return L;
 }
 
+Real kitSprintStrideLength(int body) {
+    static Real strides[3] = {-1, -1, -1};
+    Real& L = strides[body < 0 || body > 2 ? 0 : body];
+    if (L < 0) L = clipStride(body, "sprint", kitRunStrideLength(body));
+    return L;
+}
+
+Real kitJumpShare(Real up) {
+    constexpr Real kJumpUp = 4.3;   // (LocomotionTuning::jumpSpeed: what the clips are drawn for)
+    return 0.5 - 0.5 * std::clamp(up / kJumpUp, Real(-1), Real(1));
+}
+
 bool kitStride(Real& stridePhase, Real& stillFor, Real speed, Real dt, int body,
                Real stride, Real runStride, KitClipTime& out, Real standAfter) {
     const bool running = runStride > 0 && speed > kKitRunFrom;
@@ -183,6 +195,11 @@ Pose kitAnimPose(int body, const KitAnim& a) {
     const Skeleton& sk = b->second.model.skeleton;
     const Clip* c = kit.clip(name, kitClipName(a.clip));
     Pose pose = c ? sampleClip(sk, *c, a.t) : Pose::bind(sk);
+    if (c && a.hard > 0 && kitClipName(a.clip) == "run") {
+        // at the same moment of the stride: both loops start as the left foot strikes
+        const Clip* sprint = kit.clip(name, "sprint");
+        if (sprint) pose = lerpPose(pose, sampleClip(sk, *sprint, a.t / c->duration * sprint->duration), a.hard);
+    }
     const Clip* from = a.from >= 0 ? kit.clip(name, kitClipName(a.from)) : nullptr;
     return from ? lerpPose(sampleClip(sk, *from, a.fromT), pose, a.fade) : pose;
 }

@@ -74,6 +74,10 @@ const engine::anim::CharacterKit& lowpolyKit() { return engine::anim::peopleKit(
 }  // namespace
 
 
+engine::anim::KitPerson kitPersonOf(int outfit, int body) {
+    return engine::anim::dealKitPerson(lowpolyKit(), kitBodyName(body), static_cast<uint64_t>(outfit) * 7919u + 17u);
+}
+
 namespace {
 // ONE KIT PERSON POSED BY A CLIP: `outfit`'s person of body type `body`, skinned at `seconds` into `clip`, scaled so
 // the body type's standing height is 1.8 m, in the file's frame (feet on y = 0, facing +Z). `hip` (if asked): where
@@ -92,7 +96,7 @@ bool posedKitPerson(int outfit, int body, const char* clip, engine::Real seconds
     if (!c) return false;
     const std::vector<engine::Mat4> world = anim::worldJointMatrices(sk, anim::sampleClip(sk, *c, seconds));
     const std::vector<engine::Mat4> skin = anim::skinningMatrices(sk, world);
-    anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    anim::KitPerson person = kitPersonOf(outfit, body);
     if (bottom && kit.bottoms.count(bottom)) person.bottom = bottom;
     out = engine::RenderMesh{};
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::skinMesh(m, skin));
@@ -145,7 +149,7 @@ engine::RenderMesh buildKitSkinMesh(int outfit, int body) {
     const std::string bodyName = kitBodyName(body);
     engine::RenderMesh out;
     if (!kit.valid() || !kit.bodies.count(bodyName)) return out;
-    const anim::KitPerson person = anim::dealKitPerson(kit, bodyName, static_cast<uint64_t>(outfit) * 7919u + 17u);
+    const anim::KitPerson person = kitPersonOf(outfit, body);
     for (const anim::SkinnedMesh& m : anim::kitPersonMeshes(kit, person)) MeshBuilder::append(out, anim::packSkinInfluences(m));
     return out;
 }

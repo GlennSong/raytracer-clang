@@ -16,8 +16,11 @@ character = {
   -- frame, the engine turns them over), and so are drive (a car's or a bus's driver: reclined, hands on the wheel, feet
   -- on the pedals) and ride (astride a motorbike: leaning to the bars); the rest are LOOPS ON THE SPOT, 5 s each, starting and ending on the stand
   -- (anim_idle.py): talk, listen and laugh for a chat (activities.lua roles' `idle`), the others for waiting.
+  -- sprint loops as run does, its stride starting on the same foot, so the two mix. jump and leap (a running jump) are
+  -- played by how fast the body rises or falls: first frame the take-off, middle the top, last reaching for the ground;
+  -- fall loops, for a longer drop (anim_air.py, ADR-0767).
   -- (A clip not named here is still found by its own name.)
-  clips = { walk = "walk", run = "run", stand = "stand", sit = "sit", sit_ground = "sit_ground",
+  clips = { walk = "walk", run = "run", sprint = "sprint", jump = "jump", leap = "leap", fall = "fall", stand = "stand", sit = "sit", sit_ground = "sit_ground",
             drive = "drive", ride = "ride",
             lie_0 = "lie_0", lie_1 = "lie_1", lie_2 = "lie_2",
             talk = "talk", listen = "listen", laugh = "laugh",

@@ -33882,3 +33882,26 @@ those speeds a planted foot still slides some; a sprint clip would fix it.
 
 **Not done.** No clips yet for a jump, a crouched walk, swimming or a sprint. Feet do not follow stairs or slopes. A knocked-down
 walker of the crowd is still blocks.
+
+## ADR-0767 — Sprint, jump, leap and fall clips; knocked-down walkers on the skeleton
+
+**Why.** ADR-0766 left the player sprinting on a jogger's clip, jumping in a fixed pose, and a townsperson hit by a car
+turning into blocks.
+
+**How.**
+
+- **Clips**, made in Blender beside the others (`~/Claude/characters/lowpoly-person`: the sprint in `anim_walk.py`, the rest
+  in `anim_air.py`), for all three body types. The old clips and meshes came out number for number as they were.
+- **Sprint.** 2.75 m a stride against the run's 1.89. From 4 to 10 m/s the run turns into it (`KitAnim::hard`): both
+  loops start on the same foot, so any mix of the two is a stride.
+- **Jump and leap** are not run by the clock. How fast the body rises or falls says how far through the clip it is
+  (`kitJumpShare`), so a short hop, a full jump and a jump onto a roof all reach for the ground when the ground comes. A
+  jump from over 4 m/s is a leap. Falling faster than 7 m/s goes over to the `fall` loop.
+- Off the ground for under 0.1 s without jumping is a kerb or a stair, and the stride goes on.
+- **Knocked-down walkers** (`walker_ragdolls`) are the same kit person, size and clothes included, over physics' blocks, and
+  get up through a crouch in 0.8 s. A child knocked down used to be drawn adult size. `body_draw` (`BodyMeshes`) is gone;
+  the ten blocks remain as what physics throws, as the pose the player's holds are worked out in, and as the stand-in
+  person when the kit is missing.
+
+**Not done.** Crouched walking is the walk with bent knees. Swimming is still worked out in code. Feet do not follow stairs.
+A walker knocked into deep water gets up on the river bed.

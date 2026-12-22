@@ -46,7 +46,8 @@ struct KitAnim {
     Real t = 0;
     int from = -1;            // fading out (-1: none)
     Real fromT = 0;
-    Real fade = 1;    // the playing clip's weight over the one fading out
+    Real fade = 1;            // the playing clip's weight over the one fading out
+    Real hard = 0;            // running: how much of it is the sprint, 0..1 (the player's; the crowd only jogs)
 };
 int kitClipId(const std::string& clip);          // a number a clip name keeps for the run (from 0, as first asked)
 const std::string& kitClipName(int id);
@@ -58,6 +59,9 @@ void kitAnimTo(KitAnim& a, const KitClipTime& want, Real duration, Real dt);
 Real kitBodyHeight(int body);
 Real kitStrideLength(int body);
 Real kitRunStrideLength(int body);
+Real kitSprintStrideLength(int body);
+// How far through a jump (jump, leap) a body is, 0 the take-off .. 1 reaching for the ground, by its speed up (m/s).
+Real kitJumpShare(Real up);
 const char* kitBodyName(int body);
 int kitBodyIndex(const std::string& name);   // (an unknown one: the adult)
 // The skeleton as `a` has it: its clip, over the one it is fading out of.

@@ -188,3 +188,27 @@ TEST_CASE(kit_body_blends_between_a_clip_and_a_hold) {
     }
     CHECK((person().grip(person().blend(walk, limp, 1.0), 1) - person().grip(limp, 1)).length() < 1e-9);
 }
+
+// OFF THE GROUND AND FLAT OUT (ADR-0767)
+TEST_CASE(kit_body_jumps_leaps_and_sprints) {
+    for (int body : {anim::kKitAdult, anim::kKitChild, anim::kKitElder}) {
+        for (const char* clip : {"sprint", "jump", "leap", "fall"}) CHECK(anim::kitClipDuration(body, clip) > 0.3);
+        CHECK(anim::kitSprintStrideLength(body) > 1.2 * anim::kitRunStrideLength(body));
+    }
+    // by its speed up: the take-off, the top, the ground
+    CHECK_APPROX(anim::kitJumpShare(4.3), 0.0, 1e-9);
+    CHECK_APPROX(anim::kitJumpShare(0.0), 0.5, 1e-9);
+    CHECK_APPROX(anim::kitJumpShare(-9.0), 1.0, 1e-9);
+    // at the top of a jump the feet are up under the body; at both ends the legs are long
+    Real under[3] = {0, 0, 0};
+    for (int i = 0; i < 3; ++i) {
+        anim::KitAnim a;
+        const Real d = anim::kitClipDuration(anim::kKitAdult, "jump");
+        anim::kitAnimTo(a, anim::KitClipTime{"jump", 0.4995 * i * d}, d, 1.0);
+        const anim::KitBody::Posed p = person().played(anim::kitAnimPose(anim::kKitAdult, a), Vec3(0, 0, 0), Quat::identity(), 1.0);
+        under[i] = person().hip(p).y - person().sole(p, 0).y;
+        CHECK(person().grip(p, 0).x > person().grip(p, 1).x);   // the arms never cross
+    }
+    CHECK(under[1] < under[0] - 0.08);
+    CHECK(under[1] < under[2] - 0.08);
+}

@@ -55,6 +55,8 @@ using engine::anim::kitRunStrideLength;
 // POSED ON THE GPU (ADR-0691, #407 step 2): the person in its bind pose, each vertex's joints and weights in its
 // texcoord (anim::packSkinInfluences), in the kit file's frame -- the framing is in the clips' frames (kitClipFrames).
 engine::RenderMesh buildKitSkinMesh(int outfit, int body);
+// Who `outfit` is, of body type `body`: the same person on their feet, sat down or knocked flying.
+engine::anim::KitPerson kitPersonOf(int outfit, int body);
 // A clip sampled for the GPU at kKitClipRate: its frames (Renderer::kCrowdJoints joints each, the body's framing
 // folded in) appended to `frames`, `out` saying where they are. False without the kit or the clip.
 constexpr engine::Real kKitClipRate = 30;

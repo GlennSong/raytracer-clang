@@ -52,8 +52,11 @@ private:
     // feet's way through the carrier (standing still on a moving train stands still)
     anim::KitAnim anim_;
     Real stride_ = 0, stillFor_ = 1;
+    Real airFor_ = 0;        // s off the ground
+    bool leaps_ = false;     // it left the ground running
     Real crouch_ = 0;        // how far down it is, 0..1, eased
     anim::KitBody::Posed onFeet(const PlayerPose& p, const Vec3& feet, const Quat& facing, Real scale, Real speed, Real dt);
+    anim::KitBody::Posed inAir(const PlayerPose& p, const Vec3& feet, const Quat& facing, Real scale, Real dt);
     // FROM ONE THING TO ANOTHER (walking to a climb, a fall to the feet, limp to up again): the pose it was in, about
     // the capsule's centre, fading out
     int doing_ = -1;
