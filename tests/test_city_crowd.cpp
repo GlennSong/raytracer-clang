@@ -562,9 +562,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         CHECK(withCar == 904);
         CHECK(homeMarkers == 300u);
         CHECK(mostOnRoad == 68);
-        CHECK(mostOnRoadAt == 27);
-        CHECK(b.counts().tripsBegun == 41u);
-        CHECK(b.counts().parkedReports == 35u);
+        CHECK(mostOnRoadAt == 15);   // (27 -> 15, ADR-0760: the lane drops' joins)
+        CHECK(b.counts().tripsBegun == 37u);   // (41 -> 37, ADR-0760)
+        CHECK(b.counts().parkedReports == 32u);   // (35 -> 32, ADR-0760)
         CHECK(b.counts().walksBlocked == 0u);
         CHECK(b.counts().otherPlaces == 0u);
         CHECK(b.machine()->counts().arrivals == 572u);
@@ -573,17 +573,15 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         // it: their day tries again each quarter hour), no way 0.
         CHECK(b.counts().dayArrivedShut == 0u);
         CHECK(b.counts().dayToWorkOffShift == 0u);
-        CHECK(b.counts().daySetOut == 694u);
+        CHECK(b.counts().daySetOut == 681u);   // (694 -> 681, ADR-0760)
         CHECK(b.counts().dayArrivals == 572u);
-        CHECK(b.counts().dayToWork == 154u);
+        CHECK(b.counts().dayToWork == 155u);   // (154 -> 155, ADR-0760)
         CHECK(b.counts().dayNowhere == 1u);
         CHECK(b.counts().dayNoWay == 0u);
         CHECK(b.machine()->counts().noPlans == 0u);
         // (failing with lane changes on, 2 spells, #327; none since ADR-0490's people)
-        // (FAILING on ci_town, ADR-0751: 1 spell before the 2026-12-20 review's fixes, 4 after -- the roaming cars'
-        // draws moved with their drivers' numbers, ADR-0749. A rule, not a pin: left failing, owed. CAUSE (2026-12-20,
-        // issue #437): 3 of the 4 spells are at one lane drop, lanes 804 and 805 into 811, which has no join record --
-        // nothing orders the two cars, so they reach 811 side by side)
+        // (ci_town, ADR-0751: 1 spell, 4 after the review's renumbering; 0 since ADR-0760, #437: three were at a lane
+        // drop with no join record. The touches are printed below when there are any)
         {   // (each touch, for the record: which cars, the kind, where, how long, and each side's path and what held it)
             const driving::TouchRow& t = sim.drivingHost().measurements().rows().touches;
             std::vector<driving::TouchSpell> all = t.kept;
@@ -679,13 +677,15 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
         // 0x2535e5473f25d700 -> 0xadae258bcc254a11 (ADR-0751: re-pinned on ci_town)
         // 0xadae258bcc254a11 -> 0x9ca264bfed921239 (ADR-0752: a manoeuvring car reads the way it moves half its length
         // on, so where it looks for walkers moved; every count the same)
-        CHECK(hash == 0x9ca264bfed921239ull);
+        // 0x9ca264bfed921239 -> 0x12fa09e6398ff906 (ADR-0760: every lane drop has its join record, so cars at a drop
+        // take turns; the counts above moved with who reached where)
+        CHECK(hash == 0x12fa09e6398ff906ull);
         // THE BUSES (ADR-0483, ADR-0484): 13 on the 3 lines (the service file's headway over each round trip at the
         // measured traffic factor), calling at 154 stops in the 30 minutes
         CHECK(sim.drivingHost().counts().buses == 4u);   // (13 -> 4, ADR-0751: ci_town's 3 lines)
         // (165 -> 147, ADR-0490: bus 6 stood behind car 118, #333; 147 -> 160, ADR-0491: bus 4 stood there instead)
         // (160 -> 182, ADR-0493: nobody stands in junction 62's turn now that the old sim walks nobody, #333)
-        CHECK(sim.drivingHost().counts().busCalls == 39u);   // (177 -> 39, ADR-0751: ci_town)   // (167 -> 177, ADR-0573: the cars and the jobs)   // (182 -> 167, ADR-0524/0571: the prefabs, the spots)   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
+        CHECK(sim.drivingHost().counts().busCalls == 37u);   // (39 -> 37, ADR-0760)   // (177 -> 39, ADR-0751: ci_town)   // (167 -> 177, ADR-0573: the cars and the jobs)   // (182 -> 167, ADR-0524/0571: the prefabs, the spots)   // (164 -> 182, ADR-0565/0568: the road changes)   // (166 -> 164, ADR-0560: plans at once)   // (165 -> 166, ADR-0529: the plans' queue)   // (178 -> 165, ADR-0539: park visits in the park)   // (189 -> 178, ADR-0517: everyone near)   // (157 -> 189, ADR-0516: most drivers far)   // (184 -> 157, ADR-0514: bus 6 stood, #344)   // (182 -> 180, ADR-0496; 180 -> 184, ADR-0503; 184 -> 181, ADR-0504)
         // ...and no bus stands in the road, away from a stop, for minutes: a red light and a queue are the most it waits
         // (87 s); a bus held by something that never goes was 410 s
         // (FAILING from ADR-0490 to ADR-0491, the sim's own walkers standing in junction 62's turn, #333; passes since
@@ -712,8 +712,9 @@ TEST_CASE(level_city_crowd_crowd_drives_on_the_new_driving) {
             // waits 0 -> 3, the residents' waits 0 -> 3)
             // (ADR-0573, the cars and the jobs: two residents waited, none boarded; waits 3 -> 2, the residents' 3 -> 2)
             // (ADR-0751, ci_town: residents ride -- waits 20, boardings 10, got off 8; the residents' waits 20, rides 8)
-            CHECK(rc.waits == 20u && rc.boardings == 10u && rc.alightings == 8u && rc.leftFull == 0u);
-            CHECK(b.counts().busWaits == 20u && b.counts().busRides == 8u);
+            // (ADR-0760, the lane drops' joins: waits 14, boardings 13, got off 10; the residents' waits 14, rides 10)
+            CHECK(rc.waits == 14u && rc.boardings == 13u && rc.alightings == 10u && rc.leftFull == 0u);
+            CHECK(b.counts().busWaits == 14u && b.counts().busRides == 10u);
             // (the check that some of the sim's own walkers rode too went with them, ADR-0499: every rider is the brain's)
         }
     }
@@ -896,17 +897,18 @@ TEST_CASE(level_city_crowd_far_people_keep_their_day) {
                 static_cast<unsigned long long>(hash));
     if (kFarMinutes == 15) {
         // RE-PINNED on ci_town (ADR-0751; the numbers above were river_town's): 0x278ccbe4ae19822c -> 0x3ec2a9fa1ee13fd9
-        CHECK(mostFar == 243);
-        CHECK(c.lowered == 270u && c.raised == 27u && c.farVisits == 126u);
+        CHECK(mostFar == 244);   // (243 -> 244, ADR-0760)
+        CHECK(c.lowered == 271u && c.raised == 27u && c.farVisits == 126u);   // (lowered 270 -> 271, ADR-0760)
         // (ADR-0529's follow-up, a day takes someone for arrived once the machine has answered their intent: arrived 2241 ->
         // 2244, at work 1555 -> 1558)
-        CHECK(c.daySetOut == 351u && c.dayArrivals == 258u && c.dayToWork == 114u);
+        CHECK(c.daySetOut == 350u && c.dayArrivals == 257u && c.dayToWork == 114u);   // (351/258 -> 350/257, ADR-0760)
         CHECK(c.drivenByClock == 5u && c.farParked == 3u && c.awayLeft == 0u);
         CHECK(c.loweredDriving == 2u && c.loweredOnRoad == 2u);
         CHECK(c.raisedOnRoute == 1u && c.raiseWaited == 0u);
         // 0x3ec2a9fa1ee13fd9 -> 0xbf7f65d04dd579cf (ADR-0753..0757: most likely the car raised mid-drive, now put along
         // its route as its own class rather than the first household car's; every count above the same)
-        CHECK(hash == 0xbf7f65d04dd579cfull);
+        // 0xbf7f65d04dd579cf -> 0x2963a8b721666747 (ADR-0760: the lane drops' joins)
+        CHECK(hash == 0x2963a8b721666747ull);
     }
 }
 
