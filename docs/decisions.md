@@ -33722,3 +33722,25 @@ the file passes 4/4 for the first time since ADR-0671.
 
 **Not changed (owed).** The drawing: at such a drop each lane's car still steps sideways about 1.9 m in no distance
 where 804/805 end and 811 begins. A real lane drop tapers; drawing one is a road-build change of its own.
+
+## ADR-0761 — What a renderer cannot draw, the engine does not ask of it (Metal, step 0 of the parity work)
+
+**Why.** The Mac audit (docs/metal-parity-audit.md) found the default settings asking Metal for things it does not have:
+`river_town` aborted on a 16,896 px atlas, night under the physical sky was a white screen, far walkers were not drawn.
+Fixing those showed three more: far trees as uncut squares, no usable stand-in for the many-view cards, a red sea.
+
+**What changed.**
+- `Renderer::supportsPhysicalSky()` and `supportsImpostorViews()`, false by default, true on Vulkan. Without the first,
+  DayNightSystem runs the classic day model; without the second, the forest draws its crossed cards.
+- The forest's crossed-card atlas wraps at 64 variants a row (8192 px). A forest of 64 or fewer keeps its old layout and
+  its cached pictures; a larger one misses the cache by its size and is drawn again once, so no cache version bump.
+  Metal's `uploadTexture` refuses a texture past 16,384 a side with a log line and an invalid handle.
+- The far crowd without a GPU one: the feed's own records placed on the CPU each frame (`far_traveller.h`, crowd.comp's
+  rule; change one, change both) into one instance group. `RT_NO_GPU_CROWD=1` on Vulkan runs it, for the A/B.
+- Metal drops FLAG_SHADOW_ONLY draws after the shadow cascades.
+- Metal passes the material flags to its shaders as a float, exact to 24 bits. Bits 25 to 31 rounded the low flags away
+  (a tree card lost its alpha cut), so only the low 24 go across. The lit pass's port makes them a uint.
+- Metal ignores the sea's occlusion and roughness slots: they hold its depth maps, in metres.
+
+**Not changed (owed).** On Metal a near tree and its far card both draw (no LOD band), and the ground's layers are not
+read: both come with the lit pass. The stand-ins go as each feature is ported.

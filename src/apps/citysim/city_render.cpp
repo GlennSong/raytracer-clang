@@ -1,6 +1,7 @@
 #include "city_render.h"
 #include "../../engine/weather_cycle.h"   // WeatherNow: the weather the trips set out in (ADR-0610)
 #include "../../engine/sky/weather_sim.h"   // the weather's field (ADR-0611)
+#include "far_traveller.h"   // the far crowd, placed on the CPU
 #include "tick_slide.h"   // the slide along the sim's tick (drawnAgentPos)
 #include "../../sim_phase.h"   // the sim's thread cap (ADR-0560), the bake's phases (ADR-0561)
 #include "../../engine/prefab_batch.h"   // a building's prefab copies: their seats take people too (ADR-0522)
@@ -3786,7 +3787,7 @@ void CityRenderSystem::step(World& world, Real dt) {
                  << " ms (per fixed step) | hour " << sim_.clockHours()
                  << " | out on the street " << sim_.streetAgents().size()
                  << ", moving " << moving << ", rolling " << rolling
-                 << " | GPU crowd travellers " << crowdLive_ << " drawn " << crowdDrawnSeen_;
+                 << " | far crowd travellers " << crowdLive_ << " drawn " << crowdDrawnSeen_;
         simMs = syncMs = 0.0;
         calls = 0;
     }
@@ -3835,17 +3836,18 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
     World& world = ctx.world;
     if (!crowdInit_) {
         crowdInit_ = true;
-        if (!ctx.renderer.supportsGpuCrowd() || std::getenv("RT_NO_FAR_BAND")) return;
+        if (std::getenv("RT_NO_FAR_BAND")) return;
+        const bool onGpu = ctx.renderer.supportsGpuCrowd();
         // what a traveller is drawn as: the band's stand-in, the box person
         std::vector<engine::Renderer::CrowdKind> kinds;
         const InstanceGroup* pg = world.get<InstanceGroup>(farPedGroup_);
         if (!pg) return;
         kinds.push_back({pg->mesh, pg->material, 0.9f, static_cast<float>(farPedDistance), 60.0f});
-        ctx.renderer.setCrowdKinds(kinds);
+        if (onGpu) ctx.renderer.setCrowdKinds(kinds);
         farCrowdKinds_ = kinds;
         // every walk's segments, each way, with their heights (the walks' own: a bridge's sidewalk is up on the bridge)
         const engine::RoadModel* model = sim_.roads();
-        if (!model || !model->built) return;   // (no walks: the CPU band draws the far travellers)
+        if (!model || !model->built) return;   // (no walks: no far travellers)
         const engine::LaneGraph& G = model->laneLevel;
         crowdWalkSeg_.assign(G.walks.size(), 0);
         uint32_t segs = 0;
@@ -3871,17 +3873,19 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
                 crowdLinkLen_[f] = crowdLinkLen_[r] = static_cast<float>((b - a).length());
             }
         }
-        ctx.renderer.setCrowdLinks(L);
-        gpuCrowd_ = true;
+        if (onGpu) ctx.renderer.setCrowdLinks(L);
+        else crowdLinks_ = std::move(L);
+        gpuCrowd_ = onGpu;
+        cpuCrowd_ = !onGpu;
         // THE CPU BAND STOPS HERE, so empty what it drew. It runs in the fixed step and this in the frame's update: a
         // fixed step before the first update filled the stand-in groups with every far car round the spawn, and with
         // the band off nothing cleared them -- a frozen first-frame snapshot of box cars on the streets and the
         // freeway for the whole session, drawn by the ordinary instanced path, no collider (Glenn: "a black small
         // cube on top of a gray bigger rectilinear block. I could pass through them").
         if (InstanceGroup* g = world.get<InstanceGroup>(farPedGroup_)) g->transforms.clear();
-        LOG_INFO << "[citysim] GPU crowd on: " << kinds.size() << " kinds, " << segs << " walk segments each way";
+        LOG_INFO << "[citysim] far crowd placed on the " << (onGpu ? "GPU: " : "CPU: ") << kinds.size() << " kinds, " << segs << " walk segments each way";
     }
-    if (!gpuCrowd_) return;
+    if (!gpuCrowd_ && !cpuCrowd_) return;
     const std::vector<Agent>& agents = sim_.agents();
     bool all = false;
     sim_.takeCrowdChanges(crowdChanges_, all);
@@ -4025,6 +4029,10 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
         crowdGarbage_ = 0;
         relaid = true;
     }
+    if (cpuCrowd_) {
+        placeFarCrowd(ctx);
+        return;
+    }
     if (relaid || crowdArena_.size() / 2 > arenaBefore) ctx.renderer.setCrowdRoutes(crowdArena_, relaid ? 0 : arenaBefore);
     if (relaid || all || !crowdDirtySlots_.empty()) ctx.renderer.setCrowdAgents(crowdRec_, crowdDirtySlots_, relaid || all);
     ctx.renderer.setCrowdClock(static_cast<float>(sim_.seconds()));
@@ -4067,6 +4075,27 @@ void CityRenderSystem::feedGpuCrowd(engine::FrameContext& ctx) {
                                         stepPrev);
     }
     crowdDrawnSeen_ = static_cast<int>(ctx.renderer.crowdDrawn());
+}
+
+// THE FAR CROWD WITHOUT A GPU ONE (Metal until crowd.comp is ported, WebGPU): every record placed at the sim's clock,
+// those in the stand-in's range drawn as one instance group. Every frame, so they move smoothly between ticks.
+void CityRenderSystem::placeFarCrowd(engine::FrameContext& ctx) {
+    InstanceGroup* g = ctx.world.get<InstanceGroup>(farPedGroup_);
+    if (!g || farCrowdKinds_.empty()) return;
+    const engine::Renderer::CrowdKind& kind = farCrowdKinds_[0];
+    const Vec3 eye = ctx.view.camera.position;
+    const float now = static_cast<float>(sim_.seconds());
+    g->transforms.clear();
+    Mat4 m;
+    for (const engine::Renderer::CrowdAgent& r : crowdRec_) {
+        if (!farTravellerModel(r, crowdLinks_, crowdArena_, now, kind.yOffset, m)) continue;
+        const Real d = (Vec3(m.m[0][3], m.m[1][3], m.m[2][3]) - eye).length();
+        if (d <= kind.maxDistance && d >= kind.minDistance) g->transforms.push_back(m);
+    }
+    g->boundsCenter = eye;
+    g->boundsRadius = kind.maxDistance + 2.0;
+    g->drawDistance = kind.maxDistance;
+    crowdDrawnSeen_ = static_cast<int>(g->transforms.size());   // (in range, before the view's cull)
 }
 
 void CityRenderSystem::listSignedStaff() {

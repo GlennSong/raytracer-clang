@@ -16,6 +16,8 @@ route decision (#390), and an order of work.
 
 ## Broken now
 
+**Fixed the same day (step 0, ADR-0761);** kept as found.
+
 | # | What happens | Cause | Fix |
 | --- | --- | --- | --- |
 | 1 | `river_town` aborts while loading: texture width 16,896, Apple's limit is 16,384 | The forest's crossed-card atlas is one row, 128 px a variant (`level_loader.cpp:2529`), so 129 variants or more overflow. `RT_IMPOSTOR_VIEWS=0` does not avoid it | Wrap the atlas into rows; have `uploadTexture` refuse an oversized texture with a log line instead of aborting. Needed on any route: it is a GPU limit |
@@ -93,7 +95,7 @@ one step rather than flag by flag.
 
 Each step ends with same-pose shots against Vulkan (`shot`, prefab_street's saved cameras) and a ledger update.
 
-0. **Stop the breakage.** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`. Small; independent of the route.
+0. **Stop the breakage (done 2026-12-22).** Items 1 to 3 above, plus honouring `FLAG_SHADOW_ONLY`. Small; independent of the route.
 1. **Shader pipeline.** Build step GLSL to `.metallib`, argument-buffer binding, one simple pass (bloom or GTAO) proven
    against Vulkan. This is the go/no-go for the route; it needs an ADR (new build tools).
 2. **The lit pass.** Globals block, `mesh.vert` / `mesh.frag`, terrain, shadows, 32-byte vertices. The largest step, and
@@ -112,4 +114,8 @@ The game UI layer (map tool, in-game text, watch) is small and can go earlier if
 - No macOS CI job ran on the last push: GitHub never assigned it a runner (run 50973633280).
 - CI compiles the Metal shaders but never draws, so items 1 and 2 passed unseen. A Mac step that loads a level at noon and at
   night and fails on a crash or a flat frame would have caught both.
-- #374 lists two lane and driving tests that fail only on macOS. The test suite was not run for this audit.
+- #374 lists two lane and driving tests that fail only on macOS. Run afterwards on this Mac, five more
+  fail, the same on unmodified code: `tolerance_literals_no_new_bare_tolerance_in_roads_or_driving`,
+  `mesh_audit_vehicles_and_people`, `ci_town_pedestrians_walk_and_keep_apart` (4.6 walking, wants over 8), and the
+  pinned state hashes of two `level_city_crowd` cases (every count matches). `lanes_tests`, `driving_tests` and the
+  labs' level cases were not run.

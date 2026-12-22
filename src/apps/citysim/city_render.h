@@ -591,16 +591,20 @@ private:
     engine::Entity crowdBoardGroups_[2];   // the crowd's and the far band's riders' boards (skateboard, scooter)
     void syncBeachThings(engine::World& world);
     // THE MID-RANGE BAND (the 100k plan's M band; Glenn: "increase the number of people throughout the island"):
-    // far (V) agents within farPedRadius, drawn from CitySim::farDrawPose as cheap stand-ins -- the box person -- in a
+    // far travellers within farPedDistance, drawn as cheap stand-ins -- the box person -- in a
     // group of its own (no physics proxy)
     engine::Entity farPedGroup_;
     // (far band ground heights: in the agent's draw cache below)
     int farDrawn_ = 0;
-    // THE GPU CROWD'S FEED (crowd.comp; when the renderer has it, it replaces the CPU band above): one record per far
+    // THE GPU CROWD'S FEED (crowd.comp; where the renderer has it; elsewhere placeFarCrowd places the same records): one record per far
     // traveller (V or D, on a trip), its remaining route in an append-only arena compacted when the garbage
     // outweighs the live. Each frame re-reads only the agents the sim says changed (CitySim::takeCrowdChanges).
     void feedGpuCrowd(engine::FrameContext& ctx);
     bool crowdInit_ = false, gpuCrowd_ = false;
+    // ...or, on a renderer without it, the same records placed here each frame into farPedGroup_ (far_traveller.h)
+    void placeFarCrowd(engine::FrameContext& ctx);
+    bool cpuCrowd_ = false;
+    std::vector<float> crowdLinks_;   // (the CPU's copy of the segments; empty where the GPU places them)
     std::vector<engine::Renderer::CrowdKind> farCrowdKinds_;   // the far kinds (0: the box person), the near ones after
     uint32_t nearKindsSent_ = 0, nearPosedSent_ = 0, nearSteppedSent_ = 0, nearClipsSent_ = 0;
     std::vector<engine::Renderer::CrowdPosed> nearSent_;   // (the tick records, then the step records: one upload)

@@ -963,6 +963,7 @@ add_executable(run_tests
     tests/test_cloud_map.cpp
     tests/test_weather_sim.cpp
     tests/test_wetness.cpp
+    tests/test_far_traveller.cpp
     tests/test_editor_home_view.cpp
     tests/test_vehicle_audio.cpp
     tests/test_particles.cpp
