@@ -35,6 +35,7 @@ local function coat(P, mat, m, color)
   local painted = mesh.paint(m, kit.tint(P, mat))
   if LENS_ROLE[mat] then return lens_tag(painted, mat) end
   local f = kit.finish(mat)
+  if f.tread then return mesh.uv_by(painted, function(_, _, u, v) return -1020 - u, v end) end   -- (kTreadTagBase)
   return f.rough and mesh.set_uv(painted, f.metal and -1011 or -1010, f.rough) or painted
 end
 local function inside(mat) return kit.finish(mat).inside or false end

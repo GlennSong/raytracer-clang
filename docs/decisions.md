@@ -33784,3 +33784,29 @@ near (was 16,100), 11,000 more for the cabin of the few cars near enough to see 
 are typical ones, not measured from a car.
 
 **Try it.** `assets/levels/labs/car_lab.json`. Tests: `test_vehicle_body.cpp`, `test_polymesh.cpp`.
+
+## ADR-0763 — A car at half the triangles: the tread is shaded, not modelled
+
+**Why.** The new sedan (ADR-0762) was 105,700 triangles when driven. Glenn: "I feel like tire treads could be done as normal
+maps... we need to cut down the number of tris."
+
+**The tread is a pattern in the shader.** The tyre is one smooth band. Its uv says how far across the tread a point is and how
+many pitches round (`kTreadTagBase`), and `treadHeight` in mesh.frag gives the grooves: they tilt the normal and darken the
+floor. It is worked out, not a picture, so it is sharp close up, needs no texture slot in the car's one material, and fades to
+its average colour before it can shimmer. The groove edges are not in the outline, which 8 mm never showed. Traffic's tyres
+get the same tread; they had two plain rings.
+
+**Waste removed.**
+- `mesh.cylinder` ignored its third argument, so every bolt and knob had 32 sides. It is now the number of sides.
+- Wheel parts were turned from closed outlines, which adds a second, hidden face joining the ends. They are open now.
+- Edges rounded by under 7 mm are sharp: 12 triangles, not 108.
+- The cabin's lining was as fine as the paint outside. `mesh.simplify` thins it, within 4 mm.
+- `arch_step`: the sedan's body has a ring every 30 degrees of wheel arch, not 15. Each ring also ran over the hood.
+
+The paint itself is never simplified: its reflections break up (tried before; the note is in `car_rig_lab.lua`).
+
+**Result** (triangles). Driven sedan 105,700 to 49,300: body 29,500, cabin 10,100, wheels 9,800 (from 33,400). Traffic sedan
+near 26,400 to 21,200, its cabin 11,000 to 6,000. car_lab on the RTX 3080: 4.3 to 4.1 ms a frame close up, so
+triangles were never most of the cost here.
+
+**Not done.** The Metal shaders have no tread.

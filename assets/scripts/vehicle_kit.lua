@@ -35,6 +35,7 @@ kit.FINISH = {
   cap       = { color = { 0.05, 0.20, 0.55 }, rough = 0.40 },       -- (a washer bottle's)
   -- the wheels
   tyre      = { color = { 0.035, 0.035, 0.037 }, rough = 0.92 },
+  tread     = { color = { 0.040, 0.040, 0.042 }, rough = 0.92, tread = true },   -- (its uv is its pattern's)
   rim       = { color = { 0.40, 0.41, 0.43 }, rough = 0.26 },       -- (an alloy is silver paint under lacquer)
   rim_dark  = { color = { 0.10, 0.10, 0.105 }, rough = 0.45, metal = true },
   disc      = { color = { 0.30, 0.29, 0.28 }, rough = 0.42 },
@@ -413,10 +414,12 @@ function kit.profile(o)
   local function add(z) if z >= -half and z <= half then zs[#zs + 1] = z end end
   for _, d in ipairs({ 0, 0.04, 0.12, 0.25, 0.45 }) do add(-half + d); add(half - d) end
   -- ARCHES: stations evenly round each arch's semicircle (every 15 degrees), so a faceted body's wheel
-  -- arch reads as a curve rather than a six-sided box; plus one either side where the arch meets the sill
+  -- arch reads as a curve rather than a six-sided box; plus one either side where the arch meets the sill. A body
+  -- that is always subdivided asks for fewer (`arch_step`, degrees): it is rounded anyway, and every station is a ring
+  -- of faces right over the hood
   local ra = r + (o.arch_gap or 0.075)
   for _, zc in ipairs(P.axles) do
-    for deg = -90, 90, 15 do add(zc + ra * math.sin(math.rad(deg))) end
+    for deg = -90, 90, o.arch_step or 15 do add(zc + ra * math.sin(math.rad(deg))) end
     add(zc - ra - 0.08); add(zc + ra + 0.08)
   end
   local g = o.glass
@@ -650,8 +653,8 @@ function kit.lamp_units(P, car, S, coarse, fine)
       local function lay(du, dv, w, h, r, mat, proud, dome)
         local px, pz = sx * c.x + rx * out * du, z0 + rz * out * du
         local part, at = kit.patch(S, { from = { px - dir[1], c.y + dv, pz - dir[3] }, dir = dir, size = { w, h }, r = r, mat = mat,
-                                        proud = proud, dome = dome or 0.002, coarse = coarse, points = not coarse and (fine and 44 or 20) or nil, segs = fine and 5 or 3,
-                                        rings = not fine and 1 or nil })
+                                        proud = proud, dome = dome or 0.002, coarse = coarse, points = not coarse and (fine and 28 or 20) or nil, segs = fine and 4 or 3,
+                                        rings = not fine and 1 or nil })   -- (a driven car's keep their inner rings: they wrap a corner)
         if part then car.polys[#car.polys + 1] = part end
         return at
       end
@@ -693,7 +696,8 @@ function kit.fit(P, car, S, coarse, fine)
   end
   local function lay(rule)
     rule.coarse = coarse
-    if not fine then rule.points, rule.rings = rule.points and rule.points * 0.5 or 16, 1 end
+    if not (fine and rule.wraps) then rule.rings = 1 end   -- (`wraps`: it goes round a corner, and up close needs the points inside)
+    if not fine then rule.points = rule.points and rule.points * 0.5 or 16 end
     local part = kit.patch(S, rule)
     if part then car.polys[#car.polys + 1] = part end
   end
@@ -708,7 +712,7 @@ function kit.fit(P, car, S, coarse, fine)
       local x0 = P.width * 0.5 - P.wheel_w - (i == #P.axles and 0.26 or 0.10)
       local y0, plan2 = P.wheel_r - 0.10, {}
       local a0 = math.asin((P.wheel_r - y0) / r)
-      local n = fine and 24 or 10
+      local n = fine and 14 or 10
       for k = 0, n do
         local a = math.pi + a0 - (math.pi + 2 * a0) * k / n
         plan2[#plan2 + 1] = { r * math.cos(a), r * math.sin(a) }
@@ -771,7 +775,7 @@ function kit.fit(P, car, S, coarse, fine)
     if F.corners and not coarse then     -- the bumper's dark corners, a lamp's worth of nothing in each
       local c = F.corners
       local x = sx * (c[1] + 0.25)       -- (cast in at a slant from a metre off: it lands that much nearer the middle)
-      lay{ from = { x, c[2], half + 1 }, dir = { -sx * 0.25, 0, -1 }, size = { c[3], c[4] }, r = 0.02, mat = "gloss", proud = 0.002, dome = 0 }
+      lay{ wraps = true, from = { x, c[2], half + 1 }, dir = { -sx * 0.25, 0, -1 }, size = { c[3], c[4] }, r = 0.02, mat = "gloss", proud = 0.002, dome = 0 }
       lay{ from = { x, c[2] + c[4] * 0.34, half + 1 }, dir = { -sx * 0.25, 0, -1 }, size = { c[3] * 0.8, 0.010 }, r = 0.004, mat = "chrome",
            proud = 0.006, dome = 0, segs = 1 }
       lay{ from = { x, c[2] + 0.12, -half - 1 }, dir = { -sx * 0.25, 0, 1 }, size = { 0.20, 0.028 }, r = 0.010, mat = "reflector", proud = 0.003, dome = 0.001 }
@@ -779,7 +783,7 @@ function kit.fit(P, car, S, coarse, fine)
     if F.exhausts and not coarse then
       local pipe = mesh.rotate_x(mesh.revolve({ { 0.030, -0.09 }, { 0.036, -0.09 }, { 0.036, 0.0 }, { 0.029, 0.0 }, { 0.028, -0.07 }, { 0, -0.07 } },
                                               { segs = 20, crease = 40 }), -math.pi * 0.5)
-      put({ { mat = "gasket", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.028, 0.004), math.pi * 0.5), { sx * F.exhausts[1], F.exhausts[2], -half + 0.01 }) } })
+      put({ { mat = "gasket", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.028, 0.004, 12), math.pi * 0.5), { sx * F.exhausts[1], F.exhausts[2], -half + 0.01 }) } })
       put({ { mat = "chrome", mesh = mesh.translate(mesh.scale(pipe, { 1.5, 0.9, 1 }), { sx * F.exhausts[1], F.exhausts[2], -half - 0.020 }) } })
     end
   end
@@ -950,7 +954,7 @@ S.sedan = function() return kit.profile{
   radii = { bottom = 0.05, side = 0.34, shoulder = 0.055, glass = 0.025, roof = 0.17 },
   taper = { 0.075, 0.060, 0.62 }, tuck = 0.07, tuck_in = 0.45, arch_gap = 0.042, flare = 0.022, sill_w = { 0.93, 0.985 },
   hip_back = 1.12, cabin_back = -1.74, wheel = { spokes = 5, rim = 0.70 },
-  lines = { flank = 1.3, panel = 1.0, arch = 3 },
+  lines = { flank = 1.3, panel = 1.0, arch = 3 }, arch_step = 30,
   windows = { side = { edge = 1.4, corner = 1.0, mat = "chrome", gasket = 0.016 },
               windshield = { edge = 1.2, corner = 0.7, mat = "gloss", gasket = 0.034 },
               back = { edge = 1.2, corner = 0.7, mat = "gloss", gasket = 0.030 } },
@@ -959,7 +963,7 @@ S.sedan = function() return kit.profile{
                      tail = { x = 0.66, y = 0.845, w = 0.46, h = 0.150, yaw = 30, back = 0.10 } } },
   fit = { shut = 0.005, mirrors = true, handles = true, wipers = true, plates = { front = 0.43, rear = 0.66 },
           intake = { 0.300, 0.92, 0.120 }, corners = { 0.615, 0.335, 0.20, 0.120 }, diffuser = { 0.320, 1.36, 0.17 }, arches = true,
-          seams = { rear = 0.565 }, chin = { 0.205, 1.44, 0.035 },
+          seams = { rear = 0.565 }, chin = { 0.205, 1.32, 0.035 },
           skirts = { 0.200, 0.050 }, badge = { front = 0.70, rear = 0.86 }, exhausts = { 0.50, 0.30 }, aerial = -0.98 },
   cabin = { seat = { 0.30, 0.185, 0.105 }, seat_insert = { 0.36, 0.23, 0.14 } },
   color = { 0.62, 0.06, 0.07 } } end
@@ -1517,7 +1521,7 @@ function kit.interior(P, S, fine)
     local roofY = P.roof(G.a_top) - 0.07
     put({ { mat = "dash", mesh = mesh.rounded_box({ 0.235, 0.065, 0.030 }, 0.014) },
           { mat = "metal_in", mesh = mesh.translate(mesh.box({ 0.215, 0.048, 0.004 }), { 0, 0, -0.0155 }) },
-          { mat = "dash", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.007, 0.08), -0.5), { 0, 0.045, 0.030 }) } },
+          { mat = "dash", mesh = mesh.translate(mesh.rotate_x(mesh.cylinder(0.007, 0.08, 8), -0.5), { 0, 0.045, 0.030 }) } },
         { 0, roofY - 0.055, G.a_top + 0.10 })
     for _, x in ipairs({ -dx, dx }) do
       put({ { mat = "liner", mesh = mesh.rotate_x(mesh.rounded_box({ 0.38, 0.018, 0.16 }, 0.007), 0.10) } }, { x, roofY + 0.005, G.a_top - 0.04 })
@@ -1644,6 +1648,13 @@ function kit.build(P, level, opts)
     -- a door's card (the liner cast off its own panel) rides the door
     cabin = I:to_parts{ autosmooth = 8, panel = panels and "body" or nil }
     for name, pn in pairs(panels or {}) do pn.cabin = I:to_parts{ autosmooth = 8, panel = name } end
+    -- The lining is the body's own faces offset in, as fine as the paint outside and matte cloth: it needs no more
+    -- than its shape. (Never the paint: a simplified skin's reflections break up, car_rig_lab.lua.)
+    local function plainer(c)
+      if c and c.liner then c.liner = mesh.simplify(c.liner, { ratio = 0.05, max_error = 0.004, crease = 25 }) end
+    end
+    plainer(cabin)
+    for _, pn in pairs(panels or {}) do plainer(pn.cabin) end
   end
   -- the solid pieces join their material's mesh, on the panel each rides
   local function join(list, field)

@@ -1018,17 +1018,23 @@ TEST_CASE(driven_cars_wear_the_kits_wheel) {
         CHECK(!spec.config.wheels.empty());
         const double r = spec.config.wheels.front().radius, w = spec.config.wheels.front().width;
         double far = 0, wide = 0;
-        int rubber = 0, lens = 0;
+        int rubber = 0, lens = 0, tread = 0;
         for (const Vertex& vert : spec.wheelMesh->vertices) {
             CHECK(std::isfinite(vert.position.x) && std::isfinite(vert.position.y) && std::isfinite(vert.position.z));
             far = std::max(far, std::hypot(static_cast<double>(vert.position.y), static_cast<double>(vert.position.z)));
             wide = std::max(wide, std::fabs(static_cast<double>(vert.position.x)));
             if (vert.u <= kFinishTagBase + 0.5f && vert.v > 0.8f) ++rubber;
             if (isLensTag(vert.u)) ++lens;
+            if (vert.u <= kTreadTagBase) {
+                ++tread;
+                CHECK(vert.u >= kTreadTagBase - 1.001f);
+            }
         }
         CHECK_APPROX(far, r, 0.005);
         CHECK(wide <= w * 0.5 + 0.01);
         CHECK(rubber > 0);
+        CHECK(tread > 0);
+        CHECK(spec.wheelMesh->indices.size() / 3 < 3500);   // (the tread is shaded, not modelled: ADR-0763)
         CHECK(lens == 0);
     }
 }

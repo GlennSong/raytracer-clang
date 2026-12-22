@@ -11,9 +11,16 @@ local PI = math.pi
 
 local function make(fine)
 local parts = {}
-local function rb(size, round) return mesh.rounded_box(size, round, { segs = fine and 2 or 1 }) end
-local function cyl(r, h) return mesh.cylinder(r, h, fine and 24 or 10) end
+-- (one band of faces round an edge, shaded smooth, already reads as round: `soft` pieces, a driver's own cushions, get two)
+-- An edge under 7 mm is a sharp one: nobody sees it, and it is 12 triangles for 108.
+local function rb(size, round, soft)
+  if round < 0.007 then return mesh.box(size) end
+  return mesh.rounded_box(size, round, { segs = soft and fine and 2 or 1 })
+end
+local function cyl(r, h) return mesh.cylinder(r, h, r < 0.02 and 8 or fine and 14 or 10) end   -- (a bolt, a knob: eight sides)
 
+-- a wheel's turned part: an OPEN outline, run bottom to top for a face looking out (closed, a second, hidden face joins its ends)
+local function turned(outline, opts) return mesh.revolve(mesh.profile.open(outline), opts) end
 local function add(out, mat, m) out[#out + 1] = { mat = mat, mesh = m } end
 local function append(out, more) for _, p in ipairs(more) do out[#out + 1] = p end end
 -- every mesh of a list through fn
@@ -29,68 +36,46 @@ function parts.mirrored(list) return each(list, function(m) return mesh.mirror(m
 -- A WHEEL: tyre, alloy, brake disc; its axle on x, its outer face toward +x.
 --   r, width     the tyre's outer radius and its width
 --   o.spokes     how many pairs (5), o.rim the rim's share of the radius (0.68)
--- In the street grade the tread's grooves are rings; in the fine one it is cut into blocks, and there are bolts, a valve.
+-- The fine grade adds bolts and a valve.
 -- Built round +y and turned at the end. A profile of { r, y } runs bottom to top up its outside.
 function parts.wheel(r, width, o)
   o = o or {}
-  local segs = fine and 64 or 24
+  local segs = fine and 36 or 24
   local hw = width * 0.5
   local rb = r * (o.rim or 0.68)            -- where the tyre's bead sits on the rim
   local out = {}
   local tall = r - rb
   -- the tyre: up the inner sidewall, across the tread, down the outer one. The sidewall bulges past the tread's edge,
   -- and a rib stands round the rim to guard it.
-  local gd = 0.008                           -- the grooves' depth
-  local top = fine and r - gd or r           -- (cut into blocks: the blocks stand on the carcass)
   local side = { { rb - 0.004, 0.80 }, { rb + 0.010, 0.92 }, { rb + 0.018, 0.93 }, { rb + 0.024, 0.90 },
-                 { rb + tall * 0.42, 0.99 }, { rb + tall * 0.70, 0.97 }, { r - 0.016, 0.88 }, { top - 0.003, 0.79 } }
+                 { rb + tall * 0.42, 0.99 }, { rb + tall * 0.70, 0.97 }, { r - 0.016, 0.88 }, { r, 0.79 } }
   if not fine then side = { side[1], side[4], side[5], side[7], side[8] } end
-  local prof = {}
-  for _, p in ipairs(side) do prof[#prof + 1] = { p[1], -p[2] * hw } end
-  if not fine then
-    local g = 0.055                          -- half a groove, as a share of the half width
-    for _, at in ipairs({ -0.30, 0.30 }) do
-      prof[#prof + 1] = { r, (at - g) * hw }
-      prof[#prof + 1] = { r - gd, (at - g * 0.6) * hw }
-      prof[#prof + 1] = { r - gd, (at + g * 0.6) * hw }
-      prof[#prof + 1] = { r, (at + g) * hw }
+  for _, s in ipairs({ 1, -1 }) do
+    local prof = {}
+    for i = 1, #side do
+      local q = side[s > 0 and #side + 1 - i or i]      -- (a profile runs bottom to top: the far wall outward, the near one in)
+      prof[i] = { q[1], s * q[2] * hw }
     end
+    add(out, "tyre", turned(prof, { segs = segs, crease = 38 }))
   end
-  for i = #side, 1, -1 do prof[#prof + 1] = { side[i][1], side[i][2] * hw } end
-  add(out, "tyre", mesh.revolve(prof, { segs = segs, crease = 38 }))
-  if fine then
-    -- THE TREAD: five rows of blocks round the carcass, each row a step on from the last, their edges slanted
-    local n = 52
-    local pitch = 2 * PI / n
-    local rows = { { -0.66, 0.24, 0.5, 0.004 }, { -0.33, 0.27, 0.0, 0.012 }, { 0.0, 0.25, 0.5, 0.0 },
-                   { 0.33, 0.27, 0.0, -0.012 }, { 0.66, 0.24, 0.5, -0.004 } }
-    local blocks = {}
-    for _, row in ipairs(rows) do
-      local block = mesh.box({ row[2] * hw * 1.0, gd + 0.002, r * pitch * 0.80 })
-      block = mesh.move_by(block, function(_, p)   -- slanted, and each block's top a little narrower than its foot
-        local k = p[2] > 0 and 0.94 or 1.0
-        return { p[1] * k, p[2], p[3] * k + p[1] / (row[2] * hw) * row[4] * 2 }
-      end)
-      for i = 0, n - 1 do
-        local m = mesh.translate(block, { row[1] * hw, r - (gd + 0.002) * 0.5, 0 })
-        blocks[#blocks + 1] = mesh.rotate_x(m, (i + row[3]) * pitch)
-      end
-    end
-    -- (these are laid round the x axle already: turned back so the turn at the end is everyone's)
-    add(out, "tyre", mesh.rotate_z(mesh.merge(blocks), PI * 0.5))
-  end
+  -- THE TREAD: one smooth band. Its blocks and grooves are the shader's (mesh.frag treadHeight); here it is only told how
+  -- far across it is and how many pitches round, 4 cm of rubber to a pitch
+  local wide = 2 * 0.79 * hw
+  local pitches = math.floor(2 * PI * r / 0.040 + 0.5)
+  local band = turned({ { r, -0.79 * hw }, { r, 0.79 * hw } }, { segs = segs })
+  add(out, "tread", mesh.uv_by(band, function(_, _, u, v) return v / wide, u * pitches end))
   -- the rim: its polished lip, then the barrel running in behind the spokes
   local lip = rb + 0.002
-  add(out, "rim", mesh.revolve({ { rb - 0.004, 0.74 * hw }, { lip + 0.004, 0.80 * hw }, { lip, 0.90 * hw }, { rb - 0.010, 0.90 * hw },
+  add(out, "rim", turned({ { rb - 0.004, 0.74 * hw }, { lip + 0.004, 0.80 * hw }, { lip, 0.90 * hw }, { rb - 0.010, 0.90 * hw },
                                  { rb - 0.018, 0.80 * hw }, { rb - 0.026, 0.62 * hw } }, { segs = segs, crease = 50, }))
   -- (the barrel faces the axle: its profile runs top to bottom)
-  add(out, "rim_dark", mesh.revolve({ { rb - 0.022, 0.74 * hw }, { rb - 0.030, 0.30 * hw }, { rb - 0.030, -0.80 * hw } },
+  add(out, "rim_dark", turned({ { rb - 0.022, 0.74 * hw }, { rb - 0.030, 0.30 * hw }, { rb - 0.030, -0.80 * hw } },
                                     { segs = segs, crease = 40 }))
   -- the disc and its hat
   local rd = rb * 0.74
-  add(out, "disc", mesh.revolve({ { rd, -0.22 * hw }, { rd * 0.5, -0.22 * hw }, { rd * 0.5, -0.02 * hw }, { 0, -0.02 * hw } },
+  add(out, "disc", turned({ { rd, -0.22 * hw }, { rd * 0.5, -0.22 * hw }, { rd * 0.5, -0.02 * hw }, { 0, -0.02 * hw } },
                                 { segs = segs, crease = 30 }) )
-  add(out, "disc", mesh.revolve({ { rd, -0.40 * hw }, { rd, -0.22 * hw } }, { segs = segs, crease = 30 }))
+  add(out, "disc", turned({ { rd, -0.40 * hw }, { rd, -0.22 * hw } }, { segs = segs, crease = 30 }))
   -- THE SPOKES: pairs splayed from the hub to the rim, dished in toward the hub
   local pairsN = o.spokes or 5
   local r0, r1 = 0.030, rb - 0.016
@@ -120,10 +105,10 @@ function parts.wheel(r, width, o)
   add(out, "rim", mesh.array(pair, pairsN, { rotate_y = 2 * PI / pairsN }))
   -- the hub, its bolts, the centre cap
   local hy = y1 - dish * 0.72
-  add(out, "rim", mesh.revolve({ { 0.064, hy - 0.02 }, { 0.064, hy + thick * 0.55 }, { 0.056, hy + thick * 0.9 }, { 0, hy + thick * 0.9 } },
-                               { segs = fine and 32 or 16, crease = 35 }))
-  add(out, "gloss", mesh.revolve({ { 0.029, hy + thick * 0.8 }, { 0.029, hy + thick * 1.15 }, { 0.024, hy + thick * 1.4 }, { 0, hy + thick * 1.5 } },
-                                 { segs = fine and 24 or 12, crease = 35 }))
+  add(out, "rim", turned({ { 0.064, hy - 0.02 }, { 0.064, hy + thick * 0.55 }, { 0.056, hy + thick * 0.9 }, { 0, hy + thick * 0.9 } },
+                               { segs = 16, crease = 35 }))
+  add(out, "gloss", turned({ { 0.029, hy + thick * 0.8 }, { 0.029, hy + thick * 1.15 }, { 0.024, hy + thick * 1.4 }, { 0, hy + thick * 1.5 } },
+                                 { segs = 12, crease = 35 }))
   if fine then
     local nut = mesh.translate(cyl(0.0085, 0.016), { 0.044, hy + thick * 0.95, 0 })
     add(out, "chrome", mesh.array(nut, 5, { rotate_y = 2 * PI / 5 }))
@@ -136,9 +121,9 @@ end
 function parts.plain_wheel(r, width)
   local hw, rb = width * 0.5, r * 0.68
   local out = {}
-  add(out, "tyre", mesh.revolve({ { rb, -hw * 0.9 }, { r * 0.93, -hw * 0.95 }, { r, -hw * 0.72 }, { r, hw * 0.72 }, { r * 0.93, hw * 0.95 },
+  add(out, "tyre", turned({ { rb, -hw * 0.9 }, { r * 0.93, -hw * 0.95 }, { r, -hw * 0.72 }, { r, hw * 0.72 }, { r * 0.93, hw * 0.95 },
                                   { rb, hw * 0.9 } }, { segs = 16, crease = 30 }))
-  add(out, "rim", mesh.revolve({ { rb, hw * 0.78 }, { rb * 0.86, hw * 0.55 }, { rb * 0.25, hw * 0.45 }, { 0, hw * 0.5 } },
+  add(out, "rim", turned({ { rb, hw * 0.78 }, { rb * 0.86, hw * 0.55 }, { rb * 0.25, hw * 0.45 }, { 0, hw * 0.5 } },
                                { segs = 16, crease = 30 }))
   return each(out, function(m) return mesh.rotate_z(m, -PI * 0.5) end)
 end
@@ -148,18 +133,18 @@ end
 function parts.seat(w, lean)
   local out = {}
   local bw = 0.075                                -- a bolster's width
-  add(out, "seat", mesh.translate(rb({ w - bw * 1.5, 0.12, 0.50 }, 0.040), { 0, -0.055, 0.08 }))
+  add(out, "seat", mesh.translate(rb({ w - bw * 1.5, 0.12, 0.50 }, 0.040, true), { 0, -0.055, 0.08 }))
   for _, sx in ipairs({ 1, -1 }) do
     add(out, "seat", mesh.translate(mesh.rotate_z(rb({ bw, 0.15, 0.48 }, 0.034), sx * 0.20), { sx * (w - bw) * 0.5, -0.035, 0.08 }))
   end
   local back = {}
-  add(back, "seat", mesh.translate(rb({ w - bw * 1.5, 0.60, 0.10 }, 0.040), { 0, 0.30, 0 }))
+  add(back, "seat", mesh.translate(rb({ w - bw * 1.5, 0.60, 0.10 }, 0.040, true), { 0, 0.30, 0 }))
   for _, sx in ipairs({ 1, -1 }) do
     add(back, "seat", mesh.translate(mesh.rotate_y(rb({ bw, 0.50, 0.14 }, 0.034), sx * 0.25), { sx * (w - bw) * 0.5, 0.26, 0.018 }))
   end
   -- the stitched panel down the middle, standing 6 mm proud
   add(back, "seat_insert", mesh.translate(rb({ w * 0.46, 0.44, 0.02 }, 0.009), { 0, 0.29, 0.047 }))
-  add(back, "seat", mesh.translate(rb({ w * 0.50, 0.17, 0.085 }, 0.036), { 0, 0.70, 0.015 }))
+  add(back, "seat", mesh.translate(rb({ w * 0.50, 0.17, 0.085 }, 0.036, true), { 0, 0.70, 0.015 }))
   for _, sx in ipairs(fine and { 1, -1 } or {}) do
     add(back, "metal_in", mesh.translate(cyl(0.006, 0.10), { sx * 0.06, 0.61, 0 }))
   end

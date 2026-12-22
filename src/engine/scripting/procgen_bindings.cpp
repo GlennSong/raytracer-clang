@@ -267,10 +267,12 @@ int l_mesh_sphere(lua_State* L) {
                     MeshBuilder::sphere(static_cast<float>(luaL_checknumber(L, 1)))));
     return 1;
 }
+// mesh.cylinder(radius, height [, sides = 32])
 int l_mesh_cylinder(lua_State* L) {
     auto r = static_cast<float>(luaL_checknumber(L, 1));
     auto h = static_cast<float>(luaL_checknumber(L, 2));
-    pushMesh(L, std::make_shared<RenderMesh>(MeshBuilder::cylinder(r, h)));
+    const int slices = std::max(3, static_cast<int>(luaL_optinteger(L, 3, 32)));   // (it used to be ignored: a bolt was 128 triangles)
+    pushMesh(L, std::make_shared<RenderMesh>(MeshBuilder::cylinder(r, h, slices)));
     return 1;
 }
 int l_mesh_cone(lua_State* L) {
@@ -586,7 +588,8 @@ int l_mesh_set_uv(lua_State* L) {
     pushMesh(L, m);
     return 1;
 }
-// mesh.uv_by(mesh, function(pos, normal) return u, v end) -> each vertex's texture coordinate from the function
+// mesh.uv_by(mesh, function(pos, normal, u, v) return u, v end) -> each vertex's texture coordinate from the function
+// (given the one it has: a turned shape's own runs cleanly over its seam, where a position cannot)
 int l_mesh_uv_by(lua_State* L) {
     auto m = std::make_shared<RenderMesh>(checkMesh(L, 1));
     luaL_checktype(L, 2, LUA_TFUNCTION);
@@ -594,7 +597,9 @@ int l_mesh_uv_by(lua_State* L) {
         lua_pushvalue(L, 2);
         pushVec3(L, x.position);
         pushVec3(L, x.normal);
-        lua_call(L, 2, 2);
+        lua_pushnumber(L, x.u);
+        lua_pushnumber(L, x.v);
+        lua_call(L, 4, 2);
         x.u = static_cast<float>(luaL_optnumber(L, -2, x.u));
         x.v = static_cast<float>(luaL_optnumber(L, -1, x.v));
         lua_pop(L, 2);

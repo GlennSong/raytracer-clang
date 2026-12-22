@@ -483,6 +483,19 @@ vec3 ceilingPanels(vec3 P, vec3 R) {
 
 // FLAG_UV_BLEND: a normal map's tangent frame from the screen-space derivatives of position and `uv` (the cotangent
 // frame: the mesh's tangent slot carries the second UV, not a tangent) -- T along u, B = N x T as the tangent path's
+// A TYRE'S TREAD (vehicle_lamps.h kTreadTagBase, ADR-0763): how high the rubber stands, 0 a groove's floor .. 1 the
+// tread's face. a = 0..1 across, p = pitches round. Four grooves run round; the ribs between are cut into blocks by
+// slanted slots, each rib's half a pitch on from the last. soft = a pixel's own size in each, so an edge is never sharper.
+float treadHeight(float a, float p, vec2 soft) {
+    const float rib = floor(a * 5.0);
+    const float g = abs(fract(a * 5.0 + 0.5) - 0.5) / 5.0;                    // from the nearest groove (or the edge)
+    const float inside = step(0.1, a) * step(a, 0.9);
+    const float ring = mix(1.0, smoothstep(0.012, 0.024 + soft.x, g), inside);
+    const float slant = (rib - 2.0) * (a * 5.0 - rib - 0.5) * 0.35;
+    const float s = abs(fract(p + rib * 0.5 + slant + 0.5) - 0.5);            // from the nearest slot
+    return min(ring, smoothstep(0.05, 0.11 + soft.y, s));
+}
+
 vec3 derivedNormal(vec3 N, vec2 uv, vec3 tsN) {
     vec3 dp1 = dFdx(inWorldPos), dp2 = dFdy(inWorldPos);
     vec2 duv1 = dFdx(uv), duv2 = dFdy(uv);
@@ -716,8 +729,15 @@ void main() {
     // A VEHICLE PART'S OWN FINISH (vehicle_lamps.h kFinishTagBase, ADR-0762): rubber, chrome, black trim in the one body
     // mesh -- u = -1010 (not metal) or -1011 (metal), v the roughness
     if ((pc.surfaceFlags.y & (1u << 27)) != 0u && inTexcoord.x < -1009.5) {
-        metallic = inTexcoord.x < -1010.5 ? 1.0 : 0.0;
-        roughness = clamp(inTexcoord.y, 0.04, 1.0);
+        const bool tread = inTexcoord.x < -1015.0;
+        metallic = !tread && inTexcoord.x < -1010.5 ? 1.0 : 0.0;
+        roughness = tread ? 0.92 : clamp(inTexcoord.y, 0.04, 1.0);
+        if (tread) {
+            // (once a slot is under about two pixels the pattern gives way to its average, before it can crawl)
+            const vec2 px = fwidth(inTexcoord);
+            const float seen = 1.0 - smoothstep(0.2, 0.5, px.y);
+            albedo *= mix(0.80, mix(0.30, 1.0, treadHeight(-1020.0 - inTexcoord.x, inTexcoord.y, px)), seen);
+        }
     }
     // FLAG_EMISSION_FOLLOWS_PAINT (bit 21): the self-light scales with the paint, as the albedo does
     const bool emissionPaint = (pc.surfaceFlags.y & (1u << 21)) != 0u;
@@ -1142,6 +1162,19 @@ void main() {
         return;
     }
 #endif
+    // the tread's grooves in the light (treadHeight): the height's slope along the screen, turned to the surface's
+    if ((pc.surfaceFlags.y & (1u << 27)) != 0u && inTexcoord.x < -1015.0) {
+        const vec2 dx = dFdx(inTexcoord), dy = dFdy(inTexcoord), px = abs(dx) + abs(dy);
+        const float a = -1020.0 - inTexcoord.x, p = inTexcoord.y, e = 0.004, f = 0.02;
+        const float ha = (treadHeight(a + e, p, px) - treadHeight(a - e, p, px)) / (2.0 * e);
+        const float hp = (treadHeight(a, p + f, px) - treadHeight(a, p - f, px)) / (2.0 * f);
+        const vec3 dpx = dFdx(inWorldPos), dpy = dFdy(inWorldPos);
+        const vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
+        const float det = dot(dpx, r1);
+        const float deep = 0.006 * (1.0 - smoothstep(0.2, 0.5, px.y));        // metres
+        const vec3 slope = sign(det) * deep * ((-ha * dx.x + hp * dx.y) * r1 + (-ha * dy.x + hp * dy.y) * r2);
+        if (abs(det) > 1e-12) N = normalize(abs(det) * N - slope);
+    }
     // Normal map (bit 2): perturb N in tangent space. Gram-Schmidt the tangent
     // against N, then T,B,N form the TBN basis (ported from lighting.metal).
     if ((texFlags & 4u) != 0u && (pc.surfaceFlags.y & (1u << 23)) != 0u) {
